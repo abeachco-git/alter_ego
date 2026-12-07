@@ -19,6 +19,11 @@ using ImportReport=std::map<std::string,ItemImportReport>;
 struct ImportTimings {
     using Clock=std::chrono::steady_clock;
     std::map<std::string,double> milliseconds;
+    // Import-only deltas, excluding owner construction/reopen. SQLite total
+    // changes includes cascades (and rolled-back writes, if any).
+    int64_t rowChanges=0;
+    uint64_t inventoryInvalidations=0,acquisitionInvalidations=0,wikiInvalidations=0;
+    std::map<std::string,int64_t> datasetChanges;
     void Record(const std::string& phase,Clock::time_point started){
         milliseconds[phase]=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
     }

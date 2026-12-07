@@ -10,7 +10,7 @@ inline void StageFile(const std::filesystem::path& root,const std::filesystem::p
         [](const auto& file,const auto& token){Verify(file,token);},cancel);
 }
 inline PublicSeed::InstallResult Initialize(const std::filesystem::path& root,const WikiEvents::Snapshot* embedded,
-    const PublicSeed::SeedCancellation& cancel={}){
+    const PublicSeed::SeedCancellation& cancel={},PublicSeed::ImportTimings* timings=nullptr){
     using namespace PublicSeed;
     namespace fs=std::filesystem;
     constexpr auto policy=Stage::WikiPolicy;
@@ -19,7 +19,13 @@ inline PublicSeed::InstallResult Initialize(const std::filesystem::path& root,co
             using Connection=Cache::WikiCacheConnection;
             Connection db(target.u8string(),existing?Connection::OpenMode::Existing:Connection::OpenMode::Create,
                 existing?Connection::JournalMode::Wal:Connection::JournalMode::Delete);
+            const auto before=timings?db.Scalar("SELECT total_changes()"):0;
+            const auto generation=timings?Cache::WikiRelationshipGeneration():0;
             Import(db,staged,token,embedded);
+            if(timings){
+                timings->rowChanges=db.Scalar("SELECT total_changes()")-before;
+                timings->wikiInvalidations=Cache::WikiRelationshipGeneration()-generation;
+            }
         },[](auto){},token,digest,consume);
     };
     try{
@@ -67,13 +73,13 @@ inline PublicSeed::InstallResult Initialize(const std::filesystem::path& root,co
 template<class Download>
 inline PublicSeed::InstallResult InitializeWithDownload(const std::filesystem::path& root,
     const WikiEvents::Snapshot* embedded,bool automatic,Download download,
-    const PublicSeed::SeedCancellation& cancel={}){
+    const PublicSeed::SeedCancellation& cancel={},PublicSeed::ImportTimings* timings=nullptr){
     using namespace PublicSeed;
-    const auto initial=Initialize(root,embedded,cancel);
+    const auto initial=Initialize(root,embedded,cancel,timings);
     if(initial!=InstallResult::Absent||!automatic)return initial;
     cancel.Checkpoint();
     download();
     cancel.Checkpoint();
-    return Initialize(root,embedded,cancel);
+    return Initialize(root,embedded,cancel,timings);
 }
 }

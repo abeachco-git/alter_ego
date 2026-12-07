@@ -81,7 +81,7 @@ inline void MarkAttempt(Database::Connection& db,const std::string& dataset,int6
     q.Bind(1,dataset);q.Bind(2,stamp);q.Execute();
 }
 inline void Mark(Database::Connection& db,const std::string& dataset,int64_t stamp) {
-    auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
+    auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at WHERE excluded.saved_at<>reference_freshness.saved_at");
     q.Bind(1,dataset);q.Bind(2,stamp);q.Execute();
 }
 // Classify the committed observation, not a possibly superseded incoming row.

@@ -349,12 +349,16 @@ int64_t Save(Database::Connection& db,const Relationship& r){
     return RelationshipWriter(db).Save(r);
 }
 std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q,bool projection=false,
-        size_t limit=std::numeric_limits<size_t>::max(),bool soldOnly=false,std::set<int64_t>* repairs=nullptr){
+        size_t limit=std::numeric_limits<size_t>::max(),bool soldOnly=false,std::set<int64_t>* repairs=nullptr,
+        std::unique_ptr<RelationshipReader>* reusable=nullptr){
     std::vector<Relationship> out;
     // Sparse Shopping ID batches often return no rows. Do not prepare the
     // decoder or inspect its schemas until a row actually needs decoding.
     if(!limit||!q.Step())return out;
-    RelationshipReader reader(db);
+    std::unique_ptr<RelationshipReader> local;
+    auto& storage=reusable?*reusable:local;
+    if(!storage)storage=std::make_unique<RelationshipReader>(db);
+    auto& reader=*storage;
     // Only consumer projections suppress contradicted contract-wide proof.
     // Storage/reconciliation retains independent evidence and original ages.
     std::map<std::tuple<std::string,ScopeIdentity,int64_t>,bool> conflicts;
@@ -511,6 +515,7 @@ struct MergeSession {
     bool amountSchema;
     Database::Statement pair,age;
     std::unique_ptr<RelationshipWriter> writer;
+    std::unique_ptr<RelationshipReader> reader;
     explicit MergeSession(Database::Connection& db):amountSchema(HasAmountSchema(db)),
         pair(db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=? AND object_page=? AND source_context=?")),
         age(db.Prepare(AgeUpsert)){}
@@ -549,7 +554,7 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
         auto& q=session->pair;
         q.Bind(1,N(std::get<0>(key)));q.Bind(2,std::get<1>(key));q.Bind(3,std::get<2>(key));q.Bind(4,std::get<3>(key));
         std::set<int64_t> repairs;
-        auto prior=Results(db,q,false,std::numeric_limits<size_t>::max(),false,&repairs);q.Reset();
+        auto prior=Results(db,q,false,std::numeric_limits<size_t>::max(),false,&repairs,&session->reader);q.Reset();
         const auto reconcile=[&](Relationship& old,const Relationship& incoming){
             const bool changed=MergeFields(old,incoming,o.qualification);
             const bool repair=repairs.erase(old.rowId)!=0;

@@ -113,6 +113,22 @@ def measure_install(exe, home, arena, wiki, scenario):
                   settled_bytes=tree_bytes(home))
     return values
 
+def logical_tables(path):
+    # Exact durable contents, independent of SQLite page/WAL allocation.
+    # Use declared primary-key order for stable row identity, including NULLs.
+    result = {}
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as conn:
+        tables = conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        for (table,) in tables.fetchall():
+            ident = '"' + table.replace('"', '""') + '"'
+            keys = sorted((row[5], row[1]) for row in conn.execute(f"PRAGMA table_info({ident})") if row[5])
+            order = ",".join('"' + key.replace('"', '""') + '"' for _, key in keys) or "rowid"
+            h = hashlib.sha256()
+            for row in conn.execute(f"SELECT * FROM {ident} ORDER BY {order}"):
+                h.update(repr(row).encode("utf-8") + b"\n")
+            result[table] = h.hexdigest()
+    return result
+
 def seed_install_samples(exe, root, profile, arena_archive, wiki_archive):
     # Repeat samples always start with the same installed canonical bytes.
     # The first clean installation establishes this immutable fixture.
@@ -120,6 +136,8 @@ def seed_install_samples(exe, root, profile, arena_archive, wiki_archive):
     baseline = root / f"{profile}-installed"
     baseline.mkdir()
     samples["both_missing"].append(measure_install(exe, baseline, arena_archive, wiki_archive, "both_missing"))
+    original = {name: logical_tables(baseline / "cache" / name)
+                for name in ("public_anet.db", "public_wiki.db")}
     for round_index in range(2):
         order = ("repeat", "both_missing") if round_index == 0 else ("both_missing", "repeat")
         for scenario in order:
@@ -130,7 +148,14 @@ def seed_install_samples(exe, root, profile, arena_archive, wiki_archive):
             home.mkdir()
             if scenario == "repeat":
                 shutil.copytree(baseline / "cache", home / "cache")
-            samples[scenario].append(measure_install(exe, home, arena_archive, wiki_archive, scenario))
+            sample = measure_install(exe, home, arena_archive, wiki_archive, scenario)
+            if scenario == "repeat":
+                for name, prior in original.items():
+                    current = logical_tables(home / "cache" / name)
+                    differences = sorted(k for k in prior.keys() | current.keys() if prior.get(k) != current.get(k))
+                    sample[name + "_changed_tables"] = differences
+                    print(f"repeat evidence {profile} {name}: {differences}", flush=True)
+            samples[scenario].append(sample)
             shutil.rmtree(home)
     for scenario in ("arena_missing", "wiki_missing", "healthy"):
         home = root / f"{profile}-{scenario}"

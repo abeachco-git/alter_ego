@@ -507,6 +507,7 @@ void PrepareProgressiveFixture(const std::string& root,const std::string& public
 void MeasureProgressive(const std::string& root,bool staged){
     using namespace AlterEgo;
     const Storage::Paths paths(root);
+    (void)DB::Timing::Drain();
     const auto start=Clock::now();const auto cpu=std::clock();
     const auto ms=[&]{return std::chrono::duration<double,std::milli>(Clock::now()-start).count();};
     assert(Settings::Owner().Start(paths.Settings()));assert(CI::RegistryOwner().Start(paths.Accounts()));
@@ -549,14 +550,36 @@ void MeasureProgressive(const std::string& root,bool staged){
         const auto snapshot=Cache::Wiki::WithDb(root,[&](DB::Connection& db){return WikiEvents::ReadStored(db,static_cast<int64_t>(std::time(nullptr)));});
         (void)snapshot;wikiAt=ms();};
     if(!staged){wiki();local();}
+    const auto joinStart=ms();
     NI::Projection enriched;NI::EnrichForPublication(root,std::move(model.inventory),[&](NI::Projection p){enriched=std::move(p);});
     assert(!enriched.publicReadFailed&&enriched.rows.size()>=3000);coreAt=ms();
     if(!staged)localAt=coreAt;else early.reset();
     if(staged)wiki();
     const auto end=ms();const auto cpuMs=1000.0*(std::clock()-cpu)/CLOCKS_PER_SEC;
+    const auto evidence=DB::Timing::Drain();
+    double arenaVerify=0,wikiVerify=0,privateVerify=0,arenaBody=0,wikiBody=0;
+    assert(!evidence.dropped);
+    for(size_t i=0;i<evidence.count;++i){
+        const auto& e=evidence.events[i];
+        if(!e.success)continue;
+        const std::string_view owner=e.owner,phase=e.phase;
+        const double elapsed=e.microseconds/1000.;
+        if(phase=="schema and compatibility validation"){
+            if(owner=="ArenaNet")arenaVerify+=elapsed;
+            else if(owner=="Wiki")wikiVerify+=elapsed;
+            else privateVerify+=elapsed;
+        }
+        if(phase=="repository command body (excludes connection construction)"){
+            if(owner=="ArenaNet")arenaBody+=elapsed;
+            if(owner=="Wiki")wikiBody+=elapsed;
+        }
+    }
     std::cout<<(staged?"progressive_staged":"progressive_baseline")<<" settings_ms="<<settingsAt
         <<" local_ms="<<localAt<<" references_ms="<<referenceAt<<" core_ms="<<coreAt<<" wiki_ms="<<wikiAt
         <<" total_ms="<<end<<" cpu_ms="<<cpuMs<<" rows="<<enriched.rows.size()<<" loadouts="<<saved.loadouts.loadouts.size()
+        <<" arena_verify_ms="<<arenaVerify<<" wiki_verify_ms="<<wikiVerify<<" private_verify_ms="<<privateVerify
+        <<" arena_command_ms="<<arenaBody<<" wiki_command_ms="<<wikiBody
+        <<" join_ms="<<(coreAt-joinStart)
         <<" peak_rss_kib="<<ProcessRssKiB("VmHWM:")<<" settled_rss_kib="<<ProcessRssKiB("VmRSS:")<<"\n";
     assert(library.Close());assert(Cache::AccountCacheOwner().Close());assert(Cache::PublicCacheOwner().Close());
     assert(Cache::WikiCacheOwner().Close());assert(CI::RegistryOwner().Close());assert(Settings::Owner().Close());
@@ -577,9 +600,9 @@ void MeasureSeedInstall(const std::string& root,const std::string& anetZip,
     const auto start=Clock::now();const auto cpu=std::clock();
     auto measure=[&](auto work){const auto t=Clock::now();work();return std::chrono::duration<double,std::milli>(Clock::now()-t).count();};
     const auto arenaStageMs=measure([&]{if(arenaStage)S::Stage::StageFile(root,anetZip,true);});
-    S::ImportReport report;
+    S::ImportReport report;S::ImportTimings arenaEvidence,wikiEvidence;
     const auto arenaInstallMs=measure([&]{
-        if(arenaStage)assert(S::Stage::Consume(root,{},&report)==S::InstallResult::Installed&&S::HasQualifiedImport(report));
+        if(arenaStage)assert(S::Stage::Consume(root,{},&report,&arenaEvidence)==S::InstallResult::Installed&&S::HasQualifiedImport(report));
         else assert(S::Stage::Consume(root)==S::InstallResult::Absent);
     });
     int64_t items=0;
@@ -593,7 +616,7 @@ void MeasureSeedInstall(const std::string& root,const std::string& anetZip,
     const auto wikiStageMs=measure([&]{if(wikiStage)WikiSeed::StageFile(root,wikiZip,true);});
     unsigned downloads=0;
     const auto wikiInstallMs=measure([&]{
-        const auto result=WikiSeed::InitializeWithDownload(root,nullptr,true,[&]{++downloads;});
+        const auto result=WikiSeed::InitializeWithDownload(root,nullptr,true,[&]{++downloads;},{},&wikiEvidence);
         assert(result==(wikiStage?S::InstallResult::Installed:S::InstallResult::Existing)&&downloads==0);
     });
     int64_t relationships=0;
@@ -609,8 +632,13 @@ void MeasureSeedInstall(const std::string& root,const std::string& anetZip,
         <<" arena_open_ms="<<arenaOpenMs<<" wiki_stage_ms="<<wikiStageMs
         <<" wiki_install_ms="<<wikiInstallMs<<" wiki_open_ms="<<wikiOpenMs
         <<" total_ms="<<total<<" cpu_ms="<<cpuMs<<" items="<<items<<" relationships="<<relationships
-        <<" downloads="<<downloads<<" peak_rss_kib="<<ProcessRssKiB("VmHWM:")
+        <<" downloads="<<downloads<<" arena_rows_changed="<<arenaEvidence.rowChanges
+        <<" wiki_rows_changed="<<wikiEvidence.rowChanges<<" inventory_invalidations="<<arenaEvidence.inventoryInvalidations
+        <<" acquisition_invalidations="<<arenaEvidence.acquisitionInvalidations<<" wiki_invalidations="<<wikiEvidence.wikiInvalidations
+        <<" peak_rss_kib="<<ProcessRssKiB("VmHWM:")
         <<" settled_rss_kib="<<ProcessRssKiB("VmRSS:")<<"\n";
+    for(const auto& [dataset,count]:arenaEvidence.datasetChanges)if(count)
+        std::cout<<"seed_dataset_changes "<<dataset<<" "<<count<<"\n";
     assert(Cache::WikiCacheOwner().Close()&&Cache::PublicCacheOwner().Close());
     assert(!FS::exists(FS::path(root)/"public-seed"));
 }

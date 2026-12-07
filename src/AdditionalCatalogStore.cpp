@@ -12,7 +12,7 @@ void RememberImportedCoverage(Database::Connection& db,const std::string& d,int6
     (void)Fields(d);if(stamp<=0)return;
     auto q=db.Prepare("SELECT observed_us,complete FROM public_additional_snapshots WHERE dataset=?");q.Bind(1,d);
     if(!q.Step()||q.Integer(1)==1||stamp>q.Integer(0))return;
-    auto mark=db.Prepare("INSERT INTO reference_metadata_snapshots VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET captured_at=max(captured_at,excluded.captured_at)");
+    auto mark=db.Prepare("INSERT INTO reference_metadata_snapshots VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET captured_at=max(captured_at,excluded.captured_at) WHERE excluded.captured_at>reference_metadata_snapshots.captured_at");
     mark.Bind(1,"seed_additional_coverage:"+d);mark.Bind(2,stamp);mark.Execute();
 }
 

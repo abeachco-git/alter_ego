@@ -2,6 +2,9 @@
 #include "../src/AutoRefreshPolicy.h"
 #include <cassert>
 #include "../src/ArenaNetAdmission.h"
+#include "../src/StartupCoordinator.h"
+#include "../src/PublicCatalogCache.h"
+#include "../src/RepositoryWorker.h"
 #include "../src/WikiAcquisition.h"
 #include <iostream>
 #include <thread>
@@ -310,5 +313,100 @@ int case_auto_refresh_policy(int, char**) {
     TestSupport::WaitUntil([&]{return priorityQueue.Waiting()==4;});
     priorityQueue.Release();background.join();manual.join();objective.join();manual2.join();
     assert((order==std::vector<int>{2,4,3,1}));
+    // Injected transport: actual worker registry, one-shot startup pacing,
+    // public freshness predicate, consent-aware queue and repository owner.
+    // No WinINet, host callbacks or source requests occur in this fixture.
+    {
+        namespace AE=AlterEgo;
+        namespace A=AE::ApiActivity;
+        using Batch=AE::Startup::PublicBatch;
+        using Task=Batch::Task;
+        Batch batch;Batch::Eligibility enabled{true,true,true,true,true,true};
+        auto tick=Batch::Clock::time_point{}+seconds(60);
+        AE::Background::WorkerGroup jobs;assert(jobs.Open());
+        AE::ArenaNet::Admission transport;
+        AE::Database::RepositoryWorker<int> repository;
+        A::Recorder activity;
+        std::atomic<unsigned> launched{0},entered{0},repoEntered{0},deferred{0},queuedRepo{0};
+        const int64_t now=1700000000;
+        SetAccountAvailable(true);SetEnabled(true);SetMask(AllMask);
+        auto healthy=[&](int64_t success){return !AE::PublicCatalog::Due(success,0,now,false);};
+        unsigned checks=0;
+        for(size_t i=0;i<Batch::Count;++i){
+            assert(batch.Take(enabled,tick+Batch::Spacing*i,false));++checks;
+            assert(healthy(now-60));
+        }
+        assert(checks==6&&launched==0&&activity.Read().endpoints[static_cast<size_t>(A::Endpoint::Catalog)].started==0);
+        // Freshness checks run with no main-window dependency; the real
+        // host callback invokes this same batch before the hidden return.
+        batch.Reset();
+        assert(transport.Acquire([]{return false;},seconds(1)));
+        std::promise<void> held,release;
+        auto released=release.get_future();
+        auto blocker=std::async(std::launch::async,[&]{
+            repository.Call([&](auto&){held.set_value();TestSupport::WaitReady(released);});
+        });
+        TestSupport::WaitReady(held.get_future());
+        std::vector<int> transportOrder;
+        std::atomic<long long> manualWaitUs{0};
+        const auto submit=[&](int id,A::Reason reason){
+            const auto queued=steady_clock::now();
+            const bool manual=reason==A::Reason::Manual;
+            assert(jobs.Launch([&,id,reason,manual,queued]{
+                A::ReasonScope scope(reason);
+                const auto stop=[&]{return jobs.Stopping()||!PublicNetworkAllowed(manual);};
+                if(!transport.Acquire(stop,seconds(5),A::Priority(reason))){++deferred;return;}
+                if(stop()){transport.Release();++deferred;return;}
+                transportOrder.push_back(id);
+                if(manual)manualWaitUs=duration_cast<microseconds>(steady_clock::now()-queued).count();
+                activity.Start(A::Endpoint::Catalog,A::Now(),reason);
+                ++entered;activity.Finish(A::Endpoint::Catalog,200,true);
+                transport.Release();
+                ++queuedRepo;
+                repository.Call([&](auto&){++repoEntered;});
+            }));
+            ++launched;
+        };
+        assert(batch.Take(enabled,tick,false)==Task::VaultMetadata);
+        assert(!healthy(0));submit(1,A::Reason::Background);
+        TestSupport::WaitUntil([&]{return transport.Waiting()==1;});
+        submit(2,A::Reason::Manual);
+        TestSupport::WaitUntil([&]{return transport.Waiting()==2;});
+        assert(!batch.Take(enabled,tick,false));
+        transport.Release();
+        TestSupport::WaitUntil([&]{return queuedRepo==2;});
+        assert(repoEntered==0&&entered==2); // repository contention does not hold HTTP admission
+        assert((transportOrder==std::vector<int>{2,1}));
+        release.set_value();TestSupport::WaitReady(blocker);blocker.get();
+        TestSupport::WaitUntil([&]{return repoEntered==2&&jobs.ActiveCount()==0;});
+        assert(transport.Acquire([]{return false;},seconds(1)));
+        assert(batch.Take(enabled,tick+seconds(1),false)==Task::ItemStats);
+        submit(3,A::Reason::Background);
+        TestSupport::WaitUntil([&]{return transport.Waiting()==1;});
+        SetEnabled(false);
+        assert(!batch.Take({},tick+seconds(2),false));
+        TestSupport::WaitUntil([&]{return deferred==1&&transport.Waiting()==0;});
+        submit(4,A::Reason::Manual);
+        TestSupport::WaitUntil([&]{return transport.Waiting()==1;});
+        transport.Release();
+        TestSupport::WaitUntil([&]{return repoEntered==3&&jobs.ActiveCount()==0;});
+        assert(entered==3&&launched==4);
+        // Stop while queued and then reopen the same registry.
+        assert(transport.Acquire([]{return false;},seconds(1)));
+        submit(5,A::Reason::Manual);
+        TestSupport::WaitUntil([&]{return transport.Waiting()==1;});
+        jobs.RequestStop();jobs.JoinAll();transport.Release();
+        assert(deferred==2&&transport.Waiting()==0&&entered==3);
+        assert(!batch.Take(enabled,tick+seconds(3),true));
+        assert(jobs.Open());assert(batch.Take(enabled,tick+seconds(4),false)==Task::VaultMetadata);
+        jobs.JoinAll();SetEnabled(false);SetAccountAvailable(false);
+        const auto counted=activity.Read();
+        assert(counted.reasons[0][static_cast<size_t>(A::Reason::Manual)]==2);
+        assert(counted.reasons[0][static_cast<size_t>(A::Reason::Background)]==1);
+        assert(counted.endpoints[static_cast<size_t>(A::Endpoint::Catalog)].started==3);
+        std::cout<<"startup admission injected: healthy_checks="<<checks<<" healthy_workers=0 healthy_http=0"
+            <<" workers="<<launched<<" transport_entries="<<entered<<" deferred="<<deferred
+            <<" repository_commands="<<repoEntered<<" contending_commands=2 manual_wait_us="<<manualWaitUs<<"\n";
+    }
     return 0;
 }

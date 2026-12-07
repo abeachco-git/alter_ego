@@ -787,10 +787,14 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         &&destination.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign destination identity");
     if(timings)timings->Record("source_validation",sourceStarted);
     const auto mergeStarted=ImportTimings::Clock::now();
+    const auto before=timings?destination.Scalar("SELECT total_changes()"):0;
+    const auto inventory=timings?Cache::InventoryPublicGeneration():0;
+    const auto acquisition=timings?Cache::AcquisitionPublicGeneration():0;
     Database::Transaction write(destination);
     ImportReport report;
     auto run=[&](const std::string& key,auto import){
         const auto started=ImportTimings::Clock::now();
+        const auto prior=timings?destination.Scalar("SELECT total_changes()"):0;
         cancel.Checkpoint();
         destination.Exec("SAVEPOINT seed_dataset");
         try{report[key]=import();destination.Exec("RELEASE seed_dataset");}
@@ -798,7 +802,10 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         catch(const std::runtime_error&){cancel.Checkpoint();destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         catch(const Json::exception&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         catch(const std::logic_error&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
-        if(timings)timings->Record("dataset:"+key,started);
+        if(timings){
+            timings->Record("dataset:"+key,started);
+            timings->datasetChanges[key]=destination.Scalar("SELECT total_changes()")-prior;
+        }
     };
     run("item_details",[&]{return ImportItems(source,destination,cancel,refresh);});
     if(!itemsOnly){
@@ -830,7 +837,12 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         &&DigestFile(stagedSource,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Seed changed during import");
     if(!itemsOnly&&!HasQualifiedImport(report))return report;
     destination.Verify();read.Commit();cancel.Checkpoint();write.Commit();
-    if(timings)timings->Record("final_verification_and_commit",verificationStarted);
+    if(timings){
+        timings->Record("final_verification_and_commit",verificationStarted);
+        timings->rowChanges=destination.Scalar("SELECT total_changes()")-before;
+        timings->inventoryInvalidations=Cache::InventoryPublicGeneration()-inventory;
+        timings->acquisitionInvalidations=Cache::AcquisitionPublicGeneration()-acquisition;
+    }
     return report;
 }
 }

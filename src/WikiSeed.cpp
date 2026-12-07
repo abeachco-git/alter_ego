@@ -167,7 +167,9 @@ Coverage Import(Database::Connection& destination,const std::filesystem::path& f
             const auto chosen=OverlayEvents(local.verified||!embedded?local:*embedded,data);
             if(chosen.verified){
                 auto snapshot=chosen;snapshot.attempt=local.attempt;
-                WikiEvents::StoreSnapshot(destination,snapshot,now-300);
+                WikiEvents::ValidateSnapshot(snapshot,now);
+                if(!WikiEvents::SamePersistedSnapshot(local,snapshot))
+                    WikiEvents::StoreSnapshot(destination,snapshot,now-300);
             }
         }
         cancel.Checkpoint();

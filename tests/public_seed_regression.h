@@ -335,7 +335,15 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         auto localMount=AdditionalCatalog::Decode("mount_types",mount.definitions.front());localMount["name"]="Newer local mount";
         {Database::Transaction tx(target);AdditionalCatalog::Store(target,"mount_types",Json::array({localMount.at("id")}),Json::array({localMount}),mount.observed+100000,false);tx.Commit();}
         const auto recipesBefore=AdditionalCatalog::Read(target,"recipes");
-        auto repeat=ImportCompatibleSeed(target,output/"public_anet.db");
+        ImportTimings firstRepeat,secondRepeat;
+        auto repeat=ImportCompatibleSeed(target,output/"public_anet.db",{},&firstRepeat);
+        Check(AdditionalCatalog::Stamp(target,"mount_types")==mount.stamp,"Complete coverage was not retained");
+        const auto before=target.Scalar("SELECT total_changes()");
+        (void)ImportCompatibleSeed(target,output/"public_anet.db",{},&secondRepeat);
+        Check(secondRepeat.datasetChanges.at("mount_types")==0&&secondRepeat.datasetChanges.at("recipes")==0,
+            "Unchanged typed catalog coverage wrote rows");
+        Check(secondRepeat.rowChanges==target.Scalar("SELECT total_changes()")-before,
+            "Import-only change instrumentation does not match SQLite");
         auto after=AdditionalCatalog::Read(target,"mount_types");
         const auto recipesAfter=AdditionalCatalog::Read(target,"recipes");
         Check(recipesBefore.stamp==recipesAfter.stamp&&recipesBefore.observed==recipesAfter.observed&&

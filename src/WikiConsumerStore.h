@@ -26,7 +26,7 @@ inline Age ReadAge(Database::Connection& db,Dataset kind){
     return q.Step()?Age{q.Integer(0),q.Integer(1)}:Age{};
 }
 inline void Mark(Database::Connection& db,Dataset kind,Age age){
-    auto q=db.Prepare("INSERT INTO wiki_consumer_age VALUES(?,?,?) ON CONFLICT(dataset) DO UPDATE SET qualified_at=max(qualified_at,excluded.qualified_at),attempt_at=max(attempt_at,excluded.attempt_at)");
+    auto q=db.Prepare("INSERT INTO wiki_consumer_age VALUES(?,?,?) ON CONFLICT(dataset) DO UPDATE SET qualified_at=max(qualified_at,excluded.qualified_at),attempt_at=max(attempt_at,excluded.attempt_at) WHERE excluded.qualified_at>wiki_consumer_age.qualified_at OR excluded.attempt_at>wiki_consumer_age.attempt_at");
     q.Bind(1,Key(kind));q.Bind(2,age.qualified);q.Bind(3,age.attempt);q.Execute();
 }
 inline auto Identity(const RotationFact& f){return std::tie(f.kind,f.row,f.slot);}
