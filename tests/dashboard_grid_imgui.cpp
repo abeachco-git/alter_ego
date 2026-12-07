@@ -49,7 +49,7 @@ int case_dashboard_grid_imgui(int,char**){
     std::array<bool,11> expanded{};expanded.fill(true);
     for(G::Id id=0;id<11;++id){
         widgets.push_back({id,placements[id],{},false});
-        cards.push_back({id,titles[id],{},0.f,id==0||id==6?130.f:65.f,0});
+        cards.push_back({id,titles[id],{},0.f,id==0||id==6?130.f:65.f,0,{}});
     }
     assert(editor.Reset(12,widgets));
     const ImVec2 outside(-100,-100);

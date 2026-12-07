@@ -36,7 +36,7 @@ struct Grid {
     }
     // Restrictive external heights may clip content, but the shared header
     // can never consume more than half the card. Keep a body to measure.
-    float HeaderStrip(float cardHeight)const{return std::min(strip,std::floor(cardHeight*.5f));}
+    float HeaderStrip(float cardHeight)const{return std::min({strip,std::floor(cardHeight*.5f),std::max(0.f,cardHeight-4.f)});}
     float BodyWidth(int span)const{return std::max(1.f,span*pitchX-gapX);}
     bool SameMetrics(const Grid& b)const {
         return columns==b.columns&&width==b.width&&gapX==b.gapX&&gapY==b.gapY&&
@@ -60,7 +60,7 @@ struct Card {
     // Cheap frame-local lookup of an outer BODY height at an exact outer
     // body width (header excluded). No native rendering/projection here.
     // Estimates are provisional; actual native measurement always wins.
-    std::function<std::optional<float>(float)> estimateAtWidth;
+    std::function<std::optional<float>(float)> estimateAtWidth{};
 };
 struct CardFrame {
     G::Id id=0;
@@ -234,7 +234,7 @@ class Editor {
             if(!placed)continue;
             auto& s=SampleAt(c.id,Key(c.revision),g.BodyWidth(placed->rect.w));
             const float estimate=s.valid?s.height:Estimate(c,s).value_or(c.estimatedHeight);
-            p.contentH=estimate>0.f?g.Height(estimate):std::max(c.policy.contentH,g.Height(4.f));
+            p.contentH=estimate>0.f?g.Height(estimate):c.policy.contentH;
             if(!policy(c.id,p))return false;
         }
         if(trial)core_=std::move(*trial);
