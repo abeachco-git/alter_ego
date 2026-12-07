@@ -63,7 +63,7 @@ int case_dashboard_grid_imgui(int,char**){
     std::array<bool,11> changedDisclosure{};
     std::array<int,11> sortSeen{};
     bool menuSeen=false;int writes=0;float scrollY=0.f,scrollMax=0.f;
-    float fontScale=1.f;float forceScroll=-1.f;float hostHeight=720.f;
+    float fontScale=1.f;float forceScroll=-1.f;float hostHeight=720.f,hostContentHeight=0.f;
     bool loseOwner=false,loseFocus=false;
     double frameUs=0.,adapterUs=0.,bodyUs=0.;
     uint64_t scope=1;
@@ -88,6 +88,7 @@ int case_dashboard_grid_imgui(int,char**){
         ImGui::BeginChild("##statistics_host",ImVec2(0,hostHeight),false);
         if(forceScroll>=0.f){ImGui::SetScrollY(forceScroll);forceScroll=-1.f;}
         scrollY=ImGui::GetScrollY();scrollMax=ImGui::GetScrollMaxY();
+        hostContentHeight=ImGui::GetCurrentWindowRead()->ContentSize.y;
         invokes.fill(0);headerInvokes.fill(0);changedDisclosure.fill(false);bodyUs=adapterUs=0.;
         if(loseOwner){ImGui::ClearActiveID();loseOwner=false;}
         if(!skip){
@@ -544,6 +545,8 @@ int case_dashboard_grid_imgui(int,char**){
         const auto normalFrames=result.cards;
         const auto normalIds=ids,normalHeaders=headerIds;
         const int rows=result.contentRows;
+        const float nativeExtent=hostContentHeight;
+        const float tail=(std::min(G::MaxRows,rows+3)-rows)*result.grid.pitchY;
         const int beforeWrites=writes;
         auto verify=[&](bool editing){
             if(editor.Geometry().Committed()!=geometry)
@@ -561,7 +564,11 @@ int case_dashboard_grid_imgui(int,char**){
             }
         };
         editor.SetEditing(true);frame(outside,false,width);verify(true);settle(width);verify(true);
+        // Native host ContentSize is computed from the prior submitted frame.
+        // Compare only after settling, and exclude precisely the edit tail.
+        assert(std::abs(hostContentHeight-nativeExtent-tail)<1.1f);
         editor.SetEditing(false);frame(outside,false,width);verify(false);settle(width);verify(false);
+        assert(std::abs(hostContentHeight-nativeExtent)<1.1f);
     };
     modeInvariant(1150.f);
     // Mixture of hidden, collapsed, full and restrictive height widgets.
@@ -602,7 +609,7 @@ int case_dashboard_grid_imgui(int,char**){
     int estimates=0;
     cards[0].estimateAtWidth=[&](float width)->std::optional<float>{
         ++estimates;
-        if(width<400.f)return 235.f; // deliberately imperfect estimate
+        if(width<400.f)return 160.f; // deliberately underestimate the native wrapped body
         return std::nullopt;
     };
     assert(editor.Reset(12,widgets));forceScroll=0.f;settle();
@@ -633,17 +640,23 @@ int case_dashboard_grid_imgui(int,char**){
     frame(b2Target,false);
     assert(!editor.Active()&&editor.Settling()&&writes==b2Writes);
     assert(editor.Geometry().Committed()==b2Before&&SamePreferences(b2Prefs,editor.Geometry().PreferredLayouts()));
-    int settlementFrames=0;
+    int settlementFrames=0;bool sawMeasuredCorrection=false;
     while(editor.Settling()){
         assert(++settlementFrames<=8);
         frame(outside,false);
-        if(editor.Settling())assert(writes==b2Writes&&editor.Geometry().Committed()==b2Before&&SamePreferences(b2Prefs,editor.Geometry().PreferredLayouts()));
+        if(editor.Settling()){
+            assert(writes==b2Writes&&editor.Geometry().Committed()==b2Before&&SamePreferences(b2Prefs,editor.Geometry().PreferredLayouts()));
+            if(editor.Geometry().PreviewLayout()&&*editor.Geometry().PreviewLayout()!=estimatedPreview)
+                sawMeasuredCorrection=true;
+        }
     }
+    assert(sawMeasuredCorrection&&settlementFrames>=2);
     if(writes!=b2Writes+1)std::cerr<<"B2 settle frames="<<settlementFrames<<" writes="<<writes-b2Writes<<" cancellation="<<int(result.cancelled)<<"\n";
     assert(writes==b2Writes+1);
     const auto b2Settled=editor.Geometry().Committed();
     const auto narrowed=G::Find(b2Settled,0)->rect;
-    assert(narrowed.w==3&&narrowed.h>initial.h);
+    assert(narrowed.w==3&&narrowed.h>initial.h&&narrowed.h>G::Find(estimatedPreview,0)->rect.h);
+    assert(b2Settled!=estimatedPreview);
     auto b2Oracle=b2BeforeCore;
     assert(b2Oracle.Begin(0,G::Operation::Resize)&&b2Oracle.Preview(wantedNarrow,narrowed.h));
     assert(*b2Oracle.PreviewLayout()==b2Settled&&b2Oracle.Commit());
@@ -688,6 +701,21 @@ int case_dashboard_grid_imgui(int,char**){
     editor.SetEditing(false);settle();
     assert(!editor.Active()&&!editor.Settling()&&!editor.Geometry().Active());
     assert(writes==cancelWrites&&editor.Geometry().Committed()==cancelBase&&SamePreferences(cancelPrefs,editor.Geometry().PreferredLayouts()));
+    // A viewport/metrics change or revision change during pending native
+    // qualification must not adopt the provisional layout either.
+    auto releasePending=[&]{
+        editor.SetEditing(true);settle();
+        auto point=begin(0,G::Operation::Resize);
+        auto target=ImVec2(point.x-2*result.grid.pitchX,point.y);
+        frame(target,true);assert(result.validPreview);
+        frame(target,false);assert(editor.Settling()&&writes==cancelWrites);
+    };
+    releasePending();frame(outside,false,520.f);
+    assert(!editor.Settling()&&!editor.Geometry().Active()&&result.cancelled==D::CancelReason::Metrics&&writes==cancelWrites);
+    settle();assert(editor.Geometry().Committed()==cancelBase&&SamePreferences(cancelPrefs,editor.Geometry().PreferredLayouts()));
+    releasePending();++cards[0].revision;frame(outside,false);
+    assert(!editor.Settling()&&!editor.Geometry().Active()&&result.cancelled==D::CancelReason::Policy&&writes==cancelWrites);
+    settle();assert(editor.Geometry().Committed()==cancelBase&&SamePreferences(cancelPrefs,editor.Geometry().PreferredLayouts()));
     std::cout<<"dashboard_grid_imgui: B2 corrected initial_h="<<initial.h<<" estimated_h="<<G::Find(estimatedPreview,0)->rect.h
              <<" measured_h="<<narrowed.h<<" changed_rects="<<G::Changes(b2Before,b2Settled).size()
              <<" settlement_frames="<<settlementFrames<<" writes_before_measurement=0 widened_h="<<G::Find(widePreview,0)->rect.h<<"\n";
