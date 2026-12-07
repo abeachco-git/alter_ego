@@ -933,7 +933,7 @@ jobs:
         id: disposition
         if: steps.generation.outputs.outcome == 'candidate' || steps.generation.outputs.outcome == 'unchanged' || steps.generation.outputs.outcome == 'unavailable'
         env:
-          AE_WIKI_SNAPSHOT_PHASE: ${{ steps.generation.outputs.outcome == 'candidate' && 'candidate' || 'unchanged' }}
+          AE_WIKI_SNAPSHOT_PHASE: ${{ steps.generation.outputs.outcome }}
         run: |
           python3 tools/wiki_production_cycle.py snapshot-candidate
           echo "phase=$AE_WIKI_SNAPSHOT_PHASE" >> "$GITHUB_OUTPUT"
@@ -974,7 +974,7 @@ jobs:
             See LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights.
         run: bash tools/publish_seed_release.sh wiki-reference-v1 wiki reference
       - name: Report blocked or retained state
-        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'blocked' || steps.disposition.outputs.phase == 'unchanged' || steps.restore.outputs.phase == 'unchanged'
+        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'blocked' || steps.disposition.outputs.phase == 'unchanged' || steps.restore.outputs.phase == 'unchanged' || steps.disposition.outputs.phase == 'unavailable' || steps.restore.outputs.phase == 'unavailable'
         run: echo "::warning::Wiki cycle retained its last verified release; no automatic source retry of terminal or unchanged evidence."
       - uses: actions/upload-artifact@v7.0.2
         if: always() && steps.due.outputs.due == 'true'

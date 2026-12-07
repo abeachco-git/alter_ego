@@ -28,7 +28,7 @@ INTERVAL = 30 * 86400
 MAX_STATE = 768 * 1024 * 1024
 MAX_ARTIFACT = 768 * 1024 * 1024
 MAX_FILES = 3 * 4096 + 128
-PHASES = ('collect', 'blocked', 'collected', 'unchanged', 'candidate')
+PHASES = ('collect', 'blocked', 'collected', 'unavailable', 'unchanged', 'candidate')
 HEADER = json.dumps({'format': 1, 'prior_sha256': hashlib.sha256(b'[]').hexdigest()},
                     sort_keys=True, separators=(',', ':')).encode()
 WIKI = 'wiki-reference-v1'
@@ -230,7 +230,8 @@ def list_cycle_artifacts(generation, published_at):
             for result in results:
                 for artifact in result['artifacts']:
                     name = artifact['name']
-                    if not name.startswith(prefix):
+                    if not name.startswith(prefix) or re.fullmatch(
+                            re.escape(prefix) + r'diagnostics-[1-9][0-9]*-[1-9][0-9]*', name):
                         continue
                     match = re.fullmatch(r'(state|range)-([1-9][0-9]*)-([1-9][0-9]*)-(.+)', name[len(prefix):])
                     require(match and int(match[2]) == run['id'], 'Invalid cycle artifact identity')
@@ -388,7 +389,7 @@ def main():
             if meta:
                 require(meta['observations_sha256'] == digest(collected / 'observations.json'),
                         'Recovered observation stream differs from snapshot')
-                if meta['phase'] in ('collected', 'candidate', 'unchanged'):
+                if meta['phase'] in ('collected', 'candidate', 'unchanged', 'unavailable'):
                     require(phase == 'collected', 'Completed state has an incomplete journal')
                 phase = meta['phase']
         output_values(args.output, phase=phase, generation=generation)
