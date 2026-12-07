@@ -1,19 +1,9 @@
 #pragma once
-#include "WikiEventCache.h"
+#include "WikiStartupReferences.h"
 #include "PublicCatalog.h"
 #include "HttpClient.h"
 #include "WikiAcquisition.h"
 namespace AlterEgo::WikiEvents {
-inline std::atomic<bool> busy{false};
-inline std::mutex statusMutex;
-inline std::string status;
-inline void SetStatus(const std::string& s){std::lock_guard<std::mutex> lock(statusMutex);status=s;}
-inline std::string Status(){std::lock_guard<std::mutex> lock(statusMutex);return status;}
-inline void Load(const std::string& root) {
-    Publish(Embedded());busy=false;SetStatus("");
-    try{Publish(LoadBest(root));}
-    catch(...){SetStatus("SQLite unavailable; using embedded timers");}
-}
 inline EventProjection Fetch(bool& attempted) {
     WikiAcquisition::Budget budget;
     auto request=[&attempted,&budget](const char* url,bool wrapped){
@@ -36,7 +26,7 @@ inline EventProjection Fetch(bool& attempted) {
     }
 }
 inline void Refresh(const std::string& root,bool manual=false) {
-    if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog)||
+    if(!WikiReferenceStartup::RetrievalAllowed(manual)||
        !Due(*Get(),PublicCatalog::Now(),manual))return;
     namespace F=RefreshEngine;
     auto claim=F::ClaimScope({F::ReferenceSource::Wiki,F::ReferenceDataset::EventSchedules,F::ScopeKind::Dataset,{}},manual,
@@ -45,11 +35,11 @@ inline void Refresh(const std::string& root,bool manual=false) {
     SetStatus("Refreshing event timers...");
     Background::Workers().Launch([root,manual,claim]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
-        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))throw Background::Cancelled{};
+        if(!WikiReferenceStartup::RetrievalAllowed(manual))throw Background::Cancelled{};
         const auto attempt=PublicCatalog::Now();
-        WikiAcquisition::LegacyAttempt outcome(claim,[manual]{return PublicCatalog::RetrievalPaused(manual);},[&]{
+        WikiAcquisition::LegacyAttempt outcome(claim,[manual]{return !WikiReferenceStartup::RetrievalAllowed(manual);},[&]{
             Cache::Wiki::WithDb(root,[&](auto& db){
-                if(PublicCatalog::RetrievalPaused(manual))return;
+                if(!WikiReferenceStartup::RetrievalAllowed(manual))return;
                 PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
                 auto existing=*Get();existing.attempt=PublicCatalog::Fresh(db,AttemptDataset);Publish(std::move(existing));
             });
@@ -62,7 +52,7 @@ inline void Refresh(const std::string& root,bool manual=false) {
         const bool complete=next.complete;
         Cache::Wiki::WithDb(root,[&](auto& db){
             Background::Checkpoint();
-            if(PublicCatalog::RetrievalPaused(manual))throw Background::Cancelled{};
+            if(!WikiReferenceStartup::RetrievalAllowed(manual))throw Background::Cancelled{};
             Database::Transaction tx(db);
             Store(db,next);StoreDiscovery(db,projection,observed);PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
             Background::Checkpoint();tx.Commit();

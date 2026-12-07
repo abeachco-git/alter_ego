@@ -6,6 +6,8 @@
 #include "../src/WikiIdentityQualification.h"
 #include "../src/PublicCacheSchema.h"
 #include "../src/WikiConsumerStore.h"
+#include "../src/WikiStartupReferences.h"
+#include "../src/StartupCoordinator.h"
 #include "../src/AcquisitionSources.h"
 #include "../src/ShoppingAcquisitionCore.h"
 #include "../src/WikiReferenceQuery.h"
@@ -1401,6 +1403,64 @@ void ShoppingNoDemandAndBenchmark(){
         <<" projection_vector_bytes="<<bytesNew<<"\n";
 }
 int case_wiki_reference(int,char**){
+    {
+        using namespace AlterEgo;
+        namespace R=WikiReferenceStartup;
+        auto& workers=Background::Workers();
+        assert(workers.Open());
+        TestSupport::ScratchDirectory tmp;
+        const auto root=tmp.dir.u8string();
+        const auto path=Storage::Paths(root).WikiCache();
+        auto& owner=Cache::WikiCacheOwner();
+        assert(owner.Close());
+        assert(owner.Reserve());
+        AutoRefreshPolicy::SetMask(AutoRefreshPolicy::AllMask);
+        AutoRefreshPolicy::SetEnabled(true);AutoRefreshPolicy::SetAccountAvailable(true);
+        auto fallback=[&]{
+            assert(!WikiEvents::Get()->timers.empty());
+            assert(WikiEvents::Get()->embedded);
+            assert(!VaultObjectiveFacts::Get()->empty());
+            assert(WikiRotations::Get()->raid.names==WikiRotations::Embedded().raid.names);
+            assert(!R::RetrievalAllowed(false)&&!R::RetrievalAllowed(true));
+        };
+        // Missing file and reserved owner: fallback may not create the DB.
+        assert(!R::Restore(root,false));fallback();
+        assert(!std::filesystem::exists(path));
+        // Actual registration rejection and independent qualified recovery.
+        assert(!owner.Start({}));assert(!R::Restore(root,false));fallback();
+        assert(owner.Start(path));
+        Cache::Wiki::WithDb(root,[](auto& db){db.RequireIdle();});
+        assert(R::Restore(root,true));assert(R::RetrievalAllowed(true));
+        AutoRefreshPolicy::SetAccountAvailable(false);
+        assert(!R::RetrievalAllowed(false)&&R::RetrievalAllowed(true));
+        AutoRefreshPolicy::SetAccountAvailable(true);
+        assert(owner.Close());
+        // Deliberately incompatible existing file, retained without writes.
+        std::filesystem::remove(path);
+        {DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+         db.Exec("PRAGMA application_id=12345");db.Exec("PRAGMA user_version=99");}
+        assert(owner.Start(path));
+        bool qualified=true;
+        try{Cache::Wiki::WithDb(root,[](auto& db){db.RequireIdle();});}
+        catch(const std::runtime_error&){qualified=false;}
+        assert(!qualified&&!R::Restore(root,qualified));fallback();
+        assert(owner.Close());
+        {DB::Connection db(path.u8string(),DB::Connection::OpenMode::Existing);
+         assert(db.Scalar("PRAGMA application_id")==12345&&db.Scalar("PRAGMA user_version")==99);}
+        std::filesystem::remove(path);
+        assert(owner.Start(path));
+        Cache::Wiki::WithDb(root,[](auto& db){db.RequireIdle();});
+        assert(R::Restore(root,true)&&R::RetrievalAllowed(false));
+        assert(owner.Close());
+        R::Reset();assert(!R::PersistentAvailable());
+        workers.RequestStop();
+        bool cancelled=false;
+        try{R::Restore(root,false);}catch(const Background::Cancelled&){cancelled=true;}
+        assert(cancelled&&!R::PersistentAvailable());
+        workers.JoinAll();
+        AutoRefreshPolicy::SetEnabled(false);AutoRefreshPolicy::SetAccountAvailable(false);
+    }
+
     AcquisitionGraphFixtures();
     ShoppingOfferFixtures();
     ShoppingNoDemandAndBenchmark();

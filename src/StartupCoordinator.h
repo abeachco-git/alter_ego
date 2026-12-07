@@ -12,7 +12,7 @@ enum class ShortcutPhase { Pending, Prepared, Activating, Active, Failed, Cancel
 struct ShortcutPreferences {bool main=true,inventory=true;};
 // Startup admission is distinct from freshness and dataset coverage. Partial
 // means safe to enter with the owning runtime's existing unknown states.
-enum class Domain { Shell, Library, Personal, ArenaNet, Core, Achievements, Wiki, Skinventory, Count };
+enum class Domain { Shell, Library, Personal, ArenaNet, Core, Achievements, Wiki, WikiFallback, Skinventory, Count };
 enum class Readiness { NotStarted, Initializing, Ready, Partial, Unavailable, Cancelled };
 inline bool Usable(Readiness value) noexcept {return value==Readiness::Ready||value==Readiness::Partial;}
 inline bool Pending(Readiness value) noexcept {return value==Readiness::NotStarted||value==Readiness::Initializing;}
@@ -56,6 +56,7 @@ public:
     Coordinator() noexcept {Reset();}
     Readiness State(Domain domain) const noexcept {return domains_[static_cast<size_t>(domain)].load(std::memory_order_acquire);}
     bool Available(Domain domain) const noexcept {return Usable(State(domain));}
+    bool CompletionAvailable() const noexcept {return CoreActive()&&Available(Domain::Achievements)&&Available(Domain::WikiFallback);}
     // Host publishes visible demand only; it never starts or interrupts work.
     // The single preparation writer selects at stage boundaries, preserving
     // the default order when no optional feature is currently demanded.

@@ -2835,6 +2835,7 @@ static void PrepareStartup(){
     g_Startup.Begin(Domain::Core);
     g_Startup.Begin(Domain::ArenaNet);
     g_Startup.Begin(Domain::Wiki);
+    g_Startup.Begin(Domain::WikiFallback);
     bool charactersRestored=false,libraryRestored=false,marketRestored=false;
     const auto maintenanceRoot=AlterEgo::GW2API::GetDataDirectory();
     std::optional<nlohmann::json> startupSettings,startupSession;
@@ -3044,7 +3045,8 @@ static void PrepareStartup(){
         return g_Achievements.GroupsFetched()&&g_Achievements.NameIndexReady().load()?Readiness::Ready:Readiness::Partial;
     });};
     const auto prepareWiki=[&]{optional(Domain::Wiki,AlterEgo::Startup::Step::Wiki,[&]{
-        if(!wikiReserved)return Readiness::Unavailable;
+        bool ownerQualified=false;
+        if(wikiReserved)try{
         bool ownerStarted=false;
         StartupTimed("Wiki seed check/install",[&]{AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded(),wikiAuto);});
         AlterEgo::Background::Checkpoint();
@@ -3054,12 +3056,19 @@ static void PrepareStartup(){
             ownerStarted=AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache());
             if(!ownerStarted)APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");
         });
-        if(!ownerStarted)return Readiness::Unavailable;
-        // Registration alone does not open or validate the SQLite connection.
-        StartupTimed("Wiki owner qualification",[&]{AlterEgo::Cache::Wiki::WithDb(maintenanceRoot,[](auto& db){db.RequireIdle();});});
+        if(ownerStarted){
+            StartupTimed("Wiki owner qualification",[&]{AlterEgo::Cache::Wiki::WithDb(maintenanceRoot,[](auto& db){db.RequireIdle();});});
+            ownerQualified=true;
+        }
+        }catch(const AlterEgo::Background::Cancelled&){throw;}
+        catch(...){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki owner qualification failed; existing fallback retained.");}
         g_Startup.Enter(AlterEgo::Startup::Step::WikiReferences);
-        AlterEgo::WikiEvents::Load(maintenanceRoot);
-        StartupTimed("Wiki consumer projection",[&]{AlterEgo::WikiConsumers::Load(maintenanceRoot);});
+        bool persistent=false;
+        StartupTimed("Wiki consumer projection",[&]{persistent=AlterEgo::WikiReferenceStartup::Restore(maintenanceRoot,ownerQualified);});
+        AlterEgo::Background::Checkpoint();
+        g_Startup.Publish(Domain::WikiFallback,persistent?Readiness::Ready:Readiness::Partial);
+        if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",persistent?"Startup milestone: Wiki references published":"Startup milestone: embedded Wiki fallback published; durable retrieval unavailable");
+        if(!persistent)return Readiness::Unavailable;
         // Artwork has its own publication fence. Its failure cannot retire
         // qualified references or local skin and Commerce projections.
         try{
@@ -3214,6 +3223,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_SettingsRestore=g_SessionRestore=g_TrackerRestore=g_CharSortRestore=AlterEgo::Settings::RestoreState::Unavailable;
     APIDefs=aApi;
     g_Startup.Reset();
+    AlterEgo::WikiReferenceStartup::Reset();
     g_StartupSavedPage=0;g_StartupPageIntent.reset();g_StartupShellPresented=false;
     g_StartupLibraryVisited=false;g_StartupInventoryFocus=false;g_StartupLibraryPreferencesQualified=false;
     g_StartupInitialLibrarySelection.clear();g_StartupLibraryBrowse={};g_StartupLoadouts.reset();
@@ -3414,6 +3424,7 @@ void AddonUnload() {
     g_StartupFeatureIntent.reset();
     g_StartupLoadouts.reset();g_StartupLibraryBrowse={};g_StartupPageIntent.reset();
     g_StartupPersonal.reset();g_StartupCharacterIntent.reset();g_StartupInventoryBrowse={};
+    AlterEgo::WikiReferenceStartup::Reset();
     g_Startup.Reset();
     APIDefs = nullptr;
 }
@@ -5119,8 +5130,7 @@ void AddonRender() {
     const bool achievementsAvailable=g_Startup.Available(AlterEgo::Startup::Domain::Achievements);
     const bool skinventoryAvailable=g_Startup.Available(AlterEgo::Startup::Domain::Skinventory);
     const auto wikiState=g_Startup.State(AlterEgo::Startup::Domain::Wiki);
-    const bool wikiAvailable=AlterEgo::Startup::Usable(wikiState);
-    const bool completionAvailable=achievementsAvailable&&wikiAvailable;
+    const bool completionAvailable=g_Startup.CompletionAvailable();
     const auto globalPhase=g_Startup.Current();
     const bool preparationSettled=globalPhase==AlterEgo::Startup::Phase::Ready||globalPhase==AlterEgo::Startup::Phase::Failed;
     // Track actual rendered page visits even on hidden-window and collapsed
@@ -6282,7 +6292,7 @@ void AddonRender() {
                     vaultDemand.visible=g_WindowVisible;
                     RenderVault();
                     RenderVaultStatusRow();
-                }else RenderStartupDomainStatus(!achievementsAvailable?AlterEgo::Startup::Domain::Achievements:AlterEgo::Startup::Domain::Wiki,!achievementsAvailable?"Completion definitions":"Wiki references");
+                }else RenderStartupDomainStatus(!achievementsAvailable?AlterEgo::Startup::Domain::Achievements:AlterEgo::Startup::Domain::WikiFallback,!achievementsAvailable?"Completion definitions":"Wiki references");
                 ImGui::EndTabItem();
             }
             ImGuiID beforeClears = accountTabBar ? accountTabBar->SelectedTabId : 0;
@@ -6294,7 +6304,7 @@ void AddonRender() {
             if (clearsVisible) {
                 g_MainTab = 6;pageFrame.Observe(6,completionAvailable); // New session ID; do not renumber older tabs.
                 if(completionAvailable){RenderClears();RenderClearsStatusRow();}
-                else RenderStartupDomainStatus(!achievementsAvailable?AlterEgo::Startup::Domain::Achievements:AlterEgo::Startup::Domain::Wiki,!achievementsAvailable?"Completion definitions":"Wiki references");
+                else RenderStartupDomainStatus(!achievementsAvailable?AlterEgo::Startup::Domain::Achievements:AlterEgo::Startup::Domain::WikiFallback,!achievementsAvailable?"Completion definitions":"Wiki references");
                 ImGui::EndTabItem();
             }
         }
@@ -6671,7 +6681,7 @@ void AddonOptions() {
                 g_StorageMaintenancePending=AlterEgo::Storage::ScheduleMaintenance(AlterEgo::GW2API::GetDataDirectory(),operation,error);
                 g_StorageMaintenanceMessage=g_StorageMaintenancePending?
                     "Scheduled. Restart the game to apply.":error;
-            }},g_Startup.State(AlterEgo::Startup::Domain::Skinventory),g_Startup.State(AlterEgo::Startup::Domain::Wiki)
+            }},g_Startup.State(AlterEgo::Startup::Domain::Skinventory),g_Startup.State(AlterEgo::Startup::Domain::Wiki),g_Startup.State(AlterEgo::Startup::Domain::WikiFallback)
     });
 }
 

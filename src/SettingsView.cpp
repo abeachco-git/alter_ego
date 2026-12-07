@@ -474,9 +474,11 @@ void Render(const Context& view) {
     reference("Revenant legends","public_legends",[]{PublicCatalog::RefreshLegends(GW2API::GetDataDirectory(),true);});
     row("Professions",0,GW2API::ProfessionMetadataStatus(),[]{GW2API::RefreshProfessionMetadataAsync();});
     row("Wizard's Vault",publicData->vault,PublicCatalog::VaultStatus(),[]{PublicCatalog::RefreshVault(GW2API::GetDataDirectory(),true);},std::to_string(publicData->objectives.size())+" objectives");
-    if(Startup::Usable(view.wiki)){
+    if(Startup::Usable(view.wikiFallback)){
         const auto wikiTimers=WikiEvents::Get();
-        row("Wiki event timers",wikiTimers->verified,WikiEvents::Status(),[]{WikiEvents::Refresh(GW2API::GetDataDirectory(),true);},std::to_string(wikiTimers->timers.size())+" phases ("+(wikiTimers->embedded?"embedded baseline":"runtime cache")+")");
+        if(Startup::Usable(view.wiki))
+            row("Wiki event timers",wikiTimers->verified,WikiEvents::Status(),[]{WikiEvents::Refresh(GW2API::GetDataDirectory(),true);},std::to_string(wikiTimers->timers.size())+" phases ("+(wikiTimers->embedded?"embedded baseline":"runtime cache")+")");
+        else ImGui::TextWrapped("Wiki event timers: %zu phases (%s). Durable refresh unavailable.",wikiTimers->timers.size(),wikiTimers->embedded?"embedded baseline":"retained cache");
         if(!wikiTimers->complete)ImGui::TextWrapped("Latest observation partial; prior phases retained.");
     }else if(Startup::Pending(view.wiki))RenderSpinner("Initializing: Wiki event timers");
     else ImGui::TextDisabled("Wiki reference initialization unavailable.");

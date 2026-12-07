@@ -45,6 +45,7 @@ struct Context {
     StorageContext storage;
     Startup::Readiness skinCatalogs=Startup::Readiness::Ready;
     Startup::Readiness wiki=Startup::Readiness::Ready;
+    Startup::Readiness wikiFallback=Startup::Readiness::Ready;
 };
 void RenderShortcutControl(const char* label,bool& visible,const char* hint,const std::function<void(bool)>& changed);
 void Render(const Context& view);
