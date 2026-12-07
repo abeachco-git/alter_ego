@@ -1,0 +1,184 @@
+name: Wiki identity correction production promotion
+on:
+  workflow_run:
+    workflows: ["Wiki Reference seed verification"]
+    types: [completed]
+    branches: [experiment/composable-loadouts]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/wiki-identity-promotion.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  promote:
+    # Exact owner-approved retained-data replay only. Never run source acquisition.
+    if: >-
+      github.repository == 'abeachco-git/alter_ego' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.id == 47821718231 &&
+        github.event.workflow_run.head_sha == 'a8f300523dc495e04781bd8990b1ba65f2e84ee5' &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: alter-ego-wiki-reference-generation
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      QUALIFIED_RUN: '47821718231'
+      QUALIFIED_SHA: a8f300523dc495e04781bd8990b1ba65f2e84ee5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require exact successful offline recovery and unchanged legacy seed
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QUALIFIED_RUN")
+          jq -e --arg sha "$QUALIFIED_SHA" '.head_sha == $sha and .head_branch == "experiment/composable-loadouts" and .event == "push" and .run_attempt == 1' <<<"$run"
+          if ! jq -e '.status == "completed" and .conclusion == "success"' <<<"$run" >/dev/null; then
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+            echo 'Exact candidate has not passed; no publication.'
+            exit 0
+          fi
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s 'add')
+          if jq -e 'any(.[]; .tag_name == "wiki-reference-v2" and .draft == false and (.body | contains("Verified publication UTC epoch:")))' <<<"$releases" >/dev/null; then
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+            echo 'Reader contract 2 is already published.'
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/wiki-reference-v1" | jq -e '
+            .draft == false and (.body | contains("Seed generation: 47727452908-1.")) and
+            any(.assets[]; .name == "wiki-reference.zip" and .digest == "sha256:a69b3e77a9ccc565cf8055019900afa976adfbfbef128085705f68489d7ac46f")'
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Build and test native production verifier
+        if: steps.gate.outputs.ready == 'true'
+        run: |
+          python3 tools/test_seed_publication.py
+          cmake -S tests -B build/wiki-promotion -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-promotion -j 2
+          ctest --test-dir build/wiki-promotion --output-on-failure
+      - name: Retrieve exact qualified evidence and verify both catalogues
+        if: steps.gate.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p build/identity-promotion packages verified-manifests/reference
+          artifact=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$QUALIFIED_RUN/artifacts?per_page=100" | jq -s -ec '[.[].artifacts[] | select(.name == "Wiki-Identity-offline-evidence" and .expired == false)] | if length == 1 then .[0] else error("Missing or ambiguous exact artifact") end')
+          id=$(jq -er '.id' <<<"$artifact")
+          digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$")) | sub("^sha256:";"")' <<<"$artifact")
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 --max-filesize 134217728 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o build/identity-promotion/evidence.zip
+          echo "$digest  build/identity-promotion/evidence.zip" | sha256sum -c -
+          test "$(unzip -p build/identity-promotion/evidence.zip commit.txt)" = "$QUALIFIED_SHA"
+          for profile in standard full; do
+            target="build/identity-promotion/$profile"
+            mkdir -p "$target/db"
+            for member in wiki-reference.zip wiki-reference.zip.sha256 manifest.json corrected-startup.log baseline-startup.log; do
+              unzip -p build/identity-promotion/evidence.zip "$profile/$member" > "$target/$member"
+            done
+            (cd "$target" && sha256sum -c wiki-reference.zip.sha256)
+            python3 tools/seed_archive.py verify "$target/wiki-reference.zip" --database-name public_wiki.db
+            unzip -q "$target/wiki-reference.zip" -d "$target/db"
+            build/wiki-promotion/ae_wiki_seed --verify "$target/db/public_wiki.db" "$target/manifest.json"
+            grep -F 'Production startup, Shopping and newer-local preservation passed' "$target/corrected-startup.log"
+            grep -F 'Shopping modeled Wiki admissions 0' "$target/corrected-startup.log"
+            grep -F 'Axe 4445 Vendor / exchange: Dungeon Armor and Weapons/The Ruined City of Arah' "$target/corrected-startup.log"
+            grep -F 'Axe 4445 From container: Arah Weapons Box' "$target/corrected-startup.log"
+          done
+          python3 - <<'PY'
+          import sqlite3
+          from pathlib import Path
+          root = Path('build/identity-promotion')
+          for profile in ('standard','full'):
+              db = sqlite3.connect(f'file:{root/profile/"db/public_wiki.db"}?mode=ro', uri=True)
+              axe = "Axe of the Dragon's Deep"
+              rows = db.execute("""SELECT r.id FROM wiki_relationship r
+                  JOIN wiki_relationship_cost c ON c.relationship=r.id
+                  JOIN wiki_relationship_fact f ON f.relationship=r.id AND f.field=6
+                  WHERE r.kind=0 AND r.subject_page=? AND r.object_page=?
+                  AND r.object_id IS NULL AND c.reference='Tale of Dungeon Delving'
+                  AND c.amount=300 AND c.mapped_type=3 AND c.mapped_id=69
+                  AND f.value='Complete The Ruined City of Arah (explorable) 5 times'
+                  AND EXISTS(SELECT 1 FROM wiki_relationship_fact x WHERE x.relationship=r.id AND x.field=2 AND x.value='Current')
+                  AND NOT EXISTS(SELECT 1 FROM wiki_relationship_fact x WHERE x.relationship=r.id AND x.field IN (1,2) AND x.value='Historical')""",
+                  ('Dungeon Armor and Weapons/The Ruined City of Arah',axe)).fetchall()
+              if not rows: raise RuntimeError(f'{profile}: missing Arah cost/requirement evidence or invented variant')
+              if not db.execute('SELECT 1 FROM wiki_relationship WHERE kind=1 AND subject_page=? AND object_page=?',('Arah Weapons Box',axe)).fetchone():
+                  raise RuntimeError(f'{profile}: missing box route')
+              if not db.execute('SELECT 1 FROM wiki_relationship WHERE kind=4 AND subject_page=? AND object_type=1 AND object_id=4445', (axe,)).fetchone():
+                  raise RuntimeError(f'{profile}: missing explicit skin identity')
+              print(profile, 'Arah acceptance rows', rows, 'coverage', db.execute('SELECT kind,count(*),sum(object_id IS NOT NULL) FROM wiki_relationship GROUP BY kind').fetchall())
+              db.close()
+          PY
+          cp build/identity-promotion/standard/wiki-reference.zip packages/
+          cp build/identity-promotion/standard/manifest.json verified-manifests/reference/manifest.json
+      - name: Publish corrected seed using the established release transaction
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          AE_INITIAL_PUBLICATION: 'true'
+          AE_RELEASE_CANDIDATE: 'true'
+          AE_BASELINE_GENERATION: ''
+          AE_SEED_VERIFIER: build/wiki-promotion/ae_wiki_seed
+          AE_SEED_DOWNLOAD_VERIFIER: tools/seed_publication_verify.py
+          AE_RELEASE_NOTES: >-
+            Corrected Guild Wars 2 Wiki Reference seed, Storage Rev 1,
+            reader contract 2. Retained acquisition identities, wallet aliases and
+            structured dungeon requirements. No player data or new source acquisition.
+            Legacy reader contract 1 remains at wiki-reference-v1. Partial qualified
+            evidence, not personal eligibility or authoritative absence.
+            See LICENSE and THIRD_PARTY_NOTICES.txt.
+        run: bash tools/publish_seed_release.sh wiki-reference-v2 wiki reference
+      - name: Save publication verification
+        if: always() && steps.gate.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Identity-production-import
+          path: production-import-reports/
+          retention-days: 90
+          if-no-files-found: warn
+      - name: Record successful publication
+        id: result
+        if: steps.gate.outputs.ready == 'true'
+        run: echo 'published=true' >> "$GITHUB_OUTPUT"
+    outputs:
+      published: ${{ steps.result.outputs.published }}
+  verify:
+    needs: promote
+    if: needs.promote.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Independently retrieve and import exact client-facing seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/identity-served
+          generation="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/wiki-reference-v2" > build/identity-served/release.json
+          jq -e --arg mark "Seed generation: $generation." '.draft == false and (.body | contains($mark))' build/identity-served/release.json
+          for name in wiki-reference.zip "wiki-reference.manifest-$generation.json" "wiki-reference.archive-sha256-$generation.txt"; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 --max-filesize 67108864 --retry 2 "https://github.com/$GITHUB_REPOSITORY/releases/download/wiki-reference-v2/$name" -o "build/identity-served/$name"
+          done
+          (cd build/identity-served && sha256sum -c "wiki-reference.archive-sha256-$generation.txt")
+          cmake -S tests -B build/wiki-verify -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-verify -j 2
+          python3 tools/seed_publication_verify.py download build/wiki-verify/ae_wiki_seed build/identity-served/wiki-reference.zip "build/identity-served/wiki-reference.manifest-$generation.json" reference build/identity-served/import
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Identity-public-download
+          path: build/identity-served/
+          retention-days: 90
+          if-no-files-found: error

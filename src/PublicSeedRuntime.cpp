@@ -37,11 +37,12 @@ bool Pending(const fs::path& root){
 }
 std::string DownloadUrl(bool full,bool wiki){
     const std::string prefix="https://github.com/abeachco-git/alter_ego/releases/download/";
-    if(wiki)return prefix+"wiki-reference-v1/wiki-reference.zip";
+    if(wiki)return prefix+"wiki-reference-v2/wiki-reference.zip";
     return prefix+"public-seed-v1/public-seed-"+(full?"full":"standard")+".zip";
 }
 bool AssetUrl(const std::string& url){
-    if(url==DownloadUrl(false,false)||url==DownloadUrl(true,false)||url==DownloadUrl(false,true))return true;
+    if(url==DownloadUrl(false,false)||url==DownloadUrl(true,false)||url==DownloadUrl(false,true)||
+        url=="https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v1/wiki-reference.zip")return true;
     if(url.size()>16384)return false;
     for(unsigned char c:url)if(c<=32||c==127||c=='\\')return false;
     return url.rfind("https://release-assets.githubusercontent.com/",0)==0||
@@ -67,6 +68,11 @@ void GetArchive(bool full,bool wiki,const fs::path& path,const SeedCancellation&
             INTERNET_FLAG_NO_AUTO_REDIRECT|INTERNET_FLAG_NO_COOKIES|INTERNET_FLAG_NO_AUTH,0));
         RequireSeed(bool(request),"Cannot connect to seed download");ready();
         const int code=Code(request);
+        // Fall back only when the new release does not exist, never after invalid v2 bytes.
+        if(wiki&&hop==0&&code==404){
+            url="https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v1/wiki-reference.zip";
+            continue;
+        }
         if(code==301||code==302||code==303||code==307||code==308){
             char location[16385]{};DWORD n=sizeof(location);
             RequireSeed(HttpQueryInfoA(request,HTTP_QUERY_LOCATION,location,&n,nullptr)&&n&&n<sizeof(location),

@@ -349,29 +349,31 @@ verify_download() {
     cmp "$2" "uploaded/$1"
 }
 '''
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'packages').mkdir()
-            (root / 'packages/wiki-reference.zip').write_bytes(b'fixture')
-            (root / 'verified-manifests/reference').mkdir(parents=True)
-            (root / 'verified-manifests/reference/manifest.json').write_text('{}')
-            def invoke():
-                return subprocess.run(['bash', '-s', '--', str(root)],
-                    input=fake + function + '\ninitial_publish\n', text=True, capture_output=True, timeout=10)
-            (root / 'fail-download').touch()
-            failed = invoke()
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertFalse((root / 'body.txt').exists())
-            (root / 'fail-download').unlink()
-            digest = hashlib.sha256(b'fixture').hexdigest()
-            (root / 'body.txt').write_text(f'Uncommitted initial Wiki seed: {digest}.')
-            result = invoke()
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            body = (root / 'body.txt').read_text()
-            self.assertIn('Seed generation: 123-1.', body)
-            self.assertIn('Verified publication UTC epoch:', body)
-            self.assertNotEqual(invoke().returncode, 0)
-            self.assertEqual((root / 'body.txt').read_text(), body)
+        for tag in ('wiki-reference-v1', 'wiki-reference-v2'):
+            with self.subTest(tag=tag):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    (root / 'packages').mkdir()
+                    (root / 'packages/wiki-reference.zip').write_bytes(b'fixture')
+                    (root / 'verified-manifests/reference').mkdir(parents=True)
+                    (root / 'verified-manifests/reference/manifest.json').write_text('{}')
+                    def invoke():
+                        return subprocess.run(['bash', '-s', '--', str(root)],
+                            input=fake.replace('wiki-reference-v1', tag) + function + '\ninitial_publish\n', text=True, capture_output=True, timeout=10)
+                    (root / 'fail-download').touch()
+                    failed = invoke()
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertFalse((root / 'body.txt').exists())
+                    (root / 'fail-download').unlink()
+                    digest = hashlib.sha256(b'fixture').hexdigest()
+                    (root / 'body.txt').write_text(f'Uncommitted initial Wiki seed: {digest}.')
+                    result = invoke()
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    body = (root / 'body.txt').read_text()
+                    self.assertIn('Seed generation: 123-1.', body)
+                    self.assertIn('Verified publication UTC epoch:', body)
+                    self.assertNotEqual(invoke().returncode, 0)
+                    self.assertEqual((root / 'body.txt').read_text(), body)
 
 if __name__ == '__main__':
     unittest.main()
