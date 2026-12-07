@@ -229,7 +229,7 @@ Alter Ego uses independent public reference caches. Standard (default) and Full 
 | ArenaNet Full | [Full ZIP](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) |
 | Wiki Reference (shared) | [Wiki ZIP](https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v1/wiki-reference.zip) |
 
-ArenaNet has a weekly release cadence. Wiki bulk generation has an independent 30-day interval from verified publication. Both recurring production schedules are maintainer-authorized. Runtime refreshes retain original observation ages and qualified local evidence. Wiki coverage is partial, not proof that an acquisition route does not exist.
+ArenaNet has a weekly release cadence. Wiki bulk generation has an independent 30-day interval from verified publication or the last unchanged/unavailable collection disposition. Both recurring production schedules are maintainer-authorized. Runtime refreshes retain original observation ages and qualified local evidence. Wiki coverage is partial, not proof that an acquisition route does not exist.
 
 <details>
 <summary>Advanced seed options and offline installation</summary>
