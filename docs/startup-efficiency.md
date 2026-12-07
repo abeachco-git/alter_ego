@@ -104,3 +104,10 @@ Healthy Standard/Full native projections are accepted at #1409 and index constru
 - [x] Reconcile roadmap, development status and technical handoff.
 - [x] Exact-commit CI, independent matching DLL verification, notices and checksum.
 - [ ] Final lead acceptance (separate decision).
+
+
+## Package B — early shortcut checkpoint (engineering candidate)
+
+This first independently scoped increment changes only the bootstrap shortcut boundary. Storage maintenance and durable settings owner registration precede a qualified typed settings read. The coordinator publishes the two visibility flags independently of the global phase. The existing host registration helpers apply the snapshot once, including during blocked seed initialization, with idempotent Inventory registration and unchanged keybind intent. No user action may consume domain state based on this snapshot. An unavailable settings read is retried at the original boundary; unknown visibility is not exposed and ordinary settings saves remain fenced until qualified restoration. The original full readiness event contract, domain and refresh gates, seed order and joined-worker shutdown are retained. Both Quick Access preference application and final readiness log elapsed time from the addon-load origin. No timing target has yet been measured in Nexus.
+
+Remaining Package B scope: independently qualify/publish account, Library, Inventory and optional domains; audit the actual render and event call graph (the main render currently touches achievements, owned skins, artwork, Wiki demand, account normalization, completion and refresh together); safe destination navigation and demand priority, failure isolation, partial availability, options, identity fencing, startup/unload and full production fixture benchmarks. This checkpoint is not Package B completion. Keep Package B open on the roadmap and do not transfer these outstanding requirements to C.

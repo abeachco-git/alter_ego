@@ -108,8 +108,11 @@ int case_background_workers(int, char**) {
     assert(group.Open());
     std::promise<void> startupEntered,startupRelease;
     auto releaseStartup=startupRelease.get_future();
-    int restored=0,activated=0;
+    int restored=0,activated=0,shortcutActivations=0;
+    assert(!startup.ActivateShortcuts(group,[&](auto){++shortcutActivations;}));
     assert(startup.Start(group,[&]{
+        assert(startup.PublishShortcuts({false,true}));
+        assert(!startup.PublishShortcuts({true,false}));
         startup.Enter(Startup::Step::ArenaNet);
         startupEntered.set_value();
         TestSupport::WaitReady(releaseStartup);
@@ -118,7 +121,14 @@ int case_background_workers(int, char**) {
     }));
     TestSupport::WaitReady(startupEntered.get_future());
     assert(startup.CurrentStep()==Startup::Step::ArenaNet&&!startup.Ready());
-    for(int i=0;i<1000;++i)assert(!startup.Activate(group,[&]{++activated;}));
+    assert(startup.Shortcuts()==Startup::ShortcutPhase::Prepared);
+    assert(startup.ActivateShortcuts(group,[&](auto prefs){assert(!prefs.main&&prefs.inventory);++shortcutActivations;}));
+    assert(startup.Shortcuts()==Startup::ShortcutPhase::Active&&!startup.Ready());
+    for(int i=0;i<1000;++i){
+        assert(!startup.ActivateShortcuts(group,[&](auto){++shortcutActivations;}));
+        assert(!startup.Activate(group,[&]{++activated;}));
+    }
+    assert(shortcutActivations==1);
     assert(!activated);
     startupRelease.set_value();
     TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Prepared;});
@@ -127,12 +137,14 @@ int case_background_workers(int, char**) {
     assert(startup.Ready()&&activated==1);
     assert(!startup.Activate(group,[&]{++activated;}));
     group.JoinAll();startup.Reset();
+    assert(startup.Shortcuts()==Startup::ShortcutPhase::Pending);
 
     // Cancellation before data publication prevents host activation and
     // does not require a running render callback to finish worker shutdown.
     assert(group.Open());
     std::promise<void> startupWaiting;
     assert(startup.Start(group,[&]{
+        assert(startup.PublishShortcuts({true,false}));
         startup.Enter(Startup::Step::Wiki);
         startupWaiting.set_value();
         if(!group.WaitFor(std::chrono::seconds(30)))group.Checkpoint();
@@ -140,12 +152,14 @@ int case_background_workers(int, char**) {
     TestSupport::WaitReady(startupWaiting.get_future());
     group.RequestStop();group.JoinAll();
     assert(startup.Current()==Startup::Phase::Cancelled&&!startup.Ready());
+    assert(!startup.ActivateShortcuts(group,[&](auto){++shortcutActivations;}));
     assert(!startup.Activate(group,[&]{++activated;}));
     startup.Reset();
     assert(group.Open());
     assert(startup.Start(group,[]{throw std::runtime_error("startup failure");}));
     TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Failed;});
     assert(!startup.Activate(group,[&]{++activated;}));
+    assert(!startup.ActivateShortcuts(group,[&](auto){++shortcutActivations;}));
     group.JoinAll();startup.Reset();
     assert(group.Open());
     assert(startup.Start(group,[]{}));
@@ -154,11 +168,13 @@ int case_background_workers(int, char**) {
     assert(!startup.Activate(group,[&]{++activated;})&&!startup.Ready());
     startup.Reset();
     assert(group.Open());
-    assert(startup.Start(group,[]{}));
+    assert(startup.Start(group,[&]{assert(startup.PublishShortcuts({false,false}));}));
     TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Prepared;});
+    assert(startup.ActivateShortcuts(group,[&](auto prefs){assert(!prefs.main&&!prefs.inventory);++shortcutActivations;}));
     assert(startup.Activate(group,[&]{++activated;}));
-    assert(startup.Ready()&&activated==2);
+    assert(startup.Ready()&&activated==2&&shortcutActivations==2);
     group.JoinAll();startup.Reset();
+    assert(startup.Shortcuts()==Startup::ShortcutPhase::Pending);
 
     // The same idle wait contract serves IconManager and WikiImage.
     // A real queue notification admits work; shutdown wakes an empty queue.

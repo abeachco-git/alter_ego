@@ -451,6 +451,8 @@ AddonDefinition_t AddonDef{};
 AddonAPI_t* APIDefs = nullptr;
 bool g_WindowVisible = false;
 static AlterEgo::Startup::Coordinator g_Startup;
+static std::chrono::steady_clock::time_point g_StartupOrigin;
+static bool g_StartupSettingsQualified=false; // published by global readiness
 static std::string g_StartupLibraryAlert;
 static bool g_StartupInventoryPresented=false; // host/render owner only
 
@@ -489,10 +491,12 @@ static void UpdateMainShortcut(bool visible,bool alert){
         "KB_ALTER_EGO_TOGGLE",alert?"Alter Ego: Loadout differences (last verified)":"Alter Ego");
     g_MainShortcutState=next;
 }
+static bool g_InventoryShortcutVisible=false; // host owner, reset after callback drain
 static void UpdateInventoryShortcut(bool visible){
-    if(!APIDefs||AlterEgo::Background::Workers().Stopping())return;
+    if(!APIDefs||AlterEgo::Background::Workers().Stopping()||visible==g_InventoryShortcutVisible)return;
     if(visible)APIDefs->QuickAccess_Add(QA_INVENTORY_ID, TEX_INVENTORY_ICON, TEX_INVENTORY_HOVER, "KB_ALTER_EGO_INVENTORY", "Alter Ego: Inventory search");
     else APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);
+    g_InventoryShortcutVisible=visible;
 }
 static bool g_ShowInventoryQAIcon = true;
 static std::atomic<bool> g_InventoryShortcutRequested{false};
@@ -1032,6 +1036,9 @@ void CopyToClipboard(const std::string& text) {
 
 // Settings persistence
 bool SaveSettings() {
+    // A failed startup restoration must not turn default UI fields into a
+    // replacement for the previously committed settings document.
+    if(!g_StartupSettingsQualified)return false;
     const std::string path = "settings.json";
     nlohmann::json j;
     j["window_transparency"] = AlterEgo::UI::WindowTransparencyPercent;
@@ -1083,11 +1090,17 @@ bool SaveSettings() {
     return SavePreferenceFile(path,j);
 }
 
-static void LoadSettings() {
-    const std::string path = "settings.json";
-    nlohmann::json j;
-    try { auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);if(!doc)return;j=std::move(*doc); }
-    catch (...) { return; }
+static AlterEgo::Startup::ShortcutPreferences ReadShortcutPreferences(const nlohmann::json* doc,AlterEgo::Startup::ShortcutPreferences preferences={}){
+    if(doc){
+        if(doc->contains("show_qa_icon")&&doc->at("show_qa_icon").is_boolean())preferences.main=doc->at("show_qa_icon").get<bool>();
+        if(doc->contains("show_inventory_qa_icon")&&doc->at("show_inventory_qa_icon").is_boolean())preferences.inventory=doc->at("show_inventory_qa_icon").get<bool>();
+    }
+    return preferences;
+}
+static void ApplyShortcutPreferences(AlterEgo::Startup::ShortcutPreferences preferences){
+    g_ShowQAIcon=preferences.main;g_ShowInventoryQAIcon=preferences.inventory;
+}
+static void ApplySettings(const nlohmann::json& j) {
     auto getBool = [&](const char* k, bool& dst) {
         if (j.contains(k) && j[k].is_boolean()) dst = j[k].get<bool>();
     };
@@ -1100,9 +1113,8 @@ static void LoadSettings() {
     AlterEgo::UI::WindowTransparencyPercent=0;
     if(j.contains("window_transparency")&&j["window_transparency"].is_number())
         AlterEgo::UI::WindowTransparencyPercent=AlterEgo::UI::ClampWindowTransparency(j["window_transparency"].get<double>());
-    getBool("show_qa_icon", g_ShowQAIcon);
+    ApplyShortcutPreferences(ReadShortcutPreferences(&j,{g_ShowQAIcon,g_ShowInventoryQAIcon}));
     getBool("loadout_alert_enabled", g_LoadoutAlertEnabled);
-    getBool("show_inventory_qa_icon", g_ShowInventoryQAIcon);
     getBool("compact_char_list", g_CompactCharList);
     if(j.contains("fast_load_mode")&&j["fast_load_mode"].is_string())
         g_FastLoadMode=AlterEgo::FastLoadUI::ParseMode(j["fast_load_mode"].get<std::string>());
@@ -1178,6 +1190,13 @@ static void LoadSettings() {
             if(std::isfinite(size))g_FontConfig.px=static_cast<float>(std::max(10.0,std::min(32.0,size)));
         }
     }
+}
+static void LoadSettings(){
+    std::optional<nlohmann::json> doc;
+    try{doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),"settings.json");}
+    catch(...){return;}
+    if(doc)ApplySettings(*doc);
+    g_StartupSettingsQualified=true;
 }
 
 // Portable restores are staged separately from ordinary settings saves. The
@@ -2770,6 +2789,17 @@ static void StartupStep(AlterEgo::Startup::Step step,Work work){
 }
 static void PrepareStartup(){
     const auto maintenanceRoot=AlterEgo::GW2API::GetDataDirectory();
+    std::optional<nlohmann::json> startupSettings;
+    bool settingsRead=false;
+    AlterEgo::Startup::ShortcutPreferences startupShortcuts;
+    // No host/UI fields are written here. The same qualified document is
+    // applied to the remaining preferences at their original safe boundary.
+    const auto readStartupSettings=[&]{
+        try{startupSettings=AlterEgo::Settings::Load(maintenanceRoot,"settings.json");settingsRead=true;}
+        catch(...){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Startup shortcut preferences unavailable; deferring shortcut registration.");return;}
+        startupShortcuts=ReadShortcutPreferences(startupSettings?&*startupSettings:nullptr);
+        g_Startup.PublishShortcuts(startupShortcuts);
+    };
     StartupStep(AlterEgo::Startup::Step::Storage,[&]{
         g_StorageMaintenanceResult=AlterEgo::Storage::RunStartupMaintenance(maintenanceRoot);
         g_StorageMaintenancePending=AlterEgo::Storage::MaintenancePending(maintenanceRoot);
@@ -2781,6 +2811,7 @@ static void PrepareStartup(){
         StartupTimed("Account registry worker registration request",[&]{if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");});
     });
+    StartupStep(AlterEgo::Startup::Step::ShortcutPreferences,readStartupSettings);
     StartupStep(AlterEgo::Startup::Step::Artwork,[&]{
         // Migrate local artwork observations before seed adoption can replace public data.
         if(!AlterEgo::ArtworkIndex::Start(std::filesystem::u8path(maintenanceRoot)))
@@ -2843,8 +2874,18 @@ static void PrepareStartup(){
         RebuildCharDisplayOrder();
     });
     StartupStep(AlterEgo::Startup::Step::Preferences,[&]{
-        // Load settings, session, and cached data
-        LoadSettings();
+        // Retry an unavailable settings read without guessing shortcut visibility.
+        if(!settingsRead)readStartupSettings();
+        if(settingsRead){
+            if(startupSettings)ApplySettings(*startupSettings);
+            ApplyShortcutPreferences(startupShortcuts);
+            startupSettings.reset();
+            g_StartupSettingsQualified=true;
+        }else{
+            // Unknown visibility is not permission to expose a shortcut.
+            // SaveSettings remains fenced until a qualified restore succeeds.
+            ApplyShortcutPreferences({false,false});
+        }
         ImportPortableRegistryPreferences();
         AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
         LoadSession();
@@ -2883,14 +2924,26 @@ static void PrepareStartup(){
     });
     g_PublicAutoActive=false;
 }
+static void ActivateStartupShortcuts(){
+    using namespace AlterEgo;
+    if(g_Startup.ActivateShortcuts(Background::Workers(),[](Startup::ShortcutPreferences preferences){
+        UpdateMainShortcut(preferences.main,false);
+        UpdateInventoryShortcut(preferences.inventory);
+    })){
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
+        const auto message=std::string("Startup milestone: Quick Access preferences applied (")+std::to_string(elapsed)+" ms since addon load)";
+        if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+    }
+}
 static bool StartupUiReady(){
     using namespace AlterEgo;
+    ActivateStartupShortcuts();
     if(g_Startup.Activate(Background::Workers(),[]{
-        // The worker restored shortcut preferences; host callbacks stay here.
+        // Catch a preference publication racing the previous host check.
+        // Early activation is idempotent; global readiness remains separate.
         const auto began=std::chrono::steady_clock::now();
+        ActivateStartupShortcuts();
         if(!g_StartupLibraryAlert.empty())APIDefs->GUI_SendAlert(g_StartupLibraryAlert.c_str());
-        UpdateMainShortcut(g_ShowQAIcon,false);
-        if(g_ShowInventoryQAIcon)UpdateInventoryShortcut(true);
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now()-began).count();
         const auto message=std::string("Startup host activation: ")+std::to_string(elapsed)+" ms";
@@ -2899,7 +2952,9 @@ static bool StartupUiReady(){
         // Publish readiness before announcing it to synchronous event receivers.
         APIDefs->Events_Raise(EV_ALTER_EGO_READY,nullptr);
         APIDefs->Events_Raise(EV_PIE_UI_PING,nullptr);
-        APIDefs->Log(LOGL_INFO,"AlterEgo","Addon initialization complete");
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
+        const auto message=std::string("Addon initialization complete (")+std::to_string(elapsed)+" ms since addon load)";
+        APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
     }
     return g_Startup.Ready()&&!Background::Workers().Stopping();
 }
@@ -2920,6 +2975,8 @@ static void RenderStartupStatus(){
 }
 void AddonLoad(AddonAPI_t* aApi) {
     const auto began=std::chrono::steady_clock::now();
+    g_StartupOrigin=began;
+    g_StartupSettingsQualified=false;
     APIDefs=aApi;
     g_Startup.Reset();
     g_StartupInventoryPresented=false;
@@ -3036,6 +3093,7 @@ void AddonUnload() {
     APIDefs->QuickAccess_Remove(QA_ID);
     APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);
     g_MainShortcutState=MainShortcutState::Hidden;
+    g_InventoryShortcutVisible=false;
     APIDefs->InputBinds_Deregister("KB_ALTER_EGO_TOGGLE");
     APIDefs->InputBinds_Deregister("KB_ALTER_EGO_TRACKER");
     APIDefs->InputBinds_Deregister("KB_ALTER_EGO_INVENTORY");
@@ -6158,6 +6216,7 @@ void AddonOptions() {
         if(!AlterEgo::Background::Workers().Stopping())RenderStartupStatus();
         return;
     }
+    if(!g_StartupSettingsQualified)ImGui::TextWrapped("Saved preferences could not be restored. Preference changes will not be saved until settings are restored.");
     AlterEgo::SettingsView::Render({
         g_AutoRefreshEnabled, g_AutoRefreshOnSpecialization, g_WarnStaleSpecialization,
         g_FastLoadMode, g_ShowQAIcon, g_LoadoutAlertEnabled, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_CompactCharList,
