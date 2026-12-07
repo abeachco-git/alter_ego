@@ -54,8 +54,9 @@ int case_dashboard_grid_imgui(int,char**){
     assert(editor.Reset(12,widgets));
     const ImVec2 outside(-100,-100);
     D::Result result;
-    std::array<int,11> invokes{};
-    std::array<ImGuiID,11> ids{};
+    std::array<int,11> invokes{},headerInvokes{};
+    std::array<ImGuiID,11> ids{},headerIds{};
+    std::array<float,11> tableScrollMax{};
     std::array<ImRect,11> toggles{},headers{},tableHeaders{},titleHits{};
     std::array<int,11> extraRows{};
     bool widthProbe=false;
@@ -87,15 +88,15 @@ int case_dashboard_grid_imgui(int,char**){
         ImGui::BeginChild("##statistics_host",ImVec2(0,720),false);
         if(forceScroll>=0.f){ImGui::SetScrollY(forceScroll);forceScroll=-1.f;}
         scrollY=ImGui::GetScrollY();scrollMax=ImGui::GetScrollMaxY();
-        invokes.fill(0);changedDisclosure.fill(false);bodyUs=adapterUs=0.;
+        invokes.fill(0);headerInvokes.fill(0);changedDisclosure.fill(false);bodyUs=adapterUs=0.;
         if(loseOwner){ImGui::ClearActiveID();loseOwner=false;}
         if(!skip){
             const auto adapterStart=Clock::now();
-            result=editor.Frame("##grid",scope,cards,{},[&](G::Id id){
+            result=editor.Frame("##grid",scope,cards,{},[&](G::Id id,float height){
                 BodyTimer timer{bodyUs};
-                ++invokes[id];assert(invokes[id]==1);
-                ids[id]=ImGui::GetID("##metrics");
-                if(UI::DisclosureToggle("##disclosure",expanded[id],titles[id],ImGui::GetFrameHeight())){
+                ++headerInvokes[id];assert(headerInvokes[id]==1);
+                headerIds[id]=ImGui::GetID("##disclosure");
+                if(UI::DisclosureToggle("##disclosure",expanded[id],titles[id],height)){
                     expanded[id]=!expanded[id];changedDisclosure[id]=true;
                 }
                 toggles[id]=ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
@@ -105,8 +106,12 @@ int case_dashboard_grid_imgui(int,char**){
                     if(id==0)menuSeen=true;
                     ImGui::MenuItem("Copy name");ImGui::EndPopup();
                 }
+            },[&](G::Id id){
+                BodyTimer timer{bodyUs};
+                ++invokes[id];assert(invokes[id]==1);
+                ids[id]=ImGui::GetID("##metrics");
                 if(!expanded[id])return;
-                if(widthProbe&&id==0){
+                if(widthProbe&&(id==0||id==1)){
                     ImGui::TextWrapped("Account profile information with several long wrapped fields: "
                         "character roster, account progression, unlocked equipment, historical achievements, "
                         "shared inventory and legendary armory, current account and selected character. "
@@ -115,6 +120,7 @@ int case_dashboard_grid_imgui(int,char**){
                 if(id==0||id==6){
                     if(ImGui::BeginTable("##metrics",4,ImGuiTableFlags_Sortable|ImGuiTableFlags_ScrollX|
                         ImGuiTableFlags_NoSavedSettings,ImVec2(0,90),500.f)){
+                        tableScrollMax[id]=GImGui->CurrentTable->InnerWindow->ScrollMax.x;
                         ImGui::TableSetupColumn("Character");ImGui::TableSetupColumn("Profession");
                         ImGui::TableSetupColumn("Hours");ImGui::TableSetupColumn("Capacity");
                         ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
@@ -152,6 +158,14 @@ int case_dashboard_grid_imgui(int,char**){
             assert(G::Valid(editor.Geometry().Committed(),editor.Geometry().Columns()));
             NoOverlap(result);
             int count=0;for(int n:invokes)count+=n;assert(count==result.rendered);
+            for(const auto& c:result.cards){
+                assert(headerInvokes[c.id]==(c.headerRendered?1:0));
+                if(c.headerRendered){
+                    assert(!c.header.Overlaps(c.body)&&!c.submittedHeader.Overlaps(c.submittedBody));
+                    if(c.move.GetWidth()>0.f)assert(!c.submittedHeader.Overlaps(c.move)&&!c.move.Overlaps(c.submittedBody));
+                    if(c.resize.GetWidth()>0.f)assert(!c.submittedHeader.Overlaps(c.resize)&&!c.resize.Overlaps(c.submittedBody));
+                }
+            }
         }
         ImGui::EndChild();ImGui::End();ImGui::Render();
         frameUs=Micros(frameStart);
@@ -166,8 +180,11 @@ int case_dashboard_grid_imgui(int,char**){
     frame(normalRect.GetCenter(),false);frame(normalRect.GetCenter(),true);frame(normalRect.GetCenter(),false);
     assert(!editor.Active()&&writes==0);
     // Native edit grip is a distinct item and the body IDs survive its arrival.
+    const auto normalHeaderId=headerIds[0],normalBodyId=ids[0];
     editor.SetEditing(true);settle();
     const auto id0=ids[0];
+    assert(id0==normalBodyId&&headerIds[0]==normalHeaderId);
+    assert(editor.Geometry().Committed()==normalGeometry&&SamePreferences(normal,editor.Geometry().PreferredLayouts()));
     assert(result.policyUpdates==0&&result.columnUpdates==0);
     editor.SetEditing(false);settle();assert(editor.Geometry().Committed()==normalGeometry&&writes==0);
     editor.SetEditing(true);settle();
@@ -225,8 +242,12 @@ int case_dashboard_grid_imgui(int,char**){
     frame(shrink,true);assert(result.validPreview);
     auto resized=*editor.Geometry().PreviewLayout();
     assert(G::Find(resized,0)->rect.w<G::Find(editor.Geometry().Committed(),0)->rect.w);
-    frame(shrink,false);assert(writes==2&&editor.Geometry().Committed()==resized);
-    settle();
+    const auto beforeShrink=editor.Geometry().Committed();
+    const auto beforeShrinkPrefs=editor.Geometry().PreferredLayouts();
+    frame(shrink,false);
+    assert(!editor.Active()&&editor.Settling()&&writes==1&&editor.Geometry().Committed()==beforeShrink);
+    assert(SamePreferences(beforeShrinkPrefs,editor.Geometry().PreferredLayouts()));
+    settle();assert(!editor.Settling()&&writes==2&&editor.Geometry().Committed()==resized);
     auto grip=FindCard(result,0).move.GetCenter();
     frame(grip,false);frame(grip,true);assert(editor.Active());
     frame(grip,true,560.f);assert(!editor.Active()&&writes==2);
@@ -506,39 +527,157 @@ int case_dashboard_grid_imgui(int,char**){
         extraRows[1]=n%4;++cards[1].revision;frame(outside,false);
     },60,false);
     extraRows[1]=0;++cards[1].revision;settle();
-    // Independently observe the two B1 lead findings on the unmodified
-    // audited adapter before the corrective implementation is introduced.
+    // B1/B2: identical native fixture to the independently recorded #1423
+    // reproduction, now with the corrected header and measurement contract.
     cards=variableCards;widthProbe=true;
     assert(editor.Reset(12,widgets));forceScroll=0.f;settle();
-    const auto b1Normal=editor.Geometry().Committed();
-    const auto b1Prefs=editor.Geometry().PreferredLayouts();
-    const auto b1Body=FindCard(result,0).body;
+    auto modeInvariant=[&](float width){
+        editor.SetEditing(false);settle(width);
+        const auto geometry=editor.Geometry().Committed();
+        const auto prefs=editor.Geometry().PreferredLayouts();
+        const auto normalFrames=result.cards;
+        const auto normalIds=ids,normalHeaders=headerIds;
+        const int rows=result.contentRows;
+        const int beforeWrites=writes;
+        auto verify=[&](bool editing){
+            assert(editor.Geometry().Committed()==geometry&&SamePreferences(prefs,editor.Geometry().PreferredLayouts()));
+            assert(result.contentRows==rows&&result.scrollRows==std::min(G::MaxRows,rows+(editing?3:0)));
+            assert(result.policyUpdates==0&&result.columnUpdates==0&&writes==beforeWrites);
+            for(const auto& card:normalFrames){
+                const auto& current=FindCard(result,card.id);
+                assert(current.body.GetWidth()==card.body.GetWidth()&&current.body.GetHeight()==card.body.GetHeight());
+                assert(current.body.Min.y-current.bounds.Min.y==card.body.Min.y-card.bounds.Min.y);
+                if(card.rendered&&current.rendered)assert(ids[card.id]==normalIds[card.id]);
+                if(card.headerRendered&&current.headerRendered)assert(headerIds[card.id]==normalHeaders[card.id]);
+                if(!editing)assert(current.move.GetWidth()==0.f&&current.resize.GetWidth()==0.f);
+            }
+        };
+        editor.SetEditing(true);frame(outside,false,width);verify(true);settle(width);verify(true);
+        editor.SetEditing(false);frame(outside,false,width);verify(false);settle(width);verify(false);
+    };
+    modeInvariant(1150.f);
+    // Mixture of hidden, collapsed, full and restrictive height widgets.
+    expanded[1]=false;++cards[1].revision;
+    cards[2].policy.visible=false;cards[6].policy.full=true;
+    cards[1].policy.minH=cards[1].policy.maxH=1;
+    modeInvariant(1150.f);
+    const auto& tiny=FindCard(result,1);
+    assert(tiny.rendered&&tiny.body.GetHeight()>=4.f&&tiny.header.GetHeight()<tiny.bounds.GetHeight());
+    fontScale=1.15f;modeInvariant(520.f);
+    fontScale=1.f;expanded[1]=true;++cards[1].revision;
+    cards[2].policy.visible=true;cards[6].policy.full=false;cards[1].policy.minH=1;cards[1].policy.maxH=G::MaxRows;
+    settle();modeInvariant(1150.f);
+    // A real movement in edit mode is unchanged after Done/reopen.
     editor.SetEditing(true);settle();
-    const auto b1Edit=editor.Geometry().Committed();
-    std::cout<<"dashboard_grid_imgui: B1 baseline mode changed_rects="
-             <<G::Changes(b1Normal,b1Edit).size()<<" normal_body="<<b1Body.GetHeight()
-             <<" edit_body="<<FindCard(result,0).body.GetHeight()<<"\n";
-    assert(b1Normal!=b1Edit&&SamePreferences(b1Prefs,editor.Geometry().PreferredLayouts()));
-    editor.SetEditing(false);settle();assert(editor.Geometry().Committed()==b1Normal);
+    auto b1Source=begin(1,G::Operation::Move);
+    auto b1Initial=G::Find(editor.Geometry().Committed(),1)->rect;
+    auto b1Wanted=b1Initial;b1Wanted.y+=2;
+    auto b1Target=dropPoint(b1Source,b1Initial,b1Wanted,G::Operation::Move);
+    frame(b1Target,true);assert(result.validPreview);
+    const auto acceptedMove=*editor.Geometry().PreviewLayout();
+    const int moveWrites=writes;
+    frame(b1Target,false);assert(writes==moveWrites+1&&editor.Geometry().Committed()==acceptedMove);
+    editor.SetEditing(false);settle();assert(editor.Geometry().Committed()==acceptedMove);
+    const auto movePrefs=editor.Geometry().PreferredLayouts();
+    editor.Leave();D::Editor freshMove;assert(freshMove.Restore(12,widgets,movePrefs));editor=std::move(freshMove);
+    settle();assert(editor.Geometry().Committed()==acceptedMove&&SamePreferences(movePrefs,editor.Geometry().PreferredLayouts()));
+    modeInvariant(1150.f);
+    std::cout<<"dashboard_grid_imgui: B1 corrected mode changed_rects=0; stable header/body IDs, preferred footprints, scroll extent and constrained body\n";
+
+    // Reproduce genuinely width-dependent character/table content and
+    // wrapped account labels on the eleven real native widgets.
+    cards=variableCards;
+    int estimates=0;
+    cards[0].estimateAtWidth=[&](float width)->std::optional<float>{
+        ++estimates;
+        if(width<400.f)return 235.f; // deliberately imperfect estimate
+        return std::nullopt;
+    };
+    assert(editor.Reset(12,widgets));forceScroll=0.f;settle();
+    settle(520.f);settle(); // actual responsive width samples retained
     editor.SetEditing(true);settle();
-    const auto b2Start=begin(0,G::Operation::Resize);
-    const ImVec2 b2Target(b2Start.x-5*result.grid.pitchX,b2Start.y);
     const auto b2Before=editor.Geometry().Committed();
-    const int b2Writes=writes;
-    frame(b2Target,true);assert(result.validPreview);
-    const auto b2Preview=*editor.Geometry().PreviewLayout();
-    assert(G::Find(b2Preview,0)->rect.w==3);
-    frame(b2Target,false);assert(writes==b2Writes+1&&editor.Geometry().Committed()==b2Preview);
-    const auto b2TemporaryPrefs=editor.Geometry().PreferredLayouts();
-    settle();
+    const auto b2Prefs=editor.Geometry().PreferredLayouts();
+    const auto b2BeforeCore=editor.Geometry();
+    const auto initial=G::Find(b2Before,0)->rect;
+    assert(initial.w==8&&tableScrollMax[0]==0.f);
+    auto wantedNarrow=initial;wantedNarrow.w=3;
+    auto beginNarrow=[&]{
+        const auto start=begin(0,G::Operation::Resize);
+        return dropPoint(start,initial,wantedNarrow,G::Operation::Resize);
+    };
+    auto b2Target=beginNarrow();const int b2Writes=writes;
+    const int estimatesBefore=estimates;
+    frame(b2Target,true);assert(result.validPreview&&result.provisionalPreview&&result.heightEvidence==D::HeightEvidence::Estimated);
+    const auto estimatedPreview=*editor.Geometry().PreviewLayout();
+    assert(G::Find(estimatedPreview,0)->rect.w==3);
+    assert(estimates==estimatesBefore+1);
+    frame(b2Target,true);assert(result.previewEvaluations==0&&estimates==estimatesBefore+1);
+    assert(editor.Geometry().Committed()==b2Before&&SamePreferences(b2Prefs,editor.Geometry().PreferredLayouts()));
+    frame(b2Target,true,1150.f,true);assert(!editor.Active()&&writes==b2Writes);
+    frame(outside,false);settle();assert(editor.Geometry().Committed()==b2Before&&SamePreferences(b2Prefs,editor.Geometry().PreferredLayouts()));
+    b2Target=beginNarrow();
+    frame(b2Target,true);assert(result.validPreview&&result.provisionalPreview&&*editor.Geometry().PreviewLayout()==estimatedPreview);
+    frame(b2Target,false);
+    assert(!editor.Active()&&editor.Settling()&&writes==b2Writes);
+    assert(editor.Geometry().Committed()==b2Before&&SamePreferences(b2Prefs,editor.Geometry().PreferredLayouts()));
+    int settlementFrames=0;
+    while(editor.Settling()){
+        assert(++settlementFrames<=8);
+        frame(outside,false);
+        if(editor.Settling())assert(writes==b2Writes&&editor.Geometry().Committed()==b2Before&&SamePreferences(b2Prefs,editor.Geometry().PreferredLayouts()));
+    }
+    assert(writes==b2Writes+1);
     const auto b2Settled=editor.Geometry().Committed();
-    std::cout<<"dashboard_grid_imgui: B2 baseline old_h="<<G::Find(b2Before,0)->rect.h
-             <<" preview_h="<<G::Find(b2Preview,0)->rect.h
-             <<" settled_h="<<G::Find(b2Settled,0)->rect.h
-             <<" changed_rects="<<G::Changes(b2Preview,b2Settled).size()
-             <<" persisted_before_measurement="<<(writes==b2Writes+1)<<"\n";
-    assert(G::Find(b2Settled,0)->rect.h>G::Find(b2Preview,0)->rect.h);
-    assert(b2Preview!=b2Settled&&SamePreferences(b2TemporaryPrefs,editor.Geometry().PreferredLayouts()));
+    const auto narrowed=G::Find(b2Settled,0)->rect;
+    assert(narrowed.w==3&&narrowed.h>initial.h);
+    auto b2Oracle=b2BeforeCore;
+    assert(b2Oracle.Begin(0,G::Operation::Resize)&&b2Oracle.Preview(wantedNarrow,narrowed.h));
+    assert(*b2Oracle.PreviewLayout()==b2Settled&&b2Oracle.Commit());
+    assert(SamePreferences(b2Oracle.PreferredLayouts(),editor.Geometry().PreferredLayouts()));
+    assert(G::Find(b2Settled,1)->rect==G::Find(b2Before,1)->rect);
+    assert(G::Changes(b2Before,b2Settled).size()>2);
+    const auto measuredPrefs=editor.Geometry().PreferredLayouts();
+    settle();assert(tableScrollMax[0]>0.f&&editor.Geometry().Committed()==b2Settled);
+    assert(writes==b2Writes+1&&SamePreferences(measuredPrefs,editor.Geometry().PreferredLayouts()));
+    assert(result.policyUpdates==0&&result.previewEvaluations==0);
+    // The previously observed wide width is cached and qualified; widening
+    // should use the measured height immediately, then validate on release.
+    auto wideWanted=narrowed;wideWanted.w=8;
+    auto wideBase=editor.Geometry();
+    auto wideStart=begin(0,G::Operation::Resize);
+    auto wideTarget=dropPoint(wideStart,narrowed,wideWanted,G::Operation::Resize);
+    frame(wideTarget,true);assert(result.validPreview&&!result.provisionalPreview&&result.heightEvidence==D::HeightEvidence::Measured);
+    const auto widePreview=*editor.Geometry().PreviewLayout();
+    assert(G::Find(widePreview,0)->rect.h<narrowed.h);
+    frame(wideTarget,true);assert(result.previewEvaluations==0);
+    frame(wideTarget,false);assert(editor.Settling()&&writes==b2Writes+1);
+    settle();
+    assert(!editor.Settling()&&writes==b2Writes+2&&editor.Geometry().Committed()==widePreview&&tableScrollMax[0]==0.f);
+    assert(wideBase.Begin(0,G::Operation::Resize)&&wideBase.Preview(wideWanted,G::Find(widePreview,0)->rect.h)&&wideBase.Commit());
+    assert(SamePreferences(wideBase.PreferredLayouts(),editor.Geometry().PreferredLayouts()));
+    const auto finalGeometry=editor.Geometry().Committed();
+    const auto finalPrefs=editor.Geometry().PreferredLayouts();
+    editor.SetEditing(false);settle();assert(editor.Geometry().Committed()==finalGeometry);
+    settle(520.f);settle();assert(editor.Geometry().Committed()==finalGeometry&&SamePreferences(finalPrefs,editor.Geometry().PreferredLayouts()));
+    editor.Leave();D::Editor freshResize;assert(freshResize.Restore(12,widgets,finalPrefs));editor=std::move(freshResize);
+    settle();assert(editor.Geometry().Committed()==finalGeometry&&SamePreferences(finalPrefs,editor.Geometry().PreferredLayouts()));
+    modeInvariant(1150.f);
+    // Cancel an already released, not-yet-measured candidate on mode change.
+    editor.SetEditing(true);settle();
+    const auto cancelBase=editor.Geometry().Committed();
+    const auto cancelPrefs=editor.Geometry().PreferredLayouts();
+    const auto cancelStart=begin(0,G::Operation::Resize);
+    const ImVec2 cancelTarget(cancelStart.x-2*result.grid.pitchX,cancelStart.y);
+    const int cancelWrites=writes;
+    frame(cancelTarget,true);assert(result.validPreview);
+    frame(cancelTarget,false);assert(editor.Settling());
+    editor.SetEditing(false);settle();
+    assert(!editor.Active()&&!editor.Settling()&&!editor.Geometry().Active());
+    assert(writes==cancelWrites&&editor.Geometry().Committed()==cancelBase&&SamePreferences(cancelPrefs,editor.Geometry().PreferredLayouts()));
+    std::cout<<"dashboard_grid_imgui: B2 corrected initial_h="<<initial.h<<" estimated_h="<<G::Find(estimatedPreview,0)->rect.h
+             <<" measured_h="<<narrowed.h<<" changed_rects="<<G::Changes(b2Before,b2Settled).size()
+             <<" settlement_frames="<<settlementFrames<<" writes_before_measurement=0 widened_h="<<G::Find(widePreview,0)->rect.h<<"\n";
     editor.Leave();ImGui::DestroyContext();
     (void)normal;(void)headers;(void)sortSeen;(void)menuSeen;
     return 0;

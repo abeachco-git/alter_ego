@@ -54,6 +54,16 @@ inline Rect Normalize(Rect r,const Policy& p,int cols){
     r.h=std::clamp(p.contentH?p.contentH:r.h,p.minH,p.maxH);
     r.x=std::clamp(r.x,0,cols-r.w);r.y=std::clamp(r.y,0,MaxRows-r.h);return r;
 }
+// Normalize a resize with the same leading-edge rule used by the transaction.
+// Consumers may query the candidate width before supplying a content height.
+inline Rect NormalizeResize(Rect wanted,const Policy& p,int cols){
+    if(cols<1||cols>MaxColumns||!ValidPolicy(p))return {};
+    if(!p.full){
+        wanted.x=std::clamp(wanted.x,0,cols-std::min(cols,p.minW));
+        wanted.w=std::min(wanted.w,cols-wanted.x);
+    }
+    return Normalize(wanted,p,cols);
+}
 // findEmptyPosition: row-major first fit. Only row zero or a blocker bottom
 // can be the first feasible row; skipping other rows preserves that result.
 inline std::optional<Rect> FindEmpty(const Layout& l,Rect r,int cols){
@@ -67,7 +77,7 @@ class Core {
 public:
     struct Cache {int columns;Layout preferred;std::optional<Layout> footprint=std::nullopt;};
 private:
-    struct Drag {Id id;Operation operation;std::optional<Rect> last;std::optional<Layout> preview;};
+    struct Drag {Id id;Operation operation;std::optional<Rect> last;std::optional<Layout> preview;std::optional<int> contentHeight;};
     int columns_=1;
     std::vector<Widget> widgets_;
     std::vector<Cache> caches_; // deliberate preferences only, one per edited width
@@ -330,23 +340,26 @@ public:
     bool Begin(Id id,Operation op){
         if(drag_||!Find(layout_,id))return false;
         const auto& p=Get(id).policy;if(p.locked||(op==Operation::Move?p.noMove:p.noResize))return false;
-        drag_=Drag{id,op,std::nullopt,std::nullopt};return true;
+        drag_=Drag{id,op,std::nullopt,std::nullopt,std::nullopt};return true;
     }
-    bool Preview(Rect wanted){
+    // Optional content height is a transaction-local resize policy, not a
+    // committed preference. All candidates still resolve against layout_.
+    // Commit adopts it atomically with the accepted arrangement; cancellation
+    // and rejected previews never mutate the original policy or anchors.
+    bool Preview(Rect wanted,std::optional<int> contentHeight=std::nullopt){
         if(!drag_)return false;
-        auto& d=*drag_;const auto old=Find(layout_,d.id)->rect;const auto& p=Get(d.id).policy;
-        if(d.operation==Operation::Move){wanted.w=old.w;wanted.h=old.h;}
-        if(p.noMove&&(wanted.x!=old.x||wanted.y!=old.y)){d.preview.reset();d.last.reset();return false;}
-        if(d.operation==Operation::Resize&&!p.full){
-            // nodeBoundFix resizing branch: keep the requested leading edge
-            // and shrink the span to available columns, subject to minimum.
-            wanted.x=std::clamp(wanted.x,0,columns_-std::min(columns_,p.minW));
-            wanted.w=std::min(wanted.w,columns_-wanted.x);
+        auto& d=*drag_;const auto old=Find(layout_,d.id)->rect;auto p=Get(d.id).policy;
+        const auto reject=[&]{d.preview.reset();d.last.reset();d.contentHeight.reset();return false;};
+        if(contentHeight){
+            if(d.operation!=Operation::Resize||*contentHeight<1||*contentHeight>MaxRows)return reject();
+            p.contentH=*contentHeight;
         }
-        wanted=Normalize(wanted,p,columns_);
-        if(p.noMove&&(wanted.x!=old.x||wanted.y!=old.y)){d.preview.reset();d.last.reset();return false;}
-        if(d.last&&*d.last==wanted)return d.preview.has_value();
-        d.last=wanted;d.preview.reset();
+        if(d.operation==Operation::Move){wanted.w=old.w;wanted.h=old.h;}
+        if(p.noMove&&(wanted.x!=old.x||wanted.y!=old.y))return reject();
+        wanted=d.operation==Operation::Resize?NormalizeResize(wanted,p,columns_):Normalize(wanted,p,columns_);
+        if(p.noMove&&(wanted.x!=old.x||wanted.y!=old.y))return reject();
+        if(d.last&&*d.last==wanted&&d.contentHeight==contentHeight)return d.preview.has_value();
+        d.last=wanted;d.contentHeight=contentHeight;d.preview.reset();
         Layout trial=layout_;
         if(wanted!=old&&!(d.operation==Operation::Move&&Swap(trial,d.id,wanted))){At(trial,d.id).rect=wanted;if(!Push(trial,d.id))return false;}
         if(d.operation==Operation::Resize&&(wanted.w<old.w||wanted.h<old.h))Pack(trial,&layout_,d.id);
@@ -355,6 +368,10 @@ public:
     bool Commit(){
         if(!drag_||!drag_->preview)return false;
         auto next=std::move(*drag_->preview);const auto changes=Changes(layout_,next);
+        if(drag_->contentHeight){
+            auto i=std::find_if(widgets_.begin(),widgets_.end(),[&](const auto& w){return w.id==drag_->id;});
+            i->policy.contentH=*drag_->contentHeight;
+        }
         if(!changes.empty()){
             auto anchors=Anchors(columns_);
             // Deliberate edit accepts the displayed arrangement at this width.

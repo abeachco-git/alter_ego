@@ -4,6 +4,7 @@
 #include "UIControls.h"
 #include "UIContentMeasurementImGui.h"
 #include <cmath>
+#include <functional>
 #include <map>
 
 namespace AlterEgo::DashboardGridImGui {
@@ -31,8 +32,11 @@ struct Grid {
         return static_cast<int>(std::ceil(std::clamp((pixels+gapX)/pitchX,1.f,float(G::MaxColumns))));
     }
     int Height(float body)const {
-        return static_cast<int>(std::ceil(std::clamp((body+strip+gapY)/pitchY,1.f,float(G::MaxRows))));
+        return static_cast<int>(std::ceil(std::clamp((std::max(4.f,body)+strip+gapY)/pitchY,1.f,float(G::MaxRows))));
     }
+    // Restrictive external heights may clip content, but the shared header
+    // can never consume more than half the card. Keep a body to measure.
+    float HeaderStrip(float cardHeight)const{return std::min(strip,std::floor(cardHeight*.5f));}
     float BodyWidth(int span)const{return std::max(1.f,span*pitchX-gapX);}
     bool SameMetrics(const Grid& b)const {
         return columns==b.columns&&width==b.width&&gapX==b.gapX&&gapY==b.gapY&&
@@ -53,19 +57,27 @@ struct Card {
     // content, disclosure or intrinsic measurements change.
     float minimumWidth=0.f,estimatedHeight=0.f;
     uint64_t revision=0;
+    // Cheap frame-local lookup of an outer BODY height at an exact outer
+    // body width (header excluded). No native rendering/projection here.
+    // Estimates are provisional; actual native measurement always wins.
+    std::function<std::optional<float>(float)> estimateAtWidth;
 };
 struct CardFrame {
     G::Id id=0;
-    ImRect bounds{},body{},move{},resize{},submittedBody{};
-    bool submitted=false,rendered=false,overflow=false;
+    ImRect bounds{},header{},body{},move{},resize{},submittedHeader{},submittedBody{};
+    bool submitted=false,rendered=false,overflow=false,headerRendered=false;
 };
-enum class CancelReason { None,InvalidRegistration,Lifecycle,Metrics,Policy,Ownership,NotHeld,Escape,Focus,Outside,Rejected };
+enum class CancelReason { None,InvalidRegistration,Lifecycle,Metrics,Policy,Ownership,NotHeld,Escape,Focus,Outside,Rejected,MeasurementUnavailable };
+enum class HeightEvidence { None,Unchanged,Fixed,Measured,Estimated,Retained };
 struct Result {
     Grid grid;
     ImRect viewport{};
     std::vector<CardFrame> cards;
     int rendered=0,policyUpdates=0,columnUpdates=0,previewEvaluations=0;
     bool preferenceChanged=false,active=false,validPreview=false,policyRejected=false;
+    bool provisionalPreview=false,settling=false;
+    HeightEvidence heightEvidence=HeightEvidence::None;
+    int contentRows=0,scrollRows=0;
     CancelReason cancelled=CancelReason::None;
     ImGuiID expectedOwner=0,actualOwner=0;
     std::optional<G::Rect> snappedCandidate;
@@ -79,8 +91,9 @@ struct Result {
 class Editor {
     struct Sample {
         float width=-1.f,height=0.f,maximum=0.f;
-        int lastSpan=0,changes=0;
-        bool valid=false;
+        int lastSpan=0,changes=0,stable=0;
+        bool valid=false,estimateChecked=false;
+        std::optional<float> estimate;
     };
     struct Drag {
         G::Id id;
@@ -90,23 +103,34 @@ class Editor {
         ImVec2 offset;
         std::optional<G::Rect> candidate;
         bool valid=false;
+        HeightEvidence evidence=HeightEvidence::None;
+        std::optional<int> candidateHeight;
+        bool needsSettlement=false;
+    };
+    struct Settlement {
+        G::Id id;
+        G::Rect wanted;
+        std::optional<int> previewHeight;
+        int frames=0,lastHeight=0,stable=0;
     };
     G::Core core_;
-    std::map<G::Id,UI::MeasurementCache<Sample>> heights_;
+    // Bounded, exact-width samples per card and measurement revision.
+    std::map<G::Id,UI::MeasurementCache<std::vector<Sample>>> heights_;
     std::optional<Drag> drag_;
+    std::optional<Settlement> settlement_;
     std::optional<Grid> lastGrid_;
     std::optional<UI::MeasurementKey> lastKey_;
     std::array<float,6> lastExtra_{};
-    std::vector<std::pair<G::Id,G::Policy>> policies_;
+    std::vector<std::tuple<G::Id,G::Policy,float,float,uint64_t>> policies_;
     ImGuiContext* context_=nullptr; // comparison token only
-    ImGuiID window_=0;
+    ImGuiID window_=0,gridScope_=0;
     int lastFrame_=-1;
     uint64_t scope_=0;
     bool editing_=false;
     static float Positive(float v,float fallback){
         return std::isfinite(v)&&v>0.f?v:fallback;
     }
-    static Grid MakeGrid(Options options,bool edit,int fixed=0){
+    static Grid MakeGrid(Options options,int fixed=0){
         const auto& style=ImGui::GetStyle();
         Grid g;
         const auto* host=ImGui::GetCurrentWindowRead();
@@ -127,18 +151,31 @@ class Editor {
             std::clamp(options.maxColumns,1,G::MaxColumns));
         g.pitchX=(g.width+g.gapX)/g.columns;
         g.pitchY=std::max(4.f,std::ceil(font*Positive(options.rowEm,1.25f)))+g.gapY;
-        // The edit strip is a separate native hit region, never a content
-        // header, disclosure button, table header or context-menu target.
-        g.strip=edit?std::ceil(ImGui::GetFrameHeight()+g.gapY):0.f;
+        // The shared native header has the same allocation in both modes.
+        // Only the dedicated left/right handle slots change visibility.
+        g.strip=std::ceil(ImGui::GetFrameHeight()+g.gapY);
         return g;
     }
     static UI::MeasurementKey Key(uint64_t revision){
         return UI::CurrentMeasurementKey(revision);
     }
     Sample& SampleAt(G::Id id,const UI::MeasurementKey& key,float width){
-        auto& s=heights_[id].Get(key,[]{return Sample{};});
-        if(s.width!=width){s=Sample{};s.width=width;}
-        return s;
+        auto& samples=heights_[id].Get(key,[]{return std::vector<Sample>{};});
+        auto it=std::find_if(samples.begin(),samples.end(),[&](const auto& s){return s.width==width;});
+        if(it!=samples.end())return *it;
+        if(samples.size()>=static_cast<size_t>(G::MaxColumns))samples.erase(samples.begin());
+        samples.emplace_back();samples.back().width=width;
+        return samples.back();
+    }
+    static std::optional<float> Estimate(const Card& c,Sample& s){
+        if(!s.estimateChecked){
+            s.estimateChecked=true;
+            if(c.estimateAtWidth){
+                auto value=c.estimateAtWidth(s.width);
+                if(value&&std::isfinite(*value)&&*value>0.f)s.estimate=*value;
+            }
+        }
+        return s.estimate;
     }
     void Observe(G::Id id,const UI::MeasurementKey& key,const Grid& g,float width,float body){
         auto& s=SampleAt(id,key,width);
@@ -147,6 +184,7 @@ class Editor {
         // the largest observed body until that measurement key changes.
         const int span=g.Height(body);
         if(s.valid&&s.lastSpan!=span)++s.changes;
+        s.stable=s.valid&&s.lastSpan==span?std::min(2,s.stable+1):1;
         s.valid=true;s.lastSpan=span;s.maximum=std::max(s.maximum,body);
         s.height=s.changes>=3?s.maximum:body;
     }
@@ -195,10 +233,8 @@ class Editor {
             const auto* placed=G::Find(read().Committed(),c.id);
             if(!placed)continue;
             auto& s=SampleAt(c.id,Key(c.revision),g.BodyWidth(placed->rect.w));
-            const float estimate=s.valid?s.height:c.estimatedHeight;
-            p.contentH=estimate>0.f?g.Height(estimate):c.policy.contentH;
-            // Even a tiny estimate must leave space for the native edit strip.
-            if(editing_)p.contentH=std::max(p.contentH,g.Height(4.f));
+            const float estimate=s.valid?s.height:Estimate(c,s).value_or(c.estimatedHeight);
+            p.contentH=estimate>0.f?g.Height(estimate):std::max(c.policy.contentH,g.Height(4.f));
             if(!policy(c.id,p))return false;
         }
         if(trial)core_=std::move(*trial);
@@ -242,6 +278,7 @@ class Editor {
         const ImU32 color=ImGui::GetColorU32(hot||active?ImGuiCol_Text:ImGuiCol_TextDisabled);
         const ImVec2 center=hit.GetCenter();
         const float unit=std::max(1.f,ImGui::GetFontSize()/13.f);
+        draw->PushClipRect(hit.Min,hit.Max,true);
         if(op==G::Operation::Move){
             for(int y=-1;y<=1;++y)for(int x=0;x<2;++x)
                 draw->AddCircleFilled(ImVec2(center.x+(x-.5f)*4.f*unit,center.y+y*4.f*unit),unit,color,6);
@@ -252,10 +289,11 @@ class Editor {
             draw->AddLine(ImVec2(center.x+6*unit,center.y),ImVec2(center.x+2*unit,center.y-4*unit),color);
             draw->AddLine(ImVec2(center.x+6*unit,center.y),ImVec2(center.x+2*unit,center.y+4*unit),color);
         }
-        if(!drag_&&active&&ImGui::IsMouseClicked(0)&&core_.Begin(id,op)){
+        draw->PopClipRect();
+        if(!drag_&&!settlement_&&active&&ImGui::IsMouseClicked(0)&&core_.Begin(id,op)){
             const auto m=ImGui::GetMousePos();
             const auto anchor=op==G::Operation::Move?box.Min:box.Max;
-            drag_=Drag{id,op,native,logical,ImVec2(m.x-anchor.x,m.y-anchor.y),std::nullopt,false};
+            drag_=Drag{id,op,native,logical,ImVec2(m.x-anchor.x,m.y-anchor.y),std::nullopt,false,HeightEvidence::None,std::nullopt,false};
         }
         return hit;
     }
@@ -286,14 +324,86 @@ class Editor {
                 draw->PopClipRect();
             }
         }
+        if(drag_->valid&&(drag_->evidence==HeightEvidence::Estimated||drag_->evidence==HeightEvidence::Retained)){
+            const ImVec2 pos(view.Min.x+6.f,view.Min.y+6.f);
+            const char* hint="Estimated height - measured on release";
+            const auto size=ImGui::CalcTextSize(hint);
+            Solid(draw,pos,ImVec2(pos.x+size.x+6.f,pos.y+size.y+4.f),ImGuiCol_PopupBg,2.f);
+            draw->AddText(ImVec2(pos.x+3.f,pos.y+2.f),ImGui::GetColorU32(ImGuiCol_Text),hint);
+        }
         if(!drag_->valid){
             if(drag_->candidate){
                 const auto box=g.Pixels(*drag_->candidate);
                 draw->AddRect(box.Min,box.Max,ImGui::GetColorU32(UI::DestructiveText),3.f,0,2.f);
             }
-            draw->AddText(ImVec2(view.Min.x+6.f,view.Min.y+6.f),ImGui::GetColorU32(UI::DestructiveText),"Cannot place card here");
+            draw->AddText(ImVec2(view.Min.x+6.f,view.Min.y+6.f),ImGui::GetColorU32(UI::DestructiveText),
+                Provisional(drag_->evidence)?"Cannot place at estimated height":"Cannot place card here");
         }
         draw->PopClipRect();
+    }
+    void Evaluate(const std::vector<Card>& cards,const Grid& g,G::Rect wanted,Result& out){
+        auto& d=*drag_;
+        d.candidate=wanted;d.candidateHeight.reset();d.needsSettlement=false;
+        d.evidence=HeightEvidence::Unchanged;
+        if(d.op==G::Operation::Resize){
+            const auto p=PolicyOf(core_,d.id);
+            const auto normalized=G::NormalizeResize(wanted,p,g.columns);
+            if(normalized.w!=d.initial.w){
+                if(p.minH==p.maxH)d.evidence=HeightEvidence::Fixed;
+                else if(const auto* c=Spec(cards,d.id)){
+                    d.needsSettlement=true;
+                    auto& s=SampleAt(d.id,Key(c->revision),g.BodyWidth(normalized.w));
+                    if(s.valid){
+                        d.candidateHeight=g.Height(s.height);
+                        d.evidence=s.stable>=2||s.changes>=3?HeightEvidence::Measured:HeightEvidence::Estimated;
+                    }else if(auto estimate=Estimate(*c,s)){
+                        d.candidateHeight=g.Height(*estimate);d.evidence=HeightEvidence::Estimated;
+                    }else d.evidence=HeightEvidence::Retained;
+                }
+            }
+        }
+        d.valid=core_.Preview(wanted,d.candidateHeight);++out.previewEvaluations;
+    }
+    static bool Provisional(HeightEvidence evidence){
+        return evidence==HeightEvidence::Estimated||evidence==HeightEvidence::Retained;
+    }
+    bool Commit(Result& out){
+        const auto* preview=core_.PreviewLayout();
+        if(!preview)return false;
+        const bool changed=*preview!=core_.Committed();
+        if(!core_.Commit())return false;
+        out.preferenceChanged=changed;drag_.reset();settlement_.reset();return true;
+    }
+    void AdvanceSettlement(const std::vector<Card>& cards,const Grid& g,Result& out){
+        if(!settlement_)return;
+        auto& s=*settlement_;
+        ++s.frames;out.settling=true;
+        const auto* layout=core_.PreviewLayout();
+        const auto* placed=layout?G::Find(*layout,s.id):nullptr;
+        const auto* c=Spec(cards,s.id);
+        const auto rendered=std::find_if(out.cards.begin(),out.cards.end(),[&](const auto& card){return card.id==s.id&&card.rendered;});
+        if(placed&&c&&rendered!=out.cards.end()){
+            auto& sample=SampleAt(s.id,Key(c->revision),g.BodyWidth(placed->rect.w));
+            if(sample.valid){
+                const int span=g.Height(sample.height);
+                out.heightEvidence=HeightEvidence::Measured;
+                if(s.previewHeight!=span){
+                    s.previewHeight=span;++out.previewEvaluations;
+                    if(!core_.Preview(s.wanted,span)){out.cancelled=CancelReason::Rejected;Cancel();return;}
+                }
+                s.stable=s.lastHeight==span?s.stable+1:1;s.lastHeight=span;
+                // Two native observations at the same quantized span, after
+                // the actual candidate width has been submitted. A jittering
+                // sample converges to its maximum after three changes.
+                if(s.stable>=2){
+                    if(!Commit(out)){out.cancelled=CancelReason::Rejected;Cancel();}
+                    return;
+                }
+            }
+        }
+        // Offscreen/unmeasurable or pathological content never produces a
+        // speculative settings write. Preserve the original transaction base.
+        if(s.frames>=8){out.cancelled=CancelReason::MeasurementUnavailable;Cancel();}
     }
     void Advance(const std::vector<Card>& cards,const Grid& g,const ImRect& view,Result& out){
         if(!drag_)return;
@@ -320,9 +430,8 @@ class Editor {
             // Cache snapped input; the Core also caches its normalized
             // candidate. Core alone owns resize normalization and collision.
             out.snappedCandidate=wanted;
-            if(!drag_->candidate||*drag_->candidate!=wanted){
-                drag_->candidate=wanted;drag_->valid=core_.Preview(wanted);++out.previewEvaluations;
-            }
+            if(!drag_->candidate||*drag_->candidate!=wanted)Evaluate(cards,g,wanted,out);
+            out.heightEvidence=drag_->evidence;out.provisionalPreview=Provisional(drag_->evidence);
             if(!released){
                 const float edge=std::min((view.Max.y-view.Min.y)*.25f,2.f*g.pitchY);
                 if(edge>0.f){
@@ -337,8 +446,15 @@ class Editor {
         }
         if(released){
             if(inside&&drag_->valid&&core_.PreviewLayout()){
-                const bool changed=*core_.PreviewLayout()!=core_.Committed();
-                if(core_.Commit()){out.preferenceChanged=changed;drag_.reset();return;}
+                if(drag_->needsSettlement&&drag_->candidate){
+                    // Release fixes the user's requested width and placement.
+                    // Keep the core transaction open and render the candidate
+                    // once per frame until its native content size qualifies.
+                    // No preferred anchors/footprint are written provisionally.
+                    settlement_=Settlement{drag_->id,*drag_->candidate,drag_->candidateHeight};
+                    drag_.reset();out.settling=true;return;
+                }
+                if(Commit(out))return;
             }
             out.cancelled=inside?CancelReason::Rejected:CancelReason::Outside;
             Cancel();return;
@@ -355,14 +471,15 @@ public:
     const G::Core& Geometry()const{return core_;}
     bool Editing()const{return editing_;}
     bool Active()const{return drag_.has_value();}
+    bool Settling()const{return settlement_.has_value();}
     void Cancel(){
         if(drag_&&ImGui::GetCurrentContext()&&ImGui::GetCurrentContext()==context_&&
             ImGui::GetActiveID()==drag_->handle)ImGui::ClearActiveID();
-        core_.Cancel();drag_.reset();
+        core_.Cancel();drag_.reset();settlement_.reset();
     }
     void Leave(){
         Cancel();editing_=false;lastFrame_=-1;lastGrid_.reset();lastKey_.reset();
-        policies_.clear();heights_.clear();context_=nullptr;window_=0;
+        policies_.clear();heights_.clear();context_=nullptr;window_=0;gridScope_=0;
     }
     bool Reset(int columns,std::vector<G::Widget> widgets){
         Leave();return core_.Reset(columns,std::move(widgets));
@@ -377,22 +494,25 @@ public:
     // Host must call Leave at page/window departure, scope replacement and
     // shutdown. A missed render frame independently cancels on next visit.
     // The consuming page calls this once per frame in its scrolling child;
-    // render(id) draws native body content exactly once for submitted cards.
-    template<class Render>
+    // header(id,height) draws one bounded native disclosure/title/action
+    // row; render(id) draws the body exactly once for submitted cards.
+    // Header control slots and body allocation are identical in both modes.
+    template<class Header,class Render>
     Result Frame(const char* stableScope,uint64_t scope,const std::vector<Card>& cards,
-                 Options options,Render render){
+                 Options options,Header header,Render render){
         Result out;
         if(!Registered(cards)){Cancel();out.policyRejected=true;out.cancelled=CancelReason::InvalidRegistration;return out;}
         const int now=ImGui::GetFrameCount();
         const auto* ctx=ImGui::GetCurrentContext();
         const auto window=ImGui::GetCurrentWindowRead()->ID;
-        if(lastFrame_>=0&&(now!=lastFrame_+1||context_!=ctx||window_!=window||scope_!=scope)){
-            if(drag_)out.cancelled=CancelReason::Lifecycle;
+        const auto gridScope=ImGui::GetID(stableScope);
+        if(lastFrame_>=0&&(now!=lastFrame_+1||context_!=ctx||window_!=window||gridScope_!=gridScope||scope_!=scope)){
+            if(drag_||settlement_)out.cancelled=CancelReason::Lifecycle;
             Leave();
         }
-        context_=ImGui::GetCurrentContext();window_=window;scope_=scope;lastFrame_=now;
+        context_=ImGui::GetCurrentContext();window_=window;gridScope_=gridScope;scope_=scope;lastFrame_=now;
         ImGui::PushID(stableScope);
-        auto g=MakeGrid(options,editing_);
+        auto g=MakeGrid(options);
         const auto key=Key(0);
         // Keep all canonical text/spacing metrics and also account for child
         // padding and scrollbar/border metrics not in the intrinsic key.
@@ -400,9 +520,9 @@ public:
         const std::array<float,6> extra{style.WindowPadding.x,style.WindowPadding.y,
             style.FramePadding.x,style.FramePadding.y,style.ScrollbarSize,style.ChildBorderSize};
         const bool metricsChanged=lastKey_&&(!(*lastKey_==key)||lastExtra_!=extra);
-        std::vector<std::pair<G::Id,G::Policy>> signatures;
-        for(const auto& c:cards)signatures.emplace_back(c.id,c.policy);
-        std::sort(signatures.begin(),signatures.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+        std::vector<std::tuple<G::Id,G::Policy,float,float,uint64_t>> signatures;
+        for(const auto& c:cards)signatures.emplace_back(c.id,c.policy,c.minimumWidth,c.estimatedHeight,c.revision);
+        std::sort(signatures.begin(),signatures.end(),[](const auto& a,const auto& b){return std::get<0>(a)<std::get<0>(b);});
         out.gridMetricsChanged=lastGrid_&&!lastGrid_->SameMetrics(g);
         out.measurementMetricsChanged=metricsChanged;
         if(lastGrid_)out.previousGrid=*lastGrid_;
@@ -415,39 +535,64 @@ public:
             for(size_t i=0;i<extra.size();++i)
                 if(extra[i]!=lastExtra_[i])out.measurementMetricDifferences|=1u<<(13+i);
         }
-        if(drag_&&(out.gridMetricsChanged||metricsChanged)){
+        if((drag_||settlement_)&&(out.gridMetricsChanged||metricsChanged)){
             out.cancelled=CancelReason::Metrics;Cancel();
         }
-        if(drag_&&signatures!=policies_){out.cancelled=CancelReason::Policy;Cancel();}
+        if((drag_||settlement_)&&signatures!=policies_){out.cancelled=CancelReason::Policy;Cancel();}
+        if(settlement_){
+            if(ImGui::IsKeyPressedMap(ImGuiKey_Escape,false))out.cancelled=CancelReason::Escape;
+            else if(!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootWindow|ImGuiFocusedFlags_ChildWindows))out.cancelled=CancelReason::Focus;
+            else if(ImGui::IsMouseClicked(0)||ImGui::IsMouseClicked(1))out.cancelled=CancelReason::Ownership;
+            if(out.cancelled!=CancelReason::None)Cancel();
+        }
         if(metricsChanged)heights_.clear();
         lastGrid_=g;lastKey_=key;lastExtra_=extra;policies_=std::move(signatures);
-        if(!drag_&&!Apply(cards,g,out)){
+        if(!drag_&&!settlement_&&!Apply(cards,g,out)){
             out.policyRejected=true;out.policyUpdates=0;out.columnUpdates=0;
-            g=MakeGrid(options,editing_,core_.Columns());
+            g=MakeGrid(options,core_.Columns());
         }
         out.grid=g;out.viewport=Viewport(g);
         if(editing_)Guides(g,out.viewport,ImGui::GetWindowDrawList());
         ImGui::BeginGroup();
-        // Committed body windows remain in place during input ownership.
-        // The complete core preview is drawn above them, not as a second
-        // interactive content render. Native child IDs remain stable.
-        for(const auto& p:core_.Committed()){
+        // Committed bodies stay in place while a native grip owns input.
+        // After a variable-height resize release, submit the candidate
+        // geometry instead (never a second body pass) to qualify its width.
+        const bool settlingFrame=settlement_.has_value();
+        const auto* pendingLayout=settlingFrame?core_.PreviewLayout():nullptr;
+        const auto& submittedLayout=pendingLayout?*pendingLayout:core_.Committed();
+        for(const auto& p:submittedLayout){
             const auto* c=Spec(cards,p.id);
             if(!c)continue;
             CardFrame frame;frame.id=p.id;frame.bounds=g.Pixels(p.rect);
             const auto& box=frame.bounds;
             ImGui::PushID(static_cast<int>(p.id));
             const auto policy=PolicyOf(core_,p.id);
-            if(editing_){
-                const float h=std::max(1.f,std::min(ImGui::GetFrameHeight(),box.GetHeight()));
-                const float w=std::max(1.f,std::min(1.5f*ImGui::GetFontSize(),box.GetWidth()*.45f));
-                if(!policy.locked&&!policy.noMove)
-                    frame.move=Handle("##move",p.id,G::Operation::Move,p.rect,box,box.Min,ImVec2(w,h));
-                if(!policy.locked&&!policy.noResize&&!policy.full)
-                    frame.resize=Handle("##resize",p.id,G::Operation::Resize,p.rect,box,
-                        ImVec2(box.Max.x-w,box.Min.y),ImVec2(w,h));
+            const float strip=g.HeaderStrip(box.GetHeight());
+            const float h=std::min(ImGui::GetFrameHeight(),strip);
+            const float w=std::max(1.f,std::min(1.5f*ImGui::GetFontSize(),box.GetWidth()*.20f));
+            if(h>=1.f&&box.GetWidth()-2*w>=3.f){
+                // Permanent disjoint slots flank a real native header child.
+                // The title/disclosure/menu never overlaps either hit target.
+                if(editing_&&!settlingFrame){
+                    if(!policy.locked&&!policy.noMove)
+                        frame.move=Handle("##move",p.id,G::Operation::Move,p.rect,box,box.Min,ImVec2(w,h));
+                    if(!policy.locked&&!policy.noResize&&!policy.full)
+                        frame.resize=Handle("##resize",p.id,G::Operation::Resize,p.rect,box,
+                            ImVec2(box.Max.x-w,box.Min.y),ImVec2(w,h));
+                }
+                // One-pixel separation also accounts for native child
+                // position truncation at fractional grid boundaries.
+                frame.header=ImRect(ImVec2(box.Min.x+w+1.f,box.Min.y),ImVec2(box.Max.x-w-1.f,box.Min.y+h));
+                ImGui::SetCursorScreenPos(frame.header.Min);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(0,0));
+                const bool visible=UI::BeginChild("##header",ImVec2(frame.header.GetWidth(),h),false,
+                    ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_AlwaysUseWindowPadding);
+                const auto* nativeHeader=ImGui::GetCurrentWindowRead();
+                frame.submittedHeader=ImRect(nativeHeader->Pos,ImVec2(nativeHeader->Pos.x+nativeHeader->Size.x,nativeHeader->Pos.y+nativeHeader->Size.y));
+                if(visible){header(p.id,h);frame.headerRendered=true;}
+                ImGui::EndChild();ImGui::PopStyleVar();
             }
-            const float top=std::min(box.Max.y-1.f,box.Min.y+g.strip);
+            const float top=std::min(box.Max.y-1.f,box.Min.y+strip);
             frame.body=ImRect(ImVec2(box.Min.x,top),box.Max);
             ImGui::SetCursorScreenPos(frame.body.Min);
             // The finite child clips overflow (including native inputs) to
@@ -478,18 +623,31 @@ public:
             ImGui::PopID();
             out.cards.push_back(frame);
         }
-        const int submittedExtent=G::Extent(core_.Committed());
-        Advance(cards,g,out.viewport,out);
+        const int submittedExtent=G::Extent(submittedLayout);
+        if(settlingFrame)AdvanceSettlement(cards,g,out);
+        else Advance(cards,g,out.viewport,out);
+        if(settlement_&&Area(out.viewport)){
+            auto* draw=ImGui::GetForegroundDrawList();
+            draw->PushClipRect(out.viewport.Min,out.viewport.Max,true);
+            const ImVec2 pos(out.viewport.Min.x+6.f,out.viewport.Min.y+6.f);
+            const char* hint="Measuring resized card...";
+            const auto size=ImGui::CalcTextSize(hint);
+            Solid(draw,pos,ImVec2(pos.x+size.x+6.f,pos.y+size.y+4.f),ImGuiCol_PopupBg,2.f);
+            draw->AddText(ImVec2(pos.x+3.f,pos.y+2.f),ImGui::GetColorU32(ImGuiCol_Text),hint);
+            draw->PopClipRect();
+        }
         // Only assigned rectangles and the intentional edit tail contribute
         // to the outer scroll extent. Active previews can extend that tail.
         int extent=std::max(submittedExtent,G::Extent(core_.Committed()));
         if(auto preview=core_.PreviewLayout())extent=std::max(extent,G::Extent(*preview));
+        out.contentRows=extent;
         if(editing_)extent=std::min(G::MaxRows,extent+3);
+        out.scrollRows=extent;
         const float bottom=std::max(0.f,extent*g.pitchY-g.gapY);
         ImGui::SetCursorScreenPos(g.origin);ImGui::Dummy(ImVec2(g.width,bottom));
         ImGui::EndGroup();
         ImGui::PopID();
-        out.active=Active();
+        out.active=Active();out.settling=Settling();
         return out;
     }
 };

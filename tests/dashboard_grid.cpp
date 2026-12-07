@@ -147,6 +147,35 @@ static void AuditRandomTests(){
         }
     }std::cout<<"audit dynamic updates/reopen/round-trip "<<accepted<<" passed\n";
 }
+static void WidthMeasurementTransactionTests(){
+    Core g;
+    auto root=W(1,0,0,4,4);root.policy.contentH=4;
+    const std::vector<Widget> widgets{root,W(2,0,4,2,2),W(3,2,4,2,2),W(4,4,8,2,2)};
+    assert(g.Reset(6,widgets));
+    const auto old=g.Committed(),anchors=g.Preferred();
+    const auto originalCache=g.PreferredLayouts();
+    assert(g.Begin(1,Operation::Resize)&&g.Preview({0,0,2,4},6));
+    const Layout tall{{1,{0,0,2,6}},{2,{0,6,2,2}},{3,{2,0,2,2}},{4,{4,8,2,2}}};
+    Expect(*g.PreviewLayout(),tall);Expect(g.Committed(),old);Expect(g.Preferred(),anchors);
+    assert(g.Widgets()[0].policy.contentH==4&&g.PreferredLayouts()[0].footprint==originalCache[0].footprint);
+    assert(g.Preview({0,0,2,4},6)&&*g.PreviewLayout()==tall);
+    assert(g.Preview({0,0,2,4},2));
+    const Layout shortLayout{{1,{0,0,2,2}},{2,{0,2,2,2}},{3,{2,0,2,2}},{4,{4,8,2,2}}};
+    Expect(*g.PreviewLayout(),shortLayout);
+    g.Cancel();Expect(g.Committed(),old);Expect(g.Preferred(),anchors);assert(g.Widgets()[0].policy.contentH==4);
+    assert(g.Begin(1,Operation::Resize)&&g.Preview({0,0,2,4},6)&&g.Commit());
+    Expect(g.Committed(),tall);assert(g.Widgets()[0].policy.contentH==6);
+    assert(R(g.Preferred(),1).w==2&&R(g.Preferred(),1).h==4);
+    assert(g.PreferredLayouts()[0].footprint&&*g.PreferredLayouts()[0].footprint==tall);Reopen(g,tall);
+    assert(g.Begin(1,Operation::Move)&&!g.Preview({0,1,2,6},2));g.Cancel();
+    assert(g.Begin(1,Operation::Resize)&&!g.Preview({0,0,4,6},0));g.Cancel();
+    Expect(g.Committed(),tall);assert(g.Widgets()[0].policy.contentH==6);
+    auto fixed=W(2,0,4,2,2);fixed.policy.locked=true;
+    assert(g.Reset(6,{root,fixed,W(3,4,8,2,2)}));
+    const auto fixedBefore=g.Committed();assert(g.Begin(1,Operation::Resize));
+    assert(!g.Preview({0,0,2,4},6)&&!g.PreviewLayout());g.Cancel();
+    Expect(g.Committed(),fixedBefore);assert(g.Widgets()[0].policy.contentH==4);
+}
 static void Bench(){
     using clock=std::chrono::steady_clock;
     auto run=[](unsigned count,unsigned reps){
@@ -164,4 +193,4 @@ static void Bench(){
         std::cout<<count<<" widgets us/operation: placement="<<placement/reps<<" move="<<move/reps<<" resize="<<resize/reps<<" pack="<<pack/reps<<" 6-1-12 reflow="<<reflow/reps<<"; "<<accepted<<" accepted previews\n";
     };run(11,3000);run(128,100);
 }
-int case_dashboard_grid(int, char**){PlacementTests();MoveTests();DynamicTests();RandomTests();UpstreamSpecTests();RoundTripTests();AuditA1Tests();AuditA2Tests();AuditA3Tests();AuditUpstreamTests();AuditInitialTests();AuditRandomTests();Bench();std::cout<<"dashboard grid PASS\n";return 0;}
+int case_dashboard_grid(int, char**){PlacementTests();MoveTests();DynamicTests();RandomTests();UpstreamSpecTests();RoundTripTests();AuditA1Tests();AuditA2Tests();AuditA3Tests();AuditUpstreamTests();AuditInitialTests();AuditRandomTests();WidthMeasurementTransactionTests();Bench();std::cout<<"dashboard grid PASS\n";return 0;}
