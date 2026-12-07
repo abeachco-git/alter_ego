@@ -148,3 +148,17 @@ The accepted in-memory arrangement and the last durably saved preferences are di
 **Development rollback boundary:** #1433's typed field is incompatible with #1429's pre-mosaic settings reader. C1 reads that field and rewrites it on successful settings save; the pre-mosaic #1429 reader can reopen the resulting extension and preserve it on ordinary saves. #1433 itself knows that key as a typed field and rejects its extension representation; do not roll back directly to #1433 using a C1-converted database. Before downgrading, unload the addon normally, back up the complete settings database (including any remaining WAL/SHM together, or use the established closed-owner backup), ensure the C1 save succeeded, then use #1429 or another verified pre-mosaic compatible reader. To return to #1433 use its matching pre-conversion backup with the addon unloaded, retaining the newer backup separately; changes made after the backup will not be present. Never delete or edit a live database to force a downgrade. No claim of compatibility for all earlier development DLLs.
 
 C1 native qualification extends `presentation.statistics_mosaic_imgui` with actual production input and save failure injection, and `persistence.database_core` with the frozen #1429 SettingsStore read/write contract. The test-only benchmark compares the exact prior masonry body path with the mosaic using equivalent prepared fixtures and the same ImGui/compiler environment, reporting mean/median/maximum frame, renderer and body times and counters in existing CI logs. The earlier reader is compiled from its source contract in the native fixture, not executed as a live DLL. Actual Nexus/game testing is deferred by the owner; no host acceptance inferred.
+
+### C1 expanded production evidence — #1437
+
+Exact [Windows #1437](https://github.com/abeachco-git/alter_ego/actions/runs/47897040030), commit `b2f5fe28154fd52e0d29eb8696d980a09438be65`: 49 native and 17 upstream checks, sanitizers and Windows gates pass. Real SQLite fixture verifies the shared production decoder/writer, durable restart, failure recovery, layout-menu and context actions, narrow cache, sort/character action, large scroll access and cancellation. Real host lifecycle is source-traced only; clipped Statistics child now explicitly leaves editor ownership. No changes to accepted core or adapter.
+
+Same-run headless complete-frame mean/median/peak microseconds (legacy → mosaic; 60 unchanged frames):
+
+| Characters/accounts | Legacy | Mosaic | Body calls legacy → mosaic |
+|---|---:|---:|---:|
+| 3/1 | 273/275/310 | 271/259/351 | 660 → 660 |
+| 25/2 | 508/549/614 | 507/557/613 | 660 → 360 |
+| 70/3 | 712/792/904 | 582/627/696 | 660 → 300 |
+
+No policy/column/preview updates or additional writes in unchanged phases. Rapid alternating widths mean 279→912, 434→862 and 603→767 µs respectively. Active drag: 60 frames, 409 µs mean, 485 peak, 480 body calls, 60 previews, zero writes. Active resize: 60 frames, 431 mean, 499 peak, 480 body calls, 60 previews, zero writes. Settlement: two frames, 1556 mean, 2856 peak (includes actual save), 16 body calls, one preview, one write. #1434 same-run unchanged medians were 228→374, 648→526, 973→591 µs; timing varies by runner/fixture state, so do not claim a fixed speedup. Large-account body culling is repeatable. No GPU or live Nexus performance claim. Remaining offline scenario gaps and deferred host acceptance are listed in development status.
