@@ -125,6 +125,9 @@ class CycleTest(unittest.TestCase):
             # Empty credentials intentionally reject before the first HTTP request.
             env={**os.environ,'AE_WIKI_BOT_USERNAME':'','AE_WIKI_BOT_PASSWORD':''}
             env.pop('AE_WIKI_CHECKPOINT_DIR',None)
+            # This disposable local fixture has no hosted uploader. Do not
+            # inherit the Actions-only supervisor requirement into this child.
+            env.pop('GITHUB_ACTIONS',None)
             def resume(command='--resume-wiki-cycle'):
                 return subprocess.run([tool,command,prior,journal],env=env,
                                       capture_output=True,text=True,timeout=30)
