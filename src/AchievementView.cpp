@@ -29,6 +29,7 @@ static uint32_t FindAchIdByName(const AchFrame& frame,const std::string& name,co
 void AchievementNameContextMenu(const std::string& name){
     if(ImGui::BeginPopupContextItem("##ach_name_actions")){
         AchievementReferenceActions(name);
+        ReferenceGuildJenSearchAction(name);
         ImGui::EndPopup();
     }
 }
@@ -167,6 +168,8 @@ void RenderAchievementObjective(const Context& view,const AchFrame& frame,const 
             ReferenceEntityActions(objective.entityName,LINK_RECIPE,objective.id);
         }else if(objective.kind==ObjectiveKind::Achievement)AchievementReferenceActions(bit.text);
         else {CopyNameMenuItem(objective.entityName.empty()?bit.text:objective.entityName);ReferenceWikiSearchAction(objective.entityName.empty()?bit.text:objective.entityName);}
+        // Use real objective text or a known entity name, never a synthetic step/ID label.
+        ReferenceGuildJenSearchAction(TooltipCore::StripGW2Markup(objective.entityName.empty()?bit.text:objective.entityName));
     });
     if(!compact&&objective.kind==ObjectiveKind::Item&&objective.id&&!complete){
         const auto stock=NativeAccounts::LooseCount(objective.id,view.account());
@@ -322,6 +325,9 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
         const auto status=AlterEgo::RefreshEngine::InspectId(AlterEgo::Cache::AchievementDefinitionWatermark,achId);
         ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s (%s)",name.c_str(),
             status.pending?"loading...":status.retrySeconds>0?"definition unavailable":"definition not retrieved");
+        ImGui::PushID(static_cast<int>(achId));
+        if(nameIt!=frame.catalog->names.end())AchievementNameContextMenu(nameIt->second);
+        ImGui::PopID();
         return;
     }
 
@@ -579,8 +585,9 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                 auto nameIt = frame.catalog->names.find(id);
                 const auto name=AlterEgo::AchievementNames::DisplayName(id,nameIt!=frame.catalog->names.end()?nameIt->second:std::string{});
                 ImGui::Text("%s",name.c_str());
-                ImGui::SameLine(ImGui::GetContentRegionAvail().x - 30.0f);
                 ImGui::PushID((int)id);
+                if(nameIt!=frame.catalog->names.end())AchievementNameContextMenu(nameIt->second);
+                ImGui::SameLine(ImGui::GetContentRegionAvail().x - 30.0f);
                 bool pinned = view.isPinned(id);
                 if (pinned) {
                     if (RenderActionButton("Unpin")) view.togglePin(id);
@@ -693,6 +700,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
             ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1, 1, 1, 0.04f));
             bool clicked = ImGui::Selectable(cat->name.c_str(), isSelected, 0, ImVec2(availW, 0));
             ImGui::PopStyleColor(3);
+            AchievementNameContextMenu(cat->name);
 
             drawCountRow(startPos, ImVec2(startPos.x + availW - 6.0f,
                          startPos.y + ImGui::GetTextLineHeight()),
@@ -777,6 +785,9 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                     float startY = ImGui::GetCursorPosY();
                     ImGui::AlignTextToFramePadding();
                     ImGui::TextColored(ImVec4(0.9f, 0.75f, 0.25f, 1.0f), "%s", catIt->second.name.c_str());
+                    ImGui::PushID("category_header_actions");
+                    AchievementNameContextMenu(catIt->second.name);
+                    ImGui::PopID();
 
                     // Hide Complete chip — focuses the list on remaining work
                     {
@@ -1082,6 +1093,7 @@ void RenderPopout(const Context& view,const AchFrame& frame){
             } else {
                 if (!disp.loadingName.empty()) {
                     ImGui::Text("%s (loading...)", disp.loadingName.c_str());
+                    AchievementNameContextMenu(disp.loadingName);
                 } else {
                     ImGui::Text("Achievement %u (loading...)", disp.achId);
                 }

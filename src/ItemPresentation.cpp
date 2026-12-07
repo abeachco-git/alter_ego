@@ -348,14 +348,20 @@ void RenderSavedItemTooltip(uint32_t itemId,uint32_t statId){
     ImGui::EndTooltip();
 }
 
-// Explicit context actions use the existing verified-name Wiki search URL;
-// opening a browser is user-initiated and never fetches addon metadata.
-void ReferenceWikiSearchAction(const std::string& name){
+// Explicit browser actions only; never fetch addon metadata.
+static void ReferenceSearchAction(const std::string& name,const char* label,
+        std::string (*searchUrl)(const std::string&)){
     using namespace AlterEgo;
-    if(!name.empty()&&UI::MenuAction("Search Wiki",UI::MenuIcon::Open)){
-        const auto url=UI::CatalogWikiSearchUrl(name);
+    if(!name.empty()&&UI::MenuAction(label,UI::MenuIcon::Open)){
+        const auto url=searchUrl(name);
         ShellExecuteA(NULL,"open",url.c_str(),NULL,NULL,SW_SHOWNORMAL);
     }
+}
+void ReferenceWikiSearchAction(const std::string& name){
+    ReferenceSearchAction(name,"Search Wiki",AlterEgo::UI::CatalogWikiSearchUrl);
+}
+void ReferenceGuildJenSearchAction(const std::string& name){
+    ReferenceSearchAction(name,"Search GuildJen",AlterEgo::UI::CatalogGuildJenSearchUrl);
 }
 void ReferenceEntityActions(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id){
     CopyEntityMenu(name,kind,id);

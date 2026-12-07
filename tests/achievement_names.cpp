@@ -4,6 +4,7 @@
 #include "../src/AchievementBrowserProjection.h"
 #include "../src/ArtworkRequest.h"
 #include "../src/VisibleItemDemand.h"
+#include "../src/CatalogRowCore.h"
 #include <cassert>
 #include <map>
 #include <set>
@@ -13,6 +14,14 @@ template<class F> static bool rejects(F f) {
     try { f(); return false; } catch (const std::exception&) { return true; }
 }
 int case_achievement_names(int,char**) {
+    {
+        using namespace AlterEgo::UI;
+        assert(CatalogGuildJenSearchUrl("").empty());
+        assert(CatalogGuildJenSearchUrl("Up in Arms")=="https://guildjen.com/?s=Up%20in%20Arms");
+        assert(CatalogGuildJenSearchUrl("A&B? #+/%")=="https://guildjen.com/?s=A%26B%3F%20%23%2B%2F%25");
+        assert(CatalogGuildJenSearchUrl("\xC3\xA9")=="https://guildjen.com/?s=%C3%A9");
+        assert(CatalogWikiSearchUrl("A&B")=="https://wiki.guildwars2.com/wiki/Special:Search?search=A%26B");
+    }
     {
         using namespace AlterEgo::AchievementView;
         AchFrame frame;

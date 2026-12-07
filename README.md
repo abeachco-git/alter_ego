@@ -153,7 +153,7 @@ Keep track of your objectives and recurring content:
 
 - **Wizard's Vault:** View daily, weekly and special objectives, reset countdowns, suggested locations, copyable waypoint links and event timers for supported objectives.
 - **Clears:** Track daily fractals, raid bounties, weekly strikes and raid encounters. Preview upcoming fractal and raid bounty rotations; forecasts are marked unverified until confirmed. Both Clears and Vault support collapsible sections, completion filters and adjustable section layouts.
-- **Achievements:** Search achievements, review saved progress, tier and objective details, earned and remaining achievement points, rewards and category counts. Filter goals and pin them to a compact tracker.
+- **Achievements:** Search achievements, review saved progress, tier and objective details, earned and remaining achievement points, rewards and category counts. Filter goals and pin them to a compact tracker. Right-click an achievement, category or named objective to search GuildJen for community guides.
 
 | Wizard's Vault | Clears |
 | --- | --- |

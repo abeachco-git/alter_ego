@@ -35,6 +35,7 @@ extern AddonAPI_t* APIDefs;
 void CopyToClipboard(const std::string& text);
 // Explicit verified-name search, shared across game entity menus.
 void ReferenceWikiSearchAction(const std::string& name);
+void ReferenceGuildJenSearchAction(const std::string& name);
 void ReferenceEntityActions(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id);
 void RequestAchievementNavigation(uint32_t achievementId);
 // Copy plain names without IDs, formatting or chat-link encoding.
