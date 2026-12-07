@@ -58,6 +58,7 @@ int case_dashboard_grid_imgui(int,char**){
     std::array<ImGuiID,11> ids{};
     std::array<ImRect,11> toggles{},headers{},tableHeaders{},titleHits{};
     std::array<int,11> extraRows{};
+    bool widthProbe=false;
     std::array<bool,11> changedDisclosure{};
     std::array<int,11> sortSeen{};
     bool menuSeen=false;int writes=0;float scrollY=0.f,scrollMax=0.f;
@@ -105,6 +106,12 @@ int case_dashboard_grid_imgui(int,char**){
                     ImGui::MenuItem("Copy name");ImGui::EndPopup();
                 }
                 if(!expanded[id])return;
+                if(widthProbe&&id==0){
+                    ImGui::TextWrapped("Account profile information with several long wrapped fields: "
+                        "character roster, account progression, unlocked equipment, historical achievements, "
+                        "shared inventory and legendary armory, current account and selected character. "
+                        "Each of these values is a native wrapped label whose height depends on allocated width.");
+                }
                 if(id==0||id==6){
                     if(ImGui::BeginTable("##metrics",4,ImGuiTableFlags_Sortable|ImGuiTableFlags_ScrollX|
                         ImGuiTableFlags_NoSavedSettings,ImVec2(0,90),500.f)){
@@ -499,6 +506,39 @@ int case_dashboard_grid_imgui(int,char**){
         extraRows[1]=n%4;++cards[1].revision;frame(outside,false);
     },60,false);
     extraRows[1]=0;++cards[1].revision;settle();
+    // Independently observe the two B1 lead findings on the unmodified
+    // audited adapter before the corrective implementation is introduced.
+    cards=variableCards;widthProbe=true;
+    assert(editor.Reset(12,widgets));forceScroll=0.f;settle();
+    const auto b1Normal=editor.Geometry().Committed();
+    const auto b1Prefs=editor.Geometry().PreferredLayouts();
+    const auto b1Body=FindCard(result,0).body;
+    editor.SetEditing(true);settle();
+    const auto b1Edit=editor.Geometry().Committed();
+    std::cout<<"dashboard_grid_imgui: B1 baseline mode changed_rects="
+             <<G::Changes(b1Normal,b1Edit).size()<<" normal_body="<<b1Body.GetHeight()
+             <<" edit_body="<<FindCard(result,0).body.GetHeight()<<"\n";
+    assert(b1Normal!=b1Edit&&SamePreferences(b1Prefs,editor.Geometry().PreferredLayouts()));
+    editor.SetEditing(false);settle();assert(editor.Geometry().Committed()==b1Normal);
+    editor.SetEditing(true);settle();
+    const auto b2Start=begin(0,G::Operation::Resize);
+    const ImVec2 b2Target(b2Start.x-5*result.grid.pitchX,b2Start.y);
+    const auto b2Before=editor.Geometry().Committed();
+    const int b2Writes=writes;
+    frame(b2Target,true);assert(result.validPreview);
+    const auto b2Preview=*editor.Geometry().PreviewLayout();
+    assert(G::Find(b2Preview,0)->rect.w==3);
+    frame(b2Target,false);assert(writes==b2Writes+1&&editor.Geometry().Committed()==b2Preview);
+    const auto b2TemporaryPrefs=editor.Geometry().PreferredLayouts();
+    settle();
+    const auto b2Settled=editor.Geometry().Committed();
+    std::cout<<"dashboard_grid_imgui: B2 baseline old_h="<<G::Find(b2Before,0)->rect.h
+             <<" preview_h="<<G::Find(b2Preview,0)->rect.h
+             <<" settled_h="<<G::Find(b2Settled,0)->rect.h
+             <<" changed_rects="<<G::Changes(b2Preview,b2Settled).size()
+             <<" persisted_before_measurement="<<(writes==b2Writes+1)<<"\n";
+    assert(G::Find(b2Settled,0)->rect.h>G::Find(b2Preview,0)->rect.h);
+    assert(b2Preview!=b2Settled&&SamePreferences(b2TemporaryPrefs,editor.Geometry().PreferredLayouts()));
     editor.Leave();ImGui::DestroyContext();
     (void)normal;(void)headers;(void)sortSeen;(void)menuSeen;
     return 0;
