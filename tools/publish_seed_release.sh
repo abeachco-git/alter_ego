@@ -28,13 +28,37 @@ assets() { api "$base/releases/$release_id/assets?per_page=100" | jq -r '.[] | [
 asset_id() { assets | awk -F '\t' -v n="$1" '$1==n {print $2}'; }
 rename_asset() { api -X PATCH -H 'Content-Type: application/json' -d "$(jq -nc --arg name "$2" '{name:$name}')" "$base/releases/assets/$1" >/dev/null; }
 delete_asset() { api -X DELETE "$base/releases/assets/$1" >/dev/null; }
+# Public canonical asset renames can be briefly cached by GitHub's delivery
+# layer. Retry a bounded GET/byte comparison at the exact client-facing URL.
+# Never relax equality, bypass the native verifier, or retry a rejected import.
+fetch_equal_public() {
+  local asset_name="$1" expected="$2" downloaded="$3" limit="$4" delay
+  for delay in 0 5 10 20 40; do
+    if (( delay > 0 )); then sleep "$delay"; fi
+    rm -f "$downloaded"
+    if curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --header 'Cache-Control: no-cache' --connect-timeout 15 --max-time 180 --max-filesize "$limit" --retry 2 \
+      "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$asset_name" -o "$downloaded"; then
+      if cmp -s "$expected" "$downloaded"; then return 0; fi
+      echo "::warning::Served bytes differ for $asset_name; expected $(sha256sum "$expected" | cut -d' ' -f1), received $(sha256sum "$downloaded" | cut -d' ' -f1)" >&2
+    else
+      echo "::warning::Public download failed for $asset_name" >&2
+    fi
+  done
+  echo "::error::Public asset did not converge to exact qualified bytes: $asset_name" >&2
+  return 1
+}
 # Validate bytes served by GitHub, not merely the upload response.
 verify_download() {
   local asset_name="$1" local_file="$2" profile="$3" downloaded
   downloaded=$(mktemp)
-  if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize 67108864 --retry 2 "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$asset_name" -o "$downloaded" ||
-     ! cmp -s "$local_file" "$downloaded" ||
-     ! python3 "$AE_SEED_DOWNLOAD_VERIFIER" download "$AE_SEED_VERIFIER" "$downloaded" "verified-manifests/$profile/manifest.json" "$profile" production-import-reports --benchmark; then
+  echo "Verifying served archive $asset_name"
+  if ! fetch_equal_public "$asset_name" "$local_file" "$downloaded" 67108864; then
+    rm -f "$downloaded"
+    return 1
+  fi
+  if ! python3 "$AE_SEED_DOWNLOAD_VERIFIER" download "$AE_SEED_VERIFIER" "$downloaded" "verified-manifests/$profile/manifest.json" "$profile" production-import-reports --benchmark; then
+    echo "::error::Native served-archive verification failed for $asset_name" >&2
     rm -f "$downloaded"
     return 1
   fi
@@ -109,13 +133,8 @@ initial_publish() {
   (cd packages && sha256sum "$name" > "$checksum")
   upload_asset "packages/$checksum" "$checksum" text/plain >/dev/null
   api -X PATCH -H 'Content-Type: application/json' -d '{"draft":false,"prerelease":true,"make_latest":"false"}' "$base/releases/$release_id" >/dev/null
-  for entry in "$proof" "$checksum"; do
-    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-      --connect-timeout 15 --max-time 180 --max-filesize 33554432 --retry 2 \
-      "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$entry" -o "packages/$entry.served"
-  done
-  cmp -s "$manifest" "packages/$proof.served"
-  cmp -s "packages/$checksum" "packages/$checksum.served"
+  fetch_equal_public "$proof" "$manifest" "packages/$proof.served" 33554432
+  fetch_equal_public "$checksum" "packages/$checksum" "packages/$checksum.served" 4096
   verify_download "$name" "$file" "$profile"
   # Anchor the next cycle only after public bytes and native imports verify.
   notes="$notes Verified publication UTC epoch: $(date +%s)."
@@ -276,26 +295,22 @@ for profile in "${profile_names[@]}"; do
   proof="$asset_prefix-$profile.manifest-$suffix.json"
   manifest="verified-manifests/$profile/manifest.json"
   upload_asset "$manifest" "$proof" application/json >/dev/null
-  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time 180 --max-filesize 33554432 --retry 2 \
-    "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$proof" -o "packages/$proof"
-  cmp -s "$manifest" "packages/$proof"
+  fetch_equal_public "$proof" "$manifest" "packages/$proof" 33554432
   # External checksum is generation-scoped just like the proof manifest.
   # Verify its actual public bytes before replacing any canonical archive.
   checksum="$asset_prefix-$profile.archive-sha256-$suffix.txt"
   (cd packages && sha256sum "$name" > "$checksum")
   upload_asset "packages/$checksum" "$checksum" text/plain >/dev/null
-  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time 120 --max-filesize 4096 --retry 2 \
-    "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$checksum" -o "packages/$checksum.served"
-  cmp -s "packages/$checksum" "packages/$checksum.served"
+  fetch_equal_public "$checksum" "packages/$checksum" "packages/$checksum.served" 4096
   previous[$profile]=$(asset_id "$name")
 done
 for profile in "${profile_names[@]}"; do
   name="$asset_prefix-$profile.zip"
   if [[ -n "${previous[$profile]}" ]]; then
+    echo "Preserving $name as previous generation (asset ${previous[$profile]})"
     rename_asset "${previous[$profile]}" "$name.previous-$suffix"
   fi
+  echo "Promoting $name (asset ${staged[$profile]})"
   rename_asset "${staged[$profile]}" "$name"
 done
 for profile in "${profile_names[@]}"; do

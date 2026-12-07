@@ -48,6 +48,50 @@ class PublicationRecoveryTest(unittest.TestCase):
     def test_shell_syntax(self):
         subprocess.run(['bash', '-n'], input=publisher_shell(), text=True, check=True)
 
+    def test_exact_public_byte_retry(self):
+        script = publisher_shell()
+        begin = script.index('fetch_equal_public() {')
+        end = script.index('# Validate bytes served by GitHub', begin)
+        helper = script[begin:end]
+        fake = r'''
+set -euo pipefail
+cd "$1"
+GITHUB_REPOSITORY=fixture/repo
+tag=public-seed-v1
+count=0
+sleep() { :; }
+curl() {
+    local output='' url=''
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -o) output="$2"; shift 2;;
+            https://*) url="$1"; shift;;
+            *) shift;;
+        esac
+    done
+    [[ "$url" == 'https://github.com/fixture/repo/releases/download/public-seed-v1/public-seed-full.zip' ]]
+    count=$((count+1))
+    printf '%s' "$count" > attempts
+    if [[ "$count" -lt 3 || -f always-stale ]]; then printf old > "$output"; else cp expected "$output"; fi
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'expected').write_bytes(b'new')
+            def invoke():
+                return subprocess.run(['bash', '-s', '--', str(root)],
+                    input=fake + helper + '\nfetch_equal_public public-seed-full.zip expected received 67108864\n',
+                    text=True, capture_output=True, timeout=10)
+            result = invoke()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / 'attempts').read_text(), '3')
+            self.assertEqual((root / 'received').read_bytes(), b'new')
+            (root / 'always-stale').touch()
+            result = invoke()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((root / 'attempts').read_text(), '5')
+            self.assertIn('did not converge', result.stderr)
+
     def recovery(self, entries, committed_body='', success=True):
         script = publisher_shell()
         begin = script.index('recover_interrupted() {')
@@ -236,7 +280,7 @@ curl() {
         script = publisher_shell()
         begin = script.index('initial_publish() {')
         end = script.index('\nif [[ "${AE_INITIAL_PUBLICATION', begin)
-        function = script[begin:end]
+        function = script[script.index('fetch_equal_public() {'):script.index('# Validate bytes served by GitHub')] + script[begin:end]
         fake = r'''
 set -euo pipefail
 cd "$1"
