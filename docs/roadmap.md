@@ -6,8 +6,6 @@ Active development remains on `experiment/composable-loadouts`. The eight-owner 
 
 ## Remaining approved engineering work
 
-- [ ] **Statistics mosaic Package C/C1 (owner authorized, lead review pending):** production integration, persistence corrections and expanded offline qualification delivered in #1437. Remaining scenario coverage and lead review are recorded in development status; Package D actual Nexus qualification is explicitly deferred by owner. See [grid contract](dashboard-grid.md).
-
 - [ ] **Startup efficiency Package B (handoff, separate authorization):** progressive readiness and early Quick Access; mature private-account, Windows/Nexus, Quick Access/feature readiness and whole-runtime memory measurements; mixed missing-owner cases and shutdown/cancellation jointly with C. See [handoff](startup-efficiency.md).
 - [ ] **Startup efficiency Package B1:** lead correction candidate; exact-commit regressions, verified DLL, mixed-owner and live acceptance remain open. B is not accepted until lead review.
 - [ ] **Startup efficiency Package C (handoff, separate authorization):** production seed installation benchmarks, validated clean-install adoption, post-activation refresh/transport contention; mixed missing-owner cases and cancellation/shutdown jointly with B. See [handoff](startup-efficiency.md).
