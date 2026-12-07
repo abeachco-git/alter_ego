@@ -467,7 +467,12 @@ size_t MergeWalletResources(Database::Connection& db,const std::vector<WalletRes
 bool WalletClassConflict(Database::Connection& db,const std::string& reference){
     if(!HasResourceSchema(db))return true;
     auto q=db.Prepare("SELECT count(*) FROM wiki_relationship_wallet_resource WHERE reference=?");
-    q.Bind(1,reference);return !q.Step()||q.Integer(0)!=1;
+    q.Bind(1,reference);if(!q.Step()||q.Integer(0)!=1)return true;
+    auto conflicts=db.Prepare(R"SQL(SELECT 1 FROM wiki_relationship_wallet_resource a
+        JOIN wiki_relationship_wallet_resource b ON b.canonical=a.canonical
+        JOIN wiki_relationship_wallet_resource c ON c.reference=b.reference AND c.canonical<>b.canonical
+        WHERE a.reference=? LIMIT 1)SQL");
+    conflicts.Bind(1,reference);return conflicts.Step();
 }
 Age ReadWalletAge(Database::Connection& db){
     if(!HasResourceSchema(db))return {};

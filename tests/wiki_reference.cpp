@@ -1047,6 +1047,7 @@ void AutomatedWalletRestrictions(const std::string& path,const std::string& impo
         "* {{token|ms}} [[Magnetite Shard]]s — Wallet.\n"
         "* {{token|tc}} [[Trade Contract]]s — Wallet.\n"
         "* {{token|gc}} [[Guild Commendation]]s — Wallet.\n"
+        "* [[Tale of Dungeon Delving|Tales of Dungeon Delving]] — Wallet.\n"
         "* [[File:Cache Key.png|link=Cache Key|20px]] [[Cache Key]]s — Wallet.\n"
         "== Character-based currencies == \n* [[Hero point]]s — Character.\n"
         "== Tokens ==\n* [[Chak Egg]]s — Inventory.\n";
@@ -1063,15 +1064,15 @@ void AutomatedWalletRestrictions(const std::string& path,const std::string& impo
     {DB::Transaction tx(db);assert(W::MergeWalletResources(db,facts,85)==facts.size());tx.Commit();}
     assert(W::ReadWalletAge(db).qualified==85);
     anet.Exec("INSERT INTO native_currencies(id,name,description,sort_order,icon_known) VALUES"
-        "(1,'Coin','',1,1),(28,'Magnetite Shard','',2,1),(34,'Trade Contract','',3,1),(61,'Research Note','',4,1),(16,'Guild Commendation','',5,1)");
-    anet.Exec("INSERT INTO reference_record_watermarks VALUES('native_currencies',1,80000000),('native_currencies',28,80000000),('native_currencies',34,80000000),('native_currencies',61,80000000),('native_currencies',16,80000000)");
+        "(1,'Coin','',1,1),(28,'Magnetite Shard','',2,1),(34,'Trade Contract','',3,1),(61,'Research Note','',4,1),(16,'Guild Commendation','',5,1),(69,'Tales of Dungeon Delving','',6,1)");
+    anet.Exec("INSERT INTO reference_record_watermarks VALUES('native_currencies',1,80000000),('native_currencies',28,80000000),('native_currencies',34,80000000),('native_currencies',61,80000000),('native_currencies',16,80000000),('native_currencies',69,80000000)");
     anet.Exec(R"SQL(INSERT INTO reference_items(id,name,type,complete,verified_at,details,description) VALUES
         (77378,'Magnetite Shard','Consumable',1,90000000,'{"type":"Currency"}',''),
         (96052,'Research Note','Consumable',1,90000000,'{"type":"Generic"}','Double-click to add 1 research note to your wallet.'),
         (39695,'Guild Commendation','Consumable',1,90000000,'{"type":"Generic"}','Trade this item for rewards.'))SQL");
     auto wire=Fixture(WikiFixtures::VendorFixture);
     auto& costs=Fields(wire)["Has item cost"];
-    for(const auto& [ref,amount]:std::vector<std::pair<std::string,int>>{{"Gold",3},{"Trade Contracts",4},{"Research Note",10},{"Guild Commendation",2},{"Unknown token",5}}){
+    for(const auto& [ref,amount]:std::vector<std::pair<std::string,int>>{{"Gold",3},{"Trade Contracts",4},{"Research Note",10},{"Guild Commendation",2},{"Unknown token",5},{"Tale of Dungeon Delving",300}}){
         auto c=costs.front();
         c["Has item currency"]["item"]=Json::array({ref});c["Has item value"]["item"]=Json::array({std::to_string(amount)});
         costs.push_back(std::move(c));
@@ -1094,10 +1095,17 @@ void AutomatedWalletRestrictions(const std::string& path,const std::string& impo
     assert(W::Merge(db,parsed,100).merged==1);
     const auto target=Id(E::Item,86151);
     auto proofs=W::CorroborateLocalCosts(anet,W::GatherLocalCostCandidates(db,W::ByEndpoint(db,K::Vendor,false,target),512));
-    assert(proofs.size()==5&&W::PersistLocalCosts(db,proofs)==5);
+    anet.Exec("INSERT INTO native_currencies(id,name,description,sort_order,icon_known) VALUES(999,'Tale of Dungeon Delving','',7,1)");
+    anet.Exec("INSERT INTO reference_record_watermarks VALUES('native_currencies',999,80000000)");
+    auto ambiguous=W::CorroborateLocalCosts(anet,W::GatherLocalCostCandidates(db,W::ByEndpoint(db,K::Vendor,false,target),512));
+    assert(ambiguous.size()==5&&std::none_of(ambiguous.begin(),ambiguous.end(),[](const auto& c){return c.reference=="Tale of Dungeon Delving";}));
+    anet.Exec("DELETE FROM reference_record_watermarks WHERE dataset='native_currencies' AND id=999");
+    anet.Exec("DELETE FROM native_currencies WHERE id=999");
+    assert(proofs.size()==6&&W::PersistLocalCosts(db,proofs)==6);
     const auto row=One(db,K::Vendor,false,target);
     assert(Cost(row,"Magnetite Shard").mapped->id==28&&Cost(row,"Trade Contracts").mapped->id==34&&
         Cost(row,"Research Note").mapped->id==61&&W::CanonicalCostAmount(Cost(row,"Gold"))==30000);
+    assert(Cost(row,"Tale of Dungeon Delving").mapped->id==69&&Cost(row,"Tale of Dungeon Delving").mappedAt==80);
     assert(!Cost(row,"Guild Commendation").mapped&&!Cost(row,"Unknown token").mapped&&Cost(row,"Research Note").mappedAt==80);
     auto offer=A::PurchaseFromMethod(A::WikiMethod(row),86151,A::PurchaseSource::Vendor,true,
         [](const A::Target&,std::optional<int64_t> required){return A::CompareStock(1000000,required,true);});
@@ -1114,6 +1122,8 @@ void AutomatedWalletRestrictions(const std::string& path,const std::string& impo
     {DB::Transaction tx(local);W::MergeWalletResources(local,{{"Trade Contracts","Different resource",130,3180011}},130);tx.Commit();}
     const auto conflict=One(local,K::Vendor,false,target);
     assert(!Cost(conflict,"Trade Contracts").mapped&&Cost(conflict,"Trade Contracts").amount==4&&Cost(conflict,"Research Note").mapped);
+    {DB::Transaction tx(local);W::MergeWalletResources(local,{{"Tales of Dungeon Delving","Different resource",130,3180011}},130);tx.Commit();}
+    assert(!Cost(One(local,K::Vendor,false,target),"Tale of Dungeon Delving").mapped);
     assert(local.Scalar("PRAGMA user_version")==1);
 }
 void ShoppingRelevantBudget(const std::string& path){

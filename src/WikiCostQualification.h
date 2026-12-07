@@ -11,6 +11,7 @@ struct LocalCostCandidate {
     ScopeIdentity identity;
     int64_t observed=0,multiplier=1;
     bool walletClass=false;
+    std::vector<std::string> walletNames;
 };
 inline bool CurrentVendorOffer(const Relationship& r){
     return r.kind==Kind::Vendor&&ReadAvailability(r,Field::Availability)==Availability::Current&&
@@ -34,6 +35,9 @@ inline std::vector<LocalCostCandidate> GatherLocalCostCandidates(Database::Conne
     std::map<std::string,std::vector<WalletResource>> wallet;
     for(auto f:ReadWalletResources(wiki,std::numeric_limits<int64_t>::max()))
         wallet[f.reference].push_back(std::move(f));
+    std::map<std::string,std::vector<const WalletResource*>> walletAliases;
+    for(const auto& entry:wallet)for(const auto& fact:entry.second)
+        walletAliases[fact.canonical].push_back(&fact);
     LocalCostScan local;
     auto& scan=progress?*progress:local;
     scan.examined=scan.skipped=scan.deferred=0;
@@ -65,6 +69,17 @@ inline std::vector<LocalCostCandidate> GatherLocalCostCandidates(Database::Conne
                 const auto& f=found->second.front();
                 c.walletClass=true;c.catalogueName=f.canonical;c.observed=std::min(c.observed,f.observed);
                 c.source=std::string(LocalWalletProof)+"Currency@"+std::to_string(f.revision)+":"+f.canonical;
+                // The API may use an explicitly captured alias rather than the canonical title.
+                c.walletNames.push_back(f.canonical);
+                bool ambiguous=false;
+                for(const auto* alias:walletAliases.at(f.canonical)){
+                    if(wallet.at(alias->reference).size()!=1){ambiguous=true;break;}
+                    c.walletNames.push_back(alias->reference);
+                    c.observed=std::min(c.observed,alias->observed);
+                }
+                if(ambiguous)continue;
+                std::sort(c.walletNames.begin(),c.walletNames.end());
+                c.walletNames.erase(std::unique(c.walletNames.begin(),c.walletNames.end()),c.walletNames.end());
                 // Resolve the wallet ID only under the ArenaNet owner's
                 // verified definition snapshot; never guess it here.
                 if(c.observed>0&&RefreshEngine::ValidExactText(c.source))out.push_back(std::move(c));
@@ -136,24 +151,35 @@ inline std::vector<LocalCostCandidate> CorroborateLocalCosts(Database::Connectio
         return n;
     };
     for(auto& c:candidates){
+        if(c.walletClass){
+            // Every source-linked name is a collision veto; never guess a plural.
+            std::map<uint32_t,int64_t> currencyIds;
+            bool conflict=false;
+            auto group=c.walletNames;
+            if(group.empty())group={c.catalogueName,c.reference};
+            for(const auto& name:group){
+                const auto& n=findNames(name);
+                if(n.aliasConflict||n.currencies.size()>1||n.walletGrants.size()!=n.items.size()){
+                    conflict=true;break;
+                }
+                for(const auto& [id,stamp]:n.currencies){
+                    auto [it,inserted]=currencyIds.emplace(id,stamp);
+                    if(!inserted)it->second=std::min(it->second,stamp);
+                }
+                for(const auto& item:n.items)c.observed=std::min(c.observed,item.second);
+            }
+            if(conflict||currencyIds.size()!=1||currencyIds.begin()->second<=0)continue;
+            c.identity=ScopeIdentity::Numeric(EntityType::Currency,currencyIds.begin()->first);
+            c.observed=std::min(c.observed,currencyIds.begin()->second);
+            if(c.observed>0)out.push_back(std::move(c));
+            continue;
+        }
         const auto& n=findNames(c.catalogueName.empty()?c.reference:c.catalogueName);
         if(!c.catalogueName.empty()&&c.catalogueName!=c.reference){
             // An unrelated item/currency or alias with the literal monetary
             // name is competing context, not permission to choose Coin.
             const auto& literal=findNames(c.reference);
             if(literal.aliasConflict||!literal.items.empty()||!literal.currencies.empty())continue;
-        }
-        if(c.walletClass){
-            // An explicit wallet class and unique wallet ID establish
-            // ordinary wallet resources. Same-name inventory objects
-            // remain ambiguous unless every one is a verified grant.
-            if(n.aliasConflict||n.currencies.size()!=1||n.currencies.begin()->second<=0||
-                n.walletGrants.size()!=n.items.size())continue;
-            c.identity=ScopeIdentity::Numeric(EntityType::Currency,n.currencies.begin()->first);
-            c.observed=std::min(c.observed,n.currencies.begin()->second);
-            for(const auto& [id,stamp]:n.items)c.observed=std::min(c.observed,stamp);
-            if(c.observed>0)out.push_back(std::move(c));
-            continue;
         }
         const auto& expected=c.identity.type==EntityType::Item?n.items:n.currencies;
         const auto& other=c.identity.type==EntityType::Item?n.currencies:n.items;
