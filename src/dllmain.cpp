@@ -4,6 +4,7 @@
 #include "CallbackLifetime.h"
 #include "UiCallbackInbox.h"
 #include "BackgroundWorkers.h"
+#include "StartupCoordinator.h"
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -449,6 +450,9 @@ HMODULE hSelf;
 AddonDefinition_t AddonDef{};
 AddonAPI_t* APIDefs = nullptr;
 bool g_WindowVisible = false;
+static AlterEgo::Startup::Coordinator g_Startup;
+static std::string g_StartupLibraryAlert;
+static bool g_StartupInventoryPresented=false; // host/render owner only
 
 // UI State
 static AlterEgo::CharacterIdentity::Selection g_SelectedCharacter;
@@ -725,7 +729,7 @@ struct AlertUnlockPayload {
 
 static void OnEvAlertSkinUnlocked(void* eventArgs) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
-    if (!callbackLease) return;
+    if (!callbackLease||!g_Startup.Ready()) return;
     if (!eventArgs) return;
     auto* payload = (AlertUnlockPayload*)eventArgs;
     if (payload->ID != 0) {
@@ -742,7 +746,7 @@ static void OnEvAlertSkinUnlocked(void* eventArgs) {
 
 static void OnEvAlertAchievementCompleted(void* eventArgs) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
-    if (!callbackLease) return;
+    if (!callbackLease||!g_Startup.Ready()) return;
     if (!eventArgs) return;
     // This alert describes the logged-in character, not necessarily the
     // account selected in the Achievements view. Never apply it to another
@@ -1709,7 +1713,7 @@ static const char* ChatChannelName(ChatMessageType type) {
 
 static void OnEvChatMessage(void* eventArgs) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
-    if (!callbackLease) return;
+    if (!callbackLease||!g_Startup.Ready()) return;
     if (!eventArgs) return;
     g_ChatAddonConnected = true;
     if (!g_ChatDetectionEnabled.load()) return;
@@ -2062,7 +2066,7 @@ static void OnPieUIReady(void* /*eventArgs*/) {
 // Pie UI (or any addon) is probing for Alter Ego — reply with our presence.
 static void OnAlterEgoPing(void* /*eventArgs*/) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
-    if (!callbackLease) return;
+    if (!callbackLease||!g_Startup.Ready()) return;
     if (APIDefs && APIDefs->Events_Raise)
         APIDefs->Events_Raise(EV_ALTER_EGO_READY, nullptr);
 }
@@ -2073,7 +2077,7 @@ static void OnAlterEgoPing(void* /*eventArgs*/) {
 // dispatches synchronously), so copy the payload immediately.
 static void OnPieImportBuild(void* eventArgs) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
-    if (!callbackLease) return;
+    if (!callbackLease||!g_Startup.Ready()) return;
     if (!eventArgs) return;
     try {
         const auto* p=static_cast<const char*>(eventArgs);
@@ -2725,39 +2729,183 @@ static void BuildGW2Theme() {
 
 // --- Addon Lifecycle ---
 
-void AddonLoad(AddonAPI_t* aApi) {
+// All storage, seed and projection work stays on the joined startup worker.
+// Nothing here may touch ImGui or register a Nexus UI callback.
+template<class Work>
+static void StartupStep(AlterEgo::Startup::Step step,Work work){
+    AlterEgo::Background::Checkpoint();
+    g_Startup.Enter(step);
+    const auto began=std::chrono::steady_clock::now();
+    work();
+    const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now()-began).count();
+    const auto message=std::string("Startup: ")+AlterEgo::Startup::Label(step)+" ("+std::to_string(elapsed)+" ms)";
+    if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+    AlterEgo::Background::Checkpoint();
+}
+static void PrepareStartup(){
     const auto maintenanceRoot=AlterEgo::GW2API::GetDataDirectory();
-    g_StorageMaintenanceResult=AlterEgo::Storage::RunStartupMaintenance(maintenanceRoot);
-    g_StorageMaintenancePending=AlterEgo::Storage::MaintenancePending(maintenanceRoot);
-    g_StorageMaintenanceMessage.clear();
+    StartupStep(AlterEgo::Startup::Step::Storage,[&]{
+        g_StorageMaintenanceResult=AlterEgo::Storage::RunStartupMaintenance(maintenanceRoot);
+        g_StorageMaintenancePending=AlterEgo::Storage::MaintenancePending(maintenanceRoot);
+        g_StorageMaintenanceMessage.clear();
+    });
+    StartupStep(AlterEgo::Startup::Step::DurableOwners,[&]{
+        if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
+        if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
+    });
+    StartupStep(AlterEgo::Startup::Step::Artwork,[&]{
+        // Migrate local artwork observations before seed adoption can replace public data.
+        if(!AlterEgo::ArtworkIndex::Start(std::filesystem::u8path(maintenanceRoot)))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Artwork index owner unavailable; cached files retained.");
+        else try{
+            if(!AlterEgo::ArtworkIndex::ImportLegacyWiki(std::filesystem::u8path(maintenanceRoot),static_cast<int64_t>(std::time(nullptr))))
+                APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");
+        }catch(...){APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");}
+    });
+    StartupStep(AlterEgo::Startup::Step::ArenaNet,[&]{
+        // Startup-only seed acquisition and merge precede all public consumers.
+        AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset);
+        AlterEgo::Background::Checkpoint();
+        const auto seed=AlterEgo::PublicSeedRuntime::Status().message;
+        if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
+        if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
+    });
+    StartupStep(AlterEgo::Startup::Step::Wiki,[&]{
+        AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded());
+        AlterEgo::Background::Checkpoint();
+        const auto wikiSeed=AlterEgo::PublicSeedRuntime::Status().message;
+        if(!wikiSeed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",wikiSeed.c_str());
+        if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");
+    });
+    StartupStep(AlterEgo::Startup::Step::PrivateOwner,[&]{
+        if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");
+    });
+    StartupStep(AlterEgo::Startup::Step::ArtworkCaches,[&]{
+        AlterEgo::IconManager::Initialize(APIDefs);
+    });
+    StartupStep(AlterEgo::Startup::Step::CharacterLibrary,[&]{
+        // Load cached character data and build library from disk
+        AlterEgo::GW2API::LoadCharacterData();
+        AlterEgo::GW2API::LoadBuildLibrary(&g_StartupLibraryAlert);
+        g_FashionView.Reload(AlterEgo::GW2API::GetDataDirectory());
+    });
+    StartupStep(AlterEgo::Startup::Step::PublicReferences,[&]{
+        AlterEgo::GW2API::LoadItemNameCache();
+        AlterEgo::GW2API::LoadReferenceCaches();
+        AlterEgo::PublicCatalog::Load(AlterEgo::GW2API::GetDataDirectory());
+    });
+    StartupStep(AlterEgo::Startup::Step::WikiReferences,[&]{
+        AlterEgo::WikiEvents::Load(AlterEgo::GW2API::GetDataDirectory());
+        AlterEgo::WikiConsumers::Load(AlterEgo::GW2API::GetDataDirectory());
+        if(!AlterEgo::PublicCatalog::Get()->upgrades)SeedItemNameCache();
+        AlterEgo::GW2API::RepairPendingLibraryNames();
+    });
+    StartupStep(AlterEgo::Startup::Step::AccountState,[&]{
+        LoadCharacterActivity();
+        // Replay any interrupted identity/cache adoption before exposing character data.
+        AlterEgo::NativeAccounts::Initialize(AlterEgo::GW2API::GetDataDirectory());
+        LoadLegacyLoginHistory();
+        MigrateLegacyLoginHistory();
+        ImportPortableLoginHistory();
+        SyncLoginHistory();
+        LoadCharSortConfig();
+        RebuildCharDisplayOrder();
+    });
+    StartupStep(AlterEgo::Startup::Step::Preferences,[&]{
+        // Load settings, session, and cached data
+        LoadSettings();
+        ImportPortableRegistryPreferences();
+        AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
+        LoadSession();
+        ReloadClearUiSettings();
+    });
+    StartupStep(AlterEgo::Startup::Step::Achievements,[&]{
+        // Restore the selected account's achievement progress during addon startup.
+        // If native API has not revealed the single-account name yet, the global render
+        // poll loads it as soon as that identity becomes available.
+        const std::string startupAchAccount = GetAchievementCacheAccount();
+        if (!startupAchAccount.empty()) g_Achievements.progress.Load(startupAchAccount);
+        SyncCompletionAccountCaches();
+        LoadAchTrackerState();
+        g_Achievements.Restore();
+    });
+    StartupStep(AlterEgo::Startup::Step::Skinventory,[&]{
+        // Initialize Skinventory subsystems
+        {
+            std::string dataDir = AlterEgo::GW2API::GetDataDirectory();
+            AlterEgo::Storage::RemoveEmptyMaintenanceDirectory(
+                std::filesystem::u8path(dataDir),"Skinventory");
+            std::string wikiCacheDir = AlterEgo::Storage::Paths(dataDir).WikiImages().u8string();
+    
+            Skinventory::SkinCache::SetDataDirectory(dataDir);
+            Skinventory::Commerce::SetDataDirectory(dataDir);
+            Skinventory::OwnedSkins::SetDataDirectory(dataDir);
+            Skinventory::OwnedSkins::Initialize(APIDefs);
+            Skinventory::WikiImage::Initialize(APIDefs, wikiCacheDir);
+    
+            Skinventory::SkinCache::LoadFromDisk();
+            Skinventory::Commerce::LoadItemMap();
+            Skinventory::Commerce::LoadPriceCache();
+    
+            g_SkinInitialized = true;
+        }
+    });
+    g_PublicAutoActive=false;
+}
+static bool StartupUiReady(){
+    using namespace AlterEgo;
+    if(g_Startup.Activate(Background::Workers(),[]{
+        // The worker restored shortcut preferences; host callbacks stay here.
+        const auto began=std::chrono::steady_clock::now();
+        if(!g_StartupLibraryAlert.empty())APIDefs->GUI_SendAlert(g_StartupLibraryAlert.c_str());
+        UpdateMainShortcut(g_ShowQAIcon,false);
+        if(g_ShowInventoryQAIcon)UpdateInventoryShortcut(true);
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now()-began).count();
+        const auto message=std::string("Startup host activation: ")+std::to_string(elapsed)+" ms";
+        if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+    })&&!Background::Workers().Stopping()){
+        // Publish readiness before announcing it to synchronous event receivers.
+        APIDefs->Events_Raise(EV_ALTER_EGO_READY,nullptr);
+        APIDefs->Events_Raise(EV_PIE_UI_PING,nullptr);
+        APIDefs->Log(LOGL_INFO,"AlterEgo","Addon initialization complete");
+    }
+    return g_Startup.Ready()&&!Background::Workers().Stopping();
+}
+static void RenderStartupStatus(){
+    using namespace AlterEgo::Startup;
+    const auto phase=g_Startup.Current();
+    if(phase==Phase::Failed||phase==Phase::Cancelled){
+        ImGui::TextWrapped("Alter Ego initialization did not complete. See the Nexus log; reload the addon to retry.");
+        return;
+    }
+    const auto step=g_Startup.CurrentStep();
+    const auto label=std::string("Initializing: ")+Label(step);
+    RenderSpinner(label.c_str());
+    if(step==Step::ArenaNet||step==Step::Wiki){
+        const auto seed=AlterEgo::PublicSeedRuntime::Status();
+        if(seed.busy&&!seed.message.empty())ImGui::TextWrapped("%s",seed.message.c_str());
+    }
+}
+void AddonLoad(AddonAPI_t* aApi) {
+    const auto began=std::chrono::steady_clock::now();
+    APIDefs=aApi;
+    g_Startup.Reset();
+    g_StartupInventoryPresented=false;
+    g_StartupLibraryAlert.clear();
+    ResetNavigationInputScope();
+    ClearNavigationInputRequest();
+    g_WindowVisible=false;
+    g_SkinInitialized=false;
     AlterEgo::Background::Workers().Open();
     g_AccountNormalizer={};
     g_Achievements.ResetEventCheck();
-    APIDefs = aApi;
-    if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
-        APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
-    if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
-        APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
-    // Migrate local artwork observations before seed adoption can replace public data.
-    if(!AlterEgo::ArtworkIndex::Start(std::filesystem::u8path(maintenanceRoot)))
-        APIDefs->Log(LOGL_WARNING,"AlterEgo","Artwork index owner unavailable; cached files retained.");
-    else try{
-        if(!AlterEgo::ArtworkIndex::ImportLegacyWiki(std::filesystem::u8path(maintenanceRoot),static_cast<int64_t>(std::time(nullptr))))
-            APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");
-    }catch(...){APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");}
-    // Startup-only seed acquisition and merge precede all public consumers.
-    AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset);
-    const auto seed=AlterEgo::PublicSeedRuntime::Status().message;
-    if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
-    if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
-        APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
-    AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded());
-    const auto wikiSeed=AlterEgo::PublicSeedRuntime::Status().message;
-    if(!wikiSeed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",wikiSeed.c_str());
-    if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
-        APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");
-    if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
-        APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");
     ImGui::SetCurrentContext((ImGuiContext*)APIDefs->ImguiContext);
     ImGui::SetAllocatorFunctions((void* (*)(size_t, void*))APIDefs->ImguiMalloc,
                                  (void(*)(void*, void*))APIDefs->ImguiFree);
@@ -2767,29 +2915,6 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Initialize subsystems
     AlterEgo::GW2API::Initialize(APIDefs);
     AlterEgo::FontManager::Initialize(APIDefs);
-    AlterEgo::IconManager::Initialize(APIDefs);
-
-    // Load cached character data and build library from disk
-    AlterEgo::GW2API::LoadCharacterData();
-    AlterEgo::GW2API::LoadBuildLibrary();
-    g_FashionView.Reload(AlterEgo::GW2API::GetDataDirectory());
-    AlterEgo::GW2API::LoadItemNameCache();
-    AlterEgo::GW2API::LoadReferenceCaches();
-    AlterEgo::PublicCatalog::Load(AlterEgo::GW2API::GetDataDirectory());
-    AlterEgo::WikiEvents::Load(AlterEgo::GW2API::GetDataDirectory());
-    AlterEgo::WikiConsumers::Load(AlterEgo::GW2API::GetDataDirectory());
-    if(!AlterEgo::PublicCatalog::Get()->upgrades)SeedItemNameCache();
-    AlterEgo::GW2API::RepairPendingLibraryNames();
-    LoadCharacterActivity();
-    // Replay any interrupted identity/cache adoption before exposing character data.
-    AlterEgo::NativeAccounts::Initialize(AlterEgo::GW2API::GetDataDirectory());
-    LoadLegacyLoginHistory();
-    MigrateLegacyLoginHistory();
-    ImportPortableLoginHistory();
-    SyncLoginHistory();
-    LoadCharSortConfig();
-    RebuildCharDisplayOrder();
-
     // Load icon textures from embedded PNG data
     APIDefs->Textures_LoadFromMemory(TEX_ICON, (void*)ICON_NORMAL, ICON_NORMAL_size, nullptr);
     APIDefs->Textures_LoadFromMemory(TEX_ICON_HOVER, (void*)ICON_HOVER, ICON_HOVER_size, nullptr);
@@ -2798,61 +2923,8 @@ void AddonLoad(AddonAPI_t* aApi) {
     APIDefs->Textures_LoadFromMemory(TEX_INVENTORY_ICON, (void*)InventoryShortcutNormal, sizeof(InventoryShortcutNormal), nullptr);
     APIDefs->Textures_LoadFromMemory(TEX_INVENTORY_HOVER, (void*)InventoryShortcutHover, sizeof(InventoryShortcutHover), nullptr);
 
-    // Load settings, session, and cached data
-    LoadSettings();
-    ImportPortableRegistryPreferences();
-    AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
-    LoadSession();
-    ReloadClearUiSettings();
-    // Restore the selected account's achievement progress during addon startup.
-    // If native API has not revealed the single-account name yet, the global render
-    // poll loads it as soon as that identity becomes available.
-    const std::string startupAchAccount = GetAchievementCacheAccount();
-    if (!startupAchAccount.empty()) g_Achievements.progress.Load(startupAchAccount);
-    SyncCompletionAccountCaches();
-    LoadAchTrackerState();
-    g_Achievements.Restore();
-
-    // Dye data loads independently. Profession metadata is now fetched lazily
-    // when a relevant view needs it: avoid a burst of nine background HTTP
-    // workers immediately during addon startup.
-    // Public network bootstrap is scheduled only after all caches are initialized.
-
-    // Ping native API to check availability
-
-    // Achievement definitions and progress are restored from disk above.
-    // Do not fetch pinned or selected-category definitions during startup;
-    // the Achievements tab and pinned popout load them when actually used.
-
-    // Initialize Skinventory subsystems
-    {
-        std::string dataDir = AlterEgo::GW2API::GetDataDirectory();
-        AlterEgo::Storage::RemoveEmptyMaintenanceDirectory(
-            std::filesystem::u8path(dataDir),"Skinventory");
-        std::string wikiCacheDir = AlterEgo::Storage::Paths(dataDir).WikiImages().u8string();
-
-        Skinventory::SkinCache::SetDataDirectory(dataDir);
-        Skinventory::Commerce::SetDataDirectory(dataDir);
-        Skinventory::OwnedSkins::SetDataDirectory(dataDir);
-        Skinventory::OwnedSkins::Initialize(APIDefs);
-        Skinventory::WikiImage::Initialize(APIDefs, wikiCacheDir);
-
-        Skinventory::SkinCache::LoadFromDisk();
-        Skinventory::Commerce::LoadItemMap();
-        Skinventory::Commerce::LoadPriceCache();
-
-        // Ping native API so Skinventory's OwnedSkins receives the pong
-        // (must be after Initialize which subscribes to EV_HOARD_PONG)
-
-        g_SkinInitialized = true;
-    }
-
-    g_PublicAutoActive=false;
-    // Initial automatic work uses the same rising-edge path as first account link.
-    TickAutomaticPublicCatalogs();
-
-    // Startup state, settings and subsystem caches are ready before exposing
-    // callback-driven refresh scheduling or rendering to the host.
+    // The early callbacks render only initialization status or enqueue intent.
+    // Domain event handlers independently fence on the coordinator's Ready phase.
     AlterEgo::Callbacks::Runtime().Open();
     // Subscribe to MumbleLink identity for current character indicator
     APIDefs->Events_Subscribe("EV_MUMBLE_IDENTITY_UPDATED", OnMumbleIdentityUpdated);
@@ -2869,22 +2941,10 @@ void AddonLoad(AddonAPI_t* aApi) {
     APIDefs->Events_Subscribe(EV_ALTER_EGO_PING, OnAlterEgoPing);
     APIDefs->Events_Subscribe(EV_ALTER_EGO_IMPORT_BUILD, OnPieImportBuild);
     APIDefs->Events_Subscribe(EV_PIE_UI_READY, OnPieUIReady);
-
-
-    // Pie UI bridge: announce AE (so an already-loaded Pie sees us) and probe for
-    // an already-loaded Pie (which replies EV_PIE_UI_READY).
-    APIDefs->Events_Raise(EV_ALTER_EGO_READY, nullptr);
-    APIDefs->Events_Raise(EV_PIE_UI_PING, nullptr);
-
     // Register keybind
     APIDefs->InputBinds_RegisterWithString("KB_ALTER_EGO_TOGGLE", ProcessKeybind, "CTRL+SHIFT+E");
     APIDefs->InputBinds_RegisterWithString("KB_ALTER_EGO_TRACKER", ProcessKeybind, "(null)");
     APIDefs->InputBinds_RegisterWithString("KB_ALTER_EGO_INVENTORY", ProcessKeybind, "(null)");
-
-    // Register both shortcuts before exposing the UI callbacks.
-    UpdateMainShortcut(g_ShowQAIcon,false);
-    if(g_ShowInventoryQAIcon) UpdateInventoryShortcut(true);
-
     // Register close-on-escape
     APIDefs->GUI_RegisterCloseOnEscape("Alter Ego", &g_WindowVisible);
 
@@ -2893,7 +2953,18 @@ void AddonLoad(AddonAPI_t* aApi) {
     APIDefs->WndProc_Register(NavigationWndProc);
     APIDefs->GUI_Register(RT_OptionsRender, AddonOptions);
 
-    APIDefs->Log(LOGL_INFO, "AlterEgo", "Addon loaded successfully");
+    g_Startup.Start(AlterEgo::Background::Workers(),[]{
+        try{PrepareStartup();}
+        catch(const AlterEgo::Background::Cancelled&){throw;}
+        catch(...){
+            if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Startup preparation failed; existing committed data retained.");
+            throw;
+        }
+    });
+    const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now()-began).count();
+    const auto message=std::string("AddonLoad host duration: ")+std::to_string(elapsed)+" ms; preparation queued";
+    APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
 }
 
 void AddonUnload() {
@@ -2902,8 +2973,12 @@ void AddonUnload() {
     // still reach a demand entry while the callback gate is closing.
     AlterEgo::Background::Workers().RequestStop();
     AlterEgo::Callbacks::Runtime().Close();
-    AlterEgo::IconManager::RequestStop();
-    Skinventory::WikiImage::RequestStop();
+    // During preparation these dedicated queues may not have started yet.
+    // No render or domain event can enqueue work until readiness is published.
+    if(g_Startup.Ready()){
+        AlterEgo::IconManager::RequestStop();
+        Skinventory::WikiImage::RequestStop();
+    }
     APIDefs->GUI_DeregisterCloseOnEscape("Alter Ego");
     APIDefs->GUI_Deregister(AddonOptions);
     APIDefs->GUI_Deregister(AddonRender);
@@ -2927,6 +3002,7 @@ void AddonUnload() {
     // No new callback body can enter; drain admitted work before teardown.
     // Do not hold a subsystem lock while waiting (events may reenter synchronously).
     AlterEgo::Callbacks::Runtime().Drain();
+    const bool startupReady=g_Startup.Ready();
     // An admitted UI callback may have crossed its last stop check before
     // shutdown. Remove both shortcuts unconditionally after it returns;
     // no retired callback can now re-register them. Do not use the
@@ -2938,13 +3014,17 @@ void AddonUnload() {
     APIDefs->InputBinds_Deregister("KB_ALTER_EGO_TRACKER");
     APIDefs->InputBinds_Deregister("KB_ALTER_EGO_INVENTORY");
     // Preserve a final tracker toggle in settings; do not import or notify during unload.
-    if(g_UiToggles.Take()&2)g_AchView.popoutVisible=!g_AchView.popoutVisible;
+    const auto pendingToggles=g_UiToggles.Take();
     g_InventoryShortcutRequested=false;
-    AlterEgo::NativeAccounts::CancelInventorySearchFocus();
     (void)g_ChatBuildInbox.Take();(void)g_PieBuildInbox.Take();
-    // End observation at shutdown, not after a slow HTTP worker joins.
-    {std::lock_guard<std::mutex> lock(AlterEgo::CharacterActivity::Mutex());
-        AlterEgo::CharacterActivity::State().Finish(shutdownAt);}
+    // A cancelled partial startup must not overwrite un-restored preferences
+    // or activity history. No ordinary UI actions were admitted in that phase.
+    if(startupReady){
+        if(pendingToggles&2)g_AchView.popoutVisible=!g_AchView.popoutVisible;
+        AlterEgo::NativeAccounts::CancelInventorySearchFocus();
+        std::lock_guard<std::mutex> lock(AlterEgo::CharacterActivity::Mutex());
+        AlterEgo::CharacterActivity::State().Finish(shutdownAt);
+    }
 
     // All one-shot jobs must finish before their state/API is destroyed.
     AlterEgo::Background::Workers().JoinAll();
@@ -2957,13 +3037,14 @@ void AddonUnload() {
 
     // Persist achievement progress before shutting down the data subsystem,
     // including updates received while the Achievements tab was not visible.
-    if (g_Achievements.progress.dirty && !g_Achievements.progress.cachedAccount.empty())
-        g_Achievements.progress.Save(g_Achievements.progress.cachedAccount);
-
-    if(!SaveCharacterActivity(true)&&APIDefs)
-        APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity history save incomplete; previously committed history retained.");
-    else if(g_ActivityPersistence.load()==ActivityPersistence::PrivateIncomplete&&APIDefs)
-        APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity verification unavailable; durable login history retained.");
+    if(startupReady){
+        if (g_Achievements.progress.dirty && !g_Achievements.progress.cachedAccount.empty())
+            g_Achievements.progress.Save(g_Achievements.progress.cachedAccount);
+        if(!SaveCharacterActivity(true)&&APIDefs)
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity history save incomplete; previously committed history retained.");
+        else if(g_ActivityPersistence.load()==ActivityPersistence::PrivateIncomplete&&APIDefs)
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity verification unavailable; durable login history retained.");
+    }
     AlterEgo::NativeProgress::Reset();
     AlterEgo::RefreshEngine::ResetMetadata();
     ResetClearsPublicEpochCache();
@@ -2975,10 +3056,12 @@ void AddonUnload() {
     AlterEgo::NativeAccounts::Shutdown();
     AlterEgo::GW2API::Shutdown();
 
-    SaveSession();
-    SaveSettings();
-    SaveAchTrackerState();
-    AlterEgo::GW2API::SaveItemNameCache();
+    if(startupReady){
+        SaveSession();
+        SaveSettings();
+        SaveAchTrackerState();
+        AlterEgo::GW2API::SaveItemNameCache();
+    }
     AlterEgo::FontManager::Shutdown();
     if(!AlterEgo::Settings::Owner().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings checkpoint incomplete; committed database/WAL retained.");
@@ -2992,6 +3075,8 @@ void AddonUnload() {
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account checkpoint incomplete; committed cache/WAL retained.");
     if(!AlterEgo::NativeLibrary::RuntimeStore().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Library checkpoint incomplete; committed database/WAL retained.");
+    g_SkinInitialized=false;
+    g_Startup.Reset();
     APIDefs = nullptr;
 }
 
@@ -3106,7 +3191,7 @@ static void SyncLoginHistory(){
 
 void OnMumbleIdentityUpdated(void* eventArgs) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
-    if (!callbackLease) return;
+    if (!callbackLease||!g_Startup.Ready()) return;
     if (!eventArgs) return;
     const MumbleIdentity* id = (const MumbleIdentity*)eventArgs;
     char buf[20] = {};
@@ -4544,6 +4629,25 @@ static void RenderStatisticsPage(uint64_t visit){
 void AddonRender() {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
     if (!callbackLease||AlterEgo::Background::Workers().Stopping()) return;
+    if(!StartupUiReady()){
+        if(AlterEgo::Background::Workers().Stopping())return;
+        // Only host-owned input and window state are touched here. The startup
+        // worker owns all other mutable restored data until publication.
+        const auto toggles=g_UiToggles.Take();
+        if(toggles&1)g_WindowVisible=!g_WindowVisible;
+        if(toggles&2)g_UiToggles.Toggle(2);
+        if(g_InventoryShortcutRequested.load()&&!g_StartupInventoryPresented){
+            g_StartupInventoryPresented=true;g_WindowVisible=true;
+        }
+        if(g_WindowVisible){
+            ThemeGuard themeGuard;
+            ImGui::SetNextWindowSizeConstraints(ImVec2(400,300),ImVec2(FLT_MAX,FLT_MAX));
+            if(ImGui::Begin("Alter Ego",&g_WindowVisible,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse))
+                RenderStartupStatus();
+            ImGui::End();
+        }
+        return;
+    }
     // Track actual rendered page visits even on hidden-window and collapsed
     // early returns; retain the navigation destination independently.
     static AlterEgo::Navigation::VisiblePageVisit mainPageVisit;
@@ -6026,6 +6130,10 @@ void AddonOptions() {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
     if (!callbackLease||AlterEgo::Background::Workers().Stopping()) return;
     ThemeGuard themeGuard;
+    if(!StartupUiReady()){
+        if(!AlterEgo::Background::Workers().Stopping())RenderStartupStatus();
+        return;
+    }
     AlterEgo::SettingsView::Render({
         g_AutoRefreshEnabled, g_AutoRefreshOnSpecialization, g_WarnStaleSpecialization,
         g_FastLoadMode, g_ShowQAIcon, g_LoadoutAlertEnabled, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_CompactCharList,

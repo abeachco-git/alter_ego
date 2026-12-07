@@ -419,7 +419,7 @@ namespace AlterEgo {
         static bool ReorderSavedBuildInGroup(const std::string& movedId,
                                              const std::string& targetId,
                                              bool after);
-        static bool LoadBuildLibrary();
+        static bool LoadBuildLibrary(std::string* deferredAlert=nullptr);
         // Native component commands. SavedBuild is a resolved presentation/edit value.
         // Kinds: base_build, skills, weapons, armor, trinkets, runes,
         // sigils, infusions, relic. IDs are stable and names are independent.

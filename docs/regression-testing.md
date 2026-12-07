@@ -44,6 +44,8 @@ comparisons and uploads the report.
 
 The native Wiki seed regression covers rejection of a mismatched portable scope age by both standalone verification and transactional import, including rollback after destination writes. Preserve this coverage when optimizing startup validation or statement reuse.
 
+The existing background-worker regression executes the production startup coordinator with blocked preparation, repeated nonblocking activation attempts, release/acquire publication, cancellation, failures, stop-before-activation and repeated sessions. This does not replace actual Windows/Nexus startup and unload measurements.
+
 ## Delivery gates
 
 For runtime changes, the exact-commit Windows workflow must pass required native regressions, ASan/UBSan, synthetic SQLite benchmark, UCRT compilation, embedded asset/version and binary/distribution checks. Retrieve the exact artifact, verify its integrity and DLL identity, and deliver the binary and notices per [AGENTS](../AGENTS.md). A CI pass alone does not establish live acceptance. For seed changes, verify the independent native seed workflow; no live acquisition for routine verification. Documentation-only changes require no DLL. Preserve failing evidence and diagnose within scope; do not weaken checks.

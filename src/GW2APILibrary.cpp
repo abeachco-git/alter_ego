@@ -496,13 +496,15 @@ namespace AlterEgo {
         return true;
     }
 
-    bool GW2API::LoadBuildLibrary() {
+    bool GW2API::LoadBuildLibrary(std::string* deferredAlert) {
         std::lock_guard<std::mutex> persist(g_loadoutPersistenceMutex);
         NativeLibrary::Snapshot state;
         std::string error;
         auto& store=NativeLibrary::RuntimeStore();
         if(!store.Open(GetDataDirectory(),error)||!store.Read(state,error)) {
-            if(s_api){s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());s_api->GUI_SendAlert(error.c_str());}
+            if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
+            if(deferredAlert)*deferredAlert=error;
+            else if(s_api)s_api->GUI_SendAlert(error.c_str());
             return false;
         }
         auto loaded=std::move(state.loadouts);
