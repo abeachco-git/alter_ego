@@ -10,6 +10,21 @@ static const D::CardFrame& FindCard(const D::Result& r,G::Id id){
     auto i=std::find_if(r.cards.begin(),r.cards.end(),[&](const auto& c){return c.id==id;});
     assert(i!=r.cards.end());return *i;
 }
+static bool SamePreferences(const std::vector<G::Core::Cache>& a,const std::vector<G::Core::Cache>& b){
+    if(a.size()!=b.size())return false;
+    for(size_t i=0;i<a.size();++i)
+        if(a[i].columns!=b[i].columns||a[i].preferred!=b[i].preferred||a[i].footprint!=b[i].footprint)return false;
+    return true;
+}
+using Clock=std::chrono::steady_clock;
+static double Micros(Clock::time_point start){
+    return std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+}
+struct BodyTimer {
+    double& elapsed;
+    Clock::time_point start=Clock::now();
+    ~BodyTimer(){elapsed+=Micros(start);}
+};
 static void NoOverlap(const D::Result& r){
     for(size_t i=0;i<r.cards.size();++i)
         for(size_t j=0;j<i;++j){
@@ -41,17 +56,29 @@ int case_dashboard_grid_imgui(int,char**){
     D::Result result;
     std::array<int,11> invokes{};
     std::array<ImGuiID,11> ids{};
-    std::array<ImRect,11> toggles{},headers{},tableHeaders{};
+    std::array<ImRect,11> toggles{},headers{},tableHeaders{},titleHits{};
+    std::array<int,11> extraRows{};
     std::array<bool,11> changedDisclosure{};
     std::array<int,11> sortSeen{};
     bool menuSeen=false;int writes=0;float scrollY=0.f,scrollMax=0.f;
     float fontScale=1.f;float forceScroll=-1.f;
+    bool loseOwner=false,loseFocus=false;
+    double frameUs=0.,adapterUs=0.,bodyUs=0.;
     uint64_t scope=1;
     auto frame=[&](ImVec2 mouse,bool down,float width=1150.f,bool escape=false,bool right=false,
                    bool skip=false,bool dismiss=false){
+        const auto frameStart=Clock::now();
         io.DeltaTime=1.f/60.f;io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=right;io.KeysDown[27]=escape;
         io.FontGlobalScale=fontScale;
         ImGui::NewFrame();
+        if(loseFocus){
+            ImGui::SetNextWindowPos(ImVec2(1200,20));
+            ImGui::SetNextWindowSize(ImVec2(70,70));
+            ImGui::SetNextWindowFocus();
+            ImGui::Begin("Other native root",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            ImGui::TextUnformatted("Focus");ImGui::End();
+            loseFocus=false;
+        }
         ImGui::SetNextWindowPos(ImVec2(20,20));
         ImGui::SetNextWindowSize(ImVec2(width,790));
         ImGui::Begin("Dashboard grid native fixture",nullptr,ImGuiWindowFlags_NoSavedSettings);
@@ -59,9 +86,12 @@ int case_dashboard_grid_imgui(int,char**){
         ImGui::BeginChild("##statistics_host",ImVec2(0,720),false);
         if(forceScroll>=0.f){ImGui::SetScrollY(forceScroll);forceScroll=-1.f;}
         scrollY=ImGui::GetScrollY();scrollMax=ImGui::GetScrollMaxY();
-        invokes.fill(0);changedDisclosure.fill(false);
+        invokes.fill(0);changedDisclosure.fill(false);bodyUs=adapterUs=0.;
+        if(loseOwner){ImGui::ClearActiveID();loseOwner=false;}
         if(!skip){
+            const auto adapterStart=Clock::now();
             result=editor.Frame("##grid",scope,cards,{},[&](G::Id id){
+                BodyTimer timer{bodyUs};
                 ++invokes[id];assert(invokes[id]==1);
                 ids[id]=ImGui::GetID("##metrics");
                 if(UI::DisclosureToggle("##disclosure",expanded[id],titles[id],ImGui::GetFrameHeight())){
@@ -69,6 +99,7 @@ int case_dashboard_grid_imgui(int,char**){
                 }
                 toggles[id]=ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
                 ImGui::SameLine();ImGui::TextUnformatted(titles[id]);
+                titleHits[id]=ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
                 if(ImGui::BeginPopupContextItem("##actions")){
                     if(id==0)menuSeen=true;
                     ImGui::MenuItem("Copy name");ImGui::EndPopup();
@@ -100,13 +131,14 @@ int case_dashboard_grid_imgui(int,char**){
                     ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::TextUnformatted("Account");
                     headers[id]=ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
                     ImGui::TableSetColumnIndex(1);ImGui::TextWrapped("Some account data");
-                    for(int i=0;i<int(id%3)+1;++i){
+                    for(int i=0;i<int(id%3)+1+extraRows[id];++i){
                         ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::Text("Metric %d",i);
                         ImGui::TableSetColumnIndex(1);ImGui::Text("%d",100+i);
                     }
                     ImGui::EndTable();
                 }
             });
+            adapterUs=Micros(adapterStart);
             for(size_t id=0;id<changedDisclosure.size();++id)if(changedDisclosure[id])++cards[id].revision;
             writes+=result.preferenceChanged?1:0;
             assert(!result.policyRejected);
@@ -115,6 +147,7 @@ int case_dashboard_grid_imgui(int,char**){
             int count=0;for(int n:invokes)count+=n;assert(count==result.rendered);
         }
         ImGui::EndChild();ImGui::End();ImGui::Render();
+        frameUs=Micros(frameStart);
     };
     auto settle=[&](float width=1150.f){for(int n=0;n<6;++n)frame(outside,false,width);};
     settle();
@@ -203,11 +236,13 @@ int case_dashboard_grid_imgui(int,char**){
     auto content=FindCard(result,0).body.GetCenter();
     frame(content,false);frame(content,true);frame(content,false);assert(!editor.Active()&&writes==2);
     // Native sortable table header and a separate right-click content action.
+    const int sortBefore=sortSeen[0];
     auto table=tableHeaders[0].GetCenter();
-    frame(table,false);frame(table,true);frame(table,false);assert(!editor.Active()&&writes==2);
-    auto label=toggles[0].GetCenter();label.x=toggles[0].Max.x+20.f;
+    frame(table,false);frame(table,true);frame(table,false);frame(table,false);
+    assert(sortSeen[0]>sortBefore&&!editor.Active()&&writes==2);
+    auto label=titleHits[0].GetCenter();
     frame(label,false);frame(label,false,1150.f,false,true);frame(label,false);
-    assert(!editor.Active()&&writes==2);
+    assert(menuSeen&&!editor.Active()&&writes==2);
     frame(outside,false,1150.f,false,false,false,true);
     // Leaving the host, skipped frames, and scope changes fence ownership.
     grip=FindCard(result,0).move.GetCenter();frame(grip,false);frame(grip,true);assert(editor.Active());
@@ -253,17 +288,217 @@ int case_dashboard_grid_imgui(int,char**){
     }
     forceScroll=0.f;frame(outside,false,520.f);frame(outside,false,520.f);
     settle();assert(writes==2);
-    // Record complete native frames, not an estimated geometry complexity.
-    const auto benchmark=[&](const char* label){
-        const auto startTime=std::chrono::steady_clock::now();
-        int renders=0,updates=0;
-        for(int n=0;n<120;++n){frame(outside,false);renders+=result.rendered;updates+=result.policyUpdates+result.columnUpdates;}
-        const auto us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-startTime).count();
-        std::cout<<label<<": "<<us/120.0<<" us/frame, "<<renders<<" body calls, "<<updates<<" policy changes\n";
-        assert(updates==0);
+    // Variable native body content: deliberately underestimate, observe
+    // overflow inside its clipped child, then converge without overlap.
+    const auto measuredBefore=editor.Geometry().Committed();
+    const auto oldHeight=G::Find(measuredBefore,1)->rect.h;
+    const auto measurementPreferences=editor.Geometry().PreferredLayouts();
+    extraRows[1]=12;++cards[1].revision;
+    frame(outside,false);
+    assert(FindCard(result,1).rendered&&FindCard(result,1).overflow);
+    settle();
+    assert(G::Find(editor.Geometry().Committed(),1)->rect.h>oldHeight);
+    assert(FindCard(result,1).rendered&&!FindCard(result,1).overflow);
+    assert(result.policyUpdates==0&&SamePreferences(measurementPreferences,editor.Geometry().PreferredLayouts()));
+    extraRows[1]=0;++cards[1].revision;settle();
+    assert(G::Find(editor.Geometry().Committed(),1)->rect.h==oldHeight);
+    const float spacing=ImGui::GetStyle().ItemSpacing.y;
+    ImGui::GetStyle().ItemSpacing.y=spacing+3.f;settle();
+    assert(std::none_of(result.cards.begin(),result.cards.end(),[](const auto& c){return c.rendered&&c.overflow;}));
+    ImGui::GetStyle().ItemSpacing.y=spacing;settle();
+    assert(SamePreferences(measurementPreferences,editor.Geometry().PreferredLayouts())&&writes==2);
+
+    // Use the same eleven native card bodies for a deterministic geometry
+    // stress layout. Fixed row spans here isolate input/collision evidence
+    // from the separately qualified width-dependent content measurement.
+    const G::Rect stressRects[]={{0,0,4,8},{4,0,4,8},{8,0,4,8},
+        {0,16,4,8},{4,16,4,8},{8,16,4,8},{0,24,8,8},{8,24,4,8},
+        {0,32,4,8},{4,32,4,8},{8,32,4,8}};
+    std::vector<G::Widget> stress=widgets;
+    const auto variableCards=cards;
+    auto resetStress=[&](bool locked=false,bool constrained=false){
+        cards=variableCards;
+        for(size_t i=0;i<stress.size();++i){
+            auto p=G::Policy{};p.minH=p.maxH=8;
+            if(i==1&&locked)p.locked=true;
+            if(i==0&&constrained){p.minW=3;p.maxW=6;}
+            stress[i]={G::Id(i),stressRects[i],p,false};
+            cards[i].policy=p;++cards[i].revision;
+        }
+        assert(editor.Reset(12,stress));forceScroll=0.f;
+        settle();editor.SetEditing(true);settle();
+        assert(editor.Geometry().Columns()==12&&scrollY==0.f);
     };
-    settle();benchmark("normal");
-    editor.SetEditing(true);settle();benchmark("edit idle");
+    auto begin=[&](G::Id id,G::Operation op,float width=1150.f){
+        const auto& c=FindCard(result,id);
+        const auto hit=op==G::Operation::Move?c.move:c.resize;
+        const auto point=hit.GetCenter();assert(hit.GetWidth()>0.f&&result.viewport.Contains(point));
+        frame(point,false,width);frame(point,true,width);
+        assert(editor.Active()&&editor.Geometry().Active());
+        return point;
+    };
+    auto dropPoint=[&](ImVec2 point,G::Rect initial,G::Rect requested,G::Operation op){
+        if(op==G::Operation::Move){
+            point.x+=(requested.x-initial.x)*result.grid.pitchX;
+            point.y+=(requested.y-initial.y)*result.grid.pitchY;
+        }else point.x+=(requested.w-initial.w)*result.grid.pitchX;
+        assert(result.viewport.Contains(point));return point;
+    };
+    auto nativeOperation=[&](G::Id id,G::Operation op,G::Rect wanted,bool accepted,bool commit,
+                             float width=1150.f){
+        const auto old=editor.Geometry().Committed();
+        const auto prefs=editor.Geometry().PreferredLayouts();
+        const auto initial=G::Find(old,id)->rect;
+        const auto start=begin(id,op,width);
+        auto expectedCore=editor.Geometry();expectedCore.Cancel();
+        assert(expectedCore.Begin(id,op));
+        assert(expectedCore.Preview(wanted)==accepted);
+        const auto target=dropPoint(start,initial,wanted,op);
+        const int oldWrites=writes;
+        frame(target,true,width);
+        assert(editor.Active()&&result.validPreview==accepted);
+        assert(editor.Geometry().Committed()==old&&SamePreferences(prefs,editor.Geometry().PreferredLayouts()));
+        if(accepted)assert(*editor.Geometry().PreviewLayout()==*expectedCore.PreviewLayout());
+        else assert(!editor.Geometry().PreviewLayout());
+        frame(target,true,width);
+        assert(result.previewEvaluations==0&&writes==oldWrites);
+        if(commit){
+            frame(target,false,width);
+            if(accepted){
+                const auto expectedPreview=*expectedCore.PreviewLayout();
+                assert(editor.Geometry().Committed()==expectedPreview);
+                assert(writes==oldWrites+(expectedPreview!=old?1:0));
+                assert(expectedCore.Commit());
+                assert(SamePreferences(expectedCore.PreferredLayouts(),editor.Geometry().PreferredLayouts()));
+            }else assert(result.cancelled==D::CancelReason::Rejected&&writes==oldWrites&&editor.Geometry().Committed()==old);
+        }else{
+            frame(target,true,width,true);
+            assert(result.cancelled==D::CancelReason::Escape&&writes==oldWrites&&editor.Geometry().Committed()==old);
+            frame(outside,false,width);
+        }
+        assert(!editor.Active());
+        settle(width);
+    };
+    resetStress();
+    // Exact equal-size horizontal swap, then vertical movement into the gap.
+    nativeOperation(0,G::Operation::Move,{4,0,4,8},true,true);
+    assert((G::Find(editor.Geometry().Committed(),1)->rect==G::Rect{0,0,4,8}));
+    nativeOperation(0,G::Operation::Move,{4,8,4,8},true,true);
+    assert((G::Find(editor.Geometry().Committed(),0)->rect==G::Rect{4,8,4,8}));
+    // No-op release creates no durable preference.
+    nativeOperation(0,G::Operation::Move,{4,8,4,8},true,true);
+
+    // A wider target displaces multiple neighbors. Compare every rectangle
+    // with the independent core oracle, and prove both cancel and commit.
+    resetStress();
+    nativeOperation(0,G::Operation::Resize,{0,0,8,8},true,false);
+    nativeOperation(0,G::Operation::Resize,{0,0,8,8},true,true);
+    nativeOperation(0,G::Operation::Resize,{0,0,4,8},true,true);
+    resetStress(true);
+    nativeOperation(0,G::Operation::Move,{4,0,4,8},false,true);
+    nativeOperation(0,G::Operation::Resize,{0,0,8,8},false,true);
+    resetStress(false,true);
+    nativeOperation(0,G::Operation::Resize,{0,0,1,8},true,true);
+    assert(G::Find(editor.Geometry().Committed(),0)->rect.w==3);
+    nativeOperation(0,G::Operation::Resize,{0,0,9,8},true,true);
+    assert(G::Find(editor.Geometry().Committed(),0)->rect.w==6);
+
+    // Native owner loss and a different focused root must cancel immediately.
+    resetStress();
+    auto p=begin(0,G::Operation::Move);const int beforeLoss=writes;
+    loseOwner=true;frame(p,true);assert(!editor.Active()&&result.cancelled==D::CancelReason::Ownership&&writes==beforeLoss);
+    frame(outside,false);settle();
+    p=begin(0,G::Operation::Move);loseFocus=true;frame(p,true);
+    assert(!editor.Active()&&(result.cancelled==D::CancelReason::Focus||result.cancelled==D::CancelReason::Ownership)&&writes==beforeLoss);
+    frame(outside,false);settle();
+
+    // Scroll through a real parent child-window while the source becomes
+    // clipped. Logical candidate follows the changed origin, not the old
+    // screen-space position; ImGui native ownership is retained.
+    resetStress();
+    assert(scrollMax>0.f);
+    p=begin(0,G::Operation::Move);
+    const auto scrollPrefs=editor.Geometry().PreferredLayouts();
+    const ImVec2 edge(p.x,result.viewport.Max.y-3.f);
+    const auto initialScroll=scrollY;
+    const auto startY=result.grid.Y(edge.y-(p.y-FindCard(result,0).bounds.Min.y));
+    for(int n=0;n<28;++n){frame(edge,true);assert(editor.Active());}
+    assert(scrollY>initialScroll&&result.validPreview&&result.snappedCandidate);
+    assert(result.snappedCandidate->y>startY);
+    assert(SamePreferences(scrollPrefs,editor.Geometry().PreferredLayouts()));
+    frame(edge,true,1150.f,true);assert(!editor.Active());
+    frame(outside,false);
+    forceScroll=0.f;settle();
+
+    // Deliberate edit at a derived width creates only that width's cache.
+    // Wider preferences and their support footprint must survive unchanged.
+    resetStress();
+    const auto widePrefs=editor.Geometry().PreferredLayouts();
+    const auto wideGeometry=editor.Geometry().Committed();
+    settle(520.f);
+    const int narrowCols=editor.Geometry().Columns();
+    assert(narrowCols>1&&narrowCols<12);
+    const auto narrowInitial=G::Find(editor.Geometry().Committed(),0)->rect;
+    auto narrowWanted=narrowInitial;narrowWanted.y+=1;
+    nativeOperation(0,G::Operation::Move,narrowWanted,true,true,520.f);
+    const auto narrowPrefs=editor.Geometry().PreferredLayouts();
+    assert(narrowPrefs.size()==widePrefs.size()+1);
+    for(const auto& cache:widePrefs){
+        const auto it=std::find_if(narrowPrefs.begin(),narrowPrefs.end(),[&](const auto& c){return c.columns==cache.columns;});
+        assert(it!=narrowPrefs.end()&&it->preferred==cache.preferred&&it->footprint==cache.footprint);
+    }
+    const auto editedNarrow=editor.Geometry().Committed();
+    settle();assert(editor.Geometry().Committed()==wideGeometry);
+    settle(115.f);assert(editor.Geometry().Columns()==1);
+    settle(520.f);assert(editor.Geometry().Committed()==editedNarrow);
+    assert(SamePreferences(narrowPrefs,editor.Geometry().PreferredLayouts()));
+    settle();
+
+    // Return to the actual content-derived eleven-widget fixture for the
+    // timing probes, rather than benchmarking fixed rectangles.
+    cards=variableCards;
+    assert(editor.Restore(12,widgets,durable));forceScroll=0.f;settle();
+
+    // Record complete native frames, not an estimated geometry complexity.
+    const auto benchmark=[&](const char* label,auto tick,int count,bool stable){
+        int renders=0,updates=0,previews=0;
+        double total=0.,adapter=0.,body=0.;
+        for(int n=0;n<count;++n){
+            tick(n);renders+=result.rendered;updates+=result.policyUpdates+result.columnUpdates;
+            previews+=result.previewEvaluations;total+=frameUs;adapter+=adapterUs;body+=bodyUs;
+        }
+        std::cout<<"dashboard_grid_imgui: "<<label<<" frames="<<count
+                 <<" frame_us="<<total/count<<" adapter_inclusive_us="<<adapter/count
+                 <<" body_us="<<body/count<<" adapter_exclusive_us="<<(adapter-body)/count
+                 <<" body_calls="<<renders<<" geometry_updates="<<updates
+                 <<" preview_evaluations="<<previews<<"\n";
+        if(stable)assert(updates==0&&previews==0);
+        assert(renders>0);
+    };
+    settle();benchmark("normal",[&](int){frame(outside,false);},120,true);
+    editor.SetEditing(true);settle();
+    benchmark("edit-idle",[&](int){frame(outside,false);},120,true);
+    auto dragStart=begin(0,G::Operation::Move);
+    const auto dy=result.grid.pitchY;
+    benchmark("active-drag",[&](int n){
+        frame(ImVec2(dragStart.x,dragStart.y+dy*(1+n%3)),true);assert(editor.Active());
+    },120,false);
+    const auto held=ImVec2(dragStart.x,dragStart.y+dy*2.f);
+    frame(held,true);
+    benchmark("unchanged-preview",[&](int){frame(held,true);assert(editor.Active());},120,true);
+    frame(held,true,1150.f,true);frame(outside,false);settle();
+    auto resizeStart=begin(0,G::Operation::Resize);
+    const auto dx=result.grid.pitchX;
+    benchmark("active-resize",[&](int n){
+        frame(ImVec2(resizeStart.x-dx*(1+n%2),resizeStart.y),true);assert(editor.Active());
+    },120,false);
+    frame(resizeStart,true,1150.f,true);frame(outside,false);settle();
+    benchmark("responsive-reflow",[&](int n){frame(outside,false,n%2?1150.f:520.f);},60,false);
+    settle();
+    benchmark("measurement-change",[&](int n){
+        extraRows[1]=n%4;++cards[1].revision;frame(outside,false);
+    },60,false);
+    extraRows[1]=0;++cards[1].revision;settle();
     editor.Leave();ImGui::DestroyContext();
     (void)normal;(void)headers;(void)sortSeen;(void)menuSeen;
     return 0;
