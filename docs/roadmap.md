@@ -6,6 +6,8 @@ Active development remains on `experiment/composable-loadouts`. The eight-owner 
 
 ## Remaining approved engineering work
 
+- [ ] **Statistics mosaic Package B (owner authorized):** reusable native ImGui adapter and realistic eleven-widget fixture; finish native input, measurement and performance qualification, exact-commit CI, independent DLL delivery and lead audit. Keep production Statistics renderer unchanged until separate Package C approval. See [grid contract](dashboard-grid.md#package-b-adapter--integration-contract).
+
 - [ ] **Startup efficiency Package B (handoff, separate authorization):** progressive readiness and early Quick Access; mature private-account, Windows/Nexus, Quick Access/feature readiness and whole-runtime memory measurements; mixed missing-owner cases and shutdown/cancellation jointly with C. See [handoff](startup-efficiency.md).
 - [ ] **Startup efficiency Package C (handoff, separate authorization):** production seed installation benchmarks, validated clean-install adoption, post-activation refresh/transport contention; mixed missing-owner cases and cancellation/shutdown jointly with B. See [handoff](startup-efficiency.md).
 
