@@ -7,6 +7,13 @@
 #include <string_view>
 #include <set>
 #include "../src/MarketStore.h"
+#include "../src/StartupPersonalCore.h"
+#include "../src/NativeLibraryStore.h"
+#include "../src/SettingsStore.h"
+#include "../src/CharacterIdentityStore.h"
+#include "../src/WikiCacheSchema.h"
+#include "../src/WikiEventStore.h"
+#include <ctime>
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -440,6 +447,118 @@ void OwnerTimingFixture(){
     auto created=T::Drain();assert(has(created,"repository command with deferred connection")&&has(created,"SQLite connection construction"));
     assert(market.Close());
 }
+
+namespace NI=AlterEgo::NativeInventory;
+namespace NA=AlterEgo::NativeAccounts;
+namespace CI=AlterEgo::CharacterIdentity;
+namespace NL=AlterEgo::NativeLibrary;
+namespace FS=std::filesystem;
+// Fixture creation is a separate process and excluded from the measurements.
+// Synthetic account identifiers and character evidence, not real credentials.
+void PrepareProgressiveFixture(const std::string& root,const std::string& publicDb,const std::string& wikiDb){
+    using namespace AlterEgo;
+    Storage::Paths paths(root);FS::create_directories(paths.CacheDirectory());
+    FS::copy_file(publicDb,paths.PublicCache(),FS::copy_options::overwrite_existing);
+    FS::copy_file(wikiDb,paths.WikiCache(),FS::copy_options::overwrite_existing);
+    std::vector<uint32_t> items;
+    {DB::Connection db(publicDb,DB::Connection::OpenMode::ReadOnly);
+     auto q=db.Prepare("SELECT id FROM reference_items WHERE id>0 ORDER BY id LIMIT 3000");
+     while(q.Step())items.push_back(static_cast<uint32_t>(q.Integer(0)));}
+    assert(items.size()==3000);
+    constexpr int64_t stamp=1700000000;
+    FS::create_directories(paths.ConfigDirectory());
+    for(int a=0;a<2;++a){
+        const auto account="fixture-"+std::to_string(a);
+        std::set<std::string> names;std::vector<CI::Observation> observations;
+        for(int c=0;c<10;++c){
+            const auto name="Fixture "+std::to_string(a)+" "+std::to_string(c);
+            names.insert(name);observations.push_back({name,{"2015-02-"+std::to_string(10+c)+"T04:05:06Z","Warrior","Human"}});
+        }
+        {CI::RegistryConnection db(paths.Accounts().u8string(),DB::Connection::OpenMode::Create);
+         const auto plan=CI::Commit(db,account,0,names,observations,false,CI::RosterEvidence{names,stamp,stamp});
+         assert(plan&&plan->FullyResolved());}
+        assert(NI::StoreRoster(root,account,names,stamp,stamp));
+        J bank=J::array();
+        for(int i=0;i<500;++i)bank.push_back({{"id",items.at(a*500+i)},{"count",i%250+1}});
+        const auto slots=NI::ParseArray(bank,account,"Bank");
+        assert(NI::Record(root,{account,"Bank","","Ready",stamp,stamp},&slots));
+        int c=0;for(const auto& name:names){
+            J bags=J::array();
+            for(int b=0;b<5;++b){J rows=J::array();
+                for(int i=0;i<20;++i)rows.push_back({{"id",items.at(1000+a*1000+c*100+b*20+i)},{"count",i+1}});
+                bags.push_back({{"id",items.front()},{"size",20},{"inventory",rows}});
+            }
+            const auto data=NI::ParseBags(J{{"bags",bags}},account,name);
+            assert(NI::Record(root,{account,"Bags",name,"Ready",stamp,stamp},&data.slots,&data.containers));++c;
+        }
+    }
+    Settings::Save(root,"settings.json",J{{"show_qa_icon",false},{"show_inventory_qa_icon",true}});
+    Settings::Save(root,"session.json",J{{"main_tab",7}});
+    NL::Store library;std::string error;assert(library.Open(root,error));
+    NL::Snapshot before;assert(library.Read(before,error));auto after=before;
+    J builds=J::array();
+    for(int i=0;i<200;++i)builds.push_back({{"id","fixture-build-"+std::to_string(i)},{"name","Saved loadout "+std::to_string(i)},{"profession","Warrior"}});
+    assert(NL::SplitLegacyExact(J{{"builds",builds}},after.loadouts,error));
+    assert(library.Commit(before,std::move(after),error));
+    assert(library.Close());
+}
+void MeasureProgressive(const std::string& root,bool staged){
+    using namespace AlterEgo;
+    const Storage::Paths paths(root);
+    const auto start=Clock::now();const auto cpu=std::clock();
+    const auto ms=[&]{return std::chrono::duration<double,std::milli>(Clock::now()-start).count();};
+    assert(Settings::Owner().Start(paths.Settings()));assert(CI::RegistryOwner().Start(paths.Accounts()));
+    const auto settings=Settings::Load(root,"settings.json");assert(settings&&settings->at("show_qa_icon")==false);
+    assert(Settings::Load(root,"session.json"));const double settingsAt=ms();
+    NL::Store library;NL::Snapshot saved;std::string error;
+    NA::InventorySource::ReadModel model;
+    constexpr int64_t now=1700000100;
+    auto local=[&]{
+        assert(library.Open(root,error)&&library.Read(saved,error)&&saved.loadouts.loadouts.size()==200);
+        assert(Cache::AccountCacheOwner().Start(paths.AccountCache()));
+        for(int a=0;a<2;++a){const auto account="fixture-"+std::to_string(a);
+            model.accounts.push_back({account,account,{},{"account","inventories","characters","wallet"}});
+            model.bindings[account]=CI::RegistryOwner().Call(paths.Accounts(),DB::Connection::OpenMode::Existing,[&](auto& db){
+                return CI::CurrentBindings(CI::Read(db,account));});
+        }
+        model.inventory=NI::ReadPrivate(root);
+        assert(model.inventory.rows.size()>=3000);
+        for(const auto& account:model.accounts){
+            const auto proof=CI::RegistryOwner().Call(paths.Accounts(),DB::Connection::OpenMode::Existing,[&](auto& db){return CI::ReadVerifiedRoster(db,account.id);});
+            assert(CI::RosterMatches(proof,model.inventory.rosters.at(account.id),model.inventory.rosterStamps.at(account.id)));
+        }
+    };
+    auto publicWork=[&]{
+        assert(Cache::PublicCacheOwner().Start(paths.PublicCache()));
+        return Cache::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[&](DB::Connection& db){
+            auto item=AlterEgo::ItemStartup::Read<Record>(db,[]{});
+            auto aliases=AlterEgo::ItemStartup::ReadAliases(db,[]{});
+            auto skins=SS::ReadCatalog(db,[]{});auto mapping=SS::ReadMapping(db,[]{});
+            assert(item&&aliases&&skins&&mapping);
+            return std::make_tuple(std::move(item),std::move(aliases),std::move(skins),std::move(mapping));
+        });
+    };
+    double localAt=0,referenceAt=0,coreAt=0,wikiAt=0;
+    std::optional<NA::StartupPersonalSnapshot> early;
+    if(staged){local();early=NA::CaptureStartupPersonal(model,now,[](const auto&){return std::string{};},[]{});
+        assert(early->characters.size()==20&&early->observations.size()==3000);localAt=ms();}
+    auto references=publicWork();referenceAt=ms();
+    auto wiki=[&]{assert(Cache::WikiCacheOwner().Start(paths.WikiCache()));
+        const auto snapshot=Cache::Wiki::WithDb(root,[&](DB::Connection& db){return WikiEvents::ReadStored(db,static_cast<int64_t>(std::time(nullptr)));});
+        (void)snapshot;wikiAt=ms();};
+    if(!staged){wiki();local();}
+    NI::Projection enriched;NI::EnrichForPublication(root,std::move(model.inventory),[&](NI::Projection p){enriched=std::move(p);});
+    assert(!enriched.publicReadFailed&&enriched.rows.size()>=3000);coreAt=ms();
+    if(!staged)localAt=coreAt;else early.reset();
+    if(staged)wiki();
+    const auto end=ms();const auto cpuMs=1000.0*(std::clock()-cpu)/CLOCKS_PER_SEC;
+    std::cout<<(staged?"progressive_staged":"progressive_baseline")<<" settings_ms="<<settingsAt
+        <<" local_ms="<<localAt<<" references_ms="<<referenceAt<<" core_ms="<<coreAt<<" wiki_ms="<<wikiAt
+        <<" total_ms="<<end<<" cpu_ms="<<cpuMs<<" rows="<<enriched.rows.size()<<" loadouts="<<saved.loadouts.loadouts.size()
+        <<" peak_rss_kib="<<ProcessRssKiB("VmHWM:")<<" settled_rss_kib="<<ProcessRssKiB("VmRSS:")<<"\n";
+    assert(library.Close());assert(Cache::AccountCacheOwner().Close());assert(Cache::PublicCacheOwner().Close());
+    assert(Cache::WikiCacheOwner().Close());assert(CI::RegistryOwner().Close());assert(Settings::Owner().Close());
+}
 template<class F> std::optional<Projection> Measure(const char* label,DB::Connection& db,F read) {
     const auto start=Clock::now();
     auto result=read(db);
@@ -451,6 +570,8 @@ template<class F> std::optional<Projection> Measure(const char* label,DB::Connec
 }
 }
 int case_reference_initialization(int argc,char** argv) {
+    if(argc==5&&std::string(argv[1])=="progressive_prepare"){PrepareProgressiveFixture(argv[2],argv[3],argv[4]);return 0;}
+    if(argc==3&&(std::string(argv[1])=="progressive_baseline"||std::string(argv[1])=="progressive_staged")){MeasureProgressive(argv[2],std::string(argv[1])=="progressive_staged");return 0;}
     // Run each mode in a fresh process against the same extracted official
     // fixture to obtain independent RSS high-water marks with /usr/bin/time.
     if(argc==3) {

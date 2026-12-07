@@ -74,13 +74,13 @@ def measure(exe, mode, db):
     fields = dict(field.split("=", 1) for field in child.stdout.strip().split()[1:])
     return {k: float(v) if k.endswith("_ms") else int(v) for k, v in fields.items()}
 
-def main(exe, local=None, category_only=False):
+def main(exe, local=None, category_only=False, progressive=False):
     exe = str(pathlib.Path(exe).resolve())
     report = {}
     with tempfile.TemporaryDirectory(prefix="ae-reference-benchmark-") as temp:
         root = pathlib.Path(temp)
         # Wiki is pinned and validated independently; no Wiki projection timing is claimed.
-        _, report["wiki"] = fixture(root, "wiki", local)
+        wiki, report["wiki"] = fixture(root, "wiki", local)
         for profile in ("standard", "full"):
             db, report[profile] = fixture(root, profile, local)
             with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
@@ -88,6 +88,21 @@ def main(exe, local=None, category_only=False):
                           for table in ("reference_items", "reference_skills", "reference_traits", "skins", "commerce_skin_items", "commerce_item_name_ids")}
             report[profile]["counts"] = counts
             print(json.dumps({"profile": profile, **report[profile]}), flush=True)
+            if progressive:
+                staged_root = root / f"{profile}-personal"
+                subprocess.run([exe, "reference_initialization", "progressive_prepare", str(staged_root), str(db), str(wiki)], check=True, timeout=180)
+                samples = {mode: [] for mode in ("progressive_baseline", "progressive_staged")}
+                for repeat in range(5):
+                    order = tuple(samples)
+                    for mode in (order if repeat % 2 == 0 else tuple(reversed(order))):
+                        samples[mode].append(measure(exe, mode, staged_root))
+                report[profile]["progressive_samples"] = samples
+                report[profile]["progressive_statistics"] = {
+                    mode: {key: {"median": statistics.median(v[key] for v in values),
+                                 "min": min(v[key] for v in values), "max": max(v[key] for v in values)}
+                           for key in values[0] if key.endswith(("_ms", "_kib"))}
+                    for mode, values in samples.items()}
+                continue
             if category_only:
                 child = subprocess.run([exe, "reference_initialization", "category_index", str(db)],
                                        check=True, capture_output=True, text=True, timeout=180)
@@ -114,7 +129,7 @@ def main(exe, local=None, category_only=False):
                                      "min": min(v[key] for v in values), "max": max(v[key] for v in values)}
                                for key in values[0] if key.endswith(("_ms", "_kib"))}
             report[profile].update(samples=samples, statistics=stats)
-    scope = ("category index construction and bucket-reusing live rebuild; excludes catalog read and host" if category_only
+    scope = ("native staged component sequence, synthetic private/library fixture; excludes host, seed install, transport" if progressive else "category index construction and bucket-reusing live rebuild; excludes catalog read and host" if category_only
              else "direct item, alias, Skinventory rows and Commerce mapping projections; excludes owners, indexes, host activation and Wiki import")
     print(json.dumps({"native_build": "Debug (CI)", "scope": scope, "filesystem_cache": "warm", "fixtures": report}, indent=2))
 
@@ -123,5 +138,6 @@ if __name__ == "__main__":
     parser.add_argument("executable")
     parser.add_argument("archives", nargs="?", type=pathlib.Path)
     parser.add_argument("--category-only", action="store_true")
+    parser.add_argument("--progressive", action="store_true")
     args = parser.parse_args()
-    main(args.executable, args.archives, args.category_only)
+    main(args.executable, args.archives, args.category_only, args.progressive)

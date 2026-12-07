@@ -358,11 +358,14 @@ jobs:
         if: steps.runtime_impact.outputs.required != 'false'
         run: ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build-tests/untrusted-fuzz
       - name: Measure existing public seed reference initialization (opt-in)
-        if: steps.runtime_impact.outputs.required != 'false' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[reference-init-benchmark]') || contains(github.event.head_commit.message, '[category-index-benchmark]'))
+        if: steps.runtime_impact.outputs.required != 'false' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[reference-init-benchmark]') || contains(github.event.head_commit.message, '[category-index-benchmark]') || contains(github.event.head_commit.message, '[progressive-startup-benchmark]'))
         env:
+          PROGRESSIVE: ${{ contains(github.event.head_commit.message, '[progressive-startup-benchmark]') }}
           CATEGORY_ONLY: ${{ contains(github.event.head_commit.message, '[category-index-benchmark]') && !contains(github.event.head_commit.message, '[reference-init-benchmark]') }}
         run: |
-          if [ "$CATEGORY_ONLY" = "true" ]; then
+          if [ "$PROGRESSIVE" = "true" ]; then
+            python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence --progressive
+          elif [ "$CATEGORY_ONLY" = "true" ]; then
             python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence --category-only
           else
             python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence
