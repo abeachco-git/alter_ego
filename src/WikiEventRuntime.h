@@ -4,14 +4,17 @@
 #include "HttpClient.h"
 #include "WikiAcquisition.h"
 namespace AlterEgo::WikiEvents {
-inline EventProjection Fetch(bool& attempted) {
+inline EventProjection Fetch(bool& attempted,bool manual) {
     WikiAcquisition::Budget budget;
-    auto request=[&attempted,&budget](const char* url,bool wrapped){
+    const auto cancelled=[manual]{return !WikiReferenceStartup::RetrievalAllowed(manual);};
+    auto request=[&attempted,&budget,&cancelled](const char* url,bool wrapped){
         Background::Checkpoint();
+        if(cancelled())throw Background::Cancelled{};
         if(!budget.Request(std::char_traits<char>::length(url)))throw std::runtime_error("Wiki event request budget");
-        auto response=Skinventory::HttpClient::GetEx(url);
+        auto response=Skinventory::HttpClient::GetWikiEx(url,cancelled);
         response.AccumulateAttempt(attempted);
         Background::Checkpoint();
+        if(cancelled())throw Background::Cancelled{};
         if(response.status_code!=200)throw std::runtime_error("Wiki HTTP "+std::to_string(response.status_code));
         if(!budget.Response(response.body.size()))throw std::runtime_error("Wiki event response budget");
         auto result=InterpretResponse(response.body,wrapped);
@@ -44,7 +47,7 @@ inline void Refresh(const std::string& root,bool manual=false) {
                 auto existing=*Get();existing.attempt=PublicCatalog::Fresh(db,AttemptDataset);Publish(std::move(existing));
             });
         });
-        auto projection=Fetch(outcome.Attempted());
+        auto projection=Fetch(outcome.Attempted(),manual);
         Background::Checkpoint();
         const auto observed=PublicCatalog::Now();
         auto next=Merge(*Get(),projection,observed);next.attempt=attempt;

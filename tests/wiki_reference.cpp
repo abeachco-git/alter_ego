@@ -1,4 +1,6 @@
 #include "ScratchDirectory.h"
+#include "BoundedWait.h"
+#include <fstream>
 #include "WikiReferenceFixtures.h"
 #include "../src/WikiDatabase.h"
 #include "../src/WikiReferenceStore.h"
@@ -1421,6 +1423,7 @@ int case_wiki_reference(int,char**){
             assert(WikiEvents::Get()->embedded);
             assert(!VaultObjectiveFacts::Get()->empty());
             assert(WikiRotations::Get()->raid.names==WikiRotations::Embedded().raid.names);
+            assert(WikiRotations::Get()->fractals.scales==WikiRotations::Embedded().fractals.scales);
             assert(!R::RetrievalAllowed(false)&&!R::RetrievalAllowed(true));
         };
         // Missing file and reserved owner: fallback may not create the DB.
@@ -1448,9 +1451,45 @@ int case_wiki_reference(int,char**){
         {DB::Connection db(path.u8string(),DB::Connection::OpenMode::Existing);
          assert(db.Scalar("PRAGMA application_id")==12345&&db.Scalar("PRAGMA user_version")==99);}
         std::filesystem::remove(path);
+        // A malformed SQLite file remains byte-for-byte intact.
+        const std::string bad="not a SQLite database";
+        {std::ofstream f(path,std::ios::binary);f<<bad;}
+        assert(owner.Start(path));
+        qualified=true;
+        try{Cache::Wiki::WithDb(root,[](auto& db){db.RequireIdle();});}
+        catch(const std::runtime_error&){qualified=false;}
+        assert(!qualified&&!R::Restore(root,qualified));fallback();
+        assert(owner.Close());
+        {std::ifstream f(path,std::ios::binary);assert(std::string(std::istreambuf_iterator<char>(f),{})==bad);}
+        std::filesystem::remove(path);
         assert(owner.Start(path));
         Cache::Wiki::WithDb(root,[](auto& db){db.RequireIdle();});
         assert(R::Restore(root,true)&&R::RetrievalAllowed(false));
+        // Exercise the exact coordinator publication used by the addon with
+        // actual persistent restoration, then a terminal optional failure.
+        // In the second scenario the independent artwork lane fails; the
+        // Wiki database/embedded reference publication remains usable.
+        for(bool wikiQualified:{false,true}){
+            Startup::Coordinator coordinator;
+            using D=Startup::Domain;using Q=Startup::Readiness;
+            assert(coordinator.Start(workers,[&]{
+                for(auto domain:{D::Core,D::Personal,D::ArenaNet,D::Achievements,D::Wiki,D::WikiFallback})
+                    assert(coordinator.Begin(domain));
+                for(auto domain:{D::Core,D::Personal,D::ArenaNet,D::Achievements})
+                    assert(coordinator.Publish(domain,Q::Ready));
+                assert(R::RestoreAndPublish(coordinator,root,wikiQualified)==wikiQualified);
+                assert(coordinator.Publish(D::Wiki,wikiQualified?Q::Ready:Q::Unavailable));
+                throw std::runtime_error(wikiQualified?"artwork setup failed":"Wiki owner unavailable");
+            }));
+            TestSupport::WaitUntil([&]{return coordinator.Current()==Startup::Phase::Failed;});
+            assert(!coordinator.CompletionAvailable());
+            assert(coordinator.ActivateCore(workers,[]{}));
+            assert(coordinator.CompletionAvailable()&&coordinator.Available(D::Personal));
+            assert(coordinator.PublicRefreshAvailable(D::ArenaNet));
+            assert(coordinator.PublicRefreshAvailable(D::Wiki)==wikiQualified);
+            assert(R::RetrievalAllowed(false)==wikiQualified);
+            if(!wikiQualified)fallback();
+        }
         assert(owner.Close());
         R::Reset();assert(!R::PersistentAvailable());
         workers.RequestStop();

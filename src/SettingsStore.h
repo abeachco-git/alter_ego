@@ -118,7 +118,19 @@ void Put(Database::Connection& db,const std::string& group,const std::optional<J
 inline std::optional<Json> Load(const std::string& root,const std::string& group){
     if(root.empty())throw std::runtime_error("Missing settings root");
     const auto path=Storage::Paths(root).Settings();
-    if(!std::filesystem::exists(path))return std::nullopt;
+    // A dangling link or an orphaned recovery sidecar is not a verified
+    // absent preference database. Never authorize first-install defaults
+    // from either case; the classified connection also rejects them.
+    const auto status=std::filesystem::symlink_status(path);
+    if(!std::filesystem::exists(status)){
+        for(const auto* suffix:{"-wal","-shm","-journal"}){
+            auto sidecar=path;sidecar+=suffix;
+            if(std::filesystem::exists(std::filesystem::symlink_status(sidecar)))
+                throw std::runtime_error("Settings recovery sidecar retained");
+        }
+        return std::nullopt;
+    }
+    if(!std::filesystem::is_regular_file(status))throw std::runtime_error("Settings database is not a regular file");
     return Owner().Call(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
         Database::Transaction tx(db,Database::Transaction::Mode::Read);auto result=Read(db,group);tx.Commit();return result;
     });

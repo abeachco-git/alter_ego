@@ -3070,9 +3070,7 @@ static void PrepareStartup(){
         catch(...){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki owner qualification failed; existing fallback retained.");}
         g_Startup.Enter(AlterEgo::Startup::Step::WikiReferences);
         bool persistent=false;
-        StartupTimed("Wiki consumer projection",[&]{persistent=AlterEgo::WikiReferenceStartup::Restore(maintenanceRoot,ownerQualified);});
-        AlterEgo::Background::Checkpoint();
-        g_Startup.Publish(Domain::WikiFallback,persistent?Readiness::Ready:Readiness::Partial);
+        StartupTimed("Wiki consumer projection",[&]{persistent=AlterEgo::WikiReferenceStartup::RestoreAndPublish(g_Startup,maintenanceRoot,ownerQualified);});
         if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",persistent?"Startup milestone: Wiki references published":"Startup milestone: embedded Wiki fallback published; durable retrieval unavailable");
         if(!persistent)return Readiness::Unavailable;
         // Artwork has its own publication fence. Its failure cannot retire

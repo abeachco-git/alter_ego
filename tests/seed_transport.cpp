@@ -255,6 +255,32 @@ int case_seed_transport(int,char**){
     }
     assert(S::Stage::Consume(wikiHome)==S::InstallResult::Installed);
     assert(!fs::exists(wikiHome/"public-seed"));
+    // Actual typed settings qualification, with owner rejection and
+    // incompatible recovery evidence. Exercise both seed admission paths.
+    namespace RP=AlterEgo::RetrievalPreferences;
+    namespace PS=AlterEgo::PublicSeedRuntime;
+    namespace ST=AlterEgo::Settings;
+    const auto preferencesRoot=root/"retrieval-preferences";
+    const auto settingsPath=AlterEgo::Storage::Paths(preferencesRoot.u8string()).Settings();
+    auto& settingsOwner=ST::Owner();
+    assert(settingsOwner.Close());
+    PS::Preferences seedConsent{true,true};
+    const auto readSettings=[&]{return ST::Load(preferencesRoot.u8string(),"settings.json");};
+    assert(!settingsOwner.Start({}));
+    assert(RP::RestoreSeed([]()->std::optional<ST::Json>{throw std::runtime_error("settings registration unavailable");},seedConsent)==ST::RestoreState::Unavailable);
+    assert(!seedConsent.automatic&&!RP::BootstrapArenaNet(seedConsent,true,true));
+    assert(settingsOwner.Start(settingsPath));
+    assert(RP::RestoreSeed(readSettings,seedConsent)==ST::RestoreState::Absent&&seedConsent.automatic&&!seedConsent.full);
+    ST::Save(preferencesRoot.u8string(),"settings.json",ST::Json{{"seed_auto_bootstrap",false},{"seed_profile","full"}});
+    assert(RP::RestoreSeed(readSettings,seedConsent)==ST::RestoreState::Restored&&!seedConsent.automatic&&seedConsent.full);
+    assert(settingsOwner.Close());
+    // Existing preferences cannot be read through the closed owner.
+    assert(RP::RestoreSeed(readSettings,seedConsent)==ST::RestoreState::Unavailable&&!seedConsent.automatic);
+    // A qualified staged seed still installs while automatic consent is off.
+    const auto pendingHome=root/"wiki-pending-without-consent";
+    WS::StageFile(pendingHome,wikiSeed,false);
+    int pendingDownloads=0;
+    assert(WS::InitializeWithDownload(pendingHome,nullptr,seedConsent.automatic,[&]{++pendingDownloads;})==S::InstallResult::Installed&&pendingDownloads==0);
     // Automatic Wiki bootstrap admits only a missing owner; manual data,
     // existing data and explicit opt-out never admit network acquisition.
     const auto autoHome=root/"wiki-auto-home";
@@ -263,9 +289,13 @@ int case_seed_transport(int,char**){
         ++downloads;
         WS::StageFile(autoHome,wikiSeed,false);
     };
-    assert(WS::InitializeWithDownload(autoHome,nullptr,false,download)==S::InstallResult::Absent&&downloads==0);
-    assert(WS::InitializeWithDownload(autoHome,nullptr,true,download)==S::InstallResult::Installed&&downloads==1);
-    assert(WS::InitializeWithDownload(autoHome,nullptr,true,download)==S::InstallResult::Existing&&downloads==1);
+    assert(WS::InitializeWithDownload(autoHome,nullptr,seedConsent.automatic,download)==S::InstallResult::Absent&&downloads==0);
+    assert(settingsOwner.Start(settingsPath));
+    ST::Save(preferencesRoot.u8string(),"settings.json",ST::Json{{"seed_auto_bootstrap",true},{"seed_profile","standard"}});
+    assert(RP::RestoreSeed(readSettings,seedConsent)==ST::RestoreState::Restored&&seedConsent.automatic&&!seedConsent.full);
+    assert(WS::InitializeWithDownload(autoHome,nullptr,seedConsent.automatic,download)==S::InstallResult::Installed&&downloads==1);
+    assert(WS::InitializeWithDownload(autoHome,nullptr,seedConsent.automatic,download)==S::InstallResult::Existing&&downloads==1);
+    assert(settingsOwner.Close());
     assert(!S::Stage::HasPending(autoHome,S::Stage::WikiPolicy));
     const auto rejectedHome=root/"wiki-auto-rejected";
     fs::create_directories(rejectedHome/"public-seed");

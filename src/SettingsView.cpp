@@ -407,6 +407,8 @@ void Render(const Context& view) {
         }
         ImGui::TreePop();
     }
+    if(view.autoRefreshEnabled&&AlterEgo::AutoRefreshPolicy::GetMask()==0)
+        ImGui::TextWrapped("No automatic datasets selected. Choose the datasets to authorize.");
     if(view.autoRefreshEnabled&&!AlterEgo::AutoRefreshPolicy::AccountAvailable())
         ImGui::TextWrapped("Automatic refresh paused: link a usable API key.");
     if(ImGui::TreeNode("Refresh policy")){
