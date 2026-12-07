@@ -785,6 +785,24 @@ struct CollectionTraversal {
         auto record=vendorGap;record["scope"]="wiki-collection-vendor-gap-repair";return record;
     }
     void Admit(const Json& record){
+        if(record.at("scope")=="wiki-collection-next-day"){
+            const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
+            RequireSeed(excludeLeadingSpace&&pending.empty()&&!Done()&&stamp<=WikiSeed::Now()+300,
+                "Invalid next-day collection resumption");
+            int64_t last=0;
+            for(const auto& entry:deferralHistory)last=std::max(last,entry.at("deferred_at").get<int64_t>());
+            RequireSeed(WikiNextDayDue(last,last,stamp),"Deferred collection must wait until the next UTC day");
+            auto resume=[&](CollectionTask task){
+                const auto key=task.Key();
+                deferralCounts.erase(key);
+                states[key]={{"state","revisit_pending"},{"offset",task.offset},{"keys",seen[key].size()}};
+                pending.push_back(std::move(task));
+            };
+            for(auto& entry:deferred)resume(std::move(entry.task));
+            for(auto& task:parked)resume(std::move(task));
+            deferred.clear();parked.clear();lastExhausted.reset();
+            return;
+        }
         if(record.at("scope")=="wiki-collection-vendor-gap-repair"){
             RequireSeed(record==VendorGapRepairRecord(),"Vendor gap repair must match the exact retained response");
             const auto key=CollectionScopeKey("vendor",{"G"});
@@ -901,7 +919,7 @@ bool IsCollectionRecord(const Json& record){
     const auto scope=record.value("scope",std::string{});
     return scope=="wiki-collection-page"||scope=="wiki-collection-gap"||
         scope=="wiki-collection-deferral"||scope=="wiki-collection-park"||scope=="wiki-collection-case-policy"||
-        scope=="wiki-collection-vendor-gap-repair";
+        scope=="wiki-collection-vendor-gap-repair"||scope=="wiki-collection-next-day";
 }
 // Preserve qualified non-vendor facts through the same targeted interpreter,
 // not an independent bulk normalization path. One source row may belong to
@@ -1628,8 +1646,15 @@ struct Acquisition {
         QualifyLocal(db,catalog,cancel,reserved,reviewed);
     }
 };
-Json ReadCollectionPrior(const fs::path& prior){
+Json ReadCollectionPrior(const fs::path& prior,bool cycle=false){
     const auto bytes=ReadCollectionFile(prior,ReplayBytes);
+    // Recurring collection begins from an empty observation stream. The
+    // verified published DB is reconciled separately; never reuse historical
+    // offsets or observations as fresh acquisition evidence.
+    if(cycle){
+        RequireSeed(bytes=="[]","Fresh Wiki cycle requires an empty prior");
+        return Json::array();
+    }
     RequireSeed(Digest(bytes)==CollectionPriorDigest,"Expected independently verified #61 capture");
     auto records=Untrusted::Parse(bytes,{ReplayBytes,3500000,Untrusted::Wiki.stringBytes,50});
     RequireSeed(records.is_array()&&records.size()==142,"Invalid retained #61 record count");
@@ -1659,10 +1684,10 @@ void RestoreCollection(CollectionTraversal& traversal,const CollectionJournal& j
         records.push_back(record);
     }
 }
-void AssembleCollection(const fs::path& prior,const fs::path& path,const fs::path& output,const SeedCancellation& cancel){
-    auto records=ReadCollectionPrior(prior);
+void AssembleCollection(const fs::path& prior,const fs::path& path,const fs::path& output,const SeedCancellation& cancel,bool cycle=false){
+    auto records=ReadCollectionPrior(prior,cycle);
     CollectionTraversal traversal(records);
-    CollectionJournal journal(path,CollectionPriorDigest,false,cancel);
+    CollectionJournal journal(path,cycle?Digest("[]"):CollectionPriorDigest,false,cancel);
     Json lastStop;
     RestoreCollection(traversal,journal,records,lastStop,cancel);
     StageSeedOutputIfChanged(output,[&](const auto& stage){
@@ -1677,12 +1702,12 @@ void AssembleCollection(const fs::path& prior,const fs::path& path,const fs::pat
     },cancel);
 }
 #ifdef AE_SEED_LIVE_HTTP
-int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,const SeedCancellation& cancel,bool repair=false,bool vendorRepair=false){
-    auto records=ReadCollectionPrior(prior);
+int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,const SeedCancellation& cancel,bool repair=false,bool vendorRepair=false,bool cycle=false){
+    auto records=ReadCollectionPrior(prior,cycle);
     CollectionTraversal traversal(records);
     RequireSeed(resume||(!fs::exists(path)&&!fs::is_symlink(path)),
         "Existing Wiki collection journal requires explicit resumption");
-    CollectionJournal journal(path,CollectionPriorDigest,!resume,cancel);
+    CollectionJournal journal(path,cycle?Digest("[]"):CollectionPriorDigest,!resume,cancel);
     Json lastStop;
     RestoreCollection(traversal,journal,records,lastStop,cancel);
     CollectionRemoteCheckpoint remote(journal.Records().size(),traversal.accepted,cancel);
@@ -1691,9 +1716,14 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
     // retry. No resumption before a server-provided deadline.
     if(!lastStop.is_null()){
         RequireSeed(resume,"Suspended Wiki collection requires explicit authorized resumption");
-        RequireSeed(WikiSeed::Now()>=lastStop.at("not_before").get<int64_t>(),"Server cooldown has not expired");
+        if(cycle){
+            if(!lastStop.value("retryable",false)||lastStop.value("explicit_denial",false)||
+                lastStop.value("hard_failure",false)||lastStop.at("http_status")==401)return 5;
+            if(!WikiNextDayDue(lastStop.at("observed_at").get<int64_t>(),
+                lastStop.at("not_before").get<int64_t>(),WikiSeed::Now()))return 3;
+        }else RequireSeed(WikiSeed::Now()>=lastStop.at("not_before").get<int64_t>(),"Server cooldown has not expired");
     }
-    if(!traversal.casePolicy&&(!resume||repair)){
+    if(!traversal.casePolicy&&(!resume||repair||cycle)){
         RequireSeed(lastStop.is_null(),"Resolve pending stop before case repair");
         Json policy={{"scope","wiki-collection-case-policy"},{"case_policy",2},
             {"mode",repair?"repair":"fresh"},{"observed_at",WikiSeed::Now()}};
@@ -1737,7 +1767,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         if(!park)std::cerr<<"; revisit after "<<CollectionTraversal::RevisitAfter<<" validated independent vendor pages";
         std::cerr<<"\n";
     };
-    if(resume&&!lastStop.is_null()){
+    if(resume&&!cycle&&!lastStop.is_null()){
         RequireSeed(!lastStop.value("explicit_denial",false)&&!lastStop.value("hard_failure",false)&&
             lastStop.at("http_status")!=401,"Explicit Wiki access denial or unsafe response requires resolution before resumption");
         const auto failures=lastStop.value("consecutive_failures",lastStop.at("http_status")==403?1u:0u);
@@ -1752,10 +1782,25 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
             priorFailures=failures;
         }
     }
+    if(cycle&&!traversal.HasNext()&&!traversal.Done()){
+        int64_t last=0;
+        for(const auto& entry:traversal.deferralHistory)last=std::max(last,entry.at("deferred_at").get<int64_t>());
+        const auto now=WikiSeed::Now();
+        if(!WikiNextDayDue(last,last,now))return 3;
+        Json record={{"scope","wiki-collection-next-day"},{"observed_at",now}};
+        traversal.Admit(record);
+        journal.Append(std::move(record),cancel);
+        checkpoint(true);
+    }
     if(!traversal.HasNext())return traversal.Done()?0:3;
     PilotHttp http(cancel,CollectionRequestBudget,true);
     http.SetCheckpoint([&](unsigned failure){checkpoint(failure==2);});
-    http.AuthenticateFromEnvironment(true);
+    try{http.AuthenticateFromEnvironment(true);}
+    catch(const std::exception&){
+        cancel.Checkpoint();
+        if(cycle){std::cerr<<"Wiki cycle authentication requires operator review\n";return 5;}
+        throw;
+    }
     http.RestoreAcceptedHistory(priorAccepted,priorFailures);
     while(traversal.HasNext()&&http.BudgetRemaining()){
         cancel.Checkpoint();
@@ -1778,6 +1823,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
             stop["explicit_denial"]=response.denied;
             stop["retry_header_present"]=response.retryHeaderPresent;
             stop["response_bytes"]=response.body.size();
+            if(cycle)stop["retryable"]=response.retryable;
             journal.Append(stop,cancel);
             checkpoint(true);
             if(http.BudgetRemaining()&&journal.CanAppend(CollectionRecordBytes)&&traversal.CanDefer(stop)){
@@ -1786,7 +1832,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
                 continue;
             }
             std::cerr<<"Wiki collection suspended at "<<task.Key()<<" offset "<<task.offset<<"\n";
-            return 3;
+            return cycle&&!response.retryable?5:3;
         }
         Json record=task.Fields();
         record["scope"]="wiki-collection-page";record["observed_at"]=response.observed;
@@ -2507,8 +2553,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
         if(argc>=5&&std::string_view(argv[argc-2])=="--identity-catalog"){
             catalog=fs::u8path(argv[argc-1]);argc-=2;
         }
-        if(argc==5&&std::string_view(argv[1])=="--assemble-wiki-reference"){
-            AssembleCollection(argv[2],argv[3],argv[4],cancel);return 0;
+        if(argc==5&&(std::string_view(argv[1])=="--assemble-wiki-reference"||std::string_view(argv[1])=="--assemble-wiki-cycle")){
+            AssembleCollection(argv[2],argv[3],argv[4],cancel,std::string_view(argv[1])=="--assemble-wiki-cycle");return 0;
         }
         if(argc==4&&std::string_view(argv[1])=="--replay")
             return Generate(argv[3],{},argv[2],false,differences,cancel,false,catalog);
@@ -2518,6 +2564,9 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true,catalog);
 
 #ifdef AE_SEED_LIVE_HTTP
+        if(argc==4&&(std::string_view(argv[1])=="--capture-wiki-cycle"||std::string_view(argv[1])=="--resume-wiki-cycle")&&
+                !differences&&catalog.empty())
+            return CaptureCollection(argv[2],argv[3],std::string_view(argv[1])=="--resume-wiki-cycle",cancel,false,false,true);
         if(argc==4&&std::string_view(argv[1])=="--repair-wiki-vendor-gap"&&!differences&&catalog.empty())
             return CaptureCollection(argv[2],argv[3],true,cancel,false,true);
         if(argc==4&&std::string_view(argv[1])=="--repair-wiki-reference"&&!differences&&catalog.empty())

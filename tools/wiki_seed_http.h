@@ -20,7 +20,7 @@ struct Response {
     bool stop=false,hardFailure=false,transportTransient=false,retryHeaderPresent=false;
     std::optional<uint64_t> retryAfter;
     unsigned consecutiveFailures=0;
-    bool denied=false,sessionLimit=false;
+    bool denied=false,sessionLimit=false,retryable=false;
 };
 class PilotHttp {
     PublicSeed::SeedCancellation cancel_;
@@ -210,6 +210,9 @@ public:
                 }
             }catch(const std::exception&){/* individual source adapters validate body */}
             if(!out.stop&&out.status==200&&!apiError)return out;
+            out.retryable=WikiTransient(out.status,out.transportTransient,temporary,denied,
+                out.hardFailure||(apiError&&!temporary),out.retryHeaderPresent,out.retryAfter,
+                authenticated_&&retryProgress_.AcceptedHistory());
             const auto decision=retryProgress_.Failure(out.status,out.transportTransient,temporary,denied,
                 out.hardFailure||(apiError&&!temporary),out.retryHeaderPresent,out.retryAfter,authenticated_);
             out.consecutiveFailures=retryProgress_.Failures();out.denied=denied;

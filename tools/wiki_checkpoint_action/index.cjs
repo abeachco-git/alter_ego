@@ -53,7 +53,9 @@ async function main(){
   const run=process.env.GITHUB_RUN_ID+'-'+process.env.GITHUB_RUN_ATTEMPT;
   const env={...process.env,AE_WIKI_CHECKPOINT_DIR:control};
   for(const key of Object.keys(env))if(key.startsWith('ACTIONS_')||key==='GH_TOKEN'||key==='GITHUB_TOKEN')delete env[key];
-  const command=process.env.AE_WIKI_VENDOR_G_REPAIR==='true'?'--repair-wiki-vendor-gap':
+  const cycle=process.env.AE_WIKI_PRODUCTION_CYCLE==='true';
+  const command=cycle?(prior.length?'--resume-wiki-cycle':'--capture-wiki-cycle'):
+    process.env.AE_WIKI_VENDOR_G_REPAIR==='true'?'--repair-wiki-vendor-gap':
     process.env.AE_WIKI_CASE_REPAIR==='true'?'--repair-wiki-reference':
     process.env.AE_WIKI_RESUME==='true'?'--resume-wiki-reference':'--capture-wiki-reference';
   const logs=fs.openSync(path.join(root,'build/multi-logs/requests.log'),'a');
@@ -71,14 +73,15 @@ async function main(){
         try{
           request=JSON.parse(read(req));
           ensure(request.start===saved,'Checkpoint chain is not contiguous');
-          const name='Wiki-Checkpoint-'+run+'-'+number(request.start)+'-'+number(request.end);
+          const prefix=cycle?'Wiki-Cycle-'+base+'-range-':'Wiki-Checkpoint-';
+          const name=prefix+run+'-'+number(request.start)+'-'+number(request.end);
           const target=path.join(snapshots,name);
           const digest=rangeSnapshot(journal,target,request.start,request.end,previous,base,run);
           const output=path.join(control,'uploader-output');
           fs.writeFileSync(output,'');
           const uploadEnv={...process.env,GITHUB_OUTPUT:output,
             INPUT_NAME:name,INPUT_PATH:target,'INPUT_IF-NO-FILES-FOUND':'error',
-            'INPUT_RETENTION-DAYS':'30','INPUT_COMPRESSION-LEVEL':'6',INPUT_OVERWRITE:'false',
+            'INPUT_RETENTION-DAYS':cycle?'90':'30','INPUT_COMPRESSION-LEVEL':'6',INPUT_OVERWRITE:'false',
             'INPUT_INCLUDE-HIDDEN-FILES':'false',INPUT_ARCHIVE:'true'};
           delete uploadEnv.AE_WIKI_BOT_USERNAME;delete uploadEnv.AE_WIKI_BOT_PASSWORD;
           const result=spawnSync(process.execPath,[uploader],{env:uploadEnv,cwd:root,stdio:'inherit',timeout:180000,killSignal:'SIGKILL'});
@@ -108,7 +111,8 @@ async function main(){
     }
   }finally{fs.closeSync(logs);}
   fs.writeFileSync(path.join(root,'build/multi-logs/collector-exit.txt'),String(exit)+'\n');
-  if(failed||![0,3].includes(exit))process.exitCode=1;
+  if(failed||!(cycle?[0,3,5]:[0,3]).includes(exit))process.exitCode=1;
+  else if(cycle&&exit===5)console.log('::warning::Wiki acquisition requires operator review; retain the checkpoint.');
   else if(exit===3)console.log('::warning::Collection suspended or reached a session resource limit; preserve its exact checkpoints.');
 }
 if(require.main===module)main().catch(e=>{console.error('Wiki checkpoint supervisor: '+e.message);process.exitCode=1;});

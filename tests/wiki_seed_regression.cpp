@@ -100,6 +100,31 @@ int main(int argc,char** argv){
             !WikiRetry(429,false,false,false,false,true,{},1).retry&&
             !WikiRetry(503,false,false,false,false,true,601,1).retry,
             "Transport, invalid and longer server cooldowns");
+        using WikiSeedHost::WikiTransient;
+        using WikiSeedHost::WikiNextDayDue;
+        Check(WikiTransient(504,false,false,false,false,false,{},true)&&
+            WikiTransient(403,false,false,false,false,true,86400,true)&&
+            !WikiTransient(403,false,false,true,false,true,86400,true)&&
+            !WikiTransient(401,false,true,false,false,false,{},true)&&
+            !WikiTransient(429,false,false,false,false,true,{},true),
+            "Separate daily transient recovery from terminal denial or invalid server deadline");
+        Check(!WikiNextDayDue(86401,86401,86400+86399)&&
+            WikiNextDayDue(86401,86401,172800)&&
+            !WikiNextDayDue(86401,259200,172800)&&WikiNextDayDue(86401,259200,259200),
+            "UTC next-day due gate preserves longer server deadlines");
+        const auto freshPrior=root/"cycle-prior.json";
+        {std::ofstream out(freshPrior);out<<"[]";}
+        const auto freshJournal=root/"cycle-journal";
+        const auto cycleOutput=root/"cycle-output";
+        {
+            WikiSeedHost::CollectionJournal journal(freshJournal,PublicSeed::Digest("[]"),true);
+            journal.Append(Json{{"scope","wiki-collection-case-policy"},{"case_policy",2},{"mode","fresh"},
+                {"exclude_leading_space",true},{"observed_at",WikiSeed::Now()-10}});
+        }
+        Check(!Run({"test","--assemble-wiki-cycle",freshPrior.string(),freshJournal.string(),cycleOutput.string()}),
+            "Fresh recurring journal reconstructs without historical acquisition");
+        Check(Run({"test","--assemble-wiki-reference",freshPrior.string(),freshJournal.string(),(root/"wrong-cycle").string()})==1,
+            "Historical replay continues to require the pinned #61 evidence");
         const auto journalPath=root/"journal";
         const auto priorDigest=PublicSeed::Digest("verified-prior");
         const Json page1={{"scope","first"},{"response","first response"}};
