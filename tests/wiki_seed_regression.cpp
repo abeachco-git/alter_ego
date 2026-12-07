@@ -96,7 +96,8 @@ static int QualifyProduction(const fs::path& anetZip,const fs::path& wikiZip,con
             Check(!truncated,"Production Shopping exceeds the existing relevant offer budget");
             size_t fresh=0,complete=0,goldOnly=0,partial=0;
             for(const auto& row:rows){
-                if(!row.object.id)continue;
+                if(!row.object.id||W::ReadAvailability(row,W::Field::Availability)==W::Availability::Historical||
+                   W::ReadAvailability(row,W::Field::VendorAvailability)==W::Availability::Historical)continue;
                 const auto item=*row.object.id;
                 const auto it=items.find(item);
                 if(it==items.end()||it->second.size()!=1||!eligible.count(*it->second.begin()))continue;
@@ -113,6 +114,24 @@ static int QualifyProduction(const fs::path& anetZip,const fs::path& wikiZip,con
                 }
                 offers[*it->second.begin()].push_back(std::move(offer));
             }
+            const auto exactSkins=offers.size();
+            const auto proofs=A::ReadShoppingSkinPages(a,items);
+            bool pageTruncated=false;
+            const auto pageRows=W::SkinPageRows(w,W::Kind::Vendor,proofs,16384,pageTruncated);
+            Check(!pageTruncated,"Production Shopping page-level coverage exceeds report budget");
+            size_t usablePageRows=0;
+            for(const auto& [skin,row]:pageRows){
+                if(!eligible.count(skin))continue;
+                auto method=A::WikiMethod(row);
+                method.oldestObserved=std::min(method.oldestObserved,proofs.at(row.object.page).observed);
+                auto offer=A::PurchaseFromMethod(method,0,A::PurchaseSource::Vendor,
+                    RefreshEngine::TimedFresh(method.oldestObserved,now,WikiAcquisition::For(W::ReferenceDataset::Vendors).interval),
+                    [](const A::Target&,std::optional<int64_t>){return A::StockProgress{};});
+                if(offer.historical)continue;
+                offers[skin].push_back(std::move(offer));++usablePageRows;
+            }
+            std::cout<<"Shopping exact vendor skins "<<exactSkins<<" additional page vendor rows "<<usablePageRows
+                <<" additional page vendor skins "<<offers.size()-exactSkins<<"\n";
             Check(!offers.empty(),"Production Shopping has no deterministic vendor associations");
             std::cout<<"Shopping eligible skins "<<eligible.size()<<" vendor skins "<<offers.size()
                 <<" projected rows "<<rows.size()<<" current quotes "<<fresh
@@ -132,6 +151,21 @@ static int QualifyProduction(const fs::path& anetZip,const fs::path& wikiZip,con
         });
         Check(requests==0,"No Shopping Wiki admission");
         std::cout<<"Shopping modeled Wiki admissions "<<requests<<"\n";
+        const auto proofs=A::ReadShoppingSkinPages(a,A::ReadDeterministicSkinItems(a));
+        for(const auto kind:{W::Kind::Vendor,W::Kind::Container,W::Kind::Collection}){
+            bool truncated=false;
+            const auto rows=W::SkinPageRows(w,kind,proofs,16384,truncated);
+            std::set<uint32_t> skins;
+            for(const auto& entry:rows)skins.insert(entry.first);
+            std::cout<<"Page coverage kind "<<static_cast<int>(kind)<<" rows "<<rows.size()<<" skins "<<skins.size()<<" truncated "<<truncated<<"\n";
+        }
+        const auto axe=A::WikiMethods(w,A::Numeric(A::EntityType::Skin,4445),&proofs);
+        for(const auto& method:axe.alternatives){
+            std::cout<<"Axe 4445 "<<method.label<<" "<<method.detail<<"\n";
+            for(const auto& component:method.components)
+                std::cout<<"  "<<component.label<<" amount "<<component.quantity.value_or(-1)
+                    <<" typed ID "<<(component.target?component.target->identity.id:0)<<"\n";
+        }
     }
     measure("Wiki repeated actual staging and startup",[&]{
         WikiSeed::StageFile(home,wikiZip,true);

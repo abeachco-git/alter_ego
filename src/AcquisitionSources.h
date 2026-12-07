@@ -191,7 +191,11 @@ inline Methods WikiMethods(Database::Connection& db,const Target& target,const W
             for(const auto kind:{W::Kind::Vendor,W::Kind::Container,W::Kind::Collection}){
                 bool truncated=false;
                 for(const auto& entry:W::SkinPageRows(db,kind,selected,256,truncated))
-                    result.alternatives.push_back(WikiMethod(entry.second));
+                    {
+                    auto method=WikiMethod(entry.second);
+                    method.oldestObserved=std::min(method.oldestObserved,selected.at(entry.second.object.page).observed);
+                    result.alternatives.push_back(std::move(method));
+                }
                 result.truncated|=truncated;
             }
         }
@@ -210,6 +214,10 @@ inline Methods WikiMethods(Database::Connection& db,const Target& target,const W
     // proof in another canonical relationship. Never use display-name joins.
     std::map<Target,Target> resolved;
     for(auto& method:result.alternatives)for(auto& c:method.components)if(c.target){
+        if(skinPages&&c.target->identity.type==EntityType::WikiPage&&c.target->pageType==EntityType::Item){
+            const auto proof=skinPages->find(c.target->identity.text);
+            if(proof!=skinPages->end()&&proof->second.items.size()>1)continue;
+        }
         auto found=resolved.find(*c.target);
         if(found==resolved.end())found=resolved.emplace(*c.target,ResolvePageTarget(db,*c.target)).first;
         c.target=found->second;

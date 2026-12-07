@@ -645,6 +645,91 @@ jobs:
           if-no-files-found: error
 
 
+  identity-offline:
+    # Owner-approved recovery of retained observations only; never acquires source data or publishes.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[wiki-identity-offline]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build exact offline native generator and qualification
+        run: |
+          cmake -S tests -B build/wiki-identity -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-identity -j 2
+          ctest --test-dir build/wiki-identity --output-on-failure
+      - name: Restore checksum-pinned production inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/identity-input/{wiki,anet,baseline} build/identity-evidence
+          fetch_artifact() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 67108864 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"
+          }
+          fetch_artifact 16015592464 build/identity-input/retained.zip
+          fetch_artifact 16020257450 build/identity-input/wiki.zip
+          fetch_artifact 16021735226 build/identity-input/anet.zip
+          echo '8ea819f76d0dbcfff82e40cdb7eec7231f26e8192d743bff91dc529cc1c4ed50  build/identity-input/retained.zip' | sha256sum -c -
+          echo 'ca54177afdc3ad756bbab43d7d382f622232c29129a91bc83c4fecae5d3554f6  build/identity-input/wiki.zip' | sha256sum -c -
+          echo '1f5b67cde8a314ecd803a06d030bb44e06c38e192bdb62d2b6962ba4ebe2a468  build/identity-input/anet.zip' | sha256sum -c -
+          unzip -p build/identity-input/retained.zip wiki-collected/observations.json > build/identity-input/observations.json
+          echo 'c1c6d0a6c82c125f51c168eb6e5a3d586421c3dfc8962d0938a68da532aeb3fd  build/identity-input/observations.json' | sha256sum -c -
+          unzip -q build/identity-input/wiki.zip -d build/identity-input/wiki
+          unzip -q build/identity-input/anet.zip -d build/identity-input/anet
+          python3 tools/seed_archive.py verify build/identity-input/wiki/wiki-reference.zip --database-name public_wiki.db
+          unzip -q build/identity-input/wiki/wiki-reference.zip -d build/identity-input/baseline
+          cp build/identity-input/wiki/wiki-reference.manifest-47727452908-1.json build/identity-input/baseline/manifest.json
+          build/wiki-identity/ae_wiki_seed --verify build/identity-input/baseline/public_wiki.db build/identity-input/baseline/manifest.json
+          for profile in standard full; do
+            mkdir -p "build/identity-input/$profile"
+            archive="build/identity-input/anet/packages/public-seed-$profile.zip"
+            python3 tools/seed_archive.py verify "$archive" --database-name public_anet.db
+            unzip -q "$archive" -d "build/identity-input/$profile"
+          done
+      - name: Reconcile both actual catalogue profiles and verify candidate archives
+        run: |
+          set -euo pipefail
+          tool=build/wiki-identity/ae_wiki_seed
+          for profile in standard full; do
+            out="build/identity-$profile"
+            evidence="build/identity-evidence/$profile"
+            mkdir -p "$evidence"
+            /usr/bin/time -v -o "$evidence/replay.time" "$tool" --refresh-replay build/identity-input/baseline build/identity-input/observations.json "$out" --identity-catalog "build/identity-input/$profile/public_anet.db" | tee "$evidence/replay.log"
+            "$tool" --verify "$out/public_wiki.db" "$out/manifest.json"
+            cp "$out/manifest.json" "$evidence/manifest.json"
+            python3 tools/seed_archive.py pack "$out/public_wiki.db" "$evidence/wiki-reference.zip" --database-name public_wiki.db
+            mkdir -p "$out/reopened"
+            unzip -q "$evidence/wiki-reference.zip" -d "$out/reopened"
+            (cd "$out/reopened" && sha256sum -c public_wiki.db.sha256)
+            "$tool" --verify "$out/reopened/public_wiki.db" "$evidence/manifest.json"
+            (cd "$evidence" && sha256sum wiki-reference.zip > wiki-reference.zip.sha256)
+            for version in baseline corrected; do
+              wiki=build/identity-input/wiki/wiki-reference.zip
+              if [ "$version" = corrected ]; then wiki="$evidence/wiki-reference.zip"; fi
+              /usr/bin/time -v -o "$evidence/$version-startup.time" build/wiki-identity/ae_wiki_seed_regression --qualify-production \
+                "build/identity-input/anet/packages/public-seed-$profile.zip" "$wiki" "build/identity-$profile-$version-startup" \
+                | tee "$evidence/$version-startup.log"
+            done
+          done
+          git rev-parse HEAD > build/identity-evidence/commit.txt
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Identity-offline-evidence
+          path: build/identity-evidence/
+          retention-days: 30
+          if-no-files-found: error
+
+
   final-integrated:
     # Reuse the completed native replay, not another multi-minute merge or scan.
     if: >-

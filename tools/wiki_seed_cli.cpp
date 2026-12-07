@@ -1482,7 +1482,7 @@ struct Acquisition {
             }while(more);
             RequireStandaloneSeedFile(catalog);
             RequireSeed(DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Local cost catalogue changed");
-            report(mapped?"partial":"unavailable",digest);
+            report(mapped||identities?"partial":"unavailable",digest);
         }catch(const Database::Error&){throw;}
         catch(const std::exception& error){
             cancel.Checkpoint();
@@ -2548,6 +2548,11 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
                         Cache::WikiCacheConnection db((stage/Wiki.filename).u8string(),Database::Connection::OpenMode::Existing,
                             Database::Connection::JournalMode::Delete);
                         WikiSeed::Import(db,fresh/Wiki.filename,cancel);
+                        if(!catalog.empty()){
+                            Acquisition merged;
+                            merged.QualifyLocal(db,catalog,cancel);
+                            observations["merged_local_cost_context"]=merged.evidence.at("local_cost_context");
+                        }
                     }
                     compare(stage,prior);
                     if(!LogicalChange(stage/Wiki.filename,prior/Wiki.filename,cancel)){

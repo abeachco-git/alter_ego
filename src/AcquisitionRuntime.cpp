@@ -150,6 +150,7 @@ void StartShop(){
                 if(!allowed())return;
                 auto method=WikiMethod(row);
                 if(!VisibleAcquisition(method.availability))continue;
+                method.oldestObserved=std::min(method.oldestObserved,pageProofs.at(row.object.page).observed);
                 // No arbitrary equipment ID or exact-item context action.
                 next->bySkin[skin].push_back({0,std::move(method)});++next->offerCount;
             }
