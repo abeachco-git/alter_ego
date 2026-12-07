@@ -353,9 +353,9 @@ public:
     void Activate(const CharacterKey& key,uint32_t mask){
         auto i=rows_.find(key);if(i!=rows_.end())i->second.active=mask&i->second.requested;
     }
-    void Finish(const CharacterKey& key,uint32_t verified,int64_t now,const std::string& detail={}){
+    void Finish(const CharacterKey& key,uint32_t verified,int64_t now,const std::string& detail={},uint32_t deferred=0){
         auto i=rows_.find(key);if(i==rows_.end())return;
-        auto& r=i->second;r.verified=verified&r.requested;r.failed=r.requested&~r.verified;
+        auto& r=i->second;r.verified=verified&r.requested;r.failed=r.requested&~(r.verified|deferred);
         r.phase=Phase::Idle;r.active=0;r.finished=now;r.detail=detail;
     }
     void Stop(int64_t now,const std::string& detail){

@@ -31,8 +31,20 @@ inline Endpoint WikiEndpoint(std::string_view u){
     return Endpoint::WikiOther;
 }
 inline Endpoint ApiEndpoint(std::string_view p){
-    p=p.substr(0,p.find('?'));
-    if(p=="/v2/characters")return Endpoint::Roster;
+    const auto queryAt=p.find('?');
+    auto query=queryAt==std::string_view::npos?std::string_view{}:p.substr(queryAt+1);
+    p=p.substr(0,queryAt);
+    if(p=="/v2/characters"){
+        // A detail batch uses the exact ids key. Never store the query or its values.
+        while(!query.empty()){
+            const auto end=query.find('&');
+            const auto parameter=query.substr(0,end);
+            if(Prefix(parameter,"ids="))return Endpoint::Characters;
+            if(end==std::string_view::npos)break;
+            query.remove_prefix(end+1);
+        }
+        return Endpoint::Roster;
+    }
     if(Prefix(p,"/v2/characters/")){
         const auto tail=p.substr(15); const auto slash=tail.find('/');
         if(slash==std::string_view::npos)return Endpoint::Characters;

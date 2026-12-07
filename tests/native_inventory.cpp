@@ -1,4 +1,5 @@
 #include "ScratchDirectory.h"
+#include "../src/AccountTransportCore.h"
 #include <fstream>
 #include "../src/CharacterIdentityStore.h"
 #include "../src/StoragePaths.h"
@@ -36,6 +37,41 @@
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
+    {
+        using D=Skinventory::HttpDisposition;
+        TestSupport::ScratchDirectory fixture("ae-storage-admission");
+        const auto root=fixture.dir.string();
+        // Simulated transport, production response decoder and durable inventory store.
+        const auto retrieve=[&](const std::string& account,int64_t now,const Skinventory::HttpResponse& response){
+            ScopeState state{account,"Bank","","Ready",now,0};
+            try{
+                auto slots=ParseArray(AccountTransport::Decode(response),account,"Bank");
+                state.success=now;
+                assert(Record(root,state,&slots));
+            }catch(const AccountTransport::DeferredRequest&){return;}
+            catch(const std::exception& e){state.status=e.what();assert(Record(root,state));}
+        };
+        const auto verify=[&](const std::string& status,int64_t attempt,int64_t success,int64_t count){
+            const auto p=Read(root);
+            assert(p.states.size()==1&&p.rows.size()==1);
+            const auto& st=p.states.front();
+            assert(st.account=="A"&&st.scope=="Bank"&&st.status==status&&st.attempted==attempt&&st.success==success);
+            assert(p.rows.front().slot.count==count&&p.rows.front().captured==success);
+            assert(UsableLoose(p.rows.front().slot,"A",{},ItemFlags{},st.status=="Ready")== (status=="Ready"));
+        };
+        retrieve("A",100,{200,R"([{"id":42,"count":2,"binding":"Account"}])",true,D::Attempted});
+        verify("Ready",100,100,2);
+        retrieve("A",101,{0,{},false,D::Deferred});
+        retrieve("B",101,{0,{},false,D::Deferred}); // first retrieval: no invented state
+        verify("Ready",100,100,2);
+        retrieve("A",102,{0,{},true,D::Attempted});
+        verify("Transport failed or cancelled",102,100,2);
+        retrieve("A",103,{0,{},false,D::Deferred});
+        retrieve("A",104,{0,{},false,D::Cancelled});
+        verify("Transport failed or cancelled",102,100,2);
+        retrieve("A",105,{200,R"([{"id":42,"count":7,"binding":"Account"}])",true,D::Attempted});
+        verify("Ready",105,105,7);
+    }
     {
         GroupTree tree;
         tree.Add({"account","character","Bags"},"Account",true,{{1,1}});

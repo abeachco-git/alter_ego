@@ -13,6 +13,7 @@
 #include "CharacterIdentityRuntime.h"
 #include "AccountCharacterTypes.h"
 #include "AccountScopeCore.h"
+#include "HttpClient.h"
 #include "InventoryNavigationTypes.h"
 namespace AlterEgo::NativeAccounts {
 struct LinkedAccount {
@@ -28,6 +29,9 @@ struct Result {
     std::string error;
     bool malformed=false; // successful HTTP response rejected by bounded parser
     int64_t observedUs=0; // actual admitted request-start watermark
+    Skinventory::HttpDisposition disposition=Skinventory::HttpDisposition::Unspecified;
+    bool attempted=false;
+    bool Neutral() const noexcept {return Skinventory::NeutralHttpDisposition(disposition);}
     explicit operator bool() const {return status==200;}
 };
 std::vector<LinkedAccount> Linked();
@@ -68,7 +72,7 @@ bool CommitIfCurrent(const LinkedAccount& account,const std::function<bool()>& c
 bool CommitIfCurrent(const std::vector<LinkedAccount>& accounts,const std::function<bool()>& commit);
 bool CommitIfCharacterCurrent(const LinkedAccount& account,const CharacterIdentity::Address& address,const std::function<bool()>& commit);
 std::optional<CharacterIdentity::Address> EnsureCharacterAddress(const LinkedAccount& account,const std::string& name);
-bool VerifyCharacterAddress(const LinkedAccount& account,const CharacterIdentity::Address& address);
+bool VerifyCharacterAddress(const LinkedAccount& account,const CharacterIdentity::Address& address,Skinventory::HttpDisposition* disposition=nullptr);
 void RecoverCharacterAddress(const LinkedAccount& account,const CharacterIdentity::Address& address);
 void PollObservedIdentity(const std::string& name,bool inventory=false);
 std::vector<CharacterIdentity::RenameNotice> TakeRenameNotices();
@@ -89,7 +93,7 @@ Result Request(const std::string& accountId,const std::string& path,
 // enabled until authenticated contract evidence is reviewed.
 bool RequestPrivateAccountData(const std::string& account,const std::string& field,bool manual,
     std::shared_ptr<const std::atomic<bool>> visibleDemand);
-bool RefreshRoster(const LinkedAccount& account,std::set<std::string>& names,bool verifyAll=false);
+bool RefreshRoster(const LinkedAccount& account,std::set<std::string>& names,bool verifyAll=false,bool* deferred=nullptr);
 struct PhysicalEquipmentResult {Result response;int64_t started=0,success=0;bool inventoryCommitted=false;bool persistenceFailed=false;};
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
 PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
@@ -102,6 +106,7 @@ struct CharacterSummaryResult {
     std::map<std::string,PhysicalEquipmentResult> physical;
     std::set<std::string> bags,bagPersistenceFailures,dispatched;
     std::set<uint32_t> itemIds;
+    bool deferred=false;
 };
 // Holds the same storage owner as targeted bags/equipment until publication.
 // Only exact admitted rows can satisfy Inventory; no credential lock spans HTTP.

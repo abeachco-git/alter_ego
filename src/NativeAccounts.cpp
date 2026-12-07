@@ -17,6 +17,7 @@
 #include "InventorySearchCore.h"
 #include "CharacterOrderCore.h"
 #include "ArenaNetTransport.h"
+#include "AccountTransportCore.h"
 #include "BackgroundWorkers.h"
 #include "AddonShared.h"
 #include "UIControls.h"
@@ -122,12 +123,12 @@ void BeginScope(const ScopeState& state,const std::string& label){
     activeScope=label;activeScopeKey=ScopeKey{state.account,state.scope,state.character};
     if(pendingScopeKey==activeScopeKey)pendingScopeKey.reset();
 }
-void EndScope(ScopeState state){
+void EndScope(ScopeState state,bool deferred=false){
     std::lock_guard<std::mutex> lock(viewMutex);
     auto key=ScopeKey{state.account,state.scope,state.character};
     // Shared endpoint owners already published the authoritative outcome.
     // Do not let a delayed inventory consumer overlay a newer owner result.
-    if(state.scope=="Equipment"||state.scope=="Bags"||state.scope=="Roster"){
+    if(deferred||state.scope=="Equipment"||state.scope=="Bags"||state.scope=="Roster"){
         liveScopes.erase(key);++processedScopes;activeScope.clear();activeScopeKey.reset();return;
     }
     auto prior=liveScopes.find(key);
@@ -414,18 +415,13 @@ template<class Job> void Launch(Job job,std::optional<ScopeKey> pending={},uint6
         ClearProgress();busy=false;
     },[receipt]{RefreshStatus::Finish(receipt,false);Message("Operation cancelled.");ClearProgress();busy=false;});
 }
-std::string Error(int code){
-    if(code==429)return "Rate limited; retry later";
-    if(code==401||code==403)return "Invalid key or missing permission";
-    if(code==0)return "Transport failed or cancelled";
-    return "HTTP "+std::to_string(code);
-}
+using AccountTransport::DeferredRequest;
+using AccountTransport::Error;
 Json Fetch(const std::string& path,const std::string& key){
     Background::Checkpoint();
     auto r=ArenaNet::Get(path,key);
-    Background::Checkpoint();
-    if(r.status_code!=200)throw std::runtime_error(Error(r.status_code));
-    return Untrusted::Parse(r.body,Untrusted::PublicApi);
+    if(!r.Neutral())Background::Checkpoint();
+    return AccountTransport::Decode(r);
 }
 std::string Encode(const std::string& s){
     constexpr char hex[]="0123456789ABCDEF";std::string out;
@@ -434,6 +430,7 @@ std::string Encode(const std::string& s){
     return out;
 }
 struct RosterResult {
+    bool deferred=false;
     ScopeState state;
     std::set<std::string> names;
     bool accepted=false;
@@ -471,6 +468,7 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
             before=BootstrapIdentity(a.id);return true;
         }))return result;
         const auto response=Request(a,"/v2/characters",{"characters"},"Cache-Control: no-cache\r\n");
+        if(response.Neutral()){result.deferred=true;return result;}
         if(!response||!response.data.is_array()){
             if(!a.permissions.count("characters"))result.state.status="Missing permissions";
             throw std::runtime_error("Roster request failed");
@@ -855,6 +853,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         auto physical=bags?RequestCharacterBags(linked,*address,!automatic):RequestPhysicalEquipment(linked,*address,!automatic);
                         checkCurrent();
                         // The physical owner alone records success AND failure.
+                        if(physical.response.Neutral()){EndScope(state,true);return;}
                         if(!physical.started)throw Background::Cancelled{};
                         state.attempted=physical.started;
                         if(physical.response&&physical.inventoryCommitted){
@@ -896,13 +895,16 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     });
                     if(RefreshEngine::StatisticsAccountScope(name))statisticsCommitted=true;
                     CollectItemIds(ids,slots);
+                }catch(const DeferredRequest&){
+                    if(ticket.serial)CharacterActivity::Defer({a.id,character},name,ticket);
+                    EndScope(state,true);return;
                 }catch(const Background::Cancelled&){
                     if(ticket.serial)CharacterActivity::Cancel({a.id,character},name,ticket);
                     throw;
                 }catch(const std::exception& e){
                     Background::Checkpoint();
                     const std::string what=e.what();
-                    state.status=what.rfind("HTTP ",0)==0||what=="Invalid key or missing permission"||what=="Transport failed or cancelled"||what=="Rate limited; retry later"||what=="Character identity not verified"?what:"Invalid or incomplete response";
+                    state.status=what.rfind("HTTP ",0)==0||what=="Invalid key or missing permission"||what=="Transport failed or cancelled"||what=="Local transport setup failed"||what=="Rate limited; retry later"||what=="Character identity not verified"?what:"Invalid or incomplete response";
                     if(characterScope)throw;
                     scopeCommit([&]{if(!Record(root,state))throw Background::Cancelled{};});
                 }
@@ -921,8 +923,9 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     if(!a.permissions.count("wallet"))throw std::runtime_error("Missing wallet permission");
                     auto rows=ParseWallet(fetchAccount("/v2/account/wallet"));state.success=Now();
                     commit([&]{RecordWallet(root,state,&rows);});currencyMetadataNeeded=true;
-                }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();state.status=a.permissions.count("wallet")?"Wallet request failed":"Missing permissions";commit([&]{RecordWallet(root,state);});}
-                EndScope(state);publishProgress();
+                }catch(const DeferredRequest&){EndScope(state,true);state.attempted=0;}
+                catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();state.status=a.permissions.count("wallet")?"Wallet request failed":"Missing permissions";commit([&]{RecordWallet(root,state);});}
+                if(state.attempted){EndScope(state);publishProgress();}
             }
             if(!accountBatch&&(onlyScope.empty()||onlyScope=="Guild bank"||(includeGuild&&onlyScope=="Items"&&ScopePermitted(a,"Guild access")))&&(!automatic||ScopeDue(*previous,a.id,"Guild access"))){
                 checkCurrent();
@@ -960,10 +963,12 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                             g.status="Ready";g.success=Now();commit([&]{RecordGuild(root,g,&stock,stashStamp);});
                             CollectItemIds(ids,stock.slots);
                             fetchedGuilds.insert(id);
-                        }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();g.status="Guild stash unavailable";commit([&]{RecordGuild(root,g);});}
+                        }catch(const DeferredRequest&){continue;}
+                        catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();g.status="Guild stash unavailable";commit([&]{RecordGuild(root,g);});}
                         publishProgress(true);
                     }
-                }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();
+                }catch(const DeferredRequest&){}
+                catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();
                     ScopeState state{a.id,"Guild access","",a.permissions.count("guilds")?"Guild access request failed":"Missing permissions",Now(),0};commit([&]{Record(root,state);});
                 }
                 SetActiveScope("");publishProgress(true);
@@ -984,6 +989,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 }else{
                     ScopeState state{a.id,"Roster","","Ready",Now(),0};BeginScope(state,"Roster");
                     auto result=FetchRoster(linked,automatic||onlyScope=="Roster");
+                    if(result.deferred){EndScope(state,true);continue;}
                     if(!result.accepted)throw Background::Cancelled{};
                     EndScope(result.state);publishProgress(true);
                     if(result.state.status!="Ready")continue;
@@ -1384,7 +1390,8 @@ void RecoverCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Add
         if(due)(void)FetchRoster(a,false,true);
     }catch(...){}
 }
-bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Address& address){
+bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Address& address,Skinventory::HttpDisposition* disposition){
+    if(disposition)*disposition=Skinventory::HttpDisposition::Unspecified;
     try{
         bool recent=false;
         if(!CommitIfCharacterCurrent(a,address,[&]{
@@ -1396,6 +1403,7 @@ bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Addr
         }))return false;
         if(recent)return true;
         const auto response=Request(a,"/v2/characters/"+Encode(address.name)+"/core",{"characters"},"Cache-Control: no-cache\r\n");
+        if(disposition)*disposition=response.disposition;
         if(response.status==404){RecoverCharacterAddress(a,address);return false;}
         if(response.malformed)return RecordIdentityObservation(a,address,{},{},{});
         if(!response)return false;
@@ -1408,23 +1416,25 @@ bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Addr
     }catch(...){return false;}
 }
 Result Request(const LinkedAccount& a,const std::string& path,const std::vector<std::string>& permissions,const std::string& headers,bool allowPartial){
-    if(!Current(a))return {0,{},"Account changed"};
+    using D=Skinventory::HttpDisposition;
+    if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled};
     for(const auto& p:permissions)if(!a.permissions.count(p))return {403,{},"Missing API permission: "+p};
     std::unique_lock<std::mutex> lock(credentialMutex);
-    if(!Current(a))return {0,{},"Account changed"};
+    if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled};
     Secret key(Key(a.id));lock.unlock();
     if(key.value.empty())return {401,{},"API key unavailable"};
     const auto observedUs=Cache::ObservationTime();
     auto r=ArenaNet::Get(path,key.value,headers);
-    if(Background::Workers().Stopping())return {0,{},"Cancelled"};
-    if(!Current(a))return {0,{},"Account changed"};
-    if(!CharacterBatch::AcceptStatus(r.status_code,allowPartial))return {r.status_code,{},Error(r.status_code)};
+    if(Background::Workers().Stopping())return {0,{},"Cancelled",false,0,D::Cancelled,r.attempted};
+    if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled,r.attempted};
+    if(!CharacterBatch::AcceptStatus(r.status_code,allowPartial))
+        return {r.status_code,{},Error(r),false,0,r.disposition,r.attempted};
     try{
         auto parsed=Untrusted::Parse(r.body,Untrusted::PublicApi);
-        if(Background::Workers().Stopping())return {0,{},"Cancelled"};
-        if(!Current(a))return {0,{},"Account changed"};
-        return {200,std::move(parsed),{},false,observedUs};
-    }catch(...){return {0,{},"Invalid API response",true};}
+        if(Background::Workers().Stopping())return {0,{},"Cancelled",false,0,D::Cancelled,r.attempted};
+        if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled,r.attempted};
+        return {200,std::move(parsed),{},false,observedUs,r.disposition,r.attempted};
+    }catch(...){return {0,{},"Invalid API response",true,0,r.disposition,r.attempted};}
 }
 Result Request(const std::string& id,const std::string& path,const std::vector<std::string>& permissions){
     for(const auto& a:Linked())if(a.id==id)return Request(a,path,permissions);
@@ -1477,6 +1487,10 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
     const CharacterActivity::Key k{a.id,address.name};
     auto& cache=scope=="Bags"?bagCache:physicalCache;
     PhysicalEquipmentResult result{std::move(response),ticket.started,success};
+    if(result.response.Neutral()){
+        CharacterActivity::Defer(k,scope,ticket);
+        result.started=0;result.success=0;return result;
+    }
     std::vector<Slot> slots;std::vector<BagContainer> bags;bool complete=false;
     std::optional<Cache::PrivateObservations::EquipmentValues> equipmentEvidence;
     if(result.response)try{
@@ -1560,9 +1574,10 @@ static PhysicalEquipmentResult RequestCharacterStorage(const LinkedAccount& a,co
     CharacterActivity::Ticket ticket;
     if(!CommitIfCharacterCurrent(a,address,[&]{ticket=attempts.BeginScope(scope);return true;}))
         return {{0,{},"Character identity changed"},0,0};
-    auto r=VerifyCharacterAddress(a,address)?
+    Skinventory::HttpDisposition identityDisposition{};
+    auto r=VerifyCharacterAddress(a,address,&identityDisposition)?
         Request(a,"/v2/characters/"+Encode(character)+(bags?"/inventory":"/equipment?v=2024-04-01T00:00:00.000Z"),{"characters","inventories"}):
-        Result{0,{},"Character identity not verified"};
+        Result{0,{},Skinventory::NeutralHttpDisposition(identityDisposition)?"Request deferred":"Character identity not verified",false,0,identityDisposition};
     return PublishCharacterStorage(a,address,scope,std::move(r),ticket,Now(),true);
 }
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& a,const CharacterIdentity::Address& address,bool manual){
@@ -1620,6 +1635,16 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     out.dispatched.insert(names.begin(),names.end());
     auto response=Request(a,path,{"characters","builds","inventories"},"Cache-Control: no-cache\r\n",true);
     out.status=response.status;out.error=response.error;out.stamp=Now();out.observedUs=response.observedUs;out.received=Clock::now();
+    if(response.Neutral()){
+        out.deferred=true;
+        for(const auto& name:names){
+            auto& row=*admitted.at(name);
+            const CharacterActivity::Key key{a.id,name};
+            CharacterActivity::Defer(key,"Bags",row.bags);
+            CharacterActivity::Defer(key,"Equipment",row.physical);
+        }
+        return out;
+    }
     if(Background::Workers().Stopping())return out;
     bool changed=false;
     if(!response){
@@ -1657,8 +1682,9 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     if(changed)CommitIfCurrent(a,[&]{Publish("",false);return true;});
     return out;
 }
-bool RefreshRoster(const LinkedAccount& a,std::set<std::string>& names,bool verifyAll){
+bool RefreshRoster(const LinkedAccount& a,std::set<std::string>& names,bool verifyAll,bool* deferred){
     auto result=FetchRoster(a,verifyAll);
+    if(deferred)*deferred=result.deferred;
     if(!result.accepted||result.state.status!="Ready")return false;
     names=std::move(result.names);return true;
 }

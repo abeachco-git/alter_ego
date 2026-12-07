@@ -393,7 +393,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
             auto fail=[listOnly](const std::string& message){std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=FetchStatus::Error;s_fetch_message=message;if(listOnly)s_roster_refresh={s_fetch_status,s_fetch_message};s_current_char={};s_character_work.Stop(CharacterActivity::Now(),message);};
             std::vector<std::pair<NativeAccounts::LinkedAccount,std::string>> targets;
-            bool partial=false;
+            bool partial=false,deferred=false;
             // A manual roster fetch verifies every configured account; selective
             // refresh reuses known ownership and never falls back to a random key.
             size_t rosterOrdinal=0;
@@ -403,7 +403,11 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 if(listOnly||selected.empty()||!a.rosterKnown){
                     if(!manual){partial=true;continue;} // automatic demand never discovers unrelated rosters
                     {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_message="Checking roster "+std::to_string(rosterOrdinal)+"/"+std::to_string(accounts.size())+(accounts.size()>1?" - "+a.name:"");if(listOnly)s_roster_refresh={s_fetch_status,s_fetch_message};}
-                    if(!NativeAccounts::RefreshRoster(a,names,listOnly)){partial=true;continue;}
+                    bool rosterDeferred=false;
+                    if(!NativeAccounts::RefreshRoster(a,names,listOnly,&rosterDeferred)){
+                        if(rosterDeferred)deferred=true;else partial=true;
+                        continue;
+                    }
                     // A whole-roster operation targets the newly verified roster;
                     // an individual selection must retain its admitted binding.
                     if(selected.empty())targetAccount=NativeAccounts::FindLinked(a.id);
@@ -468,8 +472,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             // The shared roster owner adopts both caches before publication.
             // No second name-only pruning pass.
             if(listOnly){
-                {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=partial?FetchStatus::Error:FetchStatus::Success;s_fetch_message=partial?"Some rosters could not be verified or saved":targets.empty()?"Character list received (empty)":"Character list received";s_roster_refresh={s_fetch_status,s_fetch_message};}
-                receiptEnd.updated=!partial;return;
+                {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=partial?FetchStatus::Error:deferred?FetchStatus::Idle:FetchStatus::Success;s_fetch_message=partial?"Some rosters could not be verified or saved":deferred?"Roster request deferred":targets.empty()?"Character list received (empty)":"Character list received";s_roster_refresh={s_fetch_status,s_fetch_message};}
+                receiptEnd.updated=!partial&&!deferred;return;
             }
             namespace BS=CharacterScopes;
             // Complete automatic/manual refreshes share bounded same-account
@@ -494,7 +498,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 }
             };
             std::map<CharacterActivity::Key,std::unique_ptr<CombinedRow>> combinedRows;
-            std::set<CharacterActivity::Key> combinedAttempted,narrowRepair;
+            std::set<CharacterActivity::Key> combinedAttempted,narrowRepair,deferredCombined;
             std::set<std::string> combinedUnavailable;
             const bool restrictedAutomatic=!manual&&!automaticSeeds.empty();
             std::set<uint32_t> metadataIds;
@@ -544,6 +548,17 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     std::vector<std::string> dispatched;
                     for(const auto& name:batch)if(response.dispatched.count(name))dispatched.push_back(name);
                     if(dispatched.empty())return;
+                    if(response.deferred){
+                        deferred=true;
+                        for(const auto& name:dispatched){
+                            auto& row=*admitted.at(name);
+                            deferredCombined.insert(row.key);
+                            for(auto s:BS::Ordered)CharacterActivity::Defer(row.key,BS::Name(s),row.tickets[BS::Index(s)]);
+                            std::lock_guard<std::mutex> lock(s_mutex);
+                            s_character_work.Finish(row.key,0,CharacterActivity::Now(),{},BS::All);
+                        }
+                        return;
+                    }
                     if(CharacterBatch::SplitRequired(response.status)&&dispatched.size()>1){
                         // Size rejection yielded no usable observations.
                         // Retire only our own unused tickets before rechecking
@@ -600,6 +615,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 namespace S=CharacterScopes;
                 const CharacterActivity::Key key{a.id,name};
                 prepareCombined(ordinal-1);
+                if(deferredCombined.count(key))continue;
                 std::unique_ptr<CombinedRow> combined;
                 if(auto it=combinedRows.find(key);it!=combinedRows.end()){
                     combined=std::move(it->second);combinedRows.erase(it);
@@ -664,6 +680,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     s_fetch_message=RefreshProgress::Character(ordinal,targets.size(),name,label);
                 };
                 std::string scopeError;
+                bool scopeDeferred=false;
+                S::Mask neutralMask=0;
                 const json* combinedField=nullptr;
                 int64_t narrowObservationUs=0;
                 const auto require=[&](const std::string& endpoint,const std::vector<std::string>& perms,const char* label){
@@ -672,6 +690,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     auto r=NativeAccounts::Request(a,endpoint,perms,
                         endpoint==path+"/core"?"Cache-Control: no-cache\r\n":"");
                     if(!r){
+                        scopeDeferred=r.Neutral();
                         if(endpoint==path+"/core"){
                             if(r.status==404)NativeAccounts::RecoverCharacterAddress(a,*address);
                             else if(r.malformed)(void)NativeAccounts::RecordIdentityObservation(a,*address,{},{},{});
@@ -680,7 +699,20 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     }narrowObservationUs=r.observedUs;return std::move(r.data);
                 };
                 bool identityVerified=!needsIdentity;
-                if(!(requested&S::Core)&&!NativeAccounts::VerifyCharacterAddress(a,*address)){
+                Skinventory::HttpDisposition identityDisposition{};
+                if(!(requested&S::Core)&&!NativeAccounts::VerifyCharacterAddress(a,*address,&identityDisposition)){
+                    if(Skinventory::NeutralHttpDisposition(identityDisposition)){
+                        deferred=true;
+                        NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
+                            for(auto scope:S::Ordered)if(requested&scope){
+                                const auto ticket=CharacterActivity::Begin(key,S::Name(scope));
+                                CharacterActivity::Defer(key,S::Name(scope),ticket);
+                            }
+                            return true;
+                        });
+                        std::lock_guard<std::mutex> lock(s_mutex);
+                        s_character_work.Finish(key,0,CharacterActivity::Now(),{},requested);continue;
+                    }
                     partial=true;
                     // Apply the ordinary per-scope retry policy rather than
                     // repeatedly admitting identity-only network requests.
@@ -700,7 +732,16 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     if(!(requested&scope))continue;
                     Background::Checkpoint();
                     if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[]{return true;})){partial=true;break;}
-                    if(scope!=S::Core&&!identityVerified){partial=true;continue;}
+                    if(scope!=S::Core&&!identityVerified){
+                        if(neutralMask&S::Core){
+                            NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
+                                const auto ticket=CharacterActivity::Begin(key,S::Name(scope));
+                                CharacterActivity::Defer(key,S::Name(scope),ticket);return true;
+                            });
+                            neutralMask|=scope;
+                        }else partial=true;
+                        continue;
+                    }
                     {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Activate(key,scope);}
                     const auto si=S::Index(scope);
                     // A valid combined storage response already failed to
@@ -728,7 +769,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         return true;
                     })){partial=true;break;}
                     bool specVerified=true;
-                    scopeError.clear();
+                    scopeError.clear();scopeDeferred=false;
                     try{
                         // Stage each scope against the current candidate. A
                         // malformed response cannot erase its previous fields.
@@ -824,7 +865,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                                 }))CharacterActivity::Cancel(key,S::Name(scope),ticket);
                                 break;
                             }
-                            if(!physical.response||!physical.inventoryCommitted){scopeError=physical.response.error;throw std::runtime_error("Physical equipment endpoint failed");}
+                            if(!physical.response||!physical.inventoryCommitted){scopeDeferred=physical.response.Neutral();scopeError=physical.response.error;throw std::runtime_error("Physical equipment endpoint failed");}
                             const auto& supplement=physical.response.data;
                             if(!supplement.at("equipment").is_array())throw std::runtime_error("Invalid supplemental equipment");
                             next.equipment.erase(std::remove_if(next.equipment.begin(),next.equipment.end(),[](const EquipmentItem& e){
@@ -876,6 +917,10 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         if(scope==S::Core)identityVerified=true;
                         break;
                     }catch(const Background::Cancelled&){throw;}catch(...){
+                        if(scopeDeferred){
+                            deferred=true;neutralMask|=scope;
+                            CharacterActivity::Defer(key,S::Name(scope),ticket);break;
+                        }
                         if(combinedField){
                             CharacterActivity::Cancel(key,S::Name(scope),ticket);
                             combinedField=nullptr;
@@ -896,8 +941,9 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 }
                 Background::Checkpoint();
                 if(verified.empty()||!identityVerified||!NativeAccounts::Current(a)){
-                    partial=true;
-                    std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Finish(key,0,CharacterActivity::Now(),"No verified scopes committed");continue;
+                    if((requested&~neutralMask)||!NativeAccounts::Current(a))partial=true;
+                    std::lock_guard<std::mutex> lock(s_mutex);
+                    s_character_work.Finish(key,0,CharacterActivity::Now(),(requested&~neutralMask)?"No verified scopes committed":"",neutralMask);continue;
                 }
                 // A successful full refresh also satisfies bags. Repair only
                 // a missing storage field, never a failed whole transport.
@@ -905,7 +951,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 if(demand==S::All&&a.permissions.count("inventories")&&(!combined||(!combined->bagsCommitted&&!combined->bagPersistenceFailed))){
                     stage("Character bags");
                     const auto bags=NativeAccounts::RequestCharacterBags(a,*address,manual);
-                    if(!bags.inventoryCommitted)partial=true;
+                    if(bags.response.Neutral())deferred=true;
+                    else if(!bags.inventoryCommitted)partial=true;
                     else try{
                         const auto snapshot=NativeInventory::ParseBags(bags.response.data,a.id,name);
                         NativeInventory::CollectItemIds(metadataIds,snapshot);
@@ -947,14 +994,14 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 if(!petOwnershipSaved&&s_api)s_api->Log(LOGL_WARNING,"AlterEgo","Verified pet selections could not be persisted to the identity registry.");
                 {std::lock_guard<std::mutex> lock(s_mutex);++s_chars_fetched;
                     S::Mask verifiedMask=0;for(const auto& v:verified)verifiedMask|=v.scope;
-                    s_character_work.Finish(key,verifiedMask,CharacterActivity::Now());}
+                    s_character_work.Finish(key,verifiedMask,CharacterActivity::Now(),{},neutralMask);}
             }
             {
                 std::lock_guard<std::mutex> lock(s_mutex);s_current_char={};
                 s_character_work.Stop(CharacterActivity::Now(),"Refresh stopped before completion");
-                s_fetch_status=partial?FetchStatus::Error:FetchStatus::Success;
+                s_fetch_status=partial?FetchStatus::Error:deferred?FetchStatus::Idle:FetchStatus::Success;
                 receiptEnd.updated=s_chars_fetched>0;
-                s_fetch_message=std::to_string(s_chars_fetched)+"/"+std::to_string(s_chars_total)+(partial?" characters refreshed; failed data retained":" characters refreshed");
+                s_fetch_message=std::to_string(s_chars_fetched)+"/"+std::to_string(s_chars_total)+(partial?" characters refreshed; failed data retained":deferred?" characters refreshed; remaining requests deferred":" characters refreshed");
             }
             // Collect across all admitted characters. The canonical item
             // owner rechecks durable metadata/binding evidence and coalesces

@@ -56,6 +56,7 @@ struct Scope {
     int64_t success=0,attempt=0,covered=0,specCovered=0;
     uint64_t attemptSerial=0; // local only; distinct even within the same second
     std::string error; // session-local, never persisted
+    int64_t deferredUntil=0; // local admission pacing, never a failure watermark
 };
 struct Entry {
     int64_t lastSeen=0,login=0,specChanged=0;
@@ -73,7 +74,7 @@ struct Snapshot {
     std::map<Key,int64_t> unresolved;
     PortableLogins pending;
 };
-struct Ticket {int64_t started=0,seen=0,login=0,specChanged=0;bool active=false;int64_t verificationStarted=0;uint64_t serial=0;};
+struct Ticket {int64_t started=0,seen=0,login=0,specChanged=0;bool active=false;int64_t verificationStarted=0;uint64_t serial=0;int64_t priorAttempt=0;std::string priorError;};
 using RefreshEngine::WaitReason;
 using RefreshEngine::Eligibility;
 struct Inspection { bool active=false, fresh=false; int64_t login=0,lastSeen=0,attempt=0,success=0; Eligibility eligibility; std::string error; };
@@ -247,6 +248,11 @@ public:
         auto i=rows_.find(k);const Entry empty{};const auto& e=i==rows_.end()?empty:i->second;
         auto it=e.scopes.find(scope);const Scope s=it==e.scopes.end()?Scope{}:it->second;
         const auto attempt=std::max(externalAttempt,s.attempt);
+        const auto paced=[&](Eligibility e){
+            if(s.deferredUntil>now&&(e.due||(e.at>0&&e.at<s.deferredUntil)))
+                return Eligibility{e.reason==WaitReason::Retry?WaitReason::Retry:WaitReason::Stagger,s.deferredUntil,false};
+            return e;
+        };
         Eligibility result;
         // Bootstrap independently verified character-detail scopes.
         // Shared account storage uses its actual retrieval clock when active;
@@ -262,20 +268,20 @@ public:
             const bool changed=!shared&&specSignal&&e.specChanged>s.specCovered&&e.specChanged>=e.login;
             const auto specAt=changed?std::max(e.specChanged+RefreshEngine::SpecializationDebounceSeconds,
                 s.success<e.specChanged?int64_t(0):s.success+RefreshEngine::CharacterSeconds):0;
-            return RefreshEngine::ActiveEligibility(success,attempt,now,e.login,interval,
-                RefreshEngine::Offset(k.first+"/"+k.second+"/"+scope),specAt);
+            return paced(RefreshEngine::ActiveEligibility(success,attempt,now,e.login,interval,
+                RefreshEngine::Offset(k.first+"/"+k.second+"/"+scope),specAt));
         }else if(success<=0||success>now||e.lastSeen>Covered(e,s,success)){
             const auto at=e.lastSeen>0?e.lastSeen+RefreshEngine::LogoutGraceSeconds:now;
             result={WaitReason::LogoutGrace,at,now>=at};
         }
         if(result.reason==WaitReason::Current)return result;
         if(const auto retryAt=RefreshEngine::RetryUntil(success,attempt,now)){
-            if(retryAt>=result.at)return {WaitReason::Retry,retryAt,false};
+            if(retryAt>=result.at)return paced({WaitReason::Retry,retryAt,false});
             // A longer propagation or activity interval remains the binding constraint.
             result.due=false;
         }
         if(result.due)result.reason=WaitReason::Due;
-        return result;
+        return paced(result);
     }
     bool Due(const Key& k,const std::string& scope,int64_t success,int64_t externalAttempt,int64_t now,
              bool specSignal=true,bool manual=false)const{
@@ -307,15 +313,20 @@ public:
         s.error="Could not save verified data";s.attemptSerial=0;Dirty();
     }
     Ticket Begin(const Key& k,const std::string& scope,int64_t now){
-        auto& e=rows_[k];auto& s=e.scopes[scope];s.attempt=now;s.attemptSerial=++nextTicket_;s.error.clear();Dirty();
-        return {now,e.lastSeen,e.login,e.specChanged,Active(k),0,s.attemptSerial};
+        auto& e=rows_[k];auto& s=e.scopes[scope];
+        // Restore a completed failure (or persisted attempt), never an
+        // overlapping abandoned in-flight ticket.
+        const auto priorAttempt=(!s.error.empty()||!s.attemptSerial)?s.attempt:0;
+        auto priorError=s.error;
+        s.attempt=now;s.attemptSerial=++nextTicket_;s.error.clear();Dirty();
+        return {now,e.lastSeen,e.login,e.specChanged,Active(k),0,s.attemptSerial,priorAttempt,std::move(priorError)};
     }
     void Success(const Key& k,const std::string& scope,const Ticket& t,int64_t success,bool specVerified=true){
         auto row=rows_.find(k);if(row==rows_.end()||!t.serial)return;
         auto scopeRow=row->second.scopes.find(scope);if(scopeRow==row->second.scopes.end())return;
         auto& e=row->second;auto& s=scopeRow->second;
         if(s.success>success||s.attempt>t.started||s.attemptSerial!=t.serial)return;
-        s.success=success;s.attempt=0;s.attemptSerial=0;s.error.clear();
+        s.success=success;s.attempt=0;s.attemptSerial=0;s.error.clear();s.deferredUntil=0;
         const auto verifiedStart=t.verificationStarted>0?std::min(t.started,t.verificationStarted):t.started;
         // Only an offline, post-grace request that did not overlap newer
         // activity covers the logout. Early manual pulls remain useful but dirty.
@@ -330,8 +341,18 @@ public:
         // Only the owning attempt may clear its own cooldown. Never undo
         // verified success or the coverage watermark.
         if(it->second.attempt==t.started&&it->second.attemptSerial==t.serial){
-            it->second.attempt=0;it->second.attemptSerial=0;it->second.error.clear();Dirty();
+            it->second.attempt=t.priorAttempt;it->second.attemptSerial=0;it->second.error=t.priorError;Dirty();
         }
+    }
+    // A non-attempt restores earlier evidence and paces automatic demand
+    // independently of the HTTP failure cooldown. Manual bypasses Due.
+    void Defer(const Key& k,const std::string& scope,const Ticket& t,int64_t now){
+        auto row=rows_.find(k);if(row==rows_.end()||!t.serial)return;
+        auto it=row->second.scopes.find(scope);if(it==row->second.scopes.end())return;
+        auto& s=it->second;
+        if(s.attempt!=t.started||s.attemptSerial!=t.serial)return;
+        Cancel(k,scope,t);
+        s.deferredUntil=std::max(s.deferredUntil,RefreshEngine::AddSeconds(now,5));Dirty();
     }
     // Stage all old owners before claiming new addresses; swaps are
     // order-independent. Verification never crosses a changed binding.
@@ -377,7 +398,7 @@ public:
         for(auto& [key,e]:out.rows){
             (void)key;
             for(auto& [name,s]:e.scopes){
-                (void)name;s.attemptSerial=0;s.error.clear();
+                (void)name;s.attemptSerial=0;s.error.clear();s.deferredUntil=0;
             }
         }
         for(auto& [ref,d]:out.detached){(void)ref;d.entry.scopes.clear();}
@@ -393,7 +414,7 @@ public:
             }else if(e.bindingRevision||!(e.evidence==CharacterIdentity::Evidence{}))return false;
             for(const auto& [name,s]:e.scopes)
                 if(!CharacterIdentity::Text(name)||s.success<0||s.attempt<0||
-                   s.covered<0||s.specCovered<0||s.attemptSerial||!s.error.empty())return false;
+                   s.covered<0||s.specCovered<0||s.attemptSerial||!s.error.empty()||s.deferredUntil)return false;
             return true;
         };
         for(const auto& [key,e]:snapshot.rows)
@@ -469,6 +490,9 @@ inline Ticket Begin(const Key& k,const std::string& scope){
 }
 inline void Cancel(const Key& k,const std::string& scope,const Ticket& t){
     std::lock_guard<std::mutex> lock(Mutex());State().Cancel(k,scope,t);
+}
+inline void Defer(const Key& k,const std::string& scope,const Ticket& t){
+    std::lock_guard<std::mutex> lock(Mutex());State().Defer(k,scope,t,Now());
 }
 inline void PersistenceFailure(const Key& k,const std::string& scope,const Ticket& t){
     std::lock_guard<std::mutex> lock(Mutex());State().PersistenceFailure(k,scope,t);

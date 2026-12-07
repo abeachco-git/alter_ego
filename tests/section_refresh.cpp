@@ -3,6 +3,8 @@
 #include "../src/CharacterScopes.h"
 #include "../src/RefreshStatusCore.h"
 #include "../src/ApiActivity.h"
+#include "../src/ArenaNetAdmission.h"
+#include "../src/HttpClient.h"
 #include "../src/AutoRefreshPolicy.h"
 #include <cassert>
 #include <ctime>
@@ -462,6 +464,44 @@ int case_section_refresh(int, char**) {
     cancelling.Success(key,"Bags",success,now+614);
     cancelling.Cancel(key,"Bags",success);
     assert(cancelling.Fresh(key,"Bags",now+614,now+615));
+    // Local queue admission is not an HTTP outcome.
+    {
+        using namespace AlterEgo::ArenaNet;
+        using H=Skinventory::HttpDisposition;
+        Admission full(0);
+        assert(full.AcquireDetailed([]{return false;},std::chrono::milliseconds(1))==AdmissionResult::Full);
+        Admission gate(1);
+        assert(gate.AcquireDetailed([]{return true;},std::chrono::milliseconds(1))==AdmissionResult::Cancelled);
+        assert(gate.AcquireDetailed([]{return false;},std::chrono::milliseconds(0))==AdmissionResult::Expired);
+        assert(gate.Acquire([]{return false;},std::chrono::milliseconds(100)));
+        gate.Release();
+        for(auto disposition:{H::Deferred,H::Cancelled,H::SetupFailure,H::Attempted}){
+            const Skinventory::HttpResponse response{0,{},disposition==H::Attempted,disposition};
+            assert(response.Neutral()==(disposition==H::Deferred||disposition==H::Cancelled));
+        }
+        A::Tracker tr;
+        auto initial=tr.Begin(key,"Core",now);tr.Success(key,"Core",initial,now+1);
+        auto failed=tr.Begin(key,"Core",now+2000);
+        tr.Failure(key,"Core",failed,"Transport failed or cancelled");
+        auto local=tr.Begin(key,"Core",now+2001);
+        tr.Defer(key,"Core",local,now+2001);
+        const auto retained=tr.Inspect(key,"Core",now+1,now+2002);
+        assert(retained.attempt==failed.started&&retained.error=="Transport failed or cancelled");
+        auto recovered=tr.Begin(key,"Core",now+2003);
+        tr.Success(key,"Core",recovered,now+2004);
+        assert(tr.Inspect(key,"Core",now+2004,now+2005).error.empty());
+        A::Tracker missing;
+        auto unverified=missing.Begin(key,"Core",now);
+        missing.Defer(key,"Core",unverified,now);
+        assert(!missing.Due(key,"Core",0,0,now+1)&&missing.Due(key,"Core",0,0,now+1,true,true));
+        assert(missing.Due(key,"Core",0,0,now+5));
+        assert(missing.Capture().rows.at(key).scopes.at("Core").attempt==0);
+        AlterEgo::RefreshStatus::CharacterBatch work;
+        work.Start(key,1,7);
+        work.Finish(key,1,now,{},2);
+        const auto inspection=work.Get(key,1);
+        assert(inspection.verified==1&&inspection.failed==4&&!inspection.active);
+    }
     // Persistence failure is terminal for the owning attempt but keeps
     // its normal cooldown, previous success and logout coverage.
     for(const auto* scope:{"Core","BuildTabs","EquipmentTabs","PhysicalSupplement","Crafting","Bags","Equipment"}){
@@ -491,6 +531,15 @@ int case_section_refresh(int, char**) {
     missingAtShutdown.Finish(now+20);
     assert(missingAtShutdown.LastSeen(key)==now+10);
     namespace D=AlterEgo::ApiActivity;
+    assert(D::ApiEndpoint("/v2/characters")==D::Endpoint::Roster);
+    assert(D::ApiEndpoint("/v2/characters?v=2024-04-01T00:00:00.000Z")==D::Endpoint::Roster);
+    assert(D::ApiEndpoint("/v2/characters?ids=Private%20Name&v=2024-04-01T00:00:00.000Z")==D::Endpoint::Characters);
+    assert(D::ApiEndpoint("/v2/characters?v=2024-04-01T00:00:00.000Z&ids=Private%20Name")==D::Endpoint::Characters);
+    assert(D::ApiEndpoint("/v2/characters?notids=1&x=ids=2")==D::Endpoint::Roster);
+    assert(D::ApiEndpoint("/v2/characters/Private%20Name/core")==D::Endpoint::Characters);
+    assert(D::ApiEndpoint("/v2/characters/Private%20Name/crafting")==D::Endpoint::Crafting);
+    assert(D::ApiEndpoint("/v2/characters/Private%20Name/equipment")==D::Endpoint::Equipment);
+    assert(D::ApiEndpoint("/v2/characters/Private%20Name/buildtabs")==D::Endpoint::Builds);
     assert(D::ApiEndpoint("/v2/characters/Private%20Name/equipmenttabs?tabs=all")==D::Endpoint::Equipment);
     assert(D::ApiEndpoint("/v2/characters/Private%20Name/inventory")==D::Endpoint::Bags);
     assert(D::ApiEndpoint("/v2/account/achievements?access_token=secret")==D::Endpoint::AchProgress);
