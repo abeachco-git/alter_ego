@@ -635,6 +635,200 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+
+  final-integrated:
+    # Reuse the completed native replay, not another multi-minute merge or scan.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[wiki-e-integrated]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build production startup qualification
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends strace
+          cmake -S tests -B build/wiki-final -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-final -j 2
+          ctest --test-dir build/wiki-final --output-on-failure
+      - name: Retrieve exact qualified Wiki and original ArenaNet pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47721918810" | jq -e '
+            .head_sha == "ad9862fcd5a15025ff93ca2916a23aa303d87287" and
+            .run_number == 74 and .conclusion == "success" and .run_attempt == 1 and
+            .head_branch == "experiment/composable-loadouts"'
+          fetch_artifact() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 67108864 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"
+          }
+          mkdir -p build/e-final
+          fetch_artifact 16019290814 build/e-final.zip
+          echo 'aa5442a2382176e6dff095c3605ebec754794d262f7ae48f5e8983f308cb3fc7  build/e-final.zip' | sha256sum -c -
+          unzip -q build/e-final.zip -d build/e-final
+          (cd build/e-final && sha256sum -c wiki-reference.zip.sha256)
+          echo 'a69b3e77a9ccc565cf8055019900afa976adfbfbef128085705f68489d7ac46f  build/e-final/wiki-reference.zip' | sha256sum -c -
+          echo '4591d039fb404c90763fd9436bee27275e77a1456022184e6627494ed7d4e4e7  build/e-final/standard-manifest.json' | sha256sum -c -
+          echo '9bdebcb93b92ad64f98f9198eb2a77966e03b66d5d512626c6f76103c5d58b42  build/e-final/full-manifest.json' | sha256sum -c -
+          mkdir build/e-final-db
+          python3 tools/seed_archive.py verify build/e-final/wiki-reference.zip --database-name public_wiki.db
+          unzip -q build/e-final/wiki-reference.zip -d build/e-final-db
+          echo '3304ba2c197096d77f233798f864d2dea31d46cef3533727a136a233cde90609  build/e-final-db/public_wiki.db' | sha256sum -c -
+          for profile in standard full; do
+            build/wiki-final/ae_wiki_seed --verify build/e-final-db/public_wiki.db "build/e-final/$profile-manifest.json"
+          done
+          fetch_artifact 15998193161 build/anet-archives.zip
+          fetch_artifact 15999190376 build/anet-manifests.zip
+          python3 tools/reuse_d2_seed_pair.py build/anet-archives.zip build/anet-manifests.zip build/anet-pair
+      - name: Real independent startup and Shopping qualification
+        run: |
+          set -euo pipefail
+          mkdir build/e-integrated
+          for profile in standard full; do
+            /usr/bin/time -v -o "build/e-integrated/$profile.time" \
+              strace -f -e trace=network -o "build/e-integrated/$profile.network.trace" \
+              build/wiki-final/ae_wiki_seed_regression --qualify-production \
+              "build/anet-pair/$profile/public-seed-$profile.zip" build/e-final/wiki-reference.zip "build/$profile-startup" \
+              | tee "build/e-integrated/$profile.log"
+            ! grep -E 'socket\(|connect\(|sendto\(|sendmsg\(|recvfrom\(|recvmsg\(' "build/e-integrated/$profile.network.trace"
+            echo "Actual native production startup and Shopping: zero network syscalls ($profile)"
+          done
+          git rev-parse HEAD > build/e-integrated/commit.txt
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-integrated
+          path: build/e-integrated/
+          retention-days: 90
+          if-no-files-found: warn
+
+  publish-final:
+    # Initial release is explicitly authorized, and only a main push with
+    # this marker can publish the exact offline-qualified candidate.
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[wiki-e-publish]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: alter-ego-wiki-reference-generation
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build exact native publication verifier
+        run: |
+          python3 tools/test_seed_publication.py
+          cmake -S tests -B build/wiki-final -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-final -j 2
+          ctest --test-dir build/wiki-final --output-on-failure
+      - name: Retrieve exact verified first Wiki candidate
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47721918810" | jq -e '
+            .head_sha == "ad9862fcd5a15025ff93ca2916a23aa303d87287" and
+            .run_number == 74 and .conclusion == "success" and .run_attempt == 1 and
+            .head_branch == "experiment/composable-loadouts"'
+          fetch_artifact() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 67108864 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"
+          }
+          mkdir -p build/e-final
+          fetch_artifact 16019290814 build/e-final.zip
+          echo 'aa5442a2382176e6dff095c3605ebec754794d262f7ae48f5e8983f308cb3fc7  build/e-final.zip' | sha256sum -c -
+          unzip -q build/e-final.zip -d build/e-final
+          (cd build/e-final && sha256sum -c wiki-reference.zip.sha256)
+          echo 'a69b3e77a9ccc565cf8055019900afa976adfbfbef128085705f68489d7ac46f  build/e-final/wiki-reference.zip' | sha256sum -c -
+          echo '4591d039fb404c90763fd9436bee27275e77a1456022184e6627494ed7d4e4e7  build/e-final/standard-manifest.json' | sha256sum -c -
+          echo '9bdebcb93b92ad64f98f9198eb2a77966e03b66d5d512626c6f76103c5d58b42  build/e-final/full-manifest.json' | sha256sum -c -
+          mkdir build/e-final-db
+          python3 tools/seed_archive.py verify build/e-final/wiki-reference.zip --database-name public_wiki.db
+          unzip -q build/e-final/wiki-reference.zip -d build/e-final-db
+          echo '3304ba2c197096d77f233798f864d2dea31d46cef3533727a136a233cde90609  build/e-final-db/public_wiki.db' | sha256sum -c -
+          for profile in standard full; do
+            build/wiki-final/ae_wiki_seed --verify build/e-final-db/public_wiki.db "build/e-final/$profile-manifest.json"
+          done
+          mkdir -p packages verified-manifests/reference
+          cp build/e-final/wiki-reference.zip packages/
+          cp build/e-final/standard-manifest.json verified-manifests/reference/manifest.json
+      - name: Publish independent Wiki seed from main
+        env:
+          AE_INITIAL_PUBLICATION: 'true'
+          AE_RELEASE_CANDIDATE: 'true'
+          AE_BASELINE_GENERATION: ''
+          AE_SEED_VERIFIER: build/wiki-final/ae_wiki_seed
+          AE_SEED_DOWNLOAD_VERIFIER: tools/seed_publication_verify.py
+          AE_RELEASE_NOTES: >-
+            Public Guild Wars 2 Wiki Reference seed for Alter Ego, Storage Rev 1.
+            Contains public_wiki.db and its SHA-256 checksum, with no player data.
+            Partial qualified source coverage, not authoritative absence or purchase eligibility.
+            See LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights.
+        run: bash tools/publish_seed_release.sh wiki-reference-v1 wiki reference
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-production-import
+          path: production-import-reports/
+          retention-days: 90
+          if-no-files-found: warn
+
+  verify-final:
+    # Separate runner and unauthenticated client-facing URLs; no local
+    # publisher staging paths and no authenticated asset download.
+    needs: publish-final
+    if: needs.publish-final.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Independently retrieve production Wiki seed and proofs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/e-served
+          generation="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/wiki-reference-v1" > build/e-served/release.json
+          jq -e --arg mark "Seed generation: $generation." '.draft == false and (.body | contains($mark))' build/e-served/release.json
+          for name in wiki-reference.zip "wiki-reference.manifest-$generation.json" "wiki-reference.archive-sha256-$generation.txt"; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 67108864 --retry 2 \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/wiki-reference-v1/$name" -o "build/e-served/$name"
+          done
+          (cd build/e-served && sha256sum -c "wiki-reference.archive-sha256-$generation.txt")
+          echo 'a69b3e77a9ccc565cf8055019900afa976adfbfbef128085705f68489d7ac46f  build/e-served/wiki-reference.zip' | sha256sum -c -
+          echo "4591d039fb404c90763fd9436bee27275e77a1456022184e6627494ed7d4e4e7  build/e-served/wiki-reference.manifest-$generation.json" | sha256sum -c -
+          cmake -S tests -B build/wiki-final -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-final -j 2
+          python3 tools/seed_publication_verify.py download build/wiki-final/ae_wiki_seed \
+            build/e-served/wiki-reference.zip "build/e-served/wiki-reference.manifest-$generation.json" reference build/e-served/import
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Reference-E-public-download
+          path: build/e-served/
+          retention-days: 90
+          if-no-files-found: error
+
   scheduled:
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

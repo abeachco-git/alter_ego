@@ -529,3 +529,53 @@ jobs:
           path: production-import-reports/
           if-no-files-found: ignore
           retention-days: 14
+
+  verify-promoted-pair:
+    needs: publish
+    if: needs.publish.result == 'success' && github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish-d2]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: AlterEgo-Public-Seed-Verifier
+          path: native-verifier
+      - name: Independently retrieve both production client-facing downloads
+        run: |
+          set -euo pipefail
+          generation="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p served/packages served/manifests/full served/manifests/standard
+          chmod +x native-verifier/ae_public_seed_items
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/public-seed-v1" > served/release.json
+          jq -e --arg mark "Seed generation: $generation." '.draft == false and (.body | contains($mark))' served/release.json
+          for profile in full standard; do
+            name="public-seed-$profile.zip"
+            proof="public-seed-$profile.manifest-$generation.json"
+            checksum="public-seed-$profile.archive-sha256-$generation.txt"
+            fetch_public() {
+              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --connect-timeout 15 --max-time 300 --max-filesize 67108864 --retry 2 \
+                "https://github.com/$GITHUB_REPOSITORY/releases/download/public-seed-v1/$1" -o "$2"
+            }
+            fetch_public "$name" "served/packages/$name"
+            fetch_public "$proof" "served/manifests/$profile/manifest.json"
+            fetch_public "$checksum" "served/packages/$checksum"
+            (cd served/packages && sha256sum -c "$checksum")
+            python3 tools/seed_publication_verify.py download native-verifier/ae_public_seed_items \
+              "served/packages/$name" "served/manifests/$profile/manifest.json" "$profile" served/import
+          done
+          python3 tools/reuse_d2_seed_pair.py --verify-promotion served/packages served/manifests
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AlterEgo-Public-Seed-E-public-downloads
+          path: served/
+          retention-days: 90
+          if-no-files-found: error
