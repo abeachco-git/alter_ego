@@ -677,7 +677,10 @@ int case_section_refresh(int, char**) {
         assert(!section(now-1000,true,false,0,now-100).periodComplete);
         assert(section(now-1000,true,false,0,now-100).eligibility.due);
         assert(!section(now-1000,true,false,0,now-10,now+50).eligibility.due);
-        assert(section(now-10,true,true,30).eligibility.reason==F::WaitReason::Retry);
+        // Protected reset-sensitive exception: ordinary retained-data changes
+        // must not alter existing section retry or rollover invalidation.
+        const auto resetRetry=section(now-10,true,true,30);
+        assert(resetRetry.eligibility.reason==F::WaitReason::Retry&&!resetRetry.fresh&&!resetRetry.periodComplete);
         assert(section(now-10,true,true).eligibility.due);
         using C=F::AccountStorageCandidate;
         std::vector<C> candidates{

@@ -150,6 +150,7 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         std::string status;
         const auto warning=InventorySource::RetainedWarning(*v,s.account,s.scope,s.character,r.captured);
         if(*warning)status=warning;
+        else if(!InventorySource::IsFresh(*v,r))status="Stock eligibility unverified";
         else if(UsableLoose(s,account,character,f,true,stat))status="In loose stock";
         else if(EquippedBagObservation(s))status="Equipped bag / verify reuse";
         else if(s.account!=account&&s.binding==Binding::Unbound&&f.known&&!f.accountBound&&!f.soulbound&&s.scope!="Equipment"&&s.scope!="Delivery box")status="Potentially transferable";

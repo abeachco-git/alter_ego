@@ -1970,7 +1970,7 @@ const char* RetainedWarning(const ReadModel& v,const std::string& account,const 
     const auto now=Now();
     if(a==v.accounts.end()||v.blockedCredentials.count(account))return RefreshStatus::AccessLabel(RefreshStatus::Access::Unverified);
     auto evidence=InspectStorageScope(account,scope,character,it==v.scopes.end()?nullptr:&it->second,ScopePermitted(*a,scope),now);
-    if(observed&&evidence.success>0){evidence.success=*observed;evidence.fresh=ScopeFresh(account,scope,character,*observed);}
+    if(observed&&evidence.success>0&&evidence.success<=now){evidence.success=*observed;evidence.fresh=ScopeFresh(account,scope,character,*observed);}
     return RefreshStatus::RetainedWarning(evidence,now);
 }
 const char* RetainedWarning(const NativeInventory::GuildRow& g){
