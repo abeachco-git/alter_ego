@@ -4480,12 +4480,12 @@ static void RenderStatisticsPage(uint64_t visit){
         const auto storageInspection=[&](const I::Account& account,const std::string& scope,const std::string& name,bool qualified){
             const I::ScopeKey key{account.id,scope,name};
             // Use retained evidence from the same snapshot as the Statistics cards.
-            const auto stored=inventory->scopes.find(key);
-            const auto* state=stored!=inventory->scopes.end()?&stored->second:nullptr;
+            const auto stored=inventory->scopes.find(key),live=storageWork.scopes.find(key);
             auto phase=storageWork.sharedWork.Get({inventory->credentialEpoch,key});
             if(phase==RefreshStatus::Phase::Idle)phase=storageWork.active&&*storageWork.active==key?RefreshStatus::Phase::Working:
                 storageWork.pending&&*storageWork.pending==key?RefreshStatus::Phase::Queued:RefreshStatus::Phase::Idle;
-            auto inspected=I::InspectScope(account.id,scope,name,state,RefreshEngine::InventoryPermitted(account.permissions,scope),now,phase);
+            auto inspected=I::InspectPublishedScope(account.id,scope,name,stored!=inventory->scopes.end()?&stored->second:nullptr,
+                live!=storageWork.scopes.end()?&live->second:nullptr,RefreshEngine::InventoryPermitted(account.permissions,scope),now,phase);
             if(!ready)inspected.access=RefreshStatus::Access::NoAPI;
             else if(!qualified){inspected.access=RefreshStatus::Access::Unverified;inspected.success=0;inspected.fresh=false;}
             if(!includeDiagnostics){

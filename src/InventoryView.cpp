@@ -148,7 +148,8 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         std::string label=LocationLabel(s);
         if(v->accounts.size()>1)label=Display(*a)+" / "+label;
         std::string status;
-        if(!InventorySource::IsFresh(*v,r))status="Stale or failed";
+        const auto warning=InventorySource::RetainedWarning(*v,s.account,s.scope,s.character,r.captured);
+        if(*warning)status=warning;
         else if(UsableLoose(s,account,character,f,true,stat))status="In loose stock";
         else if(EquippedBagObservation(s))status="Equipped bag / verify reuse";
         else if(s.account!=account&&s.binding==Binding::Unbound&&f.known&&!f.accountBound&&!f.soulbound&&s.scope!="Equipment"&&s.scope!="Delivery box")status="Potentially transferable";
@@ -302,7 +303,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     }
     // Cache the filtered aggregate: rebuild only on a new projection or changed controls.
     using Group=InventorySearchGroup;
-    const auto walletFresh=[&](const WalletRow& w){auto it=v->scopes.find({w.account,"Wallet",""});return it!=v->scopes.end()&&it->second.status=="Ready"&&InventorySource::IsScopeFresh(w.account,"Wallet",{},it->second.success);};
+    const auto walletFresh=[&](const WalletRow& w){return InventorySource::IsStoredScopeUsable(*v,w.account,"Wallet");};
     const auto currencyName=InventoryCurrencyName;
     const auto quantityText=[](uint32_t id,bool currency,int64_t count){if(currency&&id==1)return std::to_string(count/10000)+"g "+std::to_string(count/100%100)+"s "+std::to_string(count%100)+"c";return std::to_string(count);};
     static std::shared_ptr<const View> previous;static InventorySearchKey prevKey;static std::vector<Group> groups;
@@ -566,8 +567,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const auto state=v->scopes.find({path.account,path.storage,path.character});
         const bool observed=guild?guildRow->success>0:state!=v->scopes.end()&&state->second.success>0;
         if(!observed){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
-        if(guild?!InventorySource::IsGuildFresh(*guildRow):state->second.status!="Ready"||!InventorySource::IsScopeFresh(path.account,path.storage,path.character,state->second.success))
-            ImGui::TextDisabled("Retained snapshot (stale or failed)");
+        const auto warning=guild?InventorySource::RetainedWarning(*guildRow):InventorySource::RetainedWarning(*v,path.account,path.storage,path.character);
+        if(*warning)ImGui::TextDisabled("%s",warning);
         if(guild){ImGui::TextUnformatted("Shared coins:");ImGui::SameLine();RenderCoins(guildRow->coins);}
         // Filter matches reuse the same aggregate as List/Groups. All reported
         // physical slots remain present, including nonmatching items.
@@ -713,7 +714,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(multi)for(const auto& a:accounts)if(a.id==balance.account){label=Display(a)+" / "+label;break;}
             ImGui::TextUnformatted(label.c_str());ImGui::SameLine();
             if(group.id==1)RenderCoins(balance.value);else ImGui::Text("%lld",static_cast<long long>(balance.value));
-            if(!walletFresh(balance))ImGui::TextDisabled("Stale or failed");
+            const auto warning=InventorySource::RetainedWarning(*v,balance.account,"Wallet");
+            if(*warning)ImGui::TextDisabled("%s",warning);
             ImGui::Separator();ImGui::PopID();
         }
         if(!w.description.empty()){
@@ -771,7 +773,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             }
             ImGui::EndPopup();
         }
-        ImGui::TextDisabled("%s%s",InstalledObservation(slot)?"Installed / ownership unverified":BindingName(slot.binding),InventorySource::IsFresh(*v,row)?"":" | Stale or failed");
+        const auto warning=InventorySource::RetainedWarning(*v,slot.account,slot.scope,slot.character,row.captured);
+        ImGui::TextDisabled("%s%s%s",InstalledObservation(slot)?"Installed / ownership unverified":BindingName(slot.binding),*warning?" | ":"",warning);
         if(!slot.boundTo.empty())ImGui::TextWrapped("Bound to %s",slot.boundTo.c_str());
         if(slot.charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(slot.charges));
         if(slot.stat>0&&slot.stat<=UINT32_MAX){
@@ -808,7 +811,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(!n)continue;
             ImGui::PushID(id.c_str());ImGui::TextWrapped("%s x%lld",GuildLabel(guild).c_str(),static_cast<long long>(n));
             ItemMenu(group.id,name,representative.chat);
-            if(!InventorySource::IsGuildFresh(guild))ImGui::TextDisabled("Stale or failed");
+            const auto warning=InventorySource::RetainedWarning(guild);
+            if(*warning)ImGui::TextDisabled("%s",warning);
             ImGui::PopID();
         }
     }
@@ -943,9 +947,9 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             const ScopeKey key{a.id,dataset,ch};
             // Coverage and rows must describe the same immutable publication.
             // Live activity is supplied independently by phaseFor.
-            const auto it=v->scopes.find(key);
-            const auto* state=it!=v->scopes.end()?&it->second:nullptr;
-            auto inspected=InventorySource::InspectScope(a.id,dataset,ch,state,ScopePermitted(a,dataset),now,phaseFor(key));
+            const auto it=v->scopes.find(key),live=work.scopes.find(key);
+            auto inspected=InventorySource::InspectPublishedScope(a.id,dataset,ch,it!=v->scopes.end()?&it->second:nullptr,
+                live!=work.scopes.end()?&live->second:nullptr,ScopePermitted(a,dataset),now,phaseFor(key));
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
             aggregate.Add(inspected,now);
             if(summaries)summary[dataset].Add(inspected,now);

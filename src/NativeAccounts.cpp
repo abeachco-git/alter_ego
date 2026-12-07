@@ -755,8 +755,8 @@ std::set<std::string> AccountStoragePlan(const View& v,const Account& a,const st
 }
 bool GuildFresh(const GuildRow& g){return g.status=="Ready"&&ScopeFresh(g.id,"Guild bank",{},g.success);}
 bool Fresh(const ReadModel& v,const Row& row){
-    const auto& s=row.slot;auto it=v.scopes.find({s.account,s.scope,s.character});
-    return it!=v.scopes.end()&&it->second.status=="Ready"&&ScopeFresh(s.account,s.scope,s.character,row.captured);
+    const auto& s=row.slot;
+    return InventorySource::IsStoredScopeUsable(v,s.account,s.scope,s.character,row.captured);
 }
 void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& onlyScope,bool automatic=false,const std::string& onlyCharacter={},const CharacterFilter& characterFilter={},bool includeWallet=false,bool accountBatch=false,bool includeGuild=false,RefreshStatus::Receipt receipt={}){
     std::optional<ScopeKey> pending;
@@ -1957,9 +1957,40 @@ Progress ReadProgress(uint64_t epoch){
 }
 bool Busy(){return busy.load();}
 bool IsScopeFresh(const std::string& account,const std::string& scope,const std::string& character,int64_t success){return ScopeFresh(account,scope,character,success);}
+bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,
+    const std::string& character,std::optional<int64_t> observed){
+    const auto it=v.scopes.find({account,scope,character});
+    return it!=v.scopes.end()&&it->second.status=="Ready"&&ScopeFresh(account,scope,character,observed.value_or(it->second.success));
+}
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row){return Fresh(v,row);}
+const char* RetainedWarning(const ReadModel& v,const std::string& account,const std::string& scope,
+    const std::string& character,std::optional<int64_t> observed){
+    const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const Account& row){return row.id==account;});
+    const auto it=v.scopes.find({account,scope,character});
+    const auto now=Now();
+    if(a==v.accounts.end()||v.blockedCredentials.count(account))return RefreshStatus::AccessLabel(RefreshStatus::Access::Unverified);
+    auto evidence=InspectStorageScope(account,scope,character,it==v.scopes.end()?nullptr:&it->second,ScopePermitted(*a,scope),now);
+    if(observed&&evidence.success>0){evidence.success=*observed;evidence.fresh=ScopeFresh(account,scope,character,*observed);}
+    return RefreshStatus::RetainedWarning(evidence,now);
+}
+const char* RetainedWarning(const NativeInventory::GuildRow& g){
+    const ScopeState state{g.id,"Guild bank",{},g.status,g.success,g.attempted};
+    const auto now=Now();
+    return RefreshStatus::RetainedWarning(InspectStorageScope(g.id,"Guild bank",{},&state,true,now),now);
+}
 bool IsGuildFresh(const NativeInventory::GuildRow& g){return GuildFresh(g);}
 RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,const std::string& character,const NativeInventory::ScopeState* state,bool permitted,int64_t now,RefreshStatus::Phase phase){return InspectStorageScope(account,scope,character,state,permitted,now,phase);}
+RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std::string& scope,const std::string& character,
+    const NativeInventory::ScopeState* stored,const NativeInventory::ScopeState* live,bool permitted,int64_t now,RefreshStatus::Phase phase){
+    auto retained=InspectStorageScope(account,scope,character,stored,permitted,now,phase);
+    // A live terminal result must be demonstrably newer than the stored
+    // evidence. Equal-second ambiguous results wait for publication.
+    if(phase==RefreshStatus::Phase::Idle&&live&&live->status!="Refreshing"&&
+       (!stored||(live->success>=stored->success&&live->attempted>=stored->attempted&&
+         (live->success>stored->success||live->attempted>std::max(stored->attempted,stored->success)))))
+        retained=RefreshStatus::WithActivityOutcome(std::move(retained),InspectStorageScope(account,scope,character,live,permitted,now,phase));
+    return retained;
+}
 void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild){PollDemand(selectedAccount,requested,includeWallet,includeGuild);}
 void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild,RefreshStatus::Receipt receipt){Refresh(accounts,epoch,scope,false,{},characters,includeWallet,false,includeGuild,receipt);}
 }

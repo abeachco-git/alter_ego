@@ -137,6 +137,20 @@ inline Kind Project(const Scope& s,int64_t now){
     if(s.eligibility.at>now)return Kind::Scheduled;
     return s.success>0?Kind::Scheduled:Kind::NoData;
 }
+// An independently observed completion may update activity before the full
+// immutable data projection is published. Never substitute its coverage.
+inline Scope WithActivityOutcome(Scope retained,const Scope& activity){
+    retained.attempt=activity.attempt;retained.phase=activity.phase;
+    retained.failed=activity.failed;retained.error=activity.error;
+    retained.eligibility=activity.eligibility;
+    return retained;
+}
+inline const char* RetainedWarning(const Scope& s,int64_t now){
+    if(s.access!=Access::Allowed)return AccessLabel(s.access);
+    if(s.success<=0||s.success>now)return "Unverified data";
+    if(s.failed)return s.fresh?"Refresh failed (cached data retained)":"Refresh failed (cached data due)";
+    return s.fresh?"":"Refresh due";
+}
 inline int Priority(Kind k){
     switch(k){
     case Kind::Working:return 100;

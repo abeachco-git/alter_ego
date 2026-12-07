@@ -609,9 +609,7 @@ StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,c
         const auto count=I::LooseCount(view,t.identity.id,account);
         // Shortage requires complete fresh personal loose-storage coverage.
         const auto fresh=[&](const std::string& scope,const std::string& character={}){
-            const auto it=view.scopes.find({account,scope,character});
-            return I::ScopePermitted(*a,scope)&&it!=view.scopes.end()&&it->second.status=="Ready"&&
-                I::IsScopeFresh(account,scope,character,it->second.success);
+            return I::ScopePermitted(*a,scope)&&I::IsStoredScopeUsable(view,account,scope,character);
         };
         const auto roster=view.inventory.rosters.find(account);
         const auto flags=view.inventory.flags.find(t.identity.id);
@@ -630,9 +628,7 @@ StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,c
         return CompareStock(count,required,complete);
     }
     if(t.identity.type==EntityType::Currency){
-        const auto found=view.scopes.find({account,"Wallet",{}});
-        if(!I::ScopePermitted(*a,"Wallet")||found==view.scopes.end()||
-           found->second.status!="Ready"||!I::IsScopeFresh(account,"Wallet",{},found->second.success))
+        if(!I::ScopePermitted(*a,"Wallet")||!I::IsStoredScopeUsable(view,account,"Wallet"))
             return {};
         int64_t count=0;
         for(const auto& w:view.inventory.wallet)if(w.account==account&&w.id==t.identity.id){count=w.value;break;}

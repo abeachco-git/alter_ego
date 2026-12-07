@@ -34,12 +34,24 @@ std::shared_ptr<const ReadModel> Read();
 Progress ReadProgress(uint64_t epoch);
 bool Busy();
 bool IsScopeFresh(const std::string& account,const std::string& scope,const std::string& character,int64_t success);
+// Stock eligibility intentionally excludes failed observations; it is not
+// the same as retained-data freshness or presence.
+bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,
+    const std::string& character={},std::optional<int64_t> observed={});
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row);
+const char* RetainedWarning(const ReadModel& v,const std::string& account,const std::string& scope,
+    const std::string& character={},std::optional<int64_t> observed={});
+const char* RetainedWarning(const NativeInventory::GuildRow& g);
 int64_t LooseCount(const ReadModel& v,uint32_t id,const std::string& account,const std::string& character={},int64_t stat=-1);
 bool IsGuildFresh(const NativeInventory::GuildRow& g);
 RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,
     const std::string& character,const NativeInventory::ScopeState* state,bool permitted,int64_t now,
     RefreshStatus::Phase phase=RefreshStatus::Phase::Idle);
+// Retained evidence comes from the same immutable publication as the rows.
+// A newer terminal progress observation can update activity only.
+RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std::string& scope,
+    const std::string& character,const NativeInventory::ScopeState* stored,const NativeInventory::ScopeState* live,
+    bool permitted,int64_t now,RefreshStatus::Phase phase);
 void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild);
 void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,
     const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild,RefreshStatus::Receipt receipt={});

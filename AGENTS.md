@@ -35,6 +35,7 @@ Start with [Roadmap](docs/roadmap.md) for scope and [Development status](docs/de
 ## Engineering contracts
 
 - Before designing changes, inspect existing helpers, owning modules and equivalent consumers across relevant pages and workflows. Reuse canonical logic, UI controls and actions; express legitimate differences through explicit policy rather than copied logic. Follow UI reference conventions, including host clipboard and chat links.
+- Clears and Wizard’s Vault are owner-protected reset-sensitive exceptions. Preserve their existing rollover, reset invalidation and retry behavior during ordinary freshness corrections; follow the explicit policy in [Freshness](docs/freshness.md#reset-sensitive-exceptions-owner-directive-2026-12-07).
 - Keep domain logic portable, testable C++; separate platform, transport, storage and UI adapters. Preserve architecture, user data, supported compatibility and Nexus ImGui ABI; respect established schema, ownership, lifecycle and freshness contracts.
 - Respect thread affinity, lock ordering, cancellation, callback ownership and unload lifetimes. Keep I/O off ordinary render paths. Treat external inputs as untrusted; preserve exact identities, source evidence and prior valid data. Never invent missing data or silently overwrite incompatible databases.
 - Extend existing regression coverage for affected and equivalent consumers. Existing tests represent established contracts; do not redefine them without owner approval, weaken assertions, bypass verification or suppress unknown security findings to pass a build.
