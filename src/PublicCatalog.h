@@ -55,7 +55,7 @@ inline bool RetrievalAllowed(bool manual=ManualRetrieval()){
 inline bool RetrievalPaused(bool manual=ManualRetrieval()){return Background::Workers().Stopping()||!RetrievalAllowed(manual);}
 // Persist the original attempt time only after a non-cancelled outcome.
 class DatasetAttempt {
-    std::string root_,dataset_;int64_t started_=0;bool enabled_;
+    std::string root_,dataset_;DatasetAttemptEvidence evidence_;bool enabled_;
 public:
     DatasetAttempt(const std::string& root,const std::string& dataset,bool enabled=true)
         :root_(root),dataset_(dataset+"_attempt"),enabled_(enabled){}
@@ -65,31 +65,35 @@ public:
     // A shared broker reports only the original completed transport clock,
     // never a queue admission, cached row or another dataset's index request.
     void ObserveAt(int64_t started) noexcept {
-        if(enabled_&&started>0&&(!started_||started<started_))started_=started;
+        if(enabled_)evidence_.ObserveAt(started);
     }
     void Observe(const Skinventory::HttpResponse& reply,int64_t started) noexcept {
-        if(reply.CompletedTransportAttempt())ObserveAt(started);
+        if(enabled_)evidence_.Observe(reply,started);
     }
-    bool Observed() const noexcept {return started_>0;}
+    void Deferred() noexcept {if(enabled_)evidence_.Deferred();}
+    bool Observed() const noexcept {return evidence_.Observed();}
+    bool NeutralExit() const noexcept {return evidence_.NeutralExit();}
     void Finish() noexcept {
         if(!enabled_||!Observed())return;enabled_=false;
         try{
             if(Background::Workers().Stopping())return;
             WithDb(root_,[&](auto& db){
                 if(Background::Workers().Stopping())return;
-                MarkAttempt(db,dataset_,started_);Publish(db);
+                if(evidence_.Record(db,dataset_))Publish(db);
             });
         }catch(...){}
     }
 };
 inline Json Fetch(const std::string& path,DatasetAttempt* attempt=nullptr) {
     Background::Checkpoint();
-    if(!RetrievalAllowed())throw Background::Cancelled{};
+    if(!RetrievalAllowed()){
+        if(attempt)attempt->Deferred();
+        throw std::runtime_error("Public API retrieval paused");
+    }
     const auto started=Now();
     auto r=ArenaNet::Get(path);
     Background::Checkpoint();
     if(attempt)attempt->Observe(r,started);
-    if(r.Neutral()&&!RetrievalAllowed())throw Background::Cancelled{};
     if(r.Neutral())throw std::runtime_error("Public API retrieval deferred");
     if(!PublicSource::ResponseStatusForRequest(r.status_code,path))throw std::runtime_error("Public API HTTP "+std::to_string(r.status_code));
     return Untrusted::Parse(r.body,Untrusted::PublicApi);
@@ -110,7 +114,8 @@ inline void CommitIncrementalItems(const std::string& root,const std::set<uint32
 inline void CompleteCheck(const std::string& root,const std::string& dataset) {
     WithDb(root,[&](auto& db){Mark(db,dataset,Now());Publish(db);});
 }
-inline void IncompleteCheck(const std::string& root,const std::string& dataset,int64_t stamp){
+inline void IncompleteCheck(const std::string& root,const std::string& dataset,int64_t stamp,bool retainCoverage=false){
+    if(retainCoverage)return;
     WithDb(root,[&](auto& db){CatalogReadiness(db,dataset,stamp,false);Publish(db);});
 }
 template<class Id,class Identify>
@@ -139,7 +144,7 @@ inline bool RefreshVault(const std::string& root,bool manual) {
         const bool complete=normalized.complete&&StableIndex(path,index,Id,&attempt);
         auto rows=normalized.rows.empty()?std::map<uint32_t,Objective>{}:ParseObjectives(normalized.rows);
         Background::Checkpoint();
-        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreObjectives(db,rows,stamp/1000000,complete,stamp);tx.Commit();Publish(db);});
+        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreObjectives(db,rows,stamp/1000000,complete,stamp,Cache::ObservationWriteOrigin::Live,attempt.NeutralExit());tx.Commit();Publish(db);});
         attempt.Finish();
         {std::lock_guard<std::mutex> lock(stateMutex);vaultStatus=complete?"Up to date":"Partial refresh; cached data retained";}
         vaultBusy=false;
@@ -172,7 +177,7 @@ inline void RefreshPets(const std::string& root,bool manual=false,bool initialRe
         const bool complete=normalized.complete&&StableIndex(path,index,Id,&attempt);
         auto rows=normalized.rows.empty()?std::vector<Pet>{}:ParsePets(normalized.rows);
         Background::Checkpoint();
-        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StorePets(db,rows,stamp/1000000,complete,stamp);tx.Commit();Publish(db);});
+        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StorePets(db,rows,stamp/1000000,complete,stamp,Cache::ObservationWriteOrigin::Live,attempt.NeutralExit());tx.Commit();Publish(db);});
         attempt.Finish();
         EndDataset("public_pets",complete);
     },[]{EndDataset("public_pets",false);});
@@ -195,7 +200,7 @@ inline void RefreshLegends(const std::string& root,bool manual=false,bool initia
         const bool complete=normalized.complete&&skills.size()==swapIds.size()&&StableIndex(path+"?lang=en"+version,index,SourceStringId,&attempt);
         auto rows=normalized.rows.empty()?std::vector<Legend>{}:ParseLegends(normalized.rows,skills);
         Background::Checkpoint();
-        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreLegends(db,rows,stamp/1000000,complete,stamp);tx.Commit();Publish(db);});
+        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreLegends(db,rows,stamp/1000000,complete,stamp,Cache::ObservationWriteOrigin::Live,attempt.NeutralExit());tx.Commit();Publish(db);});
         // Names/icons come from the committed canonical skill projection.
         // Template identity remains the schema-pinned legend code.
         attempt.Finish();
@@ -211,20 +216,20 @@ inline bool RefreshAdditionalCatalog(const std::string& root,const std::string& 
     if(!BeginDataset(key,manual))return false;
     return Background::Workers().Launch([root,dataset,key,manual]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
-        bool attempted=false;
-        const auto started=Now();
+        DatasetAttemptEvidence evidence;
         auto record=[&]{
-            if(!attempted)return;
+            if(!evidence.Observed())return;
             WithDb(root,[&](auto& db){
                 if(Background::Workers().Stopping())return;
-                MarkAttempt(db,key+"_attempt",started);Publish(db);
+                if(evidence.Record(db,key+"_attempt"))Publish(db);
             });
         };
         Background::CompletedAttempt attempt([]{return Background::Workers().Stopping();},record);
         auto fetched=AdditionalCatalog::Acquire(dataset,[&](const std::string& path){
+            const auto started=Now();
             auto r=ArenaNet::Get(path);
-            attempted=attempted||r.CompletedTransportAttempt();
             Background::Checkpoint();
+            evidence.Observe(r,started);
             if(r.Neutral())throw std::runtime_error("Additional public API retrieval deferred");
             if(!PublicSource::ResponseStatusForRequest(r.status_code,path))throw std::runtime_error("Additional public API HTTP "+std::to_string(r.status_code));
             if(r.body.size()>16u*1024u*1024u)throw std::runtime_error("Additional public response exceeds limit");
@@ -245,12 +250,12 @@ inline bool RefreshGeographyScope(const std::string& root,const Geography::Scope
         bool due=false;
         WithDb(root,[&](auto& db){const auto previous=Geography::ReadState(db,scope);due=Due(previous.complete?previous.success/1000000:0,Fresh(db,key+"_attempt"),Now(),manual,Geography::Month);});
         if(!due||RetrievalPaused(manual)){EndDataset(key,true);return;}
-        const auto started=Now();bool attempted=false;
-        auto record=[&]{if(attempted&&!RetrievalPaused(manual))WithDb(root,[&](auto& db){MarkAttempt(db,key+"_attempt",started);});};
-        Background::CompletedAttempt attempt([&]{return RetrievalPaused(manual);},record);
+        DatasetAttemptEvidence evidence;
+        auto record=[&]{if(evidence.Observed()&&!Background::Workers().Stopping())WithDb(root,[&](auto& db){evidence.Record(db,key+"_attempt");});};
+        Background::CompletedAttempt attempt([]{return Background::Workers().Stopping();},record);
         Background::Checkpoint();const auto stamp=Cache::ReferenceSnapshotTime();
-        auto response=ArenaNet::Get(scope.Path());attempted=response.CompletedTransportAttempt();
-        Background::Checkpoint();if(response.Neutral()&&RetrievalPaused(manual))throw Background::Cancelled{};
+        auto response=ArenaNet::Get(scope.Path());
+        Background::Checkpoint();evidence.Observe(response,stamp/1000000);if(response.Neutral()&&RetrievalPaused(manual))throw Background::Cancelled{};
         if(response.Neutral())throw std::runtime_error("Geography retrieval deferred");
         if(response.status_code!=200||response.body.size()>16u*1024u*1024u)throw std::runtime_error("Geography HTTP response unavailable or oversized");
         auto projection=Geography::Normalize(scope,Untrusted::Parse(response.body,Untrusted::PublicApi));

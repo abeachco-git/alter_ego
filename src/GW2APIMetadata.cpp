@@ -227,7 +227,7 @@ namespace AlterEgo {
             PublicCatalog::WithDb(root,[&](auto& db){
                 Database::Transaction tx(db);
                 if(!rows.empty())accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::ItemStats,rows,requestStamp);
-                PublicCatalog::CatalogReadiness(db,"public_stats",requestStamp/1000000,complete);tx.Commit();PublicCatalog::Publish(db);
+                PublicCatalog::CatalogReadiness(db,"public_stats",requestStamp/1000000,complete,attempt.NeutralExit());tx.Commit();PublicCatalog::Publish(db);
             });
             AdoptReferenceObservations(static_cast<int>(Cache::ReferenceDataset::ItemStats),accepted);
             attempt.Finish();
@@ -733,7 +733,7 @@ namespace AlterEgo {
             PublicCatalog::WithDb(root,[&](auto& db){
                 Database::Transaction tx(db);
                 if(!rows.empty())accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::Dyes,rows,requestStamp);
-                PublicCatalog::CatalogReadiness(db,"public_dyes",requestStamp/1000000,complete);tx.Commit();PublicCatalog::Publish(db);
+                PublicCatalog::CatalogReadiness(db,"public_dyes",requestStamp/1000000,complete,attempt.NeutralExit());tx.Commit();PublicCatalog::Publish(db);
             });
             {std::lock_guard<std::mutex> lock(s_mutex);for(const auto& row:accepted){
                 const auto id=row.at("id").get<int>();

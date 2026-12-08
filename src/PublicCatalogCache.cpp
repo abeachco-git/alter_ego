@@ -132,13 +132,13 @@ std::map<uint32_t,Objective> ParseObjectives(const Json& rows) {
     return out;
 }
 
-void StoreObjectives(Database::Connection& db,const std::map<uint32_t,Objective>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin) {
+void StoreObjectives(Database::Connection& db,const std::map<uint32_t,Objective>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin,bool retainCoverage) {
     if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid Vault snapshot");
     if(!observedUs)observedUs=stamp*1000000;
     auto water=db.Prepare(Cache::RecordWatermarkSql);
     auto q=db.Prepare("INSERT INTO public_vault_objectives VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,track=excluded.track,acclaim=excluded.acclaim");
     for(const auto& [id,o]:rows){if(!Cache::ClaimRecordWatermark(water,"public_vault",id,observedUs))continue;q.Bind(1,id);q.Bind(2,o.title);q.Bind(3,o.track);q.Bind(4,o.acclaim);q.Execute();q.Reset();}
-    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_vault",stamp,complete);
+    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_vault",stamp,complete,retainCoverage);
 }
 
 std::vector<Pet> ParsePets(const Json& rows) {
@@ -182,7 +182,7 @@ std::vector<Legend> ParseLegends(const Json& rows,const Json& skills) {
     return out;
 }
 
-void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin) {
+void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin,bool retainCoverage) {
     if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid pet snapshot");
     if(!observedUs)observedUs=stamp*1000000;
     auto water=db.Prepare(Cache::RecordWatermarkSql);
@@ -199,10 +199,10 @@ void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t sta
             skill.Bind(1,r.id);skill.Bind(2,static_cast<int64_t>(i));skill.Bind(3,(*r.skills)[i]);skill.Execute();skill.Reset();
         }
     }
-    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_pets",stamp,complete);
+    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_pets",stamp,complete,retainCoverage);
 }
 
-void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin) {
+void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin,bool retainCoverage) {
     if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid legend snapshot");
     if(!observedUs)observedUs=stamp*1000000;
     auto water=db.Prepare(Cache::RecordWatermarkSql);
@@ -225,7 +225,7 @@ void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64
             utility.Bind(3,(*r.utilities)[i]);utility.Execute();utility.Reset();
         }
     }
-    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_legends",stamp,complete);
+    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_legends",stamp,complete,retainCoverage);
 }
 
 Snapshot Read(Database::Connection& db) {

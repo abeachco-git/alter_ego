@@ -2,6 +2,7 @@
 #include "ItemDefinitionCore.h"
 #include "ItemMetadataCache.h"
 #include "AdditionalCatalogAcquisition.h"
+#include "HttpClient.h"
 #include <algorithm>
 #include <chrono>
 
@@ -80,6 +81,27 @@ inline void MarkAttempt(Database::Connection& db,const std::string& dataset,int6
     auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=MAX(reference_freshness.saved_at,excluded.saved_at)");
     q.Bind(1,dataset);q.Bind(2,stamp);q.Execute();
 }
+// Original completed transport observation, independent of local admission.
+// A broker can supply an original per-ID clock without restamping joined work.
+class DatasetAttemptEvidence {
+    int64_t started_=0;
+    bool neutral_=false;
+public:
+    void ObserveAt(int64_t started) noexcept {
+        if(started>0&&(!started_||started<started_))started_=started;
+    }
+    void Observe(const Skinventory::HttpResponse& reply,int64_t started) noexcept {
+        if(reply.CompletedTransportAttempt())ObserveAt(started);
+        else if(!reply.HasFailureEvidence())neutral_=true;
+    }
+    void Deferred() noexcept {neutral_=true;}
+    bool Observed() const noexcept {return started_>0;}
+    bool NeutralExit() const noexcept {return neutral_;}
+    bool Record(Database::Connection& db,const std::string& key) const {
+        if(!Observed())return false;
+        MarkAttempt(db,key,started_);return true;
+    }
+};
 inline void Mark(Database::Connection& db,const std::string& dataset,int64_t stamp) {
     auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at WHERE excluded.saved_at<>reference_freshness.saved_at");
     q.Bind(1,dataset);q.Bind(2,stamp);q.Execute();
@@ -118,15 +140,15 @@ bool StoreImportedItemCoverage(Database::Connection& db,const std::set<uint32_t>
     int64_t discovery,int64_t upgrades);
 struct Objective {std::string title,track;int64_t acclaim=0;};
 std::map<uint32_t,Objective> ParseObjectives(const Json& rows);
-inline void CatalogReadiness(Database::Connection& db,const std::string& key,int64_t stamp,bool complete){
+inline void CatalogReadiness(Database::Connection& db,const std::string& key,int64_t stamp,bool complete,bool retainCoverage=false){
     if(stamp<Fresh(db,key))return;
     if(complete)Mark(db,key,stamp);
-    else {auto q=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");q.Bind(1,key);q.Execute();}
+    else if(!retainCoverage) {auto q=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");q.Bind(1,key);q.Execute();}
 }
 inline PublicSource::Normalized NormalizeObjectives(const Json& rows,const std::set<uint32_t>* expected=nullptr){
     return PublicSource::Normalize("vault",expected,rows,[](const Json& id){return Id(id);},[](const Json& row){(void)ParseObjectives(Json::array({row}));return row;});
 }
-void StoreObjectives(Database::Connection& db,const std::map<uint32_t,Objective>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live);
+void StoreObjectives(Database::Connection& db,const std::map<uint32_t,Objective>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live,bool retainCoverage=false);
 struct Entry {std::string name,bonus,kind,rarity;uint32_t item_id=0;};
 inline std::string Summary(const Json& details,const std::string& description,const std::string& type={},const std::string& rarity={}){
     using namespace TooltipCore;
@@ -225,8 +247,8 @@ inline PublicSource::Normalized NormalizeLegends(const Json& rows,const Json& sk
     for(auto& row:out.rows){if(codes.at(Id(row.at("code")))==1)unique.push_back(std::move(row));else out.complete=false;}
     out.rows=std::move(unique);return out;
 }
-void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live);
-void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live);
+void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live,bool retainCoverage=false);
+void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live,bool retainCoverage=false);
 inline uint8_t LegendCode(const std::vector<Legend>& rows,const std::string& id) {
     for(const auto& row:rows)if(row.apiId==id)return row.code;
     // The original known template protocol codes are preserved offline.

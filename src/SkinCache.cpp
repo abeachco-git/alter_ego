@@ -249,7 +249,7 @@ namespace Skinventory {
         AlterEgo::Background::Checkpoint();
             complete=complete&&fetched.size()==ids.size();
             if(!fetched.empty()&&!CommitCatalog(root,fetched,stamps))throw std::runtime_error("Skin persistence failed");
-            if(!complete){PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now());throw std::runtime_error("Partial skin catalog");}
+            if(!complete){PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now(),attempt.NeutralExit());throw std::runtime_error("Partial skin catalog");}
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
                 s_status_message = "Loaded " + std::to_string(s_skins.size()) + " skins";
@@ -327,7 +327,7 @@ namespace Skinventory {
             complete=complete&&fetched.size()==new_ids.size();
             // Persist only observations made by this request, not stale copies of existing IDs.
             if(!fetched.empty()&&!CommitCatalog(root,fetched,stamps))throw std::runtime_error("Skin persistence failed");
-            if(!complete){PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now());throw std::runtime_error("Partial skin update");}
+            if(!complete){PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now(),attempt.NeutralExit());throw std::runtime_error("Partial skin update");}
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
                 s_status_message="Updated: "+std::to_string(s_skins.size())+" skins ("+
