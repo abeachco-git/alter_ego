@@ -1069,7 +1069,7 @@ int case_database_core(int, char**) {
         // Production row store, attempt recorder and owner finalization in
         // the same fixture. Roll back to preserve the original pet baseline.
         {
-            using H=Skinventory::HttpResponse;using D=Skinventory::HttpDisposition;
+            using H=Skinventory::HttpResponse;
             DB::Transaction tx(db);
             std::set<std::string> busy{"public_pets"};std::map<std::string,std::string> status{{"public_pets","earlier failure"}};
             auto prior=pets;
