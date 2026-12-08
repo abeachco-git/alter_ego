@@ -19,15 +19,17 @@ void RememberImportedCoverage(Database::Connection& db,const std::string& d,int6
 namespace {
 template<class Rows,class ProjectRow>
 bool StoreRows(Database::Connection& db,const std::string& d,const Rows& rows,int64_t stamp,bool complete,
-                  const std::map<std::string,int64_t>* sourceStamps,bool importing,ProjectRow project){
+                  const std::map<std::string,int64_t>* sourceStamps,bool importing,ProjectRow project,bool retainCoverage=false){
     if(stamp<=0)throw std::runtime_error("Invalid catalog timestamp");
     auto prior=db.Prepare("SELECT observed_us FROM public_additional_snapshots WHERE dataset=?");prior.Bind(1,d);
     const auto latest=prior.Step()?prior.Integer(0):0;prior.Reset();
     bool changed=false;
     if(stamp>latest){
+        const auto priorComplete=retainCoverage&&!complete?Stamp(db,d):0;
         if(!importing){auto clear=db.Prepare("DELETE FROM reference_metadata_snapshots WHERE dataset=?");clear.Bind(1,"seed_additional_coverage:"+d);clear.Execute();}
         auto mark=db.Prepare("INSERT INTO public_additional_snapshots VALUES(?,?,?) ON CONFLICT(dataset) DO UPDATE SET observed_us=excluded.observed_us,complete=excluded.complete");
         mark.Bind(1,d);mark.Bind(2,stamp);mark.Bind(3,complete?1:0);mark.Execute();changed=true;
+        if(priorComplete>0)RememberImportedCoverage(db,d,priorComplete);
     }
     auto old=db.Prepare("SELECT observed_us FROM public_additional_definitions WHERE dataset=? AND id=?");
     auto erase=db.Prepare("DELETE FROM public_additional_definitions WHERE dataset=? AND id=?");
@@ -46,11 +48,11 @@ bool StoreRows(Database::Connection& db,const std::string& d,const Rows& rows,in
 }
 }
 bool Store(Database::Connection& db,const std::string& d,const Json& index,const Json& rows,int64_t stamp,bool stable,
-                  const std::map<std::string,int64_t>* sourceStamps,bool importing){
+                  const std::map<std::string,int64_t>* sourceStamps,bool importing,bool retainCoverage){
     if(stamp<=0)throw std::runtime_error("Invalid catalog timestamp");
     const auto normalized=Normalize(d,index,rows);
     return StoreRows(db,d,normalized.rows,stamp,stable&&normalized.complete,sourceStamps,importing,
-        [&](const Json& row){return Project(d,row);});
+        [&](const Json& row){return Project(d,row);},retainCoverage);
 }
 bool StoreImportedDefinitions(Database::Connection& db,const std::string& d,
     const std::vector<Definition>& rows,int64_t stamp,bool stable,

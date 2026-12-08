@@ -81,6 +81,38 @@ inline PriceRetrievalOutcome ClassifyPriceRetrieval(const HttpResponse& response
     if(qualified&&saved)return PriceRetrievalOutcome::Published;
     return response.HasFailureEvidence()||qualified?PriceRetrievalOutcome::Failed:PriceRetrievalOutcome::Neutral;
 }
+// Publication is already qualified and persisted by the caller. Apply
+// exactly the same per-ID outcome accounting in the worker and offline tests.
+struct PriceBatchOutcome {
+    std::vector<uint32_t> published,failed,neutral,cacheSatisfied;
+    template<class Claim> void Release(Claim& claim,const HttpResponse& reply)const{
+        claim.ReleaseIds(cacheSatisfied.begin(),cacheSatisfied.end(),true);
+        if(reply.CompletedTransportAttempt())claim.MarkAttempted(failed.begin(),failed.end());
+        claim.ReleaseIds(published.begin(),published.end(),true);
+        claim.ReleaseIds(failed.begin(),failed.end());
+        claim.ReleaseIds(neutral.begin(),neutral.end());
+    }
+};
+inline PriceBatchOutcome ApplyPriceBatch(const std::vector<uint32_t>& batch,const std::vector<uint32_t>& needed,
+    const HttpResponse& response,const std::unordered_map<uint32_t,PriceInfo>& rows,bool saved,
+    std::unordered_map<uint32_t,PriceInfo>& cache,PriceRefreshProgress& progress){
+    PriceBatchOutcome result;
+    for(auto id:batch)if(std::find(needed.begin(),needed.end(),id)==needed.end())result.cacheSatisfied.push_back(id);
+    for(auto id:needed){
+        auto it=rows.find(id);
+        switch(ClassifyPriceRetrieval(response,it!=rows.end(),saved)){
+        case PriceRetrievalOutcome::Published:{
+            auto prev=cache.find(id);
+            if(prev==cache.end()||prev->second.fetched_at_unix<=it->second.fetched_at_unix)cache[id]=it->second;
+            result.published.push_back(id);break;
+        }
+        case PriceRetrievalOutcome::Failed:result.failed.push_back(id);break;
+        case PriceRetrievalOutcome::Neutral:result.neutral.push_back(id);break;
+        }
+    }
+    progress.Batch(static_cast<unsigned>(batch.size()),static_cast<unsigned>(result.cacheSatisfied.size()+result.published.size()),static_cast<unsigned>(result.failed.size()));
+    return result;
+}
 // A verified skin quote is complete only after every mapped item is observed.
 // SelectSkinPrice uses an engaged zero-stamp sentinel for no mapping, and
 // nullopt for incomplete coverage. Nontradeable/no-listing quotes with a

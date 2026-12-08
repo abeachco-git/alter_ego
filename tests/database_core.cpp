@@ -29,6 +29,7 @@
 #include "../src/SkinDataCache.h"
 #include "../src/CommerceCache.h"
 #include "../src/MarketStore.h"
+#include "../src/CommercePriceCore.h"
 #include "../src/ReferenceMetadataCache.h"
 #include "../src/ItemMetadataCache.h"
 #include "../src/CacheDiagnostics.h"
@@ -1580,6 +1581,22 @@ int case_database_core(int, char**) {
         auto partial=A::Read(db,"gliders");assert(partial.stamp==0&&partial.definitions.size()==2&&partial.recordStamps.at("1")==101&&partial.recordStamps.at("2")==100);
         {DB::Transaction tx(db);assert(A::Store(db,"gliders",index,rows,102));tx.Commit();}
         A::Verify(db,"gliders",index,102);
+        // A neutral closing index preserves the earlier complete observation
+        // while still committing individually qualified rows at their own age.
+        {
+            namespace P=AlterEgo::PublicCatalog;
+            P::DatasetAttemptEvidence evidence;
+            unsigned calls=0;
+            const auto neutral=A::Acquire("gliders",[&](const std::string&){
+                if(++calls==3){evidence.Observe({0,{},false,Skinventory::HttpDisposition::Deferred},103);throw std::runtime_error("deferred");}
+                evidence.Observe({200,{},true},103);return calls==1?index:rows;
+            },[]{return int64_t(103);},[]{});
+            assert(!neutral.complete&&neutral.rows==rows&&evidence.NeutralExit());
+            DB::Transaction tx(db);
+            assert(A::Store(db,"gliders",neutral.index,neutral.rows,neutral.stamp,neutral.complete,nullptr,false,true));
+            assert(A::Stamp(db,"gliders")==102&&A::Read(db,"gliders").recordStamps.at("1")==103);
+            // Roll back to keep the existing fixture's later expectations.
+        }
         bad=false;try{auto malformed=rows;malformed[0]["private_account"]="not allowed";(void)A::ProjectCatalog("gliders",index,malformed);}catch(...){bad=true;}assert(bad);
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='gliders' AND id='1' AND field='default_dyes' AND ordinal=1");bad=false;try{A::Verify(db,"gliders",index,102);}catch(...){bad=true;}assert(bad);}
         A::Verify(db,"gliders",index,102);
@@ -1868,6 +1885,36 @@ int case_database_core(int, char**) {
         Skinventory::PriceInfo nontrade;nontrade.item_id=13;nontrade.fetched_at_unix=103;
         auto noListing=p;noListing.item_id=14;noListing.fetched_at_unix=104;noListing.sell_quantity=0;noListing.buy_price=25;
         assert(store.Write({{13,nontrade},{14,noListing}}));
+        {
+            // The production price batch helper uses the real market owner
+            // and shared claim, including a deliberately rejected write.
+            namespace R=AlterEgo::RefreshEngine;namespace B=AlterEgo::Background;
+            using namespace Skinventory;using D=HttpDisposition;
+            R::ResetMetadata();const std::string dataset="commerce_item_prices";
+            PriceRefreshProgress progress;M::Prices projection{{11,p},{12,q}};
+            auto failed=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
+            auto invalid=p;invalid.buy_price=-1;M::Prices invalidRows{{11,invalid}};
+            const HttpResponse reply{200,{},true,D::Attempted};
+            auto failure=ApplyPriceBatch({11},{11},reply,invalidRows,store.Write(invalidRows),projection,progress);
+            failure.Release(*failed,reply);failed.reset();progress.Finish(false,true);
+            const auto prior=R::IdRetryDeadline(dataset,11);
+            assert(progress.retainedFailure&&projection.at(11).buy_price==p.buy_price&&R::InspectId(dataset,11).retrySeconds>0);
+            auto deferred=R::ClaimIds(dataset,{11,12},true);progress.Begin(2,true);
+            const HttpResponse paused{0,{},true,D::Cancelled};
+            auto neutral=ApplyPriceBatch({11,12},{11},paused,{},true,projection,progress);
+            neutral.Release(*deferred,paused);deferred.reset();progress.Finish(false,true);
+            assert(progress.retainedFailure&&neutral.cacheSatisfied==std::vector<uint32_t>{12}&&R::IdRetryDeadline(dataset,11)==prior);
+            auto skipped=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
+            B::WorkerGroup rejectedWorker;
+            assert(!rejectedWorker.Launch([skipped]{assert(false);},[&]{progress.Finish(false,true);}));
+            skipped.reset();assert(progress.retainedFailure&&!R::InspectId(dataset,11).pending);
+            auto recovered=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
+            M::Prices recoveredRows{{11,p}};
+            auto success=ApplyPriceBatch({11},{11},reply,recoveredRows,store.Write(recoveredRows),projection,progress);
+            success.Release(*recovered,reply);recovered.reset();progress.Finish(false,true);
+            assert(!progress.retainedFailure&&R::InspectId(dataset,11).retrySeconds==0);
+            R::ResetMetadata();
+        }
         assert(store.Close()&&store.Open(root,latest));
         assert(latest.at(11).sell_price==75&&latest.at(12).sell_price==40);
         auto choice=Skinventory::SelectSkinPrice({11,12},latest);

@@ -10,7 +10,7 @@ int64_t Stamp(Database::Connection& db,const std::string& d);
 void RememberImportedCoverage(Database::Connection& db,const std::string& d,int64_t stamp);
 // Caller owns transaction and shared public repository serialization.
 bool Store(Database::Connection& db,const std::string& d,const Json& index,const Json& rows,int64_t stamp,bool stable=true,
-                  const std::map<std::string,int64_t>* sourceStamps=nullptr,bool importing=false);
+                  const std::map<std::string,int64_t>* sourceStamps=nullptr,bool importing=false,bool retainCoverage=false);
 // The seed importer has already selected independently qualified canonical
 // typed records. Validate each record again at this persistence boundary,
 // without rebuilding a JSON index/envelope or normalizing the same rows twice.

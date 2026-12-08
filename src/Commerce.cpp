@@ -135,34 +135,15 @@ namespace Skinventory {
                 HttpResponse response;auto rows=FetchItemBatch(needed,response);
                 Background::Checkpoint();
                 const bool saved=rows.empty()||market.Write(rows);
-                std::vector<uint32_t> published,failed,neutral;
+                PriceBatchOutcome outcome;
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
-                    for(auto id:needed){
-                        auto it=rows.find(id);
-                        const auto outcome=ClassifyPriceRetrieval(response,it!=rows.end(),saved);
-                        if(outcome==PriceRetrievalOutcome::Published){
-                            auto prev=itemPrices.find(id);
-                            if(prev==itemPrices.end()||prev->second.fetched_at_unix<=it->second.fetched_at_unix)itemPrices[id]=it->second;
-                            published.push_back(id);
-                        }else if(outcome==PriceRetrievalOutcome::Failed){
-                            failed.push_back(id);
-                        }else neutral.push_back(id);
-                    }
-                    if(!published.empty())++s_price_generation;
-                    priceProgress.Batch(static_cast<unsigned>(batch.size()),static_cast<unsigned>(batch.size()-needed.size()+published.size()),static_cast<unsigned>(failed.size()));
+                    outcome=ApplyPriceBatch(batch,needed,response,rows,saved,itemPrices,priceProgress);
+                    if(!outcome.published.empty())++s_price_generation;
                     priceStatus="Fetching prices "+std::to_string(priceProgress.done)+"/"+std::to_string(priceProgress.total);
                 }
-                // Clear prior cooldown only for verified or cache-satisfied
-                // observations. Local exits preserve prior unresolved failures.
-                for(auto id:batch)
-                    if(std::find(needed.begin(),needed.end(),id)==needed.end())
-                        claim->ReleaseIds(&id,&id+1,true);
-                if(response.CompletedTransportAttempt())claim->MarkAttempted(failed.begin(),failed.end());
-                claim->ReleaseIds(published.begin(),published.end(),true);
-                claim->ReleaseIds(failed.begin(),failed.end());
-                claim->ReleaseIds(neutral.begin(),neutral.end());
-                if(!neutral.empty())break;
+                outcome.Release(*claim,response);
+                if(!outcome.neutral.empty())break;
                 Background::Checkpoint(); // Central transport owns request pacing.
             }
             finish(false);
