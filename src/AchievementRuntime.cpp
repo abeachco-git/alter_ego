@@ -643,7 +643,7 @@ void Coordinator::FetchActiveSpecialEvent() {
         }
         const bool fresh=stamp.success>0&&now-stamp.success<W::SpecialInterval;
         activeEventNextCheck_=fresh?stamp.success+W::SpecialInterval:
-            std::max(now+int64_t{1},stamp.attempt+W::SpecialRetry);
+            std::max(now+W::SpecialLocalRetry,stamp.attempt+W::SpecialRetry);
         if(wikitext.empty()){activeEventFetching_=false;return;}
 
         // Today's date as YYYYMMDD (local time — event windows are day-granular).
@@ -691,7 +691,7 @@ void Coordinator::FetchActiveSpecialEvent() {
         }
     }, [this] {
         // A rejected launch is a local scheduling outcome, not a Wiki attempt.
-        activeEventNextCheck_=std::max(activeEventNextCheck_.load(),static_cast<int64_t>(std::time(nullptr))+1);
+        activeEventNextCheck_=std::max(activeEventNextCheck_.load(),static_cast<int64_t>(std::time(nullptr))+W::SpecialLocalRetry);
         activeEventFetching_ = false;
     });
 }

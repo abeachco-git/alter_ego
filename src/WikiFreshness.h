@@ -3,7 +3,7 @@
 #include <string>
 #include "HttpClient.h"
 namespace AlterEgo::WikiFreshness {
-inline constexpr int64_t SpecialInterval=6*3600, SpecialRetry=60*60;
+inline constexpr int64_t SpecialInterval=6*3600, SpecialRetry=60*60, SpecialLocalRetry=60;
 inline constexpr int64_t SkinInterval=30LL*86400, SkinRetry=86400;
 inline constexpr int64_t ArtworkRetry=900, ArtworkMissingRetry=7LL*86400, ArtworkInterval=30LL*86400;
 inline constexpr int64_t ManualPreviewRetry=300;
@@ -23,7 +23,9 @@ inline bool CurrencyArtworkDue(bool loaded,bool pending,int64_t attempt,int64_t 
 }
 struct Stamp {int64_t success=0,attempt=0;};
 inline bool ObserveAttempt(Stamp& stamp,const Skinventory::HttpResponse& response,int64_t started){
-    if(!response.CompletedTransportAttempt()||started<=0||started<stamp.attempt)return false;
+    if(!response.CompletedTransportAttempt()||started<=0)return false;
+    // Single-flight observation: a later persisted clock value is invalid
+    // relative to this request's wall clock (e.g. after clock correction).
     stamp.attempt=started;return true;
 }
 inline bool Due(Stamp s,int64_t now,int64_t interval,int64_t retry) {

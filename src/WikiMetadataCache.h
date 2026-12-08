@@ -184,7 +184,7 @@ inline SpecialEventSnapshot ReadSpecialEvent(Database::Connection& db,int64_t no
 // into new successful evidence or erase a previously accepted source.
 inline void MarkSpecialEventAttempt(Database::Connection& db,int64_t attempt) {
     if(attempt<=0)throw std::runtime_error("Invalid Wiki special-event attempt");
-    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,0,?,'') ON CONFLICT(singleton) DO UPDATE SET attempt=max(attempt,excluded.attempt)");
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,0,?,'') ON CONFLICT(singleton) DO UPDATE SET attempt=excluded.attempt");
     q.Bind(1,attempt);q.Execute();
 }
 inline void StoreSpecialEventVerified(Database::Connection& db,const SpecialEventSnapshot& value) {
@@ -192,7 +192,7 @@ inline void StoreSpecialEventVerified(Database::Connection& db,const SpecialEven
        !WikiFreshness::ValidSpecialBody(value.body))
         throw std::runtime_error("Invalid Wiki special-event observation");
     Database::Transaction tx(db);
-    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET success=excluded.success,attempt=max(attempt,excluded.attempt),body=excluded.body WHERE excluded.success>=success");
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET success=excluded.success,attempt=excluded.attempt,body=excluded.body");
     // A failed attempt write must not prevent the successful response from
     // being stored. The runtime admits only one special-event worker.
     q.Bind(1,value.stamp.success);q.Bind(2,value.stamp.attempt);q.Bind(3,value.body);q.Execute();

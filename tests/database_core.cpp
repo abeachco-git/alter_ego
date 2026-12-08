@@ -738,6 +738,14 @@ int case_database_core(int, char**) {
         assert(failed&&W::ReadSpecialEvent(db,now+F::SpecialInterval).body==body);
         assert(W::ReadSpecialEvent(db,now+F::SpecialInterval).stamp.success==now+1);
         assert(W::ReadSpecialEvent(db,now-1).stamp.attempt==0);
+        // Recover an invalid future clock in both the attempt and success paths.
+        assert(F::Due(special.stamp,now-1,F::SpecialInterval,F::SpecialRetry));
+        assert(F::ObserveAttempt(special.stamp,entered,now-1));
+        W::MarkSpecialEventAttempt(db,special.stamp.attempt);
+        assert(W::ReadSpecialEvent(db,now-1).stamp.attempt==now-1);
+        W::StoreSpecialEventVerified(db,{{now,now-1},body});
+        const auto recovered=W::ReadSpecialEvent(db,now);
+        assert(recovered.stamp.success==now&&recovered.stamp.attempt==now-1&&recovered.body==body);
     }
     {
         namespace W=AlterEgo::WikiEvents;
