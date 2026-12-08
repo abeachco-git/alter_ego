@@ -898,7 +898,7 @@ void ShoppingOfferFixtures(){
     const auto market=A::ProjectMarketPurchase(marketPrice,123,160,3600);
     assert(market&&market->item==123&&market->fresh&&market->method.availability==A::Availability::Current);
     assert(market->method.observed==100&&market->method.components.front().observed==100);
-    assert(market->method.components.front().target->identity==coin.identity&&market->method.components.front().quantity==13000);
+    assert(market->method.components.front().target&&A::SameTarget(*market->method.components.front().target,coin)&&market->method.components.front().quantity==13000);
     auto tp=A::PurchaseFromMethod(market->method,market->item,A::PurchaseSource::TradingPost,market->fresh,stock);
     assert(tp.item==123&&tp.observed==100&&A::ComparableGold(tp));
     const auto retained=A::ProjectMarketPurchase(marketPrice,123,3700,3600);
