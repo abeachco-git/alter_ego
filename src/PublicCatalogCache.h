@@ -124,10 +124,24 @@ public:
 };
 void StoreUpgrades(Database::Connection& db,const std::set<uint32_t>& ids,const Json& rows,int64_t stamp,
                           const Cache::ItemRequestStamps* requestStamps=nullptr,Json* accepted=nullptr);
+struct ItemScopeMembership {bool discovery=false,upgrade=false;};
+inline ItemScopeMembership ItemScopes(uint32_t id,const std::set<uint32_t>& previous,const std::set<uint32_t>& upgrades,bool discover,bool refresh,bool incremental=true){
+    return {discover&&(!incremental||!previous.count(id)),refresh&&(!incremental||upgrades.count(id))};
+}
+struct ItemScopeCompletion {
+    bool complete=false,failed=false;
+    std::optional<uint32_t> firstMissing;
+    explicit ItemScopeCompletion(bool requested):complete(requested){}
+    void Observe(uint32_t id,bool qualified,bool entered){
+        if(qualified)return;
+        complete=false;failed|=entered;
+        if(entered&&!firstMissing)firstMissing=id;
+    }
+};
 inline std::set<uint32_t> PlanItems(const std::set<uint32_t>& index,const std::set<uint32_t>& previous,
                                     const std::set<uint32_t>& upgrades,bool discover,bool refresh) {
     std::set<uint32_t> result;
-    for(auto id:index)if((discover&&!previous.count(id))||(refresh&&upgrades.count(id)))result.insert(id);
+    for(auto id:index){const auto scopes=ItemScopes(id,previous,upgrades,discover,refresh);if(scopes.discovery||scopes.upgrade)result.insert(id);}
     return result;
 }
 void StoreIncrementalItems(Database::Connection& db,const std::set<uint32_t>& index,

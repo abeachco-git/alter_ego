@@ -57,6 +57,25 @@ inline std::unordered_map<uint32_t,PriceInfo> ParseCommercePrices(int status,con
 // A missing result is not by itself a failed retrieval. Publication and
 // network entry are independent; a local setup failure has no HTTP cooldown.
 enum class PriceRetrievalOutcome { Neutral, Published, Failed };
+// One concurrent aggregate epoch. Neutral or abandoned work cannot erase
+// an unresolved earlier error; only fully qualified recovery can clear it.
+struct PriceRefreshProgress {
+    unsigned total=0,done=0,failed=0,qualified=0;
+    bool retainedFailure=false;
+    void Begin(unsigned count,bool first){
+        if(first)total=done=failed=qualified=0;
+        total+=count;
+    }
+    void Batch(unsigned count,unsigned accepted,unsigned failures){
+        done+=count;qualified+=accepted;failed+=failures;
+    }
+    void Finish(bool unexpectedFailure,bool last){
+        if(unexpectedFailure)++failed;
+        if(!last)return;
+        if(failed)retainedFailure=true;
+        else if(qualified==total)retainedFailure=false;
+    }
+};
 inline PriceRetrievalOutcome ClassifyPriceRetrieval(const HttpResponse& response,bool qualified,bool saved){
     if(response.Neutral())return PriceRetrievalOutcome::Neutral;
     if(qualified&&saved)return PriceRetrievalOutcome::Published;

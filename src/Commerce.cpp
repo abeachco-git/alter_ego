@@ -37,8 +37,7 @@ namespace Skinventory {
     std::unordered_map<uint32_t,PriceInfo> itemPrices;
     AlterEgo::Market::Store market;
     std::string priceStatus;
-    unsigned priceTotal=0,priceDone=0,priceFailed=0,priceQualified=0;
-    bool retainedPriceFailure=false;
+    PriceRefreshProgress priceProgress;
     std::unordered_map<uint32_t,PriceInfo> FetchItemBatch(const std::vector<uint32_t>& ids,HttpResponse& response){
         if(ids.empty())return {};
         std::string query;
@@ -108,17 +107,15 @@ namespace Skinventory {
         auto started=std::make_shared<std::atomic<bool>>(false);
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            if(s_fetching++==0){priceTotal=priceDone=priceFailed=priceQualified=0;}
-            priceTotal+=static_cast<unsigned>(claim->ids.size());
-            priceStatus="Fetching prices "+std::to_string(priceDone)+"/"+std::to_string(priceTotal);
+            priceProgress.Begin(static_cast<unsigned>(claim->ids.size()),s_fetching++==0);
+            priceStatus="Fetching prices "+std::to_string(priceProgress.done)+"/"+std::to_string(priceProgress.total);
         }
         auto finish=[](bool failed){
             std::lock_guard<std::mutex> lock(s_mutex);
-            if(failed)++priceFailed;
-            if(--s_fetching==0){
-                if(priceFailed)retainedPriceFailure=true;
-                else if(priceQualified==priceTotal)retainedPriceFailure=false;
-                priceStatus=retainedPriceFailure?"Some prices could not be retrieved; previous prices retained.":"";
+            const bool last=--s_fetching==0;
+            priceProgress.Finish(failed,last);
+            if(last){
+                priceStatus=priceProgress.retainedFailure?"Some prices could not be retrieved; previous prices retained.":"";
             }
         };
         // The callback also runs on launch rejection; only a started,
@@ -149,13 +146,12 @@ namespace Skinventory {
                             if(prev==itemPrices.end()||prev->second.fetched_at_unix<=it->second.fetched_at_unix)itemPrices[id]=it->second;
                             published.push_back(id);
                         }else if(outcome==PriceRetrievalOutcome::Failed){
-                            failed.push_back(id);++priceFailed;
+                            failed.push_back(id);
                         }else neutral.push_back(id);
                     }
                     if(!published.empty())++s_price_generation;
-                    priceQualified+=static_cast<unsigned>(batch.size()-needed.size()+published.size());
-                    priceDone+=static_cast<unsigned>(batch.size());
-                    priceStatus="Fetching prices "+std::to_string(priceDone)+"/"+std::to_string(priceTotal);
+                    priceProgress.Batch(static_cast<unsigned>(batch.size()),static_cast<unsigned>(batch.size()-needed.size()+published.size()),static_cast<unsigned>(failed.size()));
+                    priceStatus="Fetching prices "+std::to_string(priceProgress.done)+"/"+std::to_string(priceProgress.total);
                 }
                 // Clear prior cooldown only for verified or cache-satisfied
                 // observations. Local exits preserve prior unresolved failures.
@@ -368,26 +364,31 @@ namespace Skinventory {
         using namespace AlterEgo;
         const auto root=s_data_dir;
         PublicCatalog::ItemCatalogFailure diagnostic{Cache::ReferenceSnapshotTime(),PublicCatalog::ItemFailureStage::Index,{}};
-        const bool manual=PublicCatalog::ManualRetrieval();
-        const auto publishDiagnostic=[&](bool failed){
-            if(PublicCatalog::RetrievalPaused(manual))return;
+        PublicCatalog::DatasetAttempt discovery(root,"public_item_discovery",discover);
+        PublicCatalog::DatasetAttempt upgradesAttempt(root,"public_upgrades",refresh);
+        PublicCatalog::ItemScopeCompletion discoveryResult(discover),upgradeResult(refresh);
+        bool discoveryCommitted=false,upgradesCommitted=false;
+        const auto publishDiagnostic=[&]{
+            if(Background::Workers().Stopping())return;
             try{
                 PublicCatalog::WithDb(root,[&](auto& db){
-                    if(PublicCatalog::RetrievalPaused(manual))return;
+                    if(Background::Workers().Stopping())return;
                     Database::Transaction tx(db);
-                    for(const auto& dataset:{std::make_pair("public_item_discovery",discover),std::make_pair("public_upgrades",refresh)}){
-                        if(!dataset.second)continue;
-                        if(failed)PublicCatalog::StoreItemCatalogFailure(db,dataset.first,diagnostic);
-                        else PublicCatalog::ClearItemCatalogFailure(db,dataset.first,diagnostic.attemptedUs);
-                    }
+                    const auto update=[&](const char* key,const PublicCatalog::DatasetAttempt& attempt,bool committed,const PublicCatalog::ItemScopeCompletion& result){
+                        if(committed){PublicCatalog::ClearItemCatalogFailure(db,key,diagnostic.attemptedUs);return;}
+                        if(!attempt.Observed()||!result.failed)return;
+                        auto row=diagnostic;
+                        if(result.firstMissing){row.stage=PublicCatalog::ItemFailureStage::Batch;row.firstId=result.firstMissing;}
+                        PublicCatalog::StoreItemCatalogFailure(db,key,row);
+                    };
+                    update("public_item_discovery",discovery,discoveryCommitted,discoveryResult);
+                    update("public_upgrades",upgradesAttempt,upgradesCommitted,upgradeResult);
                     tx.Commit();PublicCatalog::Publish(db);
                 });
             }catch(...){}
         };
         try {
             const auto old=PublicCatalog::Get();
-            PublicCatalog::DatasetAttempt discovery(root,"public_item_discovery",discover);
-            PublicCatalog::DatasetAttempt upgradesAttempt(root,"public_upgrades",refresh);
             const auto index=discover?PublicCatalog::Index(PublicCatalog::Fetch("/v2/items",&discovery)):old->index;
             if(index.empty()||(!old->index.empty()&&index.size()<old->index.size()*9/10))
                 throw std::runtime_error("Incomplete item index");
@@ -412,7 +413,7 @@ namespace Skinventory {
                 tradeable.insert(market.begin(),market.end());
             }
 
-            bool complete=true;std::optional<uint32_t> firstMissing;
+            const auto scopes=[&](uint32_t id){return PublicCatalog::ItemScopes(id,old->index,old->upgradeIds,discover,refresh,incremental);};
             for (size_t i = 0; i < total; i += BATCH_SIZE) {
                 if(PublicCatalog::RetrievalPaused())throw Background::Cancelled{};
                 size_t end = std::min(i + BATCH_SIZE, total);
@@ -428,15 +429,21 @@ namespace Skinventory {
                 const std::vector<uint32_t> requested(ids.begin()+i,ids.begin()+end);
                 diagnostic.stage=PublicCatalog::ItemFailureStage::Batch;diagnostic.firstId=ids[i];
                 Cache::ItemRequestStamps batchStamps,batchAttempts;
-                json batch;
+                json batch=json::array();
                 try{batch=GW2API::AcquireCatalogItemBatch(requested,incremental,batchStamps,&batchAttempts);}
                 catch(const Background::Cancelled&){throw;}
-                catch(const std::exception&){complete=false;if(!firstMissing)firstMissing=ids[i];continue;}
+                catch(const std::exception&){/* retain any original broker attempt evidence */}
                 for(const auto& [id,stamp]:batchAttempts){
-                    if(!incremental||!old->index.count(id))discovery.ObserveAt(stamp/1000000);
-                    if(!incremental||old->upgradeIds.count(id))upgradesAttempt.ObserveAt(stamp/1000000);
+                    const auto membership=scopes(id);
+                    if(membership.discovery)discovery.ObserveAt(stamp/1000000);
+                    if(membership.upgrade)upgradesAttempt.ObserveAt(stamp/1000000);
                 }
-                if(batch.size()!=requested.size()){complete=false;if(!firstMissing)firstMissing=ids[i];}
+                for(auto id:requested){
+                    const bool qualified=batchStamps.count(id)&&!batch.empty(),entered=batchAttempts.count(id)!=0;
+                    const auto membership=scopes(id);
+                    if(membership.discovery)discoveryResult.Observe(id,qualified,entered);
+                    if(membership.upgrade)upgradeResult.Observe(id,qualified,entered);
+                }
                 diagnostic.stage=PublicCatalog::ItemFailureStage::Projection;
                 try {
                     for (const auto& item : batch) {
@@ -456,10 +463,10 @@ namespace Skinventory {
                 Background::Checkpoint();
             }
 
-            if(!complete){
-                diagnostic.stage=PublicCatalog::ItemFailureStage::Batch;diagnostic.firstId=firstMissing;
-                if(discover)PublicCatalog::IncompleteCheck(root,"public_item_discovery",PublicCatalog::Now());
-                if(refresh)PublicCatalog::IncompleteCheck(root,"public_upgrades",PublicCatalog::Now());
+            // Full bootstrap still requires the complete index and all item
+            // observations. Incremental scopes qualify independently.
+            if(!incremental&&(!discoveryResult.complete||!upgradeResult.complete)){
+                diagnostic.stage=PublicCatalog::ItemFailureStage::Batch;
                 throw std::runtime_error("Partial item acquisition; retained independent observations");
             }
             // Step 3: Store. A price worker cannot commit against an obsolete mapping.
@@ -468,8 +475,9 @@ namespace Skinventory {
             // Persist derived mappings before marking the ID check complete.
             // Repeating a failed discovery is idempotent.
             diagnostic.firstId.reset();
-            if(newItems){
+            if(newItems&&discoveryResult.complete){
                 diagnostic.stage=PublicCatalog::ItemFailureStage::MappingWrite;
+                try{
                 if(skin_map.empty())throw std::runtime_error("Empty item-to-skin map");
                 json canonicalNames;
                 if(!Cache::WriteCommerceMapping(root,CommerceMapping::Encode(skin_map,item_names,vendor_map),&nameStamps,&canonicalNames))
@@ -478,26 +486,58 @@ namespace Skinventory {
                 for(const auto& [id,name]:canonicalNames.items())item_names.emplace(static_cast<uint32_t>(std::stoul(id)),name.get<std::string>());
                 AdoptMapping(std::move(skin_map),std::move(item_names),std::move(vendor_map));
                 s_item_map_ready=true;
+                }catch(const Background::Cancelled&){throw;}
+                catch(...){
+                    discoveryResult.complete=false;discoveryResult.failed=true;
+                    if(!incremental)throw;
+                }
+            }
+            // A failed discovery may not lend an uncommitted new index to
+            // an upgrade-only commit; require its original exact upgrade plan.
+            if(incremental&&!discoveryResult.complete&&upgradeResult.complete){
+                for(auto id:old->upgradeIds)if(old->index.count(id)&&!itemStamps.count(id)){
+                    upgradeResult.complete=false;break;
+                }
             }
             diagnostic.stage=PublicCatalog::ItemFailureStage::CatalogWrite;
-            if(incremental)PublicCatalog::CommitIncrementalItems(root,index,observations,discover,refresh,itemStamps);
-            else PublicCatalog::CommitUpgrades(root,index,upgrades,itemStamps);
+            if(incremental){
+                if(discoveryResult.complete||upgradeResult.complete){
+                    const auto& qualifiedIndex=discoveryResult.complete?index:old->index;
+                    const auto wanted=PublicCatalog::PlanItems(qualifiedIndex,old->index,old->upgradeIds,discoveryResult.complete,upgradeResult.complete);
+                    json qualified=json::array();
+                    for(auto& row:observations)if(wanted.count(PublicCatalog::ItemIdentity(row)))qualified.push_back(std::move(row));
+                    PublicCatalog::CommitIncrementalItems(root,qualifiedIndex,qualified,discoveryResult.complete,upgradeResult.complete,itemStamps);
+                    discoveryCommitted=discoveryResult.complete;upgradesCommitted=upgradeResult.complete;
+                }
+            }else{
+                PublicCatalog::CommitUpgrades(root,index,upgrades,itemStamps);
+                discoveryCommitted=upgradesCommitted=true;
+            }
             discovery.Finish();upgradesAttempt.Finish();
-            publishDiagnostic(false);
+            const bool allComplete=(!discover||discoveryCommitted)&&(!refresh||upgradesCommitted);
+            publishDiagnostic();
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
-                s_fetch_status="Public item catalogs up to date";
+                s_fetch_status=allComplete?"Public item catalogs up to date":(discoveryResult.failed||upgradeResult.failed?"Partial item acquisition; cached coverage retained":"Item catalog retrieval deferred; cached coverage retained");
             }
-            s_item_map_ready = true;
+            if(allComplete)s_item_map_ready = true;
             s_item_map_building = false;
 
         } catch (const Background::Cancelled&) {
+            discovery.Finish();upgradesAttempt.Finish();publishDiagnostic();
             std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog retrieval cancelled";s_item_map_building=false;
         } catch (const std::exception& e) {
-            publishDiagnostic(true);
+            if(diagnostic.stage!=PublicCatalog::ItemFailureStage::Batch){
+                discoveryResult.failed|=discovery.Observed()&&!discovery.NeutralExit();
+                if(diagnostic.stage!=PublicCatalog::ItemFailureStage::Index&&diagnostic.stage!=PublicCatalog::ItemFailureStage::MarketIndex&&diagnostic.stage!=PublicCatalog::ItemFailureStage::MappingWrite)
+                    upgradeResult.failed|=upgradesAttempt.Observed()&&!upgradesAttempt.NeutralExit();
+            }
+            discovery.Finish();upgradesAttempt.Finish();publishDiagnostic();
             std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=std::string("Item catalog failed: ")+e.what()+(s_item_map_ready?"; cached mapping retained":"; no mapping available");s_item_map_building=false;
         } catch (...) {
-            publishDiagnostic(true);
+            discoveryResult.failed|=discovery.Observed()&&!discovery.NeutralExit();
+            upgradeResult.failed|=upgradesAttempt.Observed()&&!upgradesAttempt.NeutralExit();
+            discovery.Finish();upgradesAttempt.Finish();publishDiagnostic();
             std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog failed: unknown error";s_item_map_building=false;
         }
     }
