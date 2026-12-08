@@ -34,7 +34,8 @@ inline void Refresh(const std::string& root,Dataset kind,bool manual,const Ancho
             const std::string url=std::string("https://wiki.guildwars2.com/api.php?action=parse&page=")+source.query+"&prop=wikitext%7Crevid&format=json";
             if(!claim->Request(url.size(),Visible(kind,token))){claim->Finish(O::Unattempted);return;}
             const auto response=Skinventory::HttpClient::GetWikiEx(url,[&]{return !allowed();});
-            response.AccumulateAttempt(attempted);check();
+            response.AccumulateCompletedAttempt(attempted);check();
+            if(response.disposition==Skinventory::HttpDisposition::Cancelled)throw Background::Cancelled{};
             if(response.status_code!=200||!claim->Response(response.body.size()))throw std::runtime_error("Wiki consumer HTTP or response budget");
             auto page=ReadPage(response.body,source);
             const auto observed=PublicCatalog::Now();

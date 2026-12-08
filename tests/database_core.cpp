@@ -677,6 +677,16 @@ int case_database_core(int, char**) {
         assert(recorded==0&&W::ReadFreshness(db).at(42).attempt==now+1);
         {
             auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);
+            const auto cancelled=entered.CancelledResult();
+            bool actual=false;cancelled.AccumulateAttempt(actual);
+            assert(actual&&!cancelled.CompletedTransportAttempt());
+            outcome.Observe(cancelled);
+            cancelled.AccumulateCompletedAttempt(outcome.Attempted());
+        }
+        assert(recorded==0&&W::ReadFreshness(db).at(42).attempt==now+1);
+        {
+            auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
             A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(entered.Incomplete());
             outcome.Observe(rejected);paused=true;
         }
@@ -686,7 +696,8 @@ int case_database_core(int, char**) {
             A::LegacyAttempt outcome(claim,stop,record);
             // Failed first attempt followed by local rejection must retain
             // the real attempt; partial replacement of accepted metadata fails.
-            entered.AccumulateAttempt(outcome.Attempted());rejected.AccumulateAttempt(outcome.Attempted());
+            entered.AccumulateCompletedAttempt(outcome.Attempted());rejected.AccumulateCompletedAttempt(outcome.Attempted());
+            entered.CancelledResult().AccumulateCompletedAttempt(outcome.Attempted());
             bool rejectedPartial=false;
             try{W::StoreVerified(db,42,{{"acquisition","Partial"}},due);}catch(...){rejectedPartial=true;}
             assert(rejectedPartial);
@@ -840,7 +851,8 @@ int case_database_core(int, char**) {
         {
             auto claim=R::ClaimScope(eventScope,false,AlterEgo::PublicCatalog::Retry);assert(claim);
             A::LegacyAttempt outcome(claim,stop,record);
-            entered.AccumulateAttempt(outcome.Attempted());localRejection.AccumulateAttempt(outcome.Attempted());
+            entered.AccumulateCompletedAttempt(outcome.Attempted());localRejection.AccumulateCompletedAttempt(outcome.Attempted());
+            entered.CancelledResult().AccumulateCompletedAttempt(outcome.Attempted());
         }
         assert(recorded==1&&!R::ClaimScope(eventScope));
         {

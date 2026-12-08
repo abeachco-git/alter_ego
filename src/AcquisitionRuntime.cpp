@@ -405,9 +405,10 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
             if(!admitted)break;
             ++requests;
             auto response=Skinventory::HttpClient::GetWikiEx(url,[&]{return !allowed();});
-            response.AccumulateAttempt(attempted);
+            response.AccumulateCompletedAttempt(attempted);
             if(!allowed())throw Background::Cancelled{};
-            if(!response.attempted){claim->Finish(accepted?O::Partial:O::Unattempted,true);return changed;}
+            if(response.disposition==Skinventory::HttpDisposition::Cancelled)throw Background::Cancelled{};
+            if(!response.CompletedTransportAttempt()){claim->Finish(accepted?O::Partial:O::Unattempted,true);return changed;}
             if(response.status_code!=200||!budget.Response(response.body.size())||!claim->Response(response.body.size())){
                 failure();claim->Finish(O::Failed,true);return changed;
             }
@@ -449,8 +450,8 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
                     try{
                         ++requests;
                         auto response=Skinventory::HttpClient::GetWikiEx(url,[&]{return !childAllowed();});
-                        response.AccumulateAttempt(childAttempted);
-                        if(!childAllowed())throw Background::Cancelled{};
+                        response.AccumulateCompletedAttempt(childAttempted);
+                        if(!childAllowed()||response.disposition==Skinventory::HttpDisposition::Cancelled)throw Background::Cancelled{};
                         const auto stamp=Now();
                         std::vector<W::WalletResource> facts;
                         if(response.status_code==200&&budget.Response(response.body.size())&&claim->Response(response.body.size()))

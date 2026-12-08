@@ -27,7 +27,20 @@ namespace Skinventory {
         bool HasFailureEvidence() const noexcept {return CompletedTransportAttempt()||disposition==HttpDisposition::SetupFailure;}
         // Called at transport entry, not queue admission or local setup.
         void MarkTransportEntry() noexcept {attempted=true;disposition=HttpDisposition::Attempted;}
+        // Recheck every hop, but reserve logical-request accounting only once.
+        template<class Ready,class Enter>
+        bool TryTransportEntry(Ready ready,Enter enter) {
+            if(!ready())return false;
+            if(!attempted){enter();MarkTransportEntry();}
+            return true;
+        }
+        // A terminal cancellation is neutral for qualification, even when
+        // a network operation was entered. Do not expose a partial body.
+        HttpResponse CancelledResult() const {return {0,{},attempted,HttpDisposition::Cancelled,false};}
         void AccumulateAttempt(bool& prior) const noexcept {prior=prior||attempted;}
+        // Retrieval cooldown evidence excludes neutral transport cancellation;
+        // preserve any earlier completed attempt across subsequent neutral work.
+        void AccumulateCompletedAttempt(bool& prior) const noexcept {prior=prior||CompletedTransportAttempt();}
         HttpResponse Incomplete() const {return {0,{},attempted,disposition,timedOut};}
     };
 

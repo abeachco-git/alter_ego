@@ -3,6 +3,9 @@
 #include "../src/CharacterScopes.h"
 #include "../src/RefreshStatusCore.h"
 #include "../src/ApiActivity.h"
+#include "../src/HttpSafety.h"
+#include "../src/ExternalResourceSafety.h"
+#include <optional>
 #include "../src/ArenaNetAdmission.h"
 #include "../src/HttpClient.h"
 #include "../src/AutoRefreshPolicy.h"
@@ -661,6 +664,86 @@ int case_section_refresh(int, char**) {
     rec.Start(D::Endpoint::Catalog,3700);rec.Finish(D::Endpoint::Catalog,0,false,true);
     const auto cancelled=rec.Read(3700).endpoints[static_cast<size_t>(D::Endpoint::Catalog)];
     assert(cancelled.cancelled==1&&cancelled.failed==0&&cancelled.active==1);
+    {
+        using Skinventory::HttpResponse;
+        const auto endpoint=D::Endpoint::WikiApi;
+        const auto index=static_cast<size_t>(endpoint);
+        const auto before=D::Session().Read();
+        int reserved=0;
+        bool allowed=false;
+        {
+            D::ReasonScope reason(D::Reason::Manual);
+            HttpResponse r;
+            std::optional<D::Attempt> attempt;
+            const auto enter=[&]{++reserved;attempt.emplace(endpoint);};
+            assert(!r.TryTransportEntry([&]{return allowed;},enter));
+            assert(!r.CancelledResult().attempted&&reserved==0&&!attempt);
+            assert(D::Session().Read().endpoints[index].started==before.endpoints[index].started);
+            allowed=true;
+            assert(r.TryTransportEntry([&]{return allowed;},enter));
+            assert(r.TryTransportEntry([&]{return allowed;},enter)); // redirect hop
+            assert(reserved==1&&r.attempted&&attempt);
+            allowed=false;
+            assert(!r.TryTransportEntry([&]{return allowed;},enter));
+            attempt->Status(429);attempt->Cancel();
+            const auto stopped=r.CancelledResult();
+            assert(stopped.attempted&&stopped.Neutral()&&!stopped.HasFailureEvidence()&&stopped.body.empty());
+        }
+        const auto after=D::Session().Read();
+        const auto& a=after.endpoints[index];const auto& b=before.endpoints[index];
+        assert(a.started==b.started+1&&a.cancelled==b.cancelled+1&&a.limited==b.limited+1);
+        assert(a.active==b.active&&a.failed==b.failed);
+        assert(after.reasons[1][static_cast<size_t>(D::Reason::Manual)]==before.reasons[1][static_cast<size_t>(D::Reason::Manual)]+1);
+        {
+            HttpResponse r;D::Attempt attempt(endpoint);
+            r.MarkTransportEntry();r.status_code=200;r.body="complete";
+            attempt.Status(200);attempt.Complete();attempt.Cancel();
+            const auto neutral=r.CancelledResult();
+            assert(neutral.attempted&&!neutral.HasFailureEvidence()&&neutral.status_code==0&&neutral.body.empty());
+        }
+        const auto complete=D::Session().Read().endpoints[index];
+        assert(complete.success==a.success+1&&complete.cancelled==a.cancelled);
+        {
+            HttpResponse r;D::Attempt attempt(endpoint);
+            r.MarkTransportEntry();attempt.Status(503);
+            const auto failure=r.Incomplete();
+            assert(failure.attempted&&failure.HasFailureEvidence()&&!failure.Neutral());
+        }
+        const auto failed=D::Session().Read().endpoints[index];
+        assert(failed.failed==complete.failed+1&&failed.active==complete.active);
+        // Actual bounded admission rejection never reaches the entry helper.
+        namespace N=AlterEgo::ArenaNet;
+        N::Admission gate(1);
+        HttpResponse queued;
+        assert(gate.AcquireDetailed([]{return false;},std::chrono::seconds(1))==N::AdmissionResult::Acquired);
+        assert(gate.AcquireDetailed([]{return true;},std::chrono::seconds(1))==N::AdmissionResult::Cancelled);
+        assert(gate.AcquireDetailed([]{return false;},std::chrono::milliseconds(0))==N::AdmissionResult::Expired);
+        gate.Release();
+        assert(!queued.attempted&&reserved==1);
+        assert(!AlterEgo::HttpSafety::Ready(AlterEgo::HttpSafety::Deadline::min()));
+        namespace R=AlterEgo::ExternalResource;
+        assert(R::SafeRedirect("https://snowcrows.com/a","https://www.snowcrows.com/b"));
+        assert(!R::SafeRedirect("https://snowcrows.com/a","https://www.snowcrows.com/b",true));
+        assert(R::SafeRedirect("https://wiki.guildwars2.com/api.php","https://wiki.guildwars2.com/a",true));
+        assert(!R::SafeRedirect("https://wiki.guildwars2.com/images/a.png","https://wiki.guildwars2.com/a",true));
+        assert(!R::SafeRedirect("https://wiki.guildwars2.com/a","https://render.guildwars2.com/a",false));
+        // Exercise the exact portable read loop used by WinINet with an
+        // injected synchronous read, cancellation, EOF, limits and deadline.
+        for(int mode=0;mode<6;++mode){
+            bool ready=mode!=0;int reads=0;std::string body;
+            const auto ok=AlterEgo::HttpSafety::ReadBodyChunks([&]{return ready;},
+                [&](char* buffer,std::size_t,std::size_t& count){
+                    ++reads;count=reads==1?1:0;buffer[0]='x';
+                    if(mode==1)ready=false; // cancel during first read
+                    if(mode==2&&reads==2)ready=false; // cancel during EOF
+                    return mode!=3; // genuine incomplete transport
+                },[&](const char* data,std::size_t count){body.append(data,count);},mode==4?0u:1u);
+            assert(ok==(mode==5));
+            if(mode==0)assert(reads==0&&body.empty());
+            if(mode==1||mode==3||mode==4)assert(reads==1&&body.empty());
+            if(mode==2||mode==5)assert(reads==2&&body=="x");
+        }
+    }
     {
         namespace R=AlterEgo::RefreshStatus;
         const auto section=[&](int64_t stamp,bool complete,bool retry=false,int64_t remaining=0,int64_t epoch=0,int64_t readyAt=0){

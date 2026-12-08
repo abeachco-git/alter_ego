@@ -198,7 +198,7 @@ public:
         claim_->Finish(stop_()?O::Cancelled:O::Failed,true);
     }
     bool& Attempted(){return attempted_;}
-    void Observe(const Skinventory::HttpResponse& response){attempted_=attempted_||response.attempted;}
+    void Observe(const Skinventory::HttpResponse& response){response.AccumulateCompletedAttempt(attempted_);}
     void Complete(ApiActivity::ScopeOutcome outcome,bool retained=false){
         finished_=true;claim_->Finish(outcome,retained);
     }

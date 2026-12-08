@@ -1,10 +1,13 @@
 #pragma once
 #include "BackgroundWorkers.h"
-#include <windows.h>
-#include <wininet.h>
 #include <chrono>
 #include <cstddef>
 #include <algorithm>
+#include <functional>
+#ifdef _WIN32
+#include <windows.h>
+#include <wininet.h>
+#endif
 
 namespace AlterEgo::HttpSafety {
 using Clock = std::chrono::steady_clock;
@@ -15,6 +18,22 @@ inline Deadline BeginRequest() { return Clock::now()+std::chrono::seconds(60); }
 inline bool Ready(Deadline deadline) {
     return !Background::Workers().Stopping() && Clock::now()<deadline;
 }
+// Portable production read loop: check cancellation/deadline on both sides
+// of each synchronous read, including EOF. Never publish a partial body.
+template<class Ready,class Read,class Append>
+bool ReadBodyChunks(Ready ready,Read read,Append append,std::size_t maxBody) {
+    char buffer[8192];
+    std::size_t total=0;
+    while(ready()){
+        std::size_t count=0;
+        if(!read(buffer,sizeof(buffer),count)||!ready())return false;
+        if(!count)return true;
+        if(count>sizeof(buffer)||count>maxBody-total)return false;
+        total+=count;append(buffer,count);
+    }
+    return false;
+}
+#ifdef _WIN32
 class Handle {
     HINTERNET handle_;
 public:
@@ -36,24 +55,20 @@ inline void Configure(HINTERNET session) {
 // Do not return a successful partial body after a read failure or shutdown.
 template<class Append>
 bool ReadBody(HINTERNET request, Append append, std::size_t maxBody=64u*1024u*1024u,
-              Deadline overall=Deadline::max(),bool* timedOut=nullptr) {
-    char buffer[8192];
-    const auto deadline = std::min(overall,Clock::now() + std::chrono::seconds(30));
-    std::size_t total = 0;
-    while (Ready(deadline)) {
-        DWORD count = 0;
-        if (!InternetReadFile(request, buffer, sizeof(buffer), &count)) {
-            const auto error=GetLastError();
-            if(timedOut)*timedOut=Clock::now()>=deadline||error==ERROR_INTERNET_TIMEOUT;
-            return false;
+              Deadline overall=Deadline::max(),bool* timedOut=nullptr,
+              const std::function<bool()>& cancelled={}) {
+    const auto deadline=std::min(overall,Clock::now()+std::chrono::seconds(30));
+    const auto ready=[&]{return Ready(deadline)&&!(cancelled&&cancelled());};
+    DWORD error=0;
+    const bool complete=ReadBodyChunks(ready,[&](char* buffer,std::size_t capacity,std::size_t& count){
+        DWORD bytes=0;
+        if(!InternetReadFile(request,buffer,static_cast<DWORD>(capacity),&bytes)){
+            error=GetLastError();return false;
         }
-        if (!Ready(deadline)) {if(timedOut)*timedOut=Clock::now()>=deadline;return false;}
-        if (!count) return true;
-        if (count > maxBody - total) return false;
-        total += count;
-        append(buffer, count);
-    }
-    if(timedOut)*timedOut=Clock::now()>=deadline;
-    return false;
+        count=bytes;return true;
+    },[&](const char* data,std::size_t count){append(data,static_cast<DWORD>(count));},maxBody);
+    if(!complete&&timedOut)*timedOut=Clock::now()>=deadline||error==ERROR_INTERNET_TIMEOUT;
+    return complete;
 }
+#endif
 }

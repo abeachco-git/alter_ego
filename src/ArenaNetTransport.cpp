@@ -9,6 +9,8 @@
 #include <cstring>
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
+#include <utility>
 
 namespace AlterEgo::ArenaNet {
 using Clock=std::chrono::steady_clock;
@@ -63,19 +65,30 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
     if(!request.value||!HttpSafety::Ready(deadline))return local(stopped()?D::Cancelled:D::SetupFailure);
     std::string headers=extraHeaders;
     if(!key.empty())headers+="Authorization: Bearer "+key+"\r\n";
-    if(stopped()||!allowed()){if(!headers.empty())SecureZeroMemory(&headers[0],headers.size());return local(stopped()?D::Cancelled:D::Deferred);}
-    ApiActivity::Attempt activity(ApiActivity::ApiEndpoint(path));
-    Skinventory::HttpResponse attemptedFailure{0,{},true,D::Attempted};
+    Skinventory::HttpResponse result;
+    std::optional<ApiActivity::Attempt> activity;
+    if(!result.TryTransportEntry([&]{return !stopped()&&allowed()&&HttpSafety::Ready(deadline);},
+        [&]{activity.emplace(ApiActivity::ApiEndpoint(path));})){
+        if(!headers.empty())SecureZeroMemory(&headers[0],headers.size());
+        if(stopped())return result.CancelledResult();
+        if(!allowed())return local(D::Deferred);
+        auto failure=local(D::SetupFailure);failure.timedOut=Clock::now()>=deadline;return failure;
+    }
+    const auto cancel=[&]{activity->Cancel();return result.CancelledResult();};
     const BOOL sent=HttpSendRequestA(request.value,headers.empty()?nullptr:headers.c_str(),
         static_cast<DWORD>(headers.size()),nullptr,0);
     const auto sendError=sent?0:GetLastError();
     if(!headers.empty())SecureZeroMemory(&headers[0],headers.size());
-    if(!sent||!HttpSafety::Ready(deadline)||stopped()){
-        attemptedFailure.timedOut=!stopped()&&(Clock::now()>=deadline||sendError==ERROR_INTERNET_TIMEOUT);return attemptedFailure;
+    if(!sent){
+        if(stopped())return cancel();
+        result.timedOut=Clock::now()>=deadline||sendError==ERROR_INTERNET_TIMEOUT;return result.Incomplete();
     }
     DWORD code=0,size=sizeof(code);
-    if(!HttpQueryInfoA(request.value,HTTP_QUERY_STATUS_CODE|HTTP_QUERY_FLAG_NUMBER,&code,&size,nullptr))return attemptedFailure;
-    activity.Status(static_cast<int>(code));
+    if(!HttpQueryInfoA(request.value,HTTP_QUERY_STATUS_CODE|HTTP_QUERY_FLAG_NUMBER,&code,&size,nullptr)){
+        if(stopped())return cancel();
+        result.timedOut=Clock::now()>=deadline;return result.Incomplete();
+    }
+    activity->Status(static_cast<int>(code));
     if(code==429){
         char retry[64]{};size=sizeof(retry);unsigned long seconds=5;
         if(HttpQueryInfoA(request.value,HTTP_QUERY_RETRY_AFTER,retry,&size,nullptr)){
@@ -84,10 +97,13 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
         }
         rateLimit=Clock::now()+std::chrono::seconds(seconds);
     }
-    Skinventory::HttpResponse result;result.status_code=static_cast<int>(code);result.MarkTransportEntry();
-    if(!HttpSafety::ReadBody(request.value,[&](const char* data,DWORD count){result.body.append(data,count);},64u*1024u*1024u,deadline,&attemptedFailure.timedOut))return attemptedFailure;
-    if(stopped())return local(D::Cancelled);
-    activity.Complete();
-    return result;
+    result.status_code=static_cast<int>(code);
+    if(stopped())return cancel();
+    if(!HttpSafety::Ready(deadline)){result.timedOut=Clock::now()>=deadline;return result.Incomplete();}
+    const bool complete=HttpSafety::ReadBody(request.value,[&](const char* data,DWORD count){result.body.append(data,count);},
+        64u*1024u*1024u,deadline,&result.timedOut,cancelled);
+    if(complete)activity->Complete();
+    if(stopped())return cancel();
+    return complete?std::move(result):result.Incomplete();
 }
 }

@@ -24,11 +24,13 @@ inline bool ArtworkUrl(std::string_view url) {
     return (origin==Origin::Wiki && url.substr(0,std::string_view("https://wiki.guildwars2.com/images/").size())=="https://wiki.guildwars2.com/images/") ||
            origin==Origin::Render;
 }
-inline bool SafeRedirect(std::string_view from,std::string_view to) {
+inline bool SafeRedirect(std::string_view from,std::string_view to,bool customHeaders=false) {
     const auto origin=Classify(from);
     if(origin==Origin::Unknown||origin!=Classify(to))return false;
     // Artwork must stay within the artwork path policy.
     if(ArtworkUrl(from)&&!ArtworkUrl(to))return false;
+    // A same-origin alias is not permission to forward custom headers.
+    if(customHeaders&&from.substr(0,from.find('/',8))!=to.substr(0,to.find('/',8)))return false;
     return true;
 }
 inline constexpr std::size_t ArtworkBytes=32u*1024u*1024u;
@@ -103,6 +105,27 @@ inline bool ImageContainer(std::string_view s){
         p+=len;
     }
     return false;
+}
+// Only an admitted, non-cancelled HTTP response reaches artwork qualification.
+// Publication errors are local; the caller retains the successful HTTP evidence.
+template<class Stop,class Replace,class Remove>
+bool PublishArtwork(int status,std::string_view bytes,const std::string& path,
+                    bool* remoteFailure,Stop stop,Replace replace,Remove remove){
+    if(remoteFailure)*remoteFailure=false;
+    if(stop())return false;
+    if(status<200||status>=300||!ImageContainer(bytes)){
+        if(remoteFailure)*remoteFailure=true;
+        return false;
+    }
+    const auto temporary=path+".part";
+    std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
+    if(!file.is_open())return false;
+    file.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+    file.close();
+    if(!file.good()||stop()||!replace(temporary,path)){
+        remove(temporary);return false;
+    }
+    return true;
 }
 inline constexpr size_t FontBytes=32u*1024u*1024u;
 // Bounded single-face sfnt directory (TrueType or OpenType/CFF).

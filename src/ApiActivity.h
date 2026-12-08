@@ -124,9 +124,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         auto& t=session_.endpoints[static_cast<size_t>(e)];
         if(t.active)--t.active;
+        // Rate-limit evidence is independent of terminal cancellation.
+        if(status==429)++t.limited;
         if(cancelled){++t.cancelled;return;}
         if(complete&&status>=200&&status<300)++t.success;else ++t.failed;
-        if(status==429)++t.limited;
     }
     void Shared(bool coalesced){
         std::lock_guard<std::mutex> lock(mutex_);
@@ -164,15 +165,18 @@ inline Recorder& Session(){static Recorder r;return r;}
 // Create immediately before the actual WinINet request call, not before
 // admission, handle setup or a local cache lookup.
 class Attempt {
-    Endpoint endpoint_;bool enabled_;int status_=0;bool complete_=false;
+    Endpoint endpoint_;bool enabled_;int status_=0;bool complete_=false,cancelled_=false;
 public:
     explicit Attempt(Endpoint endpoint,bool enabled=true):endpoint_(endpoint),enabled_(enabled){
         if(enabled_)Session().Start(endpoint_);
     }
-    ~Attempt(){if(enabled_)Session().Finish(endpoint_,status_,complete_,!complete_&&Background::Workers().Stopping());}
+    ~Attempt(){if(enabled_)Session().Finish(endpoint_,status_,complete_,!complete_&&cancelled_);}
     Attempt(const Attempt&)=delete;
     Attempt& operator=(const Attempt&)=delete;
     void Status(int s){status_=s;}
     void Complete(){complete_=true;}
+    // The owning transport explicitly observes cancellation; later global
+    // shutdown must not rewrite an already observed failure.
+    void Cancel(){cancelled_=true;}
 };
 }

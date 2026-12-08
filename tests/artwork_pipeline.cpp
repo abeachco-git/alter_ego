@@ -1,4 +1,5 @@
 #include "../src/ArtworkIndex.h"
+#include "../src/ExternalResourceSafety.h"
 #include "../src/ArtworkRequest.h"
 #include "../src/ArtworkScheduling.h"
 #include "../src/BackgroundWorkers.h"
@@ -34,6 +35,31 @@ int case_artwork_pipeline(int,char**){
     const unsigned char png[]={
         137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,0,0,0,0,
         0,0,0,1,73,68,65,84,0,0,0,0,0,0,0,0,0,73,69,78,68,0,0,0,0};
+    {
+        namespace R=AlterEgo::ExternalResource;
+        const std::string body(reinterpret_cast<const char*>(png),sizeof(png));
+        const auto path=(scratch.dir/"published.png").u8string();
+        const auto remove=[](const std::string& p){std::error_code ec;fs::remove(p,ec);};
+        const auto keep=[](const std::string&,const std::string&){return false;};
+        const auto running=[]{return false;};
+        bool remoteFailure=false;
+        {std::ofstream previous(path,std::ios::binary);previous<<"previous";}
+        assert(!R::PublishArtwork(200,"bad image",path,&remoteFailure,running,keep,remove)&&remoteFailure);
+        assert(!R::PublishArtwork(503,body,path,&remoteFailure,running,keep,remove)&&remoteFailure);
+        assert(!R::PublishArtwork(200,body,path,&remoteFailure,running,keep,remove)&&!remoteFailure);
+        assert(!fs::exists(path+".part"));
+        std::string retained;
+        assert(R::ReadBoundedFile(path,retained,100)&&retained=="previous");
+        const auto missing=(scratch.dir/"missing"/"image.png").u8string();
+        assert(!R::PublishArtwork(200,body,missing,&remoteFailure,running,keep,remove)&&!remoteFailure);
+        int checks=0;
+        assert(!R::PublishArtwork(200,body,path,&remoteFailure,[&]{return ++checks==2;},keep,remove)&&!remoteFailure);
+        assert(!fs::exists(path+".part")&&R::ReadBoundedFile(path,retained,100)&&retained=="previous");
+        const auto destination=(scratch.dir/"new.png").u8string();
+        assert(R::PublishArtwork(200,body,destination,&remoteFailure,running,
+            [](const std::string& from,const std::string& to){std::error_code ec;fs::rename(from,to,ec);return !ec;},remove));
+        assert(!remoteFailure&&R::LocalAssetValid(destination)&&!fs::exists(destination+".part"));
+    }
     const auto write=[&](const std::string& key){
         std::ofstream f(cache/"textures"/(key+".png"),std::ios::binary);
         f.write(reinterpret_cast<const char*>(png),sizeof(png));assert(f.good());

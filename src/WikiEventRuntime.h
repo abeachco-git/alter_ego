@@ -12,9 +12,9 @@ inline EventProjection Fetch(bool& attempted,bool manual) {
         if(cancelled())throw Background::Cancelled{};
         if(!budget.Request(std::char_traits<char>::length(url)))throw std::runtime_error("Wiki event request budget");
         auto response=Skinventory::HttpClient::GetWikiEx(url,cancelled);
-        response.AccumulateAttempt(attempted);
+        response.AccumulateCompletedAttempt(attempted);
         Background::Checkpoint();
-        if(cancelled())throw Background::Cancelled{};
+        if(cancelled()||response.disposition==Skinventory::HttpDisposition::Cancelled)throw Background::Cancelled{};
         if(response.status_code!=200)throw std::runtime_error("Wiki HTTP "+std::to_string(response.status_code));
         if(!budget.Response(response.body.size()))throw std::runtime_error("Wiki event response budget");
         auto result=InterpretResponse(response.body,wrapped);

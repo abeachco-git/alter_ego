@@ -820,7 +820,7 @@ namespace Skinventory {
         std::string searchUrl = "https://wiki.guildwars2.com/api.php?action=query&list=search"
                                 "&srsearch=" + UrlEncode(query) +
                                 "&srnamespace=0&srlimit=1&format=json";
-        auto response=HttpClient::GetEx(searchUrl);response.AccumulateAttempt(attempted);
+        auto response=HttpClient::GetEx(searchUrl);response.AccumulateCompletedAttempt(attempted);
         if(response.status_code<200||response.status_code>=300)return "";
         const auto& searchResp=response.body;
         if (searchResp.empty()) return "";
@@ -860,7 +860,7 @@ namespace Skinventory {
         std::string url = "https://wiki.guildwars2.com/api.php?action=parse"
                           "&page=" + UrlEncode(pageTitle) +
                           "&prop=wikitext&format=json";
-        auto response=HttpClient::GetEx(url);response.AccumulateAttempt(attempted);
+        auto response=HttpClient::GetEx(url);response.AccumulateCompletedAttempt(attempted);
         if(response.status_code<200||response.status_code>=300)return {};
         const auto& resp=response.body;
         if (resp.empty()) return {};
@@ -1174,7 +1174,7 @@ namespace Skinventory {
         if(!data.set_name.empty()){
             if(s_stopWorker)return;
             auto response=HttpClient::GetEx("https://wiki.guildwars2.com/api.php?action=parse&page="+UrlEncode(data.set_name)+"&prop=wikitext&format=json");
-            response.AccumulateAttempt(attempted);
+            response.AccumulateCompletedAttempt(attempted);
             if(response.status_code!=200)return;
             auto parsed=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
             auto body=parsed.at("parse").at("wikitext").at("*").get<std::string>();
