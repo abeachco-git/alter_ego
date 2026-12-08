@@ -12,6 +12,19 @@ The switch is gated to the inspected structural layout, matching signatures,
 complete switch and request function fingerprints, valid context/gameplay and
 fresh roster. The November 17 and November 24, 2026 executables match these
 checks despite different PE timestamps; timestamps alone are not a gate.
+The December 7 executable (owner-supplied December 8) has a separate
+inspected switch layout in `GameMemoryCore.h`. Offline comparison with the
+November executable confirmed one roster pattern, five agreeing thread
+patterns, two agreeing switch call sites, the relocated singleton getter,
+a unique corresponding context table with matching switch/view slots,
+and unchanged normalized instruction sequences across all three complete
+switch/request bodies (83, 262 and 230 bytes). Exact fingerprints are
+retained separately for each build. Old binary SHA-256
+`67ebca2776db344d0ca3ea30f94f2c2f8ad3d202a9a52b1a24b56183bc12221e`;
+new binary SHA-256
+`ce326023a42c172009cb4dc824593f2a80a435f5a1e9dd39f777ab67d5446815`.
+This is offline evidence only; Windows build and live roster/location and
+explicit switch verification for the new executable remain required.
 Unrecognized layouts or changed function bodies fail closed. A request remains pending until the
 target identity is observed or a 60-second gameplay timeout expires. No
 automatic retry, game patch or thread injection. Memory metadata is validated

@@ -131,13 +131,13 @@ inline bool Resolve(State& s) {
         for (auto hit:t) agree=agree && Rip(code,bytes,hit,7,11)==candidate;
         if (agree) s.threadSlot=candidate;
     }
-    // November 17 and November 24 executables have identical relevant
-    // layout and function bodies. Do not gate on the PE timestamp.
-    // Require the inspected layout, exact call-site agreement and getter.
+    // November 17/24 and December 7 builds have separately qualified
+    // layouts. Require exact call-site agreement and the matching getter.
     // ReadGameplay additionally verifies complete switch/request bodies.
-    if (s.imageSize==0x2c52000u && w.size()==2) {
+    const auto* layout=FindSwitchLayout(s.imageSize);
+    if (layout && w.size()==2) {
         Address getter=Rip(code,bytes,w[0],1,5);
-        bool agree=getter==s.base+0x94aec0 && InImage(s,getter,8);
+        bool agree=getter==s.base+layout->getter && InImage(s,getter,8);
         for (auto hit:w)
             agree=agree && Rip(code,bytes,hit,1,5)==getter &&
                 hit+24<=bytes.size() && bytes[hit+23]==0x60;
@@ -145,7 +145,7 @@ inline bool Resolve(State& s) {
         if (agree && ReadBytes(getter,g.data(),g.size()) &&
             g[0]==0x48 && g[1]==0x8b && g[2]==0x05 && g[7]==0xc3) {
             Address slot=getter+7+static_cast<int64_t>(Field<int32_t>(g.data(),3));
-            if (slot==s.base+0x26888b8 && InImage(s,slot,sizeof(Address)))
+            if (slot==s.base+layout->contextSlot && InImage(s,slot,sizeof(Address)))
                 s.swapContextSlot=slot;
         }
     }
@@ -243,20 +243,21 @@ template<std::size_t N> inline bool CheckFunction(const State& s, Address p, uin
 }
 inline bool ReadGameplay(State& s, Address& ctx, Address& vt, Address& entry) {
     s.viewState=0;
-    if (!s.swapContextSlot) {
+    const auto* layout=FindSwitchLayout(s.imageSize);
+    if (!layout || !s.swapContextSlot || s.swapContextSlot!=s.base+layout->contextSlot) {
         s.preflight="Character loading unavailable for this game build.";return false;
     }
     ctx=vt=entry=0; Address view=0;
     constexpr unsigned char viewCode[]={0x8b,0x41,0x6c,0xc3};
     std::array<unsigned char,sizeof(viewCode)> vBytes{};
     if (!Read(s.swapContextSlot,ctx) || !ctx || ctx>UINTPTR_MAX-0x70 ||
-        !Read(ctx,vt) || vt!=s.base+0x1b7fb18 ||
+        !Read(ctx,vt) || vt!=s.base+layout->vtable ||
         !InImage(s,vt,0x118) || !Read(vt+0x60,entry) ||
-        entry!=s.base+0x94b840 || !Read(vt+0x110,view) ||
-        view!=s.base+0x4e6470 ||
-        !CheckFunction<83>(s,entry,0xfb40a39a2ae09c8aull) ||
-        !CheckFunction<262>(s,s.base+0x23c610,0x4ce0a0db41fead16ull) ||
-        !CheckFunction<230>(s,s.base+0x23d800,0x76f23b7dcc88f95dull) ||
+        entry!=s.base+layout->entry || !Read(vt+0x110,view) ||
+        view!=s.base+layout->view ||
+        !CheckFunction<83>(s,entry,layout->entryFingerprint) ||
+        !CheckFunction<262>(s,s.base+layout->requestA,layout->requestAFingerprint) ||
+        !CheckFunction<230>(s,s.base+layout->requestB,layout->requestBFingerprint) ||
         !ReadBytes(view,vBytes.data(),vBytes.size()) ||
         std::memcmp(vBytes.data(),viewCode,sizeof(viewCode))!=0 ||
         !Read(ctx+0x6c,s.viewState)) {

@@ -146,6 +146,18 @@ int case_character_request(int,char**) {
     assert(CodeFingerprint(code,sizeof(code))==0xa430d84680aabd0bull);
     assert(CodeFingerprint(code,sizeof(code))!=CodeFingerprint(changed,sizeof(changed)));
     assert(CodeFingerprint(code,sizeof(code))!=CodeFingerprint(code,sizeof(code)-1));
+    static_assert(FindSwitchLayout(0x2c52000u) != nullptr);
+    static_assert(FindSwitchLayout(0x2c69000u) != nullptr);
+    static_assert(FindSwitchLayout(0x2c69001u) == nullptr);
+    static_assert(FindSwitchLayout(0u) == nullptr);
+    const auto* november=FindSwitchLayout(0x2c52000u);
+    const auto* december=FindSwitchLayout(0x2c69000u);
+    assert(november->entryFingerprint==0xfb40a39a2ae09c8aull);
+    assert(december->entryFingerprint==0x27a3fbbbdcf009baull);
+    assert(november->contextSlot!=december->contextSlot);
+    assert(november->vtable!=december->vtable);
+    assert(december->requestAFingerprint==0x9b47535c885ddce4ull);
+    assert(december->requestBFingerprint==0x81c4b016a2815400ull);
     assert(PlausibleCharacter(1,1,0,0));
     assert(PlausibleCharacter(80,9,4,1));
     assert(!PlausibleCharacter(0,1,0,0));
