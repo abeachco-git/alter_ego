@@ -588,7 +588,8 @@ void Coordinator::FetchActiveSpecialEvent() {
     namespace W=AlterEgo::WikiFreshness;
     const auto now=static_cast<int64_t>(std::time(nullptr));
     if(now<activeEventNextCheck_.load()||activeEventFetching_.exchange(true))return;
-    activeEventNextCheck_=now+W::SpecialRetry;
+    // The busy flag is the local admission gate; only actual retrieval
+    // evidence may establish a durable or hour-long retry cooldown.
     AlterEgo::Background::Workers().Launch([this]() {
         const auto now=static_cast<int64_t>(std::time(nullptr));
         W::Stamp stamp;
@@ -600,21 +601,31 @@ void Coordinator::FetchActiveSpecialEvent() {
             stamp=snapshot.stamp;wikitext=std::move(snapshot.body);
         }catch(...){stamp={};wikitext.clear();}
         if(AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)&&W::Due(stamp,now,W::SpecialInterval,W::SpecialRetry)){
-            stamp.attempt=now;
-            try{WC::WithDb(root,[&](auto& db){WC::MarkSpecialEventAttempt(db,stamp.attempt);});}catch(...){}
+            const auto cancelled=[]{
+                return AlterEgo::Background::Workers().Stopping()||
+                    !AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);
+            };
             try{
-                auto response=Skinventory::HttpClient::GetEx(
-                    "https://wiki.guildwars2.com/api.php?action=parse&page=Special_event&prop=wikitext&format=json");
-                if(response.status_code!=200)throw std::runtime_error("Wiki special event HTTP failure");
+                const auto response=Skinventory::HttpClient::GetWikiEx(
+                    "https://wiki.guildwars2.com/api.php?action=parse&page=Special_event&prop=wikitext&format=json",cancelled);
+                AlterEgo::Background::Checkpoint();
+                if(cancelled()||response.Neutral())throw AlterEgo::Background::Cancelled{};
+                if(W::ObserveAttempt(stamp,response,now)){
+                    WC::WithDb(root,[&](auto& db){WC::MarkSpecialEventAttempt(db,stamp.attempt);});
+                }
+                if(!response.CompletedTransportAttempt()||response.status_code!=200)throw std::runtime_error("Wiki special event HTTP failure");
                 auto j=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
                 const auto& parsed=j.at("parse");
                 auto body=parsed.at("wikitext").at("*").get<std::string>();
                 if(parsed.at("title").get<std::string>()!="Special event"||!W::ValidSpecialBody(body))
                     throw std::runtime_error("Invalid Wiki special event page");
                 AlterEgo::Background::Checkpoint();
-                wikitext=std::move(body);stamp.success=static_cast<int64_t>(std::time(nullptr));
-                try{WC::WithDb(root,[&](auto& db){WC::StoreSpecialEventVerified(db,{stamp,wikitext});});}catch(...){}
-            }catch(const AlterEgo::Background::Cancelled&){throw;}
+                auto qualified=stamp;qualified.success=static_cast<int64_t>(std::time(nullptr));
+                WC::WithDb(root,[&](auto& db){WC::StoreSpecialEventVerified(db,{qualified,body});});
+                wikitext=std::move(body);stamp=qualified;
+            }catch(const AlterEgo::Background::Cancelled&){
+                AlterEgo::Background::Checkpoint(); // policy deferral retains the cached page
+            }
             catch(...){ /* retain last known good, including original success age */ }
         }
         const bool fresh=stamp.success>0&&now-stamp.success<W::SpecialInterval;
@@ -665,7 +676,11 @@ void Coordinator::FetchActiveSpecialEvent() {
             activeDaily_.clear(); // wiki path drives main category only
             activeEventFetching_ = false;
         }
-    }, [this] { activeEventFetching_ = false; });
+    }, [this] {
+        // A rejected launch is a local scheduling outcome, not a Wiki attempt.
+        activeEventNextCheck_=std::max(activeEventNextCheck_.load(),static_cast<int64_t>(std::time(nullptr))+1);
+        activeEventFetching_ = false;
+    });
 }
 
 int64_t Coordinator::AchievementRefreshInterval(){

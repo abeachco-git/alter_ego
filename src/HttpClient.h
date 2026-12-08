@@ -21,6 +21,10 @@ namespace Skinventory {
         HttpDisposition disposition=HttpDisposition::Unspecified;
         bool timedOut=false;
         bool Neutral() const noexcept {return NeutralHttpDisposition(disposition);}
+        // Use only for unsuccessful qualification: neutral admission and
+        // cancellation never establish new failure/cooldown evidence.
+        bool CompletedTransportAttempt() const noexcept {return attempted&&!Neutral();}
+        bool HasFailureEvidence() const noexcept {return CompletedTransportAttempt()||disposition==HttpDisposition::SetupFailure;}
         // Called at transport entry, not queue admission or local setup.
         void MarkTransportEntry() noexcept {attempted=true;disposition=HttpDisposition::Attempted;}
         void AccumulateAttempt(bool& prior) const noexcept {prior=prior||attempted;}

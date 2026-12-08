@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include "HttpClient.h"
 namespace AlterEgo::WikiFreshness {
 inline constexpr int64_t SpecialInterval=6*3600, SpecialRetry=60*60;
 inline constexpr int64_t SkinInterval=30LL*86400, SkinRetry=86400;
@@ -21,6 +22,10 @@ inline bool CurrencyArtworkDue(bool loaded,bool pending,int64_t attempt,int64_t 
         ArtworkRemaining(failedAt,now,true)==0;
 }
 struct Stamp {int64_t success=0,attempt=0;};
+inline bool ObserveAttempt(Stamp& stamp,const Skinventory::HttpResponse& response,int64_t started){
+    if(!response.CompletedTransportAttempt()||started<=0||started<stamp.attempt)return false;
+    stamp.attempt=started;return true;
+}
 inline bool Due(Stamp s,int64_t now,int64_t interval,int64_t retry) {
     return (!s.success||s.success>now||now-s.success>=interval) &&
            (!s.attempt||s.attempt>now||now-s.attempt>=retry);

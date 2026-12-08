@@ -210,6 +210,24 @@ int case_skin_search(int, char**) {
  assert(ParseCommercePrices(429,"[]",{1},100).empty());
  assert(ParseCommercePrices(404,R"({"text":"Not found"})",{1},100).empty());
  assert(!ParseCommercePrices(404,R"({"text":"all ids provided are invalid"})",{1},100).at(1).tradeable);
+ {
+     using D=HttpDisposition;using O=PriceRetrievalOutcome;
+     const HttpResponse deferred{0,{},false,D::Deferred};
+     const HttpResponse cancelledBefore{0,{},false,D::Cancelled};
+     const HttpResponse cancelledAfter{0,{},true,D::Cancelled};
+     const HttpResponse setup{0,{},false,D::SetupFailure};
+     const HttpResponse failed{503,{},true,D::Attempted};
+     const HttpResponse successful{200,"["+record+"]",true,D::Attempted};
+     for(const auto& neutral:{HttpResponse{},deferred,cancelledBefore,cancelledAfter}){
+         assert(ClassifyPriceRetrieval(neutral,false,true)==O::Neutral);
+         assert(!neutral.CompletedTransportAttempt()&&!neutral.HasFailureEvidence());
+     }
+     assert(ClassifyPriceRetrieval(setup,false,true)==O::Failed&&!setup.CompletedTransportAttempt());
+     assert(ClassifyPriceRetrieval(failed,false,true)==O::Failed&&failed.CompletedTransportAttempt());
+     assert(ClassifyPriceRetrieval(successful,false,true)==O::Failed);
+     assert(ClassifyPriceRetrieval(successful,true,false)==O::Failed);
+     assert(ClassifyPriceRetrieval(successful,true,true)==O::Published);
+ }
  assert(EstimateInstantSale(250,3420)==726750);
  assert(EstimateInstantSale(1,1)==0);
   {

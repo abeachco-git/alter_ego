@@ -701,11 +701,25 @@ int case_database_core(int, char**) {
         R::ResetMetadata();
         assert(W::Project(db,W::Kind::Metadata).at("42").at("vendor")=="New");
         assert(W::ReadSpecialEvent(db,now).stamp.success==0);
-        W::MarkSpecialEventAttempt(db,now);
+        // Production attempt evidence gate: a local rejection or cancellation
+        // cannot stamp a new special-event retry, including after entry.
+        auto specialStamp=W::ReadSpecialEvent(db,now).stamp;
+        using Disposition=Skinventory::HttpDisposition;
+        const auto observeSpecial=[&](const Skinventory::HttpResponse& reply,int64_t started){
+            if(F::ObserveAttempt(specialStamp,reply,started))W::MarkSpecialEventAttempt(db,specialStamp.attempt);
+        };
+        observeSpecial(rejected,now);
+        observeSpecial({0,{},false,Disposition::Deferred},now);
+        observeSpecial({0,{},true,Disposition::Cancelled},now);
+        assert(W::ReadSpecialEvent(db,now).stamp.attempt==0);
+        observeSpecial(entered,now);
         assert(W::ReadSpecialEvent(db,now).stamp.attempt==now);
         const std::string body="== Active events ==\nTest";
         W::StoreSpecialEventVerified(db,{{now+1,now},body});
-        W::MarkSpecialEventAttempt(db,now+F::SpecialInterval);
+        specialStamp=W::ReadSpecialEvent(db,now+1).stamp;
+        observeSpecial(entered,now+F::SpecialInterval);
+        observeSpecial(rejected,now+F::SpecialInterval+1);
+        observeSpecial({0,{},true,Disposition::Cancelled},now+F::SpecialInterval+2);
         auto special=W::ReadSpecialEvent(db,now+F::SpecialInterval);
         assert(special.body==body&&special.stamp.success==now+1&&special.stamp.attempt==now+F::SpecialInterval);
         failed=false;

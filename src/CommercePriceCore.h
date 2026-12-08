@@ -1,5 +1,6 @@
 #pragma once
 #include "SkinSearchCore.h"
+#include "HttpClient.h"
 #include "UntrustedInput.h"
 #include <limits>
 #include <stdexcept>
@@ -52,6 +53,14 @@ inline std::unordered_map<uint32_t,PriceInfo> ParseCommercePrices(int status,con
         if(status!=200)for(auto id:ids)if(!out.count(id)){PriceInfo p;p.item_id=id;p.fetched_at_unix=stamp;out.emplace(id,p);}
         return out;
     }catch(...){return {};}
+}
+// A missing result is not by itself a failed retrieval. Publication and
+// network entry are independent; a local setup failure has no HTTP cooldown.
+enum class PriceRetrievalOutcome { Neutral, Published, Failed };
+inline PriceRetrievalOutcome ClassifyPriceRetrieval(const HttpResponse& response,bool qualified,bool saved){
+    if(response.Neutral())return PriceRetrievalOutcome::Neutral;
+    if(qualified&&saved)return PriceRetrievalOutcome::Published;
+    return response.HasFailureEvidence()||qualified?PriceRetrievalOutcome::Failed:PriceRetrievalOutcome::Neutral;
 }
 // A verified skin quote is complete only after every mapped item is observed.
 // SelectSkinPrice uses an engaged zero-stamp sentinel for no mapping, and

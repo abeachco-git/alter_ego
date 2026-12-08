@@ -37,15 +37,16 @@ namespace Skinventory {
     std::unordered_map<uint32_t,PriceInfo> itemPrices;
     AlterEgo::Market::Store market;
     std::string priceStatus;
-    unsigned priceTotal=0,priceDone=0,priceFailed=0;
-    std::unordered_map<uint32_t,PriceInfo> FetchItemBatch(const std::vector<uint32_t>& ids,bool& attempted){
+    unsigned priceTotal=0,priceDone=0,priceFailed=0,priceQualified=0;
+    bool retainedPriceFailure=false;
+    std::unordered_map<uint32_t,PriceInfo> FetchItemBatch(const std::vector<uint32_t>& ids,HttpResponse& response){
         if(ids.empty())return {};
         std::string query;
         for(auto id:ids){if(!query.empty())query+=",";query+=std::to_string(id);}
         const auto stamp=NowUnix();
-        const auto response=HttpClient::GetEx("https://api.guildwars2.com/v2/commerce/prices?ids="+query);
-        attempted=response.attempted;
+        response=HttpClient::GetEx("https://api.guildwars2.com/v2/commerce/prices?ids="+query);
         AlterEgo::Background::Checkpoint();
+        if(response.Neutral())return {};
         return ParseCommercePrices(response.status_code,response.body,ids,stamp);
     }
     }
@@ -104,16 +105,24 @@ namespace Skinventory {
         if(claim->ids.empty())return;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            if(s_fetching++==0){priceTotal=priceDone=priceFailed=0;}
+            if(s_fetching++==0){priceTotal=priceDone=priceFailed=priceQualified=0;}
             priceTotal+=static_cast<unsigned>(claim->ids.size());
             priceStatus="Fetching prices "+std::to_string(priceDone)+"/"+std::to_string(priceTotal);
         }
         auto finish=[](bool failed){
             std::lock_guard<std::mutex> lock(s_mutex);
             if(failed)++priceFailed;
-            if(--s_fetching==0)priceStatus=priceFailed?"Some prices could not be retrieved; previous prices retained.":"";
+            if(--s_fetching==0){
+                if(priceFailed)retainedPriceFailure=true;
+                else if(priceQualified==priceTotal)retainedPriceFailure=false;
+                priceStatus=retainedPriceFailure?"Some prices could not be retrieved; previous prices retained.":"";
+            }
         };
-        Background::Workers().Launch([claim,manual,finish]{
+        // The callback also runs on launch rejection; only a started,
+        // non-cancelled job can report an unexpected worker failure.
+        auto started=std::make_shared<std::atomic<bool>>(false);
+        Background::Workers().Launch([claim,manual,finish,started]{
+            *started=true;
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
             for(size_t i=0;i<claim->ids.size();i+=RefreshEngine::PublicBulkIdLimit){
                 Background::Checkpoint();
@@ -124,35 +133,42 @@ namespace Skinventory {
                 {std::lock_guard<std::mutex> lock(s_mutex);
                     needed=SelectPriceRequests(batch,itemPrices,manual,NowUnix(),PriceTTL);
                 }
-                bool attempted=false;auto rows=FetchItemBatch(needed,attempted);
+                HttpResponse response;auto rows=FetchItemBatch(needed,response);
                 Background::Checkpoint();
-                if(!attempted&&!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::TradingPrices))break;
-                const bool saved=market.Write(rows);
+                const bool saved=rows.empty()||market.Write(rows);
+                std::vector<uint32_t> published,failed,neutral;
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
-                    // IDs satisfied by the cache during the ownership race are
-                    // successful skips, not failed HTTP requests.
                     for(auto id:needed){
                         auto it=rows.find(id);
-                        if(saved&&it!=rows.end()){
+                        const auto outcome=ClassifyPriceRetrieval(response,it!=rows.end(),saved);
+                        if(outcome==PriceRetrievalOutcome::Published){
                             auto prev=itemPrices.find(id);
                             if(prev==itemPrices.end()||prev->second.fetched_at_unix<=it->second.fetched_at_unix)itemPrices[id]=it->second;
-                        }else{if(attempted)claim->attempted.insert(id);++priceFailed;}
+                            published.push_back(id);
+                        }else if(outcome==PriceRetrievalOutcome::Failed){
+                            failed.push_back(id);++priceFailed;
+                        }else neutral.push_back(id);
                     }
-                    if(saved&&!rows.empty())++s_price_generation;
+                    if(!published.empty())++s_price_generation;
+                    priceQualified+=static_cast<unsigned>(batch.size()-needed.size()+published.size());
                     priceDone+=static_cast<unsigned>(batch.size());
                     priceStatus="Fetching prices "+std::to_string(priceDone)+"/"+std::to_string(priceTotal);
                 }
-                // Clear any old cooldown on cache-satisfied IDs, even when
-                // a different ID in this batch never reached the transport.
+                // Clear prior cooldown only for verified or cache-satisfied
+                // observations. Local exits preserve prior unresolved failures.
                 for(auto id:batch)
                     if(std::find(needed.begin(),needed.end(),id)==needed.end())
                         claim->ReleaseIds(&id,&id+1,true);
-                claim->ReleaseIds(needed.begin(),needed.end(),attempted);
+                if(response.CompletedTransportAttempt())claim->MarkAttempted(failed.begin(),failed.end());
+                claim->ReleaseIds(published.begin(),published.end(),true);
+                claim->ReleaseIds(failed.begin(),failed.end());
+                claim->ReleaseIds(neutral.begin(),neutral.end());
+                if(!neutral.empty())break;
                 Background::Checkpoint(); // Central transport owns request pacing.
             }
             finish(false);
-        },[finish]{finish(true);});
+        },[finish,started]{finish(started->load()&&!Background::Workers().Stopping());});
     }
 
     std::optional<PriceInfo> Commerce::GetPrice(uint32_t skin_id,bool) {
