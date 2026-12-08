@@ -306,19 +306,27 @@ namespace AlterEgo {
     std::optional<DecodedBuildLink> ProjectDerivedBuildLink(const Build& b,
         TraitChoice traitChoice,Palette palette,LegendChoice legendChoice,
         const std::optional<InactiveLegendPalettes>& inactive=std::nullopt,
-        const std::optional<InactiveLegendContext>& inactiveContext=std::nullopt) {
+        const std::optional<InactiveLegendContext>& inactiveContext=std::nullopt,
+        std::string* failure=nullptr) {
+        if(failure)failure->clear();
+        auto fail=[&](const std::string& why)->std::optional<DecodedBuildLink>{
+            if(failure)*failure=why;
+            return std::nullopt;
+        };
         DecodedBuildLink link{};
         static constexpr const char* professions[]={"Guardian","Warrior","Engineer",
             "Ranger","Thief","Elementalist","Mesmer","Necromancer","Revenant"};
         for(std::size_t i=0;i<9;++i)if(b.profession==professions[i])link.profession=static_cast<uint8_t>(i+1);
-        if(!link.profession||b.weapons.size()>255)return std::nullopt;
+        if(!link.profession)return fail("Unknown build profession.");
+        if(b.weapons.size()>255)return fail("Too many weapon identifiers for a build link.");
         for(int i=0;i<3;++i){
             const auto& spec=b.specializations[i];
-            if(spec.spec_id>255)return std::nullopt;
+            if(spec.spec_id>255)return fail("Specialization ID "+std::to_string(spec.spec_id)+" exceeds the native link limit.");
             link.specs[i].spec_id=static_cast<uint8_t>(spec.spec_id);
             for(int t=0;t<3;++t){
                 const auto choice=traitChoice(spec.spec_id,t,spec.traits[t]);
-                if(!choice||*choice<0||*choice>3)return std::nullopt;
+                if(!choice||*choice<0||*choice>3)return fail("Trait ID "+std::to_string(spec.traits[t])+
+                    " cannot be resolved in specialization "+std::to_string(spec.spec_id)+", tier "+std::to_string(t+1)+".");
                 link.specs[i].traits[t]=static_cast<uint8_t>(*choice);
             }
         }
@@ -326,13 +334,13 @@ namespace AlterEgo {
         if(link.profession==PROF_RANGER){
             for(int i=0;i<4;++i){
                 const auto id=i<2?b.pets.terrestrial[i]:b.pets.aquatic[i-2];
-                if(id>255)return std::nullopt;
+                if(id>255)return fail("Pet ID "+std::to_string(id)+" exceeds the native link limit.");
                 link.pets[i]=static_cast<uint8_t>(id);
             }
         }else if(link.profession==PROF_REVENANT){
             for(int i=0;i<4;++i){
                 const auto id=legendChoice(i);
-                if(!id||*id>255)return std::nullopt;
+                if(!id||*id>255)return fail("Legend slot "+std::to_string(i+1)+" cannot be resolved.");
                 link.legends[i]=static_cast<uint8_t>(*id);
             }
             // Do not re-label an old inactive utility order as belonging
@@ -341,33 +349,41 @@ namespace AlterEgo {
             if(inactive)for(size_t env=0;env<2;++env)
                 if(HasInactivePaletteGroup(*inactive,env)&&
                    InactivePaletteContextVerdict(inactiveContext,env,WireLegendPaletteContext(link,env))!=InactiveContextVerdict::Matches)
-                    return std::nullopt;
+                    return fail("Recorded inactive Revenant palette context does not match.");
             ApplyInactiveLegendPalettes(link,inactive);
         }
         auto bar=[&](const auto& source,uint16_t (&target)[5],int env){
             const uint32_t ids[]={source.heal,source.utilities[0],source.utilities[1],
                 source.utilities[2],source.elite};
             for(int i=0;i<5;++i){
+                auto missingPalette=[&]{
+                    if(failure)*failure=std::string(env?"Aquatic":"Terrestrial")+" skill slot "+std::to_string(i+1)+
+                        " (ID "+std::to_string(ids[i])+") has no representable chat-link palette.";
+                    return false;
+                };
                 if constexpr(std::is_invocable_v<Palette,uint32_t,int,int,const DecodedBuildLink&>){
                     const auto value=palette(ids[i],env,i,link);
-                    if(!value||*value>65535||(ids[i]&&!*value))return false;
+                    if(!value||*value>65535||(ids[i]&&!*value))return missingPalette();
                     target[i]=static_cast<uint16_t>(*value);
                 }else{
                     if(!ids[i])continue;
                     const auto value=palette(ids[i]);
-                    if(!value||value>65535)return false;
+                    if(!value||value>65535)return missingPalette();
                     target[i]=static_cast<uint16_t>(value);
                 }
             }
             if(link.profession==PROF_REVENANT&&
                 std::any_of(target,target+5,[](uint16_t value){return value!=0;})&&
-                !KnownLegendPaletteContext(WireLegendPaletteContext(link,env)))return false;
+                !KnownLegendPaletteContext(WireLegendPaletteContext(link,env))){
+                if(failure)*failure=std::string(env?"Aquatic":"Terrestrial")+" Revenant legend context is unresolved.";
+                return false;
+            }
             return true;
         };
         if(!bar(b.terrestrial_skills,link.terrestrial_skills,0)||
            !bar(b.aquatic_skills,link.aquatic_skills,1))return std::nullopt;
         for(auto w:b.weapons){
-            if(w>65535)return std::nullopt;
+            if(w>65535)return fail("Weapon ID "+std::to_string(w)+" exceeds the native link limit.");
             link.weapons.push_back(static_cast<uint16_t>(w));
         }
         return link;

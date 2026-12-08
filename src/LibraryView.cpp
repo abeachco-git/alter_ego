@@ -240,22 +240,31 @@ void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch, const AlterEgo::Buil
 
 bool DecodeBuildLink(const std::string& link, const std::string& name, AlterEgo::GameMode mode, AlterEgo::SavedBuild& out);
 
-std::string EncodeBuildTabChatLink(const AlterEgo::BuildTemplate& bt) {
+static std::string EncodeBuildTabChatLinkChecked(const AlterEgo::BuildTemplate& bt,std::string* failure) {
+    if(failure)failure->clear();
     if(bt.profession=="Ranger"||bt.profession=="Revenant"){
         const bool legend=bt.profession=="Revenant";
         const auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(LiveCompanionPayload(bt,legend),legend?255u:UINT32_MAX);
-        if(!AlterEgo::SkillEdit::CompanionPairsRepresentable(slots))return {};
+        if(!AlterEgo::SkillEdit::CompanionPairsRepresentable(slots)){
+            if(failure)*failure=legend?"Legend selection is incomplete or unresolved.":"Pet selection is incomplete or unresolved.";
+            return {};
+        }
     }
     const auto catalog=AlterEgo::PublicCatalog::Get();
     auto projected=bt;
     for(int env=0;env<2;++env){
         const auto skills=AlterEgo::GW2API::ProjectLiveSkills(bt,env!=0);
-        for(const auto& slot:skills.slots)
-            if(slot.evidence==AlterEgo::SkillEdit::SlotEvidence::Unresolved)return {};
+        for(size_t i=0;i<skills.slots.size();++i)
+            if(skills.slots[i].evidence==AlterEgo::SkillEdit::SlotEvidence::Unresolved){
+                if(failure)*failure=std::string(env?"Aquatic ":"Terrestrial ")+AlterEgo::SkillEdit::SlotLabel(i)+" selection is unresolved.";
+                return {};
+            }
         AlterEgo::SkillEdit::ApplyRetrievedSkillProjection(env?projected.aquatic_skills:projected.terrestrial_skills,skills);
     }
     const auto link=AlterEgo::ProjectDerivedBuildLink(projected,
-        [](uint32_t,int,int choice)->std::optional<int>{return choice;},
+        [](uint32_t specId,int tier,int traitId){
+            return AlterEgo::GW2API::ResolveBuildTraitChoice(specId,tier,traitId);
+        },
         [&](uint32_t id,int env,int slot,const AlterEgo::DecodedBuildLink& decoded)->std::optional<uint32_t>{
             if(!id)return 0u;
             const auto value=bt.profession=="Revenant"?
@@ -269,8 +278,70 @@ std::string EncodeBuildTabChatLink(const AlterEgo::BuildTemplate& bt) {
             const auto id=AlterEgo::PublicCatalog::LegendCode(catalog->legends,name);
             if(!id)return std::nullopt;
             return id;
-        });
+        },std::nullopt,std::nullopt,failure);
     return link?AlterEgo::ChatLink::EncodeBuild(*link):std::string{};
+}
+
+std::string EncodeBuildTabChatLink(const AlterEgo::BuildTemplate& bt){
+    return EncodeBuildTabChatLinkChecked(bt,nullptr);
+}
+
+// Demand only missing metadata through the established public reference owners.
+// Both live and saved sharing use the same cache-only checked projection.
+template<class Build>
+static bool PrepareBuildLinkMetadata(const Build& build,std::string* failure){
+    std::vector<uint32_t> missing;
+    for(const auto& spec:build.specializations){
+        if(!spec.spec_id||!(spec.traits[0]>0||spec.traits[1]>0||spec.traits[2]>0))continue;
+        const auto info=AlterEgo::GW2API::GetSpecInfo(spec.spec_id);
+        if(!info||info->major_traits.size()<9)missing.push_back(spec.spec_id);
+    }
+    if(!missing.empty())AlterEgo::GW2API::FetchSpecDetailsAsync(missing);
+    if(!AlterEgo::GW2API::HasPaletteData(build.profession)){
+        AlterEgo::GW2API::FetchProfessionPaletteAsync(build.profession);
+        if(failure)*failure="Profession skill-palette metadata unavailable: "+build.profession+".";
+        return false;
+    }
+    if(!missing.empty()){
+        if(failure)*failure="Specialization metadata unavailable: ID "+std::to_string(missing.front())+".";
+        return false;
+    }
+    return true;
+}
+
+static std::string ResolveLiveBuildLink(const AlterEgo::Character& ch,const AlterEgo::BuildTemplate& bt,
+    std::string* failure){
+    auto build=bt;
+    if(build.profession.empty())build.profession=ch.profession;
+    if(!PrepareBuildLinkMetadata(build,failure))return {};
+    return EncodeBuildTabChatLinkChecked(build,failure);
+}
+
+static std::string ResolveSavedBuildLink(const AlterEgo::SavedBuild& build,std::string* failure){
+    if(failure)failure->clear();
+    // A current recorded link is distinct from archived import provenance.
+    // Recover missing current links from the exact selected Loadout only.
+    if(!build.chat_link.empty())return build.chat_link;
+    if(!PrepareBuildLinkMetadata(build,failure))return {};
+    return AlterEgo::GW2API::EncodeSavedBuildToChatLink(build,failure);
+}
+
+static void RenderBuildLinkFailure(const std::string& failure){
+    if(!failure.empty())ImGui::TextDisabled("%s",failure.c_str());
+}
+
+static void RenderBuildLinkCopy(const std::string& link,const std::string& failure,const char* label){
+    if(AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Link,!link.empty())){
+        CopyToClipboard(link);
+        if(APIDefs)APIDefs->GUI_SendAlert("Build link copied to clipboard!");
+    }
+    if(link.empty())RenderBuildLinkFailure(failure);
+}
+
+void RenderLiveBuildLinkCopy(const AlterEgo::Character& ch,const AlterEgo::BuildTemplate& bt){
+    std::string failure;
+    const auto link=ResolveLiveBuildLink(ch,bt,&failure);
+    RenderBuildLinkCopy(link,failure,"Copy Build Chat Link");
 }
 
 // Capture an native API build tab directly rather than round-tripping through a chat link.
@@ -481,11 +552,7 @@ int ActiveEquipmentTab(const AlterEgo::Character& ch) {
 AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int buildIndex, int equipmentTab) {
     if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()) return {};
     const auto& bt = ch.build_tabs[buildIndex];
-    const std::string profession = bt.profession.empty() ? ch.profession : bt.profession;
-    if (!AlterEgo::GW2API::HasPaletteData(profession))
-        AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
-    const std::string link = AlterEgo::GW2API::HasPaletteData(profession)
-        ? EncodeBuildTabChatLink(bt) : std::string();
+    const std::string link=ResolveLiveBuildLink(ch,bt,nullptr);
     return CaptureRetrievedBuildSnapshot(ch, bt, equipmentTab, true,
         ch.name + " - " + (bt.name.empty() ? "Tab " + std::to_string(bt.tab) : bt.name),
         AlterEgo::GameMode::PvE, link);
@@ -493,12 +560,10 @@ AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int bu
 // Header and row share the same immutable captured source and export contents.
 // Late palette availability can resolve the link without replacing the captured build.
 void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot, const AlterEgo::Character* source, int buildIndex){
-    if(snapshot.chat_link.empty()&&source&&buildIndex>=0&&buildIndex<static_cast<int>(source->build_tabs.size())){
-        const auto& bt=source->build_tabs[buildIndex];
-        const auto& profession=bt.profession.empty()?source->profession:bt.profession;
-        if(AlterEgo::GW2API::HasPaletteData(profession))snapshot.chat_link=EncodeBuildTabChatLink(bt);
-    }
-    if(snapshot.chat_link.empty())ImGui::TextDisabled("Build link unavailable: missing or unrepresentable data.");
+    std::string failure="No retrieved build tab.";
+    if(snapshot.chat_link.empty()&&source&&buildIndex>=0&&buildIndex<static_cast<int>(source->build_tabs.size()))
+        snapshot.chat_link=ResolveLiveBuildLink(*source,source->build_tabs[buildIndex],&failure);
+    if(snapshot.chat_link.empty())RenderBuildLinkFailure(failure);
     RenderBuildShareMenuItems(snapshot,source);
 }
 void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::CharacterDetailView::State& characterDetail, int preferredEquipTab, bool stacked, float buttonWidth) {
@@ -1322,8 +1387,16 @@ static void SendBuildToRelay(const AlterEgo::SavedBuild& build) {
 
 // Both saved-library builds and retrieved character snapshots share the same
 // export actions. The caller owns the popup and supplies the exact build data.
-static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& build,
+static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& sourceBuild,
     const AlterEgo::Character* liveCharacter) {
+                std::optional<AlterEgo::SavedBuild> recovered;
+                if(!liveCharacter&&sourceBuild.chat_link.empty()){
+                    std::string failure;
+                    const auto link=ResolveSavedBuildLink(sourceBuild,&failure);
+                    if(link.empty())RenderBuildLinkFailure(failure);
+                    else{recovered=sourceBuild;recovered->chat_link=link;}
+                }
+                const auto& build=recovered?*recovered:sourceBuild;
                 if(build.profession=="Revenant"&&(AlterEgo::SkillEdit::HasManualSecondStance(build.rev_stance_source)||
                     build.rev_stance_source.contains("rev_stance_archive"))){
                     ImGui::TextDisabled("GW2 / AE2 codes omit second stance heal/elite and archived contexts.");
@@ -1338,10 +1411,7 @@ static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& build,
                         ImGui::Separator();
                     }
                 }
-                if (AlterEgo::UI::MenuAction("Copy build-only chat link",AlterEgo::UI::MenuIcon::Link,!build.chat_link.empty())) {
-                    CopyToClipboard(build.chat_link);
-                    if (APIDefs) APIDefs->GUI_SendAlert("Build link copied to clipboard!");
-                }
+                RenderBuildLinkCopy(build.chat_link,{},"Copy build-only chat link");
                 if (AlterEgo::UI::MenuAction("Copy entire build + equipment code",AlterEgo::UI::MenuIcon::Copy,!build.chat_link.empty())) {
                     std::string ae2 = ExportBuildToAE2(build);
                     if (!ae2.empty()) {
@@ -2442,11 +2512,11 @@ static void RenderSaveToLibraryDialog() {
                 const std::string label=nameForBuild(candidate)+(candidate.is_active?" (Active)":"")+
                     "##build_"+std::to_string(candidate.tab);
                 ImGui::PushID(candidate.tab);
-                if(UI::EntityOption(label.c_str(),candidate.tab==g_SaveLibBuildTab,[&]{CopyNameMenuItem(candidate.name,"Copy Name",true);CopyNativeLinkMenuItem(EncodeBuildTabChatLink(candidate),"Copy Build Chat Link");}))g_SaveLibBuildTab=candidate.tab;
+                if(UI::EntityOption(label.c_str(),candidate.tab==g_SaveLibBuildTab,[&]{CopyNameMenuItem(candidate.name,"Copy Name",true);RenderLiveBuildLinkCopy(*sourceChar,candidate);}))g_SaveLibBuildTab=candidate.tab;
                 ImGui::PopID();
             }
             ImGui::EndCombo();
-        }else if(bt){ImGui::PushID(bt->tab);UI::EntityContext("##save_build_context",[&]{CopyNameMenuItem(bt->name);CopyNativeLinkMenuItem(EncodeBuildTabChatLink(*bt),"Copy Build Chat Link");});ImGui::PopID();}
+        }else if(bt){ImGui::PushID(bt->tab);UI::EntityContext("##save_build_context",[&]{CopyNameMenuItem(bt->name);RenderLiveBuildLinkCopy(*sourceChar,*bt);});ImGui::PopID();}
     }
     if(needsEquipment) {
         field("Equipment tab");
@@ -2519,9 +2589,8 @@ static void RenderSaveToLibraryDialog() {
         const auto* capturedTab=currentBuild();
         const BuildTemplate emptyBuild{};
         if(sourceChar&&(!needsBuild||capturedTab)) {
-            const std::string profession=capturedTab&&!capturedTab->profession.empty()?capturedTab->profession:sourceChar->profession;
-            const std::string chatLink=needsBuild&&capturedTab&&GW2API::HasPaletteData(profession)?
-                EncodeBuildTabChatLink(*capturedTab):std::string();
+            const std::string chatLink=needsBuild&&capturedTab?
+                ResolveLiveBuildLink(*sourceChar,*capturedTab,nullptr):std::string();
             SavedBuild sb=CaptureRetrievedBuildSnapshot(*sourceChar,needsBuild?*capturedTab:emptyBuild,
                 g_SaveLibEquipTab,needsEquipment,name,g_SaveLibModes.front(),chatLink);
             sb.game_modes = g_SaveLibModes;
@@ -3611,7 +3680,9 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
 static void RenderSavedLoadoutClipboardActions(const AlterEgo::SavedBuild& saved){
     using namespace AlterEgo::UI;
     CopyNameMenuItem(saved.name,"Copy Name",true);
-    CopyNativeLinkMenuItem(saved.chat_link,"Copy Build Chat Link");
+    std::string failure;
+    const auto link=ResolveSavedBuildLink(saved,&failure);
+    RenderBuildLinkCopy(link,failure,"Copy Build Chat Link");
     if(MenuAction("Copy Portable Loadout",MenuIcon::Copy))ExecuteSavedLoadoutAction(SavedLoadoutAction::Copy,saved);
     if(BeginActionMenu("Share",MenuIcon::Share)){RenderBuildShareMenuItems(saved);ImGui::EndMenu();}
 }

@@ -1,6 +1,7 @@
 #include "SkillEditCore.h"
 #include <windows.h>
 #include "CompareView.h"
+#include "LibraryView.h"
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "ItemPresentation.h"
@@ -669,11 +670,11 @@ void Render(const Context& view,uint64_t visit) {
                     const auto& bt = character->build_tabs[i];
                     std::string label = tabLabel(bt) + (bt.is_active ? " (active)" : "");
                     ImGui::PushID(bt.tab);
-                    if (AlterEgo::UI::EntityOption(label.c_str(), i == view.state.buildTab,[&]{CopyNameMenuItem(bt.name,"Copy Name",true);CopyNativeLinkMenuItem(view.encodeBuildLink(bt),"Copy Build Chat Link");})) {view.markNavigation();view.state.buildTab = i;}
+                    if (AlterEgo::UI::EntityOption(label.c_str(), i == view.state.buildTab,[&]{CopyNameMenuItem(bt.name,"Copy Name",true);AlterEgo::LibraryView::RenderLiveBuildLinkCopy(*character,bt);})) {view.markNavigation();view.state.buildTab = i;}
                     ImGui::PopID();
                 }
                 ImGui::EndCombo();
-            }else{ImGui::PushID(character->account_name.c_str());ImGui::PushID(character->name.c_str());ImGui::PushID(live.tab);AlterEgo::UI::EntityContext("##compare_build_tab_actions",[&]{CopyNameMenuItem(live.name,"Copy Name",true);CopyNativeLinkMenuItem(view.encodeBuildLink(live),"Copy Build Chat Link");});ImGui::PopID();ImGui::PopID();ImGui::PopID();}
+            }else{ImGui::PushID(character->account_name.c_str());ImGui::PushID(character->name.c_str());ImGui::PushID(live.tab);AlterEgo::UI::EntityContext("##compare_build_tab_actions",[&]{CopyNameMenuItem(live.name,"Copy Name",true);AlterEgo::LibraryView::RenderLiveBuildLinkCopy(*character,live);});ImGui::PopID();ImGui::PopID();ImGui::PopID();}
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1.0f);
             if (AlterEgo::UI::BeginCombo("##compareEquipTab", equipmentLabel.c_str())) {

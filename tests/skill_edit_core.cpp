@@ -17,6 +17,45 @@ struct TestLinkBuild {
 };
 int case_skill_edit_core(int,char**) {
     {
+        using namespace AlterEgo;
+        // API-shaped trait identities must resolve to exact tier positions,
+        // not be interpreted directly as the native two-bit wire choices.
+        const std::vector<uint32_t> ids={1101,1102,1103,1201,1202,1203,1301,1302,1303};
+        TestLinkBuild b;
+        for(auto& spec:b.specializations){
+            spec.spec_id=34;spec.traits[0]=1101;spec.traits[1]=1202;spec.traits[2]=1303;
+        }
+        b.terrestrial_skills={101,{102,103,104},105};
+        b.aquatic_skills=b.terrestrial_skills;
+        auto trait=[&](uint32_t spec,int tier,int id){
+            return SkillEdit::BuildTraitChoice(tier,id,spec==34?&ids:nullptr);
+        };
+        auto palette=[](uint32_t id,int,int,const DecodedBuildLink&)->std::optional<uint32_t>{
+            return id==999?std::nullopt:std::optional<uint32_t>(id);
+        };
+        auto legend=[](int i)->std::optional<uint32_t>{return static_cast<uint32_t>(i%2+1);};
+        std::string failure;
+        auto project=[&]{return ProjectDerivedBuildLink(b,trait,palette,legend,std::nullopt,std::nullopt,&failure);};
+        for(const auto* profession:{"Guardian","Warrior","Engineer","Ranger","Thief","Elementalist","Mesmer","Necromancer","Revenant"}){
+            b.profession=profession;
+            const auto link=project();assert(link&&failure.empty());
+            for(const auto& line:link->specs)assert(line.traits[0]==1&&line.traits[1]==2&&line.traits[2]==3);
+            assert(link->terrestrial_skills[0]==101&&link->aquatic_skills[4]==105);
+        }
+        b.profession="Necromancer";
+        b.specializations[0].traits[1]=1101;assert(!project()&&failure.find("1101")!=std::string::npos);
+        b.specializations[0].traits[1]=1202;
+        b.specializations[0].spec_id=35;assert(!project()&&failure.find("35")!=std::string::npos);
+        b.specializations[0].spec_id=34;
+        b.aquatic_skills.utilities[1]=999;assert(!project()&&failure.find("Aquatic skill slot 3")!=std::string::npos);
+        b.aquatic_skills.utilities[1]=103;assert(project()&&failure.empty());
+        assert(SkillEdit::BuildTraitChoice(0,0,nullptr)==0);
+        assert(!SkillEdit::BuildTraitChoice(0,-2,nullptr));
+        assert(SkillEdit::BuildTraitChoice(0,-2,nullptr,true)==2);
+        assert(!SkillEdit::BuildTraitChoice(0,-4,nullptr,true));
+        assert(!SkillEdit::BuildTraitChoice(0,1101,nullptr));
+    }
+    {
         namespace WS=AlterEgo::WeaponSkills;
         namespace WP=WS::Presentation;
         const std::array<std::string,6> types={"Sword","Dagger","Staff","","Trident","Spear"};

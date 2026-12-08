@@ -398,6 +398,18 @@ template<class Value> bool SetPairChoice(Value& current,uint32_t other,uint32_t 
 inline bool TraitSelectionMatches(int value,uint32_t id,int row){
     return value<0?(value>=-3&&value==-(row+1)):(static_cast<uint32_t>(value)==id);
 }
+// API/saved trait identities are not native chat-link positions. Only saved
+// imports may supply an explicitly retained negative wire-choice placeholder.
+inline std::optional<int> BuildTraitChoice(int tier,int traitId,
+    const std::vector<uint32_t>* majorTraits,bool allowImportedChoice=false){
+    if(tier<0||tier>2)return std::nullopt;
+    if(!traitId)return 0;
+    if(traitId<0)return allowImportedChoice&&traitId>=-3?std::optional<int>(-traitId):std::nullopt;
+    if(majorTraits&&majorTraits->size()>=9)
+        for(int row=0;row<3;++row)
+            if(TraitSelectionMatches(traitId,(*majorTraits)[tier*3+row],row))return row+1;
+    return std::nullopt;
+}
 template<class IsElite> std::array<uint32_t,3> PlanSpecializationSelection(
     std::array<uint32_t,3> ids,int slot,uint32_t next,IsElite elite){
     if(slot<0||slot>=3||ids[slot]==next||!SpecializationChoiceAllowed(ids,slot,next,next&&elite(next)))return ids;

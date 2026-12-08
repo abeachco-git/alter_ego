@@ -848,17 +848,8 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
                        ? state.buildMenuTab : state.buildTab;
         if (mTab < 0 || mTab >= (int)ch.build_tabs.size()) mTab = 0;
         const auto& mbt = ch.build_tabs[mTab];
-        bool hasPalette = AlterEgo::GW2API::HasPaletteData(mbt.profession);
-        if (!hasPalette)
-            AlterEgo::GW2API::FetchProfessionPaletteAsync(mbt.profession);
-
-        const auto link=hasPalette?actions.buildLink(mbt):std::string{};
         CopyNameMenuItem(mbt.name);
-        if (AlterEgo::UI::MenuAction("Copy Build Chat Link",AlterEgo::UI::MenuIcon::Link,!link.empty())) {
-            CopyToClipboard(link);
-            if (APIDefs) APIDefs->GUI_SendAlert("Build link copied!");
-        }
-        if(link.empty())ImGui::TextDisabled("%s",hasPalette?"Build link unavailable for retrieved data.":"Build-link palette loading.");
+        AlterEgo::LibraryView::RenderLiveBuildLinkCopy(ch,mbt);
         if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save))
             actions.saveLive(ch, mbt,0,-1);
         ImGui::EndPopup();
@@ -987,7 +978,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
                     if(index>=0){
                         const auto& bt=ch.build_tabs[index];
                         CopyNameMenuItem(bt.name.empty()?"Tab "+std::to_string(tab):bt.name);
-                        CopyNativeLinkMenuItem(EncodeBuildTabChatLink(bt),"Copy Build Chat Link");
+                        RenderLiveBuildLinkCopy(ch,bt);
                         if(UI::MenuAction("View Build Tab",UI::MenuIcon::Open))viewBuild(tab);
                     }
                 });

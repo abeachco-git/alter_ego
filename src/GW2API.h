@@ -77,7 +77,7 @@ namespace AlterEgo {
     // A build template specialization line
     struct SpecLine {
         uint32_t spec_id = 0;       // /v2/specializations ID
-        int traits[3] = {0, 0, 0};  // Selected major trait indices (0=none, 1=top, 2=mid, 3=bottom)
+        int traits[3] = {0, 0, 0};  // API major trait IDs; zero=none, saved imports may retain negative wire choices
         bool explicitly_empty=false;
         uint8_t empty_traits=0;
     };
@@ -490,7 +490,9 @@ namespace AlterEgo {
 
         // --- Build editor support ---
         // Encode a SavedBuild's definition (traits/skills/pets/legends/weapons) to a GW2 chat link.
-        static std::string EncodeSavedBuildToChatLink(const SavedBuild& b);
+        static std::string EncodeSavedBuildToChatLink(const SavedBuild& b,std::string* failure=nullptr);
+        // Cache-only exact trait identity to native tier position; saved imports opt into retained wire choices.
+        static std::optional<int> ResolveBuildTraitChoice(uint32_t specId,int tier,int traitId,bool allowImportedChoice=false);
         // List of specialization IDs (core + elite) for a profession, from /v2/professions.
         static std::vector<uint32_t> GetProfessionSpecIds(const std::string& profession);
         // All slottable skill IDs for a profession (from the palette map). Empty until

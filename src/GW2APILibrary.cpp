@@ -116,31 +116,31 @@ namespace AlterEgo {
         });
     }
 
-    std::string GW2API::EncodeSavedBuildToChatLink(const SavedBuild& b) {
-        if(b.profession=="Revenant"&&SkillEdit::UnresolvedStanceEnvironments(b.rev_stance_source))return {};
+    std::optional<int> GW2API::ResolveBuildTraitChoice(uint32_t specId,int tier,int traitId,bool allowImportedChoice){
+        const auto si=traitId>0?GetSpecInfo(specId):nullptr;
+        return SkillEdit::BuildTraitChoice(tier,traitId,si?&si->major_traits:nullptr,allowImportedChoice);
+    }
+
+    std::string GW2API::EncodeSavedBuildToChatLink(const SavedBuild& b,std::string* failure) {
+        if(failure)failure->clear();
+        auto fail=[&](const char* why)->std::string{if(failure)*failure=why;return {};};
+        if(b.profession=="Revenant"&&SkillEdit::UnresolvedStanceEnvironments(b.rev_stance_source))return fail("Revenant stance environment is unresolved.");
         if((b.profession=="Ranger"&&(!SkillEdit::CompanionPairsRepresentable(b.CompanionSlots(false))||b.CompanionPayload(false).size()>4))||
-           (b.profession=="Revenant"&&(!SkillEdit::CompanionPairsRepresentable(b.CompanionSlots(true))||b.CompanionPayload(true).size()>4)))return {};
+           (b.profession=="Revenant"&&(!SkillEdit::CompanionPairsRepresentable(b.CompanionSlots(true))||b.CompanionPayload(true).size()>4)))return fail("Pet or legend selection is incomplete or unrepresentable.");
         auto inactive=b.inactive_rev_skills;
         auto inactiveContext=b.rev_inactive_context;
         if(b.profession=="Revenant"&&SkillEdit::HasManualSecondStance(b.rev_stance_source)){
             auto stance=SkillEdit::StancePayload(SerializeSavedBuild(b));
             for(size_t env=0;env<2;++env)if(stance.contains(SkillEdit::StanceBarKey(env,1))&&
                 !SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(stance.value(SkillEdit::StanceBarKey(env,0),json::object())))&&
-                !SkillEdit::HasPaletteBarEvidence(SkillEdit::ReadPaletteEvidence(stance),env!=0))return {};
+                !SkillEdit::HasPaletteBarEvidence(SkillEdit::ReadPaletteEvidence(stance),env!=0))return fail("Revenant first stance skill bar is unresolved.");
             if(!SkillEdit::ProjectManualSecondStancePalettes(stance,b.specializations[2].spec_id,
                 ResolveEditableRevenantPalette,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},
-                ResolveRevenantSkillPalette,inactive,inactiveContext))return {};
+                ResolveRevenantSkillPalette,inactive,inactiveContext))return fail("Revenant second stance palette or context cannot be resolved.");
         }
         const auto link=ProjectDerivedBuildLink(b,
             [](uint32_t specId,int tier,int traitId)->std::optional<int>{
-                if(!traitId)return 0;
-                // Imported unresolved trait placeholders store wire choices.
-                if(traitId<0)return traitId>=-3?std::optional<int>(-traitId):std::nullopt;
-                const auto si=GetSpecInfo(specId);
-                if(si&&si->major_traits.size()>=9)
-                    for(int r=0;r<3;++r)
-                        if(si->major_traits[tier*3+r]==static_cast<uint32_t>(traitId))return r+1;
-                return std::nullopt;
+                return ResolveBuildTraitChoice(specId,tier,traitId,true);
             },
             [&](uint32_t id,int env,int slot,const DecodedBuildLink& decoded)->std::optional<uint32_t>{
                 if(b.profession=="Revenant")return ProjectRevenantPalette(b.rev_active_palettes,id,env,slot,decoded,
@@ -150,7 +150,7 @@ namespace AlterEgo {
                 return value?std::optional<uint32_t>(value):std::nullopt;
             },
             [&](int i)->std::optional<uint32_t>{return b.legend_codes[i];},
-            inactive,inactiveContext);
+            inactive,inactiveContext,failure);
         return link?ChatLink::EncodeBuild(*link):std::string{};
     }
 
