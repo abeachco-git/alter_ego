@@ -227,6 +227,17 @@ int case_skin_search(int, char**) {
      assert(ClassifyPriceRetrieval(successful,false,true)==O::Failed);
      assert(ClassifyPriceRetrieval(successful,true,false)==O::Failed);
      assert(ClassifyPriceRetrieval(successful,true,true)==O::Published);
+     PriceRefreshProgress progress;
+     progress.Begin(2,true);progress.Begin(1,false);
+     progress.Batch(2,1,1);progress.Finish(false,false);
+     progress.Batch(1,0,0);progress.Finish(false,true);
+     assert(progress.retainedFailure&&progress.done==3&&progress.failed==1);
+     progress.Begin(1,true);progress.Finish(false,true); // launch rejected
+     assert(progress.retainedFailure);
+     progress.Begin(2,true);progress.Batch(2,1,0);progress.Finish(false,true);
+     assert(progress.retainedFailure);
+     progress.Begin(2,true);progress.Batch(2,2,0);progress.Finish(false,true);
+     assert(!progress.retainedFailure);
  }
  assert(EstimateInstantSale(250,3420)==726750);
  assert(EstimateInstantSale(1,1)==0);

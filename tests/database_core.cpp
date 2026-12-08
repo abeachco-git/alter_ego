@@ -18,6 +18,7 @@
 #include "../src/ExternalResourceSafety.h"
 #include "../src/CacheDatabase.h"
 #include "../src/AchievementCatalogCache.h"
+#include "../src/AchievementDefinitionOwner.h"
 #include "../src/ReferenceObservation.h"
 #include "../src/ProfessionMetadataCore.h"
 #include "../src/WeaponSkillResolution.h"
@@ -304,7 +305,9 @@ int case_database_core(int, char**) {
         I::Fetch(*catalog,send,save,adopt);
         assert(requests==1&&persisted==std::set<uint32_t>({1,2})&&aliases==std::set<uint32_t>({1}));
         auto result=I::Await(*catalog);assert(result.rows.size()==3&&result.stamps.size()==3&&result.rows[0]["restrictions"][0]=="Human");
+        assert(result.attempts==result.stamps);
         assert(I::Await(*details).stamps.at(1)==result.stamps.at(1));
+        assert(I::Await(*details).attempts.at(1)==result.attempts.at(1));
         assert(I::Await(*inventory).rows.size()==2);
         assert(!R::InspectId(I::Dataset,1).pending);
         catalog.reset();details.reset();inventory.reset();
@@ -324,6 +327,7 @@ int case_database_core(int, char**) {
         auto partial=I::Admit({6,7},I::Demand::Discovery,true);
         I::Fetch(*partial,[](const std::string&){return Skinventory::HttpResponse{200,R"([{"id":6,"name":"Material","type":"CraftingMaterial"}])",true};},save,adopt);
         const auto incomplete=I::Await(*partial);assert(incomplete.rows.size()==1&&incomplete.stamps.count(6));
+        assert(incomplete.attempts.size()==2&&incomplete.attempts.at(6)==incomplete.stamps.at(6)&&incomplete.attempts.at(7)==incomplete.attempts.at(6));
         bool rejected=false;try{AlterEgo::PublicCatalog::ValidateBatch(incomplete.rows,{6,7});}catch(...){rejected=true;}assert(rejected);
         partial.reset();
         auto unnamed=I::Admit({63366,63367},I::Demand::InitialDiscovery,true);
@@ -355,7 +359,19 @@ int case_database_core(int, char**) {
         assert(I::Await(*failed).rows.empty()&&R::InspectId(I::Dataset,11).retrySeconds>=AlterEgo::PublicCatalog::Retry-1);failed.reset();
         auto cooldown=I::Admit({11},I::Demand::Inventory,false);
         assert(cooldown->owned.empty());cooldown.reset();
-        auto manual=I::Admit({11},I::Demand::Inventory,true);assert(manual->owned.size()==1);manual.reset();
+        using HD=Skinventory::HttpDisposition;
+        const auto priorRetry=R::IdRetryDeadline(I::Dataset,11);
+        for(const auto& neutral:{Skinventory::HttpResponse{},Skinventory::HttpResponse{0,{},false,HD::Deferred},
+                Skinventory::HttpResponse{0,{},false,HD::Cancelled},Skinventory::HttpResponse{0,{},true,HD::Cancelled}}){
+            auto manual=I::Admit({11},I::Demand::Inventory,true);assert(manual->owned.size()==1);
+            I::Fetch(*manual,[&](const std::string&){return neutral;},save,adopt);
+            auto observed=I::Await(*manual);assert(observed.attempts.empty()&&observed.rows.empty());
+            manual.reset();assert(!R::InspectId(I::Dataset,11).pending&&R::IdRetryDeadline(I::Dataset,11)==priorRetry);
+        }
+        auto retry=I::Admit({11},I::Demand::Inventory,true);
+        I::Fetch(*retry,[](const std::string&){return Skinventory::HttpResponse{200,R"([{"id":11,"name":"Recovered","type":"CraftingMaterial"}])",true};},save,adopt);
+        assert(I::Await(*retry).rows.size()==1&&I::Await(*retry).attempts.size()==1);retry.reset();
+        assert(R::InspectId(I::Dataset,11).retrySeconds==0);
         R::ResetMetadata();B::Workers().RequestStop();B::Workers().JoinAll();
     }
 
@@ -746,6 +762,12 @@ int case_database_core(int, char**) {
         W::StoreSpecialEventVerified(db,{{now,now-1},body});
         const auto recovered=W::ReadSpecialEvent(db,now);
         assert(recovered.stamp.success==now&&recovered.stamp.attempt==now-1&&recovered.body==body);
+        auto validNewer=recovered.stamp;
+        assert(!F::ObserveAttempt(validNewer,entered,now-2,now));
+        W::MarkSpecialEventAttempt(db,now-2,now);
+        W::StoreSpecialEventVerified(db,{{now-2,now-3},"== Active events ==\nOlder"},now);
+        assert(W::ReadSpecialEvent(db,now).stamp.attempt==now-1&&W::ReadSpecialEvent(db,now).body==body);
+        assert(F::SpecialCheckDue(now+60,now,now-1)&&!F::SpecialCheckDue(now+60,now,now));
     }
     {
         namespace W=AlterEgo::WikiEvents;
@@ -997,6 +1019,28 @@ int case_database_core(int, char**) {
         assert(failedCatalog.itemFailures.size()==2&&failedCatalog.itemFailures.at("public_item_discovery").firstId==42);
         assert(P::DescribeItemCatalogFailure(failedCatalog.itemFailures.at("public_item_discovery")).find("ID 42")!=std::string::npos);
         assert(failedCatalog.upgrades==100&&failedCatalog.index.size()==6);
+        {
+            using H=Skinventory::HttpResponse;using D=Skinventory::HttpDisposition;
+            DB::Transaction tx(db);
+            P::MarkAttempt(db,"a1_discovery_attempt",110);
+            P::DatasetAttemptEvidence discovery,upgrades;
+            for(const auto& response:{H{},H{0,{},false,D::Deferred},H{0,{},true,D::Cancelled}})discovery.Observe(response,120);
+            assert(!discovery.Observed()&&discovery.NeutralExit()&&!discovery.Record(db,"a1_discovery_attempt"));
+            assert(P::Fresh(db,"a1_discovery_attempt")==110);
+            const auto membership=P::ItemScopes(1,{1,2},{1},true,true);
+            assert(!membership.discovery&&membership.upgrade);
+            const auto newItem=P::ItemScopes(3,{1,2},{1},true,true);
+            assert(newItem.discovery&&!newItem.upgrade);
+            P::ItemScopeCompletion d(true),u(true);
+            d.Observe(3,false,false);u.Observe(1,true,true);
+            assert(!d.complete&&!d.failed&&u.complete);
+            upgrades.Observe(H{503,{},true,D::Attempted},130);
+            upgrades.Observe(H{0,{},false,D::Deferred},140);
+            assert(upgrades.Record(db,"a1_upgrades_attempt")&&P::Fresh(db,"a1_upgrades_attempt")==130);
+            P::CatalogReadiness(db,"public_pets",140,false,true);
+            assert(P::Fresh(db,"public_pets")==100);
+            tx.Commit();
+        }
         {DB::Transaction tx(db);P::ClearItemCatalogFailure(db,"public_item_discovery",200);tx.Commit();}
         assert(P::Read(db).itemFailures.count("public_item_discovery")==0&&P::Read(db).itemFailures.count("public_upgrades")==1);
         {
@@ -1412,6 +1456,43 @@ int case_database_core(int, char**) {
             assert(AD::NormalizeApiBatch({2},J::array({malformed})).rows.empty());
         }
         assert(AD::NormalizeApiBatch({1,2},J::array({raw,unlimited})).complete);
+        {
+            namespace R=AlterEgo::RefreshEngine;namespace B=AlterEgo::Background;
+            namespace N=AlterEgo::AchievementNames;
+            using H=Skinventory::HttpResponse;using HD=Skinventory::HttpDisposition;
+            TestSupport::ScratchDirectory fixture("ae-achievement-outcomes");
+            const auto ownerRoot=fixture.dir.u8string();
+            B::Workers().Open();R::ResetMetadata();
+            unsigned published=0,sends=0;
+            AD::Configure(ownerRoot,{},[&](const AD::Ptr&){++published;});
+            const std::vector<uint32_t> ids{101};
+            const auto acquire=[&](const H& response,N::RetrievalEvidence& evidence){
+                return AD::AcquirePlanned(ids,AD::MakePlan(ids,true,false),true,[&](const std::string&){++sends;return response;},&evidence);
+            };
+            N::RetrievalEvidence failure;
+            assert(acquire(H{503,{},true,HD::Attempted},failure).empty()&&failure.failed);
+            const auto prior=R::IdRetryDeadline(Cache::AchievementDefinitionWatermark,101);
+            std::string error="prior";int64_t retryAt=100;
+            for(const auto& neutral:{H{},H{0,{},false,HD::Deferred},H{0,{},false,HD::Cancelled},H{0,{},true,HD::Cancelled}}){
+                N::RetrievalEvidence evidence;assert(acquire(neutral,evidence).empty()&&!evidence.failed);
+                assert(R::IdRetryDeadline(Cache::AchievementDefinitionWatermark,101)==prior);
+                N::ApplyNameIndexOutcome(error,retryAt,"",true,200);assert(error=="prior"&&retryAt==100);
+            }
+            auto recovered=raw;recovered["id"]=101;
+            N::RetrievalEvidence recovery;
+            assert(acquire(H{200,J::array({recovered}).dump(),true,HD::Attempted},recovery).size()==1&&!recovery.failed&&published==1);
+            assert(R::InspectId(Cache::AchievementDefinitionWatermark,101).retrySeconds==0);
+            N::ApplyNameIndexOutcome(error,retryAt,"",false,200);assert(error.empty()&&retryAt==0);
+            const auto count=sends;
+            assert(AD::AcquirePlanned(ids,AD::MakePlan(ids,false,false),false,[&](const std::string&){++sends;return H{};}).size()==1&&sends==count);
+            auto other=raw;other["id"]=102;
+            std::vector<uint32_t> mixed{102,103};
+            N::RetrievalEvidence incomplete;
+            assert(AD::AcquirePlanned(mixed,AD::MakePlan(mixed,true,false),true,[&](const std::string&){return H{206,J::array({other}).dump(),true,HD::Attempted};},&incomplete).empty()&&incomplete.failed&&published==2);
+            assert(R::InspectId(Cache::AchievementDefinitionWatermark,102).retrySeconds==0&&R::InspectId(Cache::AchievementDefinitionWatermark,103).retrySeconds>0);
+            AD::Configure(ownerRoot,{},{});
+            R::ResetMetadata();B::Workers().RequestStop();B::Workers().JoinAll();
+        }
         assert(Cache::WriteCatalog(root,D::Definitions,observations));
         auto inconsistent=observations;inconsistent["1"]["total_ap"]=4;
         assert(!Cache::WriteCatalog(root,D::Definitions,inconsistent));
@@ -1422,6 +1503,10 @@ int case_database_core(int, char**) {
                 {"order",1},{"icon_url","url"},{"achievements",J::array({9,8,7})}}}}}};
         assert(Cache::WriteCatalog(root,D::Groups,groups));
         assert(Cache::ReadCatalog(root,D::Groups)==groups);
+        auto partialGroups=groups;partialGroups["fetch_time"]=101;partialGroups["groups"]=J::array();
+        J committed;
+        assert(Cache::WriteCatalog(root,D::Groups,partialGroups,0,false,&committed,true));
+        assert(committed.at("fetch_time")==100&&Cache::ReadCatalog(root,D::Groups)==groups);
         groups["fetch_time"]=99;assert(!Cache::WriteCatalog(root,D::Groups,groups));
         J names={{"1","Name"},{"2","Other"}};
         AlterEgo::Storage::WriteMigrationBytes(AlterEgo::Storage::Paths(root).base/"ach_name_index.json",names.dump());
