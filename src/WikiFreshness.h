@@ -22,11 +22,15 @@ inline bool CurrencyArtworkDue(bool loaded,bool pending,int64_t attempt,int64_t 
         ArtworkRemaining(failedAt,now,true)==0;
 }
 struct Stamp {int64_t success=0,attempt=0;};
-inline bool ObserveAttempt(Stamp& stamp,const Skinventory::HttpResponse& response,int64_t started){
-    if(!response.CompletedTransportAttempt()||started<=0)return false;
-    // Single-flight observation: a later persisted clock value is invalid
-    // relative to this request's wall clock (e.g. after clock correction).
+inline bool ObserveAttempt(Stamp& stamp,const Skinventory::HttpResponse& response,int64_t started,int64_t checkedNow=0){
+    if(!checkedNow)checkedNow=started;
+    if(!response.CompletedTransportAttempt()||started<=0||started>checkedNow)return false;
+    // Preserve valid newer evidence but recover from invalid future clocks.
+    if(stamp.attempt>started&&stamp.attempt<=checkedNow)return false;
     stamp.attempt=started;return true;
+}
+inline bool SpecialCheckDue(int64_t next,int64_t last,int64_t now){
+    return now<last||now>=next;
 }
 inline bool Due(Stamp s,int64_t now,int64_t interval,int64_t retry) {
     return (!s.success||s.success>now||now-s.success>=interval) &&

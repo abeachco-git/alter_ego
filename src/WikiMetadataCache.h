@@ -182,20 +182,22 @@ inline SpecialEventSnapshot ReadSpecialEvent(Database::Connection& db,int64_t no
 }
 // Single-flight caller owns request admission. Never turn a failed attempt
 // into new successful evidence or erase a previously accepted source.
-inline void MarkSpecialEventAttempt(Database::Connection& db,int64_t attempt) {
-    if(attempt<=0)throw std::runtime_error("Invalid Wiki special-event attempt");
-    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,0,?,'') ON CONFLICT(singleton) DO UPDATE SET attempt=excluded.attempt");
-    q.Bind(1,attempt);q.Execute();
+inline void MarkSpecialEventAttempt(Database::Connection& db,int64_t attempt,int64_t checkedNow=0) {
+    if(!checkedNow)checkedNow=attempt;
+    if(attempt<=0||attempt>checkedNow)throw std::runtime_error("Invalid Wiki special-event attempt");
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,0,?,'') ON CONFLICT(singleton) DO UPDATE SET attempt=CASE WHEN attempt>? THEN excluded.attempt ELSE max(attempt,excluded.attempt) END");
+    q.Bind(1,attempt);q.Bind(2,checkedNow);q.Execute();
 }
-inline void StoreSpecialEventVerified(Database::Connection& db,const SpecialEventSnapshot& value) {
-    if(value.stamp.success<=0||value.stamp.attempt<=0||value.stamp.success<value.stamp.attempt||
+inline void StoreSpecialEventVerified(Database::Connection& db,const SpecialEventSnapshot& value,int64_t checkedNow=0) {
+    if(!checkedNow)checkedNow=value.stamp.success;
+    if(value.stamp.success<=0||value.stamp.attempt<=0||value.stamp.success<value.stamp.attempt||value.stamp.success>checkedNow||
        !WikiFreshness::ValidSpecialBody(value.body))
         throw std::runtime_error("Invalid Wiki special-event observation");
     Database::Transaction tx(db);
-    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET success=excluded.success,attempt=excluded.attempt,body=excluded.body");
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET success=excluded.success,attempt=CASE WHEN attempt>? THEN excluded.attempt ELSE max(attempt,excluded.attempt) END,body=excluded.body WHERE excluded.success>=success OR success>?");
     // A failed attempt write must not prevent the successful response from
     // being stored. The runtime admits only one special-event worker.
-    q.Bind(1,value.stamp.success);q.Bind(2,value.stamp.attempt);q.Bind(3,value.body);q.Execute();
+    q.Bind(1,value.stamp.success);q.Bind(2,value.stamp.attempt);q.Bind(3,value.body);q.Bind(4,checkedNow);q.Bind(5,checkedNow);q.Execute();
     tx.Commit();
 }
 }

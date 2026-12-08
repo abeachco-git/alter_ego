@@ -340,11 +340,11 @@ static ActiveEventResult ParseActiveSpecialEvent(const std::string& wikitext, in
     return firstRow; // only an undated row from a fresh source may be a fallback
 }
 // Persist the validated candidate, never a projection already published to readers.
-bool Coordinator::SaveAchGroupCache(nlohmann::json snapshot,int64_t epochSecs,bool complete,nlohmann::json& committed) {
+bool Coordinator::SaveAchGroupCache(nlohmann::json snapshot,int64_t epochSecs,bool complete,nlohmann::json& committed,bool retainCoverage) {
     std::lock_guard<std::mutex> persist(groupPersistMutex_);
     snapshot["fetch_time"]=epochSecs;
     return AlterEgo::Cache::WriteCatalog(AlterEgo::GW2API::GetDataDirectory(),
-        AlterEgo::Cache::AchievementDataset::Groups, snapshot,0,complete,&committed);
+        AlterEgo::Cache::AchievementDataset::Groups, snapshot,0,complete,&committed,retainCoverage);
 }
 
 void Coordinator::LoadAchGroupCache() {
@@ -508,18 +508,18 @@ void Coordinator::FetchAchGroups(bool manual) {
         if(statusMessage_=="Fetching achievement groups..."||statusMessage_=="Fetching achievement categories...")statusMessage_=priorStatus;
         groupsFetching_=false;
     };
-    AlterEgo::Background::Workers().Launch([this,manual,restoreStatus]() {
+    AlterEgo::Background::Workers().Launch([this,manual,restoreStatus,priorStatus]() {
         AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
         namespace Names = AlterEgo::AchievementNames;
         const int64_t started = std::time(nullptr);
         Names::RetrievalEvidence evidence;
-        bool observed=false;
+        bool observed=false,neutral=false;
         try {
             const auto get=[&](const std::string& path) {
                 AlterEgo::Background::Checkpoint();
                 auto reply=Skinventory::HttpClient::GetEx("https://api.guildwars2.com/v2/achievements/"+path);
                 AlterEgo::Background::Checkpoint();
-                if(reply.Neutral())return nlohmann::json(nullptr);
+                if(!reply.CompletedTransportAttempt()&&!reply.HasFailureEvidence()){neutral=true;return nlohmann::json(nullptr);}
                 observed|=reply.CompletedTransportAttempt();
                 try{
                     if(!AlterEgo::PublicSource::ResponseStatus(reply.status_code,path.find("?ids=all")!=std::string::npos))throw std::runtime_error("Achievement catalog HTTP failure");
@@ -538,11 +538,14 @@ void Coordinator::FetchAchGroups(bool manual) {
             const auto gi=Names::GroupIndex<std::string>(groupIds,Names::GroupId);
             const auto ci=Names::GroupIndex<uint32_t>(categoryIds,Names::Id);
             const bool stable=gi&&ci&&gi==Names::GroupIndex<std::string>(tryGet("groups"),Names::GroupId)&&ci==Names::GroupIndex<uint32_t>(tryGet("categories"),Names::Id);
-            if(!observed&&!evidence.failed){restoreStatus();return;}
+            if(!observed){
+                if(evidence.failed)throw std::runtime_error("Achievement catalog retrieval failed locally");
+                restoreStatus();return;
+            }
             const auto normalized=Names::NormalizeGroupCatalog(groupIds,groupRows,categoryIds,categoryRows,stable);
             nlohmann::json projected;
             AlterEgo::Background::Checkpoint();
-            if(!SaveAchGroupCache(normalized.projection,started,normalized.complete,projected))
+            if(!SaveAchGroupCache(normalized.projection,started,normalized.complete,projected,neutral&&!normalized.complete))
                 throw std::runtime_error("Could not save achievement group/category cache");
             std::vector<AchGroupDef> groups;
             for(const auto& row:projected.at("groups")) {
@@ -582,11 +585,11 @@ void Coordinator::FetchAchGroups(bool manual) {
                 for(const auto& g:groups_)
                     if(g.name=="Character Adventure Guide")
                         for(uint32_t cid:g.categories) hiddenCategories_.insert(cid);
-                groupsFetchedAt_=normalized.complete?started:0;
+                groupsFetchedAt_=projected.value("fetch_time",int64_t(0));
                 groupsFetched_=!groups_.empty()&&!categories_.empty();
                 ++groupsGeneration_;
                 groupsFetching_=false;
-                statusMessage_=normalized.complete?"":"Achievement group/category refresh incomplete; valid records retained";
+                statusMessage_=normalized.complete?"":(neutral&&!evidence.failed?priorStatus:"Achievement group/category refresh incomplete; valid records retained");
             }
             FetchActiveSpecialEvent();
         } catch(const AlterEgo::Background::Cancelled&) {
@@ -602,7 +605,8 @@ void Coordinator::FetchAchGroups(bool manual) {
 void Coordinator::FetchActiveSpecialEvent() {
     namespace W=AlterEgo::WikiFreshness;
     const auto now=static_cast<int64_t>(std::time(nullptr));
-    if(now<activeEventNextCheck_.load()||activeEventFetching_.exchange(true))return;
+    if(!W::SpecialCheckDue(activeEventNextCheck_.load(),activeEventLastCheck_.load(),now)||activeEventFetching_.exchange(true))return;
+    activeEventLastCheck_=now;
     // The busy flag is the local admission gate; only actual retrieval
     // evidence may establish a durable or hour-long retry cooldown.
     AlterEgo::Background::Workers().Launch([this]() {
@@ -626,7 +630,7 @@ void Coordinator::FetchActiveSpecialEvent() {
                 if(!attempted||cancelled())return;
                 stamp.attempt=candidate.attempt;
                 WC::WithDb(root,[&](auto& db){
-                    if(!cancelled())WC::MarkSpecialEventAttempt(db,stamp.attempt);
+                    if(!cancelled())WC::MarkSpecialEventAttempt(db,stamp.attempt,std::time(nullptr));
                 });
             };
             AlterEgo::Background::CompletedAttempt failure(cancelled,record);
@@ -635,7 +639,7 @@ void Coordinator::FetchActiveSpecialEvent() {
                     "https://wiki.guildwars2.com/api.php?action=parse&page=Special_event&prop=wikitext&format=json",cancelled);
                 AlterEgo::Background::Checkpoint();
                 if(cancelled()||response.Neutral())throw AlterEgo::Background::Cancelled{};
-                attempted=W::ObserveAttempt(candidate,response,now);
+                attempted=W::ObserveAttempt(candidate,response,now,std::time(nullptr));
                 if(!attempted||response.status_code!=200)throw std::runtime_error("Wiki special event HTTP failure");
                 auto j=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
                 const auto& parsed=j.at("parse");
@@ -647,7 +651,7 @@ void Coordinator::FetchActiveSpecialEvent() {
                 candidate.success=static_cast<int64_t>(std::time(nullptr));
                 WC::WithDb(root,[&](auto& db){
                     if(cancelled())throw AlterEgo::Background::Cancelled{};
-                    WC::StoreSpecialEventVerified(db,{candidate,body});
+                    WC::StoreSpecialEventVerified(db,{candidate,body},std::time(nullptr));
                 });
                 wikitext=std::move(body);stamp=candidate;failure.Dismiss();
             }catch(const AlterEgo::Background::Cancelled&){
@@ -656,9 +660,10 @@ void Coordinator::FetchActiveSpecialEvent() {
             }
             catch(...){failure.Finish(); /* retain original successful observation */ }
         }
-        const bool fresh=stamp.success>0&&now-stamp.success<W::SpecialInterval;
+        const bool fresh=stamp.success>0&&stamp.success<=now&&now-stamp.success<W::SpecialInterval;
+        const auto localDelay=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)?W::SpecialLocalRetry:W::SpecialRetry;
         activeEventNextCheck_=fresh?stamp.success+W::SpecialInterval:
-            std::max(now+W::SpecialLocalRetry,stamp.attempt+W::SpecialRetry);
+            std::max(now+localDelay,stamp.attempt+W::SpecialRetry);
         if(wikitext.empty()){activeEventFetching_=false;return;}
 
         // Today's date as YYYYMMDD (local time — event windows are day-granular).
@@ -988,7 +993,7 @@ void Coordinator::PollBrowser(AccountProvider getAccount,uint32_t selectedCatego
         FetchAchNameIndex();
     }
     if (groupsFetched_ && !activeEventFetching_ &&
-        std::time(nullptr)>=activeEventNextCheck_.load()) {
+        AlterEgo::WikiFreshness::SpecialCheckDue(activeEventNextCheck_.load(),activeEventLastCheck_.load(),std::time(nullptr))) {
         FetchActiveSpecialEvent();
     }
 

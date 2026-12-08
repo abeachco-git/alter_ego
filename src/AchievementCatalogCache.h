@@ -32,7 +32,7 @@ void WriteCatalogRows(Database::Connection& db, AchievementDataset d,const Json&
 Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_t stamp,const ReferenceReadRange& range={});
 // Caller owns the transaction. A partial source observation never removes
 // unrelated rows; complete local data is protected by seed admission.
-inline Json StoreGroupObservation(Database::Connection& db,const Json& incoming,int64_t stamp,bool complete,bool localWins=false){
+inline Json StoreGroupObservation(Database::Connection& db,const Json& incoming,int64_t stamp,bool complete,bool localWins=false,bool retainCoverage=false){
     auto prior=ReadCatalogRows(db,AchievementDataset::Groups,0);
     auto projected=complete&&!localWins?incoming:AchievementNames::MergeGroupProjection(prior,incoming,localWins);
     if(complete&&localWins){
@@ -43,10 +43,15 @@ inline Json StoreGroupObservation(Database::Connection& db,const Json& incoming,
     if(complete){
         auto q=db.Prepare("INSERT INTO reference_freshness VALUES('ach_groups',?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
         q.Bind(1,stamp);q.Execute();
-    }else db.Exec("DELETE FROM reference_freshness WHERE dataset='ach_groups'");
-    projected["fetch_time"]=complete?stamp:0;return projected;
+    }else if(!retainCoverage)db.Exec("DELETE FROM reference_freshness WHERE dataset='ach_groups'");
+    int64_t retained=0;
+    if(!complete&&retainCoverage){
+        auto q=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset='ach_groups'");
+        if(q.Step())retained=q.Integer(0);
+    }
+    projected["fetch_time"]=complete?stamp:retained;return projected;
 }
-inline bool WriteCatalog(const std::string& root,AchievementDataset d,const Json& data,int64_t nameIndexVerifiedAt=0,bool complete=true,Json* committed=nullptr) {
+inline bool WriteCatalog(const std::string& root,AchievementDataset d,const Json& data,int64_t nameIndexVerifiedAt=0,bool complete=true,Json* committed=nullptr,bool retainCoverage=false) {
     if(!data.is_object() || data.empty() || nameIndexVerifiedAt<0 ||
        (nameIndexVerifiedAt>0 && d!=AchievementDataset::Names)) return false;
     try {
@@ -63,7 +68,7 @@ inline bool WriteCatalog(const std::string& root,AchievementDataset d,const Json
                 q.Bind(1,std::string(DatasetName(d)));
                 if(q.Step() && q.Integer(0)>stamp) return false;
             }
-            if(d==AchievementDataset::Groups){auto projected=StoreGroupObservation(db,data,stamp,complete);tx.Commit();if(committed)*committed=std::move(projected);return true;}
+            if(d==AchievementDataset::Groups){auto projected=StoreGroupObservation(db,data,stamp,complete,false,retainCoverage);tx.Commit();if(committed)*committed=std::move(projected);return true;}
             WriteCatalogRows(db,d,data);
             auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
             q.Bind(1,std::string(DatasetName(d)));q.Bind(2,stamp);q.Execute();
