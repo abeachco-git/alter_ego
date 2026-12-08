@@ -705,9 +705,12 @@ void CostText(const std::string& text,bool muted,float right,bool inlineText=fal
     ImGui::PopTextWrapPos();
     if(muted)ImGui::PopStyleColor();
 }
-void CostCoins(int64_t amount,bool muted,float right,float spacing=0.f,const ImVec4* numberColor=nullptr){
+void CostCoins(int64_t amount,float right,float spacing=0.f){
     CostSameLine(CoinAmountWidth(amount),spacing,right);
-    RenderCoins(amount,muted,right,numberColor);
+    // Cost numerals use normal text or the scoped availability suffix
+    // color. The denomination icons themselves remain unchanged.
+    const auto numberColor=ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    RenderCoins(amount,false,right,&numberColor);
 }
 void DrawResourceBalance(bool coin,std::optional<int64_t> required,const StockProgress& progress,float right){
     const auto state=ClassifyResourceAvailability(progress,required);
@@ -723,10 +726,10 @@ void DrawResourceBalance(bool coin,std::optional<int64_t> required,const StockPr
         CostText(ResourceBalanceText(progress,required),false,right,true,gap);
     }else{
         CostText(progress.coverageComplete?"(Have":"(Have at least",false,right,true,gap);
-        CostCoins(*progress.available,false,right,gap,&color);
+        CostCoins(*progress.available,right,gap);
         if(state==ResourceAvailability::Shortage){
             CostText(";",false,right,true);
-            CostCoins(*progress.shortage,false,right,gap,&color);
+            CostCoins(*progress.shortage,right,gap);
             CostText("short)",false,right,true,gap);
         }else CostText(")",false,right,true);
     }
@@ -740,7 +743,7 @@ void DrawResourceCost(const std::string& name,bool coin,std::optional<int64_t> q
     if(quantity)label+=coin?":":" x"+std::to_string(*quantity);
     else if(showQuantityState)label+=" (quantity unknown)";
     CostText(label,false,right);
-    if(coin&&quantity)CostCoins(*quantity,false,right,ImGui::GetStyle().ItemInnerSpacing.x);
+    if(coin&&quantity)CostCoins(*quantity,right,ImGui::GetStyle().ItemInnerSpacing.x);
     if(quantity&&!required&&showQuantityState)
         CostText(partial?"(known portion; total unknown)":"(per method; total unknown)",true,right,true,ImGui::GetStyle().ItemInnerSpacing.x);
     DrawResourceBalance(coin,required,progress,right);
@@ -785,7 +788,9 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
             std::string hint;
             const auto append=[&](const std::string& line){if(!hint.empty())hint+="\n";hint+=line;};
             if(m.informational)append("Related evidence, not an acquisition guarantee.");
-            if(m.oldestObserved||m.observed)append("Observed: "+R::Age(m.oldestObserved?m.oldestObserved:m.observed,Now()));
+            if(m.method==Method::Market&&m.observed)
+                append(Skinventory::MarketQuoteAge(m.observed,Now(),Skinventory::Commerce::PriceTTL));
+            else if(m.oldestObserved||m.observed)append("Observed: "+R::Age(m.oldestObserved?m.oldestObserved:m.observed,Now()));
             if(m.method==Method::Container&&m.selection==Selection::Unknown)append("Selection / chance unknown.");
             if(!m.detail.empty())append(m.detail);
             if(!hint.empty())UI::Hint(hint.c_str());
@@ -835,7 +840,7 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
                         if(UI::DisclosureHeading("##component",childOpen,text.c_str()))toggle();
                     }else ImGui::TextWrapped("%s",text.c_str());
                     if(resource){
-                        if(coin&&quantity)CostCoins(*quantity,false,right,ImGui::GetStyle().ItemInnerSpacing.x);
+                        if(coin&&quantity)CostCoins(*quantity,right,ImGui::GetStyle().ItemInnerSpacing.x);
                         DrawResourceBalance(coin,amount.required,progress,right);
                         ImGui::EndGroup();
                     }

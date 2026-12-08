@@ -166,12 +166,21 @@ void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info){
 }
 static void RenderPriceRow(const char* label,const std::optional<int64_t>& value,const char* missing=nullptr){
     if(!value&&!missing)return;
-    const float right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
+    // Auto-sized tooltips do not have a stable content width on their
+    // first frame; use the existing scaled tooltip wrap contract there.
+    const bool tooltip=(ImGui::GetCurrentWindowRead()->Flags&ImGuiWindowFlags_Tooltip)!=0;
+    const float right=ImGui::GetCursorScreenPos().x+
+        (tooltip?AlterEgo::UI::TooltipWrapWidth():ImGui::GetContentRegionAvail().x);
     ImGui::TextUnformatted(label);
     const float width=value?CoinAmountWidth(*value):ImGui::CalcTextSize(missing).x;
     if(ImGui::GetItemRectMax().x+ImGui::GetStyle().ItemSpacing.x+width<=right)ImGui::SameLine();
     if(value)RenderCoins(*value,false,right);
-    else{ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));ImGui::TextWrapped("%s",missing);ImGui::PopStyleColor();}
+    else{
+        ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+std::max(1.f,right-ImGui::GetCursorScreenPos().x));
+        ImGui::TextWrapped("%s",missing);
+        ImGui::PopTextWrapPos();ImGui::PopStyleColor();
+    }
 }
 void RenderItemVendorValue(const AlterEgo::ItemInfo& info,bool equippedLegendary){
     const auto vendor=AlterEgo::TooltipCore::VendorValue(info.optional_metadata,equippedLegendary);
