@@ -6,6 +6,7 @@
 #include <atomic>
 #include <string>
 #include <ctime>
+#include "RefreshStatusCore.h"
 #include "nexus/Nexus.h"
 
 #include <nlohmann/json.hpp>
@@ -31,7 +32,8 @@ namespace Skinventory {
         // Ping native API to check availability
 
         // Request owned skins via native API API proxy (/v2/account/skins) — single request
-        static void RequestOwnedSkinsViaApi(bool manual=true);
+        static void RequestOwnedSkinsViaApi(bool manual=true,AlterEgo::RefreshStatus::Receipt receipt={});
+        static AlterEgo::RefreshStatus::Scope InspectRefresh(int64_t now,bool automatic);
         // Read-only, account/credential-qualified ordinary freshness policy.
         static bool RefreshDue();
 

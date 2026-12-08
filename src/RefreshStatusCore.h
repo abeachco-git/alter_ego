@@ -145,6 +145,14 @@ inline Scope WithActivityOutcome(Scope retained,const Scope& activity){
     retained.eligibility=activity.eligibility;
     return retained;
 }
+// Ordinary timed observations use the owner's existing success and attempt
+// clocks; coverage does not depend on whether work is pending.
+inline Scope TimedScope(int64_t success,int64_t attempt,int64_t now,int64_t interval,bool automatic){
+    Scope s;s.success=success;s.attempt=attempt;s.automatic=automatic;
+    s.fresh=RefreshEngine::TimedFresh(success,now,interval);
+    s.eligibility=RefreshEngine::TimedEligibility(success,attempt,now,interval);
+    return s;
+}
 inline const char* RetainedWarning(const Scope& s,int64_t now){
     if(s.access!=Access::Allowed)return AccessLabel(s.access);
     if(s.success<=0||s.success>now)return "Unverified data";
@@ -299,6 +307,16 @@ inline std::string ActivityLabel(Kind kind,int64_t now=0,int64_t retryAt=0){
     case Kind::Failed:return "Refresh failed";
     default:return "Ready";
     }
+}
+// Independent diagnostics never participate in the required coverage aggregate.
+inline DisplayRow ScopeActivityRow(const std::string& label,const Scope& s,int64_t now){
+    const auto kind=Project(s,now);
+    auto value=ActivityLabel(kind,now,s.eligibility.at);
+    if(s.failed&&kind!=Kind::Failed&&kind!=Kind::Retry)value+="; prior refresh failed";
+    if(s.eligibility.reason==WaitReason::Retry&&s.eligibility.at>now&&kind!=Kind::Retry)
+        value+="; retry in "+Duration(s.eligibility.at-now);
+    if(s.failed&&!s.error.empty())value+="; "+CompactIssue(s.error);
+    return {label,value,s.failed||s.access!=Access::Allowed?Tone::Warning:Tone::Normal};
 }
 inline std::string CoverageDetails(const Aggregate& a,int64_t now){
     if(!a.count)return "No retrieval scopes";

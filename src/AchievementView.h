@@ -1,4 +1,5 @@
 #pragma once
+#include "RefreshStatusCore.h"
 // Runtime-only achievement presentation. No acquisition or storage ownership.
 #include "AchievementPresentationCore.h"
 #include "VisibleItemDemand.h"
@@ -121,6 +122,7 @@ struct Context {
     void (*movePin)(uint32_t,uint32_t);
     void (*popoutDemand)(bool);
     void (*refreshPinned)();
+    RefreshStatus::Scope (*inspectProgress)(int64_t)=nullptr;
 };
 AchievementPresentation::Progress VerifiedAchievementDetails(const AchFrame& frame,uint32_t id);
 bool MatchesFilters(unsigned filters,const AchFrame& frame,uint32_t id);

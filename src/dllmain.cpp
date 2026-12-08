@@ -3763,7 +3763,10 @@ static AlterEgo::AchievementView::Context MakeAchievementViewContext(){
     return {g_AchView,g_Achievements.TitleNames(),g_Achievements.MiniNames(),IsAchPinned,ToggleAchPin,
         OpenInventoryItem,[](uint32_t id){RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,id));},
         GetAchievementCacheAccount,g_Achievements.NameIndexReady(),g_Achievements.NameIndexFetching(),g_Achievements.CategoryFetching(),g_Achievements.progress.fetching,
-        SaveAchTrackerState,SelectAchievementCategory,MoveAchPin,ObserveAchievementPopoutDemand,RefreshPinnedAchievementProgress};
+        SaveAchTrackerState,SelectAchievementCategory,MoveAchPin,ObserveAchievementPopoutDemand,RefreshPinnedAchievementProgress,[](int64_t now){
+            const auto resetEpoch=std::chrono::duration_cast<std::chrono::seconds>(CalcLastDailyReset(std::chrono::system_clock::now()).time_since_epoch()).count();
+            return g_Achievements.ReadStatus(GetEffectiveAccountName(),now,resetEpoch).account;
+        }};
 }
 
 
@@ -4101,132 +4104,97 @@ static void RenderCompareStatusRow() {
 }
 
 static void RenderSkinventoryStatusRow() {
-    // Ownership admission and timing belong to OwnedSkins. This footer
-    // supplies visible demand.
-    static bool s_refreshPending = false;
-    static uint64_t s_refreshStartingGeneration = 0;
-    static auto s_successUntil = std::chrono::steady_clock::time_point{};
-    static std::string s_statusAccount;
-    const std::string visibleAccount = GetEffectiveAccountName();
-    if (s_statusAccount != visibleAccount) {
-        s_statusAccount = visibleAccount;
-        s_refreshPending = false;
-        s_successUntil = {};
+    namespace R=AlterEgo::RefreshStatus;
+    namespace F=AlterEgo::RefreshEngine;
+    namespace P=AlterEgo::AutoRefreshPolicy;
+    namespace U=AlterEgo::RefreshUI;
+    using Skinventory::OwnedSkins;using Skinventory::Commerce;using Skinventory::ItemMapState;
+    using Skinventory::CacheStatus;using Skinventory::SkinQuoteCoverage;
+    static R::Receipt receipt;
+    static auto successUntil=std::chrono::steady_clock::time_point{};
+    static std::string statusAccount;
+    const auto account=GetEffectiveAccountName();
+    if(statusAccount!=account){statusAccount=account;receipt.reset();successUntil={};}
+    OwnedSkins::SetAccountName(account);
+    const auto now=static_cast<int64_t>(std::time(nullptr));
+    const auto ownershipAutomatic=P::Enabled(P::Dataset::SkinOwnership);
+    auto ownership=OwnedSkins::InspectRefresh(now,ownershipAutomatic);
+    const auto request=[&](bool manual){
+        receipt=R::NewReceipt();OwnedSkins::RequestOwnedSkinsViaApi(manual,receipt);
+    };
+    if(receipt&&receipt->load()!=R::Completion::Pending){
+        if(receipt->load()==R::Completion::Updated)successUntil=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        receipt.reset();
     }
-    Skinventory::OwnedSkins::SetAccountName(visibleAccount);
-    bool querying = Skinventory::OwnedSkins::IsQuerying();
-    bool canRefresh = Skinventory::OwnedSkins::IsAccountAvailable() && !querying;
-    if (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::SkinOwnership) &&
-        canRefresh && Skinventory::OwnedSkins::RefreshDue()) {
-        s_refreshPending = true;
-        s_refreshStartingGeneration = Skinventory::OwnedSkins::GetGeneration();
-        Skinventory::OwnedSkins::RequestOwnedSkinsViaApi(false);
+    bool canRefresh=ownership.access==R::Access::Allowed&&ownership.phase==R::Phase::Idle;
+    // Preserve the existing visible ownership demand; status inspection itself is read-only.
+    if(ownershipAutomatic&&canRefresh&&!receipt&&ownership.eligibility.due){
+        request(false);ownership=OwnedSkins::InspectRefresh(now,ownershipAutomatic);
+        canRefresh=ownership.access==R::Access::Allowed&&ownership.phase==R::Phase::Idle;
     }
-    querying = Skinventory::OwnedSkins::IsQuerying();
-    if (s_refreshPending && !querying) {
-        s_refreshPending = false;
-        if (Skinventory::OwnedSkins::GetGeneration() != s_refreshStartingGeneration)
-            s_successUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-    }
-    AlterEgo::RefreshUI::State state = AlterEgo::RefreshUI::State::Ready;
-    const auto msg = Skinventory::OwnedSkins::GetStatusMessage();
-    const bool hasOwnership=Skinventory::OwnedSkins::HasData();
-    const bool ownershipAvailable=Skinventory::OwnedSkins::IsAccountAvailable();
-    if (querying) {
-        state = AlterEgo::RefreshUI::State::Working;
-    } else if (Skinventory::OwnedSkins::LastAttemptFailed()) {
-        state = AlterEgo::RefreshUI::State::Error;
-    } else if (std::chrono::steady_clock::now() < s_successUntil) {
-        state = AlterEgo::RefreshUI::State::Success;
-    }
-    const auto ownershipState=state;
-    using Skinventory::CacheStatus;
-    const auto catalog=Skinventory::SkinCache::GetStatus();
-    const bool catalogBusy=catalog==CacheStatus::Loading||catalog==CacheStatus::Updating;
-    const bool catalogMissing=catalog==CacheStatus::Empty||catalog==CacheStatus::Error;
-    using Skinventory::Commerce;using Skinventory::ItemMapState;
-    const auto map=Commerce::GetItemMapStatus();
+    const auto catalog=AlterEgo::PublicCatalog::InspectSkinCatalog(now);
+    const auto catalogState=Skinventory::SkinCache::GetStatus();
+    const bool catalogMissing=catalogState==CacheStatus::Empty||catalogState==CacheStatus::Error;
+    const auto map=Commerce::GetItemMapStatus(false);
     const bool mapBusy=map.state==ItemMapState::Building;
     const bool mapMissing=map.state==ItemMapState::Missing||map.state==ItemMapState::Waiting;
-    const auto skinNow=static_cast<int64_t>(std::time(nullptr));
-    const auto ownershipStamp=Skinventory::OwnedSkins::GetLastSuccessTime();
-    const bool ownershipMissing=!hasOwnership||ownershipStamp<=0||ownershipStamp>skinNow;
-    const bool ownershipDue=!ownershipMissing&&!AlterEgo::RefreshEngine::TimedFresh(ownershipStamp,skinNow,AlterEgo::RefreshEngine::SkinOwnershipSeconds);
     const bool shop=g_SkinView.activeTab==1;
-    const bool selected=!shop&&g_SkinView.selectedId&&!Skinventory::OwnedSkins::IsOwned(g_SkinView.selectedId);
+    const bool selected=!shop&&g_SkinView.selectedId&&!OwnedSkins::IsOwned(g_SkinView.selectedId);
     const auto price=selected?Commerce::InspectSkinPrice(g_SkinView.selectedId,false):Skinventory::SkinPriceStatus{};
     const bool priceBusy=shop?Commerce::IsFetching():price.pending;
-    const bool priceMissing=shop?(g_SkinView.shopMissingPrices>0):(price.coverage==Skinventory::SkinQuoteCoverage::Missing);
-    const bool priceStale=shop?g_SkinView.shopStalePrices>0:price.coverage==Skinventory::SkinQuoteCoverage::Stale;
-    const auto priceMsg=shop?Commerce::GetPriceFetchStatus():std::string{};
-    const auto acquisition=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins);
-    const char* label=nullptr;
-    if(catalogBusy){state=AlterEgo::RefreshUI::State::Working;label="Loading skins";}
-    else if(catalogMissing){state=AlterEgo::RefreshUI::State::Error;label="Catalog missing";}
-    else if(mapBusy){state=AlterEgo::RefreshUI::State::Working;label="Preparing prices";}
-    else if(mapMissing){state=AlterEgo::RefreshUI::State::Error;label="Pricing unavailable";}
-    else if(querying){state=AlterEgo::RefreshUI::State::Working;label="Fetching ownership";}
-    else if(ownershipMissing&&!ownershipAvailable){state=AlterEgo::RefreshUI::State::Error;label="API unavailable";}
-    else if(priceBusy){state=AlterEgo::RefreshUI::State::Working;label="Fetching prices";}
-    else if(priceMissing||price.retry_at>static_cast<int64_t>(std::time(nullptr))||(shop&&priceMsg.find("Some prices could not be retrieved")==0)){
-        state=AlterEgo::RefreshUI::State::Error;label="Prices incomplete";
-    }
-    if((state==AlterEgo::RefreshUI::State::Ready||state==AlterEgo::RefreshUI::State::Success)&&
-       (acquisition.busy||acquisition.queued)){
-        state=AlterEgo::RefreshUI::State::Working;
-        label=shop?(acquisition.busy?"Reading vendor cache":"Vendor cache queued"):
-            (acquisition.busy?"Refreshing acquisition":"Acquisition queued");
-    }
-    const auto detailProvider=[&]() -> std::string {
-        using State=AlterEgo::RefreshUI::State;
-        if(state!=State::Error)return {};
-        if(catalogMissing)return Skinventory::SkinCache::GetStatusMessage();
-        if(mapMissing)return map.detail;
-        if(ownershipState==State::Error&&!msg.empty())return msg;
-        if(ownershipMissing&&!ownershipAvailable)return "Link an API key in Nexus options.";
-        if(shop)return priceMsg;
-        if(selected&&(priceMissing||price.retry_at>skinNow))return Commerce::InspectSkinPrice(g_SkinView.selectedId,true).detail;
-        return {};
-    };
+    const bool priceMissing=shop?g_SkinView.shopMissingPrices>0:price.coverage==SkinQuoteCoverage::Missing;
+    const bool priceStale=shop?g_SkinView.shopStalePrices>0:price.coverage==SkinQuoteCoverage::Stale;
+    const auto surface=shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins;
+    const auto acquisition=AlterEgo::Acquisition::Inspect(surface);
+    R::Aggregate required;required.Add(catalog,now);required.Add(ownership,now);
+    auto primary=required.Status();
+    if(primary==R::Kind::Ready&&std::chrono::steady_clock::now()<successUntil)primary=R::Kind::Complete;
+    const auto kind=R::IndependentActivity(primary,mapBusy||priceBusy||acquisition.busy,acquisition.queued);
+    const auto label=R::ActivityLabel(kind,now,required.retryAt);
     const auto freshnessProvider=[&]{
-        namespace R=AlterEgo::RefreshStatus;
-        R::DisplayRows rows;
-        rows.push_back({"Skin catalog",catalog==CacheStatus::Ready||catalog==CacheStatus::Updating?"Available":"Not retrieved",catalog==CacheStatus::Ready||catalog==CacheStatus::Updating?R::Tone::Normal:R::Tone::Warning});
-        rows.push_back({"Ownership",ownershipMissing?"Not retrieved":R::Age(ownershipStamp,skinNow)+(ownershipDue?" (due)":""),ownershipMissing||ownershipDue?R::Tone::Warning:R::Tone::Normal});
-        if(!map.available)rows.push_back({"Pricing",mapBusy?"Not yet retrieved":"Item information unavailable",R::Tone::Warning});
-        else if(shop)rows.push_back({"Shopping prices",priceMissing||priceStale?
+        R::DisplayRows rows{R::ScopeRow("Skin catalog",catalog,now),R::ScopeRow("Ownership",ownership,now)};
+        if(!catalog.success&&(catalogState==CacheStatus::Ready||catalogState==CacheStatus::Updating))
+            rows.push_back({"Catalog coverage","Partial or unverified",R::Tone::Warning});
+        rows.push_back({"Item-to-skin mapping",map.available?"Available":"Not available",map.available?R::Tone::Normal:R::Tone::Warning});
+        if(shop)rows.push_back({"Shopping prices",priceMissing||priceStale?
             std::to_string(g_SkinView.shopMissingPrices)+" missing, "+std::to_string(g_SkinView.shopStalePrices)+" due":"Available",
             priceMissing||priceStale?R::Tone::Warning:R::Tone::Normal});
-        else if(selected)rows.push_back({"Selected skin price",priceMissing?"Unavailable":priceStale?"Refresh due":
-            price.coverage==Skinventory::SkinQuoteCoverage::NoMapping?"Not applicable":price.price?R::Age(price.price->fetched_at_unix,skinNow):"Available",
+        else if(selected)rows.push_back({"Selected skin price",!map.available?"Mapping unavailable":priceMissing?"Not retrieved":priceStale?"Refresh due":
+            price.coverage==SkinQuoteCoverage::NoMapping?"Not applicable":price.price?R::Age(price.price->fetched_at_unix,now):"Available",
             priceMissing||priceStale?R::Tone::Warning:R::Tone::Normal});
-        const auto detail=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins,true);
+        const auto detail=AlterEgo::Acquisition::Inspect(surface,true);
         rows.insert(rows.end(),detail.freshness.begin(),detail.freshness.end());
         return rows;
     };
-    const char* freshnessLabel=(catalog!=CacheStatus::Ready&&catalog!=CacheStatus::Updating)||ownershipMissing||
-        ((shop||selected)&&(!map.available||priceMissing))?"Incomplete data":
-        priceStale||ownershipDue?"Refresh due":"Data available";
     const auto activityProvider=[&]{
-        namespace R=AlterEgo::RefreshStatus;
-        using P=AlterEgo::AutoRefreshPolicy::Dataset;
-        R::DisplayRows rows{{"Automatic ownership",AlterEgo::AutoRefreshPolicy::Enabled(P::SkinOwnership)?"Enabled":"Off"}};
-        if(shop||selected)rows.push_back({"Automatic prices",AlterEgo::AutoRefreshPolicy::Enabled(P::TradingPrices)?"Enabled":"Off"});
-        if(price.retry_at>skinNow)rows.push_back({"Price retry",R::Duration(price.retry_at-skinNow),R::Tone::Warning});
-        const auto detail=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins,true);
+        auto rows=R::ActivityRows(required,now,kind==R::Kind::Ready);
+        rows.push_back(R::ScopeActivityRow("Skin catalog",catalog,now));
+        rows.push_back(R::ScopeActivityRow("Ownership",ownership,now));
+        if(shop||selected){
+            R::Scope pricing;pricing.automatic=P::Enabled(P::Dataset::TradingPrices);
+            pricing.phase=priceBusy?R::Phase::Working:R::Phase::Idle;
+            pricing.failed=shop?Commerce::LastPriceRefreshFailed():price.failed;
+            if(pricing.failed)pricing.error="Trading Post price retrieval failed; retained quotes unchanged";
+            if(price.retry_at>now)pricing.eligibility={F::WaitReason::Retry,price.retry_at,false};
+            rows.push_back({"Automatic prices",pricing.automatic?"Enabled":"Off"});
+            rows.push_back(R::ScopeActivityRow(shop?"Trading Post owner":"Selected Trading Post price",pricing,now));
+        }
+        R::Scope mapping;mapping.automatic=P::Enabled(P::Dataset::PublicCatalog);mapping.phase=mapBusy?R::Phase::Working:R::Phase::Idle;
+        mapping.failed=map.failed;mapping.error=map.failed?Commerce::GetItemMapStatus().detail:std::string{};
+        if(map.retry_at>now)mapping.eligibility={map.failed?F::WaitReason::Retry:F::WaitReason::Stagger,map.retry_at,false};
+        rows.push_back(R::ScopeActivityRow("Item mapping",mapping,now));
+        const auto detail=AlterEgo::Acquisition::Inspect(surface,true);
         rows.insert(rows.end(),detail.activity.begin(),detail.activity.end());
         return rows;
     };
     const bool priceAction=map.state==ItemMapState::Ready&&!priceBusy&&(shop||(selected&&price.mapped));
-    canRefresh=Skinventory::OwnedSkins::IsAccountAvailable()&&!querying;
     const bool disabled=!(catalogMissing||mapMissing||canRefresh||priceAction||acquisition.canRefresh);
-    if(AlterEgo::RefreshUI::Row("skinventory", ownershipStamp,
-             "Skin ownership",state,{},disabled,nullptr,label,false,0,
-             nullptr,nullptr,nullptr,false,nullptr,nullptr,AlterEgo::RefreshUI::LazyDetail::From(detailProvider),AlterEgo::RefreshUI::LazyRows::From(freshnessProvider),freshnessLabel,AlterEgo::RefreshUI::LazyRows::From(activityProvider))){
-        AlterEgo::Acquisition::ManualRefresh(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins);
+    if(U::Row("skinventory",required,"Skin catalog and ownership",U::StatusState(kind),{},disabled,nullptr,label.c_str(),false,now,
+        nullptr,nullptr,nullptr,false,nullptr,{},U::LazyRows::From(freshnessProvider),U::LazyRows::From(activityProvider))){
+        AlterEgo::Acquisition::ManualRefresh(surface);
         if(catalogMissing)Skinventory::SkinCache::UpdateCacheAsync(true);
         if(mapMissing)Commerce::BuildItemMapAsync(true);
-        if(canRefresh){s_refreshPending=true;s_refreshStartingGeneration=Skinventory::OwnedSkins::GetGeneration();Skinventory::OwnedSkins::RequestOwnedSkinsViaApi();}
+        if(canRefresh)request(true);
         if(priceAction){
             if(shop){g_SkinView.shopNeedsPrices=true;g_SkinView.shopForcePrices=true;g_SkinView.shopListDirty=true;}
             else Commerce::FetchPriceForSkin(g_SkinView.selectedId,true);
@@ -4235,36 +4203,34 @@ static void RenderSkinventoryStatusRow() {
 }
 
 static void RenderAchievementsStatusRow() {
-    const auto status=g_Achievements.ReadStatus();
-    const bool working=status.working;
-    const auto& namesError=status.namesError;
-    const auto& refreshError=status.refreshError;
-    const auto successUntil=status.successUntil;
-    const auto verifiedAt=status.verifiedAt;
-    AlterEgo::RefreshUI::State state = AlterEgo::RefreshUI::State::Ready;
-    if (working) {
-        state = AlterEgo::RefreshUI::State::Working;
-    } else if (!refreshError.empty() || !namesError.empty()) {
-        state = AlterEgo::RefreshUI::State::Error;
-    } else if (std::chrono::steady_clock::now() < successUntil) {
-        state = AlterEgo::RefreshUI::State::Success;
-    }
-    const auto detailProvider=[&]() -> std::string {
-        if(working)return {};
-        if(!refreshError.empty())return refreshError;
-        return namesError;
-    };
+    namespace R=AlterEgo::RefreshStatus;
+    namespace U=AlterEgo::RefreshUI;
+    const auto now=static_cast<int64_t>(std::time(nullptr));
+    const auto resetEpoch=std::chrono::duration_cast<std::chrono::seconds>(CalcLastDailyReset(std::chrono::system_clock::now()).time_since_epoch()).count();
+    const auto status=g_Achievements.ReadStatus(GetEffectiveAccountName(),now,resetEpoch);
+    R::Aggregate required;required.Add(status.account,now);
+    auto primary=required.Status();
+    if(primary==R::Kind::Ready&&std::chrono::steady_clock::now()<status.successUntil)primary=R::Kind::Complete;
+    const auto kind=R::IndependentActivity(primary,status.names.phase==R::Phase::Working||status.groups.phase==R::Phase::Working||
+        status.definitionsWorking||status.eventWorking,false);
+    const auto label=R::ActivityLabel(kind,now,required.retryAt);
     const auto activityProvider=[&]{
-        return AlterEgo::RefreshStatus::DisplayRows{{"Automatic refresh",AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements)?"Enabled":"Off"}};
+        auto rows=R::ActivityRows(required,now,kind==R::Kind::Ready);
+        rows.push_back(R::ScopeActivityRow("Account progress",status.account,now));
+        rows.push_back(R::ScopeActivityRow("Name index",status.names,now));
+        rows.push_back(R::ScopeActivityRow("Group/category catalog",status.groups,now));
+        rows.push_back({"Public definitions",status.definitionsWorking?"Refreshing":"Idle"});
+        rows.push_back(R::ScopeActivityRow("Wiki special event",status.event,now));
+        return rows;
     };
     const auto freshnessProvider=[&]{
-        namespace R=AlterEgo::RefreshStatus;
-        return R::DisplayRows{{"Achievement progress",verifiedAt>0?R::Age(verifiedAt,std::time(nullptr)):"Not retrieved",verifiedAt>0?R::Tone::Normal:R::Tone::Warning},
-            {"Achievement categories",status.groupsFetched?"Available":"Not retrieved",status.groupsFetched?R::Tone::Normal:R::Tone::Warning}};
+        R::DisplayRows rows{R::ScopeRow("Achievement progress",status.account,now),R::ScopeRow("Verified name index",status.names,now),
+            R::ScopeRow("Achievement categories",status.groups,now),R::ScopeRow("Wiki special event",status.event,now)};
+        if(status.groupsAvailable&&!status.groups.success)rows.push_back({"Category coverage","Partial or unverified",R::Tone::Warning});
+        return rows;
     };
-    if (AlterEgo::RefreshUI::Row("achievements", (std::time_t)verifiedAt,
-            "achievement progress", state,{},false,nullptr,nullptr,false,0,nullptr,nullptr,nullptr,false,nullptr,nullptr,
-            AlterEgo::RefreshUI::LazyDetail::From(detailProvider),AlterEgo::RefreshUI::LazyRows::From(freshnessProvider),!status.groupsFetched?"Incomplete data":nullptr,AlterEgo::RefreshUI::LazyRows::From(activityProvider))) {
+    if(U::Row("achievements",required,"achievement progress",U::StatusState(kind),{},false,nullptr,label.c_str(),false,now,
+        nullptr,nullptr,nullptr,false,nullptr,{},U::LazyRows::From(freshnessProvider),U::LazyRows::From(activityProvider))){
         g_Achievements.ManualRefresh(GetEffectiveAccountName,g_AchView.selectedCatId);
     }
 }

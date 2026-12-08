@@ -83,9 +83,10 @@ namespace Skinventory {
 
     ItemPriceStatus Commerce::GetItemPriceStatus(uint32_t id){
         ItemPriceStatus s;
-        {std::lock_guard<std::mutex> lock(s_mutex);auto it=itemPrices.find(id);if(it!=itemPrices.end())s.price=it->second;}
+        {std::lock_guard<std::mutex> lock(s_mutex);auto it=itemPrices.find(id);if(it!=itemPrices.end())s.price=it->second;s.failed=priceProgress.failedIds.count(id)>0;}
         const auto claim=AlterEgo::RefreshEngine::InspectId(PriceDataset,id);
         s.pending=claim.pending;if(claim.retrySeconds)s.retry_at=NowUnix()+claim.retrySeconds;
+        s.failed|=claim.retrySeconds>0; // restored/active owner cooldown is actual failure evidence
         return s;
     }
     void Commerce::RequestItemPrices(const std::vector<uint32_t>& ids,bool manual){
@@ -169,26 +170,34 @@ namespace Skinventory {
         return s_fetching;
     }
 
-    ItemMapStatus Commerce::GetItemMapStatus() {
+    ItemMapStatus Commerce::GetItemMapStatus(bool includeDetail) {
         const auto catalog=AlterEgo::PublicCatalog::Get();
         const auto retry=AlterEgo::PublicCatalog::MissingCatalogRetrySeconds(AlterEgo::PublicCatalog::ItemMapAttempt(*catalog),AlterEgo::PublicCatalog::Now());
         std::lock_guard<std::mutex> lock(s_mutex);
-        if(s_item_map_building)return {ItemMapState::Building,s_fetch_status.empty()?"Building item map...":s_fetch_status,s_item_map_ready.load()};
+        const bool failed=!catalog->itemFailures.empty();
+        const auto retryAt=retry>0?NowUnix()+retry:0;
+        if(s_item_map_building)return {ItemMapState::Building,includeDetail?(s_fetch_status.empty()?"Building item map...":s_fetch_status):std::string{},s_item_map_ready.load(),failed,retryAt};
+        if(!includeDetail)return {s_item_map_ready?ItemMapState::Ready:retry>0?ItemMapState::Waiting:ItemMapState::Missing,{},s_item_map_ready.load(),failed,retryAt};
         std::string prior;
         for(const auto& [dataset,failure]:catalog->itemFailures){
             if(!prior.empty())prior+="; ";
             prior+=(dataset=="public_upgrades"?"Upgrades: ":"Discovery: ")+AlterEgo::PublicCatalog::DescribeItemCatalogFailure(failure);
         }
         const auto detail=s_fetch_status.empty()?(prior.empty()?(s_item_map_ready?"Item map available":"Item map not available"):prior):s_fetch_status;
-        if(s_item_map_ready)return {ItemMapState::Ready,detail+(prior.empty()||detail==prior?"":"; "+prior),true};
-        if(retry>0)return {ItemMapState::Waiting,detail+"; automatic retry in "+std::to_string((retry+59)/60)+"m. Click Refresh to retry now."};
-        return {ItemMapState::Missing,detail+"; click Refresh to build."};
+        if(s_item_map_ready)return {ItemMapState::Ready,detail+(prior.empty()||detail==prior?"":"; "+prior),true,failed,retryAt};
+        if(retry>0)return {ItemMapState::Waiting,detail+"; automatic retry in "+std::to_string((retry+59)/60)+"m. Click Refresh to retry now.",false,failed,retryAt};
+        return {ItemMapState::Missing,detail+"; click Refresh to build.",false,failed,0};
     }
     std::string Commerce::GetFetchStatus() {return GetItemMapStatus().detail;}
 
     std::string Commerce::GetPriceFetchStatus(){
         std::lock_guard<std::mutex> lock(s_mutex);
         return priceStatus;
+    }
+
+    bool Commerce::LastPriceRefreshFailed(){
+        std::lock_guard<std::mutex> lock(s_mutex);
+        return priceProgress.retainedFailure||priceProgress.failed>0||!priceProgress.failedIds.empty();
     }
 
     bool Commerce::IsItemMapReady() {
@@ -223,7 +232,7 @@ namespace Skinventory {
     }
     SkinPriceStatus Commerce::InspectSkinPrice(uint32_t skin_id,bool includeDetail){
         SkinPriceStatus out;
-        const auto map=GetItemMapStatus();
+        const auto map=GetItemMapStatus(includeDetail);
         if(!map.available){if(includeDetail)out.detail=map.detail;return out;}
         std::vector<uint32_t> candidates;
         {std::lock_guard<std::mutex> lock(s_mutex);const auto it=s_skin_to_item.find(skin_id);if(it!=s_skin_to_item.end())candidates=it->second;}
@@ -232,7 +241,7 @@ namespace Skinventory {
         if(!out.mapped){if(includeDetail)out.detail="No known Trading Post item";return out;}
         const auto now=NowUnix();
         out.coverage=ClassifySkinQuote(verified,now,PriceTTL);
-        for(auto id:candidates){const auto s=GetItemPriceStatus(id);out.pending|=s.pending;out.retry_at=std::max(out.retry_at,s.retry_at);}
+        for(auto id:candidates){const auto s=GetItemPriceStatus(id);out.pending|=s.pending;out.failed|=s.failed;out.retry_at=std::max(out.retry_at,s.retry_at);}
         if(includeDetail){
             out.detail=DescribePriceStatus(verified,out.pending,out.retry_at,now,PriceTTL);
             if(!out.pending&&out.retry_at<=now&&out.price&&out.price->fetched_at_unix>0){

@@ -4,6 +4,7 @@
 #include "AchievementView.h"
 #include "AchievementNamesCore.h"
 #include "RevisionSnapshot.h"
+#include "RefreshStatusCore.h"
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <mutex>
@@ -47,10 +48,9 @@ public:
     ProgressState progress;
     std::vector<uint32_t> pinned; // tracker preferences; protected by progress.mutex
     struct Status {
-        bool working=false,groupsFetched=false;
-        std::string detail,namesError,refreshError;
+        RefreshStatus::Scope account,names,groups,event;
+        bool groupsAvailable=false,definitionsWorking=false,eventWorking=false;
         std::chrono::steady_clock::time_point successUntil{};
-        int64_t verifiedAt=0;
     };
     void Restore();
     void ResetEventCheck(){activeEventNextCheck_=0;activeEventLastCheck_=0;activeEventLastPolicyEnabled_=false;activeEventFetching_=false;}
@@ -64,7 +64,7 @@ public:
     const auto& CategoryFetching()const{return categoryFetching_;}
     bool GroupsFetched()const{return groupsFetched_.load();}
     AchievementView::AchFrame CaptureFrame();
-    Status ReadStatus();
+    Status ReadStatus(const std::string& account,int64_t now,int64_t resetEpoch);
     void FetchAchNameIndex(bool full=false);
     void FetchAchCategoryDefs(AccountProvider getAccount,uint32_t catId,bool automatic=false);
     void SendAchProgressQuery(AccountProvider getAccount,uint32_t selectedCategory,const std::vector<uint32_t>& ids,bool automatic=false,uint32_t categoryId=0,const AchievementNames::CategoryDemand* demand=nullptr);
@@ -89,9 +89,12 @@ private:
     std::atomic<uint64_t> catalogGeneration_{0};
     std::mutex groupPersistMutex_;
     std::string nameIndexStatus_,nameIndexError_,statusMessage_;
+    bool groupsFailed_=false; // typed completion evidence of the existing group owner
     std::vector<uint32_t> activeMain_,activeDaily_;
     std::string activeEvent_;
     std::atomic<int64_t> activeEventNextCheck_{0},activeEventLastCheck_{0};
+    int64_t activeEventSuccess_=0,activeEventAttempt_=0; // under progress.mutex
+    bool activeEventFailed_=false;
     std::atomic<bool> activeEventFetching_{false},activeEventLastPolicyEnabled_{false};
     // Render-thread only demand; public workers cannot initiate private queries.
     std::optional<AchievementNames::CategoryDemand> categoryDemand_;

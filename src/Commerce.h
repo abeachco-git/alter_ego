@@ -18,15 +18,17 @@ namespace Skinventory {
         std::optional<PriceInfo> price;
         bool pending=false;
         int64_t retry_at=0;
+        bool failed=false;
     };
     enum class ItemMapState { Missing, Waiting, Building, Ready };
-    struct ItemMapStatus { ItemMapState state; std::string detail; bool available=false; };
+    struct ItemMapStatus { ItemMapState state; std::string detail; bool available=false; bool failed=false; int64_t retry_at=0; };
     struct SkinPriceStatus {
         std::optional<PriceInfo> price;
         bool mapped=false,pending=false;
         SkinQuoteCoverage coverage=SkinQuoteCoverage::NoMapping;
         int64_t retry_at=0;
         std::string detail;
+        bool failed=false;
     };
     class Commerce {
     public:
@@ -54,11 +56,12 @@ namespace Skinventory {
         static bool IsFetching();
         static std::string GetFetchStatus();
         static std::string GetPriceFetchStatus();
+        static bool LastPriceRefreshFailed();
 
         // Item map: skin_id -> candidate item IDs and actual TP item names
         // Must be built once from /v2/items
         static bool BuildItemMapAsync(bool manual=false);
-        static ItemMapStatus GetItemMapStatus();
+        static ItemMapStatus GetItemMapStatus(bool includeDetail=true);
         static uint64_t GetMappingGeneration();
         static bool RefreshUpgradeCatalogAsync(bool manual, bool itemsOnly=false);
         static bool IsItemMapReady();

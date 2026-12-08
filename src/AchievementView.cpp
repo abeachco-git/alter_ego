@@ -10,6 +10,7 @@
 #include "NativeAccounts.h"
 #include "AchievementCatalogCache.h"
 #include "RefreshEngine.h"
+#include "RefreshUI.h"
 #include "CompletionTheme.h"
 #include "CatalogPresentation.h"
 #include "ArtworkRequest.h"
@@ -317,6 +318,11 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
     return canExpand&&rowClicked;
 
 }
+static void RenderMissingDefinition(const std::string& name,uint32_t id){
+    const auto status=RefreshEngine::InspectId(Cache::AchievementDefinitionWatermark,id);
+    ImGui::TextColored(ImVec4(0.6f,0.6f,0.6f,1.0f),"%s (%s)",name.c_str(),
+        status.pending?"loading...":status.retrySeconds>0?"definition unavailable":"definition not retrieved");
+}
 void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bool showPinButton,VisibleItemDemand& itemDemand) {
     auto defIt = frame.catalog->defs.find(achId);
     auto progIt = (*frame.progress).find(achId);
@@ -326,9 +332,7 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
         const auto nameIt = frame.catalog->names.find(achId);
         const auto name=AlterEgo::AchievementNames::DisplayName(achId,
             nameIt==frame.catalog->names.end()?std::string{}:nameIt->second);
-        const auto status=AlterEgo::RefreshEngine::InspectId(AlterEgo::Cache::AchievementDefinitionWatermark,achId);
-        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s (%s)",name.c_str(),
-            status.pending?"loading...":status.retrySeconds>0?"definition unavailable":"definition not retrieved");
+        RenderMissingDefinition(name,achId);
         ImGui::PushID(static_cast<int>(achId));
         if(nameIt!=frame.catalog->names.end())AchievementNameContextMenu(nameIt->second);
         ImGui::PopID();
@@ -1064,8 +1068,15 @@ void RenderPopout(const Context& view,const AchFrame& frame){
         UI::SameLineIfActionFits("Refresh");
         if (view.progressFetching) {
             RenderSpinner("", ImVec4(0.95f, 0.85f, 0.55f, 1.0f));
-        } else if (RenderChipButton("Refresh##pop", false)) {
-            view.refreshPinned();
+        } else {
+            if(RenderChipButton("Refresh##pop", false))view.refreshPinned();
+            if(ImGui::IsItemHovered()&&view.inspectProgress){
+                const auto now=static_cast<int64_t>(std::time(nullptr));
+                const auto scope=view.inspectProgress(now);
+                RefreshUI::SummaryTooltip("Achievement progress",{
+                    RefreshStatus::ScopeRow("Account progress",scope,now),
+                    RefreshStatus::ScopeActivityRow("Retrieval",scope,now)});
+            }
         }
         ImGui::Separator();
 
@@ -1098,12 +1109,8 @@ void RenderPopout(const Context& view,const AchFrame& frame){
                     ImGui::Unindent(12.f);
                 }
             } else {
-                if (!disp.loadingName.empty()) {
-                    ImGui::Text("%s (loading...)", disp.loadingName.c_str());
-                    AchievementNameContextMenu(disp.loadingName);
-                } else {
-                    ImGui::Text("Achievement %u (loading...)", disp.achId);
-                }
+                RenderMissingDefinition(AchievementNames::DisplayName(disp.achId,disp.loadingName),disp.achId);
+                if(!disp.loadingName.empty())AchievementNameContextMenu(disp.loadingName);
             }
             ImGui::EndGroup();
 

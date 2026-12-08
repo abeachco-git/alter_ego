@@ -2119,12 +2119,14 @@ int case_database_core(int, char**) {
             auto invalid=p;invalid.buy_price=-1;M::Prices invalidRows{{11,invalid}};
             const HttpResponse reply{200,{},true,D::Attempted};
             auto failure=ApplyPriceBatch({11},{11},reply,invalidRows,store.Write(invalidRows),projection,progress);
+             assert(progress.failedIds.count(11)==1&&progress.failedIds.count(12)==0);
             failure.Release(*failed,reply);failed.reset();progress.Finish(false,true);
             const auto prior=R::IdRetryDeadline(dataset,11);
             assert(progress.retainedFailure&&projection.at(11).buy_price==p.buy_price&&R::InspectId(dataset,11).retrySeconds>0);
             auto deferred=R::ClaimIds(dataset,{11,12},true);progress.Begin(2,true);
             const HttpResponse paused{0,{},true,D::Cancelled};
             auto neutral=ApplyPriceBatch({11,12},{11},paused,{},true,projection,progress);
+             assert(progress.failedIds.count(11)==1);
             neutral.Release(*deferred,paused);deferred.reset();progress.Finish(false,true);
             assert(progress.retainedFailure&&neutral.cacheSatisfied==std::vector<uint32_t>{12}&&R::IdRetryDeadline(dataset,11)==prior);
             auto skipped=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
@@ -2134,6 +2136,7 @@ int case_database_core(int, char**) {
             auto recovered=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
             M::Prices recoveredRows{{11,p}};
             auto success=ApplyPriceBatch({11},{11},reply,recoveredRows,store.Write(recoveredRows),projection,progress);
+             assert(progress.failedIds.empty());
             success.Release(*recovered,reply);recovered.reset();progress.Finish(false,true);
             assert(!progress.retainedFailure&&R::InspectId(dataset,11).retrySeconds==0);
             R::ResetMetadata();

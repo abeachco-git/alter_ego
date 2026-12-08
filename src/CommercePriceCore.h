@@ -3,6 +3,7 @@
 #include "HttpClient.h"
 #include "UntrustedInput.h"
 #include <limits>
+#include <set>
 #include <stdexcept>
 namespace Skinventory {
 // Used both before claiming IDs and after acquisition of the shared broker.
@@ -62,6 +63,7 @@ enum class PriceRetrievalOutcome { Neutral, Published, Failed };
 struct PriceRefreshProgress {
     unsigned total=0,done=0,failed=0,qualified=0;
     bool retainedFailure=false;
+    std::set<uint32_t> failedIds; // verified failure by exact price owner ID; neutral work never erases it
     void Begin(unsigned count,bool first){
         if(first)total=done=failed=qualified=0;
         total+=count;
@@ -110,6 +112,8 @@ inline PriceBatchOutcome ApplyPriceBatch(const std::vector<uint32_t>& batch,cons
         case PriceRetrievalOutcome::Neutral:result.neutral.push_back(id);break;
         }
     }
+    for(auto id:result.failed)progress.failedIds.insert(id);
+    for(auto id:result.published)progress.failedIds.erase(id);
     progress.Batch(static_cast<unsigned>(batch.size()),static_cast<unsigned>(result.cacheSatisfied.size()+result.published.size()),static_cast<unsigned>(result.failed.size()));
     return result;
 }

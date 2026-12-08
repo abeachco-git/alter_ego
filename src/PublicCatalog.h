@@ -7,6 +7,7 @@
 #include "BackgroundWorkers.h"
 #include "AutoRefreshPolicy.h"
 #include "RefreshEngine.h"
+#include "RefreshStatusCore.h"
 #include "GW2API.h"
 #include <memory>
 #include <atomic>
@@ -16,7 +17,7 @@ inline std::mutex stateMutex;
 inline std::shared_ptr<const Snapshot> state=std::make_shared<const Snapshot>();
 inline std::atomic<bool> vaultBusy{false};
 inline std::string vaultStatus;
-inline std::map<std::string,std::string> status;
+inline std::map<std::string,DatasetOutcome> status;
 inline std::set<std::string> busy;
 inline std::shared_ptr<const Snapshot> Get() {
     std::lock_guard<std::mutex> lock(stateMutex);return state;
@@ -208,7 +209,27 @@ bool LaunchDataset(const std::string& root,const std::string& key,Work work){
 inline std::string DatasetStatus(const std::string& name) {
     std::lock_guard<std::mutex> lock(stateMutex);
     if(busy.count(name))return "Refreshing...";
-    auto it=status.find(name);return it==status.end()?std::string{}:it->second;
+    auto it=status.find(name);std::string label;
+    if(it!=status.end())ApplyDatasetOutcome(label,it->second);
+    return label;
+}
+// Scope projection for the skin catalog uses the published catalog clocks
+// and the existing dataset completion evidence, not the number of rows.
+inline RefreshStatus::Scope InspectSkinCatalog(int64_t now){
+    namespace R=RefreshStatus;
+    namespace F=RefreshEngine;
+    std::lock_guard<std::mutex> lock(stateMutex);
+    const auto it=state->freshness.find("public_skins");
+    const auto stamps=it==state->freshness.end()?std::pair<int64_t,int64_t>{}:it->second;
+    auto s=R::TimedScope(stamps.first,0,now,Week,AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog));
+    s.attempt=stamps.second;
+    s.phase=busy.count("public_skins")?R::Phase::Working:R::Phase::Idle;
+    const auto outcome=status.find("public_skins");
+    s.failed=outcome!=status.end()&&DatasetFailed(outcome->second);
+    if(s.failed)ApplyDatasetOutcome(s.error,outcome->second);
+    const auto retry=MissingCatalogRetrySeconds(stamps.second,now);
+    if(!s.fresh&&retry>0)s.eligibility={s.failed?F::WaitReason::Retry:F::WaitReason::Stagger,F::AddSeconds(now,retry),false};
+    return s;
 }
 inline void RefreshPets(const std::string& root,bool manual=false,bool initialRequired=false) {
     if(!BeginDataset("public_pets",manual,initialRequired))return;

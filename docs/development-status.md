@@ -203,3 +203,7 @@ Existing section links below resolve to the original pinned records. Consult onl
 
 <a id="owner-live-acceptance-and-roadmap-closure--2026-12-07"></a> [Owner live acceptance and roadmap closure — 2026-12-07](https://github.com/abeachco-git/alter_ego/blob/b3cdb858d227bc9f39056bc55442652eb176235b/docs/development-status.md#L560)
 
+
+## Consistency program — A3 shared status migration (source candidate; qualification pending)
+
+A2.1 input checkpoint `c656bbcce60b071e86da937db4d164dea9ed3366` ([Windows #1464](https://github.com/abeachco-git/alter_ego/actions/runs/48107170646), [ArenaNet #594](https://github.com/abeachco-git/alter_ego/actions/runs/48107170768), [Wiki #205](https://github.com/abeachco-git/alter_ego/actions/runs/48107170620), [dependencies #1431](https://github.com/abeachco-git/alter_ego/actions/runs/48107170869) completed successfully as of A3 source work; independent A2.1 artifact/lead acceptance remains deferred). A3 migrates Skinventory and Achievements to shared scopes and independent optional diagnostics, retains exact ownership request receipts and prior per-credential failures, and distinguishes missing pinned definitions from active retrieval. Existing manual/demand paths and reset-sensitive Clears/Vault remain unchanged. Native and Windows qualification, exact artifact retrieval, equivalent-consumer review and independent lead acceptance remain outstanding. No A4 or live seed acquisition/publication authorized.

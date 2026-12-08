@@ -84,6 +84,10 @@ inline void MarkAttempt(Database::Connection& db,const std::string& dataset,int6
 // Original completed transport observation, independent of local admission.
 // A broker can supply an original per-ID clock without restamping joined work.
 enum class DatasetOutcome { Neutral, Complete, Incomplete, LocalFailure };
+inline bool DatasetFailed(DatasetOutcome outcome){return outcome==DatasetOutcome::Incomplete||outcome==DatasetOutcome::LocalFailure;}
+inline void ApplyDatasetOutcome(DatasetOutcome& status,DatasetOutcome outcome){
+    if(outcome!=DatasetOutcome::Neutral)status=outcome;
+}
 inline void ApplyDatasetOutcome(std::string& status,DatasetOutcome outcome){
     switch(outcome){
     case DatasetOutcome::Neutral:break;
@@ -92,7 +96,7 @@ inline void ApplyDatasetOutcome(std::string& status,DatasetOutcome outcome){
     case DatasetOutcome::LocalFailure:status="Refresh failed; cached data retained";break;
     }
 }
-inline void ReleaseDatasetState(std::set<std::string>& busy,std::map<std::string,std::string>& status,
+template<class Outcome> inline void ReleaseDatasetState(std::set<std::string>& busy,std::map<std::string,Outcome>& status,
                                 const std::string& name,DatasetOutcome outcome){
     busy.erase(name);
     if(outcome!=DatasetOutcome::Neutral)ApplyDatasetOutcome(status[name],outcome);
