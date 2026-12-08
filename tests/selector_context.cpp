@@ -687,12 +687,13 @@ int case_selector_context(int, char**) {
         };
         RS::Scope scope;scope.success=100;scope.fresh=true;scope.automatic=true;
         RS::Aggregate aggregate;aggregate.Add(scope,110);
-        if(multi)RU::Row("deferred",aggregate,"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
+        const bool refreshClicked=multi?RU::Row("deferred",aggregate,"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
             nullptr,nullptr,nullptr,false,nullptr,RU::LazyDetail::From(build),
-            RU::LazyRows::From(freshness),RU::LazyRows::From(activity));
-        else RU::Row("deferred",std::time_t(100),"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
+            RU::LazyRows::From(freshness),RU::LazyRows::From(activity)):
+            RU::Row("deferred",std::time_t(100),"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
             nullptr,nullptr,nullptr,false,nullptr,nullptr,RU::LazyDetail::From(build),
             RU::LazyRows::From(freshness),nullptr,RU::LazyRows::From(activity));
+        assert(!refreshClicked); // inspection and informational context never admit refresh
         const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
         timestampPoint=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
         ImGui::PushID("deferred");
