@@ -217,6 +217,11 @@ inline ScopedStatus InspectScope(const ReferenceScope& scope){
     return {std::chrono::duration_cast<std::chrono::seconds>(remaining).count()+1,it->second.outcome};
 }
 struct IdStatus {bool pending=false;int64_t retrySeconds=0;};
+inline MetadataRegistry::Clock::time_point IdRetryDeadline(const std::string& dataset,uint32_t id){
+    auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
+    const auto it=r.records.find(LegacyKey{dataset,id});
+    return it==r.records.end()?MetadataRegistry::Clock::time_point{}:it->second.retry;
+}
 inline IdStatus InspectId(const std::string& dataset,uint32_t id){
     auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
     auto it=r.records.find(LegacyKey{dataset,id});if(it==r.records.end())return {};

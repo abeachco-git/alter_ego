@@ -9,6 +9,7 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "PublicSourceRows.h"
+#include "HttpClient.h"
 #include <optional>
 
 namespace AlterEgo::AchievementNames {
@@ -16,6 +17,18 @@ using Json = nlohmann::json;
 inline constexpr int64_t RefreshInterval = 86400;
 inline constexpr int64_t RetryInterval = 300;
 inline constexpr size_t BatchSize = 200;
+// A neutral admission or cancellation never replaces qualified retry evidence.
+// In a mixed retrieval, an independently established failure survives a neutral batch.
+struct RetrievalEvidence {
+    bool failed=false;
+    void Unqualified(const Skinventory::HttpResponse& reply) noexcept {
+        failed|=reply.HasFailureEvidence();
+    }
+};
+inline void ApplyNameIndexOutcome(std::string& priorError,int64_t& retryAt,const std::string& error,bool neutral,int64_t now){
+    if(neutral)return;
+    priorError=error;retryAt=error.empty()?0:now+RetryInterval;
+}
 inline constexpr int64_t DefinitionFreshness = 30LL*86400;
 inline bool DefinitionFresh(int64_t requestMicroseconds,int64_t nowSeconds){
     const auto seconds=requestMicroseconds/1000000;
