@@ -720,7 +720,24 @@ int case_section_refresh(int, char**) {
         assert(gate.AcquireDetailed([]{return false;},std::chrono::milliseconds(0))==N::AdmissionResult::Expired);
         gate.Release();
         assert(!queued.attempted&&reserved==1);
-        assert(!AlterEgo::HttpSafety::Ready(AlterEgo::HttpSafety::Deadline::min()));
+        namespace H=AlterEgo::HttpSafety;
+        // Drive the production pacing loop with a synthetic clock and stop.
+        // Rejection during pacing must not consume an attempt or reservation.
+        for(bool cancelDuringPacing:{true,false}){
+            auto tick=H::Deadline{};const auto due=tick+std::chrono::milliseconds(75);
+            bool stopped=false;int waits=0,entries=0;
+            HttpResponse response;
+            assert(gate.AcquireDetailed([]{return false;},std::chrono::seconds(1))==N::AdmissionResult::Acquired);
+            const auto admitted=H::WaitForPacing(due,[&]{return tick;},[&]{return stopped;},[&]{
+                ++waits;tick+=std::chrono::milliseconds(25);
+                stopped=cancelDuringPacing&&waits==1;return true;
+            });
+            assert(admitted==!cancelDuringPacing);
+            assert(response.TryTransportEntry([&]{return admitted&&!stopped;},[&]{++entries;})==admitted);
+            assert(entries==(admitted?1:0)&&response.attempted==admitted&&waits==(admitted?3:1));
+            gate.Release();
+        }
+        assert(!H::Ready(H::Deadline::min()));
         namespace R=AlterEgo::ExternalResource;
         assert(R::SafeRedirect("https://snowcrows.com/a","https://www.snowcrows.com/b"));
         assert(!R::SafeRedirect("https://snowcrows.com/a","https://www.snowcrows.com/b",true));

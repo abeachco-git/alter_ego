@@ -65,7 +65,13 @@ namespace Skinventory {
         // POST with JSON body, custom headers, full response
         static HttpResponse PostJson(const std::string& url, const std::string& jsonBody, const std::string& headers);
 
-        // Download a URL to a file on disk. Returns true on success.
+        // Artwork workers supply their own stop predicate; render artwork may
+        // choose its file extension and qualify its destination independently.
+        static HttpResponse GetArtworkEx(const std::string& url,const Cancellation& cancelled);
+        enum class ArtworkOutcome { Published, RemoteFailure, LocalFailure, Neutral };
+        static ArtworkOutcome DownloadArtwork(const std::string& url,const std::string& filePath,
+                                              const Cancellation& cancelled);
+        // Legacy bool interface retains the existing remoteFailure contract.
         static bool DownloadToFile(const std::string& url, const std::string& filePath, bool* remoteFailure=nullptr);
     };
 

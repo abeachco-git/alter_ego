@@ -28,7 +28,7 @@ namespace Skinventory {
             AutoRefreshPolicy::PublicNetworkAllowed(ApiActivity::CurrentReason()==ApiActivity::Reason::Manual);
     }
     struct WikiLease {
-        bool wiki=false,acquired=false;std::string url;
+        bool wiki=false,acquired=false,paced=false;std::string url;
         HttpClient::Cancellation cancelled;
         bool Cancelled()const{return cancelled&&cancelled();}
         bool Stopped()const{return AlterEgo::Background::Workers().Stopping()||Cancelled()||!PublicDownloadAllowed(url);}
@@ -38,11 +38,11 @@ namespace Skinventory {
             acquired=wikiGate.Acquire([&]{return Stopped();},std::chrono::seconds(120),
                 AlterEgo::ApiActivity::Priority(AlterEgo::ApiActivity::CurrentReason()));
             if(!acquired)return;
-            while(Clock::now()<wikiNext&&!Stopped())
-                if(!AlterEgo::Background::Workers().WaitFor(std::chrono::milliseconds(25)))break;
+            paced=AlterEgo::HttpSafety::WaitForPacing(wikiNext,[]{return Clock::now();},
+                [&]{return Stopped();},[]{return AlterEgo::Background::Workers().WaitFor(std::chrono::milliseconds(25));});
         }
         ~WikiLease(){if(acquired)wikiGate.Release();}
-        bool Ready()const{return !Stopped()&&(!wiki||(acquired&&Clock::now()>=wikiNext));}
+        bool Ready()const{return !Stopped()&&(!wiki||(acquired&&paced&&Clock::now()>=wikiNext));}
         void Starting(){if(wiki)wikiNext=Clock::now()+std::chrono::seconds(1);}
         void Status(int status){if(wiki&&status==429)wikiNext=std::max(wikiNext,Clock::now()+std::chrono::seconds(60));}
     };
@@ -208,17 +208,33 @@ namespace Skinventory {
         return complete ? result : HttpResponse{};
     }
 
-    bool HttpClient::DownloadToFile(const std::string& url, const std::string& filePath, bool* remoteFailure) {
-        if(remoteFailure)*remoteFailure=false;
-        if(!R::ArtworkUrl(url))return false;
-        bool responseOpened=false;
-        auto response=GetUnkeyed(url,nullptr,{},&responseOpened);
-        if(AlterEgo::Background::Workers().Stopping()||response.Neutral()||!responseOpened)return false;
-        return R::PublishArtwork(response.status_code,response.body,filePath,remoteFailure,
-            []{return AlterEgo::Background::Workers().Stopping();},
+    HttpResponse HttpClient::GetArtworkEx(const std::string& url,const Cancellation& cancelled){
+        if(!R::ArtworkUrl(url))return {};
+        return GetUnkeyed(url,nullptr,cancelled);
+    }
+    HttpClient::ArtworkOutcome HttpClient::DownloadArtwork(const std::string& url,const std::string& filePath,
+                                                          const Cancellation& cancelled){
+        using O=ArtworkOutcome;
+        const auto stopped=[&]{return AlterEgo::Background::Workers().Stopping()||(cancelled&&cancelled());};
+        if(stopped())return O::Neutral;
+        if(!R::ArtworkUrl(url))return O::LocalFailure;
+        bool responseOpened=false,remoteFailure=false;
+        auto response=GetUnkeyed(url,nullptr,cancelled,&responseOpened);
+        if(stopped()||response.Neutral())return O::Neutral;
+        if(!responseOpened)return O::LocalFailure;
+        const bool published=R::PublishArtwork(response.status_code,response.body,filePath,&remoteFailure,stopped,
             [](const std::string& from,const std::string& to){
                 return MoveFileExA(from.c_str(),to.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
             },[](const std::string& path){DeleteFileA(path.c_str());});
+        if(published)return O::Published;
+        if(stopped())return O::Neutral;
+        return remoteFailure?O::RemoteFailure:O::LocalFailure;
+    }
+    bool HttpClient::DownloadToFile(const std::string& url,const std::string& filePath,bool* remoteFailure){
+        if(remoteFailure)*remoteFailure=false;
+        const auto outcome=DownloadArtwork(url,filePath,{});
+        if(remoteFailure)*remoteFailure=outcome==ArtworkOutcome::RemoteFailure;
+        return outcome==ArtworkOutcome::Published;
     }
 
 }

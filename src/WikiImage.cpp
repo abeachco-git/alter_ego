@@ -810,17 +810,18 @@ namespace Skinventory {
         if(PreviewFileExists(path))out.localPath=path;else out.imageUrl.clear();
         return out;
     }
-    static json ArtworkQuery(const std::string& params){
-        auto r=HttpClient::GetEx("https://wiki.guildwars2.com/api.php?action=query&format=json&"+params);
+    static json ArtworkQuery(const std::string& params,const HttpClient::Cancellation& cancelled){
+        auto r=HttpClient::GetWikiEx("https://wiki.guildwars2.com/api.php?action=query&format=json&"+params,cancelled);
+        if(r.Neutral())throw AlterEgo::Background::Cancelled{};
         return AlterEgo::WikiArtwork::Query(r.status_code,r.body);
     }
 
     // Helper: search wiki for a page title by name. Returns empty if not found.
-    static std::string WikiSearchPageTitle(const std::string& query,bool& attempted) {
+    static std::string WikiSearchPageTitle(const std::string& query,bool& attempted,const HttpClient::Cancellation& cancelled) {
         std::string searchUrl = "https://wiki.guildwars2.com/api.php?action=query&list=search"
                                 "&srsearch=" + UrlEncode(query) +
                                 "&srnamespace=0&srlimit=1&format=json";
-        auto response=HttpClient::GetEx(searchUrl);response.AccumulateCompletedAttempt(attempted);
+        auto response=HttpClient::GetWikiEx(searchUrl,cancelled);response.AccumulateCompletedAttempt(attempted);
         if(response.status_code<200||response.status_code>=300)return "";
         const auto& searchResp=response.body;
         if (searchResp.empty()) return "";
@@ -836,21 +837,22 @@ namespace Skinventory {
     }
 
     namespace Artwork=AlterEgo::WikiArtwork;
-    static json ArtworkPage(const std::string& title){
-        return ArtworkQuery("titles="+UrlEncode(title)+"&redirects=1&prop=images%7Ccategories&imlimit=50&cllimit=50");
+    static json ArtworkPage(const std::string& title,const HttpClient::Cancellation& cancelled){
+        return ArtworkQuery("titles="+UrlEncode(title)+"&redirects=1&prop=images%7Ccategories&imlimit=50&cllimit=50",cancelled);
     }
-    static std::optional<Artwork::Source> ResolvePreview(const std::string& file,const std::string& page){
-        return Artwork::ImageSource(ArtworkQuery("titles="+UrlEncode(file)+"&redirects=1&prop=imageinfo&iiprop=url%7Csize%7Csha1"),page,static_cast<int64_t>(std::time(nullptr)));
+    static std::optional<Artwork::Source> ResolvePreview(const std::string& file,const std::string& page,const HttpClient::Cancellation& cancelled){
+        return Artwork::ImageSource(ArtworkQuery("titles="+UrlEncode(file)+"&redirects=1&prop=imageinfo&iiprop=url%7Csize%7Csha1",cancelled),page,static_cast<int64_t>(std::time(nullptr)));
     }
-    static Artwork::Gallery PageGallery(const std::string& title){
-        const auto r=HttpClient::GetEx("https://wiki.guildwars2.com/api.php?action=parse&page="+UrlEncode(title)+"&redirects=1&prop=wikitext&format=json");
+    static Artwork::Gallery PageGallery(const std::string& title,const HttpClient::Cancellation& cancelled){
+        const auto r=HttpClient::GetWikiEx("https://wiki.guildwars2.com/api.php?action=parse&page="+UrlEncode(title)+"&redirects=1&prop=wikitext&format=json",cancelled);
+        if(r.Neutral())throw AlterEgo::Background::Cancelled{};
         if(r.status_code!=200)throw std::runtime_error("Wiki gallery lookup failed");
         const auto j=AlterEgo::Untrusted::Parse(r.body,AlterEgo::Untrusted::Wiki);
         return Artwork::ReadGallery(j.at("parse").at("wikitext").at("*").get<std::string>());
     }
 
-    static std::string ArtworkSearchTitle(const std::string& name){
-        auto j=ArtworkQuery("list=search&srsearch="+UrlEncode(name)+"&srnamespace=0&srlimit=1");
+    static std::string ArtworkSearchTitle(const std::string& name,const HttpClient::Cancellation& cancelled){
+        auto j=ArtworkQuery("list=search&srsearch="+UrlEncode(name)+"&srnamespace=0&srlimit=1",cancelled);
         const auto& matches=j.at("query").at("search");
         if(!matches.is_array())throw std::runtime_error("Invalid Wiki search");
         return matches.empty()?std::string{}:matches.at(0).at("title").get<std::string>();
@@ -860,7 +862,7 @@ namespace Skinventory {
         std::string url = "https://wiki.guildwars2.com/api.php?action=parse"
                           "&page=" + UrlEncode(pageTitle) +
                           "&prop=wikitext&format=json";
-        auto response=HttpClient::GetEx(url);response.AccumulateCompletedAttempt(attempted);
+        auto response=HttpClient::GetWikiEx(url,[]{return s_stopWorker.load();});response.AccumulateCompletedAttempt(attempted);
         if(response.status_code<200||response.status_code>=300)return {};
         const auto& resp=response.body;
         if (resp.empty()) return {};
@@ -882,16 +884,17 @@ namespace Skinventory {
     std::optional<Artwork::Source> WikiImage::DiscoverPreview(uint32_t id,const std::string& name,const std::string& weight){
         // Retain the proven exact weapon fast path. The size and revision
         // come from the Wiki, not from a guessed CDN address.
-        if(weight.empty())if(auto s=ResolvePreview("File:"+name+".jpg",name))return s;
+        const HttpClient::Cancellation cancelled=[]{return s_stopWorker.load();};
+        if(weight.empty())if(auto s=ResolvePreview("File:"+name+".jpg",name,cancelled))return s;
         const auto candidates=Artwork::PreviewCandidates(name,weight);
         std::unordered_set<std::string> tried;
         unsigned fileLookups=0;
         const auto inspect=[&](const std::string& title)->std::optional<Artwork::Source>{
             if(s_stopWorker||!Artwork::PlainTitle(title))return std::nullopt;
-            const auto j=ArtworkPage(title);const auto& p=Artwork::SinglePage(j);
+            const auto j=ArtworkPage(title,cancelled);const auto& p=Artwork::SinglePage(j);
             if(!Artwork::EligiblePage(p))return std::nullopt;
             const auto actual=p.at("title").get<std::string>();
-            auto gallery=PageGallery(actual);
+            auto gallery=PageGallery(actual,cancelled);
             const bool newDisambiguation=Artwork::Lower(title)==Artwork::Lower(name+" (skin)");
             if(!Artwork::PreviewArticleEligible(gallery,id,newDisambiguation))return std::nullopt;
             const auto resolve=[&](const std::vector<std::string>& files)->std::optional<Artwork::Source>{
@@ -899,13 +902,13 @@ namespace Skinventory {
                     if(s_stopWorker)return std::nullopt;
                     if(!tried.insert(Artwork::Lower(file)).second)continue;
                     if(++fileLookups>12)throw std::runtime_error("Wiki preview candidate limit");
-                    if(auto src=ResolvePreview(file,actual))return src;
+                    if(auto src=ResolvePreview(file,actual,cancelled))return src;
                 }
                 return std::nullopt;
             };
             if(auto src=resolve(Artwork::RankedFiles(j,name,gallery)))return src;
             if(!gallery.set.empty()&&Artwork::Lower(gallery.set)!=Artwork::Lower(actual)){
-                const auto setPage=ArtworkPage(gallery.set);
+                const auto setPage=ArtworkPage(gallery.set,cancelled);
                 if(Artwork::EligiblePage(Artwork::SinglePage(setPage))){
                     // Only the verified associated set's named gallery files.
                     Artwork::Gallery setGallery;setGallery.set=gallery.set;
@@ -918,7 +921,7 @@ namespace Skinventory {
         };
         for(const auto& title:candidates)if(auto s=inspect(title))return s;
         if(s_stopWorker)return std::nullopt;
-        auto found=ArtworkSearchTitle(name);
+        auto found=ArtworkSearchTitle(name,cancelled);
         // An unrelated fuzzy result must not lend its gallery to this skin.
         if(!found.empty()&&Artwork::Lower(found).rfind(Artwork::Lower(name)+" (",0)==0&&
             std::find(candidates.begin(),candidates.end(),found)==candidates.end())
@@ -1040,7 +1043,7 @@ namespace Skinventory {
         const auto toFetch=QualifyCurrencyIcons(keyList);
         if(s_stopWorker||toFetch.empty())return;
         const auto nowTs=static_cast<int64_t>(std::time(nullptr));
-        {std::lock_guard<std::mutex> lock(s_mutex);for(const auto& key:toFetch)s_currencyAttempts[key]=nowTs;}
+        const HttpClient::Cancellation cancelled=[]{return s_stopWorker.load();};
         const auto cache=AlterEgo::Storage::Paths(AlterEgo::GW2API::GetDataDirectory()).CacheDirectory();
 
         // Phase 2: batched URL resolution (up to 50 titles per wiki API call).
@@ -1057,8 +1060,14 @@ namespace Skinventory {
             std::string url = "https://wiki.guildwars2.com/api.php?action=query"
                               "&titles=" + UrlEncode(titles) +
                               "&prop=imageinfo&iiprop=url&format=json";
-            std::string resp = HttpClient::Get(url);
-            if (resp.empty()) continue;
+            auto reply=HttpClient::GetWikiEx(url,cancelled);
+            if(s_stopWorker||AlterEgo::Background::Workers().Stopping())return;
+            if(reply.CompletedTransportAttempt()){
+                std::lock_guard<std::mutex> lock(s_mutex);
+                for(size_t j=i;j<end;++j)s_currencyAttempts[toFetch[j]]=nowTs;
+            }
+            if(reply.Neutral()||reply.status_code<200||reply.status_code>=300||reply.body.empty())continue;
+            const auto& resp=reply.body;
             try {
                 json j = AlterEgo::Untrusted::Parse(resp,AlterEgo::Untrusted::Wiki);
                 if (!j.contains("query") || !j["query"].contains("pages")) continue;
@@ -1113,8 +1122,9 @@ namespace Skinventory {
             }
             if(!AlterEgo::ExternalResource::SafeCacheKey(key)||!AlterEgo::ArtworkIndex::CanWriteWiki(cache,"currency_"+key+".png"))continue;
             std::string path = CurrencyIconCachePath(key);
-            bool remoteFailure=false;
-            if (HttpClient::DownloadToFile(imageUrl, path,&remoteFailure)) {
+            using O=HttpClient::ArtworkOutcome;
+            const auto outcome=HttpClient::DownloadArtwork(imageUrl,path,cancelled);
+            if(outcome==O::Published){
                 if(s_stopWorker)return;
                 const auto qualified=AlterEgo::ArtworkIndex::FindCurrency(cache,key);
                 if(qualified.empty())continue;
@@ -1125,7 +1135,7 @@ namespace Skinventory {
                 if(s_stopWorker)return;
                 s_indexedFiles.currencies.insert(key);s_currencyFailedPersistent.erase(key);s_currencyReadyQueue.emplace_back(key,qualified.u8string());
             }
-            else if(remoteFailure&&!s_stopWorker&&!AlterEgo::Background::Workers().Stopping()){
+            else if(outcome==O::RemoteFailure&&!s_stopWorker&&!AlterEgo::Background::Workers().Stopping()){
                 {std::lock_guard<std::mutex> lock(s_mutex);s_currencyFailedPersistent[key]=nowTs;}
                 PersistCurrencyFailure(key,nowTs);
             }
@@ -1166,14 +1176,14 @@ namespace Skinventory {
         }
         if(!usable(data)){
             if(s_stopWorker)return;
-            auto page=WikiSearchPageTitle(name,attempted);
+            auto page=WikiSearchPageTitle(name,attempted,stopped);
             if(!page.empty()&&std::find(candidates.begin(),candidates.end(),page)==candidates.end())
                 data=ScrapeAcquisitionFromPage(page,attempted);
         }
         if(!usable(data))return;
         if(!data.set_name.empty()){
             if(s_stopWorker)return;
-            auto response=HttpClient::GetEx("https://wiki.guildwars2.com/api.php?action=parse&page="+UrlEncode(data.set_name)+"&prop=wikitext&format=json");
+            auto response=HttpClient::GetWikiEx("https://wiki.guildwars2.com/api.php?action=parse&page="+UrlEncode(data.set_name)+"&prop=wikitext&format=json",stopped);
             response.AccumulateCompletedAttempt(attempted);
             if(response.status_code!=200)return;
             auto parsed=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
@@ -1412,8 +1422,12 @@ namespace Skinventory {
             auto qualified=AlterEgo::ArtworkIndex::FindPreview(cache,req.skinId,source->revision);
             const bool unchanged=Artwork::SameRevision(previous,*source)&&!qualified.empty();
             if(qualified.empty()){
-                if(!AlterEgo::ArtworkIndex::CanWriteWiki(cache,std::filesystem::u8path(path).filename().u8string())||
-                   !HttpClient::DownloadToFile(source->url,path)){
+                if(!AlterEgo::ArtworkIndex::CanWriteWiki(cache,std::filesystem::u8path(path).filename().u8string())){
+                    RecordFailure(req.skinId,false,"Wiki image download failed");continue;
+                }
+                const auto outcome=HttpClient::DownloadArtwork(source->url,path,[]{return s_stopWorker.load();});
+                if(outcome==HttpClient::ArtworkOutcome::Neutral)throw AlterEgo::Background::Cancelled{};
+                if(outcome!=HttpClient::ArtworkOutcome::Published){
                     RecordFailure(req.skinId,false,"Wiki image download failed");continue;
                 }
                 qualified=AlterEgo::ArtworkIndex::FindPreview(cache,req.skinId,source->revision);
@@ -1452,6 +1466,10 @@ namespace Skinventory {
             }
             if(persist)PersistSkinFailure(req.skinId,0);
 
+            } catch(const AlterEgo::Background::Cancelled&) {
+                // Local admission rejection/cancellation must not change an
+                // existing remote failure or establish a new cooldown.
+                std::lock_guard<std::mutex> lock(s_mutex);s_loading.erase(req.skinId);
             } catch(const std::exception& e) {
                 // Report bounded, fixed diagnostics (never raw remote data).
                 const std::string what=e.what();

@@ -219,34 +219,29 @@ void IconManager::LoadArtworkState(){
 }
 
 IconManager::DownloadResult IconManager::DownloadToFile(const std::string& url,const std::string& filePath) {
-    if(s_StopWorker||Background::Workers().Stopping())return DownloadResult::Cancelled;
+    const auto stopped=[]{return s_StopWorker.load()||Background::Workers().Stopping();};
+    if(stopped())return DownloadResult::Cancelled;
     if(!ExternalResource::ArtworkUrl(url))return DownloadResult::LocalFailure;
-    auto response=Skinventory::HttpClient::GetEx(url);
-    if(s_StopWorker||Background::Workers().Stopping())return DownloadResult::Cancelled;
-    if(response.status_code<200||response.status_code>=300||response.body.empty()||
-       response.body.size()>ExternalResource::ArtworkBytes||!ExternalResource::ImageContainer(response.body))
+    auto response=Skinventory::HttpClient::GetArtworkEx(url,stopped);
+    if(stopped()||response.Neutral())return DownloadResult::Cancelled;
+    if(!response.attempted)return DownloadResult::LocalFailure;
+    if(!ExternalResource::ArtworkPayloadValid(response.status_code,response.body))
         return DownloadResult::RemoteFailure;
     const auto& buffer=response.body;
     std::string actualPath=filePath;
     if(static_cast<unsigned char>(buffer[0])==0xff)
         actualPath=actualPath.substr(0,actualPath.size()-4)+".jpg";
-    const auto temporary=actualPath+".part";
     try{
         const Storage::Paths paths(GW2API::GetDataDirectory());
         const auto base=std::filesystem::canonical(paths.base);
         const auto relative=std::filesystem::path("cache")/"textures"/std::filesystem::u8path(actualPath).filename();
         Storage::CheckMaintenancePath(base,relative);
         auto staged=relative;staged+=".part";Storage::CheckMaintenancePath(base,staged);
-        std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
-        if(!file)return DownloadResult::LocalFailure;
-        file.write(buffer.data(),static_cast<std::streamsize>(buffer.size()));file.close();
-        if(s_StopWorker||Background::Workers().Stopping()){
-            DeleteFileA(temporary.c_str());return DownloadResult::Cancelled;
-        }
-        if(!file.good()||!MoveFileExA(temporary.c_str(),actualPath.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
-            DeleteFileA(temporary.c_str());return DownloadResult::LocalFailure;
-        }
-        return DownloadResult::Success;
+        if(ExternalResource::PublishQualifiedArtwork(buffer,actualPath,stopped,
+            [](const std::string& from,const std::string& to){
+                return MoveFileExA(from.c_str(),to.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
+            },[](const std::string& path){DeleteFileA(path.c_str());}))return DownloadResult::Success;
+        return stopped()?DownloadResult::Cancelled:DownloadResult::LocalFailure;
     }catch(...){return DownloadResult::LocalFailure;}
 }
 

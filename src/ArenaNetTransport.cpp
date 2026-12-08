@@ -46,10 +46,9 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
         auto r=local(stopped()?D::Cancelled:D::Deferred);r.timedOut=admission==AdmissionResult::Expired;return r;
     }
     GateLease lease;
-    while(Clock::now()<std::max(next,rateLimit)){
-        if(stopped()||!allowed())return local(stopped()?D::Cancelled:D::Deferred);
-        if(!Background::Workers().WaitFor(std::chrono::milliseconds(25)))return local(D::Cancelled);
-    }
+    if(!HttpSafety::WaitForPacing(std::max(next,rateLimit),[]{return Clock::now();},
+        [&]{return stopped()||!allowed();},[]{return Background::Workers().WaitFor(std::chrono::milliseconds(25));}))
+        return local(stopped()?D::Cancelled:D::Deferred);
     if(stopped()||!allowed())return local(stopped()?D::Cancelled:D::Deferred);
     next=Clock::now()+std::chrono::milliseconds(250);
     const auto deadline=HttpSafety::BeginRequest();

@@ -53,7 +53,10 @@ int case_artwork_pipeline(int,char**){
         const auto missing=(scratch.dir/"missing"/"image.png").u8string();
         assert(!R::PublishArtwork(200,body,missing,&remoteFailure,running,keep,remove)&&!remoteFailure);
         int checks=0;
-        assert(!R::PublishArtwork(200,body,path,&remoteFailure,[&]{return ++checks==2;},keep,remove)&&!remoteFailure);
+        assert(!R::PublishArtwork(200,body,path,&remoteFailure,[&]{
+            if(++checks!=3)return false;
+            assert(fs::exists(path+".part"));return true;
+        },keep,remove)&&!remoteFailure);
         assert(!fs::exists(path+".part")&&R::ReadBoundedFile(path,retained,100)&&retained=="previous");
         const auto destination=(scratch.dir/"new.png").u8string();
         assert(R::PublishArtwork(200,body,destination,&remoteFailure,running,

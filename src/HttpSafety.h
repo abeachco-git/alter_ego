@@ -18,6 +18,15 @@ inline Deadline BeginRequest() { return Clock::now()+std::chrono::seconds(60); }
 inline bool Ready(Deadline deadline) {
     return !Background::Workers().Stopping() && Clock::now()<deadline;
 }
+// The owning source determines its due clock and wait interval. A stop
+// observed while pacing prevents subsequent network entry.
+template<class Now,class Stop,class Wait>
+bool WaitForPacing(Deadline due,Now now,Stop stop,Wait wait){
+    while(now()<due){
+        if(stop()||!wait())return false;
+    }
+    return !stop();
+}
 // Portable production read loop: check cancellation/deadline on both sides
 // of each synchronous read, including EOF. Never publish a partial body.
 template<class Ready,class Read,class Append>

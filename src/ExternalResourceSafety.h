@@ -106,17 +106,15 @@ inline bool ImageContainer(std::string_view s){
     }
     return false;
 }
-// Only an admitted, non-cancelled HTTP response reaches artwork qualification.
-// Publication errors are local; the caller retains the successful HTTP evidence.
+inline bool ArtworkPayloadValid(int status,std::string_view bytes){
+    return status>=200&&status<300&&ImageContainer(bytes);
+}
+// Both fixed-path Wiki artwork and extension-qualified render artwork use
+// the same local publication path. The caller owns path qualification.
 template<class Stop,class Replace,class Remove>
-bool PublishArtwork(int status,std::string_view bytes,const std::string& path,
-                    bool* remoteFailure,Stop stop,Replace replace,Remove remove){
-    if(remoteFailure)*remoteFailure=false;
+bool PublishQualifiedArtwork(std::string_view bytes,const std::string& path,
+                             Stop stop,Replace replace,Remove remove){
     if(stop())return false;
-    if(status<200||status>=300||!ImageContainer(bytes)){
-        if(remoteFailure)*remoteFailure=true;
-        return false;
-    }
     const auto temporary=path+".part";
     std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
     if(!file.is_open())return false;
@@ -126,6 +124,19 @@ bool PublishArtwork(int status,std::string_view bytes,const std::string& path,
         remove(temporary);return false;
     }
     return true;
+}
+// Only an admitted, non-cancelled HTTP response reaches artwork qualification.
+// Publication errors are local; the caller retains the successful HTTP evidence.
+template<class Stop,class Replace,class Remove>
+bool PublishArtwork(int status,std::string_view bytes,const std::string& path,
+                    bool* remoteFailure,Stop stop,Replace replace,Remove remove){
+    if(remoteFailure)*remoteFailure=false;
+    if(stop())return false;
+    if(!ArtworkPayloadValid(status,bytes)){
+        if(remoteFailure)*remoteFailure=true;
+        return false;
+    }
+    return PublishQualifiedArtwork(bytes,path,stop,replace,remove);
 }
 inline constexpr size_t FontBytes=32u*1024u*1024u;
 // Bounded single-face sfnt directory (TrueType or OpenType/CFF).

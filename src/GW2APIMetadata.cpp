@@ -316,7 +316,7 @@ namespace AlterEgo {
     // =========================================================================
 
     std::string GW2API::HttpGet(const std::string& url,bool* attempted) {
-        auto response=Skinventory::HttpClient::GetEx(url);if(attempted)*attempted=response.attempted;
+        auto response=Skinventory::HttpClient::GetEx(url);if(attempted)*attempted=response.CompletedTransportAttempt();
         return PublicSource::ResponseStatusForRequest(response.status_code,url)?std::move(response.body):std::string{};
     }
 
