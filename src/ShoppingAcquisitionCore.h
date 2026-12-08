@@ -88,6 +88,8 @@ struct PurchaseOffer {
     Decision affordable=Decision::Unknown,requirements=Decision::Unknown;
     bool purchaseRestricted=false;
     std::optional<int64_t> outputQuantity; // display only; amounts use AmountFor
+    std::string vendorPage;
+    std::vector<std::string> vendorLocations;
 };
 inline std::string ResourceKey(const Component& c){
     if(c.target&&c.target->identity.id){
@@ -103,6 +105,7 @@ template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,u
     PurchaseOffer out;out.key=m.key;out.label=m.label;out.detail=m.detail;out.item=item;out.source=source;
     out.stale=!fresh;out.historical=m.availability==Availability::Historical;
     out.purchaseRestricted=m.purchaseRestricted;
+    if(source==PurchaseSource::Vendor&&!out.historical){out.vendorPage=m.vendorPage;out.vendorLocations=m.vendorLocations;}
     out.outputQuantity=m.outputQuantity;
     out.availabilityUnknown=source==PurchaseSource::Vendor&&m.availability==Availability::Unknown;
     bool known=m.componentsComplete&&!m.components.empty()&&m.outputQuantity&&*m.outputQuantity>0;
@@ -142,6 +145,20 @@ template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,u
     if(fresh&&out.historical)out.requirements=Decision::No;
     // Current vendor availability is not individual purchase eligibility.
     return out;
+}
+// The racial tier/slot table is a price estimate, not a current offer.
+inline MethodEvidence CulturalArmorEstimate(int64_t copper){
+    MethodEvidence m;
+    m.key="cultural:estimate";m.label="Cultural armor price estimate";
+    m.method=Method::Vendor;m.availability=Availability::Unknown;
+    m.outputQuantity=1;m.componentsComplete=copper>0;m.conditional=true;m.purchaseRestricted=true;
+    m.detail="Derived racial armor price; current vendor availability and character eligibility are not verified.";
+    if(copper>0)m.components.push_back({"coin","Coin",Target{ScopeIdentity::Numeric(EntityType::Currency,1),EntityType::Currency,"Coin"},copper});
+    return m;
+}
+inline bool CanonicalCoinVendor(const PurchaseOffer& o){
+    return o.source==PurchaseSource::Vendor&&!o.vendorPage.empty()&&!o.historical&&
+        !o.stale&&!o.availabilityUnknown&&o.goldOnly&&o.gold.has_value();
 }
 inline PurchaseOffer StockOffer(AcquisitionStock s){
     PurchaseOffer o;o.key="stock";o.label="Personal stock";o.item=s.item;o.source=PurchaseSource::Stock;

@@ -3,6 +3,7 @@
 #include "WikiAcquisition.h"
 #include "BackgroundWorkers.h"
 #include "WikiArtworkCore.h"
+#include "WikiSkinDescription.h"
 #include "ApiActivity.h"
 #include "UntrustedInput.h"
 #include "ExternalResourceSafety.h"
@@ -151,12 +152,15 @@ namespace Skinventory {
         return {};
     }
 
-    void WikiImage::RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass) {
+    void WikiImage::RequestSupplementalMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass) {
+        if(!Ready()||!skinId||skinName.empty())return;
         namespace W=AlterEgo::WikiFreshness;
         if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
         const auto now=static_cast<int64_t>(std::time(nullptr));
         {
             std::lock_guard<std::mutex> lock(s_mutex);
+            // Do not re-age retained legacy fields with description-only data.
+            if(s_wikiDataCache.count(skinId))return;
             const auto it=s_metadataFreshness.find(skinId);
             const auto age=it==s_metadataFreshness.end()?W::Stamp{}:it->second;
             if(s_stopWorker||!W::Due(age,now,W::SkinInterval,W::SkinRetry))return;
@@ -239,396 +243,6 @@ namespace Skinventory {
         if(persist)PersistSkinFailure(skinId,stamp);
     }
 
-    // Static map of known vendor locations → nearest waypoint chat link
-    // Chat codes computed from POI IDs: [0x04, id_le_bytes...] → base64
-    static const std::unordered_map<std::string, std::string> s_waypointMap = {
-        // Cultural armor vendors
-        {"Creator's Commons",   "[&BBQEAAA=]"}, // Magustan Court WP, Rata Sum (id=1044)
-        {"Rata Sum",            "[&BBQEAAA=]"},
-        {"Trade Commons",       "[&BIYDAAA=]"}, // Trade Commons WP, Hoelbrak (id=902)
-        {"Hoelbrak",            "[&BIYDAAA=]"},
-        {"Ronan's Bower",       "[&BLwEAAA=]"}, // Ronan's WP, The Grove (id=1212)
-        {"The Grove",           "[&BLwEAAA=]"},
-        {"Dwayna High Road",    "[&BP4EAAA=]"}, // Ministers WP, Divinity's Reach (id=1278)
-        {"Divinity's Reach",    "[&BP4EAAA=]"},
-        {"Ligacus Aquilo",      "[&BKkDAAA=]"}, // Ligacus Aquilo WP, Black Citadel (id=937)
-        {"Black Citadel",       "[&BKkDAAA=]"},
-        // Dungeon vendors
-        {"Fort Marriner",       "[&BDAEAAA=]"}, // Fort Marriner WP, Lion's Arch (id=1072)
-        {"Lion's Arch",         "[&BDAEAAA=]"},
-        // Orr temple karma vendors
-        {"Cathedral of Silence",          "[&BCIDAAA=]"}, // Murdered Dreams WP, Cursed Shore (id=802)
-        {"Cathedral of Zephyrs",          "[&BLACAAA=]"}, // Tempest WP, Malchor's Leap (id=688)
-        {"Cathedral of Glorious Victory", "[&BPoCAAA=]"}, // Glorious Victory WP, Straits of Devastation (id=762)
-        {"Cathedral of Verdance",         "[&BBsDAAA=]"}, // Verdance WP, Cursed Shore (id=795)
-        {"Cathedral of Eternal Radiance", "[&BK0CAAA=]"}, // Lyssa WP, Malchor's Leap (id=685)
-        {"The Narthex",                   "[&BCADAAA=]"}, // Arah WP, Cursed Shore (id=800)
-        {"Cursed Shore",                  "[&BCADAAA=]"},
-        {"Malchor's Leap",                "[&BLACAAA=]"},
-        {"Straits of Devastation",        "[&BPoCAAA=]"},
-    };
-
-    // Look up waypoint chat link for a location string
-    static std::string LookupWaypoint(const std::string& location) {
-        // Try exact match first
-        auto it = s_waypointMap.find(location);
-        if (it != s_waypointMap.end()) return it->second;
-        // Try substring match (location might be "Creator's Commons, Rata Sum")
-        for (const auto& [key, val] : s_waypointMap) {
-            if (location.find(key) != std::string::npos) return val;
-        }
-        return "";
-    }
-
-    // Parse vendor info from a set page's Acquisition section wikitext.
-    // Extracts vendor name(s), location hierarchy from lines like:
-    //   * [[Rata Sum]]
-    //   ** [[Creator's Commons]]
-    //   *** {{vendor|cultural armorsmith}} [[Frinna]]
-    // Format a number with comma separators (e.g. 42000 -> "42,000")
-    static std::string FormatNumber(int n) {
-        std::string s = std::to_string(n);
-        int insertPos = (int)s.length() - 3;
-        while (insertPos > 0) {
-            s.insert(insertPos, ",");
-            insertPos -= 3;
-        }
-        return s;
-    }
-
-    // Extract per-piece currency cost from set page wikitext.
-    // Handles wiki templates:
-    //   {{karma|42000}}              -> "42,000 Karma"
-    //   {{token|airship part|500}}   -> "500 Airship Parts"
-    //   {{currency|1170|Trade Contract}} -> "1,170 Trade Contracts"
-    static std::string ParseCurrencyCost(const std::string& wikitext, std::string& outKeys) {
-        struct CurrencyResult {
-            int amount = 0;
-            std::string name;
-            std::string rawKey; // raw currency name for wiki icon lookup
-        };
-        std::vector<CurrencyResult> found;
-
-        // Helper: extract digits from a string
-        auto extractInt = [](const std::string& s) -> int {
-            std::string digits;
-            for (char c : s) {
-                if (c >= '0' && c <= '9') digits += c;
-            }
-            return digits.empty() ? 0 : std::stoi(digits);
-        };
-
-        // Helper: capitalize first letter
-        auto capitalize = [](std::string s) -> std::string {
-            if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] -= 32;
-            return s;
-        };
-
-        // Pattern 1: {{karma|N}} or {{Karma|N}}
-        for (const auto& prefix : {"{{karma|", "{{Karma|"}) {
-            size_t pos = 0;
-            int best = 0;
-            while ((pos = wikitext.find(prefix, pos)) != std::string::npos) {
-                size_t end = wikitext.find("}}", pos);
-                if (end == std::string::npos) break;
-                int val = extractInt(wikitext.substr(pos + strlen(prefix), end - pos - strlen(prefix)));
-                if (val > 0 && (best == 0 || val < best)) best = val;
-                pos = end + 2;
-            }
-            if (best > 0) found.push_back({best, "Karma", "Karma"});
-        }
-
-        // Pattern 2: {{token|NAME|N}} (HoT map currencies)
-        {
-            const char* prefix = "{{token|";
-            size_t pos = 0;
-            while ((pos = wikitext.find(prefix, pos)) != std::string::npos) {
-                size_t end = wikitext.find("}}", pos);
-                if (end == std::string::npos) break;
-                std::string inner = wikitext.substr(pos + strlen(prefix), end - pos - strlen(prefix));
-                // Split by | -> name, amount
-                auto pipe = inner.find('|');
-                if (pipe != std::string::npos) {
-                    std::string name = inner.substr(0, pipe);
-                    int val = extractInt(inner.substr(pipe + 1));
-                    if (val > 0 && !name.empty()) {
-                        // Capitalize each word for display
-                        std::string display;
-                        bool newWord = true;
-                        for (char c : name) {
-                            if (c == ' ') { display += c; newWord = true; }
-                            else if (newWord) { display += (char)toupper(c); newWord = false; }
-                            else display += c;
-                        }
-                        // Wiki file: capitalize words, replace spaces with underscores
-                        std::string wikiKey = display;
-                        std::replace(wikiKey.begin(), wikiKey.end(), ' ', '_');
-                        display += "s"; // Pluralize for display
-                        found.push_back({val, display, wikiKey});
-                    }
-                }
-                pos = end + 2;
-            }
-        }
-
-        // Pattern 3: {{currency|N|NAME}} (PoF/LW map currencies)
-        {
-            const char* prefix = "{{currency|";
-            size_t pos = 0;
-            while ((pos = wikitext.find(prefix, pos)) != std::string::npos) {
-                size_t end = wikitext.find("}}", pos);
-                if (end == std::string::npos) break;
-                std::string inner = wikitext.substr(pos + strlen(prefix), end - pos - strlen(prefix));
-                // Split by | -> amount, name
-                auto pipe = inner.find('|');
-                if (pipe != std::string::npos) {
-                    int val = extractInt(inner.substr(0, pipe));
-                    std::string name = inner.substr(pipe + 1);
-                    // Trim
-                    while (!name.empty() && name.front() == ' ') name.erase(name.begin());
-                    while (!name.empty() && name.back() == ' ') name.pop_back();
-                    if (val > 0 && !name.empty()) {
-                        std::string wikiKey = name;
-                        std::replace(wikiKey.begin(), wikiKey.end(), ' ', '_');
-                        found.push_back({val, capitalize(name) + "s", wikiKey});
-                    }
-                }
-                pos = end + 2;
-            }
-        }
-
-        if (found.empty()) return "";
-
-        // Build combined cost string (e.g. "500 Airship Parts + 1g")
-        // Pick the smallest occurrence of each currency type (per-piece vs full-set)
-        struct BestEntry { int amount; std::string rawKey; };
-        std::unordered_map<std::string, BestEntry> best;
-        for (const auto& r : found) {
-            auto it = best.find(r.name);
-            if (it == best.end() || r.amount < it->second.amount) {
-                best[r.name] = {r.amount, r.rawKey};
-            }
-        }
-
-        std::string result;
-        std::string keys;
-        for (const auto& [name, entry] : best) {
-            if (!result.empty()) result += " + ";
-            result += FormatNumber(entry.amount) + " " + name;
-            if (!keys.empty()) keys += ",";
-            keys += entry.rawKey;
-        }
-        outKeys = keys;
-        return result;
-    }
-
-    static void ParseSetPageVendors(const std::string& wikitext,
-                                     std::string& outVendorName,
-                                     std::string& outVendorLocation,
-                                     std::string& outWaypoint,
-                                     std::string& outVendorCost,
-                                     std::string& outVendorCostKeys) {
-        // Find the Acquisition section
-        auto acqPos = wikitext.find("== Acquisition ==");
-
-        std::string location1, location2, vendorName;
-
-        if (acqPos != std::string::npos) {
-        // Parse lines after == Acquisition == until next section or end
-        std::istringstream stream(wikitext.substr(acqPos));
-        std::string line;
-        std::getline(stream, line); // Skip the "== Acquisition ==" line
-
-        while (std::getline(stream, line)) {
-            // Stop at next section
-            if (line.find("==") == 0) break;
-
-            // Extract [[links]] from the line
-            auto extractLink = [](const std::string& s) -> std::string {
-                auto start = s.find("[[");
-                if (start == std::string::npos) return "";
-                start += 2;
-                auto end = s.find("]]", start);
-                if (end == std::string::npos) return "";
-                std::string link = s.substr(start, end - start);
-                // Handle piped links like [[Page|Display]]
-                auto pipe = link.find('|');
-                if (pipe != std::string::npos) link = link.substr(pipe + 1);
-                return link;
-            };
-
-            // Count leading asterisks to determine hierarchy level
-            size_t level = 0;
-            for (char c : line) {
-                if (c == '*') level++;
-                else break;
-            }
-
-            if (level == 0) continue;
-
-            std::string link = extractLink(line);
-            if (link.empty()) continue;
-
-            bool isVendor = (line.find("{{vendor") != std::string::npos);
-
-            if (isVendor && vendorName.empty()) {
-                // Take the first vendor found (PvE), skip subsequent (WvW etc.)
-                vendorName = link;
-                // Capture the current location context for this vendor
-                if (!location2.empty() && !location1.empty()) {
-                    outVendorLocation = location2 + ", " + location1;
-                } else if (!location1.empty()) {
-                    outVendorLocation = location1;
-                }
-                if (!location2.empty()) outWaypoint = LookupWaypoint(location2);
-                if (outWaypoint.empty() && !location1.empty()) outWaypoint = LookupWaypoint(location1);
-            } else if (level == 1) {
-                location1 = link;
-                location2.clear();
-            } else if (level == 2) {
-                location2 = link;
-            }
-        }
-        } // end if (acqPos != npos)
-
-        outVendorName = vendorName;
-
-        // If no vendor found via Acquisition section, try wiki table format
-        // (used by karma vendor set pages like Armageddon armor)
-        if (outVendorName.empty()) {
-            // Look for a table with Vendor and Location headers
-            std::istringstream tableStream(wikitext);
-            std::string tline;
-            bool inVendorTable = false;
-            int vendorCol = -1;
-            int locationCol = -1;
-
-            while (std::getline(tableStream, tline)) {
-                // Detect table header row with Vendor/Location columns
-                if (tline.find('!') == 0 || (tline.find('!') != std::string::npos && tline.find("Vendor") != std::string::npos)) {
-                    // Parse column positions from header
-                    std::vector<std::string> headers;
-                    std::string hline = tline;
-                    // Remove leading ! or ||
-                    size_t hpos = 0;
-                    while (hpos < hline.size() && (hline[hpos] == '!' || hline[hpos] == ' ')) hpos++;
-                    hline = hline.substr(hpos);
-                    // Split by !!
-                    size_t splitPos = 0;
-                    int colIdx = 0;
-                    while (splitPos != std::string::npos) {
-                        size_t nextSplit = hline.find("!!", splitPos);
-                        std::string col;
-                        if (nextSplit != std::string::npos) {
-                            col = hline.substr(splitPos, nextSplit - splitPos);
-                            splitPos = nextSplit + 2;
-                        } else {
-                            col = hline.substr(splitPos);
-                            splitPos = std::string::npos;
-                        }
-                        // Trim
-                        while (!col.empty() && col.front() == ' ') col.erase(col.begin());
-                        while (!col.empty() && col.back() == ' ') col.pop_back();
-                        if (col.find("Vendor") != std::string::npos) vendorCol = colIdx;
-                        if (col.find("Location") != std::string::npos) locationCol = colIdx;
-                        colIdx++;
-                    }
-                    if (vendorCol >= 0 && locationCol >= 0) {
-                        inVendorTable = true;
-                    }
-                    continue;
-                }
-
-                if (!inVendorTable) continue;
-
-                // End of table
-                if (tline.find("|}") == 0) break;
-                // Skip row separators
-                if (tline.find("|-") == 0) continue;
-
-                // Data row starts with |
-                if (tline.size() > 1 && tline[0] == '|' && tline[1] != '-' && tline[1] != '}') {
-                    // Split cells by ||
-                    std::string dline = tline.substr(1); // skip leading |
-                    std::vector<std::string> cells;
-                    size_t cpos = 0;
-                    while (cpos != std::string::npos) {
-                        size_t nextC = dline.find("||", cpos);
-                        if (nextC != std::string::npos) {
-                            cells.push_back(dline.substr(cpos, nextC - cpos));
-                            cpos = nextC + 2;
-                        } else {
-                            cells.push_back(dline.substr(cpos));
-                            cpos = std::string::npos;
-                        }
-                    }
-
-                    // Extract [[link]] from a cell
-                    auto extractCellLink = [](const std::string& cell) -> std::string {
-                        auto s = cell.find("[[");
-                        if (s == std::string::npos) return "";
-                        s += 2;
-                        auto e = cell.find("]]", s);
-                        if (e == std::string::npos) return "";
-                        std::string link = cell.substr(s, e - s);
-                        auto pipe = link.find('|');
-                        if (pipe != std::string::npos) link = link.substr(pipe + 1);
-                        return link;
-                    };
-
-                    if (vendorCol < (int)cells.size() && locationCol < (int)cells.size()) {
-                        std::string vName = extractCellLink(cells[vendorCol]);
-                        std::string vLoc = extractCellLink(cells[locationCol]);
-                        if (!vName.empty()) {
-                            outVendorName = vName;
-                            outVendorLocation = vLoc;
-                            outWaypoint = LookupWaypoint(vLoc);
-                            break; // Take first vendor
-                        }
-                    }
-                }
-            }
-        }
-
-        // Extract currency cost (e.g. "42,000 Karma") from the set page text
-        outVendorCost = ParseCurrencyCost(wikitext, outVendorCostKeys);
-    }
-
-    // Parse Skin infobox fields from wikitext
-    static WikiSkinData ParseSkinInfobox(const std::string& wikitext) {
-        WikiSkinData data;
-        // Extract fields from {{Skin infobox ... }}
-        auto extractField = [&](const std::string& field) -> std::string {
-            std::string pattern = "| " + field + " = ";
-            auto pos = wikitext.find(pattern);
-            if (pos == std::string::npos) {
-                // Try without space before =
-                pattern = "|" + field + "=";
-                pos = wikitext.find(pattern);
-                if (pos == std::string::npos) return "";
-            }
-            pos += pattern.size();
-            auto end = wikitext.find('\n', pos);
-            if (end == std::string::npos) end = wikitext.size();
-            std::string val = wikitext.substr(pos, end - pos);
-            // Trim whitespace
-            while (!val.empty() && (val.back() == ' ' || val.back() == '\r')) val.pop_back();
-            while (!val.empty() && val.front() == ' ') val.erase(val.begin());
-            // Strip wiki markup like [[ and ]]
-            std::string clean;
-            for (size_t i = 0; i < val.size(); i++) {
-                if (val[i] == '[' || val[i] == ']') continue;
-                clean += val[i];
-            }
-            return clean;
-        };
-
-        data.acquisition = extractField("acquisition");
-        data.collection = extractField("collection");
-        data.set_name = extractField("set");
-        return data;
-    }
-
     std::string WikiImage::LocalRevision(uint32_t id){
         const auto verified=s_sources.find(id);
         if(verified!=s_sources.end())return verified->second.revision;
@@ -688,7 +302,6 @@ namespace Skinventory {
             }
         }
         s_queueCV.notify_all();
-        if(allowed)RequestMetadata(id,name,weight);
     }
     Texture_t* WikiImage::GetImage(uint32_t id){
         if(!Ready()||!s_API)return nullptr;
@@ -816,26 +429,6 @@ namespace Skinventory {
         return AlterEgo::WikiArtwork::Query(r.status_code,r.body);
     }
 
-    // Helper: search wiki for a page title by name. Returns empty if not found.
-    static std::string WikiSearchPageTitle(const std::string& query,bool& attempted,const HttpClient::Cancellation& cancelled) {
-        std::string searchUrl = "https://wiki.guildwars2.com/api.php?action=query&list=search"
-                                "&srsearch=" + UrlEncode(query) +
-                                "&srnamespace=0&srlimit=1&format=json";
-        auto response=HttpClient::GetWikiEx(searchUrl,cancelled);response.AccumulateCompletedAttempt(attempted);
-        if(response.status_code<200||response.status_code>=300)return "";
-        const auto& searchResp=response.body;
-        if (searchResp.empty()) return "";
-
-        try {
-            json j = AlterEgo::Untrusted::Parse(searchResp,AlterEgo::Untrusted::Wiki);
-            if (j.contains("query") && j["query"].contains("search") &&
-                j["query"]["search"].is_array() && !j["query"]["search"].empty()) {
-                return j["query"]["search"][0].value("title", "");
-            }
-        } catch (...) {}
-        return "";
-    }
-
     namespace Artwork=AlterEgo::WikiArtwork;
     static json ArtworkPage(const std::string& title,const HttpClient::Cancellation& cancelled){
         return ArtworkQuery("titles="+UrlEncode(title)+"&redirects=1&prop=images%7Ccategories&imlimit=50&cllimit=50",cancelled);
@@ -858,11 +451,11 @@ namespace Skinventory {
         return matches.empty()?std::string{}:matches.at(0).at("title").get<std::string>();
     }
 
-    WikiSkinData WikiImage::ScrapeAcquisitionFromPage(const std::string& pageTitle,bool& attempted) {
+    WikiSkinData WikiImage::ScrapeAcquisitionFromPage(uint32_t skinId,const std::string& pageTitle,bool& attempted) {
         std::string url = "https://wiki.guildwars2.com/api.php?action=parse"
                           "&page=" + UrlEncode(pageTitle) +
                           "&prop=wikitext&format=json";
-        auto response=HttpClient::GetWikiEx(url,[]{return s_stopWorker.load();});response.AccumulateCompletedAttempt(attempted);
+        auto response=HttpClient::GetWikiEx(url,[]{return s_stopWorker.load()||AlterEgo::Background::Workers().Stopping()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);});response.AccumulateCompletedAttempt(attempted);
         if(response.status_code<200||response.status_code>=300)return {};
         const auto& resp=response.body;
         if (resp.empty()) return {};
@@ -871,11 +464,10 @@ namespace Skinventory {
             json j = AlterEgo::Untrusted::Parse(resp,AlterEgo::Untrusted::Wiki);
             if (j.contains("parse") && j["parse"].contains("wikitext")) {
                 std::string wikitext = j["parse"]["wikitext"].value("*", "");
-                std::string lower=wikitext;
-                std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
-                if (lower.find("{{skin infobox")!=std::string::npos||lower.find("{{item infobox")!=std::string::npos) {
-                    return ParseSkinInfobox(wikitext);
-                }
+                const auto description=AlterEgo::WikiSkinDescription::Read(wikitext,skinId);
+                WikiSkinData data;
+                data.acquisition=description.acquisition;data.collection=description.collection;data.set_name=description.set;
+                return data;
             }
         } catch (...) {}
         return {};
@@ -1159,38 +751,15 @@ namespace Skinventory {
         });
         if(stopped())return;
         auto& attempted=outcome.Attempted();
-        std::vector<std::string> candidates;
-        if(!weight.empty()){
-            auto wc=weight;
-            std::transform(wc.begin(),wc.end(),wc.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
-            candidates.push_back(name+" ("+wc+" skin)");
-            candidates.push_back(name+" ("+wc+")");
-        }
-        candidates.push_back(name);
+        const auto candidates=Artwork::PreviewCandidates(name,weight);
         WikiSkinData data;
         auto usable=[](const WikiSkinData& d){return !d.acquisition.empty()||!d.collection.empty()||!d.set_name.empty();};
         for(const auto& page:candidates){
-            if(s_stopWorker)return;
-            data=ScrapeAcquisitionFromPage(page,attempted);
+            if(stopped())return;
+            data=ScrapeAcquisitionFromPage(id,page,attempted);
             if(usable(data))break;
         }
-        if(!usable(data)){
-            if(s_stopWorker)return;
-            auto page=WikiSearchPageTitle(name,attempted,stopped);
-            if(!page.empty()&&std::find(candidates.begin(),candidates.end(),page)==candidates.end())
-                data=ScrapeAcquisitionFromPage(page,attempted);
-        }
         if(!usable(data))return;
-        if(!data.set_name.empty()){
-            if(s_stopWorker)return;
-            auto response=HttpClient::GetWikiEx("https://wiki.guildwars2.com/api.php?action=parse&page="+UrlEncode(data.set_name)+"&prop=wikitext&format=json",stopped);
-            response.AccumulateCompletedAttempt(attempted);
-            if(response.status_code!=200)return;
-            auto parsed=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
-            auto body=parsed.at("parse").at("wikitext").at("*").get<std::string>();
-            if(body.empty())return;
-            ParseSetPageVendors(body,data.vendor_name,data.vendor_location,data.vendor_waypoint,data.vendor_cost,data.vendor_cost_keys);
-        }
         if(s_stopWorker)return;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
@@ -1218,7 +787,6 @@ namespace Skinventory {
             s_metadataFreshness[id]={verified,verified};
         }
         outcome.Complete(O::LegacyAccepted);
-        if(!data.vendor_cost_keys.empty()&&!s_stopWorker)DownloadCurrencyIcons(data.vendor_cost_keys);
     }
 
     void WikiImage::LocalWorker(){

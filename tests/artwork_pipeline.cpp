@@ -1,4 +1,5 @@
 #include "../src/ArtworkIndex.h"
+#include "../src/WikiSkinDescription.h"
 #include "../src/ExternalResourceSafety.h"
 #include "../src/ArtworkRequest.h"
 #include "../src/ArtworkScheduling.h"
@@ -25,6 +26,13 @@ long long Us(Clock::time_point start){
 }
 }
 int case_artwork_pipeline(int,char**){
+    {
+        const std::string source="{{Skin infobox\n| id = 42\n| acquisition = [[Collection reward]]\n| collection = [[Example collection]]\n| set = [[Example armor]]\n}}\n{{Item infobox\n| acquisition = Wrong item\n}}";
+        const auto desc=AlterEgo::WikiSkinDescription::Read(source,42);
+        assert(desc.acquisition=="Collection reward"&&desc.collection=="Example collection"&&desc.set=="Example armor");
+        assert(AlterEgo::WikiSkinDescription::Read(source,43).acquisition.empty());
+        assert(AlterEgo::WikiSkinDescription::Read("{{Skin infobox\n| acquisition = No identity\n}}",42).acquisition.empty());
+    }
     namespace A=AlterEgo::ArtworkIndex;
     namespace S=AlterEgo::ArtworkScheduling;
     namespace fs=std::filesystem;

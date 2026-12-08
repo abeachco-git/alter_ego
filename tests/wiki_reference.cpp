@@ -828,7 +828,12 @@ void ShoppingOfferFixtures(){
         const auto it=available.find(target.identity);
         return it==available.end()?A::StockProgress{}:A::CompareStock(it->second,needed,true);
     };
+    method.vendorPage="Exact Vendor";method.vendorLocations={"Exact Location"};
+    const auto estimate=A::PurchaseFromMethod(A::CulturalArmorEstimate(100),0,A::PurchaseSource::Vendor,false,stock);
+    assert(estimate.gold==100&&estimate.goldOnly&&estimate.availabilityUnknown&&estimate.stale&&estimate.purchaseRestricted);
+    assert(!A::ComparableGold(estimate)&&!A::CanonicalCoinVendor(estimate)&&estimate.vendorPage.empty());
     auto mixed=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(mixed.vendorPage=="Exact Vendor"&&mixed.vendorLocations==method.vendorLocations);
     assert(mixed.gold==12000&&!mixed.goldOnly&&mixed.costs.size()==4&&mixed.affordable==A::Decision::Yes&&mixed.requirements==A::Decision::Unknown);
     available[egg.identity]=3;
     auto shortOffer=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
@@ -839,6 +844,8 @@ void ShoppingOfferFixtures(){
     assert(A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,false,stock).affordable==A::Decision::Unknown);
     method.availability=A::Availability::Historical;
     assert(A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock).requirements==A::Decision::No);
+    const auto hidden=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(hidden.vendorPage.empty()&&hidden.vendorLocations.empty());
     method.availability=A::Availability::Current;
     method.componentsComplete=false;
     assert(!A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock).gold);
@@ -852,6 +859,14 @@ void ShoppingOfferFixtures(){
     auto tp=A::PurchaseFromMethod(method,123,A::PurchaseSource::TradingPost,true,stock);
     method.components={A::Required("coin",coin,10000)};
     auto vendor=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(A::CanonicalCoinVendor(vendor)&&vendor.vendorPage=="Exact Vendor");
+    assert(!A::PreferGold(estimate,tp)&&A::PreferGold(tp,estimate));
+    auto otherMethod=method;otherMethod.vendorPage="Different Vendor";otherMethod.vendorLocations={"Second Location","Third Location"};
+    const auto other=A::PurchaseFromMethod(otherMethod,456,A::PurchaseSource::Vendor,true,stock);
+    assert(other.vendorPage=="Different Vendor"&&other.vendorLocations==otherMethod.vendorLocations);
+    assert(vendor.vendorPage=="Exact Vendor"&&vendor.vendorLocations==method.vendorLocations);
+    otherMethod.vendorLocations.clear();
+    assert(A::PurchaseFromMethod(otherMethod,456,A::PurchaseSource::Vendor,true,stock).vendorLocations.empty());
     assert(tp.goldOnly&&tp.goldProgress&&tp.goldProgress->available==50000&&tp.costs.empty());
     A::PurchaseFilters coins;coins.resources={"currency:1"};
     assert(A::MatchesOffer(tp,1,2,coins)&&!A::MatchesOffer(nonGold,2,2,coins));

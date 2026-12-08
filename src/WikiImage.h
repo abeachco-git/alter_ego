@@ -19,7 +19,7 @@
 namespace AlterEgo::ArtworkIndex {struct WikiFiles;}
 namespace Skinventory {
 
-    // Acquisition info scraped from wiki Skin infobox + set page
+    // Retained descriptive metadata and legacy compatibility fields.
     struct WikiSkinData {
         std::string acquisition; // e.g. "Obtained from dungeon vendors."
         std::string collection;  // e.g. "Ascalonian Catacombs Collector"
@@ -48,6 +48,8 @@ namespace Skinventory {
 
         // Get wiki acquisition data for a skin (empty if not yet scraped)
         static WikiSkinData GetWikiData(uint32_t skinId);
+        // Explicit selected acquisition detail only; never preview demand.
+        static void RequestSupplementalMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
 
         // Get a currency icon texture; queue eligible missing artwork on visible demand.
         static Texture_t* GetCurrencyIcon(const std::string& key);
@@ -72,11 +74,10 @@ namespace Skinventory {
         static void DownloadWorker();
         static void LocalWorker();
         static std::optional<AlterEgo::WikiArtwork::Source> DiscoverPreview(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
-        static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle,bool& attempted);
+        static WikiSkinData ScrapeAcquisitionFromPage(uint32_t skinId,const std::string& pageTitle,bool& attempted);
         static std::string GetCacheFilePath(uint32_t skinId,const std::string& revision={});
         static std::string TextureId(uint32_t skinId,const std::string& revision);
         static bool LoadFromDisk(uint32_t skinId,const std::string& revision,const std::string& path);
-        static void RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass,
                                     const std::shared_ptr<AlterEgo::RefreshEngine::ScopeClaim>& claim);
         static void LoadWikiDataCache();

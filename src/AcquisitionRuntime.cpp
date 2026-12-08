@@ -9,6 +9,7 @@
 #include "CacheDatabase.h"
 #include "OwnedSkins.h"
 #include "Commerce.h"
+#include "WikiImage.h"
 #include "GW2API.h"
 #include "AddonShared.h"
 #include "UIControls.h"
@@ -761,6 +762,8 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
             if(!m.detail.empty())hint+="\n"+m.detail;
             UI::Hint(hint.c_str());
         }
+        if(!m.vendorPage.empty()&&VisibleAcquisition(m.availability))
+            UI::EntityContext("##vendor_reference",[&]{VendorReferenceActions(m.vendorPage,m.vendorLocations);});
         if(open&&route.expanded){
             ImGui::Indent();
             if(ShowOutputQuantity(m.outputQuantity))ImGui::TextDisabled("Receive x%lld",static_cast<long long>(*m.outputQuantity));
@@ -853,7 +856,24 @@ void Reset(){
     shop.root.clear();shop.publicGeneration=shop.wikiGeneration=0;shop.wiki=Startup::Readiness::NotStarted;
     std::lock_guard<std::mutex> shopLock(shop.mutex);shop.reference.reset();
 }
-void Panel(Surface surface,const Target& target,const std::string& selectedAccount,bool showHeading){
+void VendorReferenceActions(const std::string& vendorPage,const std::vector<std::string>& locations){
+    if(vendorPage.empty())return;
+    CopyNameMenuItem(vendorPage);
+    ReferenceWikiSearchAction(vendorPage);
+    // A qualified location page is useful even without an independently
+    // verified waypoint. Keep every location with its exact offer.
+    for(const auto& location:locations){
+        ImGui::PushID(location.c_str());
+        {
+            const auto heading=UI::MenuObjectHeading("Location",location);
+            UI::MenuSection section("location",heading.c_str(),true);
+            CopyNameMenuItem(location);
+            ReferenceWikiSearchAction(location);
+        }
+        ImGui::PopID();
+    }
+}
+void Panel(Surface surface,const Target& target,const std::string& selectedAccount,bool showHeading,const std::string& skinWeight){
     if(!SelectedWikiDemand(surface)||!target.Valid())return;
     auto& s=State();
     const auto view=I::Read();
@@ -896,6 +916,58 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
     if(snapshot->unavailable)ImGui::TextColored(UI::WarningText,"%s",snapshot->missingWiki?"Wiki database missing":"Wiki database unavailable");
     bool changed=false,opening=false;
     DrawNode(*snapshot->tree,s,*snapshot,*view,1,changed,opening);
+    if(surface==Surface::Skins&&target.identity.type==EntityType::Skin){
+        const auto id=target.identity.id;
+        bool canonicalCoin=false,canonicalDescription=false;
+        const auto inspect=[&](const Entry& entry){
+            for(const auto& method:entry.wiki.alternatives){
+                if(!VisibleAcquisition(method.availability))continue;
+                if(method.method==Method::Vendor||method.method==Method::Container||method.method==Method::CollectionMembership)
+                    canonicalDescription=true;
+                if(method.method==Method::Vendor){
+                    const auto offer=PurchaseFromMethod(method,0,PurchaseSource::Vendor,
+                        F::TimedFresh(method.oldestObserved,Now(),Q::For(W::ReferenceDataset::Vendors).interval),
+                        [](const Target&,std::optional<int64_t>){return StockProgress{};});
+                    canonicalCoin|=CanonicalCoinVendor(offer);
+                }
+            }
+        };
+        if(const auto rootEntry=snapshot->entries.find(target);rootEntry!=snapshot->entries.end()){
+            inspect(rootEntry->second);
+            // Only immediate associated item routes, never nested ingredients.
+            for(const auto& method:rootEntry->second.local.alternatives)
+                if(method.method==Method::DefaultSkin||method.method==Method::Unlock)
+                    for(const auto& c:method.components)
+                        if(c.target)if(const auto item=snapshot->entries.find(*c.target);item!=snapshot->entries.end())inspect(item->second);
+        }
+        if(!canonicalCoin&&(!Skinventory::OwnedSkins::HasData()||!Skinventory::OwnedSkins::IsOwned(id))){
+            const auto copper=Skinventory::Commerce::GetVendorPrice(id);
+            if(copper>0){
+                const auto estimate=CulturalArmorEstimate(copper);
+                const auto& cost=estimate.components.front();
+                ImGui::TextDisabled("%s",estimate.label.c_str());
+                ImGui::TextWrapped("%s",estimate.detail.c_str());
+                const float right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
+                DrawResourceCost("Coin",true,cost.quantity,cost.quantity,false,true,
+                    ResourceProgress(*cost.target,cost.quantity,s.account,*view),right);
+            }
+        }
+        const auto description=Skinventory::WikiImage::GetWikiData(id);
+        const bool hasDescription=!description.acquisition.empty()||!description.collection.empty()||!description.set_name.empty();
+        if(hasDescription){
+            // Retained legacy rows lack typed offer provenance. Never
+            // render their vendor, cost or guessed waypoint fields.
+            if(ImGui::TreeNode("Supplemental Wiki reference (not a purchase offer)")){
+                if(!description.acquisition.empty())ImGui::TextWrapped("Description: %s",description.acquisition.c_str());
+                if(!description.collection.empty())ImGui::TextWrapped("Collection: %s",description.collection.c_str());
+                if(!description.set_name.empty())ImGui::TextWrapped("Set: %s",description.set_name.c_str());
+                ImGui::TreePop();
+            }
+        }else if(!canonicalDescription&&Startup::Usable(s.wiki)&&snapshot->tree->wikiAvailable&&
+                 !snapshot->unavailable&&!s.busy&&!s.pending){
+            Skinventory::WikiImage::RequestSupplementalMetadata(id,target.label,skinWeight);
+        }
+    }
     if(changed)Queue(s,false,opening);
 }
 void ManualRefresh(Surface surface){
@@ -967,7 +1039,7 @@ PurchaseOffer PurchaseEvaluation::Evaluate(const MethodEvidence& m,uint32_t item
 void RenderPurchaseDetails(const PurchaseOffer& offer){
     if(offer.historical)return;
     UI::TooltipLine(offer.label.c_str());
-    if(offer.stale)UI::TooltipLine("Retained observation; refresh due");
+    if(offer.stale&&offer.key!="cultural:estimate")UI::TooltipLine("Retained observation; refresh due");
     if(offer.stockCount>0)ImGui::Text("Verified loose stock: %lld",(long long)offer.stockCount);
     if(!offer.detail.empty())UI::TooltipLine(offer.detail.c_str());
     if(ShowOutputQuantity(offer.outputQuantity))ImGui::TextDisabled("Receive x%lld",static_cast<long long>(*offer.outputQuantity));

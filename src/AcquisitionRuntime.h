@@ -16,7 +16,8 @@ struct Inspection {
 void BeginFrame(Startup::Readiness wiki);
 void EndFrame();
 void Reset(); // after workers are joined
-void Panel(Surface surface,const Target& target,const std::string& account,bool showHeading=true);
+void Panel(Surface surface,const Target& target,const std::string& account,bool showHeading=true,const std::string& skinWeight={});
+void VendorReferenceActions(const std::string& vendorPage,const std::vector<std::string>& locations);
 void ManualRefresh(Surface surface);
 struct VendorOffer {uint32_t item=0;MethodEvidence method;};
 struct ShoppingReference {

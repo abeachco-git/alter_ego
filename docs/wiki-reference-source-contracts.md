@@ -551,3 +551,8 @@ Retained #71 vendor wire evidence uses a direct `_txt` requirement, including `t
 ### Exact endpoint and skin-level page reconciliation
 
 Offline host qualification examines retained typed item/skin pages across vendor, container, collection and direct skin-association relationships. A complete exact catalogue name with one verified ID and no contrary typed evidence may qualify previously missing endpoints; a typed skin page may use the explicit `(skin)` disambiguation only when no literal name exists. Existing qualified endpoints and original fact ages remain intact. For deterministic same-skin equipment variants, existing acquisition workers use the same exact catalogue candidates, require all complete candidates to identify the same skin and veto incompatible retained numeric or direct skin evidence. Vendor, container and collection rows can be projected by page at the skin level without assigning a purchased-item ID or introducing a second persisted schema. Inventory's numeric exact-item queries remain typed. Shopping remains bounded and local-only.
+
+
+### B1 supplemental skin descriptions
+
+Preview artwork never admits legacy acquisition metadata. Selected skin detail with no retained description or useful structured Wiki method may admit a bounded exact-skin-ID infobox lookup through existing policy and scope claims. No fuzzy search, set-page vendor scrape, legacy cost parsing or currency artwork admission. Existing compatibility rows are preserved without advancing their verification ages. Descriptive values are not offers. Vendor reference actions use the visible exact relationship subject, including Shopping projection. Legacy nearest-waypoint guesses are not qualified destinations.

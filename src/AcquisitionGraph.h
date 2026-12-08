@@ -49,6 +49,8 @@ struct MethodEvidence {
     std::string detail;
     int64_t oldestObserved=0;
     bool purchaseRestricted=false; // independently reported requirement or limit
+    std::string vendorPage; // exact relationship subject, not a skin-level guess
+    std::vector<std::string> vendorLocations; // exact relationship pages, not inferred waypoints
 };
 // Presentation policy only: retain source evidence, but never present obsolete offers.
 inline bool VisibleAcquisition(Availability availability){return availability!=Availability::Historical;}

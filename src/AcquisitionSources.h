@@ -105,6 +105,10 @@ inline MethodEvidence WikiMethod(const W::Relationship& r,bool reverse=false){
     const auto vendor=W::ReadAvailability(r,W::Field::VendorAvailability);
     m.availability=(availability==W::Availability::Historical||vendor==W::Availability::Historical)?Availability::Historical:
         availability==W::Availability::Current&&(r.kind!=W::Kind::Vendor||vendor==W::Availability::Current)?Availability::Current:Availability::Unknown;
+    if(r.kind==W::Kind::Vendor&&VisibleAcquisition(m.availability)){
+        m.vendorPage=r.subject.page;
+        for(const auto& location:r.locations)m.vendorLocations.push_back(location.page);
+    }
     const auto appendCosts=[&]{
         m.componentsComplete=W::CoherentCompleteCosts(r);
         for(const auto& cost:r.costs){
