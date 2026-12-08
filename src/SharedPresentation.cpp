@@ -141,10 +141,21 @@ void RenderEmptyCard(Texture_t* iconTex,
                      const char* body,
                      const char* primaryLabel, std::function<void()> primaryCB,
                      const char* secondaryLabel, std::function<void()> secondaryCB) {
-    const float cardW = 420.0f;
-    const float cardH = 260.0f;
-
-    ImVec2 avail = ImGui::GetContentRegionAvail();
+    namespace UI=AlterEgo::UI;
+    const ImVec2 avail=ImGui::GetContentRegionAvail();
+    const float cardW=std::max(1.f,std::min(420.f,avail.x));
+    const float bodyW=std::max(1.f,cardW-40.f);
+    const float spacing=ImGui::GetStyle().ItemSpacing.y;
+    const bool hasPrimary=primaryLabel&&*primaryLabel,hasSecondary=secondaryLabel&&*secondaryLabel;
+    const float pW=hasPrimary?std::max(UI::ActionButtonWidth(primaryLabel),ImGui::CalcTextSize(primaryLabel).x+24.f):0.f;
+    const float sW=hasSecondary?UI::ActionButtonWidth(secondaryLabel):0.f;
+    const bool paired=hasPrimary&&hasSecondary&&pW+sW+10.f<=bodyW;
+    float natural=12.f+spacing+2.f*ImGui::GetStyle().WindowPadding.y;
+    if(iconTex&&iconTex->Resource)natural+=64.f+8.f+2.f*spacing;
+    if(headline&&*headline)natural+=ImGui::CalcTextSize(headline,nullptr,false,bodyW).y+6.f+2.f*spacing;
+    if(body&&*body)natural+=ImGui::CalcTextSize(body,nullptr,false,bodyW).y+14.f+2.f*spacing;
+    if(hasPrimary||hasSecondary)natural+=(hasPrimary&&hasSecondary&&!paired?2.f:1.f)*(UI::ActionButtonHeight()+spacing);
+    const float cardH=std::max(1.f,std::min(std::max(260.f,natural),avail.y));
     float offsetX = (avail.x - cardW) * 0.5f;
     float offsetY = (avail.y - cardH) * 0.5f;
     if (offsetX < 0) offsetX = 0;
@@ -161,8 +172,7 @@ void RenderEmptyCard(Texture_t* iconTex,
     dl->AddRect(cardOrigin, ImVec2(cardOrigin.x + cardW, cardOrigin.y + cardH),
                 IM_COL32(178, 148, 51, 255), 6.0f, 0, 1.5f);
 
-    AlterEgo::UI::BeginChild("##empty_card_inner", ImVec2(cardW, cardH), false,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    AlterEgo::UI::BeginChild("##empty_card_inner", ImVec2(cardW, cardH), false);
     ImGui::Dummy(ImVec2(0, 12));
 
     if (iconTex && iconTex->Resource) {
@@ -173,14 +183,15 @@ void RenderEmptyCard(Texture_t* iconTex,
     }
 
     if (headline && *headline) {
-        ImVec2 sz = ImGui::CalcTextSize(headline);
-        ImGui::SetCursorPosX((cardW - sz.x) * 0.5f);
-        ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.55f, 1.0f), "%s", headline);
+        ImVec2 sz = ImGui::CalcTextSize(headline,nullptr,false,bodyW);
+        ImGui::SetCursorPosX(std::max(0.f,(cardW-std::min(sz.x,bodyW))*.5f));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+bodyW);
+        UI::WrappedColoredText(ImVec4(0.95f,0.85f,0.55f,1.0f),headline);
+        ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 6));
     }
 
     if (body && *body) {
-        float bodyW = cardW - 40.0f;
         ImGui::SetCursorPosX((cardW - bodyW) * 0.5f);
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + bodyW);
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.78f, 0.76f, 0.66f, 1.0f));
@@ -190,22 +201,17 @@ void RenderEmptyCard(Texture_t* iconTex,
         ImGui::Dummy(ImVec2(0, 14));
     }
 
-    bool hasPrimary   = primaryLabel   && *primaryLabel;
-    bool hasSecondary = secondaryLabel && *secondaryLabel;
     if (hasPrimary || hasSecondary) {
-        float pW = hasPrimary   ? ImGui::CalcTextSize(primaryLabel).x   + 24.0f : 0;
-        float sW = hasSecondary ? ImGui::CalcTextSize(secondaryLabel).x + 16.0f : 0;
-        float gap = (hasPrimary && hasSecondary) ? 10.0f : 0.0f;
-        float totalW = pW + sW + gap;
-        ImGui::SetCursorPosX((cardW - totalW) * 0.5f);
-
+        if(paired)ImGui::SetCursorPosX(std::max(0.f,(cardW-pW-sW-10.f)*.5f));
         if (hasPrimary) {
+            if(!paired)ImGui::SetCursorPosX(std::max(0.f,(cardW-pW)*.5f));
             if (RenderGoldButton(primaryLabel, ImVec2(pW, 0))) {
                 if (primaryCB) primaryCB();
             }
-            if (hasSecondary) ImGui::SameLine(0, gap);
+            if (paired) ImGui::SameLine(0,10.f);
         }
         if (hasSecondary) {
+            if(!paired)ImGui::SetCursorPosX(std::max(0.f,(cardW-sW)*.5f));
             if (RenderChipButton(secondaryLabel, false)) {
                 if (secondaryCB) secondaryCB();
             }

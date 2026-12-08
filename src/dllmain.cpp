@@ -1972,8 +1972,10 @@ static void RenderBuildToast() {
 
     ThemeGuard themeGuard;
 
-    const float toastWidth = 380.0f;
-    const float toastMinHeight = 140.0f;
+    namespace UI=AlterEgo::UI;
+    const float actionWidth=std::max(UI::ActionButtonWidth("Import to Library"),UI::ActionButtonWidth("Dismiss"));
+    const float toastWidth=std::max(1.f,std::min(ImGui::GetIO().DisplaySize.x-24.f,
+        std::max(380.f,2.f*actionWidth+36.f)));
 
     // Position: use saved position, or auto-center horizontally
     ImVec2 displaySize = ImGui::GetIO().DisplaySize;
@@ -1993,7 +1995,6 @@ static void RenderBuildToast() {
     }
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize
-        | ImGuiWindowFlags_NoScrollbar
         | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize
         | ImGuiWindowFlags_NoSavedSettings;
 
@@ -2022,6 +2023,8 @@ static void RenderBuildToast() {
 
         ImGui::Spacing();
 
+        // Wrap notification text rather than allowing it to leave the window.
+        ImGui::PushTextWrapPos(0.f);
         // Title line
         ImGui::TextColored(ImVec4(0.90f, 0.75f, 0.25f, 1.0f), "BUILD SHARED");
         ImGui::SameLine();
@@ -2057,13 +2060,18 @@ static void RenderBuildToast() {
         ImGui::Spacing();
         ImGui::Spacing();
 
-        // Action buttons — large and prominent
-        float buttonWidth = (toastWidth - 28 - 8) * 0.5f; // half width minus padding and gap
+        ImGui::PopTextWrapPos();
+        // Action buttons — same measured minimum as the other action footers.
+        const float available=std::max(1.f,ImGui::GetContentRegionAvail().x);
+        const float half=(available-ImGui::GetStyle().ItemSpacing.x)*.5f;
+        const bool sideBySide=half>=UI::ActionButtonWidth("Import to Library")&&half>=UI::ActionButtonWidth("Dismiss");
+        const float buttonWidth=sideBySide?half:available;
+        const float buttonHeight=std::max(32.f,UI::ActionButtonHeight());
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.45f, 0.18f, 0.90f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.60f, 0.25f, 0.95f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.30f, 0.70f, 0.30f, 1.00f));
         if (AlterEgo::UI::AvailableActionButton("Import to Library",AlterEgo::UI::ButtonRole::Standard,!LibraryDraftOpen(),
-                "Finish the current Library editor first.",ImVec2(buttonWidth,32))) {
+                "Finish the current Library editor first.",ImVec2(buttonWidth,buttonHeight))) {
             std::string buildName = g_BuildToast.spec_name.empty()
                 ? g_BuildToast.profession
                 : g_BuildToast.spec_name;
@@ -2108,12 +2116,12 @@ static void RenderBuildToast() {
         }
         ImGui::PopStyleColor(3);
 
-        ImGui::SameLine();
+        if(sideBySide)ImGui::SameLine();
 
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.22f, 0.20f, 0.12f, 0.80f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.35f, 0.30f, 0.14f, 0.90f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.45f, 0.38f, 0.16f, 1.00f));
-        if (RenderActionButton("Dismiss", ImVec2(buttonWidth, 32))) {
+        if (RenderActionButton("Dismiss", ImVec2(buttonWidth, buttonHeight))) {
             g_BuildToast.active = false;
         }
         ImGui::PopStyleColor(3);

@@ -1039,8 +1039,8 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
                 if(hit.clicked)selected=pet.id;
                 const auto state=evidence.State();
                 const char* marker=state==PO::Status::Owned?"O":state==PO::Status::Observed?"V":state==PO::Status::NotOwned?"N":"?";
-                draw->AddRectFilled(ImVec2(pos.x,pos.y+size-14),ImVec2(pos.x+14,end.y),IM_COL32(20,20,20,220));
-                draw->AddText(ImVec2(pos.x+3,pos.y+size-14),IM_COL32(240,240,240,255),marker);
+                UI::DrawTileBadge(draw,pos,end,marker,UI::TileBadgeCorner::BottomLeft,
+                    IM_COL32(240,240,240,255),IM_COL32(20,20,20,220));
                 if(active(pet.id))draw->AddCircleFilled(ImVec2(end.x-5,pos.y+5),4,IM_COL32(111,204,122,255));
                 hover(pet,evidence);UI::EntityContext("##pet_actions",[&]{actions(pet,evidence);});
                 ImGui::PopID();

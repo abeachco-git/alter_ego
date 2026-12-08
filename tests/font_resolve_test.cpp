@@ -1,6 +1,7 @@
 #include "../src/FontResolve.h"
 #include "../src/FontRenderScope.h"
 #include "../src/UIContentMeasurementImGui.h"
+#include "../src/UIControls.h"
 #include <limits>
 #include <cstdio>
 #include <cstdlib>
@@ -82,6 +83,42 @@ int case_font_resolve_test(int, char**) {
             ImGui::SetNextWindowSize(ImVec2(500,300));
             ImGui::Begin("Alter Ego font fixture");
             CHECK(equal(ImGui::GetFontSize(),before*percent/100.0f));
+            using namespace AlterEgo::UI;
+            const float line=ImGui::GetTextLineHeight();
+            const auto ap=TextBadgeSize("10 AP",ImVec2(5.f,1.5f),16.f);
+            const auto mode=TextBadgeSize("PvE +2",ImVec2(6.f,2.f));
+            CHECK(ap.y>=line+3.f&&mode.y>=line+4.f);
+            CHECK(TextRowHeight(28.f,ap.y,4.f)>=ap.y+8.f);
+            CHECK(TextRowHeight(30.f,mode.y,3.f)>=mode.y+6.f);
+            const auto progress=TextBadgeSize("100 / 200",ImVec2(5.f,1.5f),16.f);
+            const auto wide=MeasureRowBadges(600.f,30.f,34.f,30.f,48.f,ap,progress,20.f,4.f,6.f);
+            CHECK(!wide.below&&wide.height>=ap.y+8.f&&wide.titleRight>=34.f);
+            const auto narrow=MeasureRowBadges(130.f,30.f,34.f,30.f,48.f,ap,progress,20.f,4.f,6.f);
+            CHECK(narrow.below&&narrow.height>narrow.titleHeight);
+            CHECK(narrow.firstBadgeY-ap.y*.5f>=narrow.titleHeight-.01f);
+            CHECK(narrow.secondBadgeY+progress.y*.5f<=narrow.height+.01f);
+            const auto tiny=MeasureRowBadges(40.f,28.f,34.f,30.f,48.f,ap,progress,20.f,4.f,6.f);
+            CHECK(tiny.below&&tiny.separate&&tiny.secondBadgeY>tiny.firstBadgeY);
+            CHECK(tiny.titleRight>=34.f);
+            CHECK(MultilineHeight(50.f,2)>=2.f*line+2.f*ImGui::GetStyle().FramePadding.y);
+            CHECK(MultilineHeight(75.f,4)>=4.f*line+2.f*ImGui::GetStyle().FramePadding.y);
+            CHECK(ActionButtonHeight()>=ImGui::GetFrameHeight());
+            ImGui::InvisibleButton("##fixed_tile",ImVec2(36,36));
+            const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+            for(auto corner:{TileBadgeCorner::BottomLeft,TileBadgeCorner::BottomRight,TileBadgeCorner::TopRight,TileBadgeCorner::Center}){
+                for(const char* value:{"O","250","9223372036854775807"}){
+                    const auto badge=MeasureTileBadge(a,b,value,corner);
+                    CHECK(badge.fontSize>0.f&&badge.fontSize<=ImGui::GetFontSize());
+                    CHECK(badge.min.x>=a.x-.01f&&badge.min.y>=a.y-.01f);
+                    CHECK(badge.max.x<=b.x+.01f&&badge.max.y<=b.y+.01f);
+                    const auto extent=ImGui::GetFont()->CalcTextSizeA(badge.fontSize,FLT_MAX,0.f,value);
+                    CHECK(badge.textPos.x>=a.x-.01f&&badge.textPos.y>=a.y-.01f);
+                    CHECK(badge.textPos.x+extent.x<=b.x+.01f&&badge.textPos.y+extent.y<=b.y+.01f);
+                    DrawTileBadge(ImGui::GetWindowDrawList(),a,b,value,corner);
+                }
+            }
+            CHECK(ImGui::GetItemRectMin().x==a.x&&ImGui::GetItemRectMax().y==b.y);
+            CHECK(equal(ImGui::GetFontSize(),before*percent/100.f));
             ImGui::TextUnformatted("Account progression");
             ImGui::BeginChild("child",ImVec2(200,100),true);
             CHECK(equal(ImGui::GetFontSize(),before*percent/100.0f));
@@ -110,6 +147,7 @@ int case_font_resolve_test(int, char**) {
             RenderScope scope(ca,customFont);
             CHECK(ImGui::GetFont()==customFont);
             CHECK(equal(io.FontGlobalScale,1.2f));
+            CHECK(AlterEgo::UI::TextBadgeSize("10 AP",ImVec2(5.f,1.5f),16.f).y>=ImGui::GetTextLineHeight()+3.f);
         }
         {
             RenderScope scope(ca);

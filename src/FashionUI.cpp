@@ -218,7 +218,7 @@ void Controller::RenderFashionDialog() {
     ImGui::SetNextItemWidth(150);
     AlterEgo::UI::Combo("##fashion_weight", &weightIndex_, kFashionWeights, IM_ARRAYSIZE(kFashionWeights));
     ImGui::TextUnformatted("Notes");
-    AlterEgo::UI::InputTextMultiline("##fashion_notes", notes_, sizeof(notes_), ImVec2(-1, 60));
+    AlterEgo::UI::InputTextMultiline("##fashion_notes", notes_, sizeof(notes_), ImVec2(-1, AlterEgo::UI::MultilineHeight(60.f,3)));
     if (ImGui::CollapsingHeader("Associated characters")) {
         RenderFashionAssociations(draft_);
         AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Optional text labels (not verified character links).");

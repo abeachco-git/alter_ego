@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <vector>
 #include <functional>
@@ -104,6 +105,49 @@ inline void ClippedTextHint(bool hovered,const std::string& label,float availabl
 }
 using TooltipCore::FriendlyAttribute;
 inline float ActionButtonHeight() { return std::max(ActionHeight, ImGui::GetFrameHeight()); }
+// Retain compact baseline dimensions; grow only when the effective text
+// needs the space. The same measured bounds drive drawing and hit geometry.
+inline ImVec2 TextBadgeSize(const char* label,ImVec2 padding,float minHeight=0.f){
+    const auto text=ImGui::CalcTextSize(label);
+    return {text.x+2.f*padding.x,std::max(minHeight,text.y+2.f*padding.y)};
+}
+inline float TextRowHeight(float minHeight,float tallestContent,float verticalPadding){
+    return std::ceil(std::max(minHeight,tallestContent+2.f*verticalPadding));
+}
+struct RowBadgeLayout {
+    float height=0.f,titleHeight=0.f,titleRight=0.f,firstBadgeY=0.f,secondBadgeY=0.f;
+    bool below=false,separate=false;
+};
+inline RowBadgeLayout MeasureRowBadges(float width,float minHeight,float left,float right,
+    float minTitleWidth,ImVec2 first,ImVec2 second,float tallestFixed,float verticalPadding,float gap){
+    const float line=ImGui::GetTextLineHeight();
+    const float badgeH=std::max(first.y,second.y);
+    const float badgeW=first.x+second.x+(first.x>0.f&&second.x>0.f?gap:0.f);
+    const float available=std::max(0.f,width-left-right);
+    RowBadgeLayout out;
+    out.below=badgeW>0.f&&badgeW+minTitleWidth+gap>available;
+    out.separate=out.below&&first.x>0.f&&second.x>0.f&&badgeW>std::max(0.f,width-right-8.f);
+    out.titleHeight=TextRowHeight(minHeight,std::max({line,tallestFixed,out.below?0.f:badgeH}),verticalPadding);
+    out.height=out.titleHeight;
+    out.titleRight=std::max(left,width-right-(out.below||badgeW<=0.f?0.f:badgeW+gap));
+    out.firstBadgeY=out.secondBadgeY=out.titleHeight*.5f;
+    if(out.below){
+        out.firstBadgeY=out.titleHeight+badgeH*.5f;
+        out.secondBadgeY=out.firstBadgeY+(out.separate?badgeH+gap:0.f);
+        out.height+=badgeH+(out.separate?badgeH+gap:0.f)+verticalPadding;
+    }
+    return out;
+}
+inline float MultilineHeight(float minimum,int lines){
+    return std::max(minimum,ImGui::GetTextLineHeight()*std::max(1,lines)+2.f*ImGui::GetStyle().FramePadding.y);
+}
+// Fixed artwork retains its dimensions. Fit only its annotation, never the
+// surrounding UI font, and preserve the native hit target for the exact value.
+enum class TileBadgeCorner { BottomLeft, BottomRight, TopRight, Center };
+struct TileBadgeLayout { ImVec2 min,max,textPos; float fontSize=0.f; };
+TileBadgeLayout MeasureTileBadge(ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner);
+void DrawTileBadge(ImDrawList* draw,ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner,
+    ImU32 textColor=IM_COL32_WHITE,ImU32 background=IM_COL32(0,0,0,190));
 // Use the native same-line baseline for text next to a custom-height action.
 inline void AlignTextToActionHeight(float height){
     auto& dc=ImGui::GetCurrentWindow()->DC;

@@ -2164,14 +2164,14 @@ static void RenderGearCustomizeDialog() {
             if(ImGui::Selectable("(none)")){editBuild->relic_id=0;editBuild->relic_name.clear();gs.item_id=0;commitGear();}
             RenderGearCatalogChoices("Relic",AlterEgo::LibraryRuntime::Draft().gearStatSearch,editBuild->relic_id,editBuild->relic_name,true,
                 [&](uint32_t id,const std::string& name){editBuild->relic_id=id;editBuild->relic_name=name;commitGear();});
-            },ImVec2(0,-30));
+            });
         } else if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 0) {
             RenderGearPickerList("##statList",[&]{
             if(ImGui::Selectable("(none)")){gs.stat_id=0;gs.stat_name.clear();AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=0;commitGear();}
             RenderGearStatChoices(AlterEgo::LibraryRuntime::Draft().gearStatSearch,AlterEgo::LibraryRuntime::Draft().gearSelectedStatId,true,[&](uint32_t id,const std::string& name){
                 AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=id;gs.stat_id=id;gs.stat_name=name;commitGear();
             });
-            },ImVec2(0,-30));
+            });
         } else if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 1) {
             RenderGearPickerList("##upgradeList",[&]{
             if(ImGui::Selectable("(none)")){
@@ -2193,7 +2193,7 @@ static void RenderGearCustomizeDialog() {
                     else{gs.sigil_id=id;gs.sigil=name;}
                     commitGear();
                 });
-            },ImVec2(0,-30));
+            });
         } else if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 2 && isWeapon) {
             // --- Weapon type selector ---
             AlterEgo::GW2API::FetchProfessionPaletteAsync(editBuild->profession);
@@ -2207,7 +2207,7 @@ static void RenderGearCustomizeDialog() {
                     [&](const std::string& name,const auto& wd){
                         changeWeapon(name,wd.two_handed);FetchChosenWeaponMetadata(wd);
                     });
-                },ImVec2(0,-30));
+                });
             }
         }
 
@@ -2216,7 +2216,7 @@ static void RenderGearCustomizeDialog() {
             const auto index=static_cast<size_t>(AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex);
             ImGui::Text("Infusion slot %d",AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex+1);
             RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPositionAt(gs,index),
-                AlterEgo::LibraryRuntime::Draft().gearExactInfusionId,AlterEgo::LibraryRuntime::Draft().gearStatSearch,-30,[&](const auto& req){
+                AlterEgo::LibraryRuntime::Draft().gearExactInfusionId,AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,[&](const auto& req){
                     if(AlterEgo::GearEdit::SetInfusionPosition(gs,index,req))commitGear();
                 });
         }
@@ -3036,9 +3036,8 @@ static void RenderBuildSkillRow(const AlterEgo::SavedBuild& src,float sz,bool ed
 static void RenderBuildModeBadge(const char* mode) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 start = ImGui::GetCursorScreenPos();
-    const ImVec2 label = ImGui::CalcTextSize(mode);
     const float padX = 7.0f, padY = 2.0f;
-    const ImVec2 size(label.x + 2.0f * padX, label.y + 2.0f * padY);
+    const ImVec2 size=AlterEgo::UI::TextBadgeSize(mode,ImVec2(padX,padY));
     const ImVec2 end(start.x + size.x, start.y + size.y);
     dl->AddRectFilled(start, end, IM_COL32(54, 65, 62, 235), 3.0f);
     dl->AddRect(start, end, IM_COL32(129, 157, 142, 220), 3.0f);
@@ -3599,7 +3598,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
         ImGui::TextUnformatted("Notes");
         if (AlterEgo::LibraryRuntime::Draft().mode) {
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-            if (AlterEgo::UI::InputTextMultiline("##edit_notes", AlterEgo::LibraryRuntime::Draft().notes, ImVec2(0, 50)))
+            if (AlterEgo::UI::InputTextMultiline("##edit_notes", AlterEgo::LibraryRuntime::Draft().notes, ImVec2(0, AlterEgo::UI::MultilineHeight(50.f,2))))
                 MarkEditDirty();
             if (ImGui::IsItemDeactivatedAfterEdit()) MarkEditDirty();
         } else {
@@ -3667,7 +3666,7 @@ void RenderLibraryImportDialog() {
         ImGui::TextUnformatted("Build, wardrobe chat link, or URL");
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         AlterEgo::UI::InputTextMultiline("##import_link", g_LibImportBuf,
-            sizeof(g_LibImportBuf), ImVec2(-1.0f, 75.0f));
+            sizeof(g_LibImportBuf), ImVec2(-1.0f, AlterEgo::UI::MultilineHeight(75.f,4)));
         if (g_LibImportBuf[0] == '\0') {
             // ImGui 1.80 has no InputTextMultilineWithHint. Draw the hint on
             // top of the *empty* multiline input, with the normal disabled-text
@@ -3980,9 +3979,15 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
             ImVec4 bProfColor = GetProfessionColor(b.profession);
 
             // ===== Compact row card =====
-            float rowH = 30.0f;
-            ImVec2 cmin = ImGui::GetCursorScreenPos();
-            float availW = ImGui::GetContentRegionAvail().x;
+            const char* mode = GameModeLabel(b.game_mode);
+            const int extraModes = b.game_modes.size() > 1 ? (int)b.game_modes.size() - 1 : 0;
+            const std::string modeText = extraModes ? std::string(mode) + " +" + std::to_string(extraModes) : std::string(mode);
+            const auto chipSize=AlterEgo::UI::TextBadgeSize(modeText.c_str(),ImVec2(6.f,2.f));
+            ImVec2 cmin=ImGui::GetCursorScreenPos();
+            const float availW=std::max(1.f,ImGui::GetContentRegionAvail().x);
+            const auto rowLayout=AlterEgo::UI::MeasureRowBadges(availW,30.f,34.f,8.f,
+                std::max(48.f,ImGui::GetFontSize()*3.f),chipSize,ImVec2(0,0),18.f,3.f,8.f);
+            const float rowH=rowLayout.height;
             ImVec2 cmax(cmin.x + availW, cmin.y + rowH);
 
             ImGui::InvisibleButton("##buildrow", ImVec2(availW, rowH));
@@ -4028,7 +4033,7 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
             // when present; fall back to the profession icon.
             const float iconSz = 18.0f;
             float iconX = cmin.x + 8.0f;
-            float iconY = cmin.y + (rowH - iconSz) * 0.5f;
+            float iconY=cmin.y+(rowLayout.titleHeight-iconSz)*.5f;
             Texture_t* iconTex = nullptr;
             if (eliteSpecId) {
                 uint32_t specIconId = 2000000u + eliteSpecId;
@@ -4052,10 +4057,7 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
                     accentCol, 2.0f, 0, 1.0f);
             }
 
-            // Game-mode chip (right side)
-            const char* mode = GameModeLabel(b.game_mode);
-            const int extraModes = b.game_modes.size() > 1 ? (int)b.game_modes.size() - 1 : 0;
-            const std::string modeText = extraModes ? std::string(mode) + " +" + std::to_string(extraModes) : std::string(mode);
+            // Game-mode chip (right side), measured before submitting the row.
             ImU32 chipFg, chipBg, chipBorder;
             switch (b.game_mode) {
                 case AlterEgo::GameMode::PvE:
@@ -4089,35 +4091,32 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
                     chipBorder = IM_COL32(120, 110, 90, 170);
                     break;
             }
-            ImVec2 mSz = ImGui::CalcTextSize(modeText.c_str());
-            float chipPadX = 6.0f, chipPadY = 2.0f;
-            float chipW = mSz.x + chipPadX * 2;
-            float chipH = mSz.y + chipPadY * 2;
-            ImVec2 chipMin(cmax.x - 8.0f - chipW, cmin.y + (rowH - chipH) * 0.5f);
+            const float chipPadX=6.f;
+            const float chipW=std::min(chipSize.x,std::max(0.f,availW-16.f));
+            const float chipH=chipSize.y;
+            ImVec2 chipMin(cmax.x-8.f-chipW,cmin.y+rowLayout.firstBadgeY-chipH*.5f);
             ImVec2 chipMax(chipMin.x + chipW, chipMin.y + chipH);
             dl->AddRectFilled(chipMin, chipMax, chipBg, 3.0f);
             dl->AddRect(chipMin, chipMax, chipBorder, 3.0f, 0, 1.0f);
-            dl->AddText(ImVec2(chipMin.x + chipPadX, chipMin.y + chipPadY), chipFg, modeText.c_str());
+            AlterEgo::UI::DrawBoundedRowLabel(dl,ImVec2(chipMin.x+chipPadX,chipMin.y),
+                ImVec2(chipMax.x-chipPadX,chipMax.y),chipFg,modeText);
 
             // Build name (clipped between icon and chip)
             float nameX = iconX + iconSz + 8.0f;
-            float nameEndX = chipMin.x - 8.0f;
+            const float nameEndX=cmin.x+rowLayout.titleRight;
             ImU32 nameCol = selected ? IM_COL32(245, 220, 150, 255)
                           : hovered  ? IM_COL32(245, 240, 220, 255)
                                      : IM_COL32(225, 220, 205, 255);
-            ImVec2 nSz = ImGui::CalcTextSize(b.name.c_str());
-            float nameY = cmin.y + (rowH - nSz.y) * 0.5f;
-            dl->PushClipRect(ImVec2(nameX, cmin.y), ImVec2(nameEndX, cmax.y), true);
-            dl->AddText(ImVec2(nameX, nameY), nameCol, b.name.c_str());
-            dl->PopClipRect();
+            const bool nameOverflowed=AlterEgo::UI::DrawBoundedRowLabel(dl,
+                ImVec2(nameX,cmin.y),ImVec2(nameEndX,cmin.y+rowLayout.titleHeight),nameCol,b.name);
 
             // Hover tooltip: full name (if clipped) + elite spec (if any)
             if (hovered) {
-                bool nameOverflowed = nSz.x > (nameEndX - nameX);
                 bool hasSpec = eliteSpec && !eliteSpec->name.empty();
-                if (nameOverflowed || hasSpec) {
+                if (nameOverflowed || hasSpec || chipW<chipSize.x) {
                     ImGui::BeginTooltip();
                     ImGui::TextUnformatted(b.name.c_str());
+                    if(chipW<chipSize.x)ImGui::TextUnformatted(modeText.c_str());
                     if (hasSpec) {
                         ImGui::TextColored(ImVec4(bProfColor.x, bProfColor.y, bProfColor.z, 1.0f),
                             "%s %s", eliteSpec->name.c_str(), b.profession.c_str());

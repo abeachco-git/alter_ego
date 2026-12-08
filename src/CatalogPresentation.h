@@ -77,12 +77,8 @@ inline CatalogRowResult CatalogTile(const char* id,float size,uint32_t artwork,
 }
 // Quantity overlay shares the tile's native hit target.
 inline void CatalogTileCount(const std::string& count){
-    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
-    const auto text=ImGui::CalcTextSize(count.c_str());
-    auto* draw=ImGui::GetWindowDrawList();draw->PushClipRect(a,b,true);
-    const ImVec2 p(ImMax(a.x+1.f,b.x-text.x-3.f),b.y-text.y-2.f);
-    draw->AddRectFilled(ImVec2(p.x-2.f,p.y-1.f),b,IM_COL32(0,0,0,190),2.f);
-    draw->AddText(p,IM_COL32_WHITE,count.c_str());draw->PopClipRect();
+    DrawTileBadge(ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),
+        count.c_str(),TileBadgeCorner::BottomRight);
 }
 inline void CatalogScrollToRow(int row,float pitch){
     ImGui::SetScrollY(CatalogCenteredScroll(row,pitch,ImGui::GetWindowHeight()));

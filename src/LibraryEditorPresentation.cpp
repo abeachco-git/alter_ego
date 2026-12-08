@@ -332,9 +332,8 @@ static bool RenderSkillIconCore(uint32_t skill_id, float size, bool editable,boo
     }
     if(!skill_id&&slotLabel){
         const char* marker=unresolved?"!":emptyKnown?"-":"?";
-        const auto text=ImGui::CalcTextSize(marker);
-        dl->AddText(ImVec2(pos.x+(size-text.x)*.5f,pos.y+(size-text.y)*.5f),
-            ImGui::GetColorU32(ImGuiCol_TextDisabled),marker);
+        AlterEgo::UI::DrawTileBadge(dl,pos,max,marker,AlterEgo::UI::TileBadgeCorner::Center,
+            ImGui::GetColorU32(ImGuiCol_TextDisabled),0);
     }
     if(nameMenu&&skill_id&&ImGui::BeginPopupContextItem("##skill_name")) {
         ReferenceEntityActions(sinfo?sinfo->name:std::string{},AlterEgo::LINK_SKILL,skill_id);
@@ -492,7 +491,11 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
 
             ImVec2 rowOrigin = ImGui::GetCursorScreenPos();
             float rowW = ImGui::GetContentRegionAvail().x;
-            float rowH = iconSz * 3 + ImGui::GetStyle().CellPadding.y * 6;
+            const float nameFont=ImGui::GetFontSize()*1.20f;
+            const auto nameText=ImGui::GetFont()->CalcTextSizeA(nameFont,FLT_MAX,SPEC_NAME_BADGE_WIDTH-12.f,specName.c_str());
+            // Expand only the text gutter when needed; preserve trait art size.
+            float rowH=std::max(iconSz*3+ImGui::GetStyle().CellPadding.y*6,
+                nameText.y+13.f);
             ImDrawList* dl = ImGui::GetWindowDrawList();
 
             // Spec background banner behind the trait grid (panoramic art,
@@ -1637,7 +1640,9 @@ static bool RenderSkillPickerPopup(const char* popup,const std::string& professi
                 const auto pos=ImGui::GetCursorScreenPos();
                 if(RenderEditableSkillIcon(choices[i],cell)){next=choices[i];selected=true;}
                 const auto info=AlterEgo::GW2API::GetSkillInfo(choices[i]);
-                if(aquatic&&info&&!info->no_underwater.has_value())ImGui::GetWindowDrawList()->AddText(ImVec2(pos.x+cell-10,pos.y+2),IM_COL32(255,205,90,255),"?");
+                if(aquatic&&info&&!info->no_underwater.has_value())AlterEgo::UI::DrawTileBadge(
+                ImGui::GetWindowDrawList(),pos,ImVec2(pos.x+cell,pos.y+cell),"?",AlterEgo::UI::TileBadgeCorner::TopRight,
+                IM_COL32(255,205,90,255),0);
                 if(choices[i]==current)ImGui::GetWindowDrawList()->AddRect(pos,
                     ImVec2(pos.x+cell,pos.y+cell),IM_COL32(255,255,255,255),0,0,3.0f);
                 ImGui::PopID();
@@ -2511,12 +2516,9 @@ void RenderReferenceBar(const WS::Bar& bar,std::vector<uint32_t>& demand){
         if(!unique){
             const char* marker=slot.evidence==WS::Evidence::Inapplicable?"-":
                 slot.evidence==WS::Evidence::Ambiguous?"!":slot.evidence==WS::Evidence::Missing?"...":"?";
-            const auto size=ImGui::CalcTextSize(marker);
-            const auto markerPos=icon?ImVec2(pos.x+ICON_SIZE-size.x-3.f,pos.y+2.f):
-                ImVec2(pos.x+(ICON_SIZE-size.x)*.5f,pos.y+(ICON_SIZE-size.y)*.5f);
-            auto* draw=ImGui::GetWindowDrawList();
-            if(icon)draw->AddRectFilled(ImVec2(markerPos.x-2.f,markerPos.y),ImVec2(markerPos.x+size.x+2.f,markerPos.y+size.y),IM_COL32(20,20,20,230));
-            draw->AddText(markerPos,ImGui::GetColorU32(icon?ImGuiCol_Text:ImGuiCol_TextDisabled),marker);
+            UI::DrawTileBadge(ImGui::GetWindowDrawList(),pos,ImVec2(pos.x+ICON_SIZE,pos.y+ICON_SIZE),marker,
+                icon?UI::TileBadgeCorner::TopRight:UI::TileBadgeCorner::Center,
+                ImGui::GetColorU32(icon?ImGuiCol_Text:ImGuiCol_TextDisabled),icon?IM_COL32(20,20,20,230):0);
             if(!icon&&ImGui::IsItemHovered())UI::DetailTooltip(ReferenceEvidenceLabel(slot.evidence),
                 inspect?"Inspect reference candidates":nullptr);
             if((clicked&&!canCycle)||inspectRequested)ImGui::OpenPopup("##reference_candidates");

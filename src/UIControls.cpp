@@ -71,6 +71,38 @@ bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
     return clipped;
 }
 
+TileBadgeLayout MeasureTileBadge(ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner){
+    TileBadgeLayout out{min,min,min,0.f};
+    const float width=max.x-min.x,height=max.y-min.y;
+    if(!label||!*label||width<=0.f||height<=0.f)return out;
+    const float px=std::min(2.f,width*.15f),py=std::min(1.f,height*.15f);
+    auto* font=ImGui::GetFont();
+    const float current=ImGui::GetFontSize();
+    const auto measure=[&](float size){return font->CalcTextSizeA(size,FLT_MAX,0.f,label);};
+    auto text=measure(current);
+    if(text.x<=0.f||text.y<=0.f)return out;
+    out.fontSize=current*std::min({1.f,(width-2.f*px)/text.x,(height-2.f*py)/text.y});
+    text=measure(out.fontSize);
+    const float w=std::min(width,text.x+2.f*px),h=std::min(height,text.y+2.f*py);
+    const bool center=corner==TileBadgeCorner::Center;
+    const bool right=corner==TileBadgeCorner::BottomRight||corner==TileBadgeCorner::TopRight;
+    const bool bottom=corner==TileBadgeCorner::BottomRight||corner==TileBadgeCorner::BottomLeft;
+    out.min=ImVec2(center?min.x+(width-w)*.5f:right?max.x-w:min.x,
+                   center?min.y+(height-h)*.5f:bottom?max.y-h:min.y);
+    out.max=ImVec2(out.min.x+w,out.min.y+h);
+    out.textPos=ImVec2(out.min.x+(w-text.x)*.5f,out.min.y+(h-text.y)*.5f);
+    return out;
+}
+void DrawTileBadge(ImDrawList* draw,ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner,
+    ImU32 textColor,ImU32 background){
+    const auto badge=MeasureTileBadge(min,max,label,corner);
+    if(badge.fontSize<=0.f)return;
+    draw->PushClipRect(min,max,true);
+    if(background)draw->AddRectFilled(badge.min,badge.max,background,2.f);
+    draw->AddText(ImGui::GetFont(),badge.fontSize,badge.textPos,textColor,label);
+    draw->PopClipRect();
+}
+
 bool Button(const char* label, ImVec2 size,
                    ButtonRole role) {
     const bool compact = role == ButtonRole::Compact || role == ButtonRole::CompactDestructive;

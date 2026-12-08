@@ -183,20 +183,31 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
     const auto count=AchievementPresentation::ObjectiveCount(def,progress,max);
     const int current=count.value_or(0);
     const bool inProgress=!done&&current>0&&max>0;
-    // ===== Compact row =====
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-     float availRowW = ImGui::GetContentRegionAvail().x;
-    ImVec2 cmin = ImGui::GetCursorScreenPos();
-    ImVec2 cmax(cmin.x + availRowW, cmin.y + rowH);
+    // Format and measure metadata once before creating the shared row.
+    char ap[16]{},progBuf[32]{};
+    if(def.total_ap>0)snprintf(ap,sizeof(ap),"%d AP",def.total_ap);
+    if(max>0){
+        if(count)snprintf(progBuf,sizeof(progBuf),"%d / %d",*count,max);
+        else snprintf(progBuf,sizeof(progBuf),"? / %d",max);
+    }
+    const auto pillSize=*ap?UI::TextBadgeSize(ap,ImVec2(5.f,1.5f),16.f):ImVec2(0,0);
+    const auto badgeSize=*progBuf?UI::TextBadgeSize(progBuf,ImVec2(5.f,1.5f),16.f):ImVec2(0,0);
+    const float availRowW=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float rightReserve=(showPinButton?22.f:0.f)+8.f;
+    const auto layout=UI::MeasureRowBadges(availRowW,rowH,34.f,rightReserve,
+        std::max(48.f,ImGui::GetFontSize()*3.f),pillSize,badgeSize,showPinButton?20.f:0.f,4.f,6.f);
+    rowH=layout.height;
+    ImDrawList* dl=ImGui::GetWindowDrawList();
+    ImVec2 cmin=ImGui::GetCursorScreenPos();
+    ImVec2 cmax(cmin.x+availRowW,cmin.y+rowH);
 
     // Shared quiet completion theme. Gold still identifies pinned state
     // through the independent pin action; done no longer adds green outlines.
     AlterEgo::CompletionTheme::DrawRow(dl, cmin, cmax, done);
     AlterEgo::CompletionTheme::DrawCompleteMark(
-        dl, ImVec2(cmin.x + 10.0f, cmin.y + rowH * 0.5f), done);
+        dl, ImVec2(cmin.x + 10.0f, cmin.y + layout.titleHeight * 0.5f), done);
 
     // Main row hit area excludes the pin button.
-    const float rightReserve = (showPinButton ? 22.0f : 0.0f) + 8.0f;
     ImGui::InvisibleButton("##achrow", ImVec2(ImMax(1.f,availRowW - rightReserve), rowH));
     bool rowHovered = ImGui::IsItemHovered();
     bool rowClicked = ImGui::IsItemClicked();
@@ -208,17 +219,15 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
  
     // Title + AP pill + progress badge — drawn on top of the row
     float padX = 10.0f;
-    float midY = cmin.y + rowH * 0.5f;
+    const float midY=cmin.y+layout.titleHeight*.5f;
 
     // Right-side elements (progress badge + AP pill, right-to-left)
     float rightX = cmax.x - rightReserve;
 
-    if (def.total_ap > 0) {
-        char ap[16]; snprintf(ap, sizeof(ap), "%d AP", def.total_ap);
-        ImVec2 sz = ImGui::CalcTextSize(ap);
-        float pillW = sz.x + 10.0f;
-        float pillH = 16.0f;
-        ImVec2 pMin(rightX - pillW, midY - pillH * 0.5f);
+    if (*ap) {
+        const float pillW=std::min(pillSize.x,std::max(0.f,rightX-cmin.x-8.f));
+        const float pillH=pillSize.y;
+        ImVec2 pMin(rightX-pillW,cmin.y+layout.firstBadgeY-pillH*.5f);
         ImVec2 pMax(rightX, pMin.y + pillH);
         ImU32 pBg, pBorder, pText;
         if (done) {
@@ -230,18 +239,14 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
         }
         dl->AddRectFilled(pMin, pMax, pBg, 3.0f);
         dl->AddRect(pMin, pMax, pBorder, 3.0f, 0, 1.0f);
-        dl->AddText(ImVec2(pMin.x + 5.0f, pMin.y + (pillH - sz.y) * 0.5f), pText, ap);
-        rightX = pMin.x - 6.0f;
+        UI::DrawBoundedRowLabel(dl,ImVec2(pMin.x+5.f,pMin.y),ImVec2(pMax.x-5.f,pMax.y),pText,ap);
+        rightX=layout.separate?cmax.x-rightReserve:pMin.x-6.f;
     }
 
-    if (max > 0) {
-        char progBuf[32];
-        if(count)snprintf(progBuf,sizeof(progBuf),"%d / %d",*count,max);
-        else snprintf(progBuf,sizeof(progBuf),"? / %d",max);
-        ImVec2 sz = ImGui::CalcTextSize(progBuf);
-        float bdW = sz.x + 10.0f;
-        float bdH = 16.0f;
-        ImVec2 bMin(rightX - bdW, midY - bdH * 0.5f);
+    if (*progBuf) {
+        const float bdW=std::min(badgeSize.x,std::max(0.f,rightX-cmin.x-8.f));
+        const float bdH=badgeSize.y;
+        ImVec2 bMin(rightX-bdW,cmin.y+layout.secondBadgeY-bdH*.5f);
         ImVec2 bMax(rightX, bMin.y + bdH);
         ImU32 bBg, bBorder, bText;
         if (done) {
@@ -253,8 +258,7 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
         }
         dl->AddRectFilled(bMin, bMax, bBg, 3.0f);
         dl->AddRect(bMin, bMax, bBorder, 3.0f, 0, 1.0f);
-        dl->AddText(ImVec2(bMin.x + 5.0f, bMin.y + (bdH - sz.y) * 0.5f), bText, progBuf);
-        rightX = bMin.x - 6.0f;
+        UI::DrawBoundedRowLabel(dl,ImVec2(bMin.x+5.f,bMin.y),ImVec2(bMax.x-5.f,bMax.y),bText,progBuf);
     }
 
     // The title conveys remaining work; pin state is shown by the
@@ -263,15 +267,11 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
     if(canExpand) AlterEgo::UI::DrawDisclosureChevron(dl,ImVec2(cmin.x+24.f,midY),expanded,
         AlterEgo::CompletionTheme::Text(done));
     float titleX = cmin.x + padX + 24.0f;
-    float titleEndX = rightX - 8.0f;
+    float titleEndX=cmin.x+layout.titleRight-8.f;
     const ImU32 titleCol = AlterEgo::CompletionTheme::Text(done);
     const auto displayName=AlterEgo::AchievementNames::DisplayName(achId,def.name);
-    ImVec2 tSz = ImGui::CalcTextSize(displayName.c_str());
-    if(titleEndX>titleX){
-        dl->PushClipRect(ImVec2(titleX, cmin.y), ImVec2(titleEndX, cmax.y), true);
-        dl->AddText(ImVec2(titleX, midY - tSz.y * 0.5f - 1.0f), titleCol, displayName.c_str());
-        dl->PopClipRect();
-    }
+    UI::DrawBoundedRowLabel(dl,ImVec2(titleX,cmin.y-1.f),
+        ImVec2(titleEndX,cmin.y+layout.titleHeight-1.f),titleCol,displayName);
 
     // Gold only for genuinely partial progress; a full green strip on every
     // completed row would overpower the few remaining achievements.
@@ -294,6 +294,10 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
         if(!description.empty()&&description!=cleanReq){
             if(!cleanReq.empty())cleanReq+="\n";
             cleanReq+=description;
+        }
+        if(layout.below){
+            if(*ap){if(!cleanReq.empty())cleanReq+="\n";cleanReq+=ap;}
+            if(*progBuf){if(!cleanReq.empty())cleanReq+="\n";cleanReq+=progBuf;}
         }
         AlterEgo::UI::DetailTooltip(displayName.c_str(),cleanReq.c_str());
     }
@@ -765,16 +769,18 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
         bool hasPinned = !frame.pinned.empty();
         float splitterH = hasPinned ? 6.0f : 0.0f;
 
-        // Clamp pinned height
-        if (hasPinned) {
-            float minPinned = 60.0f;
-            float maxPinned = availHeight - 100.0f;
-            view.state.pinnedHeight = (view.state.pinnedHeight < minPinned) ? minPinned : (view.state.pinnedHeight > maxPinned) ? maxPinned : view.state.pinnedHeight;
-        }
-
         float innerAvail = ImGui::GetContentRegionAvail().y;
         float spacing = ImGui::GetStyle().ItemSpacing.y;
-        float topHeight = hasPinned ? (innerAvail - view.state.pinnedHeight - splitterH - 2 * spacing) : innerAvail;
+        // Reuse the split helper on the vertical axis. A transient font or
+        // viewport change must not overwrite the saved preferred split.
+        const float minPinned=std::max(60.f,ImGui::GetTextLineHeightWithSpacing()+spacing+
+            UI::TextRowHeight(30.f,std::max(20.f,ImGui::GetTextLineHeight()+3.f),4.f));
+        const float minTop=std::max(100.f,3.f*ImGui::GetTextLineHeightWithSpacing()+minPinned);
+        const auto fitPinned=[&](float preferred){
+            return UI::FitSplitWidth(preferred,innerAvail,splitterH+2*spacing,minPinned,minTop);
+        };
+        const float pinnedHeight=hasPinned?fitPinned(view.state.pinnedHeight):0.f;
+        float topHeight=hasPinned?std::max(1.f,innerAvail-pinnedHeight-splitterH-2*spacing):innerAvail;
 
         // Top: Fixed category heading + scrollable list
         float catHeaderH = 0.0f;
@@ -832,7 +838,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
             }
         }
 
-        AlterEgo::UI::BeginChild("AchList", ImVec2(rightWidth, topHeight - catHeaderH), true);
+        AlterEgo::UI::BeginChild("AchList", ImVec2(rightWidth, std::max(1.f,topHeight-catHeaderH)), true);
         if (view.state.restoreScroll) {
             ImGui::SetScrollY(view.state.listScrollY);
             view.state.restoreScroll = false;
@@ -876,10 +882,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                 if (active) {
                     float delta = ImGui::GetIO().MouseDelta.y;
                     if (delta != 0.0f) {
-                        view.state.pinnedHeight -= delta;
-                        float minPinned = 60.0f;
-                        float maxPinned = availHeight - 100.0f;
-                        view.state.pinnedHeight = (view.state.pinnedHeight < minPinned) ? minPinned : (view.state.pinnedHeight > maxPinned) ? maxPinned : view.state.pinnedHeight;
+                        view.state.pinnedHeight=fitPinned(pinnedHeight-delta);
                     }
                 }
                 if (ImGui::IsItemDeactivated()) {
@@ -901,7 +904,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                 ImGui::Separator();
                 pinnedHeaderH = ImGui::GetCursorPosY() - startY;
             }
-            AlterEgo::UI::BeginChild("AchPinned", ImVec2(rightWidth, view.state.pinnedHeight - pinnedHeaderH), true);
+            AlterEgo::UI::BeginChild("AchPinned", ImVec2(rightWidth, std::max(1.f,pinnedHeight-pinnedHeaderH)), true);
             {
                 int pinnedCount = (int)frame.pinned.size();
                 int moveFrom = -1, moveTo = -1;
@@ -1045,7 +1048,11 @@ void RenderPopout(const Context& view,const AchFrame& frame){
         RebuildPopoutCache(frame);
     }
 
-    ImGui::SetNextWindowSizeConstraints(ImVec2(250, 100), ImVec2(500, 800));
+    const auto display=ImGui::GetIO().DisplaySize;
+    const float maxWidth=std::max(1.f,std::min(display.x-24.f,std::max(500.f,ImGui::GetFontSize()*500.f/13.f)));
+    const float maxHeight=std::max(1.f,std::min(display.y-24.f,800.f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(250.f,maxWidth),std::min(100.f,maxHeight)),
+        ImVec2(maxWidth,maxHeight));
     const bool rendered=AlterEgo::UI::BeginWindow("Achievement Tracker", &view.state.popoutVisible,
                      ImGuiWindowFlags_NoCollapse);
     const bool demand=rendered&&view.state.popoutVisible&&!frame.pinned.empty();
@@ -1054,7 +1061,7 @@ void RenderPopout(const Context& view,const AchFrame& frame){
 
         // Toolbar
         ImGui::Checkbox("Show completed steps", &view.state.showCompletedSteps);
-        ImGui::SameLine();
+        UI::SameLineIfActionFits("Refresh");
         if (view.progressFetching) {
             RenderSpinner("", ImVec4(0.95f, 0.85f, 0.55f, 1.0f));
         } else if (RenderChipButton("Refresh##pop", false)) {
@@ -1064,7 +1071,7 @@ void RenderPopout(const Context& view,const AchFrame& frame){
 
         if (s_popoutCache.empty()) {
             ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "No pinned achievements");
-            ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Pin achievements from the Achievements tab");
+            UI::WrappedColoredText(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),"Pin achievements from the Achievements tab");
         }
 
         // Render from cache — no lock needed. Tighten vertical gap between rows.
