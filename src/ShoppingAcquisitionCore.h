@@ -77,7 +77,7 @@ struct PurchaseCost {
 struct PurchaseOffer {
     std::string key,label,detail;
     uint32_t item=0;
-    int64_t stockCount=0;
+    int64_t stockCount=0,observed=0;
     PurchaseSource source=PurchaseSource::Vendor;
     std::vector<PurchaseCost> costs;
     std::optional<int64_t> gold;
@@ -104,7 +104,7 @@ inline std::string ResourceKey(const Component& c){
 template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,uint32_t item,
     PurchaseSource source,bool fresh,Stock stock){
     PurchaseOffer out;out.key=m.key;out.label=m.label;out.detail=m.detail;out.item=item;out.source=source;
-    out.stale=!fresh;out.historical=m.availability==Availability::Historical;
+    out.stale=!fresh;out.historical=m.availability==Availability::Historical;out.observed=m.observed;
     out.purchaseRestricted=m.purchaseRestricted;
     if(source==PurchaseSource::Vendor&&!out.historical){out.vendorPage=m.vendorPage;out.vendorLocations=m.vendorLocations;out.vendorWaypoints=m.vendorWaypoints;}
     out.outputQuantity=m.outputQuantity;

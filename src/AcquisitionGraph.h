@@ -151,12 +151,20 @@ inline StockProgress CompareStock(int64_t verified,std::optional<int64_t> requir
     if(complete&&required&&*required>=0&&verified<*required)result.shortage=*required-verified;
     return result;
 }
-// A partial positive count is verified stock, not a verified total.
+// Presentation only: the stock qualifier remains authoritative. Partial
+// holdings can prove sufficiency but cannot establish a shortage.
+enum class ResourceAvailability { Hidden, Known, Sufficient, Shortage, Partial };
+inline ResourceAvailability ClassifyResourceAvailability(const StockProgress& p,std::optional<int64_t> required){
+    if(!p.available)return ResourceAvailability::Hidden;
+    if(p.shortage)return ResourceAvailability::Shortage;
+    if(required&&*p.available>=*required)return ResourceAvailability::Sufficient;
+    return p.coverageComplete?ResourceAvailability::Known:ResourceAvailability::Partial;
+}
 inline std::string ResourceBalanceText(const StockProgress& p,std::optional<int64_t> required){
-    if(!p.available)return "(Balance unknown)";
+    const auto state=ClassifyResourceAvailability(p,required);
+    if(state==ResourceAvailability::Hidden)return {};
     auto text=std::string(p.coverageComplete?"(Have ":"(Have at least ")+std::to_string(*p.available);
-    if(p.shortage)text+="; "+std::to_string(*p.shortage)+" short";
-    else if(!p.coverageComplete&&required&&*p.available<*required)text+="; total unknown";
+    if(state==ResourceAvailability::Shortage)text+="; "+std::to_string(*p.shortage)+" short";
     return text+")";
 }
 inline bool SameTarget(const Target& a,const Target& b){return !(a<b)&&!(b<a);}

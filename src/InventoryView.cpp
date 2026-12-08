@@ -891,9 +891,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             (priceDemandPoll==std::chrono::steady_clock::time_point{}||tick-priceDemandPoll>=std::chrono::seconds(5))){
             Commerce::RequestItemPrices({group.id});priceDemandPoll=tick;
         }
-        if(status.price&&status.price->tradeable){
-            const auto& p=*status.price;
-            RenderItemMarketQuote(p,group.id,false,false);
+        const auto quote=status.price?Skinventory::ProjectItemMarketQuote(*status.price,group.id,now,Commerce::PriceTTL):std::nullopt;
+        if(quote){
+            RenderItemMarketQuote(*quote,false,true);
             SellableQuantity all,matching;
             const auto f=v->inventory.flags.find(group.id);
             if(f!=v->inventory.flags.end()){
@@ -913,9 +913,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 if(quantity.count){
                     const auto count=*quantity.count;
                     ImGui::Text("%s (%lld):",label,static_cast<long long>(count));ImGui::SameLine();
-                    const auto net=Skinventory::EstimateInstantSale(count,p.buy_price);
+                    const auto net=quote->sellToTP?Skinventory::EstimateInstantSale(count,static_cast<int>(*quote->sellToTP)):std::nullopt;
                     if(count==0)ImGui::TextDisabled("No verified sellable quantity");
-                    else if(net&&p.buy_quantity>0)RenderCoins(*net);
+                    else if(net)RenderCoins(*net);
                     else ImGui::TextDisabled("Estimate unavailable");
                 }else{
                     ImGui::Text("%s:",label);ImGui::SameLine();ImGui::TextDisabled("Estimate unavailable");
@@ -925,7 +925,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             };
             renderEstimate("All locations",all);
             if(all.count!=matching.count)renderEstimate("Matching filters",matching);
-        }else if(status.price)ImGui::TextDisabled("Not tradeable");
+        }else if(status.price&&Skinventory::HasExactPriceObservation(*status.price,group.id)&&!status.price->tradeable)ImGui::TextDisabled("Not tradeable");
         else ImGui::TextDisabled("Price not retrieved");
         if(status.pending||status.retry_at>now||(status.price&&(now<status.price->fetched_at_unix||now-status.price->fetched_at_unix>=Commerce::PriceTTL)))
             ImGui::TextDisabled("%s",Skinventory::DescribePriceStatus(status.price,status.pending,status.retry_at,now,Commerce::PriceTTL).c_str());

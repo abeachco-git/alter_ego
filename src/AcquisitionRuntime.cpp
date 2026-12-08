@@ -9,6 +9,7 @@
 #include "CacheDatabase.h"
 #include "OwnedSkins.h"
 #include "Commerce.h"
+#include "MarketAcquisitionCore.h"
 #include "WikiImage.h"
 #include "Geography.h"
 #include "GW2API.h"
@@ -264,17 +265,8 @@ void ReadLocal(const std::string& root,const Target& target,Entry& e){
             // Only an existing positive, qualified quote can describe a
             // current market option. Candidate mapping alone is not an offer.
             const auto p=Skinventory::Commerce::GetItemPriceStatus(target.identity.id);
-            if(p.price&&p.price->tradeable&&p.price->sell_quantity>0&&p.price->sell_price>0&&p.price->fetched_at_unix>0&&p.price->fetched_at_unix<=Now()){
-                const bool fresh=F::TimedFresh(p.price->fetched_at_unix,Now(),Skinventory::Commerce::PriceTTL);
-                MethodEvidence method;method.key="anet:market";method.label="Trading Post";
-                method.method=Method::Market;method.conditional=true;method.observed=p.price->fetched_at_unix;
-                method.availability=fresh?Availability::Current:Availability::Unknown;method.outputQuantity=1;
-                if(!fresh){method.label+=" (stale quote)";method.detail="Cached listing; current purchase availability unknown.";} 
-                method.componentsComplete=true;
-                auto cost=Required("coin",Numeric(EntityType::Currency,1,"Coin"),p.price->sell_price);
-                cost.observed=method.observed;method.components.push_back(std::move(cost));
-                m.alternatives.push_back(std::move(method));
-            }
+            if(p.price)if(auto market=ProjectMarketPurchase(*p.price,target.identity.id,Now(),Skinventory::Commerce::PriceTTL))
+                m.alternatives.push_back(std::move(market->method));
         }
         Bound(m);e.local=std::move(m);
     }catch(...){/* preserve retained projection; never manufacture an empty observation */}
@@ -713,25 +705,32 @@ void CostText(const std::string& text,bool muted,float right,bool inlineText=fal
     ImGui::PopTextWrapPos();
     if(muted)ImGui::PopStyleColor();
 }
-void CostCoins(int64_t amount,bool muted,float right,float spacing=0.f){
+void CostCoins(int64_t amount,bool muted,float right,float spacing=0.f,const ImVec4* numberColor=nullptr){
     CostSameLine(CoinAmountWidth(amount),spacing,right);
-    RenderCoins(amount,muted,right);
+    RenderCoins(amount,muted,right,numberColor);
 }
 void DrawResourceBalance(bool coin,std::optional<int64_t> required,const StockProgress& progress,float right){
+    const auto state=ClassifyResourceAvailability(progress,required);
+    if(state==ResourceAvailability::Hidden)return;
+    const auto color=state==ResourceAvailability::Sufficient?UI::SuccessText:
+        state==ResourceAvailability::Shortage?UI::DestructiveText:
+        state==ResourceAvailability::Partial?UI::WarningText:ImGui::GetStyleColorVec4(ImGuiCol_Text);
     const float gap=ImGui::GetStyle().ItemInnerSpacing.x;
-    if(!coin||!progress.available){
-        CostText(ResourceBalanceText(progress,required),true,right,true,gap);
+    // Only the suffix inherits the semantic text color. Coin numerals
+    // follow the same state; native denomination icons retain their colors.
+    ImGui::PushStyleColor(ImGuiCol_Text,color);
+    if(!coin){
+        CostText(ResourceBalanceText(progress,required),false,right,true,gap);
     }else{
-        CostText(progress.coverageComplete?"(Have":"(Have at least",true,right,true,gap);
-        CostCoins(*progress.available,true,right,gap);
-        if(progress.shortage){
-            CostText(";",true,right,true);
-            CostCoins(*progress.shortage,true,right,gap);
-            CostText("short)",true,right,true,gap);
-        }else if(!progress.coverageComplete&&required&&*progress.available<*required)
-            CostText("; total unknown)",true,right,true);
-        else CostText(")",true,right,true);
+        CostText(progress.coverageComplete?"(Have":"(Have at least",false,right,true,gap);
+        CostCoins(*progress.available,false,right,gap,&color);
+        if(state==ResourceAvailability::Shortage){
+            CostText(";",false,right,true);
+            CostCoins(*progress.shortage,false,right,gap,&color);
+            CostText("short)",false,right,true,gap);
+        }else CostText(")",false,right,true);
     }
+    ImGui::PopStyleColor();
 }
 void DrawResourceCost(const std::string& name,bool coin,std::optional<int64_t> quantity,
                       std::optional<int64_t> required,bool partial,bool showQuantityState,
@@ -783,11 +782,13 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
             changed=true;
         }
         if(ImGui::IsItemHovered()){
-            std::string hint=m.informational?"Related evidence, not an acquisition guarantee.":"Eligibility and completion are not inferred.";
-            if(m.oldestObserved||m.observed)hint+="\nObserved: "+R::Age(m.oldestObserved?m.oldestObserved:m.observed,Now());
-            if(m.method==Method::Container&&m.selection==Selection::Unknown)hint+="\nSelection / chance unknown.";
-            if(!m.detail.empty())hint+="\n"+m.detail;
-            UI::Hint(hint.c_str());
+            std::string hint;
+            const auto append=[&](const std::string& line){if(!hint.empty())hint+="\n";hint+=line;};
+            if(m.informational)append("Related evidence, not an acquisition guarantee.");
+            if(m.oldestObserved||m.observed)append("Observed: "+R::Age(m.oldestObserved?m.oldestObserved:m.observed,Now()));
+            if(m.method==Method::Container&&m.selection==Selection::Unknown)append("Selection / chance unknown.");
+            if(!m.detail.empty())append(m.detail);
+            if(!hint.empty())UI::Hint(hint.c_str());
         }
         if(!m.vendorPage.empty()&&VisibleAcquisition(m.availability))
             UI::EntityContext("##vendor_reference",[&]{VendorReferenceActions(m.vendorPage,m.vendorLocations,m.vendorWaypoints);});
@@ -1069,7 +1070,13 @@ PurchaseOffer PurchaseEvaluation::Evaluate(const MethodEvidence& m,uint32_t item
 void RenderPurchaseDetails(const PurchaseOffer& offer){
     if(offer.historical)return;
     UI::TooltipLine(offer.label.c_str());
-    if(offer.stale&&!IsCulturalEstimate(offer))UI::TooltipLine("Retained observation; refresh due");
+    if(offer.source==PurchaseSource::TradingPost&&offer.item){
+        auto name=Skinventory::Commerce::GetItemName(offer.item);
+        if(name.empty())name="Item #"+std::to_string(offer.item);
+        UI::TooltipLine(("TP item: "+name).c_str());
+        const auto age=Skinventory::MarketQuoteAge(offer.observed,Now(),Skinventory::Commerce::PriceTTL);
+        if(!age.empty())UI::TooltipLine(age.c_str());
+    }else if(offer.stale&&!IsCulturalEstimate(offer))UI::TooltipLine("Retained observation; refresh due");
     if(offer.stockCount>0)ImGui::Text("Verified loose stock: %lld",(long long)offer.stockCount);
     if(!offer.detail.empty())UI::TooltipLine(offer.detail.c_str());
     if(ShowOutputQuantity(offer.outputQuantity))ImGui::TextDisabled("Receive x%lld",static_cast<long long>(*offer.outputQuantity));

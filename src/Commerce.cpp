@@ -260,7 +260,8 @@ namespace Skinventory {
             out.detail=DescribePriceStatus(verified,out.pending,out.retry_at,now,PriceTTL);
             if(!out.pending&&out.retry_at<=now&&out.price&&out.price->fetched_at_unix>0){
                 if(!out.price->tradeable)out.detail="No tradeable listing; "+out.detail;
-                else if(!out.price->sell_price||!out.price->sell_quantity)out.detail="No sell listings; "+out.detail;
+                else if(const auto listing=ProjectMarketListing(*out.price,out.price->item_id,now,PriceTTL);listing&&!listing->buyFromTP)
+                    out.detail="No sell listings; "+out.detail;
             }
         }
         return out;

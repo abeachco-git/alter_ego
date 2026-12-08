@@ -81,14 +81,14 @@ float CoinAmountWidth(int64_t copper) {
     add(cop);
     return width;
 }
-void RenderCoins(int64_t copper, bool muted, float wrapRight) {
+void RenderCoins(int64_t copper, bool muted, float wrapRight,const ImVec4* numberColor) {
     if(muted)ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.6f);
     const auto nextDenomination=[&](int64_t amount){
         const float width=ImGui::CalcTextSize(std::to_string(amount).c_str()).x+12.f;
         if(wrapRight<=0.f||ImGui::GetItemRectMax().x+2.f+width<=wrapRight)ImGui::SameLine(0,2);
     };
     if (copper <= 0) {
-        ImGui::TextColored(COIN_COPPER, "0");
+        ImGui::TextColored(numberColor?*numberColor:COIN_COPPER, "0");
         ImGui::SameLine(0, 2);
         DrawCoinIcon(COIN_COPPER, 5.0f);
         if(muted)ImGui::PopStyleVar();
@@ -100,20 +100,20 @@ void RenderCoins(int64_t copper, bool muted, float wrapRight) {
 
     bool needSame = false;
     if (gold > 0) {
-        ImGui::TextColored(COIN_GOLD, "%lld", static_cast<long long>(gold));
+        ImGui::TextColored(numberColor?*numberColor:COIN_GOLD, "%lld", static_cast<long long>(gold));
         ImGui::SameLine(0, 1);
         DrawCoinIcon(COIN_GOLD, 5.0f);
         needSame = true;
     }
     if (silver > 0 || gold > 0) {
         if (needSame) nextDenomination(silver);
-        ImGui::TextColored(COIN_SILVER, "%d", silver);
+        ImGui::TextColored(numberColor?*numberColor:COIN_SILVER, "%d", silver);
         ImGui::SameLine(0, 1);
         DrawCoinIcon(COIN_SILVER, 5.0f);
         needSame = true;
     }
     if (needSame) nextDenomination(cop);
-    ImGui::TextColored(COIN_COPPER, "%d", cop);
+    ImGui::TextColored(numberColor?*numberColor:COIN_COPPER, "%d", cop);
     ImGui::SameLine(0, 1);
     DrawCoinIcon(COIN_COPPER, 5.0f);
     if(muted)ImGui::PopStyleVar();
@@ -166,21 +166,27 @@ void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info){
 }
 static void RenderPriceRow(const char* label,const std::optional<int64_t>& value,const char* missing=nullptr){
     if(!value&&!missing)return;
-    ImGui::TextUnformatted(label);ImGui::SameLine();
-    if(value)RenderCoins(*value);else ImGui::TextDisabled("%s",missing);
+    const float right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
+    ImGui::TextUnformatted(label);
+    const float width=value?CoinAmountWidth(*value):ImGui::CalcTextSize(missing).x;
+    if(ImGui::GetItemRectMax().x+ImGui::GetStyle().ItemSpacing.x+width<=right)ImGui::SameLine();
+    if(value)RenderCoins(*value,false,right);
+    else{ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));ImGui::TextWrapped("%s",missing);ImGui::PopStyleColor();}
 }
 void RenderItemVendorValue(const AlterEgo::ItemInfo& info,bool equippedLegendary){
     const auto vendor=AlterEgo::TooltipCore::VendorValue(info.optional_metadata,equippedLegendary);
     if(vendor)RenderPriceRow("Vendor Value:",static_cast<int64_t>(*vendor));
 }
+void RenderItemMarketQuote(const Skinventory::ItemMarketQuote& quote,bool includeNet,bool includeAge){
+    RenderPriceRow("TP Buy:",quote.buyFromTP,"No sell listings");
+    RenderPriceRow("TP Sell:",quote.sellToTP,"No buy orders");
+    if(includeNet&&quote.netInstantSale)RenderPriceRow("Net Sale (1):",quote.netInstantSale);
+    if(includeAge)ImGui::TextDisabled("%s",quote.age.c_str());
+}
 void RenderItemMarketQuote(const Skinventory::PriceInfo& price,uint32_t exactId,bool includeNet,bool includeAge){
     const auto quote=Skinventory::ProjectItemMarketQuote(price,exactId,
         static_cast<int64_t>(std::time(nullptr)),Skinventory::Commerce::PriceTTL);
-    if(!quote)return;
-    RenderPriceRow("TP Buy:",quote->buyFromTP,"No sell listings");
-    RenderPriceRow("TP Sell:",quote->sellToTP,"No buy orders");
-    if(includeNet&&quote->netInstantSale)RenderPriceRow("Net Sale (1):",quote->netInstantSale);
-    if(includeAge)ImGui::TextDisabled("%s",quote->age.c_str());
+    if(quote)RenderItemMarketQuote(*quote,includeNet,includeAge);
 }
 void RenderItemPriceFooter(const AlterEgo::ItemInfo& info,bool equipment,bool bound){
     const bool equippedLegendary=equipment&&info.rarity=="Legendary";
@@ -191,7 +197,7 @@ void RenderItemPriceFooter(const AlterEgo::ItemInfo& info,bool equipment,bool bo
     if(!AlterEgo::TooltipCore::VendorValue(info.optional_metadata,equippedLegendary)&&!quote)return;
     ImGui::Separator();
     RenderItemVendorValue(info,equippedLegendary);
-    if(quote)RenderItemMarketQuote(*status.price,info.id,true,true);
+    if(quote)RenderItemMarketQuote(*quote,true,true);
 }
 // Upgrade artwork is strictly cache-only; hover does not request metadata or art.
 static void UpgradeIcon(uint32_t id){

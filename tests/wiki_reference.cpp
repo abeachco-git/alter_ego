@@ -13,6 +13,7 @@
 #include "../src/StartupCoordinator.h"
 #include "../src/AcquisitionSources.h"
 #include "../src/ShoppingAcquisitionCore.h"
+#include "../src/MarketAcquisitionCore.h"
 #include "../src/WikiReferenceQuery.h"
 #include "../src/UntrustedInput.h"
 #include "../src/PublicDatabaseIdentity.h"
@@ -794,9 +795,21 @@ void AcquisitionGraphFixtures(){
     assert(A::ResourceBalanceText(A::CompareStock(850,600,true),600)=="(Have 850)");
     assert(A::ResourceBalanceText(A::CompareStock(450,600,true),600)=="(Have 450; 150 short)");
     assert(A::ResourceBalanceText(A::CompareStock(0,600,true),600)=="(Have 0; 600 short)");
-    assert(A::ResourceBalanceText(A::CompareStock(0,600,false),600)=="(Balance unknown)");
-    assert(A::ResourceBalanceText(A::CompareStock(450,600,false),600)=="(Have at least 450; total unknown)");
+    assert(A::ResourceBalanceText(A::CompareStock(0,600,false),600).empty());
+    assert(A::ResourceBalanceText(A::CompareStock(450,600,false),600)=="(Have at least 450)");
     assert(A::ResourceBalanceText(A::CompareStock(600,600,true),600)=="(Have 600)");
+    using Balance=A::ResourceAvailability;
+    assert(A::ClassifyResourceAvailability(A::CompareStock(850,600,true),600)==Balance::Sufficient);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(600,600,true),600)==Balance::Sufficient);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(450,600,true),600)==Balance::Shortage);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(0,600,true),600)==Balance::Shortage);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(850,600,false),600)==Balance::Sufficient);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(450,600,false),600)==Balance::Partial);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(0,600,false),600)==Balance::Hidden);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(450,{},true),{})==Balance::Known);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(450,{},false),{})==Balance::Partial);
+    assert(A::ResourceBalanceText(A::CompareStock(450,{},true),{})=="(Have 450)");
+    assert(A::ResourceBalanceText(A::CompareStock(850,600,false),600)=="(Have at least 850)");
     assert(A::VisibleAcquisition(A::Availability::Unknown)&&A::VisibleAcquisition(A::Availability::Current));
     assert(!A::VisibleAcquisition(A::Availability::Historical));
     auto historic=route("obsolete",{});historic.availability=A::Availability::Historical;
@@ -880,7 +893,32 @@ void ShoppingOfferFixtures(){
     auto unresolved=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
     assert(!unresolved.gold&&unresolved.affordable==A::Decision::Unknown);
     method.components={A::Required("coin",coin,13000)};
-    auto tp=A::PurchaseFromMethod(method,123,A::PurchaseSource::TradingPost,true,stock);
+    Skinventory::PriceInfo marketPrice;marketPrice.item_id=123;marketPrice.tradeable=true;
+    marketPrice.fetched_at_unix=100;marketPrice.sell_price=13000;marketPrice.sell_quantity=1;
+    const auto market=A::ProjectMarketPurchase(marketPrice,123,160,3600);
+    assert(market&&market->item==123&&market->fresh&&market->method.availability==A::Availability::Current);
+    assert(market->method.observed==100&&market->method.components.front().observed==100);
+    assert(market->method.components.front().target->identity==coin.identity&&market->method.components.front().quantity==13000);
+    auto tp=A::PurchaseFromMethod(market->method,market->item,A::PurchaseSource::TradingPost,market->fresh,stock);
+    assert(tp.item==123&&tp.observed==100&&A::ComparableGold(tp));
+    const auto retained=A::ProjectMarketPurchase(marketPrice,123,3700,3600);
+    assert(retained&&!retained->fresh&&retained->method.availability==A::Availability::Unknown);
+    const auto staleMarket=A::PurchaseFromMethod(retained->method,retained->item,A::PurchaseSource::TradingPost,retained->fresh,stock);
+    assert(staleMarket.stale&&!A::ComparableGold(staleMarket)&&staleMarket.gold==13000);
+    assert(!A::ProjectMarketPurchase(marketPrice,124,160,3600));
+    assert(!A::ProjectMarketPurchase(marketPrice,123,99,3600));
+    auto futureCandidate=marketPrice;futureCandidate.item_id=124;futureCandidate.sell_price=20000;futureCandidate.fetched_at_unix=200;
+    const auto mixedClock=Skinventory::SelectSkinPrice({123,124},{{123,marketPrice},{124,futureCandidate}});
+    assert(mixedClock&&!A::ProjectMarketPurchase(*mixedClock,123,160,3600));
+    assert(A::ProjectMarketPurchase(*mixedClock,123,200,3600)->fresh);
+    auto invalidMarket=marketPrice;invalidMarket.fetched_at_unix=0;
+    assert(!A::ProjectMarketPurchase(invalidMarket,123,160,3600));
+    invalidMarket=marketPrice;invalidMarket.sell_quantity=0;
+    assert(!A::ProjectMarketPurchase(invalidMarket,123,160,3600));
+    invalidMarket=marketPrice;invalidMarket.sell_price=0;
+    assert(!A::ProjectMarketPurchase(invalidMarket,123,160,3600));
+    invalidMarket=marketPrice;invalidMarket.tradeable=false;
+    assert(!A::ProjectMarketPurchase(invalidMarket,123,160,3600));
     method.components={A::Required("coin",coin,10000)};
     auto vendor=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
     assert(A::CanonicalCoinVendor(vendor)&&vendor.vendorPage=="Exact Vendor");

@@ -122,17 +122,20 @@ inline PriceBatchOutcome ApplyPriceBatch(const std::vector<uint32_t>& batch,cons
 // nullopt for incomplete coverage. Nontradeable/no-listing quotes with a
 // positive stamp are verified evidence, not missing prices.
 enum class SkinQuoteCoverage { NoMapping, Missing, Stale, Current };
+inline bool PriceClockFuture(const PriceInfo& price,int64_t now){
+    return price.fetched_at_unix>now||price.newest_candidate_at_unix>now;
+}
 inline SkinQuoteCoverage ClassifySkinQuote(const std::optional<PriceInfo>& verified,int64_t now,int64_t ttl){
     if(!verified)return SkinQuoteCoverage::Missing;
     if(!verified->fetched_at_unix)return SkinQuoteCoverage::NoMapping;
-    return verified->fetched_at_unix>now||now-verified->fetched_at_unix>=ttl?SkinQuoteCoverage::Stale:SkinQuoteCoverage::Current;
+    return PriceClockFuture(*verified,now)||now-verified->fetched_at_unix>=ttl?SkinQuoteCoverage::Stale:SkinQuoteCoverage::Current;
 }
 // Presentation only; do not use as a request-admission policy.
 inline std::string DescribePriceStatus(const std::optional<PriceInfo>& price,bool pending,int64_t retryAt,int64_t now,int64_t ttl){
     if(pending)return "Queued or refreshing";
     if(retryAt>now)return "Refresh failed; retry in "+std::to_string((retryAt-now+59)/60)+"m";
     if(!price)return "Price not retrieved";
-    if(now<price->fetched_at_unix||now-price->fetched_at_unix>=ttl)return "Price stale";
+    if(PriceClockFuture(*price,now)||now-price->fetched_at_unix>=ttl)return "Price stale";
     return "Fresh; next eligible in "+std::to_string((ttl-(now-price->fetched_at_unix)+59)/60)+"m";
 }
 // Summary quote only; round each fee upward and reject overflow.
@@ -142,25 +145,45 @@ inline std::optional<int64_t> EstimateInstantSale(int64_t count,int buy){
     const auto fee=[gross](int percent){return (gross/100)*percent+((gross%100)*percent+99)/100;};
     return std::max<int64_t>(0,gross-fee(5)-fee(10));
 }
+// Exact observation and positive-side interpretation shared by quotes and
+// acquisition projection. Pure cached evidence: no request or instance policy.
+inline bool HasExactPriceObservation(const PriceInfo& p,uint32_t exactId){
+    return exactId&&p.item_id==exactId&&p.fetched_at_unix>0;
+}
+struct MarketListing {
+    uint32_t item=0;
+    int64_t observed=0;
+    std::optional<int64_t> buyFromTP,sellToTP;
+    bool stale=false,future=false;
+};
+inline std::optional<MarketListing> ProjectMarketListing(const PriceInfo& p,uint32_t exactId,int64_t now,int64_t ttl){
+    if(!HasExactPriceObservation(p,exactId)||!p.tradeable)return std::nullopt;
+    MarketListing out;out.item=exactId;out.observed=p.fetched_at_unix;
+    out.future=PriceClockFuture(p,now);
+    out.stale=out.future||now-p.fetched_at_unix>=ttl;
+    if(p.sell_quantity>0&&p.sell_price>0)out.buyFromTP=p.sell_price;
+    if(p.buy_quantity>0&&p.buy_price>0)out.sellToTP=p.buy_price;
+    return out;
+}
+inline std::string MarketQuoteAge(int64_t observed,int64_t now,int64_t ttl){
+    if(observed<=0)return {};
+    if(now<observed)return "Price age unknown (stale)";
+    const auto minutes=(now-observed)/60;
+    auto age=minutes==0?std::string("Updated just now"):minutes<60?"Updated "+std::to_string(minutes)+"m ago":
+        "Updated "+std::to_string(minutes/60)+"h ago";
+    if(now-observed>=ttl)age+=" (stale)";
+    return age;
+}
 struct ItemMarketQuote {
     std::optional<int64_t> buyFromTP,sellToTP,netInstantSale;
     std::string age;
 };
-// Exact cached quote only; not an admission or instance eligibility decision.
 inline std::optional<ItemMarketQuote> ProjectItemMarketQuote(const PriceInfo& p,uint32_t exactId,int64_t now,int64_t ttl){
-    if(!exactId||p.item_id!=exactId||!p.tradeable||p.fetched_at_unix<=0)return std::nullopt;
-    ItemMarketQuote out;
-    if(p.sell_quantity>0&&p.sell_price>0)out.buyFromTP=p.sell_price;
-    if(p.buy_quantity>0&&p.buy_price>0){
-        out.sellToTP=p.buy_price;out.netInstantSale=EstimateInstantSale(1,p.buy_price);
-    }
-    if(now<p.fetched_at_unix)out.age="Price age unknown (stale)";
-    else{
-        const auto minutes=(now-p.fetched_at_unix)/60;
-        out.age=minutes==0?"Updated just now":minutes<60?"Updated "+std::to_string(minutes)+"m ago":
-            "Updated "+std::to_string(minutes/60)+"h ago";
-        if(now-p.fetched_at_unix>=ttl)out.age+=" (stale)";
-    }
+    const auto listing=ProjectMarketListing(p,exactId,now,ttl);
+    if(!listing)return std::nullopt;
+    ItemMarketQuote out;out.buyFromTP=listing->buyFromTP;out.sellToTP=listing->sellToTP;
+    if(out.sellToTP)out.netInstantSale=EstimateInstantSale(1,static_cast<int>(*out.sellToTP));
+    out.age=listing->future?"Price age unknown (stale)":MarketQuoteAge(listing->observed,now,ttl);
     return out;
 }
 }

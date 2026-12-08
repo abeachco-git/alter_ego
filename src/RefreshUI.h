@@ -63,7 +63,7 @@ inline void Timestamp(std::time_t stamp, const char* source = "data") {
 inline void Status(State state, const std::string& message) {
     const ImVec4 dim(0.58f, 0.58f, 0.58f, 1.0f);
     const ImVec4 warn(0.98f, 0.80f, 0.34f, 1.0f);
-    const ImVec4 good(0.48f, 0.82f, 0.52f, 1.0f);
+    const auto& good=UI::SuccessText;
     const ImVec4 bad(0.98f, 0.42f, 0.40f, 1.0f);
     if (state == State::Working) {
         constexpr char chars[] = "|/-\\";
@@ -208,7 +208,7 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
            ImGui::CalcTextSize(statusText.c_str()).x > maxStatus)
         statusText.pop_back();
     const ImVec4 statusColor = (state == State::Working || state == State::Waiting) ? ImVec4(0.98f, 0.80f, 0.34f, 1.0f) :
-        state == State::Success ? ImVec4(0.48f, 0.82f, 0.52f, 1.0f) :
+        state == State::Success ? UI::SuccessText :
         state == State::Error ? ImVec4(0.98f, 0.42f, 0.40f, 1.0f) :
         UI::ReadableMetadataColor(ImVec4(0.58f, 0.58f, 0.58f, 1.0f),UI::WindowTransparencyPercent);
     UI::AlignTextToActionHeight(buttonH);

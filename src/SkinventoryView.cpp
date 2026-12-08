@@ -12,6 +12,7 @@
 #include "OwnedSkins.h"
 #include "Commerce.h"
 #include "CommercePriceCore.h"
+#include "MarketAcquisitionCore.h"
 #include "WikiImage.h"
 #include "NativeAccounts.h"
 #include "RefreshUI.h"
@@ -453,27 +454,16 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
                     if(AlterEgo::UI::MenuAction("Find in Inventory",AlterEgo::UI::MenuIcon::Search))runtime.openInventory(stock.item);
                 });
                 ImGui::Text("Additional purchase cost:");ImGui::SameLine();RenderCoins(0);
-                ImGui::TextDisabled("Unlock eligibility is not verified.");
             }
 
-            if (price) {
-                if (price->tradeable) {
-                    const auto itemName = Skinventory::Commerce::GetItemName(price->item_id);
-                    if (!itemName.empty() && itemName != skin.name) {
-                        ImGui::TextDisabled("TP item:"); ImGui::SameLine();
-                        ImGui::TextWrapped("%s", itemName.c_str());
-                    }
-                    if (price->sell_price > 0 && price->sell_quantity > 0) {
-                        ImGui::Text("TP Buy:");
-                        ImGui::SameLine();
-                        RenderCoins(price->sell_price);
-                    }
-                    if (price->buy_price > 0 && price->buy_quantity > 0) {
-                        ImGui::Text("TP Sell:");
-                        ImGui::SameLine();
-                        RenderCoins(price->buy_price);
-                    }
+            if (price && Skinventory::HasExactPriceObservation(*price,price->item_id) && price->tradeable) {
+                auto itemName = Skinventory::Commerce::GetItemName(price->item_id);
+                if(itemName.empty())itemName="Item #"+std::to_string(price->item_id);
+                if(itemName != skin.name) {
+                    ImGui::TextDisabled("TP item:"); ImGui::SameLine();
+                    ImGui::TextWrapped("%s", itemName.c_str());
                 }
+                RenderItemMarketQuote(*price,price->item_id,false,true);
             }
             ImGui::TextDisabled("%s",inspection.detail.c_str());
         }
@@ -685,15 +675,6 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             for(const auto& row:resourceView->inventory.rows)if(row.slot.account==account)
                 expiry(row.captured,AlterEgo::NativeInventory::FreshSeconds(row.slot.scope));
         }
-        const auto addMarket=[&](ShopCandidate& entry,int copper,uint32_t item,bool fresh){
-            if(copper<=0)return;
-            A::MethodEvidence m;
-            m.key="market";m.label="Trading Post";m.method=A::Method::Market;
-            m.outputQuantity=1;m.componentsComplete=true;m.conditional=true;
-            m.availability=A::Availability::Current; // existing TP comparison, not Wiki evidence
-            m.components.push_back({"coin","Coin",A::Target{A::ScopeIdentity::Numeric(A::EntityType::Currency,1),A::EntityType::Currency,"Coin"},copper});
-            entry.offers.push_back(evaluation.Evaluate(m,item,A::PurchaseSource::TradingPost,fresh));
-        };
         for(size_t skinIndex=0;skinIndex<data.rows.size();++skinIndex) {
             const auto& row=data.rows[skinIndex];
             const auto id=row.id;
@@ -702,16 +683,19 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             priceIds.push_back(id);
             const auto p=Skinventory::Commerce::GetPrice(id);
             const auto coverage=Skinventory::ClassifySkinQuote(p,now,Skinventory::Commerce::PriceTTL);
-            if(p)expiry(p->fetched_at_unix,Skinventory::Commerce::PriceTTL);
+            if(p){
+                expiry(p->fetched_at_unix,Skinventory::Commerce::PriceTTL);
+                if(p->newest_candidate_at_unix>now)expiry(p->newest_candidate_at_unix,Skinventory::Commerce::PriceTTL);
+            }
             if(coverage==Skinventory::SkinQuoteCoverage::Missing)++state.shopMissingPrices;
             else if(coverage==Skinventory::SkinQuoteCoverage::Stale)++state.shopStalePrices;
-            const int tp=p && p->tradeable && p->sell_quantity>0 ? p->sell_price : 0;
             const int vendor=Skinventory::Commerce::GetVendorPrice(id);
             ShopCandidate entry{skinIndex,{},{},0};
             const auto stock=evaluation.Stock(id,acquisitions);
             entry.ownedItem=stock.item;
             if(stock.item)entry.offers.push_back(A::StockOffer(stock));
-            addMarket(entry,tp,p?p->item_id:0,coverage==Skinventory::SkinQuoteCoverage::Current);
+            if(p)if(const auto market=A::ProjectMarketPurchase(*p,p->item_id,now,Skinventory::Commerce::PriceTTL))
+                entry.offers.push_back(evaluation.Evaluate(market->method,market->item,A::PurchaseSource::TradingPost,market->fresh));
             if(references){
                 const auto found=references->bySkin.find(id);
                 if(found!=references->bySkin.end())for(const auto& route:found->second){
@@ -811,7 +795,6 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
 
     ImGui::TextWrapped("Matching locked skins: %d TP, %d Vendor, %d in stock, %d estimates",summary.tpCount,summary.vendorCount,summary.stockCount,summary.estimateCount);
     if(summary.estimateCount)ImGui::TextDisabled("Estimates are not verified vendor offers.");
-    if(summary.stockCount)ImGui::TextDisabled("Stock = cached loose acquisition item; confirm eligibility in game.");
     ImGui::Separator();
 
     float reserveHeight = ImGui::GetFrameHeightWithSpacing() * 2.0f;

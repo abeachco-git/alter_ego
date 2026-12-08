@@ -21,6 +21,7 @@ namespace AlterEgo::UI {
 inline constexpr float TooltipWidth = 300.0f;
 inline constexpr float ActiveRadius = 3.0f;
 inline const ImVec4 DestructiveText(1.0f, 0.5f, 0.5f, 1.0f);
+inline const ImVec4 SuccessText(0.48f, 0.82f, 0.52f, 1.0f);
 inline const ImVec4 WarningText(1.0f, 0.80f, 0.34f, 1.0f);
 inline const ImVec4 DifferenceText(1.0f, 0.58f, 0.50f, 1.0f);
 inline const ImVec4 TooltipTitle(1.0f, 0.9f, 0.5f, 1.0f);
