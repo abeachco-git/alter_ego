@@ -103,6 +103,9 @@ namespace Skinventory {
         if(due.empty())return;
         auto claim=RefreshEngine::ClaimIds(PriceDataset,due,manual);
         if(claim->ids.empty())return;
+        // Allocate before publishing busy ownership so an allocation failure
+        // cannot leave the activity count stuck.
+        auto started=std::make_shared<std::atomic<bool>>(false);
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             if(s_fetching++==0){priceTotal=priceDone=priceFailed=priceQualified=0;}
@@ -120,7 +123,6 @@ namespace Skinventory {
         };
         // The callback also runs on launch rejection; only a started,
         // non-cancelled job can report an unexpected worker failure.
-        auto started=std::make_shared<std::atomic<bool>>(false);
         Background::Workers().Launch([claim,manual,finish,started]{
             *started=true;
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);

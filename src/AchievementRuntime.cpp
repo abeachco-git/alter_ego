@@ -605,28 +605,41 @@ void Coordinator::FetchActiveSpecialEvent() {
                 return AlterEgo::Background::Workers().Stopping()||
                     !AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);
             };
+            auto candidate=stamp;
+            bool attempted=false;
+            const auto record=[&]{
+                if(!attempted||cancelled())return;
+                stamp.attempt=candidate.attempt;
+                WC::WithDb(root,[&](auto& db){
+                    if(!cancelled())WC::MarkSpecialEventAttempt(db,stamp.attempt);
+                });
+            };
+            AlterEgo::Background::CompletedAttempt failure(cancelled,record);
             try{
                 const auto response=Skinventory::HttpClient::GetWikiEx(
                     "https://wiki.guildwars2.com/api.php?action=parse&page=Special_event&prop=wikitext&format=json",cancelled);
                 AlterEgo::Background::Checkpoint();
                 if(cancelled()||response.Neutral())throw AlterEgo::Background::Cancelled{};
-                if(W::ObserveAttempt(stamp,response,now)){
-                    WC::WithDb(root,[&](auto& db){WC::MarkSpecialEventAttempt(db,stamp.attempt);});
-                }
-                if(!response.CompletedTransportAttempt()||response.status_code!=200)throw std::runtime_error("Wiki special event HTTP failure");
+                attempted=W::ObserveAttempt(candidate,response,now);
+                if(!attempted||response.status_code!=200)throw std::runtime_error("Wiki special event HTTP failure");
                 auto j=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
                 const auto& parsed=j.at("parse");
                 auto body=parsed.at("wikitext").at("*").get<std::string>();
                 if(parsed.at("title").get<std::string>()!="Special event"||!W::ValidSpecialBody(body))
                     throw std::runtime_error("Invalid Wiki special event page");
                 AlterEgo::Background::Checkpoint();
-                auto qualified=stamp;qualified.success=static_cast<int64_t>(std::time(nullptr));
-                WC::WithDb(root,[&](auto& db){WC::StoreSpecialEventVerified(db,{qualified,body});});
-                wikitext=std::move(body);stamp=qualified;
+                if(cancelled())throw AlterEgo::Background::Cancelled{};
+                candidate.success=static_cast<int64_t>(std::time(nullptr));
+                WC::WithDb(root,[&](auto& db){
+                    if(cancelled())throw AlterEgo::Background::Cancelled{};
+                    WC::StoreSpecialEventVerified(db,{candidate,body});
+                });
+                wikitext=std::move(body);stamp=candidate;failure.Dismiss();
             }catch(const AlterEgo::Background::Cancelled&){
+                failure.Dismiss();
                 AlterEgo::Background::Checkpoint(); // policy deferral retains the cached page
             }
-            catch(...){ /* retain last known good, including original success age */ }
+            catch(...){failure.Finish(); /* retain original successful observation */ }
         }
         const bool fresh=stamp.success>0&&now-stamp.success<W::SpecialInterval;
         activeEventNextCheck_=fresh?stamp.success+W::SpecialInterval:

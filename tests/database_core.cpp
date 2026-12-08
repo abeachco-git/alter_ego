@@ -712,6 +712,17 @@ int case_database_core(int, char**) {
         observeSpecial({0,{},false,Disposition::Deferred},now);
         observeSpecial({0,{},true,Disposition::Cancelled},now);
         assert(W::ReadSpecialEvent(db,now).stamp.attempt==0);
+        {
+            auto pendingStamp=specialStamp;
+            bool stopSpecial=false;
+            const bool enteredSpecial=F::ObserveAttempt(pendingStamp,entered,now);
+            assert(enteredSpecial);
+            AlterEgo::Background::CompletedAttempt finalizer([&]{return stopSpecial;},[&]{
+                W::MarkSpecialEventAttempt(db,pendingStamp.attempt);
+            });
+            stopSpecial=true; // cancellation between response and qualification
+        }
+        assert(W::ReadSpecialEvent(db,now).stamp.attempt==0);
         observeSpecial(entered,now);
         assert(W::ReadSpecialEvent(db,now).stamp.attempt==now);
         const std::string body="== Active events ==\nTest";
