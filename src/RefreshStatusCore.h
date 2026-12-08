@@ -322,33 +322,62 @@ inline DisplayRows ActivityRows(const Aggregate& a,int64_t now,bool idle){
     if(a.restricted)rows.push_back({"Unavailable datasets",std::to_string(a.restricted),Tone::Warning});
     return rows;
 }
-inline std::string ActivityLabel(Kind kind,int64_t now=0,int64_t retryAt=0){
+// One exhaustive label mapping; compact character diagnostics retain their
+// established wording and minute-rounded retry countdown.
+enum class LabelStyle { Activity, Compact };
+inline std::string StatusLabel(Kind kind,int64_t now,int64_t retryAt,LabelStyle style){
+    const bool compact=style==LabelStyle::Compact;
     switch(kind){
+    case Kind::Ready:return "Ready";
+    case Kind::NoData:return "Not retrieved";
+    case Kind::NoScopes:return "No scopes";
+    case Kind::Due:return "Refresh due";
+    case Kind::Scheduled:return "Scheduled";
     case Kind::Working:return "Refreshing";
     case Kind::Queued:return "Queued";
     case Kind::Complete:return "Complete";
-    case Kind::Retry:return retryAt>now?"Retry in "+Duration(retryAt-now):"Retry pending";
+    case Kind::Retry:return retryAt>now?"Retry in "+(compact?std::to_string((retryAt-now-1)/60+1)+"m":Duration(retryAt-now)):(compact?"Retry cooldown":"Retry pending");
     case Kind::Sync:return "Awaiting sync";
-    case Kind::Disabled:return "Auto-refresh off";
-    case Kind::NoAPI:return "API unavailable";
+    case Kind::Disabled:return compact?"Auto disabled":"Auto-refresh off";
+    case Kind::NoAPI:return compact?"No API":"API unavailable";
     case Kind::Denied:return "Permission denied";
     case Kind::Unverified:return "Unverified";
-    case Kind::Failed:return "Refresh failed";
-    default:return "Ready";
+    case Kind::Failed:return compact?"Failed":"Refresh failed";
     }
+    return "Unknown status";
+}
+inline std::string ActivityLabel(Kind kind,int64_t now=0,int64_t retryAt=0){
+    return StatusLabel(kind,now,retryAt,LabelStyle::Activity);
 }
 // Independent diagnostics never participate in the required coverage aggregate.
 inline DisplayRow ScopeActivityRow(const std::string& label,const Scope& s,int64_t now){
     const auto kind=Project(s,now);
     auto value=ActivityLabel(kind,now,s.eligibility.at);
-    if(kind==Kind::Due)value="Refresh due";
-    else if(kind==Kind::NoData)value="Not retrieved";
-    else if(kind==Kind::Scheduled)value="Scheduled";
     if(s.failed&&kind!=Kind::Failed&&kind!=Kind::Retry)value+="; prior refresh failed";
     if(s.eligibility.reason==WaitReason::Retry&&s.eligibility.at>now&&kind!=Kind::Retry)
         value+="; retry in "+Duration(s.eligibility.at-now);
+    if(s.automatic&&s.eligibility.reason==WaitReason::Stagger&&s.eligibility.at>now)
+        value+="; eligible in "+Duration(s.eligibility.at-now);
     if(s.failed&&!s.error.empty())value+="; "+CompactIssue(s.error);
     return {label,value,s.failed||s.access!=Access::Allowed?Tone::Warning:Tone::Normal};
+}
+// Derived availability has no retrieval timestamp. Use it only for an
+// independent activity row, never for an aggregate of timed observations.
+inline DisplayRow AvailabilityActivityRow(const std::string& label,bool available,bool working,bool failed,
+        bool automatic,int64_t eligibleAt,int64_t now,const std::string& error={}){
+    Scope s;s.fresh=available;s.automatic=automatic;s.failed=failed;s.error=error;
+    s.phase=working?Phase::Working:Phase::Idle;
+    s.eligibility=eligibleAt>now?Eligibility{failed?WaitReason::Retry:WaitReason::Stagger,eligibleAt,false}:
+        Eligibility{WaitReason::Due,now,!available};
+    auto row=ScopeActivityRow(label,s,now);
+    const auto kind=Project(s,now);
+    const std::string coverage=available?"Available":"Missing";
+    if(kind==Kind::Ready){
+        // Retain any neutral admission countdown, replacing only "Ready".
+        row.value.replace(0,std::string("Ready").size(),coverage);
+    }else if(!available&&kind==Kind::NoData)row.value=coverage;
+    else row.value=coverage+"; "+row.value;
+    return row;
 }
 // Exact ID owners expose claims and independent failure/cooldown evidence.
 inline Scope IdScope(int64_t success,int64_t now,int64_t interval,bool automatic,bool pending,bool failed,int64_t retrySeconds,const char* failure){
@@ -382,23 +411,7 @@ inline std::string OldestGroupRetrieval(const Aggregate& a,int64_t now){
     return "; oldest retained: "+Age(a.oldest,now)+(a.missing?" (incomplete)":"");
 }
 inline std::string Label(Kind kind,int64_t now=0,int64_t retryAt=0){
-    switch(kind){
-    case Kind::NoData:return "Not retrieved";
-    case Kind::NoScopes:return "No scopes";
-    case Kind::Due:return "Refresh due";
-    case Kind::Scheduled:return "Scheduled";
-    case Kind::Sync:return "Awaiting sync";
-    case Kind::Disabled:return "Auto disabled";
-    case Kind::Retry:return retryAt>now?"Retry in "+std::to_string((retryAt-now-1)/60+1)+"m":"Retry cooldown";
-    case Kind::Failed:return "Failed";
-    case Kind::NoAPI:return "No API";
-    case Kind::Unverified:return "Unverified";
-    case Kind::Denied:return "Permission denied";
-    case Kind::Queued:return "Queued";
-    case Kind::Working:return "Refreshing";
-    case Kind::Complete:return "Complete";
-    default:return "Ready";
-    }
+    return StatusLabel(kind,now,retryAt,LabelStyle::Compact);
 }
 inline std::string Describe(const Scope& s,int64_t now,int64_t sharedLogoutAt=0){
     std::string text=s.success<=0?"Not retrieved":s.success>now?"Unverified timestamp":s.periodComplete?"Complete for period":s.fresh?"Current":"Stale";

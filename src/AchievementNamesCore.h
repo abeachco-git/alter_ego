@@ -11,6 +11,8 @@
 #include "PublicSourceRows.h"
 #include "HttpClient.h"
 #include <optional>
+#include <chrono>
+#include "RefreshPrimitives.h"
 
 namespace AlterEgo::AchievementNames {
 using Json = nlohmann::json;
@@ -29,6 +31,25 @@ struct RetrievalEvidence {
 inline void ApplyNameIndexOutcome(std::string& priorError,int64_t& retryAt,const std::string& error,bool neutral,int64_t now){
     if(neutral)return;
     priorError=error;retryAt=error.empty()?0:now+RetryInterval;
+}
+// The browser's existing daily-reset check and strict five-minute local
+// admission pacing share one policy. Pacing is not a retrieval failure.
+inline RefreshEngine::Eligibility GroupEligibility(bool available,int64_t success,int64_t resetEpoch,
+        int64_t now,std::chrono::steady_clock::time_point lastAttempt,std::chrono::steady_clock::time_point steadyNow){
+    namespace F=RefreshEngine;
+    constexpr int64_t day=86400;
+    const bool stale=!available||success<resetEpoch;
+    // Existing admission compares the observation to the latest reset;
+    // even a future observation must wait until the reset strictly exceeds it.
+    const auto nextReset=stale?now:F::AddSeconds(success-(success-resetEpoch)%day,day);
+    F::Eligibility result=stale?F::Eligibility{F::WaitReason::Due,now,true}:
+        F::Eligibility{F::WaitReason::Current,nextReset,false};
+    if(lastAttempt!=std::chrono::steady_clock::time_point{}&&steadyNow-lastAttempt<=std::chrono::minutes(5)){
+        const auto remaining=std::chrono::minutes(5)-(steadyNow-lastAttempt);
+        const auto seconds=std::chrono::duration_cast<std::chrono::seconds>(remaining).count()+1;
+        result=F::PaceDeferred(result,F::AddSeconds(now,seconds),now);
+    }
+    return result;
 }
 inline constexpr int64_t DefinitionFreshness = 30LL*86400;
 inline bool DefinitionFresh(int64_t requestMicroseconds,int64_t nowSeconds){

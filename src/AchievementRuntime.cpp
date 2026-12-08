@@ -661,7 +661,7 @@ void Coordinator::FetchActiveSpecialEvent() {
                     !AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);
             };
             auto candidate=stamp;
-            bool attempted=false;
+            bool attempted=false,reportFailure=true;
             const auto record=[&]{
                 if(!attempted||cancelled())return;
                 stamp.attempt=candidate.attempt;
@@ -676,6 +676,10 @@ void Coordinator::FetchActiveSpecialEvent() {
                 AlterEgo::Background::Checkpoint();
                 if(cancelled()||response.Neutral())throw AlterEgo::Background::Cancelled{};
                 attempted=W::ObserveAttempt(candidate,response,now,std::time(nullptr));
+                // A successful HTTP reply with a rejected observation clock
+                // is not itself a failed retrieval. Real transport/setup or
+                // subsequent qualification errors remain explicit evidence.
+                reportFailure=response.HasFailureEvidence()&&(attempted||response.status_code!=200);
                 if(!attempted||response.status_code!=200)throw std::runtime_error("Wiki special event HTTP failure");
                 auto j=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
                 const auto& parsed=j.at("parse");
@@ -694,7 +698,7 @@ void Coordinator::FetchActiveSpecialEvent() {
                 failure.Dismiss();
                 AlterEgo::Background::Checkpoint(); // policy deferral retains the cached page
             }
-            catch(...){eventOutcome=true;failure.Finish(); /* retain original successful observation */ }
+            catch(...){if(reportFailure)eventOutcome=true;failure.Finish(); /* retain original successful observation */ }
         }
         const auto finished=static_cast<int64_t>(std::time(nullptr));
         const bool fresh=W::SpecialFresh(stamp,finished);
@@ -703,7 +707,7 @@ void Coordinator::FetchActiveSpecialEvent() {
             std::lock_guard<std::recursive_mutex> lock(progress.mutex);
             activeEventSuccess_=stamp.success;activeEventAttempt_=stamp.attempt;
             if(eventOutcome)activeEventFailed_=*eventOutcome;
-            else if(stamp.attempt>stamp.success)activeEventFailed_=true;
+            // Neutral work preserves explicit session failure; persisted evidence is qualified at inspection.
         }
         if(wikitext.empty()){activeEventFetching_=false;return;}
 
@@ -820,8 +824,8 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
         if(AlterEgo::Background::Workers().Stopping())return true;
         if(result.deferred||credential.id!=account||!credential.permissions.count("progression"))return true; // admission/access are not failed retrievals.
         if(!result.snapshot){
-            progress.refreshError=result.error;
-            // Shared broker records failed attempts; the next automatic check respects its cooldown.
+            // The credential-qualified broker owns retrieval failure and retry.
+            // Do not copy its error into the coordinator's local watchdog state.
             return true;
         }
         std::unordered_map<uint32_t,AchProgress> next;
@@ -1040,12 +1044,10 @@ void Coordinator::PollBrowser(AccountProvider getAccount,uint32_t selectedCatego
     // groups/categories after a daily reset instead of discarding the file.
     // Back off failed fetches to avoid retrying on every rendered frame.
     {
-        const bool groupsStale = !groupsFetched_ ||
-            groupsFetchedAt_ < resetEpoch;
         const auto now = std::chrono::steady_clock::now();
-        if (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)&&groupsStale && !groupsFetching_ &&
-            (lastGroupRefreshAttempt_ == std::chrono::steady_clock::time_point{} ||
-             now - lastGroupRefreshAttempt_ > std::chrono::minutes(5))) {
+        const auto eligibility=AchievementNames::GroupEligibility(groupsFetched_,groupsFetchedAt_,resetEpoch,
+            std::time(nullptr),lastGroupRefreshAttempt_,now);
+        if (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)&&eligibility.due&&!groupsFetching_) {
             lastGroupRefreshAttempt_ = now;
             FetchAchGroups();
         }
@@ -1194,23 +1196,27 @@ Coordinator::Status Coordinator::ReadStatus(const std::string& account,int64_t n
         status.groups.fresh=status.groups.success>0&&status.groups.success<=now&&status.groups.success>=resetEpoch;
         status.groups.automatic=publicAutomatic;
         status.groups.phase=groupsFetching_?R::Phase::Working:R::Phase::Idle;
+        status.groups.eligibility=AchievementNames::GroupEligibility(groupsFetched_,status.groups.success,resetEpoch,
+            now,lastGroupRefreshAttempt_,std::chrono::steady_clock::now());
         status.groups.failed=groupsFailed_;
         if(groupsFailed_)status.groups.error="Achievement group/category refresh incomplete";
         status.groupsAvailable=groupsFetched_;
         status.definitionsWorking=categoryFetching_;
         if(hadPopoutDemand_)activePins=pinned;
         status.eventWorking=activeEventFetching_;
-        status.event=R::TimedScope(activeEventSuccess_,activeEventAttempt_,now,WikiFreshness::SpecialInterval,publicAutomatic);
+        const WikiFreshness::Stamp eventStamp{activeEventSuccess_,activeEventAttempt_};
+        const auto failedAttempt=WikiFreshness::UnresolvedSpecialAttempt(eventStamp,now)?eventStamp.attempt:0;
+        status.event=R::TimedScope(eventStamp.success,failedAttempt,now,WikiFreshness::SpecialInterval,publicAutomatic);
         status.event.phase=status.eventWorking?R::Phase::Working:R::Phase::Idle;
-        status.event.failed=activeEventFailed_;
-        if(activeEventFailed_)status.event.error="Wiki special-event refresh failed";
-        status.event.eligibility=F::TimedEligibility(activeEventSuccess_,activeEventAttempt_,now,WikiFreshness::SpecialInterval,false,0,0,WikiFreshness::SpecialRetry);
+        status.event.failed=activeEventFailed_||failedAttempt>0;
+        if(status.event.failed)status.event.error="Wiki special-event refresh failed";
+        status.event.eligibility=F::TimedEligibility(eventStamp.success,failedAttempt,now,WikiFreshness::SpecialInterval,false,0,0,WikiFreshness::SpecialRetry);
     }
     status.pinnedDefinitionsPending=AchievementDefinitions::Pending(activePins);
     // This owner uses a nonblocking inspection; contention is not failure.
     if(status.account.access==R::Access::Allowed){
-        const auto eligibility=NativeProgress::InspectAchievementEligibility(account,status.account.success,interval,0,now);
-        if(eligibility)status.account.eligibility=*eligibility;
+        const auto evidence=NativeProgress::InspectAchievementOwner(credential,status.account.success,interval,0,now);
+        NativeProgress::ApplyAchievementOwnerEvidence(status.account,evidence);
     }
     return status;
 }

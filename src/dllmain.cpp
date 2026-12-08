@@ -4102,7 +4102,6 @@ static void RenderCompareStatusRow() {
 
 static void RenderSkinventoryStatusRow() {
     namespace R=AlterEgo::RefreshStatus;
-    namespace F=AlterEgo::RefreshEngine;
     namespace P=AlterEgo::AutoRefreshPolicy;
     namespace U=AlterEgo::RefreshUI;
     using Skinventory::OwnedSkins;using Skinventory::Commerce;using Skinventory::ItemMapState;
@@ -4181,10 +4180,8 @@ static void RenderSkinventoryStatusRow() {
                 rows.push_back(R::ScopeActivityRow("Selected Trading Post price",pricing,now));
             }else rows.push_back({"Selected Trading Post price",map.available?"Not applicable":"Mapping unavailable"});
         }
-        R::Scope mapping;mapping.automatic=P::Enabled(P::Dataset::PublicCatalog);mapping.phase=mapBusy?R::Phase::Working:R::Phase::Idle;
-        mapping.failed=map.failed;mapping.error=map.failed?Commerce::GetItemMapStatus().detail:std::string{};
-        if(map.retry_at>now)mapping.eligibility={map.failed?F::WaitReason::Retry:F::WaitReason::Stagger,map.retry_at,false};
-        rows.push_back(R::ScopeActivityRow("Item mapping",mapping,now));
+        rows.push_back(R::AvailabilityActivityRow("Item mapping",map.available,mapBusy,map.failed,
+            P::Enabled(P::Dataset::PublicCatalog),map.retry_at,now,map.failed?Commerce::GetItemMapStatus().detail:std::string{}));
         const auto detail=AlterEgo::Acquisition::Inspect(surface,true);
         rows.insert(rows.end(),detail.activity.begin(),detail.activity.end());
         return rows;

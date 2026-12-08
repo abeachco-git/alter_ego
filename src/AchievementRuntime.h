@@ -28,7 +28,7 @@ struct ProgressState {
     std::atomic<bool> manualInitialScan{false};
     std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> categoryRefreshAt;
     std::chrono::steady_clock::time_point refreshSuccessUntil{};
-    std::string refreshError;
+    std::string refreshError; // coordinator-local timeout/publication error only
     uint64_t refreshCredentialGeneration=0; // request outcome scope, under mutex
     std::chrono::steady_clock::time_point lastSave;
     std::atomic<uint64_t> generation{0};      // incremented when progress updates, triggers popout cache rebuild
@@ -96,7 +96,7 @@ private:
     std::string activeEvent_;
     std::atomic<int64_t> activeEventNextCheck_{0},activeEventLastCheck_{0};
     int64_t activeEventSuccess_=0,activeEventAttempt_=0; // under progress.mutex
-    bool activeEventFailed_=false;
+    bool activeEventFailed_=false; // explicit session failure, independent of persisted attempt
     std::atomic<bool> activeEventFetching_{false},activeEventLastPolicyEnabled_{false};
     // Render-thread only demand; public workers cannot initiate private queries.
     std::optional<AchievementNames::CategoryDemand> categoryDemand_;

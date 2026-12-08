@@ -2,8 +2,74 @@
 #include "CacheDatabase.h"
 #include "NativeInventoryCore.h"
 #include <limits>
+#include <chrono>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include "RefreshStatusCore.h"
 namespace AlterEgo::NativeProgress {
 using Json=nlohmann::json;
+struct AchievementEntry {
+    uint64_t epoch=0;
+    bool loaded=false;
+    std::chrono::steady_clock::time_point finished{};
+    int64_t failedAt=0,deferredUntil=0;
+    int errorStatus=0;
+    std::string error;
+    std::shared_ptr<const Cache::AchievementSnapshot> snapshot;
+};
+struct AchievementOwnerEvidence {
+    RefreshEngine::Eligibility eligibility;
+    int64_t failedAt=0;
+    std::string error;
+};
+// Exact account and credential owner only; a broker's retained snapshot is
+// not a substitute for the consumer's locally published coverage.
+inline AchievementOwnerEvidence ProjectAchievementOwner(const std::string& account,
+        const AchievementEntry* entry,std::optional<uint64_t> generation,
+        int64_t localSuccess,int64_t interval,int64_t minimumEpoch,int64_t now){
+    namespace F=RefreshEngine;
+    if(entry&&(!generation||entry->epoch!=*generation))return {{F::WaitReason::Due,now,true},0,{}};
+    AchievementOwnerEvidence result;
+    const auto offset=F::Offset(account+"/achievements");
+    if(entry){
+        if(entry->failedAt>0&&entry->failedAt<=now){
+            result.failedAt=entry->failedAt;result.error=entry->error.empty()?"Achievement retrieval failed":entry->error;
+        }
+        // Retain the original broker adoption and scheduling policy.
+        if(entry->snapshot&&entry->snapshot->fetchedAt>localSuccess&&
+           !F::TimedEligibility(entry->snapshot->fetchedAt,0,now,interval,false,minimumEpoch,offset).due){
+            result.eligibility={F::WaitReason::Due,now,true};return result;
+        }
+    }
+    result.eligibility=F::TimedEligibility(localSuccess,entry?entry->failedAt:0,now,interval,false,minimumEpoch,offset);
+    if(entry&&minimumEpoch<=0)result.eligibility=F::PaceDeferred(result.eligibility,entry->deferredUntil,now);
+    return result;
+}
+// Shared production try-lock adapter. Resolve credentials only after an entry
+// is found, matching the existing admission path; no blocking broker wait.
+template<class Generation>
+inline std::optional<AchievementOwnerEvidence> TryInspectAchievementOwner(std::mutex& mutex,
+        const std::map<std::string,AchievementEntry>& entries,const std::string& account,Generation generation,
+        int64_t localSuccess,int64_t interval,int64_t minimumEpoch,int64_t now){
+    std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);
+    if(!lock.owns_lock())return std::nullopt;
+    const auto it=entries.find(account);
+    return ProjectAchievementOwner(account,it==entries.end()?nullptr:&it->second,
+        it==entries.end()?std::optional<uint64_t>{}:generation(),localSuccess,interval,minimumEpoch,now);
+}
+// Local watchdog/publication failure is independent of broker failure. A
+// successful broker publication clears its own error, not the local one.
+inline void ApplyAchievementOwnerEvidence(RefreshStatus::Scope& scope,const std::optional<AchievementOwnerEvidence>& evidence){
+    if(!evidence){scope.demandAllowed=false;return;}
+    scope.eligibility=evidence->eligibility;
+    if(evidence->failedAt>0){
+        scope.attempt=evidence->failedAt;
+        if(!scope.failed){scope.error=evidence->error;scope.failed=true;}
+        else if(scope.error!=evidence->error)scope.error+="; Shared: "+evidence->error;
+    }
+}
 inline int Number(const Json& row,const char* key){
     const auto& j=row.at(key);
     const auto n=Cache::PrivateObservations::Number(j);

@@ -16,39 +16,25 @@ struct AchievementResult {
     std::shared_ptr<const Cache::AchievementSnapshot> snapshot;
     bool deferred=false;
 };
-struct AchievementEntry {
-    uint64_t epoch=0;
-    bool loaded=false;
-    std::chrono::steady_clock::time_point finished{};
-    int64_t failedAt=0,deferredUntil=0;
-    int errorStatus=0;
-    std::string error;
-    std::shared_ptr<const Cache::AchievementSnapshot> snapshot;
-};
 inline std::mutex& AchievementMutex(){static std::mutex m;return m;}
 inline std::map<std::string,AchievementEntry>& AchievementEntries(){static std::map<std::string,AchievementEntry> e;return e;}
 // Only after joining all refresh workers, before a subsequent addon load.
 inline void Reset(){std::lock_guard<std::mutex> lock(AchievementMutex());AchievementEntries().clear();}
 // A failed try-lock is unknown shared-owner state, not proof of stale data.
+inline std::optional<AchievementOwnerEvidence> InspectAchievementOwner(const NativeAccounts::LinkedAccount& credential,
+        int64_t localSuccess,int64_t interval,int64_t minimumEpoch,int64_t now){
+    return TryInspectAchievementOwner(AchievementMutex(),AchievementEntries(),credential.id,
+        [&]()->std::optional<uint64_t>{return credential.generation;},localSuccess,interval,minimumEpoch,now);
+}
 inline std::optional<RefreshEngine::Eligibility> InspectAchievementEligibility(const std::string& account,
         int64_t localSuccess,int64_t interval,int64_t minimumEpoch,int64_t now){
-    std::unique_lock<std::mutex> lock(AchievementMutex(),std::try_to_lock);
-    if(!lock.owns_lock())return std::nullopt;
-    auto it=AchievementEntries().find(account);
-    if(it!=AchievementEntries().end()){
-        bool current=false;
-        for(const auto& a:NativeAccounts::Linked())if(a.id==account&&a.generation==it->second.epoch){current=true;break;}
-        if(!current)return RefreshEngine::Eligibility{RefreshEngine::WaitReason::Due,now,true};
-        // Adopt a sufficiently current shared snapshot; a failed refresh must
-        // not cause repeated workers trying to adopt an expired one.
-        if(it->second.snapshot&&it->second.snapshot->fetchedAt>localSuccess&&
-           !RefreshEngine::Due(it->second.snapshot->fetchedAt,0,now,interval,false,minimumEpoch,
-               RefreshEngine::Offset(account+"/achievements")))return RefreshEngine::Eligibility{RefreshEngine::WaitReason::Due,now,true};
-        const auto ordinary=RefreshEngine::TimedEligibility(localSuccess,it->second.failedAt,now,interval,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements"));
-        // Clears always supplies a reset epoch; leave its existing policy unchanged.
-        return minimumEpoch>0?ordinary:RefreshEngine::PaceDeferred(ordinary,it->second.deferredUntil,now);
-    }
-    return RefreshEngine::TimedEligibility(localSuccess,0,now,interval,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements"));
+    const auto evidence=TryInspectAchievementOwner(AchievementMutex(),AchievementEntries(),account,
+        [&]()->std::optional<uint64_t>{
+            for(const auto& a:NativeAccounts::Linked())if(a.id==account)return a.generation;
+            return std::nullopt;
+        },localSuccess,interval,minimumEpoch,now);
+    if(!evidence)return std::nullopt;
+    return evidence->eligibility;
 }
 inline bool AchievementDue(const std::string& account,int64_t localSuccess,int64_t interval,int64_t minimumEpoch=0){
     const auto inspected=InspectAchievementEligibility(account,localSuccess,interval,minimumEpoch,std::time(nullptr));

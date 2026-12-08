@@ -194,7 +194,33 @@ int case_section_refresh(int, char**) {
         assert(R::FreshnessLabel(mixed)=="Incomplete data"&&mixed.confirmed==1&&mixed.count==2);
         assert(R::FreshnessLabel(all)=="Incomplete data");
         assert(R::ScopeRow("Builds",current,now).value=="1m ago");
-        assert(R::ActivityLabel(R::Kind::Due)=="Ready");
+        // Explicit lead-authorized correction: the previous Ready assertion
+        // concealed overdue and never-retrieved data in ordinary footers.
+        using K=R::Kind;
+        const std::pair<K,const char*> activityLabels[]={{K::Ready,"Ready"},{K::NoData,"Not retrieved"},
+            {K::NoScopes,"No scopes"},{K::Due,"Refresh due"},{K::Scheduled,"Scheduled"},{K::Sync,"Awaiting sync"},
+            {K::Disabled,"Auto-refresh off"},{K::Retry,"Retry pending"},{K::Failed,"Refresh failed"},
+            {K::NoAPI,"API unavailable"},{K::Unverified,"Unverified"},{K::Denied,"Permission denied"},
+            {K::Queued,"Queued"},{K::Working,"Refreshing"},{K::Complete,"Complete"}};
+        for(const auto& [kind,label]:activityLabels)assert(R::ActivityLabel(kind)==label);
+        assert(R::ActivityLabel(K::Retry,now,now+31)=="Retry in 0m 31s");
+        assert(R::Label(K::Retry,now,now+31)=="Retry in 1m"&&R::Label(K::Retry)=="Retry cooldown");
+        assert(R::Label(K::Disabled)=="Auto disabled"&&R::Label(K::Failed)=="Failed"&&R::Label(K::NoAPI)=="No API");
+        auto never=R::Scope{};never.automatic=true;
+        assert(R::ActivityLabel(R::Project(never,now))=="Not retrieved");
+        assert(R::ScopeActivityRow("Never",never,now).value=="Not retrieved");
+        assert(R::ActivityLabel(R::Project(R::TimedScope(0,0,now,600,true),now))=="Refresh due");
+        assert(R::AvailabilityActivityRow("Map",true,false,false,true,0,now).value=="Available");
+        assert(R::AvailabilityActivityRow("Map",false,false,false,true,0,now).value=="Missing; Refresh due");
+        const auto mapFailed=R::AvailabilityActivityRow("Map",true,false,true,true,now+30,now,"HTTP 503");
+        assert(mapFailed.tone==R::Tone::Warning&&mapFailed.value.find("Available; Retry in")==0);
+        const auto deferredMap=R::AvailabilityActivityRow("Map",false,false,false,true,now+30,now);
+        assert(deferredMap.tone==R::Tone::Normal&&deferredMap.value=="Missing; Scheduled; eligible in 0m 30s");
+        auto pacedFailure=R::TimedScope(now-1000,0,now,600,true);pacedFailure.failed=true;
+        pacedFailure.error="Incomplete category coverage";pacedFailure.eligibility={F::WaitReason::Stagger,now+30,false};
+        assert(R::ScopeActivityRow("Groups",pacedFailure,now).value=="Refresh failed; eligible in 0m 30s; Incomplete category coverage");
+        assert(R::AvailabilityActivityRow("Map",true,true,true,true,now+30,now,"HTTP 503").value.find("Available; Refreshing; prior refresh failed")==0);
+        assert(R::AvailabilityActivityRow("Map",true,false,false,false,0,now).value=="Available");
         R::Scope timed=current;timed.eligibility={F::WaitReason::Current,now+60,false};
         R::Aggregate eligible;eligible.Add(timed,now);
         assert(eligible.nextEligible==now+60&&eligible.automatic==1);

@@ -30,6 +30,11 @@ inline bool ObserveAttempt(Stamp& stamp,const Skinventory::HttpResponse& respons
     if(stamp.attempt>started&&stamp.attempt<=checkedNow)return false;
     stamp.attempt=started;return true;
 }
+// Persisted attempt timestamps are evidence only when qualified and not
+// in the future. Successful observations supersede earlier attempts.
+inline bool UnresolvedSpecialAttempt(Stamp s,int64_t now){
+    return s.attempt>0&&s.attempt<=now&&s.attempt>s.success;
+}
 inline bool SpecialCheckDue(int64_t next,int64_t last,int64_t now,bool justEnabled=false){
     return justEnabled||now<last||now>=next;
 }

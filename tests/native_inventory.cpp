@@ -35,6 +35,7 @@
 #include <iostream>
 #include <filesystem>
 #include <chrono>
+#include <thread>
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
@@ -1764,6 +1765,41 @@ INSERT INTO character_identity_pending VALUES('A',1);
         auto observed=Read(root);int64_t total=0;
         for(const auto& row:observed.rows)if(row.slot.account=="socket-account"&&row.slot.id==30)total+=row.slot.count;
         assert(total==6);
+    }
+    {
+        namespace N=NativeProgress;namespace R=AlterEgo::RefreshStatus;namespace F=AlterEgo::RefreshEngine;
+        constexpr int64_t now=5000;
+        std::mutex mutex;std::map<std::string,N::AchievementEntry> entries;
+        auto& a=entries["A"];a.epoch=4;a.failedAt=now-10;a.error="HTTP 503";
+        auto& b=entries["B"];b.epoch=5;b.failedAt=now-20;b.error="HTTP 429";
+        const auto inspect=[&](const std::string& account,uint64_t epoch){
+            return N::TryInspectAchievementOwner(mutex,entries,account,[&]()->std::optional<uint64_t>{return epoch;},now-1000,600,0,now);
+        };
+        auto original=R::TimedScope(now-1000,0,now,600,true);
+        auto scope=original;N::ApplyAchievementOwnerEvidence(scope,inspect("A",4));
+        assert(scope.failed&&scope.error=="HTTP 503"&&scope.attempt==now-10&&scope.eligibility.reason==F::WaitReason::Retry);
+        auto other=original;N::ApplyAchievementOwnerEvidence(other,inspect("B",5));assert(other.error=="HTTP 429");
+        auto changed=original;N::ApplyAchievementOwnerEvidence(changed,inspect("A",6));assert(!changed.failed&&changed.eligibility.due);
+        auto missing=original;N::ApplyAchievementOwnerEvidence(missing,inspect("C",4));assert(!missing.failed);
+        std::atomic<bool> held{false},release{false};
+        std::thread worker([&]{std::lock_guard<std::mutex> lock(mutex);held=true;while(!release.load())std::this_thread::yield();});
+        while(!held.load())std::this_thread::yield();
+        const auto contended=inspect("A",4);release=true;worker.join();
+        auto unknown=original;N::ApplyAchievementOwnerEvidence(unknown,contended);
+        assert(!contended&&!unknown.failed&&!unknown.demandAllowed&&R::Project(unknown,now)==R::Kind::Scheduled);
+        a.deferredUntil=now+5;
+        auto retained=original;N::ApplyAchievementOwnerEvidence(retained,inspect("A",4));
+        assert(retained.failed&&retained.eligibility.reason==F::WaitReason::Retry);
+        a.failedAt=0;a.error.clear();
+        auto neutral=original;N::ApplyAchievementOwnerEvidence(neutral,inspect("A",4));
+        assert(!neutral.failed&&neutral.eligibility.reason==F::WaitReason::Stagger);
+        auto local=original;local.failed=true;local.error="Local publication failed";
+        a.deferredUntil=0;
+        a.snapshot=std::make_shared<const AlterEgo::Cache::AchievementSnapshot>(N::ParseAchievements(Json::array(),now,now*1000000));
+        N::ApplyAchievementOwnerEvidence(local,inspect("A",4));
+        assert(local.failed&&local.error=="Local publication failed"&&local.success==original.success&&local.eligibility.due);
+        auto recovered=original;N::ApplyAchievementOwnerEvidence(recovered,inspect("A",4));
+        assert(!recovered.failed&&recovered.success==original.success);
     }
     const auto progress=NativeProgress::ParseAchievements(Json::parse(R"([{"id":1,"current":2,"max":3,"done":false,"bits":[0,70]},{"id":2,"done":true,"repeated":4},{"id":3,"current":0,"max":0,"done":false,"repeated":0,"unlocked":false,"bits":[]}])"),500,500000001);
     assert(progress.entries.size()==3&&progress.entries.at(1).completed_bits.count(70)&&progress.entries.at(2).repeated==4);

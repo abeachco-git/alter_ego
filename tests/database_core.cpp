@@ -784,6 +784,25 @@ int case_database_core(int, char**) {
         assert(F::SpecialCheckDue(now+3600,now,now,true));
         assert(F::SpecialFresh({now+1,now},now+1)&&F::SpecialNextCheck({now+1,now},now+1,true)==now+1+F::SpecialInterval);
         assert(F::SpecialNextCheck({0,now+3600},now,true)==now+F::SpecialLocalRetry);
+        assert(!F::UnresolvedSpecialAttempt({0,now+3600},now)&&!F::UnresolvedSpecialAttempt({0,-1},now));
+        assert(F::UnresolvedSpecialAttempt({now-20,now-10},now));
+        assert(!F::UnresolvedSpecialAttempt({now,now-10},now)&&!F::UnresolvedSpecialAttempt({now,now},now));
+        {
+            namespace N=AlterEgo::AchievementNames;namespace E=AlterEgo::RefreshEngine;
+            using Clock=std::chrono::steady_clock;
+            const auto steady=Clock::time_point(std::chrono::seconds(1000));
+            const auto reset=now-60;
+            assert(N::GroupEligibility(false,0,reset,now,{},steady).due);
+            const auto current=N::GroupEligibility(true,now-10,reset,now,{},steady);
+            assert(!current.due&&current.reason==E::WaitReason::Current&&current.at==reset+86400);
+            const auto future=N::GroupEligibility(true,reset+86400,reset,now,{},steady);
+            assert(!future.due&&future.at==reset+2*86400);
+            assert(N::GroupEligibility(true,reset-1,reset,now,{},steady).due);
+            const auto deferred=N::GroupEligibility(true,reset-1,reset,now,steady-std::chrono::seconds(30),steady);
+            assert(!deferred.due&&deferred.reason==E::WaitReason::Stagger&&deferred.at==now+271);
+            assert(!N::GroupEligibility(false,0,reset,now,steady-std::chrono::minutes(5),steady).due);
+            assert(N::GroupEligibility(false,0,reset,now,steady-std::chrono::minutes(5)-std::chrono::milliseconds(1),steady).due);
+        }
         assert(F::SpecialNextCheck({0,0},now,false)==now+F::SpecialRetry);
         assert(F::SpecialNextCheck({0,now-1},now,true)==now-1+F::SpecialRetry);
     }
