@@ -1,4 +1,4 @@
-# Package B1 consolidation and B1.1 correction
+# Package B consolidation — B1, B1.1 and B2
 
 B1 architecture accepted by independent lead at `0ed2861bbf7737083959b42ade6ab203780de1d7`: [Windows DLL #1474](https://github.com/abeachco-git/alter_ego/actions/runs/48144774375) passed required CI, and the lead independently verified archive and binary identity. B1.1 corrects representative Shopping estimate classification and has passed exact-commit qualification and independent DLL/distribution verification. Lead acceptance and in-game acceptance remain deferred.
 
@@ -8,7 +8,7 @@ B1 architecture accepted by independent lead at `0ed2861bbf7737083959b42ade6ab20
 | B-06 | Artwork admission decoupled. Fuzzy metadata search, set vendor parser and automatic legacy currency icon work removed. Selected description gap only, exact skin ID and existing scope claim. Shared currency artwork and compatibility rows retained. | Portable description fixture; B1 CI passed |
 | B-07 | Tier/slot generation retained for measured gaps; shared unverified estimate suppressed by qualified fresh canonical coin vendor evidence. Estimates excluded from current comparisons/totals. | Read-only comparison and portable ranking fixture; B1 CI passed |
 | B-09 | Exact relationship vendor/location actions; three narrowly qualified eponymous legacy location waypoint fallbacks. No unrelated skin-level waypoint. | Existing public seed evidence and portable ambiguity / association fixture; B1 CI passed |
-| B2 | Implementation candidate; see final Package B reconciliation below. | Exact-commit qualification pending |
+| B2 | Implemented; see final Package B reconciliation below. | #1478 qualified; combined lead acceptance pending |
 
 ## Existing seed coverage, read-only
 
@@ -25,7 +25,7 @@ Hardcoded derivation and stored mappings remain for uncovered identities and see
 
 ## Deferred acceptance
 
-- Independent lead acceptance of B1.1 and owner live UI acceptance.
+- Combined independent lead acceptance of B1.1/B2 and owner live UI acceptance.
 - Live-test exact vendor/location menus, including the independently qualified location waypoint fallback. Other legacy nearest-waypoint guesses stay suppressed.
 - Confirm descriptions, selected gap admission, restart, artwork/manual preview, list/hover/Shopping isolation, cancellation and unload.
 
@@ -64,8 +64,8 @@ B1.1 exact runtime `6771e931115e90b1ad1b4826242a02568e5b8f59`: [Windows #1475](h
 
 Resource text policy: normal required line; sufficient (including sufficient partial) green; confirmed shortage red with explicit amount short; partial unknown sufficiency amber with Have at least; complete balance with unknown required quantity normal; no suffix for wholly unknown holdings. Required coin numerals use normal text; holdings numerals and suffix use semantic text color while native denomination icons remain colored; wrapping uses existing measured cost-row helpers and font metrics. No storage, credentials, freshness/admission, seed schema or mapping change. UI::SuccessText reuses the existing refresh green, with WarningText and DestructiveText. 
 
-Equivalent consumers: Inventory and reverse Wallet share Acquisition::Panel; selected Skinventory and Shopping share market projection and resource helpers; ItemPresentation cached item/equipment tooltips share the market quote renderer without demand. Compare and TooltipCore have no independent market/acquisition or resource-balance presentation to replace; no new functionality added. Inventory location and aggregate valuation semantics remain distinct from acquisition affordability. 
+Equivalent consumers: Inventory and reverse Wallet share Acquisition::Panel; selected Skinventory and Shopping share market projection and resource helpers; ItemPresentation cached item/equipment tooltips share the market quote renderer without demand. Compare uses shared item/equipment tooltip paths; neither Compare nor TooltipCore has independent market/acquisition or resource-balance presentation to replace. No new functionality added. Inventory location and aggregate valuation semantics remain distinct from acquisition affordability. 
 
 Live acceptance scenarios: narrow/wide selected panels and Shopping tooltips at 100/150% font scaling; coin denomination icons, wrapping and independent green/red/amber suffix, zero and hidden unknown; unknown required amount and partial already sufficient; actual mapped TP item name/age, unavailable listing sides, stale quote and sale estimates; stock and vendor restrictions, estimate fallback, exact vendor/location actions, artwork and description independence. No live testing in this package. 
 
-Exact-commit CI and DLL delivery pending; independent combined lead acceptance remains open.
+B2 exact runtime `5beb6cda9b35d0eb53d1d10665caadfff98fc329`: [Windows #1478](https://github.com/abeachco-git/alter_ego/actions/runs/48159655045) passed 49/49 native regression suites (including `skinventory.skin_search`, `persistence.wiki_reference`, `persistence.native_inventory`), ASan/UBSan, SQLite benchmark, Windows x64 UCRT, embedded assets/version and notices. Intermediate #1476/#1477 failed compiling the added exact-identity assertion (`ScopeIdentity` has no equality operator); the final test uses the existing `SameTarget()` helper without weakening the assertion. [ArenaNet #614](https://github.com/abeachco-git/alter_ego/actions/runs/48159655014), [Wiki #225](https://github.com/abeachco-git/alter_ego/actions/runs/48159655068) and [dependencies #1451](https://github.com/abeachco-git/alter_ego/actions/runs/48159655018) passed. Both seed classifiers excluded all changed compiler/configure and qualified non-compiler inputs; no seed compilation, acquisition or publication. Independently retrieved [artifact 16217205333](https://github.com/abeachco-git/alter_ego/actions/runs/48159655045/artifacts/16217205333): ZIP 6,362,621 bytes, SHA-256 `9b4f18874a945e667d7e617c66c88b1be879a7f11502867d4bdbbd84df5e00b4`; DLL 9,646,080 bytes, SHA-256 `3c853586be1c9ebddc62a678524b2ef91cf09d99ccda8870255fabfbb2f12749`. Independently verified archive integrity/digest, PE32+ x64, UCRT/no MSVCRT, GetAddonDef export, linked file version 1.1.2.1478 / attempt 1 / exact run and commit, and both distribution notice Git blobs. Delivery ZIP contains the verified DLL and both notices. No new end-to-end host ResourceProgress test or live network observation: qualification combines existing storage/credential fixtures, shared production-helper regression assertions and source-level consumer review. Live acceptance scenarios remain listed in the reconciliation and live-acceptance reference. B2 implementation and delivery qualified; combined B1.1/B2 independent lead acceptance and Package B closure remain open. No main merge or release.
