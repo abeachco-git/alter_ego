@@ -5,6 +5,7 @@
 #include <mutex>
 #include "BackgroundWorkers.h"
 #include "SettingsView.h"
+#include "FontManager.h"
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "GW2API.h"
@@ -26,20 +27,25 @@
 #include "PublicSeedRuntime.h"
 
 namespace AlterEgo::SettingsView {
-// List *.ttf filenames in <data>/fonts (created if missing). Returns bare filenames.
-static std::vector<std::string> ScanFontFolder(const std::string& outDir) {
-    std::error_code ec; std::filesystem::create_directories(outDir, ec);
+// Discover Windows-installed standalone fonts off the render thread.
+static std::vector<std::string> ScanWindowsFonts() {
     std::vector<std::string> out;
-    for (std::filesystem::directory_iterator it(outDir,ec),end;!ec&&it!=end;it.increment(ec)) {
-        const auto& e=*it;
-        std::error_code typeError;if (!e.is_regular_file(typeError)) continue;
-        std::string name = e.path().filename().string();
-        std::string lower = name;
-        for (auto& ch : lower) ch = (char)tolower((unsigned char)ch);
-        if (lower.size() > 4 && lower.substr(lower.size() - 4) == ".ttf")
-            out.push_back(name);
+    for(bool perUser:{false,true}) {
+        const auto root=FontManager::WindowsFontsDirectory(perUser);
+        if(root.empty())continue;
+        std::error_code ec;
+        for(std::filesystem::directory_iterator it(std::filesystem::u8path(root),ec),end;!ec&&it!=end;it.increment(ec)) {
+            std::error_code typeError;
+            if(!it->is_regular_file(typeError)||typeError)continue;
+            const auto name=it->path().filename().u8string();
+            if(Font::SupportedFile(name))out.push_back(std::string(perUser?"user/":"system/")+name);
+        }
     }
-    std::sort(out.begin(), out.end());
+    std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){
+        if(a=="system/segoeui.ttf")return b!=a;
+        if(b=="system/segoeui.ttf")return false;
+        return Font::DisplayName(a)<Font::DisplayName(b);
+    });
     return out;
 }
 
@@ -221,10 +227,10 @@ std::vector<std::string> fontList;
 bool fontListReady=false,fontListPending=false;
 bool FontListReady(){std::lock_guard<std::mutex> lock(fontListMutex);return fontListReady;}
 std::vector<std::string> ReadFontList(){std::lock_guard<std::mutex> lock(fontListMutex);return fontList;}
-void RequestFontList(const std::string& path){
+void RequestFontList(){
     {std::lock_guard<std::mutex> lock(fontListMutex);if(fontListPending)return;fontListPending=true;}
-    Background::Workers().Launch([path]{
-        auto result=ScanFontFolder(path);
+    Background::Workers().Launch([]{
+        auto result=ScanWindowsFonts();
         std::lock_guard<std::mutex> lock(fontListMutex);
         fontList=std::move(result);fontListReady=true;fontListPending=false;
     },[]{std::lock_guard<std::mutex> lock(fontListMutex);fontListPending=false;});
@@ -312,42 +318,31 @@ void Render(const Context& view) {
         view.savePreferences();
     }else if(transparencyEdited)view.savePreferences();
     ImGui::Spacing();
-    const std::string fontsDir=GW2API::GetDataDirectory()+"/fonts";
     static bool requestedFonts=false;
-    if(!requestedFonts){RequestFontList(fontsDir);requestedFonts=true;}
+    if(!requestedFonts){RequestFontList();requestedFonts=true;}
     const auto ttfs=ReadFontList();
-
-    // Current selection label.
-    std::string current;
-    if (view.font.face == AlterEgo::Font::Face::NexusDefault) current = "Nexus default";
-    else {
-        current = view.font.customPath;
-        auto slash = current.find_last_of("/\\");
-        if (slash != std::string::npos) current = current.substr(slash + 1);
-    }
-
+    const auto current=Font::IsDefault(view.font)?std::string("Nexus default"):Font::DisplayName(view.font.windowsFile);
     const float fontWidth=UI::SettingField("Font");
-    if (AlterEgo::UI::BeginCombo("##fontface", current.c_str(),0,fontWidth)) {
-        if (UI::SelectableOption("Nexus default", view.font.face == AlterEgo::Font::Face::NexusDefault)) {
-            view.font.face = AlterEgo::Font::Face::NexusDefault;
-            view.font.customPath.clear();
+    if(UI::BeginCombo("##fontface",current.c_str(),0,fontWidth)) {
+        if(UI::SelectableOption("Nexus default",Font::IsDefault(view.font))) {
+            view.font.face=Font::Face::NexusDefault;
+            view.font.windowsFile.clear();
             view.savePreferences();
         }
-        for (const auto& name : ttfs) {
-            std::string full = fontsDir + "/" + name;
-            bool sel = (view.font.face == AlterEgo::Font::Face::Custom && view.font.customPath == full);
-            if (UI::SelectableOption(name.c_str(), sel)) {
-                view.font.face = AlterEgo::Font::Face::Custom;
-                view.font.customPath = full;
+        for(const auto& key:ttfs) {
+            ImGui::PushID(key.c_str());
+            if(UI::SelectableOption(Font::DisplayName(key).c_str(),view.font.face==Font::Face::Windows&&view.font.windowsFile==key)) {
+                view.font.face=Font::Face::Windows;
+                view.font.windowsFile=key;
                 view.savePreferences();
             }
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
-
     UI::SameLineIfActionFits("Refresh fonts");
-    if(RenderActionButton("Refresh fonts"))RequestFontList(fontsDir);
-    if(ImGui::IsItemHovered())UI::Hint(fontsDir.c_str());
+    if(RenderActionButton("Refresh fonts"))RequestFontList();
+    if(ImGui::IsItemHovered())UI::Hint("Refresh installed Windows TTF/OTF fonts. Install additional fonts through Windows.");
     if (AlterEgo::Font::IsDefault(view.font)) {
         using namespace AlterEgo::Font;
         ImGui::SetNextItemWidth(UI::SettingField("Text size"));
@@ -366,7 +361,9 @@ void Render(const Context& view) {
         if (ImGui::IsItemDeactivatedAfterEdit()) view.savePreferences();
     }
 
-    if(!FontListReady())ImGui::TextDisabled("Custom fonts not loaded.");
+    if(!FontListReady())ImGui::TextDisabled("Discovering installed Windows fonts.");
+    else if(!Font::IsDefault(view.font)&&std::find(ttfs.begin(),ttfs.end(),view.font.windowsFile)==ttfs.end())
+        ImGui::TextWrapped("Selected Windows font is unavailable; Nexus default is used.");
 
     ImGui::Unindent();}
     if(Section("Character List",charactersOpen)){

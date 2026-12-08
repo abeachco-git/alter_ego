@@ -24,27 +24,38 @@ int case_font_resolve_test(int, char**) {
     CHECK(ClampDefaultScale(std::numeric_limits<double>::infinity()) == 100);
     CHECK(ClampDefaultScale(std::numeric_limits<double>::quiet_NaN()) == 100);
 
-    // Original persisted face 1 (bundled Inter) now resolves to Nexus default;
-    // face 2 is still a custom font. Unknown values also fall back safely.
+    // Retired bundled and addon-folder faces and unknown values fall back safely.
     CHECK(DecodeFace(0)==Face::NexusDefault);
     CHECK(DecodeFace(1)==Face::NexusDefault);
-    CHECK(DecodeFace(2)==Face::Custom);
+    CHECK(DecodeFace(2)==Face::NexusDefault);
+    CHECK(DecodeFace(3)==Face::Windows);
     CHECK(DecodeFace(99)==Face::NexusDefault);
     Config old{DecodeFace(1), "", 16.0f};
     CHECK(Identifier(old).empty());
     CHECK(IsDefault(old));
-
-    // Custom id depends on path; same path+px -> same id, different path -> different id.
-    Config ca{Face::Custom, "/x/a.ttf", 16.0f};
-    Config ca2{Face::Custom, "/x/a.ttf", 16.0f};
-    Config cb{Face::Custom, "/x/b.ttf", 16.0f};
+    CHECK(WindowsFontKey("system/segoeui.ttf")=="system/segoeui.ttf");
+    CHECK(WindowsFontKey("user/Font.OTF")=="user/Font.OTF");
+    CHECK(WindowsFontKey("system/a.ttc").empty());
+    CHECK(WindowsFontKey("system/../a.ttf").empty());
+    CHECK(WindowsFontKey("system/C:/a.ttf").empty());
+    CHECK(WindowsFontKey("other/a.ttf").empty());
+    CHECK(WindowsFontKey("C:/Windows/Fonts/a.ttf").empty());
+    CHECK(WindowsFontKey("system/").empty());
+    CHECK(NativeSize(17.99)==18);
+    CHECK(NativeSize(100)==32);
+    CHECK(NativeSize(-1)==10);
+    CHECK(NativeSize(std::numeric_limits<double>::quiet_NaN())==18);
+    Config ca{Face::Windows, "system/a.ttf", 16.0f};
+    Config ca2{Face::Windows, "system/a.ttf", 16.0f};
+    Config cb{Face::Windows, "user/a.ttf", 16.0f};
     CHECK(Identifier(ca) == Identifier(ca2));
     CHECK(Identifier(ca) != Identifier(cb));
-    CHECK(Identifier(ca).rfind("AlterEgo_F_C", 0) == 0);
-    Config c18{Face::Custom, "/x/a.ttf", 18.0f};
-    Config c1799{Face::Custom, "/x/a.ttf", 17.99f};
+    CHECK(Identifier(ca).rfind("AlterEgo_F_W", 0) == 0);
+    Config c18{Face::Windows, "system/a.ttf", 18.0f};
+    Config c1799{Face::Windows, "system/a.ttf", 17.99f};
     CHECK(Identifier(c18)==Identifier(c1799));
     CHECK(Identifier(ca)!=Identifier(c18));
+    CHECK(Identifier(Config{Face::Windows,"../a.ttf",18.f}).empty());
 
     // Exercise the actual production scope against the pinned ImGui 1.80
     // context, including a non-unit host scale and an existing host font stack.

@@ -1114,7 +1114,7 @@ bool SaveSettings() {
     j["toast_pos_y"] = g_ToastPosY;
     j["font"] = {
         {"face", (int)g_FontConfig.face},
-        {"path", g_FontConfig.customPath},
+        {"path", g_FontConfig.windowsFile},
         {"px",   g_FontConfig.px},
         {"default_scale_percent", AlterEgo::Font::ClampDefaultScale(g_FontConfig.defaultScalePercent)},
     };
@@ -1205,10 +1205,11 @@ static void ApplySettings(const nlohmann::json& j) {
             int face = f["face"].get<int>();
             g_FontConfig.face = AlterEgo::Font::DecodeFace(face);
         }
-        if (f.contains("path") && f["path"].is_string())
-            g_FontConfig.customPath = AlterEgo::Font::LocalCustomPath(AlterEgo::GW2API::GetDataDirectory(),f["path"].get<std::string>());
-        if(g_FontConfig.face==AlterEgo::Font::Face::Custom && g_FontConfig.customPath.empty())g_FontConfig.face=AlterEgo::Font::Face::NexusDefault;
-        if(g_FontConfig.face==AlterEgo::Font::Face::NexusDefault)g_FontConfig.customPath.clear();
+        g_FontConfig.windowsFile.clear();
+        if(g_FontConfig.face==AlterEgo::Font::Face::Windows && f.contains("path") && f["path"].is_string())
+            g_FontConfig.windowsFile=AlterEgo::Font::WindowsFontKey(f["path"].get<std::string>());
+        if(g_FontConfig.face==AlterEgo::Font::Face::Windows && g_FontConfig.windowsFile.empty())
+            g_FontConfig.face=AlterEgo::Font::Face::NexusDefault;
         if (f.contains("default_scale_percent") && f["default_scale_percent"].is_number())
             g_FontConfig.defaultScalePercent = AlterEgo::Font::ClampDefaultScale(f["default_scale_percent"].get<double>());
         if (f.contains("px") && f["px"].is_number()) {
@@ -2671,7 +2672,7 @@ static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSel
         ReloadClearUiSettings();
         s_portraitPathCache.clear();
         s_portraitMissing.clear();
-        // Custom font files will be fully reloaded when the addon restarts.
+        // Installed Windows fonts are fully reloaded when the addon restarts.
     }
 }
 
@@ -6612,7 +6613,7 @@ void AddonOptions() {
         return;
     }
     // Options are embedded in a host window: scope only default-face scaling;
-    // keep the existing custom-font options presentation and startup fencing.
+    // keep the host options presentation and startup fencing for Windows fonts.
     AlterEgo::Font::RenderScope _fontScope(g_FontConfig);
     if(!AlterEgo::Settings::Qualified(g_SettingsRestore))ImGui::TextWrapped("Saved preferences could not be restored. Preference changes will not be saved until settings are restored.");
     AlterEgo::SettingsView::Render({

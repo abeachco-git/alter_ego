@@ -1,6 +1,6 @@
 #include "CallbackLifetime.h"
 #include "FontManager.h"
-#include "GW2API.h"
+#include <shlobj.h>
 #include "imgui.h"
 #include <mutex>
 #include <unordered_map>
@@ -8,7 +8,7 @@
 #include <string>
 #include <filesystem>
 
-// Optional user-supplied local fonts are registered with Nexus on demand.
+// Windows-installed fonts are registered with Nexus on demand.
 
 namespace AlterEgo { namespace FontManager {
 
@@ -17,6 +17,15 @@ static std::mutex s_mtx;
 static std::unordered_map<std::string, ImFont*> s_fonts;
 static std::unordered_set<std::string> s_requested;
 static std::unordered_set<std::string> s_rejected;
+
+std::string WindowsFontsDirectory(bool perUser) {
+    wchar_t root[MAX_PATH]{};
+    if(FAILED(SHGetFolderPathW(nullptr,perUser?CSIDL_LOCAL_APPDATA:CSIDL_FONTS,
+                              nullptr,SHGFP_TYPE_CURRENT,root)))return {};
+    auto path=std::filesystem::path(root);
+    if(perUser)path/="Microsoft/Windows/Fonts";
+    return path.u8string();
+}
 
 static void ReceiveFont(const char* id, void* font) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
@@ -33,28 +42,31 @@ static ImFont* RequestTtf(const Font::Config& cfg) {
     const std::string id = Font::Identifier(cfg);
     if (id.empty()) return nullptr;
 
-    const auto& path=cfg.customPath;
-    if (cfg.face!=Font::Face::Custom || path.empty())return nullptr;
+    const auto key=Font::WindowsFontKey(cfg.windowsFile);
+    if(key.empty())return nullptr;
 
     std::unique_lock<std::mutex> lock(s_mtx);
     auto* api=s_api;
     if(!api||!api->Fonts_AddFromFile)return nullptr;
     auto it = s_fonts.find(id);
     if (it != s_fonts.end() && it->second) return it->second;
-    if (s_requested.count(id)||s_rejected.count(path)) return nullptr;
+    if (s_requested.count(id)||s_rejected.count(key)) return nullptr;
     lock.unlock();
     // Validation happens once per attempted local font, not on each frame
     // and not under the host callback mutex. Rejected paths retry on reload.
-    const bool valid=ExternalResource::LocalAssetValid(std::filesystem::u8path(path),true);
+    const auto root=WindowsFontsDirectory(key.rfind("user/",0)==0);
+    const auto path=root.empty()?std::string{}:
+        (std::filesystem::u8path(root)/std::filesystem::u8path(key.substr(key.find('/')+1))).u8string();
+    const bool valid=!path.empty()&&ExternalResource::LocalAssetValid(std::filesystem::u8path(path),true);
     lock.lock();
     api=s_api;
     if(!api||!api->Fonts_AddFromFile||s_requested.count(id))return nullptr;
-    if(!valid){s_rejected.insert(path);return nullptr;}
+    if(!valid){s_rejected.insert(key);return nullptr;}
     s_requested.insert(id);
     s_fonts[id] = nullptr;
     lock.unlock();
 
-    api->Fonts_AddFromFile(id.c_str(), cfg.px, path.c_str(),
+    api->Fonts_AddFromFile(id.c_str(), static_cast<float>(Font::NativeSize(cfg.px)), path.c_str(),
                             &ReceiveFont, nullptr);
     return nullptr;
 }

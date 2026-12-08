@@ -211,7 +211,7 @@ Optional Nexus event integrations include **Events: Chat** for chat link detecti
 
 Place a PNG or JPEG named exactly after your character (for example, `My Ranger.png`) in `<GW2>/addons/AlterEgo/portraits/` and reselect the character. Rename the file yourself if your character is renamed. Characters with identical names share a portrait.
 
-For custom fonts, place a `.ttf` file in `<GW2>/addons/AlterEgo/fonts/` and select it in Nexus options.
+In Nexus options > Alter Ego > Appearance, select Nexus default or an installed Windows font and set its native pixel size. Segoe UI Regular (`segoeui.ttf`) is recommended on Windows 10 and 11. Install additional standalone `.ttf` or `.otf` fonts through Windows (right-click Install or Install for all users, normally `C:\Windows\Fonts`), then use Refresh fonts. Per-user Windows font installations are also discovered. Font collections and bitmap fonts are not supported. Alter Ego does not bundle fonts or read its former custom-font folder. Previous addon-folder font selections fall back to Nexus default; existing files are not deleted.
 
 </details>
 
