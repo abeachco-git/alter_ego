@@ -1,5 +1,6 @@
 #pragma once
 #include "BackgroundWorkers.h"
+#include "HttpClient.h"
 #include <chrono>
 #include <cstddef>
 #include <algorithm>
@@ -17,6 +18,20 @@ using Deadline = Clock::time_point;
 inline Deadline BeginRequest() { return Clock::now()+std::chrono::seconds(60); }
 inline bool Ready(Deadline deadline) {
     return !Background::Workers().Stopping() && Clock::now()<deadline;
+}
+// Preserve the reason a local request could not proceed independently of
+// actual network entry. Queue expiry is handled by the owning admission gate.
+inline bool CheckRequestReady(Skinventory::HttpResponse& response,bool stopped,
+                              bool allowed,bool expired,bool setupReady=true){
+    using D=Skinventory::HttpDisposition;
+    if(stopped){response.disposition=D::Cancelled;response.timedOut=false;return false;}
+    if(!allowed){response.disposition=D::Deferred;return false;}
+    if(expired||!setupReady){
+        if(!response.attempted)response.disposition=D::SetupFailure;
+        response.timedOut=response.timedOut||expired;
+        return false;
+    }
+    return true;
 }
 // The owning source determines its due clock and wait interval. A stop
 // observed while pacing prevents subsequent network entry.

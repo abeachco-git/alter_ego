@@ -738,6 +738,31 @@ int case_section_refresh(int, char**) {
             gate.Release();
         }
         assert(!H::Ready(H::Deadline::min()));
+        // Drive the same pre-entry classifier used by the unkeyed session
+        // setup and final checked-open admission. Neither local setup error
+        // nor expiry reserves pacing or starts the activity recorder.
+        using HD=Skinventory::HttpDisposition;
+        for(int mode=0;mode<5;++mode){
+            HttpResponse response;
+            int entries=0;
+            const auto beforeEntry=D::Session().Read().endpoints[index];
+            std::optional<D::Attempt> activity;
+            const bool entered=response.TryTransportEntry([&]{
+                return H::CheckRequestReady(response,mode==3,mode!=2,mode==1,mode!=0);
+            },[&]{++entries;activity.emplace(endpoint);});
+            assert(entered==(mode==4)&&response.attempted==entered&&entries==(entered?1:0));
+            const auto expected=mode<2?HD::SetupFailure:mode==2?HD::Deferred:mode==3?HD::Cancelled:HD::Attempted;
+            assert(response.disposition==expected&&response.timedOut==(mode==1));
+            assert(response.HasFailureEvidence()==(mode<2||mode==4));
+            assert(response.CompletedTransportAttempt()==entered);
+            assert(D::Session().Read().endpoints[index].started==beforeEntry.started+(entered?1:0));
+            if(activity){activity->Status(200);activity->Complete();}
+        }
+        {
+            HttpResponse response;response.MarkTransportEntry();
+            assert(!H::CheckRequestReady(response,false,true,true));
+            assert(response.timedOut&&response.CompletedTransportAttempt()&&response.disposition==HD::Attempted);
+        }
         namespace R=AlterEgo::ExternalResource;
         assert(R::SafeRedirect("https://snowcrows.com/a","https://www.snowcrows.com/b"));
         assert(!R::SafeRedirect("https://snowcrows.com/a","https://www.snowcrows.com/b",true));

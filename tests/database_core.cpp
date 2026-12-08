@@ -4,6 +4,7 @@
 #include "../src/AdditionalCatalogStore.h"
 #include "../src/AdditionalCatalogAcquisition.h"
 #include "../src/WikiEventCache.h"
+#include "../src/WikiEventRuntime.h"
 #include "../src/VaultObjectiveFacts.h"
 #include "../src/WikiRotationCore.h"
 #include "../src/ClearsRotation.h"
@@ -884,6 +885,111 @@ int case_database_core(int, char**) {
             assert(durable.evidence.at("Kaineng Blackout").verified==newer.verified);
         }
         R::ResetMetadata();
+        // Drive production event fallback, finalization and actual launch
+        // rejection against the durable event attempt store.
+        {
+            using HD=Skinventory::HttpDisposition;
+            using HR=Skinventory::HttpResponse;
+            using Result=W::RefreshResult;
+            const auto previousStatus=W::Status();
+            assert(!W::busy);
+            W::SetStatus("Prior event status");
+            Scratch eventScratch("wiki-event-neutral");
+            AlterEgo::Cache::WikiCacheConnection eventDb(eventScratch.path("wiki.db"),DB::Connection::OpenMode::Create);
+            {DB::Transaction tx(eventDb);W::Store(eventDb,merged);AlterEgo::PublicCatalog::MarkAttempt(eventDb,W::AttemptDataset,merged.attempt);tx.Commit();}
+            const auto loadEvent=[&]{return W::SelectStored(eventDb).snapshot;};
+            const auto original=loadEvent().attempt;
+            const auto nextAttempt=original+1;
+            auto recoveryStamp=nextAttempt+1;
+            unsigned writes=0;
+            auto recordFailure=[&]{++writes;AlterEgo::PublicCatalog::MarkAttempt(eventDb,W::AttemptDataset,nextAttempt);};
+            const auto neverStop=[]{return false;};
+            const auto runInline=[](auto job,auto){job();return true;};
+            const auto run=[&](const std::vector<HR>& replies,int expectedCalls,Result expected){
+                auto claim=R::ClaimScope(eventScope,true,AlterEgo::PublicCatalog::Retry);assert(claim);
+                int calls=0;
+                Result result=Result::Neutral;
+                assert(W::LaunchRefresh(claim,runInline,[&]{
+                    result=W::RunRefreshAttempt(claim,neverStop,recordFailure,[&](bool& attempted){
+                        const auto projection=W::FetchWith(attempted,[&](const char* url){
+                            assert(calls<static_cast<int>(replies.size()));
+                            assert((std::string(url).find("action=raw")!=std::string::npos)==(calls==1));
+                            return replies.at(calls++);
+                        },neverStop);
+                        assert(!projection.discovered.empty());
+                        // The existing merge/store path must retain prior
+                        // unsupported phases on successful partial recovery.
+                        auto recovered=W::Merge(loadEvent(),projection,recoveryStamp);
+                        recovered.attempt=recoveryStamp++;
+                        {DB::Transaction tx(eventDb);W::Store(eventDb,recovered);W::StoreDiscovery(eventDb,projection,recovered.attempt);AlterEgo::PublicCatalog::MarkAttempt(eventDb,W::AttemptDataset,recovered.attempt);tx.Commit();}
+                        return recovered.complete;
+                    });
+                    return result;
+                }));
+                assert(calls==expectedCalls&&result==expected&&!W::busy&&!claim->Active());
+            };
+            const HR deferred{0,{},false,HD::Deferred};
+            const HR cancelled{0,{},true,HD::Cancelled};
+            const HR setup{0,{},false,HD::SetupFailure};
+            const HR deadline{0,{},false,HD::SetupFailure,true};
+            run({deferred},1,Result::Neutral);
+            run({cancelled},1,Result::Neutral);
+            assert(writes==0&&loadEvent().attempt==original&&W::Status()=="Prior event status"&&!R::InspectScope(eventScope).retrySeconds);
+            run({setup,deadline},2,Result::Failed);
+            assert(writes==0&&loadEvent().attempt==original&&!R::InspectScope(eventScope).retrySeconds);
+            const auto failedStatus=W::Status();
+            const auto rejectLaunch=[&]{
+                // The real worker registry rejects while stopped, even if
+                // a claim and busy admission were already acquired.
+                const auto priorAttempt=loadEvent().attempt;
+                const auto priorRetry=R::InspectScope(eventScope).outcome;
+                const auto priorWrites=writes;
+                AlterEgo::Background::WorkerGroup rejected;
+                auto claim=R::ClaimScope(eventScope,true);assert(claim);
+                bool enteredJob=false;
+                assert(!W::LaunchRefresh(claim,[&](auto job,auto failure){return rejected.Launch(job,failure);},[&]{
+                    enteredJob=true;return Result::Failed;
+                }));
+                assert(!enteredJob&&!W::busy&&!claim->Active()&&W::Status()==failedStatus);
+                assert(writes==priorWrites&&loadEvent().attempt==priorAttempt&&R::InspectScope(eventScope).outcome==priorRetry);
+            };
+            rejectLaunch();
+            run({HR{503,{},true,HD::Attempted},deferred},2,Result::Failed);
+            assert(writes==1&&loadEvent().attempt==nextAttempt&&R::InspectScope(eventScope).retrySeconds>0);
+            rejectLaunch();
+            assert(R::InspectScope(eventScope).retrySeconds>0);
+            run({deferred},1,Result::Neutral);
+            assert(writes==1&&loadEvent().attempt==nextAttempt&&W::Status()==failedStatus&&R::InspectScope(eventScope).retrySeconds>0);
+            const auto raw=R"AE({"events":{"fixture-group":{"segments":{"7":{"name":"Fixture discovery"}},"sequences":{"partial":[],"pattern":[{"r":7,"d":120}]}}}})AE";
+            run({HR{200,"invalid wrapped JSON",true,HD::Attempted},HR{200,raw,true,HD::Attempted}},2,Result::Partial);
+            assert(writes==1&&loadEvent().attempt==nextAttempt+1&&W::Status()=="Partial event coverage; prior phases retained");
+            const auto retained=loadEvent();
+            assert(retained.timers==merged.timers&&retained.verified==merged.verified);
+            assert(retained.evidence.at("Fire Elemental").verified==merged.evidence.at("Fire Elemental").verified);
+            // Build complete raw source evidence with each registered phase
+            // appearing exactly once in a valid 24-hour group sequence.
+            W::Json full;full["events"]=W::Json::object();
+            for(const auto& phase:W::PhaseIdentities){
+                auto& group=full["events"][phase.group];
+                if(group.is_null()){
+                    group["segments"]=W::Json::object();
+                    group["sequences"]["partial"]=W::Json::array();
+                    group["sequences"]["pattern"]=W::Json::array();
+                }
+                auto& sequence=group["sequences"]["partial"];
+                const auto id=std::to_string(sequence.size()+1);
+                group["segments"][id]={{"name",phase.name}};
+                sequence.push_back({{"r",id},{"d",1}});
+            }
+            for(auto& group:full["events"]){
+                auto& sequence=group["sequences"]["partial"];
+                sequence.back()["d"]=1441-static_cast<int>(sequence.size());
+            }
+            run({HR{503,{},true,HD::Attempted},HR{200,full.dump(),true,HD::Attempted}},2,Result::Complete);
+            assert(writes==1&&loadEvent().attempt==nextAttempt+2&&loadEvent().verified==nextAttempt+2&&loadEvent().complete);
+            assert(!R::InspectScope(eventScope).retrySeconds&&W::Status()=="Event timers up to date");
+            R::ResetMetadata();W::SetStatus(previousStatus);
+        }
         auto restored=load();
         assert(restored.timers.at("Fire Elemental")==fire.starts&&!restored.complete&&
                restored.evidence.at("Fire Elemental").chatlink==fire.chatlink);

@@ -29,14 +29,16 @@ namespace Skinventory {
     }
     struct WikiLease {
         bool wiki=false,acquired=false,paced=false;std::string url;
+        AlterEgo::ArenaNet::AdmissionResult admission=AlterEgo::ArenaNet::AdmissionResult::Cancelled;
         HttpClient::Cancellation cancelled;
         bool Cancelled()const{return cancelled&&cancelled();}
         bool Stopped()const{return AlterEgo::Background::Workers().Stopping()||Cancelled()||!PublicDownloadAllowed(url);}
         explicit WikiLease(const std::string& source,const HttpClient::Cancellation& stop={})
             :wiki(AlterEgo::ApiActivity::WikiUrl(source)),url(source),cancelled(stop){
             if(!wiki||Stopped())return;
-            acquired=wikiGate.Acquire([&]{return Stopped();},std::chrono::seconds(120),
+            admission=wikiGate.AcquireDetailed([&]{return Stopped();},std::chrono::seconds(120),
                 AlterEgo::ApiActivity::Priority(AlterEgo::ApiActivity::CurrentReason()));
+            acquired=admission==AlterEgo::ArenaNet::AdmissionResult::Acquired;
             if(!acquired)return;
             paced=AlterEgo::HttpSafety::WaitForPacing(wikiNext,[]{return Clock::now();},
                 [&]{return Stopped();},[]{return AlterEgo::Background::Workers().WaitFor(std::chrono::milliseconds(25));});
@@ -63,10 +65,13 @@ namespace Skinventory {
     }
     HINTERNET OpenChecked(HINTERNET session,const std::string& initial,const char* headers,DWORD headerSize,DWORD flags,AlterEgo::HttpSafety::Deadline deadline,HttpResponse& response,
                          const HttpClient::Cancellation& cancelled,const std::function<void()>& enter) {
-        if(R::Classify(initial)==R::Origin::Unknown)return nullptr;
+        const auto stopped=[&]{return AlterEgo::Background::Workers().Stopping()||(cancelled&&cancelled());};
+        if(!AlterEgo::HttpSafety::CheckRequestReady(response,stopped(),PublicDownloadAllowed(initial),
+            Clock::now()>=deadline,R::Classify(initial)!=R::Origin::Unknown))return nullptr;
         auto url=initial;
         for(unsigned hop=0;hop<=4;++hop){
-            const auto ready=[&]{return AlterEgo::HttpSafety::Ready(deadline)&&PublicDownloadAllowed(url)&&!(cancelled&&cancelled());};
+            const auto ready=[&]{return AlterEgo::HttpSafety::CheckRequestReady(response,stopped(),
+                PublicDownloadAllowed(url),Clock::now()>=deadline);};
             if(!response.TryTransportEntry(ready,enter))return nullptr;
             AlterEgo::HttpSafety::Handle h(InternetOpenUrlA(session,url.c_str(),headers,headerSize,flags|INTERNET_FLAG_NO_AUTO_REDIRECT,0));
             if(!h){response.timedOut=GetLastError()==ERROR_INTERNET_TIMEOUT||Clock::now()>=deadline;return nullptr;}
@@ -105,11 +110,18 @@ namespace Skinventory {
         WikiLease wiki(url,cancelled);
         if(!wiki.Ready()){
             if(stopped())return result.CancelledResult();
-            result.disposition=HttpDisposition::Deferred;return result;
+            result.disposition=HttpDisposition::Deferred;
+            result.timedOut=wiki.admission==ArenaNet::AdmissionResult::Expired;
+            return result;
         }
         const auto deadline=HttpSafety::BeginRequest();
         HttpSafety::Handle session(InternetOpenA("Skinventory/1.0",INTERNET_OPEN_TYPE_PRECONFIG,nullptr,nullptr,0));
-        if(!session)return stopped()?result.CancelledResult():result;
+        const auto openError=session?0:GetLastError();
+        if(!HttpSafety::CheckRequestReady(result,stopped(),PublicDownloadAllowed(url),
+            Clock::now()>=deadline,!!session)){
+            if(result.disposition==HttpDisposition::SetupFailure&&openError==ERROR_INTERNET_TIMEOUT)result.timedOut=true;
+            return result.Incomplete();
+        }
         HttpSafety::Configure(session);
         constexpr DWORD flags=INTERNET_FLAG_RELOAD|INTERNET_FLAG_NO_CACHE_WRITE|INTERNET_FLAG_SECURE;
         std::optional<ApiActivity::Attempt> activity;
@@ -121,12 +133,11 @@ namespace Skinventory {
             return result.CancelledResult();
         };
         if(!response){
-            if(stopped())return cancel();
-            if(!PublicDownloadAllowed(url)){
-                if(activity)activity->Cancel();
-                result.disposition=HttpDisposition::Deferred;return result.Incomplete();
-            }
-            result.timedOut=result.timedOut||Clock::now()>=deadline;
+            // Do not reclassify a known pre-entry or neutral rejection from
+            // a second observation of mutable policy/stop state.
+            if(!result.Neutral()&&result.disposition!=HttpDisposition::SetupFailure)
+                HttpSafety::CheckRequestReady(result,stopped(),PublicDownloadAllowed(url),Clock::now()>=deadline);
+            if(result.Neutral()&&activity)activity->Cancel();
             return result.Incomplete();
         }
         activity->Status(result.status_code);wiki.Status(result.status_code);

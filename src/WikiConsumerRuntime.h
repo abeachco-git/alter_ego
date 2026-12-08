@@ -36,6 +36,7 @@ inline void Refresh(const std::string& root,Dataset kind,bool manual,const Ancho
             const auto response=Skinventory::HttpClient::GetWikiEx(url,[&]{return !allowed();});
             response.AccumulateCompletedAttempt(attempted);check();
             if(response.disposition==Skinventory::HttpDisposition::Cancelled)throw Background::Cancelled{};
+            if(response.Neutral()){failure.Dismiss();claim->Finish(O::Unattempted,true);return;}
             if(response.status_code!=200||!claim->Response(response.body.size()))throw std::runtime_error("Wiki consumer HTTP or response budget");
             auto page=ReadPage(response.body,source);
             const auto observed=PublicCatalog::Now();
