@@ -1,14 +1,6 @@
-# Package B consolidation — B1, B1.1 and B2
+# Acquisition and Commerce consistency — closed Package B evidence
 
-B1 architecture accepted by independent lead at `0ed2861bbf7737083959b42ade6ab203780de1d7`: [Windows DLL #1474](https://github.com/abeachco-git/alter_ego/actions/runs/48144774375) passed required CI, and the lead independently verified archive and binary identity. B1.1 corrects representative Shopping estimate classification and has passed exact-commit qualification and independent DLL/distribution verification. Combined independent lead acceptance complete; in-game acceptance remains deferred.
-
-| Finding | Candidate disposition | Qualification |
-| --- | --- | --- |
-| B-01 / related B-03 | One canonical panel; retired legacy cost/icon/vendor renderer. Description, collection and set retained as non-offer references. | Source review; in-game deferred |
-| B-06 | Artwork admission decoupled. Fuzzy metadata search, set vendor parser and automatic legacy currency icon work removed. Selected description gap only, exact skin ID and existing scope claim. Shared currency artwork and compatibility rows retained. | Portable description fixture; B1 CI passed |
-| B-07 | Tier/slot generation retained for measured gaps; shared unverified estimate suppressed by qualified fresh canonical coin vendor evidence. Estimates excluded from current comparisons/totals. | Read-only comparison and portable ranking fixture; B1 CI passed |
-| B-09 | Exact relationship vendor/location actions; three narrowly qualified eponymous legacy location waypoint fallbacks. No unrelated skin-level waypoint. | Existing public seed evidence and portable ambiguity / association fixture; B1 CI passed |
-| B2 | Implemented; see final Package B reconciliation below. | #1478 qualified and lead accepted |
+B1 architecture accepted by independent lead at `0ed2861bbf7737083959b42ade6ab203780de1d7`: [Windows DLL #1474](https://github.com/abeachco-git/alter_ego/actions/runs/48144774375) passed required CI, and the lead independently verified archive and binary identity. B1.1 corrects representative Shopping estimate classification and has passed exact-commit qualification and independent DLL/distribution verification. All ten findings and B1.1 accepted by the independent lead on 2026-12-08; engineering closed at #1478. In-game acceptance remains deferred. The final reconciliation below records the accepted disposition.
 
 ## Existing seed coverage, read-only
 
@@ -23,7 +15,7 @@ Read-only SQL/Python reproduction of deterministic links, exact-name catalogue g
 
 Hardcoded derivation and stored mappings remain for uncovered identities and seed compatibility. Estimates lack verified availability and eligibility; current qualified coin vendor evidence supersedes them. Stock precedence, ranking, TP tie policy, bundle arithmetic and local-only Shopping unchanged. No new acquisition or publication.
 
-## Deferred acceptance
+## Deferred owner live acceptance
 
 - Owner live UI acceptance (combined independent B1.1/B2 lead acceptance complete).
 - Live-test exact vendor/location menus, including the independently qualified location waypoint fallback. Other legacy nearest-waypoint guesses stay suppressed.
