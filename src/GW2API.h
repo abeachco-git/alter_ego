@@ -26,6 +26,7 @@ namespace AlterEgo {
 
     namespace Composable { struct Document; struct StagedRevenantReference; }
     namespace RefreshEngine { struct IdBatch; }
+    namespace PublicCatalog { class DatasetAttempt; }
 
     // Native account configuration status
     enum class AccountStatus { Unknown, Unavailable, Ready };
@@ -374,7 +375,7 @@ namespace AlterEgo {
         static void FetchTraitDetailsAsync(const std::vector<uint32_t>& trait_ids);
         static void FetchSkillDetailsAsync(const std::vector<uint32_t>& skill_ids, bool requireEnvironmentMetadata=false);
         // Worker-only complete legend enrichment; joins the existing skill owner.
-        static nlohmann::json AcquireLegendSwapSkills(const std::vector<uint32_t>& skillIds,bool manual);
+        static nlohmann::json AcquireLegendSwapSkills(const std::vector<uint32_t>& skillIds,bool manual,PublicCatalog::DatasetAttempt* attempt=nullptr);
         static void FetchItemStatDetailsAsync(const std::vector<uint32_t>& stat_ids);
         static bool FetchDyeColorsAsync(bool manual=false);
 

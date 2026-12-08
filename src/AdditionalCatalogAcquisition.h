@@ -55,7 +55,7 @@ inline bool DemandAllowed(const AcquisitionSpec& spec,bool visible,bool manual,b
 inline RefreshEngine::Eligibility Eligibility(const AcquisitionSpec& spec,int64_t success,int64_t attempt,int64_t now,bool manual){
     return RefreshEngine::TimedEligibility(success,attempt,now,spec.interval,manual,0,RefreshEngine::Offset(OwnerKey(spec.dataset)),CatalogRetry);
 }
-struct Acquired {Json index,rows;int64_t stamp=0;bool complete=true;std::vector<std::string> issues;};
+struct Acquired {Json index,rows;int64_t stamp=0;bool complete=true;std::vector<std::string> issues;bool sourceIncomplete=false;};
 // The caller's fetch returns a parsed, bounded JSON payload; validate each
 // requested batch independently and reject index movement before publication.
 template<class Fetch,class Clock,class Checkpoint>
@@ -72,6 +72,7 @@ Acquired Acquire(const std::string& d,Fetch fetch,Clock clock,Checkpoint checkpo
     auto add=[&](const Json& ids,Json rows){
         auto normalized=Normalize(d,ids,rows);
         out.complete=out.complete&&normalized.complete;
+        out.sourceIncomplete|=!normalized.complete;
         for(auto& issue:normalized.issues)if(out.issues.size()<32)out.issues.push_back(std::move(issue));
         const auto size=rows.dump().size();
         if(size>MaxAggregate-bytes)throw std::runtime_error("Additional catalog exceeds aggregate limit");
@@ -85,7 +86,7 @@ Acquired Acquire(const std::string& d,Fetch fetch,Clock clock,Checkpoint checkpo
             if(out.issues.size()<32)out.issues.push_back(d+": "+e.what());
             return;
         }
-        if(!rows.is_array()){out.complete=false;if(out.issues.size()<32)out.issues.push_back(d+": Invalid catalog response envelope");return;}
+        if(!rows.is_array()){out.complete=false;out.sourceIncomplete=true;if(out.issues.size()<32)out.issues.push_back(d+": Invalid catalog response envelope");return;}
         add(ids,std::move(rows));
     };
     if(spec.numericBatches){
@@ -104,8 +105,9 @@ Acquired Acquire(const std::string& d,Fetch fetch,Clock clock,Checkpoint checkpo
         fetchBatch(out.index,path+"&ids=all"+version);
     }
     if(out.stamp<=0)throw std::runtime_error("Invalid catalog timestamp");
-    try{if(Index(d,get(path+version))!=expected){out.complete=false;if(out.issues.size()<32)out.issues.push_back(d+": Index changed");}}
-    catch(const std::exception& e){checkpoint();out.complete=false;if(out.issues.size()<32)out.issues.push_back(d+": "+e.what());}
+    bool closingReceived=false;
+    try{auto closing=get(path+version);closingReceived=true;if(Index(d,closing)!=expected){out.complete=false;out.sourceIncomplete=true;if(out.issues.size()<32)out.issues.push_back(d+": Index changed");}}
+    catch(const std::exception& e){checkpoint();out.complete=false;out.sourceIncomplete|=closingReceived;if(out.issues.size()<32)out.issues.push_back(d+": "+e.what());}
     checkpoint();return out;
 }
 }

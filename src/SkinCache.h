@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <nlohmann/json.hpp>
 
+namespace AlterEgo::PublicCatalog {class DatasetAttempt;}
 namespace Skinventory {
 
     // Skin metadata from /v2/skins
@@ -93,8 +94,9 @@ namespace Skinventory {
         static void AdoptCommittedSkins(const nlohmann::json& rows);
 
     private:
-        static void FetchWorker();
-        static void UpdateWorker();
+        static bool LaunchWorker(bool full,bool manual);
+        static bool FetchWorker(AlterEgo::PublicCatalog::DatasetAttempt& attempt);
+        static bool UpdateWorker(AlterEgo::PublicCatalog::DatasetAttempt& attempt);
 
         static std::string s_data_dir;
         static std::atomic<CacheStatus> s_status;

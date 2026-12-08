@@ -81,7 +81,8 @@ struct IdBatch {
     int64_t retrySeconds=FailureSeconds;
     // Only the owning worker records completed transport attempts. An
     // abandoned claim (including failed launch) must not create a cooldown.
-    std::set<uint32_t> attempted;
+    std::set<uint32_t> attempted,failed;
+    void MarkFailureEvidence(uint32_t id){failed.insert(id);}
     template<class Iterator> void MarkAttempted(Iterator first,Iterator last){
         attempted.insert(first,last);
     }
@@ -96,7 +97,7 @@ struct IdBatch {
             it->second.pending=false;
             if(attempted.count(id))it->second.retry=MetadataRegistry::Clock::now()+std::chrono::seconds(retrySeconds);
             else if(completed)it->second.retry={};
-            if(failureEvidence||attempted.count(id))it->second.failureObserved=MetadataRegistry::Clock::now();
+            if(failureEvidence||attempted.count(id)||failed.count(id))it->second.failureObserved=MetadataRegistry::Clock::now();
         }
         r.changed.notify_all();
     }
@@ -109,6 +110,7 @@ struct IdBatch {
             auto& e=it->second;
             e.pending=false;
             if(attempted.count(id))e.retry=MetadataRegistry::Clock::now()+std::chrono::seconds(retrySeconds);
+            if(failed.count(id))e.failureObserved=MetadataRegistry::Clock::now();
         }
         r.changed.notify_all();
     }

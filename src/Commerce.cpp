@@ -308,15 +308,16 @@ namespace Skinventory {
     bool Commerce::BuildItemMapAsync(bool manual) {
         using namespace AlterEgo;
         if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return false;
+        std::string priorStatus;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             if(s_item_map_ready||s_item_map_building)return false;
             const auto catalog=PublicCatalog::Get();
             if(!manual&&PublicCatalog::MissingCatalogRetrySeconds(PublicCatalog::ItemMapAttempt(*catalog),PublicCatalog::Now())>0)return false;
-            s_item_map_building=true;s_fetch_status="Building item map...";
+            priorStatus=s_fetch_status;s_item_map_building=true;s_fetch_status="Building item map...";
         }
-        return Background::Workers().Launch([manual]{ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);ItemMapWorker();},[]{
-            std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item map retrieval interrupted";s_item_map_building=false;
+        return Background::Workers().Launch([manual,priorStatus]{ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);ItemMapWorker(priorStatus);},[priorStatus]{
+            std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=priorStatus;s_item_map_building=false;
         });
     }
 
@@ -329,19 +330,20 @@ namespace Skinventory {
         const bool discover=PublicCatalog::DatasetDue(*current,"public_item_discovery",now,manual&&itemsOnly);
         const bool refresh=PublicCatalog::Due(current->upgrades,current->upgradeAttempt,now,manual&&!itemsOnly,PublicCatalog::BalanceMetadataAge);
         if((!discover&&!refresh)||s_item_map_building.exchange(true))return false;
-        {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Refreshing public item catalogs...";}
-        return Background::Workers().Launch([discover,refresh,manual]{
+        std::string priorStatus;
+        {std::lock_guard<std::mutex> lock(s_mutex);priorStatus=s_fetch_status;s_fetch_status="Refreshing public item catalogs...";}
+        return Background::Workers().Launch([discover,refresh,manual,priorStatus]{
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
             const auto current=PublicCatalog::Get();
             // A mixed local/seed cache may have a verified map but no full
             // upgrade discovery. The incremental plan cannot infer missing
             // upgrade IDs; reuse the existing full discovery path instead.
-            if(!s_item_map_ready || current->index.empty() || !current->upgrades || current->upgradeIds.empty()){ItemMapWorker();return;}
-            ItemMapWorker(true,discover,refresh);
-        },[]{std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog refresh failed; cache retained";s_item_map_building=false;});
+            if(!s_item_map_ready || current->index.empty() || !current->upgrades || current->upgradeIds.empty()){ItemMapWorker(priorStatus);return;}
+            ItemMapWorker(priorStatus,true,discover,refresh);
+        },[priorStatus]{std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=priorStatus;s_item_map_building=false;});
     }
 
-    void Commerce::ItemMapWorker(bool incremental,bool discover,bool refresh) {
+    void Commerce::ItemMapWorker(const std::string& priorStatus,bool incremental,bool discover,bool refresh) {
         using namespace AlterEgo;
         const auto root=s_data_dir;
         PublicCatalog::ItemCatalogFailure diagnostic{Cache::ReferenceSnapshotTime(),PublicCatalog::ItemFailureStage::Index,{}};
@@ -501,25 +503,37 @@ namespace Skinventory {
             publishDiagnostic();
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
-                s_fetch_status=allComplete?"Public item catalogs up to date":(discoveryResult.failed||upgradeResult.failed?"Partial item acquisition; cached coverage retained":"Item catalog retrieval deferred; cached coverage retained");
+                s_fetch_status=allComplete?"Public item catalogs up to date":(discoveryResult.failed||upgradeResult.failed?"Partial item acquisition; cached coverage retained":priorStatus);
             }
             if(allComplete)s_item_map_ready = true;
             s_item_map_building = false;
 
-        } catch (const Background::Cancelled&) {
+        } catch (const PublicCatalog::DatasetDeferred&) {
+            discoveryResult.failed|=discovery.Failed();upgradeResult.failed|=upgradesAttempt.Failed();
             discovery.Finish();upgradesAttempt.Finish();publishDiagnostic();
-            std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog retrieval cancelled";s_item_map_building=false;
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_fetch_status=discoveryResult.failed||upgradeResult.failed?"Partial item acquisition; cached coverage retained":priorStatus;
+            s_item_map_building=false;
+        } catch (const Background::Cancelled&) {
+            discoveryResult.failed|=discovery.Failed();upgradeResult.failed|=upgradesAttempt.Failed();
+            discovery.Finish();upgradesAttempt.Finish();publishDiagnostic();
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_fetch_status=discoveryResult.failed||upgradeResult.failed?"Partial item acquisition; cached coverage retained":priorStatus;
+            s_item_map_building=false;
         } catch (const std::exception& e) {
             if(diagnostic.stage!=PublicCatalog::ItemFailureStage::Batch){
-                discoveryResult.failed|=discovery.Observed()&&!discovery.NeutralExit();
+                discoveryResult.failed|=discovery.Failed()||(discovery.Observed()&&!discovery.NeutralExit());
                 if(diagnostic.stage!=PublicCatalog::ItemFailureStage::Index&&diagnostic.stage!=PublicCatalog::ItemFailureStage::MarketIndex&&diagnostic.stage!=PublicCatalog::ItemFailureStage::MappingWrite)
-                    upgradeResult.failed|=upgradesAttempt.Observed()&&!upgradesAttempt.NeutralExit();
+                    upgradeResult.failed|=upgradesAttempt.Failed()||(upgradesAttempt.Observed()&&!upgradesAttempt.NeutralExit());
             }
             discovery.Finish();upgradesAttempt.Finish();publishDiagnostic();
-            std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=std::string("Item catalog failed: ")+e.what()+(s_item_map_ready?"; cached mapping retained":"; no mapping available");s_item_map_building=false;
+            std::lock_guard<std::mutex> lock(s_mutex);
+            if(diagnostic.stage==PublicCatalog::ItemFailureStage::Batch&&!discoveryResult.failed&&!upgradeResult.failed)s_fetch_status=priorStatus;
+            else s_fetch_status=std::string("Item catalog failed: ")+e.what()+(s_item_map_ready?"; cached mapping retained":"; no mapping available");
+            s_item_map_building=false;
         } catch (...) {
-            discoveryResult.failed|=discovery.Observed()&&!discovery.NeutralExit();
-            upgradeResult.failed|=upgradesAttempt.Observed()&&!upgradesAttempt.NeutralExit();
+            discoveryResult.failed|=discovery.Failed()||(discovery.Observed()&&!discovery.NeutralExit());
+            upgradeResult.failed|=upgradesAttempt.Failed()||(upgradesAttempt.Observed()&&!upgradesAttempt.NeutralExit());
             discovery.Finish();upgradesAttempt.Finish();publishDiagnostic();
             std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog failed: unknown error";s_item_map_building=false;
         }

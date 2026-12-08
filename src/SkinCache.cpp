@@ -150,44 +150,53 @@ namespace Skinventory {
         }
     }
 
+    bool SkinCache::LaunchWorker(bool full,bool manual){
+        using namespace AlterEgo;
+        CacheStatus prior;std::string priorMessage;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            prior=s_status.load();priorMessage=s_status_message;
+            s_status=full?CacheStatus::Loading:CacheStatus::Updating;
+            s_status_message=full?"Starting skin fetch...":"Checking for new skins...";
+        }
+        return PublicCatalog::LaunchCatalog(s_data_dir,"public_skins",[full,manual](PublicCatalog::DatasetAttempt& attempt){
+            ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
+            return full?FetchWorker(attempt):UpdateWorker(attempt);
+        },[prior,priorMessage,full](PublicCatalog::DatasetOutcome outcome){
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                if(outcome==PublicCatalog::DatasetOutcome::Neutral){
+                    s_status_message=priorMessage;s_status=s_skins.empty()?prior:CacheStatus::Ready;
+                }else if(outcome==PublicCatalog::DatasetOutcome::Complete)s_status=CacheStatus::Ready;
+                else {
+                    s_status_message=std::string(full?"Skin fetch failed":"Skin update failed")+
+                        (s_skins.empty()?"; no catalog available":"; cached data retained");
+                    s_status=s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;
+                }
+            }
+            PublicCatalog::EndDataset("public_skins",outcome);
+        });
+    }
     void SkinCache::FetchAllSkinsAsync() {
         using namespace AlterEgo;
         if(!PublicCatalog::BeginDataset("public_skins",false,true))return;
-        s_status=CacheStatus::Loading;
-        {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Starting skin fetch...";}
-        Background::Workers().Launch([] { ApiActivity::ReasonScope reason(ApiActivity::Reason::Background);FetchWorker(); }, [] {
-            {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Skin fetch interrupted";s_status=s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;}
-            PublicCatalog::EndDataset("public_skins",false);
-        });
+        LaunchWorker(true,false);
     }
     bool SkinCache::UpdateCacheAsync(bool manual) {
         using namespace AlterEgo;
         const auto expected=s_status.load();
         if(expected==CacheStatus::Loading||expected==CacheStatus::Updating)return false;
         if(!PublicCatalog::BeginDataset("public_skins",manual))return false;
-        const bool empty=expected==CacheStatus::Empty||expected==CacheStatus::Error;
-        s_status=empty?CacheStatus::Loading:CacheStatus::Updating;
-        {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Checking for new skins...";}
-        return Background::Workers().Launch([empty,manual] {ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);if(empty)FetchWorker();else UpdateWorker();}, [] {
-            {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Skin update interrupted";s_status=s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;}
-            PublicCatalog::EndDataset("public_skins",false);
-        });
+        return LaunchWorker(expected==CacheStatus::Empty||expected==CacheStatus::Error,manual);
     }
 
     // Helper: fetch skin IDs from the API. Returns empty vector on failure.
     static std::vector<uint32_t> FetchSkinIdList(AlterEgo::PublicCatalog::DatasetAttempt& attempt) {
-        const auto started=AlterEgo::PublicCatalog::Now();
-        const auto response = HttpClient::GetEx("https://api.guildwars2.com/v2/skins");
-        AlterEgo::Background::Checkpoint();
-        attempt.Observe(response,started);
-        if(response.Neutral())throw AlterEgo::Background::Cancelled{};
-        if(!AlterEgo::PublicSource::ResponseStatus(response.status_code,false))
-            throw std::runtime_error("Skin index HTTP status "+std::to_string(response.status_code));
-        try {
-            json j = AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::PublicApi);
-            const auto ids=AlterEgo::PublicCatalog::Index(j);
+        const auto raw=AlterEgo::PublicCatalog::Fetch("/v2/skins",&attempt);
+        try{
+            const auto ids=AlterEgo::PublicCatalog::Index(raw);
             return {ids.begin(),ids.end()};
-        } catch (...) { throw std::runtime_error("Invalid skin ID index"); }
+        }catch(...){attempt.Unqualified();throw;}
     }
 
     // Helper: fetch skin details for a batch of IDs, append to 'out'.
@@ -197,19 +206,12 @@ namespace Skinventory {
         std::string query;
         for(size_t j=start;j<end;++j){if(!query.empty())query+=',';query+=std::to_string(ids[j]);}
         const auto stamp=Cache::ReferenceSnapshotTime();
-        auto response=HttpClient::GetEx("https://api.guildwars2.com/v2/skins?ids="+query);
-        Background::Checkpoint();
-        attempt.Observe(response,stamp/1000000);
-        if(response.Neutral())throw std::runtime_error("Skin batch deferred");
-        const auto batchLabel="skin batch starting at ID "+std::to_string(ids[start]);
-        if(!PublicSource::ResponseStatus(response.status_code,true))
-            throw std::runtime_error(batchLabel+": HTTP status "+std::to_string(response.status_code));
-        json batch;
-        try{batch=Untrusted::Parse(response.body,Untrusted::PublicApi);}
-        catch(...){throw std::runtime_error(batchLabel+": invalid JSON");}
-        if(!batch.is_array())throw std::runtime_error(batchLabel+": invalid array");
+        const auto batch=PublicCatalog::Fetch("/v2/skins?ids="+query,&attempt);
         const std::set<uint32_t> expected(ids.begin()+start,ids.begin()+end);
-        auto normalized=PublicSource::Normalize("skins",&expected,batch,Cache::ReferenceId,[](const json& raw){return Cache::SkinObservation(raw);});
+        PublicSource::Normalized normalized;
+        try{normalized=PublicSource::Normalize("skins",&expected,batch,Cache::ReferenceId,[](const json& raw){return Cache::SkinObservation(raw);});}
+        catch(...){attempt.Unqualified();throw;}
+        if(!normalized.complete)attempt.Unqualified();
         for(auto& row:normalized.rows){
             const auto id=row.at("id").get<uint32_t>();
             stamps.emplace(id,stamp);out.push_back(std::move(row));
@@ -217,142 +219,106 @@ namespace Skinventory {
         return normalized.complete;
     }
 
-    void SkinCache::FetchWorker() {
+    bool SkinCache::FetchWorker(AlterEgo::PublicCatalog::DatasetAttempt& attempt) {
         using namespace AlterEgo;
         const auto root=s_data_dir;
-        try {
-            PublicCatalog::DatasetAttempt attempt(root,"public_skins");
-            // Step 1: Get all skin IDs
+        // Step 1: Get all skin IDs
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_status_message = "Fetching skin ID list...";
+        }
+        auto ids = FetchSkinIdList(attempt);
+        if(ids.empty())throw std::runtime_error("Missing skin index");
+
+        // Step 2: Fetch skin details in batches of 200
+        const size_t BATCH_SIZE = 200;
+        size_t total = ids.size();
+        auto fetched=json::array();Cache::SkinRequestStamps stamps;bool complete=true;
+
+        for (size_t i = 0; i < total; i += BATCH_SIZE) {
+        AlterEgo::Background::Checkpoint();
+            size_t end = std::min(i + BATCH_SIZE, total);
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
-                s_status_message = "Fetching skin ID list...";
+                s_status_message = "Fetching skins " + std::to_string(i) + "/" + std::to_string(total) + "...";
             }
-            auto ids = FetchSkinIdList(attempt);
-            if(ids.empty())throw std::runtime_error("Missing skin index");
-
-            // Step 2: Fetch skin details in batches of 200
-            const size_t BATCH_SIZE = 200;
-            size_t total = ids.size();
-            auto fetched=json::array();Cache::SkinRequestStamps stamps;bool complete=true;
-
-            for (size_t i = 0; i < total; i += BATCH_SIZE) {
-            AlterEgo::Background::Checkpoint();
-                size_t end = std::min(i + BATCH_SIZE, total);
-                {
-                    std::lock_guard<std::mutex> lock(s_mutex);
-                    s_status_message = "Fetching skins " + std::to_string(i) + "/" + std::to_string(total) + "...";
-                }
-                try{complete=FetchSkinBatch(ids,i,end,fetched,stamps,attempt)&&complete;}catch(const std::exception&){complete=false;}
-                Background::Checkpoint(); // Central ArenaNet transport owns pacing.
-            }
+            try{complete=FetchSkinBatch(ids,i,end,fetched,stamps,attempt)&&complete;}catch(const std::exception&){complete=false;}
+            Background::Checkpoint(); // Central ArenaNet transport owns pacing.
+        }
 
         AlterEgo::Background::Checkpoint();
-            complete=complete&&fetched.size()==ids.size();
+        complete=complete&&fetched.size()==ids.size();
+        attempt.PublishQualified([&]{
             if(!fetched.empty()&&!CommitCatalog(root,fetched,stamps))throw std::runtime_error("Skin persistence failed");
-            if(!complete){PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now(),attempt.NeutralExit());throw std::runtime_error("Partial skin catalog");}
-            {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                s_status_message = "Loaded " + std::to_string(s_skins.size()) + " skins";
-            }
-            PublicCatalog::CompleteCheck(root,"public_skins");
-            s_status=CacheStatus::Ready;
-            attempt.Finish();
-            PublicCatalog::EndDataset("public_skins",true);
-
-        } catch (const std::exception& error) {
-            {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                s_status_message = std::string("Skin fetch failed: ")+error.what()+(s_skins.empty()?"; no catalog available":"; cached data retained");
-                s_status = s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;
-            }
-            PublicCatalog::EndDataset("public_skins",false);
-        } catch (...) {
-            {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                s_status_message = Background::Workers().Stopping()?"Skin retrieval cancelled":"Skin fetch failed";
-                s_status = s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;
-            }
-            PublicCatalog::EndDataset("public_skins",false);
+            if(!complete)PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now(),attempt.RetainCoverage());
+        });
+        if(!complete)return false;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_status_message = "Loaded " + std::to_string(s_skins.size()) + " skins";
         }
+        attempt.PublishQualified([&]{PublicCatalog::CompleteCheck(root,"public_skins");});
+        return true;
     }
 
-    void SkinCache::UpdateWorker() {
+    bool SkinCache::UpdateWorker(AlterEgo::PublicCatalog::DatasetAttempt& attempt) {
         using namespace AlterEgo;
         const auto root=s_data_dir;
-        try {
-            PublicCatalog::DatasetAttempt attempt(root,"public_skins");
-            // Step 1: Get current API skin IDs
-            auto api_ids = FetchSkinIdList(attempt);
-            if(api_ids.empty())throw std::runtime_error("Missing skin index");
+        // Step 1: Get current API skin IDs
+        auto api_ids = FetchSkinIdList(attempt);
+        if(api_ids.empty())throw std::runtime_error("Missing skin index");
 
-            // Step 2: Find IDs not in our cache
-            std::vector<uint32_t> new_ids;
-            {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                for (uint32_t id : api_ids) {
-                    if (s_skins.find(id) == s_skins.end()) {
-                        new_ids.push_back(id);
-                    }
+        // Step 2: Find IDs not in our cache
+        std::vector<uint32_t> new_ids;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            for (uint32_t id : api_ids) {
+                if (s_skins.find(id) == s_skins.end()) {
+                    new_ids.push_back(id);
                 }
             }
+        }
 
-            if (new_ids.empty()) {
-                PublicCatalog::CompleteCheck(root,"public_skins");
-                {
-                    std::lock_guard<std::mutex> lock(s_mutex);
-                    s_status = CacheStatus::Ready;
-                    s_status_message = "Cache up to date (" + std::to_string(s_skins.size()) + " skins)";
-                }
-                attempt.Finish();
-            PublicCatalog::EndDataset("public_skins",true);
-                return;
-            }
-
-            // Step 3: Fetch only the new skins
+        if (new_ids.empty()) {
+            attempt.PublishQualified([&]{PublicCatalog::CompleteCheck(root,"public_skins");});
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
-                s_status_message = "Fetching " + std::to_string(new_ids.size()) + " new skins...";
+                s_status_message = "Cache up to date (" + std::to_string(s_skins.size()) + " skins)";
             }
+            return true;
+        }
 
-            const size_t BATCH_SIZE = 200;
-            auto fetched=json::array();Cache::SkinRequestStamps stamps;bool complete=true;
-            for (size_t i = 0; i < new_ids.size(); i += BATCH_SIZE) {
-            AlterEgo::Background::Checkpoint();
-                size_t end = std::min(i + BATCH_SIZE, new_ids.size());
-                try{complete=FetchSkinBatch(new_ids,i,end,fetched,stamps,attempt)&&complete;}catch(const std::exception&){complete=false;}
-                Background::Checkpoint(); // Central ArenaNet transport owns pacing.
-            }
+        // Step 3: Fetch only the new skins
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_status_message = "Fetching " + std::to_string(new_ids.size()) + " new skins...";
+        }
+
+        const size_t BATCH_SIZE = 200;
+        auto fetched=json::array();Cache::SkinRequestStamps stamps;bool complete=true;
+        for (size_t i = 0; i < new_ids.size(); i += BATCH_SIZE) {
+        AlterEgo::Background::Checkpoint();
+            size_t end = std::min(i + BATCH_SIZE, new_ids.size());
+            try{complete=FetchSkinBatch(new_ids,i,end,fetched,stamps,attempt)&&complete;}catch(const std::exception&){complete=false;}
+            Background::Checkpoint(); // Central ArenaNet transport owns pacing.
+        }
 
         AlterEgo::Background::Checkpoint();
-            complete=complete&&fetched.size()==new_ids.size();
-            // Persist only observations made by this request, not stale copies of existing IDs.
+        complete=complete&&fetched.size()==new_ids.size();
+        // Persist only observations made by this request, not stale copies of existing IDs.
+        attempt.PublishQualified([&]{
             if(!fetched.empty()&&!CommitCatalog(root,fetched,stamps))throw std::runtime_error("Skin persistence failed");
-            if(!complete){PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now(),attempt.NeutralExit());throw std::runtime_error("Partial skin update");}
-            {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                s_status_message="Updated: "+std::to_string(s_skins.size())+" skins ("+
-                    std::to_string(fetched.size())+" new)";
-            }
-            PublicCatalog::CompleteCheck(root,"public_skins");
-            s_status=CacheStatus::Ready;
-            attempt.Finish();
-            PublicCatalog::EndDataset("public_skins",true);
-
-        } catch (const std::exception& error) {
-            {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                s_status_message = std::string("Skin update failed: ")+error.what()+(s_skins.empty()?"; no catalog available":"; cached data retained");
-                s_status = s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;
-            }
-            PublicCatalog::EndDataset("public_skins",false);
-        } catch (...) {
-            {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                s_status_message = Background::Workers().Stopping()?"Skin retrieval cancelled":"Skin update failed";
-                s_status = s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;
-            }
-            PublicCatalog::EndDataset("public_skins",false);
+            if(!complete)PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now(),attempt.RetainCoverage());
+        });
+        if(!complete)return false;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_status_message="Updated: "+std::to_string(s_skins.size())+" skins ("+
+                std::to_string(fetched.size())+" new)";
         }
+        attempt.PublishQualified([&]{PublicCatalog::CompleteCheck(root,"public_skins");});
+        return true;
     }
+
 
 }

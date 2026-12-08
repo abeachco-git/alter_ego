@@ -211,28 +211,32 @@ namespace AlterEgo {
         bool missing;{std::lock_guard<std::mutex> lock(s_mutex);missing=s_itemstat_cache.empty();}
         if(!PublicCatalog::BeginDataset("public_stats",manual,missing))return false;
         const auto root=GetDataDirectory();
-        return Background::Workers().Launch([root,manual]{
+        return PublicCatalog::LaunchDataset(root,"public_stats",[root,manual](PublicCatalog::DatasetAttempt& attempt){
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
-            PublicCatalog::DatasetAttempt attempt(root,"public_stats");
             const std::string path="/v2/itemstats";
             auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,PublicCatalog::Id,&attempt);
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            auto normalized=PublicSource::Normalize("itemstats",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all",&attempt),
-                PublicCatalog::Id,[](const json& row){return ReferenceObservation(Cache::ReferenceDataset::ItemStats,row);});
+            const auto raw=PublicCatalog::Fetch(path+"?ids=all",&attempt);
+            PublicSource::Normalized normalized;
+            try{normalized=PublicSource::Normalize("itemstats",index?&*index:nullptr,raw,
+                PublicCatalog::Id,[](const json& row){return ReferenceObservation(Cache::ReferenceDataset::ItemStats,row);});}
+            catch(...){attempt.Unqualified();throw;}
+            if(!normalized.complete)attempt.Unqualified();
             const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,PublicCatalog::Id,&attempt);
             auto& rows=normalized.rows;
             Background::Checkpoint();
             std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
             Background::Checkpoint();auto accepted=json::array();
+            attempt.PublishQualified([&]{
             PublicCatalog::WithDb(root,[&](auto& db){
                 Database::Transaction tx(db);
                 if(!rows.empty())accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::ItemStats,rows,requestStamp);
-                PublicCatalog::CatalogReadiness(db,"public_stats",requestStamp/1000000,complete,attempt.NeutralExit());tx.Commit();PublicCatalog::Publish(db);
+                PublicCatalog::CatalogReadiness(db,"public_stats",requestStamp/1000000,complete,attempt.RetainCoverage());tx.Commit();PublicCatalog::Publish(db);
+            });
             });
             AdoptReferenceObservations(static_cast<int>(Cache::ReferenceDataset::ItemStats),accepted);
-            attempt.Finish();
-            PublicCatalog::EndDataset("public_stats",complete);
-        },[]{PublicCatalog::EndDataset("public_stats",false);});
+            return complete;
+        });
     }
 
     std::shared_ptr<const ProfessionInfo> GW2API::GetProfessionInfo(const std::string& profession) {
@@ -534,9 +538,11 @@ namespace AlterEgo {
             std::string query;
             for(size_t j=i;j<end;++j){if(!query.empty())query+=",";query+=std::to_string(ids[j]);}
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            bool attempted=false;
-            const auto response=HttpGet("https://api.guildwars2.com/v2/"+claim.dataset+"?ids="+query,&attempted);
+            const auto url="https://api.guildwars2.com/v2/"+claim.dataset+"?ids="+query;
+            const auto reply=Skinventory::HttpClient::GetEx(url);
             Background::Checkpoint();
+            const bool attempted=reply.CompletedTransportAttempt();
+            const auto response=PublicSource::ResponseStatusForRequest(reply.status_code,url)?reply.body:std::string{};
             if(attempted)claim.MarkAttempted(ids.begin()+i,ids.begin()+end);
             std::set<uint32_t> successful;
             if(!response.empty())try{
@@ -551,6 +557,8 @@ namespace AlterEgo {
                     }
                 }
             }catch(const Background::Cancelled&){throw;}catch(...){}
+            if(reply.HasFailureEvidence())for(size_t j=i;j<end;++j)
+                if(!successful.count(ids[j]))claim.MarkFailureEvidence(ids[j]);
             if(attempted&&!Background::Workers().Stopping())
                 (void)Cache::PublicRetry::WriteOutcome(GetDataDirectory(),claim.dataset,
                     std::vector<uint32_t>(ids.begin()+i,ids.begin()+end),successful,requestStamp);
@@ -600,7 +608,7 @@ namespace AlterEgo {
     void GW2API::FetchSkillDetailsAsync(const std::vector<uint32_t>& ids,bool environment){
         FetchBalanceReferenceAsync(ids,static_cast<int>(Cache::ReferenceDataset::Skills),environment);
     }
-    nlohmann::json GW2API::AcquireLegendSwapSkills(const std::vector<uint32_t>& skillIds,bool manual){
+    nlohmann::json GW2API::AcquireLegendSwapSkills(const std::vector<uint32_t>& skillIds,bool manual,PublicCatalog::DatasetAttempt* attempt){
         // Read coherent durable verification + immutable skill handles. This
         // method is worker-only, never a getter or a render-path SQL query.
         struct Evidence{int64_t stamp=0;std::shared_ptr<const SkillInfo> skill;};
@@ -620,6 +628,8 @@ namespace AlterEgo {
             return result;
         };
         const auto complete=[](const Evidence& e){return e.skill&&e.stamp>0;};
+        std::map<uint32_t,RefreshEngine::MetadataRegistry::Clock::time_point> failureBaseline;
+        for(auto id:skillIds)failureBaseline[id]=RefreshEngine::IdFailureObservation("skills",id);
         const auto before=capture();const auto now=PublicCatalog::Now();
         std::vector<uint32_t> needed;
         for(const auto& [id,e]:before)
@@ -639,7 +649,13 @@ namespace AlterEgo {
         auto rows=json::array();
         for(const auto& [id,e]:final){
             const bool requested=std::find(needed.begin(),needed.end(),id)!=needed.end();
-            if(!PublicCatalog::LegendSkillUsable(before.at(id).stamp,e.stamp,complete(e),requested))continue;
+            if(!PublicCatalog::LegendSkillUsable(before.at(id).stamp,e.stamp,complete(e),requested)){
+                if(attempt){
+                    if(requested&&RefreshEngine::IdFailureObservation("skills",id)>failureBaseline.at(id))attempt->Unqualified();
+                    else attempt->Deferred();
+                }
+                continue;
+            }
             rows.push_back({{"id",id},{"name",e.skill->name},{"icon",e.skill->icon_url}});
         }
         return rows;
@@ -706,14 +722,17 @@ namespace AlterEgo {
         bool missing;{std::lock_guard<std::mutex> lock(s_mutex);missing=s_dye_cache.empty();}
         if(!PublicCatalog::BeginDataset("public_dyes",manual,missing))return false;
         const auto root=GetDataDirectory();
-        return Background::Workers().Launch([root,manual]{
+        return PublicCatalog::LaunchDataset(root,"public_dyes",[root,manual](PublicCatalog::DatasetAttempt& attempt){
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
-            PublicCatalog::DatasetAttempt attempt(root,"public_dyes");
             const std::string path="/v2/colors";
             auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,Cache::ReferenceId,&attempt);
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            auto normalized=PublicSource::Normalize("colors",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all",&attempt),
-                Cache::ReferenceId,[](const json& row){return DyeObservation(row);});
+            const auto raw=PublicCatalog::Fetch(path+"?ids=all",&attempt);
+            PublicSource::Normalized normalized;
+            try{normalized=PublicSource::Normalize("colors",index?&*index:nullptr,raw,
+                Cache::ReferenceId,[](const json& row){return DyeObservation(row);});}
+            catch(...){attempt.Unqualified();throw;}
+            if(!normalized.complete)attempt.Unqualified();
             const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,Cache::ReferenceId,&attempt);
             std::map<int,DyeColor> staged;auto& rows=normalized.rows;
             for(const auto& row:rows){
@@ -730,18 +749,19 @@ namespace AlterEgo {
             Background::Checkpoint();
             std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
             Background::Checkpoint();auto accepted=json::array();
+            attempt.PublishQualified([&]{
             PublicCatalog::WithDb(root,[&](auto& db){
                 Database::Transaction tx(db);
                 if(!rows.empty())accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::Dyes,rows,requestStamp);
-                PublicCatalog::CatalogReadiness(db,"public_dyes",requestStamp/1000000,complete,attempt.NeutralExit());tx.Commit();PublicCatalog::Publish(db);
+                PublicCatalog::CatalogReadiness(db,"public_dyes",requestStamp/1000000,complete,attempt.RetainCoverage());tx.Commit();PublicCatalog::Publish(db);
+            });
             });
             {std::lock_guard<std::mutex> lock(s_mutex);for(const auto& row:accepted){
                 const auto id=row.at("id").get<int>();
                 s_dye_cache[id]=std::make_shared<const DyeColor>(std::move(staged.at(id)));
             }}
-            attempt.Finish();
-            PublicCatalog::EndDataset("public_dyes",complete);
-        },[]{PublicCatalog::EndDataset("public_dyes",false);});
+            return complete;
+        });
     }
 
     // =========================================================================

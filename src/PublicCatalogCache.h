@@ -83,9 +83,23 @@ inline void MarkAttempt(Database::Connection& db,const std::string& dataset,int6
 }
 // Original completed transport observation, independent of local admission.
 // A broker can supply an original per-ID clock without restamping joined work.
+enum class DatasetOutcome { Neutral, Complete, Incomplete, LocalFailure };
+inline void ApplyDatasetOutcome(std::string& status,DatasetOutcome outcome){
+    switch(outcome){
+    case DatasetOutcome::Neutral:break;
+    case DatasetOutcome::Complete:status="Up to date";break;
+    case DatasetOutcome::Incomplete:status="Refresh failed; cached data retained";break;
+    case DatasetOutcome::LocalFailure:status="Refresh failed; cached data retained";break;
+    }
+}
+inline void ReleaseDatasetState(std::set<std::string>& busy,std::map<std::string,std::string>& status,
+                                const std::string& name,DatasetOutcome outcome){
+    busy.erase(name);
+    if(outcome!=DatasetOutcome::Neutral)ApplyDatasetOutcome(status[name],outcome);
+}
 class DatasetAttemptEvidence {
     int64_t started_=0;
-    bool neutral_=false;
+    bool neutral_=false,failed_=false,localFailure_=false;
 public:
     void ObserveAt(int64_t started) noexcept {
         if(started>0&&(!started_||started<started_))started_=started;
@@ -93,8 +107,20 @@ public:
     void Observe(const Skinventory::HttpResponse& reply,int64_t started) noexcept {
         if(reply.CompletedTransportAttempt())ObserveAt(started);
         else if(!reply.HasFailureEvidence())neutral_=true;
+        if(reply.HasFailureEvidence()&&!PublicSource::ResponseStatus(reply.status_code,true))failed_=true;
     }
     void Deferred() noexcept {neutral_=true;}
+    void Unqualified() noexcept {failed_=true;}
+    bool Failed() const noexcept {return failed_;}
+    void LocalFailure() noexcept {localFailure_=true;}
+    bool PublicationFailed() const noexcept {return localFailure_;}
+    bool RetainCoverage() const noexcept {return neutral_&&!failed_;}
+    DatasetOutcome Outcome(bool complete) const noexcept {
+        if(localFailure_)return DatasetOutcome::LocalFailure;
+        if(failed_)return DatasetOutcome::Incomplete;
+        if(complete)return DatasetOutcome::Complete;
+        return neutral_||!Observed()?DatasetOutcome::Neutral:DatasetOutcome::Incomplete;
+    }
     bool Observed() const noexcept {return started_>0;}
     bool NeutralExit() const noexcept {return neutral_;}
     bool Record(Database::Connection& db,const std::string& key) const {
@@ -247,6 +273,7 @@ inline bool LegendSkillUsable(int64_t baseline,int64_t observed,bool complete,bo
     return complete&&observed>0&&(!requested||LegendSkillCovered(baseline,observed,complete));
 }
 std::vector<Pet> ParsePets(const Json& rows);
+Legend ParseLegendSource(const Json& row);
 std::vector<Legend> ParseLegends(const Json& rows,const Json& skills);
 inline PublicSource::Normalized NormalizePets(const Json& rows,const std::set<uint32_t>* expected=nullptr){
     return PublicSource::Normalize("pets",expected,rows,[](const Json& id){return Id(id);},[](const Json& row){(void)ParsePets(Json::array({row}));return row;});
@@ -254,15 +281,23 @@ inline PublicSource::Normalized NormalizePets(const Json& rows,const std::set<ui
 inline std::string SourceStringId(const Json& id){
     const auto text=id.get<std::string>();if(text.empty()||text.size()>128)throw std::runtime_error("Invalid string ID");return text;
 }
-inline PublicSource::Normalized NormalizeLegends(const Json& rows,const Json& skills,const std::set<std::string>* expected=nullptr){
-    auto out=PublicSource::Normalize("legends",expected,rows,SourceStringId,[&](const Json& row){(void)ParseLegends(Json::array({row}),skills);return row;});
+template<class Project>
+inline PublicSource::Normalized NormalizeLegendRows(const Json& rows,const std::set<std::string>* expected,Project project){
+    auto out=PublicSource::Normalize("legends",expected,rows,SourceStringId,project);
     std::map<uint32_t,size_t> codes;for(const auto& row:out.rows)++codes[Id(row.at("code"))];
     Json unique=Json::array();
     for(auto& row:out.rows){if(codes.at(Id(row.at("code")))==1)unique.push_back(std::move(row));else out.complete=false;}
     out.rows=std::move(unique);return out;
 }
+inline PublicSource::Normalized NormalizeLegendSources(const Json& rows,const std::set<std::string>* expected=nullptr){
+    return NormalizeLegendRows(rows,expected,[](const Json& row){(void)ParseLegendSource(row);return row;});
+}
+inline PublicSource::Normalized NormalizeLegends(const Json& rows,const Json& skills,const std::set<std::string>* expected=nullptr){
+    return NormalizeLegendRows(rows,expected,[&](const Json& row){(void)ParseLegends(Json::array({row}),skills);return row;});
+}
 void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live,bool retainCoverage=false);
-void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live,bool retainCoverage=false);
+// False denotes a durable identity conflict, independently of incoming coverage.
+bool StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live,bool retainCoverage=false);
 inline uint8_t LegendCode(const std::vector<Legend>& rows,const std::string& id) {
     for(const auto& row:rows)if(row.apiId==id)return row.code;
     // The original known template protocol codes are preserved offline.

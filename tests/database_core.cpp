@@ -1043,9 +1043,64 @@ int case_database_core(int, char**) {
             upgrades.Observe(H{503,{},true,D::Attempted},130);
             upgrades.Observe(H{0,{},false,D::Deferred},140);
             assert(upgrades.Record(db,"a1_upgrades_attempt")&&P::Fresh(db,"a1_upgrades_attempt")==130);
-            P::CatalogReadiness(db,"public_pets",140,false,true);
+            P::CatalogReadiness(db,"public_pets",140,false,discovery.RetainCoverage());
             assert(P::Fresh(db,"public_pets")==100);
+            for(bool reverse:{false,true}){
+                P::DatasetAttemptEvidence mixed;
+                if(reverse)mixed.Deferred();
+                mixed.Observe(H{503,{},true,D::Attempted},150);
+                if(!reverse)mixed.Deferred();
+                assert(mixed.Failed()&&!mixed.RetainCoverage());
+                P::CatalogReadiness(db,"public_pets",150,false,mixed.RetainCoverage());
+                assert(P::Fresh(db,"public_pets")==0);
+                std::string status="earlier failure";
+                P::ApplyDatasetOutcome(status,mixed.Outcome(false));
+                assert(status=="Refresh failed; cached data retained");
+                P::ApplyDatasetOutcome(status,discovery.Outcome(false));
+                assert(status=="Refresh failed; cached data retained");
+                P::DatasetAttemptEvidence recovered;recovered.Observe(H{200,{},true},160);
+                P::CatalogReadiness(db,"public_pets",160,true);
+                P::ApplyDatasetOutcome(status,recovered.Outcome(true));
+                assert(P::Fresh(db,"public_pets")==160&&status=="Up to date");
+            }
+            P::Mark(db,"public_pets",100);
             tx.Commit();
+        }
+        // Production row store, attempt recorder and owner finalization in
+        // the same fixture. Roll back to preserve the original pet baseline.
+        {
+            using H=Skinventory::HttpResponse;using D=Skinventory::HttpDisposition;
+            DB::Transaction tx(db);
+            std::set<std::string> busy{"public_pets"};std::map<std::string,std::string> status{{"public_pets","earlier failure"}};
+            auto prior=pets;
+            P::Pet other{5,"Second","url"};
+            prior.push_back(other);P::StorePets(db,prior,110);
+            const auto changed=P::ParsePets(P::Json::parse(R"([{"id":4,"name":"Changed","icon":"url"}])"));
+            P::DatasetAttemptEvidence closing;closing.Observe(H{200,{},true},120);closing.Deferred();
+            P::StorePets(db,changed,120,false,120000000,AlterEgo::Cache::ObservationWriteOrigin::Live,closing.RetainCoverage());
+            assert(closing.Record(db,"public_pets_attempt"));
+            P::ReleaseDatasetState(busy,status,"public_pets",closing.Outcome(false));
+            assert(busy.empty()&&status.at("public_pets")=="earlier failure"&&P::Fresh(db,"public_pets")==110);
+            assert(db.Scalar("SELECT request_at FROM reference_record_watermarks WHERE dataset='public_pets' AND id=4")==120000000);
+            assert(db.Scalar("SELECT request_at FROM reference_record_watermarks WHERE dataset='public_pets' AND id=5")==110000000);
+            P::DatasetAttemptEvidence mixed;const std::set<uint32_t> expected{4,5};
+            const auto incomplete=P::NormalizePets(P::Json::parse(R"([{"id":4,"name":"Newer","icon":"url"},{"id":5,"name":123}])"),&expected);
+            assert(!incomplete.complete&&incomplete.rows.size()==1);mixed.Observe(H{200,{},true},130);mixed.Unqualified();mixed.Deferred();
+            P::StorePets(db,P::ParsePets(incomplete.rows),130,false,130000000,AlterEgo::Cache::ObservationWriteOrigin::Live,mixed.RetainCoverage());
+            mixed.Record(db,"public_pets_attempt");busy.insert("public_pets");P::ReleaseDatasetState(busy,status,"public_pets",mixed.Outcome(false));
+            assert(P::Fresh(db,"public_pets")==0&&P::Fresh(db,"public_pets_attempt")==130&&P::Read(db).pets.size()==2);
+            assert(db.Scalar("SELECT request_at FROM reference_record_watermarks WHERE dataset='public_pets' AND id=5")==110000000);
+            AlterEgo::Background::WorkerGroup rejected;busy.insert("public_pets");
+            assert(!rejected.Launch([]{assert(false);},[&]{P::ReleaseDatasetState(busy,status,"public_pets",P::DatasetOutcome::Neutral);}));
+            assert(busy.empty()&&status.at("public_pets")=="Refresh failed; cached data retained"&&P::Fresh(db,"public_pets_attempt")==130);
+            P::DatasetAttemptEvidence local;local.Deferred();local.LocalFailure();busy.insert("public_pets");
+            assert(local.Outcome(false)==P::DatasetOutcome::LocalFailure);
+            P::ReleaseDatasetState(busy,status,"public_pets",local.Outcome(false));
+            assert(busy.empty()&&P::Fresh(db,"public_pets")==0);
+            P::DatasetAttemptEvidence complete;complete.Observe(H{200,{},true},140);
+            P::StorePets(db,prior,140);complete.Record(db,"public_pets_attempt");busy.insert("public_pets");
+            P::ReleaseDatasetState(busy,status,"public_pets",complete.Outcome(true));
+            assert(P::Fresh(db,"public_pets")==140&&P::Fresh(db,"public_pets_attempt")==140&&status.at("public_pets")=="Up to date"&&busy.empty());
         }
         {DB::Transaction tx(db);P::ClearItemCatalogFailure(db,"public_item_discovery",200);tx.Commit();}
         assert(P::Read(db).itemFailures.count("public_item_discovery")==0&&P::Read(db).itemFailures.count("public_upgrades")==1);
@@ -1110,6 +1165,20 @@ int case_database_core(int, char**) {
         assert(!P::LegendSkillUsable(0,0,false,true));
         auto partialLegends=P::NormalizeLegends(P::Json::parse(R"([{"id":"Legend8","code":8,"swap":500},{"id":"Legend9","code":9,"swap":501}])"),P::Json::parse(R"([{"id":500,"name":"Invocation"}])"));
         assert(!partialLegends.complete&&partialLegends.rows.size()==1&&partialLegends.rows[0]["id"]=="Legend8");
+        const auto legendSource=P::Json::parse(R"([{"id":"Legend8","code":8,"swap":500},{"id":"Legend9","code":9,"swap":501}])");
+        assert(P::NormalizeLegendSources(legendSource).complete);
+        auto invalidLegend=legendSource;invalidLegend[1]["utilities"]=P::Json::array({-1});
+        assert(!P::NormalizeLegendSources(invalidLegend).complete);
+        {
+            namespace R=AlterEgo::RefreshEngine;
+            R::ResetMetadata();auto claim=R::ClaimIds("skills",{501,502},true);
+            const auto before=R::IdFailureObservation("skills",501);
+            claim->MarkAttempted(claim->ids.begin(),claim->ids.begin()+1);
+            claim->MarkFailureEvidence(501);claim.reset();
+            assert(R::IdFailureObservation("skills",501)>before&&R::InspectId("skills",501).retrySeconds>0);
+            assert(R::IdFailureObservation("skills",502)==R::MetadataRegistry::Clock::time_point{}&&R::InspectId("skills",502).retrySeconds==0);
+            R::ResetMetadata();
+        }
         assert(P::LegendSkillCovered(skillStamp,skillStamp+1,true));
         bool missingSwap=false;
         try{(void)P::ParseLegends(P::Json::parse(R"([{"id":"Legend8","code":8,"swap":500}])"),P::Json::array());}
@@ -1511,8 +1580,23 @@ int case_database_core(int, char**) {
         assert(Cache::ReadCatalog(root,D::Groups)==groups);
         auto partialGroups=groups;partialGroups["fetch_time"]=101;partialGroups["groups"]=J::array();
         J committed;
-        assert(Cache::WriteCatalog(root,D::Groups,partialGroups,0,false,&committed,true));
+        AlterEgo::AchievementNames::RetrievalEvidence neutralGroup;
+        assert(Cache::WriteCatalog(root,D::Groups,partialGroups,0,false,&committed,neutralGroup.RetainCoverage(true,false)));
         assert(committed.at("fetch_time")==100&&Cache::ReadCatalog(root,D::Groups)==groups);
+        AlterEgo::AchievementNames::RetrievalEvidence failedGroup;failedGroup.failed=true;
+        assert(Cache::WriteCatalog(root,D::Groups,partialGroups,0,false,&committed,failedGroup.RetainCoverage(true,false)));
+        assert(committed.at("fetch_time")==0&&committed.at("groups")==groups.at("groups")&&committed.at("categories")==groups.at("categories"));
+        auto recovery=groups;recovery["fetch_time"]=102;
+        assert(Cache::WriteCatalog(root,D::Groups,recovery));
+        namespace N=AlterEgo::AchievementNames;
+        const auto invalidMembership=N::NormalizeGroupCatalog(J::array({"g"}),J::array({{{"id","g"},{"name","New Group"},{"categories",J::array({1,2})}}}),
+            J::array({1}),J::array({{{"id",1},{"name","New Category"},{"achievements",J::array({9})}}}),false);
+        assert(invalidMembership.groupsQualified&&invalidMembership.categoriesQualified&&invalidMembership.membershipInvalid&&!invalidMembership.complete);
+        N::RetrievalEvidence membership;membership.failed=invalidMembership.membershipInvalid;
+        auto mixedGroup=invalidMembership.projection;mixedGroup["fetch_time"]=103;
+        assert(Cache::WriteCatalog(root,D::Groups,mixedGroup,0,false,&committed,membership.RetainCoverage(true,false)));
+        assert(committed.at("fetch_time")==0&&committed.at("groups")[0].at("name")=="New Group"&&committed.at("categories").contains("1"));
+        recovery["fetch_time"]=104;assert(Cache::WriteCatalog(root,D::Groups,recovery)&&Cache::ReadCatalog(root,D::Groups)==recovery);
         groups["fetch_time"]=99;assert(!Cache::WriteCatalog(root,D::Groups,groups));
         J names={{"1","Name"},{"2","Other"}};
         AlterEgo::Storage::WriteMigrationBytes(AlterEgo::Storage::Paths(root).base/"ach_name_index.json",names.dump());
@@ -1598,8 +1682,19 @@ int case_database_core(int, char**) {
             },[]{return int64_t(103);},[]{});
             assert(!neutral.complete&&neutral.rows==rows&&evidence.NeutralExit());
             DB::Transaction tx(db);
-            assert(A::Store(db,"gliders",neutral.index,neutral.rows,neutral.stamp,neutral.complete,nullptr,false,true));
+            assert(A::Store(db,"gliders",neutral.index,neutral.rows,neutral.stamp,neutral.complete,nullptr,false,evidence.RetainCoverage()));
             assert(A::Stamp(db,"gliders")==102&&A::Read(db,"gliders").recordStamps.at("1")==103);
+            P::DatasetAttemptEvidence mixed;unsigned mixedCalls=0;
+            auto incomplete=A::Acquire("gliders",[&](const std::string&){
+                if(++mixedCalls==3){mixed.Deferred();throw std::runtime_error("deferred");}
+                mixed.Observe({200,{},true},104);
+                return mixedCalls==1?index:A::Json::array({rows[0]});
+            },[]{return int64_t(104);},[]{});
+            if(incomplete.sourceIncomplete)mixed.Unqualified();
+            assert(!incomplete.complete&&!mixed.RetainCoverage());
+            assert(A::Store(db,"gliders",incomplete.index,incomplete.rows,incomplete.stamp,incomplete.complete,nullptr,false,mixed.RetainCoverage()));
+            auto retained=A::Read(db,"gliders");
+            assert(retained.stamp==0&&retained.recordStamps.at("1")==104&&retained.recordStamps.at("2")==103);
             // Roll back to keep the existing fixture's later expectations.
         }
         bad=false;try{auto malformed=rows;malformed[0]["private_account"]="not allowed";(void)A::ProjectCatalog("gliders",index,malformed);}catch(...){bad=true;}assert(bad);

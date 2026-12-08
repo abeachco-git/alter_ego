@@ -518,11 +518,13 @@ void Coordinator::FetchAchGroups(bool manual) {
             const auto get=[&](const std::string& path) {
                 AlterEgo::Background::Checkpoint();
                 auto reply=Skinventory::HttpClient::GetEx("https://api.guildwars2.com/v2/achievements/"+path);
+                const bool accepted=AlterEgo::PublicSource::ResponseStatus(reply.status_code,path.find("?ids=all")!=std::string::npos);
+                if(!accepted)evidence.Unqualified(reply);
                 AlterEgo::Background::Checkpoint();
-                if(!reply.CompletedTransportAttempt()&&!reply.HasFailureEvidence()){neutral=true;return nlohmann::json(nullptr);}
+                if(!reply.HasFailureEvidence()){neutral=true;return nlohmann::json(nullptr);}
                 observed|=reply.CompletedTransportAttempt();
                 try{
-                    if(!AlterEgo::PublicSource::ResponseStatus(reply.status_code,path.find("?ids=all")!=std::string::npos))throw std::runtime_error("Achievement catalog HTTP failure");
+                    if(!accepted)throw std::runtime_error("Achievement catalog HTTP failure");
                     auto value=AlterEgo::Untrusted::Parse(reply.body,AlterEgo::Untrusted::PublicApi);
                     if(!value.is_array())throw std::runtime_error("Invalid achievement catalog envelope");
                     return value;
@@ -530,15 +532,23 @@ void Coordinator::FetchAchGroups(bool manual) {
             };
             auto tryGet=[&](const std::string& path){try{return get(path);}catch(const AlterEgo::Background::Cancelled&){throw;}catch(const std::exception&){return nlohmann::json(nullptr);}};
             const auto groupIds=tryGet("groups");
+            const auto gi=Names::GroupIndex<std::string>(groupIds,Names::GroupId);
+            evidence.failed|=!groupIds.is_null()&&!gi;
             const auto groupRows=tryGet("groups?ids=all");
+            const auto qualifiedGroups=Names::NormalizeGroupRows(gi,groupRows);
+            evidence.failed|=!groupRows.is_null()&&!qualifiedGroups.complete;
             {
                 std::lock_guard<std::recursive_mutex> lock(progress.mutex);
                 statusMessage_ = "Fetching achievement categories...";
             }
             const auto categoryIds=tryGet("categories");
-            const auto categoryRows=tryGet("categories?ids=all");
-            const auto gi=Names::GroupIndex<std::string>(groupIds,Names::GroupId);
             const auto ci=Names::GroupIndex<uint32_t>(categoryIds,Names::Id);
+            evidence.failed|=!categoryIds.is_null()&&!ci;
+            const auto categoryRows=tryGet("categories?ids=all");
+            const auto qualifiedCategories=Names::NormalizeCategoryRows(ci,categoryRows);
+            evidence.failed|=!categoryRows.is_null()&&!qualifiedCategories.complete;
+            auto normalized=Names::QualifyGroupCatalog(gi,ci,qualifiedGroups,qualifiedCategories,false);
+            evidence.failed|=normalized.membershipInvalid;
             const auto stableGroups=[&]{
                 const auto closing=tryGet("groups");
                 const bool match=gi==Names::GroupIndex<std::string>(closing,Names::GroupId);
@@ -556,16 +566,13 @@ void Coordinator::FetchAchGroups(bool manual) {
                 if(evidence.failed)throw std::runtime_error("Achievement catalog retrieval failed locally");
                 restoreStatus();return;
             }
-            const auto normalized=Names::NormalizeGroupCatalog(groupIds,groupRows,categoryIds,categoryRows,stable);
-            // Invalid or incomplete actual payloads remain failure evidence,
-            // even if an independent index or batch was locally deferred.
-            evidence.failed|=(!groupIds.is_null()&&!gi)||(!categoryIds.is_null()&&!ci)||
-                (!groupRows.is_null()&&!normalized.groupsQualified)||
-                (!categoryRows.is_null()&&!normalized.categoriesQualified)||
-                (!normalized.complete&&!neutral);
+            normalized.complete=normalized.sourceComplete&&stable;
+            // Row and membership qualification preceded the closing requests.
+            // A deferred closing index cannot suppress independent failures.
+            evidence.failed|=!normalized.complete&&!neutral;
             nlohmann::json projected;
             AlterEgo::Background::Checkpoint();
-            if(!SaveAchGroupCache(normalized.projection,started,normalized.complete,projected,neutral&&!normalized.complete))
+            if(!SaveAchGroupCache(normalized.projection,started,normalized.complete,projected,evidence.RetainCoverage(neutral,normalized.complete)))
                 throw std::runtime_error("Could not save achievement group/category cache");
             std::vector<AchGroupDef> groups;
             for(const auto& row:projected.at("groups")) {
@@ -613,7 +620,10 @@ void Coordinator::FetchAchGroups(bool manual) {
             }
             FetchActiveSpecialEvent();
         } catch(const AlterEgo::Background::Cancelled&) {
-            throw;
+            if(!evidence.failed){restoreStatus();return;}
+            std::lock_guard<std::recursive_mutex> lock(progress.mutex);
+            statusMessage_="Achievement group/category refresh incomplete; cached catalog retained";
+            groupsFetching_=false;
         } catch(...) {
             std::lock_guard<std::recursive_mutex> lock(progress.mutex);
             statusMessage_="Achievement group/category refresh incomplete; cached catalog retained";
@@ -787,6 +797,7 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
     }
     const auto interval=AchievementRefreshInterval();
     AlterEgo::Background::Workers().Launch([this,account,credential,generation,automatic,ids,interval]{
+        try{
         auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,!automatic,interval);
         const bool accepted=AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
         std::lock_guard<std::recursive_mutex> lock(progress.mutex);
@@ -834,7 +845,14 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
         return true;
         });
         if(!accepted){std::lock_guard<std::recursive_mutex> lock(progress.mutex);if(generation==progress.requestGeneration&&progress.cachedAccount==account){progress.fetching=false;progress.queryStartMs=0;progress.refreshError="Account changed; refresh again.";}}
-    },[this,generation]{std::lock_guard<std::recursive_mutex> lock(progress.mutex);if(generation==progress.requestGeneration){progress.fetching=false;progress.queryStartMs=0;progress.refreshError="Achievement refresh cancelled";}});
+        }catch(const AlterEgo::Background::Cancelled&){throw;}
+        catch(...){
+            std::lock_guard<std::recursive_mutex> lock(progress.mutex);
+            if(generation==progress.requestGeneration&&progress.cachedAccount==account){
+                progress.fetching=false;progress.queryStartMs=0;progress.refreshError="Achievement refresh failed; cached progress retained";
+            }
+        }
+    },[this,generation]{std::lock_guard<std::recursive_mutex> lock(progress.mutex);if(generation==progress.requestGeneration){progress.fetching=false;progress.queryStartMs=0;}});
 }
 
 void Coordinator::FinishAchNameIndex(const std::string& error,bool cancelled) {
@@ -901,14 +919,18 @@ void Coordinator::FetchAchNameIndex(bool full) {
                 if(end<pending.size())AlterEgo::Background::Pause(std::chrono::milliseconds(200));
             }
         }catch(const AlterEgo::Background::Cancelled&){
+            if(!indexQualified&&!AlterEgo::PublicSource::ResponseStatus(indexReply.status_code,false))evidence.Unqualified(indexReply);
             FinishAchNameIndex(evidence.failed?"Achievement definition check incomplete; cached definitions retained.":std::string{},!evidence.failed);
             return;
         }
         catch(const nlohmann::json::exception&){complete=false;if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Invalid achievement index JSON");}
         catch(const std::exception& e){complete=false;if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo",std::string(e.what()).substr(0,256).c_str());}
         catch(...){complete=false;}
-        AlterEgo::Background::Checkpoint();
         if(!indexQualified)evidence.Unqualified(indexReply);
+        if(AlterEgo::Background::Workers().Stopping()){
+            FinishAchNameIndex(evidence.failed?"Achievement definition check incomplete; cached definitions retained.":std::string{},!evidence.failed);
+            return;
+        }
         if(complete){
             const int64_t verifiedAt=std::time(nullptr);
             if(AlterEgo::Cache::VerifyAchievementIdIndex(AlterEgo::GW2API::GetDataDirectory(),verifiedAt))

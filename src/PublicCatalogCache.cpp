@@ -160,6 +160,14 @@ std::vector<Pet> ParsePets(const Json& rows) {
     return out;
 }
 
+Legend ParseLegendSource(const Json& r){
+    auto code=Id(r.at("code"));auto id=r.at("id").get<std::string>();auto swap=Id(r.at("swap"));
+    if(code>255||id.empty())throw std::runtime_error("Invalid legend identity");
+    Legend legend{static_cast<uint8_t>(code),id,{}, {},swap};
+    legend.heal=CompanionSkill(r,"heal");legend.elite=CompanionSkill(r,"elite");
+    legend.utilities=CompanionSkillList(r,"utilities",false);
+    return legend;
+}
 std::vector<Legend> ParseLegends(const Json& rows,const Json& skills) {
     if(!rows.is_array()||rows.empty()||!skills.is_array())throw std::runtime_error("Empty legend catalog");
     std::map<uint32_t,std::pair<std::string,std::string>> names;
@@ -170,13 +178,11 @@ std::vector<Legend> ParseLegends(const Json& rows,const Json& skills) {
     }
     std::set<uint32_t> codes;std::set<std::string> ids;std::vector<Legend> out;
     for(const auto& r:rows){
-        auto code=Id(r.at("code"));auto id=r.at("id").get<std::string>();auto swap=Id(r.at("swap"));
-        auto it=names.find(swap);
-        if(code>255||id.empty()||!codes.insert(code).second||!ids.insert(id).second||it==names.end())
+        auto legend=ParseLegendSource(r);
+        auto it=names.find(legend.swap);
+        if(!codes.insert(legend.code).second||!ids.insert(legend.apiId).second||it==names.end())
             throw std::runtime_error("Invalid legend identity");
-        Legend legend{static_cast<uint8_t>(code),id,it->second.first,it->second.second,swap};
-        legend.heal=CompanionSkill(r,"heal");legend.elite=CompanionSkill(r,"elite");
-        legend.utilities=CompanionSkillList(r,"utilities",false);
+        legend.name=it->second.first;legend.icon=it->second.second;
         out.push_back(std::move(legend));
     }
     return out;
@@ -202,7 +208,7 @@ void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t sta
     if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_pets",stamp,complete,retainCoverage);
 }
 
-void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin,bool retainCoverage) {
+bool StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin,bool retainCoverage) {
     if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid legend snapshot");
     if(!observedUs)observedUs=stamp*1000000;
     auto water=db.Prepare(Cache::RecordWatermarkSql);
@@ -210,10 +216,11 @@ void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64
     auto erase=db.Prepare("DELETE FROM public_legends WHERE code=?");
     auto q=db.Prepare("INSERT INTO public_legends(code,api_id,swap_skill,name,icon,heal,elite,utilities_known) VALUES(?,?,?,?,?,?,?,?)");
     auto utility=db.Prepare("INSERT INTO public_legend_utilities VALUES(?,?,?)");
+    bool conflicted=false;
     for(const auto& r:rows){
         prior.Bind(1,static_cast<int>(r.code));prior.Bind(2,r.apiId);bool conflict=false;
         while(prior.Step())if(prior.Integer(0)!=r.code||prior.Text(1)!=r.apiId)conflict=true;
-        prior.Reset();if(conflict){complete=false;continue;}
+        prior.Reset();if(conflict){complete=false;conflicted=true;continue;}
         if(!Cache::ClaimRecordWatermark(water,"public_legends",r.code,observedUs))continue;
         erase.Bind(1,static_cast<int>(r.code));erase.Execute();erase.Reset();
         q.Bind(1,static_cast<int>(r.code));q.Bind(2,r.apiId);q.Bind(3,r.swap);q.Bind(4,r.name);q.Bind(5,r.icon);
@@ -225,7 +232,8 @@ void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64
             utility.Bind(3,(*r.utilities)[i]);utility.Execute();utility.Reset();
         }
     }
-    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_legends",stamp,complete,retainCoverage);
+    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_legends",stamp,complete,retainCoverage&&!conflicted);
+    return !conflicted;
 }
 
 Snapshot Read(Database::Connection& db) {
