@@ -55,30 +55,42 @@ inline bool RetrievalAllowed(bool manual=ManualRetrieval()){
 inline bool RetrievalPaused(bool manual=ManualRetrieval()){return Background::Workers().Stopping()||!RetrievalAllowed(manual);}
 // Persist the original attempt time only after a non-cancelled outcome.
 class DatasetAttempt {
-    std::string root_,dataset_;int64_t started_;bool armed_,manual_;
+    std::string root_,dataset_;int64_t started_=0;bool enabled_;
 public:
     DatasetAttempt(const std::string& root,const std::string& dataset,bool enabled=true)
-        :root_(root),dataset_(dataset+"_attempt"),started_(Now()),armed_(enabled),manual_(ManualRetrieval()){}
+        :root_(root),dataset_(dataset+"_attempt"),enabled_(enabled){}
     DatasetAttempt(const DatasetAttempt&)=delete;
     DatasetAttempt& operator=(const DatasetAttempt&)=delete;
     ~DatasetAttempt(){Finish();}
+    // A shared broker reports only the original completed transport clock,
+    // never a queue admission, cached row or another dataset's index request.
+    void ObserveAt(int64_t started) noexcept {
+        if(enabled_&&started>0&&(!started_||started<started_))started_=started;
+    }
+    void Observe(const Skinventory::HttpResponse& reply,int64_t started) noexcept {
+        if(reply.CompletedTransportAttempt())ObserveAt(started);
+    }
+    bool Observed() const noexcept {return started_>0;}
     void Finish() noexcept {
-        if(!armed_)return;armed_=false;
+        if(!enabled_||!Observed())return;enabled_=false;
         try{
-            if(RetrievalPaused(manual_))return;
+            if(Background::Workers().Stopping())return;
             WithDb(root_,[&](auto& db){
-                if(RetrievalPaused(manual_))return;
+                if(Background::Workers().Stopping())return;
                 MarkAttempt(db,dataset_,started_);Publish(db);
             });
         }catch(...){}
     }
 };
-inline Json Fetch(const std::string& path) {
+inline Json Fetch(const std::string& path,DatasetAttempt* attempt=nullptr) {
     Background::Checkpoint();
     if(!RetrievalAllowed())throw Background::Cancelled{};
+    const auto started=Now();
     auto r=ArenaNet::Get(path);
     Background::Checkpoint();
-    if(!r.attempted&&!RetrievalAllowed())throw Background::Cancelled{};
+    if(attempt)attempt->Observe(r,started);
+    if(r.Neutral()&&!RetrievalAllowed())throw Background::Cancelled{};
+    if(r.Neutral())throw std::runtime_error("Public API retrieval deferred");
     if(!PublicSource::ResponseStatusForRequest(r.status_code,path))throw std::runtime_error("Public API HTTP "+std::to_string(r.status_code));
     return Untrusted::Parse(r.body,Untrusted::PublicApi);
 }
@@ -102,17 +114,17 @@ inline void IncompleteCheck(const std::string& root,const std::string& dataset,i
     WithDb(root,[&](auto& db){CatalogReadiness(db,dataset,stamp,false);Publish(db);});
 }
 template<class Id,class Identify>
-std::optional<std::set<Id>> TrySourceIndex(const std::string& path,Identify identify){
+std::optional<std::set<Id>> TrySourceIndex(const std::string& path,Identify identify,DatasetAttempt* attempt=nullptr){
     try{
-        const auto raw=Fetch(path);
+        const auto raw=Fetch(path,attempt);
         if(!raw.is_array()||raw.empty())return std::nullopt;
         std::set<Id> ids;for(const auto& value:raw)ids.insert(identify(value));return ids;
     }catch(const std::exception&){return std::nullopt;}
 }
 template<class Id,class Identify>
-bool StableIndex(const std::string& path,const std::optional<std::set<Id>>& opened,Identify identify){
+bool StableIndex(const std::string& path,const std::optional<std::set<Id>>& opened,Identify identify,DatasetAttempt* attempt=nullptr){
     if(!opened)return false;
-    return TrySourceIndex<Id>(path,identify)==opened;
+    return TrySourceIndex<Id>(path,identify,attempt)==opened;
 }
 inline bool RefreshVault(const std::string& root,bool manual) {
     if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return false;
@@ -122,9 +134,9 @@ inline bool RefreshVault(const std::string& root,bool manual) {
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         DatasetAttempt attempt(root,"public_vault");
         const std::string path="/v2/wizardsvault/objectives";
-        auto index=TrySourceIndex<uint32_t>(path,Id);const auto stamp=Cache::ReferenceSnapshotTime();
-        auto normalized=NormalizeObjectives(Fetch(path+"?ids=all"),index?&*index:nullptr);
-        const bool complete=normalized.complete&&StableIndex(path,index,Id);
+        auto index=TrySourceIndex<uint32_t>(path,Id,&attempt);const auto stamp=Cache::ReferenceSnapshotTime();
+        auto normalized=NormalizeObjectives(Fetch(path+"?ids=all",&attempt),index?&*index:nullptr);
+        const bool complete=normalized.complete&&StableIndex(path,index,Id,&attempt);
         auto rows=normalized.rows.empty()?std::map<uint32_t,Objective>{}:ParseObjectives(normalized.rows);
         Background::Checkpoint();
         WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreObjectives(db,rows,stamp/1000000,complete,stamp);tx.Commit();Publish(db);});
@@ -155,9 +167,9 @@ inline void RefreshPets(const std::string& root,bool manual=false,bool initialRe
     Background::Workers().Launch([root,manual]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         DatasetAttempt attempt(root,"public_pets");
-        const std::string path="/v2/pets";auto index=TrySourceIndex<uint32_t>(path,Id);const auto stamp=Cache::ReferenceSnapshotTime();
-        auto normalized=NormalizePets(Fetch(path+"?ids=all"),index?&*index:nullptr);
-        const bool complete=normalized.complete&&StableIndex(path,index,Id);
+        const std::string path="/v2/pets";auto index=TrySourceIndex<uint32_t>(path,Id,&attempt);const auto stamp=Cache::ReferenceSnapshotTime();
+        auto normalized=NormalizePets(Fetch(path+"?ids=all",&attempt),index?&*index:nullptr);
+        const bool complete=normalized.complete&&StableIndex(path,index,Id,&attempt);
         auto rows=normalized.rows.empty()?std::vector<Pet>{}:ParsePets(normalized.rows);
         Background::Checkpoint();
         WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StorePets(db,rows,stamp/1000000,complete,stamp);tx.Commit();Publish(db);});
@@ -171,16 +183,16 @@ inline void RefreshLegends(const std::string& root,bool manual=false,bool initia
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         DatasetAttempt attempt(root,"public_legends");
         const std::string path="/v2/legends",version=std::string("&v=")+LegendSchema;
-        auto index=TrySourceIndex<std::string>(path+"?lang=en"+version,SourceStringId);
+        auto index=TrySourceIndex<std::string>(path+"?lang=en"+version,SourceStringId,&attempt);
         const auto stamp=Cache::ReferenceSnapshotTime();
-        auto raw=Fetch(path+"?ids=all"+version);
+        auto raw=Fetch(path+"?ids=all"+version,&attempt);
         if(!raw.is_array())throw std::runtime_error("Invalid legend envelope");
         std::set<uint32_t> swaps;
         for(const auto& row:raw)try{swaps.insert(Id(row.at("swap")));}catch(const std::exception&){}
         const std::vector<uint32_t> swapIds(swaps.begin(),swaps.end());
         auto skills=GW2API::AcquireLegendSwapSkills(swapIds,manual);
         auto normalized=NormalizeLegends(raw,skills,index?&*index:nullptr);
-        const bool complete=normalized.complete&&skills.size()==swapIds.size()&&StableIndex(path+"?lang=en"+version,index,SourceStringId);
+        const bool complete=normalized.complete&&skills.size()==swapIds.size()&&StableIndex(path+"?lang=en"+version,index,SourceStringId,&attempt);
         auto rows=normalized.rows.empty()?std::vector<Legend>{}:ParseLegends(normalized.rows,skills);
         Background::Checkpoint();
         WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreLegends(db,rows,stamp/1000000,complete,stamp);tx.Commit();Publish(db);});
@@ -211,8 +223,9 @@ inline bool RefreshAdditionalCatalog(const std::string& root,const std::string& 
         Background::CompletedAttempt attempt([]{return Background::Workers().Stopping();},record);
         auto fetched=AdditionalCatalog::Acquire(dataset,[&](const std::string& path){
             auto r=ArenaNet::Get(path);
-            attempted=attempted||r.attempted;
+            attempted=attempted||r.CompletedTransportAttempt();
             Background::Checkpoint();
+            if(r.Neutral())throw std::runtime_error("Additional public API retrieval deferred");
             if(!PublicSource::ResponseStatusForRequest(r.status_code,path))throw std::runtime_error("Additional public API HTTP "+std::to_string(r.status_code));
             if(r.body.size()>16u*1024u*1024u)throw std::runtime_error("Additional public response exceeds limit");
             return Untrusted::Parse(r.body,Untrusted::PublicApi);
@@ -236,8 +249,9 @@ inline bool RefreshGeographyScope(const std::string& root,const Geography::Scope
         auto record=[&]{if(attempted&&!RetrievalPaused(manual))WithDb(root,[&](auto& db){MarkAttempt(db,key+"_attempt",started);});};
         Background::CompletedAttempt attempt([&]{return RetrievalPaused(manual);},record);
         Background::Checkpoint();const auto stamp=Cache::ReferenceSnapshotTime();
-        auto response=ArenaNet::Get(scope.Path());attempted=response.attempted;
-        Background::Checkpoint();if(!attempted&&RetrievalPaused(manual))throw Background::Cancelled{};
+        auto response=ArenaNet::Get(scope.Path());attempted=response.CompletedTransportAttempt();
+        Background::Checkpoint();if(response.Neutral()&&RetrievalPaused(manual))throw Background::Cancelled{};
+        if(response.Neutral())throw std::runtime_error("Geography retrieval deferred");
         if(response.status_code!=200||response.body.size()>16u*1024u*1024u)throw std::runtime_error("Geography HTTP response unavailable or oversized");
         auto projection=Geography::Normalize(scope,Untrusted::Parse(response.body,Untrusted::PublicApi));
         Background::Checkpoint();WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);Geography::Store(db,scope,projection,stamp);tx.Commit();});

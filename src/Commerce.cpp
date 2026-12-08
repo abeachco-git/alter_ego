@@ -388,7 +388,7 @@ namespace Skinventory {
             const auto old=PublicCatalog::Get();
             PublicCatalog::DatasetAttempt discovery(root,"public_item_discovery",discover);
             PublicCatalog::DatasetAttempt upgradesAttempt(root,"public_upgrades",refresh);
-            const auto index=discover?PublicCatalog::Index(PublicCatalog::Fetch("/v2/items")):old->index;
+            const auto index=discover?PublicCatalog::Index(PublicCatalog::Fetch("/v2/items",&discovery)):old->index;
             if(index.empty()||(!old->index.empty()&&index.size()<old->index.size()*9/10))
                 throw std::runtime_error("Incomplete item index");
             const auto planned=incremental?PublicCatalog::PlanItems(index,old->index,old->upgradeIds,discover,refresh):index;
@@ -408,7 +408,7 @@ namespace Skinventory {
             const bool newItems=discover&&(!incremental||std::any_of(ids.begin(),ids.end(),[&](uint32_t id){return !old->index.count(id);}));
             if(newItems){
                 diagnostic.stage=PublicCatalog::ItemFailureStage::MarketIndex;
-                const auto market=PublicCatalog::Index(PublicCatalog::Fetch("/v2/commerce/prices"));
+                const auto market=PublicCatalog::Index(PublicCatalog::Fetch("/v2/commerce/prices",&discovery));
                 tradeable.insert(market.begin(),market.end());
             }
 
@@ -427,11 +427,15 @@ namespace Skinventory {
                 // mapping fields that are not part of the tooltip projection.
                 const std::vector<uint32_t> requested(ids.begin()+i,ids.begin()+end);
                 diagnostic.stage=PublicCatalog::ItemFailureStage::Batch;diagnostic.firstId=ids[i];
-                Cache::ItemRequestStamps batchStamps;
+                Cache::ItemRequestStamps batchStamps,batchAttempts;
                 json batch;
-                try{batch=GW2API::AcquireCatalogItemBatch(requested,incremental,batchStamps);}
+                try{batch=GW2API::AcquireCatalogItemBatch(requested,incremental,batchStamps,&batchAttempts);}
                 catch(const Background::Cancelled&){throw;}
                 catch(const std::exception&){complete=false;if(!firstMissing)firstMissing=ids[i];continue;}
+                for(const auto& [id,stamp]:batchAttempts){
+                    if(!incremental||!old->index.count(id))discovery.ObserveAt(stamp/1000000);
+                    if(!incremental||old->upgradeIds.count(id))upgradesAttempt.ObserveAt(stamp/1000000);
+                }
                 if(batch.size()!=requested.size()){complete=false;if(!firstMissing)firstMissing=ids[i];}
                 diagnostic.stage=PublicCatalog::ItemFailureStage::Projection;
                 try {

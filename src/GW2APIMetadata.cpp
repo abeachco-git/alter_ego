@@ -215,11 +215,11 @@ namespace AlterEgo {
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
             PublicCatalog::DatasetAttempt attempt(root,"public_stats");
             const std::string path="/v2/itemstats";
-            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,PublicCatalog::Id);
+            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,PublicCatalog::Id,&attempt);
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            auto normalized=PublicSource::Normalize("itemstats",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all"),
+            auto normalized=PublicSource::Normalize("itemstats",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all",&attempt),
                 PublicCatalog::Id,[](const json& row){return ReferenceObservation(Cache::ReferenceDataset::ItemStats,row);});
-            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,PublicCatalog::Id);
+            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,PublicCatalog::Id,&attempt);
             auto& rows=normalized.rows;
             Background::Checkpoint();
             std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
@@ -380,11 +380,12 @@ namespace AlterEgo {
         FetchOwnedItems(*job);(void)ItemMetadata::Await(*job);
     }
     nlohmann::json GW2API::AcquireCatalogItemBatch(const std::vector<uint32_t>& ids,bool incremental,
-                                                   std::map<uint32_t,int64_t>& stamps){
+                                                   std::map<uint32_t,int64_t>& stamps,std::map<uint32_t,int64_t>* attempts){
         // Catalog cadence already governs this scan. A missing ID must not
         // silently become a completed discovery because a tooltip is cooling down.
         auto job=ItemMetadata::Admit(ids,incremental?ItemMetadata::Demand::Discovery:ItemMetadata::Demand::InitialDiscovery,true);
         FetchOwnedItems(*job);auto result=ItemMetadata::Await(*job);
+        if(attempts)attempts->insert(result.attempts.begin(),result.attempts.end());
         if(result.failure.empty())PublicCatalog::ValidateBatch(result.rows,std::set<uint32_t>(ids.begin(),ids.end()));
         stamps.insert(result.stamps.begin(),result.stamps.end());
         return std::move(result.rows);
@@ -709,11 +710,11 @@ namespace AlterEgo {
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
             PublicCatalog::DatasetAttempt attempt(root,"public_dyes");
             const std::string path="/v2/colors";
-            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,Cache::ReferenceId);
+            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,Cache::ReferenceId,&attempt);
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            auto normalized=PublicSource::Normalize("colors",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all"),
+            auto normalized=PublicSource::Normalize("colors",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all",&attempt),
                 Cache::ReferenceId,[](const json& row){return DyeObservation(row);});
-            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,Cache::ReferenceId);
+            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,Cache::ReferenceId,&attempt);
             std::map<int,DyeColor> staged;auto& rows=normalized.rows;
             for(const auto& row:rows){
                 DyeColor dc;dc.id=row.at("id").get<int>();dc.name=row.at("name").get<std::string>();

@@ -367,7 +367,7 @@ namespace AlterEgo {
         // Worker-only shared item consumers. Catalog batches require exact raw
         // coverage; Inventory may retain verified partial metadata.
         static void EnrichInventoryItems(const std::vector<uint32_t>& ids,bool manual);
-        static nlohmann::json AcquireCatalogItemBatch(const std::vector<uint32_t>& ids,bool incremental,std::map<uint32_t,int64_t>& stamps);
+        static nlohmann::json AcquireCatalogItemBatch(const std::vector<uint32_t>& ids,bool incremental,std::map<uint32_t,int64_t>& stamps,std::map<uint32_t,int64_t>* attempts=nullptr);
         static void FetchSkinDetailsAsync(const std::vector<uint32_t>& skin_ids);
         static void RetryFailedPublicMetadataAsync();
         static void FetchSpecDetailsAsync(const std::vector<uint32_t>& spec_ids);

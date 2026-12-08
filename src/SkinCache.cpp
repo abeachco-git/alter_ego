@@ -175,9 +175,12 @@ namespace Skinventory {
     }
 
     // Helper: fetch skin IDs from the API. Returns empty vector on failure.
-    static std::vector<uint32_t> FetchSkinIdList() {
+    static std::vector<uint32_t> FetchSkinIdList(AlterEgo::PublicCatalog::DatasetAttempt& attempt) {
+        const auto started=AlterEgo::PublicCatalog::Now();
         const auto response = HttpClient::GetEx("https://api.guildwars2.com/v2/skins");
         AlterEgo::Background::Checkpoint();
+        attempt.Observe(response,started);
+        if(response.Neutral())throw AlterEgo::Background::Cancelled{};
         if(!AlterEgo::PublicSource::ResponseStatus(response.status_code,false))
             throw std::runtime_error("Skin index HTTP status "+std::to_string(response.status_code));
         try {
@@ -189,13 +192,15 @@ namespace Skinventory {
 
     // Helper: fetch skin details for a batch of IDs, append to 'out'.
     static bool FetchSkinBatch(const std::vector<uint32_t>& ids,size_t start,size_t end,
-                               json& out,AlterEgo::Cache::SkinRequestStamps& stamps){
+                               json& out,AlterEgo::Cache::SkinRequestStamps& stamps,AlterEgo::PublicCatalog::DatasetAttempt& attempt){
         using namespace AlterEgo;
         std::string query;
         for(size_t j=start;j<end;++j){if(!query.empty())query+=',';query+=std::to_string(ids[j]);}
         const auto stamp=Cache::ReferenceSnapshotTime();
         auto response=HttpClient::GetEx("https://api.guildwars2.com/v2/skins?ids="+query);
         Background::Checkpoint();
+        attempt.Observe(response,stamp/1000000);
+        if(response.Neutral())throw std::runtime_error("Skin batch deferred");
         const auto batchLabel="skin batch starting at ID "+std::to_string(ids[start]);
         if(!PublicSource::ResponseStatus(response.status_code,true))
             throw std::runtime_error(batchLabel+": HTTP status "+std::to_string(response.status_code));
@@ -222,7 +227,7 @@ namespace Skinventory {
                 std::lock_guard<std::mutex> lock(s_mutex);
                 s_status_message = "Fetching skin ID list...";
             }
-            auto ids = FetchSkinIdList();
+            auto ids = FetchSkinIdList(attempt);
             if(ids.empty())throw std::runtime_error("Missing skin index");
 
             // Step 2: Fetch skin details in batches of 200
@@ -237,7 +242,7 @@ namespace Skinventory {
                     std::lock_guard<std::mutex> lock(s_mutex);
                     s_status_message = "Fetching skins " + std::to_string(i) + "/" + std::to_string(total) + "...";
                 }
-                try{complete=FetchSkinBatch(ids,i,end,fetched,stamps)&&complete;}catch(const std::exception&){complete=false;}
+                try{complete=FetchSkinBatch(ids,i,end,fetched,stamps,attempt)&&complete;}catch(const std::exception&){complete=false;}
                 Background::Checkpoint(); // Central ArenaNet transport owns pacing.
             }
 
@@ -277,7 +282,7 @@ namespace Skinventory {
         try {
             PublicCatalog::DatasetAttempt attempt(root,"public_skins");
             // Step 1: Get current API skin IDs
-            auto api_ids = FetchSkinIdList();
+            auto api_ids = FetchSkinIdList(attempt);
             if(api_ids.empty())throw std::runtime_error("Missing skin index");
 
             // Step 2: Find IDs not in our cache
@@ -314,7 +319,7 @@ namespace Skinventory {
             for (size_t i = 0; i < new_ids.size(); i += BATCH_SIZE) {
             AlterEgo::Background::Checkpoint();
                 size_t end = std::min(i + BATCH_SIZE, new_ids.size());
-                try{complete=FetchSkinBatch(new_ids,i,end,fetched,stamps)&&complete;}catch(const std::exception&){complete=false;}
+                try{complete=FetchSkinBatch(new_ids,i,end,fetched,stamps,attempt)&&complete;}catch(const std::exception&){complete=false;}
                 Background::Checkpoint(); // Central ArenaNet transport owns pacing.
             }
 
