@@ -1045,26 +1045,31 @@ int case_database_core(int, char**) {
             assert(upgrades.Record(db,"a1_upgrades_attempt")&&P::Fresh(db,"a1_upgrades_attempt")==130);
             P::CatalogReadiness(db,"public_pets",140,false,discovery.RetainCoverage());
             assert(P::Fresh(db,"public_pets")==100);
+            // Each mixed observation must be newer than the previous recovery.
+            // Roll back this fixture so the following row-store case starts at 100.
             for(bool reverse:{false,true}){
+                const int64_t failureStamp=reverse?170:150;
+                const int64_t recoveryStamp=failureStamp+10;
                 P::DatasetAttemptEvidence mixed;
                 if(reverse)mixed.Deferred();
-                mixed.Observe(H{503,{},true,D::Attempted},150);
+                mixed.Observe(H{503,{},true,D::Attempted},failureStamp);
                 if(!reverse)mixed.Deferred();
                 assert(mixed.Failed()&&!mixed.RetainCoverage());
-                P::CatalogReadiness(db,"public_pets",150,false,mixed.RetainCoverage());
+                P::CatalogReadiness(db,"public_pets",failureStamp,false,mixed.RetainCoverage());
                 assert(P::Fresh(db,"public_pets")==0);
                 std::string status="earlier failure";
                 P::ApplyDatasetOutcome(status,mixed.Outcome(false));
                 assert(status=="Refresh failed; cached data retained");
                 P::ApplyDatasetOutcome(status,discovery.Outcome(false));
                 assert(status=="Refresh failed; cached data retained");
-                P::DatasetAttemptEvidence recovered;recovered.Observe(H{200,{},true},160);
-                P::CatalogReadiness(db,"public_pets",160,true);
+                P::DatasetAttemptEvidence recovered;recovered.Observe(H{200,{},true},recoveryStamp);
+                P::CatalogReadiness(db,"public_pets",recoveryStamp,true);
                 P::ApplyDatasetOutcome(status,recovered.Outcome(true));
-                assert(P::Fresh(db,"public_pets")==160&&status=="Up to date");
+                assert(P::Fresh(db,"public_pets")==recoveryStamp&&status=="Up to date");
+                // An older genuine failure cannot invalidate newer coverage.
+                P::CatalogReadiness(db,"public_pets",failureStamp,false,mixed.RetainCoverage());
+                assert(P::Fresh(db,"public_pets")==recoveryStamp);
             }
-            P::Mark(db,"public_pets",100);
-            tx.Commit();
         }
         // Production row store, attempt recorder and owner finalization in
         // the same fixture. Roll back to preserve the original pet baseline.
