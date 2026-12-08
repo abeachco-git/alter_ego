@@ -59,6 +59,7 @@
 #include "AutoRefreshPolicy.h"
 #include "FontResolve.h"
 #include "FontManager.h"
+#include "FontRenderScope.h"
 #include "IconManager.h"
 #include "ChatLink.h"
 #include "NativeProgress.h"
@@ -1115,6 +1116,7 @@ bool SaveSettings() {
         {"face", (int)g_FontConfig.face},
         {"path", g_FontConfig.customPath},
         {"px",   g_FontConfig.px},
+        {"default_scale_percent", AlterEgo::Font::ClampDefaultScale(g_FontConfig.defaultScalePercent)},
     };
     const bool saved=SavePreferenceFile(path,j,g_SettingsRestore);
     if(saved)g_StartupOptionEdits=false;
@@ -1196,6 +1198,7 @@ static void ApplySettings(const nlohmann::json& j) {
     g_ChatDetectionEnabled.store(g_ChatBuildDetection);
     getFloat("toast_pos_x", g_ToastPosX);
     getFloat("toast_pos_y", g_ToastPosY);
+    g_FontConfig.defaultScalePercent = AlterEgo::Font::DefaultScalePercent;
     if (j.contains("font") && j["font"].is_object()) {
         const auto& f = j["font"];
         if (f.contains("face") && f["face"].is_number_integer()) {
@@ -1206,6 +1209,8 @@ static void ApplySettings(const nlohmann::json& j) {
             g_FontConfig.customPath = AlterEgo::Font::LocalCustomPath(AlterEgo::GW2API::GetDataDirectory(),f["path"].get<std::string>());
         if(g_FontConfig.face==AlterEgo::Font::Face::Custom && g_FontConfig.customPath.empty())g_FontConfig.face=AlterEgo::Font::Face::NexusDefault;
         if(g_FontConfig.face==AlterEgo::Font::Face::NexusDefault)g_FontConfig.customPath.clear();
+        if (f.contains("default_scale_percent") && f["default_scale_percent"].is_number())
+            g_FontConfig.defaultScalePercent = AlterEgo::Font::ClampDefaultScale(f["default_scale_percent"].get<double>());
         if (f.contains("px") && f["px"].is_number()) {
             const auto size=f["px"].get<double>();
             if(std::isfinite(size))g_FontConfig.px=static_cast<float>(std::max(10.0,std::min(32.0,size)));
@@ -4263,17 +4268,6 @@ static void PollAchievementCachePersistence() {
 
 // --- Main Render ---
 
-// Pushes the configured default TTF for the whole frame (all windows + popouts).
-// Pushes NOTHING for the Nexus-default face or a still-loading TTF (OOTB invariant).
-struct DefaultFontScope {
-    bool pushed = false;
-    explicit DefaultFontScope(const AlterEgo::Font::Config& cfg) {
-        ImFont* f = AlterEgo::FontManager::ResolveDefault(cfg);
-        if (f) { ImGui::PushFont(f); pushed = true; }
-    }
-    ~DefaultFontScope() { if (pushed) ImGui::PopFont(); }
-};
-
 // The shortcut is an independent demand consumer, not a separate timer or
 // comparison engine. Use the same verified activity/address and full summary
 // admission as the Characters page, regardless of browsing account or tab.
@@ -5221,7 +5215,7 @@ void AddonRender() {
         if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",g_WindowVisible?"Window shown":"Window hidden");
     }
     if(toggles&2){g_AchView.popoutVisible=!g_AchView.popoutVisible;SaveAchTrackerState();}
-    DefaultFontScope _fontScope(g_FontConfig);
+    AlterEgo::Font::RenderScope _fontScope(g_FontConfig, AlterEgo::FontManager::ResolveDefault(g_FontConfig));
     // Process icon download queue every frame
     AlterEgo::IconManager::Tick();
     if(Skinventory::WikiImage::Ready())Skinventory::WikiImage::Tick();
@@ -6059,7 +6053,7 @@ void AddonRender() {
                                     ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.5f, 1.0f), "%s", acct.display_name.c_str());
                                 }
                                 ImGui::PushID((int)i);
-                                ImGui::Selectable(pendingNames[i].c_str(), false, 0, ImVec2(0, 20.0f));
+                                ImGui::Selectable(pendingNames[i].c_str(), false, 0, ImVec2(0, ImMax(20.0f, ImGui::GetTextLineHeight())));
                                 ImGui::PopID();
                             }
                         }
@@ -6068,7 +6062,7 @@ void AddonRender() {
                     for (size_t i = 0; i < pendingNames.size(); i++) {
                         if(!AlterEgo::CharacterRosterSearch::Matches(charSearchWords,pendingNames[i]))continue;
                         ImGui::PushID((int)i);
-                        ImGui::Selectable(pendingNames[i].c_str(), false, 0, ImVec2(0, 20.0f));
+                        ImGui::Selectable(pendingNames[i].c_str(), false, 0, ImVec2(0, ImMax(20.0f, ImGui::GetTextLineHeight())));
                         ImGui::PopID();
                     }
                 }
@@ -6688,6 +6682,9 @@ void AddonOptions() {
         }
         return;
     }
+    // Options are embedded in a host window: scope only default-face scaling;
+    // keep the existing custom-font options presentation and startup fencing.
+    AlterEgo::Font::RenderScope _fontScope(g_FontConfig);
     if(!AlterEgo::Settings::Qualified(g_SettingsRestore))ImGui::TextWrapped("Saved preferences could not be restored. Preference changes will not be saved until settings are restored.");
     AlterEgo::SettingsView::Render({
         g_AutoRefreshEnabled, g_AutoRefreshOnSpecialization, g_WarnStaleSpecialization,

@@ -17,6 +17,8 @@ const std::map<std::string,Fields>& Schema(){
         add(g,'x',{"statistics_grid_layout_v1"});
         add(g,'S',{"inventory_expanded_groups","guild_expanded_groups"});
         add(g,'o',{"font"});add(g,'i',{"font.face"});add(g,'s',{"font.path"});add(g,'r',{"font.px"});
+        // Consumer-owned bounded preference; old readers retain it on normal saves.
+        add(g,'x',{"font.default_scale_percent"});
         g="session.json";
         add(g,'i',{"main_tab","detail_tab","equip_tab","build_tab","compare_build_tab","compare_equip_tab","skin_active_tab","skin_view_mode","lib_filter"});
         add(g,'u',{"skin_selected_id"});add(g,'b',{"compare_manual","skin_show_owned","skin_show_unowned"});

@@ -323,8 +323,19 @@ void Render(const Context& view) {
     UI::SameLineIfActionFits("Refresh fonts");
     if(RenderActionButton("Refresh fonts"))RequestFontList(fontsDir);
     if(ImGui::IsItemHovered())UI::Hint(fontsDir.c_str());
-    // Size slider only for TTF faces (the Nexus-default face is unscaled).
-    if (view.font.face != AlterEgo::Font::Face::NexusDefault) {
+    if (AlterEgo::Font::IsDefault(view.font)) {
+        using namespace AlterEgo::Font;
+        ImGui::SetNextItemWidth(UI::SettingField("Text size"));
+        ImGui::SliderInt("##ae_default_font_scale", &view.font.defaultScalePercent,
+            DefaultScalePercent, MaxDefaultScalePercent, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        const bool scaleEdited = ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::IsItemHovered()) UI::Hint("Text size relative to the current Nexus font. Applies only to Alter Ego.");
+        UI::SameLineIfActionFits("Reset");
+        if (UI::Button("Reset##ae_default_font_scale", ImVec2(0,0), UI::ButtonRole::Compact)) {
+            view.font.defaultScalePercent = DefaultScalePercent;
+            view.savePreferences();
+        } else if (scaleEdited) view.savePreferences();
+    } else {
         ImGui::SetNextItemWidth(UI::SettingField("Font size (px)"));
         ImGui::SliderFloat("##ae_font_size", &view.font.px, 10.0f, 32.0f, "%.0f");
         if (ImGui::IsItemDeactivatedAfterEdit()) view.savePreferences();

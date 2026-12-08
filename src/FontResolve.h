@@ -13,10 +13,20 @@ namespace AlterEgo { namespace Font {
     enum class Face : int { NexusDefault = 0, Custom = 2 };
     inline Face DecodeFace(int saved) { return saved==2?Face::Custom:Face::NexusDefault; }
 
+    constexpr int DefaultScalePercent = 100;
+    constexpr int MaxDefaultScalePercent = 150;
+    inline int ClampDefaultScale(double percent) {
+        if (!std::isfinite(percent)) return DefaultScalePercent;
+        if (percent <= DefaultScalePercent) return DefaultScalePercent;
+        if (percent >= MaxDefaultScalePercent) return MaxDefaultScalePercent;
+        return static_cast<int>(std::lround(percent));
+    }
+
     struct Config {
         Face        face = Face::NexusDefault;
         std::string customPath;   // full path to a .ttf when face == Custom
         float       px   = 16.0f; // requested pixel size for TTF faces
+        int         defaultScalePercent = DefaultScalePercent; // relative to the current Nexus font
     };
 
     // Rebase saved paths by filename; the supported UI selects local fonts.

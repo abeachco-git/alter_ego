@@ -44,7 +44,7 @@ int case_library_backup(int, char**) {
     })}};
     Put(FilePath(src,"build_library.json"),builds.dump());
     Put(FilePath(src,"fashion_library.json"),fashion.dump());
-    Settings::Save(src,"settings.json",nlohmann::json::parse(R"({"show_age":true,"future_extension":{"keep":17},"show_qa_icon":false,"event_reminder_sound":false})"));
+    Settings::Save(src,"settings.json",nlohmann::json::parse(R"({"show_age":true,"future_extension":{"keep":17},"show_qa_icon":false,"event_reminder_sound":false,"font":{"px":18,"default_scale_percent":125}})"));
     assert(Settings::SaveShortcutPreferences(src,true,false));
     const auto shortcuts=Settings::Load(src,"settings.json");
     assert(shortcuts&&shortcuts->at("show_age")==true&&shortcuts->at("future_extension").at("keep")==17);
@@ -270,6 +270,7 @@ int case_library_backup(int, char**) {
     assert(Apply(dst, plan, recovery, err));
     assert(Settings::Load(dst,"settings.json")->at("show_age")==true);
     assert(Settings::Load(dst,"settings.json")->at("event_reminder_sound")==false);
+    assert(Settings::Load(dst,"settings.json")->at("font").at("default_scale_percent")==125);
     assert(!Exists(FilePath(dst,"settings.json"))&&!Exists(FilePath(dst,"session.json"))&&!Exists(FilePath(dst,"ach_tracked.json")));
     assert(CharacterActivity::DecodePortableLogins(nlohmann::json::parse(Get(FilePath(dst,"character_logins.json")))).at({hero,{}})==3000);
 
