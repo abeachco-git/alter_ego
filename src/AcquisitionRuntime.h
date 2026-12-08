@@ -17,7 +17,8 @@ void BeginFrame(Startup::Readiness wiki);
 void EndFrame();
 void Reset(); // after workers are joined
 void Panel(Surface surface,const Target& target,const std::string& account,bool showHeading=true,const std::string& skinWeight={});
-void VendorReferenceActions(const std::string& vendorPage,const std::vector<std::string>& locations);
+void VendorReferenceActions(const std::string& vendorPage,const std::vector<std::string>& locations,
+    const std::map<std::string,std::string>& waypoints);
 void ManualRefresh(Surface surface);
 struct VendorOffer {uint32_t item=0;MethodEvidence method;};
 struct ShoppingReference {

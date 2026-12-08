@@ -90,6 +90,7 @@ struct PurchaseOffer {
     std::optional<int64_t> outputQuantity; // display only; amounts use AmountFor
     std::string vendorPage;
     std::vector<std::string> vendorLocations;
+    std::map<std::string,std::string> vendorWaypoints;
 };
 inline std::string ResourceKey(const Component& c){
     if(c.target&&c.target->identity.id){
@@ -105,7 +106,7 @@ template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,u
     PurchaseOffer out;out.key=m.key;out.label=m.label;out.detail=m.detail;out.item=item;out.source=source;
     out.stale=!fresh;out.historical=m.availability==Availability::Historical;
     out.purchaseRestricted=m.purchaseRestricted;
-    if(source==PurchaseSource::Vendor&&!out.historical){out.vendorPage=m.vendorPage;out.vendorLocations=m.vendorLocations;}
+    if(source==PurchaseSource::Vendor&&!out.historical){out.vendorPage=m.vendorPage;out.vendorLocations=m.vendorLocations;out.vendorWaypoints=m.vendorWaypoints;}
     out.outputQuantity=m.outputQuantity;
     out.availabilityUnknown=source==PurchaseSource::Vendor&&m.availability==Availability::Unknown;
     bool known=m.componentsComplete&&!m.components.empty()&&m.outputQuantity&&*m.outputQuantity>0;

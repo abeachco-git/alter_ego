@@ -556,3 +556,5 @@ Offline host qualification examines retained typed item/skin pages across vendor
 ### B1 supplemental skin descriptions
 
 Preview artwork never admits legacy acquisition metadata. Selected skin detail with no retained description or useful structured Wiki method may admit a bounded exact-skin-ID infobox lookup through existing policy and scope claims. No fuzzy search, set-page vendor scrape, legacy cost parsing or currency artwork admission. Existing compatibility rows are preserved without advancing their verification ages. Descriptive values are not offers. Vendor reference actions use the visible exact relationship subject, including Shopping projection. Legacy nearest-waypoint guesses are not qualified destinations.
+
+A narrow retained location waypoint fallback is permitted for Trade Commons, Ligacus Aquilo and Fort Marriner only when the actual visible vendor relationship reports that exact location page and `Geography::ResolveLocation` independently confirms the original curated chat link, map, type and exact eponymous waypoint name. The action is a labeled location fallback, not exact vendor coordinates. No name substring or nearest-point search.

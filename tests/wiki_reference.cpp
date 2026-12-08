@@ -1,3 +1,4 @@
+#include "../src/Geography.h"
 #include "ScratchDirectory.h"
 #include "BoundedWait.h"
 #include <fstream>
@@ -829,6 +830,29 @@ void ShoppingOfferFixtures(){
         return it==available.end()?A::StockProgress{}:A::CompareStock(it->second,needed,true);
     };
     method.vendorPage="Exact Vendor";method.vendorLocations={"Exact Location"};
+    // No name proximity or unrelated offer matching. The real resolver
+    // supplies a single exact geography identity and observed marker type.
+    const auto qualified=A::ReadVendorLocationFallbacks([](uint32_t id,const std::string&){
+        AlterEgo::Geography::LocationResolution result;
+        AlterEgo::Geography::QualifiedLocation fact;
+        fact.kind="poi";fact.type="waypoint";fact.observedUs=1;
+        if(id==902){fact.map=326;fact.name="Trade Commons Waypoint";}
+        else if(id==937){fact.map=218;fact.name="Wrong Waypoint";}
+        else {fact.map=50;fact.name="Fort Marriner Waypoint";result.ambiguous=true;}
+        result.fact=fact;return result;
+    });
+    assert(qualified.size()==1&&qualified.at("Trade Commons")=="[&BIYDAAA=]");
+    auto locationMethod=method;
+    locationMethod.vendorLocations={"Trade Commons","Trade Commons, Hoelbrak","Fort Marriner"};
+    A::ApplyVendorLocationFallbacks(locationMethod,qualified);
+    assert(locationMethod.vendorWaypoints.size()==1&&locationMethod.vendorWaypoints.count("Trade Commons"));
+    const auto locationOffer=A::PurchaseFromMethod(locationMethod,123,A::PurchaseSource::Vendor,true,stock);
+    assert(locationOffer.vendorWaypoints==locationMethod.vendorWaypoints);
+    A::ApplyVendorLocationFallbacks(method,qualified);
+    assert(method.vendorWaypoints.empty());
+    locationMethod.availability=A::Availability::Historical;
+    A::ApplyVendorLocationFallbacks(locationMethod,qualified);
+    assert(locationMethod.vendorWaypoints.empty());
     const auto estimate=A::PurchaseFromMethod(A::CulturalArmorEstimate(100),0,A::PurchaseSource::Vendor,false,stock);
     assert(estimate.gold==100&&estimate.goldOnly&&estimate.availabilityUnknown&&estimate.stale&&estimate.purchaseRestricted);
     assert(!A::ComparableGold(estimate)&&!A::CanonicalCoinVendor(estimate)&&estimate.vendorPage.empty());

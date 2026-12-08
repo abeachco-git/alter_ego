@@ -157,7 +157,7 @@ static void RenderSkinContextMenu(const SkinventoryViewRuntime& runtime,const Sk
     if(vendor){
         const auto heading=MenuObjectHeading("Vendor",offer->vendorPage);
         MenuSection section("vendor",heading.c_str(),true);
-        AlterEgo::Acquisition::VendorReferenceActions(offer->vendorPage,offer->vendorLocations);
+        AlterEgo::Acquisition::VendorReferenceActions(offer->vendorPage,offer->vendorLocations,offer->vendorWaypoints);
     }
     ImGui::EndPopup();
 }

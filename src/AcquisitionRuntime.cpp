@@ -10,6 +10,7 @@
 #include "OwnedSkins.h"
 #include "Commerce.h"
 #include "WikiImage.h"
+#include "Geography.h"
 #include "GW2API.h"
 #include "AddonShared.h"
 #include "UIControls.h"
@@ -49,6 +50,8 @@ struct AchievementEvidence {
 struct Snapshot {
     std::shared_ptr<const Node> tree;
     std::map<Target,Entry> entries;
+    std::map<std::string,std::string> vendorWaypoints;
+    bool vendorWaypointsRead=false;
     std::string account;
     uint64_t credentialEpoch=0,publicGen=0,wikiGen=0,priceGen=0,achievementGen=0;
     int64_t nextEligible=0,achievementAt=0;
@@ -102,6 +105,7 @@ void StartShop(){
             std::vector<W::Relationship> rows;
             std::vector<std::pair<uint32_t,W::Relationship>> skinRows;
             W::SkinPageProofs pageProofs;
+            std::map<std::string,std::string> vendorWaypoints;
             std::map<uint32_t,std::set<uint32_t>> skins;
             try{
                 const auto path=Storage::Paths(root).PublicCache();
@@ -112,6 +116,9 @@ void StartShop(){
                         if(!allowed())throw Background::Cancelled{};
                         skins=ReadDeterministicSkinItems(db);
                         pageProofs=ReadShoppingSkinPages(db,skins);
+                        try{vendorWaypoints=ReadVendorLocationFallbacks([&](auto id,const auto& link){
+                            return Geography::ResolveLocation(db,id,link);
+                        });}catch(...){/* optional local destination evidence */}
                         tx.Commit();
                     });
                 }else next->publicUnavailable=true;
@@ -150,6 +157,7 @@ void StartShop(){
                 if(found==skins.end()||found->second.size()!=1)continue;
                 auto method=WikiMethod(row);
                 if(!VisibleAcquisition(method.availability))continue;
+                ApplyVendorLocationFallbacks(method,vendorWaypoints);
                 next->bySkin[*found->second.begin()].push_back({id,std::move(method)});++next->offerCount;
             }
             for(const auto& [skin,row]:skinRows){
@@ -158,6 +166,7 @@ void StartShop(){
                 if(!VisibleAcquisition(method.availability))continue;
                 method.oldestObserved=std::min(method.oldestObserved,pageProofs.at(row.object.page).observed);
                 // No arbitrary equipment ID or exact-item context action.
+                ApplyVendorLocationFallbacks(method,vendorWaypoints);
                 next->bySkin[skin].push_back({0,std::move(method)});++next->offerCount;
             }
         }catch(const Background::Cancelled&){return;}
@@ -328,6 +337,23 @@ void ReadWiki(const std::string& root,const Target& target,Entry& e,uint64_t tok
 std::shared_ptr<const Node> Project(const Target& target,const Expansion& expansion,Snapshot& out,
         const std::string& root,uint64_t token,bool wiki,std::set<Target>& localRead,std::set<Target>& wikiRead){
     std::set<Target> used;
+    if(wiki&&!out.vendorWaypointsRead){
+        out.vendorWaypointsRead=true;
+        try{
+            Check(token);
+            const auto path=Storage::Paths(root).PublicCache();
+            if(!root.empty()&&std::filesystem::exists(path)){
+                std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+                out.vendorWaypoints=Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](auto& db){
+                    Check(token);
+                    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+                    auto qualified=ReadVendorLocationFallbacks([&](auto id,const auto& link){return Geography::ResolveLocation(db,id,link);});
+                    tx.Commit();return qualified;
+                });
+            }
+        }catch(const Background::Cancelled&){throw;}
+        catch(...){/* optional location evidence must not fail acquisition */}
+    }
     const auto readWiki=[&](const Target& t,Entry& e){
         if(!wiki||!wikiRead.insert(t).second)return;
         try{
@@ -343,6 +369,7 @@ std::shared_ptr<const Node> Project(const Target& target,const Expansion& expans
         readWiki(t,e);
         Methods combined=e.local;
         AppendMethods(combined,e.wiki);
+        for(auto& method:combined.alternatives)ApplyVendorLocationFallbacks(method,out.vendorWaypoints);
         Bound(combined);return combined;
     });
     // Direct associated items of a selected skin are immediate sources.
@@ -763,7 +790,7 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
             UI::Hint(hint.c_str());
         }
         if(!m.vendorPage.empty()&&VisibleAcquisition(m.availability))
-            UI::EntityContext("##vendor_reference",[&]{VendorReferenceActions(m.vendorPage,m.vendorLocations);});
+            UI::EntityContext("##vendor_reference",[&]{VendorReferenceActions(m.vendorPage,m.vendorLocations,m.vendorWaypoints);});
         if(open&&route.expanded){
             ImGui::Indent();
             if(ShowOutputQuantity(m.outputQuantity))ImGui::TextDisabled("Receive x%lld",static_cast<long long>(*m.outputQuantity));
@@ -856,7 +883,8 @@ void Reset(){
     shop.root.clear();shop.publicGeneration=shop.wikiGeneration=0;shop.wiki=Startup::Readiness::NotStarted;
     std::lock_guard<std::mutex> shopLock(shop.mutex);shop.reference.reset();
 }
-void VendorReferenceActions(const std::string& vendorPage,const std::vector<std::string>& locations){
+void VendorReferenceActions(const std::string& vendorPage,const std::vector<std::string>& locations,
+        const std::map<std::string,std::string>& waypoints){
     if(vendorPage.empty())return;
     CopyNameMenuItem(vendorPage);
     ReferenceWikiSearchAction(vendorPage);
@@ -869,6 +897,8 @@ void VendorReferenceActions(const std::string& vendorPage,const std::vector<std:
             UI::MenuSection section("location",heading.c_str(),true);
             CopyNameMenuItem(location);
             ReferenceWikiSearchAction(location);
+            if(const auto it=waypoints.find(location);it!=waypoints.end())
+                CopyNativeLinkMenuItem(it->second,"Copy Waypoint (location fallback)");
         }
         ImGui::PopID();
     }

@@ -73,6 +73,35 @@ inline Methods LocalMethods(const Target& target,const Discovery& d){
     }
     return result;
 }
+// Only retain the three eponymous mappings from the legacy curated map
+// whose exact name, map, marker type and chat-link identity can be confirmed
+// by the local Geography owner. This is a location reference, not a claim
+// that a vendor stands at the waypoint. Never use substring or nearest-POI
+// matching, and never attach it to another offer.
+struct VendorLocationFallback {const char* page;uint32_t id;int64_t map;const char* name;const char* link;};
+inline constexpr VendorLocationFallback VendorLocationFallbacks[]={
+    {"Trade Commons",902,326,"Trade Commons Waypoint","[&BIYDAAA=]"},
+    {"Ligacus Aquilo",937,218,"Ligacus Aquilo Waypoint","[&BKkDAAA=]"},
+    {"Fort Marriner",1072,50,"Fort Marriner Waypoint","[&BDAEAAA=]"}
+};
+template<class Resolve> std::map<std::string,std::string> ReadVendorLocationFallbacks(Resolve resolve){
+    std::map<std::string,std::string> out;
+    for(const auto& candidate:VendorLocationFallbacks){
+        const auto resolved=resolve(candidate.id,candidate.link);
+        if(resolved.ambiguous||!resolved.fact)continue;
+        const auto& fact=*resolved.fact;
+        if(fact.observedUs>0&&fact.map==candidate.map&&fact.kind=="poi"&&
+           fact.type&&*fact.type=="waypoint"&&fact.name&&*fact.name==candidate.name)
+            out.emplace(candidate.page,candidate.link);
+    }
+    return out;
+}
+inline void ApplyVendorLocationFallbacks(MethodEvidence& m,const std::map<std::string,std::string>& qualified){
+    m.vendorWaypoints.clear();
+    if(m.vendorPage.empty()||!VisibleAcquisition(m.availability))return;
+    for(const auto& page:m.vendorLocations)if(const auto it=qualified.find(page);it!=qualified.end())
+        m.vendorWaypoints.emplace(page,it->second);
+}
 inline MethodEvidence WikiMethod(const W::Relationship& r,bool reverse=false){
     MethodEvidence m;
     // The canonical row identity distinguishes independently qualified offers.

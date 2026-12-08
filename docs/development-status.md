@@ -281,3 +281,5 @@ Lead accepts A2.1 and the A3 architecture at `2f0883e3f9bd301968100a93de8de16ea9
 ### Package B1 implementation candidate (qualification pending)
 
 Canonical acquisition consolidation candidate: one structured panel, no legacy cost/vendor parser or automatic preview-triggered acquisition research. Exact-ID selected-skin description fallback; retained legacy rows informational only. Cultural pricing retained as an explicitly unverified restricted estimate where qualified coin offers are absent. Exact relationship vendor reference actions replace unrelated legacy waypoint guesses. See `docs/package-b1-consolidation.md`. B2 and live acceptance deferred.
+
+B1 follow-up: verified eponymous legacy location waypoint candidates against both published ArenaNet profiles; retain only exact relationship-location matches with independently qualified local Geography identity. Other nearest-waypoint guesses remain suppressed. Exact CI still pending.
