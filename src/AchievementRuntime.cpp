@@ -833,7 +833,9 @@ void Coordinator::FetchAchNameIndex(bool full) {
         std::lock_guard<std::recursive_mutex> lock(progress.mutex);
         nameIndexStatus_ = "Checking achievement IDs...";
     }
-    const auto baseline=full?AlterEgo::AchievementDefinitions::SnapshotStamps():AlterEgo::AchievementDefinitions::Plan{};
+    AlterEgo::AchievementDefinitions::Plan baseline;
+    try{if(full)baseline=AlterEgo::AchievementDefinitions::SnapshotStamps();}
+    catch(...){FinishAchNameIndex({},true);return;}
     AlterEgo::Background::Workers().Launch([this,full,baseline]() {
         namespace Names=AlterEgo::AchievementNames;
         namespace Definitions=AlterEgo::AchievementDefinitions;
@@ -878,7 +880,10 @@ void Coordinator::FetchAchNameIndex(bool full) {
                 }
                 if(end<pending.size())AlterEgo::Background::Pause(std::chrono::milliseconds(200));
             }
-        }catch(const AlterEgo::Background::Cancelled&){throw;}
+        }catch(const AlterEgo::Background::Cancelled&){
+            FinishAchNameIndex(evidence.failed?"Achievement definition check incomplete; cached definitions retained.":std::string{},!evidence.failed);
+            return;
+        }
         catch(const nlohmann::json::exception&){complete=false;if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Invalid achievement index JSON");}
         catch(const std::exception& e){complete=false;if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo",std::string(e.what()).substr(0,256).c_str());}
         catch(...){complete=false;}

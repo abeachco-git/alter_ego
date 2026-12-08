@@ -58,7 +58,7 @@ inline constexpr size_t ScopedPendingLimit=64, ScopedRecordLimit=1024;
 // owner releases them, including cancellation/failed worker creation.
 struct MetadataRegistry {
     using Clock=std::chrono::steady_clock;
-    struct Entry{bool pending=false;Clock::time_point retry{};
+    struct Entry{bool pending=false;Clock::time_point retry{},failureObserved{};
         ApiActivity::ScopeOutcome outcome=ApiActivity::ScopeOutcome::Unattempted;};
     std::mutex mutex;
     std::condition_variable changed;
@@ -88,7 +88,7 @@ struct IdBatch {
     // Incremental consumers release committed IDs without waiting for a
     // long bulk request. The destructor only releases outstanding ownership.
     std::set<uint32_t> released;
-    template<class Iterator> void ReleaseIds(Iterator first,Iterator last,bool completed=false){
+    template<class Iterator> void ReleaseIds(Iterator first,Iterator last,bool completed=false,bool failureEvidence=false){
         auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
         for(;first!=last;++first){
             const auto id=*first;if(!released.insert(id).second)continue;
@@ -96,6 +96,7 @@ struct IdBatch {
             it->second.pending=false;
             if(attempted.count(id))it->second.retry=MetadataRegistry::Clock::now()+std::chrono::seconds(retrySeconds);
             else if(completed)it->second.retry={};
+            if(failureEvidence||attempted.count(id))it->second.failureObserved=MetadataRegistry::Clock::now();
         }
         r.changed.notify_all();
     }
@@ -118,7 +119,7 @@ inline std::shared_ptr<IdBatch> ClaimIds(const std::string& dataset,const std::v
     const auto now=MetadataRegistry::Clock::now();
     if(now>=r.pruneAt){
         for(auto it=r.records.begin();it!=r.records.end();){
-            if(!it->second.pending&&it->second.retry<=now)it=r.records.erase(it);else ++it;
+            if(!it->second.pending&&it->second.retry<=now&&it->second.failureObserved+std::chrono::seconds(30)<=now)it=r.records.erase(it);else ++it;
         }
         r.pruneAt=now+std::chrono::minutes(1);
     }
@@ -221,6 +222,10 @@ inline MetadataRegistry::Clock::time_point IdRetryDeadline(const std::string& da
     auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
     const auto it=r.records.find(LegacyKey{dataset,id});
     return it==r.records.end()?MetadataRegistry::Clock::time_point{}:it->second.retry;
+}
+inline MetadataRegistry::Clock::time_point IdFailureObservation(const std::string& dataset,uint32_t id){
+    auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
+    auto it=r.records.find(LegacyKey{dataset,id});return it==r.records.end()?MetadataRegistry::Clock::time_point{}:it->second.failureObserved;
 }
 inline IdStatus InspectId(const std::string& dataset,uint32_t id){
     auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);

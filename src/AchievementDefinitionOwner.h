@@ -135,7 +135,7 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
         }
         if(reply.CompletedTransportAttempt())claim->MarkAttempted(failed.begin(),failed.end());
         claim->ReleaseIds(committed.begin(),committed.end(),true);
-        claim->ReleaseIds(failed.begin(),failed.end(),false);
+        claim->ReleaseIds(failed.begin(),failed.end(),false,reply.HasFailureEvidence());
         if(end<claim->ids.size())Background::Pause(std::chrono::milliseconds(200));
     }
 }
@@ -153,10 +153,10 @@ template<class Send>
 inline std::vector<Ptr> AcquirePlanned(const std::vector<uint32_t>& ids,const Plan& baseline,bool bypassCooldown,Send&& send,AchievementNames::RetrievalEvidence* evidence=nullptr){
     Plan plan;for(auto id:ids){auto it=baseline.find(id);if(it!=baseline.end())plan.emplace(*it);}
     const auto wanted=Ids(plan);
-    // Compare retry deadlines rather than treating pre-existing cooldown or
-    // a timed-out join as evidence of a new definition failure.
-    std::map<uint32_t,RefreshEngine::MetadataRegistry::Clock::time_point> priorRetries;
-    if(evidence)for(auto id:wanted)priorRetries.emplace(id,RefreshEngine::IdRetryDeadline(Cache::AchievementDefinitionWatermark,id));
+    // The shared claim reports new failure evidence even for local setup
+    // failures that must not establish a transport cooldown.
+    std::map<uint32_t,RefreshEngine::MetadataRegistry::Clock::time_point> priorFailures;
+    if(evidence)for(auto id:wanted)priorFailures.emplace(id,RefreshEngine::IdFailureObservation(Cache::AchievementDefinitionWatermark,id));
     auto claim=RefreshEngine::ClaimIds(Cache::AchievementDefinitionWatermark,wanted,bypassCooldown);
     if(!claim->ids.empty())Fetch(plan,claim,send,evidence);
     // Fetch may have stopped after a neutral batch; release unstarted IDs
@@ -165,8 +165,8 @@ inline std::vector<Ptr> AcquirePlanned(const std::vector<uint32_t>& ids,const Pl
     if(!RefreshEngine::WaitForIds(Cache::AchievementDefinitionWatermark,wanted,[]{return Background::Workers().Stopping();}))
         return {};
     Background::Checkpoint();
-    if(evidence)for(const auto& [id,deadline]:priorRetries)
-        if(RefreshEngine::IdRetryDeadline(Cache::AchievementDefinitionWatermark,id)>deadline)evidence->failed=true;
+    if(evidence)for(const auto& [id,previous]:priorFailures)
+        if(RefreshEngine::IdFailureObservation(Cache::AchievementDefinitionWatermark,id)>previous)evidence->failed=true;
     auto& s=Owner();std::lock_guard<std::mutex> lock(s.mutex);
     std::vector<Ptr> out;out.reserve(ids.size());
     for(auto id:ids){
