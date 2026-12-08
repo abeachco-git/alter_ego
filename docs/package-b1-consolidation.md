@@ -1,13 +1,13 @@
-# Package B1 consolidation candidate
+# Package B1 consolidation and B1.1 correction
 
-Status: implementation candidate, not accepted. Exact-commit CI and lead qualification pending.
+B1 architecture accepted by independent lead at `0ed2861bbf7737083959b42ade6ab203780de1d7`: [Windows DLL #1474](https://github.com/abeachco-git/alter_ego/actions/runs/48144774375) passed required CI, and the lead independently verified archive and binary identity. B1.1 corrects representative Shopping estimate classification; exact-commit qualification pending. In-game acceptance deferred.
 
 | Finding | Candidate disposition | Qualification |
 | --- | --- | --- |
 | B-01 / related B-03 | One canonical panel; retired legacy cost/icon/vendor renderer. Description, collection and set retained as non-offer references. | Source review; in-game deferred |
-| B-06 | Artwork admission decoupled. Fuzzy metadata search, set vendor parser and automatic legacy currency icon work removed. Selected description gap only, exact skin ID and existing scope claim. Shared currency artwork and compatibility rows retained. | Portable description fixture; CI pending |
-| B-07 | Tier/slot generation retained for measured gaps; shared unverified estimate suppressed by qualified fresh canonical coin vendor evidence. Estimates excluded from current comparisons/totals. | Read-only comparison and portable ranking fixture; CI pending |
-| B-09 | Exact relationship vendor/location actions; three narrowly qualified eponymous legacy location waypoint fallbacks. No unrelated skin-level waypoint. | Existing public seed evidence and portable ambiguity / association fixture; CI pending |
+| B-06 | Artwork admission decoupled. Fuzzy metadata search, set vendor parser and automatic legacy currency icon work removed. Selected description gap only, exact skin ID and existing scope claim. Shared currency artwork and compatibility rows retained. | Portable description fixture; B1 CI passed |
+| B-07 | Tier/slot generation retained for measured gaps; shared unverified estimate suppressed by qualified fresh canonical coin vendor evidence. Estimates excluded from current comparisons/totals. | Read-only comparison and portable ranking fixture; B1 CI passed |
+| B-09 | Exact relationship vendor/location actions; three narrowly qualified eponymous legacy location waypoint fallbacks. No unrelated skin-level waypoint. | Existing public seed evidence and portable ambiguity / association fixture; B1 CI passed |
 | B2 | Not started. | No TP consolidation or resource-color changes |
 
 ## Existing seed coverage, read-only
@@ -25,10 +25,9 @@ Hardcoded derivation and stored mappings remain for uncovered identities and see
 
 ## Outstanding qualification
 
-- Exact Windows CI, DLL/notice verification and live UI acceptance.
+- B1.1 exact-commit CI, independent DLL/distribution verification and deferred live UI acceptance.
 - Live-test exact vendor/location menus, including the independently qualified location waypoint fallback. Other legacy nearest-waypoint guesses stay suppressed.
 - Confirm descriptions, selected gap admission, restart, artwork/manual preview, list/hover/Shopping isolation, cancellation and unload.
-- Finish equivalent-consumer review and record remaining gaps before independent acceptance.
 
 ### Equivalent-consumer review (source-level)
 
@@ -39,3 +38,7 @@ Supplemental metadata only admits after the canonical Wiki projection finishes, 
 ### Narrow retained location waypoint fallback
 
 Both published ArenaNet profiles independently corroborate the exact typed eponymous waypoint names, map IDs and chat links: Trade Commons / Trade Commons Waypoint (map 326, POI 902), Ligacus Aquilo / Ligacus Aquilo Waypoint (map 218, POI 937), Fort Marriner / Fort Marriner Waypoint (map 50, POI 1072). These are the only exact-location curated legacy mappings retained. Runtime reuses `Geography::ResolveLocation` against local public evidence, rejects ambiguity, wrong type/name/map and unknown observations, and attaches a labeled location fallback only to the exact matching location of the visible relationship. No substring, distance, nearest-POI or arbitrary first-vendor matching. Other legacy waypoints are unqualified and remain suppressed. Shopping remains local-only. The selected worker reads the three local candidates once per projection snapshot; Shopping reuses its existing public owner read.
+
+## B1.1 — Shopping estimate classification
+
+The existing cultural estimate remains an unverified fallback, shown under All (including existing resource and price filters) but not under the Vendor-only, TP-only or Stock-only source filters. It does not qualify personal stock for the Vendor-only filter. A shared portable representative classification drives source labels, source ordering, summary counters, comparable price ordering and TP/vendor totals. Estimates are counted separately, retain the displayed estimate, sort after comparable prices in both directions and never enter purchase totals. Existing canonical vendor alternatives, strict coin-only comparison, TP ties and stock precedence are unchanged. Regression coverage exercises the actual shared projection, summary, ordering and filter helpers. The separately tracked racial vendor investigation remains deferred; no acquisition or seed regeneration.

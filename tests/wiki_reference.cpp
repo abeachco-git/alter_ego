@@ -935,6 +935,47 @@ void ShoppingOfferFixtures(){
     assert(choose({tp,vendor,owned})==std::make_pair(A::PurchaseSource::Stock,true));
     restricted.requirements=A::Decision::Yes;
     assert(choose({tp,restricted})==std::make_pair(A::PurchaseSource::Vendor,true));
+    // Exercise the same representative classification, summary and price
+    // ordering used by the Shopping renderer, not a test-only counter.
+    using ResultSource=A::ShoppingResultSource;
+    const auto resultFor=[](const std::vector<A::PurchaseOffer>& rows,int source=0){
+        const auto match=A::GroupOffers(rows,source,0,{},[](size_t){return true;});
+        assert(!match.indices.empty());
+        return A::ClassifyShoppingResult(rows[match.representative],match.counted);
+    };
+    const auto estimateResult=resultFor({estimate});
+    const auto tpResult=resultFor({estimate,tp});
+    const auto vendorResult=resultFor({estimate,vendor});
+    const auto stockResult=resultFor({estimate,tp,vendor,owned});
+    assert(estimateResult.source==ResultSource::Estimate&&!estimateResult.comparablePrice);
+    assert(tpResult.source==ResultSource::TradingPost&&tpResult.comparablePrice==13000);
+    assert(vendorResult.source==ResultSource::Vendor&&vendorResult.comparablePrice==10000);
+    assert(stockResult.source==ResultSource::Stock&&stockResult.comparablePrice==0);
+    assert(resultFor({estimate,owned}).source==ResultSource::Stock);
+    assert(resultFor({estimate,tied,tp}).source==ResultSource::TradingPost);
+    assert(resultFor({estimate,tp,vendor}).source==ResultSource::Vendor);
+    assert(std::string(A::ShoppingSourceLabel(estimateResult.source))=="Estimate");
+    A::ShoppingSummary summary;
+    for(const auto& result:{estimateResult,tpResult,vendorResult,stockResult})summary.Add(result);
+    assert(summary.estimateCount==1&&summary.tpCount==1&&summary.vendorCount==1&&summary.stockCount==1);
+    assert(summary.tpTotal==13000&&summary.vendorTotal==10000);
+    assert(!A::ClassifyShoppingResult(estimate,true).comparablePrice);
+    auto higherEstimate=estimate;higherEstimate.gold=500000;
+    for(bool ascending:{true,false}){
+        assert(A::CompareShoppingPrice(tpResult,estimateResult,ascending)<0);
+        assert(A::CompareShoppingPrice(estimateResult,vendorResult,ascending)>0);
+        assert(A::CompareShoppingPrice(estimateResult,resultFor({higherEstimate}),ascending)==0);
+    }
+    assert(A::CompareShoppingPrice(vendorResult,tpResult,true)<0);
+    assert(A::CompareShoppingPrice(vendorResult,tpResult,false)>0);
+    assert(A::MatchesOffer(estimate,0,0,{})&&A::MatchesOffer(estimate,0,1,coins));
+    assert(!A::MatchesOffer(estimate,1,0,{})&&!A::MatchesOffer(estimate,2,0,{})&&!A::MatchesOffer(estimate,3,0,{}));
+    assert(A::GroupOffers(std::vector<A::PurchaseOffer>{estimate,owned},2,0,{},[](size_t){return true;}).indices.empty());
+    assert(resultFor({estimate,tp,owned},1).source==ResultSource::Stock);
+    assert(resultFor({estimate,vendor,owned},2).source==ResultSource::Stock);
+    assert(resultFor({estimate,owned},3).source==ResultSource::Stock);
+    assert(resultFor({estimate,tp},1).source==ResultSource::TradingPost);
+    assert(resultFor({estimate,vendor},2).source==ResultSource::Vendor);
     A::PurchaseFilters filters;
     filters.resources={"item:28"};filters.affordability=1;filters.requirements=3;
     assert(A::MatchesOffer(mixed,2,2,filters)&&!A::MatchesOffer(vendor,2,2,filters)&&!A::MatchesOffer(mixed,2,1,filters));

@@ -1069,7 +1069,7 @@ PurchaseOffer PurchaseEvaluation::Evaluate(const MethodEvidence& m,uint32_t item
 void RenderPurchaseDetails(const PurchaseOffer& offer){
     if(offer.historical)return;
     UI::TooltipLine(offer.label.c_str());
-    if(offer.stale&&offer.key!="cultural:estimate")UI::TooltipLine("Retained observation; refresh due");
+    if(offer.stale&&!IsCulturalEstimate(offer))UI::TooltipLine("Retained observation; refresh due");
     if(offer.stockCount>0)ImGui::Text("Verified loose stock: %lld",(long long)offer.stockCount);
     if(!offer.detail.empty())UI::TooltipLine(offer.detail.c_str());
     if(ShowOutputQuantity(offer.outputQuantity))ImGui::TextDisabled("Receive x%lld",static_cast<long long>(*offer.outputQuantity));

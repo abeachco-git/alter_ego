@@ -157,6 +157,7 @@ inline MethodEvidence CulturalArmorEstimate(int64_t copper){
     if(copper>0)m.components.push_back({"coin","Coin",Target{ScopeIdentity::Numeric(EntityType::Currency,1),EntityType::Currency,"Coin"},copper});
     return m;
 }
+inline bool IsCulturalEstimate(const PurchaseOffer& o){return o.key=="cultural:estimate";}
 inline bool CanonicalCoinVendor(const PurchaseOffer& o){
     return o.source==PurchaseSource::Vendor&&!o.vendorPage.empty()&&!o.historical&&
         !o.stale&&!o.availabilityUnknown&&o.goldOnly&&o.gold.has_value();
@@ -176,7 +177,7 @@ inline bool MatchesDecision(int filter,Decision d){
 inline bool MatchesOffer(const PurchaseOffer& o,int source,int maxGold,const PurchaseFilters& f){
     if(o.historical)return false;
     if(source==1&&o.source!=PurchaseSource::TradingPost)return false;
-    if(source==2&&o.source!=PurchaseSource::Vendor)return false;
+    if(source==2&&(o.source!=PurchaseSource::Vendor||IsCulturalEstimate(o)))return false;
     if(source==3&&o.source!=PurchaseSource::Stock)return false;
     if(maxGold>0&&(!o.gold||*o.gold>int64_t(maxGold)*10000))return false;
     if(!MatchesDecision(f.affordability,o.affordable)||!MatchesDecision(f.requirements,o.requirements))return false;
@@ -193,13 +194,14 @@ inline bool MatchesSkinOffer(const PurchaseOffer& o,const std::vector<PurchaseOf
     if(o.source!=PurchaseSource::Stock||(source!=1&&source!=2)||!filters.resources.empty())return false;
     const auto wanted=source==1?PurchaseSource::TradingPost:PurchaseSource::Vendor;
     return MatchesOffer(o,0,maxGold,filters)&&std::any_of(offers.begin(),offers.end(),[&](const auto& route){
-        return route.source==wanted&&!route.historical&&!route.availabilityUnknown;
+        return route.source==wanted&&!route.historical&&!route.availabilityUnknown&&!IsCulturalEstimate(route);
     });
 }
 // Compare current, fully known copper totals for one needed acquisition
 // item (AmountFor charges the whole required bundle). Unknown eligibility
 // is not a proof of an explicit purchase restriction being satisfied.
 inline bool ComparableGold(const PurchaseOffer& o){
+    if(IsCulturalEstimate(o))return false;
     if(o.source==PurchaseSource::Stock)return true;
     return o.goldOnly&&o.gold.has_value()&&!o.stale&&!o.historical&&!o.availabilityUnknown&&
         o.requirements!=Decision::No&&
@@ -220,6 +222,50 @@ inline int FallbackRank(const PurchaseOffer& o){
     if(o.source!=PurchaseSource::Vendor)return 0;
     return o.historical?0:o.availabilityUnknown?2:o.stale?3:4;
 }
+// Presentation classification is independent of the underlying acquisition
+// method. Preserve existing source order; estimates are not vendor results.
+enum class ShoppingResultSource { TradingPost, Vendor, Stock, Estimate };
+inline const char* ShoppingSourceLabel(ShoppingResultSource source){
+    switch(source){
+    case ShoppingResultSource::TradingPost:return "TP";
+    case ShoppingResultSource::Vendor:return "Vendor";
+    case ShoppingResultSource::Stock:return "Stock";
+    case ShoppingResultSource::Estimate:return "Estimate";
+    }
+    return "";
+}
+struct ShoppingResult {
+    ShoppingResultSource source=ShoppingResultSource::TradingPost;
+    std::optional<int64_t> comparablePrice;
+};
+inline ShoppingResult ClassifyShoppingResult(const PurchaseOffer& offer,bool counted){
+    ShoppingResult result;
+    result.source=IsCulturalEstimate(offer)?ShoppingResultSource::Estimate:
+        offer.source==PurchaseSource::Stock?ShoppingResultSource::Stock:
+        offer.source==PurchaseSource::Vendor?ShoppingResultSource::Vendor:ShoppingResultSource::TradingPost;
+    if(counted&&ComparableGold(offer))result.comparablePrice=offer.gold;
+    return result;
+}
+// Noncomparable results always follow priced results, in either direction.
+// Their displayed estimates must never become a numeric sort key.
+inline int CompareShoppingPrice(const ShoppingResult& a,const ShoppingResult& b,bool ascending){
+    if(a.comparablePrice.has_value()!=b.comparablePrice.has_value())return a.comparablePrice?-1:1;
+    if(!a.comparablePrice)return 0;
+    const int cmp=*a.comparablePrice<*b.comparablePrice?-1:*a.comparablePrice>*b.comparablePrice?1:0;
+    return ascending?cmp:-cmp;
+}
+struct ShoppingSummary {
+    int tpCount=0,vendorCount=0,stockCount=0,estimateCount=0;
+    int64_t tpTotal=0,vendorTotal=0;
+    void Add(const ShoppingResult& result){
+        switch(result.source){
+        case ShoppingResultSource::TradingPost:++tpCount;tpTotal+=result.comparablePrice.value_or(0);break;
+        case ShoppingResultSource::Vendor:++vendorCount;vendorTotal+=result.comparablePrice.value_or(0);break;
+        case ShoppingResultSource::Stock:++stockCount;break;
+        case ShoppingResultSource::Estimate:++estimateCount;break;
+        }
+    }
+};
 struct MatchingOffers {
     std::vector<size_t> indices;
     size_t representative=0;

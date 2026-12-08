@@ -776,22 +776,20 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
         std::sort(state.shopList.begin(),state.shopList.end(),[&](const auto& a,const auto& b) {
             int cmp=0;
             if(sortCol==4){
-                // Only comparable gold-only prices have a numeric sort rank.
-                if(a.goldOnly!=b.goldOnly)return a.goldOnly;
-                if(a.goldOnly)cmp=a.price<b.price?-1:a.price>b.price?1:0;
+                const auto priceOrder=A::CompareShoppingPrice(a.result,b.result,ascending);
+                return priceOrder==0?a.skinId<b.skinId:priceOrder<0;
             }
-            else if(sortCol==2) cmp=a.source-b.source;
+            else if(sortCol==2) cmp=static_cast<int>(a.result.source)-static_cast<int>(b.result.source);
             else {
                 cmp=sortCol==0?a.name.compare(b.name):a.subtype.compare(b.subtype);
             }
             return cmp==0?a.skinId<b.skinId:(ascending?cmp<0:cmp>0);
         });
     };
-    static int tpCount=0,vendorCount=0,stockCount=0;
-    static int64_t tpTotal=0,vendorTotal=0;
+    static A::ShoppingSummary summary;
     if(filterDirty) {
         filterDirty=false;
-        state.shopList.clear();tpCount=vendorCount=stockCount=0;tpTotal=vendorTotal=0;
+        state.shopList.clear();summary={};
         const auto tokens=Skinventory::Search::Words(query);
         for(size_t index=0;index<candidates.size();++index) {
             const auto& entry=candidates[index];
@@ -802,19 +800,18 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             });
             if(match.indices.empty())continue;
             const auto& offer=entry.offers[match.representative];
-            const int sourceCode=offer.source==A::PurchaseSource::Stock?2:offer.source==A::PurchaseSource::Vendor?1:0;
-            state.shopList.push_back({skin.id,offer.gold.value_or(0),sourceCode,skin.name,
+            const auto result=A::ClassifyShoppingResult(offer,match.counted);
+            state.shopList.push_back({skin.id,offer.gold.value_or(0),result,skin.name,
                 Skinventory::SkinCategorySubtype(skin.type,skin.subtype),entry.ownedItem,index,match.representative,
-                std::move(match.indices),match.counted,match.counted});
-            if(sourceCode==0){++tpCount;if(match.counted)tpTotal+=offer.gold.value_or(0);}
-            else if(sourceCode==1){++vendorCount;if(match.counted)vendorTotal+=offer.gold.value_or(0);}
-            else ++stockCount;
+                std::move(match.indices)});
+            summary.Add(result);
         }
         sortRows();
     }
 
-    ImGui::Text("Matching locked skins: %d TP, %d Vendor, %d in stock",tpCount,vendorCount,stockCount);
-    if(stockCount)ImGui::TextDisabled("Stock = cached loose acquisition item; confirm eligibility in game.");
+    ImGui::TextWrapped("Matching locked skins: %d TP, %d Vendor, %d in stock, %d estimates",summary.tpCount,summary.vendorCount,summary.stockCount,summary.estimateCount);
+    if(summary.estimateCount)ImGui::TextDisabled("Estimates are not verified vendor offers.");
+    if(summary.stockCount)ImGui::TextDisabled("Stock = cached loose acquisition item; confirm eligibility in game.");
     ImGui::Separator();
 
     float reserveHeight = ImGui::GetFrameHeightWithSpacing() * 2.0f;
@@ -894,7 +891,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                     if(entry.matching.size()>limit)ImGui::TextDisabled("Additional offers: %zu; inspect skin for details",entry.matching.size()-limit);
                     ImGui::EndTooltip();
                 };
-                const std::string sourceText=std::string(offer.key=="cultural:estimate"?"Estimate":entry.source==2?"Stock":entry.source==1?"Vendor":"TP")+
+                const std::string sourceText=std::string(A::ShoppingSourceLabel(entry.result.source))+
                     (entry.matching.size()>1?" +"+std::to_string(entry.matching.size()-1):"");
                 ImGui::TextUnformatted(sourceText.c_str());
                 if(ImGui::IsItemHovered())hoverOffers();
@@ -923,18 +920,18 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
         ImGui::EndTable();
     }
 
-    if (state.shopList.empty() && !Skinventory::Commerce::IsFetching()) ImGui::TextDisabled("No matching purchasable skins in cached results.");
+    if (state.shopList.empty() && !Skinventory::Commerce::IsFetching()) ImGui::TextDisabled("No matching skins in cached results.");
     if (!state.shopList.empty()) {
         ImGui::Separator();
         ImGui::Text("TP total:");
         ImGui::SameLine();
-        RenderCoins(tpTotal);
-        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Totals count current comparable coin-only offers, with stock first and Trading Post winning ties. Stale, restricted-unverified, mixed and partial offers are alternatives; resources are not reserved across skins.");
-        if (vendorTotal > 0) {
+        RenderCoins(summary.tpTotal);
+        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Totals count current comparable coin-only offers, with stock first and Trading Post winning ties. Estimates, stale, restricted-unverified, mixed and partial offers are alternatives; resources are not reserved across skins.");
+        if (summary.vendorTotal > 0) {
             ImGui::SameLine();
             ImGui::Text("  Vendor total:");
             ImGui::SameLine();
-            RenderCoins(vendorTotal);
+            RenderCoins(summary.vendorTotal);
         }
     }
 }

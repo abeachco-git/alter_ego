@@ -15,12 +15,11 @@ struct SkinventoryViewState {
     struct ShopEntry {
         uint32_t skinId;
         int64_t price;  // copper, only meaningful when the selected offer has known gold cost
-        int source; // 0 = TP, 1 = Vendor, 2 = personal stock
+        AlterEgo::Acquisition::ShoppingResult result; // shared row, sort and aggregate classification
         std::string name, subtype;
         uint32_t ownedItem=0;
         size_t candidateIndex=0,representative=0;
         std::vector<size_t> matching;
-        bool goldOnly=false,counted=false;
     };
     int activeTab=0; // Browser, Shopping List
     bool switchToBrowser=false, switchToShopping=false, scrollToSkin=false;
