@@ -21,7 +21,14 @@ inline PublicSeed::InstallResult Initialize(const std::filesystem::path& root,co
                 existing?Connection::JournalMode::Wal:Connection::JournalMode::Delete);
             const auto before=timings?db.Scalar("SELECT total_changes()"):0;
             const auto generation=timings?Cache::WikiRelationshipGeneration():0;
-            Import(db,staged,token,embedded);
+            try{Import(db,staged,token,embedded);}
+            catch(const Database::Error& e){
+                if(timings)timings->failure="SQLite "+std::to_string(e.code)+": "+e.what();
+                throw;
+            }catch(const std::exception& e){
+                if(timings)timings->failure=e.what();
+                throw;
+            }
             if(timings){
                 timings->rowChanges=db.Scalar("SELECT total_changes()")-before;
                 timings->wikiInvalidations=Cache::WikiRelationshipGeneration()-generation;

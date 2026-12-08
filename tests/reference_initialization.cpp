@@ -617,6 +617,9 @@ void MeasureSeedInstall(const std::string& root,const std::string& anetZip,
     unsigned downloads=0;
     const auto wikiInstallMs=measure([&]{
         const auto result=WikiSeed::InitializeWithDownload(root,nullptr,true,[&]{++downloads;},{},&wikiEvidence);
+        if(result!=(wikiStage?S::InstallResult::Installed:S::InstallResult::Existing)||downloads!=0)
+            std::cerr<<"Wiki install result="<<static_cast<int>(result)<<" downloads="<<downloads
+                <<" import_failure="<<wikiEvidence.failure<<std::endl;
         assert(result==(wikiStage?S::InstallResult::Installed:S::InstallResult::Existing)&&downloads==0);
     });
     int64_t relationships=0;

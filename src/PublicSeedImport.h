@@ -24,6 +24,8 @@ struct ImportTimings {
     int64_t rowChanges=0;
     uint64_t inventoryInvalidations=0,acquisitionInvalidations=0,wikiInvalidations=0;
     std::map<std::string,int64_t> datasetChanges;
+    // Opt-in offline benchmark failure evidence. No runtime log or persistence.
+    std::string failure;
     void Record(const std::string& phase,Clock::time_point started){
         milliseconds[phase]=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
     }

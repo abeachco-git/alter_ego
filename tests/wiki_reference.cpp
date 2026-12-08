@@ -608,6 +608,34 @@ void PortableMerge(const std::string& localPath,const std::string& stagePath){
     try{W::MergePortable(local,stage,800);}catch(const std::runtime_error&){rejected=true;}
     assert(rejected&&Cost(One(local,K::Vendor,false,Id(E::Item,86151)),"Coin").amount==180000);
     local.Verify();
+    // Repeat-group proof cache must not survive a relationship mutation.
+    // A retained first group caches a valid global proof; the next adds an
+    // independently mapped contradiction; the final unknown must not inherit it.
+    {
+        AlterEgo::Cache::WikiCacheConnection dest(localPath+".token",DB::Connection::OpenMode::Create);
+        AlterEgo::Cache::WikiCacheConnection input(stagePath+".token",DB::Connection::OpenMode::Create);
+        auto observation=Parse(Fixture(WikiFixtures::VendorFixture),Vendor,100);
+        auto group=[&](const std::string& vendor){
+            auto next=observation;auto& r=next.relationships.front();
+            r.subject.page=vendor;r.sourceKey=vendor+"#vendor1";r.object.associationSource=r.sourceKey;
+            for(auto& fact:r.facts)fact.sourceKey=r.sourceKey;
+            for(auto& cost:r.costs)cost.sourceKey=r.sourceKey;
+            for(auto& location:r.locations)location.sourceKey=r.sourceKey;
+            return next;
+        };
+        auto a=group("A token proof"),b=group("B conflicting proof"),c=group("C unknown proof");
+        assert(W::Merge(dest,a,100).merged==1);
+        assert(W::AssociateCostToken(dest,"Coin",Id(E::Currency,1),110,"fixture:cache-proof")==1);
+        for(const auto* o:{&a,&b,&c})assert(W::Merge(input,*o,100).merged==1);
+        const auto conflict=One(input,K::Vendor,true,Page("B conflicting proof"));
+        assert(W::AssociateCost(input,conflict.rowId,"Coin",Id(E::Item,1),120,"fixture:independent-conflict"));
+        W::MergePortable(dest,input,130);
+        const auto unknown=One(dest,K::Vendor,true,Page("C unknown proof"));
+        auto raw=dest.Prepare("SELECT mapped_id FROM wiki_relationship_cost WHERE relationship=? AND reference='Coin'");
+        raw.Bind(1,unknown.rowId);assert(raw.Step()&&raw.IsNull(0));raw.Reset();
+        assert(dest.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE reference='Coin' AND mapped_id IS NOT NULL")==2);
+        dest.Verify();
+    }
 }
 void LegacyAndBenchmark(const std::string& path){
     using Clock=std::chrono::steady_clock;

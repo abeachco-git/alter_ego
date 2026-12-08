@@ -509,13 +509,15 @@ void RecordWalletAttempt(Database::Connection& db,int64_t observed){
 }
 namespace {
 // Reuse merge statements and the schema probe only for this transaction.
-// No state or evidence cache survives the merge, and token proof queries
-// still observe the destination as each semantic group is reconciled.
+// No state or evidence cache survives the merge. Reuse cost-token proof
+// results only across groups with no intervening relationship write; a
+// write may introduce/remove a conflicting identity or a stronger proof.
 struct MergeSession {
     bool amountSchema;
     Database::Statement pair,age;
     std::unique_ptr<RelationshipWriter> writer;
     std::unique_ptr<RelationshipReader> reader;
+    std::map<std::string,std::optional<TokenAssociation>> tokenProofs;
     explicit MergeSession(Database::Connection& db):amountSchema(HasAmountSchema(db)),
         pair(db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=? AND object_page=? AND source_context=?")),
         age(db.Prepare(AgeUpsert)){}
@@ -533,7 +535,10 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
     std::map<std::tuple<Kind,std::string,std::string,std::string>,std::vector<Relationship>> groups;
     if(!session)session=std::make_unique<MergeSession>(db);
     const bool amountSchema=session->amountSchema;
-    std::map<std::string,std::optional<TokenAssociation>> tokenProofs;
+    // Keep the existing pre-write batch semantics. Between portable groups,
+    // retained rows/age-only updates cannot alter any token association.
+    auto& tokenProofs=session->tokenProofs;
+    if(tokenProofs.size()>2048)tokenProofs.clear();
     for(auto r:o.relationships){
         // Scope-wide explicit token evidence may fill missing mappings;
         // never promote the raw string or re-stamp its price. Imported
@@ -546,6 +551,11 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
         groups[{r.kind,r.subject.page,r.object.page,r.sourceContext}].push_back(std::move(r));
     }
     auto save=[&](const Relationship& r){
+        // The canonical writer may insert, replace or remove cost components.
+        // Invalidate positive, negative and disputed proof results before it
+        // runs, even when a write ultimately rolls back. Age UPSERTs alone
+        // cannot change this evidence. No other cost writer runs in this session.
+        tokenProofs.clear();
         if(!session->writer)session->writer=std::make_unique<RelationshipWriter>(db);
         return session->writer->Save(r);
     };
