@@ -1,6 +1,7 @@
 #pragma once
 #include "SkinBrowserCore.h"
 #include "ShoppingAcquisitionCore.h"
+#include "RefreshStatusCore.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +35,9 @@ struct SkinventoryViewState {
     std::atomic<bool> shopListDirty{true};
     bool shopNeedsPrices=true, shopForcePrices=false;
     std::size_t shopMissingPrices=0, shopStalePrices=0;
+    std::vector<uint32_t> shopPriceItemIds;
+    AlterEgo::RefreshStatus::Aggregate shopPriceActivity;
+    int64_t shopPriceSampleAt=0;
     std::string shopQuery;
     Skinventory::SkinFilters shopFilters;
     int shopSource=0, shopMaxGold=0;

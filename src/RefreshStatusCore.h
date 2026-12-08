@@ -182,7 +182,7 @@ struct Aggregate {
     bool missing=false;
     unsigned confirmed=0,current=0,failed=0,restricted=0,automatic=0,working=0,queued=0;
     int64_t nextEligible=0;
-    int64_t oldest=0,newest=0,retryAt=0;
+    int64_t oldest=0,newest=0,retryAt=0,retryDeadline=0;
     Kind kind=Kind::Ready;
     std::string firstError;
     void Add(const Scope& s,int64_t now){
@@ -209,6 +209,7 @@ struct Aggregate {
         if(s.access!=Access::Allowed)++restricted;
         const auto next=Project(s,now);
         if(next==Kind::Retry&&(!retryAt||s.eligibility.at<retryAt))retryAt=s.eligibility.at;
+        if(s.eligibility.reason==WaitReason::Retry&&s.eligibility.at>now&&(!retryDeadline||s.eligibility.at<retryDeadline))retryDeadline=s.eligibility.at;
         if(Priority(next)>Priority(kind))kind=next;
     }
     // Compose independent scoped inspections without discarding missing
@@ -223,6 +224,7 @@ struct Aggregate {
         if(other.oldest&&(!oldest||other.oldest<oldest))oldest=other.oldest;
         newest=std::max(newest,other.newest);
         if(other.retryAt&&(!retryAt||other.retryAt<retryAt))retryAt=other.retryAt;
+        if(other.retryDeadline&&(!retryDeadline||other.retryDeadline<retryDeadline))retryDeadline=other.retryDeadline;
         if(Priority(other.kind)>Priority(kind))kind=other.kind;
     }
     int64_t Timestamp()const{return count&&!missing?oldest:0;}
@@ -312,11 +314,33 @@ inline std::string ActivityLabel(Kind kind,int64_t now=0,int64_t retryAt=0){
 inline DisplayRow ScopeActivityRow(const std::string& label,const Scope& s,int64_t now){
     const auto kind=Project(s,now);
     auto value=ActivityLabel(kind,now,s.eligibility.at);
+    if(kind==Kind::Due)value="Refresh due";
+    else if(kind==Kind::NoData)value="Not retrieved";
+    else if(kind==Kind::Scheduled)value="Scheduled";
     if(s.failed&&kind!=Kind::Failed&&kind!=Kind::Retry)value+="; prior refresh failed";
     if(s.eligibility.reason==WaitReason::Retry&&s.eligibility.at>now&&kind!=Kind::Retry)
         value+="; retry in "+Duration(s.eligibility.at-now);
     if(s.failed&&!s.error.empty())value+="; "+CompactIssue(s.error);
     return {label,value,s.failed||s.access!=Access::Allowed?Tone::Warning:Tone::Normal};
+}
+// Exact ID owners expose claims and independent failure/cooldown evidence.
+inline Scope IdScope(int64_t success,int64_t now,int64_t interval,bool automatic,bool pending,bool failed,int64_t retrySeconds,const char* failure){
+    auto scope=TimedScope(success,0,now,interval,automatic);
+    scope.phase=pending?Phase::Queued:Phase::Idle;
+    scope.failed=failed||retrySeconds>0;
+    if(scope.failed)scope.error=failure;
+    if(retrySeconds>0)scope.eligibility={WaitReason::Retry,RefreshEngine::AddSeconds(now,retrySeconds),false};
+    return scope;
+}
+inline DisplayRow AggregateActivityRow(const std::string& label,const Aggregate& a,int64_t now){
+    if(!a.count)return {label,"Not applicable"};
+    std::string value;
+    const auto append=[&](const std::string& part){if(!value.empty())value+="; ";value+=part;};
+    if(a.working||a.queued)append(std::to_string(a.working+a.queued)+" pending");
+    if(a.failed)append(std::to_string(a.failed)+" failed");
+    if(a.retryDeadline>now)append("next retry eligible in "+Duration(a.retryDeadline-now));
+    if(value.empty())value=a.automatic?FreshnessLabel(a):"Auto-refresh off";
+    return {label,value,a.failed?Tone::Warning:Tone::Normal};
 }
 inline std::string CoverageDetails(const Aggregate& a,int64_t now){
     if(!a.count)return "No retrieval scopes";

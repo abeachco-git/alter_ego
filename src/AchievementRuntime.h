@@ -29,6 +29,7 @@ struct ProgressState {
     std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> categoryRefreshAt;
     std::chrono::steady_clock::time_point refreshSuccessUntil{};
     std::string refreshError;
+    uint64_t refreshCredentialGeneration=0; // request outcome scope, under mutex
     std::chrono::steady_clock::time_point lastSave;
     std::atomic<uint64_t> generation{0};      // incremented when progress updates, triggers popout cache rebuild
     std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> optimisticTime;
@@ -49,7 +50,7 @@ public:
     std::vector<uint32_t> pinned; // tracker preferences; protected by progress.mutex
     struct Status {
         RefreshStatus::Scope account,names,groups,event;
-        bool groupsAvailable=false,definitionsWorking=false,eventWorking=false;
+        bool groupsAvailable=false,definitionsWorking=false,pinnedDefinitionsPending=false,eventWorking=false;
         std::chrono::steady_clock::time_point successUntil{};
     };
     void Restore();
@@ -65,6 +66,7 @@ public:
     bool GroupsFetched()const{return groupsFetched_.load();}
     AchievementView::AchFrame CaptureFrame();
     Status ReadStatus(const std::string& account,int64_t now,int64_t resetEpoch);
+    RefreshStatus::Aggregate InspectDefinitions(uint32_t category,int64_t now,bool pins=false);
     void FetchAchNameIndex(bool full=false);
     void FetchAchCategoryDefs(AccountProvider getAccount,uint32_t catId,bool automatic=false);
     void SendAchProgressQuery(AccountProvider getAccount,uint32_t selectedCategory,const std::vector<uint32_t>& ids,bool automatic=false,uint32_t categoryId=0,const AchievementNames::CategoryDemand* demand=nullptr);

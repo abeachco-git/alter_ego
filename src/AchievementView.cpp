@@ -11,6 +11,7 @@
 #include "AchievementCatalogCache.h"
 #include "RefreshEngine.h"
 #include "RefreshUI.h"
+#include "AchievementDefinitionOwner.h"
 #include "CompletionTheme.h"
 #include "CatalogPresentation.h"
 #include "ArtworkRequest.h"
@@ -319,9 +320,9 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
 
 }
 static void RenderMissingDefinition(const std::string& name,uint32_t id){
-    const auto status=RefreshEngine::InspectId(Cache::AchievementDefinitionWatermark,id);
+    const auto status=AchievementDefinitions::Inspect({id},std::time(nullptr));
     ImGui::TextColored(ImVec4(0.6f,0.6f,0.6f,1.0f),"%s (%s)",name.c_str(),
-        status.pending?"loading...":status.retrySeconds>0?"definition unavailable":"definition not retrieved");
+        status.queued?"loading...":status.failed?"definition unavailable":"definition not retrieved");
 }
 void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bool showPinButton,VisibleItemDemand& itemDemand) {
     auto defIt = frame.catalog->defs.find(achId);
@@ -1073,9 +1074,12 @@ void RenderPopout(const Context& view,const AchFrame& frame){
             if(ImGui::IsItemHovered()&&view.inspectProgress){
                 const auto now=static_cast<int64_t>(std::time(nullptr));
                 const auto scope=view.inspectProgress(now);
+                const auto definitions=AchievementDefinitions::Inspect(frame.pinned,now);
                 RefreshUI::SummaryTooltip("Achievement progress",{
                     RefreshStatus::ScopeRow("Account progress",scope,now),
-                    RefreshStatus::ScopeActivityRow("Retrieval",scope,now)});
+                    RefreshStatus::ScopeActivityRow("Retrieval",scope,now),
+                    RefreshStatus::GroupRow("Pinned definitions",definitions,now),
+                    RefreshStatus::AggregateActivityRow("Definition retrieval",definitions,now)});
             }
         }
         ImGui::Separator();

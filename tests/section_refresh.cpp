@@ -146,6 +146,16 @@ int case_section_refresh(int, char**) {
         optional.phase=R::Phase::Working;
         assert(R::ScopeActivityRow("Optional",optional,now).value.find("prior refresh failed")!=std::string::npos);
         assert(R::IndependentActivity(required.Status(),true,false)==R::Kind::Working);
+        // Per-ID optional activity does not borrow unrelated owner errors,
+        // and an active claim does not hide the retained failure/cooldown.
+        R::Aggregate scoped;
+        scoped.Add(R::IdScope(now-60,now,900,true,true,true,30,"HTTP 503"),now);
+        scoped.Add(R::IdScope(0,now,900,true,false,false,0,"HTTP 503"),now);
+        assert(scoped.confirmed==1&&scoped.failed==1&&scoped.queued==1&&scoped.retryDeadline==now+30);
+        assert(R::AggregateActivityRow("Scoped",scoped,now).value.find("1 failed")!=std::string::npos);
+        assert(R::AggregateActivityRow("Scoped",scoped,now).value.find("retry eligible")!=std::string::npos);
+        assert(R::FreshnessLabel(required)=="Up to date");
+        R::Aggregate mergedIds;mergedIds.Merge(scoped);assert(mergedIds.retryDeadline==now+30);
         auto receipt=R::NewReceipt();auto unrelated=R::NewReceipt();
         R::Finish(unrelated,true);assert(receipt->load()==R::Completion::Pending);
         R::Finish(receipt,false);assert(receipt->load()==R::Completion::NoUpdate);

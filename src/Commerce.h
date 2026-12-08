@@ -8,6 +8,7 @@
 #include <chrono>
 #include <optional>
 #include "CommercePriceCore.h"
+#include "RefreshStatusCore.h"
 
 namespace Skinventory {
 
@@ -56,7 +57,9 @@ namespace Skinventory {
         static bool IsFetching();
         static std::string GetFetchStatus();
         static std::string GetPriceFetchStatus();
-        static bool LastPriceRefreshFailed();
+        static std::pair<unsigned,unsigned> PriceProgressCounts();
+        static std::vector<uint32_t> MappedPriceIds(const std::vector<uint32_t>& skin_ids);
+        static AlterEgo::RefreshStatus::Aggregate InspectPriceActivity(const std::vector<uint32_t>& item_ids,int64_t now);
 
         // Item map: skin_id -> candidate item IDs and actual TP item names
         // Must be built once from /v2/items

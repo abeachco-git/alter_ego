@@ -229,12 +229,23 @@ inline MetadataRegistry::Clock::time_point IdFailureObservation(const std::strin
     auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
     auto it=r.records.find(LegacyKey{dataset,id});return it==r.records.end()?MetadataRegistry::Clock::time_point{}:it->second.failureObserved;
 }
-inline IdStatus InspectId(const std::string& dataset,uint32_t id){
-    auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
+inline IdStatus ReadIdStatusLocked(const MetadataRegistry& r,const std::string& dataset,uint32_t id,MetadataRegistry::Clock::time_point now){
     auto it=r.records.find(LegacyKey{dataset,id});if(it==r.records.end())return {};
-    const auto remaining=it->second.retry-MetadataRegistry::Clock::now();
+    const auto remaining=it->second.retry-now;
     return {it->second.pending,remaining>MetadataRegistry::Clock::duration::zero()?
         std::chrono::duration_cast<std::chrono::seconds>(remaining).count()+1:0};
+}
+inline IdStatus InspectId(const std::string& dataset,uint32_t id){
+    auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
+    return ReadIdStatusLocked(r,dataset,id,MetadataRegistry::Clock::now());
+}
+// One read-only broker sample for a bounded, exact consumer ID set.
+inline std::vector<IdStatus> InspectIds(const std::string& dataset,const std::vector<uint32_t>& ids){
+    std::vector<IdStatus> result;result.reserve(ids.size());
+    auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
+    const auto now=MetadataRegistry::Clock::now();
+    for(auto id:ids)result.push_back(ReadIdStatusLocked(r,dataset,id,now));
+    return result;
 }
 // Synchronous callers that actually consume metadata immediately can join
 // an existing owner instead of starting a duplicate HTTP request. Ordinary

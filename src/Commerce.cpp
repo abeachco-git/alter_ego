@@ -195,9 +195,23 @@ namespace Skinventory {
         return priceStatus;
     }
 
-    bool Commerce::LastPriceRefreshFailed(){
+    std::pair<unsigned,unsigned> Commerce::PriceProgressCounts(){
         std::lock_guard<std::mutex> lock(s_mutex);
-        return priceProgress.retainedFailure||priceProgress.failed>0||!priceProgress.failedIds.empty();
+        return {priceProgress.done,priceProgress.total};
+    }
+
+    AlterEgo::RefreshStatus::Aggregate Commerce::InspectPriceActivity(const std::vector<uint32_t>& item_ids,int64_t now){
+        namespace R=AlterEgo::RefreshStatus;
+        const auto claims=AlterEgo::RefreshEngine::InspectIds(PriceDataset,item_ids);
+        const bool automatic=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::TradingPrices);
+        R::Aggregate result;
+        std::lock_guard<std::mutex> lock(s_mutex);
+        for(size_t i=0;i<item_ids.size();++i){
+            const auto id=item_ids[i];const auto p=itemPrices.find(id);
+            result.Add(R::IdScope(p==itemPrices.end()?0:p->second.fetched_at_unix,now,PriceTTL,automatic,
+                claims[i].pending,priceProgress.failedIds.count(id)>0,claims[i].retrySeconds,"Price retrieval failed"),now);
+        }
+        return result;
     }
 
     bool Commerce::IsItemMapReady() {
@@ -259,17 +273,22 @@ namespace Skinventory {
             s_skin_to_item,s_item_names,s_vendor_prices,s_price_generation,s_mapping_generation);
     }
 
-    void Commerce::FetchPricesForSkins(const std::vector<uint32_t>& skin_ids,bool manual) {
-        if(!s_item_map_ready)return;
+    std::vector<uint32_t> Commerce::MappedPriceIds(const std::vector<uint32_t>& skin_ids) {
         std::vector<uint32_t> ids;
+        if(!s_item_map_ready)return ids;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             for(auto skin:skin_ids){auto it=s_skin_to_item.find(skin);if(it!=s_skin_to_item.end())ids.insert(ids.end(),it->second.begin(),it->second.end());}
         }
         std::sort(ids.begin(),ids.end());ids.erase(std::unique(ids.begin(),ids.end()),ids.end());
+        return ids;
+    }
+
+    void Commerce::FetchPricesForSkins(const std::vector<uint32_t>& skin_ids,bool manual) {
         // Selection and Shopping are lazy automatic demand, not permission
         // to bypass the saved preference. Explicit Refresh remains manual.
-        RequestPrices(ids,manual);
+        if(!s_item_map_ready)return;
+        RequestPrices(MappedPriceIds(skin_ids),manual);
     }
 
     bool Commerce::LoadPriceCache() {
@@ -283,6 +302,7 @@ namespace Skinventory {
         const bool ok=market.Close();
         std::lock_guard<std::mutex> lock(s_mutex);
         itemPrices.clear();s_skin_to_item.clear();s_item_names.clear();s_vendor_prices.clear();
+        priceProgress={};priceStatus.clear();
         s_item_map_ready=false;++s_price_generation;++s_mapping_generation;
         return ok;
     }

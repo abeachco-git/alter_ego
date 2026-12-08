@@ -4141,7 +4141,7 @@ static void RenderSkinventoryStatusRow() {
     const bool shop=g_SkinView.activeTab==1;
     const bool selected=!shop&&g_SkinView.selectedId&&!OwnedSkins::IsOwned(g_SkinView.selectedId);
     const auto price=selected?Commerce::InspectSkinPrice(g_SkinView.selectedId,false):Skinventory::SkinPriceStatus{};
-    const bool priceBusy=shop?Commerce::IsFetching():price.pending;
+    const bool priceBusy=shop?g_SkinView.shopPriceActivity.queued>0:price.pending;
     const bool priceMissing=shop?g_SkinView.shopMissingPrices>0:price.coverage==SkinQuoteCoverage::Missing;
     const bool priceStale=shop?g_SkinView.shopStalePrices>0:price.coverage==SkinQuoteCoverage::Stale;
     const auto surface=shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins;
@@ -4149,16 +4149,16 @@ static void RenderSkinventoryStatusRow() {
     R::Aggregate required;required.Add(catalog,now);required.Add(ownership,now);
     auto primary=required.Status();
     if(primary==R::Kind::Ready&&std::chrono::steady_clock::now()<successUntil)primary=R::Kind::Complete;
-    const auto kind=R::IndependentActivity(primary,mapBusy||priceBusy||acquisition.busy,acquisition.queued);
+    const auto kind=R::IndependentActivity(primary,mapBusy||acquisition.busy,priceBusy||acquisition.queued);
     const auto label=R::ActivityLabel(kind,now,required.retryAt);
     const auto freshnessProvider=[&]{
         R::DisplayRows rows{R::ScopeRow("Skin catalog",catalog,now),R::ScopeRow("Ownership",ownership,now)};
         if(!catalog.success&&(catalogState==CacheStatus::Ready||catalogState==CacheStatus::Updating))
             rows.push_back({"Catalog coverage","Partial or unverified",R::Tone::Warning});
         rows.push_back({"Item-to-skin mapping",map.available?"Available":"Not available",map.available?R::Tone::Normal:R::Tone::Warning});
-        if(shop)rows.push_back({"Shopping prices",priceMissing||priceStale?
+        if(shop)rows.push_back({"Shopping prices",!map.available?"Mapping unavailable":ownership.success<=0||ownership.success>now?"Ownership not retrieved":!g_SkinView.shopPriceActivity.count?"Not applicable":priceMissing||priceStale?
             std::to_string(g_SkinView.shopMissingPrices)+" missing, "+std::to_string(g_SkinView.shopStalePrices)+" due":"Available",
-            priceMissing||priceStale?R::Tone::Warning:R::Tone::Normal});
+            !map.available||ownership.success<=0||ownership.success>now||priceMissing||priceStale?R::Tone::Warning:R::Tone::Normal});
         else if(selected)rows.push_back({"Selected skin price",!map.available?"Mapping unavailable":priceMissing?"Not retrieved":priceStale?"Refresh due":
             price.coverage==SkinQuoteCoverage::NoMapping?"Not applicable":price.price?R::Age(price.price->fetched_at_unix,now):"Available",
             priceMissing||priceStale?R::Tone::Warning:R::Tone::Normal});
@@ -4171,13 +4171,14 @@ static void RenderSkinventoryStatusRow() {
         rows.push_back(R::ScopeActivityRow("Skin catalog",catalog,now));
         rows.push_back(R::ScopeActivityRow("Ownership",ownership,now));
         if(shop||selected){
-            R::Scope pricing;pricing.automatic=P::Enabled(P::Dataset::TradingPrices);
-            pricing.phase=priceBusy?R::Phase::Working:R::Phase::Idle;
-            pricing.failed=shop?Commerce::LastPriceRefreshFailed():price.failed;
-            if(pricing.failed)pricing.error="Trading Post price retrieval failed; retained quotes unchanged";
-            if(price.retry_at>now)pricing.eligibility={F::WaitReason::Retry,price.retry_at,false};
-            rows.push_back({"Automatic prices",pricing.automatic?"Enabled":"Off"});
-            rows.push_back(R::ScopeActivityRow(shop?"Trading Post owner":"Selected Trading Post price",pricing,now));
+            const bool automatic=P::Enabled(P::Dataset::TradingPrices);
+            rows.push_back({"Automatic prices",automatic?"Enabled":"Off"});
+            if(shop)rows.push_back(R::AggregateActivityRow("Shopping Trading Post",g_SkinView.shopPriceActivity,now));
+            else if(price.mapped){
+                auto pricing=R::IdScope(price.price?price.price->fetched_at_unix:0,now,Commerce::PriceTTL,
+                    automatic,price.pending,price.failed,std::max<int64_t>(0,price.retry_at-now),"Trading Post price retrieval failed");
+                rows.push_back(R::ScopeActivityRow("Selected Trading Post price",pricing,now));
+            }else rows.push_back({"Selected Trading Post price",map.available?"Not applicable":"Mapping unavailable"});
         }
         R::Scope mapping;mapping.automatic=P::Enabled(P::Dataset::PublicCatalog);mapping.phase=mapBusy?R::Phase::Working:R::Phase::Idle;
         mapping.failed=map.failed;mapping.error=map.failed?Commerce::GetItemMapStatus().detail:std::string{};
@@ -4187,7 +4188,7 @@ static void RenderSkinventoryStatusRow() {
         rows.insert(rows.end(),detail.activity.begin(),detail.activity.end());
         return rows;
     };
-    const bool priceAction=map.state==ItemMapState::Ready&&!priceBusy&&(shop||(selected&&price.mapped));
+    const bool priceAction=map.state==ItemMapState::Ready&&!(shop?Commerce::IsFetching():priceBusy)&&(shop||(selected&&price.mapped));
     const bool disabled=!(catalogMissing||mapMissing||canRefresh||priceAction||acquisition.canRefresh);
     if(U::Row("skinventory",required,"Skin catalog and ownership",U::StatusState(kind),{},disabled,nullptr,label.c_str(),false,now,
         nullptr,nullptr,nullptr,false,nullptr,{},U::LazyRows::From(freshnessProvider),U::LazyRows::From(activityProvider))){
@@ -4212,14 +4213,15 @@ static void RenderAchievementsStatusRow() {
     auto primary=required.Status();
     if(primary==R::Kind::Ready&&std::chrono::steady_clock::now()<status.successUntil)primary=R::Kind::Complete;
     const auto kind=R::IndependentActivity(primary,status.names.phase==R::Phase::Working||status.groups.phase==R::Phase::Working||
-        status.definitionsWorking||status.eventWorking,false);
+        status.eventWorking,status.definitionsWorking||status.pinnedDefinitionsPending);
     const auto label=R::ActivityLabel(kind,now,required.retryAt);
     const auto activityProvider=[&]{
         auto rows=R::ActivityRows(required,now,kind==R::Kind::Ready);
         rows.push_back(R::ScopeActivityRow("Account progress",status.account,now));
         rows.push_back(R::ScopeActivityRow("Name index",status.names,now));
         rows.push_back(R::ScopeActivityRow("Group/category catalog",status.groups,now));
-        rows.push_back({"Public definitions",status.definitionsWorking?"Refreshing":"Idle"});
+        rows.push_back(R::AggregateActivityRow("Selected category definitions",g_Achievements.InspectDefinitions(g_AchView.selectedCatId,now),now));
+        rows.push_back(R::AggregateActivityRow("Pinned definitions",g_Achievements.InspectDefinitions(0,now,true),now));
         rows.push_back(R::ScopeActivityRow("Wiki special event",status.event,now));
         return rows;
     };
@@ -4227,6 +4229,8 @@ static void RenderAchievementsStatusRow() {
         R::DisplayRows rows{R::ScopeRow("Achievement progress",status.account,now),R::ScopeRow("Verified name index",status.names,now),
             R::ScopeRow("Achievement categories",status.groups,now),R::ScopeRow("Wiki special event",status.event,now)};
         if(status.groupsAvailable&&!status.groups.success)rows.push_back({"Category coverage","Partial or unverified",R::Tone::Warning});
+        rows.push_back(R::GroupRow("Selected category definitions",g_Achievements.InspectDefinitions(g_AchView.selectedCatId,now),now));
+        rows.push_back(R::GroupRow("Pinned definitions",g_Achievements.InspectDefinitions(0,now,true),now));
         return rows;
     };
     if(U::Row("achievements",required,"achievement progress",U::StatusState(kind),{},false,nullptr,label.c_str(),false,now,

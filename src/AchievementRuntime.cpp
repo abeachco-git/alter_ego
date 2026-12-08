@@ -108,7 +108,7 @@ void ProgressState::PollPersistence(const std::string& account,uint64_t& demandR
             Save(this->cachedAccount);
         if(!account.empty())Load(account);
         else {std::lock_guard<std::recursive_mutex> lock(this->mutex);this->progress.clear();this->verifiedProgress.reset();this->optimisticTime.clear();this->cachedAccount.clear();this->cacheSavedAt=0;this->loadedSnapshotAt=0;this->dirty=false;++this->generation;}
-        {std::lock_guard<std::recursive_mutex> lock(this->mutex);this->switchingAccount=false;this->refreshError.clear();this->refreshSuccessUntil={};}
+        {std::lock_guard<std::recursive_mutex> lock(this->mutex);this->switchingAccount=false;this->refreshError.clear();this->refreshSuccessUntil={};this->refreshCredentialGeneration=0;}
 
         // Responses/retries issued for the old account must not update the new
         // cache. Fresh queries can be scheduled for the selected account.
@@ -803,6 +803,9 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
         if(account!=progress.cachedAccount||progress.fetching)return;
         if(demand&&!demand->Matches(account,credential.generation,demandRevision_,groupsGeneration_,selectedCategory))return;
         if(automatic&&!AlterEgo::NativeProgress::AchievementDue(account,progress.cacheSavedAt,AchievementRefreshInterval()))return;
+        if(progress.refreshCredentialGeneration!=credential.generation){
+            progress.refreshCredentialGeneration=credential.generation;progress.refreshError.clear();progress.refreshSuccessUntil={};
+        }
         generation=++progress.requestGeneration;progress.fetching=true;progress.queryStartMs=MonotonicMs();
         if(categoryId)progress.categoryRefreshAt[categoryId]=std::chrono::steady_clock::now();
     }
@@ -847,12 +850,14 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
         for(auto id:ids)zero(id);
         for(const auto& [catId,cat]:categories_){(void)catId;for(auto id:cat.achievements)zero(id);}
         for(auto id:pinned)zero(id);
+        const bool newlyVerified=result.snapshot->observedUs>0&&(!progress.verifiedProgress||
+            result.snapshot->observedUs>progress.verifiedProgress->observedUs);
         progress.verifiedProgress=result.snapshot;
         progress.progress=std::move(next);progress.needsInitialFullLoad=false;progress.manualInitialScan=false;
         progress.cacheSavedAt=result.snapshot->fetchedAt;progress.loadedSnapshotAt=result.snapshot->fetchedAt;
         progress.lastQuery=std::chrono::steady_clock::now();
-        progress.refreshSuccessUntil=progress.lastQuery+std::chrono::seconds(4);
-        progress.refreshError.clear();++progress.generation;progress.dirty=true;
+        if(newlyVerified){progress.refreshSuccessUntil=progress.lastQuery+std::chrono::seconds(4);progress.refreshError.clear();}
+        ++progress.generation;progress.dirty=true;
         return true;
         });
         if(!accepted){std::lock_guard<std::recursive_mutex> lock(progress.mutex);if(generation==progress.requestGeneration&&progress.cachedAccount==account){progress.fetching=false;progress.queryStartMs=0;}}
@@ -1152,6 +1157,12 @@ void Coordinator::PollTimeout(){
     }
 }
 
+RefreshStatus::Aggregate Coordinator::InspectDefinitions(uint32_t category,int64_t now,bool pins){
+    std::vector<uint32_t> ids;
+    {std::lock_guard<std::recursive_mutex> lock(progress.mutex);if(pins)ids=pinned;else if(auto it=categories_.find(category);it!=categories_.end())ids=it->second.achievements;}
+    return AchievementDefinitions::Inspect(std::move(ids),now);
+}
+
 Coordinator::Status Coordinator::ReadStatus(const std::string& account,int64_t now,int64_t resetEpoch){
     namespace R=AlterEgo::RefreshStatus;
     namespace F=AlterEgo::RefreshEngine;
@@ -1160,6 +1171,7 @@ Coordinator::Status Coordinator::ReadStatus(const std::string& account,int64_t n
     const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
     const bool ready=AlterEgo::NativeAccounts::Ready();
     int64_t interval=0;
+    std::vector<uint32_t> activePins;
     {
         std::lock_guard<std::recursive_mutex> lock(progress.mutex);
         interval=pinned.empty()?F::BrowseSeconds:F::ObjectiveSeconds();
@@ -1167,7 +1179,7 @@ Coordinator::Status Coordinator::ReadStatus(const std::string& account,int64_t n
         status.account=R::TimedScope(current?progress.cacheSavedAt.load():0,0,now,interval,P::Enabled(P::Dataset::Achievements));
         status.account.access=!ready||account.empty()?R::Access::NoAPI:credential.id!=account?R::Access::Unverified:
             !credential.permissions.count("progression")?R::Access::Denied:R::Access::Allowed;
-        if(current){
+        if(current&&progress.refreshCredentialGeneration==credential.generation){
             status.account.phase=progress.fetching?R::Phase::Working:R::Phase::Idle;
             status.account.error=progress.refreshError;status.account.failed=!status.account.error.empty();
             status.successUntil=progress.refreshSuccessUntil;
@@ -1186,6 +1198,7 @@ Coordinator::Status Coordinator::ReadStatus(const std::string& account,int64_t n
         if(groupsFailed_)status.groups.error="Achievement group/category refresh incomplete";
         status.groupsAvailable=groupsFetched_;
         status.definitionsWorking=categoryFetching_;
+        if(hadPopoutDemand_)activePins=pinned;
         status.eventWorking=activeEventFetching_;
         status.event=R::TimedScope(activeEventSuccess_,activeEventAttempt_,now,WikiFreshness::SpecialInterval,publicAutomatic);
         status.event.phase=status.eventWorking?R::Phase::Working:R::Phase::Idle;
@@ -1193,6 +1206,7 @@ Coordinator::Status Coordinator::ReadStatus(const std::string& account,int64_t n
         if(activeEventFailed_)status.event.error="Wiki special-event refresh failed";
         status.event.eligibility=F::TimedEligibility(activeEventSuccess_,activeEventAttempt_,now,WikiFreshness::SpecialInterval,false,0,0,WikiFreshness::SpecialRetry);
     }
+    status.pinnedDefinitionsPending=AchievementDefinitions::Pending(activePins);
     // This owner uses a nonblocking inspection; contention is not failure.
     if(status.account.access==R::Access::Allowed){
         const auto eligibility=NativeProgress::InspectAchievementEligibility(account,status.account.success,interval,0,now);

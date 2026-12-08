@@ -1670,16 +1670,23 @@ int case_database_core(int, char**) {
             N::RetrievalEvidence failure;
             assert(acquire(H{503,{},true,HD::Attempted},failure).empty()&&failure.failed);
             const auto prior=R::IdRetryDeadline(Cache::AchievementDefinitionWatermark,101);
+            const auto observedNow=std::time(nullptr);
+            const auto failedScope=AD::Inspect({101,999,101},observedNow);
+            assert(failedScope.count==2&&failedScope.failed==1&&failedScope.confirmed==0&&failedScope.retryDeadline>observedNow);
+            assert(AD::Inspect({999},observedNow).failed==0);
             std::string error="prior";int64_t retryAt=100;
             for(const auto& neutral:{H{},H{0,{},false,HD::Deferred},H{0,{},false,HD::Cancelled},H{0,{},true,HD::Cancelled}}){
                 N::RetrievalEvidence evidence;assert(acquire(neutral,evidence).empty()&&!evidence.failed);
                 assert(R::IdRetryDeadline(Cache::AchievementDefinitionWatermark,101)==prior);
+                assert(AD::Inspect(ids,std::time(nullptr)).failed==1);
                 N::ApplyNameIndexOutcome(error,retryAt,"",true,200);assert(error=="prior"&&retryAt==100);
             }
             auto recovered=raw;recovered["id"]=101;
             N::RetrievalEvidence recovery;
             assert(acquire(H{200,J::array({recovered}).dump(),true,HD::Attempted},recovery).size()==1&&!recovery.failed&&published==1);
             assert(R::InspectId(Cache::AchievementDefinitionWatermark,101).retrySeconds==0);
+            const auto recoveredScope=AD::Inspect(ids,std::time(nullptr));
+            assert(recoveredScope.failed==0&&recoveredScope.current==1&&recoveredScope.retryDeadline==0);
             N::ApplyNameIndexOutcome(error,retryAt,"",false,200);assert(error.empty()&&retryAt==0);
             const auto count=sends;
             assert(AD::AcquirePlanned(ids,AD::MakePlan(ids,false,false),false,[&](const std::string&){++sends;return H{};}).size()==1&&sends==count);
@@ -1688,6 +1695,8 @@ int case_database_core(int, char**) {
             N::RetrievalEvidence incomplete;
             assert(AD::AcquirePlanned(mixed,AD::MakePlan(mixed,true,false),true,[&](const std::string&){return H{206,J::array({other}).dump(),true,HD::Attempted};},&incomplete).empty()&&incomplete.failed&&published==2);
             assert(R::InspectId(Cache::AchievementDefinitionWatermark,102).retrySeconds==0&&R::InspectId(Cache::AchievementDefinitionWatermark,103).retrySeconds>0);
+            const auto mixedScope=AD::Inspect(mixed,std::time(nullptr));
+            assert(mixedScope.confirmed==1&&mixedScope.failed==1&&mixedScope.missing);
             AD::Configure(ownerRoot,{},{});
             R::ResetMetadata();B::Workers().RequestStop();B::Workers().JoinAll();
         }
@@ -2119,14 +2128,16 @@ int case_database_core(int, char**) {
             auto invalid=p;invalid.buy_price=-1;M::Prices invalidRows{{11,invalid}};
             const HttpResponse reply{200,{},true,D::Attempted};
             auto failure=ApplyPriceBatch({11},{11},reply,invalidRows,store.Write(invalidRows),projection,progress);
-             assert(progress.failedIds.count(11)==1&&progress.failedIds.count(12)==0);
+            assert(progress.failedIds.count(11)==1&&progress.failedIds.count(12)==0);
             failure.Release(*failed,reply);failed.reset();progress.Finish(false,true);
             const auto prior=R::IdRetryDeadline(dataset,11);
+            const auto exact=R::InspectIds(dataset,{12,11,999});
+            assert(!exact[0].pending&&!exact[0].retrySeconds&&exact[1].retrySeconds>0&&!exact[2].retrySeconds);
             assert(progress.retainedFailure&&projection.at(11).buy_price==p.buy_price&&R::InspectId(dataset,11).retrySeconds>0);
             auto deferred=R::ClaimIds(dataset,{11,12},true);progress.Begin(2,true);
             const HttpResponse paused{0,{},true,D::Cancelled};
             auto neutral=ApplyPriceBatch({11,12},{11},paused,{},true,projection,progress);
-             assert(progress.failedIds.count(11)==1);
+            assert(progress.failedIds.count(11)==1);
             neutral.Release(*deferred,paused);deferred.reset();progress.Finish(false,true);
             assert(progress.retainedFailure&&neutral.cacheSatisfied==std::vector<uint32_t>{12}&&R::IdRetryDeadline(dataset,11)==prior);
             auto skipped=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
@@ -2136,7 +2147,7 @@ int case_database_core(int, char**) {
             auto recovered=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
             M::Prices recoveredRows{{11,p}};
             auto success=ApplyPriceBatch({11},{11},reply,recoveredRows,store.Write(recoveredRows),projection,progress);
-             assert(progress.failedIds.empty());
+            assert(progress.failedIds.empty());
             success.Release(*recovered,reply);recovered.reset();progress.Finish(false,true);
             assert(!progress.retainedFailure&&R::InspectId(dataset,11).retrySeconds==0);
             R::ResetMetadata();

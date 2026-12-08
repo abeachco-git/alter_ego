@@ -676,11 +676,13 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
     const auto references=AlterEgo::Acquisition::ShoppingOffers(visit);
     if(lastVisit!=visit){lastVisit=visit;state.shopListDirty=true;state.shopNeedsPrices=true;}
     if (!Skinventory::OwnedSkins::HasDataForAccount(runtime.account())) {
+        state.shopPriceActivity={};state.shopPriceSampleAt=0;
         ImGui::TextWrapped("No ownership data. Link an API key and refresh.");
         return;
     }
 
     if (!Skinventory::Commerce::IsItemMapReady()) {
+        state.shopPriceActivity={};state.shopPriceSampleAt=0;
         const auto map=Skinventory::Commerce::GetItemMapStatus();
         ImGui::TextColored(AlterEgo::UI::WarningText,"%s",map.detail.c_str());
         if(map.state==Skinventory::ItemMapState::Building)ImGui::TextWrapped("Building the skin-to-item map from the GW2 API. Verified mappings are cached for future sessions.");
@@ -734,43 +736,12 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
         A::ManualRefresh(A::Surface::Shopping);
     }
 
-    // Thin progress bar when fetching (replaces verbose status text)
-    if (Skinventory::Commerce::IsFetching()) {
-        std::string fetchMsg = Skinventory::Commerce::GetPriceFetchStatus();
-        int curN = 0, totN = 0;
-        // Parse "...N/M" out of the status message
-        for (size_t i = 0; i < fetchMsg.size(); i++) {
-            if (isdigit((unsigned char)fetchMsg[i])) {
-                int a = 0, b = 0; int consumed = 0;
-                if (sscanf(fetchMsg.c_str() + i, "%d/%d%n", &a, &b, &consumed) == 2 && b > 0) {
-                    curN = a; totN = b;
-                    break;
-                }
-                while (i < fetchMsg.size() && isdigit((unsigned char)fetchMsg[i])) i++;
-            }
-        }
-        float frac = (totN > 0) ? std::min(1.0f, (float)curN / (float)totN) : 0.0f;
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.95f, 0.76f, 0.30f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.10f, 0.10f, 0.13f, 1.0f));
-        ImGui::ProgressBar(frac, ImVec2(-1, 3.0f), "");
-        ImGui::PopStyleColor(2);
-        const auto progressLabel=totN>0?"Fetching prices: "+std::to_string(curN)+"/"+std::to_string(totN):std::string("Fetching prices");
-        ImGui::TextColored(AlterEgo::UI::WarningText,"%s",progressLabel.c_str());
-    }
-
-    ImGui::Separator();
-
     static bool s_wasFetching = false;
     bool isFetching = Skinventory::Commerce::IsFetching();
     if (s_wasFetching && !isFetching) {
         state.shopListDirty = true;
     }
     s_wasFetching = isFetching;
-    if(!isFetching) {
-        const auto status=Skinventory::Commerce::GetPriceFetchStatus();
-        if(status.find("Some prices could not be retrieved")==0)
-            ImGui::TextColored(AlterEgo::UI::WarningText,"Some prices unavailable");
-    }
 
     // Build the unfiltered acquisition list only on data changes. Local
     // filters never request prices or restart the ownership/refresh lifecycle.
@@ -844,7 +815,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             const auto id=row.id;
             if(data.owned.count(id)||!Skinventory::EligibleSkin(row))continue;
             const auto* skin=&row;
-            if(s_needsFetch) priceIds.push_back(id);
+            priceIds.push_back(id);
             const auto p=Skinventory::Commerce::GetPrice(id);
             const auto coverage=Skinventory::ClassifySkinQuote(p,now,Skinventory::Commerce::PriceTTL);
             if(p)expiry(p->fetched_at_unix,Skinventory::Commerce::PriceTTL);
@@ -884,12 +855,35 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                 candidates.push_back(std::move(entry));
             }
         }
+        state.shopPriceItemIds=Skinventory::Commerce::MappedPriceIds(priceIds);
+        state.shopPriceSampleAt=0; // exact unfiltered scope changed
         if(!isFetching&&s_needsFetch&&(automaticPrices||s_forcePriceFetch)) {
             s_needsFetch=false;
             Skinventory::Commerce::FetchPricesForSkins(priceIds,s_forcePriceFetch);s_forcePriceFetch=false;
         }
         filterDirty=true;
     }
+    if(state.shopPriceSampleAt!=clockNow){
+        state.shopPriceActivity=Skinventory::Commerce::InspectPriceActivity(state.shopPriceItemIds,clockNow);
+        state.shopPriceSampleAt=clockNow;
+    }
+    // Shared worker progress is not scoped coverage; show only when this
+    // Shopping scope has pending IDs and label the shared worker explicitly.
+    if (state.shopPriceActivity.queued&&Skinventory::Commerce::IsFetching()) {
+        const auto [curN,totN]=Skinventory::Commerce::PriceProgressCounts();
+        float frac = (totN > 0) ? std::min(1.0f, (float)curN / (float)totN) : 0.0f;
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.95f, 0.76f, 0.30f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.10f, 0.10f, 0.13f, 1.0f));
+        ImGui::ProgressBar(frac, ImVec2(-1, 3.0f), "");
+        ImGui::PopStyleColor(2);
+        const auto progressLabel=totN>0?"Shared price requests: "+std::to_string(curN)+"/"+std::to_string(totN):std::string("Fetching prices");
+        ImGui::TextColored(AlterEgo::UI::WarningText,"%s",progressLabel.c_str());
+    }
+
+    ImGui::Separator();
+
+    if(!state.shopPriceActivity.queued&&state.shopPriceActivity.failed)
+        ImGui::TextColored(AlterEgo::UI::WarningText,"Some prices could not be retrieved");
     static int sortCol=4;
     static bool ascending=true;
     auto sortRows=[&]() {
