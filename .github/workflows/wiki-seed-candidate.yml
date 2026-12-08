@@ -43,37 +43,68 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[wiki-') || contains(github.event.head_commit.message, '[seed-verify]') }}
+      AE_BEFORE: ${{ github.event.before }}
+      AE_HEAD: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Preflight unambiguous documentation-only changes
+        id: preflight
+        run: |
+          args=()
+          if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
+          if ! python3 tools/classify_seed_dependencies.py --seed-source wiki --preflight --base "$AE_BEFORE" --head "$AE_HEAD" "${args[@]}"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install Wiki graph transport headers
+        if: steps.preflight.outputs.required != 'false'
         run: |
           sudo apt-get -o Acquire::Languages=none update
           sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
-      - name: Verify actual offline and HTTP compiler/configure closures
+      - name: Classify actual Wiki generator and startup regression dependency impact
+        id: impact
+        if: steps.preflight.outputs.required != 'false'
+        run: |
+          args=()
+          if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
+          graph_jobs=1
+          if [ "$(nproc)" -ge 2 ]; then graph_jobs=2; fi
+          if ! python3 tools/classify_seed_dependencies.py --seed-source wiki --jobs "$graph_jobs" --verify-required-seed-graph --base "$AE_BEFORE" --head "$AE_HEAD" "${args[@]}"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify actual offline and HTTP compiler/configure closures (conservative fallback)
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false' && steps.impact.outputs.closure_verified != 'true'
         run: python3 tools/classify_seed_dependencies.py --seed-source wiki --verify-seed-graph
       - name: Configure and test the offline generator
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: |
           cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/wiki-offline -j 2
           ctest --test-dir build/wiki-offline --output-on-failure
       - name: Exercise HTTP-enabled host recovery without source requests
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: |
           cmake -S tests -B build/wiki-http-test -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/wiki-http-test -j 2
           ctest --test-dir build/wiki-http-test --output-on-failure
           AE_WIKI_HTTP_TEST_TOOL=build/wiki-http-test/ae_wiki_seed python3 tools/test_wiki_production_cycle.py
       - name: Check incremental checkpoint snapshot and restore code
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: |
           node --check tools/wiki_checkpoint_action/index.cjs
           python3 -m py_compile tools/wiki_checkpoint_restore.py
       - name: Qualify the scheduled lifecycle, publication and checkpoint recovery offline
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: |
           python3 tools/test_wiki_seed_schedule.py build/wiki-offline/ae_wiki_seed
           python3 tools/test_wiki_production_cycle.py
           python3 tools/test_seed_publication.py
       - name: Package and independently verify the replay candidate
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: |
           build/wiki-offline/ae_wiki_seed_regression build/wiki-fixture
           python3 tools/seed_archive.py pack build/wiki-fixture/public_wiki.db build/wiki-fixture/wiki-reference.zip --database-name public_wiki.db
@@ -83,11 +114,13 @@ jobs:
           build/wiki-offline/ae_wiki_seed --verify build/wiki-reopen/public_wiki.db build/wiki-fixture/manifest.json
           build/wiki-offline/ae_wiki_seed --measure-import build/wiki-reopen/public_wiki.db build/wiki-imported.db
       - name: Verify offline fallback equivalence with a relationship-only seed
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: |
           python3 tools/wiki_resources.py --generate build/wiki-fallback
           python3 tools/wiki_resources.py --qualified-seed build/wiki-reopen/public_wiki.db build/wiki-fixture/manifest.json build/wiki-offline/ae_wiki_seed --generate build/wiki-projected
           diff -r build/wiki-fallback build/wiki-projected
       - uses: actions/upload-artifact@v7.0.2
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         with:
           name: Wiki-Reference-replay-${{ github.run_number }}-${{ github.run_attempt }}
           path: |

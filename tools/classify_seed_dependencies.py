@@ -282,14 +282,20 @@ def configure_cmake(root, source, build, options):
     return deps
 
 
-def seed_graph(root, scratch, *, source='anet'):
+def seed_graph(root, scratch, *, source='anet', include_startup=False):
     deps = set()
-    for mode in ('OFF', 'ON'):
-        build = scratch / mode
+    modes = [('OFF', False), ('ON', False)]
+    if source == 'wiki' and include_startup:
+        # Admission covers the actual startup regression configuration too.
+        # Keep it out of the strict standalone generator isolation check.
+        modes.append(('OFF', True))
+    for mode, startup in modes:
+        build = scratch / ('startup' if startup else mode)
         mode_deps = configure_cmake(root, root / 'tests', build,
                                     ['-DCMAKE_BUILD_TYPE=Release',
                                      '-DAE_SEED_ONLY=ON', '-DAE_SEED_LIVE_HTTP=' + mode,
-                                     '-DAE_SEED_SOURCE=' + source])
+                                     '-DAE_SEED_SOURCE=' + source,
+                                     '-DAE_WIKI_STARTUP_REGRESSION=' + ('ON' if startup else 'OFF')])
         entries = json.loads((build / 'compile_commands.json').read_text())
         if not isinstance(entries, list) or not entries:
             raise ValueError('missing compiler dependency baseline')
@@ -350,7 +356,7 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
     if jobs not in (1, 2):
         raise ValueError('dependency graph jobs must be 1 or 2')
     if graph is None:
-        graph = partial(seed_graph, source=seed_source) if consumer == 'seed' else runtime_graph
+        graph = partial(seed_graph, source=seed_source, include_startup=(seed_source == 'wiki')) if consumer == 'seed' else runtime_graph
     if force:
         return True, 'explicit verification'
     try:
@@ -413,6 +419,14 @@ def verify_seed_closure(deps, source='anet'):
 
 def classify_and_verify_seed(root, base, head, *, force=False, jobs=1, graph=None, seed_source='anet'):
     """Reuse only a complete HEAD graph from this invocation, never a cached result."""
+    if graph is None and seed_source == 'wiki':
+        # Admission includes the startup harness, whose runtime adapter must
+        # not be mistaken for a standalone generator dependency.
+        required, reason = classify(root, base, head, force=force, jobs=jobs, seed_source=seed_source)
+        if required:
+            with tempfile.TemporaryDirectory(prefix='ae-seed-graph-') as tmp:
+                verify_seed_closure(seed_graph(root, Path(tmp), source=seed_source), seed_source)
+        return required, reason
     observed = None
     if graph is None:
         graph = partial(seed_graph, source=seed_source)

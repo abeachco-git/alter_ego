@@ -138,6 +138,10 @@ target_link_libraries(wiki_seed_fixture PRIVATE wiki_seed)
 if(AE_SEED_LIVE_HTTP)
   target_compile_definitions(wiki_seed PRIVATE WIKI_HTTP)
 endif()
+option(AE_WIKI_STARTUP_REGRESSION "" OFF)
+if(AE_WIKI_STARTUP_REGRESSION)
+  target_compile_definitions(wiki_seed_fixture PRIVATE WIKI_STARTUP)
+endif()
 ''')
         self.write('tools/wiki_seed_cli.cpp', '''#include "../src/shared.h"
 #ifdef WIKI_HTTP
@@ -146,7 +150,12 @@ endif()
 int wiki_fixture(){return 0;}
 ''')
         self.write('tools/wiki_seed_http.h', '#pragma once\n')
-        self.write('tests/wiki_seed_regression.cpp', 'int main(){return 0;}\n')
+        self.write('tests/wiki_seed_regression.cpp', '''#ifdef WIKI_STARTUP
+#include "wiki_startup_fixture.h"
+#endif
+int main(){return 0;}
+''')
+        self.write('tests/wiki_startup_fixture.h', '#pragma once\n')
         self.write('tools/seed_difference_report.h', '#pragma once\n')
         self.write('tools/anet_seed_difference.h', '#include "seed_difference_report.h"\n')
         self.append('tools/public_seed_cli.cpp', '#include "anet_seed_difference.h"\n')
@@ -162,6 +171,7 @@ int wiki_fixture(){return 0;}
                                ('tools/public_seed_cli.cpp', (True, False, False)),
                                ('tools/wiki_seed_cli.cpp', (False, True, False)),
                                ('tools/wiki_seed_http.h', (False, True, False)),
+                               ('tests/wiki_startup_fixture.h', (False, True, True)),
                                ('tools/anet_seed_difference.h', (True, False, False)),
                                ('tools/seed_difference_report.h', (True, True, False)),
                                ('tests/public_seed_regression.h', (True, False, False)),
@@ -182,6 +192,11 @@ int wiki_fixture(){return 0;}
                     self.assertNotIn('evidence unavailable', reason)
                 required, reason = classify(self.root, base, head, consumer='runtime', graph=self.runtime_fixture_graph)
                 self.assertEqual(expected[2], required, reason)
+                if path == 'tests/wiki_startup_fixture.h':
+                    required, reason = classify_and_verify_seed(self.root, base, head, seed_source='wiki', jobs=2)
+                    self.assertTrue(required, reason)
+                    with tempfile.TemporaryDirectory() as tmp:
+                        self.assertNotIn(path, seed_graph(self.root, Path(tmp), source='wiki'))
 
     def test_core_archive_dependency(self):
         self.append('src/core_only.h')
