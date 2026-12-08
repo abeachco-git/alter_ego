@@ -38,6 +38,7 @@ struct SkinventoryViewState {
     std::vector<uint32_t> shopPriceItemIds;
     AlterEgo::RefreshStatus::Aggregate shopPriceActivity;
     int64_t shopPriceSampleAt=0;
+    AlterEgo::Acquisition::ResourceCoverage shopResourceCoverage;
     std::string shopQuery;
     Skinventory::SkinFilters shopFilters;
     int shopSource=0, shopMaxGold=0;

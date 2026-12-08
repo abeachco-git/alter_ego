@@ -788,6 +788,8 @@ void AcquisitionGraphFixtures(){
     assert(partial.available==2&&!partial.shortage&&verified.shortage==3);
     assert(!unknown.available&&!unknown.shortage);
     assert(A::CompareStock(0,5,true).available==0&&A::CompareStock(0,5,true).shortage==5);
+    A::ResourceCoverage balances;balances.Add(partial);balances.Add(verified);balances.Add(unknown);balances.Add(A::CompareStock(0,5,true));
+    assert(balances.complete==2&&balances.partial==1&&balances.unknown==1);
     assert(A::ResourceBalanceText(A::CompareStock(850,600,true),600)=="(Have 850)");
     assert(A::ResourceBalanceText(A::CompareStock(450,600,true),600)=="(Have 450; 150 short)");
     assert(A::ResourceBalanceText(A::CompareStock(0,600,true),600)=="(Have 0; 600 short)");

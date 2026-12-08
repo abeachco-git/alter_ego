@@ -4040,15 +4040,10 @@ static void RenderCharactersStatusRow() {
         inspection.kind=!ready?R::Kind::NoAPI:inspection.busy?R::Kind::Working:
             fetch==AlterEgo::FetchStatus::Error?R::Kind::Failed:R::Kind::NoData;
     }
-    auto label=R::ActivityLabel(inspection.kind,now,inspection.aggregate.retryAt);
-    if(g_RosterNotice.fetching){
-        label="Refreshing character list";inspection.kind=R::Kind::Working;
-    }else if(!g_RosterNotice.notice.empty()){
-        if(!inspection.busy&&g_RosterNotice.finished>0&&now>=g_RosterNotice.finished&&now-g_RosterNotice.finished<5){
-            label=g_RosterNotice.failed?"Character list failed":"Character list updated";
-            inspection.kind=g_RosterNotice.failed?R::Kind::Failed:R::Kind::Complete;
-        }
-    }
+    const auto rosterScope=selected?selected->account_name:g_SelectedAccountFilter;
+    const auto rosterPresentation=R::ProjectRosterNotice(inspection.kind,g_RosterNotice,rosterScope,now,true);
+    inspection.kind=rosterPresentation.kind;
+    const auto label=rosterPresentation.label?std::string(rosterPresentation.label):R::ActivityLabel(inspection.kind,now,inspection.aggregate.retryAt);
     const bool blocked=!ready||inspection.busy||g_RosterNotice.fetching;
     const auto address=selected?CharacterAddressFor(*selected):std::nullopt;
     const char* disabledReason=!ready?"Link or verify an API account in Nexus options.":
@@ -4056,13 +4051,15 @@ static void RenderCharactersStatusRow() {
         inspection.busy?"A character or roster request is already in progress.":
         !address?"Select a verified character. Use ... to select characters or right-click to refresh the list.":nullptr;
     const auto detailProvider=[&]() -> std::string {
-        return g_RosterNotice.failed?g_RosterNotice.notice:std::string{};
+        return rosterPresentation.label&&inspection.kind==R::Kind::Failed?g_RosterNotice.notice:std::string{};
     };
     const auto freshnessProvider=[&]{return selected?DescribeCharacterRefresh(*selected,S::All,now,false,true).freshness:R::DisplayRows{};};
+    const auto activityProvider=[&]{auto rows=R::ActivityRows(inspection.aggregate,now,inspection.kind==R::Kind::Ready);
+        R::AppendRosterActivity(rows,g_RosterNotice,rosterScope,now);return rows;};
     bool more=false;
     if(AlterEgo::RefreshUI::Row("characters",inspection.aggregate,"selected character",
         AlterEgo::RefreshUI::StatusState(inspection.kind),{},blocked||!address,&more,label.c_str(),true,now,disabledReason,&g_RefreshPopupAnchor,
-        RenderCharacterRosterContext,!blocked,"Refresh the selected character's visible data.",AlterEgo::RefreshUI::LazyDetail::From(detailProvider),AlterEgo::RefreshUI::LazyRows::From(freshnessProvider))){
+        RenderCharacterRosterContext,!blocked,"Refresh the selected character's visible data.",AlterEgo::RefreshUI::LazyDetail::From(detailProvider),AlterEgo::RefreshUI::LazyRows::From(freshnessProvider),AlterEgo::RefreshUI::LazyRows::From(activityProvider))){
         if(address){AlterEgo::GW2API::RequestCharacterRefreshAddresses({*address},demand);g_DetailsFetched=false;}
     }
     if(more&&!blocked&&!g_RosterNotice.fetching){
@@ -4162,6 +4159,10 @@ static void RenderSkinventoryStatusRow() {
         else if(selected)rows.push_back({"Selected skin price",!map.available?"Mapping unavailable":priceMissing?"Not retrieved":priceStale?"Refresh due":
             price.coverage==SkinQuoteCoverage::NoMapping?"Not applicable":price.price?R::Age(price.price->fetched_at_unix,now):"Available",
             priceMissing||priceStale?R::Tone::Warning:R::Tone::Normal});
+        if(shop){const auto& resources=g_SkinView.shopResourceCoverage;
+            rows.push_back({"Mapped resource balances",resources.complete||resources.partial||resources.unknown?
+                std::to_string(resources.complete)+" complete, "+std::to_string(resources.partial)+" partial, "+std::to_string(resources.unknown)+" unknown":"No mapped balances evaluated",
+                resources.partial||resources.unknown?R::Tone::Warning:R::Tone::Normal});}
         const auto detail=AlterEgo::Acquisition::Inspect(surface,true);
         rows.insert(rows.end(),detail.freshness.begin(),detail.freshness.end());
         return rows;
@@ -4953,21 +4954,20 @@ static void RenderStatisticsPage(uint64_t visit){
     else g_StatisticsPage.mosaic.Leave();
     ImGui::EndChild();
     const auto& coverage=prepared.report;
-    const bool rosterScope=g_RosterNotice.account.empty()||g_SelectedAccountFilter.empty()||g_RosterNotice.account==g_SelectedAccountFilter;
-    const bool rosterRecent=rosterScope&&g_RosterNotice.finished>0&&now>=g_RosterNotice.finished&&now-g_RosterNotice.finished<5;
-    const bool rosterWorking=rosterScope&&g_RosterNotice.fetching;
+    // The same scoped roster notice projection serves Characters and Statistics.
     // Global fetch busy is only an admission guard, never evidence that
     // another account's request failed or is refreshing this scope.
     auto kind=aggregate.Status();
     if(!ready&&kind==RefreshStatus::Kind::NoScopes)kind=RefreshStatus::Kind::NoAPI;
     if(kind==RefreshStatus::Kind::Ready&&sample.recentCompletion)kind=RefreshStatus::Kind::Complete;
-    if(rosterRecent&&g_RosterNotice.failed&&RefreshStatus::Priority(kind)<RefreshStatus::Priority(RefreshStatus::Kind::Failed))
-        kind=RefreshStatus::Kind::Failed;
-    if(rosterWorking)kind=RefreshStatus::Kind::Working;
-    const auto label=rosterWorking?std::string("Refreshing character list"):RefreshStatus::ActivityLabel(kind,now,aggregate.retryAt);
+    const auto rosterPresentation=RefreshStatus::ProjectRosterNotice(kind,g_RosterNotice,g_SelectedAccountFilter,now,false);
+    kind=rosterPresentation.kind;
+    const auto label=rosterPresentation.label?std::string(rosterPresentation.label):RefreshStatus::ActivityLabel(kind,now,aggregate.retryAt);
     const auto detailProvider=[&]() -> std::string {
-        return rosterScope&&g_RosterNotice.failed?g_RosterNotice.notice:std::string{};
+        return rosterPresentation.label&&kind==RefreshStatus::Kind::Failed?g_RosterNotice.notice:std::string{};
     };
+    const auto activityProvider=[&]{auto rows=RefreshStatus::ActivityRows(aggregate,now,kind==RefreshStatus::Kind::Ready);
+        RefreshStatus::AppendRosterActivity(rows,g_RosterNotice,g_SelectedAccountFilter,now);return rows;};
     const auto freshnessProvider=[&]{
         namespace RS=AlterEgo::RefreshStatus;
         return RS::DisplayRows{
@@ -4981,7 +4981,7 @@ static void RenderStatisticsPage(uint64_t visit){
     const char* why=!ready?"Link or verify an API account in Nexus options.":busy||storageBusy?"A character, roster or account request is already in progress.":"No eligible account or character data in this scope.";
     if(RefreshUI::Row("statistics",aggregate,"account and character data",RefreshUI::StatusState(kind),{},
         !ready||busy||storageBusy||(sample.refresh.empty()&&sample.accountRefresh.empty()),nullptr,label.c_str(),true,now,why,nullptr,RenderStatisticsRosterContext,false,
-        "Refresh account and character statistics in the selected scope.",RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider))){
+        "Refresh account and character statistics in the selected scope.",RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider),RefreshUI::LazyRows::From(activityProvider))){
         if(!sample.refresh.empty()){
             auto receipt=RefreshStatus::NewReceipt();g_StatisticsPage.receipts.push_back(receipt);
             GW2API::RequestCharacterRefreshAddresses(sample.refresh,S::Statistics,true,receipt);

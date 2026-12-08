@@ -991,6 +991,7 @@ Inspection Inspect(Surface surface,bool details){
         if(details){
             const auto snapshot=ReadShop();
             if(snapshot&&snapshot->generation==s.fence.Current()){
+                out.freshness.push_back({"Local vendor offers",std::to_string(snapshot->offerCount)+" cached; partial coverage"});
                 if(snapshot->publicUnavailable)out.freshness.push_back({"ArenaNet reference","Unavailable",R::Tone::Warning});
                 if(snapshot->wikiMissing)out.freshness.push_back({"Wiki database","Missing",R::Tone::Warning});
                 else if(snapshot->wikiUnavailable)out.freshness.push_back({"Wiki database","Unavailable",R::Tone::Warning});

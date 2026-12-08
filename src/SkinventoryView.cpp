@@ -676,13 +676,13 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
     const auto references=AlterEgo::Acquisition::ShoppingOffers(visit);
     if(lastVisit!=visit){lastVisit=visit;state.shopListDirty=true;state.shopNeedsPrices=true;}
     if (!Skinventory::OwnedSkins::HasDataForAccount(runtime.account())) {
-        state.shopPriceActivity={};state.shopPriceSampleAt=0;
+        state.shopPriceActivity={};state.shopPriceSampleAt=0;state.shopResourceCoverage={};
         ImGui::TextWrapped("No ownership data. Link an API key and refresh.");
         return;
     }
 
     if (!Skinventory::Commerce::IsItemMapReady()) {
-        state.shopPriceActivity={};state.shopPriceSampleAt=0;
+        state.shopPriceActivity={};state.shopPriceSampleAt=0;state.shopResourceCoverage={};
         const auto map=Skinventory::Commerce::GetItemMapStatus();
         ImGui::TextColored(AlterEgo::UI::WarningText,"%s",map.detail.c_str());
         if(map.state==Skinventory::ItemMapState::Building)ImGui::TextWrapped("Building the skin-to-item map from the GW2 API. Verified mappings are cached for future sessions.");
@@ -855,6 +855,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                 candidates.push_back(std::move(entry));
             }
         }
+        state.shopResourceCoverage=evaluation.Coverage();
         state.shopPriceItemIds=Skinventory::Commerce::MappedPriceIds(priceIds);
         state.shopPriceSampleAt=0; // exact unfiltered scope changed
         if(!isFetching&&s_needsFetch&&(automaticPrices||s_forcePriceFetch)) {

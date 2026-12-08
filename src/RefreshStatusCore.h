@@ -25,6 +25,7 @@ struct RosterNotice {
     bool fetching=false,failed=false;
     int64_t finished=0;
     std::string account,notice;
+    bool Matches(const std::string& visible)const{return account.empty()||visible.empty()||account==visible;}
     void Begin(const std::string& scope){
         // A deferred retry must not erase the previous genuine failure for
         // the same scope or renew an old success notice.
@@ -235,6 +236,23 @@ inline Kind IndependentActivity(Kind primary,bool busy,bool queued){
     if(primary!=Kind::Ready&&primary!=Kind::Complete)return primary;
     return busy?Kind::Working:queued?Kind::Queued:primary;
 }
+// Roster completion is a separate notice, not proof of selected-character
+// coverage. A matching error is genuine, but a success cannot hide a primary
+// exception. All-account views may include any linked account's roster.
+struct RosterProjection {Kind kind;const char* label=nullptr;bool matching=false;};
+inline RosterProjection ProjectRosterNotice(Kind primary,const RosterNotice& notice,const std::string& visible,int64_t now,bool showSuccess){
+    RosterProjection result{primary,nullptr,notice.Matches(visible)};
+    if(!result.matching)return result;
+    const bool eligible=primary==Kind::Ready||primary==Kind::Complete||primary==Kind::NoData||primary==Kind::NoScopes;
+    const bool recent=notice.finished>0&&now>=notice.finished&&now-notice.finished<5;
+    if(notice.fetching&&eligible){result.kind=Kind::Working;result.label="Refreshing character list";}
+    else if(!notice.fetching&&recent&&notice.failed&&Priority(primary)<Priority(Kind::Failed)){
+        result.kind=Kind::Failed;result.label="Character list failed";
+    }else if(!notice.fetching&&recent&&!notice.failed&&showSuccess&&eligible){
+        result.kind=Kind::Complete;result.label="Character list updated";
+    }
+    return result;
+}
 // Retrieval age is not freshness: an inactive character can remain current
 // indefinitely. Keep the full-coverage timestamp contract for consumers.
 inline std::string CoverageLabel(const Aggregate& a,int64_t now){
@@ -270,6 +288,15 @@ inline std::string CompactIssue(const std::string& raw){
         }
     }
     return result;
+}
+inline void AppendRosterActivity(DisplayRows& rows,const RosterNotice& notice,const std::string& visible,int64_t now){
+    if(!notice.Matches(visible))return;
+    const bool recent=notice.finished>0&&now>=notice.finished&&now-notice.finished<5;
+    if(!notice.fetching&&!notice.failed&&!recent)return;
+    std::string value=notice.fetching?"Refreshing":notice.failed?"Refresh failed":"Complete";
+    if(notice.fetching&&notice.failed)value+="; prior failure";
+    if(notice.failed&&!notice.notice.empty())value+="; "+CompactIssue(notice.notice);
+    rows.push_back({"Character list",value,notice.failed?Tone::Warning:Tone::Normal});
 }
 inline DisplayRow ScopeRow(const std::string& label,const Scope& s,int64_t now){
     if(s.access!=Access::Allowed)return {label,AccessLabel(s.access),Tone::Warning};

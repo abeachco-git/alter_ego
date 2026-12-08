@@ -572,6 +572,18 @@ int case_section_refresh(int, char**) {
         assert(!roster.fetching&&!roster.failed&&!roster.finished&&roster.notice.empty());
         roster.Begin("A");roster.Sync(F::Success,"Character list received",now+5);
         assert(!roster.failed&&roster.finished==now+5);
+        assert(R::ProjectRosterNotice(R::Kind::Failed,roster,"A",now+5,true).kind==R::Kind::Failed);
+        assert(R::ProjectRosterNotice(R::Kind::Ready,roster,"B",now+5,true).kind==R::Kind::Ready);
+        assert(R::ProjectRosterNotice(R::Kind::Ready,roster,"A",now+5,true).kind==R::Kind::Complete);
+        assert(R::ProjectRosterNotice(R::Kind::Ready,roster,"",now+5,false).kind==R::Kind::Ready);
+        R::RosterNotice active;active.Begin("A");
+        assert(R::ProjectRosterNotice(R::Kind::Ready,active,"A",now+5,true).kind==R::Kind::Working);
+        assert(R::ProjectRosterNotice(R::Kind::Failed,active,"A",now+5,true).kind==R::Kind::Failed);
+        assert(R::ProjectRosterNotice(R::Kind::Ready,active,"B",now+5,true).kind==R::Kind::Ready);
+        active.Sync(F::Error,"HTTP 503",now+5);
+        assert(R::ProjectRosterNotice(R::Kind::Ready,active,"A",now+5,true).kind==R::Kind::Failed);
+        R::DisplayRows rosterRows;R::AppendRosterActivity(rosterRows,active,"B",now+5);assert(rosterRows.empty());
+        R::AppendRosterActivity(rosterRows,active,"A",now+5);assert(rosterRows.size()==1&&rosterRows[0].tone==R::Tone::Warning);
         roster.Begin("A");roster.Sync(F::Idle,"Roster request deferred",now+6);
         assert(!roster.finished&&!roster.failed&&roster.notice.empty());
     }

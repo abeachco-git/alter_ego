@@ -58,6 +58,17 @@ template<class Count> AcquisitionStock FindAcquisitionStock(const std::vector<ui
     for(auto id:items)if(id){const auto n=count(id);if(n>0)return {id,n};}
     return {};
 }
+// Summary of the existing deduplicated resource memo; known zero is
+// complete, positive partial stock is not a confirmed total, and missing
+// balances never imply shortage or retrieval failure.
+struct ResourceCoverage {
+    size_t complete=0,partial=0,unknown=0;
+    void Add(const StockProgress& p){
+        if(!p.available)++unknown;
+        else if(p.coverageComplete)++complete;
+        else ++partial;
+    }
+};
 struct PurchaseCost {
     Component component;
     StockProgress progress;

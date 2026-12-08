@@ -42,6 +42,7 @@ public:
     explicit PurchaseEvaluation(std::string account);
     AcquisitionStock Stock(uint32_t skin,const SkinCandidateMap& candidates)const;
     PurchaseOffer Evaluate(const MethodEvidence&,uint32_t,PurchaseSource,bool fresh);
+    ResourceCoverage Coverage()const{ResourceCoverage out;for(const auto& entry:resources_)out.Add(entry.second);return out;}
 };
 void RenderPurchaseDetails(const PurchaseOffer&);
 Inspection Inspect(Surface surface,bool details=false);
