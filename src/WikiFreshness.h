@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <algorithm>
 #include <string>
 #include "HttpClient.h"
 namespace AlterEgo::WikiFreshness {
@@ -29,8 +30,16 @@ inline bool ObserveAttempt(Stamp& stamp,const Skinventory::HttpResponse& respons
     if(stamp.attempt>started&&stamp.attempt<=checkedNow)return false;
     stamp.attempt=started;return true;
 }
-inline bool SpecialCheckDue(int64_t next,int64_t last,int64_t now){
-    return now<last||now>=next;
+inline bool SpecialCheckDue(int64_t next,int64_t last,int64_t now,bool justEnabled=false){
+    return justEnabled||now<last||now>=next;
+}
+inline bool SpecialFresh(Stamp s,int64_t now){
+    return s.success>0&&s.success<=now&&now-s.success<SpecialInterval;
+}
+inline int64_t SpecialNextCheck(Stamp s,int64_t now,bool automatic){
+    if(SpecialFresh(s,now))return s.success+SpecialInterval;
+    const auto validAttempt=s.attempt>0&&s.attempt<=now?s.attempt:0;
+    return std::max(now+(automatic?SpecialLocalRetry:SpecialRetry),validAttempt+SpecialRetry);
 }
 inline bool Due(Stamp s,int64_t now,int64_t interval,int64_t retry) {
     return (!s.success||s.success>now||now-s.success>=interval) &&

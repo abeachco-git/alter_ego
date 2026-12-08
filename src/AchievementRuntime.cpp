@@ -523,7 +523,9 @@ void Coordinator::FetchAchGroups(bool manual) {
                 observed|=reply.CompletedTransportAttempt();
                 try{
                     if(!AlterEgo::PublicSource::ResponseStatus(reply.status_code,path.find("?ids=all")!=std::string::npos))throw std::runtime_error("Achievement catalog HTTP failure");
-                    return AlterEgo::Untrusted::Parse(reply.body,AlterEgo::Untrusted::PublicApi);
+                    auto value=AlterEgo::Untrusted::Parse(reply.body,AlterEgo::Untrusted::PublicApi);
+                    if(!value.is_array())throw std::runtime_error("Invalid achievement catalog envelope");
+                    return value;
                 }catch(...){evidence.Unqualified(reply);throw;}
             };
             auto tryGet=[&](const std::string& path){try{return get(path);}catch(const AlterEgo::Background::Cancelled&){throw;}catch(const std::exception&){return nlohmann::json(nullptr);}};
@@ -537,12 +539,30 @@ void Coordinator::FetchAchGroups(bool manual) {
             const auto categoryRows=tryGet("categories?ids=all");
             const auto gi=Names::GroupIndex<std::string>(groupIds,Names::GroupId);
             const auto ci=Names::GroupIndex<uint32_t>(categoryIds,Names::Id);
-            const bool stable=gi&&ci&&gi==Names::GroupIndex<std::string>(tryGet("groups"),Names::GroupId)&&ci==Names::GroupIndex<uint32_t>(tryGet("categories"),Names::Id);
+            const auto stableGroups=[&]{
+                const auto closing=tryGet("groups");
+                const bool match=gi==Names::GroupIndex<std::string>(closing,Names::GroupId);
+                if(!match&&!closing.is_null())evidence.failed=true;
+                return match;
+            };
+            const auto stableCategories=[&]{
+                const auto closing=tryGet("categories");
+                const bool match=ci==Names::GroupIndex<uint32_t>(closing,Names::Id);
+                if(!match&&!closing.is_null())evidence.failed=true;
+                return match;
+            };
+            const bool stable=gi&&ci&&stableGroups()&&stableCategories();
             if(!observed){
                 if(evidence.failed)throw std::runtime_error("Achievement catalog retrieval failed locally");
                 restoreStatus();return;
             }
             const auto normalized=Names::NormalizeGroupCatalog(groupIds,groupRows,categoryIds,categoryRows,stable);
+            // Invalid or incomplete actual payloads remain failure evidence,
+            // even if an independent index or batch was locally deferred.
+            evidence.failed|=(!groupIds.is_null()&&!gi)||(!categoryIds.is_null()&&!ci)||
+                (!groupRows.is_null()&&!normalized.groupsQualified)||
+                (!categoryRows.is_null()&&!normalized.categoriesQualified)||
+                (!normalized.complete&&!neutral);
             nlohmann::json projected;
             AlterEgo::Background::Checkpoint();
             if(!SaveAchGroupCache(normalized.projection,started,normalized.complete,projected,neutral&&!normalized.complete))
@@ -605,8 +625,9 @@ void Coordinator::FetchAchGroups(bool manual) {
 void Coordinator::FetchActiveSpecialEvent() {
     namespace W=AlterEgo::WikiFreshness;
     const auto now=static_cast<int64_t>(std::time(nullptr));
-    if(!W::SpecialCheckDue(activeEventNextCheck_.load(),activeEventLastCheck_.load(),now)||activeEventFetching_.exchange(true))return;
-    activeEventLastCheck_=now;
+    const bool automatic=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);
+    if(!W::SpecialCheckDue(activeEventNextCheck_.load(),activeEventLastCheck_.load(),now,automatic&&!activeEventLastPolicyEnabled_.load())||activeEventFetching_.exchange(true))return;
+    activeEventLastCheck_=now;activeEventLastPolicyEnabled_=automatic;
     // The busy flag is the local admission gate; only actual retrieval
     // evidence may establish a durable or hour-long retry cooldown.
     AlterEgo::Background::Workers().Launch([this]() {
@@ -660,10 +681,9 @@ void Coordinator::FetchActiveSpecialEvent() {
             }
             catch(...){failure.Finish(); /* retain original successful observation */ }
         }
-        const bool fresh=stamp.success>0&&stamp.success<=now&&now-stamp.success<W::SpecialInterval;
-        const auto localDelay=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)?W::SpecialLocalRetry:W::SpecialRetry;
-        activeEventNextCheck_=fresh?stamp.success+W::SpecialInterval:
-            std::max(now+localDelay,stamp.attempt+W::SpecialRetry);
+        const auto finished=static_cast<int64_t>(std::time(nullptr));
+        const bool fresh=W::SpecialFresh(stamp,finished);
+        activeEventNextCheck_=W::SpecialNextCheck(stamp,finished,AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog));
         if(wikitext.empty()){activeEventFetching_=false;return;}
 
         // Today's date as YYYYMMDD (local time — event windows are day-granular).
@@ -998,7 +1018,8 @@ void Coordinator::PollBrowser(AccountProvider getAccount,uint32_t selectedCatego
         FetchAchNameIndex();
     }
     if (groupsFetched_ && !activeEventFetching_ &&
-        AlterEgo::WikiFreshness::SpecialCheckDue(activeEventNextCheck_.load(),activeEventLastCheck_.load(),std::time(nullptr))) {
+        AlterEgo::WikiFreshness::SpecialCheckDue(activeEventNextCheck_.load(),activeEventLastCheck_.load(),std::time(nullptr),
+             AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)&&!activeEventLastPolicyEnabled_.load())) {
         FetchActiveSpecialEvent();
     }
 

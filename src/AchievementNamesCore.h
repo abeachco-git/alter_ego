@@ -155,7 +155,7 @@ std::optional<std::set<T>> GroupIndex(const Json& raw,Identify identify){
     if(!raw.is_array()||raw.empty()||raw.size()>250000)return std::nullopt;
     try{std::set<T> ids;for(const auto& v:raw)ids.insert(identify(v));return ids;}catch(const std::exception&){return std::nullopt;}
 }
-struct GroupObservation{Json projection,groupIds,categoryIds,observedGroups,observedCategories;bool complete=false;};
+struct GroupObservation{Json projection,groupIds,categoryIds,observedGroups,observedCategories;bool complete=false,groupsQualified=false,categoriesQualified=false;};
 inline GroupObservation NormalizeGroupCatalog(const Json& groupIndex,const Json& groups,const Json& categoryIndex,const Json& categories,bool stable=true){
     const auto gi=GroupIndex<std::string>(groupIndex,GroupId);
     const auto ci=GroupIndex<uint32_t>(categoryIndex,Id);
@@ -168,6 +168,7 @@ inline GroupObservation NormalizeGroupCatalog(const Json& groupIndex,const Json&
     out.observedGroups=Json::array();out.observedCategories=Json::array();
     for(const auto& row:g.rows)out.observedGroups.push_back(row.at("id"));
     for(const auto& row:c.rows)out.observedCategories.push_back(row.at("id"));
+    out.groupsQualified=g.complete;out.categoriesQualified=c.complete;
     out.complete=stable&&gi&&ci&&g.complete&&c.complete;
     if(out.complete)try{ValidateGroupCatalog(g.rows,c.rows);}catch(const std::exception&){out.complete=false;}
     out.projection=ProjectGroupCatalog(g.rows,c.rows,out.complete);

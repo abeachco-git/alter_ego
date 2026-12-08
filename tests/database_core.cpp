@@ -769,6 +769,11 @@ int case_database_core(int, char**) {
         W::StoreSpecialEventVerified(db,{{now-2,now-3},"== Active events ==\nOlder"},now);
         assert(W::ReadSpecialEvent(db,now).stamp.attempt==now-1&&W::ReadSpecialEvent(db,now).body==body);
         assert(F::SpecialCheckDue(now+60,now,now-1)&&!F::SpecialCheckDue(now+60,now,now));
+        assert(F::SpecialCheckDue(now+3600,now,now,true));
+        assert(F::SpecialFresh({now+1,now},now+1)&&F::SpecialNextCheck({now+1,now},now+1,true)==now+1+F::SpecialInterval);
+        assert(F::SpecialNextCheck({0,now+3600},now,true)==now+F::SpecialLocalRetry);
+        assert(F::SpecialNextCheck({0,0},now,false)==now+F::SpecialRetry);
+        assert(F::SpecialNextCheck({0,now-1},now,true)==now-1+F::SpecialRetry);
     }
     {
         namespace W=AlterEgo::WikiEvents;

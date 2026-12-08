@@ -53,7 +53,7 @@ public:
         int64_t verifiedAt=0;
     };
     void Restore();
-    void ResetEventCheck(){activeEventNextCheck_=0;activeEventLastCheck_=0;activeEventFetching_=false;}
+    void ResetEventCheck(){activeEventNextCheck_=0;activeEventLastCheck_=0;activeEventLastPolicyEnabled_=false;activeEventFetching_=false;}
     void ObserveCompleted(const std::string& account,uint32_t id){progress.ObserveCompleted(account,id,definitions_);}
     void PollPersistence(const std::string& account){progress.PollPersistence(account,demandRevision_,categoryDemand_);}
     void EndBrowserDemand(){if(categoryDemand_){++demandRevision_;categoryDemand_.reset();}categoryFetching_=false;}
@@ -92,7 +92,7 @@ private:
     std::vector<uint32_t> activeMain_,activeDaily_;
     std::string activeEvent_;
     std::atomic<int64_t> activeEventNextCheck_{0},activeEventLastCheck_{0};
-    std::atomic<bool> activeEventFetching_{false};
+    std::atomic<bool> activeEventFetching_{false},activeEventLastPolicyEnabled_{false};
     // Render-thread only demand; public workers cannot initiate private queries.
     std::optional<AchievementNames::CategoryDemand> categoryDemand_;
     uint64_t demandRevision_=0;
