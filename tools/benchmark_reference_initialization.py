@@ -3,6 +3,7 @@
 Native Debug test processes on Linux, warm filesystem cache; not DLL/Nexus timing.
 """
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import pathlib
@@ -117,7 +118,15 @@ def logical_tables(path):
     # Exact durable contents, independent of SQLite page/WAL allocation.
     # Use declared primary-key order for stable row identity, including NULLs.
     result = {}
-    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as conn:
+    # The native subprocess has checkpointed and closed both owners.
+    # A normal read-only WAL open can create -wal/-shm files even for a
+    # fully settled database, polluting the independent missing-owner fixture.
+    # Require a standalone, exclusively owned benchmark copy first; immutable
+    # is for this closed local evidence copy only, never the runtime importer.
+    if not path.is_file() or any(pathlib.Path(str(path) + suffix).exists()
+                                for suffix in ("-wal", "-shm", "-journal")):
+        raise RuntimeError(f"Expected closed, checkpointed benchmark database: {path.name}")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
         tables = conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
         for (table,) in tables.fetchall():
             ident = '"' + table.replace('"', '""') + '"'
@@ -155,6 +164,11 @@ def seed_install_samples(exe, root, profile, arena_archive, wiki_archive):
                     differences = sorted(k for k in prior.keys() | current.keys() if prior.get(k) != current.get(k))
                     sample[name + "_changed_tables"] = differences
                     print(f"repeat evidence {profile} {name}: {differences}", flush=True)
+                if any(sample[k] for k in ("arena_rows_changed", "wiki_rows_changed",
+                                           "inventory_invalidations", "acquisition_invalidations",
+                                           "wiki_invalidations", "public_anet.db_changed_tables",
+                                           "public_wiki.db_changed_tables")):
+                    raise RuntimeError(f"Production canonical repeat was not a no-op: {sample}")
             samples[scenario].append(sample)
             shutil.rmtree(home)
     for scenario in ("arena_missing", "wiki_missing", "healthy"):
