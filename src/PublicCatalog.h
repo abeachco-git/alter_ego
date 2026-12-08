@@ -88,13 +88,17 @@ inline Json Fetch(const std::string& path,DatasetAttempt* attempt=nullptr) {
     Background::Checkpoint();
     if(!RetrievalAllowed()){
         if(attempt)attempt->Deferred();
+        if(!attempt)throw Background::Cancelled{};
         throw std::runtime_error("Public API retrieval paused");
     }
     const auto started=Now();
     auto r=ArenaNet::Get(path);
     Background::Checkpoint();
     if(attempt)attempt->Observe(r,started);
-    if(r.Neutral())throw std::runtime_error("Public API retrieval deferred");
+    if(r.Neutral()){
+        if(!attempt&&!RetrievalAllowed())throw Background::Cancelled{};
+        throw std::runtime_error("Public API retrieval deferred");
+    }
     if(!PublicSource::ResponseStatusForRequest(r.status_code,path))throw std::runtime_error("Public API HTTP "+std::to_string(r.status_code));
     return Untrusted::Parse(r.body,Untrusted::PublicApi);
 }

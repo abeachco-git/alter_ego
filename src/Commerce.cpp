@@ -367,9 +367,10 @@ namespace Skinventory {
         PublicCatalog::DatasetAttempt discovery(root,"public_item_discovery",discover);
         PublicCatalog::DatasetAttempt upgradesAttempt(root,"public_upgrades",refresh);
         PublicCatalog::ItemScopeCompletion discoveryResult(discover),upgradeResult(refresh);
-        bool discoveryCommitted=false,upgradesCommitted=false;
+        bool discoveryCommitted=false,upgradesCommitted=false,mappingWriteFailed=false;
         const auto publishDiagnostic=[&]{
-            if(Background::Workers().Stopping())return;
+            if(Background::Workers().Stopping()||(!discoveryCommitted&&!upgradesCommitted&&
+                !(discovery.Observed()&&discoveryResult.failed)&&!(upgradesAttempt.Observed()&&upgradeResult.failed)))return;
             try{
                 PublicCatalog::WithDb(root,[&](auto& db){
                     if(Background::Workers().Stopping())return;
@@ -379,6 +380,7 @@ namespace Skinventory {
                         if(!attempt.Observed()||!result.failed)return;
                         auto row=diagnostic;
                         if(result.firstMissing){row.stage=PublicCatalog::ItemFailureStage::Batch;row.firstId=result.firstMissing;}
+                        else if(&attempt==&discovery&&mappingWriteFailed)row.stage=PublicCatalog::ItemFailureStage::MappingWrite;
                         PublicCatalog::StoreItemCatalogFailure(db,key,row);
                     };
                     update("public_item_discovery",discovery,discoveryCommitted,discoveryResult);
@@ -488,7 +490,7 @@ namespace Skinventory {
                 s_item_map_ready=true;
                 }catch(const Background::Cancelled&){throw;}
                 catch(...){
-                    discoveryResult.complete=false;discoveryResult.failed=true;
+                    discoveryResult.complete=false;discoveryResult.failed=true;mappingWriteFailed=true;
                     if(!incremental)throw;
                 }
             }
