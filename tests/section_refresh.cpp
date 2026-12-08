@@ -710,7 +710,29 @@ int case_section_refresh(int, char**) {
     rec.Start(D::Endpoint::Bags,700);
     rec.Shared(false);rec.Shared(true);
     rec.MetadataClaim(2,3,4,true);rec.MetadataClaim(1,0,5,false);
+    // Typed reference claims, terminal dispositions and retained data are
+    // independent of the logical HTTP, ID and achievement counters.
+    rec.ScopeAdmission(1,8,3,2,1);
+    for(size_t i=0;i<D::ScopeOutcomeCount;++i)
+        rec.ScopeFinished(1,static_cast<D::ScopeOutcome>(i),i==static_cast<size_t>(D::ScopeOutcome::Partial)||
+            i==static_cast<size_t>(D::ScopeOutcome::Cancelled));
+    rec.ScopeAdmission(0,1,0,0,0);
+    rec.ScopeFinished(0,D::ScopeOutcome::Empty,false);
     auto diag=rec.Read(700);
+    const auto& wikiScopes=diag.scopes[1];
+    assert(wikiScopes.owned==8&&wikiScopes.coalesced==3&&wikiScopes.cooldown==2&&wikiScopes.bounded==1);
+    assert(wikiScopes.retained==2);
+    for(auto count:wikiScopes.outcomes)assert(count==1);
+    assert(diag.scopes[0].owned==1&&diag.scopes[0].outcomes[static_cast<size_t>(D::ScopeOutcome::Empty)]==1);
+    assert(diag.scopes[2].owned==0&&diag.scopes[2].retained==0);
+    // Sampling for either disclosure is observational, not an admission or finish.
+    for(int i=0;i<120;++i){
+        const auto read=rec.Read(700);
+        assert(read.scopes[1].outcomes==wikiScopes.outcomes&&read.scopes[1].owned==wikiScopes.owned&&
+            read.scopes[1].retained==wikiScopes.retained&&read.scopes[1].coalesced==wikiScopes.coalesced&&
+            read.scopes[1].cooldown==wikiScopes.cooldown&&read.scopes[1].bounded==wikiScopes.bounded);
+        assert(read.endpoints[static_cast<size_t>(D::Endpoint::WikiApi)].started==1);
+    }
     assert(diag.last10[0]==1&&diag.last10[1]==1&&diag.last60[0]==3);
     assert(diag.peak[0]==2&&diag.peak[1]==1&&diag.peak[2]==1);
     assert(diag.last10[2]==1&&diag.reasons[1][static_cast<size_t>(D::Reason::Objective)]==1);

@@ -187,6 +187,31 @@ static void RenderApiActivity(){
             }
             ImGui::TreePop();
         }
+        if(ImGui::TreeNode("Reference scope details##ae_api_scopes")){
+            ImGui::TextWrapped("Recorded typed reference scopes only; not all retrieval owners use these counters. Scope admissions and outcomes are not HTTP requests.");
+            bool recorded=false;
+            for(size_t source=0;source<SourceCount;++source){
+                const auto& t=activity.scopes[source];
+                if(!t.owned&&!t.coalesced&&!t.cooldown&&!t.bounded&&!t.retained&&
+                   std::none_of(t.outcomes.begin(),t.outcomes.end(),[](uint64_t n){return n!=0;}))continue;
+                recorded=true;
+                const auto outcome=[&](ScopeOutcome o){return static_cast<unsigned long long>(t.outcomes[static_cast<size_t>(o)]);};
+                ImGui::TextUnformatted(sources[source]);
+                ImGui::TextWrapped("Owned %llu | coalesced %llu | cooldown %llu | bounded %llu",
+                    (unsigned long long)t.owned,(unsigned long long)t.coalesced,
+                    (unsigned long long)t.cooldown,(unsigned long long)t.bounded);
+                ImGui::TextWrapped("Complete %llu | partial %llu | verified empty %llu | legacy accepted %llu",
+                    outcome(ScopeOutcome::Complete),outcome(ScopeOutcome::Partial),outcome(ScopeOutcome::Empty),
+                    outcome(ScopeOutcome::LegacyAccepted));
+                ImGui::TextWrapped("Failed %llu | invalid %llu | cancelled %llu | unattempted %llu",
+                    outcome(ScopeOutcome::Failed),outcome(ScopeOutcome::Invalid),outcome(ScopeOutcome::Cancelled),
+                    outcome(ScopeOutcome::Unattempted));
+                ImGui::TextWrapped("Retained data reported: %llu (overlaps outcomes)",(unsigned long long)t.retained);
+            }
+            if(!recorded)ImGui::TextDisabled("No recorded typed reference-scope activity this session.");
+            ImGui::TextWrapped("Outcomes reflect owner-reported qualification/disposition, not a count of successful local publications. Legacy acceptance is not complete source qualification.");
+            ImGui::TreePop();
+        }
         ImGui::TextDisabled("Local session only; HTTP success is not dataset validation.");
 }
 
