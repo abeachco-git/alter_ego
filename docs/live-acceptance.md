@@ -6,6 +6,12 @@
 
 Historically, user-led live testing was deferred. These are acceptance scenarios, not new implementation approvals. Use the [regression testing guide](regression-testing.md) for detailed procedures, the [roadmap](roadmap.md) for actual outstanding implementation, and the [release checklist](release-checklist.md) for distribution gates. CI does not establish host-contract guarantees, antivirus clearance or real-world performance. No intermediate experimental database migration testing is required.
 
+## Runtime performance D1 — outstanding host qualification
+
+Independent engineering acceptance: [DLL #1494](https://github.com/abeachco-git/alter_ego/actions/runs/48311112033); current verified D2 #1498 includes D1. Host checks remain deferred, not approved engineering work. See [D1 evidence](package-d1-idle-runtime.md).
+
+- [ ] Hidden/collapsed main window; independent dialogs, Options, tracker, chat/Pie notifications, reminders, same-frame visibility changes, font/style restoration and artwork publication. Verify account/credential transitions, refresh, reminder expiry/snooze/clock change, startup/unload/reload and active-loadout shortcut. Capture actual dirty-save/restore stalls with existing D1 tracing if observed. No claim of measured live performance; owner closed D3 without further investigation.
+
 ## Runtime performance D2 — outstanding host qualification
 
 Offline engineering delivered in verified DLL #1498 at `7fc5a98181f8e3eb9337cd2ae01a2ba94b2bea2f`; [evidence](package-d2-performance.md#final-qualification--dll-1498-2026-12-09). These are host scenarios, not additional implementation approval. Native allocation and contention results do not establish Nexus/GW2 FPS, RSS, or interaction acceptance.
