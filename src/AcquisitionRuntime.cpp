@@ -969,7 +969,7 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
         ImGui::TextDisabled("No structured information loaded yet");
         return;
     }
-    if(target.identity.type==EntityType::Skin&&!account.empty()&&Skinventory::OwnedSkins::HasDataForAccount(account)&&
+    if(surface!=Surface::Skins&&target.identity.type==EntityType::Skin&&!account.empty()&&Skinventory::OwnedSkins::HasDataForAccount(account)&&
        Skinventory::OwnedSkins::IsOwnedForAccount(account,target.identity.id)){
         const auto fresh=F::TimedFresh(Skinventory::OwnedSkins::GetLastSuccessTime(),Now(),F::SkinOwnershipSeconds);
         ImGui::TextDisabled(fresh?"Skin unlocked":"Skin previously unlocked; ownership observation stale");

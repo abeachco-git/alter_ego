@@ -3465,9 +3465,10 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         UI::DrawEllipsizedText(dl,ImVec2(textX,textTop+titleRowH+headerTextGap),
             ImVec2(std::max(textX+1.f,rightEdge),textTop+titleRowH+headerTextGap+modeRowH),
             ImGui::GetColorU32(UI::TooltipBody),sub);
-        if(!editing&&inlineActions){
+        if(inlineActions){
             ImGui::SetCursorScreenPos(ImVec2(pos.x+w-10.f-actionWidth,textTop));
-            actions();
+            if(!editing)actions();
+            else ImGui::TextColored(UI::WarningText,"Editing");
         }
         ImGui::SetCursorScreenPos(ImVec2(pos.x,pos.y+h+4));
         if(!editing){

@@ -221,7 +221,8 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const ImVec4 differenceColor = AlterEgo::UI::DifferenceText;
     const bool buildIdentity=view.state.buildTab>=0||live.is_active||
         (character->active_build_tab>0&&live.tab==character->active_build_tab);
-    const bool equipmentIdentity=view.state.equipmentTab>0||character->active_equipment_tab>0;
+    const bool equipmentIdentity=equipmentTab>0&&equipmentTab<=view.equipmentTabCount(*character)&&
+        (view.state.equipmentTab>0||character->active_equipment_tab==equipmentTab);
     const bool verifiedMatch=AlterEgo::Recognize(result).Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity;
     if (differences)
         ImGui::TextColored(differenceColor, "%zu field difference%s",
