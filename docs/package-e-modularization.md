@@ -109,3 +109,9 @@ Qualification: source candidate only; exact-commit CI and binary inspection pend
 
 - AcquisitionView.cpp owns recursive graph rendering, source grouping/disclosures, exact vendor/location actions, shared resource cost/availability rows and Shopping purchase tooltip rendering. No new account/store/request authority. The recursive renderer borrows only the existing expansion, qualified readiness and synchronous stock/achievement inspectors; it cannot mutate the worker or snapshot state. The same expansion and qualification calls are retained. AcquisitionRuntime retains snapshot, request admission, worker, policy, stock and achievement evidence ownership; its Panel entry remains the orchestration boundary. Remaining panel body presentation and Shopping view are separately reviewable follow-up work.
 - AcquisitionRuntime.cpp: 1181 → 926; AcquisitionView.cpp: 287 lines. Windows runtime target includes both. Exact-commit compilation pending.
+
+## Fifth source checkpoint — Vault presentation and shared completion geometry
+
+- VaultView.cpp owns complete per-period objective presentation and assistance. Existing preference values and layout are borrowed synchronously; the existing section heading action remains responsible for preference mutation/persistence. All objective IDs, row geometry, progress/claim logic and assistance actions preserved.
+- CompletionPresentation.cpp owns the existing single shared bounded text cache, UTC day header and anchored results child. The same reset entry point and call sites remain, no duplicate cache. Clears.cpp retains account, reset, refresh, persistence and scheduling authority, including the shared completion lock. No runtime policy changes.
+- Clears.cpp: 3547 → 3270 lines; VaultView.cpp 263, CompletionPresentation.cpp 41. Both are compiled runtime sources. Remaining independent Vault/Clears runtime decomposition and Clears visual sections remain open.
