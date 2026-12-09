@@ -129,6 +129,7 @@ set(SOURCES
     src/PublicSeedRuntime.cpp
     src/ArenaNetTransport.cpp
     src/NativeAccounts.cpp
+    src/AccountSettings.cpp
     src/NativeAccountCredentials.cpp
     src/InventoryView.cpp
     src/InventoryLocations.cpp

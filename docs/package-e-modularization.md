@@ -167,3 +167,8 @@ Windows #1503 and all companion workflows passed. #1504 failed native regression
 - InventoryView.cpp: 1288 → 1040 lines. Exact-commit qualification pending.
 
 Source self-review: remove a repeated default argument from the new ItemMenu definition; defaults belong in its declaration only. No behavior change.
+
+## Fourteenth checkpoint — account settings form (E4.2)
+
+- AccountSettings.cpp owns the existing password-entry form, edit/discard guards, permission descriptions, unlink confirmation and status presentation. NativeAccounts retains secret construction and wiping at submission, credential validation, durable transaction and compensation, worker admission, busy state and synchronized status. A private synchronous link callback consumes the current typed buffer; no stored credential getter or mutable account state is introduced. Existing form IDs, password flag, buffer sizes, input erasure, permission list, confirmation and status order unchanged. Remove the shell-only dependency from the account owner.
+- NativeAccounts.cpp: 2073 → 2023 lines. Exact-commit qualification pending.
