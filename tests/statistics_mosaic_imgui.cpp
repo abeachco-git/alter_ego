@@ -420,9 +420,26 @@ int case_statistics_mosaic_imgui(int,char**){
     // the original wide cache. Use the exact core preview as the oracle.
     settle(520.f);const int narrowColumns=result.grid.columns;assert(narrowColumns<wideColumns&&narrowColumns==squareColumns(result.grid));
     page.editor.SetEditing(true);settle(520.f);
-    attempts=writes;auto narrowSource=Card(result,4).move.GetCenter();
+    // Content-aware defaults can put this specific card below the visible
+    // viewport at narrow widths. Exercise the same native drag after a real
+    // scroll, not an InvisibleButton whose returned rectangle is clipped.
+    attempts=writes;
+    auto narrowSource=Card(result,4).move.GetCenter();
     ImVec2 narrowTarget(narrowSource.x,narrowSource.y+2*result.grid.pitchY);
-    frame(520.f,narrowSource);frame(520.f,narrowSource,true);frame(520.f,narrowTarget,true);
+    if(!result.viewport.Contains(narrowSource)||!result.viewport.Contains(narrowTarget)){
+        const float desired=result.viewport.Min.y+3*result.grid.pitchY;
+        forceScroll=std::clamp(scrollY+narrowSource.y-desired,0.f,scroll);
+        std::cout<<"Statistics narrow drag scroll "<<scrollY<<" -> "<<forceScroll
+            <<"; grip y="<<narrowSource.y<<"; viewport="
+            <<result.viewport.Min.y<<".."<<result.viewport.Max.y<<std::endl;
+        settle(520.f);
+        narrowSource=Card(result,4).move.GetCenter();
+        narrowTarget=ImVec2(narrowSource.x,narrowSource.y+2*result.grid.pitchY);
+    }
+    assert(result.viewport.Contains(narrowSource)&&result.viewport.Contains(narrowTarget));
+    frame(520.f,narrowSource);frame(520.f,narrowSource,true);
+    assert(page.editor.Active());
+    frame(520.f,narrowTarget,true);
     assert(result.validPreview&&page.editor.Geometry().PreviewLayout());
     const auto narrowPreview=*page.editor.Geometry().PreviewLayout();
     frame(520.f,narrowTarget);assert(writes==attempts+1&&page.editor.Geometry().Committed()==narrowPreview);
@@ -432,7 +449,10 @@ int case_statistics_mosaic_imgui(int,char**){
     page.Leave();page=V::PageEditor{};assert(Store::Owner().Close());
     assert(Store::Owner().Start(AlterEgo::Storage::Paths(root).Settings()));prefs=readDurable();
     settle(520.f);assert(prefs==narrowSaved&&writes==attempts+1);
-    settle();assert(page.profile.headerIds[4]==headerId&&page.profile.bodyIds[4]==bodyId&&prefs==narrowSaved);
+    // Return to the original wide viewport before exercising its native
+    // card/header controls. Scrolling never changes the saved anchors.
+    forceScroll=0.f;settle();
+    assert(page.profile.headerIds[4]==headerId&&page.profile.bodyIds[4]==bodyId&&prefs==narrowSaved);
     // Cancel on content change, viewport change and actual departure, not
     // merely by toggling the mode. No extra persistence is authorized.
     page.editor.SetEditing(true);settle();attempts=writes;target=resize(-2);frame(1260.f,target);
