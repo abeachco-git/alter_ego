@@ -282,3 +282,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 36 — shared equipment and infusion presentation (E2.5)
 
 - `LibraryGearPresentation.cpp` owns shared gear catalogs and exact-item/stat/weapon field presentation, offline bootstrap identities, slot and representative artwork choices, infusion selectors/menus, the existing typed clipboard singleton and gear picker layout. Both Library and Component editors continue using the same declarations and implementation; no duplicate clipboard, cache, gear draft or persistence. Move both existing regions without body changes; retain the current public interface and Windows-only target. `LibraryEditorPresentation.cpp` retains skills, specialization, companion and profession presentation. Qualification pending.
+
+## Checkpoint 37 — shared companion and stance presentation (E2.5)
+
+- `LibraryCompanionPresentation.cpp` owns pet and legend metadata projection, catalog selection, companion tooltip/actions, shared pair editor, existing Revenant context projection and explicit utility-order actions. The existing single search state moves with its picker. Skill-strip rendering (including saved/inactive stance evidence with three- and five-slot strips) stays with the canonical skill owner; companion presentation calls the existing compiled five-slot strip and internal icon interfaces. All moved bodies retained unchanged; no additional catalog, cache, draft, input policy or persistence. Runtime target compiles the separate module. Qualification pending.

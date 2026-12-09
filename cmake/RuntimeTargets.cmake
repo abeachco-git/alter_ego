@@ -158,6 +158,7 @@ set(SOURCES
     src/ComposableReadProjection.cpp
     src/LibraryEditorPresentation.cpp
     src/LibraryGearPresentation.cpp
+    src/LibraryCompanionPresentation.cpp
     src/LoadoutGearEditor.cpp
     src/WeaponSkillView.cpp
     src/SkinCache.cpp
