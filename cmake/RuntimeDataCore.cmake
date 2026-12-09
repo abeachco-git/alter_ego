@@ -13,6 +13,7 @@ add_library(ae_runtime_data_core STATIC
     "${AE_DATA_ROOT}/src/ArtworkIndex.cpp"
     "${AE_DATA_ROOT}/src/ComposableLoadouts.cpp"
     "${AE_DATA_ROOT}/src/ComposableNames.cpp"
+    "${AE_DATA_ROOT}/src/ComposableInterchange.cpp"
     "${AE_DATA_ROOT}/src/SkillEditCore.cpp"
     "${AE_DATA_ROOT}/src/NativeLibrary.cpp"
     "${AE_DATA_ROOT}/src/LibraryBackup.cpp"

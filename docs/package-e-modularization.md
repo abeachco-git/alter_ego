@@ -149,3 +149,9 @@ Windows #1503 and all companion workflows passed. #1504 failed native regression
 ## Seventh checkpoint qualification correction
 
 #1505 passed all four exact-commit workflows, qualifying the backup dependency correction. #1506 failed Windows DLL compilation because DecodeRanks is declared in CharacterOrderStore.h, not CharacterOrderCore.h. Add the direct declaration dependency in CharacterRosterOrder.cpp. No runtime change; later checkpoints inherit this correction and require integrated requalification.
+
+## Eleventh checkpoint — composable interchange (E5.3)
+
+- #1510 passed all four exact-commit workflows, including the preceding roster include correction and external source worker extraction.
+- ComposableInterchange.cpp owns the existing legacy flatten/reconstruct paths, graph JSON encoding and decoding, portable payload qualification and component/Loadout import/export. Existing graph validation, ownership and Transaction entry points remain authoritative. Functions and defaults are unchanged; no file format, schema or validation behavior change.
+- ComposableLoadouts.cpp: 1945 → 1429 lines. Interchange is part of the same runtime-only Data Core. Exact-commit qualification pending.
