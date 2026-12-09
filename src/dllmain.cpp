@@ -133,6 +133,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "WikiMetadataCache.h"
 #include "StoragePaths.h"
 #include "SettingsStore.h"
+#include "SessionPreferences.h"
 #include "RetrievalPreferences.h"
 #include "GameMemory.h"
 #include "FastLoadUIState.h"
@@ -651,69 +652,18 @@ bool SaveSession() {
     j["equip_tab"] = g_CharacterDetail.equipmentTab;
     j["build_tab"] = g_CharacterDetail.buildTab;
 
-    if(!Browse().selectedId.empty())j["lib_selected_id"]=Browse().selectedId;
-    j["lib_filter_modes"] = Browse().modes;
-    j["lib_collapsed_professions"] = Browse().collapsedProfessions;
-    j["component_collapsed_kinds"] = Browse().collapsedKinds;
-    j["lib_detail_section_overrides"] = Browse().detailOverrides;
-    if (!g_CompareView.savedId.empty()) j["compare_saved_id"] = g_CompareView.savedId;
-    const auto compare=AlterEgo::CharacterIdentity::EncodeSelection(g_CompareView.selection);
-    const auto previous=AlterEgo::CharacterIdentity::EncodeSelection(g_CompareView.previousSelection);
-    if(!compare.is_null())j["compare_character_ref"]=compare;
-    if(!previous.is_null())j["compare_previous_ref"]=previous;
-    j["compare_manual"]=g_CompareView.manual;
-    j["compare_build_tab"]=g_CompareView.buildTab;
-    j["compare_equip_tab"]=g_CompareView.equipmentTab;
+    AlterEgo::SessionPreferences::WriteLibrary(j,Browse());
+    AlterEgo::SessionPreferences::WriteCompare(j,g_CompareView);
 
     // Account selector
     j["selected_account"] = g_SelectedAccountFilter;
 
-    // Skinventory state
-    j["skin_active_tab"] = g_SkinView.activeTab;
-    j["skin_filters"]={{"category",g_SkinView.browserFilters.category},{"weight",g_SkinView.browserFilters.weight},
-        {"slot",g_SkinView.browserFilters.slot},{"weapon",g_SkinView.browserFilters.weapon},{"rarity",g_SkinView.browserFilters.rarity}};
-    j["skin_selected_id"] = g_SkinView.selectedId;
-    j["skin_show_owned"] = g_SkinView.showOwned;
-    j["skin_show_unowned"] = g_SkinView.showUnowned;
-    j["skin_view_mode"] = g_SkinView.viewMode;
-    // Retain as a bounded session extension so older builds can still read
-    // the session; no storage-schema or typed registry revision is needed.
-    j["skin_expanded_groups"] = g_SkinView.expandedGroups;
+    AlterEgo::SessionPreferences::WriteSkins(j,g_SkinView);
 
     return SavePreferenceFile(path,j,g_SessionRestore);
 }
 
-static void ApplyLibrarySession(const nlohmann::json& j,AlterEgo::LibraryView::BrowseState& browse){
-        if(j.contains("lib_selected_id"))browse.selectedId=j["lib_selected_id"].get<std::string>();
-        if(j.contains("lib_filter_modes")&&j["lib_filter_modes"].is_array()) {
-            browse.modes.clear();
-            for(const auto& value:j["lib_filter_modes"])if(value.is_string())browse.modes.insert(value.get<std::string>());
-            AlterEgo::LibraryFilter::Validate(browse.modes);
-        } else if(j.contains("lib_filter")&&j["lib_filter"].is_number_integer())
-            browse.modes=AlterEgo::LibraryFilter::Legacy(j["lib_filter"].get<int>());
-        if (j.contains("lib_collapsed_professions") &&
-            j["lib_collapsed_professions"].is_array()) {
-            browse.collapsedProfessions.clear();
-            for (const auto& prof : j["lib_collapsed_professions"])
-                if (prof.is_string())
-                    browse.collapsedProfessions.insert(prof.get<std::string>());
-        }
-        if(j.contains("component_collapsed_kinds")){
-            const auto& kinds=j.at("component_collapsed_kinds");
-            if(kinds.size()>32)throw std::runtime_error("Library preference exceeds runtime bounds");
-            browse.collapsedKinds.clear();
-            for(const auto& kind:kinds){
-                const auto value=kind.get<std::string>();
-                if(value.size()>64)throw std::runtime_error("Library preference exceeds runtime bounds");
-                browse.collapsedKinds.insert(value);
-            }
-        }
-        browse.detailOverrides.clear();
-        if(j.contains("lib_detail_section_overrides")&&j["lib_detail_section_overrides"].is_array()){
-            for(const auto& key:j["lib_detail_section_overrides"])
-                if(key.is_string()&&(key=="components"||key=="loadout"))browse.detailOverrides.insert(key.get<std::string>());
-        }
-}
+using AlterEgo::SessionPreferences::ApplyLibrarySession;
 static void ApplySession(const nlohmann::json& j){
 
         // g_WindowVisible intentionally not restored — always start closed
@@ -735,43 +685,13 @@ static void ApplySession(const nlohmann::json& j){
         if (j.contains("build_tab")) g_CharacterDetail.buildTab = j["build_tab"].get<int>();
 
         ApplyLibrarySession(j,Browse());
-        if (j.contains("compare_saved_id"))
-            g_CompareView.savedId = j["compare_saved_id"].get<std::string>();
-        g_CompareView.selection={};g_CompareView.previousSelection={};
-        if(j.contains("compare_character_ref"))if(const auto v=AlterEgo::CharacterIdentity::DecodeSelection(j["compare_character_ref"]))g_CompareView.selection=*v;
-        if(j.contains("compare_previous_ref"))if(const auto v=AlterEgo::CharacterIdentity::DecodeSelection(j["compare_previous_ref"]))g_CompareView.previousSelection=*v;
-        g_CompareView.manual=j.value("compare_manual",false);
-        g_CompareView.buildTab=std::clamp(j.value("compare_build_tab",-1),-1,100);
-        g_CompareView.equipmentTab=std::clamp(j.value("compare_equip_tab",0),0,100);
+        AlterEgo::SessionPreferences::ReadCompare(j,g_CompareView);
 
         // Account selector
         if (j.contains("selected_account"))
             g_SelectedAccountFilter = j["selected_account"].get<std::string>();
 
-        // Skinventory
-        if (j.contains("skin_active_tab")) g_SkinView.activeTab = j["skin_active_tab"].get<int>();
-        if(j.contains("skin_filters")&&j["skin_filters"].is_object()) {
-            const auto& sf=j["skin_filters"];
-            g_SkinView.browserFilters.category=sf.value("category",Skinventory::Choices{});
-            g_SkinView.browserFilters.weight=sf.value("weight",Skinventory::Choices{});
-            g_SkinView.browserFilters.slot=sf.value("slot",Skinventory::Choices{});
-            g_SkinView.browserFilters.weapon=sf.value("weapon",Skinventory::Choices{});
-            g_SkinView.browserFilters.rarity=sf.value("rarity",Skinventory::Choices{});
-            g_SkinView.browserFilters.Prune();
-        } // Old mandatory category navigation is intentionally not a new filter.
-        if (j.contains("skin_selected_id")) g_SkinView.selectedId = j["skin_selected_id"].get<uint32_t>();
-        if (j.contains("skin_show_owned")) g_SkinView.showOwned = j["skin_show_owned"].get<bool>();
-        if (j.contains("skin_show_unowned")) g_SkinView.showUnowned = j["skin_show_unowned"].get<bool>();
-        if (j.contains("skin_view_mode")) g_SkinView.viewMode = Skinventory::Browser::NormalizeMode(j["skin_view_mode"].get<int>());
-        if(j.contains("skin_expanded_groups")){
-            const auto& groups=j.at("skin_expanded_groups");
-            if(!groups.is_array()||groups.size()>4096)throw std::runtime_error("Malformed skin expansion preferences");
-            const auto keys=groups.get<std::set<std::string>>();
-            for(const auto& key:keys){
-                if(key.empty()||key.size()>1024)throw std::runtime_error("Malformed skin expansion key");
-                g_SkinView.expandedGroups.insert(key);
-            }
-        }
+        AlterEgo::SessionPreferences::ReadSkins(j,g_SkinView);
 }
 static void LoadSession(){
     g_SessionRestore=AlterEgo::Settings::RestoreDocument([]{
