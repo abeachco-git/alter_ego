@@ -119,6 +119,7 @@ void ProcessCharacterLoad();
 std::string PlainItemDescription(const std::string& text);
 namespace AlterEgo { struct ItemInfo; }
 // Shared cached definition rendering, not equipped-instance evidence.
+bool HasItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool omitZeroLevel=false);
 void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts=AlterEgo::TooltipCore::ItemAll,bool tooltip=true,bool omitZeroLevel=false);
 void RenderItemDefinitionTooltip(const AlterEgo::ItemInfo& info);
 void RenderInstalledUpgradeTooltip(const AlterEgo::ItemInfo& info);

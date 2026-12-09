@@ -154,7 +154,9 @@ void RenderLibraryBackupUI(const LibraryBackupRuntime& runtime) {
         ui.openRestore = false;
     }
 
-    ImGui::SetNextWindowSize(ImVec2(470, 0), ImGuiCond_Appearing);
+    if(ImGui::IsPopupOpen("Export Alter Ego Data##ae_backup"))
+        AlterEgo::UI::ContentSizedWindow(std::max(ImGui::CalcTextSize("Loadout Library (loadouts, equipment sets and components)").x+ImGui::GetFrameHeight()+4.f*ImGui::GetStyle().WindowPadding.x,
+            AlterEgo::UI::ActionPairWidth("Export","Cancel")+4.f*ImGui::GetStyle().WindowPadding.x));
     if (ImGui::BeginPopupModal("Export Alter Ego Data##ae_backup", nullptr,
         ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("Include in export");
@@ -174,7 +176,7 @@ void RenderLibraryBackupUI(const LibraryBackupRuntime& runtime) {
         } else {
             ImGui::TextDisabled("ZIP archive (multiple files)");
         }
-        ImGui::TextDisabled("API caches, account links and keys are excluded; custom portraits and fonts are included.");
+        AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"API caches, account links and keys are excluded; custom portraits and fonts are included.");
         ImGui::Spacing();
         const auto exportAction=AlterEgo::UI::SaveCancel("backup_export",mask!=0,"Export","Choose at least one export collection.",false,ui.error.c_str());
         if(exportAction==AlterEgo::UI::EditAction::Save) {
@@ -212,7 +214,8 @@ void RenderLibraryBackupUI(const LibraryBackupRuntime& runtime) {
         ImGui::EndPopup();
     }
 
-    ImGui::SetNextWindowSize(ImVec2(510, 0), ImGuiCond_Appearing);
+    if(ImGui::IsPopupOpen("Import Alter Ego Data##ae_backup"))
+        AlterEgo::UI::ContentSizedWindow(std::max(ImGui::GetFontSize()*29.f,AlterEgo::UI::ActionPairWidth("Import","Cancel")+4.f*ImGui::GetStyle().WindowPadding.x));
     if (ImGui::BeginPopupModal("Import Alter Ego Data##ae_backup", nullptr,
         ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("Import Library");

@@ -911,12 +911,24 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                 ImGui::TableNextColumn();
                 const auto hoverOffers=[&]{
                     ImGui::BeginTooltip();
+                    std::vector<A::PurchaseSource> sources;
+                    for(auto index:entry.matching)sources.push_back(offers[index].source);
+                    const auto groups=A::GroupPresentationSources(sources);
                     const auto limit=std::min<size_t>(entry.matching.size(),12);
-                    for(size_t i=0;i<limit;++i){
-                        if(i)ImGui::Separator();
-                        A::RenderPurchaseDetails(offers[entry.matching[i]]);
+                    size_t shown=0;
+                    for(const auto& group:groups){
+                        if(shown>=limit)break;
+                        if(shown)ImGui::Separator();
+                        if(group.indices.size()>1){
+                            const char* heading=group.key==A::PurchaseSource::Stock?"Stock":group.key==A::PurchaseSource::TradingPost?"Trading Post":"Vendor alternatives";
+                            AlterEgo::UI::TooltipLine((std::string(heading)+" ("+std::to_string(group.indices.size())+")").c_str(),AlterEgo::UI::TooltipTitle);
+                        }
+                        for(auto i:group.indices){
+                            if(shown>=limit)break;
+                            A::RenderPurchaseDetails(offers[entry.matching[i]]);++shown;
+                        }
                     }
-                    if(entry.matching.size()>limit)ImGui::TextDisabled("Additional offers: %zu; inspect skin for details",entry.matching.size()-limit);
+                    if(entry.matching.size()>shown)AlterEgo::UI::TooltipLine(("Additional offers: "+std::to_string(entry.matching.size()-shown)+"; inspect skin for details").c_str());
                     ImGui::EndTooltip();
                 };
                 const std::string sourceText=std::string(A::ShoppingSourceLabel(entry.result.source))+
@@ -946,15 +958,23 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
     if (state.shopList.empty() && !Skinventory::Commerce::IsFetching()) ImGui::TextDisabled("No matching skins in cached results.");
     if (!state.shopList.empty()) {
         ImGui::Separator();
-        ImGui::Text("TP total:");
-        ImGui::SameLine();
-        RenderCoins(summary.tpTotal);
-        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Totals count current comparable coin-only offers, with stock first and Trading Post winning ties. Estimates, stale, restricted-unverified, mixed and partial offers are alternatives; resources are not reserved across skins.");
-        if (summary.vendorTotal > 0) {
-            ImGui::SameLine();
-            ImGui::Text("  Vendor total:");
-            ImGui::SameLine();
-            RenderCoins(summary.vendorTotal);
+        const auto width=ImGui::GetContentRegionAvail().x;
+        const auto gap=ImGui::GetStyle().ItemSpacing.x;
+        const auto left=ImGui::GetCursorScreenPos().x;
+        const auto first=ImGui::CalcTextSize("Trading Post total").x+gap+CoinAmountWidth(summary.tpTotal);
+        const auto second=ImGui::CalcTextSize("Vendor total").x+gap+CoinAmountWidth(summary.vendorTotal);
+        const auto renderTotal=[&](const char* label,int64_t amount){
+            ImGui::BeginGroup();
+            ImGui::TextDisabled("%s",label);
+            if(ImGui::GetItemRectMax().x+gap+CoinAmountWidth(amount)<=left+width)ImGui::SameLine();
+            RenderCoins(amount,false,left+width);
+            ImGui::EndGroup();
+            if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Totals count current comparable coin-only offers, with stock first and Trading Post winning ties. Estimates, stale, restricted-unverified, mixed and partial offers are alternatives; resources are not reserved across skins.");
+        };
+        renderTotal("Trading Post total",summary.tpTotal);
+        if(summary.vendorTotal>0){
+            if(first+gap*2.f+second<=width)ImGui::SameLine(0,gap*2.f);
+            renderTotal("Vendor total",summary.vendorTotal);
         }
     }
 }

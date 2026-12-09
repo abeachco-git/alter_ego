@@ -133,16 +133,25 @@ void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std:
     if(editable)TooltipLine("(click to change specialization)",ImVec4(.7f,.62f,.35f,1.f));
     ImGui::EndTooltip();
 }
-static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,
-    AlterEgo::TooltipCore::ItemContext context,bool groupedSockets=false,bool omitZeroLevel=false){
-    using namespace AlterEgo;
-    using namespace TooltipCore;
+static std::vector<AlterEgo::TooltipCore::ItemDefinitionLine> DefinitionPresentationLines(const AlterEgo::ItemInfo& info,
+    unsigned parts,AlterEgo::TooltipCore::ItemContext context,bool omitZeroLevel){
+    using namespace AlterEgo::TooltipCore;
     auto lines=ItemDefinitionLines(info.type,info.rarity,info.description,info.details,parts,context);
     if(parts&ItemAcquisition){
         auto extra=ItemAcquisitionLines(info.optional_metadata,omitZeroLevel);
         lines.insert(lines.end(),extra.begin(),extra.end());
     }
-    for(const auto& line:lines){
+    return lines;
+}
+bool HasItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool omitZeroLevel){
+    const auto lines=DefinitionPresentationLines(info,parts,AlterEgo::TooltipCore::ItemContext::Standalone,omitZeroLevel);
+    return std::any_of(lines.begin(),lines.end(),[](const auto& line){return !PlainItemDescription(line.text).empty();});
+}
+static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,
+    AlterEgo::TooltipCore::ItemContext context,bool groupedSockets=false,bool omitZeroLevel=false){
+    using namespace AlterEgo;
+    using namespace TooltipCore;
+    for(const auto& line:DefinitionPresentationLines(info,parts,context,omitZeroLevel)){
         if(groupedSockets&&line.part==ItemUtility&&line.text.rfind("Definition infusion slots:",0)==0)continue;
         const auto text=PlainItemDescription(line.text);
         if(text.empty())continue;

@@ -803,10 +803,22 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     if(groupQuantity!=groupCounts.end()&&groupQuantity->second!=total&&groupQuantity->second!=group.count)
         ImGui::TextDisabled("Selected group: %lld",static_cast<long long>(groupQuantity->second));
     RenderSectionHeader("Locations",UI::SectionGold);
-    if(locations!=v->index.end())for(auto idx:OrderedLocationRows(*v,locations->second)){
-        const auto& row=v->inventory.rows[idx];const auto& slot=row.slot;if(!allowed(slot.account))continue;
+    const auto characters=GW2API::GetCharacters();
+    const auto professionFor=[&](const Slot& slot){
+        for(const auto& ch:*characters)if(ch.account_name==slot.account&&ch.name==slot.character)return ch.profession;
+        return std::string{};
+    };
+    const auto locationRows=[&]{
+        std::vector<size_t> rows;
+        if(locations!=v->index.end())for(auto idx:OrderedLocationRows(*v,locations->second))
+            if(allowed(v->inventory.rows[idx].slot.account))rows.push_back(idx);
+        return rows;
+    }();
+    const auto renderLocation=[&](size_t idx,bool groupedCharacter){
+        const auto& row=v->inventory.rows[idx];const auto& slot=row.slot;
         ImGui::PushID(static_cast<int>(idx));
-        auto label=LocationLabel(slot);if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){label=Display(a)+" / "+label;break;}
+        auto label=LocationLabel(slot);
+        if(!groupedCharacter&&multi)for(const auto& a:v->accounts)if(a.id==slot.account){label=Display(a)+" / "+label;break;}
         const auto amount="x"+UI::GroupDigits(std::to_string(slot.count));
         const auto pos=ImGui::GetCursorScreenPos();
         const auto width=std::max(1.f,ImGui::GetContentRegionAvail().x);
@@ -815,9 +827,20 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             ImGui::Selectable("###location",false,0,ImVec2(width,ImGui::GetTextLineHeight()));
             const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
             auto* draw=ImGui::GetWindowDrawList();
-            UI::DrawEllipsizedText(draw,ImVec2(pos.x,a.y),ImVec2(pos.x+width-amountWidth-ImGui::GetStyle().ItemSpacing.x,b.y),
-                ImGui::GetColorU32(ImGuiCol_Text),label);
-            draw->AddText(ImVec2(pos.x+width-amountWidth,pos.y),ImGui::GetColorU32(ImGuiCol_Text),amount.c_str());
+            const auto right=ImVec2(pos.x+width,b.y);
+            const auto left=ImVec2(pos.x,a.y);
+            const auto profession=groupedCharacter||slot.character.empty()?std::string{}:professionFor(slot);
+            if(!profession.empty()){
+                DrawInventoryCharacterLabel(draw,left,ImVec2(right.x-amountWidth-ImGui::GetStyle().ItemSpacing.x,b.y),profession,label);
+                UI::DrawBoundedRowLabel(draw,ImVec2(right.x-amountWidth,a.y),right,ImGui::GetColorU32(ImGuiCol_Text),amount);
+            }else{
+                const float icon=ImGui::GetFontSize();
+                UI::DrawMenuIcon(draw,ImVec2(pos.x,a.y+(b.y-a.y-icon)*.5f),
+                    slot.scope=="Equipment"||EquippedBagObservation(slot)?UI::MenuIcon::Link:UI::MenuIcon::Open,
+                    ImGui::GetColorU32(ImGuiCol_TextDisabled),icon);
+                UI::DrawBoundedRowLabel(draw,ImVec2(pos.x+icon+ImGui::GetStyle().ItemInnerSpacing.x,a.y),right,
+                    ImGui::GetColorU32(ImGuiCol_Text),label,amount);
+            }
             if(ImGui::IsItemHovered())UI::DetailTooltip(label.c_str(),amount.c_str());
         }else ImGui::Selectable((label+" "+amount+"###location").c_str(),false);
         if(ImGui::BeginPopupContextItem("##location_actions")){
@@ -863,6 +886,28 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         for(size_t i=0;i<slot.upgrades.size();++i)socket(glyph?"Glyph":"Upgrade",slot.upgrades[i],static_cast<int>(i));
         for(size_t i=0;i<slot.infusions.size();++i)socket("Infusion",slot.infusions[i],static_cast<int>(i));
         ImGui::Separator();ImGui::PopID();
+    };
+    // Group only repeated character locations in a larger result. Account
+    // identity remains part of the key; non-character rows remain individual.
+    using StorageKey=std::tuple<std::string,std::string,size_t>;
+    std::vector<StorageKey> keys;
+    keys.reserve(locationRows.size());
+    for(auto idx:locationRows){
+        const auto& slot=v->inventory.rows[idx].slot;
+        keys.emplace_back(slot.account,slot.character,slot.character.empty()?idx:0u);
+    }
+    for(const auto& group:Acquisition::GroupPresentationSources(keys)){
+        if(group.indices.size()==1){renderLocation(locationRows[group.indices.front()],false);continue;}
+        const auto& slot=v->inventory.rows[locationRows[group.indices.front()]].slot;
+        ImGui::PushID(slot.account.c_str());ImGui::PushID(slot.character.c_str());
+        const auto title=slot.character+" ("+std::to_string(group.indices.size())+" locations)###character_locations";
+        const auto profession=professionFor(slot);
+        if(!profession.empty())ImGui::PushStyleColor(ImGuiCol_Text,GetProfessionColor(profession));
+        const bool open=ImGui::TreeNode(title.c_str());
+        if(!profession.empty())ImGui::PopStyleColor();
+        UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
+        if(open){for(auto i:group.indices)renderLocation(locationRows[i],true);ImGui::TreePop();}
+        ImGui::PopID();ImGui::PopID();
     }
     if(guildEligible&&sharedTotal){
         RenderSectionHeader("Shared Guild Stock",UI::SectionGold);
@@ -951,21 +996,27 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(!quote&&status.price)
             RefreshUI::Timestamp(static_cast<std::time_t>(status.price->fetched_at_unix),"Trading Post price");
     }
-    RenderSectionHeader("Item Information",UI::SectionGold);
     auto flags=v->inventory.flags.find(group.id);
+    constexpr unsigned detailParts=TooltipCore::ItemAll&~TooltipCore::ItemType;
+    const bool bound=flags!=v->inventory.flags.end()&&(flags->second.accountBound||flags->second.soulbound||flags->second.bindOnUse);
+    ItemInfo prior;
+    const bool fallback=!definition&&meta&&meta->complete;
+    if(fallback){prior.type=itemType;prior.rarity=itemRarity;prior.description=meta->description;prior.details=meta->details;}
+    const bool info=definition?HasItemDefinitionDetails(*definition,detailParts,true)||TooltipCore::VendorValue(definition->optional_metadata).has_value():
+        fallback?HasItemDefinitionDetails(prior,detailParts,true):true;
+    if(bound||info)RenderSectionHeader("Item Information",UI::SectionGold);
     if(flags!=v->inventory.flags.end()){
         if(flags->second.accountBound)ImGui::TextUnformatted("Account bound on acquire");
         if(flags->second.soulbound)ImGui::TextUnformatted("Character bound on acquire");
         if(flags->second.bindOnUse)ImGui::TextUnformatted("Binds on use");
     }
     if(definition){
-        RenderItemDefinitionDetails(*definition,TooltipCore::ItemAll&~TooltipCore::ItemType,false,true);
+        RenderItemDefinitionDetails(*definition,detailParts,false,true);
         RenderItemVendorValue(*definition);
     }
-    else if(meta&&meta->complete){
+    else if(fallback){
         // Retain a verified snapshot fallback without making it a competing owner.
-        ItemInfo prior;prior.type=itemType;prior.rarity=itemRarity;prior.description=meta->description;prior.details=meta->details;
-        RenderItemDefinitionDetails(prior,TooltipCore::ItemAll&~TooltipCore::ItemType,false,true);
+        RenderItemDefinitionDetails(prior,detailParts,false,true);
     }else ImGui::TextDisabled("Detailed metadata not retrieved.");
     Acquisition::Panel(Acquisition::Surface::Inventory,
         {Acquisition::ScopeIdentity::Numeric(Acquisition::EntityType::Item,group.id),
