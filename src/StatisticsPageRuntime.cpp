@@ -13,6 +13,7 @@
 #include "CharacterOrderCore.h"
 #include "GW2API.h"
 #include "NativeAccounts.h"
+#include "PrivateAccountAcquisition.h"
 #include "InventorySource.h"
 #include "AutoRefreshPolicy.h"
 #include "RefreshUI.h"
@@ -42,13 +43,20 @@ struct StatisticsPageState {
     AlterEgo::Statistics::VisitProjection<AlterEgo::StatisticsView::Prepared> data;
     AlterEgo::Statistics::VisitKeyMemo<AlterEgo::NativeAccounts::InventorySource::ReadModel> visitKey;
     std::vector<AlterEgo::RefreshStatus::Receipt> receipts;
+    std::shared_ptr<std::atomic<bool>> collectionDemand;
+    bool collectionRequested=false,collectionManual=false;
+    RefreshStatus::Receipt collectionReceipt;
+    std::map<std::pair<std::string,std::string>,int64_t> collectionEvidence;
+    std::map<std::string,int64_t> collectionCatalogues;
     // Only the live freshness footer uses this index. It never invalidates
     // the displayed visit projection or owns a character source snapshot.
     std::weak_ptr<const std::vector<AlterEgo::Character>> statusSource;
     std::map<AlterEgo::CharacterOrder::Key,size_t> statusIndex;
     std::weak_ptr<const AlterEgo::NativeAccounts::InventorySource::ReadModel> statusInventory;
     AlterEgo::RefreshStatus::SampleCache<AlterEgo::Statistics::FooterKey,StatisticsStatusSample> footer;
-    void Reset(){mosaic.Leave();data.Reset();visitKey.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
+    void Reset(){if(collectionDemand)collectionDemand->store(false);collectionDemand.reset();collectionReceipt.reset();
+        collectionRequested=collectionManual=false;collectionEvidence.clear();collectionCatalogues.clear();
+        mosaic.Leave();data.Reset();visitKey.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
 };
 static StatisticsPageState g_StatisticsPage;
 
@@ -228,7 +236,31 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
     rosterNotice.Sync(roster.status,roster.message,now);
     const auto& key=g_StatisticsPage.visitKey.Resolve(visit,selectedAccount,inventory);
     const bool scopeChanged=!g_StatisticsPage.data.Matches(key);
-    if(scopeChanged){g_StatisticsPage.receipts.clear();g_StatisticsPage.footer.Reset();refreshed=false;}
+    if(scopeChanged){
+        g_StatisticsPage.receipts.clear();g_StatisticsPage.footer.Reset();refreshed=false;
+        if(g_StatisticsPage.collectionDemand)g_StatisticsPage.collectionDemand->store(false);
+        g_StatisticsPage.collectionDemand.reset();g_StatisticsPage.collectionReceipt.reset();
+        g_StatisticsPage.collectionRequested=g_StatisticsPage.collectionManual=false;
+    }
+    // A collection publication is independent of roster/storage freshness.
+    // Observe only compact collection evidence on a changed publication, so
+    // a completed old visit cannot strand newly stored counts in the UI.
+    if(scopeChanged||g_StatisticsPage.statusInventory.lock()!=inventory){
+        std::map<std::pair<std::string,std::string>,int64_t> evidence;
+        for(const auto& account:key.authorized){
+            const auto facts=inventory->inventory.accountFacts.find(account);
+            if(facts==inventory->inventory.accountFacts.end())continue;
+            for(const auto& [field,fact]:facts->second){
+                if(field=="skin_ownership"||std::any_of(std::begin(PrivateAccountAcquisition::Endpoints),std::end(PrivateAccountAcquisition::Endpoints),
+                    [&](const auto& endpoint){return endpoint.collectionFact&&field==endpoint.collectionFact;}))
+                    evidence.emplace(std::make_pair(account,field),fact.observedUs);
+            }
+        }
+        refreshed|=!scopeChanged&&(evidence!=g_StatisticsPage.collectionEvidence||
+            inventory->inventory.collectionCatalogueCounts!=g_StatisticsPage.collectionCatalogues);
+        g_StatisticsPage.collectionEvidence=std::move(evidence);
+        g_StatisticsPage.collectionCatalogues=inventory->inventory.collectionCatalogueCounts;
+    }
     if(refreshed)g_StatisticsPage.footer.Reset();
     if(scopeChanged||refreshed)g_StatisticsPage.mosaic.ContentChanged(scopeChanged);
     auto& prepared=g_StatisticsPage.data.Ensure(key,refreshed,[&]{return PrepareStatistics(*snapshot,inventory,now,selectedAccount);});
@@ -354,6 +386,11 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
          },ProfessionCharacterEntryReserve(compact,true)});
     else g_StatisticsPage.mosaic.Leave();
     ImGui::EndChild();
+    const bool collectionVisible=statisticsVisible&&g_StatisticsLayout.Visible(11)&&g_StatisticsLayout.Expanded(11);
+    if(!collectionVisible){
+        if(g_StatisticsPage.collectionDemand)g_StatisticsPage.collectionDemand->store(false);
+        g_StatisticsPage.collectionDemand.reset();g_StatisticsPage.collectionRequested=g_StatisticsPage.collectionManual=false;
+    }
     const auto& coverage=prepared.report;
     // The same scoped roster notice projection serves Characters and Statistics.
     // Global fetch busy is only an admission guard, never evidence that
@@ -361,6 +398,8 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
     auto kind=aggregate.Status();
     if(!ready&&kind==RefreshStatus::Kind::NoScopes)kind=RefreshStatus::Kind::NoAPI;
     if(kind==RefreshStatus::Kind::Ready&&sample.recentCompletion)kind=RefreshStatus::Kind::Complete;
+    if(g_StatisticsPage.collectionReceipt&&g_StatisticsPage.collectionReceipt->load()==RefreshStatus::Completion::Pending&&
+        (kind==RefreshStatus::Kind::Ready||kind==RefreshStatus::Kind::Complete||kind==RefreshStatus::Kind::Due||kind==RefreshStatus::Kind::Scheduled))kind=RefreshStatus::Kind::Working;
     const auto rosterPresentation=RefreshStatus::ProjectRosterNotice(kind,rosterNotice,selectedAccount,now,false);
     kind=rosterPresentation.kind;
     const auto label=rosterPresentation.label?std::string(rosterPresentation.label):RefreshStatus::ActivityLabel(kind,now,aggregate.retryAt);
@@ -381,8 +420,9 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
     };
     const char* why=!ready?"Link or verify an API account in Nexus options.":busy||storageBusy?"A character, roster or account request is already in progress.":"No eligible account or character data in this scope.";
     if(RefreshUI::Row("statistics",aggregate,"account and character data",RefreshUI::StatusState(kind),{},
-        !ready||busy||storageBusy||(sample.refresh.empty()&&sample.accountRefresh.empty()),nullptr,label.c_str(),true,now,why,nullptr,contextMenu,false,
+        !ready||busy||storageBusy||(sample.refresh.empty()&&sample.accountRefresh.empty()&&!collectionVisible),nullptr,label.c_str(),true,now,why,nullptr,contextMenu,false,
         "Refresh account and character statistics in the selected scope.",RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider),RefreshUI::LazyRows::From(activityProvider))){
+        if(collectionVisible)g_StatisticsPage.collectionManual=true;
         if(!sample.refresh.empty()){
             auto receipt=RefreshStatus::NewReceipt();g_StatisticsPage.receipts.push_back(receipt);
             GW2API::RequestCharacterRefreshAddresses(sample.refresh,S::Statistics,true,receipt);
@@ -401,10 +441,23 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
         });
         if(automatic.size()>20)automatic.resize(20);
         GW2API::RequestCharacterActivityRefreshAddresses(automatic,S::Statistics);
-    }else if(newSample&&!busy){
+    }else if(newSample&&!busy&&!g_StatisticsPage.collectionManual&&
+        (!collectionVisible||g_StatisticsPage.collectionRequested||!AutoRefreshPolicy::Enabled())){
         // Full character summaries already provide bags. The existing storage
         // owner may repair independently due bag observations or account scopes.
         I::PollVisibleDemand(selectedAccount,RefreshEngine::StatisticsDemand,false,false);
+    }
+    // One visible-visit demand (or an explicit refresh), not a new periodic
+    // poller. The existing owner serializes it with normal storage work.
+    if(collectionVisible&&ready&&!busy&&!I::Busy()&&
+        (g_StatisticsPage.collectionManual||(!g_StatisticsPage.collectionRequested&&AutoRefreshPolicy::Enabled()))){
+        if(!g_StatisticsPage.collectionDemand)g_StatisticsPage.collectionDemand=std::make_shared<std::atomic<bool>>(true);
+        auto receipt=RefreshStatus::NewReceipt();
+        const bool manual=g_StatisticsPage.collectionManual;
+        if(NativeAccounts::RequestPrivateAccountData(selectedAccount,inventory->credentialEpoch,manual,g_StatisticsPage.collectionDemand,receipt)){
+            g_StatisticsPage.collectionReceipt=receipt;g_StatisticsPage.receipts.push_back(std::move(receipt));
+        }
+        g_StatisticsPage.collectionRequested=true;g_StatisticsPage.collectionManual=false;
     }
 }
 

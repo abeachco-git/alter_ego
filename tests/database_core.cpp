@@ -2926,10 +2926,14 @@ int case_database_core(int, char**) {
                 },[&]{return alive;},[&]{return visible;},[&]{return timeUs;});
         };
         using O=A::Outcome;
+        size_t collectionDemandCount=0;
         for(const auto& endpoint:A::Endpoints){
             assert(!endpoint.liveQualified);
+            if(endpoint.collectionFact){++collectionDemandCount;assert(endpoint.interval==A::Day&&endpoint.kind!=A::Kind::Daily);}
+            else assert(endpoint.kind==A::Kind::Daily||std::string(endpoint.field)=="masteries"||std::string(endpoint.field)=="mastery_points"||std::string(endpoint.field)=="account_progression");
             assert(invoke("C",endpoint,J::array(),true,endpoint.liveQualified)==O::Skipped);
         }
+        assert(collectionDemandCount==18);
         assert(calls==0&&writes==0);
         const auto* recipes=A::Find("account_recipes");assert(recipes);
         assert(invoke("C",*recipes,J::array(),false,true,200,0,{"account"})==O::Skipped);

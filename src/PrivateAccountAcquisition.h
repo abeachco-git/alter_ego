@@ -25,27 +25,30 @@ struct Endpoint {
     int64_t interval;
     // A source-reviewed contract or fixture alone is NOT authenticated evidence.
     bool liveQualified=false;
+    // Owner-approved Statistics retrieval: a live response must still pass
+    // the exact codec and credential fence before it becomes evidence.
+    const char* collectionFact=nullptr;
 };
 inline constexpr int64_t Day=ClearsReset::DailySeconds, SixHours=21600;
 inline constexpr Endpoint Endpoints[]={
-    {"mount_types","mounts/types",Kind::Simple,true,false,Day},
-    {"mount_skins","mounts/skins",Kind::Simple,true,false,Day},
-    {"gliders","gliders",Kind::Simple,true,false,Day},
-    {"minis","minis",Kind::Simple,true,false,Day},
-    {"outfits","outfits",Kind::Simple,true,false,Day},
-    {"dyes","dyes",Kind::Simple,true,false,Day},
-    {"titles","titles",Kind::Simple,true,false,Day},
-    {"novelties","novelties",Kind::Simple,true,false,Day},
-    {"jadebots","jadebots",Kind::Simple,true,false,Day},
-    {"skiffs","skiffs",Kind::Simple,true,false,Day},
-    {"mailcarriers","mailcarriers",Kind::Simple,true,false,Day},
-    {"emotes","emotes",Kind::Simple,false,false,Day},
-    {"home_nodes","home/nodes",Kind::Simple,true,true,Day},
-    {"home_cats","home/cats?v=2019-03-22T00:00:00Z",Kind::Simple,true,true,Day},
-    {"account_recipes","recipes",Kind::Simple,true,false,Day},
-    {"homestead_glyphs","homestead/glyphs",Kind::Simple,true,false,Day},
-    {"finishers","finishers",Kind::Rich,true,false,Day},
-    {"homestead_decorations","homestead/decorations",Kind::Rich,true,false,Day},
+    {"mount_types","mounts/types",Kind::Simple,true,false,Day,false,"mount_types"},
+    {"mount_skins","mounts/skins",Kind::Simple,true,false,Day,false,"mount_skins"},
+    {"gliders","gliders",Kind::Simple,true,false,Day,false,"gliders"},
+    {"minis","minis",Kind::Simple,true,false,Day,false,"minis"},
+    {"outfits","outfits",Kind::Simple,true,false,Day,false,"outfits"},
+    {"dyes","dyes",Kind::Simple,true,false,Day,false,"dyes"},
+    {"titles","titles",Kind::Simple,true,false,Day,false,"titles"},
+    {"novelties","novelties",Kind::Simple,true,false,Day,false,"novelties"},
+    {"jadebots","jadebots",Kind::Simple,true,false,Day,false,"jadebots"},
+    {"skiffs","skiffs",Kind::Simple,true,false,Day,false,"skiffs"},
+    {"mailcarriers","mailcarriers",Kind::Simple,true,false,Day,false,"mailcarriers"},
+    {"emotes","emotes",Kind::Simple,false,false,Day,false,"emotes"},
+    {"home_nodes","home/nodes",Kind::Simple,true,true,Day,false,"home_nodes"},
+    {"home_cats","home/cats?v=2019-03-22T00:00:00Z",Kind::Simple,true,true,Day,false,"home_cats"},
+    {"account_recipes","recipes",Kind::Simple,true,false,Day,false,"account_recipes"},
+    {"homestead_glyphs","homestead/glyphs",Kind::Simple,true,false,Day,false,"homestead_glyphs"},
+    {"finishers","finishers",Kind::Rich,true,false,Day,false,"permanent_finishers"},
+    {"homestead_decorations","homestead/decorations",Kind::Rich,true,false,Day,false,"placed_decoration_types"},
     {"masteries","masteries",Kind::Rich,false,true,SixHours},
     {"mastery_points","mastery/points",Kind::Rich,false,true,SixHours},
     {"account_progression","progression",Kind::Rich,true,true,Day},

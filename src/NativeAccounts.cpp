@@ -1467,43 +1467,93 @@ Result Request(const std::string& id,const std::string& path,const std::vector<s
     for(const auto& a:Linked())if(a.id==id)return Request(a,path,permissions);
     return {401,{},"No linked account"};
 }
-bool RequestPrivateAccountData(const std::string& account,const std::string& field,bool manual,
-        std::shared_ptr<const std::atomic<bool>> visibleDemand){
+bool RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch,bool manual,
+        std::shared_ptr<const std::atomic<bool>> visibleDemand,RefreshStatus::Receipt receipt){
     namespace A=PrivateAccountAcquisition;
     namespace P=Cache::PrivateObservations;
-    const auto* endpoint=A::Find(field);
-    if(!endpoint||!endpoint->liveQualified||!Ready()||!visibleDemand||!visibleDemand->load()||
+    if(!Ready()||busy.load()||!visibleDemand||!visibleDemand->load()||
         !AutoRefreshPolicy::AllowRequest(manual)||Background::Workers().Stopping())return false;
-    const auto credential=FindLinked(account);
-    if(credential.id!=account||!Current(credential)||!A::Permitted(*endpoint,credential.permissions))return false;
-    const auto claim=privateAccountAdmission.Claim({credential.id,credential.generation,field},Now(),manual);
-    if(!claim)return false;
-    return Background::Workers().Launch([credential,endpoint,claim,manual,visibleDemand]{
+    const auto admitted=Snapshot();
+    if(admitted->credentialEpoch!=epoch)return false;
+    // Plan only against the immutable account facts, then recheck the exact
+    // durable observation on the worker. No per-endpoint thread or render SQL.
+    using Work=std::pair<LinkedAccount,std::vector<const A::Endpoint*>>;
+    std::vector<Work> work;
+    const auto now=Now();
+    for(const auto& account:admitted->accounts){
+        if((!selectedAccount.empty()&&account.id!=selectedAccount)||admitted->blockedCredentials.count(account.id))continue;
+        LinkedAccount credential;credential.id=account.id;credential.name=account.name;
+        credential.permissions=account.permissions;credential.generation=epoch;
+        std::vector<const A::Endpoint*> endpoints;
+        const auto facts=admitted->inventory.accountFacts.find(account.id);
+        for(const auto& endpoint:A::Endpoints){
+            if(!endpoint.collectionFact||!A::Permitted(endpoint,credential.permissions))continue;
+            P::AccountObservationStamp prior;
+            if(facts!=admitted->inventory.accountFacts.end()){
+                const auto fact=facts->second.find(endpoint.collectionFact);
+                if(fact!=facts->second.end())prior.observedUs=fact->second.observedUs;
+            }
+            if(A::Due(endpoint,account.id,prior,0,now,manual))endpoints.push_back(&endpoint);
+        }
+        if(!endpoints.empty())work.emplace_back(std::move(credential),std::move(endpoints));
+    }
+    if(work.empty())return false;
+    Launch([work=std::move(work),epoch,manual,visibleDemand,receipt]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
-        const auto alive=[&]{return !Background::Workers().Stopping()&&Current(credential);};
+        bool changed=false,stop=false;unsigned failures=0;
         const auto demand=[&]{return visibleDemand->load()&&AutoRefreshPolicy::AllowRequest(manual);};
-        const auto read=[&]{
-            std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
-            const auto path=Storage::Paths(root).AccountCache();
-            if(!std::filesystem::exists(path))return P::AccountObservationStamp{};
-            return Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-                return P::ReadAccountObservationStamp(db,credential.id,endpoint->field,A::Source(*endpoint));
-            });
-        };
-        const auto fetch=[&](const A::Endpoint& e){
-            const auto path=std::string("/v2/account/")+e.path;
-            return Request(credential,path,A::Permissions(e),
-                e.kind==A::Kind::Daily?ClearsReset::NoCacheHeaders:"");
-        };
-        const auto commit=[&](const P::Fields& fields,int64_t stamp,std::optional<P::DailyCraftingEvidence> daily){
-            return CommitIfCurrent(credential,[&]{
-                return P::Write(root,credential.id,"",0,0,A::Source(*endpoint),stamp,fields,daily);
-            });
-        };
-        const auto outcome=A::Execute(*endpoint,endpoint->liveQualified,credential.id,credential.permissions,
-            manual,claim->failure,read,fetch,commit,alive,demand,Cache::ObservationTime);
-        claim->Finish(outcome,Now());
-    });
+        for(const auto& entry:work){
+            const auto& credential=entry.first;
+            const auto alive=[&]{return !Background::Workers().Stopping()&&Current(credential);};
+            for(const auto* endpoint:entry.second){
+                if(!alive()||!demand()){stop=true;break;}
+                const auto claim=privateAccountAdmission.Claim({credential.id,credential.generation,endpoint->field},Now(),manual);
+                if(!claim)continue;
+                const auto read=[&]{
+                    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+                    const auto path=Storage::Paths(root).AccountCache();
+                    if(!std::filesystem::exists(path))return P::AccountObservationStamp{};
+                    return Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+                        return P::ReadAccountObservationStamp(db,credential.id,endpoint->field,A::Source(*endpoint));
+                    });
+                };
+                int status=0;
+                const auto fetch=[&](const A::Endpoint& e){
+                    SetActiveScope("Collections / "+std::string(e.field));
+                    const auto result=Request(credential,std::string("/v2/account/")+e.path,A::Permissions(e));
+                    status=result.status;return result;
+                };
+                const auto commit=[&](const P::Fields& fields,int64_t stamp,std::optional<P::DailyCraftingEvidence> daily){
+                    return CommitIfCurrent(credential,[&]{
+                        return P::Write(root,credential.id,"",0,0,A::Source(*endpoint),stamp,fields,daily);
+                    });
+                };
+                // Permission to retrieve is not a claim of prior live
+                // qualification. Execute validates the actual authenticated
+                // payload and publishes only a successful typed observation.
+                const auto outcome=A::Execute(*endpoint,endpoint->liveQualified||endpoint->collectionFact!=nullptr,
+                    credential.id,credential.permissions,manual,claim->failure,read,fetch,commit,alive,demand,Cache::ObservationTime);
+                claim->Finish(outcome,Now());
+                changed|=outcome==A::Outcome::Committed;
+                if(outcome==A::Outcome::Failed)++failures;
+                // Do not fan out further calls on shared transport cooldown
+                // or authorization failure. A subsequent explicit visit or
+                // refresh uses ordinary admission/retry eligibility.
+                if(outcome==A::Outcome::Cancelled||outcome==A::Outcome::Deferred||
+                    status==401||status==429||status>=500){stop=true;break;}
+            }
+            if(stop)break;
+        }
+        if(changed){
+            std::lock_guard<std::mutex> gate(credentialMutex);
+            if(registryGeneration.load()!=epoch||Background::Workers().Stopping())throw Background::Cancelled{};
+            Publish("",false);
+        }
+        Message(failures?"Some collections could not be retrieved; verified data retained.":
+            "Collection retrieval finished.",RefreshUI::State::Ready);
+        RefreshStatus::Finish(receipt,changed);
+    },{},epoch,receipt);
+    return true;
 }
 // Shared storage publication: caller holds physicalMutex. Both targeted
 // and combined responses go through the identical parsers and durable owner.

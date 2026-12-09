@@ -15,6 +15,7 @@
 #include "AccountScopeCore.h"
 #include "HttpClient.h"
 #include "InventoryNavigationTypes.h"
+#include "RefreshStatusCore.h"
 namespace AlterEgo::NativeAccounts {
 struct LinkedAccount {
     std::string id,name,label;
@@ -90,11 +91,11 @@ Result Request(const LinkedAccount& account,const std::string& path,
                const Skinventory::HttpClient::Cancellation& cancelled={});
 Result Request(const std::string& accountId,const std::string& path,
                const std::vector<std::string>& permissions);
-// One explicit account/dataset demand, not a polling API. The consumer owns
-// a thread-safe demand token and clears it on view closure. No endpoints are
-// enabled until authenticated contract evidence is reviewed.
-bool RequestPrivateAccountData(const std::string& account,const std::string& field,bool manual,
-    std::shared_ptr<const std::atomic<bool>> visibleDemand);
+// One bounded visible Statistics demand, using the existing account worker,
+// per-endpoint admission, exact codecs and a receipt after publication.
+// The consumer clears its token on view closure or scope replacement.
+bool RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch,bool manual,
+    std::shared_ptr<const std::atomic<bool>> visibleDemand,RefreshStatus::Receipt receipt);
 bool RefreshRoster(const LinkedAccount& account,std::set<std::string>& names,bool verifyAll=false,bool* deferred=nullptr);
 struct PhysicalEquipmentResult {Result response;int64_t started=0,success=0;bool inventoryCommitted=false;bool persistenceFailed=false;};
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
