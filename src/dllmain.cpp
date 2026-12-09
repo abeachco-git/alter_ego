@@ -5197,8 +5197,23 @@ void AddonRender() {
 
     if(inventoryShortcut||g_EditorNavigation.destination.Valid())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(400, 300), ImVec2(FLT_MAX, FLT_MAX));
-    if (!AlterEgo::UI::BeginWindow("Alter Ego", &g_WindowVisible,
-            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+    const bool mainWindowContents=AlterEgo::UI::BeginWindow("Alter Ego", &g_WindowVisible,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    // Restrict the context action to the native title bar, not the tab strip
+    // or ordinary content. Native popup ownership respects other modals.
+    if(ImGui::IsWindowHovered()&&ImGui::GetCurrentWindow()->TitleBarRect().Contains(ImGui::GetIO().MousePos)
+        &&ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+        ImGui::OpenPopup("##ae_title_appearance");
+    if(ImGui::IsPopupOpen("##ae_title_appearance")){
+        const float width=std::min(ImGui::GetFontSize()*30.f,
+            std::max(1.f,ImGui::GetIO().DisplaySize.x-2.f*ImGui::GetStyle().DisplaySafeAreaPadding.x));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(width,0),ImVec2(width,FLT_MAX));
+    }
+    if(ImGui::BeginPopup("##ae_title_appearance")){
+        if(AlterEgo::UI::WindowTransparencyControl())SaveSettings();
+        ImGui::EndPopup();
+    }
+    if(!mainWindowContents){
         CancelFastLoadUI();ImGui::End();
         return;
     }

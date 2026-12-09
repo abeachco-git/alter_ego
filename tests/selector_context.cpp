@@ -380,6 +380,48 @@ int case_selector_context(int, char**) {
     anchoredFrame(true,toolbarAfter,outside);
     assert(anchoredFrame(false,toolbarAfter,outside)>0.f);
     assert(toolbarBefore.x==toolbarAfter.x&&toolbarBefore.y==toolbarAfter.y);
+    // Shared search field: native input and clear action have a stable
+    // combined width at narrow/wide sizes, including the owner's 22 px font.
+    {
+        for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+            for(float searchWidth:{100.f,310.f}){
+                std::string query(180,'W');
+                ImVec2 clearPoint{}, populatedSize{}, emptySize{};
+                int changes=0;
+                auto searchFrame=[&](ImVec2 mouse,bool down){
+                    io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+                    io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+                    ImGui::SetNextWindowPos(ImVec2(20,20));
+                    ImGui::SetNextWindowSize(ImVec2(420,180));
+                    ImGui::Begin("Embedded search test");
+                    ImGui::SetWindowFontScale(scale);
+                    const float height=ImGui::GetFrameHeight();
+                    if(SearchField("query","Search...",query,searchWidth))++changes;
+                    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+                    const float reserved=std::min(height,searchWidth*.4f);
+                    clearPoint=ImVec2(b.x-reserved*.5f,(a.y+b.y)*.5f);
+                    if(query.empty())emptySize=ImGui::GetItemRectSize();
+                    else populatedSize=ImGui::GetItemRectSize();
+                    assert(std::abs((b.x-a.x)-searchWidth)<=2.f);
+                    assert(std::abs((b.y-a.y)-height)<=2.f);
+                    ImGui::SameLine();
+                    FilterButton(2);
+                    assert(std::abs(ImGui::GetItemRectSize().y-height)<=1.f);
+                    assert(std::abs(ImGui::GetItemRectSize().x-FilterButtonWidth(2))<=1.f);
+                    assert(FilterButtonWidth(0)==height);
+                    assert(FilterButtonWidth(2)>height);
+                    ImGui::SetWindowFontScale(1.f);
+                    ImGui::End();ImGui::Render();
+                };
+                searchFrame(outside,false);searchFrame(outside,false);
+                const auto target=clearPoint;
+                searchFrame(target,false);searchFrame(target,true);searchFrame(target,false);
+                assert(query.empty()&&changes==1);
+                searchFrame(outside,false);
+                assert(std::abs(populatedSize.x-emptySize.x)<=1.f&&std::abs(populatedSize.y-emptySize.y)<=1.f);
+            }
+        }
+    }
     // Entity grouping deduplicates exact links, not equal display names.
     std::vector<AlterEgo::EntityMenu::Entity> entities;
     using AlterEgo::EntityMenu::AppendUnique;
@@ -545,6 +587,27 @@ int case_selector_context(int, char**) {
     // Exercise the shared background policy in the native ImGui context.
     assert(ClampWindowTransparency(-1)==0&&ClampWindowTransparency(100)==80);
     assert(ClampWindowTransparency(25)==25);
+    {
+        ImVec2 resetPoint{};
+        int saves=0;
+        WindowTransparencyPercent=65;
+        auto controlFrame=[&](ImVec2 mouse,bool down){
+            io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+            io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(500,160));
+            ImGui::Begin("Shared transparency control test");
+            if(WindowTransparencyControl())++saves;
+            const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+            resetPoint=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+            ImGui::End();ImGui::Render();
+        };
+        controlFrame(outside,false);controlFrame(outside,false);
+        assert(saves==0&&WindowTransparencyPercent==65);
+        const auto target=resetPoint;
+        controlFrame(target,false);controlFrame(target,true);controlFrame(target,false);
+        assert(saves==1&&WindowTransparencyPercent==0);
+        controlFrame(outside,false);assert(saves==1);
+    }
     assert(BackgroundAlpha(.96f,0)==.96f);
     assert(std::abs(BackgroundAlpha(.96f,80)-.192f)<.0001f);
     assert(std::abs(BackgroundAlpha(.80f,50)-.4f)<.0001f);

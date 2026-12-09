@@ -234,6 +234,8 @@ void DrawMenuIcon(ImDrawList* draw,ImVec2 pos,MenuIcon icon,ImU32 color,float si
     auto rect=[&](float a,float b,float c,float d){draw->AddRect(p(a,b),p(c,d),color,s*.08f,0,thick);};
     auto circle=[&](float x,float y,float r){draw->AddCircle(p(x,y),s*r,color,12,thick);};
     switch(icon){
+    case MenuIcon::Filter:line(.08f,.13f,.92f,.13f);line(.92f,.13f,.62f,.49f);line(.62f,.49f,.62f,.85f);line(.62f,.85f,.38f,.94f);line(.38f,.94f,.38f,.49f);line(.38f,.49f,.08f,.13f);break;
+    case MenuIcon::Clear:line(.2f,.2f,.8f,.8f);line(.8f,.2f,.2f,.8f);break;
     case MenuIcon::Search:circle(.42f,.42f,.29f);line(.63f,.63f,.91f,.91f);break;
     case MenuIcon::Save:rect(.12f,.08f,.88f,.92f);rect(.27f,.08f,.72f,.36f);rect(.29f,.56f,.71f,.92f);line(.62f,.14f,.62f,.29f);break;
     case MenuIcon::New:line(.12f,.5f,.88f,.5f);line(.5f,.12f,.5f,.88f);break;
@@ -251,6 +253,31 @@ void DrawMenuIcon(ImDrawList* draw,ImVec2 pos,MenuIcon icon,ImU32 color,float si
     case MenuIcon::Detach:line(.08f,.76f,.38f,.46f);line(.62f,.54f,.92f,.24f);line(.18f,.18f,.82f,.82f);break;
         case MenuIcon::Link:line(.12f,.60f,.12f,.80f);line(.12f,.80f,.32f,.88f);line(.32f,.88f,.63f,.57f);line(.37f,.43f,.68f,.12f);line(.68f,.12f,.88f,.20f);line(.88f,.20f,.88f,.40f);line(.88f,.40f,.60f,.68f);line(.32f,.68f,.68f,.32f);break;
     }
+}
+
+float FilterButtonWidth(int activeCount){
+    const float height=ImGui::GetFrameHeight();
+    if(activeCount<=0)return height;
+    return height+ImGui::CalcTextSize(std::to_string(activeCount).c_str()).x+ImGui::GetStyle().FramePadding.x;
+}
+
+bool FilterButton(int activeCount){
+    const float height=ImGui::GetFrameHeight();
+    const bool clicked=Button("###filter_button",ImVec2(FilterButtonWidth(activeCount),height),ButtonRole::Compact);
+    if(ImGui::IsItemVisible()){
+        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+        const auto color=activeCount>0?ImGui::GetColorU32(TooltipTitle):ImGui::GetColorU32(ImGuiCol_Text);
+        const float iconSize=ImGui::GetFontSize();
+        auto* draw=ImGui::GetWindowDrawList();
+        DrawMenuIcon(draw,ImVec2(a.x+(height-iconSize)*.5f,(a.y+b.y-iconSize)*.5f),MenuIcon::Filter,color,iconSize);
+        if(activeCount>0){
+            const auto count=std::to_string(activeCount);
+            const auto size=ImGui::CalcTextSize(count.c_str());
+            draw->AddText(ImVec2(a.x+height,(a.y+b.y-size.y)*.5f),color,count.c_str());
+        }
+    }
+    if(ImGui::IsItemHovered())Hint("Filters");
+    return clicked;
 }
 
 bool MenuAction(const char* label,MenuIcon icon,bool enabled,const char* reason,const char* description){
@@ -404,6 +431,21 @@ void PrepareSearchFocus(int focus){
         return;
     }
     ImGui::SetKeyboardFocusHere();
+}
+
+bool WindowTransparencyControl(){
+    WindowTransparencyPercent=ClampWindowTransparency(WindowTransparencyPercent);
+    ImGui::SetNextItemWidth(SettingField("Window transparency"));
+    ImGui::SliderInt("##ae_window_transparency",&WindowTransparencyPercent,
+        0,MaxWindowTransparency,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+    const bool edited=ImGui::IsItemDeactivatedAfterEdit();
+    if(ImGui::IsItemHovered())Hint("Additional background transparency. Text, controls, tooltips and popups retain their theme opacity.");
+    SameLineIfActionFits("Reset");
+    if(Button("Reset##ae_window_transparency",ImVec2(0,0),ButtonRole::Compact)){
+        WindowTransparencyPercent=0;
+        return true;
+    }
+    return edited;
 }
 
 float SettingField(const char* label){

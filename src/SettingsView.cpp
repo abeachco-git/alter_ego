@@ -307,16 +307,7 @@ void Render(const Context& view) {
     if(ImGui::IsItemHovered())UI::Hint("Play the Windows notification sound when an event reminder is delivered.");
     ImGui::Unindent();}
     if(Section("Appearance",appearanceOpen)){
-    ImGui::SetNextItemWidth(UI::SettingField("Window transparency"));
-    ImGui::SliderInt("##ae_window_transparency", &AlterEgo::UI::WindowTransparencyPercent,
-        0, AlterEgo::UI::MaxWindowTransparency, "%d%%", ImGuiSliderFlags_AlwaysClamp);
-    const bool transparencyEdited=ImGui::IsItemDeactivatedAfterEdit();
-    if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Additional background transparency. Text, controls, tooltips and popups retain their theme opacity.");
-    UI::SameLineIfActionFits("Reset");
-    if(AlterEgo::UI::Button("Reset##ae_window_transparency",ImVec2(0,0),AlterEgo::UI::ButtonRole::Compact)){
-        AlterEgo::UI::WindowTransparencyPercent=0;
-        view.savePreferences();
-    }else if(transparencyEdited)view.savePreferences();
+    if(UI::WindowTransparencyControl())view.savePreferences();
     ImGui::Spacing();
     static bool requestedFonts=false;
     if(!requestedFonts){RequestFontList();requestedFonts=true;}

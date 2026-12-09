@@ -334,12 +334,12 @@ static void RenderFashionSlot(const char* label, uint16_t skinID, const uint16_t
 // Shared actions for the detail toolbar and the list context menu.
 void Controller::CopyFashionWardrobeLink(const AlterEgo::Fashion::Look& look) {
     CopyToClipboard(look.wardrobe_link);
-    if (APIDefs) APIDefs->GUI_SendAlert("Wardrobe link copied.");
+    if (APIDefs) APIDefs->GUI_SendAlert("Chat link copied.");
 }
 
 void Controller::RenderFashionClipboardActions(const AlterEgo::Fashion::Look& look){
     CopyNameMenuItem(look.name);
-    if(!look.wardrobe_link.empty()&&AlterEgo::UI::MenuAction("Copy Wardrobe Link",AlterEgo::UI::MenuIcon::Link))
+    if(!look.wardrobe_link.empty()&&AlterEgo::UI::MenuAction("Copy Chat Link",AlterEgo::UI::MenuIcon::Link))
         CopyFashionWardrobeLink(look);
 }
 
@@ -522,9 +522,9 @@ void Controller::RenderFashionLibrary(uint64_t visit) {
         if(AvailableActionButton("Rename##fashion",ButtonRole::Standard,ready,reason))RunFashionAction(FashionAction::Rename,look);
         SameLineIfActionFits("Duplicate");
         if(AvailableActionButton("Duplicate##fashion",ButtonRole::Standard,ready,reason))RunFashionAction(FashionAction::Duplicate,look);
-        SameLineIfActionFits("Copy");
-        if(RenderActionButton("Copy##fashion"))RunFashionAction(FashionAction::Copy,look);
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Copy Wardrobe Link");
+        SameLineIfActionFits("Copy Chat Link");
+        if(RenderActionButton("Copy Chat Link##fashion"))RunFashionAction(FashionAction::Copy,look);
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Copy Chat Link");
         if(NativePreviewButton(context_.canPreview(),"##fashion"))RunFashionAction(FashionAction::Preview,look);
         SameLineIfActionFits("Delete");
         if(AvailableActionButton("Delete##fashion",ButtonRole::Destructive,ready,reason))RunFashionAction(FashionAction::Delete,look);

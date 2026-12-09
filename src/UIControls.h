@@ -219,9 +219,12 @@ public:
     MenuSection(const MenuSection&)=delete;
     MenuSection& operator=(const MenuSection&)=delete;
 };
-enum class MenuIcon { New, Paste, Edit, Rename, Duplicate, Copy, Share, Compare, Preview, Delete, Regenerate, Open, Detach, Link, Save, Search };
+enum class MenuIcon { New, Paste, Edit, Rename, Duplicate, Copy, Share, Compare, Preview, Delete, Regenerate, Open, Detach, Link, Save, Search, Filter, Clear };
 std::string MenuIconLabel(const char* label);
 void DrawMenuIcon(ImDrawList* draw,ImVec2 pos,MenuIcon icon,ImU32 color,float size);
+// Native compact funnel; count and button use the same effective metrics.
+float FilterButtonWidth(int activeCount);
+bool FilterButton(int activeCount);
 bool MenuAction(const char* label,MenuIcon icon,bool enabled=true,const char* reason=nullptr,const char* description=nullptr);
 // Shared field configuration actions. Entity copying remains separately
 // scoped; owners supply typed clipboard evidence and draft mutation adapters.
@@ -387,20 +390,38 @@ bool NativePreviewButton(bool available,const char* id="##native_preview");
 template<class Edit, class Clear, class HasText>
 inline bool SearchFieldCore(const char* id, float width, Edit edit, Clear clear, HasText hasText) {
     ImGui::PushID(id);
-    const float space = ImGui::GetStyle().ItemSpacing.x;
-    const float clearWidth = ImGui::GetFrameHeight();
+    ImGui::BeginGroup();
     const float available = std::max(1.0f, width > 0.0f ? width : ImGui::GetContentRegionAvail().x);
-    const bool fit = available >= clearWidth + space + ImGui::GetFontSize() * 3.0f;
-    ImGui::SetNextItemWidth(fit ? available - clearWidth - space : available);
+    const float height = ImGui::GetFrameHeight();
+    const float clearWidth = std::min(height, available * .4f);
+    // One visual frame, two non-overlapping native item rectangles. Keep the
+    // reserve even when empty: InputText owns its own clipping, scroll,
+    // selection, clipboard menu and keyboard focus, not an overlapping icon.
+    const auto origin = ImGui::GetCursorScreenPos();
+    const auto& style = ImGui::GetStyle();
+    ImGui::RenderFrame(origin, ImVec2(origin.x + available, origin.y + height),
+        ImGui::GetColorU32(ImGuiCol_FrameBg), true, style.FrameRounding);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0,0,0,0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.f);
+    ImGui::SetNextItemWidth(std::max(1.f, available - clearWidth));
     bool changed = edit();
-    if (fit) ImGui::SameLine();
-    const bool populated = hasText();
-    if (!populated) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.45f);
-    if (Button("x##clear_search", ImVec2(clearWidth, ImGui::GetFrameHeight()), ButtonRole::Compact) && populated) {
-        clear(); changed = true;
-    }
-    if (!populated) ImGui::PopStyleVar();
-    if (ImGui::IsItemHovered()) Hint("Clear search");
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0.f, 0.f);
+    if (hasText()) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0,0,0,0));
+        const bool clicked = Button("##clear_search", ImVec2(clearWidth,height), ButtonRole::Compact);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemVisible()) {
+            const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            const float size = std::min(ImGui::GetFontSize(), clearWidth);
+            DrawMenuIcon(ImGui::GetWindowDrawList(), ImVec2((a.x+b.x-size)*.5f,(a.y+b.y-size)*.5f),
+                MenuIcon::Clear, ImGui::GetColorU32(ImGuiCol_Text), size);
+        }
+        if (ImGui::IsItemHovered()) Hint("Clear search");
+        if (clicked) { clear(); changed = true; }
+    } else ImGui::Dummy(ImVec2(clearWidth,height));
+    ImGui::PopStyleVar();
+    ImGui::EndGroup();
     ImGui::PopID();
     return changed;
 }
@@ -423,6 +444,9 @@ inline bool SearchField(const char* id, const char* hint, std::string& query, fl
 // Label and value share one baseline when space permits; narrow host
 // panels wrap rather than clipping the label or forcing horizontal scroll.
 float SettingField(const char* label);
+// Returns true only on Reset or completion of a slider edit; the caller
+// uses its existing preference-save callback.
+bool WindowTransparencyControl();
 void FilterFieldLabel(const char* label);
 inline float FilterFieldWidth() {return ImGui::GetFontSize()*13.f;}
 bool FilterChoice(const char* label, int& selected, const char* const options[], int count);
@@ -562,13 +586,8 @@ inline bool SearchToolbar(const char* id, const char* hint, Query& query,
                           const char* actionLabel = nullptr, bool* actionClicked = nullptr, int focusSearch = 0) {
     ImGui::PushID(id);
     const int activeCount = ActiveFilterCount(collectFilters());
-    const std::string text = activeCount > 0 ? "Filters (" + std::to_string(activeCount) + ")" : "Filters";
-    const std::string filterLabel = text + "###filter_button";
     const float avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float fw = CompactButtonWidth(filterLabel.c_str());
-    const float aw = actionLabel ? CompactButtonWidth(actionLabel) : 0.0f;
-    const float reserve = fw + gap + (actionLabel ? aw + gap : 0.0f);
     // A toolbar containing a normal action (e.g. Refresh Prices) keeps
     // standard action height; align its search/filter controls to that height.
     if (actionLabel) {
@@ -576,12 +595,13 @@ inline bool SearchToolbar(const char* id, const char* hint, Query& query,
         pad.y = std::max(pad.y, (ActionButtonHeight() - ImGui::GetFontSize()) * 0.5f);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, pad);
     }
+    const float fw = FilterButtonWidth(activeCount);
+    const float aw = actionLabel ? CompactButtonWidth(actionLabel) : 0.0f;
+    const float reserve = fw + gap + (actionLabel ? aw + gap : 0.0f);
     const bool sameRow = avail >= reserve + ImGui::GetFrameHeight() + gap + ImGui::GetFontSize() * 6.0f;
     bool changed = SearchField("search", hint, query, sameRow ? avail - reserve : avail, focusSearch);
     if (sameRow) ImGui::SameLine();
-    if (Button(filterLabel.c_str(), ImVec2(0, 0), ButtonRole::Compact))
-        ImGui::OpenPopup("##filters");
-    if (ImGui::IsItemHovered()) Hint("Search and filter options");
+    if (FilterButton(activeCount)) ImGui::OpenPopup("##filters");
     if (actionLabel) {
         if (sameRow || avail >= fw + gap + aw) ImGui::SameLine();
         const bool clicked = Button(actionLabel);
