@@ -182,3 +182,8 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 
 - ShortcutHost.cpp owns the existing embedded normal/hover/alert/Inventory textures and Quick Access transition state. All six texture loads, IDs, exact PNG arrays, visibility transitions and shutdown removal order preserved. Original normal/hover byte literals copied exactly, not regenerated; existing alert and Inventory artwork headers retained. gen_ae_icon.py emits arrays to stdout rather than targeting dllmain; the separate fixed icon generator/verifier operates on named PE resources and is unaffected. No acquisition or asset publication.
 - dllmain.cpp: 5183 → 4837 lines. The coordinator continues to own preference, activation, host callback and drain ordering. Exact-commit qualification and linked-artwork byte verification pending.
+
+## Seventeenth checkpoint — Loadout gear editor (E2.3)
+
+- LoadoutGearEditor.cpp owns slot opening, nested equipment draft interaction, clipboard and bulk operations, exact equipment and socket controls, Loadout gear panel and the shared slot/card rendering used by components. The same LibraryRuntime draft and shared GearEdit/LibraryEditorPresentation helpers remain authoritative. Parent revision and dirty guards, apply/discard, selected slots, ImGui IDs, context actions and fallback presentation retained. No new draft, clipboard or persistence state.
+- LibraryView.cpp: 4212 → 3346 lines. Exact-commit qualification pending.

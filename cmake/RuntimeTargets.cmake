@@ -144,6 +144,7 @@ set(SOURCES
     src/BuildSourceRuntime.cpp
     src/ComposableView.cpp
     src/LibraryEditorPresentation.cpp
+    src/LoadoutGearEditor.cpp
     src/WeaponSkillView.cpp
     src/SkinCache.cpp
     src/OwnedSkins.cpp
