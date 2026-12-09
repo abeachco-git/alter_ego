@@ -30,6 +30,7 @@ void RenderInactiveRevenantOrder(const AlterEgo::InactiveLegendPalettes& values,
         std::optional<size_t> onlyEnvironment=std::nullopt);
 AlterEgo::SkillEdit::SavedStanceBarState RenderSavedStancePosition(const nlohmann::json& data,
     size_t env,size_t position,float size,std::optional<uint32_t> third);
+ImVec2 MeasureSpecializationEditor(const AlterEgo::SpecLine* lines);
 void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string& profession,
         bool editable,const std::function<void(int,uint32_t)>& specEdit,const std::function<void(int,int,int)>& traitEdit);
 void RenderSkillSectionHeader(bool aquatic);

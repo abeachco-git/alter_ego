@@ -1051,7 +1051,8 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,ComponentJson& data
             ImGui::EndPopup();
         }
         remove=RenderInfusionRemoveButton()||remove;
-        ImGui::SetNextWindowSize(ImVec2(340,0),ImGuiCond_Appearing);
+        if(!panel&&ImGui::IsPopupOpen("##component_infusion_picker"))
+            AlterEgo::UI::InitialCatalogSize(ImGui::CalcTextSize("Exact item / By Attribute / Set exact ID").x,8,4);
         if(!panel&&ImGui::BeginPopup("##component_infusion_picker")){
             RenderGearPickerSearch(query);
             RenderInfusionPositionPicker(InfusionPositionAt(value,i),input,query.c_str(),180,
@@ -1088,8 +1089,8 @@ static bool RenderNativeGearFieldCard(const std::string& label,uint32_t icon,boo
 static bool BeginNativeGearField(const char* popup,const std::string& label,uint32_t icon,bool reserveIcon=false){
     if(RenderNativeGearFieldCard(label,icon,ImGui::IsPopupOpen(popup),true,reserveIcon))ImGui::OpenPopup(popup);
     if(ImGui::IsPopupOpen(popup)){
-        const auto display=ImGui::GetIO().DisplaySize;
-        ImGui::SetNextWindowSize(ImVec2(std::min(360.f,std::max(1.f,display.x-24.f)),std::min(380.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
+        AlterEgo::UI::InitialCatalogSize(std::max(ImGui::CalcTextSize("Choose equipment stats").x,
+            std::min(ImGui::CalcTextSize(label.c_str()).x,ImGui::GetFontSize()*24.f))+ICON_SIZE,7,2,ICON_SIZE);
     }
     return ImGui::BeginPopup(popup);
 }
@@ -1470,8 +1471,13 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
 }
 static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kind,const std::string& profession){
     if(!session.ComponentSlotOpen)return;
-    const auto display=ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowSize(ImVec2(std::min(540.f,std::max(1.f,display.x-24.f)),std::min(440.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
+    namespace UI=AlterEgo::UI;
+    const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeightWithSpacing();
+    const float width=std::max(460.f,ImGui::CalcTextSize("Customize equipment").x+2.f*(ICON_SIZE+font*12.f));
+    const int fields=kind=="infusions"?5:kind=="sigils"||kind=="aquatic"?6:3;
+    const float body=std::max(ICON_SIZE*5.f,fields*(std::max(ICON_SIZE,2.f*line)+ImGui::GetStyle().ItemSpacing.y));
+    UI::InitialEditorSize(UI::MeasuredEditorSize(width,body+line*2.f,"Apply"),
+        ImVec2(font*16.f,line*7.f));
     bool windowOpen=true;
     if(!AlterEgo::UI::BeginEditorWindow("Customize equipment##component_slot",&windowOpen)){ImGui::End();return;}
     auto& parent=data;
@@ -1848,8 +1854,7 @@ static void RenderComponentNativeEditor(const std::string& kind,
         },{});
         if(open)ImGui::OpenPopup("Choose relic##component_relic");
         if(ImGui::IsPopupOpen("Choose relic##component_relic")){
-            const auto display=ImGui::GetIO().DisplaySize;
-            ImGui::SetNextWindowSize(ImVec2(std::min(360.f,std::max(1.f,display.x-24.f)),std::min(380.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
+            AlterEgo::UI::InitialCatalogSize(ImGui::CalcTextSize("Superior Rune of the Elementalist").x+ICON_SIZE,7,2,ICON_SIZE);
         }
         if(ImGui::BeginPopup("Choose relic##component_relic")){
             RenderComponentCatalogPicker(data,"relic_id","relic_name","relic",session.ComponentCatalogSearch,true);
@@ -2004,23 +2009,62 @@ void RenderComponentNameEditor() {
         if(!session.ComponentNameAction.open)session.ComponentNameTarget={};
     }
 }
+static ImVec2 ComponentEditorPreferredSize(const std::string& kind,const ComponentJson& data){
+    namespace UI=AlterEgo::UI;
+    namespace EC=AlterEgo::EquipmentChoice;
+    const auto& style=ImGui::GetStyle();
+    const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeightWithSpacing(),frame=ImGui::GetFrameHeightWithSpacing();
+    const float header=std::max(UI::ActionButtonHeight(),line+8.f)+style.ItemSpacing.y;
+    const float skillWidth=5.f*ICON_SIZE+4.f*style.ItemSpacing.x;
+    float width=std::max(UI::ActionPairWidth("Save","Cancel"),ImGui::CalcTextSize("Regenerate Name").x+font*12.f);
+    float body=0.f;
+    if(kind=="base_build"){
+        const auto lines=AlterEgo::SkillEdit::JsonSpecializationLines<AlterEgo::SpecLine>(data);
+        const auto spec=MeasureSpecializationEditor(lines.data());
+        width=std::max(width,spec.x);body=spec.y+frame+line;
+    }else if(kind=="skills"){
+        width=std::max(width,skillWidth);
+        body=2.f*(header+ICON_SIZE+style.ItemSpacing.y)+2.f*frame+line*2.f;
+    }else if(kind=="pets"||kind=="legends"){
+        width=std::max(width,kind=="legends"?skillWidth:2.f*(ICON_SIZE+font*9.f)+style.ItemSpacing.x);
+        body=2.f*(header+std::max(ICON_SIZE,line*2.f)+style.ItemSpacing.y);
+        if(kind=="legends")body+=4.f*(ICON_SIZE+frame+line);
+    }else{
+        const auto sections=EC::ComponentSections(kind);
+        float labelWidth=font*10.f;
+        const auto gear=data.find("gear");
+        if(gear!=data.end()&&gear->is_object())for(const auto& slot:*gear)if(slot.is_object())
+            for(const char* field:{"item_name","stat_name","rune","sigil","sigil2"}){
+                const auto v=slot.find(field);
+                if(v!=slot.end()&&v->is_string())labelWidth=std::max(labelWidth,std::min(font*22.f,ImGui::CalcTextSize(v->get_ref<const std::string&>().c_str()).x));
+            }
+        const float card=ICON_SIZE+6.f+labelWidth+2.f*style.CellPadding.x;
+        const float row=std::max(ICON_SIZE,2.f*line)+style.ItemSpacing.y+2.f*style.CellPadding.y;
+        const bool totals=kind=="infusions"&&AlterEgo::Composable::InfusionPayloadMode(data)==AlterEgo::InfusionMode::Totals;
+        if(totals){width=std::max(width,font*23.f);body=header+6.f*frame+line*2.f;}
+        else{
+            const bool paired=(sections&EC::WeaponSection)||((sections&EC::ArmorSection)&&(sections&EC::TrinketSection))||(sections&EC::AquaticSection);
+            width=std::max(width,paired?std::max(360.f,2.f*card+ImGui::CalcTextSize("Set II").x):card);
+            if(sections&EC::WeaponSection)body+=header+2.f*row+8.f+(kind=="sigils"?2.f*(row+line):0.f);
+            if(sections&(EC::ArmorSection|EC::TrinketSection))body+=header+6.f*row;
+            if(sections&EC::RelicSection)body+=header+row+line;
+            if(sections&EC::AquaticSection)body+=header+2.f*row+line*2.f;
+            if(kind=="infusions")body+=header+4.f*line+frame;
+        }
+    }
+    // Name, ownership evidence, regeneration action and its caption.
+    // Additional disclosure/duplicate evidence scrolls in the same body.
+    const float nameWidth=std::min(font*26.f,ImGui::CalcTextSize(session.ComponentEditorName.c_str()).x+style.FramePadding.x*2.f);
+    width=std::max(width,nameWidth);
+    const float form=3.f*line+frame+UI::ActionButtonHeight()+3.f*style.ItemSpacing.y;
+    return UI::MeasuredEditorSize(width,form+body,"Save",session.ComponentEditorSaveQueued,session.ComponentEditorError.c_str());
+}
 void RenderComponentUIEditor() {
     using API=AlterEgo::GW2API;
     if(!session.ComponentEditorOpen)return;
-    const auto display=ImGui::GetIO().DisplaySize;
-    const ImVec2 maxSize(std::max(1.f,display.x-24.f),std::max(1.f,display.y-24.f));
-    // Skills now use compact icon strips; retain resizable workspaces for every category.
-    const auto& kind=session.ComponentEditorKind;
-    // Initial size targets reflect the full visible graphical editor and
-    // shared-owner header. Preserve manual resizing and display bounds.
-    const ImVec2 base=kind=="relic"?ImVec2(400,390):kind=="skills"?ImVec2(560,410):
-        kind=="pets"?ImVec2(520,490):kind=="legends"?ImVec2(520,580):kind=="base_build"?ImVec2(700,700):
-        kind=="infusions"?ImVec2(670,690):kind=="weapons"||kind=="sigils"?ImVec2(560,530):
-        kind=="aquatic"?ImVec2(560,500):ImVec2(480,620);
-    const float scale=std::max(1.f,ImGui::GetFontSize()/13.f);
-    const ImVec2 natural(base.x*scale,base.y*scale);
-    ImGui::SetNextWindowSize(ImVec2(std::min(natural.x,maxSize.x),std::min(natural.y,maxSize.y)),ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(340.f,maxSize.x),std::min(240.f,maxSize.y)),maxSize);
+    namespace UI=AlterEgo::UI;
+    const auto preferred=ComponentEditorPreferredSize(session.ComponentEditorKind,session.ComponentEditorDraft);
+    UI::InitialEditorSize(preferred,ImVec2(ImGui::GetFontSize()*15.f,ImGui::GetFrameHeightWithSpacing()*6.f));
     bool windowOpen=true;
     const bool childOpen=session.ComponentSlotOpen;
     if (!AlterEgo::UI::BeginEditorWindow("Component editor##ae_components",&windowOpen,childOpen?ImGuiWindowFlags_NoInputs:0)){
@@ -2030,6 +2074,9 @@ void RenderComponentUIEditor() {
         return;
     }
     if(childOpen)ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);
+    const bool editorStale=session.ComponentEditorMode!="create"&&session.ComponentEditorRevision!=API::GetBuildLibraryRevision();
+    const std::string footerError=editorStale?"Library changed. Cancel and reopen this editor before saving.":session.ComponentEditorError;
+    UI::BeginChild("##component_form_scroll",ImVec2(0,-UI::ActionFooterReserve("Save","Cancel",session.ComponentEditorSaveQueued,footerError.c_str())),false);
 
     std::string stanceReviewError;
     const auto stanceReview=ComponentBaseStanceReviewPlan(stanceReviewError);
@@ -2204,6 +2251,7 @@ void RenderComponentUIEditor() {
                             session.ComponentEditorOpen = false;
                             ImGui::PopID();
                             ImGui::EndChild();
+                            ImGui::EndChild(); // entire component form
                             ImGui::End();
                             return;
                         }
@@ -2222,16 +2270,10 @@ void RenderComponentUIEditor() {
                 AlterEgo::UI::Hint("Exact saved fields differ. Both records remain independent.");
         }
     }
-    const bool editorStale=session.ComponentEditorMode!="create"&&session.ComponentEditorRevision!=AlterEgo::GW2API::GetBuildLibraryRevision();
-    const std::string footerError=editorStale?"Library changed. Cancel and reopen this editor before saving.":session.ComponentEditorError;
-    {
-        ImGui::Separator();
-        AlterEgo::UI::BeginChild("##component_native_editor", ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Save","Cancel",session.ComponentEditorSaveQueued,footerError.c_str())), false);
-        RenderComponentNativeEditor(session.ComponentEditorKind, session.ComponentEditorId,
-                                    session.ComponentEditorDraft);
-        RenderComponentContextImpact(stanceReview,stanceReviewError);
-        ImGui::EndChild();
-    }
+    ImGui::Separator();
+    RenderComponentNativeEditor(session.ComponentEditorKind,session.ComponentEditorId,session.ComponentEditorDraft);
+    RenderComponentContextImpact(stanceReview,stanceReviewError);
+    ImGui::EndChild(); // entire component form; actions always outside
     const bool creating=session.ComponentEditorMode=="create"||session.ComponentEditorMode=="duplicate"||session.ComponentEditorMode=="copy_for_loadout";
     const bool dirty=ComponentEditorDirty();
     const bool named=!AlterEgo::Composable::ComponentNameKey(session.ComponentEditorName).empty();

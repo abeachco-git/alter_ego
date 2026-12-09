@@ -1977,11 +1977,11 @@ static void RenderGearCustomizeDialog() {
         return;
     }
 
-    const auto display=ImGui::GetIO().DisplaySize;
-    const ImVec2 maxSize(std::max(1.f,display.x-24.f),std::max(1.f,display.y-24.f));
-    const float scale=std::max(1.f,ImGui::GetFontSize()/13.f);
-    ImGui::SetNextWindowSize(ImVec2(std::min(540.f*scale,maxSize.x),std::min(440.f*scale,maxSize.y)),ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(340.f,maxSize.x),std::min(240.f,maxSize.y)),maxSize);
+    namespace UI=AlterEgo::UI;
+    const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeightWithSpacing();
+    const float width=std::max(460.f,2.f*(ICON_SIZE+font*12.f));
+    const float height=6.f*std::max(ICON_SIZE,2.f*line)+4.f*line;
+    UI::InitialEditorSize(UI::MeasuredEditorSize(width,height,"Apply"),ImVec2(font*16.f,line*7.f),24.f,ImGuiCond_FirstUseEver);
     AlterEgo::LibraryRuntime::Draft().gearDialogFocus.ApplyBeforeBegin();
     bool windowOpen=true;
     if (!AlterEgo::UI::BeginEditorWindow("Customize##GearDialog", &windowOpen)) {
@@ -3758,7 +3758,8 @@ bool LibraryDraftOpen(){
 void RenderLibraryImportDialog() {
     if(!g_LibShowImport)return;
     using namespace AlterEgo::UI;
-    ContentSizedWindow(std::max(550.f,ImGui::GetFontSize()*38.f));
+    ContentSizedWindow(std::max(ImGui::CalcTextSize("Build, wardrobe chat link, or URL").x+4.f*ImGui::GetStyle().WindowPadding.x,
+        std::max(ActionPairWidth("Import","Cancel")+4.f*ImGui::GetStyle().WindowPadding.x,ImGui::GetFontSize()*25.f)));
     g_LibImportFocus.ApplyBeforeBegin();
     bool windowOpen=true;
     if(BeginEditorWindow("Import to Library##lib",&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
@@ -3790,7 +3791,7 @@ void RenderLibraryImportDialog() {
         const bool wardrobe = AlterEgo::ChatLink::DetectType(importInput) == AlterEgo::LINK_WARDROBE_TMPL;
         if (!sourceUrl && !wardrobe) {
             ImGui::TextUnformatted("Game modes");
-            RenderGameModeSelector("import-modes", g_LibImportModes);
+            RenderGameModeSelector("import-modes", g_LibImportModes,true);
         }
         ImGui::Spacing();
         ImGui::TextDisabled("Chat: %s (optional)",

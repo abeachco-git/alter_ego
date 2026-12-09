@@ -164,13 +164,28 @@ float ActionFooterReserve(const char* primary,const char* secondary,bool pending
     return ActionFooterReserveForWidth(ImGui::GetContentRegionAvail().x,primary,secondary,pending,error);
 }
 
-void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin){
+void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin,ImGuiCond condition){
     const auto display=ImGui::GetIO().DisplaySize;
     const ImVec2 maximum(std::max(1.f,display.x-margin),std::max(1.f,display.y-margin));
     minimum=ImVec2(std::max(1.f,std::min(minimum.x,maximum.x)),std::max(1.f,std::min(minimum.y,maximum.y)));
     ImGui::SetNextWindowSize(ImVec2(std::clamp(preferred.x,minimum.x,maximum.x),
-        std::clamp(preferred.y,minimum.y,maximum.y)),ImGuiCond_Appearing);
+        std::clamp(preferred.y,minimum.y,maximum.y)),condition);
     ImGui::SetNextWindowSizeConstraints(minimum,maximum);
+}
+
+ImVec2 MeasuredEditorSize(float contentWidth,float contentHeight,const char* primary,bool pending,const char* error){
+    const auto& style=ImGui::GetStyle();
+    const float width=std::max(1.f,std::max(contentWidth,ActionPairWidth(primary,"Cancel")));
+    return {width+2.f*style.WindowPadding.x+style.ScrollbarSize,
+        ImGui::GetFrameHeight()+2.f*style.WindowPadding.y+contentHeight+ActionFooterReserveForWidth(width,primary,"Cancel",pending,error)};
+}
+void InitialCatalogSize(float contentWidth,int visibleRows,int formRows,float artworkHeight){
+    const auto& style=ImGui::GetStyle();
+    const float line=ImGui::GetTextLineHeightWithSpacing(),frame=ImGui::GetFrameHeightWithSpacing();
+    const float row=std::max(line,artworkHeight+style.ItemSpacing.y);
+    const float width=std::max(contentWidth,ImGui::GetFontSize()*13.f)+2.f*style.WindowPadding.x+style.ScrollbarSize;
+    const float height=std::max(1,visibleRows)*row+std::max(0,formRows)*frame+2.f*style.WindowPadding.y;
+    InitialEditorSize(ImVec2(width,height),ImVec2(ImGui::GetFontSize()*12.f,frame*3.f));
 }
 
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,

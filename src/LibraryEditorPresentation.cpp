@@ -437,6 +437,21 @@ AlterEgo::SkillEdit::SavedStanceBarState RenderSavedStancePosition(const nlohman
 void RenderLiveProfessionPairs(const AlterEgo::BuildTemplate& bt);
 // Canonical specialization presentation for Characters, Library and native Base Build.
 static bool RenderSpecializationChoices(const std::string&,const std::array<uint32_t,3>&,int,uint32_t&);
+ImVec2 MeasureSpecializationEditor(const AlterEgo::SpecLine* lines){
+    const auto& style=ImGui::GetStyle();
+    const float width=SPEC_NAME_BADGE_WIDTH+6.f*TRAIT_ICON_SIZE+64.f+style.ScrollbarSize;
+    float height=0.f;
+    for(int i=0;i<3;++i){
+        const auto spec=AlterEgo::GW2API::GetSpecInfo(lines[i].spec_id);
+        if(!lines[i].spec_id)height+=AlterEgo::UI::ActionButtonHeight()+2.f*style.ItemSpacing.y;
+        else if(!spec||spec->major_traits.size()<9)height+=AlterEgo::UI::ActionButtonHeight()+ImGui::GetTextLineHeightWithSpacing()*2.f;
+        else{
+            const float nameHeight=ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize()*1.2f,FLT_MAX,SPEC_NAME_BADGE_WIDTH-12.f,spec->name.c_str()).y;
+            height+=std::max(TRAIT_ICON_SIZE*3.f+style.CellPadding.y*6.f,nameHeight+13.f)+2.f*style.ItemSpacing.y;
+        }
+    }
+    return {width,height};
+}
 void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string& profession,
         bool editable,const std::function<void(int,uint32_t)>& specEdit,const std::function<void(int,int,int)>& traitEdit){
     std::array<uint32_t,3> ids{};
@@ -2058,7 +2073,7 @@ std::string InfusionPositionLabel(const AlterEgo::GearEdit::InfusionPosition& re
     if(!requirement.exactId)return "Exact: (choose item)";
     const auto item=AlterEgo::GW2API::GetItemInfo(requirement.exactId);
     const auto id="#"+std::to_string(requirement.exactId);
-    return item&&!item->name.empty()?"Exact: "+item->name+" ("+id+")":"Exact: "+id+" (metadata pending)";
+    return item&&!item->name.empty()?"Exact: "+item->name:"Exact: "+id+" (metadata pending)";
 }
 bool RenderInfusionPositionSelect(const std::string& label,bool selected,const AlterEgo::GearEdit::InfusionPosition& requirement) {
     const float width=std::max(1.0f,ImGui::GetContentRegionAvail().x-
@@ -2115,7 +2130,7 @@ void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requireme
         AlterEgo::UI::BeginChild("##knownInfusions",ImVec2(0,resultsHeight),true);
         for(const auto& entry:entries){
             ImGui::PushID(static_cast<int>(entry.second));
-            const std::string label=entry.first+" (#"+std::to_string(entry.second)+")";
+            const std::string label=entry.first+"###infusion_option";
             if(ImGui::Selectable(label.c_str(),requirement.exactId==entry.second))setExact(entry.second);
             if(ImGui::IsItemHovered())if(const auto info=AlterEgo::GW2API::GetItemInfo(entry.second))RenderInstalledUpgradeTooltip(*info);
             AlterEgo::UI::EntityContext("##infusion_catalog_actions",[&]{CopyEntityMenu(entry.first,AlterEgo::LINK_ITEM,entry.second);});

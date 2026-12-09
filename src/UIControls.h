@@ -185,7 +185,12 @@ float ActionFooterReserve(const char* primary="Save",const char* secondary="Canc
     bool pending=false,const char* error=nullptr);
 // Initial content estimate only; subsequent user resizing and scrolling
 // remain native. Width and total height are already measured in pixels.
-void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin=24.f);
+void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin=24.f,ImGuiCond condition=ImGuiCond_Appearing);
+// Measure normal window chrome and footer separately from content. Existing
+// graphical icon geometry is supplied in pixels, not scaled with the font.
+ImVec2 MeasuredEditorSize(float contentWidth,float contentHeight,const char* primary="Save",
+    bool pending=false,const char* error=nullptr);
+void InitialCatalogSize(float contentWidth,int visibleRows,int formRows=2,float artworkHeight=0.f);
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary="Cancel",ButtonRole role=ButtonRole::Standard,
     const char* reason=nullptr,bool pending=false,const char* error=nullptr,bool showStatus=true);
