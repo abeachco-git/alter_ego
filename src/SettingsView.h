@@ -48,6 +48,17 @@ struct Context {
     Startup::Readiness wiki=Startup::Readiness::Ready;
     Startup::Readiness wikiFallback=Startup::Readiness::Ready;
 };
+// Borrow the canonical roster preferences; the menu and settings form
+// differ only in native control presentation, not their state or labels.
+struct RosterAppearance {
+    bool& compact;
+    bool& crafting;
+    bool& age;
+    bool& playtime;
+    bool& lastLogin;
+    int& birthday;
+};
+bool RenderRosterAppearance(const RosterAppearance& prefs,bool menu=false);
 void RenderShortcutControl(const char* label,bool& visible,const char* hint,const std::function<void(bool)>& changed);
 void Render(const Context& view);
 }

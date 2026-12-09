@@ -248,6 +248,48 @@ void RenderShortcutControl(const char* label,bool& visible,const char* hint,cons
     if(ImGui::Checkbox(label,&visible))changed(visible);
     if(ImGui::IsItemHovered())UI::Hint(hint);
 }
+bool RenderRosterAppearance(const RosterAppearance& prefs,bool menu){
+    const char* layouts[]={"Compact","Expanded"};
+    const char* birthdays[]={"Always","Within 7 days","Never"};
+    const std::pair<const char*,bool*> fields[]={
+        {"Crafting icons",&prefs.crafting},{"Age",&prefs.age},
+        {"Playtime",&prefs.playtime},{"Last login",&prefs.lastLogin}
+    };
+    bool changed=false;
+    ImGui::PushID("roster_appearance");
+    if(menu){
+        UI::MenuSectionHeading("Layout");
+        for(int i=0;i<2;++i)if(ImGui::MenuItem(layouts[i],nullptr,prefs.compact==(i==0))){
+            changed|=prefs.compact!=(i==0);prefs.compact=i==0;
+        }
+        ImGui::Separator();
+        UI::MenuSectionHeading("Expanded columns");
+        for(const auto& field:fields)
+            changed|=ImGui::MenuItem(field.first,nullptr,field.second,!prefs.compact);
+        ImGui::Separator();
+        UI::MenuSectionHeading("Next birthday");
+        for(int i=0;i<3;++i)if(ImGui::MenuItem(birthdays[i],nullptr,prefs.birthday==i,!prefs.compact)){
+            changed|=prefs.birthday!=i;prefs.birthday=i;
+        }
+    }else{
+        int layout=prefs.compact?0:1;
+        ImGui::SetNextItemWidth(UI::SettingField("Layout"));
+        if(UI::Combo("##ae_character_layout",&layout,layouts,2)){prefs.compact=layout==0;changed=true;}
+        ImGui::TextDisabled("Expanded columns");
+        ImGui::Indent(16.f);
+        if(prefs.compact){
+            ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);
+        }
+        for(const auto& field:fields)changed|=ImGui::Checkbox(field.first,field.second);
+        ImGui::SetNextItemWidth(UI::SettingField("Next birthday"));
+        changed|=UI::Combo("##ae_birthday_mode",&prefs.birthday,birthdays,3);
+        if(prefs.compact){ImGui::PopStyleVar();ImGui::PopItemFlag();}
+        ImGui::Unindent(16.f);
+    }
+    ImGui::PopID();
+    return changed;
+}
 void Render(const Context& view) {
     static bool accountsOpen=!NativeAccounts::HasLinkedAccounts(),generalOpen=true,appearanceOpen=true,charactersOpen=true,refreshOpen=true,maintenanceOpen=false;
     static bool catalogsOpen=false,storageOpen=false,apiOpen=false,buildOpen=false;
@@ -358,38 +400,8 @@ void Render(const Context& view) {
 
     ImGui::Unindent();}
     if(Section("Character List",charactersOpen)){
-    int layout=view.compactCharacterList?0:1;
-    const char* layouts[]={"Compact","Expanded"};
-    ImGui::SetNextItemWidth(UI::SettingField("Layout"));
-    if(UI::Combo("##ae_character_layout",&layout,layouts,2)){view.compactCharacterList=layout==0;view.savePreferences();}
-    ImGui::TextDisabled("Expanded columns");
-    ImGui::Indent(16.0f);
-    if (view.compactCharacterList) {
-        ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
-        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.45f);
-    }
-    if (ImGui::Checkbox("Crafting icons", &view.showCraftingIcons)) {
-        view.savePreferences();
-    }
-    if (ImGui::Checkbox("Age", &view.showAge)) {
-        view.savePreferences();
-    }
-    if (ImGui::Checkbox("Playtime", &view.showPlaytime)) {
-        view.savePreferences();
-    }
-    if (ImGui::Checkbox("Last login", &view.showLastLogin)) {
-        view.savePreferences();
-    }
-    const char* birthdays[]={"Always","Within 7 days","Never"};
-    ImGui::SetNextItemWidth(UI::SettingField("Next birthday"));
-    if(UI::Combo("##ae_birthday_mode",&view.birthdayMode,birthdays,3))view.savePreferences();
-    if (view.compactCharacterList) {
-        ImGui::PopStyleVar();
-        ImGui::PopItemFlag();
-    }
-    ImGui::Unindent(16.0f);
-
-
+    if(RenderRosterAppearance({view.compactCharacterList,view.showCraftingIcons,
+        view.showAge,view.showPlaytime,view.showLastLogin,view.birthdayMode}))view.savePreferences();
     ImGui::Unindent();}
     if(Section("Data Refresh",refreshOpen)){
     if (ImGui::Checkbox("Automatic refresh##ae_auto", &view.autoRefreshEnabled)) {

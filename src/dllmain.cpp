@@ -2563,7 +2563,9 @@ static void RenderCharacterLoadoutSelector(const AlterEgo::Character& ch){
     ImGui::PushID(ch.account_name.c_str());ImGui::PushID(ch.name.c_str());
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Loadout");ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImMax(1.f,ImMin(290.f,ImGui::GetContentRegionAvail().x)));
+    const float preferred=std::max(ImGui::GetFontSize()*22.f,
+        ImGui::CalcTextSize(preview.c_str()).x+ImGui::GetFrameHeight()+2.f*ImGui::GetStyle().FramePadding.x);
+    ImGui::SetNextItemWidth(std::max(1.f,std::min(preferred,ImGui::GetContentRegionAvail().x)));
     const bool open=AlterEgo::UI::BeginCombo("##expected",preview.c_str());
     if(open){
         if(AlterEgo::UI::SelectableOption("Automatic",choice.mode==Mode::Automatic))SetExpectedLoadout(ch,{});
@@ -6393,7 +6395,17 @@ void AddonRender() {
                     chosen=true;
                 }
             }
-            FinishTabDropdown(characterMenu,chosen,hovered);ImGui::EndPopup();
+            ImGui::Separator();
+            bool rosterHovered=false;
+            if(ImGui::BeginMenu("Roster Appearance")){
+                rosterHovered=TabDropdownMenuHovered();
+                if(AlterEgo::SettingsView::RenderRosterAppearance({g_CompactCharList,g_ShowCraftingIcons,
+                    g_ShowAge,g_ShowPlaytime,g_ShowLastLogin,g_BirthdayMode},true)){
+                    SaveSettings();chosen=true;
+                }
+                ImGui::EndMenu();
+            }
+            FinishTabDropdown(characterMenu,chosen,hovered,rosterHovered);ImGui::EndPopup();
         }
         SyncTabDropdownOpen(characterMenu,"Characters menu##ae_main");
 
