@@ -2,6 +2,7 @@
 #include "BackgroundWorkers.h"
 #include "HttpClient.h"
 #include "MetaBattleImport.h"
+#include "SnowCrowsImport.h"
 #include <mutex>
 #include <utility>
 

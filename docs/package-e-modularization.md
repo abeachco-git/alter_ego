@@ -311,3 +311,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 41 — shared external source metadata qualification (E2.2)
 
 - `BuildSourceProjection.cpp` owns the existing provider-neutral patch projection, trait-tier and exact-item stat-family compatibility, and initial imported-build construction. Keep provider parsing/worker result ownership in BuildSourceRuntime, generic patch semantics in SourceRefreshCore and the exact editor/import generation, revision checks, enrichment, transaction and presentation in LibraryView. The narrow projection interface forward-declares value types and adds no new mutable state or request. All original bodies retained, with only shared linkage and default placement changed. Qualification pending.
+
+## Checkpoint 42 — provider payload and parser dependency boundary (E5.2)
+
+- `BuildSourcePage.h` contains the exact original Gear, Spec, InfusionTotal and Page value declarations under their unchanged namespace. LibraryDraft, BuildSourceRuntime and SourceRefreshCore consume the payload rather than including HTML regex parsing. Provider worker and actual parser consumers retain the parsing interfaces; LibraryView explicitly includes its named-stat helper, and dllmain no longer directly includes either provider parser or source patch logic. No parser, completeness policy, result, field, format or lifetime change. Exact-commit qualification pending.

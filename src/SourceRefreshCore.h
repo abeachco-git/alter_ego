@@ -2,7 +2,15 @@
 // Pure provider-neutral guide patch. Missing values are never deletion signals.
 // Source HTML adapters currently supply positive values; explicit empty values
 // are reserved for positively identified removals, not zero/default templates.
-#include "SnowCrowsImport.h"
+#include "BuildSourcePage.h"
+#include "AscendedStatNames.h"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
 #include "ChatLink.h"
 #include "InfusionTotalsCore.h"
 #include "GearEditCore.h"
