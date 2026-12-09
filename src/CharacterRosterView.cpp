@@ -97,7 +97,6 @@ static bool MatchesCharacterRoster(const AlterEgo::Character& ch,const std::vect
     return AlterEgo::CharacterRosterSearch::Matches(words,ch.name,ch.profession,ch.race,elite,ch.crafting);
 }
 }
-}
 // Character-wide actions live in the header, not in either detail tab.
 // Keep character metadata in the identity column beside the avatar, rather than
 // orphaned beneath the Save / Share / Fashion action column. Wrap complete

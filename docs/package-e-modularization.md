@@ -197,3 +197,5 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 
 - `CharacterRosterView.cpp/.h`: roster search projection, account headers, row rendering, drag gesture, row context actions, and header metadata. Selection/reset/navigation and live recognition evidence are supplied by narrow synchronous callbacks. Search buffer remains session-owned; ordering remains with CharacterRosterOrder. Existing active-build resolution distinctions, row/popup IDs and context action order are preserved.
 - `dllmain.cpp`: 4836 → 4197 lines; new roster view 687 lines. Exact-commit qualification pending.
+
+#1520 companion workflows passed; Windows compilation rejected a redundant namespace close in the roster extraction. Remove that brace, retaining all rendering logic. Requalification pending.
