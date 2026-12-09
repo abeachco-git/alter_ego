@@ -265,3 +265,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 
 - Remove old broad editor/presentation/retrieval includes after extraction; retain owning interfaces and add explicit WikiRotationCore dependency in Clears. Direct counts (not transitive closure): src/ComposableView.cpp: 117 → 73; src/LibraryEditorPresentation.cpp: 111 → 67; src/LibraryView.cpp: 115 → 80; src/Clears.cpp: 57 → 44. Qualification pending.
 - #1536 independently verified artifact 16331651996: ZIP SHA-256 fe5b4473528902d3116b0a9242765ca91877433703160eee482e2cfbfbdb9996, DLL SHA-256 a13d0f73ce8bbee4cb5c53ec7c605b5b3360ec78822494f41122047fd215c186 (10,080,256 bytes); exact commit, run, version, x64 PE, UCRT, GetAddonDef, notices and archive integrity confirmed.
+
+## Checkpoint 33 — compiled dashboard ImGui editor (E5.1)
+
+- Move 22 concrete Editor operations (grid construction, measurement sampling, policy reconciliation, handle/preview rendering, drag settlement, commit/cancel and lifecycle) into DashboardGridImGui.cpp. Preserve templated Frame and small inline geometry helpers to avoid callback allocation/type erasure and maintain exactly one body submission. No layout authority or state change. Runtime and presentation test targets compile the same implementation; header 660 → 331 lines. Qualification pending.

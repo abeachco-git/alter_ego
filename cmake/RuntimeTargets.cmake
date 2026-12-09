@@ -146,6 +146,7 @@ set(SOURCES
     src/InventoryLocations.cpp
     src/CharacterDetailView.cpp
     src/StatisticsView.cpp
+    src/DashboardGridImGui.cpp
     src/LibraryDraft.cpp
     src/LibraryView.cpp
     src/BuildInterchange.cpp
