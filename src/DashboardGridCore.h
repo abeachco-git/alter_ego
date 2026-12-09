@@ -76,6 +76,7 @@ private:
     std::vector<Widget> widgets_;
     std::vector<Cache> caches_; // deliberate preferences only, one per edited width
     Layout layout_;
+    bool reclaimLeadingHiddenGap_=false;
     bool temporaryPack_=false; // explicit Compact/remove is not a persisted preference
     std::optional<Drag> drag_;
     const Widget& Get(Id id)const{return *std::find_if(widgets_.begin(),widgets_.end(),[&](const auto& w){return w.id==id;});}
@@ -109,8 +110,8 @@ public:
     const std::vector<Widget>& Widgets()const{return widgets_;}
     const std::vector<Cache>& PreferredLayouts()const{return caches_;}
     bool Active()const{return drag_.has_value();}
-    bool Reset(int cols,std::vector<Widget> widgets);
-    bool Restore(int cols,std::vector<Widget> widgets,std::vector<Cache> preferred);
+    bool Reset(int cols,std::vector<Widget> widgets,bool reclaimLeadingHiddenGap=false);
+    bool Restore(int cols,std::vector<Widget> widgets,std::vector<Cache> preferred,bool reclaimLeadingHiddenGap=false);
     bool SetColumns(int cols);
     bool SetPolicy(Id id,Policy policy);
     bool Add(Widget widget);

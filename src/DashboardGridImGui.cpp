@@ -105,9 +105,11 @@ bool Editor::Apply(const std::vector<Card>& cards,const Grid& g,Result& out){
         auto p=c.policy;
         p.minW=std::min(p.maxW,std::max(p.minW,g.Width(c.minimumWidth)));
         p.contentH=PolicyOf(read(),c.id).contentH;
+        if(c.headerOnly)p.minH=p.maxH=p.contentH=1;
         if(!policy(c.id,p))return false;
     }
     for(const auto& c:cards){
+        if(c.headerOnly)continue;
         auto p=PolicyOf(read(),c.id);
         const auto* placed=G::Find(read().Committed(),c.id);
         if(!placed)continue;
@@ -367,8 +369,8 @@ bool Editor::Reset(int columns,std::vector<G::Widget> widgets){
     Leave();return core_.Reset(columns,std::move(widgets));
 }
 
-bool Editor::Restore(int columns,std::vector<G::Widget> widgets,std::vector<G::Core::Cache> preferred){
-    Leave();return core_.Restore(columns,std::move(widgets),std::move(preferred));
+bool Editor::Restore(int columns,std::vector<G::Widget> widgets,std::vector<G::Core::Cache> preferred,bool reclaimLeadingHiddenGap){
+    Leave();return core_.Restore(columns,std::move(widgets),std::move(preferred),reclaimLeadingHiddenGap);
 }
 
 void Editor::EditButton(){

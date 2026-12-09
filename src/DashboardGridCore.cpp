@@ -15,15 +15,21 @@ void Core::Pack(Layout& l,const Layout* before,std::optional<Id> skip)const{
             int floor=0;for(const auto& q:l)if(q.id!=p.id&&SharesColumns(r,q.rect)&&q.rect.y+q.rect.h<=r.y)floor=std::max(floor,q.rect.y+q.rect.h);
             if(!before){r.y=floor;continue;}
             const auto* old=Find(*before,p.id);if(!old)continue;
-            int oldFloor=0;bool released=false;
+            int oldFloor=0;bool released=false,hiddenSupport=false;
             for(const auto& q:*before){if(q.id==p.id||!SharesColumns(old->rect,q.rect)||q.rect.y+q.rect.h>old->rect.y)continue;
                 const int bottom=q.rect.y+q.rect.h;
                 if(bottom<oldFloor)continue;
-                if(bottom>oldFloor){oldFloor=bottom;released=false;}
+                if(bottom>oldFloor){oldFloor=bottom;released=false;hiddenSupport=false;}
                 const auto* now=Find(l,q.id);
+                hiddenSupport|=!now;
                 released|=!now||!SharesColumns(r,now->rect)||now->rect.y+now->rect.h<bottom;
             }
-            if(released&&floor<oldFloor)r.y=std::min(r.y,floor+old->rect.y-oldFloor);
+            if(released&&floor<oldFloor){
+                // Statistics can reclaim the leading gap after a hidden support;
+                // ordinary grid users retain intentionally authored gaps.
+                if(reclaimLeadingHiddenGap_&&hiddenSupport&&floor==0)r.y=0;
+                else r.y=std::min(r.y,floor+old->rect.y-oldFloor);
+            }
         }
     }
 
@@ -127,9 +133,9 @@ bool Core::Resolve(Layout anchors,Layout& out,bool autoPlacement,bool responsive
 
 void Core::Save(Layout anchors,std::optional<Layout> footprint){auto i=std::find_if(caches_.begin(),caches_.end(),[&](const auto& c){return c.columns==columns_;});if(i==caches_.end())caches_.push_back({columns_,std::move(anchors),std::move(footprint)});else {i->preferred=std::move(anchors);i->footprint=std::move(footprint);}}
 
-bool Core::Reset(int cols,std::vector<Widget> widgets){
+bool Core::Reset(int cols,std::vector<Widget> widgets,bool reclaimLeadingHiddenGap){
         if(drag_||cols<1||cols>MaxColumns||widgets.size()>MaxWidgets)return false;
-        Core next;next.columns_=cols;next.widgets_=std::move(widgets);Layout anchors;
+        Core next;next.reclaimLeadingHiddenGap_=reclaimLeadingHiddenGap;next.columns_=cols;next.widgets_=std::move(widgets);Layout anchors;
         for(auto& w:next.widgets_){if(!ValidPolicy(w.policy)||Find(anchors,w.id))return false;
             Policy base;w.preferred=Normalize(w.preferred,base,cols);anchors.push_back({w.id,w.preferred});}
         if(!next.Resolve(anchors,next.layout_,true))return false;
@@ -152,11 +158,11 @@ bool Core::Reset(int cols,std::vector<Widget> widgets){
         next.Save(std::move(anchors),std::move(footprint));*this=std::move(next);return true;
     }
 
-bool Core::Restore(int cols,std::vector<Widget> widgets,std::vector<Cache> preferred){
+bool Core::Restore(int cols,std::vector<Widget> widgets,std::vector<Cache> preferred,bool reclaimLeadingHiddenGap){
         if(drag_)return false;
-        if(preferred.empty())return Reset(cols,std::move(widgets));
+        if(preferred.empty())return Reset(cols,std::move(widgets),reclaimLeadingHiddenGap);
         if(cols<1||cols>MaxColumns||widgets.size()>MaxWidgets||preferred.size()>static_cast<size_t>(MaxColumns))return false;
-        Core next;next.columns_=cols;next.widgets_=std::move(widgets);
+        Core next;next.reclaimLeadingHiddenGap_=reclaimLeadingHiddenGap;next.columns_=cols;next.widgets_=std::move(widgets);
         for(size_t i=0;i<next.widgets_.size();++i){const auto& w=next.widgets_[i];if(!ValidPolicy(w.policy))return false;
             for(size_t j=0;j<i;++j)if(w.id==next.widgets_[j].id)return false;}
         for(auto& c:preferred){if(c.columns<1||c.columns>MaxColumns||c.preferred.size()!=next.widgets_.size()||std::any_of(next.caches_.begin(),next.caches_.end(),[&](const auto& old){return c.columns==old.columns;}))return false;

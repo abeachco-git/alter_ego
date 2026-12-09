@@ -26,6 +26,15 @@ static void MoveTests(){
     assert(g.Reset(4,{W(1,0,0,2,1),W(2,0,1,2,3),W(3,2,0,2,8)}));assert(g.Begin(1,Operation::Move)&&g.Preview({0,3,2,1})&&g.Commit());assert((R(g.Committed(),2)==Rect{0,0,2,3}));assert((R(g.Committed(),3)==Rect{2,0,2,8}));
 }
 static void DynamicTests(){
+    {
+        Core base;assert(base.Reset(4,{W(1,0,0,2,4),W(2,0,5,2,3),W(3,2,0,2,8)}));
+        Core stats;assert(stats.Restore(4,base.Widgets(),base.PreferredLayouts(),true));
+        const auto preferred=stats.Preferred();Policy hidden;hidden.visible=false;
+        assert(stats.SetPolicy(1,hidden));assert(R(stats.Committed(),2).y==0&&R(stats.Committed(),3).y==0);
+        assert(stats.Preferred()==preferred);Core reopened;
+        assert(reopened.Restore(4,stats.Widgets(),stats.PreferredLayouts(),true));assert(reopened.Committed()==stats.Committed());
+        assert(stats.SetPolicy(1,Policy{}));assert(R(stats.Committed(),2).y==5&&stats.Preferred()==preferred);
+    }
     Core g;assert(g.Reset(4,{W(1,0,0,2,4),W(2,0,4,2,3),W(3,2,0,2,8)}));auto pref=g.Preferred();Policy p;p.contentH=7;assert(g.SetPolicy(1,p));assert(R(g.Committed(),2).y==7);assert(g.Preferred()==pref);p.contentH=1;assert(g.SetPolicy(1,p));assert(R(g.Committed(),2).y==1);assert(R(g.Committed(),3).y==0);p.visible=false;assert(g.SetPolicy(1,p));assert(!Find(g.Committed(),1));assert(R(g.Committed(),2).y==0);p.visible=true;assert(g.SetPolicy(1,p));assert(R(g.Committed(),2).y==1);assert(g.Preferred()==pref);p.contentH=0;assert(g.SetPolicy(1,p));assert(R(g.Committed(),2).y==4);assert(g.SetColumns(2));assert(Valid(g.Committed(),2));assert(g.SetColumns(1));assert(Valid(g.Committed(),1));assert(g.SetColumns(4));assert(g.Preferred()==pref);assert(R(g.Committed(),1).h==4);assert(R(g.Committed(),2).y==4);
     assert(g.SetColumns(1));assert(g.Begin(2,Operation::Move)&&g.Preview({0,10,1,3})&&g.Commit());auto narrow=g.Committed();assert(g.SetColumns(4));assert(g.Preferred()==pref);assert(g.SetColumns(1));assert(g.Committed()==narrow);Core restored;assert(restored.Restore(1,g.Widgets(),g.PreferredLayouts()));assert(restored.Committed()==narrow);assert(restored.SetColumns(4)&&restored.Preferred()==pref);auto invalid=g.PreferredLayouts();invalid.push_back(invalid.front());assert(!restored.Restore(4,g.Widgets(),invalid));
     assert(g.Reset(4,{W(1,0,0,2,3),W(2,0,7,2,3),W(3,2,5,2,2)}));pref=g.Preferred();assert(g.Compact());assert(R(g.Committed(),2).y==3);assert(R(g.Committed(),3).y==0);assert(g.Preferred()==pref);assert(g.Compact());assert(g.Preferred()==pref);

@@ -564,7 +564,7 @@ static bool InitializeEditor(PageEditor& page,Dashboard::Preferences& preference
         if(auto decoded=Dashboard::DecodeMosaic(*preferences.mosaic)){
             const bool legacy=preferences.mosaic->front()==Dashboard::LegacyMosaicVersion;
             const auto converted=legacy?Dashboard::EncodeMosaic(*decoded):std::vector<uint32_t>{};
-            restored=page.editor.Restore(Dashboard::MosaicColumns,widgets,std::move(*decoded));
+            restored=page.editor.Restore(Dashboard::MosaicColumns,widgets,std::move(*decoded),true);
             if(restored&&legacy){
                 preferences.mosaic=converted;preferences.mosaicOpaque=false;migration=true;
             }
@@ -576,7 +576,7 @@ static bool InitializeEditor(PageEditor& page,Dashboard::Preferences& preference
         if(!Dashboard::InitialMosaic(initial,preferences))return false;
         const auto raw=Dashboard::EncodeMosaic(initial.PreferredLayouts());
         auto qualified=Dashboard::DecodeMosaic(raw);
-        if(!qualified||!page.editor.Restore(Dashboard::MosaicColumns,std::move(widgets),std::move(*qualified)))return false;
+        if(!qualified||!page.editor.Restore(Dashboard::MosaicColumns,std::move(widgets),std::move(*qualified),true))return false;
         if(!preferences.mosaic){preferences.mosaic=raw;migration=true;}
     }
     page.loaded=preferences.mosaic;page.legacyOrder=preferences.order;page.ready=true;
@@ -622,7 +622,7 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
             const float minimum=std::max(measured.header[id],std::min(measured.body[id],Em(14)));
             cards.push_back({id,Dashboard::Title(id),Dashboard::CardPolicy(frame,id),
                 minimum,padding+(frame.Expanded(id)?measured.height[id]:0.f),
-                page.revision*2u+(frame.Expanded(id)?1u:0u),{}});
+                page.revision*2u+(frame.Expanded(id)?1u:0u),{},!frame.Expanded(id)});
         }
         result=page.editor.Frame("##statistics_mosaic",page.scope,cards,{Grid::MaxColumns,4.5f,1.25f,true},
             [&](Grid::Id id,float height){

@@ -62,6 +62,7 @@ struct Card {
     // body width (header excluded). No native rendering/projection here.
     // Estimates are provisional; actual native measurement always wins.
     std::function<std::optional<float>(float)> estimateAtWidth{};
+    bool headerOnly=false;
 };
 struct CardFrame {
     G::Id id=0;
@@ -122,7 +123,7 @@ class Editor {
     std::optional<Grid> lastGrid_;
     std::optional<UI::MeasurementKey> lastKey_;
     std::array<float,6> lastExtra_{};
-    std::vector<std::tuple<G::Id,G::Policy,float,float,uint64_t>> policies_;
+    std::vector<std::tuple<G::Id,G::Policy,float,float,uint64_t,bool>> policies_;
     ImGuiContext* context_=nullptr; // comparison token only
     ImGuiID window_=0,gridScope_=0;
     int lastFrame_=-1;
@@ -164,7 +165,7 @@ public:
     void Cancel();
     void Leave();
     bool Reset(int columns,std::vector<G::Widget> widgets);
-    bool Restore(int columns,std::vector<G::Widget> widgets,std::vector<G::Core::Cache> preferred);
+    bool Restore(int columns,std::vector<G::Widget> widgets,std::vector<G::Core::Cache> preferred,bool reclaimLeadingHiddenGap=false);
     void SetEditing(bool enabled){if(!enabled)Cancel();editing_=enabled;}
     void EditButton();
     // Host must call Leave at page/window departure, scope replacement and
@@ -196,8 +197,8 @@ public:
         const std::array<float,6> extra{style.WindowPadding.x,style.WindowPadding.y,
             style.FramePadding.x,style.FramePadding.y,style.ScrollbarSize,style.ChildBorderSize};
         const bool metricsChanged=lastKey_&&(!(*lastKey_==key)||lastExtra_!=extra);
-        std::vector<std::tuple<G::Id,G::Policy,float,float,uint64_t>> signatures;
-        for(const auto& c:cards)signatures.emplace_back(c.id,c.policy,c.minimumWidth,c.estimatedHeight,c.revision);
+        std::vector<std::tuple<G::Id,G::Policy,float,float,uint64_t,bool>> signatures;
+        for(const auto& c:cards)signatures.emplace_back(c.id,c.policy,c.minimumWidth,c.estimatedHeight,c.revision,c.headerOnly);
         std::sort(signatures.begin(),signatures.end(),[](const auto& a,const auto& b){return std::get<0>(a)<std::get<0>(b);});
         out.gridMetricsChanged=lastGrid_&&!lastGrid_->SameMetrics(g);
         out.measurementMetricsChanged=metricsChanged;
@@ -243,7 +244,7 @@ public:
             const auto& box=frame.bounds;
             ImGui::PushID(static_cast<int>(p.id));
             const auto policy=PolicyOf(core_,p.id);
-            const float strip=g.HeaderStrip(box.GetHeight());
+            const float strip=c->headerOnly?std::min(g.strip,box.GetHeight()):g.HeaderStrip(box.GetHeight());
             const float h=std::min(ImGui::GetFrameHeight(),strip);
             const float w=std::max(1.f,std::min(1.5f*ImGui::GetFontSize(),box.GetWidth()*.20f));
             if(h>=1.f&&box.GetWidth()-2*w>=3.f){
@@ -268,6 +269,7 @@ public:
                 if(visible){header(p.id,h);frame.headerRendered=true;}
                 ImGui::EndChild();ImGui::PopStyleVar();
             }
+            if(c->headerOnly){ImGui::PopID();out.cards.push_back(frame);continue;}
             const float top=std::min(box.Max.y-1.f,box.Min.y+strip);
             frame.body=ImRect(ImVec2(box.Min.x,top),box.Max);
             ImGui::SetCursorScreenPos(frame.body.Min);

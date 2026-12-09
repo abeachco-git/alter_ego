@@ -299,6 +299,8 @@ int case_statistics_mosaic_imgui(int,char**){
     const ImVec2 disclosure(header.Min.x+8.f*ImGui::GetFontSize()/13.f,header.GetCenter().y);
     failSave=false;attempts=writes;click(disclosure);settle();
     assert(!prefs.Expanded(4)&&!page.editor.Active()&&writes==attempts+1);
+    assert(!Card(result,4).submitted&&!Card(result,4).rendered);
+    assert(Card(result,4).bounds.GetHeight()<=result.grid.pitchY);
     const auto collapsedHeader=Card(result,4).submittedHeader;
     click(ImVec2(collapsedHeader.Min.x+8.f*ImGui::GetFontSize()/13.f,collapsedHeader.GetCenter().y));settle();
     assert(prefs.Expanded(4)&&writes==attempts+2);

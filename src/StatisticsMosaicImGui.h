@@ -12,7 +12,10 @@ inline void MosaicHeader(uint32_t id,float height,const Preferences& frame,Prefe
     if(UI::DisclosureToggle("##section_toggle",frame.Expanded(id),title,height))
         next.SetExpanded(id,!frame.Expanded(id));
     ImGui::SameLine(0.f,3.f*ImGui::GetFontSize()/13.f);
+    const auto padding=ImGui::GetStyle().FramePadding;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(padding.x,std::min(padding.y,std::max(0.f,(height-ImGui::GetTextLineHeight())*.5f))));
     ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(title);
+    ImGui::PopStyleVar();
     if(ImGui::IsItemHovered())ImGui::SetTooltip("%s - right-click for actions",title);
     if(ImGui::BeginPopupContextItem("##stat_card_actions")){
         if(ImGui::MenuItem("Hide Card"))next.SetVisible(id,false);
