@@ -961,7 +961,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             }else{
                 auto left=start;
                 const float icon=ImGui::GetFontSize();
-                if(bag&&titleRight-left.x>2*icon){
+                if(bag&&(marker?titleRight:tailX)-left.x>2*icon){
                     UI::DrawMenuIcon(draw,ImVec2(left.x,a.y+(b.y-a.y-icon)*.5f),UI::MenuIcon::Open,
                         ImGui::GetColorU32(ImGuiCol_TextDisabled),icon);
                     left.x+=icon+gap;
@@ -970,8 +970,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             }
             if(marker)UI::DrawBoundedRowLabel(draw,ImVec2(tailX-gap-markerWidth,a.y),
                 ImVec2(tailX-gap,b.y),warningColor,"!");
-            UI::DrawBoundedRowLabel(draw,ImVec2(tailX,a.y),b,
-                !warnings.empty()&&!marker?warningColor:textColor,"",amount);
+            UI::DrawBoundedRowLabel(draw,ImVec2(tailX,a.y),b,textColor,"",amount,
+                !warnings.empty()&&!marker?warningColor:textColor);
             if(ImGui::IsItemHovered()){
                 auto detail=amount;
                 if(summary.commonBinding){

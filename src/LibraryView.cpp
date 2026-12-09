@@ -3421,6 +3421,16 @@ static void ExecuteSavedLoadoutAction(SavedLoadoutAction action,
     }
 }
 static void RenderSavedLoadoutClipboardActions(const AlterEgo::SavedBuild& saved);
+static void RenderSavedLoadoutRecordActions(const AlterEgo::SavedBuild& saved){
+    using namespace AlterEgo::UI;
+    if(MenuAction("Edit",MenuIcon::Edit))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,saved);
+    if(MenuAction("Rename",MenuIcon::Rename))ExecuteSavedLoadoutAction(SavedLoadoutAction::Rename,saved);
+    if(MenuAction("Duplicate",MenuIcon::Duplicate))ExecuteSavedLoadoutAction(SavedLoadoutAction::Duplicate,saved);
+    ImGui::Separator();RenderSavedLoadoutClipboardActions(saved);ImGui::Separator();
+    if(MenuAction("Compare",MenuIcon::Compare))ExecuteSavedLoadoutAction(SavedLoadoutAction::Compare,saved);
+    ImGui::Separator();
+    if(MenuAction("Delete",MenuIcon::Delete))ExecuteSavedLoadoutAction(SavedLoadoutAction::Delete,saved);
+}
 static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showEditButton = true) {
     const auto& display=AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().draftId==build.id?AlterEgo::LibraryRuntime::Draft().draft:build;
     const bool editing=AlterEgo::LibraryRuntime::Draft().mode;
@@ -3455,13 +3465,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         };
         const auto context=[&]{
             if(!editing&&ImGui::BeginPopupContextItem("##loadout_header_context")){
-                if(UI::MenuAction("Edit",UI::MenuIcon::Edit))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,build);
-                if(UI::MenuAction("Rename",UI::MenuIcon::Rename))ExecuteSavedLoadoutAction(SavedLoadoutAction::Rename,build);
-                if(UI::MenuAction("Duplicate",UI::MenuIcon::Duplicate))ExecuteSavedLoadoutAction(SavedLoadoutAction::Duplicate,build);
-                ImGui::Separator();RenderSavedLoadoutClipboardActions(build);ImGui::Separator();
-                if(UI::MenuAction("Compare",UI::MenuIcon::Compare))ExecuteSavedLoadoutAction(SavedLoadoutAction::Compare,build);
-                ImGui::Separator();
-                if(UI::MenuAction("Delete",UI::MenuIcon::Delete))ExecuteSavedLoadoutAction(SavedLoadoutAction::Delete,build);
+                RenderSavedLoadoutRecordActions(build);
                 ImGui::EndPopup();
             }
         };
@@ -4289,16 +4293,8 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
                 browse.detailsFetched = false;
             }
             if (!early && ImGui::BeginPopupContextItem("##build_actions")) {
-                using namespace AlterEgo::UI;
                 LoadoutCreationMenu();ImGui::Separator();
-                if(MenuAction("Edit",MenuIcon::Edit))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,b);
-                if(MenuAction("Rename",MenuIcon::Rename))ExecuteSavedLoadoutAction(SavedLoadoutAction::Rename,b);
-                if(MenuAction("Duplicate",MenuIcon::Duplicate))ExecuteSavedLoadoutAction(SavedLoadoutAction::Duplicate,b);
-                ImGui::Separator();RenderSavedLoadoutClipboardActions(b);
-                ImGui::Separator();
-                if(MenuAction("Compare",MenuIcon::Compare))ExecuteSavedLoadoutAction(SavedLoadoutAction::Compare,b);
-                ImGui::Separator();
-                if(MenuAction("Delete",MenuIcon::Delete))ExecuteSavedLoadoutAction(SavedLoadoutAction::Delete,b);
+                RenderSavedLoadoutRecordActions(b);
                 ImGui::EndPopup();
             }
 

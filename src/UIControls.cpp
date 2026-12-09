@@ -665,14 +665,8 @@ bool FilterPopupFooter(bool canReset){
     const float start=ImGui::GetCursorPosX();
     const float available=ImGui::GetContentRegionAvail().x;
     const float resetWidth=CompactButtonWidth("Reset filters"),closeWidth=CompactButtonWidth("Close");
-    if(!canReset){
-        ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);
-        ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);
-    }
-    const bool reset=Button("Reset filters",ImVec2(0,0),ButtonRole::Compact);
-    if(!canReset){ImGui::PopStyleVar();ImGui::PopItemFlag();}
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        Hint(canReset?"Reset filters (keep search text)":"No active filters");
+    const bool reset=AvailableActionButton("Reset filters",ButtonRole::Compact,canReset,"No active filters");
+    if(canReset&&ImGui::IsItemHovered())Hint("Reset filters (keep search text)");
     if(available>=resetWidth+ImGui::GetStyle().ItemSpacing.x+closeWidth)
         ImGui::SameLine(start+available-closeWidth);
     if(Button("Close",ImVec2(0,0),ButtonRole::Compact))ImGui::CloseCurrentPopup();

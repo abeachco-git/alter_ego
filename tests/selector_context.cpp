@@ -680,7 +680,7 @@ int case_selector_context(int, char**) {
             if(result!=EditAction::None)++saves;
             ImGui::End();ImGui::Render();
         };
-        frame(outside,false,false,true);
+        frame(outside,false,false,true);frame(outside,false,false,true);
         frame(hit,true,false,true);frame(hit,false,false,true);assert(actions==0);
         frame(saveHit,true,false,true);frame(saveHit,false,false,true);assert(saves==0);
         frame(hit,true,true,false);frame(hit,false,true,false);assert(actions==1);

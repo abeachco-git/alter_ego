@@ -52,7 +52,7 @@ static std::string AchievementCachedItemName(uint32_t id){
 static void AchievementItemActions(const Context& view,uint32_t id,const std::string& name){
     ReferenceEntityActions(name,AlterEgo::LINK_ITEM,id);
     ReferenceWikiSearchAction(name);
-    if(AlterEgo::UI::MenuAction("Find in Inventory",AlterEgo::UI::MenuIcon::Search))view.openInventory(id);
+    AlterEgo::UI::FindInInventoryMenuAction(id,view.openInventory);
 }
 static AlterEgo::AchievementPresentation::BitState AchievementObjectiveState(const AchFrame& frame,const AchDef& def,size_t ordinal){
     const auto id=def.id;

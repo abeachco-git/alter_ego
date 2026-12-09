@@ -3655,7 +3655,7 @@ static void RenderFastLoadConfirmation(){
        LibraryDraftOpen()||CaptureOpen())request.Clear();
     if(request.needsOpen){ImGui::OpenPopup(popup);request.needsOpen=false;}
     bool submit=false;
-    if(ImGui::BeginPopupModal(popup,nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+    if(UI::BeginConfirmationModal(popup,"Load")){
         if(!request.Pending())ImGui::CloseCurrentPopup();
         else{
             ImGui::TextWrapped("Switch to %s?",request.target.first.c_str());
