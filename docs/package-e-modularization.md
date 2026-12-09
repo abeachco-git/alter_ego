@@ -155,3 +155,8 @@ Windows #1503 and all companion workflows passed. #1504 failed native regression
 - #1510 passed all four exact-commit workflows, including the preceding roster include correction and external source worker extraction.
 - ComposableInterchange.cpp owns the existing legacy flatten/reconstruct paths, graph JSON encoding and decoding, portable payload qualification and component/Loadout import/export. Existing graph validation, ownership and Transaction entry points remain authoritative. Functions and defaults are unchanged; no file format, schema or validation behavior change.
 - ComposableLoadouts.cpp: 1945 → 1429 lines. Interchange is part of the same runtime-only Data Core. Exact-commit qualification pending.
+
+## Twelfth checkpoint — composable skill and capture compatibility (E5.3)
+
+- Move skill profession and specialization evidence/repair, ordinary and Revenant compatibility, staged reference qualification, companion capture merge, and capture-context qualification/preservation into ComposableSkillCompatibility.cpp. Existing public contract and transaction callers retain the same order and exact logic; the canonical graph validation, graph mutation and split/reuse mechanisms remain in ComposableLoadouts.cpp. No new ownership evidence, acceptance rules or state.
+- ComposableLoadouts.cpp: 1429 → 684 lines. Exact-commit qualification pending.
