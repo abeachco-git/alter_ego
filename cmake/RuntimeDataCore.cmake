@@ -21,6 +21,7 @@ add_library(ae_runtime_data_core STATIC
     "${AE_DATA_ROOT}/src/LibraryBackup.cpp"
     "${AE_DATA_ROOT}/src/NativeLibraryEditing.cpp"
     "${AE_DATA_ROOT}/src/NativeInventoryStore.cpp"
+    "${AE_DATA_ROOT}/src/PrivateObservations.cpp"
     "${AE_DATA_ROOT}/src/NativeLibraryStore.cpp"
     "${AE_DATA_ROOT}/src/SkinOwnershipCache.cpp")
 ae_configure_data_core(ae_runtime_data_core)

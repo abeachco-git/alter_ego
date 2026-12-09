@@ -2,6 +2,8 @@
 #include "ItemMetadataCache.h"
 #include "NativeInventoryCore.h"
 #include "PrivateObservations.h"
+#include "AccountCacheSchema.h"
+#include "CharacterIdentityRuntime.h"
 #include "PublicCurrencyStore.h"
 #include "AdditionalCatalogStore.h"
 #include "UntrustedInput.h"
