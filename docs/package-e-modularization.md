@@ -302,3 +302,8 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ### Checkpoint 38 link correction
 
 - Windows #1547 native regression link failed because the persistence suite also invokes the dashboard engine through Statistics layout preference restoration. Put the portable compiled geometry implementation in the existing `ae_runtime_data_core` target, already linked by all native runtime regression suites and the Windows DLL. Remove the two direct source entries to avoid duplicate compilation. No seed-only target or test assertion changes. Vendored dependency #1528 passed with the reviewed adaptation blobs. Integrated requalification pending.
+
+## Checkpoint 40 — compiled refresh diagnostic projection (E5.1)
+
+- `RefreshStatusCore.cpp` owns the 21 existing concrete duration/age/label and diagnostic row construction operations. The widely included header retains the status value types, receipt and aggregation operations, admission projection, small accessors and genuine templates; no refresh policy, clock, priority, outcome, error or display wording changes. Runtime Data Core provides the same compiled implementation to the DLL and native suites. Public seed-only sources remain unmodified. Source qualification pending.
+- Integrated checkpoint #1549 and all three companion workflows passed. Five concurrent commits through `0395123009d31ea56a13719a8efc264488df002b` are preserved, including dashboard and Statistics changes.
