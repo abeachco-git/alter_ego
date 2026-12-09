@@ -258,3 +258,5 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 31 — compiled character activity tracker (E5.1)
 
 - CharacterActivity.cpp owns existing nontrivial tracker transitions, binding fencing, freshness and ticket decisions, portable login codecs, synchronized wrapper operations and singleton state/mutex accessors. Small value operations and simple accessors remain inline. BackgroundWorkers dependency is implementation-only; cancellation destructor and existing singleton identity preserved. No activity, refresh, schema or timing changes. Header 532 → 158 lines. Runtime Data Core only. Qualification pending.
+
+- #1534, #1535 and #1536 passed all four exact-commit workflows. #1537 exposed PrivateAccountAcquisition's indirect ClearsReset dependency during native compilation; corrected with its owning header, not by broadening PrivateObservations.h. #1538 and the correction require qualification.

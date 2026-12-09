@@ -3,6 +3,7 @@
 // HTTP, UI or public metadata ownership. Production callers use the fixed
 // live evidence gate; injected fixtures exercise this same worker path.
 #include "PrivateObservations.h"
+#include "ClearsReset.h"
 #include "RefreshEngine.h"
 #include "SectionRefresh.h"
 #include "AutoRefreshPolicy.h"
