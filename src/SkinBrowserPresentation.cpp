@@ -1,6 +1,7 @@
 #include "SkinBrowserPresentation.h"
 #include "AddonShared.h"
 #include "CatalogPresentation.h"
+#include "ItemPresentation.h"
 #include "OwnedSkins.h"
 #include "Commerce.h"
 #include "AcquisitionRuntime.h"
