@@ -13,6 +13,7 @@
 #include "InventorySource.h"
 #include "AcquisitionRuntime.h"
 #include "CatalogPresentation.h"
+#include "EquipmentChoiceCore.h"
 #include "imgui_internal.h"
 #include <chrono>
 
@@ -204,6 +205,16 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         if (!row.verified) ++found->unverified;
         else if (!row.matches) ++found->differences;
         else ++found->matches;
+    }
+    // Sort only the local presentation pointers. Verdicts, identities,
+    // evidence and matching counts remain exactly as constructed.
+    for(auto& section:sections){
+        if(section.kind!="armor"&&section.kind!="trinkets"&&section.kind!="weapons"&&
+            section.kind!="aquatic"&&section.kind!="infusions")continue;
+        std::stable_sort(section.rows.begin(),section.rows.end(),[](const auto* a,const auto* b){
+            return EquipmentChoice::ComparisonDisplayField(a->field).rank<
+                EquipmentChoice::ComparisonDisplayField(b->field).rank;
+        });
     }
     size_t matchingComponents = 0, differentComponents = 0;
     size_t unknownComponents = 0, optionalComponents=0, actionableComponents = 0;
@@ -411,11 +422,11 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                     ++displayed;
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
+                    const auto field=EquipmentChoice::ComparisonDisplayField(row->field).label;
                     if (row->group == section.label)
-                        ImGui::TextWrapped("%s", row->field.c_str());
+                        ImGui::TextWrapped("%s", field.c_str());
                     else
-                        ImGui::TextWrapped("%s / %s", row->group.c_str(),
-                                           row->field.c_str());
+                        ImGui::TextWrapped("%s / %s", row->group.c_str(),field.c_str());
                     auto renderEntity=[&](bool live){
                         const auto& label=live?row->current:row->saved;
                         const auto& ids=live?row->liveLinks:row->savedLinks;

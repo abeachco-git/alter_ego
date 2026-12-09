@@ -1,5 +1,6 @@
 #include "../src/SkillEditCore.h"
 #include "../src/BuildCompareCore.h"
+#include "../src/EquipmentChoiceCore.h"
 #include "../src/LoadoutAlertCore.h"
 #include <cassert>
 #include <nlohmann/json.hpp>
@@ -14,6 +15,21 @@ int case_build_compare_core(int, char**) {
         assert(!Next(true,true,Observation::Match));
         assert(!Next(true,true,Observation::Unverified));
         assert(!Next(true,true,Observation::Unavailable));
+    }
+    {
+        using AlterEgo::EquipmentChoice::ComparisonDisplayField;
+        std::vector<std::string> slots={"Boots","Coat","Leggings","Gloves","Helm","Shoulders"};
+        std::stable_sort(slots.begin(),slots.end(),[](const auto& a,const auto& b){
+            return ComparisonDisplayField(a).rank<ComparisonDisplayField(b).rank;
+        });
+        assert((slots==std::vector<std::string>{"Helm","Shoulders","Coat","Gloves","Leggings","Boots"}));
+        assert(ComparisonDisplayField("WeaponA1").label=="Main Hand A");
+        assert(ComparisonDisplayField("WeaponAquaticB sigils").label=="Aquatic B sigils");
+        assert(ComparisonDisplayField("Ring1").label=="Ring 1");
+        assert(ComparisonDisplayField("Breather").label=="Aquatic Headgear");
+        assert(ComparisonDisplayField("Main Hand A infusions").label=="Main Hand A infusions");
+        assert(ComparisonDisplayField("Main Hand A infusions").rank==ComparisonDisplayField("WeaponA1").rank);
+        assert(ComparisonDisplayField("Weapon proficiency IDs").label=="Weapon proficiency IDs");
     }
     const auto key=AlterEgo::CanonicalUtilityIds({1,2,3});
     std::array<uint32_t,3> permutation={1,2,3};

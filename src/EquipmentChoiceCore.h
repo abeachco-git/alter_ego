@@ -2,7 +2,55 @@
 // Shared profession weapon eligibility for the original Loadout editor and
 // the standalone Weapons component editor.
 #include <string>
+#include <cstddef>
+#include <algorithm>
 namespace AlterEgo { namespace EquipmentChoice {
+inline const char* SlotDisplayName(const std::string& slot) {
+    if (slot == "WeaponA1") return "Main Hand A";
+    if (slot == "WeaponA2") return "Off Hand A";
+    if (slot == "WeaponB1") return "Main Hand B";
+    if (slot == "WeaponB2") return "Off Hand B";
+    if (slot == "WeaponAquaticA" || slot=="AquaticA") return "Aquatic A";
+    if (slot == "WeaponAquaticB" || slot=="AquaticB") return "Aquatic B";
+    if (slot == "HelmAquatic") return "Aquatic Headgear";
+    if (slot == "Accessory1") return "Accessory 1";
+    if (slot == "Accessory2") return "Accessory 2";
+    if (slot == "Ring1") return "Ring 1";
+    if (slot == "Ring2") return "Ring 2";
+    return slot.c_str();
+}
+// Canonical display order, also consumed by EquipmentLayout. Stored slot
+// keys and eligibility remain independent of presentation.
+inline constexpr const char* ArmorDisplaySlots[]={"Helm","Shoulders","Coat","Gloves","Leggings","Boots"};
+inline constexpr const char* TrinketDisplaySlots[]={"Backpack","Accessory1","Accessory2","Amulet","Ring1","Ring2"};
+inline constexpr const char* WeaponDisplaySlots[]={"WeaponA1","WeaponA2","WeaponB1","WeaponB2"};
+inline constexpr const char* AquaticDisplaySlots[]={"HelmAquatic","WeaponAquaticA","WeaponAquaticB"};
+struct DisplayField {std::string label;int rank=1000;};
+// Recognize exact slot names (including existing friendly names) and the
+// known comparison suffixes only. Never change unrelated field text.
+inline DisplayField ComparisonDisplayField(const std::string& field){
+    int rank=0;
+    const auto match=[&](const char* raw)->DisplayField{
+        const std::string slot=raw;
+        const std::string name=SlotDisplayName(slot);
+        for(const auto* suffix:{""," sigils"," infusions"}){
+            if(field==slot+suffix||field==name+suffix||
+                (slot=="HelmAquatic"&&field==std::string("Breather")+suffix)||
+                (slot=="WeaponAquaticA"&&field==std::string("AquaticA")+suffix)||
+                (slot=="WeaponAquaticB"&&field==std::string("AquaticB")+suffix))
+                return {name+suffix,rank};
+        }
+        return {field,1000};
+    };
+    const auto scan=[&](const auto& slots)->DisplayField{
+        for(const auto* slot:slots){auto value=match(slot);++rank;if(value.rank!=1000)return value;}
+        return {field,1000};
+    };
+    auto value=scan(ArmorDisplaySlots);if(value.rank!=1000)return value;
+    value=scan(TrinketDisplaySlots);if(value.rank!=1000)return value;
+    value=scan(WeaponDisplaySlots);if(value.rank!=1000)return value;
+    return scan(AquaticDisplaySlots);
+}
 inline bool IsAquaticWeaponSlot(const std::string& slot) {
     return slot=="WeaponAquaticA"||slot=="WeaponAquaticB"||slot=="AquaticA"||slot=="AquaticB";
 }

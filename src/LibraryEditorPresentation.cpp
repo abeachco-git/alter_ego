@@ -1150,18 +1150,7 @@ void SeedItemNameCache() {
 
 // Slot display name for gear panel
 const char* GearSlotDisplayName(const std::string& slot) {
-    if (slot == "WeaponA1") return "Main Hand A";
-    if (slot == "WeaponA2") return "Off Hand A";
-    if (slot == "WeaponB1") return "Main Hand B";
-    if (slot == "WeaponB2") return "Off Hand B";
-    if (slot == "WeaponAquaticA" || slot=="AquaticA") return "Aquatic A";
-    if (slot == "WeaponAquaticB" || slot=="AquaticB") return "Aquatic B";
-    if (slot == "HelmAquatic") return "Aquatic Headgear";
-    if (slot == "Accessory1") return "Accessory 1";
-    if (slot == "Accessory2") return "Accessory 2";
-    if (slot == "Ring1") return "Ring 1";
-    if (slot == "Ring2") return "Ring 2";
-    return slot.c_str();
+    return AlterEgo::EquipmentChoice::SlotDisplayName(slot);
 }
 
 bool IsArmorSlot(const std::string& s) {
