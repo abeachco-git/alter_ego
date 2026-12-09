@@ -1,0 +1,85 @@
+# Architecture Package E — modularization and dependency reduction
+
+## Approved scope and baseline
+
+Owner-authorized 2026-12-09; branch `experiment/composable-loadouts`; independently pinned starting HEAD `91c971c613e8b7601e2260820bd02178b742cad8`, tree `86fdba5b2b99eadd70f0307dfff7415c32637134`. Distinct from the completed production-seed Package E. Preserve accepted A–D, startup, storage, freshness, acquisition and presentation behavior. No schema, feature, external dependency, new network destination, live acquisition, seed publication or main integration. Meaningful responsibility boundaries, narrow interfaces, independently compiled implementation, no new global aggregation, no arbitrary file-size targets.
+
+Source inventory: complete tree contains 76 top-level src implementation files; independent lead reported 292 headers. First-party candidates ranked below by retrieved source line count (split on newline, including final empty line); direct include counts measured on pinned source. Tree size ranking was also inspected to identify other large candidates. Full header fan-out/build measurements remain outstanding.
+
+| Implementation | Lines | Direct includes |
+|---|---:|---:|
+| dllmain.cpp | 6735 | 135 |
+| LibraryView.cpp | 4792 | 114 |
+| ComposableView.cpp | 3899 | 113 |
+| Clears.cpp | 3547 | 56 |
+| LibraryEditorPresentation.cpp | 2717 | 112 |
+| ComposableLoadouts.cpp | 2260 | 2 |
+| NativeAccounts.cpp | 2073 | 44 |
+| GW2API.cpp | 1657 | 48 |
+| GW2APILibrary.cpp | 1427 | 22 |
+| InventoryView.cpp | 1288 | 30 |
+| AchievementRuntime.cpp | 1231 | 16 |
+| AcquisitionRuntime.cpp | 1181 | 23 |
+
+| Header | Lines | Direct includes |
+|---|---:|---:|
+| UIControls.h | 692 | 15 |
+| DashboardGridImGui.h | 660 | 7 |
+| LibraryBackup.h | 605 | 20 |
+| GW2API.h | 596 | 21 |
+| SkillEditCore.h | 552 | 14 |
+| CharacterActivity.h | 532 | 6 |
+| NativeLibraryCodec.h | 504 | 2 |
+| RefreshStatusCore.h | 499 | 10 |
+| ComposableLoadouts.h | 496 | 20 |
+| PrivateObservations.h | 489 | 12 |
+| SourceRefreshCore.h | 486 | 8 |
+| NativeInventoryCore.h | 449 | 18 |
+| DashboardGridCore.h | 390 | 7 |
+
+Large files not automatic targets: GW2API transport/library/metadata, achievement runtime/view, WikiImage, CharacterDetailView, WikiReferenceStore, SkillEditCore and PublicSeedImport; retain unless a concrete local opportunity is identified.
+
+## First implementation checkpoint (source candidate, not CI acceptance)
+
+- E1.2: move the existing GW2 style and style stack to the compiled SharedPresentation owner; narrow AddonTheme.h declares only build and scope guard. Existing call order, exact style assignments and host restoration unchanged.
+- E1.1: move character avatar rendering, portrait discovery/cache and explicit invalidation into existing CharacterDetailView; keep same texture IDs, bounded image handling, storage stem, fallback, and invalidation on selection/backup restore. No new cache or runtime state exposure.
+- E2.1 (independent extraction done early): move AE2 version 2/3 conversion, profession-code mapping and metadata-dependent build-link decode verbatim except linkage into separately compiled BuildInterchange.cpp. Narrow BuildInterchange.h, retained LibraryView namespace and transitive declaration compatibility; existing metadata and ChatLink owners remain authoritative. No change to wire formats, error strings or validation order. Relay and remaining import workflow not moved yet.
+- BuildInterchange.cpp added to Windows runtime SOURCES only; no seed or portable Data Core target change.
+
+Source counts after first extraction (not performance claims):
+- src/dllmain.cpp: 6735 → 6480 lines
+- src/LibraryView.cpp: 4792 → 4261 lines
+- src/SharedPresentation.cpp: 210 → 348 lines
+- src/CharacterDetailView.cpp: 1058 → 1190 lines
+- src/BuildInterchange.cpp: 0 → 543 lines
+
+## Outstanding implementation checklist
+
+- [ ] E1.1 roster sorting/order, drag/drop, search/filter, header metadata/actions, loadout selection, refresh actions, age/playtime, render-owned state; reuse CharacterCoordination/CharacterDetailView.
+- [ ] E1.2 Statistics dashboard and layout persistence, achievements, feature-specific refresh/status, character activity/login history and context actions. Theme extraction candidate above.
+- [ ] E1.3 chat/Pie incoming events, notification, explicit actions, preview, inbox; preserve synchronous callback/lifetime.
+- [ ] E1.4 preference/session coordination and qualified restoration.
+- [ ] E1.5 navigation: existing typed intents and dirty guards.
+- [ ] E1.6 startup preparation/activation: preserve progressive readiness, worker admission/join and fallback.
+- [ ] E1.7 nonvisual frame and main window: preserve all ordering and hidden-window work.
+- [ ] E1.8 shortcut resources and direct includes; audit generator/verifier contracts before relocation.
+- [ ] E2.1 remaining relay/import/export workflow and shared input coordination; no retired functionality.
+- [ ] E2.2 external build-source generation, refresh, results and cancellation.
+- [ ] E2.3 loadout gear editor; existing draft/socket helpers only.
+- [ ] E2.4 composable collection, component/equipment-set editor and deferred commands; retain atomic lifecycle.
+- [ ] E2.5 skill/gear/companion presentation, narrow dependency ownership.
+- [ ] E3 Vault/Clears acquisition, presentation, cache, rollover and scheduling boundaries; preserve reset policy and independent demand.
+- [ ] E4.1 acquisition runtime/view; immutable qualification, stock, TP tie policy, cancellation.
+- [ ] E4.2 account Settings form; keep credentials/secret ownership private.
+- [ ] E4.3 Inventory filter/projection/list/group/detail boundaries; retain D2 ownership and exact slots.
+- [ ] E4.4 Skinventory Shopping; preserve classifications, estimates, filters and cached projections.
+- [ ] E5.1 concrete header implementations; evaluate all ranked headers and relevant target/test consumers.
+- [ ] E5.2 dependency exposure; direct includes, complete-type correctness, no migration for its own sake.
+- [ ] E5.3 composable domain validation, skill compatibility, naming, interchange and atomic mutations.
+- [ ] E5.4 other demonstrated candidates only.
+- [ ] Integrated self-review: no duplicates, hidden state exposure, superseded code or changed behavior; record retained cohesive modules.
+- [ ] Measure include/dependency fan-out, incremental and clean builds and binary size when practical; no unmeasured performance claims.
+- [ ] Exact-commit Windows runtime/regression/sanitizer/SQLite/identity/distribution and companion seed/dependency workflows, independent DLL retrieval, checksum/identity/notices, working download link; live owner acceptance separate.
+- [ ] Final docs/ownership map, status, report and independent lead audit before closure.
+
+Next: qualify the first candidate and continue E1 with the remaining larger roster, preference, navigation, frame and runtime boundaries. Maintain this checklist through each recoverable checkpoint. No publication or main changes.

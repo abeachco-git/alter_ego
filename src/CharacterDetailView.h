@@ -24,6 +24,10 @@ struct Actions {
     void (*companions)(const BuildTemplate&);
     void (*skills)(const BuildTemplate&,bool);
 };
+// Render-owned portrait cache; explicit selection and backup restore invalidate it.
+void RenderCharacterAvatar(const Character& ch,float size);
+void InvalidatePortrait(const std::string& name);
+void ClearPortraitCache();
 inline constexpr int SaveEntireEquipmentSet=12;
 const EquipmentItem* FindEquipment(const Character& ch,const std::string& slot,int tab);
 std::string BuildWardrobeLink(const Character& ch,int tab);

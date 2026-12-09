@@ -1,6 +1,11 @@
 #include <windows.h>
 #include <cstring>
 #include <algorithm>
+#include <filesystem>
+#include <unordered_map>
+#include <unordered_set>
+#include "StoragePaths.h"
+#include "ExternalResourceSafety.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "CharacterDetailView.h"
@@ -19,6 +24,133 @@
 #include "CatalogPresentation.h"
 #include "PetOwnership.h"
 namespace AlterEgo::CharacterDetailView {
+// Portrait cache (for character screenshots in equipment panel)
+struct PortraitEntry {
+    std::string path;
+    int64_t modTime; // file last-write time for cache busting
+};
+static std::unordered_map<std::string, PortraitEntry> s_portraitPathCache;
+static std::unordered_set<std::string> s_portraitMissing;
+
+static int64_t GetFileModTime(const std::string& path) {
+    try {
+        auto ftime = std::filesystem::last_write_time(std::filesystem::u8path(path));
+        return ftime.time_since_epoch().count();
+    } catch (...) { return 0; }
+}
+
+// PNG/JPG/JPEG assets are ordinary user-managed files, not cache records.
+static Texture_t* GetCharacterPortraitTexture(const AlterEgo::Character& ch) {
+    const auto stem=AlterEgo::Storage::PortraitStem(ch.name);
+    if(stem.empty())return nullptr;
+    auto cacheIt = s_portraitPathCache.find(stem);
+    if (cacheIt == s_portraitPathCache.end()) {
+        if (s_portraitMissing.find(stem) != s_portraitMissing.end()) return nullptr;
+        std::string portraitDir = AlterEgo::GW2API::GetDataDirectory() + "/portraits";
+        std::filesystem::create_directories(portraitDir);
+        static const char* exts[] = { ".png", ".jpg", ".jpeg" };
+        bool found = false;
+        for (const char* ext : exts) {
+            std::string path = portraitDir + "/" + stem + ext;
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(std::filesystem::u8path(path), ec)) {
+                int64_t modTime = GetFileModTime(path);
+                s_portraitPathCache[stem] = { path, modTime };
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            s_portraitMissing.insert(stem);
+            return nullptr;
+        }
+        cacheIt = s_portraitPathCache.find(stem);
+    }
+    std::string texId = "AE_PORTRAIT_" + stem + "_" + std::to_string(cacheIt->second.modTime)+"_"+cacheIt->second.path.substr(cacheIt->second.path.find_last_of('.')+1);
+    Texture_t* tex = APIDefs->Textures_Get(texId.c_str());
+    if (!tex || !tex->Resource) {
+        try {
+            std::string bytes;
+            if(AlterEgo::ExternalResource::ReadBoundedFile(std::filesystem::u8path(cacheIt->second.path),bytes,
+                    AlterEgo::ExternalResource::ArtworkBytes)&&AlterEgo::ExternalResource::ImageContainer(bytes)){
+                tex=APIDefs->Textures_GetOrCreateFromMemory(texId.c_str(),bytes.data(),static_cast<uint64_t>(bytes.size()));
+            }else{
+                // Avoid repeated decoding attempts until explicit portrait
+                // rediscovery (selection/reload). Never remove the user's file.
+                s_portraitPathCache.erase(stem);s_portraitMissing.insert(stem);
+                return nullptr;
+            }
+        } catch (...) {}
+    }
+    return (tex && tex->Resource) ? tex : nullptr;
+}
+
+
+// Render a circular character avatar (size px). Uses per-character portrait if available,
+// falls back to the profession icon. Draws a gold ring around it.
+void RenderCharacterAvatar(const AlterEgo::Character& ch, float size) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImVec2 center(pos.x + size * 0.5f, pos.y + size * 0.5f);
+    float r = size * 0.5f;
+
+    // Background
+    dl->AddCircleFilled(center, r, IM_COL32(20, 20, 26, 255), 32);
+
+    Texture_t* tex = GetCharacterPortraitTexture(ch);
+    bool drewImage = false;
+    if (tex && tex->Resource) {
+        // Use AddImageRounded with rounding == radius for circular crop
+        dl->AddImageRounded(tex->Resource,
+            ImVec2(center.x - r, center.y - r),
+            ImVec2(center.x + r, center.y + r),
+            ImVec2(0, 0), ImVec2(1, 1),
+            IM_COL32_WHITE, r, ImDrawCornerFlags_All);
+        drewImage = true;
+    } else {
+        // Fallback: profession icon
+        const auto prof = AlterEgo::GW2API::GetProfessionInfo(ch.profession);
+        if (LibraryView::GetProfessionIconId(ch.profession)) {
+            uint32_t profIconId = LibraryView::GetProfessionIconId(ch.profession);
+            Texture_t* ptex = AlterEgo::IconManager::GetOrRequestIcon(profIconId,prof?prof->icon_url:"");
+            if (ptex && ptex->Resource) {
+                // Tinted, inset slightly so the gold ring shows
+                float ir = r * 0.78f;
+                dl->AddImageRounded(ptex->Resource,
+                    ImVec2(center.x - ir, center.y - ir),
+                    ImVec2(center.x + ir, center.y + ir),
+                    ImVec2(0, 0), ImVec2(1, 1),
+                    IM_COL32(230, 220, 180, 255), ir, ImDrawCornerFlags_All);
+                drewImage = true;
+            }
+        }
+    }
+
+    if (!drewImage) {
+        // Initial placeholder — first letter
+        std::string initial = ch.name.empty() ? "?" : ch.name.substr(0, 1);
+        ImVec2 ts = ImGui::CalcTextSize(initial.c_str());
+        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f),
+            IM_COL32(180, 160, 110, 220), initial.c_str());
+    }
+
+    // Gold ring
+    dl->AddCircle(center, r, IM_COL32(197, 161, 85, 220), 32, 1.5f);
+    dl->AddCircle(center, r - 1.5f, IM_COL32(0, 0, 0, 90), 32, 1.0f);
+
+    ImGui::Dummy(ImVec2(size, size));
+}
+
+void ClearPortraitCache(){
+    s_portraitPathCache.clear();
+    s_portraitMissing.clear();
+}
+void InvalidatePortrait(const std::string& name){
+    if(const auto stem=AlterEgo::Storage::PortraitStem(name);!stem.empty()){
+        s_portraitPathCache.erase(stem);s_portraitMissing.erase(stem);
+    }
+}
+
 static constexpr float ICON_SIZE=40.f;
 static const char* SlotDisplayName(const std::string& slot) {
     if (slot == "Helm") return "Helm";

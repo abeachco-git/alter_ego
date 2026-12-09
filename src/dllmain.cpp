@@ -81,6 +81,8 @@
 #include "SettingsView.h"
 #include "ComparisonRuntime.h"
 #include "CharacterDetailView.h"
+#include "AddonTheme.h"
+using AlterEgo::UI::ThemeGuard;
 #include "LibraryDraft.h"
 #include "LibraryView.h"
 #include "LibraryHost.h"
@@ -571,20 +573,6 @@ static bool g_SwitchToSkinventory = false; // set by achievements tab to navigat
 static bool g_ForceCharactersTab = false;
 static bool g_SwitchToCompare = false;     // set by Build Library to open Compare with its selected build
 
-// Portrait cache (for character screenshots in equipment panel)
-struct PortraitEntry {
-    std::string path;
-    int64_t modTime; // file last-write time for cache busting
-};
-static std::unordered_map<std::string, PortraitEntry> s_portraitPathCache;
-static std::unordered_set<std::string> s_portraitMissing;
-
-static int64_t GetFileModTime(const std::string& path) {
-    try {
-        auto ftime = std::filesystem::last_write_time(std::filesystem::u8path(path));
-        return ftime.time_since_epoch().count();
-    } catch (...) { return 0; }
-}
 
 // =========================================================================
 // Achievement Tracker
@@ -851,12 +839,6 @@ static void OnAlterEgoPing(void* eventArgs);
 static void OnPieImportBuild(void* eventArgs);
 
 static void OnEvChatMessage(void* eventArgs);
-static void PushGW2Theme();
-static void PopGW2Theme();
-struct ThemeGuard {
-    ThemeGuard()  { PushGW2Theme(); }
-    ~ThemeGuard() { PopGW2Theme(); }
-};
 
 // Character list sorting
 // Append new modes to preserve values already stored in char_sort.json.
@@ -1536,110 +1518,6 @@ void ProcessKeybind(const char* aIdentifier, bool aIsRelease);
 void AddonRender();
 void AddonOptions();
 void OnMumbleIdentityUpdated(void* eventArgs);
-
-// Fetch item/skin detail data for selected character on-demand
-// PNG/JPG/JPEG assets are ordinary user-managed files, not cache records.
-static Texture_t* GetCharacterPortraitTexture(const AlterEgo::Character& ch) {
-    const auto stem=AlterEgo::Storage::PortraitStem(ch.name);
-    if(stem.empty())return nullptr;
-    auto cacheIt = s_portraitPathCache.find(stem);
-    if (cacheIt == s_portraitPathCache.end()) {
-        if (s_portraitMissing.find(stem) != s_portraitMissing.end()) return nullptr;
-        std::string portraitDir = AlterEgo::GW2API::GetDataDirectory() + "/portraits";
-        std::filesystem::create_directories(portraitDir);
-        static const char* exts[] = { ".png", ".jpg", ".jpeg" };
-        bool found = false;
-        for (const char* ext : exts) {
-            std::string path = portraitDir + "/" + stem + ext;
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(std::filesystem::u8path(path), ec)) {
-                int64_t modTime = GetFileModTime(path);
-                s_portraitPathCache[stem] = { path, modTime };
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            s_portraitMissing.insert(stem);
-            return nullptr;
-        }
-        cacheIt = s_portraitPathCache.find(stem);
-    }
-    std::string texId = "AE_PORTRAIT_" + stem + "_" + std::to_string(cacheIt->second.modTime)+"_"+cacheIt->second.path.substr(cacheIt->second.path.find_last_of('.')+1);
-    Texture_t* tex = APIDefs->Textures_Get(texId.c_str());
-    if (!tex || !tex->Resource) {
-        try {
-            std::string bytes;
-            if(AlterEgo::ExternalResource::ReadBoundedFile(std::filesystem::u8path(cacheIt->second.path),bytes,
-                    AlterEgo::ExternalResource::ArtworkBytes)&&AlterEgo::ExternalResource::ImageContainer(bytes)){
-                tex=APIDefs->Textures_GetOrCreateFromMemory(texId.c_str(),bytes.data(),static_cast<uint64_t>(bytes.size()));
-            }else{
-                // Avoid repeated decoding attempts until explicit portrait
-                // rediscovery (selection/reload). Never remove the user's file.
-                s_portraitPathCache.erase(stem);s_portraitMissing.insert(stem);
-                return nullptr;
-            }
-        } catch (...) {}
-    }
-    return (tex && tex->Resource) ? tex : nullptr;
-}
-
-
-// Render a circular character avatar (size px). Uses per-character portrait if available,
-// falls back to the profession icon. Draws a gold ring around it.
-static void RenderCharacterAvatar(const AlterEgo::Character& ch, float size) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 pos = ImGui::GetCursorScreenPos();
-    ImVec2 center(pos.x + size * 0.5f, pos.y + size * 0.5f);
-    float r = size * 0.5f;
-
-    // Background
-    dl->AddCircleFilled(center, r, IM_COL32(20, 20, 26, 255), 32);
-
-    Texture_t* tex = GetCharacterPortraitTexture(ch);
-    bool drewImage = false;
-    if (tex && tex->Resource) {
-        // Use AddImageRounded with rounding == radius for circular crop
-        dl->AddImageRounded(tex->Resource,
-            ImVec2(center.x - r, center.y - r),
-            ImVec2(center.x + r, center.y + r),
-            ImVec2(0, 0), ImVec2(1, 1),
-            IM_COL32_WHITE, r, ImDrawCornerFlags_All);
-        drewImage = true;
-    } else {
-        // Fallback: profession icon
-        const auto prof = AlterEgo::GW2API::GetProfessionInfo(ch.profession);
-        if (GetProfessionIconId(ch.profession)) {
-            uint32_t profIconId = GetProfessionIconId(ch.profession);
-            Texture_t* ptex = AlterEgo::IconManager::GetOrRequestIcon(profIconId,prof?prof->icon_url:"");
-            if (ptex && ptex->Resource) {
-                // Tinted, inset slightly so the gold ring shows
-                float ir = r * 0.78f;
-                dl->AddImageRounded(ptex->Resource,
-                    ImVec2(center.x - ir, center.y - ir),
-                    ImVec2(center.x + ir, center.y + ir),
-                    ImVec2(0, 0), ImVec2(1, 1),
-                    IM_COL32(230, 220, 180, 255), ir, ImDrawCornerFlags_All);
-                drewImage = true;
-            }
-        }
-    }
-
-    if (!drewImage) {
-        // Initial placeholder — first letter
-        std::string initial = ch.name.empty() ? "?" : ch.name.substr(0, 1);
-        ImVec2 ts = ImGui::CalcTextSize(initial.c_str());
-        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f),
-            IM_COL32(180, 160, 110, 220), initial.c_str());
-    }
-
-    // Gold ring
-    dl->AddCircle(center, r, IM_COL32(197, 161, 85, 220), 32, 1.5f);
-    dl->AddCircle(center, r - 1.5f, IM_COL32(0, 0, 0, 90), 32, 1.0f);
-
-    ImGui::Dummy(ImVec2(size, size));
-}
-
 
 // Truncate a string with "..." so its rendered width fits maxW.
 static std::string TruncateToWidth(const std::string& s, float maxW) {
@@ -2689,8 +2567,7 @@ static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSel
         RebuildCharDisplayOrder();
         LoadSession();
         ReloadClearUiSettings();
-        s_portraitPathCache.clear();
-        s_portraitMissing.clear();
+        AlterEgo::CharacterDetailView::ClearPortraitCache();
         // Installed Windows fonts are fully reloaded when the addon restarts.
     }
 }
@@ -2701,136 +2578,6 @@ static AlterEgo::Storage::MaintenanceResult g_StorageMaintenanceResult;
 static bool g_StorageMaintenancePending=false;
 static std::string g_StorageMaintenanceMessage;
 
-// --- GW2-Themed UI Style ---
-
-static ImGuiStyle g_GW2Style;
-static std::vector<ImGuiStyle> g_StyleStack;
-
-static void PushGW2Theme() {
-    g_StyleStack.push_back(ImGui::GetStyle());
-    ImGui::GetStyle() = g_GW2Style;
-}
-
-static void PopGW2Theme() {
-    if (!g_StyleStack.empty()) {
-        ImGui::GetStyle() = g_StyleStack.back();
-        g_StyleStack.pop_back();
-    }
-}
-
-static void BuildGW2Theme() {
-    // Start from the current (Nexus default) style so we inherit base values
-    g_GW2Style = ImGui::GetStyle();
-    ImGuiStyle& s = g_GW2Style;
-
-    // Rounding
-    s.WindowRounding    = 6.0f;
-    s.ChildRounding     = 4.0f;
-    s.FrameRounding     = 4.0f;
-    s.PopupRounding     = 5.0f;
-    s.ScrollbarRounding = 6.0f;
-    s.GrabRounding      = 3.0f;
-    s.TabRounding       = 4.0f;
-
-    // Spacing & padding
-    s.WindowPadding     = ImVec2(10, 10);
-    // Tabs, buttons and combos share a font-responsive baseline.
-    // Toolbars use RenderActionButton instead of SmallButton (which drops Y padding).
-    s.FramePadding      = ImVec2(8, 7);
-    s.ItemSpacing       = ImVec2(8, 6);
-    s.ItemInnerSpacing  = ImVec2(6, 4);
-    s.ScrollbarSize     = 12.0f;
-    s.GrabMinSize       = 8.0f;
-    s.WindowBorderSize  = 1.0f;
-    s.ChildBorderSize   = 1.0f;
-    s.PopupBorderSize   = 1.5f;
-    s.FrameBorderSize   = 0.0f;
-    s.TabBorderSize     = 0.0f;
-
-    // Colors — dark slate base with warm gold accents
-    ImVec4* c = s.Colors;
-
-    // Backgrounds
-    c[ImGuiCol_WindowBg]             = ImVec4(0.08f, 0.08f, 0.10f, 0.96f);
-    c[ImGuiCol_ChildBg]              = ImVec4(0.07f, 0.07f, 0.09f, 0.80f);
-    c[ImGuiCol_PopupBg]              = ImVec4(0.085f, 0.075f, 0.06f, 0.97f);
-
-    // Borders
-    c[ImGuiCol_Border]               = ImVec4(0.28f, 0.25f, 0.18f, 0.50f);
-    c[ImGuiCol_BorderShadow]         = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-
-    // Frames (input boxes, combos)
-    c[ImGuiCol_FrameBg]              = ImVec4(0.14f, 0.13f, 0.11f, 0.80f);
-    c[ImGuiCol_FrameBgHovered]       = ImVec4(0.22f, 0.20f, 0.14f, 0.80f);
-    c[ImGuiCol_FrameBgActive]        = ImVec4(0.28f, 0.25f, 0.16f, 0.90f);
-
-    // Title bar
-    c[ImGuiCol_TitleBg]              = ImVec4(0.10f, 0.09f, 0.07f, 1.00f);
-    c[ImGuiCol_TitleBgActive]        = ImVec4(0.16f, 0.14f, 0.08f, 1.00f);
-    c[ImGuiCol_TitleBgCollapsed]     = ImVec4(0.08f, 0.07f, 0.05f, 0.75f);
-
-    // Menu bar
-    c[ImGuiCol_MenuBarBg]            = ImVec4(0.12f, 0.11f, 0.09f, 1.00f);
-
-    // Scrollbar
-    c[ImGuiCol_ScrollbarBg]          = ImVec4(0.06f, 0.06f, 0.07f, 0.60f);
-    c[ImGuiCol_ScrollbarGrab]        = ImVec4(0.30f, 0.27f, 0.18f, 0.80f);
-    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.40f, 0.36f, 0.22f, 0.90f);
-    c[ImGuiCol_ScrollbarGrabActive]  = ImVec4(0.50f, 0.44f, 0.26f, 1.00f);
-
-    // Checkmark, slider
-    c[ImGuiCol_CheckMark]            = ImVec4(0.90f, 0.75f, 0.25f, 1.00f);
-    c[ImGuiCol_SliderGrab]           = ImVec4(0.70f, 0.58f, 0.20f, 1.00f);
-    c[ImGuiCol_SliderGrabActive]     = ImVec4(0.85f, 0.70f, 0.25f, 1.00f);
-
-    // Buttons — warm gold
-    c[ImGuiCol_Button]               = ImVec4(0.22f, 0.20f, 0.12f, 0.80f);
-    c[ImGuiCol_ButtonHovered]        = ImVec4(0.35f, 0.30f, 0.14f, 0.90f);
-    c[ImGuiCol_ButtonActive]         = ImVec4(0.45f, 0.38f, 0.16f, 1.00f);
-
-    // Headers (selectables, collapsing headers)
-    c[ImGuiCol_Header]               = ImVec4(0.18f, 0.16f, 0.10f, 0.70f);
-    c[ImGuiCol_HeaderHovered]        = ImVec4(0.28f, 0.24f, 0.12f, 0.80f);
-    c[ImGuiCol_HeaderActive]         = ImVec4(0.35f, 0.30f, 0.14f, 0.90f);
-
-    // Separator
-    c[ImGuiCol_Separator]            = ImVec4(0.28f, 0.25f, 0.18f, 0.40f);
-    c[ImGuiCol_SeparatorHovered]     = ImVec4(0.50f, 0.42f, 0.20f, 0.70f);
-    c[ImGuiCol_SeparatorActive]      = ImVec4(0.65f, 0.55f, 0.25f, 1.00f);
-
-    // Resize grip
-    c[ImGuiCol_ResizeGrip]           = ImVec4(0.30f, 0.27f, 0.18f, 0.30f);
-    c[ImGuiCol_ResizeGripHovered]    = ImVec4(0.50f, 0.44f, 0.26f, 0.60f);
-    c[ImGuiCol_ResizeGripActive]     = ImVec4(0.65f, 0.55f, 0.25f, 0.90f);
-
-    // Tabs — gold accent for active
-    c[ImGuiCol_Tab]                  = ImVec4(0.14f, 0.13f, 0.10f, 0.86f);
-    c[ImGuiCol_TabHovered]           = ImVec4(0.35f, 0.30f, 0.14f, 0.90f);
-    c[ImGuiCol_TabActive]            = ImVec4(0.28f, 0.24f, 0.10f, 1.00f);
-    c[ImGuiCol_TabUnfocused]         = ImVec4(0.10f, 0.09f, 0.07f, 0.97f);
-    c[ImGuiCol_TabUnfocusedActive]   = ImVec4(0.18f, 0.16f, 0.10f, 1.00f);
-
-    // Text
-    c[ImGuiCol_Text]                 = ImVec4(0.90f, 0.87f, 0.78f, 1.00f);
-    c[ImGuiCol_TextDisabled]         = ImVec4(0.50f, 0.47f, 0.40f, 1.00f);
-
-    // Modal dim background
-    c[ImGuiCol_ModalWindowDimBg]     = ImVec4(0.00f, 0.00f, 0.00f, 0.60f);
-
-    // Nav highlight
-    c[ImGuiCol_NavHighlight]         = ImVec4(0.70f, 0.58f, 0.20f, 1.00f);
-
-    // Table
-    c[ImGuiCol_TableHeaderBg]        = ImVec4(0.14f, 0.13f, 0.10f, 1.00f);
-    c[ImGuiCol_TableBorderStrong]    = ImVec4(0.28f, 0.25f, 0.18f, 0.60f);
-    c[ImGuiCol_TableBorderLight]     = ImVec4(0.22f, 0.20f, 0.15f, 0.40f);
-    c[ImGuiCol_TableRowBg]           = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-    c[ImGuiCol_TableRowBgAlt]        = ImVec4(0.10f, 0.10f, 0.08f, 0.30f);
-
-    // Plot (progress bars)
-    c[ImGuiCol_PlotHistogram]        = ImVec4(0.65f, 0.55f, 0.15f, 1.00f);
-    c[ImGuiCol_PlotHistogramHovered] = ImVec4(0.80f, 0.68f, 0.20f, 1.00f);
-}
 
 // --- Addon Lifecycle ---
 
@@ -3290,7 +3037,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     ImGui::SetAllocatorFunctions((void* (*)(size_t, void*))APIDefs->ImguiMalloc,
                                  (void(*)(void*, void*))APIDefs->ImguiFree);
 
-    BuildGW2Theme();
+    AlterEgo::UI::BuildGW2Theme();
 
     // Initialize subsystems
     AlterEgo::GW2API::Initialize(APIDefs);
@@ -5499,9 +5246,7 @@ void AddonRender() {
                         g_CharacterDetail.equipmentTab = 0;
                         g_CharacterDetail.buildTab = -1;
                         // Refresh portrait detection for this character
-                        if(const auto stem=AlterEgo::Storage::PortraitStem(ch.name);!stem.empty()){
-                            s_portraitPathCache.erase(stem);s_portraitMissing.erase(stem);
-                        }
+                        AlterEgo::CharacterDetailView::InvalidatePortrait(ch.name);
                     }
 
                     // Context actions resolve against the right-clicked character, not
@@ -5918,7 +5663,7 @@ void AddonRender() {
 
                         // Avatar (left)
                         ImGui::BeginGroup();
-                        RenderCharacterAvatar(ch, avatarSize);
+                        AlterEgo::CharacterDetailView::RenderCharacterAvatar(ch, avatarSize);
                         ImGui::EndGroup();
                         ImGui::SameLine(0, 10);
 

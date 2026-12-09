@@ -1,5 +1,6 @@
 #pragma once
 #include "GW2API.h"
+#include "BuildInterchange.h"
 #include "CharacterDetailView.h"
 #include "NavigationUI.h"
 #include "PublicCatalog.h"
@@ -36,8 +37,6 @@ void RenderWeaponSkillSection(const std::string& profession,
         const std::array<std::string,6>& types,const SpecLine* lines=nullptr,
         const SkillBar* land=nullptr,const SkillBar* water=nullptr);
 void RenderSkillIcon(uint32_t skill_id, float size);
-bool DecodeBuildLink(const std::string& link, const std::string& name,
-                            AlterEgo::GameMode mode, AlterEgo::SavedBuild& out);
 std::string EncodeBuildTabChatLink(const AlterEgo::BuildTemplate& bt);
 void RenderLiveBuildLinkCopy(const AlterEgo::Character& ch,const AlterEgo::BuildTemplate& bt);
 int ActiveBuildIndex(const AlterEgo::Character& ch);
@@ -46,9 +45,7 @@ AlterEgo::SavedBuild MakeLiveShareSnapshot(
     const AlterEgo::Character& ch, int buildIndex, int equipmentTab);
 void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot,const AlterEgo::Character* source,int buildIndex);
 void RenderLiveProfessionPairs(const AlterEgo::BuildTemplate& bt);
-const char* ProfessionFromCode(uint8_t code);
 const char* GameModeLabel(AlterEgo::GameMode m);
-bool ImportBuildFromAE2(const std::string& ae2code, AlterEgo::SavedBuild& out, std::string& error);
 int SaveImportedBuild(AlterEgo::SavedBuild build,std::string& error);
 void DemandBuildReferenceMetadata(const AlterEgo::BuildTemplate& build);
 void DemandSavedGearMetadata(const AlterEgo::SavedBuild& build);

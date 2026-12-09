@@ -128,6 +128,7 @@ set(SOURCES
     src/StatisticsView.cpp
     src/LibraryDraft.cpp
     src/LibraryView.cpp
+    src/BuildInterchange.cpp
     src/ComposableView.cpp
     src/LibraryEditorPresentation.cpp
     src/SkinCache.cpp
