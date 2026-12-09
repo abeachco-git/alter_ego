@@ -1,4 +1,5 @@
 #include "SettingsStore.h"
+#include "RepositoryTiming.h"
 #include "UntrustedInput.h"
 #include "AchievementDefinitionOwner.h"
 #include "AccountIdentity.h"
@@ -1036,7 +1037,9 @@ static bool PersistClearsCache(const std::string& account,const nlohmann::json& 
 void LoadClearsCache() {
     const std::string account = GetEffectiveAccountName();
     if (account.empty()) return;
-    std::lock_guard<std::mutex> saving(g_ClearsSaveMutex);
+    namespace T=AlterEgo::Database::Timing;
+    T::Span elapsed("Clears cache restore",T::persistenceTrace?"Private":nullptr);
+    T::TimedLock saving(g_ClearsSaveMutex,"Private","Clears restore ordering wait","Clears restore ordering hold");
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         g_ClearsCacheAccount=account;
@@ -1182,7 +1185,9 @@ static bool PersistVaultCache(const std::string& account,const nlohmann::json& s
 void LoadVaultCache() {
     const std::string account = GetEffectiveAccountName();
     if (account.empty()) return;
-    std::lock_guard<std::mutex> saving(g_VaultSaveMutex);
+    namespace T=AlterEgo::Database::Timing;
+    T::Span elapsed("Vault cache restore",T::persistenceTrace?"Private":nullptr);
+    T::TimedLock saving(g_VaultSaveMutex,"Private","Vault restore ordering wait","Vault restore ordering hold");
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         g_VaultCacheAccount=account;
@@ -3254,7 +3259,8 @@ void ResetClearsPublicEpochCache(){g_ClearsPublicEpochs.Reset();}
 // Called globally on startup and whenever the selected account changes, not
 // only while Vault/Clears is visible. Each selected account restores its own
 // disk cache immediately; the old account's status must never be displayed.
-void SyncCompletionAccountCaches() {
+void SyncCompletionAccountCaches(bool render) {
+    namespace T=AlterEgo::Database::Timing;
     const std::string account = GetEffectiveAccountName();
     if (account == g_ClearsCacheAccount && account == g_VaultCacheAccount) {
         // At cold startup the active account name can become known before
@@ -3265,6 +3271,8 @@ void SyncCompletionAccountCaches() {
         if (!account.empty() && legacyCheckedAccount != account &&
             AlterEgo::GW2API::HasAccountsData() &&
             AlterEgo::GW2API::GetAccountCount() == 1) {
+            T::PersistenceTrace trace(render);
+            T::Span elapsed("completion legacy presence check",render?"Private":nullptr);
             legacyCheckedAccount = account;
             const auto root=AlterEgo::GW2API::GetDataDirectory();
             if (!AlterEgo::Cache::HasCompletion(root,AlterEgo::Cache::CompletionDataset::Clears,account))
@@ -3274,8 +3282,10 @@ void SyncCompletionAccountCaches() {
         }
         return;
     }
+    T::PersistenceTrace trace(render);
+    T::Span elapsed("completion render account switch",render?"Private":nullptr);
     {
-        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        T::TimedLock lock(g_ClearsMutex,"Private","completion scope fence wait","completion scope fence hold");
         ++g_ClearsGeneration;++g_VaultGeneration;
         g_ClearsCacheAccount = account;
         g_VaultCacheAccount = account;

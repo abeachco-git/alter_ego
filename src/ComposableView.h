@@ -30,6 +30,7 @@ void RenderSeparateEquipmentSetEditor();
 void RenderEquipmentSetLibrary();
 void ProcessComponentUICommand();
 bool ComposableEditorOpen();
+bool ComposableBeforeWindowVisualDemand();
 bool ComposableEditorSaving();
 bool ComposableEditorDirty();
 void DiscardComposableEditors();

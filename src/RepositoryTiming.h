@@ -44,6 +44,40 @@ inline Batch Drain(bool wait=true){
     if(wait)lock.lock();else if(!lock.try_lock())return {};
     auto out=pending;pending={};available.store(false,std::memory_order_release);return out;
 }
+// Opt-in attribution for the already synchronous private persistence paths.
+// Ordinary repository commands keep their existing startup-only timing.
+inline thread_local bool persistenceTrace=false;
+class PersistenceTrace {
+    bool prior_;
+public:
+    explicit PersistenceTrace(bool enable=true) noexcept:prior_(persistenceTrace){persistenceTrace=enable;}
+    ~PersistenceTrace(){persistenceTrace=prior_;}
+    PersistenceTrace(const PersistenceTrace&)=delete;
+};
+// Measure only a traced lock. Publish the wait and hold samples after
+// releasing it; diagnostics never invoke host code under the data lock.
+template<class Mutex> class TimedLock {
+    std::unique_lock<Mutex> lock_;
+    const char* owner_;
+    const char* wait_;
+    const char* hold_;
+    Clock::time_point began_{},acquired_{};
+public:
+    TimedLock(Mutex& mutex,const char* owner,const char* wait,const char* hold)
+        :lock_(mutex,std::defer_lock),owner_(persistenceTrace?owner:nullptr),wait_(wait),hold_(hold){
+        if(owner_)began_=Clock::now();
+        lock_.lock();
+        if(owner_)acquired_=Clock::now();
+    }
+    ~TimedLock(){
+        if(!owner_)return;
+        const auto ended=Clock::now();
+        lock_.unlock();
+        Record({owner_,wait_,std::chrono::duration_cast<std::chrono::microseconds>(acquired_-began_).count(),true});
+        Record({owner_,hold_,std::chrono::duration_cast<std::chrono::microseconds>(ended-acquired_).count(),true});
+    }
+    TimedLock(const TimedLock&)=delete;
+};
 class Context {
     const char* prior_;bool priorReopening_;
 public:

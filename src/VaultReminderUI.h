@@ -58,24 +58,33 @@ inline void InlineBell(){
 inline void StartSession(){Reminders().StartSession();Closing().store(false);}
 inline void BeginShutdown(){Closing().store(true);}
 inline void Shutdown(){BeginShutdown();Reminders().Shutdown();}
-template<class Copy,class Sound>
-inline void Render(bool soundEnabled,const Copy& copy,const Sound& sound){
-    if(Closing().load())return;
+// Nonvisual coordination stays active even while every window is hidden.
+template<class Sound>
+inline int64_t Poll(bool soundEnabled,const Sound& sound){
+    if(Closing().load())return 0;
     auto& state=Reminders();
-    if(state.Empty())return;
+    if(state.Empty())return 0;
     const auto now=Utc(),mono=Monotonic();
-    if(now<=0)return;
-    // Read the existing immutable local publication only with active
-    // reminders. Look up exact labels, never scan available events.
-    const auto snapshot=WikiEvents::Get();
-    state.Reconcile([&](EventReminder::Record& r){
-        return VaultAssist::RetainReminder(r,*snapshot);
-    });
+    if(now<=0)return 0;
+    static uint64_t publication=0,added=0;
+    const auto currentAdded=state.AddedRevision();
+    const auto changed=WikiEvents::ReadChanged(publication,currentAdded!=added);
+    if(changed.snapshot){
+        state.Reconcile([&](EventReminder::Record& r){
+            return VaultAssist::RetainReminder(r,*changed.snapshot);
+        });
+        publication=changed.revision;added=currentAdded;
+    }
     state.Tick(now,mono,[&]{if(soundEnabled&&!Closing().load())(void)sound();});
-    if(Closing().load())return;
-    if(std::none_of(state.Records().begin(),state.Records().end(),[](const auto& r){
+    if(Closing().load())return 0;
+    return std::any_of(state.Records().begin(),state.Records().end(),[](const auto& r){
         return r.phase==EventReminder::Phase::Visible;
-    }))return;
+    })?now:0;
+}
+template<class Copy>
+inline void RenderVisible(int64_t now,const Copy& copy){
+    if(now<=0||Closing().load())return;
+    auto& state=Reminders();
     const auto display=ImGui::GetIO().DisplaySize;
     const float width=std::min(380.f,std::max(1.f,display.x-32.f));
     ImGui::SetNextWindowPos(ImVec2(std::max(0.f,display.x-width-16.f),std::max(0.f,display.y*.15f)),ImGuiCond_Appearing);

@@ -36,7 +36,7 @@ void EndVaultViewDemand();
 void RenderClears();
 // Render-thread intrinsic metrics only; no completion/freshness state.
 void ResetCompletionMeasurements();
-void SyncCompletionAccountCaches();
+void SyncCompletionAccountCaches(bool render=false);
 void RenderVaultStatusRow();
 void RenderClearsStatusRow();
 bool VaultHideComplete();

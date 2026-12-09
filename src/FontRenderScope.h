@@ -1,6 +1,7 @@
 #pragma once
 #include "FontResolve.h"
 #include "imgui.h"
+#include <optional>
 
 namespace AlterEgo::Font {
 // ImGui 1.80 / Nexus owns the font atlas and the shared context. Change only
@@ -37,5 +38,19 @@ public:
     }
     RenderScope(const RenderScope&) = delete;
     RenderScope& operator=(const RenderScope&) = delete;
+};
+// Render-callback lifetime only. Nonvisual processing may open a surface
+// during this frame; the first actual visual consumer admits both scopes.
+// Theme destruction precedes restoration of the enclosing host font.
+template<class Theme> class VisualFrameScope {
+    std::optional<RenderScope> font_;
+    std::optional<Theme> theme_;
+public:
+    template<class Resolve> void Ensure(const Config& config,Resolve resolve){
+        if(font_)return;
+        font_.emplace(config,resolve());
+        theme_.emplace();
+    }
+    bool Active()const noexcept{return font_.has_value();}
 };
 } // namespace AlterEgo::Font

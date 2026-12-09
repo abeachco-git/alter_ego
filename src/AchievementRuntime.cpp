@@ -1,4 +1,5 @@
 #include "AchievementRuntime.h"
+#include "RepositoryTiming.h"
 #include "AddonShared.h"
 #include "GW2API.h"
 #include "AchievementDefinitionOwner.h"
@@ -22,11 +23,11 @@ void ProgressState::Save(const std::string& account) {
     // Serialize capture and write so two saves of the same fetch timestamp
     // cannot publish their generations in reverse order.
     static std::mutex saveMutex;
-    std::lock_guard<std::mutex> saving(saveMutex);
+    Database::Timing::TimedLock saving(saveMutex,"Private","achievement save ordering wait","achievement save ordering hold");
     AlterEgo::Cache::AchievementSnapshot snapshot;
     uint64_t generation = 0;
     {
-        std::lock_guard<std::recursive_mutex> lock(this->mutex);
+        Database::Timing::TimedLock lock(this->mutex,"Private","achievement capture wait","achievement capture hold");
         if (this->cachedAccount != account) return;
         for (const auto& [id, p] : this->progress) snapshot.entries.emplace(id, p);
         snapshot.fetchedAt = this->cacheSavedAt;
@@ -82,7 +83,7 @@ void ProgressState::Load(const std::string& account) {
     }
 
     {
-        std::lock_guard<std::recursive_mutex> lock(this->mutex);
+        Database::Timing::TimedLock lock(this->mutex,"Private","achievement restore publication wait","achievement restore publication hold");
         this->progress = std::move(restored);
         this->verifiedProgress=std::move(verified);
         this->optimisticTime.clear();
@@ -100,6 +101,8 @@ void ProgressState::Load(const std::string& account) {
 
 void ProgressState::PollPersistence(const std::string& account,uint64_t& demandRevision,std::optional<AchievementNames::CategoryDemand>& categoryDemand) {
     if (account != this->cachedAccount) {
+        Database::Timing::PersistenceTrace trace;
+        Database::Timing::Span elapsed("achievement render account switch","Private");
         {std::lock_guard<std::recursive_mutex> lock(this->mutex);
             this->switchingAccount=true;++this->requestGeneration;}
         // Flush outgoing data before loading another account. Account switching
@@ -122,7 +125,11 @@ void ProgressState::PollPersistence(const std::string& account,uint64_t& demandR
     if (this->dirty && !this->cachedAccount.empty()) {
         bool due;
         {std::lock_guard<std::recursive_mutex> lock(this->mutex);due=std::chrono::steady_clock::now()-this->lastSave>=std::chrono::seconds(30);}
-        if(due)Save(this->cachedAccount);
+        if(due){
+            Database::Timing::PersistenceTrace trace;
+            Database::Timing::Span elapsed("achievement render dirty save","Private");
+            Save(this->cachedAccount);
+        }
     }
 }
 

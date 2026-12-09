@@ -38,7 +38,8 @@ template<class Resource> class RepositoryWorker {
     struct Pending {
         Command invoke;
         std::promise<void> done;
-        explicit Pending(Command fn):invoke(std::move(fn)){}
+        bool trace=false;
+        explicit Pending(Command fn,bool traced):invoke(std::move(fn)),trace(traced){}
     };
     std::mutex mutex_;
     std::condition_variable ready_;
@@ -68,6 +69,7 @@ template<class Resource> class RepositoryWorker {
                 RepositoryCommandScope scope;
                 Timing::Context context(phase?timingOwner_:nullptr,reopen);
                 Timing::Span span(phase,phase?timingOwner_:nullptr);
+                Timing::Span persistence("persistence repository execution",command->trace?timingOwner_:nullptr);
                 command->invoke(resource);
                 hadResource=hadResource||bool(resource);
                 previousOpenAttemptFailed=false;
@@ -84,7 +86,9 @@ template<class Resource> class RepositoryWorker {
     // for void and every owned return type.
     void Submit(Command fn){
         RequireOutsideRepository();
-        auto command=std::make_shared<Pending>(std::move(fn));
+        const bool trace=Timing::persistenceTrace;
+        Timing::Span persistence("persistence caller round trip",trace?timingOwner_:nullptr);
+        auto command=std::make_shared<Pending>(std::move(fn),trace);
         auto future=command->done.get_future();
         {
             std::lock_guard<std::mutex> lock(mutex_);

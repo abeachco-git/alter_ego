@@ -1,3 +1,4 @@
+#include <set>
 #include "BoundedWait.h"
 #include "ScratchDirectory.h"
 #include "../src/PublicCatalogCache.h"
@@ -122,6 +123,36 @@ int case_database_core(int, char**) {
         V::Publish(V::Embedded());
     }
 
+    {
+        namespace T=DB::Timing;
+        (void)T::Drain();
+        DB::RepositoryWorker<int> worker("Private");
+        worker.Call([](auto& state){state=std::make_unique<int>(7);});
+        (void)T::Drain(); // existing startup timing
+        worker.Call([](auto&){});assert(T::Drain().count==0);
+        std::recursive_mutex gate;
+        {
+            T::PersistenceTrace trace;
+            {T::PersistenceTrace disabled(false);assert(!T::persistenceTrace);}
+            assert(T::persistenceTrace);
+            T::TimedLock lock(gate,"Private","fixture gate wait","fixture gate hold");
+            assert(worker.Call([](auto& state){return *state;})==7);
+        }
+        assert(!T::persistenceTrace);
+        const auto sample=T::Drain();assert(sample.count==4&&!sample.dropped);
+        std::set<std::string> phases;
+        for(size_t i=0;i<sample.count;++i){
+            const auto& event=sample.events[i];assert(event.success&&event.microseconds>=0);
+            phases.insert(event.phase);
+        }
+        assert(phases.count("persistence repository execution")&&phases.count("persistence caller round trip")&&
+               phases.count("fixture gate wait")&&phases.count("fixture gate hold"));
+        bool failed=false;
+        try{T::PersistenceTrace trace;worker.Call([](auto&){throw 17;});}catch(int value){failed=value==17;}
+        assert(failed&&!T::persistenceTrace);
+        const auto errors=T::Drain();assert(errors.count==2&&!errors.events[0].success&&!errors.events[1].success);
+        worker.Call([](auto&){});assert(T::Drain().count==0);
+    }
     {
         // Exercise the common void completion path with owned noncopyable
         // results/callables, simultaneous callers and non-std exceptions.

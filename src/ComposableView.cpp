@@ -3864,6 +3864,11 @@ void ProcessComponentUICommand() {
 
 
 
+bool ComposableBeforeWindowVisualDemand(){
+    return session.SeparateSet.open||
+        (!session.ComponentNameTarget.id.empty()&&session.ComponentNameAction.open)||
+        (!session.SetNameTarget.id.empty()&&session.SetNameAction.open);
+}
 bool ComposableEditorOpen(){return session.ComponentEditorOpen||session.ComponentEditorSaveQueued||!session.ComponentNameTarget.id.empty()||!session.SetNameTarget.id.empty()||session.ReferenceEditor.open||session.ReferenceEditor.queued||session.SeparateSet.open||session.SeparateSet.queued;}
 bool ComposableEditorSaving(){return session.ComponentEditorSaveQueued||session.ReferenceEditor.queued||session.SeparateSet.queued||session.ComponentCommand.type!=ComponentUICommand::None;}
 bool ComposableEditorDirty(){return (session.ComponentEditorOpen&&ComponentEditorDirty())||(session.ReferenceEditor.open&&ReferenceEditorDirty(session.ReferenceEditor))||(session.ComponentNameAction.open&&session.ComponentNameAction.Dirty())||(session.SetNameAction.open&&session.SetNameAction.Dirty())||(session.SeparateSet.open&&session.SeparateSet.Dirty());}

@@ -1,5 +1,8 @@
+#include <set>
+#include <memory>
 #include "BoundedWait.h"
 #include "../src/AccountCommitGate.h"
+#include "../src/AccountScopeCore.h"
 #include <thread>
 #include <future>
 #include "../src/AccountIdentity.h"
@@ -11,6 +14,44 @@
 #include <cassert>
 int case_character_request(int,char**) {
     using namespace AlterEgo::CharacterRequest;
+    {
+        namespace A=AlterEgo::AccountScope;
+        A::EffectiveSelection memo;
+        A::Revision r{1,1,0,true};
+        std::vector<A::Account> accounts{{"A","Alpha"},{"B","Beta"}};
+        std::set<std::string> blocked;
+        unsigned checks=0;
+        auto isBlocked=[&](const auto& id){++checks;return blocked.count(id)!=0;};
+        auto resolve=[&](const std::string& s){return memo.Resolve(r,s,accounts,isBlocked);};
+        assert(resolve("Beta")=="B");auto first=checks;
+        assert(resolve("Beta")=="B"&&checks==first);
+        assert(resolve("").empty());
+        blocked.insert("B");++r.publication;
+        assert(resolve("")=="A"&&resolve("Beta").empty());
+        r.ready=false;assert(resolve("A").empty());
+        r.ready=true;++r.credentials;accounts={{"C","Gamma"}};blocked.clear();
+        assert(resolve("A").empty()&&resolve("")=="C");
+        ++r.identity;first=checks;assert(resolve("")=="C"&&checks>first);
+        memo.Reset();first=checks;assert(resolve("")=="C"&&checks>first);
+    }
+    {
+        namespace S=AlterEgo::Statistics;
+        struct Source {uint64_t credentialEpoch=1;std::vector<AlterEgo::AccountScope::Account> accounts;std::set<std::string> blockedCredentials;};
+        S::VisitKeyMemo<Source> memo;
+        auto a=std::make_shared<Source>();a->accounts={{"B","Beta"},{"A","Alpha"}};
+        std::shared_ptr<const Source> p=a;
+        const auto key=memo.Resolve(1,"",p);assert((key.authorized==std::vector<std::string>{"A","B"}));
+        assert(memo.Resolve(1,"",p)==key);
+        auto b=std::make_shared<Source>(*a);p=b;
+        assert(memo.Resolve(1,"",p)==key); // ordinary data publication does not change the key
+        auto c=std::make_shared<Source>(*b);c->blockedCredentials.insert("B");p=c;
+        assert((memo.Resolve(1,"",p).authorized==std::vector<std::string>{"A"}));
+        assert(memo.Resolve(1,"B",p).authorized.empty());
+        auto d=std::make_shared<Source>(*c);++d->credentialEpoch;p=d;
+        assert(memo.Resolve(2,"A",p).epoch==2);
+        std::weak_ptr<const Source> weak=p;p.reset();d.reset();assert(weak.expired());
+        memo.Reset();
+    }
     {
         namespace Stats=AlterEgo::Statistics;
         Stats::AccountRow account;account.id="a";account.rosterKnown=true;

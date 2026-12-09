@@ -16,10 +16,10 @@ int case_navigation_history(int,char**){
     {
         AlterEgo::Navigation::VisiblePageVisit visits;
         for(int page=0;page<9;++page){
-            assert(visits.Observe(page));const auto first=visits.Generation();
+            assert(visits.Page()==(page==0?-1:page-1));assert(visits.Observe(page));assert(visits.Page()==page);const auto first=visits.Generation();
             visits.EndFrame();assert(!visits.Observe(page));
             assert(visits.Generation()==first);visits.EndFrame();
-            visits.EndFrame(false);assert(visits.Observe(page));
+            visits.EndFrame(false);assert(visits.Page()==-1);assert(visits.Observe(page));
             assert(visits.Generation()==first+1);visits.EndFrame();
             assert(!visits.Observe(page));visits.EndFrame(false);
             assert(visits.Observe(page));visits.EndFrame();

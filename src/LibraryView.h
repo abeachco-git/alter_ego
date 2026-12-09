@@ -108,6 +108,7 @@ void RestoreLibraryNavigation(const NavigationSnapshot& s);
 bool LibraryRecordExists(int collection,const std::string& kind,const std::string& id);
 void OpenLibraryRecord(int collection,const std::string& kind,const std::string& id);
 void OpenLibraryImport();
+bool LibraryBeforeWindowVisualDemand();
 void RenderLibraryDialogsBeforeWindow();
 void RenderLibraryCollection(uint64_t parentVisit);
 // Immutable durable startup snapshot; no metadata demand, writes or editors.

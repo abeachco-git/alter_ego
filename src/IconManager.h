@@ -13,6 +13,7 @@
 #include <utility>
 #include "nexus/Nexus.h"
 #include "ArtworkRequest.h"
+#include "ArtworkScheduling.h"
 
 
 namespace AlterEgo {
@@ -88,7 +89,7 @@ private:
     static std::atomic<bool> s_StopWorker;
 
     // Ready queue: items downloaded to disk, waiting for render-thread texture load
-    static std::vector<std::pair<std::string,std::string>> s_ReadyQueue;
+    static ArtworkScheduling::ReadyQueue<std::pair<std::string,std::string>> s_ReadyQueue;
 };
 
 } // namespace AlterEgo

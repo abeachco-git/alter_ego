@@ -7,6 +7,7 @@
 #include "WikiFreshness.h"
 #include "RefreshEngine.h"
 #include "WikiArtworkCore.h"
+#include "ArtworkScheduling.h"
 
 #include <mutex>
 #include <atomic>
@@ -123,7 +124,7 @@ namespace Skinventory {
         static std::vector<QueuedRequest> s_requestQueue,s_remoteRequests;
         static AlterEgo::ArtworkIndex::WikiFiles s_indexedFiles;
         struct ReadyPreview {uint32_t id;std::string revision,path;};
-        static std::vector<ReadyPreview> s_readyQueue;  // Qualified, waiting for texture load
+        static AlterEgo::ArtworkScheduling::ReadyQueue<ReadyPreview> s_readyQueue;  // Qualified, waiting for texture load
         static std::mutex s_mutex;
         static std::thread s_workerThread,s_localThread;
         static std::condition_variable s_queueCV;
@@ -131,7 +132,7 @@ namespace Skinventory {
 
         // Currency icon cache
         static std::unordered_map<std::string, Texture_t*> s_currencyIcons;
-        static std::vector<std::pair<std::string,std::string>> s_currencyReadyQueue; // Qualified, waiting for texture load
+        static AlterEgo::ArtworkScheduling::ReadyQueue<std::pair<std::string,std::string>> s_currencyReadyQueue; // Qualified, waiting for texture load
         static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_currencyLocalChecks;
         static std::vector<std::string> s_currencyRequests,s_remoteCurrencies;
         static std::unordered_set<std::string> s_currencyPending;

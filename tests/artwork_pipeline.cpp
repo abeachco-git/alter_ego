@@ -101,7 +101,8 @@ int case_artwork_pipeline(int,char**){
             A::WithDb(dbPath,[&](auto& db){assert(A::StoreIcon(db,key,file.extension().u8string(),true));});
         }
         const auto oldWork=Us(start);
-        std::vector<std::string> pending(keys.begin(),keys.begin()+n),ready;
+        std::vector<std::string> pending(keys.begin(),keys.begin()+n);
+        S::ReadyQueue<std::string> ready;
         std::size_t writes=0,localChecks=0;
         start=Clock::now();
         while(!pending.empty()){
@@ -132,7 +133,7 @@ int case_artwork_pipeline(int,char**){
         start=Clock::now();
         for(uint32_t id=1;id<=n;++id)assert(loaded.count(keys[id-1]));
         const auto revisit=Us(start);
-        assert(S::Take(ready,S::IconFrame).empty());
+        assert(ready.empty()&&!ready.Pending());
         std::cout<<"artwork_pipeline: "<<n<<" cached; baseline_work_us="<<oldWork
             <<"; baseline_fixed_delay_us="<<(n-1)*100000ULL<<"; local_ready_us="<<localWork
             <<"; baseline_writes="<<n<<"; local_writes="<<writes<<"; frames="<<frames
@@ -150,11 +151,33 @@ int case_artwork_pipeline(int,char**){
     unsigned streak=0;
     for(unsigned n=0;n<S::UrgentBurst;++n)assert(S::PopFair(urgent,streak).priority);
     assert(S::PopFair(urgent,streak).order==1);
-    std::vector<int> burst(100,1);std::mutex frameMutex;
+    S::ReadyQueue<int> burst;for(unsigned i=0;i<100;++i)burst.emplace_back(1);std::mutex frameMutex;
     auto fakeNow=Clock::now();unsigned calls=0;
     const auto published=S::PublishFrame(burst,frameMutex,S::IconFrame,S::IconFrameTime,[]{return false;},
         [&](int){++calls;fakeNow+=milliseconds(1);},[&]{return fakeNow;});
     assert(published==2&&calls==2&&burst.size()==98);
+    // The empty production helper does not even read the frame clock.
+    S::ReadyQueue<unsigned> racing;
+    unsigned clockReads=0;
+    assert(S::PublishFrame(racing,frameMutex,S::IconFrame,S::IconFrameTime,[]{return false;},
+        [](unsigned){assert(false);},[&]{++clockReads;return Clock::now();})==0&&clockReads==0);
+    std::atomic<unsigned> received{0};constexpr unsigned total=20000;
+    const auto deadline=Clock::now()+seconds(20);
+    std::thread producer([&]{
+        for(unsigned i=0;i<total;++i){
+            while(i-received.load(std::memory_order_acquire)>=128){
+                assert(Clock::now()<deadline);std::this_thread::yield();
+            }
+            std::lock_guard<std::mutex> guard(frameMutex);racing.emplace_back(i);
+        }
+    });
+    while(received.load()<total){
+        S::PublishFrame(racing,frameMutex,S::IconFrame,S::IconFrameTime,[]{return false;},
+            [&](unsigned value){assert(value==received.load());received.fetch_add(1,std::memory_order_release);},[]{return Clock::now();});
+        assert(Clock::now()<deadline);std::this_thread::yield();
+    }
+    producer.join();assert(racing.empty()&&!racing.Pending());
+    racing.emplace_back(1);assert(racing.Pending());racing.clear();assert(!racing.Pending());
     FakeWait wait;int lock=0;
     assert(S::WaitRemote(wait,lock,S::IconDelay,[]{return false;})&&wait.delay==milliseconds(100));
     assert(S::WaitRemote(wait,lock,S::WikiDelay,[]{return false;})&&wait.delay==milliseconds(500));

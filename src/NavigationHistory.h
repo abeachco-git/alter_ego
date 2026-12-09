@@ -24,6 +24,7 @@ public:
         page_=page;++generation_;return true;
     }
     uint64_t Generation()const{return generation_;}
+    int Page()const noexcept{return page_;}
     void EndFrame(bool visible=true){
         if(!visible||!rendered_)page_=-1;
         rendered_=false;

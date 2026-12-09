@@ -35,7 +35,7 @@ std::string IconManager::s_IconsDir;
 std::thread IconManager::s_DownloadThread,IconManager::s_LocalThread;
 std::condition_variable IconManager::s_QueueCV;
 std::atomic<bool> IconManager::s_StopWorker{true};
-std::vector<std::pair<std::string,std::string>> IconManager::s_ReadyQueue;
+ArtworkScheduling::ReadyQueue<std::pair<std::string,std::string>> IconManager::s_ReadyQueue;
 
 
 static HMODULE GetEmbeddedResourceModule() {

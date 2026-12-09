@@ -6,6 +6,7 @@
 #include <utility>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <tuple>
 #include <vector>
@@ -124,6 +125,23 @@ struct VisitKey {
     bool operator==(const VisitKey& other)const{
         return visit==other.visit&&epoch==other.epoch&&scope==other.scope&&authorized==other.authorized;
     }
+};
+// Source identity is only a key-construction memo, not a projection
+// invalidator. Preserve the visit's existing exact authorization comparison
+// across data publications; do not retain a large private read model.
+template<class Source> class VisitKeyMemo {
+    std::weak_ptr<const Source> source_;
+    std::optional<VisitKey> key_;
+public:
+    const VisitKey& Resolve(uint64_t visit,const std::string& scope,const std::shared_ptr<const Source>& source){
+        if(key_&&source_.lock()==source&&key_->visit==visit&&key_->epoch==source->credentialEpoch&&key_->scope==scope)return *key_;
+        VisitKey next{visit,source->credentialEpoch,scope,{}};
+        for(const auto& a:source->accounts)
+            if((scope.empty()||scope==a.id)&&!source->blockedCredentials.count(a.id))next.authorized.push_back(a.id);
+        std::sort(next.authorized.begin(),next.authorized.end());
+        key_=std::move(next);source_=source;return *key_;
+    }
+    void Reset(){source_.reset();key_.reset();}
 };
 template<class Data> class VisitProjection {
     std::optional<VisitKey> key_;

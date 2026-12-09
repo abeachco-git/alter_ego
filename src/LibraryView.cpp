@@ -4739,6 +4739,15 @@ void OpenLibraryImport(){
     g_LibImportModes={AlterEgo::GameMode::PvE};
     g_LibImportError.clear();ClearPaletteRetry();
 }
+bool LibraryBeforeWindowVisualDemand(){
+    const auto& draft=AlterEgo::LibraryRuntime::Draft();
+    auto& fashion=FashionController();
+    return g_LibShowImport||g_NewBuildDialogOpen||g_SaveLibDialogOpen||
+        (!g_LibNameTarget.id.empty()&&g_LibNameAction.open)||
+        (draft.gearDialogOpen&&draft.mode&&draft.gearDialogBuildId==draft.draft.id)||
+        fashion.CreationOpen()||fashion.NameEditorOpen()||fashion.view.dialog||
+        ComposableBeforeWindowVisualDemand();
+}
 void RenderLibraryDialogsBeforeWindow(){
     RenderLibraryImportDialog();
     // Import results also retire when the main window is hidden or collapsed;

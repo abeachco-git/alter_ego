@@ -4608,6 +4608,7 @@ struct StatisticsStatusSample {
 struct StatisticsPageState {
     AlterEgo::StatisticsView::PageEditor mosaic;
     AlterEgo::Statistics::VisitProjection<AlterEgo::StatisticsView::Prepared> data;
+    AlterEgo::Statistics::VisitKeyMemo<AlterEgo::NativeAccounts::InventorySource::ReadModel> visitKey;
     std::vector<AlterEgo::RefreshStatus::Receipt> receipts;
     // Only the live freshness footer uses this index. It never invalidates
     // the displayed visit projection or owns a character source snapshot.
@@ -4615,12 +4616,13 @@ struct StatisticsPageState {
     std::map<AlterEgo::CharacterOrder::Key,size_t> statusIndex;
     std::weak_ptr<const AlterEgo::NativeAccounts::InventorySource::ReadModel> statusInventory;
     AlterEgo::RefreshStatus::SampleCache<AlterEgo::Statistics::FooterKey,StatisticsStatusSample> footer;
-    void Reset(){mosaic.Leave();data.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
+    void Reset(){mosaic.Leave();data.Reset();visitKey.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
 };
 static StatisticsPageState g_StatisticsPage;
+static AlterEgo::Navigation::VisiblePageVisit g_MainPageVisit;
 static void RecordStatisticsSave(bool success){g_StatisticsPage.mosaic.ObserveSave(g_StatisticsLayout,success);}
 static void RecordStatisticsLoad(){g_StatisticsPage.mosaic.Leave();g_StatisticsPage.mosaic.ObserveLoaded(g_StatisticsLayout);}
-static void ShutdownStatisticsPage(){g_StatisticsPage.mosaic.Shutdown();g_StatisticsPage.Reset();}
+static void ShutdownStatisticsPage(){g_StatisticsPage.mosaic.Shutdown();g_StatisticsPage.Reset();g_MainPageVisit.EndFrame(false);ResetCompletionMeasurements();}
 static void RenderStatisticsRosterContext(){
     AlterEgo::RefreshStatus::Receipt receipt;
     RenderCharacterRosterContextImpl(&receipt);
@@ -4787,11 +4789,7 @@ static void RenderStatisticsPage(uint64_t visit){
     const auto now=CharacterActivity::Now();
     const auto roster=GW2API::InspectRosterRefresh();
     SyncCharacterRosterRefresh(roster,now);
-    R::VisitKey key{visit,inventory->credentialEpoch,g_SelectedAccountFilter,{}};
-    for(const auto& account:accounts)if((key.scope.empty()||account.id==key.scope)&&
-        !inventory->blockedCredentials.count(account.id))
-        key.authorized.push_back(account.id);
-    std::sort(key.authorized.begin(),key.authorized.end());
+    const auto& key=g_StatisticsPage.visitKey.Resolve(visit,g_SelectedAccountFilter,inventory);
     const bool scopeChanged=!g_StatisticsPage.data.Matches(key);
     if(scopeChanged){g_StatisticsPage.receipts.clear();g_StatisticsPage.footer.Reset();refreshed=false;}
     if(refreshed)g_StatisticsPage.footer.Reset();
@@ -5099,11 +5097,13 @@ void AddonRender() {
     // early returns; retain the navigation destination independently.
     // Clear priority when demand departs; a still-visible tracker is a
     // legitimate independent demand even while the main window is hidden.
-    static AlterEgo::Navigation::VisiblePageVisit mainPageVisit;
+    auto& mainPageVisit=g_MainPageVisit;
     struct MainPageFrame {
         AlterEgo::Navigation::VisiblePageVisit& visit;
         int page=-1;
         bool entered=false,admitted=false;
+        bool statisticsTouched=visit.Page()==StatisticsPage;
+        bool completionTouched=visit.Page()==3||visit.Page()==6;
         static AlterEgo::Startup::Domain Demand(int p){
             using namespace AlterEgo::Startup;
             if(p==2)return Domain::Skinventory;
@@ -5114,13 +5114,16 @@ void AddonRender() {
         }
         void Observe(int p,bool ready=true){
             page=p;admitted=ready;entered=ready&&visit.Observe(p);
+            statisticsTouched=statisticsTouched||(ready&&p==StatisticsPage);
+            completionTouched=completionTouched||(ready&&(p==3||p==6));
             AlterEgo::WikiConsumers::SetDemand(ready?p:-1);
             g_Startup.RequestOptional(Demand(g_WindowVisible?p:-1));
             if(entered&&(p==3||p==6))ResetCompletionMeasurements();
         }
         ~MainPageFrame(){
-            if(!g_WindowVisible||page!=StatisticsPage)g_StatisticsPage.Reset();
-            if(!g_WindowVisible||(page!=3&&page!=6))ResetCompletionMeasurements();
+            const bool visible=g_WindowVisible&&admitted;
+            if(statisticsTouched&&(!visible||page!=StatisticsPage))g_StatisticsPage.Reset();
+            if(completionTouched&&(!visible||(page!=3&&page!=6)))ResetCompletionMeasurements();
             AlterEgo::WikiConsumers::SetDemand(g_WindowVisible&&admitted?page:-1);
             g_Startup.RequestOptional(Demand(g_WindowVisible?page:-1));
             visit.EndFrame(g_WindowVisible&&admitted);
@@ -5156,7 +5159,6 @@ void AddonRender() {
         if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",g_WindowVisible?"Window shown":"Window hidden");
     }
     if(toggles&2){g_AchView.popoutVisible=!g_AchView.popoutVisible;SaveAchTrackerState();}
-    AlterEgo::Font::RenderScope _fontScope(g_FontConfig, AlterEgo::FontManager::ResolveDefault(g_FontConfig));
     // Process icon download queue every frame
     AlterEgo::IconManager::Tick();
     if(Skinventory::WikiImage::Ready())Skinventory::WikiImage::Tick();
@@ -5175,36 +5177,45 @@ void AddonRender() {
             APIDefs->GUI_SendAlert(message.c_str());
         }
     // No host callback or inbox lock is held while decoding, fetching or drawing.
-    for(const auto& input:g_ChatBuildInbox.Take())HandleChatBuildInput(input);
+    g_ChatBuildInbox.Drain([](const auto& input){HandleChatBuildInput(input);});
     // Explicit Pie clicks take precedence over automatic notifications.
-    for(const auto& input:g_PieBuildInbox.Take())HandlePieBuildInput(input);
+    g_PieBuildInbox.Drain([](const auto& input){HandlePieBuildInput(input);});
     // Active-character and explicit inbox work has first admission opportunity.
     // Remaining public startup maintenance is paced and keeps its normal consent.
     TickAutomaticPublicCatalogs();
     if(achievementsAvailable)PollAchievementCachePersistence(); // load/save progress even while hidden
-    SyncCompletionAccountCaches(); // selected-account Clears/Vault snapshots, even with UI hidden
+    SyncCompletionAccountCaches(true); // selected-account Clears/Vault snapshots, even with UI hidden
     Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());
 
     if(achievementsAvailable)g_Achievements.PollTimeout();
 
-    ThemeGuard themeGuard;
-
-    // Render gear customize dialog (separate window, always checked)
+    // Establish host scopes lazily, after nonvisual work can open a surface.
+    // Library retirement and achievement demand revocation still run when
+    // hidden. Destruction restores theme before the enclosing font scope.
+    AlterEgo::Font::VisualFrameScope<ThemeGuard> visual;
+    const auto ensureVisual=[&]{
+        visual.Ensure(g_FontConfig,[]{return AlterEgo::FontManager::ResolveDefault(g_FontConfig);});
+    };
+    if(g_WindowVisible||LibraryBeforeWindowVisualDemand())ensureVisual();
     RenderLibraryDialogsBeforeWindow();
 
-    // Render chat build detection toast (always visible, even when main window is hidden)
-    RenderBuildToast();
-    AlterEgo::VaultReminderUI::Render(g_EventReminderSound,[](const std::string& link){
+    if(g_BuildToast.active){ensureVisual();RenderBuildToast();}
+    const auto reminderNow=AlterEgo::VaultReminderUI::Poll(g_EventReminderSound,
+        []{return MessageBeep(MB_ICONINFORMATION)!=FALSE;});
+    if(reminderNow){ensureVisual();AlterEgo::VaultReminderUI::RenderVisible(reminderNow,[](const std::string& link){
         CopyToClipboard(link);
         if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
-    },[]{return MessageBeep(MB_ICONINFORMATION)!=FALSE;});
+    });}
 
-    // Achievement tracker popout (independent of main window)
-    if(achievementsAvailable)RenderAchPopout();
+    if(achievementsAvailable){
+        if(g_AchView.popoutVisible&&!g_CurrentCharName.empty())ensureVisual();
+        RenderAchPopout();
+    }
 
     ResetNavigationInputScope();
-    if(inventoryShortcut){g_WindowVisible=true;ImGui::SetNextWindowFocus();}
+    if(inventoryShortcut){g_WindowVisible=true;ensureVisual();ImGui::SetNextWindowFocus();}
     if (!g_WindowVisible) { g_StartupFeatureIntent.reset();AlterEgo::NativeAccounts::CancelInventorySearchFocus();CancelFastLoadUI();ClearNavigationInputRequest(); return; }
+    ensureVisual();
 
     if(inventoryShortcut||g_EditorNavigation.destination.Valid())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(400, 300), ImVec2(FLT_MAX, FLT_MAX));

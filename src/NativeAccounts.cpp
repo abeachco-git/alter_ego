@@ -63,8 +63,10 @@ std::atomic<uint64_t> inventoryGeneration{0};
 std::string root;
 std::mutex viewMutex,publishMutex,credentialMutex;
 std::vector<CharacterIdentity::RenameNotice> renameNotices; // viewMutex; consumed outside locks on render thread
+std::atomic<bool> renameNoticesPending{false}; // written only under viewMutex
 std::atomic<uint64_t> registryGeneration{1};
 std::atomic<bool> registryReady{false};
+AccountScope::EffectiveSelection effectiveSelection; // viewMutex
 PrivateAccountAcquisition::Admission privateAccountAdmission;
 std::shared_ptr<const View> view=std::make_shared<View>();
 std::shared_ptr<const CharacterLoadout::Projection> loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();
@@ -297,6 +299,7 @@ bool AdoptIdentity(const CharacterIdentity::State& state,
                 if(queued!=renameNotices.end())queued->after=change.after;
                 else if(renameNotices.size()<CharacterIdentity::MaxRoster)renameNotices.push_back(change);
             }
+            if(!renameNotices.empty())renameNoticesPending.store(true,std::memory_order_release);
         }
         identityStates[account]=state;
         if(roster)verifiedRosters[account]=*roster;
@@ -1102,22 +1105,16 @@ std::size_t LinkedCount(){
         [&](const auto& a){return !v->blockedCredentials.count(a.id);}));
 }
 std::string EffectiveBrowsingAccount(const std::string& selected){
-    const auto v=Snapshot();
-    // Do not reuse an outgoing private scope while its credential publication
-    // is unavailable. A single qualified linked account is the only implicit
-    // scope; All Accounts never resolves to the active character's account.
-    if(!registryReady.load()||v->credentialEpoch!=registryGeneration.load())return {};
-    const Account* sole=nullptr;
-    for(const auto& a:v->accounts){
-        if(v->blockedCredentials.count(a.id))continue;
-        if(!selected.empty()){
-            if(a.id==selected||a.name==selected)return a.id;
-        }else{
-            if(sole)return {};
-            sole=&a;
-        }
-    }
-    return sole?sole->id:std::string{};
+    // Reuse only a result qualified by the same locked publication. A
+    // credential mutation may invalidate the publication independently of
+    // viewMutex, so also check readiness and epoch after obtaining the result.
+    std::lock_guard<std::mutex> lock(viewMutex);
+    const auto epoch=registryGeneration.load();
+    if(!registryReady.load()||view->credentialEpoch!=epoch){effectiveSelection.Reset();return {};}
+    const auto& result=effectiveSelection.Resolve({epoch,inventoryGeneration.load(),0,true},
+        selected,view->accounts,[&](const auto& id){return view->blockedCredentials.count(id)!=0;});
+    if(!registryReady.load()||registryGeneration.load()!=epoch){effectiveSelection.Reset();return {};}
+    return result;
 }
 LinkedAccount FindLinked(const std::string& id){
     for(auto& a:Linked())if(a.id==id)return std::move(a);
@@ -1716,8 +1713,10 @@ bool RefreshRoster(const LinkedAccount& a,std::set<std::string>& names,bool veri
     names=std::move(result.names);return true;
 }
 std::vector<CharacterIdentity::RenameNotice> TakeRenameNotices(){
+    if(!renameNoticesPending.load(std::memory_order_acquire))return {};
     std::lock_guard<std::mutex> lock(viewMutex);
-    std::vector<CharacterIdentity::RenameNotice> out;out.swap(renameNotices);return out;
+    std::vector<CharacterIdentity::RenameNotice> out;out.swap(renameNotices);
+    renameNoticesPending.store(false,std::memory_order_release);return out;
 }
 void PollObservedIdentity(const std::string& name,bool inventory){
     using D=AutoRefreshPolicy::Dataset;
@@ -1863,7 +1862,7 @@ void Shutdown(){
     startupPublication.reset();startupIdentityPrepared=false;
     registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
     identityStates.clear();identityRosterBlocked.clear();credentialBlocked.clear();verifiedRosters.clear();identityProofs.clear();identityConfirmation.clear();identityRecoveryAttempts.clear();
-    std::lock_guard<std::mutex> lock(viewMutex);view=std::make_shared<View>();loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();++loadoutPreferenceRevision;petOwnership=std::make_shared<PetOwnership::Projection>();customOrder=std::make_shared<CharacterOrder::OrderProjection>();++customOrderRevision;renameNotices.clear();message.clear();root.clear();
+    std::lock_guard<std::mutex> lock(viewMutex);view=std::make_shared<View>();loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();++loadoutPreferenceRevision;petOwnership=std::make_shared<PetOwnership::Projection>();customOrder=std::make_shared<CharacterOrder::OrderProjection>();++customOrderRevision;renameNotices.clear();renameNoticesPending.store(false,std::memory_order_release);effectiveSelection.Reset();message.clear();root.clear();
 }
 bool HasLinkedAccounts(){return !Snapshot()->accounts.empty();}
 std::string VerifiedAccountForCharacter(const std::string& character){return Active(*Snapshot(),character);}

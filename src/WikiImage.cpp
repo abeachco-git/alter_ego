@@ -49,13 +49,13 @@ namespace Skinventory {
     std::unordered_map<std::string, int64_t> WikiImage::s_currencyFailedPersistent;
     std::vector<WikiImage::QueuedRequest> WikiImage::s_requestQueue,WikiImage::s_remoteRequests;
     AlterEgo::ArtworkIndex::WikiFiles WikiImage::s_indexedFiles;
-    std::vector<WikiImage::ReadyPreview> WikiImage::s_readyQueue;
+    AlterEgo::ArtworkScheduling::ReadyQueue<WikiImage::ReadyPreview> WikiImage::s_readyQueue;
     std::mutex WikiImage::s_mutex;
     std::thread WikiImage::s_workerThread,WikiImage::s_localThread;
     std::condition_variable WikiImage::s_queueCV;
     std::atomic<bool> WikiImage::s_stopWorker{true},WikiImage::s_ready{false};
     std::unordered_map<std::string, Texture_t*> WikiImage::s_currencyIcons;
-    std::vector<std::pair<std::string,std::string>> WikiImage::s_currencyReadyQueue;
+    AlterEgo::ArtworkScheduling::ReadyQueue<std::pair<std::string,std::string>> WikiImage::s_currencyReadyQueue;
     std::unordered_map<std::string,std::chrono::steady_clock::time_point> WikiImage::s_currencyLocalChecks;
     std::vector<std::string> WikiImage::s_currencyRequests,WikiImage::s_remoteCurrencies;
     std::unordered_set<std::string> WikiImage::s_currencyPending;

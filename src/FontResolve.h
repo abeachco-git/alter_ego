@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 #include "ExternalResourceSafety.h"
 
 namespace AlterEgo { namespace Font {
@@ -65,12 +66,31 @@ namespace AlterEgo { namespace Font {
 
     // Stable Nexus identifier. Empty for the Nexus-default face (no TTF). px is
     // rounded to the nearest int so 18.0 and 17.99 share one id (one baked atlas entry).
-    inline std::string Identifier(const Config& c) {
-        if (c.face != Face::Windows || WindowsFontKey(c.windowsFile).empty()) return {};
-        int px = NativeSize(c.px);
+    inline std::string IdentifierForKey(const std::string& key,int px) {
+        if(key.empty())return {};
         char buf[16];
-        std::snprintf(buf, sizeof(buf), "%08x", Fnv32(c.windowsFile));
+        std::snprintf(buf, sizeof(buf), "%08x", Fnv32(key));
         return std::string("AlterEgo_F_W") + buf + "_" + std::to_string(px);
     }
+    inline std::string Identifier(const Config& c) {
+        return c.face==Face::Windows?IdentifierForKey(WindowsFontKey(c.windowsFile),NativeSize(c.px)):std::string{};
+    }
+    // Only configuration-derived identity is memoized; the host font pointer
+    // is still read from the callback-owned map for every visible request.
+    class RequestKeyMemo {
+        Face face_=Face::NexusDefault;
+        std::string file_,key_,id_;
+        int size_=0;
+    public:
+        void Update(const Config& c){
+            const int px=NativeSize(c.px);
+            if(face_==c.face&&file_==c.windowsFile&&size_==px)return;
+            auto key=c.face==Face::Windows?WindowsFontKey(c.windowsFile):std::string{};
+            auto id=IdentifierForKey(key,px);
+            file_=c.windowsFile;key_=std::move(key);id_=std::move(id);face_=c.face;size_=px;
+        }
+        const std::string& Key()const{return key_;}
+        const std::string& Id()const{return id_;}
+    };
 
 }} // namespace AlterEgo::Font

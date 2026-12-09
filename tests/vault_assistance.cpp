@@ -201,5 +201,21 @@ int case_vault_assistance(int, char**) {
     reminders.Tick(start+150,300,silent);
     assert(reminders.Snooze("Fresh",start+720,start+150,300));
     reminders.Shutdown();assert(reminders.Empty());
+    reminders.StartSession();
+    const auto added=reminders.AddedRevision();
+    assert(reminders.Add({"One","","",start+120,100},start));
+    assert(reminders.AddedRevision()!=added);
+    int sameSecond=0;
+    auto deliver=[&]{++sameSecond;};
+    reminders.Tick(start,10,deliver);reminders.Tick(start,10,deliver);
+    assert(sameSecond==1);
+    assert(reminders.Add({"Two","","",start+120,100},start));
+    reminders.Tick(start,10,deliver);assert(sameSecond==2);
+    reminders.Tick(start-1,10,deliver);assert(sameSecond==2);
+    const auto publication=W::ReadChanged(0);
+    assert(publication.snapshot&&publication.revision!=0);
+    assert(!W::ReadChanged(publication.revision).snapshot);
+    assert(W::ReadChanged(publication.revision,true).snapshot==publication.snapshot);
+    reminders.Shutdown();
     return 0;
 }

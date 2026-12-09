@@ -57,6 +57,15 @@ int case_font_resolve_test(int, char**) {
     CHECK(Identifier(ca)!=Identifier(c18));
     CHECK(Identifier(Config{Face::Windows,"../a.ttf",18.f}).empty());
 
+    RequestKeyMemo memo;
+    memo.Update(ca);CHECK(memo.Id()==Identifier(ca)&&memo.Key()==ca.windowsFile);
+    memo.Update(ca2);CHECK(memo.Id()==Identifier(ca2));
+    memo.Update(cb);CHECK(memo.Id()==Identifier(cb)&&memo.Key()==cb.windowsFile);
+    memo.Update(c1799);CHECK(memo.Id()==Identifier(c18));
+    memo.Update(Config{Face::Windows,"../a.ttf",18.f});CHECK(memo.Id().empty()&&memo.Key().empty());
+    memo.Update(d);CHECK(memo.Id().empty());
+    memo.Update(c18);CHECK(memo.Id()==Identifier(c18));
+
     // Exercise the actual production scope against the pinned ImGui 1.80
     // context, including a non-unit host scale and an existing host font stack.
     ImGui::CreateContext();
@@ -171,6 +180,29 @@ int case_font_resolve_test(int, char**) {
         CHECK(equal(io.FontGlobalScale,1.2f));
         CHECK(ImGui::GetFont()==hostFont);
         CHECK(equal(ImGui::GetFontSize(),before));
+        // Independent surfaces may open after nonvisual work in the same
+        // frame. Until then neither the host resolver nor theme is touched.
+        struct TestTheme {
+            TestTheme(){ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(42.f,24.f));}
+            ~TestTheme(){ImGui::PopStyleVar();}
+        };
+        int resolutions=0;
+        {
+            VisualFrameScope<TestTheme> visual;
+            CHECK(!visual.Active()&&resolutions==0);
+            CHECK(equal(io.FontGlobalScale,1.2f));
+            CHECK(ImGui::GetStyle().FramePadding.x==originalStyle.x);
+            auto resolve=[&]()->ImFont*{++resolutions;return nullptr;};
+            visual.Ensure(d,resolve); // first independent window opens
+            CHECK(visual.Active()&&resolutions==1);
+            CHECK(equal(io.FontGlobalScale,1.8f));
+            CHECK(ImGui::GetStyle().FramePadding.x==42.f);
+            visual.Ensure(d,resolve); // second surface in same frame
+            CHECK(resolutions==1);
+        }
+        CHECK(equal(io.FontGlobalScale,1.2f));
+        CHECK(ImGui::GetStyle().FramePadding.x==originalStyle.x);
+        CHECK(ImGui::GetFont()==hostFont&&equal(ImGui::GetFontSize(),before));
         ImGui::PopFont();
         CHECK(ImGui::GetFont()==defaultFont);
         ImGui::Render();

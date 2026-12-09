@@ -1,4 +1,5 @@
 #include "CacheDatabase.h"
+#include "RepositoryTiming.h"
 
 namespace AlterEgo::Cache {
 std::optional<AchievementSnapshot> ReadAchievements(
@@ -7,7 +8,7 @@ std::optional<AchievementSnapshot> ReadAchievements(
     if (account.empty()) return std::nullopt;
     const auto tables=Tables(kind);
     const bool verified=kind==AchievementSnapshotKind::Verified;
-    std::lock_guard<std::mutex> lock(AccountCacheMutex());
+    Database::Timing::TimedLock lock(AccountCacheMutex(),"Private","achievement cache gate wait","achievement cache gate hold");
     const auto path = Storage::Paths(root).AccountCache();
     if (!std::filesystem::exists(path)) return std::nullopt;
     return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<AchievementSnapshot>{
@@ -54,7 +55,7 @@ bool WriteAchievements(const std::string& root, const std::string& account,
         (kind==AchievementSnapshotKind::Verified && snapshot.fetchedAt==0)) return false;
     const auto tables=Tables(kind);
     const bool verified=kind==AchievementSnapshotKind::Verified;
-    std::lock_guard<std::mutex> lock(AccountCacheMutex());
+    Database::Timing::TimedLock lock(AccountCacheMutex(),"Private","achievement cache gate wait","achievement cache gate hold");
     const auto path = Storage::Paths(root).AccountCache();
     std::filesystem::create_directories(path.parent_path());
     return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{

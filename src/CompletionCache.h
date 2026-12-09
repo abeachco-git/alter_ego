@@ -1,4 +1,5 @@
 #pragma once
+#include "RepositoryTiming.h"
 // Rebuildable Clears and Wizard's Vault snapshots. Exact account identity is
 // authoritative; only typed native snapshots are read.
 #include "CacheDatabase.h"
@@ -161,7 +162,7 @@ inline std::optional<Json> Read(Database::Connection& db,CompletionDataset d,con
 inline bool HasCompletion(const std::string& root,CompletionDataset d,const std::string& account) {
     if(root.empty()||account.empty())return false;
     try {
-        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        Database::Timing::TimedLock lock(AccountCacheMutex(),"Private","completion cache gate wait","completion cache gate hold");
         const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return false;
         return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->bool{
@@ -254,7 +255,7 @@ inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& roo
     using namespace CompletionRows;
     if(root.empty()||account.empty())return std::nullopt;
     try {
-        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        Database::Timing::TimedLock lock(AccountCacheMutex(),"Private","completion cache gate wait","completion cache gate hold");
         const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return std::nullopt;
         return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){

@@ -17,6 +17,7 @@ static std::mutex s_mtx;
 static std::unordered_map<std::string, ImFont*> s_fonts;
 static std::unordered_set<std::string> s_requested;
 static std::unordered_set<std::string> s_rejected;
+static Font::RequestKeyMemo s_keyMemo; // s_mtx
 
 std::string WindowsFontsDirectory(bool perUser) {
     wchar_t root[MAX_PATH]{};
@@ -39,18 +40,17 @@ void Initialize(AddonAPI_t* api) {
 }
 
 static ImFont* RequestTtf(const Font::Config& cfg) {
-    const std::string id = Font::Identifier(cfg);
-    if (id.empty()) return nullptr;
-
-    const auto key=Font::WindowsFontKey(cfg.windowsFile);
-    if(key.empty())return nullptr;
-
     std::unique_lock<std::mutex> lock(s_mtx);
     auto* api=s_api;
     if(!api||!api->Fonts_AddFromFile)return nullptr;
-    auto it = s_fonts.find(id);
-    if (it != s_fonts.end() && it->second) return it->second;
-    if (s_requested.count(id)||s_rejected.count(key)) return nullptr;
+    s_keyMemo.Update(cfg);
+    if(s_keyMemo.Id().empty())return nullptr;
+    auto it=s_fonts.find(s_keyMemo.Id());
+    if(it!=s_fonts.end()&&it->second)return it->second;
+    if(s_requested.count(s_keyMemo.Id())||s_rejected.count(s_keyMemo.Key()))return nullptr;
+    // Copy only when submitting a new request; the lock is not held across
+    // validation or the potentially synchronous Nexus callback.
+    const auto id=s_keyMemo.Id(),key=s_keyMemo.Key();
     lock.unlock();
     // Validation happens once per attempted local font, not on each frame
     // and not under the host callback mutex. Rejected paths retry on reload.
@@ -83,7 +83,7 @@ void Shutdown() {
         api = s_api;
         s_api = nullptr;
         releasing.swap(s_fonts);
-        s_requested.clear();s_rejected.clear();
+        s_requested.clear();s_rejected.clear();s_keyMemo={};
     }
     if (api && api->Fonts_Release)
         for (const auto& entry : releasing)
