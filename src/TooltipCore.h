@@ -128,14 +128,15 @@ template<class Json> std::optional<uint32_t> VendorValue(const Json& extras,bool
 }
 // These are definition facts, not market value, sellability or proof that
 // a particular character can equip or acquire the item.
-template<class Json> std::vector<ItemDefinitionLine> ItemAcquisitionLines(const Json& extras){
+template<class Json> std::vector<ItemDefinitionLine> ItemAcquisitionLines(const Json& extras,bool omitZeroLevel=false){
     std::vector<ItemDefinitionLine> out;
     if(!extras.is_object())return out;
     auto number=[&](const char* key,const char* label,const char* unit){
         auto it=extras.find(key);if(it==extras.end()||!it->is_number_unsigned()||it->template get<uint64_t>()>UINT32_MAX)return;
         out.push_back({ItemAcquisition,std::string(label)+it->dump()+unit});
     };
-    number("level","Item level: ","");
+    if(!omitZeroLevel||!extras.contains("level")||!extras.at("level").is_number_unsigned()||extras.at("level").template get<uint64_t>()!=0)
+        number("level","Item level: ","");
     auto restrictions=extras.find("restrictions");
     if(restrictions!=extras.end()&&restrictions->is_array()&&!restrictions->empty()){
         std::string line;

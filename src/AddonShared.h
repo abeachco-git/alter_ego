@@ -54,6 +54,7 @@ void NameOptionContext(const std::string& name);
 // Draw a gradient-backed section header with a colored accent underline.
 // Used by equipment panel, clears, and other tabs.
 void RenderSectionHeader(const char* label, ImVec4 color, const char* suffix = nullptr);
+void RenderSectionHeaderAction(const char* label,ImVec4 color,const std::function<void()>& action);
 
 // Shared height for ordinary actions. Dense completion chips/icon hit targets stay compact.
 inline constexpr float kAlterEgoActionButtonHeight = AlterEgo::UI::ActionHeight;
@@ -116,7 +117,7 @@ void ProcessCharacterLoad();
 std::string PlainItemDescription(const std::string& text);
 namespace AlterEgo { struct ItemInfo; }
 // Shared cached definition rendering, not equipped-instance evidence.
-void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts=AlterEgo::TooltipCore::ItemAll,bool tooltip=true);
+void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts=AlterEgo::TooltipCore::ItemAll,bool tooltip=true,bool omitZeroLevel=false);
 void RenderItemDefinitionTooltip(const AlterEgo::ItemInfo& info);
 void RenderInstalledUpgradeTooltip(const AlterEgo::ItemInfo& info);
 void RenderItemVendorValue(const AlterEgo::ItemInfo& info,bool equippedLegendary=false);

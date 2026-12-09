@@ -74,7 +74,7 @@ float CoinAmountWidth(int64_t copper) {
     float width=0.f;
     const auto add=[&](int64_t value){
         if(width>0.f)width+=2.f;
-        width+=ImGui::CalcTextSize(std::to_string(value).c_str()).x+12.f;
+        width+=ImGui::CalcTextSize(AlterEgo::UI::GroupDigits(std::to_string(value)).c_str()).x+12.f;
     };
     if(gold>0)add(gold);
     if(silver>0||gold>0)add(silver);
@@ -100,7 +100,7 @@ void RenderCoins(int64_t copper, bool muted, float wrapRight,const ImVec4* numbe
 
     bool needSame = false;
     if (gold > 0) {
-        ImGui::TextColored(numberColor?*numberColor:COIN_GOLD, "%lld", static_cast<long long>(gold));
+        ImGui::TextColored(numberColor?*numberColor:COIN_GOLD,"%s",AlterEgo::UI::GroupDigits(std::to_string(gold)).c_str());
         ImGui::SameLine(0, 1);
         DrawCoinIcon(COIN_GOLD, 5.0f);
         needSame = true;
@@ -134,12 +134,12 @@ void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std:
     ImGui::EndTooltip();
 }
 static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,
-    AlterEgo::TooltipCore::ItemContext context,bool groupedSockets=false){
+    AlterEgo::TooltipCore::ItemContext context,bool groupedSockets=false,bool omitZeroLevel=false){
     using namespace AlterEgo;
     using namespace TooltipCore;
     auto lines=ItemDefinitionLines(info.type,info.rarity,info.description,info.details,parts,context);
     if(parts&ItemAcquisition){
-        auto extra=ItemAcquisitionLines(info.optional_metadata);
+        auto extra=ItemAcquisitionLines(info.optional_metadata,omitZeroLevel);
         lines.insert(lines.end(),extra.begin(),extra.end());
     }
     for(const auto& line:lines){
@@ -157,8 +157,8 @@ static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info
         }
     }
 }
-void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip){
-    RenderItemDefinitionDetailsForContext(info,parts,tooltip,AlterEgo::TooltipCore::ItemContext::Standalone);
+void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,bool omitZeroLevel){
+    RenderItemDefinitionDetailsForContext(info,parts,tooltip,AlterEgo::TooltipCore::ItemContext::Standalone,false,omitZeroLevel);
 }
 void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info){
     using namespace AlterEgo::TooltipCore;
@@ -187,8 +187,22 @@ void RenderItemVendorValue(const AlterEgo::ItemInfo& info,bool equippedLegendary
     if(vendor)RenderPriceRow("Vendor Value:",static_cast<int64_t>(*vendor));
 }
 void RenderItemMarketQuote(const Skinventory::ItemMarketQuote& quote,bool includeNet,bool includeAge){
-    RenderPriceRow("TP Buy:",quote.buyFromTP,"No sell listings");
-    RenderPriceRow("TP Sell:",quote.sellToTP,"No buy orders");
+    const bool tooltip=(ImGui::GetCurrentWindowRead()->Flags&ImGuiWindowFlags_Tooltip)!=0;
+    const auto width=[](const char* label,const std::optional<int64_t>& value,const char* missing){
+        return std::max(ImGui::CalcTextSize(label).x,value?CoinAmountWidth(*value):ImGui::CalcTextSize(missing).x);
+    };
+    const float minimum=2.f*std::max(width("Instant Buy",quote.buyFromTP,"No sell listings"),
+        width("Instant Sell",quote.sellToTP,"No buy orders"))+4.f*ImGui::GetStyle().CellPadding.x+4.f;
+    if(!tooltip&&ImGui::GetContentRegionAvail().x>=minimum&&ImGui::BeginTable("##market_quote_sides",2,ImGuiTableFlags_SizingStretchSame)){
+        ImGui::TableNextColumn();ImGui::TextDisabled("Instant Buy");
+        if(quote.buyFromTP)RenderCoins(*quote.buyFromTP);else ImGui::TextDisabled("No sell listings");
+        ImGui::TableNextColumn();ImGui::TextDisabled("Instant Sell");
+        if(quote.sellToTP)RenderCoins(*quote.sellToTP);else ImGui::TextDisabled("No buy orders");
+        ImGui::EndTable();
+    }else{
+        RenderPriceRow("Instant Buy:",quote.buyFromTP,"No sell listings");
+        RenderPriceRow("Instant Sell:",quote.sellToTP,"No buy orders");
+    }
     if(includeNet&&quote.netInstantSale)RenderPriceRow("Net Sale (1):",quote.netInstantSale);
     if(includeAge)ImGui::TextDisabled("%s",quote.age.c_str());
 }

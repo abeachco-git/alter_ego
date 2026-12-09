@@ -3,6 +3,14 @@
 
 namespace AlterEgo::UI {
 inline constexpr float ActionHeight = 30.0f;
+// Presentation-only locale-independent grouping; preserve signs and decimal suffixes.
+inline std::string GroupDigits(std::string s){
+    const auto dot=s.find('.');
+    size_t end=dot==std::string::npos?s.size():dot;
+    const size_t first=!s.empty()&&(s.front()=='-'||s.front()=='+')?1u:0u;
+    while(end>first+3){end-=3;s.insert(end,",");}
+    return s;
+}
 
 enum class ComboRole { Native, Gold };
 

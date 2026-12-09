@@ -51,6 +51,23 @@ void RenderSectionHeader(const char* label, ImVec4 color, const char* suffix) {
     ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + h + 3.0f));
 }
 
+// Same established heading, with a single native compact action in its
+// reserved right region. On very narrow panes put the action below.
+void RenderSectionHeaderAction(const char* label,ImVec4 color,const std::function<void()>& action){
+    const auto p=ImGui::GetCursorScreenPos();
+    const auto width=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float height=std::max(kAlterEgoActionButtonHeight,ImGui::GetTextLineHeightWithSpacing()+8.f);
+    const float size=ImGui::GetFrameHeight(),gap=ImGui::GetStyle().ItemSpacing.x;
+    RenderSectionHeader(label,color);
+    if(!action)return;
+    const auto after=ImGui::GetCursorScreenPos();
+    if(width>=ImGui::CalcTextSize(label).x+10.f+size+gap&&height>=size){
+        ImGui::SetCursorScreenPos(ImVec2(p.x+width-size,p.y+(height-size)*.5f));
+        action();
+        ImGui::SetCursorScreenPos(after);
+    }else action();
+}
+
 // Standard action button: font-responsive height and centered label.
 bool RenderActionButton(const char* label, ImVec2 size) {
     return AlterEgo::UI::Button(label, size);
