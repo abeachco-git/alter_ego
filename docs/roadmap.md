@@ -6,8 +6,6 @@ Active development remains on `experiment/composable-loadouts`. The eight-owner 
 
 ## Remaining approved engineering work
 
-- [ ] **D2 — Large-account performance and memory efficiency (owner-approved 2026-12-09):** [implementation and qualification ledger](package-d2-performance.md). Complete all consolidated workstreams, before/after evidence, exact-commit CI and verified DLL delivery. No new acquisitions, schema changes or player-facing behavior changes.
-
 - [ ] **Adjustable Nexus-default text size (owner approved 2026-12-08):** 100–150% relative to host font, immediate preview, persisted reset, retain Nexus Default; replace addon-folder fonts with installed Windows standalone TTF/OTF fonts at native sizes (owner approved 2026-12-08). Scoped rendering and backwards-compatible settings; owner-approved layout corrections cover achievement rows/tracker, Library rows/notes, gear picker reserve, specialization text, pet/Inventory/skill overlays and Build Detected. Finish exact-commit runtime gates, artifact verification and delivery. Live Nexus layout/host isolation remains separate acceptance; no global style, seed or schema change.
 
 - [ ] **Ordinary refresh presentation correction (owner approved 2026-12-07).** Separate activity, retained coverage, failure evidence and stock eligibility across ordinary consumers. Finish any reproduced ordinary-consumer defects and required exact-commit CI and delivery; see [implementation checkpoint](development-status.md#ordinary-refresh-presentation-correction--initial-implementation). Preserve the [reset-sensitive policy](freshness.md#reset-sensitive-exceptions-owner-directive-2026-12-07) and failed-stock exclusion. No schema, interaction or main changes.

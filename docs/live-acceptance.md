@@ -6,6 +6,14 @@
 
 Historically, user-led live testing was deferred. These are acceptance scenarios, not new implementation approvals. Use the [regression testing guide](regression-testing.md) for detailed procedures, the [roadmap](roadmap.md) for actual outstanding implementation, and the [release checklist](release-checklist.md) for distribution gates. CI does not establish host-contract guarantees, antivirus clearance or real-world performance. No intermediate experimental database migration testing is required.
 
+## Runtime performance D2 — outstanding host qualification
+
+Offline engineering delivered in verified DLL #1498 at `7fc5a98181f8e3eb9337cd2ae01a2ba94b2bea2f`; [evidence](package-d2-performance.md#final-qualification--dll-1498-2026-12-09). These are host scenarios, not additional implementation approval. Native allocation and contention results do not establish Nexus/GW2 FPS, RSS, or interaction acceptance.
+
+- [ ] Large single/multiple account Inventory: List/Groups/Physical and Wallet, repeated stacks, collapsed and expanded character/bag headings, binding exceptions, precise locations, profession colors/icons, search/filter/transfer, stock and price/context actions; switch source, account, mode, destination and hide/reopen.
+- [ ] Characters/Compare/Library: roster ordering/filter/drag, matching and source labels, item availability, Component Used-by direct/inherited rows, duplicate review and protected confirmation through library mutation and metadata changes; preserve existing navigation and focus.
+- [ ] Refresh and lifecycle: observe responsiveness during ordinary and retained-failure publication, credential or identity change and failed adoption, repeated account/page switches and unload; confirm unaffected accounts retained and immediate identity fencing. Where practical record actual frame stalls, process working set and reopening costs before/after under equivalent workload. Do not confuse native synthetic helper data with actual process measurements.
+
 ### Core acceptance
 
 - [ ] **Refresh engine A1 (delivered 2026-12-08; independent lead audit pending).** Use DLL #1455, exact runtime `4ac16ef32fb5fe802df6176381585da4222380ae`. Exercise Commerce mixed batches and retry with retained prices, Wiki special-event cache and automatic policy toggle, independent public catalog attempts (including shared discovery/upgrade ownership), achievement name index and group/category refresh, cancellation and unload, recovery from prior failure with cached data, and preserved Vault/Clears reset behavior. Native/CI and artifact checks passed; live Nexus/GW2 behavior not independently tested. [Delivery evidence](development-status.md#refresh-engine--package-a1-delivery-2026-12-08).

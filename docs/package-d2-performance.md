@@ -4,7 +4,7 @@
 
 Owner approved the consolidated D2 implementation on 2026-12-09. Base: `955b5c8c069ed5e38f780440abe9116f53206766`. Preserve the existing storage, refresh, identity and user-interaction contracts; no new public acquisitions, schema or release changes.
 
-## Implementation checkpoint (qualification pending)
+## Implementation checkpoint (historical)
 
 - Inventory filtered aggregate, group tree and physical layout now share one explicitly page-owned immutable source. Page departure, hidden-window transition, unavailable account and joined unload retire the presentation. Source/mode replacement destroys all dependent projections before the backing owner.
 - Selected-item location grouping, stack/binding summaries and ordering are prepared for the selected item, account and ordering revision. Retained-data warnings and interactions remain live. Physical matching and wallet sort depend on the existing aggregate revision and selected destination. Reuse C1 grouping and canonical sort helpers.
@@ -66,6 +66,67 @@ Owner explicitly agreed to retain immediate identity fencing. The exceptional qu
 - The isolated native memory fixture counts requested C++ allocation calls, cumulative bytes, live bytes and phase peak with replacement allocation operators confined to a separate single-threaded native executable. It runs actual Inventory preparation/cache/source replacement paths on 1,500/15,000/60,000 rows, 10/100/300 characters, 1/1/3 accounts, selected 25/250/1,000 locations and wallet balances; also 5,000 Loadouts and 500 sets/components. Measures page open, reopen, account transition, departure, two-generation replacement and stable lookups. No C malloc, allocator overhead, host or Windows process RSS measurement. Existing native and sanitizer suites remain independent and unchanged.
 - Remaining broad review: Characters use qualified roster matches, weak order identity and bounded key reuse; Inventory and Wallet share the page owner; Loadout list and Equipment Sets already use revision-scoped ComponentBrowse preparation, now Used-by does too; Fashion BrowseProjection is index-only with weak publication identity (full graph read for explicit delete confirmation is demand-only); Compare reuses result/section projections, narrow component source names and location ordering; Skinventory Browser and Shopping already use catalog/ownership/reference/filter revisions, expiry-qualified purchase projections and clipping; Achievements reuse search/tree/membership/popout projections; Statistics retains D1's visit-scoped projection and live status; Clears and Vault are short fixed-period lists. Preserve existing clipping, drag/context hit targets, dynamic eligibility and bounded reusable value caches rather than universal caching. The shared location-order memo retains no source; its nominal 16,384-index budget permits one oversize selected item to avoid sorting that item each frame, still only index values. Existing session graph and JSON are a current, revision-qualified reusable Library presentation pair; the eliminated duplicate graphs provided no distinct ownership benefit. Artwork/fonts remain D3.
 
-## Outstanding
+## Final qualification — DLL #1498 (2026-12-09)
 
-Collect isolated allocation/retention/peak results and exact-commit final regression/CI/binary qualification, review the entire D2 diff and reconcile the original scope. Actual Windows/Nexus rendering, RSS, interactive drag/focus, and extended-session acceptance are live tests, not claims from these native benchmarks. The exceptional identity-invalidation fence is explicitly accepted. Verify exact Windows/native/sanitizer/companion gates and actual DLL; do not treat this checkpoint as D2 completion or start D3.
+**Disposition:** implementation, offline qualification and verified binary delivery complete; ready for independent lead audit. Live Nexus/GW2 acceptance remains separate. Do not start D3.
+
+- Runtime commit: `7fc5a98181f8e3eb9337cd2ae01a2ba94b2bea2f`; branch `experiment/composable-loadouts`; baseline `955b5c8c069ed5e38f780440abe9116f53206766`.
+- [Windows #1498](https://github.com/abeachco-git/alter_ego/actions/runs/48329751786), attempt 1, 50/50 native cases (including dedicated memory fixture), ASan/UBSan, SQLite benchmark, Windows x64 UCRT, resource/version and distribution gates passed. [ArenaNet #639](https://github.com/abeachco-git/alter_ego/actions/runs/48329751680), [Wiki #251](https://github.com/abeachco-git/alter_ego/actions/runs/48329752445) and [dependency #1476](https://github.com/abeachco-git/alter_ego/actions/runs/48329751678) passed at the same commit; experimental publication and live scan jobs were not run.
+- [Binary archive 16299760203](https://github.com/abeachco-git/alter_ego/actions/runs/48329751786/artifacts/16299760203), 6,431,006 bytes. Independently retrieved; all six members passed ZIP CRC validation; SHA-256 `16135c41ce2e85f4170dfd208fdd7a3783858ea75cb73190f07e593963a060b4` matches the uploaded digest. Extracted 9,736,192-byte DLL SHA-256 `58dc71d3dee581ef96d47250ef070cf4412b4362aa9498d785588868610121f4`; independently inspected PE32+ x64, ucrtbase.dll import, GetAddonDef export, embedded 1.1.2.1498 / full commit / run 48329751786 strings. LICENSE (1,167 bytes) and THIRD_PARTY_NOTICES.txt (30,962 bytes) present and CRC-verified.
+- Final cumulative comparison against D1: five D2 commits and 24 changed files; reviewed actual diff and relevant production callers, scope, keys, ownership, existing helpers and retained live checks. No main change, schema, seed acquisition or release publication. Prior #1495 compile failure corrected; no gate waived. No source change after #1498 qualification; subsequent documentation-only checkpoint does not change the delivered DLL.
+
+### Native measurement methodology and results
+
+Exact #1498 host: Linux native Debug, Debian GCC 14.2.0, four hosted CPU slots, 14,895 MiB available at build admission. Synthetic fixtures, not live private accounts. Repeated preparation is the same production helper with cache bypass, not a full old DLL or a claim of former render-frame time. Timings vary across runners and include instrumentation where indicated. Earlier #1496/#1497 and initial isolated surrogates are corroborating evidence, not interchangeable with final results.
+
+| Selected locations | Repeated median | Repeated p95 | Cold | Reused median | Reused p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 25 | 112.540 us | 132.561 us | 115.384 us | 0.131 us | 0.161 us |
+| 250 | 1,049.786 us | 1,151.670 us | 862.723 us | 0.110 us | 0.140 us |
+| 1,000 | 4,257.000 us | 4,492.376 us | 3,514.379 us | 0.111 us | 0.141 us |
+
+40 repeated preparations and 120 identical lookups: zero unchanged rebuilds. The new warning input grouping adds legitimate cold work while reducing repeated visible-heading freshness evaluation. Actual verdicts remain live.
+
+Isolated `persistence.d2_memory` allocation tracker counts requested C++ allocation bytes, calls, currently live bytes and phase high-water mark. No allocator overhead, C allocator, DLL/Nexus/GW2 RSS or FPS measurement. Compare repeated construction with reuse after paying initial preparation; timings in this test are aggregate phase durations, not percentile distributions.
+
+| Workload | 40 repeated calls | Cumulative bytes | Cold calls / bytes | 120 unchanged calls / bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 25 locations | 5,520 | 444,640 | 138 / 11,116 | 0 / 0 |
+| 250 locations | 39,520 | 3,142,880 | 988 / 78,572 | 0 / 0 |
+| 1,000 locations | 108,400 | 10,638,000 | 2,710 / 265,950 | 0 / 0 |
+| 60,000-row physical destination | 6,000 | 240,000 | 150 / 6,000 | 0 / 0 |
+| 5,000-Loadout selected Used-by | 80,840 | 7,904,320 | 2,021 / 197,608 | 0 / 0 |
+
+The 5,000-Loadout fixture also includes 500 sets and 500 components; unchanged Loadout, set and component preparations each allocate zero bytes after cold preparation. In the 60,000-row case, physical matching repeated 40 times took 152.260 ms total versus 2.064 ms cold and 10.086 us total for 120 reuse lookups. Used-by repeated preparation took 265.793 ms total versus 5.893 ms cold and 1.542 us total for 120 reuse lookups. These are helper-only timings.
+
+| Workload (rows / characters / accounts) | Source live bytes | Open live bytes | Publication peak bytes | Adopt live bytes | Final departure live bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,500 / 10 / 1 | 939,503 | 1,264,282 | 2,180,103 | 1,241,392 | 915,821 |
+| 15,000 / 100 / 1 | 8,608,917 | 9,051,936 | 17,506,701 | 8,898,576 | 8,454,765 |
+| 60,000 / 300 / 3 | 34,217,931 | 35,054,478 | 68,687,716 | 34,470,577 | 33,633,238 |
+
+The two-generation peak remains a necessary copy cost; it is transient, not eliminated. On 60,000 rows, page open 70.769 ms, account transition 31.113 ms, departure 0.167 ms, reopen 55.132 ms, copy 38.368 ms and adoption/reconstruction 75.345 ms in the allocation-instrumented fixture. Source-only bytes remain after page departure; old-source weak references expire on adoption. No retained obsolete whole-source generation after final retirement. This measures page owner + search aggregate and matching, not all physical layout and actual ImGui draw work. Reopening deliberately pays reconstruction while preserving authoritative cached observations; it does not require a fresh retrieval.
+
+| Rows | Old hold median | New hold median | Old hold p95 | New hold p95 | Old wait p95 | New wait p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,500 | 527.297 us | 0.340 us | 1,480.245 us | 0.441 us | 1,298.662 us | 0.501 us |
+| 15,000 | 6,228.328 us | 1.372 us | 8,869.247 us | 1.702 us | 8,877.671 us | 0.911 us |
+| 60,000 | 22,033.753 us | 1.632 us | 40,679.997 us | 1.823 us | 40,688.481 us | 1.242 us |
+
+12 paired contention iterations per path, same production copy and exact source/epoch commit helper, old placement modeled under the same reader mutex. New copy medians 569.721 / 5,575.542 / 20,689.662 us; old copy medians 520.646 / 6,207.497 / 22,014.514 us. Reader mutex wait is a contention proxy, not complete game-frame or wall-clock snapshot latency. The immediate exceptional identity fence remains deliberately unchanged (owner accepted); the measured path is ordinary retained failure, not identity removal.
+
+### Final requirements disposition
+
+| Requirement | Disposition |
+| --- | --- |
+| Inventory stable preparation / physical / Wallet | Implemented; native parity, scope/order/generation/reset, repeated warning input and allocation evidence; actual interaction and visible clipping acceptance deferred. |
+| Application-wide collection review | Completed targeted cross-consumer reconciliation above. Characters, Compare, Components and account headers also corrected. Existing efficient consumers retained; no speculative universal cache or clipping redesign. |
+| Memory and source ownership | Single Inventory page owner with weak shared order memo, account/mode/page retirement; remove Compare JSON and two duplicate component graphs; tests prove source lifetime and allocation/peak/reopen trade-off. Reusable index-only/current session caches remain intentional. |
+| Publication contention and isolation | Production failure preparation outside reader mutex, old owner retirement after lock, no-op/roster-only invalidation optimization; exact epoch/source commit rejection and account-isolation regression passed. Immediate identity fence retained by owner decision. |
+| Shared helpers | Reuse existing SampleCache, ComponentBrowse::Preparation, grouping, sort, source/revision and page visit helpers; portable Inventory presentation and publication cores share actual native/production paths. No second authoritative model. |
+| Qualification | Native 50/50, sanitizer, SQLite, exact Windows and three companion workflows passed; actual archive and DLL verified. |
+| Owner-approved boundaries | No D3, storage/refresh/transport/startup architecture redesign, new acquisition or player-facing change. No claim of actual host acceptance or measured whole-process improvement. |
+
+### Outstanding independent review and live acceptance
+
+Independent lead review is requested, not self-declared accepted. [Host scenarios](live-acceptance.md#runtime-performance-d2--outstanding-host-qualification) are separate: large bank/bag/group interactions and profession/binding display, account changes/credential fencing, physical/Wallet sorting and filtering, Compare and component Used-by/consolidation, repeated open/close and publication with actual frame/RSS measurements when practical. No live game available in native qualification. D3 remains unauthorized; artwork/font retention and longer-session background work are deferred to that package. Do not reopen D1 or launch unrelated persistence redesign; only pursue new evidence or separate approval.
