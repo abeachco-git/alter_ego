@@ -177,3 +177,8 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 
 - SkinShoppingView.cpp owns the existing full Shopping filter/representative projection, resource coverage, price demand, sort state, bounded alternative presentation and aggregate totals. SkinBrowserPresentation.cpp owns the existing single shared skin catalogue/ownership/facet snapshot, filter controls and exact skin context actions. No duplicate caches, additional request or changed ranking/classification. Existing view state and navigation callbacks are borrowed synchronously; the owner of cross-thread dirty publication remains unchanged.
 - SkinventoryView.cpp: 1085 → 524 lines. Shopping and Browser retain identical visit/refresh order, filters, quote/stock qualification, TP tie policy and estimate handling. Exact-commit qualification pending.
+
+## Sixteenth checkpoint — shortcut host ownership and artwork (E1.8)
+
+- ShortcutHost.cpp owns the existing embedded normal/hover/alert/Inventory textures and Quick Access transition state. All six texture loads, IDs, exact PNG arrays, visibility transitions and shutdown removal order preserved. Original normal/hover byte literals copied exactly, not regenerated; existing alert and Inventory artwork headers retained. gen_ae_icon.py emits arrays to stdout rather than targeting dllmain; the separate fixed icon generator/verifier operates on named PE resources and is unaffected. No acquisition or asset publication.
+- dllmain.cpp: 5183 → 4837 lines. The coordinator continues to own preference, activation, host callback and drain ordering. Exact-commit qualification and linked-artwork byte verification pending.
