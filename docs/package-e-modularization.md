@@ -232,3 +232,5 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 26 — nonvisual frame maintenance and demand retirement (E1.7)
 
 - RuntimeFrame owns the existing paced public batch, icon maintenance, account normalization, active-character and chat callback sequence, achievement persistence, completion account sync, ownership selection and timeout observation. Existing application observation and persistence callbacks are synchronous; current-character reference remains live across observation. Per-frame RAII scopes retire page, Acquisition, Achievement and Vault demand on every early return in the original reverse order. Host callback lease, startup admission, UI toggle processing, visual/theme scopes, dialogs and window remain in the application. No scheduling or cadence change. Qualification pending.
+
+- Component gear projection and read-only/editable cards now share `ComponentGearPresentation`; item/stat demand, exact entity actions, infusion projection, and gear identity card IDs retain existing behavior. No editor draft or selection state is owned by this module.
