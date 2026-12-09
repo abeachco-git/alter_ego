@@ -656,6 +656,10 @@ inline ReferenceRowLayout MeasureReferenceRow(float labelHeight,float valueHeigh
     const float height=std::max(lineHeight,std::max(labelHeight,valueHeight));
     return {height,(height-labelHeight)*.5f,(height-valueHeight)*.5f,height*.5f,wrap};
 }
+// Compact reference geometry shared by native selectors and read-only rows.
+inline constexpr ImGuiTableFlags CompactReferenceTableFlags=ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_RowBg|ImGuiTableFlags_NoSavedSettings;
+void CompactReferenceColumns(float desiredLabelWidth);
+void CompactReferenceLabel(const char* label);
 bool ReferencePreviewRow(const char* id,const char* label,const std::string& value,
                                 bool inherited,const char* hint,bool interactive=true,bool frameAligned=false,
                                 ImTextureID valueIcon=nullptr,ImU32 valueColor=0);

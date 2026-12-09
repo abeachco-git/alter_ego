@@ -808,6 +808,28 @@ bool CatalogCard(const char* id, const char* name, const char* description, bool
     return clicked;
 }
 
+void CompactReferenceColumns(float desiredLabelWidth){
+    const auto& style=ImGui::GetStyle();
+    const float available=std::max(1.f,ImGui::GetContentRegionAvail().x-4.f*style.CellPadding.x);
+    const float width=std::max(1.f,std::min(desiredLabelWidth,available*.38f));
+    ImGui::TableSetupColumn("Category",ImGuiTableColumnFlags_WidthFixed,width);
+    ImGui::TableSetupColumn("Selection",ImGuiTableColumnFlags_WidthStretch);
+}
+static void CompactReferenceLabelBody(const char* label){
+    const auto start=ImGui::GetCursorScreenPos();
+    const float w=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float h=ImGui::GetFrameHeight();
+    ImGui::Dummy(ImVec2(w,h));
+    if(ImGui::IsItemVisible()){
+        const auto color=ImGui::GetColorU32(ImGuiCol_TextDisabled);
+        DrawBoundedRowLabel(ImGui::GetWindowDrawList(),start,ImVec2(start.x+w,start.y+h),color,label);
+    }
+    ClippedTextHint(ImGui::IsItemHovered(),label,w);
+}
+void CompactReferenceLabel(const char* label){
+    ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
+    CompactReferenceLabelBody(label);ImGui::TableSetColumnIndex(1);
+}
 bool ReferencePreviewRow(const char* id,const char* label,const std::string& value,
                                 bool inherited,const char* hint,bool interactive,bool frameAligned,
                                 ImTextureID valueIcon,ImU32 valueColor) {
@@ -817,7 +839,7 @@ bool ReferencePreviewRow(const char* id,const char* label,const std::string& val
     const float line=ImGui::GetTextLineHeight();
     const float labelWidth=std::max(1.f,ImGui::GetContentRegionAvail().x);
     const float width=std::max(1.f,table->Columns[1].WorkMaxX-table->Columns[1].WorkMinX);
-    const float reserve=inherited?line*1.4f:0.f;
+    const float reserve=(frameAligned?ImGui::GetFrameHeight():0.f)+(inherited?line*1.4f:0.f);
     const float iconWidth=valueIcon&&width-reserve>=line*2.f?line+ImGui::GetStyle().ItemInnerSpacing.x:0.f;
     const float wrap=std::max(1.f,width-reserve-iconWidth);
     // A temporarily locked selector keeps the native combo's single-line
@@ -828,11 +850,10 @@ bool ReferencePreviewRow(const char* id,const char* label,const std::string& val
             ImGui::CalcTextSize(value.c_str(),nullptr,false,wrap).y,line,wrap);
     const auto start=ImGui::GetCursorScreenPos();
     auto* draw=ImGui::GetWindowDrawList();
-    if(!ImGui::GetCurrentWindow()->SkipItems){
-        if(frameAligned)draw->PushClipRect(start,ImVec2(start.x+labelWidth,start.y+layout.height),true);
+    if(frameAligned)CompactReferenceLabelBody(label);
+    else if(!ImGui::GetCurrentWindow()->SkipItems){
         draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(start.x,start.y+layout.labelY),
-                      ImGui::GetColorU32(ImGuiCol_Text),label,nullptr,frameAligned?0.f:labelWidth);
-        if(frameAligned)draw->PopClipRect();
+                      ImGui::GetColorU32(ImGuiCol_TextDisabled),label,nullptr,labelWidth);
     }
     ImGui::TableSetColumnIndex(1);
     const auto pos=ImGui::GetCursorScreenPos();
@@ -848,14 +869,14 @@ bool ReferencePreviewRow(const char* id,const char* label,const std::string& val
             draw->AddImage(valueIcon,ImVec2(pos.x+inset,y),ImVec2(pos.x+inset+line,y+line));
         }
         const float valueX=pos.x+inset+iconWidth;
-        if(frameAligned)draw->PushClipRect(ImVec2(valueX,pos.y),ImVec2(std::max(valueX+1.f,pos.x+width-reserve),pos.y+layout.height),true);
-        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(valueX,pos.y+layout.valueY),
-                      valueColor?valueColor:ImGui::GetColorU32(interactive?ImGuiCol_Text:ImGuiCol_TextDisabled),
-                      value.c_str(),nullptr,frameAligned?0.f:layout.wrap);
-        if(frameAligned)draw->PopClipRect();
+        const auto color=valueColor?valueColor:ImGui::GetColorU32(interactive?ImGuiCol_Text:ImGuiCol_TextDisabled);
+        if(frameAligned)DrawBoundedRowLabel(draw,ImVec2(valueX,pos.y),
+            ImVec2(std::max(valueX,pos.x+width-reserve-inset),pos.y+layout.height),color,value);
+        else draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(valueX,pos.y+layout.valueY),
+            color,value.c_str(),nullptr,layout.wrap);
         if(inherited&&width>=reserve){
             const float scale=line/13.f;
-            const float x=pos.x+width-reserve*.5f,y=pos.y+layout.linkY;
+            const float x=pos.x+width-(frameAligned?ImGui::GetFrameHeight():0.f)-line*.7f,y=pos.y+layout.linkY;
             const auto color=ImGui::GetColorU32(ImGuiCol_TextDisabled);
             draw->AddCircle(ImVec2(x-3.f*scale,y+2.f*scale),3.f*scale,color,12,1.2f*scale);
             draw->AddCircle(ImVec2(x+3.f*scale,y-2.f*scale),3.f*scale,color,12,1.2f*scale);
@@ -863,8 +884,7 @@ bool ReferencePreviewRow(const char* id,const char* label,const std::string& val
         }
     }
     if((interactive||frameAligned)&&ImGui::IsItemHovered()){
-        if(hint)ImGui::SetTooltip("%s\n%s",value.c_str(),hint);
-        else if(frameAligned)ImGui::SetTooltip("%s",value.c_str());
+        if(hint||frameAligned)DetailTooltip(value.c_str(),hint);
     }
     return clicked;
 }

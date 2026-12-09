@@ -2440,7 +2440,7 @@ static void SelectDraftEquipmentSet(ReferenceEditorDraft& e,const ComponentJson&
 }
 static void DraftSelectEquipmentSet(const ComponentJson& doc,const std::string& id){SelectDraftEquipmentSet(session.ReferenceEditor,doc,id);}
 static void RenderReferenceGroupLabel(const char* label) {
-    ImGui::Spacing();ImGui::TextUnformatted(label);ImGui::Separator();
+    ImGui::Spacing();ImGui::TextColored(AlterEgo::UI::SectionGold,"%s",label);ImGui::Separator();
 }
 void ComponentRowMenu(const ComponentJson& doc,const std::string& kind,const ComponentJson& item,bool reference,bool mutableActions);
 static void ReferenceComponentActions(const ComponentJson& doc,const std::string& kind,const std::string& id,bool mutableActions){
@@ -2450,7 +2450,7 @@ static void ReferenceComponentActions(const ComponentJson& doc,const std::string
             ImGui::EndPopup();
         }
 }
-static void RenderReferenceValue(const ComponentJson& doc,const std::string& kind,const std::string& id,bool inherited,bool mutableActions,const char* empty="Not set",bool frameAligned=false){
+static void RenderReferenceValue(const ComponentJson& doc,const std::string& kind,const std::string& id,bool inherited,bool mutableActions,const char* empty="Not set",bool frameAligned=true){
     const auto name=ComponentUIRefName(doc,kind,id,empty);
     const auto* part=ComponentUIFind(doc,kind,id);
     const bool exists=part!=nullptr;
@@ -2547,13 +2547,12 @@ static std::string ComponentUIFashionName(const std::string& id){
 static constexpr int kEquipmentReferenceOrder[]={2,4,6,5,3,8,7,9};
 static constexpr int kBuildReferenceOrder[]={0,1,10,11};
 static void ReferenceTableColumns(){
-    ImGui::TableSetupColumn("Category",ImGuiTableColumnFlags_WidthFixed,116.f);
-    ImGui::TableSetupColumn("Selection",ImGuiTableColumnFlags_WidthStretch);
+    float width=std::max(ImGui::CalcTextSize("Equipment Set").x,ImGui::CalcTextSize("Fashion").x);
+    for(const auto& kind:kComponentKinds)width=std::max(width,ImGui::CalcTextSize(kind.label).x);
+    AlterEgo::UI::CompactReferenceColumns(width+ImGui::GetStyle().FramePadding.x*2.f);
 }
 static void ReferenceLabel(const char* label){
-    ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
-    ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(label);
-    ImGui::TableSetColumnIndex(1);
+    AlterEgo::UI::CompactReferenceLabel(label);
 }
 static void RenderEditableReferenceRows(const ComponentJson& doc,const ComponentJson* owner,ReferenceEditorDraft& e,const int* kinds,int count,bool locked=false){
     const auto* linked=e.isSet?nullptr:ComponentUIFindSet(doc,e.setId);
@@ -2624,12 +2623,12 @@ static void RenderFashionReferencePicker(ReferenceEditorDraft& e){
 static void RenderEditableReferences(const ComponentJson& doc,const ComponentJson* owner,ReferenceEditorDraft& e,bool locked=false){
     if(!e.isSet){
         RenderReferenceGroupLabel("Build");
-        if(ImGui::BeginTable("##draft_build",2,ImGuiTableFlags_SizingStretchProp)){
+        if(ImGui::BeginTable("##draft_build",2,AlterEgo::UI::CompactReferenceTableFlags)){
             ReferenceTableColumns();RenderEditableReferenceRows(doc,owner,e,kBuildReferenceOrder,IM_ARRAYSIZE(kBuildReferenceOrder),locked);ImGui::EndTable();
         }
     }
     RenderReferenceGroupLabel("Equipment");
-    if(ImGui::BeginTable("##draft_equipment",2,ImGuiTableFlags_SizingStretchProp)){
+    if(ImGui::BeginTable("##draft_equipment",2,AlterEgo::UI::CompactReferenceTableFlags)){
         ReferenceTableColumns();
         if(!e.isSet){
             if(locked){
@@ -2664,7 +2663,7 @@ void RenderReferenceEditor(){
     auto& e=session.ReferenceEditor;
     if(!e.open)return;
     const char* popup=e.newSet?"New Equipment Set###ae_reference_editor":e.isSet?"Edit Equipment Set###ae_reference_editor":"Edit Loadout Components###ae_reference_editor";
-    UI::ContentSizedWindow(580.f);
+    UI::ContentSizedWindow(std::max(ImGui::GetFontSize()*32.f,UI::ActionPairWidth(e.parentDraft?"Apply":"Save","Cancel")+4.f*ImGui::GetStyle().WindowPadding.x));
     bool windowOpen=true;
     if(!UI::BeginEditorWindow(popup,&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
         if(!windowOpen)e.closeRequested=true;
@@ -2758,7 +2757,7 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
     const bool actions=!AlterEgo::LibraryRuntime::Draft().mode;
     if(AlterEgo::LibraryRuntime::Draft().mode)ImGui::TextDisabled("Close gear editing or reopen the Loadout draft to change references.");
     RenderReferenceGroupLabel("Build");
-    if(ImGui::BeginTable("##loadout_build_refs",2,ImGuiTableFlags_SizingStretchProp)){
+    if(ImGui::BeginTable("##loadout_build_refs",2,AlterEgo::UI::CompactReferenceTableFlags)){
         ReferenceTableColumns();
         for(int i:kBuildReferenceOrder){
             const std::string kind=kComponentKinds[i].kind;
@@ -2771,11 +2770,11 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
         ImGui::EndTable();
     }
     RenderReferenceGroupLabel("Equipment");
-    if(ImGui::BeginTable("##loadout_equipment_refs",2,ImGuiTableFlags_SizingStretchProp)){
+    if(ImGui::BeginTable("##loadout_equipment_refs",2,AlterEgo::UI::CompactReferenceTableFlags)){
         ReferenceTableColumns();
         ImGui::PushID("equipment_set");
         const std::string setLabel=linked?linked->value("name",linkedId):"Independent components";
-        if(UI::ReferencePreviewRow("##reference","Equipment Set",setLabel,false,"Right-click for Equipment Set actions.")&&actions&&linked){
+        if(UI::ReferencePreviewRow("##reference","Equipment Set",setLabel,false,"Right-click for Equipment Set actions.",true,true)&&actions&&linked){
             RequestLibraryRecord(3,linkedId);
         }
         if(ImGui::BeginPopupContextItem("##set_actions")){
@@ -2805,10 +2804,10 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
         const auto fashionId=editing?AlterEgo::LibraryRuntime::Draft().fashionId:l->value("fashion_id",std::string());
         int index=-1;
         for(int i=0;i<(int)FashionController().Looks().size();++i)if(FashionController().Looks()[i].id==fashionId){index=i;break;}
-        if(index<0)UI::ReferencePreviewRow("##reference","Fashion",ComponentUIFashionName(fashionId),false,nullptr,false);
+        if(index<0)UI::ReferencePreviewRow("##reference","Fashion",ComponentUIFashionName(fashionId),false,nullptr,false,true);
         else{
             const auto& look=FashionController().Looks()[index];
-            if(UI::ReferencePreviewRow("##reference","Fashion",look.name,false,"Right-click for Fashion actions.")&&actions){RequestLibraryRecord(1,look.id);}
+            if(UI::ReferencePreviewRow("##reference","Fashion",look.name,false,"Right-click for Fashion actions.",true,true)&&actions){RequestLibraryRecord(1,look.id);}
             if(ImGui::BeginPopupContextItem("##fashion_actions")){
                 if(actions&&AlterEgo::UI::MenuAction("Open in Fashion",AlterEgo::UI::MenuIcon::Open)){RequestLibraryRecord(1,look.id);}
                 if(actions&&AlterEgo::UI::MenuAction("Edit Fashion",AlterEgo::UI::MenuIcon::Edit,!FashionController().view.dialog,"Save or cancel the current Fashion draft first."))FashionController().RunFashionAction(FashionAction::Edit,look);
@@ -3509,7 +3508,7 @@ void RenderEquipmentSetLibrary() {
         const auto& l=doc.at("loadouts")[index];
         ImGui::BulletText("%s",l.at("metadata").value("name",l.value("id",std::string())).c_str());
     }
-    if(ImGui::BeginTable("##equipment_set_refs",2,ImGuiTableFlags_SizingStretchProp)) {
+    if(ImGui::BeginTable("##equipment_set_refs",2,AlterEgo::UI::CompactReferenceTableFlags)) {
         ReferenceTableColumns();
         const auto refs=ComponentUIRefs(*selected);
         for(int i:kEquipmentReferenceOrder){

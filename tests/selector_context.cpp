@@ -194,19 +194,17 @@ int case_selector_context(int, char**) {
     assert(equipmentClicks==2);
     // A locked summary and a native selector occupy the same table row
     // even for a long label that would wrap in ordinary browsing.
-    auto referenceHeight=[&](bool locked){
+    auto referenceHeight=[&](bool locked,float width,float scale){
         ImGui::NewFrame();
-        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(320,300));
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(width,300));
         ImGui::Begin(locked?"Locked reference geometry":"Editable reference geometry");
+        ImGui::SetWindowFontScale(scale);
         const auto start=ImGui::GetCursorScreenPos().y;
-        if(ImGui::BeginTable("refs",2,ImGuiTableFlags_SizingStretchProp)){
-            ImGui::TableSetupColumn("Category",ImGuiTableColumnFlags_WidthFixed,116.f);
-            ImGui::TableSetupColumn("Selection",ImGuiTableColumnFlags_WidthStretch);
+        if(ImGui::BeginTable("refs",2,CompactReferenceTableFlags)){
+            CompactReferenceColumns(ImGui::CalcTextSize("Equipment Set").x+8.f);
             if(locked)ReferencePreviewRow("##ref","Weapons",std::string(100,'W'),true,nullptr,true,true);
             else{
-                ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
-                ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Weapons");
-                ImGui::TableSetColumnIndex(1);ImGui::SetNextItemWidth(-1);
+                CompactReferenceLabel("Weapons");ImGui::SetNextItemWidth(-1);
                 if(BeginCombo("##ref",std::string(100,'W').c_str()))ImGui::EndCombo();
             }
             ImGui::EndTable();
@@ -214,8 +212,10 @@ int case_selector_context(int, char**) {
         const auto height=ImGui::GetCursorScreenPos().y-start;
         ImGui::End();ImGui::Render();return height;
     };
-    referenceHeight(true);referenceHeight(false);
-    assert(std::abs(referenceHeight(true)-referenceHeight(false))<1.f);
+    for(float width:{220.f,320.f,700.f})for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        referenceHeight(true,width,scale);referenceHeight(false,width,scale);
+        assert(std::abs(referenceHeight(true,width,scale)-referenceHeight(false,width,scale))<1.f);
+    }
     // Compare the actual native tab rectangles, including the grouped
     // boundary, at the same style used by an ordinary detail strip.
     auto tabFrame=[&](float w,bool grouped){
