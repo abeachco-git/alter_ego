@@ -1,4 +1,6 @@
-# Package C2 — UI workflow implementation ledger
+# Package C2 — UI workflow (lead accepted)
+
+**Final disposition:** C2/C2.1 accepted at source level and qualified in the integrated Package C delivery, [Windows #1493](https://github.com/abeachco-git/alter_ego/actions/runs/48309284068) at `d0eea382ab43976a70fe6c3d64f4ae37bc7f3549`. Earlier pending CI notes below are historical; owner host interaction checks remain separate.
 
 Source base: `4efb3c864aba4da0aaf965b03c4791de4823d429` (includes the concurrent C1-F6 Inventory grouping). C1/C1.1 presentation contracts remain in force. C3, seed work, main integration and live acceptance are excluded.
 
@@ -34,4 +36,4 @@ Baseline #1489 at `3858b9713e3205259584f13d95d8ccdc210d69d9`: 49/49 native regre
 - **F2:** The launch and form share CaptureSource requirements, exact build lookup and exact equipment evidence. Build-only/equipment-only capture ignores nonapplicable tab requirements; full Loadout requires both. Shared relic evidence only qualifies a positively evidenced tab; no tab inferred from a count or unrelated equipment, no physical supplement as equipment-tab proof. Deferred callbacks re-resolve the stable character and applicable tabs; disappearance preserves the draft.
 - Native navigation and build-compare regressions exercise typed intent, child-only discard, pending protection, missing targets, one-shot callback, exact-tab disappearance and capture requirements. Actual host interaction remains deferred.
 
-C2.1 exact-commit qualification: `94d22cc3675c1991969a3263c78454d686ddb040`, Windows #1490 and all three companion workflows passed. This supersedes earlier pending CI notes, but is not independent lead acceptance or in-game testing. C3 is separately authorized and tracked in [its ledger](package-c3-ui-engineering.md).
+C2.1 exact-commit qualification: `94d22cc3675c1991969a3263c78454d686ddb040`, Windows #1490 and all three companion workflows passed. The independent lead has accepted C2.1 with the final integrated Package C checkpoint; in-game testing remains outstanding. C3 is tracked in [its ledger](package-c3-ui-engineering.md).

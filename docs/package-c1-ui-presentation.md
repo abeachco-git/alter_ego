@@ -1,4 +1,6 @@
-# Consistency Package C1 — UI presentation implementation checkpoint
+# Consistency Package C1 — UI presentation (lead accepted)
+
+**Final disposition:** C1/C1.1/C1.2 accepted in the integrated Package C delivery, [Windows #1493](https://github.com/abeachco-git/alter_ego/actions/runs/48309284068) at `d0eea382ab43976a70fe6c3d64f4ae37bc7f3549`. Historical implementation notes below describe earlier checkpoints and are superseded where they describe pending engineering or deferred C2/C3. Owner host verification remains separate; see [live acceptance](live-acceptance.md#ui-consistency-package-c--outstanding-host-qualification).
 
 Owner-approved presentation scope, 2026-12-08. This ledger records the implementation candidate and its actual qualification; lead and host acceptance are distinct. Initial base: `18cb3d526149b090eb3f974f88ba92f53b8c1e06`.
 
@@ -61,7 +63,7 @@ Audited base `969501b78074e7a21ebe9181487490c29211660f`: [Windows #1485](https:/
 
 Additional owner-approved C1-F6: extend selected-item character location disclosures with actual physical bag-stack counts and reported quantity, adaptive nested bag groups, exact slot labels/context actions, and uniform binding evidence at the highest qualified expanded group. Keep per-row warnings and binding exceptions/unknowns. Small groups default open (up to three rows); larger character and bag groups default collapsed, per selected item. Nonphysical observations remain separate and do not count as stacks. Native Inventory regression covers 13 physical stacks (3,250), partial stacks, binding differences, and nonphysical observations. Exact-commit CI pending.
 
-The focused source candidate requires its own exact-commit CI; do not confuse successful #1485 with C1.1 qualification. Do not remove Package C from the roadmap, begin C2/C3 or assert in-game acceptance.
+The combined C1.1/C1.2 candidate #1487 and final integrated #1493 passed their exact-commit gates. No in-game acceptance asserted.
 
 ## Statistics performance evidence
 Build [#1483](https://github.com/abeachco-git/alter_ego/actions/runs/48228903160) passed 49/49 native suites, including production Statistics mosaic migration and geometry. Its native production active-drag test (60 frames) measured mean 447.83 us/frame, peak 514.178 us; active resize (60 frames) mean 368.489 us, peak 503.257 us. Both recorded zero settings writes during active movement. Two-frame resize settlement averaged 1601.97 us, with a single write. This is synthetic native CI evidence, not an in-game FPS measurement.
@@ -69,7 +71,7 @@ Build [#1483](https://github.com/abeachco-git/alter_ego/actions/runs/48228903160
 ## Qualification and exclusions
 Native tests added for populated search clear target, geometry across font scales and widths, filter dimensions and transparency reset. The first source checkpoint `dc25b7f14d2a936ca712fcca5972ac3fbb13af87` passed Windows DLL #1481, vendored dependency, ArenaNet and Wiki verification; `ab14b0bc8885b716d0b5e35dff182554a0a82873` #1482 and `46582ea85e66232a2b10af1a9e54bdd3afb8c4e1` #1483 passed all four exact-commit workflows. The subsequent candidate changes require their own exact-commit gates. Finish narrow/wide and 22 px presentation tests; native input behavior, context actions, tooltip layout, dialog sizing, view/edit geometry, comparison uncertainty, acquisition grouping, and grid cache migration/performance. Perform required exact-commit CI, including Windows compilation and the workflow's embedded identity, distribution and regression gates. Owner explicitly waived independent DLL verification on continuation (do not independently download/inspect the archive or claim independent binary verification for the final candidate). In-game acceptance remains owner-owned. Do not close C1 or record a successful final delivery while required CI is pending.
 
-Do not reopen font selection/rasterization or host isolation, data acquisition, storage/refresh architecture or accepted packages. C2 remains deferred: dirty/pending-safe editor switching, naming, Equipment Set used-by links, achievement result ranking before limit and other separately approved workflow improvements. C3 remains deferred. Do not publish seeds, merge main or claim completion.
+Preserve font selection/rasterization, host isolation, data acquisition, storage/refresh architecture and accepted packages. C2/C3 were separately approved and are now lead accepted; see [C2](package-c2-ui-workflow.md) and [C3](package-c3-ui-engineering.md). No main merge or seed publication authorized.
 
 ## Subsequent qualification reconciliation
 

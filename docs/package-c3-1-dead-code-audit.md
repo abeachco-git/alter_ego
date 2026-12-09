@@ -2,7 +2,7 @@
 
 ## Disposition and baseline
 
-Owner-approved application-wide extension of C3-04; the previously accepted C3 functional implementation is not reopened. Source baseline: [`609c199fd12e71278da74e290c132431877d324d`](https://github.com/abeachco-git/alter_ego/commit/609c199fd12e71278da74e290c132431877d324d), Windows [#1492](https://github.com/abeachco-git/alter_ego/actions/runs/48299927315), all four exact-commit workflows passed. Independent acceptance of this cleanup remains outstanding. No main merge, public acquisition, seed rebuild request, or publication.
+Owner-approved application-wide extension of C3-04; the previously accepted C3 functional implementation is not reopened. Source baseline: [`609c199fd12e71278da74e290c132431877d324d`](https://github.com/abeachco-git/alter_ego/commit/609c199fd12e71278da74e290c132431877d324d), Windows [#1492](https://github.com/abeachco-git/alter_ego/actions/runs/48299927315), all four exact-commit workflows passed. Independent lead accepts this cleanup at the final qualified C3.1 runtime checkpoint. No main merge, public acquisition, seed rebuild request, or publication.
 
 ## Method and coverage
 
@@ -126,7 +126,7 @@ Git tree byte sizes and physical line counts, src only; no generated or vendor f
 | Other src | 3 | 3 | 3,041 | 3,041 | 67 | 67 |
 | Total | 369 | 369 | 5,379,067 | 5,350,028 | 95,617 | 95,058 |
 
-Net 29,039 bytes and 559 lines removed across 32 source files. No performance gain inferred. Baseline #1492 artifact ZIP 6,440,688 bytes (not raw DLL size); exact C3.1 qualification and comparable artifact measurements pending. Independent DLL archive inspection remains waived. No owner host acceptance asserted.
+Net 29,039 bytes and 559 lines removed across 32 source files. No performance gain inferred. Baseline #1492 artifact ZIP 6,440,688 bytes (not raw DLL size); C3.1 #1493 artifact ZIP 6,408,426 bytes (32,262 bytes smaller, approximately 0.50%; not raw DLL size). Final accepted runtime `d0eea382ab43976a70fe6c3d64f4ae37bc7f3549`, [Windows #1493](https://github.com/abeachco-git/alter_ego/actions/runs/48309284068), [DLL artifact 16288492311](https://github.com/abeachco-git/alter_ego/actions/runs/48309284068/artifacts/16288492311): 49/49 native regression suites, ASan/UBSan qualification, SQLite benchmark, Windows x64 UCRT, embedded version/assets, distribution notices and companion ArenaNet #633, Wiki #245 and dependency #1470 workflows passed. Artifact metadata: ZIP 6,408,426 bytes, SHA-256 `077ea79b4404be501379aa36d9e0312712f6172e3dfa5eac8e7fe7ecfcbc4ab0`. Independent archive/DLL inspection expressly owner-waived; no live host acceptance asserted. Independent DLL archive inspection remains waived. No owner host acceptance asserted.
 
 ## Actual examined source manifest
 
