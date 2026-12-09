@@ -511,8 +511,14 @@ static bool InitializeEditor(PageEditor& page,Dashboard::Preferences& preference
     auto widgets=Dashboard::MosaicWidgets(preferences,true);
     bool restored=false;
     if(preferences.mosaic){
-        if(auto decoded=Dashboard::DecodeMosaic(*preferences.mosaic))
+        if(auto decoded=Dashboard::DecodeMosaic(*preferences.mosaic)){
+            const bool legacy=preferences.mosaic->front()==Dashboard::LegacyMosaicVersion;
+            const auto converted=legacy?Dashboard::EncodeMosaic(*decoded):std::vector<uint32_t>{};
             restored=page.editor.Restore(Dashboard::MosaicColumns,widgets,std::move(*decoded));
+            if(restored&&legacy){
+                preferences.mosaic=converted;preferences.mosaicOpaque=false;migration=true;
+            }
+        }
         page.invalidSaved=!restored;
     }
     if(!restored){
@@ -566,7 +572,7 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
                 minimum,padding+(frame.Expanded(id)?measured.height[id]:0.f),
                 page.revision*2u+(frame.Expanded(id)?1u:0u),{}});
         }
-        result=page.editor.Frame("##statistics_mosaic",page.scope,cards,{},
+        result=page.editor.Frame("##statistics_mosaic",page.scope,cards,{Grid::MaxColumns,4.5f,1.25f,true},
             [&](Grid::Id id,float height){
 #ifdef AE_STATISTICS_QUALIFICATION
                 page.profile.headerIds[id]=ImGui::GetCurrentWindowRead()->ID;

@@ -49,6 +49,30 @@ int case_statistics_mosaic_imgui(int,char**){
     bad=initial;bad[9]=bad[4];assert(!D::DecodeMosaic(bad));
     auto duplicate=*parsed;duplicate.push_back(duplicate.front());
     assert(!D::DecodeMosaic(D::EncodeMosaic(duplicate)));
+    // Real v1 coordinates, including separate cached widths, hidden
+    // identities and present footprints, migrate without changing y/h.
+    auto legacyWidgets=D::MosaicWidgets(prefs,false);
+    for(auto& w:legacyWidgets){w.preferred.x/=D::MosaicHorizontalScale;w.preferred.w/=D::MosaicHorizontalScale;}
+    G::Core oldModel;assert(oldModel.Reset(D::LegacyMosaicColumns,legacyWidgets));
+    const auto oldCaches=oldModel.PreferredLayouts();
+    auto legacyRaw=D::EncodeMosaic(oldCaches);legacyRaw.front()=D::LegacyMosaicVersion;
+    const auto converted=D::DecodeMosaic(legacyRaw);assert(converted&&converted->size()==oldCaches.size());
+    for(size_t i=0;i<oldCaches.size();++i){
+        const auto& before=oldCaches[i];const auto& after=(*converted)[i];
+        assert(after.columns==before.columns*D::MosaicHorizontalScale);
+        assert(after.footprint.has_value()==before.footprint.has_value());
+        const auto check=[](const G::Layout& a,const G::Layout& b){
+            assert(a.size()==b.size());
+            for(const auto& placed:a){const auto* x=G::Find(b,placed.id);assert(x);
+                assert(x->rect.x==placed.rect.x*D::MosaicHorizontalScale&&x->rect.w==placed.rect.w*D::MosaicHorizontalScale);
+                assert(x->rect.y==placed.rect.y&&x->rect.h==placed.rect.h);}
+        };
+        check(before.preferred,after.preferred);
+        if(before.footprint)check(*before.footprint,*after.footprint);
+    }
+    assert(D::DecodeMosaic(D::EncodeMosaic(*converted)));
+    G::Core reflow;assert(reflow.Restore(D::MosaicColumns,D::MosaicWidgets(prefs,true),*converted));
+    for(int columns:{1,4,17,36,64,19,36}){assert(reflow.SetColumns(columns));assert(G::Valid(reflow.Committed(),columns));}
     auto custom=D::Preferences::Restore({9,8,4},S::AllSections,1<<8,1<<3,false);
     assert(D::InitialMosaic(model,custom)&&model.Committed().size()==11);
     assert(G::Find(model.Committed(),9)->rect.y==0);
@@ -113,6 +137,12 @@ int case_statistics_mosaic_imgui(int,char**){
     };
     auto settle=[&](float width=1260.f){for(int i=0;i<8;++i)frame(width);};
     settle();assert(writes==1&&prefs.mosaic&&result.cards.size()==11);
+    const auto squareColumns=[](const Native::Grid& g){
+        return std::max(1,Native::Grid::Round((g.width+g.gapX)/g.pitchY,G::MaxColumns));
+    };
+    const int wideColumns=result.grid.columns;
+    assert(wideColumns>D::LegacyMosaicColumns&&wideColumns==squareColumns(result.grid));
+    assert(std::abs(result.grid.pitchX-result.grid.pitchY)<result.grid.pitchY*.15f||wideColumns==G::MaxColumns);
     // A later table can relocate ImGui's single-sort record. Model the
     // obsolete pointer with valid storage containing an unrelated record.
     const ImGuiTableColumnSortSpecs unrelatedSort;
@@ -249,7 +279,7 @@ int case_statistics_mosaic_imgui(int,char**){
     click(layoutHit);frame();assert(!GImGui->OpenPopupStack.empty());
     popup=GImGui->OpenPopupStack.back().Window;click(popup->DC.LastItemRect.GetCenter());settle();
     assert(result.cards.size()==11&&prefs.hidden==0);
-    attempts=writes;settle(350);settle(125);assert(result.grid.columns==1);
+    attempts=writes;settle(350);settle(125);assert(result.grid.columns==squareColumns(result.grid)&&result.grid.columns<wideColumns);
     settle();assert(writes==attempts);
     click(editHit);settle();target=resize(-2);frame(1260.f,target);
     assert(page.editor.Settling());page.ContentChanged(true);settle();
@@ -311,7 +341,7 @@ int case_statistics_mosaic_imgui(int,char**){
     assert(headerId&&bodyId);
     // Deliberate width-specific edit, durable close/reopen, and return to
     // the original wide cache. Use the exact core preview as the oracle.
-    settle(520.f);const int narrowColumns=result.grid.columns;assert(narrowColumns<12);
+    settle(520.f);const int narrowColumns=result.grid.columns;assert(narrowColumns<wideColumns&&narrowColumns==squareColumns(result.grid));
     page.editor.SetEditing(true);settle(520.f);
     attempts=writes;auto narrowSource=Card(result,4).move.GetCenter();
     ImVec2 narrowTarget(narrowSource.x,narrowSource.y+2*result.grid.pitchY);

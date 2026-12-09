@@ -4,8 +4,13 @@
 
 namespace AlterEgo::StatisticsDashboard {
 namespace G=DashboardGrid;
-inline constexpr int MosaicColumns=12;
-inline constexpr uint32_t MosaicVersion=1;
+inline constexpr int LegacyMosaicColumns=12;
+// A whole-number expansion preserves every old anchor/footprint edge and
+// vertical span exactly. No historical pixel width/font was persisted; the
+// ordinary responsive core reflows these nominal anchors to the live grid.
+inline constexpr int MosaicHorizontalScale=3;
+inline constexpr int MosaicColumns=LegacyMosaicColumns*MosaicHorizontalScale;
+inline constexpr uint32_t MosaicVersion=2,LegacyMosaicVersion=1;
 // Account-independent nominal anchors. Each lane has independent vertical
 // support; actual content heights are owned by the native adapter.
 inline G::Rect DefaultAnchor(uint32_t id){
@@ -33,6 +38,7 @@ inline std::vector<G::Widget> MosaicWidgets(const Preferences& p,bool applyPrefe
     const bool custom=p.order!=DefaultOrder;
     for(auto id:p.order){
         auto r=DefaultAnchor(id);
+        r.x*=MosaicHorizontalScale;r.w*=MosaicHorizontalScale;
         if(custom){r.x=0;r.y=0;}
         out.push_back({id,r,applyPreferences?CardPolicy(p,id):G::Policy{},custom});
     }
@@ -60,7 +66,7 @@ inline std::vector<uint32_t> EncodeMosaic(const std::vector<G::Core::Cache>& cac
 }
 inline std::optional<std::vector<G::Core::Cache>> DecodeMosaic(const std::vector<uint32_t>& raw){
     constexpr size_t n=DefaultOrder.size(),limit=2+G::MaxColumns*(4+10*n);
-    if(raw.size()<2||raw.size()>limit||raw[0]!=MosaicVersion||
+    if(raw.size()<2||raw.size()>limit||(raw[0]!=MosaicVersion&&raw[0]!=LegacyMosaicVersion)||
         raw[1]==0||raw[1]>static_cast<uint32_t>(G::MaxColumns))return std::nullopt;
     size_t pos=2;std::vector<G::Core::Cache> caches;caches.reserve(raw[1]);
     auto take=[&]()->std::optional<uint32_t>{if(pos>=raw.size())return std::nullopt;return raw[pos++];};
@@ -91,6 +97,15 @@ inline std::optional<std::vector<G::Core::Cache>> DecodeMosaic(const std::vector
         caches.push_back({columns,std::move(*anchors),std::move(reference)});
     }
     if(pos!=raw.size())return std::nullopt;
+    // Production v1 used 1..12 columns. Preserve any valid, unusual wider
+    // v1 cache set as-is rather than collide or discard its geometry.
+    if(raw[0]==LegacyMosaicVersion&&std::all_of(caches.begin(),caches.end(),
+        [](const auto& c){return c.columns<=LegacyMosaicColumns;})){
+        const auto expand=[](G::Layout& l){
+            for(auto& placed:l){placed.rect.x*=MosaicHorizontalScale;placed.rect.w*=MosaicHorizontalScale;}
+        };
+        for(auto& c:caches){c.columns*=MosaicHorizontalScale;expand(c.preferred);if(c.footprint)expand(*c.footprint);}
+    }
     return caches;
 }
 inline bool InitialMosaic(G::Core& core,const Preferences& p){

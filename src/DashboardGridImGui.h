@@ -47,6 +47,7 @@ struct Grid {
 struct Options {
     int maxColumns=12;
     float minimumCellEm=4.5f,rowEm=1.25f;
+    bool squarePitch=false;
 };
 struct Card {
     G::Id id=0;
@@ -146,11 +147,15 @@ class Editor {
         g.gapX=std::max(0.f,std::min(std::ceil(style.ItemSpacing.x),g.width*.25f));
         g.gapY=std::max(0.f,std::ceil(style.ItemSpacing.y));
         const float font=ImGui::GetFontSize();
-        g.columns=fixed?fixed:SectionLayout::Columns(SectionLayout::Mode::Wide,g.width,
-            font*Positive(options.minimumCellEm,4.5f),g.gapX,
-            std::clamp(options.maxColumns,1,G::MaxColumns));
-        g.pitchX=(g.width+g.gapX)/g.columns;
         g.pitchY=std::max(4.f,std::ceil(font*Positive(options.rowEm,1.25f)))+g.gapY;
+        const int maximum=std::clamp(options.maxColumns,1,G::MaxColumns);
+        // Match horizontal and vertical pitches, including their respective
+        // gutters. Width-dependent minimum card spans remain owned by Apply.
+        g.columns=fixed?fixed:options.squarePitch?
+            std::max(1,Grid::Round((g.width+g.gapX)/g.pitchY,maximum)):
+            SectionLayout::Columns(SectionLayout::Mode::Wide,g.width,
+                font*Positive(options.minimumCellEm,4.5f),g.gapX,maximum);
+        g.pitchX=(g.width+g.gapX)/g.columns;
         // The shared native header has the same allocation in both modes.
         // Only the dedicated left/right handle slots change visibility.
         g.strip=std::ceil(ImGui::GetFrameHeight()+g.gapY);
