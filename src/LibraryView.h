@@ -46,7 +46,6 @@ AlterEgo::SavedBuild MakeLiveShareSnapshot(
 void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot,const AlterEgo::Character* source,int buildIndex);
 void RenderLiveProfessionPairs(const AlterEgo::BuildTemplate& bt);
 const char* GameModeLabel(AlterEgo::GameMode m);
-int SaveImportedBuild(AlterEgo::SavedBuild build,std::string& error);
 void DemandBuildReferenceMetadata(const AlterEgo::BuildTemplate& build);
 void DemandSavedGearMetadata(const AlterEgo::SavedBuild& build);
 void SeedItemNameCache();

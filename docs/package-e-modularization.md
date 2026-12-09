@@ -273,3 +273,8 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 34 — concrete shared UI controls (E5.1/E5.2)
 
 - Move concrete row badge geometry, child setup, alignment, preview/menu/navigation helpers and tab group layout lifecycle into existing UIControls.cpp. Generic search and entity context helpers delegate their native internal operations to compiled helpers, retaining caller-owned callbacks and scope. Internal include retained for this checkpoint until its actual consumers are audited. Header 692 → 627 lines. Qualification pending.
+
+## Checkpoint 35 — shared build import interpretation and commit (E2.1)
+
+- Resume from checkpoint 34 (`728ea2da564116d80c9c33d86791bb056940be61`); preserve concurrent Statistics level column commit `fc2c130351d1def1b4b9f2d8069645b64d075fb7` (Windows #1543 and all three companion workflows passed).
+- `BuildInterchange.cpp` owns the original shared-input dispatch (AE2, legacy relay and GW2 build links), palette qualification, relay import response cache and explicit external import commit. Move bodies unchanged except the shared dispatch linkage; retain `BuildRelay::Enabled == false`, all format/error handling, and the same GW2API transaction owner. Relay share presentation and disabled sending workflow remain with the Library; no additional live destination or network call. `LibraryView` retains form state, retries, editor admission and UI presentation. Existing `LibraryView.h` includes the narrow interchange interface; no duplicate declarations. Qualification pending.
