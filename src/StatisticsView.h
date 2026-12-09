@@ -12,6 +12,8 @@ struct Actions {
     std::function<void(const std::string&)> professionIcon;
     std::function<bool()> save;
     std::function<void(const Statistics::Row&)> characterActions;
+    std::function<void(ImDrawList*,ImVec2,ImVec2,const std::string&,const std::string&)> drawCharacter;
+    float characterReserve=0.f;
 };
 struct Metric {std::string label,value,detail{};int64_t stamp=0;};
 struct AccountDisplay {
@@ -33,6 +35,7 @@ struct Prepared {
     Statistics::Report report;
     size_t unknownAccounts=0;
     bool all=false;
+    float characterReserve=0.f;
     std::vector<std::array<std::string,9>> characterCells;
     std::vector<std::array<std::string,7>> capacityCells;
     std::array<std::string,5> capacityTotals;

@@ -414,24 +414,11 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
         const float textTop = rosterLayout.TextTop(headerTop);
         ImGui::SetCursorScreenPos(ImVec2(contentX, headerTop));
         ImGui::BeginGroup();
-        float nameX = contentX;
-        if (!appearance.compact) {
-            const float iconSz = AlterEgo::UI::CharacterRosterLayout::ProfessionIconSize;
-            const uint32_t profIconId = GetProfessionIconId(ch.profession);
-            const char* profIconUrl = GetProfessionIconUrl(ch.profession);
-            const ImVec2 iconPos(contentX, headerCenter - iconSz * 0.5f);
-            if (profIconId) {
-                if (!profIconUrl)
-                    AlterEgo::GW2API::FetchProfessionInfoAsync(ch.profession);
-                auto* tex = AlterEgo::IconManager::GetOrRequestIcon(profIconId,profIconUrl?profIconUrl:"");
-                if (tex && tex->Resource)
-                    ImGui::GetWindowDrawList()->AddImage(tex->Resource, iconPos,
-                        ImVec2(iconPos.x + iconSz, iconPos.y + iconSz));
-            }
-            // The selectable owns the hit target. Drawing the decorative
-            // icon without an item keeps its taller line size from shifting text.
-            nameX += iconSz + 4.f;
-        }
+        // Roster retains its taller header geometry and level/activity actions.
+        // The same embedded profession icon owner serves the compact table/picker rows.
+        const float nameX=contentX+DrawProfessionCharacterIcon(ImGui::GetWindowDrawList(),
+            ImVec2(contentX,headerTop),rosterLayout.headerHeight,ch.profession,appearance.compact,
+            AlterEgo::UI::CharacterRosterLayout::ProfessionIconSize,0.f,4.f);
         ImGui::SetCursorScreenPos(ImVec2(nameX, textTop));
         // First line: name + level + green dot
         RenderProfessionCharacterName(ch.name, ch.profession);

@@ -41,8 +41,16 @@ static std::string CharacterLabel(const Row& r,bool all){return r.name+(all&&!r.
 static void CharacterName(const Row& r,const std::string& label,const Actions& a){
     ImGui::PushID(r.account.c_str());ImGui::PushID(r.name.c_str());
     if(r.id>0&&r.Core()){
+        const auto origin=ImGui::GetCursorScreenPos();
+        const bool decorated=bool(a.drawCharacter);
         ImGui::PushStyleColor(ImGuiCol_Text,a.color(r.profession));
-        if(ImGui::Selectable(label.c_str(),false))a.open(r);
+        if(ImGui::Selectable(decorated?"##stat_identity":label.c_str(),false))a.open(r);
+        if(decorated&&ImGui::IsItemVisible()){
+            const auto min=ImGui::GetItemRectMin(),max=ImGui::GetItemRectMax();
+            // Keep the native item as the sole hit target. Decoration is
+            // bounded to the logical column, including when reordered.
+            a.drawCharacter(ImGui::GetWindowDrawList(),ImVec2(origin.x,min.y),max,r.profession,label);
+        }
 #ifdef AE_STATISTICS_QUALIFICATION
         if(qualifiedProfile&&qualifiedProfile->activeCard==4&&!qualifiedProfile->characterId&&ImGui::IsItemVisible()){
             auto rect=ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());rect.ClipWith(ImGui::GetCurrentWindowRead()->ClipRect);
@@ -54,6 +62,11 @@ static void CharacterName(const Row& r,const std::string& label,const Actions& a
     if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",label.c_str());
     UI::EntityContext("##stat_character",[&]{a.characterActions(r);});
     ImGui::PopID();ImGui::PopID();
+}
+static void SyncCharacterPresentation(Prepared& data,const Actions& a){
+    if(data.characterReserve==a.characterReserve)return;
+    data.characterReserve=a.characterReserve;
+    data.characterWidths.Reset();data.capacityWidths.Reset();data.craftWidths.Reset();data.dashboardWidths.Reset();
 }
 static void Cell(int col,const std::string& s,bool right=false){
     ImGui::TableSetColumnIndex(col);
@@ -228,7 +241,7 @@ static const std::array<float,9>& CharacterWidths(Prepared& data){
     return MeasureColumns(data.characterWidths,CharacterColumns,[&](auto& measured){
         // Reserve the known profession vocabulary, plus actual reported names.
         measured[1].Include("Necromancer");measured[2].Include("80");
-        for(const auto& cells:data.characterCells)for(size_t i=0;i<cells.size();++i)measured[i].Include(cells[i]);
+        for(const auto& cells:data.characterCells)for(size_t i=0;i<cells.size();++i)measured[i].Include(cells[i],i==0?data.characterReserve:0.f);
     });
 }
 static void CharacterTable(Prepared& data,const Actions& a,TableColumnEdit* edit=nullptr){
@@ -264,7 +277,7 @@ static constexpr std::array<MeasuredColumn,7> CapacityColumns={{{"Character",Nam
 static const std::array<float,7>& CapacityWidths(Prepared& data){
     return MeasureColumns(data.capacityWidths,CapacityColumns,[&](auto& measured){
         measured[0].Include("Known total");
-        for(const auto& cells:data.capacityCells)for(size_t i=0;i<cells.size();++i)measured[i].Include(cells[i]);
+        for(const auto& cells:data.capacityCells)for(size_t i=0;i<cells.size();++i)measured[i].Include(cells[i],i==0?data.characterReserve:0.f);
         for(size_t i=0;i<data.capacityTotals.size();++i)measured[i+2].Include(data.capacityTotals[i]);
     });
 }
@@ -464,7 +477,7 @@ static const std::array<float,4>& CraftWidths(Prepared& data){
     const auto& rows=data.rows;const auto& list=data.crafts;
     return MeasureColumns(data.craftWidths,CraftColumns,[&](auto& measured){
             for(const auto& cr:list){
-                measured[0].Include(rows[cr.row].crafts[cr.craft].name);measured[1].Include(data.characterCells[cr.row][0]);
+                measured[0].Include(rows[cr.row].crafts[cr.craft].name);measured[1].Include(data.characterCells[cr.row][0],data.characterReserve);
                 measured[2].Include(cr.cells[0]);measured[3].Include(cr.cells[1]);
             }
         });
@@ -570,6 +583,7 @@ static bool InitializeEditor(PageEditor& page,Dashboard::Preferences& preference
     return true;
 }
 NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,PageEditor& page,const Actions& a){
+    SyncCharacterPresentation(data,a);
     const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
 #ifdef AE_STATISTICS_QUALIFICATION
     page.profile={};ProfileScope profileScope(page.profile);
@@ -682,6 +696,7 @@ static const DashboardMeasurements& LegacyDashboardWidths(Prepared& data){
     });
 }
 void RenderLegacyQualification(Prepared& data,Dashboard::Preferences& preferences,const Actions& a,QualificationProfile& profile){
+    SyncCharacterPresentation(data,a);
     profile={};ProfileScope profileScope(profile);
     const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
     const auto frame=preferences;auto next=frame;

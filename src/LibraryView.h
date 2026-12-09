@@ -53,11 +53,15 @@ const char* GearSlotDisplayName(const std::string& slot);
 ProfessionChoiceDisplay ResolveProfessionChoice(bool legend,uint32_t current);
 void ProfessionChoiceActions(bool legend,const ProfessionChoiceDisplay& value);
 void RenderCompanionTooltip(const ProfessionChoiceDisplay& choice,const std::string& note={});
+// Decorative icon on an existing row; returns the exact horizontal reserve.
+float DrawProfessionCharacterIcon(ImDrawList* draw,ImVec2 min,float height,const std::string& profession,
+    bool compact,float iconSize,float leading,float gap,uint32_t iconOverride=0);
+float ProfessionCharacterEntryReserve(bool compact,bool tableRow);
 bool DrawProfessionCharacterEntry(ImDrawList* draw,
     ImVec2 min, ImVec2 max, const std::string& profession,
     const std::string& name, const char* prefix = nullptr,
     bool preview = false,uint32_t iconOverride=0,
-    bool bounded=false,const std::string& trailing={});
+    bool bounded=false,const std::string& trailing={},bool compact=false,bool tableRow=false);
 std::shared_ptr<const AlterEgo::SpecializationInfo> SavedBuildIdentityElite(const AlterEgo::SavedBuild& build,
     std::optional<uint32_t>* qualification=nullptr);
 uint32_t IdentityEliteIcon(const std::shared_ptr<const AlterEgo::SpecializationInfo>& elite);

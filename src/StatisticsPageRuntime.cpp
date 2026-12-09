@@ -212,7 +212,7 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
 }
 
 void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
-            RefreshStatus::RosterNotice& rosterNotice,void (*contextMenu)()){
+            RefreshStatus::RosterNotice& rosterNotice,void (*contextMenu)(),bool compact){
     namespace S=AlterEgo::CharacterScopes;
     namespace R=AlterEgo::Statistics;
     using namespace AlterEgo;
@@ -347,7 +347,10 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
         {open,[](const std::string& p){return GetProfessionColor(p);},
          [](const std::string& p){const auto id=GetProfessionIconId(p);if(!id)return;const auto* icon=IconManager::GetIcon(id);
             if(icon&&icon->Resource){const float h=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(h,h));ImGui::SameLine();}},
-         []{return SaveSettings();},characterActions});
+         []{return SaveSettings();},characterActions,
+         [compact](ImDrawList* draw,ImVec2 min,ImVec2 max,const std::string& profession,const std::string& label){
+             DrawProfessionCharacterEntry(draw,min,max,profession,label,nullptr,false,0,true,{},compact,true);
+         },ProfessionCharacterEntryReserve(compact,true)});
     else g_StatisticsPage.mosaic.Leave();
     ImGui::EndChild();
     const auto& coverage=prepared.report;

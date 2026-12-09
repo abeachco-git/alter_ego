@@ -130,11 +130,14 @@ int case_statistics_mosaic_imgui(int,char**){
     };
     auto readDurable=[&]{return D::ReadPreferences(*Store::Load(root,"settings.json"));};
     int writes=0;bool failSave=false;D::Preferences durable=prefs;
-    int64_t opened=0,contextAction=0;
+    int64_t opened=0,contextAction=0;int decoratedNames=0;
     const V::Actions actions{
         [&](const S::Row& r){opened=r.id;},[](const std::string&){return ImVec4(1,1,1,1);},
         [](const std::string&){},[&]{++writes;if(failSave)return false;durable=persist();assert(durable==prefs);return true;},
-        [&](const S::Row& r){if(ImGui::MenuItem("Load Character"))contextAction=r.id;}};
+        [&](const S::Row& r){if(ImGui::MenuItem("Load Character"))contextAction=r.id;},
+        [&](ImDrawList*,ImVec2 min,ImVec2 max,const std::string& profession,const std::string& label){
+            assert(!profession.empty()&&!label.empty()&&max.x>=min.x);++decoratedNames;
+        },18.f};
     (void)settingsPath;
     Native::Result result;const ImVec2 outside(-100,-100);
     double elapsed=0,frameUs=0,rendererUs=0;float scroll=0,scrollY=0,forceScroll=-1.f,fontScale=1.f;
@@ -172,6 +175,7 @@ int case_statistics_mosaic_imgui(int,char**){
     };
     auto settle=[&](float width=1260.f){for(int i=0;i<8;++i)frame(width);};
     settle();assert(writes==1&&prefs.mosaic&&result.cards.size()==11);
+    assert(decoratedNames>0&&data.characterReserve==18.f);
     const auto squareColumns=[](const Native::Grid& g){
         return std::max(1,Native::Grid::Round((g.width+g.gapX)/g.pitchY,G::MaxColumns));
     };

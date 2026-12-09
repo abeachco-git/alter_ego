@@ -711,11 +711,11 @@ void RenderSkillIcon(uint32_t skill_id, float size) {
 // Shared profession icon and class color renderer for character selectors and
 // build dialogs. Drawn on top of an existing ImGui control so all actions
 // retain native focus, hover, accessibility and theme styling.
-static void DrawCompareCharacterProfessionIcon(ImDrawList* dl,
-                                               ImVec2 itemMin, float itemHeight,
-                                               const std::string& profession,uint32_t iconOverride=0) {
-    constexpr float iconSize = 17.0f;
-    const ImVec2 iconMin(itemMin.x + 8.0f,
+float DrawProfessionCharacterIcon(ImDrawList* dl,ImVec2 itemMin,float itemHeight,
+    const std::string& profession,bool compact,float iconSize,float leading,float gap,uint32_t iconOverride) {
+    if(compact)return leading;
+    const float reserve=leading+iconSize+gap;
+    const ImVec2 iconMin(itemMin.x + leading,
                          itemMin.y + (itemHeight - iconSize) * 0.5f);
     const ImVec2 iconMax(iconMin.x + iconSize, iconMin.y + iconSize);
     const uint32_t iconId = iconOverride?iconOverride:GetProfessionIconId(profession);
@@ -724,7 +724,7 @@ static void DrawCompareCharacterProfessionIcon(ImDrawList* dl,
         Texture_t* tex = AlterEgo::IconManager::GetIcon(iconId);
         if (tex && tex->Resource) {
             dl->AddImage(tex->Resource, iconMin, iconMax);
-            return;
+            return reserve;
         }
         // The DLL image and disk cache both work without metadata.
     }
@@ -736,16 +736,29 @@ static void DrawCompareCharacterProfessionIcon(ImDrawList* dl,
                     ImGui::ColorConvertFloat4ToU32(GetProfessionColor(profession)),
                     initial.c_str());
     }
+    return reserve;
+}
+namespace {
+struct IdentityMetrics {float icon,leading,gap,trailing;};
+IdentityMetrics CharacterEntryMetrics(bool tableRow){
+    if(tableRow)return {ImGui::GetTextLineHeight(),0.f,ImGui::GetStyle().ItemInnerSpacing.x,0.f};
+    const float scale=ImGui::GetFontSize()/13.f;
+    return {17.f*scale,8.f*scale,7.f*scale,6.f*scale};
+}
+}
+float ProfessionCharacterEntryReserve(bool compact,bool tableRow){
+    const auto m=CharacterEntryMetrics(tableRow);
+    return m.leading+(compact?0.f:m.icon+m.gap)+m.trailing;
 }
 
 // Use the same icon and profession color for Characters, Compare and the New
 // Build profession choices. Optional prefixes stay neutral.
-bool DrawProfessionCharacterEntry(ImDrawList* draw, ImVec2 min, ImVec2 max, const std::string& profession, const std::string& name, const char* prefix, bool preview, uint32_t iconOverride, bool bounded, const std::string& trailing) {
+bool DrawProfessionCharacterEntry(ImDrawList* draw, ImVec2 min, ImVec2 max, const std::string& profession, const std::string& name, const char* prefix, bool preview, uint32_t iconOverride, bool bounded, const std::string& trailing,bool compact,bool tableRow) {
     const float h = max.y - min.y;
-    DrawCompareCharacterProfessionIcon(draw, min, h, profession,iconOverride);
+    const auto m=CharacterEntryMetrics(tableRow);
     const float y = min.y + (h - ImGui::GetTextLineHeight()) * 0.5f;
-    float x = min.x + 32.0f;
-    const float right = max.x - (preview ? 29.0f : 6.0f);
+    float x = min.x + DrawProfessionCharacterIcon(draw,min,h,profession,compact,m.icon,m.leading,m.gap,iconOverride);
+    const float right = max.x - (preview ? ImGui::GetFrameHeight() : m.trailing);
     if (right <= x) return !name.empty();
     draw->PushClipRect(ImVec2(x,min.y), ImVec2(right,max.y), true);
     if (prefix && *prefix) {

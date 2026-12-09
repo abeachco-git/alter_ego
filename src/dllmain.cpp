@@ -795,7 +795,7 @@ static bool SelectProfessionCharacterEntry(const char* id, bool selected,
     const ImVec2 size(0.0f, ImMax(24.0f, ImGui::GetTextLineHeightWithSpacing()+3.0f));
     const bool clicked=ImGui::Selectable(id,selected,flags,size);
     DrawProfessionCharacterEntry(ImGui::GetWindowDrawList(),
-        ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),profession,name,prefix);
+        ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),profession,name,prefix,false,0,true,{},g_CompactCharList);
     AlterEgo::UI::EntityContext("##character_name",[&]{CharacterSelectorActions(name,account.empty()?AlterEgo::NativeAccounts::VerifiedAccountForCharacter(name):account);});
     return clicked;
 }
@@ -855,7 +855,7 @@ bool RenderCharacterMultiFilter(const char* label,AlterEgo::NativeInventory::Cha
             ImGui::PushID(preview.c_str());UI::EntityContext("##character_filter_actions",[&]{CharacterSelectorActions(current->name,current->account);});ImGui::PopID();
         }
     }
-    if(decorated)DrawProfessionCharacterEntry(draw,pos,ImVec2(pos.x+width,pos.y+height),profession,preview,nullptr,true);
+    if(decorated)DrawProfessionCharacterEntry(draw,pos,ImVec2(pos.x+width,pos.y+height),profession,preview,nullptr,true,0,true,{},g_CompactCharList);
     ImGui::PopID();return changed;
 }
 
@@ -1132,7 +1132,7 @@ static void RenderCompareTab(uint64_t visit) {
         ResolveSelection,MatchesSelection,SelectCharacterIdentity,MarkNavigation,
         SelectProfessionCharacterEntry,
         [](ImDrawList* draw,ImVec2 min,ImVec2 max,const std::string& profession,const std::string& name,const char* prefix,bool preview){
-            DrawProfessionCharacterEntry(draw,min,max,profession,name,prefix,preview);
+            DrawProfessionCharacterEntry(draw,min,max,profession,name,prefix,preview,0,true,{},g_CompactCharList);
         },
         CharacterSelectorActions,
         [](const char* id,const std::string& label,const std::string& profession,uint32_t icon){
@@ -3292,7 +3292,7 @@ void AddonRender() {
         if(ImGui::BeginTabItem("Statistics",nullptr,NavigationTabFlags(g_NavigationView,StatisticsPage))){
             g_MainTab=StatisticsPage;pageFrame.Observe(StatisticsPage);
             TickCharacterLoad();
-            AlterEgo::StatisticsPageRuntime::Render(mainPageVisit.Generation(),g_SelectedAccountFilter,g_AutoRefreshOnSpecialization,g_RosterNotice,RenderStatisticsRosterContext);ImGui::EndTabItem();
+            AlterEgo::StatisticsPageRuntime::Render(mainPageVisit.Generation(),g_SelectedAccountFilter,g_AutoRefreshOnSpecialization,g_RosterNotice,RenderStatisticsRosterContext,g_CompactCharList);ImGui::EndTabItem();
             ProcessCharacterLoad();
         }
 
