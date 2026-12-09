@@ -130,6 +130,7 @@ set(SOURCES
     src/ClearsPublicRuntime.cpp
     src/VaultView.cpp
     src/CompletionPresentation.cpp
+    src/CompletionViews.cpp
     src/GW2API.cpp
     src/GW2APIMetadata.cpp
     src/GW2APILibrary.cpp

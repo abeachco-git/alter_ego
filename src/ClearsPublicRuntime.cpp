@@ -6,8 +6,52 @@
 #include "UntrustedInput.h"
 #include "WikiConsumerRuntime.h"
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include "FractalScales.h"
 
 namespace AlterEgo::ClearsPublicRuntime {
+// Shared current 1–100 scale map also powers daily and next-reset tooltips.
+static const char* FractalNameForScale(int scale) {
+    return FractalScales::NameForScale(scale);
+}
+
+// Helper: strip fractal achievement name to short form
+std::string ShortenFractalName(const std::string& name) {
+    AlterEgo::WikiRotations::ReadScope rotation;
+    // "Daily Recommended Fractal—Swampland" → "Swampland"
+    auto pos = name.find("Fractal");
+    if (pos != std::string::npos && pos + 7 < name.size()) {
+        size_t start = pos + 7;
+        while (start < name.size() && (name[start] == ' ' || (unsigned char)name[start] == 0xe2)) {
+            if ((unsigned char)name[start] == 0xe2 && start + 2 < name.size())
+                start += 3;
+            else
+                start++;
+        }
+        std::string tail = name.substr(start);
+        // "Scale 31" → "Swampland (31)"
+        if (tail.rfind("Scale ", 0) == 0) {
+            int scale = atoi(tail.c_str() + 6);
+            if (const char* mapName = FractalNameForScale(scale)) {
+                char buf[96];
+                snprintf(buf, sizeof(buf), "%s (%d)", mapName, scale);
+                return std::string(buf);
+            }
+        }
+        return tail;
+    }
+    // "Daily Tier 4 Swampland" → "Swampland"
+    auto pos2 = name.find("Tier");
+    if (pos2 != std::string::npos) {
+        size_t afterTier = name.find(' ', pos2 + 5);
+        if (afterTier != std::string::npos && afterTier + 1 < name.size())
+            return name.substr(afterTier + 1);
+    }
+    return name;
+}
+
+
 namespace {
 static constexpr uint32_t CAT_DAILY_FRACTALS = 88;
 static constexpr uint32_t CAT_DAILY_BOUNTIES = 475;

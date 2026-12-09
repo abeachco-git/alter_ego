@@ -23,6 +23,7 @@ struct ClearCategoryResult {
 };
 
 int64_t ClearPublicNow();
+std::string ShortenFractalName(const std::string& name);
 ClearCategoryResult AcquireClearCategory(size_t category,int64_t epoch,const std::vector<uint32_t>& prior,bool force);
 std::vector<ClearEntry> FetchAchievementDetails(size_t section,const ClearsPublicEpoch::Category& category,
     const std::vector<uint32_t>& ids,bool force);

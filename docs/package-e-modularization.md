@@ -240,3 +240,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 27 — component gear child editor and infusion mode ownership (E2.3/E2.4)
 
 - ComponentGearEditor owns existing child slot draft, field/catalog selection, exact candidate inputs and unsaved infusion mode alternatives. The parent supplies only its current JSON and synchronous edit identity; it retains dirty/close/save admission and transaction ownership. Existing slot apply/discard behavior, resets (including intentionally retained picker inputs), popup IDs and clipboard compatibility retained. Generic advanced fields shared through ComponentGearPresentation; no duplicate draft, request or persistence path. ComposableView.cpp 3562 → 2732 lines; ComponentGearEditor.cpp 848. Qualification pending.
+
+## Checkpoint 28 — completion rendering and qualified view preferences (E3)
+
+- CompletionViews owns all Clears section/forecast/chip rendering, the Vault period composition, shared layout/collapse controls and existing restore-qualified UI preferences. Clears retains private account/cache synchronization, worker admission, rollover, exact snapshots and scroll-child admission; view functions borrow immutable copies only. Existing public layout/toggle API linkage, scroll IDs and verification epochs preserved. Shared fractal display-name projection moved to existing ClearsPublicRuntime so cache fingerprint preparation and views still use identical canonical Wiki rotation scope. Clears.cpp 3129 → 1709 lines. Qualification pending.
