@@ -133,6 +133,7 @@ set(SOURCES
     src/BuildInterchange.cpp
     src/ComposableView.cpp
     src/LibraryEditorPresentation.cpp
+    src/WeaponSkillView.cpp
     src/SkinCache.cpp
     src/OwnedSkins.cpp
     src/Commerce.cpp

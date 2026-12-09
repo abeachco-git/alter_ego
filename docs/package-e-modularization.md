@@ -97,3 +97,10 @@ Next: qualify the first candidate and continue E1 with the remaining larger rost
 - src/StatisticsPageRuntime.cpp: 0 → 408 lines
  
 Qualification: source candidate only; exact-commit CI and binary inspection pending. First checkpoint Windows #1499 and companion workflows admitted. Remaining checklist still open: E1.2 activity persistence, Statistics runtime and shared character freshness portions addressed at source level, but remaining E1 feature and runtime boundaries still require implementation.
+
+## Third source checkpoint — weapon skill reference presentation
+
+- WeaponSkillView.cpp owns the complete existing weapon-reference rendering section, including attunement and hammer choices, reference evidence, candidate inspection, preview cycles and supplementary references. Existing public definition demand and immutable reference resolution are unchanged. No new state owner; the same ImGui IDs and storage are retained. Shared skill-icon drawing remains in its existing owner through the narrow internal LibrarySkillIcon.h declaration; no duplicated icon logic.
+- Removed the weapon reference runtime/presentation includes from LibraryEditorPresentation.cpp. Both compiled sources are in the existing Windows runtime target.
+- LibraryEditorPresentation.cpp: 2717 → 2415 lines; WeaponSkillView.cpp: 318 lines.
+- First checkpoint: all four exact-commit workflows successful (Windows #1499, run 48380359081). Second checkpoint: Windows #1500, run 48381388736, and three companion workflows admitted. Third checkpoint source candidate pending qualification. Remaining E1–E5 ledger stays open.
