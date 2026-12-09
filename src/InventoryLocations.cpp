@@ -25,7 +25,7 @@ void InventoryItemCopyActions(uint32_t id,const std::string& name,const std::str
         else CopyEntityChatLink(AlterEgo::LINK_ITEM,id);
     }
 }
-void ItemMenu(uint32_t id,const std::string& name,const std::string& chat,const std::map<std::pair<std::string,std::string>,int64_t>& targets,bool currency=false){
+void ItemMenu(uint32_t id,const std::string& name,const std::string& chat,const std::map<std::pair<std::string,std::string>,int64_t>& targets,bool currency){
     if(!ImGui::BeginPopupContextItem("##inventory_item_actions"))return;
     UI::MenuSectionHeading(name.c_str());ImGui::Separator();
     InventoryItemCopyActions(id,name,chat,currency);
