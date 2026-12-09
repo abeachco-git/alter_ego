@@ -157,6 +157,7 @@ struct ComponentUICommand {
 
 using ReferenceMap=std::map<std::string,std::string>;
 struct ReferenceEditorDraft {
+    AddonWindowFocusRequest focus;
     bool open=false, isSet=false, queued=false, confirmed=false, parentDraft=false, newSet=false;
     bool closeRequested=false;
     uint64_t revision=0;
@@ -199,6 +200,7 @@ struct ComposableSession {
     bool ComponentNameRequested=false;
     std::optional<ComponentJson> ComponentInfusionSlotDraft,ComponentInfusionTotalsDraft;
     std::string ComponentEditorError;
+    AddonWindowFocusRequest ComponentEditorFocus;
     bool ComponentEditorOpen = false;
     bool ComponentCloseRequested=false;
     ComponentJson ComponentEditorBaseline;
@@ -1886,11 +1888,21 @@ static void RenderComponentNativeEditor(const std::string& kind,
 static bool ComponentUIStartEditor(const std::string& mode,
                                    const std::string& kind,
                                    const std::string& id,
-                                   const ComponentJson* component) {
-    if(AlterEgo::LibraryRuntime::Draft().mode||OtherLibraryEditorOpen()){
-        if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");
-        return false;
+                                   const ComponentJson* component,const std::string& privateOwner={}) {
+    if(session.ComponentEditorOpen&&session.ComponentEditorMode==mode&&session.ComponentEditorKind==kind&&
+        session.ComponentEditorId==id&&session.ComponentEditorPrivateLoadoutId==privateOwner){
+        session.ComponentEditorFocus.Request();return false;
     }
+    if(LibraryDraftOpen()){
+        RequestLibraryEditorSwitch([kind,id,privateOwner]{
+            const auto& doc=ComponentUISnapshot();
+            return (id.empty()||ComponentUIFind(doc,kind,id))&&(privateOwner.empty()||ComponentUIFindLoadout(doc,privateOwner));
+        },[mode,kind,id,privateOwner]{
+            const auto& doc=ComponentUISnapshot();
+            ComponentUIStartEditor(mode,kind,id,id.empty()?nullptr:ComponentUIFind(doc,kind,id),privateOwner);
+        });return false;
+    }
+    session.ComponentEditorFocus.Request();
     session.ComponentCloseRequested=false;
     session.ComponentEditorMode = mode;
     session.ComponentEditorRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
@@ -1905,7 +1917,7 @@ static bool ComponentUIStartEditor(const std::string& mode,
     session.ComponentNameRequested=false;
     session.ComponentEditorKind = kind;
     session.ComponentEditorId = id;
-    session.ComponentEditorPrivateLoadoutId.clear();
+    session.ComponentEditorPrivateLoadoutId=privateOwner;
     session.ComponentCatalogSearch.clear();
     session.ComponentStatSearch.clear();
     session.ComponentGearSelectedSlot.clear();
@@ -1930,8 +1942,7 @@ static void ComponentUIStartPrivateEditor(const std::string& loadoutId,
                                            const std::string& kind,
                                            const std::string& componentId,
                                            const ComponentJson* component) {
-    if(ComponentUIStartEditor("copy_for_loadout", kind, componentId, component))
-        session.ComponentEditorPrivateLoadoutId = loadoutId;
+    ComponentUIStartEditor("copy_for_loadout", kind, componentId, component,loadoutId);
 }
 
 void ComponentUIOpenLibrary(const std::string& kind, const std::string& id);
@@ -1981,7 +1992,7 @@ static bool ComponentEditorDirty(){
     return session.ComponentEditorNameOrigin!=session.ComponentEditorInitialNameOrigin||
         session.ComponentEditorDraft!=session.ComponentEditorBaseline||
         (!session.ComponentEditorAutoName&&session.ComponentEditorName!=session.ComponentEditorInitialName)||
-        (!creating&&session.ComponentEditorName!=session.ComponentEditorInitialName)||
+        (!creating&&session.ComponentNameRegenerate&&session.ComponentEditorName!=session.ComponentEditorInitialName)||
         (session.ComponentSlotOpen&&session.ComponentSlotDraft.Changed());
 }
 void RenderComponentNameEditor() {
@@ -2067,6 +2078,7 @@ void RenderComponentUIEditor() {
     UI::InitialEditorSize(preferred,ImVec2(ImGui::GetFontSize()*15.f,ImGui::GetFrameHeightWithSpacing()*6.f));
     bool windowOpen=true;
     const bool childOpen=session.ComponentSlotOpen;
+    session.ComponentEditorFocus.ApplyBeforeBegin();
     if (!AlterEgo::UI::BeginEditorWindow("Component editor##ae_components",&windowOpen,childOpen?ImGuiWindowFlags_NoInputs:0)){
         if(!windowOpen)session.ComponentCloseRequested=true;
         ImGui::End();
@@ -2146,7 +2158,7 @@ void RenderComponentUIEditor() {
         const bool changed=!session.ComponentNameRequested||session.ComponentNameRequestedDraft!=session.ComponentEditorDraft;
         session.ComponentEditorName=AlterEgo::GW2API::SuggestLibraryComponentName(session.ComponentEditorKind,session.ComponentEditorDraft,changed);
         if(changed){session.ComponentNameRequestedDraft=session.ComponentEditorDraft;session.ComponentNameRequested=true;}
-    }
+    }else if(session.ComponentEditorAutoName)session.ComponentEditorName=session.ComponentEditorInitialName;
     ImGui::TextUnformatted("Name");
     ImGui::SetNextItemWidth(-1);
     if (AlterEgo::UI::InputText("##component_name", session.ComponentEditorName)){
@@ -2439,14 +2451,20 @@ static std::string ComponentUIRefName(const ComponentJson& doc,const std::string
     const auto* part=ComponentUIFind(doc,kind,id);
     return part?ComponentUIProfessionName(kind,*part):"(missing)";
 }
-static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet) {
+static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet,std::function<void()> initialize={}) {
+    const auto id=owner.value("id",std::string());
+    if(session.ReferenceEditor.open&&!session.ReferenceEditor.newSet&&session.ReferenceEditor.isSet==isSet&&session.ReferenceEditor.id==id){session.ReferenceEditor.focus.Request();return false;}
     const bool parent=AlterEgo::LibraryRuntime::Draft().mode&&!isSet&&AlterEgo::LibraryRuntime::Draft().refsReady&&owner.value("id",std::string())==AlterEgo::LibraryRuntime::Draft().draftId;
-    if(OtherLibraryEditorOpen()||(AlterEgo::LibraryRuntime::Draft().mode&&!parent)||AlterEgo::LibraryRuntime::Draft().gearDialogOpen){
-        if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");
+    if(parent&&(OtherLibraryEditorOpen()||AlterEgo::LibraryRuntime::Draft().gearDialogOpen)){
+        if(APIDefs)APIDefs->GUI_SendAlert("Finish the nested editor before opening references.");return false;
+    }
+    if(!parent&&LibraryDraftOpen()){
+        RequestLibraryEditorSwitch([id,isSet]{const auto& doc=ComponentUISnapshot();return (isSet?ComponentUIFindSet(doc,id):ComponentUIFindLoadout(doc,id))!=nullptr;},
+            [id,isSet,initialize]{const auto& doc=ComponentUISnapshot();if(const auto* current=isSet?ComponentUIFindSet(doc,id):ComponentUIFindLoadout(doc,id))BeginReferenceEditor(*current,isSet,initialize);});
         return false;
     }
     auto& e=session.ReferenceEditor;e={};
-    e.open=true;e.isSet=isSet;e.revision=AlterEgo::GW2API::GetBuildLibraryRevision();
+    e.focus.Request();e.open=true;e.isSet=isSet;e.revision=AlterEgo::GW2API::GetBuildLibraryRevision();
     e.id=owner.value("id",std::string());e.refs=e.originalRefs=ComponentUIRefs(owner);
     if(isSet)e.name=e.originalName=owner.value("name",e.id);
     else {
@@ -2460,12 +2478,14 @@ static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet) {
             e.fashionId=e.originalFashion=AlterEgo::LibraryRuntime::Draft().fashionId;
         }
     }
+    if(initialize)initialize();
     return true;
 }
 static void BeginNewEquipmentSet(){
-    if(LibraryDraftOpen()){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");return;}
+    if(session.ReferenceEditor.open&&session.ReferenceEditor.newSet){session.ReferenceEditor.focus.Request();return;}
+    if(LibraryDraftOpen()){RequestLibraryEditorSwitch([]{return true;},[]{BeginNewEquipmentSet();});return;}
     auto& e=session.ReferenceEditor;e={};
-    e.open=true;e.isSet=true;e.newSet=true;
+    e.focus.Request();e.open=true;e.isSet=true;e.newSet=true;
     e.revision=AlterEgo::GW2API::GetBuildLibraryRevision();
 }
 static void SelectDraftEquipmentSet(ReferenceEditorDraft& e,const ComponentJson& doc,const std::string& id) {
@@ -2707,6 +2727,7 @@ void RenderReferenceEditor(){
     const char* popup=e.newSet?"New Equipment Set###ae_reference_editor":e.isSet?"Edit Equipment Set###ae_reference_editor":"Edit Loadout Components###ae_reference_editor";
     UI::ContentSizedWindow(std::max(ImGui::GetFontSize()*32.f,UI::ActionPairWidth(e.parentDraft?"Apply":"Save","Cancel")+4.f*ImGui::GetStyle().WindowPadding.x));
     bool windowOpen=true;
+    e.focus.ApplyBeforeBegin();
     if(!UI::BeginEditorWindow(popup,&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
         if(!windowOpen)e.closeRequested=true;
         ImGui::End();return;
@@ -2823,7 +2844,7 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
             if(linked){
                 if(actions&&AlterEgo::UI::MenuAction("Open in Equipment Sets",AlterEgo::UI::MenuIcon::Open)){RequestLibraryRecord(3,linkedId);}
                 if(actions&&AlterEgo::UI::MenuAction("Edit Shared Set",AlterEgo::UI::MenuIcon::Edit))BeginReferenceEditor(*linked,true);
-                if(actions&&AlterEgo::UI::MenuAction("Detach Set",AlterEgo::UI::MenuIcon::Detach)){if(BeginReferenceEditor(*l,false))DraftSelectEquipmentSet(doc,"");}
+                if(actions&&AlterEgo::UI::MenuAction("Detach Set",AlterEgo::UI::MenuIcon::Detach)){BeginReferenceEditor(*l,false,[]{DraftSelectEquipmentSet(ComponentUISnapshot(),"");});}
                 CopyNameMenuItem(setLabel,"Copy Name",true);
             }
             if(actions&&AlterEgo::UI::MenuAction(linked?"Create Separate Set":"Save as Equipment Set",AlterEgo::UI::MenuIcon::Duplicate,!LibraryDraftOpen(),"Finish the current Library editor first.")){
@@ -3011,7 +3032,15 @@ struct ComponentDeleteDraft {std::string kind,id,name;uint64_t revision=0;bool p
 static ComponentDeleteDraft g_ComponentDelete;
 static void RunComponentAction(ComponentAction action,const std::string& kind,const ComponentJson& item){
     const auto id=item.value("id",std::string()),name=item.value("name",id);
-    if(action!=ComponentAction::Copy&&LibraryDraftOpen()){
+    const bool naming=action==ComponentAction::Rename||action==ComponentAction::Regenerate||action==ComponentAction::Duplicate;
+    if(naming&&session.ComponentNameAction.open&&session.ComponentNameKind==kind&&session.ComponentNameTarget.id==id&&session.ComponentNameAction.duplicate==(action==ComponentAction::Duplicate)){
+        session.ComponentNameAction.pending=true;return;
+    }
+    if(naming&&LibraryDraftOpen()){
+        RequestLibraryEditorSwitch([kind,id]{return ComponentUIFind(ComponentUISnapshot(),kind,id)!=nullptr;},
+            [action,kind,id]{if(const auto* current=ComponentUIFind(ComponentUISnapshot(),kind,id))RunComponentAction(action,kind,*current);});return;
+    }
+    if(action==ComponentAction::Delete&&LibraryDraftOpen()){
         if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");return;
     }
     switch(action){
@@ -3108,16 +3137,18 @@ static void RenderComponentDeleteConfirm(const ComponentJson& doc){
     }else if(action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape()){d={};ImGui::CloseCurrentPopup();}
     ImGui::EndPopup();
 }
+static void OwnerLoadoutContext(const std::string& targetId){
+    AlterEgo::UI::EntityContext("##owner_loadout_actions",[&]{
+        for(const auto& b:AlterEgo::GW2API::GetSavedBuilds())if(b.id==targetId){SavedLoadoutSelectorActions(b,nullptr);break;}
+    });
+}
 static bool SelectComponentOwnerLoadout(const char* id,const ComponentJson& doc,const ComponentJson& loadout,
     const std::string& name,const std::string& trailing={}){
     const auto* base=ComponentUIFind(doc,"base_build",loadout.at("refs").value("base_build",std::string()));
     const auto profession=base?ComponentUIProfession("base_build",base->at("data"),base->value("id",std::string())):std::string{};
     const auto elite=base?ComponentUIElite("base_build",base->at("data")):nullptr;
     const bool clicked=SelectProfessionIdentityEntry(id,false,profession,name,IdentityEliteIcon(elite),ImGuiSelectableFlags_None,trailing);
-    const auto targetId=loadout.value("id",std::string());
-    AlterEgo::UI::EntityContext("##owner_loadout_actions",[&]{
-        for(const auto& b:AlterEgo::GW2API::GetSavedBuilds())if(b.id==targetId){SavedLoadoutSelectorActions(b,nullptr);break;}
-    });
+    OwnerLoadoutContext(loadout.value("id",std::string()));
     return clicked;
 }
 void RenderComponentLibrary() {
@@ -3228,7 +3259,7 @@ void RenderComponentLibrary() {
             const bool selected=session.ComponentSelectedKind==kind&&session.ComponentSelectedId==id;
             const bool clicked=ComponentUISelectable(kind,*item,"["+std::to_string(users)+"]","###row",selected);
             if(selected&&AlterEgo::GroupBrowse::ConsumeReveal(session.ComponentRevealId,AlterEgo::GroupBrowse::PathKey({kind,id})))ImGui::SetScrollHereY(.5f);
-            if((clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&!selected){
+            if(!LibraryDraftOpen()&&(clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&!selected){
                 MarkNavigation();session.ComponentSelectedKind=kind;session.ComponentSelectedId=id;selectedMatches=true;
             }
             if(ImGui::BeginPopupContextItem("##component_actions")){ComponentRowMenu(doc,kind,*item);ImGui::EndPopup();}
@@ -3403,7 +3434,7 @@ void RenderComponentLibrary() {
                     offered = true;
                     ImGui::PushID(targetId.c_str());
                     if(SelectComponentOwnerLoadout("##attach",doc,loadout,targetName)){
-                        if(BeginReferenceEditor(loadout,false))session.ReferenceEditor.refs[kind]=id;
+                        BeginReferenceEditor(loadout,false,[kind,id]{if(ComponentUIFind(ComponentUISnapshot(),kind,id))session.ReferenceEditor.refs[kind]=id;});
                     }
                     ImGui::PopID();
                 }
@@ -3444,7 +3475,13 @@ void RenderComponentLibrary() {
 enum class EquipmentSetAction {Edit,Rename,Duplicate,Delete};
 static void RunEquipmentSetAction(EquipmentSetAction action,const ComponentJson& set,int users){
     const auto id=set.value("id",std::string()),name=set.value("name",id);
-    if(LibraryDraftOpen()){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");return;}
+    const bool naming=action==EquipmentSetAction::Rename||action==EquipmentSetAction::Duplicate;
+    if(naming&&session.SetNameAction.open&&session.SetNameTarget.id==id&&session.SetNameAction.duplicate==(action==EquipmentSetAction::Duplicate)){session.SetNameAction.pending=true;return;}
+    if(naming&&LibraryDraftOpen()){
+        RequestLibraryEditorSwitch([id]{return ComponentUIFindSet(ComponentUISnapshot(),id)!=nullptr;},
+            [id,action]{if(const auto* current=ComponentUIFindSet(ComponentUISnapshot(),id))RunEquipmentSetAction(action,*current,0);});return;
+    }
+    if(action==EquipmentSetAction::Delete&&LibraryDraftOpen()){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");return;}
     const AlterEgo::RecordSelection::RevisionTarget target{id,name,AlterEgo::GW2API::GetBuildLibraryRevision()};
     switch(action){
     case EquipmentSetAction::Edit:BeginReferenceEditor(set,true);break;
@@ -3503,7 +3540,7 @@ void RenderEquipmentSetLibrary() {
         const auto id=set.value("id",std::string()),name=set.value("name",id);
         ImGui::PushID(id.c_str());
         const bool clicked=UI::SelectableOption((name+"###set_row").c_str(),id==Browse().setSelectedId);
-        if((clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&id!=Browse().setSelectedId) {
+        if(!LibraryDraftOpen()&&(clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&id!=Browse().setSelectedId) {
             MarkNavigation();Browse().setSelectedId=id;selected=&set;
         }
         if(id==Browse().setSelectedId)selectedVisible=true;
@@ -3546,9 +3583,22 @@ void RenderEquipmentSetLibrary() {
     ImGui::Separator();
     AlterEgo::UI::BeginChild("##equipment_set_detail_scroll",ImVec2(0,0),false);
     const auto usersIt=projection.users.find(id);
-    if(usersIt!=projection.users.end())for(auto index:usersIt->second){
-        const auto& l=doc.at("loadouts")[index];
-        ImGui::BulletText("%s",l.at("metadata").value("name",l.value("id",std::string())).c_str());
+    if(usersIt!=projection.users.end()&&!usersIt->second.empty()&&
+        ImGui::BeginTable("##equipment_set_used_by",2,UI::CompactReferenceTableFlags)){
+        ReferenceTableColumns();
+        for(auto index:usersIt->second){
+            const auto& l=doc.at("loadouts")[index];
+            const auto target=l.value("id",std::string());
+            const auto label=l.at("metadata").value("name",target);
+            const bool available=!target.empty()&&LibraryRecordExists(0,"",target);
+            ImGui::PushID(target.c_str());
+            if(UI::ReferencePreviewRow("##used_by","Loadout",label,false,
+                available?"Open Loadout; right-click for actions.":nullptr,available)&&available)
+                RequestLibraryRecord(0,target);
+            if(available)OwnerLoadoutContext(target);
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
     }
     if(ImGui::BeginTable("##equipment_set_refs",2,AlterEgo::UI::CompactReferenceTableFlags)) {
         ReferenceTableColumns();
@@ -3565,7 +3615,7 @@ void RenderEquipmentSetLibrary() {
             const auto target=loadout.value("id",std::string());
             ImGui::PushID(target.c_str());
             if(UI::EntityOption((loadout.at("metadata").value("name",target)+"##"+target).c_str(),false,[&]{for(const auto& b:AlterEgo::GW2API::GetSavedBuilds())if(b.id==target){SavedLoadoutSelectorActions(b,nullptr);break;}})){
-                if(BeginReferenceEditor(loadout,false))DraftSelectEquipmentSet(doc,id);
+                BeginReferenceEditor(loadout,false,[id]{const auto& current=ComponentUISnapshot();if(ComponentUIFindSet(current,id))DraftSelectEquipmentSet(current,id);});
             }
             ImGui::PopID();
         }
@@ -3738,7 +3788,7 @@ void ProcessComponentUICommand() {
 
 
 bool ComposableEditorOpen(){return session.ComponentEditorOpen||session.ComponentEditorSaveQueued||!session.ComponentNameTarget.id.empty()||!session.SetNameTarget.id.empty()||session.ReferenceEditor.open||session.ReferenceEditor.queued||session.SeparateSet.open||session.SeparateSet.queued;}
-bool ComposableEditorSaving(){return session.ComponentEditorSaveQueued||session.ReferenceEditor.queued||session.SeparateSet.queued;}
+bool ComposableEditorSaving(){return session.ComponentEditorSaveQueued||session.ReferenceEditor.queued||session.SeparateSet.queued||session.ComponentCommand.type!=ComponentUICommand::None;}
 bool ComposableEditorDirty(){return (session.ComponentEditorOpen&&ComponentEditorDirty())||(session.ReferenceEditor.open&&ReferenceEditorDirty(session.ReferenceEditor))||(session.ComponentNameAction.open&&session.ComponentNameAction.Dirty())||(session.SetNameAction.open&&session.SetNameAction.Dirty())||(session.SeparateSet.open&&session.SeparateSet.Dirty());}
 void DiscardComposableEditors(){
     session.ComponentEditorOpen=false;session.ComponentSlotOpen=false;session.ComponentGearOpenRequested=false;

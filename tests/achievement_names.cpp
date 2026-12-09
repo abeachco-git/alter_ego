@@ -56,6 +56,43 @@ int case_achievement_names(int,char**) {
         assert(membership.Update(frame,1,1,true,1,matches)&&membership.ids.empty());
         assert(tree.Update(frame,2,true));
     }
+    {
+        using namespace AlterEgo::AchievementView;
+        AchFrame frame;
+        auto catalog=std::make_shared<AchCatalogFrame>();
+        auto groups=std::make_shared<AchGroupsFrame>();
+        frame.catalog=catalog;frame.groups=groups;
+        for(uint32_t id=100;id<10100;++id)catalog->names[id]="A long test of arms "+std::to_string(id);
+        catalog->names[10]="Up in Arms";
+        catalog->names[11]="Up in Arms";
+        catalog->names[12]="Up in Arms Again";
+        catalog->names[13]="Return to Up in Arms";
+        catalog->names[14]="Arms up in the air";
+        catalog->names[15]="Unrelated";
+        catalog->names[16]="Up in Arms";
+        groups->idToCategory[16]=1;groups->hiddenCats.insert(1);
+        auto def=std::make_shared<AchDef>();def->description="Complete Up in Arms";
+        catalog->defs[15]=def;
+        const auto all=[](uint32_t){return true;};
+        const auto words=AlterEgo::Search::Words("  UP   in Arms ");
+        auto result=RankAchievementSearch(frame,words,50,all);
+        assert(result.ids.size()==6&&!result.truncated);
+        assert((result.ids==std::vector<uint32_t>{10,11,12,13,14,15}));
+        auto filtered=RankAchievementSearch(frame,words,2,[](uint32_t id){return id!=10;});
+        assert(filtered.truncated&&(filtered.ids==std::vector<uint32_t>{11,12}));
+        auto broad=RankAchievementSearch(frame,AlterEgo::Search::Words("arms"),50,all);
+        assert(broad.truncated&&broad.ids.size()==50&&broad.ids.front()==14);
+        auto exactLimit=RankAchievementSearch(frame,words,6,all);
+        assert(!exactLimit.truncated&&exactLimit.ids.size()==6);
+        assert(RankAchievementSearch(frame,{},50,all).ids.empty());
+        assert(!RankAchievementSearch(frame,AlterEgo::Search::Words("up"),50,all).ids.empty());
+        auto typo=RankAchievementSearch(frame,AlterEgo::Search::Words("unrealted"),50,all);
+        assert((typo.ids==std::vector<uint32_t>{15}));
+        // A precise result beats every weaker name even beyond the old 50-row cutoff.
+        catalog->names[20000]="Arms";
+        auto late=RankAchievementSearch(frame,AlterEgo::Search::Words("arms"),50,all);
+        assert(late.truncated&&late.ids.front()==20000);
+    }
     const auto ids=ParseIds(Json::array({3,1,2}));
     assert(ids==std::vector<uint32_t>({1,2,3}));
     const std::map<uint32_t,std::string> names{{1,"Known"},{2,""},{4,"Historical"}};

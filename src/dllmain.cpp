@@ -4352,6 +4352,7 @@ using AlterEgo::UI::SyncTabDropdownOpen;
 // to use the existing page owners; the history and input module sees only
 // typed snapshots and scoped synchronous callbacks.
 static AlterEgo::EditorLifecycle::PendingNavigation g_EditorNavigation;
+static struct { std::function<bool()> available; std::function<void()> open; } g_EditorSwitch;
 static bool g_AccountFallbackNavigation=false;
 static NavigationSnapshot CaptureNavigation() {
     NavigationSnapshot s;
@@ -4458,6 +4459,7 @@ static const AlterEgo::SavedBuild* NavigationSavedBuild(const std::string& id){
 static bool NavigationTargetAvailable(const AlterEgo::EditorLifecycle::NavigationIntent& intent){
     using Target=AlterEgo::EditorLifecycle::NavigationTarget;
     if(!intent.Valid())return false;
+    if(intent.target==Target::EditorSwitch)return g_EditorSwitch.available&&g_EditorSwitch.open&&g_EditorSwitch.available();
     if(intent.target==Target::Account){
         if(intent.id.empty())return true;
         const auto& accounts=AlterEgo::GW2API::GetAccounts();
@@ -4495,6 +4497,10 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
     }
     g_StartupFeatureIntent.reset();
     switch(intent.target){
+    case Target::EditorSwitch:{
+        auto open=std::move(g_EditorSwitch.open);g_EditorSwitch={};
+        if(open)open();return;
+    }
     case Target::Account:
         ApplyAccountScope(intent.id);
         if(intent.id.empty()&&((g_MainTab>=2&&g_MainTab<=4)||g_MainTab==6)){
@@ -4555,12 +4561,19 @@ bool RequestUserNavigation(AlterEgo::EditorLifecycle::NavigationIntent intent){
     if(intent.target==Target::Page&&intent.page==g_MainTab&&(!intent.history)&&
         (intent.collection<0||intent.collection==Browse().collection)&&
         (intent.inventoryPresentation<0||intent.inventoryPresentation==AlterEgo::NativeAccounts::GetInventoryPreferences().presentation))return false;
-    if(EditorNavigationSaving()||ImGui::GetTopMostPopupModal()||g_EditorNavigation.destination.Valid()||!NavigationTargetAvailable(intent))return false;
+    if(EditorNavigationSaving()){if(APIDefs)APIDefs->GUI_SendAlert("An editor operation is pending. Finish or cancel it before switching.");return false;}
+    if(ImGui::GetTopMostPopupModal()||g_EditorNavigation.destination.Valid()||!NavigationTargetAvailable(intent))return false;
     if(LibraryDraftOpen()){
         if(!g_EditorNavigation.Queue(intent,false))return false;
         g_WindowVisible=true;return true;
     }
     ApplyUserNavigation(intent);return true;
+}
+bool RequestLibraryEditorSwitch(std::function<bool()> available,std::function<void()> open){
+    if(g_EditorNavigation.destination.Valid())return false;
+    g_EditorSwitch={std::move(available),std::move(open)};
+    if(RequestUserNavigation(NavigationIntent::SwitchEditor()))return true;
+    g_EditorSwitch={};return false;
 }
 static void ReplayStartupFeatureIntent(int page){
     if(!g_StartupFeatureIntent||g_StartupFeatureIntent->page!=page)return;
@@ -4583,6 +4596,7 @@ static void RenderEditorNavigationConfirmation(){
         }else if(DiscardNavigationDrafts())ApplyUserNavigation(g_EditorNavigation.TakeDestination());
         else g_EditorNavigation.Clear();
     }else if(keepEditing||EditorNavigationSaving())g_EditorNavigation.Clear();
+    if(!g_EditorNavigation.destination.Valid())g_EditorSwitch={};
 }
 
 // Read-only projection of the current roster and existing cached scopes.
@@ -6483,7 +6497,7 @@ void AddonRender() {
                 libraryMouseOverSubmenu = ImGui::IsMouseHoveringRect(subPos,
                     ImVec2(subPos.x + ImGui::GetWindowSize().x,
                            subPos.y + ImGui::GetWindowSize().y), false);
-                if (ImGui::MenuItem("New",nullptr,false,!LibraryDraftOpen())) {
+                if (ImGui::MenuItem("New",nullptr,false)) {
                     OpenNewBuildDialog();
                     libraryActionSelected = true;
                     // The parent menu should also close when launching New.
@@ -6502,7 +6516,7 @@ void AddonRender() {
 
             ImGui::Separator();
             AlterEgo::UI::MenuSectionHeading("TEMPLATE IMPORT");
-            if (ImGui::MenuItem("Import from Link / URL",nullptr,false,!LibraryDraftOpen())) {
+            if (ImGui::MenuItem("Import from Link / URL",nullptr,false)) {
                 libraryActionSelected = true;
                 OpenLibraryImport();
 

@@ -564,22 +564,11 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
             s_achSearchCache = query;
             s_achSearchCatalogGen = frame.catalogRevision;
             s_achSearchGroupsGen = frame.groupsRevision;
-            s_achSearchResults.clear();
-            s_achSearchTruncated = false;
-
-            for (const auto& [id, name] : frame.catalog->names) {
-                if (AlterEgo::AchievementNames::SearchableName(name) && AlterEgo::Search::Matches(name,achievementSearchWords)) {
-                    // Skip achievements from hidden groups (e.g. Character Adventure Guide)
-                    auto catIt = frame.groups->idToCategory.find(id);
-                    if (catIt != frame.groups->idToCategory.end() && frame.groups->hiddenCats.count(catIt->second)) continue;
-                    if(!MatchesFilters(view.state.detailFilters,frame,id))continue;
-                    s_achSearchResults.push_back(id);
-                    if (s_achSearchResults.size() >= 50) {
-                        s_achSearchTruncated = true;
-                        break;
-                    }
-                }
-            }
+            auto ranked=RankAchievementSearch(frame,achievementSearchWords,50,[&](uint32_t id){
+                return MatchesFilters(view.state.detailFilters,frame,id);
+            });
+            s_achSearchResults=std::move(ranked.ids);
+            s_achSearchTruncated=ranked.truncated;
             }
         }
 

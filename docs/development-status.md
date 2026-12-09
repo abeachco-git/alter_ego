@@ -2,6 +2,10 @@
 
 Current checkpoint summary, not a development log. Read this file at assignment start; consult only task-relevant historical evidence. Replace superseded checkpoints rather than append a running narrative. Detailed reports and exact hashes are retained in [the immutable 2026-12-07 evidence ledger](https://github.com/abeachco-git/alter_ego/blob/b3cdb858d227bc9f39056bc55442652eb176235b/docs/development-status.md) and [earlier evidence](https://github.com/abeachco-git/alter_ego/blob/b29a710d41e261c2881688005fcdce04eebb90c2/docs/development-status.md). Use [roadmap](roadmap.md) for approved outstanding engineering, [live acceptance](live-acceptance.md) for host scenarios and [release checklist](release-checklist.md) for distribution gates.
 
+## Active C2 workflow checkpoint
+
+See [C2 implementation ledger](package-c2-ui-workflow.md) for current changes and remaining qualification. This is not a verified DLL checkpoint; retain Package C on the roadmap.
+
 ## Current verified baselines
 
 Active development is on `experiment/composable-loadouts`; main is the tested integration/seed publication branch. This is recorded delivery evidence, not a claim that the moving HEAD has passed CI.

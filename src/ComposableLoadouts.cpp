@@ -928,12 +928,22 @@ std::string SuggestComponentName(const std::string& kind, const Json& data,
         }
         return {};
     };
+    // Keep common weapon stats once, rather than repeating the same prefix
+    // for each distinct weapon. Mixed or unqualified stats retain their labels.
+    std::set<std::string> weaponStats;
+    bool weaponStatUnspecified=false;
     if (kind == "relic") add(field(data, "relic_name", "relic_id"));
     if (data.contains("gear") && data["gear"].is_object()) {
         for (const auto& slot : data["gear"]) {
             if (kind == "armor" || kind == "trinkets" || kind == "weapons" || kind == "aquatic") {
                 std::string stat = field(slot, "stat_name", "stat_id", "stat");
                 std::string weapon = kind == "weapons" || kind == "aquatic" ? field(slot, "weapon_type") : "";
+                if(kind=="weapons"||kind=="aquatic"){
+                    if(!weapon.empty()||!stat.empty()){
+                        if(stat.empty()||weapon.empty())weaponStatUnspecified=true;
+                        else weaponStats.insert(stat);
+                    }
+                }
                 add(stat.empty() ? weapon : weapon.empty() ? stat : stat + " " + weapon);
             } else if (kind == "runes") add(field(slot, "rune", "rune_id"));
             else if (kind == "sigils") {
@@ -1011,31 +1021,83 @@ std::string SuggestComponentName(const std::string& kind, const Json& data,
         return finish(name.empty()?(kind=="pets"?"Pets":kStancesLabel):name);
     }
     if (kind == "skills") {
-        const auto describe=[&](const Json& bar){
-            std::string result;
-            auto append=[&](const std::string& value){if(!value.empty()){if(!result.empty())result+=" / ";result+=value;}};
-            append(field(bar,"heal_name","heal","skill"));
+        struct NamedBar {
+            std::string heal,elite;
+            std::vector<std::string> utilities;
+            std::vector<std::string> Full()const{
+                std::vector<std::string> result{heal};
+                result.insert(result.end(),utilities.begin(),utilities.end());
+                result.push_back(elite);
+                return result;
+            }
+        };
+        const auto resolve=[&](const Json& bar){
+            NamedBar result;
+            result.heal=field(bar,"heal_name","heal","skill");
             if(bar.contains("utilities")&&bar["utilities"].is_array())
                 for(const auto& id:bar["utilities"])
-                    if(id.is_number_integer()&&id!=0)append(field(Json{{"id",id}},"name","id","skill"));
-            append(field(bar,"elite_name","elite","skill"));
+                    result.utilities.push_back(id.is_number_integer()&&id!=0?
+                        field(Json{{"id",id}},"name","id","skill"):std::string{});
+            result.elite=field(bar,"elite_name","elite","skill");
             return result;
         };
-        std::string name=data.contains("skills")&&data["skills"].is_object()?describe(data["skills"]):"";
+        const auto describe=[](const NamedBar& bar){
+            const auto full=bar.Full();
+            const auto count=std::count_if(full.begin(),full.end(),[](const auto& v){return !v.empty();});
+            std::vector<std::string> selected;
+            if(count<=3){
+                for(const auto& value:full)if(!value.empty())selected.push_back(value);
+            }else{
+                // Prioritize utility identity and the elite; do not concatenate
+                // both complete bars into an unbounded selector label.
+                for(const auto& value:bar.utilities)
+                    if(!value.empty()&&selected.size()<(bar.elite.empty()?3u:2u))selected.push_back(value);
+                if(!bar.elite.empty())selected.push_back(bar.elite);
+                if(selected.size()<3&&!bar.heal.empty())selected.push_back(bar.heal);
+            }
+            std::string name;
+            for(const auto& value:selected){if(!name.empty())name+=" / ";name+=value;}
+            if(count>static_cast<decltype(count)>(selected.size()))name+=" +"+std::to_string(count-selected.size());
+            return name;
+        };
+        const auto land=data.contains("skills")&&data["skills"].is_object()?resolve(data["skills"]):NamedBar{};
+        std::string name=describe(land);
         if(data.contains("aquatic_skills")&&data["aquatic_skills"].is_object()){
-            const auto water=describe(data["aquatic_skills"]);
-            if(!water.empty()&&water!=name){if(!name.empty())name+=" | ";name+="Aquatic: "+water;}
+            const auto water=resolve(data["aquatic_skills"]);
+            const auto waterFull=water.Full(),landFull=land.Full();
+            if(waterFull!=landFull){
+                auto waterName=describe(water);
+                if(!waterName.empty()){
+                    if(!name.empty()){
+                        // A differing aquatic bar gets a short, meaningful
+                        // qualifier; all actual skills remain in the payload.
+                        auto first=std::find_if(waterFull.begin(),waterFull.end(),[&](const auto& v){
+                            return !v.empty()&&std::find(landFull.begin(),landFull.end(),v)==landFull.end();
+                        });
+                        if(first!=waterFull.end()){
+                            const auto count=std::count_if(waterFull.begin(),waterFull.end(),[](const auto& v){return !v.empty();});
+                            waterName=*first;
+                            if(count>1)waterName+=" +"+std::to_string(count-1);
+                        }
+                        name+=" | ";
+                    }
+                    name+="Aquatic: "+waterName;
+                }
+            }
         }
         return finish(name.empty()?"Skills":name);
     }
     std::string name;
+    std::string sharedStat=(names.size()>1&&!weaponStatUnspecified&&weaponStats.size()==1)?*weaponStats.begin()+" ":std::string{};
+    if(!sharedStat.empty()&&std::any_of(names.begin(),names.end(),[&](const auto& entry){return entry.first.compare(0,sharedStat.size(),sharedStat)!=0;}))sharedStat.clear();
     for (const auto& entry : names) {
         if (!name.empty()) name += " / ";
-        name += entry.first;
+        name += sharedStat.empty()?entry.first:entry.first.substr(sharedStat.size());
         if (entry.second > 1 && (names.size() > 1 || kind == "runes" || kind == "infusions") && kind != "sigils")
             name += " x" + std::to_string(entry.second);
     }
     if (!name.empty()){
+        if(!sharedStat.empty())name=sharedStat+name;
         if(kind=="armor")name+=" Armor";
         else if(kind=="trinkets")name+=" Trinkets";
         return finish(name);

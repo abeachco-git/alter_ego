@@ -8,13 +8,14 @@ enum class CloseDecision { KeepOpen, Close, ConfirmDiscard };
 // Destination is retained separately from the draft and consumed only
 // after clean close or explicit discard. A second click cannot replace a
 // pending confirmation's original destination.
-enum class NavigationTarget { Page, LibraryRecord, InventoryItem, Skin, Achievement, Account, Character, Compare, InventorySearch };
+enum class NavigationTarget { Page, LibraryRecord, InventoryItem, Skin, Achievement, Account, Character, Compare, InventorySearch, EditorSwitch };
 struct NavigationIntent {
     int page=-1,collection=-1,history=0,inventoryPresentation=-1;
     NavigationTarget target=NavigationTarget::Page;
     std::string id{},kind{};
     uint32_t record=0;
     CharacterIdentity::Selection character{};
+    static NavigationIntent SwitchEditor(){NavigationIntent n;n.target=NavigationTarget::EditorSwitch;return n;}
     static NavigationIntent InventorySearch(){NavigationIntent n{7};n.target=NavigationTarget::InventorySearch;return n;}
     static NavigationIntent LibraryRecord(int collection,const std::string& id,const std::string& kind={}){
         NavigationIntent n{1,collection};n.target=NavigationTarget::LibraryRecord;n.id=id;n.kind=kind;return n;
@@ -40,6 +41,7 @@ struct NavigationIntent {
         case NavigationTarget::LibraryRecord:return collection>=0&&collection<=3&&!id.empty()&&(collection!=2||!kind.empty());
         case NavigationTarget::InventoryItem:case NavigationTarget::Skin:case NavigationTarget::Achievement:return record!=0;
         case NavigationTarget::InventorySearch:return page==7;
+        case NavigationTarget::EditorSwitch:return true;
         case NavigationTarget::Account:return true; // empty means All Accounts
         case NavigationTarget::Character:return !character.Empty();
         case NavigationTarget::Compare:return !id.empty()||!character.Empty();

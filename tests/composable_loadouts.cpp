@@ -117,6 +117,21 @@ int case_composable_loadouts(int, char**) {
     const Json unresolved={{"skills",{{"heal",999},{"elite",2}}}};
     assert(SuggestComponentName("skills",unresolved,lookup)=="Chilled to the Bone! (metadata pending)");
     assert(SuggestComponentName("skills",unresolved,[](const std::string&,uint32_t id){return id==999?std::string("Heal"):std::string("Elite");})=="Heal / Elite");
+    {
+        const Json weapons={{"gear",{{"main",{{"stat_name","Berserker"},{"weapon_type","Sword"}}},
+            {"off",{{"stat_name","Berserker"},{"weapon_type","Focus"}}}}}};
+        assert(SuggestComponentName("weapons",weapons)=="Berserker Focus / Sword");
+        assert(SuggestComponentName("aquatic",weapons)=="Berserker Focus / Sword");
+        auto mixed=weapons;mixed["gear"]["off"]["stat_name"]="Viper";
+        assert(SuggestComponentName("weapons",mixed)=="Berserker Sword / Viper Focus");
+        const auto names=[](const std::string&,uint32_t id){return std::vector<std::string>{
+            "","Heal","Utility One","Utility Two","Utility Three","Elite","Water Heal"}.at(id);};
+        const Json bar={{"heal",1},{"utilities",Json::array({2,3,4})},{"elite",5}};
+        Json data={{"skills",bar},{"aquatic_skills",bar}};
+        assert(SuggestComponentName("skills",data,names)=="Utility One / Utility Two / Elite +2");
+        data["aquatic_skills"]["heal"]=6;
+        assert(SuggestComponentName("skills",data,names)=="Utility One / Utility Two / Elite +2 | Aquatic: Water Heal +4");
+    }
     Json bar={{"heal",1},{"elite",2},{"utilities",{3,4,5}}};
     Json skillData={{"skills",bar},{"aquatic_skills",bar}};
     const auto originalSkillData=skillData;

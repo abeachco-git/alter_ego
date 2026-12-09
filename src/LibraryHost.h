@@ -3,11 +3,14 @@
 #include "EditorLifecycle.h"
 #include "FashionUI.h"
 #include <optional>
+#include <functional>
 using NavigationIntent=AlterEgo::EditorLifecycle::NavigationIntent;
 // Application integration only: navigation, preference persistence and identity
 // qualification. The Library owns its own browse state and all editing drafts.
 void MarkNavigation();
 bool RequestUserNavigation(NavigationIntent intent);
+// Callbacks own stable target identities, never borrowed draft/row references.
+bool RequestLibraryEditorSwitch(std::function<bool()> available,std::function<void()> open);
 void RequestLibraryRecord(int collection,const std::string& id,const std::string& kind={});
 std::optional<AlterEgo::CharacterIdentity::Address> CharacterAddressFor(const AlterEgo::Character& ch);
 std::optional<AlterEgo::CharacterIdentity::Address> ResolveSourceIdentity(

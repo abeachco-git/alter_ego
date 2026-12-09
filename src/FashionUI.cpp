@@ -1,6 +1,7 @@
 #include "UIControls.h"
 #include <windows.h>
 #include "FashionUI.h"
+#include "LibraryHost.h"
 #include "RecordSelectionCore.h"
 #include "CharacterOrderCore.h"
 #include "EditorLifecycle.h"
@@ -366,7 +367,16 @@ void Controller::RequestFashionDelete(const AlterEgo::Fashion::Look& look){
 void Controller::RunFashionAction(FashionAction action,const AlterEgo::Fashion::Look& look){
     if(action==FashionAction::Copy){CopyFashionWardrobeLink(look);return;}
     if(action==FashionAction::Preview){context_.preview(look.wardrobe_link);return;}
-    if(context_.draftOpen()){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");return;}
+    if(action==FashionAction::Edit&&view.dialog&&editing_&&draft_.id==look.id){dialogFocus_.Request();return;}
+    const bool naming=action==FashionAction::Rename||action==FashionAction::Duplicate;
+    if(naming&&nameAction_.open&&nameTarget_&&nameTarget_->id==look.id&&nameAction_.duplicate==(action==FashionAction::Duplicate)){nameAction_.pending=true;return;}
+    if(context_.draftOpen()){
+        if(action==FashionAction::Delete){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");return;}
+        const auto id=look.id;
+        RequestLibraryEditorSwitch([this,id]{return AlterEgo::RecordSelection::ById(library_.looks,id)>=0;},[this,id,action]{
+            const int i=AlterEgo::RecordSelection::ById(library_.looks,id);if(i>=0)RunFashionAction(action,library_.looks[i]);
+        });return;
+    }
     const int index=AlterEgo::RecordSelection::ById(library_.looks,look.id);
     if(index<0)return;
     switch(action){
@@ -385,14 +395,21 @@ void Controller::RunFashionAction(FashionAction action,const AlterEgo::Fashion::
 }
 void Controller::FashionCreationMenu(){
     using namespace AlterEgo::UI;
-    const bool ready=!context_.draftOpen();
-    const char* reason="Finish the current Library editor first.";
-    if(MenuAction("New",MenuIcon::New,ready,reason)){
-        newInput_.clear();newError_.clear();newOpen_=true;newFocus_.Request();
+    const auto openNew=[this]{newInput_.clear();newError_.clear();newOpen_=true;newFocus_.Request();};
+    if(MenuAction("New",MenuIcon::New)){
+        if(newOpen_)newFocus_.Request();
+        else if(context_.draftOpen())RequestLibraryEditorSwitch([]{return true;},openNew);
+        else openNew();
     }
-    if(MenuAction("Paste",MenuIcon::Paste,ready,reason)){
+    if(MenuAction("Paste",MenuIcon::Paste)){
         const char* text=ImGui::GetClipboardText();size_t n=0;
         if(text)while(n<4096&&text[n])++n;
+        if(text&&n>0&&n<4096&&context_.draftOpen()){
+            const std::string input(text,n);AlterEgo::DecodedWardrobeLink decoded{};
+            if(AlterEgo::Fashion::DecodeValid(input,decoded)){
+                RequestLibraryEditorSwitch([]{return true;},[this,input]{StartFashionImport(input,"");});return;
+            }
+        }
         if(!text||n==0||n==4096||!StartFashionImport(std::string(text,n),"")){
             if(APIDefs)APIDefs->GUI_SendAlert("Clipboard does not contain a valid Wardrobe Template link.");
         }
@@ -476,16 +493,16 @@ void Controller::RenderFashionLibrary(uint64_t visit) {
         ImGui::PushID(look.id.c_str());
         const auto label=look.name+"###fashion_row";
         const bool clicked=ImGui::Selectable(label.c_str(),look.id==view.selectedId);
-        if((clicked||(!view.dialog&&ImGui::IsItemClicked(ImGuiMouseButton_Right)))&&view.selectedId!=look.id){context_.markNavigation();view.selectedId=look.id;}
+        if(!context_.draftOpen()&&(clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&view.selectedId!=look.id){context_.markNavigation();view.selectedId=look.id;}
         if(look.id==view.selectedId)selectedVisible=true;
         if (ImGui::BeginPopupContextItem("##fashion_actions")) {
             using namespace AlterEgo::UI;
             const bool ready=!context_.draftOpen();
             const char* reason="Finish the current Library editor first.";
             FashionCreationMenu();ImGui::Separator();
-            if(MenuAction("Edit",MenuIcon::Edit,ready,reason))RunFashionAction(FashionAction::Edit,look);
-            if(MenuAction("Rename",MenuIcon::Rename,ready,reason))RunFashionAction(FashionAction::Rename,look);
-            if(MenuAction("Duplicate",MenuIcon::Duplicate,ready,reason))RunFashionAction(FashionAction::Duplicate,look);
+            if(MenuAction("Edit",MenuIcon::Edit))RunFashionAction(FashionAction::Edit,look);
+            if(MenuAction("Rename",MenuIcon::Rename))RunFashionAction(FashionAction::Rename,look);
+            if(MenuAction("Duplicate",MenuIcon::Duplicate))RunFashionAction(FashionAction::Duplicate,look);
             ImGui::Separator();RenderFashionClipboardActions(look);
             if(NativePreviewMenuAction(context_.canPreview(),true))RunFashionAction(FashionAction::Preview,look);
             ImGui::Separator();
@@ -525,11 +542,11 @@ void Controller::RenderFashionLibrary(uint64_t visit) {
         using namespace AlterEgo::UI;
         const bool ready=!context_.draftOpen();
         const char* reason="Finish the current Library editor first.";
-        if(AvailableActionButton("Edit##fashion",ButtonRole::Standard,ready,reason))RunFashionAction(FashionAction::Edit,look);
+        if(AvailableActionButton("Edit##fashion",ButtonRole::Standard,true,nullptr))RunFashionAction(FashionAction::Edit,look);
         SameLineIfActionFits("Rename");
-        if(AvailableActionButton("Rename##fashion",ButtonRole::Standard,ready,reason))RunFashionAction(FashionAction::Rename,look);
+        if(AvailableActionButton("Rename##fashion",ButtonRole::Standard,true,nullptr))RunFashionAction(FashionAction::Rename,look);
         SameLineIfActionFits("Duplicate");
-        if(AvailableActionButton("Duplicate##fashion",ButtonRole::Standard,ready,reason))RunFashionAction(FashionAction::Duplicate,look);
+        if(AvailableActionButton("Duplicate##fashion",ButtonRole::Standard,true,nullptr))RunFashionAction(FashionAction::Duplicate,look);
         SameLineIfActionFits("Copy Chat Link");
         if(RenderActionButton("Copy Chat Link##fashion"))RunFashionAction(FashionAction::Copy,look);
         if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Copy Chat Link");

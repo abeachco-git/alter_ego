@@ -1,8 +1,57 @@
 #pragma once
 #include "AchievementView.h"
+#include "SearchCore.h"
 #include <algorithm>
 #include <utility>
 namespace AlterEgo::AchievementView {
+// Cached callers rebuild this projection only when query, catalog or filters change.
+// All eligible candidates compete before the visible limit is applied.
+struct AchievementSearchResults {
+    std::vector<uint32_t> ids;
+    bool truncated=false;
+};
+inline std::string SearchPhrase(const std::vector<std::string>& words){
+    std::string phrase;
+    for(const auto& word:words){if(!phrase.empty())phrase+=' ';phrase+=word;}
+    return phrase;
+}
+template<class Matches>
+AchievementSearchResults RankAchievementSearch(const AchFrame& frame,const std::vector<std::string>& words,
+                                               size_t limit,Matches&& matches){
+    AchievementSearchResults result;
+    if(words.empty()||!frame.catalog||!frame.groups)return result;
+    const auto phrase=SearchPhrase(words);
+    struct Candidate {unsigned rank;std::string name;uint32_t id;};
+    std::vector<Candidate> candidates;
+    for(const auto& [id,name]:frame.catalog->names){
+        if(!AchievementNames::SearchableName(name))continue;
+        const auto cat=frame.groups->idToCategory.find(id);
+        if(cat!=frame.groups->idToCategory.end()&&frame.groups->hiddenCats.count(cat->second))continue;
+        const auto normalized=SearchPhrase(Search::Words(name));
+        unsigned rank=4;
+        if(normalized==phrase)rank=0;
+        else if(normalized.rfind(phrase,0)==0)rank=1;
+        else if(normalized.find(phrase)!=std::string::npos)rank=2;
+        else if(Search::Matches(name,words,false))rank=3;
+        else if(!Search::Matches(name,words)){
+            const auto def=frame.catalog->defs.find(id);
+            if(def==frame.catalog->defs.end()||!def->second||
+                !Search::MatchesFields(words,{name,def->second->description,def->second->requirement}))continue;
+        }
+        if(matches(id))candidates.push_back({rank,normalized,id});
+    }
+    const auto less=[](const Candidate& a,const Candidate& b){
+        if(a.rank!=b.rank)return a.rank<b.rank;
+        if(a.name!=b.name)return a.name<b.name;
+        return a.id<b.id;
+    };
+    result.truncated=candidates.size()>limit;
+    const auto count=std::min(limit,candidates.size());
+    std::partial_sort(candidates.begin(),candidates.begin()+count,candidates.end(),less);
+    result.ids.reserve(count);
+    for(size_t i=0;i<count;++i)result.ids.push_back(candidates[i].id);
+    return result;
+}
 struct CategoryStats {
     int done=0,total=0;
     bool hasAny=false;

@@ -1633,7 +1633,8 @@ static bool NewBuildFormDirty(){
     return g_NewBuildDialogOpen&&(g_NewBuildModes.size()!=1||g_NewBuildModes.front()!=AlterEgo::GameMode::PvE);
 }
 void OpenNewBuildDialog(){
-    if(LibraryDraftOpen())return;
+    if(g_NewBuildDialogOpen){g_NewBuildDialogFocus.Request();return;}
+    if(LibraryDraftOpen()){RequestLibraryEditorSwitch([]{return true;},[]{OpenNewBuildDialog();});return;}
     g_NewBuildModes={AlterEgo::GameMode::PvE};g_NewBuildError.clear();
     g_NewBuildDialogOpen=true;g_NewBuildDialogFocus.Request();
 }
@@ -3333,6 +3334,18 @@ void PollBuildSource() {
 enum class SavedLoadoutAction { Copy, Compare, Edit, Rename, Duplicate, Delete };
 static void ExecuteSavedLoadoutAction(SavedLoadoutAction action,
                                       const AlterEgo::SavedBuild& build) {
+    const bool edit=action==SavedLoadoutAction::Edit;
+    const bool naming=action==SavedLoadoutAction::Rename||action==SavedLoadoutAction::Duplicate;
+    if(edit&&AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().draftId==build.id){NavigateToLibraryCollection(0);return;}
+    if(naming&&g_LibNameAction.open&&g_LibNameTarget.id==build.id&&g_LibNameAction.duplicate==(action==SavedLoadoutAction::Duplicate)){g_LibNameAction.pending=true;return;}
+    if((edit||naming)&&LibraryDraftOpen()){
+        const auto id=build.id;
+        RequestLibraryEditorSwitch([id]{return LibraryRecordExists(0,"",id);},[id,action]{
+            const auto& builds=AlterEgo::GW2API::GetSavedBuilds();
+            const int i=AlterEgo::RecordSelection::ById(builds,id);
+            if(i>=0)ExecuteSavedLoadoutAction(action,builds[i]);
+        });return;
+    }
     switch (action) {
     case SavedLoadoutAction::Copy:
         CopyPortableLoadout(build.id);
@@ -3341,7 +3354,7 @@ static void ExecuteSavedLoadoutAction(SavedLoadoutAction action,
         RequestUserNavigation(NavigationIntent::Compare(build.id));
         break;
     case SavedLoadoutAction::Edit:
-        if(OtherLibraryEditorOpen()){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");break;}
+        NavigateToLibraryCollection(0);
         Browse().selectedId=build.id;
         AlterEgo::LibraryRuntime::Draft().buildId = build.id;
         EnterBuildEditMode(build);
@@ -3914,7 +3927,7 @@ void RenderLibraryImportDialog() {
 static void LoadoutCreationMenu(){
     using namespace AlterEgo::UI;
     const bool ready=!LibraryDraftOpen();
-    if(MenuAction("New",MenuIcon::New,ready,"Finish the current Library editor first.")){
+    if(MenuAction("New",MenuIcon::New)){
         OpenNewBuildDialog();
     }
     if(MenuAction("Paste",MenuIcon::Paste,ready,"Finish the current Library editor first."))PastePortableLoadout();
@@ -4223,7 +4236,7 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
                 browse.selectedId=b.id;selectedMatches=true;
                 browse.detailsFetched = false;
             }
-            if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginPopupContextItem("##build_actions")) {
+            if (!early && ImGui::BeginPopupContextItem("##build_actions")) {
                 using namespace AlterEgo::UI;
                 LoadoutCreationMenu();ImGui::Separator();
                 if(MenuAction("Edit",MenuIcon::Edit))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,b);
@@ -4615,7 +4628,8 @@ static void RenderShareRelayPopups() {
 }
 
 bool EditorNavigationSaving(){
-    return AlterEgo::LibraryRuntime::Draft().savePending||AlterEgo::LibraryRuntime::Draft().reviewPending||ComposableEditorSaving();
+    return AlterEgo::LibraryRuntime::Draft().savePending||AlterEgo::LibraryRuntime::Draft().reviewPending||ComposableEditorSaving()||
+        (g_LibShowImport&&(g_LibPaletteSubmission.has_value()||g_LibSourceSubmission.has_value()));
 }
 
 bool NavigationDraftDirty(){
@@ -4628,6 +4642,7 @@ bool NavigationDraftDirty(){
 }
 bool DiscardNavigationDrafts(){
     // Commit/removal is deferred until the page has finished rendering.
+    if(EditorNavigationSaving())return false;
     if(AlterEgo::LibraryRuntime::Draft().mode){
         if(AlterEgo::LibraryRuntime::Draft().isNewBuild&&!DiscardProvisionalLoadout(AlterEgo::LibraryRuntime::Draft().draftId,AlterEgo::LibraryRuntime::Draft().draftRevision))return false;
         CloseLoadoutDraft();
@@ -4680,7 +4695,7 @@ void OpenLibraryRecord(int collection,const std::string& kind,const std::string&
 }
 void OpenLibraryImport(){
     if(g_LibShowImport){g_LibImportFocus.Request();return;}
-    if(LibraryDraftOpen())return;
+    if(LibraryDraftOpen()){RequestLibraryEditorSwitch([]{return true;},[]{OpenLibraryImport();});return;}
     ++g_LibImportGeneration;
     g_LibShowImport=true;g_LibImportFocus.Request();
     g_LibImportBuf[0]=0;g_LibImportName[0]=0;
