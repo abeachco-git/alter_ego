@@ -27,6 +27,34 @@ struct Target {
 };
 enum class Method { DefaultSkin, Unlock, Recipe, AchievementReward, Vendor,
     Container, RelatedItem, CollectionMembership, Market };
+// Presentation-only grouping; keep the original first-occurrence ordering
+// and every individual source index. Small lists never acquire extra groups.
+template<class Key> struct PresentationGroup {Key key;std::vector<size_t> indices;};
+template<class Key> std::vector<PresentationGroup<Key>> GroupPresentationSources(const std::vector<Key>& keys){
+    std::vector<PresentationGroup<Key>> groups;
+    std::map<Key,size_t> byMethod;
+    for(size_t i=0;i<keys.size();++i){
+        if(keys.size()<=3){groups.push_back({keys[i],{i}});continue;}
+        const auto entry=byMethod.emplace(keys[i],groups.size());
+        if(entry.second)groups.push_back({keys[i],{}});
+        groups[entry.first->second].indices.push_back(i);
+    }
+    return groups;
+}
+inline const char* MethodHeading(Method method){
+    switch(method){
+    case Method::DefaultSkin:return "Associated items";
+    case Method::Unlock:return "Unlock items";
+    case Method::Recipe:return "Recipes";
+    case Method::AchievementReward:return "Achievement rewards";
+    case Method::Vendor:return "Vendors";
+    case Method::Container:return "Containers";
+    case Method::RelatedItem:return "Related items";
+    case Method::CollectionMembership:return "Collections";
+    case Method::Market:return "Trading Post";
+    }
+    return "Sources";
+}
 enum class Availability { Unknown, Current, Historical };
 enum class Selection { Unknown, Choice, Random, Guaranteed };
 struct Component {
@@ -159,6 +187,14 @@ inline ResourceAvailability ClassifyResourceAvailability(const StockProgress& p,
     if(p.shortage)return ResourceAvailability::Shortage;
     if(required&&*p.available>=*required)return ResourceAvailability::Sufficient;
     return p.coverageComplete?ResourceAvailability::Known:ResourceAvailability::Partial;
+}
+// Exact required-item assistance, not equipment equivalence or a buying recommendation.
+enum class RequiredStockGroup { Available, Partial, NotFound, Unknown };
+inline RequiredStockGroup ClassifyRequiredStock(const StockProgress& p,int64_t required){
+    if(!p.available||required<=0)return RequiredStockGroup::Unknown;
+    if(*p.available>=required)return RequiredStockGroup::Available;
+    if(!p.shortage||!p.coverageComplete)return RequiredStockGroup::Unknown;
+    return *p.available>0?RequiredStockGroup::Partial:RequiredStockGroup::NotFound;
 }
 inline std::string ResourceBalanceText(const StockProgress& p,std::optional<int64_t> required){
     const auto state=ClassifyResourceAvailability(p,required);

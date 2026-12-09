@@ -654,7 +654,7 @@ bool EntityActions(const Target& t,const std::string& label,const char* explore=
     return toggle;
 }
 StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,const std::string& account,
-                         const I::ReadModel& view){
+                         const I::ReadModel& view,const std::string& character={}){
     if(account.empty())return {};
     if(view.blockedCredentials.count(account))return {};
     const auto a=std::find_if(view.accounts.begin(),view.accounts.end(),[&](const auto& row){return row.id==account;});
@@ -662,7 +662,7 @@ StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,c
     if(t.identity.type==EntityType::Item){
         // Reuse the existing qualified loose-stock helper. Zero or a
         // partial fresh sum does not establish a confirmed shortage.
-        const auto count=I::LooseCount(view,t.identity.id,account);
+        const auto count=I::LooseCount(view,t.identity.id,account,character);
         // Shortage requires complete fresh personal loose-storage coverage.
         const auto fresh=[&](const std::string& scope,const std::string& character={}){
             return I::ScopePermitted(*a,scope)&&I::IsStoredScopeUsable(view,account,scope,character);
@@ -678,7 +678,7 @@ StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,c
             if(slot.account==account&&
                (slot.scope=="Bank"||slot.scope=="Shared inventory"||slot.scope=="Materials"||slot.scope=="Bags")&&
                !NativeInventory::EquippedBagObservation(slot)&&!NativeInventory::InstalledObservation(slot)&&
-               (!I::IsFresh(view,row)||!NativeInventory::UsableLoose(slot,account,{},flags!=view.inventory.flags.end()?flags->second:NativeInventory::ItemFlags{},true)))
+               (!I::IsFresh(view,row)||!NativeInventory::UsableLoose(slot,account,character,flags!=view.inventory.flags.end()?flags->second:NativeInventory::ItemFlags{},true)))
                 complete=false;
         }
         return CompareStock(count,required,complete);
@@ -769,7 +769,7 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
         if(node.truncated)ImGui::TextDisabled("Exploration limit reached");
         return;
     }
-    for(const auto& route:node.alternatives){
+    const auto renderRoute=[&](const RouteNode& route){
         const auto& m=route.evidence;
         const auto id=PathId(route.path);ImGui::PushID(id.c_str());
         auto label=m.label;
@@ -871,8 +871,33 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
         }
         ImGui::PopID();
     }
+    ;
+    std::vector<Method> keys;
+    keys.reserve(node.alternatives.size());
+    for(const auto& route:node.alternatives)keys.push_back(route.evidence.method);
+    const auto groups=GroupPresentationSources(keys);
+    const auto nodeId=PathId(node.path);
+    ImGui::PushID(nodeId.c_str());
+    for(const auto& group:groups){
+        if(group.indices.size()==1){
+            renderRoute(node.alternatives[group.indices.front()]);
+            continue;
+        }
+        ImGui::PushID(static_cast<int>(group.key));
+        const auto title=std::string(MethodHeading(group.key))+" ("+std::to_string(group.indices.size())+")###method_group";
+        if(ImGui::TreeNode(title.c_str())){
+            for(auto index:group.indices)renderRoute(node.alternatives[index]);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    ImGui::PopID();
     if(node.truncated)ImGui::TextDisabled("Additional methods not shown (limit)");
 }
+}
+StockProgress InspectRequiredItemStock(uint32_t id,int64_t required,const std::string& account,
+    const std::string& character,const I::ReadModel& view){
+    return ResourceProgress({ScopeIdentity::Numeric(EntityType::Item,id),EntityType::Item,{}},required,account,view,character);
 }
 void BeginFrame(Startup::Readiness wiki){State().wiki=wiki;State().BeginFrame();Shop().seen=false;}
 void EndFrame(){

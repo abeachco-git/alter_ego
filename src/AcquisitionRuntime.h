@@ -46,6 +46,10 @@ public:
     PurchaseOffer Evaluate(const MethodEvidence&,uint32_t,PurchaseSource,bool fresh);
     ResourceCoverage Coverage()const{ResourceCoverage out;for(const auto& entry:resources_)out.Add(entry.second);return out;}
 };
+// Reuse the same complete-coverage and usable-loose-stock qualifier for
+// Compare's exact item assistance; target character permits character-bound stock.
+StockProgress InspectRequiredItemStock(uint32_t id,int64_t required,const std::string& account,
+    const std::string& character,const NativeAccounts::InventorySource::ReadModel& view);
 void RenderPurchaseDetails(const PurchaseOffer&);
 Inspection Inspect(Surface surface,bool details=false);
 }

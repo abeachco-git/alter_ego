@@ -10,6 +10,9 @@
 #include "CompletionTheme.h"
 #include "FastLoadUIState.h"
 #include "NativeAccounts.h"
+#include "InventorySource.h"
+#include "AcquisitionRuntime.h"
+#include "CatalogPresentation.h"
 #include "imgui_internal.h"
 #include <chrono>
 
@@ -285,16 +288,50 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
             const auto owner=verifiedOwner==character->account_name?verifiedOwner:std::string{};
             std::map<uint32_t,int> totals;
             for(const auto& [id,count]:missing)totals[id]+=count;
+            namespace A=AlterEgo::Acquisition;
+            using Group=A::RequiredStockGroup;
+            const auto inventory=AlterEgo::NativeAccounts::InventorySource::Read();
+            struct RequiredItem {uint32_t id;int count;A::StockProgress stock;};
+            std::map<Group,std::vector<RequiredItem>> groups;
             for(const auto& [id,count]:totals){
-                ImGui::PushID(static_cast<int>(id));
-                const auto item = AlterEgo::GW2API::GetItemInfo(id);
-                std::string label=(item&&!item->name.empty()?item->name:"Item #"+std::to_string(id))+" x"+std::to_string(count)+"###acquisition";
-                const bool expanded=ImGui::TreeNode(label.c_str());
-                AlterEgo::UI::EntityContext("##acquisition_item_actions",[&]{CopyEntityMenu(item?item->name:std::string{},AlterEgo::LINK_ITEM,id);});
-                if(expanded){
-                    if(!owner.empty())AlterEgo::NativeAccounts::RenderItemAvailability(id,owner,character->name);
-                    else ImGui::TextDisabled("Personal stock ownership unverified");
-                    if(AlterEgo::UI::Button("Find in Inventory",ImVec2(0,0),AlterEgo::UI::ButtonRole::Compact))view.openInventory(id);
+                auto stock=owner.empty()?A::StockProgress{}:A::InspectRequiredItemStock(id,count,owner,character->name,*inventory);
+                groups[A::ClassifyRequiredStock(stock,count)].push_back({id,count,std::move(stock)});
+            }
+            for(const auto& [group,items]:groups){
+                ImGui::PushID(static_cast<int>(group));
+                const char* name=group==Group::Available?"Available":group==Group::Partial?"Partially available":
+                    group==Group::NotFound?"Not found in verified loose stock":"Unknown or unverified";
+                const auto heading=std::string(name)+" ("+std::to_string(items.size())+")###required_group";
+                if(ImGui::TreeNode(heading.c_str())){
+                    for(const auto& required:items){
+                        const auto id=required.id;const auto count=required.count;
+                        ImGui::PushID(static_cast<int>(id));
+                        const auto item=AlterEgo::GW2API::GetItemInfo(id);
+                        if(item&&!item->icon_url.empty()){
+                            const auto* tex=AlterEgo::IconManager::GetOrRequestIcon(id,item->icon_url,true);
+                            if(tex&&tex->Resource){
+                                const float size=ImGui::GetTextLineHeight();
+                                ImGui::Image(tex->Resource,ImVec2(size,size));ImGui::SameLine();
+                            }
+                        }
+                        const auto name=item&&!item->name.empty()?item->name:std::string("Item metadata pending");
+                        const auto label=name+" - required x"+std::to_string(count)+"###acquisition";
+                        const bool expanded=ImGui::TreeNode(label.c_str());
+                        AlterEgo::UI::EntityContext("##acquisition_item_actions",[&]{
+                            CopyEntityMenu(item?item->name:std::string{},AlterEgo::LINK_ITEM,id);
+                            if(AlterEgo::UI::MenuAction("Find in Inventory",AlterEgo::UI::MenuIcon::Search))view.openInventory(id);
+                        });
+                        if(expanded){
+                            const auto balance=A::ResourceBalanceText(required.stock,count);
+                            if(balance.empty())ImGui::TextColored(AlterEgo::UI::WarningText,"Usable loose-stock quantity unverified");
+                            else ImGui::TextWrapped("%s",balance.c_str());
+                            if(!owner.empty())AlterEgo::NativeAccounts::RenderItemAvailability(id,owner,character->name);
+                            else ImGui::TextDisabled("Personal stock ownership unverified");
+                            if(AlterEgo::UI::Button("Find in Inventory",ImVec2(0,0),AlterEgo::UI::ButtonRole::Compact))view.openInventory(id);
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
                     ImGui::TreePop();
                 }
                 ImGui::PopID();

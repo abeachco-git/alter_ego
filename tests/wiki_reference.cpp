@@ -812,6 +812,22 @@ void AcquisitionGraphFixtures(){
     assert(A::ResourceBalanceText(A::CompareStock(850,600,false),600)=="(Have at least 850)");
     assert(A::VisibleAcquisition(A::Availability::Unknown)&&A::VisibleAcquisition(A::Availability::Current));
     assert(!A::VisibleAcquisition(A::Availability::Historical));
+    {
+        using Method=A::Method;
+        const auto small=A::GroupPresentationSources(std::vector<Method>{Method::Vendor,Method::Vendor,Method::Market});
+        assert(small.size()==3&&small[0].indices==std::vector<size_t>{0}&&small[1].indices==std::vector<size_t>{1});
+        const auto large=A::GroupPresentationSources(std::vector<Method>{Method::Vendor,Method::Market,Method::Vendor,Method::Container});
+        assert(large.size()==3&&(large[0].indices==std::vector<size_t>{0,2})&&large[1].indices==std::vector<size_t>{1});
+        const auto one=A::GroupPresentationSources(std::vector<Method>(4,Method::Vendor));
+        assert(one.size()==1&&one[0].indices.size()==4);
+        assert(A::GroupPresentationSources(std::vector<Method>{}).empty());
+        using Group=A::RequiredStockGroup;
+        assert(A::ClassifyRequiredStock(A::CompareStock(5,5,false),5)==Group::Available);
+        assert(A::ClassifyRequiredStock(A::CompareStock(2,5,true),5)==Group::Partial);
+        assert(A::ClassifyRequiredStock(A::CompareStock(0,5,true),5)==Group::NotFound);
+        assert(A::ClassifyRequiredStock(A::CompareStock(0,5,false),5)==Group::Unknown);
+        assert(A::ClassifyRequiredStock(A::CompareStock(2,5,false),5)==Group::Unknown);
+    }
     auto historic=route("obsolete",{});historic.availability=A::Availability::Historical;
     auto unknownRoute=route("unknown",{});unknownRoute.availability=A::Availability::Unknown;
     auto currentRoute=route("current",{});currentRoute.availability=A::Availability::Current;
