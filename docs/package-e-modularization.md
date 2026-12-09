@@ -82,7 +82,7 @@ Source counts after first extraction (not performance claims):
 - [ ] Exact-commit Windows runtime/regression/sanitizer/SQLite/identity/distribution and companion seed/dependency workflows, independent DLL retrieval, checksum/identity/notices, working download link; live owner acceptance separate.
 - [ ] Final docs/ownership map, status, report and independent lead audit before closure.
 
-Next: qualify the first candidate and continue E1 with the remaining larger roster, preference, navigation, frame and runtime boundaries. Maintain this checklist through each recoverable checkpoint. No publication or main changes.
+Source dispositions and outstanding work are reconciled below in the checkpoint 46 review. The original checkboxes remain open pending integrated qualification and independent lead acceptance; source-addressed does not imply delivery. No publication or main changes.
 
 ## Second source checkpoint — Statistics and character activity ownership
 
@@ -332,3 +332,78 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 
 - Extract the unchanged character/account/equipment/build value declarations to `CharacterBuildTypes.h`. The API facade still includes the same types and existing compatibility dependencies; new value consumers need not include the facade or Nexus integration. Migrate the type-only LibraryDraft, CharacterDetailView and ComparisonRuntime interfaces, with explicit API service includes in their implementations. No type layout, defaults, names, signatures, metadata or persistence changes.
 - Audit actual dllmain declarations/usages after the preceding recognition, roster, comparison and editor extractions. Remove thirteen obsolete direct implementation headers and replace the indirect NativeLibraryEditing dependency with the actual NativeLibraryStore owner. `dllmain.cpp` direct includes 142 → 129; no body changes. Full dependency profile pending. Exact-commit qualification required.
+
+## Checkpoint 46 source reconciliation (2026-12-09)
+
+Pinned review source: `94bf3dd1c0bd72ef73cb1affd951982ae29dfefa`. All line counts include the final newline-split entry, consistent with the starting inventory; direct includes count explicit preprocessor include lines, not transitive dependencies. Concurrent Statistics, roster and skill-presentation changes are included in this branch measurement and are not attributed to E. The owner explicitly approved prioritizing demonstrable architectural benefit over arbitrary splitting.
+
+### Original scope dispositions
+
+"Addressed" means a source responsibility boundary has been implemented, with final integrated verification still required. "Review" means a specific outstanding source question remains. Preserve the original checklist until the delivery and independent lead gates are satisfied.
+
+| Original scope | Source disposition and evidence |
+| --- | --- |
+| E1.1 Characters roster | Addressed sorting/order, drag/search, metadata, recognition/Compare lookup and revision memo, explicit refresh picker in checkpoints 2, 7, 18, 44–45. Review remaining character header geometry and pending-list composition in the application; selection, typed intents, preference mutation and page routing deliberately remain coordinated there. |
+| E1.2 Feature runtime | Addressed Statistics runtime, activity persistence, tracker preferences and feature status rows (2, 25, 39, 44); retain shared roster notice and active shortcut/application demand sequencing. |
+| E1.3 Chat/Pie | Addressed in 8; preserve callback gate and drain/activation order. |
+| E1.4 Preferences/session | Addressed per-feature codecs and tracker/order/activity persistence (7, 24, 25); review remaining settings codec versus application-owned qualification and restoration; no new global aggregate. |
+| E1.5 Navigation | Addressed typed deferred intent/admission and dirty confirmation (19); application owns exact destination routing and history. |
+| E1.6 Startup | Addressed public/optional preparation (21) and shortcut owner (16); retain joined lifecycle, private restore and shell publication sequencing with entry point. |
+| E1.7 Frame/main window | Addressed nonvisual maintenance and demand retirement (26); review character detail/empty roster composition and any additional naturally independent main-window code. Do not move the whole render body into a different file or pass a broad mutable app-state bundle. |
+| E1.8 Shortcut/includes | Addressed shortcut textures/state and generator contract (16), direct dependency cleanup (32, 42, 46); independent linked artwork confirmation and remaining transitive include audit pending. |
+| E2.1 Interchange | Addressed shared AE2/native link/import interpretation and commit (1, 35); retain form/draft state and existing disabled relay share UI, not a new or re-enabled path. |
+| E2.2 Source worker | Addressed provider download, generation-qualified handoff, projection and payload/parser separation (10, 41–42). |
+| E2.3 Loadout gear | Addressed child gear, infusion alternatives, exact fields and shared presentation (17, 27, 36). |
+| E2.4 Composable editor | Addressed read projection, command dispatch, component gear/infusion child editor (22–23, 27); review whether remaining component/collection rendering can be split without broad shared editor state or duplicated atomic lifecycle. |
+| E2.5 Shared editor presentation | Addressed weapon, gear and companion modules (3, 36–37); retain specialization and shared skill strip owner. |
+| E3 Completion | Addressed public epoch/acquisition, Vault and Clears rendering, qualified layout preferences and shared geometry (5, 20, 28); deliberately retain private account ownership, existing lock and rollover/scheduling coordination together rather than splitting synchronized state. |
+| E4.1 Acquisition | Addressed graph/purchase rendering (4); runtime retains target qualification, stock/snapshot ownership, admission, cancellation and publication. |
+| E4.2 Accounts | Addressed account Settings form (14); credential/worker/private observation ownership remains in NativeAccounts. |
+| E4.3 Inventory | Addressed selected physical locations (13) and private source interpretation (43); retain existing shared list/projection/facet state until an independent boundary is demonstrated. |
+| E4.4 Shopping | Addressed Shopping and common Browser projection/presentation (15). |
+| E5.1 Compiled headers | Addressed backup, relational codec, private observations, activity, dashboard, refresh diagnostics, Inventory parsing and concrete UI helpers (6, 29–31, 33–34, 38, 40, 43). Remaining SkillEditCore has 26 generic template declarations and existing compiled JSON operations; SourceRefreshCore has eight template declarations including callback-qualified FromPage/Apply; retain these rather than introduce type erasure or change dispatch. Evaluate remaining concrete ComposableLoadouts helpers by actual fan-out. |
+| E5.2 Dependency exposure | Addressed explicit provider payload and character/build value interfaces and direct includes (32, 34, 42, 46). Remaining UIControls internal ImGui transitive users and GW2API Nexus transitive users require measured consumer review before removing compatibility includes. |
+| E5.3 Composable domain | Addressed naming, interchange and skill compatibility (9, 11–12). Canonical graph mutation/validation/transactions stay together. |
+| E5.4 Other candidates | Reviewed GW2API transport/library, AchievementRuntime, NativeAccounts and AcquisitionRuntime against their remaining ownership roles. Keep cohesive runtime acquisition, credentials, cache and transaction modules unless specific independent responsibilities justify further separation. |
+
+### Updated primary source inventory
+
+| Implementation | Baseline lines | Review lines | Baseline direct includes | Review direct includes |
+| --- | ---: | ---: | ---: | ---: |
+| dllmain.cpp | 6735 | 3413 | 135 | 129 |
+| LibraryView.cpp | 4792 | 3032 | 114 | 81 |
+| ComposableView.cpp | 3899 | 2688 | 113 | 73 |
+| Clears.cpp | 3547 | 1696 | 56 | 44 |
+| LibraryEditorPresentation.cpp | 2717 | 1037 | 112 | 67 |
+| ComposableLoadouts.cpp | 2260 | 684 | 2 | 2 |
+| NativeAccounts.cpp | 2073 | 2023 | 44 | 44 |
+| GW2API.cpp | 1657 | 1657 | 48 | 48 |
+| GW2APILibrary.cpp | 1427 | 1427 | 22 | 22 |
+| InventoryView.cpp | 1288 | 1040 | 30 | 31 |
+| AchievementRuntime.cpp | 1231 | 1231 | 16 | 16 |
+| AcquisitionRuntime.cpp | 1181 | 926 | 23 | 24 |
+
+| Header | Baseline lines | Review lines |
+| --- | ---: | ---: |
+| UIControls.h | 692 | 627 |
+| DashboardGridImGui.h | 660 | 335 |
+| LibraryBackup.h | 605 | 59 |
+| GW2API.h | 596 | 379 |
+| SkillEditCore.h | 552 | 552 |
+| CharacterActivity.h | 532 | 158 |
+| NativeLibraryCodec.h | 504 | 31 |
+| RefreshStatusCore.h | 499 | 327 |
+| ComposableLoadouts.h | 496 | 496 |
+| PrivateObservations.h | 489 | 113 |
+| SourceRefreshCore.h | 486 | 494 |
+| NativeInventoryCore.h | 449 | 257 |
+| DashboardGridCore.h | 390 | 134 |
+
+SourceRefreshCore deliberately gained explicit includes while dropping HTML regex parsing. Line counts are source navigation/organization evidence only, not application runtime, clean-build or incremental performance evidence. Existing build profiler enabled at #1559; full graph/timing and binary measurements require successful applicable CI and independently retrieved artifacts. Initial baseline commit did not have a Windows push run; use qualified comparable build evidence and label any differing workload/cache conditions rather than claiming a controlled speedup.
+
+### Exact qualification and blocking dependency
+
+- #1554, #1555, #1556, #1557: all four exact-commit workflows passed; #1557 (`b770b90be947a46536eb6cab220234eec537df15`, run 48413190839) qualifies checkpoint 43.
+- Concurrent Statistics commit `7aa2186abe4333977c99b4a959d6d5b564d226b2` (#1558, run 48413397249) fails `presentation.statistics_mosaic_imgui` at tests/statistics_mosaic_imgui.cpp:426: `assert(result.validPreview&&page.editor.Geometry().PreviewLayout())`. 49/50 native tests pass. This exact failure also occurs in #1560 (run 48414053575), which follows checkpoint 45. It predates E44–46. No assertion weakening, Statistics rollback, unrelated behavior change or gate waiver is authorized. Preserve concurrent work and coordinate correction with its owner. Determine whether changed initial layout invalidated the synthetic drag target or a real drag regression exists; do not presume which.
+- #1559 is profiled; #1561 companion workflows passed, Windows pending at this review. Integrated runtime qualification, actual exact-commit DLL retrieval/identity/notices and independent lead audit remain outstanding. A passing prior checkpoint cannot qualify a later commit.
+- Next: reconcile Statistics regression resolution and profile; review the outstanding E1/E2 and E5.2 questions above against actual source and dependency evidence; qualify any further meaningful source changes through exact-commit CI. Keep Package E on roadmap. No live acceptance, release, seed publication, or main integration performed.
