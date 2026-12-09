@@ -22,6 +22,7 @@
 namespace AlterEgo::RuntimeFrame {
 namespace {
 Startup::PublicBatch publicBatch;
+}
 void TickAutomaticPublicCatalogs(Startup::Coordinator& startup){
     using namespace AlterEgo;
     using Batch=Startup::PublicBatch;
@@ -50,7 +51,6 @@ void TickAutomaticPublicCatalogs(Startup::Coordinator& startup){
             (launched?" (worker launched)":" (no worker admitted)");
         APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
     }
-}
 }
 void ResetPublicBatch(){publicBatch.Reset();}
 MainPageFrame::MainPageFrame(Navigation::VisiblePageVisit& v,Startup::Coordinator& s,

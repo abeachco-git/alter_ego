@@ -3765,7 +3765,7 @@ void AddonOptions() {
         g_FastLoadMode, g_ShowQAIcon, g_LoadoutAlertEnabled, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_EventReminderSound, g_CompactCharList,
         g_ShowCraftingIcons, g_ShowAge, g_ShowPlaytime, g_ShowLastLogin,
         g_BirthdayMode, g_FontConfig,
-        SaveSettings, TickAutomaticPublicCatalogs, CancelFastLoadUI,
+        SaveSettings, []{AlterEgo::RuntimeFrame::TickAutomaticPublicCatalogs(g_Startup);}, CancelFastLoadUI,
         [](bool visible){if(g_StartupOptionEdits&&g_StartupOptionShortcuts)g_StartupOptionShortcuts->main=visible;UpdateMainShortcut(visible,false);},
         [](bool visible){if(g_StartupOptionEdits&&g_StartupOptionShortcuts)g_StartupOptionShortcuts->inventory=visible;UpdateInventoryShortcut(visible);},
         AlterEgo::ChatBridge::PublishDetection,

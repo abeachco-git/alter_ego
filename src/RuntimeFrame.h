@@ -41,6 +41,8 @@ struct VaultDemandFrame {
     ~VaultDemandFrame();
 };
 void ResetPublicBatch();
+// Settings invokes the same paced public admission path as frame maintenance.
+void TickAutomaticPublicCatalogs(Startup::Coordinator& startup);
 // Exactly one nonvisual pass before any main-window visibility decision.
 // The observation callback may update the borrowed current-character string.
 void Maintain(Startup::Coordinator& startup,AccountScope::Normalizer& accountNormalizer,
