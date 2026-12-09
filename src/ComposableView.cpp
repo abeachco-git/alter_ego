@@ -3395,15 +3395,14 @@ void RenderComponentLibrary() {
             static uint64_t duplicateRevision=0;
             static std::string duplicateKind,duplicateId;
             static std::vector<std::string> duplicates;
-            static AlterEgo::Composable::Document duplicateGraph;
-            static bool duplicateGraphReady=false;
+            const auto& duplicateGraph=session.ComponentReferenceGraph;
+            const bool duplicateGraphReady=session.ComponentReferenceGraphValid;
+            static uint64_t duplicateProjection=0;
             static std::string pendingSource,pendingSurvivor,pendingKind;
             static uint64_t pendingRevision=0;
             const auto revision=AlterEgo::GW2API::GetBuildLibraryRevision();
-            if(duplicateRevision!=revision||duplicateKind!=kind||duplicateId!=id) {
+            if(duplicateRevision!=revision||duplicateProjection!=session.ComponentProjectionGeneration||duplicateKind!=kind||duplicateId!=id) {
                 duplicates.clear();
-                std::string graphError;
-                duplicateGraphReady=AlterEgo::Composable::FromJson(doc,duplicateGraph,graphError);
                 if(group!=doc["components"].end()&&group->is_array())
                     for(const auto& candidate:*group) {
                         const auto other=candidate.value("id",std::string());
@@ -3412,7 +3411,7 @@ void RenderComponentLibrary() {
                             (kind!="skills"||AlterEgo::Composable::StoredSkillsElite(item->at("data"))))
                             duplicates.push_back(other);
                     }
-                duplicateRevision=revision;duplicateKind=kind;duplicateId=id;
+                duplicateRevision=revision;duplicateProjection=session.ComponentProjectionGeneration;duplicateKind=kind;duplicateId=id;
             }
             ImGui::TextWrapped("Keep the selected component; explicitly replace references to an exact duplicate and remove that duplicate.");
             if(kind=="skills") ImGui::TextDisabled("Skills require matching, verified profession and specialization on both components.");
@@ -3461,13 +3460,18 @@ void RenderComponentLibrary() {
         ImGui::TextDisabled("Used by (select to open):");
         bool anyUsage=false;
         const auto& effectiveIds=ComponentUIEffectiveLoadoutIds(kind,id);
+        using UsersKey=std::tuple<uint64_t,std::string,std::string>;
+        static ComponentBrowse::Preparation<UsersKey,ComponentBrowse::ComponentUsers> usedBy;
+        usedBy.Update({session.ComponentProjectionGeneration,kind,id},[&]{
+            return ComponentBrowse::PrepareComponentUsers(doc,kind,id,effectiveIds);
+        });
+        const auto& users=usedBy.Get();
         if(!effectiveIds.empty()){
             ImGui::TextUnformatted("Loadouts");
-            for(const auto& loadout:doc.at("loadouts")){
+            for(const auto& [index,inherited]:users.loadouts){
+                const auto& loadout=doc.at("loadouts")[index];
                 const auto loadoutId=loadout.value("id",std::string());
-                if(std::find(effectiveIds.begin(),effectiveIds.end(),loadoutId)==effectiveIds.end())continue;
                 anyUsage=true;
-                const bool inherited=loadout.at("refs").value(kind,std::string())!=id;
                 const auto name=loadout.at("metadata").value("name",loadoutId);
                 ImGui::PushID("usage_loadout");ImGui::PushID(loadoutId.c_str());
                 if(SelectComponentOwnerLoadout("###usage",doc,loadout,name,inherited?"via set":""))
@@ -3476,8 +3480,8 @@ void RenderComponentLibrary() {
             }
         }
         bool setHeading=false;
-        if(doc.contains("equipment_sets"))for(const auto& set:doc.at("equipment_sets")){
-            if(set.at("refs").value(kind,std::string())!=id)continue;
+        for(auto index:users.sets){
+            const auto& set=doc.at("equipment_sets")[index];
             anyUsage=true;
             if(!setHeading){ImGui::TextUnformatted("Equipment Sets");setHeading=true;}
             const auto setId=set.value("id",std::string());

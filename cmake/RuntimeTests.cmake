@@ -73,3 +73,16 @@ target_include_directories(ae_test_imgui PUBLIC ../lib/imgui)
 target_sources(ae_presentation PRIVATE ../src/UIControls.cpp ../src/TooltipCore.cpp ../src/StatisticsView.cpp)
 target_compile_definitions(ae_presentation PRIVATE AE_STATISTICS_QUALIFICATION)
 target_link_libraries(ae_presentation PRIVATE ae_test_imgui)
+
+# Isolated allocation instrumentation: never link replacement operators into
+# the DLL, other suites or sanitizer. Native test runs in a fresh process.
+add_executable(ae_d2_memory d2_memory.cpp)
+target_include_directories(ae_d2_memory PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../lib")
+target_link_libraries(ae_d2_memory PRIVATE ae_runtime_data_core)
+if(MSVC)
+    target_compile_options(ae_d2_memory PRIVATE /W4 /WX /UNDEBUG)
+else()
+    target_compile_options(ae_d2_memory PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+endif()
+add_test(NAME persistence.d2_memory COMMAND ae_d2_memory)
+set_tests_properties(persistence.d2_memory PROPERTIES LABELS persistence TIMEOUT 120)

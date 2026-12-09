@@ -945,8 +945,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     };
     // Stable location grouping and binding summaries are prepared once.
     // Retained-data warnings are evaluated live from the same source.
-    const auto warningsFor=[&](const std::vector<size_t>& rows){
-        return SummarizeLocationWarnings(rows,[&](size_t idx){
+    const auto warningsFor=[&](const WarningInputs& rows){
+        return SummarizePreparedWarnings(rows,[&](size_t idx){
             const auto& row=v->inventory.rows[idx];const auto& slot=row.slot;
             return InventorySource::RetainedWarning(*v,slot.account,slot.scope,slot.character,row.captured);
         });
@@ -954,7 +954,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto stackLabel=[](size_t n){return UI::GroupDigits(std::to_string(n))+(n==1?" stack":" stacks");};
     const auto heading=[&](const char* id,const std::string& title,const std::string& amount,
                            const std::string& profession,bool small,bool bag,
-                           const LocationPresentationSummary& summary,const std::vector<size_t>& rows){
+                           const LocationPresentationSummary& summary,const WarningInputs& rows){
         const bool open=ImGui::TreeNodeEx(id,ImGuiTreeNodeFlags_SpanAvailWidth|
             (small?ImGuiTreeNodeFlags_DefaultOpen:0));
         if(ImGui::IsItemVisible()){
@@ -1016,7 +1016,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(summary.includesInstalled)title+=" (reported)";
         if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
         const bool open=heading("###character_locations",title,UI::GroupDigits(std::to_string(summary.quantity)),
-            professionFor(slot),rows.size()<=3,false,summary,rows);
+            professionFor(slot),rows.size()<=3,false,summary,characterGroup.warningInputs);
         UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
         if(open){
             if(summary.commonBinding)renderBinding(*summary.commonBinding);
@@ -1030,7 +1030,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 ImGui::PushID(static_cast<int>(bagGroup.bag));
                 const auto bagTitle="Bag "+std::to_string(bagGroup.bag)+" · "+stackLabel(bagSummary.stacks);
                 const bool bagOpen=heading("###bag_locations",bagTitle,UI::GroupDigits(std::to_string(bagSummary.quantity)),
-                    {},bagRows.size()<=3,true,bagSummary,bagRows);
+                    {},bagRows.size()<=3,true,bagSummary,bagGroup.warningInputs);
                 if(bagOpen){
                     if(!summary.commonBinding&&bagSummary.commonBinding)renderBinding(*bagSummary.commonBinding);
                     for(auto idx:bagRows)renderLocation(idx,true,summary.commonBinding.has_value()||bagSummary.commonBinding.has_value(),true);

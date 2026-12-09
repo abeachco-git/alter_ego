@@ -77,18 +77,18 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
             const auto& s=row.slot;
             if(!allowed(s.account)||!itemMatches(row))continue;
             if(!selectedCharacters.Matches(s.account,s.character))continue;
-            const bool fresh=itemFresh(row);
+            const bool fresh=(freshness!=0||transfer)&&itemFresh(row);
             if(!freshnessMatches(fresh))continue;
             if(transfer){auto f=projection.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
             addItem(row,false);
         }
         if(showResults&&guildEligible)for(const auto& id:accessibleGuilds){
             const auto g=projection.guilds.find(id);
-            if(g==projection.guilds.end()||!freshnessMatches(guildFresh(g->second)))continue;
+            if(g==projection.guilds.end()||(freshness!=0&&!freshnessMatches(guildFresh(g->second))))continue;
             for(const auto& row:g->second.rows)if(itemMatches(row))addItem(row,true);
         }
         if(showResults&&walletEligible&&!link.active)for(const auto& w:projection.wallet){
-            if(!allowed(w.account)||!WalletMatchesBalance(w.value,walletFresh(w),freshness,physical)||!Match(currencyName(w),w.id,tokens))continue;
+            if(!allowed(w.account)||!WalletMatchesBalance(w.value,freshness!=0&&walletFresh(w),freshness,physical)||!Match(currencyName(w),w.id,tokens))continue;
             const SearchIdentity key{true,w.id};
             auto it=index.find(key);
             if(it==index.end()){index.emplace(key,groups.size());InventorySearchGroup group;group.id=w.id;group.name=currencyName(w);group.currency=true;groups.push_back(std::move(group));it=index.find(key);}

@@ -1567,6 +1567,31 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(summary.quantity==3274);
     }
     {
+        // Compact identical retained-warning inputs, but never cache their
+        // time-dependent verdict or lose per-observation multiplicity.
+        Projection source;
+        for(int i=0;i<13;++i){
+            Row row;row.slot=bag[0];row.slot.position="2/"+std::to_string(i);
+            row.slot.count=250;row.captured=i==12?101:100;
+            source.rows.push_back(std::move(row));
+        }
+        std::vector<size_t> ordered(13);std::iota(ordered.begin(),ordered.end(),size_t{0});
+        auto detail=PrepareSelectedItem(source,ordered,10,{},false,[](const auto&){return true;});
+        assert(detail.locations.size()==1&&detail.locations[0].warningInputs.size()==2);
+        assert(detail.locations[0].bags.size()==1&&detail.locations[0].bags[0].warningInputs.size()==2);
+        const auto& inputs=detail.locations[0].warningInputs;
+        int calls=0;bool stale=false;
+        const auto warn=[&](size_t i)->const char*{
+            ++calls;return source.rows[i].captured==101?"Unverified data":stale?"Refresh due":"";
+        };
+        const auto first=SummarizePreparedWarnings(inputs,warn);
+        assert(calls==2&&first.size()==1&&first.at("Unverified data")==1);
+        stale=true;
+        const auto second=SummarizePreparedWarnings(inputs,warn);
+        assert(calls==4&&second.at("Refresh due")==12&&second.at("Unverified data")==1);
+        assert(second==SummarizeLocationWarnings(ordered,warn));
+    }
+    {
         // Production destination projection: exact account/scope/character,
         // independent guild namespace, and native wallet ordering.
         Projection source;

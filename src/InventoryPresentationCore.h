@@ -5,17 +5,46 @@
 #include "RefreshStatusCore.h"
 #include "InventorySource.h"
 #include "CharacterOrderCore.h"
+#include <string_view>
 
 namespace AlterEgo::NativeInventory {
 // Prepared indices only; all evidence and live freshness belong to the source.
+using WarningInputs=std::vector<std::pair<size_t,size_t>>;
+// Identical account/scope/character/captured inputs have the same live
+// retained-warning policy. Preserve their exact multiplicity, not a cached
+// warning string or a cached freshness verdict.
+template<class RowAt>
+WarningInputs PrepareWarningInputs(const std::vector<size_t>& rows,RowAt rowAt){
+    using Key=std::tuple<std::string_view,std::string_view,std::string_view,int64_t>;
+    std::map<Key,size_t> positions;
+    WarningInputs result;
+    for(auto i:rows){
+        const auto& row=rowAt(i);const auto& s=row.slot;
+        const auto [entry,inserted]=positions.emplace(Key{s.account,s.scope,s.character,row.captured},result.size());
+        if(inserted)result.emplace_back(i,1);
+        else ++result[entry->second].second;
+    }
+    return result;
+}
+template<class Warning>
+std::map<std::string,size_t> SummarizePreparedWarnings(const WarningInputs& inputs,Warning warning){
+    std::map<std::string,size_t> counts;
+    for(const auto& [row,count]:inputs){
+        const auto* reason=warning(row);
+        if(reason&&*reason)counts[reason]+=count;
+    }
+    return counts;
+}
 struct PreparedBagLocations {
     uint32_t bag=0;
     std::vector<size_t> rows;
     LocationPresentationSummary summary;
+    WarningInputs warningInputs;
 };
 struct PreparedCharacterLocations {
     std::vector<size_t> rows;
     LocationPresentationSummary summary;
+    WarningInputs warningInputs;
     std::vector<PreparedBagLocations> bags;
 };
 template<class SlotAt>
@@ -84,6 +113,11 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         if(!slot.character.empty())out.loadTargets[{slot.account,slot.character}]+=slot.count;
     }
     out.locations=PrepareLocationGroups(rows,[&](size_t i)->const Slot&{return source.rows[i].slot;});
+    const auto rowAt=[&](size_t i)->const Row&{return source.rows[i];};
+    for(auto& group:out.locations){
+        if(group.rows.size()>1)group.warningInputs=PrepareWarningInputs(group.rows,rowAt);
+        for(auto& bag:group.bags)if(bag.rows.size()>1)bag.warningInputs=PrepareWarningInputs(bag.rows,rowAt);
+    }
     if(guildEligible)for(const auto& id:guilds){
         const auto g=source.guilds.find(id);
         if(g==source.guilds.end())continue;

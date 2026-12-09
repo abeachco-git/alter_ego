@@ -85,6 +85,32 @@ public:
         generation_=generation;words_=words;ready_=true;return true;
     }
 };
+// Index-only selected Used-by preparation. Preserve the document's original
+// iteration order and direct/inherited distinction; no JSON ownership.
+struct ComponentUsers {
+    std::vector<std::pair<size_t,bool>> loadouts;
+    std::vector<size_t> sets;
+};
+template<class Doc>
+ComponentUsers PrepareComponentUsers(const Doc& doc,const std::string& kind,const std::string& id,
+    const std::vector<std::string>& effectiveIds){
+    ComponentUsers out;
+    const std::set<std::string> effective(effectiveIds.begin(),effectiveIds.end());
+    if(!effective.empty()) {
+        const auto& loadouts=doc.at("loadouts");
+        for(size_t i=0;i<loadouts.size();++i){
+            const auto& loadout=loadouts[i];
+            if(!effective.count(loadout.value("id",std::string())))continue;
+            out.loadouts.emplace_back(i,loadout.at("refs").value(kind,std::string())!=id);
+        }
+    }
+    if(doc.contains("equipment_sets")){
+        const auto& sets=doc.at("equipment_sets");
+        for(size_t i=0;i<sets.size();++i)
+            if(sets[i].at("refs").value(kind,std::string())==id)out.sets.push_back(i);
+    }
+    return out;
+}
 inline bool MatchesKind(const std::set<std::string>& kinds,const std::string& kind){
     return kinds.empty()||kinds.count(kind)!=0;
 }
