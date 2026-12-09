@@ -315,3 +315,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 42 — provider payload and parser dependency boundary (E5.2)
 
 - `BuildSourcePage.h` contains the exact original Gear, Spec, InfusionTotal and Page value declarations under their unchanged namespace. LibraryDraft, BuildSourceRuntime and SourceRefreshCore consume the payload rather than including HTML regex parsing. Provider worker and actual parser consumers retain the parsing interfaces; LibraryView explicitly includes its named-stat helper, and dllmain no longer directly includes either provider parser or source patch logic. No parser, completeness policy, result, field, format or lifetime change. Exact-commit qualification pending.
+
+## Checkpoint 43 — compiled Inventory source interpretation (E5.1)
+
+- Move 13 existing concrete private-inventory parsing and socket-observation functions into `NativeInventoryCore.cpp` in runtime Data Core. Exact positional null handling, physical counts, legendary socket evidence, source detail capture, currency/guild validation, exceptions and defaults are unchanged. Keep slot and projection types, accessibility, freshness, search and lightweight location helpers in the header; no storage or admission ownership change. Native runtime suites and Windows DLL use one implementation. Standalone sanitizer currently does not invoke these APIs, and seed targets remain independent. Qualification pending.
