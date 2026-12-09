@@ -53,6 +53,11 @@ void TickAutomaticPublicCatalogs(Startup::Coordinator& startup){
 }
 }
 void ResetPublicBatch(){publicBatch.Reset();}
+MainPageFrame::MainPageFrame(Navigation::VisiblePageVisit& v,Startup::Coordinator& s,
+    const bool& w,const bool& p,const std::string& c)
+    :visit(v),startup(s),windowVisible(w),popoutVisible(p),currentCharacter(c),
+     statisticsTouched(v.Page()==StatisticsPage),inventoryTouched(v.Page()==7),
+     completionTouched(v.Page()==3||v.Page()==6){}
 Startup::Domain MainPageFrame::Demand(int p) const{
     using namespace AlterEgo::Startup;
     if(p==2)return Domain::Skinventory;
@@ -91,7 +96,7 @@ VaultDemandFrame::~VaultDemandFrame(){
     wasVisible=visible;
 }
 void Maintain(Startup::Coordinator& startup,AccountScope::Normalizer& accountNormalizer,
-    std::string& selectedAccount,const std::string& currentCharacter,bool chatDetection,
+    std::string& selectedAccount,const std::string& currentCharacter,const bool& chatDetection,
     AchievementRuntime::Coordinator& achievements,bool achievementsAvailable,
     void (*observeCharacter)(),void (*pollAchievementPersistence)()){
     // Process icon download queue every frame
