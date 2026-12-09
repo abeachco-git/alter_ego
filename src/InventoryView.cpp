@@ -812,7 +812,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const auto width=std::max(1.f,ImGui::GetContentRegionAvail().x);
         const float amountWidth=ImGui::CalcTextSize(amount.c_str()).x;
         if(width>=amountWidth+ImGui::GetFontSize()*5.f){
-            ImGui::Selectable("##location",false,0,ImVec2(width,ImGui::GetTextLineHeight()));
+            ImGui::Selectable("###location",false,0,ImVec2(width,ImGui::GetTextLineHeight()));
             const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
             auto* draw=ImGui::GetWindowDrawList();
             UI::DrawEllipsizedText(draw,ImVec2(pos.x,a.y),ImVec2(pos.x+width-amountWidth-ImGui::GetStyle().ItemSpacing.x,b.y),

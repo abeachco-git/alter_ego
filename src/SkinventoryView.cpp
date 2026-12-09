@@ -4,6 +4,8 @@
 #include "imgui_internal.h"
 #include "AddonShared.h"
 #include "UIControls.h"
+#include "UIContentMeasurementImGui.h"
+#include <array>
 #include "SkinventoryView.h"
 #include "NavigationHistory.h"
 #include "ItemPresentation.h"
@@ -413,7 +415,7 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
 
     auto sectionHeader = [](const char* label) {
         ImGui::Spacing();
-        ImGui::TextColored(ImVec4(0.6f, 0.75f, 0.9f, 1.0f), "%s", label);
+        ImGui::TextColored(AlterEgo::UI::TooltipTitle, "%s", label);
         ImGui::Separator();
     };
 
@@ -421,12 +423,18 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
     if(!skin.type.empty())subtitle+="  /  "+skin.type;
     if(!skin.subtype.empty())subtitle+=" "+Skinventory::SkinCategorySubtype(skin.type,skin.subtype);
     if(!skin.weight_class.empty())subtitle+="  /  "+skin.weight_class;
-    AlterEgo::UI::CatalogBanner(skin.name,subtitle,skin.rarity,
-        Skinventory::OwnedSkins::HasData()?(Skinventory::OwnedSkins::IsOwned(state.selectedId)?"OWNED":"NOT OWNED"):"");
+    namespace UI=AlterEgo::UI;
+    namespace R=AlterEgo::RefreshStatus;
+    const auto ownership=Skinventory::OwnedSkins::InspectRefresh(static_cast<int64_t>(std::time(nullptr)),true);
+    const bool observed=Skinventory::OwnedSkins::HasData()&&Skinventory::OwnedSkins::IsOwned(state.selectedId);
+    const bool qualified=Skinventory::OwnedSkins::HasData()&&ownership.access==R::Access::Allowed&&ownership.fresh&&!ownership.failed;
+    const char* unlock=qualified?(observed?"Unlocked":"Locked"):(observed?"Previously unlocked / unverified":"Unlock status unverified");
+    UI::CatalogBanner(skin.name,subtitle,skin.rarity,unlock,
+        AlterEgo::ArtworkRequest::SkinKey(skin.id),skin.icon_url,
+        qualified?(observed?UI::SuccessText:UI::TooltipBody):UI::WarningText);
     namespace A=AlterEgo::Acquisition;
     const auto stock=A::SkinStock(skin.id,runtime.account(),A::SkinStockCandidates());
     ImGui::PushID((int)skin.id);RenderSkinContextMenu(runtime,skin,stock.item);ImGui::PopID();
-    ImGui::TextColored(ImVec4(0.45f, 0.45f, 0.45f, 1.0f), "ID: %u", skin.id);
 
     // Pricing (unowned only)
     bool isOwned = Skinventory::OwnedSkins::HasData() &&
@@ -606,7 +614,8 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             if(AlterEgo::UI::FilterInt("Max gold (0 = any)",maxGold)) {maxGold=std::max(0,maxGold);changed();}
         },
         [&] {source=maxGold=0;filters={};purchases={};changed();},
-        "Refresh Prices", &refreshClicked)) changed();
+        "Refresh Prices", &refreshClicked,0,AlterEgo::UI::MenuIcon::Regenerate,
+        !Skinventory::Commerce::IsFetching(),"Prices are already being refreshed.")) changed();
     if(refreshClicked && !Skinventory::Commerce::IsFetching()) {
         state.shopListDirty=true; s_needsFetch=true; s_forcePriceFetch=true;
         A::ManualRefresh(A::Surface::Shopping);
@@ -771,7 +780,9 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
         });
     };
     static A::ShoppingSummary summary;
+    static uint64_t measurementRevision=0;
     if(filterDirty) {
+        ++measurementRevision;
         filterDirty=false;
         state.shopList.clear();summary={};
         const auto tokens=Skinventory::Search::Words(query);
@@ -797,17 +808,51 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
     if(summary.estimateCount)ImGui::TextDisabled("Estimates are not verified vendor offers.");
     ImGui::Separator();
 
+    const auto costText=[](const auto& offer){
+        std::string value=offer.gold&&*offer.gold>0?"+ ":"";
+        for(const auto& c:offer.costs){
+            const auto& component=c.component;
+            if(offer.gold&&component.target&&component.target->identity.type==A::EntityType::Currency&&component.target->identity.id==1)continue;
+            if(!value.empty()&&value!="+ ")value+=" + ";
+            const auto amount=c.required?c.required:component.quantity;
+            value+=(amount?AlterEgo::UI::GroupDigits(std::to_string(*amount)):"?")+" "+component.label;
+            if(!c.required)value+=" (?)";
+        }
+        return value.empty()?std::string("Cost unknown"):value;
+    };
+    static AlterEgo::UI::MeasurementCache<std::array<float,4>> measurements;
+    const float font=ImGui::GetFontSize();
+    const auto& measured=measurements.Get(AlterEgo::UI::CurrentMeasurementKey(measurementRevision),[&]{
+        std::array<float,4> widths={ImGui::CalcTextSize("Name").x,ImGui::CalcTextSize("Type").x,
+            ImGui::CalcTextSize("Source").x,ImGui::CalcTextSize("Price").x};
+        for(const auto& entry:state.shopList){
+            widths[0]=std::max(widths[0],ImGui::CalcTextSize(entry.name.c_str()).x+4.f);
+            widths[1]=std::max(widths[1],ImGui::CalcTextSize(entry.subtype.c_str()).x);
+            const auto sourceText=std::string(A::ShoppingSourceLabel(entry.result.source))+
+                (entry.matching.size()>1?" +"+std::to_string(entry.matching.size()-1):"");
+            widths[2]=std::max(widths[2],ImGui::CalcTextSize(sourceText.c_str()).x);
+            const auto& offer=candidates[entry.candidateIndex].offers[entry.representative];
+            const float priceWidth=offer.goldOnly?CoinAmountWidth(entry.price):
+                (offer.gold&&*offer.gold>0?CoinAmountWidth(*offer.gold)+ImGui::GetStyle().ItemSpacing.x:0.f)+ImGui::CalcTextSize(costText(offer).c_str()).x;
+            widths[3]=std::max(widths[3],priceWidth);
+        }
+        return widths;
+    });
+    const float avail=ImGui::GetContentRegionAvail().x;
+    const float nameWidth=std::clamp(measured[0],font*8.f,std::max(font*8.f,avail*.45f));
+    const float priceWidth=std::min(measured[3],font*24.f);
+    const float innerWidth=nameWidth+measured[1]+measured[2]+priceWidth+8.f*ImGui::GetStyle().CellPadding.x+4.f*font;
     float reserveHeight = ImGui::GetFrameHeightWithSpacing() * 2.0f;
     ImVec2 tableSize(0.0f, -reserveHeight);
     if (ImGui::BeginTable("ShoppingList", 4,
         ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
-        ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Sortable,
-        tableSize)) {
+        ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Sortable | ImGuiTableFlags_ScrollX,
+        tableSize,innerWidth)) {
 
-        ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 0.0f, 0);
-        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 80, 1);
-        ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 55, 2);
-        ImGui::TableSetupColumn("Price", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort, 120, 4);
+        ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed, nameWidth+font, 0);
+        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, measured[1]+font, 1);
+        ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, measured[2]+font, 2);
+        ImGui::TableSetupColumn("Price", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort, priceWidth+font, 4);
         ImGui::TableHeadersRow();
 
         if (ImGuiTableSortSpecs* sortSpecs = ImGui::TableGetSortSpecs()) {
@@ -879,23 +924,18 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                 ImGui::TextUnformatted(sourceText.c_str());
                 if(ImGui::IsItemHovered())hoverOffers();
                 ImGui::TableNextColumn();
-                if(offer.goldOnly){RenderCoins(entry.price);if(ImGui::IsItemHovered())hoverOffers();}
+                const auto summary=offer.goldOnly?std::string{}:costText(offer);
+                const float costWidth=offer.goldOnly?CoinAmountWidth(entry.price):
+                    (offer.gold&&*offer.gold>0?CoinAmountWidth(*offer.gold)+ImGui::GetStyle().ItemSpacing.x:0.f)+ImGui::CalcTextSize(summary.c_str()).x;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,ImGui::GetContentRegionAvail().x-costWidth));
+                ImGui::BeginGroup();
+                if(offer.goldOnly)RenderCoins(entry.price);
                 else {
-                    // Fixed-height compact row; the full mixed cost and
-                    // all alternative routes remain visible on hover.
-                    std::string summary;
-                    if(offer.gold&&*offer.gold>0){RenderCoins(*offer.gold);ImGui::SameLine();summary="+ ";}
-                    for(const auto& c:offer.costs){
-                        const auto& component=c.component;
-                        if(offer.gold&&component.target&&component.target->identity.type==A::EntityType::Currency&&component.target->identity.id==1)continue;
-                        if(!summary.empty()&&summary!="+ ")summary+=" + ";
-                        const auto amount=c.required?c.required:component.quantity;
-                        summary+=(amount?std::to_string(*amount):"?")+" "+component.label;
-                        if(!c.required)summary+=" (?)";
-                    }
-                    ImGui::TextUnformatted(summary.empty()?"Cost unknown":summary.c_str());
-                    if(ImGui::IsItemHovered())hoverOffers();
+                    if(offer.gold&&*offer.gold>0){RenderCoins(*offer.gold);ImGui::SameLine();}
+                    ImGui::TextUnformatted(summary.c_str());
                 }
+                ImGui::EndGroup();
+                if(ImGui::IsItemHovered())hoverOffers();
                 ImGui::PopID();
             }
         }

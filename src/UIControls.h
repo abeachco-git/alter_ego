@@ -593,20 +593,21 @@ template<class Query, class CollectFilters, class DrawFilters, class ResetFilter
 inline bool SearchToolbar(const char* id, const char* hint, Query& query,
                           CollectFilters collectFilters,
                           DrawFilters drawFilters, ResetFilters resetFilters,
-                          const char* actionLabel = nullptr, bool* actionClicked = nullptr, int focusSearch = 0) {
+                          const char* actionLabel = nullptr, bool* actionClicked = nullptr, int focusSearch = 0,
+                          std::optional<MenuIcon> actionIcon={},bool actionEnabled=true,const char* disabledReason=nullptr) {
     ImGui::PushID(id);
     const int activeCount = ActiveFilterCount(collectFilters());
     const float avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
     const float gap = ImGui::GetStyle().ItemSpacing.x;
     // A toolbar containing a normal action (e.g. Refresh Prices) keeps
     // standard action height; align its search/filter controls to that height.
-    if (actionLabel) {
+    if (actionLabel && !actionIcon) {
         ImVec2 pad = ImGui::GetStyle().FramePadding;
         pad.y = std::max(pad.y, (ActionButtonHeight() - ImGui::GetFontSize()) * 0.5f);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, pad);
     }
     const float fw = FilterButtonWidth(activeCount);
-    const float aw = actionLabel ? CompactButtonWidth(actionLabel) : 0.0f;
+    const float aw = actionLabel ? (actionIcon?ImGui::GetFrameHeight():CompactButtonWidth(actionLabel)) : 0.0f;
     const float reserve = fw + gap + (actionLabel ? aw + gap : 0.0f);
     const bool sameRow = avail >= reserve + ImGui::GetFrameHeight() + gap + ImGui::GetFontSize() * 6.0f;
     bool changed = SearchField("search", hint, query, sameRow ? avail - reserve : avail, focusSearch);
@@ -614,9 +615,9 @@ inline bool SearchToolbar(const char* id, const char* hint, Query& query,
     if (FilterButton(activeCount)) ImGui::OpenPopup("##filters");
     if (actionLabel) {
         if (sameRow || avail >= fw + gap + aw) ImGui::SameLine();
-        const bool clicked = Button(actionLabel);
+        const bool clicked = actionIcon?IconButton("##toolbar_action",*actionIcon,actionLabel,actionEnabled,disabledReason):Button(actionLabel);
         if (actionClicked) *actionClicked = clicked;
-        ImGui::PopStyleVar();
+        if(!actionIcon)ImGui::PopStyleVar();
     } else if (actionClicked) *actionClicked = false;
     if (ImGui::IsPopupOpen("##filters")) {
         const auto& style=ImGui::GetStyle();
