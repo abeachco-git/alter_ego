@@ -29,6 +29,12 @@ int case_navigation_history(int,char**){
         assert(visits.Observe(1));visits.EndFrame();
         assert(visits.Observe(2));visits.EndFrame();
     }
+    using AlterEgo::Navigation::MoveUnavailableReason;
+    assert(!MoveUnavailableReason(false,false,true,-1));
+    assert(std::string(MoveUnavailableReason(false,false,false,-1))=="No previous navigation history.");
+    assert(std::string(MoveUnavailableReason(false,false,false,1))=="No subsequent navigation history.");
+    assert(std::string(MoveUnavailableReason(false,true,true,1))=="Finish or cancel the current edit/dialog first.");
+    assert(std::string(MoveUnavailableReason(true,true,false,-1))=="Navigation restoration is in progress.");
     AlterEgo::Navigation::History<NavTestState> h;
     assert(!h.CanMove(-1)&&!h.CanMove(1));
     h.Observe({"library","loadout-a",""},false);

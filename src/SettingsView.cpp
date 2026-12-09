@@ -469,20 +469,22 @@ void Render(const Context& view) {
     const auto seedState=PublicSeedRuntime::Status();
     const bool seedInstalling=Startup::Pending(view.wiki);
     const bool seedBlocked=seedInstalling||seedState.busy;
-    if(seedBlocked){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*0.5f);}
-    if(RenderActionButton("Download Seed")&&!seedBlocked)PublicSeedRuntime::Download(GW2API::GetDataDirectory());
-    if(ImGui::IsItemHovered())UI::Hint("Downloads the selected public reference seed and prepares it for next startup. Newer local information is preserved.");
+    const char* seedReason=seedInstalling?"Startup seed installation is in progress.":
+        seedState.busy?"Another seed operation is in progress.":nullptr;
+    const auto seedAction=[&](const char* label){
+        return UI::AvailableActionButton(label,UI::ButtonRole::Standard,!seedBlocked,seedReason);
+    };
+    if(seedAction("Download Seed"))PublicSeedRuntime::Download(GW2API::GetDataDirectory());
+    if(!seedBlocked&&ImGui::IsItemHovered())UI::Hint("Downloads the selected public reference seed and prepares it for next startup. Newer local information is preserved.");
     UI::SameLineIfActionFits("Import Local File");
-    if(RenderActionButton("Import Local File")&&!seedBlocked)PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory());
-    if(ImGui::IsItemHovered())UI::Hint("Select a compatible public seed ZIP or SQLite database. It will be merged during the next startup.");
-    if(RenderActionButton("Download Wiki Seed")&&!seedBlocked)PublicSeedRuntime::Download(GW2API::GetDataDirectory(),true);
-    if(ImGui::IsItemHovered())UI::Hint("Downloads the independent Wiki Reference seed for the next startup, regardless of ArenaNet profile.");
+    if(seedAction("Import Local File"))PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory());
+    if(!seedBlocked&&ImGui::IsItemHovered())UI::Hint("Select a compatible public seed ZIP or SQLite database. It will be merged during the next startup.");
+    if(seedAction("Download Wiki Seed"))PublicSeedRuntime::Download(GW2API::GetDataDirectory(),true);
+    if(!seedBlocked&&ImGui::IsItemHovered())UI::Hint("Downloads the independent Wiki Reference seed for the next startup, regardless of ArenaNet profile.");
     UI::SameLineIfActionFits("Import Wiki File");
-    if(RenderActionButton("Import Wiki File")&&!seedBlocked)PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory(),true);
-    if(ImGui::IsItemHovered())UI::Hint("Select a compatible Wiki Reference ZIP or SQLite database. It will be merged during the next startup.");
-    if(seedBlocked){ImGui::PopStyleVar();ImGui::PopItemFlag();
-        if(!seedInstalling&&seedState.busy&&RenderActionButton("Cancel seed operation"))PublicSeedRuntime::Cancel();
-    }
+    if(seedAction("Import Wiki File"))PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory(),true);
+    if(!seedBlocked&&ImGui::IsItemHovered())UI::Hint("Select a compatible Wiki Reference ZIP or SQLite database. It will be merged during the next startup.");
+    if(!seedInstalling&&seedState.busy&&RenderActionButton("Cancel seed operation"))PublicSeedRuntime::Cancel();
     if(seedInstalling)RenderSpinner("Initializing: Wiki reference storage");
     if(!seedState.message.empty())ImGui::TextWrapped("%s",seedState.message.c_str());
     if(!seedInstalling&&seedState.pending)ImGui::TextWrapped("Seed ready - restart the game to merge.");

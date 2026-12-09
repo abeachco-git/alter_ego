@@ -255,18 +255,11 @@ EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const float primaryWidth=stackWidth>0.f?stackWidth:ActionButtonWidth(primary);
     const float secondaryWidth=stackWidth>0.f?stackWidth:ActionButtonWidth(secondary);
     const bool fits=stackWidth<=0.f&&ImGui::GetContentRegionAvail().x>=ActionPairWidth(primary,secondary);
-    auto draw=[&](const char* label,float w,ButtonRole style,bool available,const char* why){
-        if(!available){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);}
-        const bool clicked=Button(label,ImVec2(w,0),style)&&available;
-        if(!available){
-            DisabledHint(why);
-            ImGui::PopStyleVar();ImGui::PopItemFlag();
-        }
-        return clicked;
-    };
-    const bool save=draw(primary,primaryWidth,role,enabled&&!pending,pending?"Operation in progress.":reason);
+    const bool save=AvailableActionButton(primary,role,enabled&&!pending,
+        pending?"Operation in progress.":reason,ImVec2(primaryWidth,0));
     if(fits)ImGui::SameLine();
-    const bool cancel=draw(secondary,secondaryWidth,ButtonRole::Standard,!pending,"Operation in progress.");
+    const bool cancel=AvailableActionButton(secondary,ButtonRole::Standard,!pending,
+        "Operation in progress.",ImVec2(secondaryWidth,0));
     if(showStatus&&pending)ActionMessage("Working...");
     if(showStatus&&error&&*error)ActionMessage(error,true);
     ImGui::PopID();
@@ -431,6 +424,13 @@ bool BeginActionMenu(const char* label,MenuIcon icon,bool enabled,const char* re
     DrawMenuIcon(draw,pos,icon,color,size);
     if(!enabled)DisabledHint(reason);
     return open;
+}
+
+void UnavailableTabButton(const char* label,const char* reason){
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha,0.4f);
+    ImGui::TabItemButton(label,ImGuiTabItemFlags_NoReorder);
+    ImGui::PopStyleVar();
+    DisabledHint(reason);
 }
 
 bool AvailableActionButton(const char* label,ButtonRole role,bool enabled,const char* reason,ImVec2 size){

@@ -141,21 +141,21 @@ static void RenderSkinContextMenu(const SkinventoryViewRuntime& runtime,const Sk
         MenuSection section("tradingpost",heading.c_str(),true);
         CopyNameMenuItem(name);
         CopyEntityChatLink(AlterEgo::LINK_ITEM,priced);
-        if(MenuAction("Find in Inventory",MenuIcon::Search))runtime.openInventory(priced);
+        FindInInventoryMenuAction(priced,runtime.openInventory);
     }
     if(separateStock){
         const auto item=ItemMenuEntity("Owned Item",stockItem);
         const auto heading=MenuObjectHeading("Owned Item",item.name);
         MenuSection section("owned",heading.c_str(),true);
         RenderMenuEntityCopy(item);
-        if(MenuAction("Find in Inventory",MenuIcon::Search))runtime.openInventory(stockItem);
+        FindInInventoryMenuAction(stockItem,runtime.openInventory);
     }
     if(separateOffer){
         const auto item=ItemMenuEntity("Acquisition Item",offerItem);
         const auto heading=MenuObjectHeading("Acquisition Item",item.name);
         MenuSection section("offer_item",heading.c_str(),true);
         RenderMenuEntityCopy(item);
-        if(MenuAction("Find in Inventory",MenuIcon::Search))runtime.openInventory(offerItem);
+        FindInInventoryMenuAction(offerItem,runtime.openInventory);
     }
     if(vendor){
         const auto heading=MenuObjectHeading("Vendor",offer->vendorPage);
@@ -459,7 +459,7 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
                 ImGui::TextWrapped("In personal stock: %s x%lld",name.c_str(),(long long)stock.count);
                 AlterEgo::UI::EntityContext("##acquisition_stock",[&]{
                     ReferenceEntityActions(name,AlterEgo::LINK_ITEM,stock.item);
-                    if(AlterEgo::UI::MenuAction("Find in Inventory",AlterEgo::UI::MenuIcon::Search))runtime.openInventory(stock.item);
+                    AlterEgo::UI::FindInInventoryMenuAction(stock.item,runtime.openInventory);
                 });
                 ImGui::Text("Additional purchase cost:");ImGui::SameLine();RenderCoins(0);
             }

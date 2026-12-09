@@ -105,6 +105,16 @@ inline LocationPresentationSummary SummarizeLocations(const std::vector<const Sl
     if(!uniform)out.commonBinding.reset();
     return out;
 }
+// Aggregate existing per-observation presentation reasons; no freshness policy.
+template<class Rows,class Warning>
+inline std::map<std::string,size_t> SummarizeLocationWarnings(const Rows& rows,Warning warning){
+    std::map<std::string,size_t> counts;
+    for(const auto& row:rows){
+        const auto* reason=warning(row);
+        if(reason&&*reason)++counts[reason];
+    }
+    return counts;
+}
 struct GroupLeaf {size_t item=0;int64_t count=0;};
 struct GroupNode {
     std::string key,label,account,character;

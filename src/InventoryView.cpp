@@ -931,10 +931,16 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         for(auto idx:rows)slots.push_back(&v->inventory.rows[idx].slot);
         return SummarizeLocations(slots);
     };
+    const auto warningsFor=[&](const std::vector<size_t>& rows){
+        return SummarizeLocationWarnings(rows,[&](size_t idx){
+            const auto& row=v->inventory.rows[idx];const auto& slot=row.slot;
+            return InventorySource::RetainedWarning(*v,slot.account,slot.scope,slot.character,row.captured);
+        });
+    };
     const auto stackLabel=[](size_t n){return UI::GroupDigits(std::to_string(n))+(n==1?" stack":" stacks");};
     const auto heading=[&](const char* id,const std::string& title,const std::string& amount,
                            const std::string& profession,bool small,bool bag,
-                           const LocationPresentationSummary& summary){
+                           const LocationPresentationSummary& summary,const std::vector<size_t>& rows){
         const bool open=ImGui::TreeNodeEx(id,ImGuiTreeNodeFlags_SpanAvailWidth|
             (small?ImGuiTreeNodeFlags_DefaultOpen:0));
         if(ImGui::IsItemVisible()){
@@ -942,20 +948,30 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             const auto start=ImVec2(a.x+ImGui::GetTreeNodeToLabelSpacing(),a.y);
             const float tail=ImGui::CalcTextSize(amount.c_str()).x;
             const float tailX=std::max(start.x,b.x-tail);
+            const float gap=ImGui::GetStyle().ItemInnerSpacing.x;
+            const auto warnings=warningsFor(rows);
+            const float markerWidth=ImGui::CalcTextSize("!").x;
+            const bool marker=!warnings.empty()&&tailX-start.x>=markerWidth+2.f*gap;
+            const float titleRight=std::max(start.x,tailX-gap-(marker?markerWidth+gap:0.f));
             auto* draw=ImGui::GetWindowDrawList();
+            const auto textColor=ImGui::GetColorU32(ImGuiCol_Text);
+            const auto warningColor=ImGui::GetColorU32(UI::WarningText);
             if(!profession.empty()){
-                DrawInventoryCharacterLabel(draw,start,ImVec2(std::max(start.x,tailX-ImGui::GetStyle().ItemInnerSpacing.x),b.y),profession,title);
-                UI::DrawBoundedRowLabel(draw,ImVec2(tailX,a.y),b,ImGui::GetColorU32(ImGuiCol_Text),"",amount);
+                DrawInventoryCharacterLabel(draw,start,ImVec2(titleRight,b.y),profession,title);
             }else{
                 auto left=start;
                 const float icon=ImGui::GetFontSize();
-                if(bag&&tailX-left.x>2*icon){
+                if(bag&&titleRight-left.x>2*icon){
                     UI::DrawMenuIcon(draw,ImVec2(left.x,a.y+(b.y-a.y-icon)*.5f),UI::MenuIcon::Open,
                         ImGui::GetColorU32(ImGuiCol_TextDisabled),icon);
-                    left.x+=icon+ImGui::GetStyle().ItemInnerSpacing.x;
+                    left.x+=icon+gap;
                 }
-                UI::DrawBoundedRowLabel(draw,left,b,ImGui::GetColorU32(ImGuiCol_Text),title,amount);
+                UI::DrawBoundedRowLabel(draw,left,ImVec2(titleRight,b.y),textColor,title);
             }
+            if(marker)UI::DrawBoundedRowLabel(draw,ImVec2(tailX-gap-markerWidth,a.y),
+                ImVec2(tailX-gap,b.y),warningColor,"!");
+            UI::DrawBoundedRowLabel(draw,ImVec2(tailX,a.y),b,
+                !warnings.empty()&&!marker?warningColor:textColor,"",amount);
             if(ImGui::IsItemHovered()){
                 auto detail=amount;
                 if(summary.commonBinding){
@@ -963,6 +979,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     if(!summary.commonBinding->boundTo.empty())detail+="\nBound to "+summary.commonBinding->boundTo;
                 }else detail+="\nExpand to inspect individual binding evidence.";
                 if(summary.includesInstalled)detail+="\nIncludes installed observations; ownership unverified.";
+                for(const auto& warning:warnings)
+                    detail+="\n"+UI::GroupDigits(std::to_string(warning.second))+
+                        (warning.second==1?" location: ":" locations: ")+warning.first;
                 if(!bag)detail+="\nRight-click for character actions.";
                 UI::DetailTooltip(title.c_str(),detail.c_str());
             }
@@ -985,7 +1004,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(summary.includesInstalled)title+=" (reported)";
         if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
         const bool open=heading("###character_locations",title,UI::GroupDigits(std::to_string(summary.quantity)),
-            professionFor(slot),rows.size()<=3,false,summary);
+            professionFor(slot),rows.size()<=3,false,summary,rows);
         UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
         if(open){
             if(summary.commonBinding)renderBinding(*summary.commonBinding);
@@ -1010,7 +1029,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 ImGui::PushID(static_cast<int>(bagGroup.key.first));
                 const auto bagTitle="Bag "+std::to_string(bagGroup.key.first)+" · "+stackLabel(bagSummary.stacks);
                 const bool bagOpen=heading("###bag_locations",bagTitle,UI::GroupDigits(std::to_string(bagSummary.quantity)),
-                    {},bagRows.size()<=3,true,bagSummary);
+                    {},bagRows.size()<=3,true,bagSummary,bagRows);
                 if(bagOpen){
                     if(!summary.commonBinding&&bagSummary.commonBinding)renderBinding(*bagSummary.commonBinding);
                     for(auto idx:bagRows)renderLocation(idx,true,summary.commonBinding.has_value()||bagSummary.commonBinding.has_value(),true);

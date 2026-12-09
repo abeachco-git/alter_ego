@@ -662,6 +662,31 @@ int case_selector_context(int, char**) {
     assert(std::abs(ImGui::GetItemRectMax().y-(y+available))<=3.f+ImGui::GetStyle().ItemSpacing.y);
     ImGui::End();ImGui::Render();
     }
+    // Shared availability must reject mouse input, including pending footers.
+    {
+        ImVec2 hit{},saveHit{};
+        int actions=0,saves=0;
+        const auto frame=[&](ImVec2 mouse,bool down,bool available,bool pending){
+            io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,300));
+            ImGui::Begin("C3 availability test");
+            if(AvailableActionButton("Available action",ButtonRole::Standard,available,"Not available."))++actions;
+            const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+            hit=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+            const auto origin=ImGui::GetCursorScreenPos();
+            saveHit=ImVec2(origin.x+ActionButtonWidth("Save")*.5f,origin.y+ActionButtonHeight()*.5f);
+            const auto result=ActionFooter("c3_pending",true,"Save","Cancel",ButtonRole::Standard,nullptr,pending);
+            if(result!=EditAction::None)++saves;
+            ImGui::End();ImGui::Render();
+        };
+        frame(outside,false,false,true);
+        frame(hit,true,false,true);frame(hit,false,false,true);assert(actions==0);
+        frame(saveHit,true,false,true);frame(saveHit,false,false,true);assert(saves==0);
+        frame(hit,true,true,false);frame(hit,false,true,false);assert(actions==1);
+        frame(saveHit,true,true,false);frame(saveHit,false,true,false);assert(saves==1);
+        io.MousePos=outside;io.MouseDown[0]=false;
+    }
     // A save that begins after a dirty-close confirmation has opened
     // cancels that confirmation without approving discard.
     {

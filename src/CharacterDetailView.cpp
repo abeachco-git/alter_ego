@@ -299,7 +299,7 @@ static void RenderEquipmentContextActions(const AlterEgo::Character& ch,const Al
     for(auto id:eq->upgrades)AddMenuUpgrade(upgrades,"Upgrade",id);
     for(auto id:eq->infusions)AddMenuUpgrade(upgrades,"Infusion",id);
     RenderGearEntityMenu(item,skin,upgrades,item_info?item_info->chat_link:std::string{},[&]{
-        if(MenuAction("Find in Inventory",MenuIcon::Search))actions.openInventory(eq->id);
+        FindInInventoryMenuAction(eq->id,actions.openInventory);
         const bool verifiedOwner=!ch.account_name.empty()&&AlterEgo::NativeAccounts::VerifiedAccountForCharacter(ch.name)==ch.account_name;
         if(BeginActionMenu("Item Locations",MenuIcon::Open,verifiedOwner,"Character ownership is not verified.")){
             AlterEgo::NativeAccounts::RenderItemAvailability(eq->id,ch.account_name,ch.name);

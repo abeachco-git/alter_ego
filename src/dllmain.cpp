@@ -6245,11 +6245,7 @@ void AddonRender() {
             g_SwitchToSkinventory = false;
         }
         if (acctTabsDisabled) {
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f);
-            ImGui::TabItemButton("Skins", ImGuiTabItemFlags_NoReorder);
-            ImGui::PopStyleVar();
-            if (ImGui::IsItemHovered())
-                AlterEgo::UI::Hint(acctTabTooltip);
+            AlterEgo::UI::UnavailableTabButton("Skins",acctTabTooltip);
         } else {
             if(ImGui::BeginTabItem("Skins",nullptr,skinTabFlags)) {
                 g_MainTab = 2;pageFrame.Observe(2,skinventoryAvailable);
@@ -6265,12 +6261,8 @@ void AddonRender() {
         }
 
         if (acctTabsDisabled) {
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f);
-            ImGui::TabItemButton("Wizard's Vault", ImGuiTabItemFlags_NoReorder);
-            ImGui::TabItemButton("Clears", ImGuiTabItemFlags_NoReorder);
-            ImGui::PopStyleVar();
-            if (ImGui::IsItemHovered())
-                AlterEgo::UI::Hint(acctTabTooltip);
+            AlterEgo::UI::UnavailableTabButton("Wizard's Vault",acctTabTooltip);
+            AlterEgo::UI::UnavailableTabButton("Clears",acctTabTooltip);
         } else {
             ImGuiTabBar* accountTabBar = GImGui->CurrentTabBar;
             ImGuiID beforeVault = accountTabBar ? accountTabBar->SelectedTabId : 0;

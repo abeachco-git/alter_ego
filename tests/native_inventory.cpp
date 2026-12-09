@@ -1519,6 +1519,23 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(groups[1].key.first==3&&groups[1].indices.size()==12);
         std::vector<const Slot*> bagPointers;
         for(auto i:groups[1].indices)bagPointers.push_back(pointers[i]);
+        // Group warnings reuse individual observation reasons, including
+        // ordinary due observations without falsely classifying them as failed.
+        using RefreshStatus::Scope;
+        Scope fresh;fresh.success=90;fresh.fresh=true;
+        Scope due=fresh;due.fresh=false;
+        Scope unknown;Scope failed=fresh;failed.failed=true;
+        const auto warnings=[](const std::vector<Scope>& observations){
+            return SummarizeLocationWarnings(observations,[](const Scope& s){
+                return RefreshStatus::RetainedWarning(s,100);
+            });
+        };
+        assert(warnings({fresh,fresh}).empty());
+        assert(warnings({due,due}).at("Refresh due")==2);
+        assert(warnings({unknown}).at("Unverified data")==1);
+        const auto mixed=warnings({fresh,due,unknown,due,failed});
+        assert(mixed.size()==3&&mixed.at("Refresh due")==2&&mixed.at("Unverified data")==1);
+        assert(mixed.at("Refresh failed (cached data retained)")==1);
         const auto bagSummary=SummarizeLocations(bagPointers);
         assert(bagSummary.stacks==12&&bagSummary.quantity==3000&&bagSummary.commonBinding);
         // The default acquisition grouping still leaves small lists flat.

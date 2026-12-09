@@ -644,7 +644,7 @@ bool EntityActions(const Target& t,const std::string& label,const char* explore=
     UI::EntityContext("##acquisition_entity",[&]{
         if(t.identity.type==EntityType::Item){
             ReferenceEntityActions(label,LINK_ITEM,t.identity.id);
-            if(UI::MenuAction("Find in Inventory",UI::MenuIcon::Search))OpenInventoryItem(t.identity.id);
+            UI::FindInInventoryMenuAction(t.identity.id,OpenInventoryItem);
         }else if(t.identity.type==EntityType::Achievement){AchievementReferenceActions(label,t.identity.id);return;}
         else if(t.identity.type==EntityType::Skin)ReferenceEntityActions(label,LINK_SKIN,t.identity.id);
         else CopyNameMenuItem(label);

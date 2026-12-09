@@ -50,7 +50,9 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 | Compact / destructive action | UI::Button(label, size, ButtonRole::Compact / Destructive), UI::SmallButton | UIControls.h |
 | Destructive context menu | UI::DestructiveMenuItem | UIControls.h |
 | Iconized context actions and object sections | UI::MenuAction / UI::BeginActionMenu / UI::MenuSection / UI::MenuSectionHeading | UIControls.h |
-| Available/disabled header actions | UI::AvailableActionButton | UIControls.h |
+| Available/disabled buttons (including navigation, seed controls and shared action footer) | UI::AvailableActionButton | UIControls.h |
+| Nonselecting unavailable account tab | UI::UnavailableTabButton | UIControls.h/.cpp; preserve tab ID and attach reason immediately to each button |
+| Exact-item Find in Inventory menu | UI::FindInInventoryMenuAction | UIControls.h; caller supplies exact item ID and navigation adapter |
 | Save / Cancel or confirm / cancel footer | UI::SaveCancel / UI::ConfirmCancel / UI::ActionFooter / UI::BeginConfirmationModal / UI::ActionFooterReserve | UIControls.h/.cpp (caller owns commit and validation) |
 | Search and filter controls | UI::SearchField / UI::SearchToolbar / UI::FilterChoice / UI::MultiFilterChoice / UI::RenderFilterChips | UIControls.h/.cpp |
 | Name-only Rename / Duplicate | UI::NameActionDraft / UI::RenderNameAction | UIControls.h |

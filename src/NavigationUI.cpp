@@ -59,19 +59,17 @@ UINT NavigationWndProc(HWND,UINT msg,WPARAM wParam,LPARAM){
     g_NavConsumedButtons.fetch_or(bit);g_NavRequest.store(direction);return 0;
 }
 void RenderNavigationControls(NavigationUIState& state,bool blocked,void (*requestDirection)(int)){
-    blocked=blocked||state.restore.has_value();
+    const bool restoring=state.restore.has_value();
     int requested=g_NavRequest.exchange(0);
     const auto button=[&](const char* label,const char* tip,int direction){
-        const bool enabled=!blocked&&state.history.CanMove(direction);
-        if(!enabled){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);}
-        if(AlterEgo::UI::Button(label,ImVec2(ImGui::GetFrameHeight(),0),AlterEgo::UI::ButtonRole::Compact)&&enabled)requested=direction;
-        if(!enabled){ImGui::PopStyleVar();ImGui::PopItemFlag();}
-        if(blocked)AlterEgo::UI::DisabledHint("Finish or cancel the current edit/dialog first.");
-        else if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))AlterEgo::UI::Hint(tip);
+        const auto* reason=AlterEgo::Navigation::MoveUnavailableReason(restoring,blocked,state.history.CanMove(direction),direction);
+        if(AlterEgo::UI::AvailableActionButton(label,AlterEgo::UI::ButtonRole::Compact,!reason,reason,
+            ImVec2(ImGui::GetFrameHeight(),0)))requested=direction;
+        if(!reason&&ImGui::IsItemHovered())AlterEgo::UI::Hint(tip);
     };
     button("<##nav_back","Back (mouse back / Alt+Left)",-1);ImGui::SameLine();
     button(">##nav_forward","Forward (mouse forward / Alt+Right)",1);
-    if(!blocked&&requested)requestDirection(requested);
+    if(!blocked&&!restoring&&requested)requestDirection(requested);
     ImGui::SameLine();
 }
 void EndNavigationFrame(NavigationUIState& state,int page,int skinTab,int characterTab,

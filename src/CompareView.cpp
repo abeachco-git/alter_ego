@@ -331,7 +331,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                         const bool expanded=ImGui::TreeNode(label.c_str());
                         AlterEgo::UI::EntityContext("##acquisition_item_actions",[&]{
                             CopyEntityMenu(item?item->name:std::string{},AlterEgo::LINK_ITEM,id);
-                            if(AlterEgo::UI::MenuAction("Find in Inventory",AlterEgo::UI::MenuIcon::Search))view.openInventory(id);
+                            AlterEgo::UI::FindInInventoryMenuAction(id,view.openInventory);
                         });
                         if(expanded){
                             const auto balance=A::ResourceBalanceText(required.stock,count);

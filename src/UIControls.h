@@ -275,6 +275,13 @@ inline bool NativePreviewMenuAction(bool available,bool separate=false){
 }
 bool BeginActionMenu(const char* label,MenuIcon icon,bool enabled=true,const char* reason=nullptr);
 bool AvailableActionButton(const char* label,ButtonRole role,bool enabled=true,const char* reason=nullptr,ImVec2 size=ImVec2(0,0));
+// Preserve the nonselecting tab-button identity and native tab geometry.
+void UnavailableTabButton(const char* label,const char* reason);
+inline void FindInInventoryMenuAction(uint32_t item,void (*navigate)(uint32_t)){
+    const bool available=item!=0&&navigate!=nullptr;
+    if(MenuAction("Find in Inventory",MenuIcon::Search,available,
+        item==0?"Exact item identity is unavailable.":"Inventory navigation is unavailable.")&&available)navigate(item);
+}
 // Shared outline disclosure geometry for custom collapsible groups.
 void DrawDisclosureChevron(ImDrawList* draw,ImVec2 c,bool expanded,ImU32 color,float s=1.f);
 bool DisclosureToggle(const char* id,bool expanded,const char* title,float height);
