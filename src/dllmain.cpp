@@ -7,6 +7,7 @@
 #include "BackgroundWorkers.h"
 #include "StartupCoordinator.h"
 #include "StartupPreparation.h"
+#include "RuntimeFrame.h"
 #include "StartupPersonalCore.h"
 #include <windows.h>
 #include <commdlg.h>
@@ -207,7 +208,6 @@ static bool g_ShowPlaytime = false;
 static bool g_ShowLastLogin = false;
 // Explicit opt-in: no additional API requests unless enabled in Nexus options.
 static bool g_AutoRefreshEnabled = AlterEgo::AutoRefreshPolicy::DefaultEnabled;
-static AlterEgo::Startup::PublicBatch g_PublicAutoBatch;
 // Login is observed locally; it never independently requests data.
 static bool g_AutoRefreshOnSpecialization = true;
 static bool g_WarnStaleSpecialization = true;
@@ -266,7 +266,6 @@ static bool g_AchBrowserRendered=false;
 
 static bool SaveAchTrackerState();
 static void LoadAchTrackerState();
-static void TickAutomaticPublicCatalogs();
 static void FetchAchCategoryDefs(uint32_t catId, bool automatic = false);
 static void SendAchProgressQuery(const std::vector<uint32_t>& ids, bool automatic = false,
                                  uint32_t categoryId = 0, const AlterEgo::AchievementNames::CategoryDemand* demand = nullptr);
@@ -1556,7 +1555,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     ResetNavigationInputScope();
     ClearNavigationInputRequest();
     g_WindowVisible=false;
-    g_PublicAutoBatch.Reset();
+    AlterEgo::RuntimeFrame::ResetPublicBatch();
     g_StartupFeatureIntent.reset();
     AlterEgo::Background::Workers().Open();
     g_AccountNormalizer={};
@@ -1994,35 +1993,6 @@ static void RenderAchPopout(){
     AlterEgo::AchievementView::RenderPopout(view,frame);
 }
 
-static void TickAutomaticPublicCatalogs(){
-    using namespace AlterEgo;
-    using Batch=Startup::PublicBatch;
-    using Task=Batch::Task;
-    const bool enabled=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog);
-    const bool arena=enabled&&g_Startup.PublicRefreshAvailable(Startup::Domain::ArenaNet);
-    const bool skins=enabled&&g_Startup.PublicRefreshAvailable(Startup::Domain::Skinventory);
-    const bool wiki=enabled&&g_Startup.PublicRefreshAvailable(Startup::Domain::Wiki);
-    const auto task=g_PublicAutoBatch.Take({arena,arena,arena,arena,skins,wiki},
-        Batch::Clock::now(),Background::Workers().Stopping());
-    if(!task)return;
-    const char* label=nullptr;bool launched=false;
-    switch(*task){
-    case Task::VaultMetadata:label="Vault metadata";launched=PublicCatalog::RefreshVault(GW2API::GetDataDirectory(),false);break;
-    case Task::ItemStats:label="Item stats";launched=GW2API::FetchAllItemStatsAsync();break;
-    case Task::Dyes:label="Dyes";launched=GW2API::FetchDyeColorsAsync();break;
-    case Task::UpgradeCatalog:label="Upgrades";launched=Skinventory::Commerce::RefreshUpgradeCatalogAsync(false);break;
-    case Task::Skins:label="Skins";launched=Skinventory::SkinCache::UpdateCacheAsync();break;
-    case Task::WikiTimers:label="Wiki timers";launched=WikiEvents::Refresh(GW2API::GetDataDirectory());break;
-    default:return;
-    }
-    // Fixed labels only. This is worker admission evidence, not HTTP
-    // evidence (the transport's ApiActivity recorder owns actual attempts).
-    if(APIDefs){
-        const auto message=std::string("Startup public check: ")+label+
-            (launched?" (worker launched)":" (no worker admitted)");
-        APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
-    }
-}
 static void RenderSkinventory(uint64_t visit) {
     // Keep OwnedSkins account in sync with dropdown selection
     Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());
@@ -2807,63 +2777,10 @@ void AddonRender() {
     // Clear priority when demand departs; a still-visible tracker is a
     // legitimate independent demand even while the main window is hidden.
     auto& mainPageVisit=g_MainPageVisit;
-    struct MainPageFrame {
-        AlterEgo::Navigation::VisiblePageVisit& visit;
-        int page=-1;
-        bool entered=false,admitted=false;
-        bool statisticsTouched=visit.Page()==StatisticsPage;
-        bool inventoryTouched=visit.Page()==7;
-        bool completionTouched=visit.Page()==3||visit.Page()==6;
-        static AlterEgo::Startup::Domain Demand(int p){
-            using namespace AlterEgo::Startup;
-            if(p==2)return Domain::Skinventory;
-            if(p==4)return Domain::Achievements;
-            if(p==3||p==6)return Pending(g_Startup.State(Domain::Achievements))?Domain::Achievements:Domain::Wiki;
-            if(p==7)return Domain::Wiki;
-            return g_AchView.popoutVisible&&!g_CurrentCharName.empty()?Domain::Achievements:Domain::Count;
-        }
-        void Observe(int p,bool ready=true){
-            page=p;admitted=ready;entered=ready&&visit.Observe(p);
-            statisticsTouched=statisticsTouched||(ready&&p==StatisticsPage);
-            inventoryTouched=inventoryTouched||(ready&&p==7);
-            completionTouched=completionTouched||(ready&&(p==3||p==6));
-            AlterEgo::WikiConsumers::SetDemand(ready?p:-1);
-            g_Startup.RequestOptional(Demand(g_WindowVisible?p:-1));
-            if(entered&&(p==3||p==6))ResetCompletionMeasurements();
-        }
-        ~MainPageFrame(){
-            const bool visible=g_WindowVisible&&admitted;
-            if(statisticsTouched&&(!visible||page!=StatisticsPage))AlterEgo::StatisticsPageRuntime::Reset();
-            if(inventoryTouched&&(!visible||page!=7))AlterEgo::NativeAccounts::ResetInventoryPresentation();
-            if(completionTouched&&(!visible||(page!=3&&page!=6)))ResetCompletionMeasurements();
-            AlterEgo::WikiConsumers::SetDemand(g_WindowVisible&&admitted?page:-1);
-            g_Startup.RequestOptional(Demand(g_WindowVisible?page:-1));
-            visit.EndFrame(g_WindowVisible&&admitted);
-        }
-    } pageFrame{mainPageVisit};
-    struct AcquisitionFrame {
-        explicit AcquisitionFrame(AlterEgo::Startup::Readiness wiki){AlterEgo::Acquisition::BeginFrame(wiki);}
-        ~AcquisitionFrame(){AlterEgo::Acquisition::EndFrame();}
-    } acquisitionFrame{wikiState};
-    g_AchBrowserRendered=false;
-    struct AchievementDemandFrameEnd{
-        bool admitted;
-        ~AchievementDemandFrameEnd(){
-            if(admitted&&!g_AchBrowserRendered){
-                g_Achievements.EndBrowserDemand();
-            }
-        }
-    } achievementDemandFrameEnd{achievementsAvailable};
-    // Track actual rendered demand, including hidden-window early returns.
-    // Ending demand only revokes manual retry permission; no retrieval here.
-    struct VaultDemandFrame {
-        bool visible=false;
-        ~VaultDemandFrame(){
-            static bool wasVisible=false;
-            if(wasVisible&&!visible)EndVaultViewDemand();
-            wasVisible=visible;
-        }
-    } vaultDemand;
+    AlterEgo::RuntimeFrame::MainPageFrame pageFrame{mainPageVisit,g_Startup,g_WindowVisible,g_AchView.popoutVisible,g_CurrentCharName};
+    AlterEgo::RuntimeFrame::AcquisitionFrame acquisitionFrame{wikiState};
+    AlterEgo::RuntimeFrame::AchievementDemandFrameEnd achievementDemandFrameEnd{achievementsAvailable,g_AchBrowserRendered,g_Achievements};
+    AlterEgo::RuntimeFrame::VaultDemandFrame vaultDemand;
     const bool inventoryShortcut=g_InventoryShortcutRequested.exchange(false);
     const auto toggles=g_UiToggles.Take();
     if(toggles&1){
@@ -2871,33 +2788,8 @@ void AddonRender() {
         if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",g_WindowVisible?"Window shown":"Window hidden");
     }
     if(toggles&2){g_AchView.popoutVisible=!g_AchView.popoutVisible;SaveAchTrackerState();}
-    // Process icon download queue every frame
-    AlterEgo::IconManager::Tick();
-    if(Skinventory::WikiImage::Ready())Skinventory::WikiImage::Tick();
-    Skinventory::OwnedSkins::Tick();
-    // Normalize legacy saved account names to the registry GUID. The active
-    // character and the selected browsing account are independent.
-    auto accountRevision=AlterEgo::NativeAccounts::SelectionRevision();
-    accountRevision.identity=AlterEgo::GW2API::ActiveCharacterRevision();
-    g_AccountNormalizer.Update(accountRevision,g_SelectedAccountFilter,
-        []{return AlterEgo::NativeAccounts::BrowsingRegistry();},
-        []{return AlterEgo::GW2API::GetCurrentAccountName();});
-    ObserveCharacterActivity(); // local activity plus approved active-shortcut demand while hidden
-    for(const auto& notice:AlterEgo::NativeAccounts::TakeRenameNotices())
-        if(APIDefs&&notice.before!=notice.after){
-            const auto message="Character renamed: "+notice.before+" -> "+notice.after+". Preferences preserved.";
-            APIDefs->GUI_SendAlert(message.c_str());
-        }
-    // No host callback or inbox lock is held while decoding, fetching or drawing.
-    AlterEgo::ChatBridge::Drain(g_CurrentCharName,g_ChatBuildDetection);
-    // Active-character and explicit inbox work has first admission opportunity.
-    // Remaining public startup maintenance is paced and keeps its normal consent.
-    TickAutomaticPublicCatalogs();
-    if(achievementsAvailable)PollAchievementCachePersistence(); // load/save progress even while hidden
-    SyncCompletionAccountCaches(true); // selected-account Clears/Vault snapshots, even with UI hidden
-    Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());
-
-    if(achievementsAvailable)g_Achievements.PollTimeout();
+    AlterEgo::RuntimeFrame::Maintain(g_Startup,g_AccountNormalizer,g_SelectedAccountFilter,g_CurrentCharName,
+        g_ChatBuildDetection,g_Achievements,achievementsAvailable,ObserveCharacterActivity,PollAchievementCachePersistence);
 
     // Establish host scopes lazily, after nonvisual work can open a surface.
     // Library retirement and achievement demand revocation still run when

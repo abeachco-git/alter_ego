@@ -228,3 +228,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 25 — achievement tracker preferences (E1.2/E1.4)
 
 - AchievementTrackerPreferences owns pin and popout preference serialization/restoration, borrowing the existing achievement coordinator and view synchronously. The same progress mutex, durable group, qualified-save gate, legacy show-remaining fallback, detail filter validation and scroll restoration remain. No additional preference cache, new worker or lock exposure to other consumers. Main retains startup and restore-state ownership. Qualification pending.
+
+## Checkpoint 26 — nonvisual frame maintenance and demand retirement (E1.7)
+
+- RuntimeFrame owns the existing paced public batch, icon maintenance, account normalization, active-character and chat callback sequence, achievement persistence, completion account sync, ownership selection and timeout observation. Existing application observation and persistence callbacks are synchronous; current-character reference remains live across observation. Per-frame RAII scopes retire page, Acquisition, Achievement and Vault demand on every early return in the original reverse order. Host callback lease, startup admission, UI toggle processing, visual/theme scopes, dialogs and window remain in the application. No scheduling or cadence change. Qualification pending.

@@ -99,6 +99,7 @@ set(SOURCES
     src/ChatBridge.cpp
     src/ShortcutHost.cpp
     src/StartupPreparation.cpp
+    src/RuntimeFrame.cpp
     src/CharacterActivityRuntime.cpp
     src/StatisticsPageRuntime.cpp
     src/AchievementView.cpp
