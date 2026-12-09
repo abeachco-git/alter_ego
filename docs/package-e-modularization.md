@@ -104,3 +104,8 @@ Qualification: source candidate only; exact-commit CI and binary inspection pend
 - Removed the weapon reference runtime/presentation includes from LibraryEditorPresentation.cpp. Both compiled sources are in the existing Windows runtime target.
 - LibraryEditorPresentation.cpp: 2717 → 2415 lines; WeaponSkillView.cpp: 318 lines.
 - First checkpoint: all four exact-commit workflows successful (Windows #1499, run 48380359081). Second checkpoint: Windows #1500, run 48381388736, and three companion workflows admitted. Third checkpoint source candidate pending qualification. Remaining E1–E5 ledger stays open.
+
+## Fourth source checkpoint — acquisition presentation
+
+- AcquisitionView.cpp owns recursive graph rendering, source grouping/disclosures, exact vendor/location actions, shared resource cost/availability rows and Shopping purchase tooltip rendering. No new account/store/request authority. The recursive renderer borrows only the existing expansion, qualified readiness and synchronous stock/achievement inspectors; it cannot mutate the worker or snapshot state. The same expansion and qualification calls are retained. AcquisitionRuntime retains snapshot, request admission, worker, policy, stock and achievement evidence ownership; its Panel entry remains the orchestration boundary. Remaining panel body presentation and Shopping view are separately reviewable follow-up work.
+- AcquisitionRuntime.cpp: 1181 → 926; AcquisitionView.cpp: 287 lines. Windows runtime target includes both. Exact-commit compilation pending.

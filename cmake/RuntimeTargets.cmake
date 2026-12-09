@@ -106,6 +106,7 @@ set(SOURCES
     src/LibraryBackupUI.cpp
     src/SkinventoryView.cpp
     src/AcquisitionRuntime.cpp
+    src/AcquisitionView.cpp
     src/NavigationUI.cpp
     src/SettingsView.cpp
     src/ComparisonRuntime.cpp
