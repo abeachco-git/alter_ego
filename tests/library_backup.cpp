@@ -3,6 +3,8 @@
 #include "../src/BackupZip.h"
 #include "../src/CharacterActivityStore.h"
 #include "../src/CharacterIdentityStore.h"
+#include "../src/CharacterPreferenceStore.h"
+#include "../src/NativeLibraryEditing.h"
 #include "../src/ExternalResourceSafety.h"
 #include "../src/NativeLibraryStore.h"
 #include "../src/PetOwnership.h"

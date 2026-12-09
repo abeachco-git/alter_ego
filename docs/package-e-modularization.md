@@ -121,3 +121,7 @@ Qualification: source candidate only; exact-commit CI and binary inspection pend
 - Move all 22 existing non-template backup implementation bodies to LibraryBackup.cpp in the canonical runtime-only Data Core. The backup interface retains the same value types, function signatures and group masks; ZIP parsing, platform paths, migration, preference and store dependencies are private to its implementation. Native regression consumers include the actual dependencies they use. No algorithm, validation, rollback or durable ownership change; no seed target changes.
 - LibraryBackup.h: 605 → 59 lines, LibraryBackup.cpp: 586 lines. Both native regression and Windows runtime use the existing runtime Data Core target. Qualification pending.
 - Exact-commit workflows for #1499, #1500 and #1501 all passed. #1502 and #1503 Windows builds in progress with companion seed/dependency verification successful. All remaining E1–E5 checklist items stay open until explicitly resolved and qualified.
+
+## Sixth checkpoint qualification correction
+
+Windows #1503 and all companion workflows passed. #1504 failed native regression compilation because the backup regression used CharacterPreferenceStore and NativeLibraryEditing declarations through the former implementation header. Add direct includes to the regression consumer; do not restore transitive implementation dependencies. No production behavior change. Requalification required.
