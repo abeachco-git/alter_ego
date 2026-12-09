@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <vector>
 
+namespace AlterEgo::AchievementRuntime { class Coordinator; }
 namespace AlterEgo::AchievementView {
 struct AchGroupDef {
     std::string id;            // UUID string
@@ -126,6 +127,7 @@ struct Context {
 };
 AchievementPresentation::Progress VerifiedAchievementDetails(const AchFrame& frame,uint32_t id);
 bool MatchesFilters(unsigned filters,const AchFrame& frame,uint32_t id);
+void RenderStatusRow(AchievementRuntime::Coordinator& coordinator,const State& state,std::string (*accountProvider)());
 void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit);
 void RenderPopout(const Context& view,const AchFrame& frame);
 void AchievementNameContextMenu(const std::string& name);

@@ -1,4 +1,8 @@
 #include "AchievementView.h"
+#include "AchievementRuntime.h"
+#include "Clears.h"
+#include <chrono>
+#include <ctime>
 #include "AchievementBrowserProjection.h"
 #include <windows.h>
 #include "AddonShared.h"
@@ -1122,4 +1126,41 @@ void RenderPopout(const Context& view,const AchFrame& frame){
     ImGui::End();
     GW2API::FetchMissingItemDetailsAsync(itemDemand.Ids());
 }
+void RenderStatusRow(AchievementRuntime::Coordinator& coordinator,const State& state,std::string (*accountProvider)()) {
+    namespace R=AlterEgo::RefreshStatus;
+    namespace U=AlterEgo::RefreshUI;
+    const auto now=static_cast<int64_t>(std::time(nullptr));
+    const auto resetEpoch=std::chrono::duration_cast<std::chrono::seconds>(CalcLastDailyReset(std::chrono::system_clock::now()).time_since_epoch()).count();
+    const auto status=coordinator.ReadStatus(accountProvider(),now,resetEpoch);
+    R::Aggregate required;required.Add(status.account,now);
+    auto primary=required.Status();
+    if(primary==R::Kind::Ready&&std::chrono::steady_clock::now()<status.successUntil)primary=R::Kind::Complete;
+    const auto kind=R::IndependentActivity(primary,status.names.phase==R::Phase::Working||status.groups.phase==R::Phase::Working||
+        status.eventWorking,status.definitionsWorking||status.pinnedDefinitionsPending);
+    const auto label=R::ActivityLabel(kind,now,required.retryAt);
+    const auto activityProvider=[&]{
+        auto rows=R::ActivityRows(required,now,kind==R::Kind::Ready);
+        rows.push_back(R::ScopeActivityRow("Account progress",status.account,now));
+        rows.push_back(R::ScopeActivityRow("Name index",status.names,now));
+        rows.push_back(R::ScopeActivityRow("Group/category catalog",status.groups,now));
+        rows.push_back(R::AggregateActivityRow("Selected category definitions",coordinator.InspectDefinitions(state.selectedCatId,now),now));
+        rows.push_back(R::AggregateActivityRow("Pinned definitions",coordinator.InspectDefinitions(0,now,true),now));
+        rows.push_back(R::ScopeActivityRow("Wiki special event",status.event,now));
+        return rows;
+    };
+    const auto freshnessProvider=[&]{
+        R::DisplayRows rows{R::ScopeRow("Achievement progress",status.account,now),R::ScopeRow("Verified name index",status.names,now),
+            R::ScopeRow("Achievement categories",status.groups,now),R::ScopeRow("Wiki special event",status.event,now)};
+        if(status.groupsAvailable&&!status.groups.success)rows.push_back({"Category coverage","Partial or unverified",R::Tone::Warning});
+        rows.push_back(R::GroupRow("Selected category definitions",coordinator.InspectDefinitions(state.selectedCatId,now),now));
+        rows.push_back(R::GroupRow("Pinned definitions",coordinator.InspectDefinitions(0,now,true),now));
+        return rows;
+    };
+    if(U::Row("achievements",required,"achievement progress",U::StatusState(kind),{},false,nullptr,label.c_str(),false,now,
+        nullptr,nullptr,nullptr,false,nullptr,{},U::LazyRows::From(freshnessProvider),U::LazyRows::From(activityProvider))){
+        coordinator.ManualRefresh(accountProvider,state.selectedCatId);
+    }
+}
+
+
 }

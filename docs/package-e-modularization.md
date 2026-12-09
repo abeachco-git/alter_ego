@@ -294,3 +294,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ### Checkpoint 38 provenance correction
 
 - Dependency inventory #1527 rejected the changed pinned GridStack adaptation header as designed. Reconstructed the original header from the relocated function bodies and declarations byte-for-byte before advancing checkpoint 38; this is a reviewed local relocation, not an upstream upgrade or algorithm change. Record both exact new Git blobs in `dependencies.json`, retain the pinned upstream version, reference fixtures and MIT notices, and update the permanent ownership reference. No verification rule is modified. Requalification pending.
+
+## Checkpoint 39 — feature-owned refresh status presentation (E1.2)
+
+- Move Skinventory and Achievement status rows into their existing compiled presentation owners, borrowing the same render-owned state, achievement coordinator and account provider. The Skinventory receipt, success time and account fence remain the same single function-local statics. Existing qualification, visible auto demand, manual refresh order, lazy activity/freshness detail providers and row IDs preserved. No new request owner, status policy or cache. `dllmain.cpp` delegates at the original call sites. Qualification pending.
