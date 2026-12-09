@@ -130,6 +130,26 @@ bool StatusDisclosureHeader(const char* id,const std::string& title,const std::s
     return open;
 }
 
+bool BoundedPricePreview(float measuredWidth,const std::string& preview,
+    const std::function<void()>& drawFull){
+    const auto pos=ImGui::GetCursorScreenPos();
+    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x),height=ImGui::GetTextLineHeight();
+    const auto end=ImVec2(pos.x+width,pos.y+height);
+    ImGui::BeginGroup();
+    ImGui::Dummy(ImVec2(width,height));
+    if(ImGui::IsItemVisible()){
+        if(measuredWidth<=width&&drawFull){
+            ImGui::SetCursorScreenPos(ImVec2(end.x-measuredWidth,pos.y));
+            drawFull();
+        }else DrawBoundedRowLabel(ImGui::GetWindowDrawList(),pos,end,ImGui::GetColorU32(ImGuiCol_Text),"",preview);
+    }
+    ImGui::EndGroup();
+    // A spanning selectable shares this row. Hit-test the whole visible
+    // price cell, including its blank right/left space, rather than the
+    // last denomination's icon or the clipped text item.
+    return ImGui::IsWindowHovered()&&ImGui::IsMouseHoveringRect(pos,end,true);
+}
+
 TileBadgeLayout MeasureTileBadge(ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner){
     TileBadgeLayout out{min,min,min,0.f};
     const float width=max.x-min.x,height=max.y-min.y;

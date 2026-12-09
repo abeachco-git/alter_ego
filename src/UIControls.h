@@ -109,6 +109,10 @@ bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
 // statuses. The native header remains the last item for context actions.
 bool StatusDisclosureHeader(const char* id,const std::string& title,const std::string& primary,ImU32 primaryColor,
     const std::string& secondary={},ImU32 secondaryColor=0);
+// Render a one-line, full-cell hover target. Draw native artwork/text
+// only when the entire measured row fits; otherwise show a bounded preview.
+bool BoundedPricePreview(float measuredWidth,const std::string& preview,
+    const std::function<void()>& drawFull);
 inline void ClippedTextHint(bool hovered,const std::string& label,float available){
     if(hovered&&!label.empty()&&ImGui::CalcTextSize(label.c_str()).x>available)Hint(label.c_str());
 }

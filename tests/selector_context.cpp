@@ -269,6 +269,23 @@ int case_selector_context(int, char**) {
         assert(ImGui::GetCurrentWindow()->DC.LastItemId==id);
         ImGui::End();ImGui::Render();
     }
+    // Mixed-price overflow must keep a one-line native target across
+    // effective fonts and pane widths, and not invoke the unbounded draw.
+    for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::SetNextWindowSize(ImVec2(250,300));
+        ImGui::Begin("Shopping bounded price");
+        ImGui::SetWindowFontScale(scale);
+        int fullDraws=0;
+        const auto width=ImGui::GetContentRegionAvail().x;
+        BoundedPricePreview(width*4.f,std::string(180,'W'),[&]{++fullDraws;});
+        const auto overflowSize=ImGui::GetItemRectSize();
+        const float natural=ImGui::CalcTextSize("10g").x;
+        BoundedPricePreview(natural,"10g",[&]{++fullDraws;ImGui::TextUnformatted("10g");});
+        const auto completeSize=ImGui::GetItemRectSize();
+        assert(fullDraws==1&&std::abs(completeSize.y-overflowSize.y)<1.f);
+        assert(std::abs(overflowSize.x-width)<1.f&&std::abs(completeSize.x-width)<1.f);
+        ImGui::End();ImGui::Render();
+    }
     // Compare the actual native tab rectangles, including the grouped
     // boundary, at the same style used by an ordinary detail strip.
     auto tabFrame=[&](float w,bool grouped){
