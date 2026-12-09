@@ -40,7 +40,7 @@
 #include "InfusionMatchCore.h"
 #include "InfusionTotalsCore.h"
 #include "SnowCrowsImport.h"
-#include "MetaBattleImport.h"
+#include "BuildSourceRuntime.h"
 #include "BuildRelayPolicy.h"
 #include "CharacterActivityStore.h"
 #include "BackupZip.h"
@@ -150,20 +150,7 @@ static ImportForm ImportFormSnapshot(){return {g_LibImportBuf,g_LibImportName,g_
 static bool ImportDraftDirty(){return g_LibShowImport&&(g_LibImportBuf[0]||g_LibImportName[0]||g_LibImportModes!=std::vector<AlterEgo::GameMode>{AlterEgo::GameMode::PvE});}
 static void ClearPaletteRetry(){g_LibPaletteSubmission.reset();g_LibImportPendingProfession.clear();}
 static void CloseLibraryImport(){g_LibShowImport=false;ClearPaletteRetry();g_LibImportBuf[0]=0;g_LibImportName[0]=0;g_LibImportError.clear();}
-// A Snow Crows page is fetched and parsed on a worker; the library is only
-// mutated by the main/UI thread after a complete, validated result arrives.
-struct BuildSourceFetchResult {
-    bool ready = false;
-    bool refresh = false;
-    std::string targetId;
-    uint64_t revision=0;
-    AlterEgo::SnowCrows::Page page;
-    std::string error;
-};
-static bool g_BuildSourceBusy = false; // Main thread only
-static bool g_BuildSourceImportBusy=false; // drain retired import results even with the main window hidden
-static std::mutex g_BuildSourceResultMutex;
-static BuildSourceFetchResult g_BuildSourceResult;
+namespace SourceRuntime=AlterEgo::BuildSourceRuntime;
 static std::string g_BuildSourceRefreshError;
 static void EnterBuildEditMode(const AlterEgo::SavedBuild& build){AlterEgo::LibraryRuntime::Draft().Begin(build);}
 static void MarkEditDirty(){AlterEgo::LibraryRuntime::Draft().MarkDirty();}
@@ -2694,56 +2681,21 @@ static bool SourcePageToSavedBuild(const AlterEgo::SnowCrows::Page& page,AlterEg
     return SourceRefresh::Apply(blank,patch,result,report,error,
         [&](const auto& type){return IsWeaponTwoHanded(page.profession,type);},SourceItemCompatibility,true);
 }
-static void FetchBuildSource(const std::string& url, const std::string& refreshId = "") {
-    if (g_BuildSourceBusy) return;
+static void FetchBuildSource(const std::string& url,const std::string& refreshId=""){
+    if(SourceRuntime::Busy())return;
     if(!refreshId.empty()&&LibraryDraftOpen()){g_BuildSourceRefreshError="Finish the current Library editor first.";return;}
     const uint64_t revision=AlterEgo::GW2API::GetBuildLibraryRevision();
-    g_BuildSourceBusy = true;g_BuildSourceImportBusy=refreshId.empty();
-    if(g_BuildSourceImportBusy)g_LibSourceSubmission=ImportSubmission{g_LibImportGeneration,ImportFormSnapshot()};
+    if(refreshId.empty())g_LibSourceSubmission=ImportSubmission{g_LibImportGeneration,ImportFormSnapshot()};
     g_BuildSourceRefreshError.clear();
-    std::string normalized = AlterEgo::SnowCrows::NormalizeUrl(url);
-    if (normalized.empty()) normalized = AlterEgo::MetaBattle::NormalizeUrl(url);
-    AlterEgo::Background::Workers().Launch([normalized, refreshId,revision]() {
-        BuildSourceFetchResult result;
-        result.refresh = !refreshId.empty();
-        result.targetId = refreshId;result.revision=revision;
-        if (normalized.empty()) {
-            result.error = "Unsupported build URL. Use Snow Crows or MetaBattle.";
-        } else {
-            const bool metaBattle = normalized.find("https://metabattle.com/") == 0;
-            const char* source = metaBattle ? "MetaBattle" : "Snow Crows";
-            const auto response = Skinventory::HttpClient::GetEx(normalized,
-                "User-Agent: Mozilla/5.0 (compatible; AlterEgo/1.0)\r\n"
-                "Accept: text/html\r\n");
-            if (response.status_code != 200) {
-                result.error = std::string(source) + " download failed (HTTP " +
-                    std::to_string(response.status_code) + ").";
-            } else {
-                // All providers produce one common, validated Page structure.
-                // Never write an incomplete result to the build library.
-                const bool parsed = metaBattle
-                    ? AlterEgo::MetaBattle::Parse(normalized, response.body, result.page, result.error)
-                    : AlterEgo::SnowCrows::Parse(normalized, response.body, result.page, result.error);
-                (void)parsed; // parser provides the actionable error on failure
-            }
-        }
-        result.ready = true;
-        std::lock_guard<std::mutex> lock(g_BuildSourceResultMutex);
-        g_BuildSourceResult = std::move(result);
-    }, [refreshId,revision] { BuildSourceFetchResult result; result.revision=revision; result.refresh = !refreshId.empty(); result.targetId = refreshId; result.error = "Build download interrupted."; result.ready = true; std::lock_guard<std::mutex> lock(g_BuildSourceResultMutex); g_BuildSourceResult = std::move(result); });
+    SourceRuntime::Start(url,refreshId,revision);
 }
 
 void PollBuildSource() {
     // A discard decision owns the draft until the user answers it.
     if(g_LibShowImport&&ImGui::GetTopMostPopupModal())return;
-    BuildSourceFetchResult received;
-    {
-        std::lock_guard<std::mutex> lock(g_BuildSourceResultMutex);
-        if (!g_BuildSourceResult.ready) return;
-        received = std::move(g_BuildSourceResult);
-        g_BuildSourceResult = {};
-    }
-    g_BuildSourceBusy = false;g_BuildSourceImportBusy=false;
+    auto result=SourceRuntime::Take();
+    if(!result)return;
+    auto& received=*result;
     std::optional<ImportSubmission> submitted;
     if(!received.refresh){
         submitted=std::move(g_LibSourceSubmission);g_LibSourceSubmission.reset();
@@ -3322,16 +3274,16 @@ void RenderLibraryImportDialog() {
                 g_LibImportError="Input changed. Submit again when ready.";
             }
         }
-        if(g_BuildSourceBusy)ImGui::TextDisabled("Build source download in progress...");
+        if(SourceRuntime::Busy())ImGui::TextDisabled("Build source download in progress...");
         else if(g_LibPaletteSubmission)ImGui::TextDisabled("Waiting for profession data...");
-        const auto action=SaveCancel("library_import",!g_BuildSourceBusy&&!current.input.empty(),"Import",
-            g_BuildSourceBusy?"Wait for the current download.":"Enter a link or URL.",false,g_LibImportError.c_str());
+        const auto action=SaveCancel("library_import",!SourceRuntime::Busy()&&!current.input.empty(),"Import",
+            SourceRuntime::Busy()?"Wait for the current download.":"Enter a link or URL.",false,g_LibImportError.c_str());
         const bool closing=!windowOpen||action==EditAction::Cancel||EditorEscape();
         const bool modal=ImGui::GetTopMostPopupModal()!=nullptr;
-        const bool autoRetry=!closing&&!modal&&!g_BuildSourceBusy&&g_LibPaletteSubmission&&
+        const bool autoRetry=!closing&&!modal&&!SourceRuntime::Busy()&&g_LibPaletteSubmission&&
             g_LibPaletteSubmission->Current(g_LibImportGeneration,current,g_LibShowImport)&&
             AlterEgo::GW2API::HasPaletteData(g_LibImportPendingProfession);
-        if(!closing&&!modal&&(action==EditAction::Save||autoRetry)&&!g_BuildSourceBusy){
+        if(!closing&&!modal&&(action==EditAction::Save||autoRetry)&&!SourceRuntime::Busy()){
             const auto submitted=autoRetry?g_LibPaletteSubmission->payload:current;
             ClearPaletteRetry();
             const auto& input=submitted.input;
@@ -3339,8 +3291,7 @@ void RenderLibraryImportDialog() {
             if (input.empty()) {
                 g_LibImportError = AlterEgo::BuildRelay::EmptyImportError();
             } else if (input.find("://") != std::string::npos) {
-                std::string url = AlterEgo::SnowCrows::NormalizeUrl(input);
-                if (url.empty()) url = AlterEgo::MetaBattle::NormalizeUrl(input);
+                std::string url=SourceRuntime::NormalizeUrl(input);
                 if (url.empty())
                     g_LibImportError = "Use a Snow Crows or MetaBattle build-page URL.";
                 else {
@@ -3933,9 +3884,9 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
                 ShellExecuteA(NULL, "open", build.source_url.c_str(), NULL, NULL, SW_SHOWNORMAL);
             if(available>=pairWidth)ImGui::SameLine();
             if (AlterEgo::UI::AvailableActionButton("Refresh Source##snow",AlterEgo::UI::ButtonRole::Standard,
-                !AlterEgo::LibraryRuntime::Draft().mode&&!g_BuildSourceBusy,"Finish the current edit or source refresh first.",ImVec2(buttonWidth,0)))
+                !AlterEgo::LibraryRuntime::Draft().mode&&!SourceRuntime::Busy(),"Finish the current edit or source refresh first.",ImVec2(buttonWidth,0)))
                 FetchBuildSource(build.source_url, build.id);
-            if (g_BuildSourceBusy) ImGui::TextDisabled("Fetching...");
+            if (SourceRuntime::Busy()) ImGui::TextDisabled("Fetching...");
             if (!g_BuildSourceRefreshError.empty())
                 ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", g_BuildSourceRefreshError.c_str());
             ImGui::Separator();
@@ -4221,7 +4172,7 @@ void RenderLibraryDialogsBeforeWindow(){
     RenderLibraryImportDialog();
     // Import results also retire when the main window is hidden or collapsed;
     // the ordinary source-refresh poll remains on its existing path.
-    if(g_LibShowImport||g_BuildSourceImportBusy)PollBuildSource();
+    if(g_LibShowImport||SourceRuntime::ImportBusy())PollBuildSource();
     FashionController().RenderFashionCreationDialog();
     FashionController().RenderFashionNameDialog();
     RenderSeparateEquipmentSetEditor();

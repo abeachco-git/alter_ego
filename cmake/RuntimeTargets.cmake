@@ -136,6 +136,7 @@ set(SOURCES
     src/LibraryDraft.cpp
     src/LibraryView.cpp
     src/BuildInterchange.cpp
+    src/BuildSourceRuntime.cpp
     src/ComposableView.cpp
     src/LibraryEditorPresentation.cpp
     src/WeaponSkillView.cpp

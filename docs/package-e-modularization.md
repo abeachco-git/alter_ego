@@ -140,3 +140,8 @@ Windows #1503 and all companion workflows passed. #1504 failed native regression
 
 - Component name origin serialization, deterministic content-derived names, collision detection, automatic name generation, pending metadata repairs, and edited automatic name refresh now have their own compiled implementation in ComposableNames.cpp, within the existing runtime-only Data Core target. Existing declarations, lookup contracts, component identity, validation and transaction call sites are unchanged. No duplicated naming logic or new mutable state.
 - ComposableLoadouts.cpp: 2260 → 1945 lines. Qualification pending.
+
+## Tenth checkpoint — external build source worker ownership (E2.2)
+
+- BuildSourceRuntime.cpp owns provider URL normalization, worker launch, provider parse, interruption publication, mutex-protected result handoff and main-thread request/retired-import busy state. The existing background worker group remains authoritative; the Library editor retains exact generation/payload submission, modal fence, original revision checks, source projection, metadata demand and commit/staged-edit behavior. The same request headers, supported URLs, parser selection, error messages and worker cancellation callback remain. No new requests, parser, or destination.
+- LibraryView.cpp: 4261 → 4212 lines. Candidate pending qualification; source projection and narrow portable provider payload dependencies remain reviewable separately.
