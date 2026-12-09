@@ -9,6 +9,9 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "CharacterDetailView.h"
+#include "CharacterRosterView.h"
+#include <cctype>
+#include <cstdio>
 #include "GW2API.h"
 #include "AddonShared.h"
 #include "UIControls.h"
@@ -1186,5 +1189,76 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     ImGui::EndChild();
 }
 
+
+static void RenderCharacterHeaderActions(const AlterEgo::Character& ch, State& state,float buttonWidth) {
+    ImGui::PushID("##character_header_actions");
+    // GroupOffset preserves the manually positioned header X across multiple
+    // ImGui::Button calls. Without this, only Save stays right-aligned and the
+    // following Share button jumps to the left margin.
+    ImGui::BeginGroup();
+    LibraryView::RenderSaveLiveBuildAction(ch, state, 0, true, buttonWidth);
+    ImGui::EndGroup();
+    ImGui::PopID();
+}
+
+
+// Character header — avatar + name + meta (no duplicate emblem at right)
+void RenderHeader(const Character& ch,State& state){
+    const float avatarSize = 46.0f;
+    const ImVec2 headerStart = ImGui::GetCursorScreenPos();
+    const float startY = ImGui::GetCursorPosY();
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float actionWidth = ImMax(ImGui::CalcTextSize("Save").x,ImGui::CalcTextSize("Share").x) +
+        2.0f * ImGui::GetStyle().FramePadding.x + 12.0f;
+    const bool actionsOnRight = availW >= avatarSize + actionWidth + 205.0f;
+
+    // Avatar (left)
+    ImGui::BeginGroup();
+    AlterEgo::CharacterDetailView::RenderCharacterAvatar(ch, avatarSize);
+    ImGui::EndGroup();
+    ImGui::SameLine(0, 10);
+
+    // Use the available space; the left avatar already
+    // identifies the profession and makes a second emblem redundant.
+    const float middleW = ImMax(1.0f, availW - avatarSize - 18.0f -
+        (actionsOnRight ? actionWidth + 10.0f : 0.0f));
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + middleW);
+    ImGui::SetCursorPosY(startY + 2.0f);
+    LibraryView::RenderProfessionCharacterName(ch.name, ch.profession);
+    ImGui::PushID(ch.account_name.c_str());ImGui::PushID(ch.name.c_str());
+    AlterEgo::UI::EntityContext("##character_header_actions",[&]{
+        RenderCharacterIdentityMenuActions(ch.name,ch.account_name,true);
+    });
+    ImGui::PopID();ImGui::PopID();
+
+    char meta[160];
+    std::string raceUp = ch.race;
+    std::string profUp = ch.profession;
+    for (auto& c : raceUp) c = (char)toupper((unsigned char)c);
+    for (auto& c : profUp) c = (char)toupper((unsigned char)c);
+    snprintf(meta, sizeof(meta), "LV %d  -  %s  -  %s",
+        ch.level, raceUp.c_str(), profUp.c_str());
+    ImGui::TextColored(ImVec4(0.55f, 0.50f, 0.40f, 1.0f), "%s", meta);
+    AlterEgo::CharacterRosterView::RenderHeaderMetadata(ch, middleW);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+
+    // Position the three actions at the top-right, as marked
+    // in the screenshot. In narrow layouts they fall below
+    // the name instead of overlapping or clipping it.
+    const float textBottom = ImGui::GetCursorScreenPos().y;
+    const float actionX = actionsOnRight
+        ? headerStart.x + availW - actionWidth : headerStart.x;
+    const float actionY = actionsOnRight
+        ? headerStart.y : ImMax(textBottom, headerStart.y + avatarSize) + 4.0f;
+    ImGui::SetCursorScreenPos(ImVec2(actionX, actionY));
+    RenderCharacterHeaderActions(ch,state, actionsOnRight
+        ? actionWidth : ImMin(actionWidth, availW));
+    const float actionsBottom = ImGui::GetCursorScreenPos().y;
+    ImGui::SetCursorScreenPos(ImVec2(headerStart.x,
+        ImMax(ImMax(textBottom, actionsBottom),
+              headerStart.y + avatarSize) + 4.0f));
+}
 
 }

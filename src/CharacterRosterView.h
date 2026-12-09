@@ -37,5 +37,7 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
     const std::string& accountFilter,const std::string& currentName,const std::string& memoryAccount,
     uint32_t liveSpecialization,const Appearance& appearance,const Actions& actions);
 void RenderHeaderMetadata(const Character& ch,float width);
+void RenderPending(const std::vector<std::string>& pendingNames,float& width,char (&search)[128],
+    const std::string& accountFilter,void (*blankContext)(),bool (*saveSettings)());
 }
 }

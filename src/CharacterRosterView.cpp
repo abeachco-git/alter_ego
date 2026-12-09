@@ -19,6 +19,8 @@
 #include <cmath>
 #include <ctime>
 #include <optional>
+#include <numeric>
+#include <algorithm>
 #include <unordered_map>
 
 namespace AlterEgo::CharacterRosterView {
@@ -670,4 +672,70 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
 
 
 }
+void RenderPending(const std::vector<std::string>& pendingNames,float& width,char (&search)[128],
+    const std::string& accountFilter,void (*blankContext)(),bool (*saveSettings)()){
+    // Empty state: no cached character data yet (new user)
+    // Use same width as normal character list panel
+    const AlterEgo::UI::SplitPanel split(width,200.f);
+
+    AlterEgo::UI::BeginAnchoredListPane("CharList", ImVec2(split.left, 0));
+    AlterEgo::UI::SearchField("characters", "Search characters...", search);
+    const auto charSearchWords=AlterEgo::Search::Words(search);
+    AlterEgo::UI::BeginAnchoredListResults();
+
+    // Show pending character names grouped by account
+    if (!pendingNames.empty() && AlterEgo::GW2API::IsMultiAccount()) {
+        ImGui::Separator();
+        const auto& accounts = AlterEgo::GW2API::GetAccounts(false);
+        // Sort so current account appears first
+        const std::string& currentAcct = AlterEgo::GW2API::GetCurrentAccountName();
+        std::vector<int> acctOrder(accounts.size());
+        std::iota(acctOrder.begin(), acctOrder.end(), 0);
+        std::stable_partition(acctOrder.begin(), acctOrder.end(),
+            [&](int i) { return accounts[i].name == currentAcct; });
+        for (int ai : acctOrder) {
+            const auto& acct = accounts[ai];
+            if (!accountFilter.empty() && acct.name != accountFilter)
+                continue;
+            // Collect chars for this account
+            bool hasChars = false;
+            for (size_t i = 0; i < pendingNames.size(); i++) {
+                if (AlterEgo::GW2API::GetAccountForCharacter(pendingNames[i]) == acct.name &&
+                    AlterEgo::CharacterRosterSearch::Matches(charSearchWords,pendingNames[i])) {
+                    if (!hasChars) {
+                        hasChars = true;
+                        ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.5f, 1.0f), "%s", acct.display_name.c_str());
+                    }
+                    ImGui::PushID((int)i);
+                    ImGui::Selectable(pendingNames[i].c_str(), false, 0, ImVec2(0, ImMax(20.0f, ImGui::GetTextLineHeight())));
+                    ImGui::PopID();
+                }
+            }
+        }
+    } else if (!pendingNames.empty()) {
+        for (size_t i = 0; i < pendingNames.size(); i++) {
+            if(!AlterEgo::CharacterRosterSearch::Matches(charSearchWords,pendingNames[i]))continue;
+            ImGui::PushID((int)i);
+            ImGui::Selectable(pendingNames[i].c_str(), false, 0, ImVec2(0, ImMax(20.0f, ImGui::GetTextLineHeight())));
+            ImGui::PopID();
+        }
+    }
+
+    blankContext();
+    ImGui::EndChild(); // results
+    ImGui::EndChild(); // anchored pane
+
+    // Detail panel placeholder (right side)
+    if(split.Divider("##charlist_empty_splitter",width))saveSettings();
+    AlterEgo::UI::BeginChild("CharDetailEmpty", ImVec2(0, 0), true);
+    if (!pendingNames.empty()) {
+        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
+            "Click ... to select characters to refresh.");
+    } else {
+        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
+            "Waiting for character list...");
+    }
+    ImGui::EndChild();
+}
+
 }

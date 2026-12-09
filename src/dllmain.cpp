@@ -749,17 +749,6 @@ static AlterEgo::FashionView::Controller g_FashionView({
 });
 AlterEgo::FashionView::Controller& FashionController(){return g_FashionView;}
 
-static void RenderCharacterHeaderActions(const AlterEgo::Character& ch, float buttonWidth) {
-    ImGui::PushID("##character_header_actions");
-    // GroupOffset preserves the manually positioned header X across multiple
-    // ImGui::Button calls. Without this, only Save stays right-aligned and the
-    // following Share button jumps to the left margin.
-    ImGui::BeginGroup();
-    RenderSaveLiveBuildAction(ch, g_CharacterDetail, 0, true, buttonWidth);
-    ImGui::EndGroup();
-    ImGui::PopID();
-}
-
 static AlterEgo::CharacterDetailView::Actions CharacterDetailActions(){
     return {OpenInventoryItem,OpenSaveLiveBuildDialog,[]{MarkNavigation();g_DetailsFetched=false;},
         CanPreviewInGame,PieUI_PreviewChatLink,RenderWeaponSkillSection,EncodeBuildTabChatLink,
@@ -2689,66 +2678,7 @@ void AddonRender() {
                         g_DetailsFetched = true;
                     }
 
-                    // Character header — avatar + name + meta (no duplicate emblem at right)
-                    {
-                        ImVec4 profColor = GetProfessionColor(ch.profession);
-                        const float avatarSize = 46.0f;
-                        const ImVec2 headerStart = ImGui::GetCursorScreenPos();
-                        const float startY = ImGui::GetCursorPosY();
-                        const float availW = ImGui::GetContentRegionAvail().x;
-                        const float actionWidth = ImMax(ImGui::CalcTextSize("Save").x,ImGui::CalcTextSize("Share").x) +
-                            2.0f * ImGui::GetStyle().FramePadding.x + 12.0f;
-                        const bool actionsOnRight = availW >= avatarSize + actionWidth + 205.0f;
-
-                        // Avatar (left)
-                        ImGui::BeginGroup();
-                        AlterEgo::CharacterDetailView::RenderCharacterAvatar(ch, avatarSize);
-                        ImGui::EndGroup();
-                        ImGui::SameLine(0, 10);
-
-                        // Use the available space; the left avatar already
-                        // identifies the profession and makes a second emblem redundant.
-                        const float middleW = ImMax(1.0f, availW - avatarSize - 18.0f -
-                            (actionsOnRight ? actionWidth + 10.0f : 0.0f));
-                        ImGui::BeginGroup();
-                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + middleW);
-                        ImGui::SetCursorPosY(startY + 2.0f);
-                        RenderProfessionCharacterName(ch.name, ch.profession);
-                        ImGui::PushID(ch.account_name.c_str());ImGui::PushID(ch.name.c_str());
-                        AlterEgo::UI::EntityContext("##character_header_actions",[&]{
-                            RenderCharacterIdentityMenuActions(ch.name,ch.account_name,true);
-                        });
-                        ImGui::PopID();ImGui::PopID();
-
-                        char meta[160];
-                        std::string raceUp = ch.race;
-                        std::string profUp = ch.profession;
-                        for (auto& c : raceUp) c = (char)toupper((unsigned char)c);
-                        for (auto& c : profUp) c = (char)toupper((unsigned char)c);
-                        snprintf(meta, sizeof(meta), "LV %d  -  %s  -  %s",
-                            ch.level, raceUp.c_str(), profUp.c_str());
-                        ImGui::TextColored(ImVec4(0.55f, 0.50f, 0.40f, 1.0f), "%s", meta);
-                        AlterEgo::CharacterRosterView::RenderHeaderMetadata(ch, middleW);
-                        ImGui::PopTextWrapPos();
-                        ImGui::EndGroup();
-
-                        // Position the three actions at the top-right, as marked
-                        // in the screenshot. In narrow layouts they fall below
-                        // the name instead of overlapping or clipping it.
-                        const float textBottom = ImGui::GetCursorScreenPos().y;
-                        const float actionX = actionsOnRight
-                            ? headerStart.x + availW - actionWidth : headerStart.x;
-                        const float actionY = actionsOnRight
-                            ? headerStart.y : ImMax(textBottom, headerStart.y + avatarSize) + 4.0f;
-                        ImGui::SetCursorScreenPos(ImVec2(actionX, actionY));
-                        RenderCharacterHeaderActions(ch, actionsOnRight
-                            ? actionWidth : ImMin(actionWidth, availW));
-                        const float actionsBottom = ImGui::GetCursorScreenPos().y;
-                        ImGui::SetCursorScreenPos(ImVec2(headerStart.x,
-                            ImMax(ImMax(textBottom, actionsBottom),
-                                  headerStart.y + avatarSize) + 4.0f));
-                    }
-
+                    AlterEgo::CharacterDetailView::RenderHeader(ch,g_CharacterDetail);
                     RenderCharacterLoadoutSelector(ch);
                     ImGui::Spacing();
                     ImGui::Separator();
@@ -2803,68 +2733,8 @@ void AddonRender() {
                 }
                 ImGui::EndChild();
             } else {
-                // Empty state: no cached character data yet (new user)
-                // Use same width as normal character list panel
-                const AlterEgo::UI::SplitPanel split(g_CharListWidth,200.f);
-
-                AlterEgo::UI::BeginAnchoredListPane("CharList", ImVec2(split.left, 0));
-                AlterEgo::UI::SearchField("characters", "Search characters...", g_CharSearchBuf);
-                const auto charSearchWords=AlterEgo::Search::Words(g_CharSearchBuf);
-                AlterEgo::UI::BeginAnchoredListResults();
-
-                // Show pending character names grouped by account
-                if (!pendingNames.empty() && AlterEgo::GW2API::IsMultiAccount()) {
-                    ImGui::Separator();
-                    const auto& accounts = AlterEgo::GW2API::GetAccounts(false);
-                    // Sort so current account appears first
-                    const std::string& currentAcct = AlterEgo::GW2API::GetCurrentAccountName();
-                    std::vector<int> acctOrder(accounts.size());
-                    std::iota(acctOrder.begin(), acctOrder.end(), 0);
-                    std::stable_partition(acctOrder.begin(), acctOrder.end(),
-                        [&](int i) { return accounts[i].name == currentAcct; });
-                    for (int ai : acctOrder) {
-                        const auto& acct = accounts[ai];
-                        if (!g_SelectedAccountFilter.empty() && acct.name != g_SelectedAccountFilter)
-                            continue;
-                        // Collect chars for this account
-                        bool hasChars = false;
-                        for (size_t i = 0; i < pendingNames.size(); i++) {
-                            if (AlterEgo::GW2API::GetAccountForCharacter(pendingNames[i]) == acct.name &&
-                                AlterEgo::CharacterRosterSearch::Matches(charSearchWords,pendingNames[i])) {
-                                if (!hasChars) {
-                                    hasChars = true;
-                                    ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.5f, 1.0f), "%s", acct.display_name.c_str());
-                                }
-                                ImGui::PushID((int)i);
-                                ImGui::Selectable(pendingNames[i].c_str(), false, 0, ImVec2(0, ImMax(20.0f, ImGui::GetTextLineHeight())));
-                                ImGui::PopID();
-                            }
-                        }
-                    }
-                } else if (!pendingNames.empty()) {
-                    for (size_t i = 0; i < pendingNames.size(); i++) {
-                        if(!AlterEgo::CharacterRosterSearch::Matches(charSearchWords,pendingNames[i]))continue;
-                        ImGui::PushID((int)i);
-                        ImGui::Selectable(pendingNames[i].c_str(), false, 0, ImVec2(0, ImMax(20.0f, ImGui::GetTextLineHeight())));
-                        ImGui::PopID();
-                    }
-                }
-
-                RenderCharacterRosterBlankContext();
-                ImGui::EndChild(); // results
-                ImGui::EndChild(); // anchored pane
-
-                // Detail panel placeholder (right side)
-                if(split.Divider("##charlist_empty_splitter",g_CharListWidth))SaveSettings();
-                AlterEgo::UI::BeginChild("CharDetailEmpty", ImVec2(0, 0), true);
-                if (!pendingNames.empty()) {
-                    ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
-                        "Click ... to select characters to refresh.");
-                } else {
-                    ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
-                        "Waiting for character list...");
-                }
-                ImGui::EndChild();
+                AlterEgo::CharacterRosterView::RenderPending(pendingNames,g_CharListWidth,g_CharSearchBuf,
+                    g_SelectedAccountFilter,RenderCharacterRosterBlankContext,SaveSettings);
             }
 
             ImGui::EndChild();

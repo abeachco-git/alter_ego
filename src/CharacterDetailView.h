@@ -26,6 +26,7 @@ struct Actions {
 };
 // Render-owned portrait cache; explicit selection and backup restore invalidate it.
 void RenderCharacterAvatar(const Character& ch,float size);
+void RenderHeader(const Character& ch,State& state);
 void InvalidatePortrait(const std::string& name);
 void ClearPortraitCache();
 inline constexpr int SaveEntireEquipmentSet=12;
