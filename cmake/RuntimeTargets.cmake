@@ -151,6 +151,7 @@ set(SOURCES
     src/LibraryView.cpp
     src/BuildInterchange.cpp
     src/BuildSourceRuntime.cpp
+    src/BuildSourceProjection.cpp
     src/ComposableView.cpp
     src/ComponentGearPresentation.cpp
     src/ComponentGearEditor.cpp

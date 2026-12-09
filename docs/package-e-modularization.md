@@ -307,3 +307,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 
 - `RefreshStatusCore.cpp` owns the 21 existing concrete duration/age/label and diagnostic row construction operations. The widely included header retains the status value types, receipt and aggregation operations, admission projection, small accessors and genuine templates; no refresh policy, clock, priority, outcome, error or display wording changes. Runtime Data Core provides the same compiled implementation to the DLL and native suites. Public seed-only sources remain unmodified. Source qualification pending.
 - Integrated checkpoint #1549 and all three companion workflows passed. Five concurrent commits through `0395123009d31ea56a13719a8efc264488df002b` are preserved, including dashboard and Statistics changes.
+
+## Checkpoint 41 — shared external source metadata qualification (E2.2)
+
+- `BuildSourceProjection.cpp` owns the existing provider-neutral patch projection, trait-tier and exact-item stat-family compatibility, and initial imported-build construction. Keep provider parsing/worker result ownership in BuildSourceRuntime, generic patch semantics in SourceRefreshCore and the exact editor/import generation, revision checks, enrichment, transaction and presentation in LibraryView. The narrow projection interface forward-declares value types and adds no new mutable state or request. All original bodies retained, with only shared linkage and default placement changed. Qualification pending.
