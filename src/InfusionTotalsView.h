@@ -27,7 +27,7 @@ AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,i
 AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab);
 void RenderInfusionTotals(const AlterEgo::InfusionSummary& total,
     const std::function<void(const AlterEgo::InfusionSummary&)>& update = {},
-    const std::function<void()>& headerAction = {}, const char* title="Infusion Totals");
+    const std::function<void()>& headerAction = {}, const char* title="Infusion Totals",bool stableEditorGeometry=false);
 void RenderSlotInfusionSummaries(const AlterEgo::SavedBuild& b);
 void RenderLiveInfusionTotals(const AlterEgo::Character& ch,int tab,const std::function<void()>& headerAction={});
 void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBuild* edit,const InfusionEditContext& context);

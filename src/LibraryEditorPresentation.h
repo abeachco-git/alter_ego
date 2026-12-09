@@ -52,9 +52,9 @@ std::optional<uint32_t> QualifiedStanceOwnerThird(const std::array<uint32_t,3>& 
     const AlterEgo::SkillEdit::CompanionProjection& slots);
 std::optional<uint32_t> CommonStanceOwnerThird(const std::vector<std::optional<uint32_t>>& thirds);
 bool RenderConfigureStanceBar(nlohmann::json& data,size_t env,size_t position,
-    const std::vector<std::optional<uint32_t>>& ownerThirds);
+    const std::vector<std::optional<uint32_t>>& ownerThirds,bool editable=true);
 bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool inactive,
-    const std::vector<std::optional<uint32_t>>& ownerThirds);
+    const std::vector<std::optional<uint32_t>>& ownerThirds,bool editable=true);
 std::string InfusionPositionLabel(const AlterEgo::GearEdit::InfusionPosition& requirement);
 bool RenderInfusionPositionSelect(const std::string& label,bool selected,const AlterEgo::GearEdit::InfusionPosition& requirement);
 bool RenderInfusionRemoveButton();

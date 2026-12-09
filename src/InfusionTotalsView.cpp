@@ -9,6 +9,7 @@
 #include "InfusionMatchCore.h"
 #include <algorithm>
 #include <array>
+#include <string_view>
 
 const char* InfusionAttributeLabel(const std::string& attribute) {
     if (attribute == "Power") return "Power";
@@ -193,7 +194,7 @@ static void UpdateInfusionEditDraft(AlterEgo::SavedBuild& edit,
 void RenderInfusionTotals(const AlterEgo::InfusionSummary& total,
                                  const std::function<void(const AlterEgo::InfusionSummary&)>& update,
                                  const std::function<void()>& headerAction,
-                                 const char* title) {
+                                 const char* title,bool stableEditorGeometry) {
     const bool edit=static_cast<bool>(update);
     ImGui::Spacing();
     ImGui::Separator();
@@ -203,6 +204,39 @@ void RenderInfusionTotals(const AlterEgo::InfusionSummary& total,
         ImGui::TextDisabled("Totals are partial: missing item metadata or flexible stat requirements.");
     if (!total.present && !edit)
         ImGui::TextDisabled("No infusion totals specified");
+    // Saved aggregate targets use the same native frame-height rows in
+    // View and Edit, including absent attributes (not a required amount).
+    // Do not manufacture values from incomplete evidence or change live totals.
+    if(stableEditorGeometry&&total.complete&&total.present){
+        using namespace AlterEgo::UI;
+        float labelWidth=ImGui::CalcTextSize("Agony Resistance").x;
+        for(const char* key:kInfusionStatNames)labelWidth=std::max(labelWidth,ImGui::CalcTextSize(InfusionAttributeLabel(key)).x);
+        if(ImGui::BeginTable("##saved_target_totals",2,CompactReferenceTableFlags)){
+            CompactReferenceColumns(labelWidth+2.f*ImGui::GetStyle().FramePadding.x);
+            const auto row=[&](const char* key,const char* label,int value,bool specified){
+                ImGui::PushID(key);
+                if(edit){
+                    CompactReferenceLabel(label);
+                    ImGui::SetNextItemWidth(-1.f);
+                    if(ImGui::InputInt("##target",&value,0,0)){
+                        auto next=total;
+                        if(std::string_view(key)=="AR")next.agonyResistance=std::max(0,value);
+                        else next.stats[key]=std::max(0,value);
+                        update(next);
+                    }
+                }else ReferencePreviewRow("##target",label,specified?std::to_string(value):"Not specified",
+                    false,nullptr,false,true,nullptr,ImGui::GetColorU32(specified?ImGuiCol_Text:ImGuiCol_TextDisabled));
+                ImGui::PopID();
+            };
+            row("AR","Agony Resistance",total.agonyResistance,true);
+            for(const auto* key:kInfusionStatNames){
+                const auto it=total.stats.find(key);
+                row(key,InfusionAttributeLabel(key),it==total.stats.end()?0:it->second,it!=total.stats.end());
+            }
+            ImGui::EndTable();
+        }
+        return;
+    }
     if (ImGui::BeginTable("##infusion_totals", 2, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
@@ -282,13 +316,14 @@ void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBu
     else if(!summary.complete)ImGui::TextColored(UI::WarningText,"Infusion totals unverified");
     else ImGui::TextDisabled("No infusion totals specified");
     if(!ImGui::CollapsingHeader("Infusion details###saved_infusion_details"))return;
+    if(mode!=InfusionMode::Slots&&UI::AvailableActionButton("Use equipment slots...",UI::ButtonRole::Standard,edit!=nullptr,"Edit the Loadout to change infusion requirements."))
+        ImGui::OpenPopup("##confirm_slot_mode");
+    if(mode!=InfusionMode::Totals){
+        if(mode==InfusionMode::Conflict)UI::SameLineIfActionFits("Use totals...");
+        if(UI::AvailableActionButton("Use totals...",UI::ButtonRole::Standard,edit!=nullptr,"Edit the Loadout to change infusion requirements."))
+            ImGui::OpenPopup("##confirm_total_mode");
+    }
     if(edit){
-        if(mode!=InfusionMode::Slots&&RenderActionButton("Use equipment slots..."))
-            ImGui::OpenPopup("##confirm_slot_mode");
-        if(mode!=InfusionMode::Totals){
-            if(mode==InfusionMode::Conflict)ImGui::SameLine();
-            if(RenderActionButton("Use totals..."))ImGui::OpenPopup("##confirm_total_mode");
-        }
         if(ImGui::BeginPopup("##confirm_slot_mode")){
             ImGui::TextWrapped("Aggregate targets will be removed on Save. Configure individual equipment slots; no automatic distribution.");
             if(RenderActionButton("Switch to slots")){
@@ -345,15 +380,15 @@ void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBu
         std::function<void(const InfusionSummary&)> update;
         if(edit&&summary.complete)update=[&](const InfusionSummary& next){UpdateInfusionEditDraft(*edit,next,context.markDirty);};
         if(!build.infusion_totals.empty())ImGui::TextDisabled("Imported aggregate recommendations; editing converts to numeric targets.");
-        if(edit&&!summary.complete&&RenderActionButton("Replace with blank manual totals..."))
+        if(!summary.complete&&UI::AvailableActionButton("Replace with blank manual totals...",UI::ButtonRole::Standard,edit!=nullptr,"Edit the Loadout to change infusion requirements."))
             ImGui::OpenPopup("##manual_targets");
-        if(ImGui::BeginPopup("##manual_targets")){
+        if(edit&&ImGui::BeginPopup("##manual_targets")){
             ImGui::TextWrapped("Imported amounts cannot be verified. Starting blank replaces these recommendations on Save.");
             if(RenderActionButton("Start manual totals")){
                 UpdateInfusionEditDraft(*edit,{true,true,0,{}},context.markDirty);ImGui::CloseCurrentPopup();
             }
             ImGui::EndPopup();
         }
-        RenderInfusionTotals(summary,update);
+        RenderInfusionTotals(summary,update,{},"Infusion Totals",true);
     }
 }

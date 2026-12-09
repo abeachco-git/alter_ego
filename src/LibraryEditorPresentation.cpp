@@ -1760,7 +1760,7 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
     const auto catalog=AlterEgo::PublicCatalog::Get();
     const auto& pets=catalog->pets;
     auto display=ResolveProfessionChoice(legend,current);
-    if(!current)display.name=unresolved?"Unresolved selection":known?"Empty":editable?"Choose (not recorded)":"Not recorded";
+    if(!current)display.name=unresolved?"Unresolved selection":known?"Empty":"Not recorded";
     auto* texture=AlterEgo::IconManager::GetOrRequestIcon(display.key,display.icon);
     // A single hit target spans icon and wrapped label. Center the label
     // against the icon, retaining the existing icon geometry.
@@ -1986,7 +1986,7 @@ std::optional<uint32_t> CommonStanceOwnerThird(const std::vector<std::optional<u
     return thirds.front();
 }
 bool RenderConfigureStanceBar(nlohmann::json& data,size_t env,size_t position,
-    const std::vector<std::optional<uint32_t>>& ownerThirds){
+    const std::vector<std::optional<uint32_t>>& ownerThirds,bool editable){
     using namespace AlterEgo;
     const auto* key=SkillEdit::StanceBarKey(env,position);
     if(position==0){
@@ -2005,7 +2005,8 @@ bool RenderConfigureStanceBar(nlohmann::json& data,size_t env,size_t position,
     const auto* definition=PublicCatalog::FindLegend(catalog->legends,position?second:first);
     if(!definition||!definition->heal||!definition->elite||!definition->utilities||definition->utilities->size()!=3)return false;
     ImGui::PushID("configure_stance");
-    if(RenderActionButton("Configure utility order"))ImGui::OpenPopup("##configure_order");
+    if(UI::AvailableActionButton("Configure utility order",UI::ButtonRole::Standard,editable,"Edit the Loadout to configure utilities."))ImGui::OpenPopup("##configure_order");
+    if(!editable){ImGui::PopID();return false;}
     bool changed=false;
     if(ImGui::BeginPopup("##configure_order")){
         std::array<uint32_t,3> order={definition->utilities->at(0),definition->utilities->at(1),definition->utilities->at(2)};
@@ -2030,7 +2031,7 @@ bool RenderConfigureStanceBar(nlohmann::json& data,size_t env,size_t position,
     ImGui::PopID();return changed;
 }
 bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool inactive,
-    const std::vector<std::optional<uint32_t>>& ownerThirds){
+    const std::vector<std::optional<uint32_t>>& ownerThirds,bool editable){
     using namespace AlterEgo;
     if(inactive){
         const auto values=SkillEdit::ReadInactivePalettes(data);
@@ -2042,7 +2043,8 @@ bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool ina
     const auto ownerThird=CommonStanceOwnerThird(ownerThirds);
     ImGui::PushID(static_cast<int>(env));ImGui::PushID(inactive?"inactive_order":"active_order");
     const auto label="Reorder utilities";
-    if(RenderActionButton(label))ImGui::OpenPopup("##utility_order");
+    if(UI::AvailableActionButton(label,UI::ButtonRole::Standard,editable,"Edit the Loadout to reorder utilities."))ImGui::OpenPopup("##utility_order");
+    if(!editable){ImGui::PopID();ImGui::PopID();return false;}
     bool changed=false;
     if(ImGui::BeginPopup("##utility_order")){
         bool any=false;

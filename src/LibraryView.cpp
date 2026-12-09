@@ -1698,12 +1698,12 @@ static void RenderNewBuildDialog() {
     ImGui::End();
 }
 
-static void RenderLoadoutConfigureStance(AlterEgo::SavedBuild& draft,size_t env,size_t position){
+static void RenderLoadoutConfigureStance(AlterEgo::SavedBuild& draft,size_t env,size_t position,bool editable){
     using namespace AlterEgo;
     auto raw=RevenantTypedContext(draft,draft.CompanionSlots(true));
     raw["legend_codes"]=draft.CompanionPayload(true);
     if(!RenderConfigureStanceBar(raw,env,position,{QualifiedStanceOwnerThird(
-        {draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id},draft.CompanionSlots(true))}))return;
+        {draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id},draft.CompanionSlots(true))},editable))return;
     const auto* key=SkillEdit::StanceBarKey(env,position);
     if(position==0){
         const auto slots=SkillEdit::JsonDisplayBar(raw.at(key));
@@ -1718,13 +1718,13 @@ static void RenderLoadoutConfigureStance(AlterEgo::SavedBuild& draft,size_t env,
     else draft.rev_stance_source.erase("rev_unresolved");
     MarkEditDirty();
 }
-static void RenderLoadoutStanceUtilityActions(AlterEgo::SavedBuild& draft,size_t env,bool inactive){
+static void RenderLoadoutStanceUtilityActions(AlterEgo::SavedBuild& draft,size_t env,bool inactive,bool editable){
     using namespace AlterEgo;
     if(inactive&&!draft.rev_stance_source.contains(SkillEdit::StanceBarKey(env,1))&&(!draft.inactive_rev_skills||!HasInactivePaletteGroup(*draft.inactive_rev_skills,env)))return;
     auto raw=RevenantTypedContext(draft,draft.CompanionSlots(true));
     raw["legend_codes"]=draft.CompanionPayload(true);
     if(!RenderRecordedStanceUtilityActions(raw,env,inactive,{QualifiedStanceOwnerThird(
-        {draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id},draft.CompanionSlots(true))}))return;
+        {draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id},draft.CompanionSlots(true))},editable))return;
     if(inactive){
         const auto key=SkillEdit::StanceBarKey(env,1);
         if(raw.contains(key))draft.rev_stance_source[key]=raw.at(key);
@@ -3620,7 +3620,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     ImGui::Separator();
 
     const float skillSz=ICON_SIZE;
-    const AlterEgo::SavedBuild& skillSrc=AlterEgo::LibraryRuntime::Draft().mode?AlterEgo::LibraryRuntime::Draft().draft:build;
+    auto& skillSrc=AlterEgo::LibraryRuntime::Draft().mode?AlterEgo::LibraryRuntime::Draft().draft:build;
     const bool skillEditable=AlterEgo::LibraryRuntime::Draft().mode&&skillSrc.profession!="Revenant";
     if(skillSrc.profession=="Ranger"||skillSrc.profession=="Revenant"){
         const bool legend=skillSrc.profession=="Revenant";
@@ -3639,12 +3639,14 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
                 ImGui::TextDisabled("Requalifying configuration");return;
             }
             const auto state=RenderSavedStancePosition(stanceData,env,position,skillSz,ownerThird);
-            if(!AlterEgo::LibraryRuntime::Draft().mode)return;
+            const bool editable=AlterEgo::LibraryRuntime::Draft().mode;
             using State=AlterEgo::SkillEdit::SavedStanceBarState;
+            // Evaluate the same context-qualified affordances in both modes;
+            // only an editable draft can execute them.
             if(state==State::Missing||state==State::Unresolved||state==State::Current)
-                RenderLoadoutConfigureStance(AlterEgo::LibraryRuntime::Draft().draft,env,position);
+                RenderLoadoutConfigureStance(skillSrc,env,position,editable);
             if(state==State::Current||state==State::InactiveEvidence)
-                RenderLoadoutStanceUtilityActions(AlterEgo::LibraryRuntime::Draft().draft,env,position!=0);
+                RenderLoadoutStanceUtilityActions(skillSrc,env,position!=0,editable);
         };
         const bool aquatic=true; // same recorded/empty slot geometry in View and Edit
         if(const auto changed=RenderProfessionPairSection(legend,slots,AlterEgo::LibraryRuntime::Draft().mode&&stanceContextKnown,contexts,renderConfiguration,false,aquatic)){
