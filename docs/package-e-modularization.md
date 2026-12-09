@@ -203,3 +203,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 19 — editor navigation admission and deferred intent ownership (E1.5)
 
 - EditorNavigationRuntime owns pending typed navigation and pending editor switch, admission, popup/text-input blocking, revalidation and child-only/parent discard confirmation. The application retains exact per-page intent availability/application, history capture/restore and early-domain replay. Existing no-op guard precedes admission; callback order, deferred target identity, reentrant switch behavior and popup IDs remain unchanged. No new mutable global exposure. Qualification pending.
+
+## Checkpoint 20 — Clears public acquisition authority (E3)
+
+- ClearsPublicRuntime owns the existing public epoch cache, exact category route verification, shared ID claims, definition acquisition and raid rotation anchor. Private account progress, retry and rollover state remain under the existing Clears owner lock; previous-day qualified public fingerprints enter through one narrow operation. Existing acquisition order, timestamps, route URLs, cancellation checkpoints, grace and proof checks unchanged; no new public cache, lock order or network permission. Clears.cpp 3270 → 3129 lines. Exact-commit qualification pending.

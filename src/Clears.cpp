@@ -38,7 +38,7 @@
 #include "StrikeDisplayName.h"
 #include "StrikePicker.h"
 #include "ClearsReset.h"
-#include "ClearsPublicEpoch.h"
+#include "ClearsPublicRuntime.h"
 #include "SectionRefresh.h"
 #include "AutoRefreshPolicy.h"
 #include "FractalScales.h"
@@ -60,24 +60,8 @@
 // Clears - Data types and module-private state
 // =========================================================================
 
-// Achievement category IDs
-static constexpr uint32_t CAT_DAILY_FRACTALS = 88;
-static constexpr uint32_t CAT_DAILY_BOUNTIES = 475;
-static constexpr uint32_t CAT_WEEKLY_RAIDS   = 477;
+using namespace AlterEgo::ClearsPublicRuntime;
 static constexpr uint32_t ACH_WEEKLY_STRIKES = ClearsPublicEpoch::WeeklyStrikeId;
-// Public membership and definitions only; deliberately not persisted with any account.
-static ClearsPublicEpoch::Cache g_ClearsPublicEpochs;
-
-struct ClearEntry {
-    uint32_t id = 0;
-    std::string name;
-    std::string tier;
-    bool done = false;
-    int32_t current = 0;
-    int32_t max = 0;
-    std::vector<std::string> bitNames;
-    std::vector<bool> bitDone;
-};
 
 // Module-private state (not accessible outside this TU)
 static std::vector<ClearEntry> g_DailyFractals;
@@ -741,121 +725,6 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
     }
 }
 
-// Read public categories with HTTP status and schema/identity validation.
-static std::vector<uint32_t> ReadCategoryIds(const std::string& url,uint32_t catId) {
-    const auto response=Skinventory::HttpClient::GetEx(url,
-        ClearsReset::NoCacheHeaders);
-    if(response.status_code!=200 && response.status_code!=206)return {};
-    try {
-        return ClearsReset::CategoryIds(AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::PublicApi),catId);
-    } catch (...) {return {};}
-}
-
-static std::vector<uint32_t> FetchCategoryIds(uint32_t catId,int64_t requestToken,
-                                            const ClearsPublicEpoch::Baselines& prior) {
-    auto ids=ReadCategoryIds(ClearsReset::FreshCategoryUrl(catId,requestToken),catId);
-    if(!ClearsPublicEpoch::Held(prior,ids))return ids;
-    // Both original routes retain no-cache headers, exact category identity
-    // and rollover fingerprint validation. Never accept unchanged prior IDs.
-    AlterEgo::Background::Checkpoint();
-    auto alternate=ReadCategoryIds(ClearsReset::AlternateCategoryUrl(catId,requestToken),catId);
-    if(!ClearsPublicEpoch::Held(prior,alternate))return alternate;
-    return ids.empty()?alternate:ids;
-}
-
-static int64_t ClearPublicNow(){return ResetEpoch(std::chrono::system_clock::now());}
-struct ClearCategoryResult {
-    std::optional<ClearsPublicEpoch::Category> category;
-    std::string error;
-};
-static ClearCategoryResult AcquireClearCategory(size_t category,int64_t epoch,
-                                                  const std::vector<uint32_t>& prior,bool force){
-    namespace P=ClearsPublicEpoch;
-    namespace R=AlterEgo::RefreshEngine;
-    namespace B=AlterEgo::Background;
-    const uint32_t catId=category==0?CAT_DAILY_FRACTALS:category==1?CAT_DAILY_BOUNTIES:CAT_WEEKLY_RAIDS;
-    const auto key="clears-public-category:"+std::to_string(epoch);
-    const auto initial=g_ClearsPublicEpochs.GetCategory(category,epoch);
-    const auto baseline=initial?initial->token:0;
-    const auto reuse=[&]{
-        return g_ClearsPublicEpochs.ReuseCategory(category,epoch,ClearPublicNow(),prior,force?baseline:0);
-    };
-    if(auto value=reuse())return {std::move(value),{}};
-    // A single claim per category/epoch. Section-specific retry policy owns
-    // failures; the shared metadata claim has no additional retry penalty.
-    auto claim=R::ClaimIds(key,{catId});
-    if(claim->ids.empty()){
-        if(R::WaitForIds(key,{catId},[]{return B::Workers().Stopping();})){
-            if(auto value=reuse())return {std::move(value),{}};
-        }
-        B::Checkpoint();
-        return {{},"Shared category response unavailable or unverified"};
-    }
-    if(auto value=reuse())return {std::move(value),{}};
-    B::Checkpoint();
-    const auto started=ClearPublicNow();
-    if(!P::InWindow(epoch,P::Period(category),started,started))return {{},"Reset window changed"};
-    const auto baselines=g_ClearsPublicEpochs.DailyBaselines(category,epoch,prior);
-    const auto token=ClearsReset::RequestToken();
-    auto ids=FetchCategoryIds(catId,token,baselines);
-    B::Checkpoint();
-    if(P::Held(baselines,ids))return {{},ids.empty()?"Missing category response (both API routes checked)":"API returned prior IDs (both routes checked)"};
-    P::Category value{epoch,started,token,std::move(ids),{}};
-    if(!g_ClearsPublicEpochs.StoreCategory(category,value,prior,ClearPublicNow()))
-        return {{},"Category response no longer verifies the reset window"};
-    // The first live fetch may proceed without a previous fingerprint, as
-    // before. It is not promoted to shared rollover proof on timestamp alone.
-    return {g_ClearsPublicEpochs.GetCategory(category,epoch),{}};
-}
-
-static std::vector<ClearEntry> FetchAchievementDetails(size_t section,const ClearsPublicEpoch::Category& category,
-                                                       const std::vector<uint32_t>& ids,bool force) {
-    namespace P=ClearsPublicEpoch;
-    namespace R=AlterEgo::RefreshEngine;
-    namespace B=AlterEgo::Background;
-    const auto key="clears-public-section:"+std::to_string(category.epoch);
-    const uint32_t sectionId=static_cast<uint32_t>(section+1);
-    const auto initial=g_ClearsPublicEpochs.GetSection(section,category.epoch);
-    const auto baseline=initial?initial->token:0;
-    const auto project=[](const std::vector<P::Definition>& definitions){
-        std::vector<ClearEntry> entries;
-        for(const auto& def:definitions){
-            ClearEntry entry;entry.id=def.id;entry.name=def.name;entry.max=def.max;
-            entry.bitNames=def.bitNames;entries.push_back(std::move(entry));
-        }
-        return entries;
-    };
-    const auto reuse=[&]() -> std::optional<P::Section>{
-        auto candidate=g_ClearsPublicEpochs.GetSection(section,category.epoch);
-        if(!candidate||(force&&candidate->token<=baseline)||
-           !P::SectionUsable(*candidate,section,category,ids,ClearPublicNow()))return {};
-        return candidate;
-    };
-    if(auto value=reuse())return project(value->definitions);
-    auto claim=R::ClaimIds(key,{sectionId});
-    if(claim->ids.empty()){
-        if(R::WaitForIds(key,{sectionId},[]{return B::Workers().Stopping();})){
-            if(auto value=reuse())return project(value->definitions);
-        }
-        B::Checkpoint();return {};
-    }
-    if(auto value=reuse())return project(value->definitions);
-    const auto started=ClearPublicNow();
-    if(!P::InWindow(category.epoch,P::Period(section<2?section:2),started,started))return {};
-    const auto token=ClearsReset::RequestToken();
-    const auto definitions=AlterEgo::AchievementDefinitions::Acquire(ids,true,true);
-    if(definitions.size()!=ids.size())return {};
-    P::Section value{category.epoch,started,token,category.ids,ids,{}};
-    for(const auto& def:definitions){
-        P::Definition entry;entry.id=def->id;entry.name=def->name;entry.max=def->max_count;
-        for(const auto& bit:def->bits)entry.bitNames.push_back(bit.text);
-        value.definitions.push_back(std::move(entry));
-    }
-    B::Checkpoint();
-    if(!g_ClearsPublicEpochs.StoreSection(section,value,category,ClearPublicNow()))return {};
-    return project(value.definitions);
-}
-
 // Fetch all clears data (runs on background thread)
 static void FetchClears(bool manual) {
     if(g_ClearsFetching||g_ClearsCompletionInFlight.load()||g_ClearsQueryPending.load())return;
@@ -1100,7 +969,7 @@ void LoadClearsCache() {
                 const auto observedEpoch=ResetEpoch(observedReset);
                 if((observedReset==dailyReset||observedReset+std::chrono::hours(24)==dailyReset)&&
                    ClearsReset::GracePassed(observedEpoch,stamp))
-                    g_ClearsPublicEpochs.RememberDailyFingerprint(i,observedEpoch,DailyIds(entries));
+                    AlterEgo::ClearsPublicRuntime::RememberDailyFingerprint(i,observedEpoch,DailyIds(entries));
             }
             if(stale){
                 // Only the immediately preceding day's fingerprint can prove
@@ -2808,7 +2677,7 @@ static void RenderClearsShared(bool showVault) {
             const auto stamp=static_cast<int64_t>(g_ClearsSectionSuccess[i]);
             const auto observed=ResetEpoch(CalcLastDailyReset(std::chrono::system_clock::from_time_t(g_ClearsSectionSuccess[i])));
             if(observed==dailyEpoch-ClearsPublicEpoch::Day&&ClearsReset::GracePassed(observed,stamp))
-                g_ClearsPublicEpochs.RememberDailyFingerprint(i,observed,DailyIds(i==0?g_DailyFractals:g_DailyBounties));
+                AlterEgo::ClearsPublicRuntime::RememberDailyFingerprint(i,observed,DailyIds(i==0?g_DailyFractals:g_DailyBounties));
         }
         if (!g_ClearsDailyRolloverPending) {
             g_ClearsPriorDailyFractalIds = DailyIds(g_DailyFractals);
@@ -2977,7 +2846,7 @@ void EndVaultViewDemand() {
 void RenderVault() { RenderClearsShared(true); }
 void RenderClears() { RenderClearsShared(false); }
 // Called only after workers have joined during addon shutdown.
-void ResetClearsPublicEpochCache(){g_ClearsPublicEpochs.Reset();}
+void ResetClearsPublicEpochCache(){AlterEgo::ClearsPublicRuntime::Reset();}
 
 // Called globally on startup and whenever the selected account changes, not
 // only while Vault/Clears is visible. Each selected account restores its own
@@ -3098,16 +2967,6 @@ void ToggleClearsHideComplete() {
 
 // Snapshot section/retry observations while holding the owner lock.
 // Reuse the public epoch cache, not private completion or a guessed reset.
-static AlterEgo::WikiConsumers::Anchor RaidAnchor(){
-    const auto now=ClearPublicNow(),epoch=now-now%86400;
-    const auto category=g_ClearsPublicEpochs.GetCategory(1,epoch);
-    const auto section=g_ClearsPublicEpochs.GetSection(1,epoch);
-    if(!category||!section||!ClearsPublicEpoch::SectionUsable(*section,1,*category,category->ids,now)||
-       !ClearsPublicEpoch::CategoryUsable(*category,1,epoch,now,{},true))return {};
-    AlterEgo::WikiConsumers::Anchor anchor;anchor.observed=section->started;
-    for(const auto& def:section->definitions)anchor.names.push_back(def.name);
-    return anchor;
-}
 void RenderVaultStatusRow() {
     namespace R=AlterEgo::RefreshStatus;
     namespace U=AlterEgo::RefreshUI;

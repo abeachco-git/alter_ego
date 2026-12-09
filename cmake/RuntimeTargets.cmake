@@ -123,6 +123,7 @@ set(SOURCES
     "${CMAKE_BINARY_DIR}/BuildVersion.rc"
     "${EMBEDDED_ICONS_RC}"
     src/Clears.cpp
+    src/ClearsPublicRuntime.cpp
     src/VaultView.cpp
     src/CompletionPresentation.cpp
     src/GW2API.cpp
