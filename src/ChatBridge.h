@@ -1,0 +1,23 @@
+#pragma once
+#include <string>
+
+namespace AlterEgo::Startup {class Coordinator;}
+namespace AlterEgo::ChatBridge {
+// The startup coordinator outlives all subscriptions and admitted callbacks.
+// Separate entry points preserve the existing host registration order.
+void SubscribeChat(const Startup::Coordinator& startup);
+void SubscribePie();
+void UnsubscribeChat();
+void UnsubscribePie();
+void AnnounceReady();
+// Callback-side admission is atomic; render-side preference is passed by value.
+void PublishDetection(bool enabled);
+void Drain(const std::string& currentCharacter,bool enabled);
+void DiscardPending(); // after callback gate drain
+bool ToastActive();
+void RenderToast();
+struct ToastPosition {float x,y;};
+ToastPosition Position();
+void SetPosition(ToastPosition position);
+void ResetPosition();
+}

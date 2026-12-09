@@ -130,3 +130,8 @@ Windows #1503 and all companion workflows passed. #1504 failed native regression
 
 - CharacterRosterOrder.cpp owns the original immutable roster index projection, shared bounded order memo, sort preference qualification and custom rank persistence. The application owns selected character identity, drag geometry and navigation; its roster consumer reads the const display order and delegates custom reorder. Existing CharacterCoordination identity qualification and account order remain authoritative; SaveConfig uses the existing preference writer. No new cache, ordering policy, or disk format.
 - dllmain.cpp: 5917 → 5765 lines. The shared ordering functions retain their existing signatures. Candidate pending native and Windows qualification.
+
+## Eighth checkpoint — chat / Pie bridge ownership (E1.3)
+
+- Move the existing Events: Chat payload types, bounded callback-copy inbox, Pie handshake/import/preview actions, render-owned notification and position state, and explicit import toast into ChatBridge.cpp. Existing external event names, payload bounds, callback gate leases, startup admission, subscription/announcement/unsubscription order, palette demand, UI IDs and import behavior retained. The application retains the detection preference and unrelated keybind toggles; the bridge publishes atomic callback admission and consumes the supplied render preference and current character. Explicit Pie import remains user-confirmed and takes precedence over automatic notification. Inbox discard remains after gate drain. No new event or callback ownership policy.
+- dllmain.cpp: 5765 → 5183 lines. Candidate pending qualification.
