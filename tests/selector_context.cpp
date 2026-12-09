@@ -251,6 +251,24 @@ int case_selector_context(int, char**) {
         assert(std::abs(viewSize.y-stack.y)<1.f&&stack.x<=width);
         ImGui::End();ImGui::Render();
     }
+    // Native disclosure identity, hover/context target and expansion are
+    // independent of the separately rendered title/status text.
+    for(float width:{160.f,340.f,700.f})for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::SetNextWindowSize(ImVec2(width,400));
+        ImGui::Begin("Compare status disclosure");
+        ImGui::SetWindowFontScale(scale);
+        const auto id=ImGui::GetID("###component_compare_section");
+        ImGui::SetNextItemOpen(true,ImGuiCond_Always);
+        assert(StatusDisclosureHeader("###component_compare_section","Armor","8 differences",
+            ImGui::GetColorU32(DifferenceText),"12 unverified",ImGui::GetColorU32(WarningText)));
+        assert(ImGui::GetCurrentWindow()->DC.LastItemId==id);
+        const auto size=ImGui::GetItemRectSize();
+        assert(size.x>0.f&&size.y>=ImGui::GetTextLineHeight());
+        ImGui::SetNextItemOpen(false,ImGuiCond_Always);
+        assert(!StatusDisclosureHeader("###component_compare_section","Armor","Matches",ImGui::GetColorU32(SuccessText)));
+        assert(ImGui::GetCurrentWindow()->DC.LastItemId==id);
+        ImGui::End();ImGui::Render();
+    }
     // Compare the actual native tab rectangles, including the grouped
     // boundary, at the same style used by an ordinary detail strip.
     auto tabFrame=[&](float w,bool grouped){

@@ -105,6 +105,10 @@ bool DrawEllipsizedText(ImDrawList* draw,ImVec2 min,ImVec2 max,ImU32 color,const
 bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
     ImU32 color,const std::string& label,const std::string& trailing={},
     std::optional<ImU32> trailingColor=std::nullopt);
+// Native disclosure with a bounded title and two independent semantic
+// statuses. The native header remains the last item for context actions.
+bool StatusDisclosureHeader(const char* id,const std::string& title,const std::string& primary,ImU32 primaryColor,
+    const std::string& secondary={},ImU32 secondaryColor=0);
 inline void ClippedTextHint(bool hovered,const std::string& label,float available){
     if(hovered&&!label.empty()&&ImGui::CalcTextSize(label.c_str()).x>available)Hint(label.c_str());
 }

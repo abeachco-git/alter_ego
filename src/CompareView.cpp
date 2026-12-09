@@ -358,23 +358,28 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         if (!view.state.showMatches && !section.differences && !section.unverified && !(section.kind=="aquatic"&&result.AquaticPartial()))
             continue;
         ImGui::PushID(section.kind.c_str());
-        const std::string status =
-            section.differences
-                ? std::to_string(section.differences) + (section.differences == 1 ? " difference" : " differences")+
-                    (section.unverified?" / "+std::to_string(section.unverified)+" unverified":"")
-            : section.unverified
-                ? std::to_string(section.unverified) + " unverified"
-            : (section.kind != "other" && !section.recorded) ? "Not recorded"
-            : section.rows.empty()
-                ? "Not checked"
-                : section.kind=="aquatic"&&result.AquaticPartial()?"Partial match":"Matches";
-        const std::string title = section.label + "  -  " + status +
-            "###component_compare_section";
-        const ImGuiTreeNodeFlags flags=ImGuiTreeNodeFlags_None;
-        const auto sectionId=ImGui::GetID(title.c_str());
+        namespace UI=AlterEgo::UI;
+        std::string status,uncertainty;
+        ImU32 statusColor=ImGui::GetColorU32(UI::TooltipBody);
+        if(section.differences){
+            status=std::to_string(section.differences)+(section.differences==1?" difference":" differences");
+            statusColor=ImGui::GetColorU32(UI::DifferenceText);
+        }
+        if(section.unverified)uncertainty=std::to_string(section.unverified)+" unverified";
+        if(status.empty()&&uncertainty.empty()){
+            if(section.kind!="other"&&!section.recorded)status="Not recorded";
+            else if(section.rows.empty())status="Not checked";
+            else if(section.kind=="aquatic"&&result.AquaticPartial()){
+                status="Partial match";statusColor=ImGui::GetColorU32(UI::WarningText);
+            }else{status="Matches";statusColor=ImGui::GetColorU32(UI::SuccessText);}
+        }
+        if(status.empty()){status=std::move(uncertainty);statusColor=ImGui::GetColorU32(UI::WarningText);}
+        const char* title="###component_compare_section";
+        const auto sectionId=ImGui::GetID(title);
         sectionIds.push_back(sectionId);
         if(bulkExpansion>=0)ImGui::SetNextItemOpen(bulkExpansion!=0);
-        const bool expanded = ImGui::CollapsingHeader(title.c_str(), flags);
+        const bool expanded=UI::StatusDisclosureHeader(title,section.label,status,statusColor,
+            uncertainty,ImGui::GetColorU32(UI::WarningText));
         if(ImGui::IsItemHovered()){
             namespace UI=AlterEgo::UI;
             ImGui::BeginTooltip();

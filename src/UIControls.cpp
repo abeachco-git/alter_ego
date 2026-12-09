@@ -90,6 +90,46 @@ bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
     return clipped;
 }
 
+bool StatusDisclosureHeader(const char* id,const std::string& title,const std::string& primary,ImU32 primaryColor,
+    const std::string& secondary,ImU32 secondaryColor){
+    const auto& style=ImGui::GetStyle();
+    const float line=ImGui::GetTextLineHeight(),gap=style.ItemInnerSpacing.x;
+    const float leftReserve=ImGui::GetTreeNodeToLabelSpacing();
+    const float rightReserve=style.FramePadding.x;
+    const float avail=std::max(1.f,ImGui::GetContentRegionAvail().x-leftReserve-rightReserve);
+    const float pw=ImGui::CalcTextSize(primary.c_str()).x,sw=ImGui::CalcTextSize(secondary.c_str()).x;
+    const float tail=pw+(secondary.empty()?0.f:gap+sw);
+    const bool wrap=tail+gap+std::min(ImGui::CalcTextSize(title.c_str()).x,line*5.f)>avail;
+    // A narrow pane reserves a second line, not a second interactive item.
+    if(wrap)ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(style.FramePadding.x,style.FramePadding.y+(line+style.ItemSpacing.y)*.5f));
+    const bool open=ImGui::CollapsingHeader(id);
+    if(wrap)ImGui::PopStyleVar();
+    if(!ImGui::IsItemVisible())return open;
+    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+    const float x=a.x+leftReserve,right=std::max(x,b.x-rightReserve);
+    auto* draw=ImGui::GetWindowDrawList();
+    const ImU32 labelColor=ImGui::GetColorU32(ImGuiCol_Text);
+    const float firstY=wrap?a.y+style.FramePadding.y:a.y;
+    const float firstBottom=wrap?firstY+line:b.y;
+    const float statusY=wrap?std::max(firstBottom,b.y-style.FramePadding.y-line):a.y;
+    const float statusBottom=wrap?statusY+line:b.y;
+    if(wrap)DrawBoundedRowLabel(draw,ImVec2(x,firstY),ImVec2(right,firstBottom),labelColor,title);
+    // Keep both counts represented even at narrow widths. The tooltip
+    // retains their complete text when a count label must be ellipsized.
+    const float statusWidth=std::max(0.f,std::min(tail,right-x));
+    const float start=right-statusWidth;
+    if(!wrap)DrawBoundedRowLabel(draw,ImVec2(x,firstY),ImVec2(std::max(x,start-gap),firstBottom),labelColor,title);
+    if(secondary.empty())DrawBoundedRowLabel(draw,ImVec2(start,statusY),ImVec2(right,statusBottom),primaryColor,"",primary,primaryColor);
+    else {
+        const float usable=std::max(0.f,statusWidth-gap);
+        const float rightWidth=tail<=statusWidth?sw:std::min(sw,usable*.5f);
+        const float split=right-rightWidth;
+        DrawBoundedRowLabel(draw,ImVec2(start,statusY),ImVec2(std::max(start,split-gap),statusBottom),primaryColor,"",primary,primaryColor);
+        DrawBoundedRowLabel(draw,ImVec2(split,statusY),ImVec2(right,statusBottom),secondaryColor,"",secondary,secondaryColor);
+    }
+    return open;
+}
+
 TileBadgeLayout MeasureTileBadge(ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner){
     TileBadgeLayout out{min,min,min,0.f};
     const float width=max.x-min.x,height=max.y-min.y;
