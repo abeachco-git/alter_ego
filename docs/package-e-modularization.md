@@ -83,3 +83,17 @@ Source counts after first extraction (not performance claims):
 - [ ] Final docs/ownership map, status, report and independent lead audit before closure.
 
 Next: qualify the first candidate and continue E1 with the remaining larger roster, preference, navigation, frame and runtime boundaries. Maintain this checklist through each recoverable checkpoint. No publication or main changes.
+
+## Second source checkpoint — Statistics and character activity ownership
+
+- CharacterActivityRuntime.cpp owns the existing persistence validity/status, serialized save/retry, legacy and portable login migration, and read-only login projection. Tracker and durable/private owners remain unchanged. No new worker; original 30-second throttle, mutex scope, snapshot/commit/dirty-revision behavior and startup/unload calls retained. The existing roster owner marks its sort dirty only when SyncLoginHistory reports a changed revision.
+- CharacterCoordination now owns stateless character footer inspection and due-address qualification shared by Characters, Compare, Statistics and active-shortcut demand. The existing specialization refresh preference is passed explicitly. No new refresh policies or request ownership.
+- StatisticsPageRuntime.cpp owns the full Statistics visit state, preparation, live footer sampling, exact receipt handling and mosaic preference persistence. It borrows the existing roster notice only for the synchronous render call and the existing roster context action remains a function pointer; no state is duplicated. Shutdown/leave/reset and settings save/load ordering are preserved. dllmain retains navigation visits and unrelated completion/Inventory reset calls.
+- Windows runtime SOURCES includes the two new compiled modules. Removed direct StatisticsView, StatisticsMosaicSettings and CharacterActivityStore includes from dllmain; explicit CharacterCalendar and CharacterActivity dependencies retained.
+
+- src/dllmain.cpp: 6480 → 5917 lines
+- src/CharacterCoordination.cpp: 122 → 195 lines
+- src/CharacterActivityRuntime.cpp: 0 → 142 lines
+- src/StatisticsPageRuntime.cpp: 0 → 408 lines
+ 
+Qualification: source candidate only; exact-commit CI and binary inspection pending. First checkpoint Windows #1499 and companion workflows admitted. Remaining checklist still open: E1.2 activity persistence, Statistics runtime and shared character freshness portions addressed at source level, but remaining E1 feature and runtime boundaries still require implementation.

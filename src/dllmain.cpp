@@ -45,13 +45,14 @@
 #include "SnowCrowsImport.h"
 #include "MetaBattleImport.h"
 #include "BuildRelayPolicy.h"
-#include "CharacterActivityStore.h"
+#include "CharacterActivity.h"
+#include "CharacterActivityRuntime.h"
 #include "BackupZip.h"
 #include "CharacterOrderCore.h"
 #include "CharacterRosterSearch.h"
 #include "CharacterRosterLayout.h"
-#include "StatisticsView.h"
-#include "StatisticsMosaicSettings.h"
+#include "StatisticsPageRuntime.h"
+#include "CharacterCalendar.h"
 #include "InventorySource.h"
 #include "CharacterSelectionCore.h"
 #include "CharacterCoordination.h"
@@ -549,9 +550,6 @@ static bool g_DetailsFetched = false;  // Track if we've requested details for c
 static NavigationUIState g_NavigationView;
 void MarkNavigation(){g_NavigationView.intentFrames=3;}
 void MarkInventoryNavigation(){MarkNavigation();}
-static AlterEgo::StatisticsDashboard::Preferences g_StatisticsLayout;
-static void RecordStatisticsSave(bool success);
-static void RecordStatisticsLoad();
 static int g_MainTab = 0;             // Stable session IDs: 0=Characters, 1=Build Library, 2=Skinventory, 3=Vault, 4=Achievements, 5=Compare
 
 // Skinventory render-thread state; the cross-thread list invalidation remains atomic.
@@ -623,26 +621,15 @@ struct MumbleIdentity {
 };
 static std::string g_CurrentCharName; // render-owned gameplay identity
 static uint32_t g_LiveSpecialization=0;
-// Read-only presentation projection; CharacterActivity is the sole login writer.
-static std::map<AlterEgo::CharacterActivity::Key,int64_t> g_LoginHistory;
-static std::map<std::string,int64_t> g_LegacyLoginHistory;
-static bool g_LegacyLoginArchivePending=false;
-static bool g_ActivityLoadValid=true;
-enum class ActivityPersistence {Current,PrivateIncomplete,DurableFailed};
-static std::atomic<ActivityPersistence> g_ActivityPersistence{ActivityPersistence::Current};
-static uint64_t g_LoginProjectionRevision=0;
-static void LoadLegacyLoginHistory();
-static void ImportPortableLoginHistory();
-static void MigrateLegacyLoginHistory();
-static void SyncLoginHistory();
-static void LoadCharacterActivity();
-static bool SaveCharacterActivity(bool force=false);
+namespace ActivityRuntime=AlterEgo::CharacterActivityRuntime;
+using ActivityRuntime::LoadCharacterActivity;
+using ActivityRuntime::SaveCharacterActivity;
+using ActivityRuntime::LoadLegacyLoginHistory;
+using ActivityRuntime::ImportPortableLoginHistory;
+using ActivityRuntime::MigrateLegacyLoginHistory;
+using ActivityRuntime::CharacterLastLogin;
+using ActivityRuntime::ActivityPersistence;
 static void ObserveCharacterActivity();
-static int64_t CharacterLastLogin(const AlterEgo::Character& ch){
-    auto it=g_LoginHistory.find({ch.account_name,ch.name});
-    return it==g_LoginHistory.end()?0:it->second;
-}
-static std::optional<AlterEgo::CharacterIdentity::Address> DueCharacterAddress(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand);
 
 // Build Library UI state
 
@@ -872,7 +859,7 @@ uint64_t CharacterPresentationOrderRevision(){
     const auto account=NativeAccounts::SelectionRevision();
     const auto key=std::make_tuple(GW2API::GetCharacterDataRevision(),
         account.credentials,account.publication,account.ready,NativeAccounts::CustomOrderRevision(),
-        g_LoginProjectionRevision,g_CharSortMode,g_CharSortAscending,GW2API::ActiveCharacterRevision());
+        ActivityRuntime::LoginProjectionRevision(),g_CharSortMode,g_CharSortAscending,GW2API::ActiveCharacterRevision());
     static auto previous=key;
     static uint64_t revision=1;
     if(previous!=key){previous=key;++revision;}
@@ -901,7 +888,7 @@ std::vector<std::pair<std::string,std::string>> OrderedCharacterKeys(
     for(const auto& key:remaining){
         CharacterOrder::Entry entry;entry.key=key;
         if(const auto address=NativeAccounts::ResolveCharacterAddress(key.first,key.second))entry.ref=address->Reference();
-        auto login=g_LoginHistory.find(key);if(login!=g_LoginHistory.end())entry.login=login->second;
+        entry.login=ActivityRuntime::LastLogin(key.first,key.second);
         entries.push_back(std::move(entry));
     }
     std::vector<CharacterOrder::Key> out;
@@ -1098,7 +1085,7 @@ bool SaveSettings() {
     j["auto_refresh_on_specialization"] = g_AutoRefreshOnSpecialization;
     j["warn_stale_specialization"] = g_WarnStaleSpecialization;
     j["birthday_mode"] = g_BirthdayMode;
-    AlterEgo::StatisticsDashboard::WritePreferences(j,g_StatisticsLayout);
+    AlterEgo::StatisticsPageRuntime::WritePreferences(j);
     j["char_list_width"] = g_CharListWidth;
     j["lib_list_width"] = Browse().loadoutWidth;
     j["skin_list_width"]=g_SkinView.listWidth;
@@ -1119,7 +1106,7 @@ bool SaveSettings() {
     };
     const bool saved=SavePreferenceFile(path,j,g_SettingsRestore);
     if(saved)g_StartupOptionEdits=false;
-    RecordStatisticsSave(saved);
+    AlterEgo::StatisticsPageRuntime::ObserveSave(saved);
     return saved;
 }
 
@@ -1180,8 +1167,7 @@ static void ApplySettings(const nlohmann::json& j) {
     AlterEgo::CharacterActivity::SpecSignal()=g_AutoRefreshOnSpecialization;
     getBool("warn_stale_specialization", g_WarnStaleSpecialization);
     getInt("birthday_mode", g_BirthdayMode);
-    g_StatisticsLayout=AlterEgo::StatisticsDashboard::ReadPreferences(j);
-    RecordStatisticsLoad();
+    AlterEgo::StatisticsPageRuntime::RestorePreferences(j);
     getFloat("char_list_width", g_CharListWidth);
     getFloat("lib_list_width", Browse().loadoutWidth);
     getFloat("skin_list_width",g_SkinView.listWidth);
@@ -2562,7 +2548,7 @@ static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSel
         LoadLegacyLoginHistory();
         MigrateLegacyLoginHistory();
         ImportPortableLoginHistory();
-        SyncLoginHistory();
+        if(ActivityRuntime::SyncLoginHistory())g_CharLastLoginSortDirty=true;
         LoadCharSortConfig();
         RebuildCharDisplayOrder();
         LoadSession();
@@ -2760,7 +2746,7 @@ static void PrepareStartup(){
         LoadLegacyLoginHistory();
         MigrateLegacyLoginHistory();
         ImportPortableLoginHistory();
-        SyncLoginHistory();
+        if(ActivityRuntime::SyncLoginHistory())g_CharLastLoginSortDirty=true;
         LoadCharSortConfig();
         RebuildCharDisplayOrder();
     });
@@ -3184,7 +3170,7 @@ void AddonUnload() {
             g_Achievements.progress.Save(g_Achievements.progress.cachedAccount);
         if(!SaveCharacterActivity(true)&&APIDefs)
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity history save incomplete; previously committed history retained.");
-        else if(g_ActivityPersistence.load()==ActivityPersistence::PrivateIncomplete&&APIDefs)
+        else if(ActivityRuntime::Persistence()==ActivityPersistence::PrivateIncomplete&&APIDefs)
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity verification unavailable; durable login history retained.");
     }
     AlterEgo::NativeProgress::Reset();
@@ -3225,114 +3211,6 @@ void AddonUnload() {
     APIDefs = nullptr;
 }
 
-static void LoadCharacterActivity(){
-    namespace A=AlterEgo::CharacterActivity;
-    g_ActivityLoadValid=true;
-    g_ActivityPersistence=ActivityPersistence::Current;
-    A::Tracker restored;
-    try{
-        bool matched=false;
-        restored=A::RestoreFromDisk(AlterEgo::GW2API::GetDataDirectory(),&matched);
-        if(!matched)g_ActivityPersistence=ActivityPersistence::PrivateIncomplete;
-    }catch(...){g_ActivityLoadValid=false;g_ActivityPersistence=ActivityPersistence::DurableFailed;}
-    {
-        std::lock_guard<std::mutex> lock(A::Mutex());
-        A::State()=std::move(restored);
-    }
-    g_LoginProjectionRevision=~uint64_t(0);
-}
-static bool FlushCharacterActivity(){
-    namespace A=AlterEgo::CharacterActivity;
-    if(!g_ActivityLoadValid)return false;
-    static std::mutex saveMutex;
-    std::lock_guard<std::mutex> saving(saveMutex);
-    A::Snapshot snapshot;uint64_t revision=0;
-    {
-        std::lock_guard<std::mutex> lock(A::Mutex());
-        if(!A::State().DirtyState())return true;
-        snapshot=A::State().Capture();revision=A::State().Revision();
-    }
-    const auto result=A::Persist(AlterEgo::GW2API::GetDataDirectory(),snapshot);
-    g_ActivityPersistence=result.complete?ActivityPersistence::Current:
-        result.durable?ActivityPersistence::PrivateIncomplete:ActivityPersistence::DurableFailed;
-    if(result.complete){
-        std::lock_guard<std::mutex> lock(A::Mutex());A::State().Saved(revision);
-    }
-    // Explicit export and staging acknowledgement require durable history.
-    // The captured revision remains dirty until BOTH owners commit.
-    return result.durable;
-}
-static bool SaveCharacterActivity(bool force){
-    if(force)return FlushCharacterActivity();
-    if(!g_ActivityLoadValid)return false;
-    static auto last=std::chrono::steady_clock::time_point{};
-    static std::atomic<bool> pending{false};
-    const auto now=std::chrono::steady_clock::now();
-    if(now-last<std::chrono::seconds(30)||pending.exchange(true))return false;
-    last=now;
-    return AlterEgo::Background::Workers().Launch([]{
-        (void)FlushCharacterActivity();pending=false;
-    },[]{pending=false;});
-}
-static void LoadLegacyLoginHistory(){
-    g_LegacyLoginHistory.clear();g_LegacyLoginArchivePending=false;
-    const auto path=AlterEgo::Storage::OriginalLoginHistoryPath(AlterEgo::GW2API::GetDataDirectory());
-    try{
-        if(!std::filesystem::exists(std::filesystem::u8path(path)))return;
-        const auto j=AlterEgo::Untrusted::Parse(AlterEgo::Storage::ReadMigrationBytes(std::filesystem::u8path(path)),AlterEgo::Untrusted::Library);if(!j.is_object())return;
-        bool valid=true;
-        for(auto it=j.begin();it!=j.end();++it){
-            if(!it.key().empty()&&it.value().is_number_integer()&&it.value().get<int64_t>()>0)
-                g_LegacyLoginHistory.emplace(it.key(),it.value().get<int64_t>());
-            else valid=false;
-        }
-        g_LegacyLoginArchivePending=valid&&g_ActivityLoadValid;
-    }catch(...){g_LegacyLoginArchivePending=false;}
-}
-static void MigrateLegacyLoginHistory(){
-    namespace A=AlterEgo::CharacterActivity;
-    if(!g_ActivityLoadValid)return;
-    for(auto it=g_LegacyLoginHistory.begin();it!=g_LegacyLoginHistory.end();){
-        // Name-only history has no verified owner. Keep the original file
-        // available for portable backup and retain the unresolved timestamp.
-        {std::lock_guard<std::mutex> lock(A::Mutex());
-            A::State().RetainUnresolvedLogin({{},it->first},it->second);}
-        g_LegacyLoginArchivePending=false;
-        it=g_LegacyLoginHistory.erase(it);
-    }
-    if(g_LegacyLoginArchivePending&&g_LegacyLoginHistory.empty()&&SaveCharacterActivity(true)){
-        const auto path=AlterEgo::Storage::OriginalLoginHistoryPath(AlterEgo::GW2API::GetDataDirectory());
-        std::error_code ec;
-        const auto archive=path+".migrated";
-        if(!std::filesystem::exists(archive,ec)&&!ec)std::filesystem::rename(path,archive,ec);
-        // If archival fails, leave the original intact; the import is idempotent.
-        g_LegacyLoginArchivePending=false;
-    }
-}
-static void ImportPortableLoginHistory(){
-    namespace A=AlterEgo::CharacterActivity;
-    if(!g_ActivityLoadValid)return;
-    const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),"character_logins.json");
-    try{
-        A::PortableLogins logins;
-        if(!std::filesystem::exists(std::filesystem::u8path(path)))return;
-        const auto bytes=AlterEgo::Storage::ReadMigrationBytes(std::filesystem::u8path(path));
-        logins=A::DecodePortableLogins(AlterEgo::Untrusted::Parse(bytes,AlterEgo::Untrusted::Library));
-        {std::lock_guard<std::mutex> lock(A::Mutex());A::State().StagePortableHistory(logins);}
-        AlterEgo::NativeAccounts::AdoptPendingLoginHistory();
-        if(SaveCharacterActivity(true)&&AlterEgo::Storage::ReadMigrationBytes(std::filesystem::u8path(path))==bytes){
-            std::error_code ec;std::filesystem::remove(std::filesystem::u8path(path),ec);
-        } // on a failed write, leave the staged file for the next startup
-    }catch(...){/* retain invalid input; do not overwrite activity */}
-}
-static void SyncLoginHistory(){
-    namespace A=AlterEgo::CharacterActivity;
-    std::lock_guard<std::mutex> lock(A::Mutex());
-    const auto revision=A::State().LoginRevision();
-    if(revision==g_LoginProjectionRevision)return;
-    g_LoginHistory=A::State().LoginTimes();g_LoginProjectionRevision=revision;
-    g_CharLastLoginSortDirty=true;
-}
 
 void OnMumbleIdentityUpdated(void* eventArgs) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
@@ -3627,66 +3505,6 @@ static void RenderSkinventory(uint64_t visit) {
         GetEffectiveAccountName},visit);
 }
 
-// Read-only projection of the existing scheduler and exact request evidence.
-struct CharacterFooterInspection {
-    AlterEgo::RefreshStatus::Aggregate aggregate;
-    AlterEgo::RefreshStatus::Kind kind=AlterEgo::RefreshStatus::Kind::NoData;
-    AlterEgo::RefreshStatus::DisplayRows freshness;
-    bool busy=false;
-};
-static CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand,int64_t now,bool qualified=true,bool includeFreshness=false){
-    namespace A=AlterEgo::CharacterActivity;
-    namespace S=AlterEgo::CharacterScopes;
-    namespace R=AlterEgo::RefreshStatus;
-    CharacterFooterInspection out;
-    const bool enabled=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Characters);
-    const bool linked=AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready;
-    const auto access=AlterEgo::NativeAccounts::InspectCharacterAccess(account,name);
-    const auto request=AlterEgo::GW2API::InspectCharacterRefresh(account,name,access.generation);
-    const auto& work=request.work;out.busy=request.busy;
-    std::array<A::Inspection,5> rows{};
-    {
-        std::lock_guard<std::mutex> lock(A::Mutex());
-        for(auto s:S::Ordered)if(demand&s)rows[S::Index(s)]=A::State().Inspect(
-            {account,name},S::Name(s),stamps[S::Index(s)],now,
-            g_AutoRefreshOnSpecialization&&S::SpecSensitive(s));
-    }
-    const auto scopeLabel=[](S::Scope s)->const char*{
-        switch(s){case S::Core:return "Character details";case S::Builds:return "Build tabs";
-        case S::Tabs:return "Equipment tabs";case S::Physical:return "Physical equipment";
-        default:return "Crafting";}
-    };
-    const auto scopeAccess=[&](S::Scope s){
-        if(!linked)return R::Access::NoAPI;
-        if(!qualified||!access.linked||!access.verified)return R::Access::Unverified;
-        if(!access.characters||((s==S::Builds||s==S::Tabs)&&!access.builds)||(s==S::Physical&&!access.inventories))
-            return R::Access::Denied;
-        return R::Access::Allowed;
-    };
-    for(auto s:S::Ordered)if(demand&s){
-        const auto& row=rows[S::Index(s)];
-        R::Scope scope;scope.success=row.success;scope.attempt=row.attempt;scope.fresh=row.fresh;
-        scope.automatic=enabled;scope.access=scopeAccess(s);scope.eligibility=row.eligibility;
-        scope.error=row.error;scope.failed=!scope.error.empty();
-        if((work.failed&s)&&work.finished>=scope.success){
-            scope.failed=true;if(scope.error.empty())scope.error=work.detail.empty()?"Scope did not complete":work.detail;
-        }
-        if(work.requested&s){
-            if(work.phase==R::Phase::Working)scope.phase=(work.active&s)?R::Phase::Working:R::Phase::Queued;
-            else scope.phase=work.phase;
-        }
-        out.aggregate.Add(scope,now);
-        if(includeFreshness)out.freshness.push_back(R::ScopeRow(scopeLabel(s),scope,now));
-    }
-    out.kind=out.aggregate.Status();
-    if(work.finished>0&&now>=work.finished&&now-work.finished<4&&
-       (work.verified&demand)==demand&&out.kind==R::Kind::Ready)out.kind=R::Kind::Complete;
-    return out;
-}
-
-static CharacterFooterInspection DescribeCharacterRefresh(const AlterEgo::Character& ch,AlterEgo::CharacterScopes::Mask demand,int64_t now,bool includeFreshness=false){
-    return DescribeCharacterRefresh(ch.account_name,ch.name,ch.scope_stamps,demand,now,true,includeFreshness);
-}
 
 // Build the picker from the immutable, already verified roster/binding
 // projection. Opening a selection control never initiates HTTP or SQL.
@@ -3759,17 +3577,17 @@ static void RenderCharactersStatusRow() {
     // Keep an open selection stable; roster results never open the picker.
     const bool pickerPending=g_RosterNotice.fetching||ImGui::IsPopupOpen("Select Characters to Refresh");
     std::vector<AlterEgo::CharacterIdentity::Address> due;
-    if(selected&&!pickerPending)if(const auto address=DueCharacterAddress(selected->account_name,selected->name,selected->scope_stamps,S::All))due.push_back(*address);
+    if(selected&&!pickerPending)if(const auto address=DueCharacterAddress(selected->account_name,selected->name,selected->scope_stamps,S::All,g_AutoRefreshOnSpecialization))due.push_back(*address);
     const auto active=AlterEgo::CharacterActivity::ActiveKey();
     if(!pickerPending&&!active.first.empty()&&(g_SelectedAccountFilter.empty()||g_SelectedAccountFilter==active.first)&&
        (!selected||selected->name!=active.second||selected->account_name!=active.first)){
         S::Stamps stamps{};for(const auto& ch:chars)if(ch.account_name==active.first&&ch.name==active.second){stamps=ch.scope_stamps;break;}
-        if(const auto address=DueCharacterAddress(active.first,active.second,stamps,S::All))due.push_back(*address);
+        if(const auto address=DueCharacterAddress(active.first,active.second,stamps,S::All,g_AutoRefreshOnSpecialization))due.push_back(*address);
     }
     if(!due.empty())AlterEgo::GW2API::RequestCharacterActivityRefreshAddresses(due);
     const bool ready=AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready;
     CharacterFooterInspection inspection;
-    if(selected)inspection=DescribeCharacterRefresh(*selected,S::All,now);
+    if(selected)inspection=DescribeCharacterRefresh(*selected,S::All,now,g_AutoRefreshOnSpecialization);
     else{
         const auto fetch=AlterEgo::GW2API::GetFetchStatus();
         inspection.busy=fetch==AlterEgo::FetchStatus::InProgress;
@@ -3789,7 +3607,7 @@ static void RenderCharactersStatusRow() {
     const auto detailProvider=[&]() -> std::string {
         return rosterPresentation.label&&inspection.kind==R::Kind::Failed?g_RosterNotice.notice:std::string{};
     };
-    const auto freshnessProvider=[&]{return selected?DescribeCharacterRefresh(*selected,S::All,now,true).freshness:R::DisplayRows{};};
+    const auto freshnessProvider=[&]{return selected?DescribeCharacterRefresh(*selected,S::All,now,g_AutoRefreshOnSpecialization,true).freshness:R::DisplayRows{};};
     const auto activityProvider=[&]{auto rows=R::ActivityRows(inspection.aggregate,now,inspection.kind==R::Kind::Ready);
         R::AppendRosterActivity(rows,g_RosterNotice,rosterScope,now);return rows;};
     bool more=false;
@@ -3813,13 +3631,13 @@ static void RenderCompareStatusRow() {
     namespace S=AlterEgo::CharacterScopes;
     namespace R=AlterEgo::RefreshStatus;
     if(target){
-        if(const auto address=DueCharacterAddress(target->account_name,target->name,target->scope_stamps,S::All))
+        if(const auto address=DueCharacterAddress(target->account_name,target->name,target->scope_stamps,S::All,g_AutoRefreshOnSpecialization))
             AlterEgo::GW2API::RequestCharacterActivityRefreshAddresses({*address});
         AlterEgo::NativeAccounts::PollItemDemand(target->account_name);}
     const auto now=AlterEgo::CharacterActivity::Now();
     const bool ready=AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready;
     CharacterFooterInspection inspection;
-    if(target)inspection=DescribeCharacterRefresh(*target,S::Compare,now);
+    if(target)inspection=DescribeCharacterRefresh(*target,S::Compare,now,g_AutoRefreshOnSpecialization);
     else{
         inspection.busy=AlterEgo::GW2API::GetFetchStatus()==AlterEgo::FetchStatus::InProgress;
         inspection.kind=ready?R::Kind::NoData:R::Kind::NoAPI;
@@ -3827,7 +3645,7 @@ static void RenderCompareStatusRow() {
     const auto label=target?R::ActivityLabel(inspection.kind,now,inspection.aggregate.retryAt):ready?std::string("No character"):R::ActivityLabel(inspection.kind);
     const char* disabledReason=!ready?"Link or verify an API account in Nexus options.":
         !target?"Select a retrieved character.":inspection.busy?"A character or roster request is already in progress.":nullptr;
-    const auto freshnessProvider=[&]{return target?DescribeCharacterRefresh(*target,S::Compare,now,true).freshness:R::DisplayRows{};};
+    const auto freshnessProvider=[&]{return target?DescribeCharacterRefresh(*target,S::Compare,now,g_AutoRefreshOnSpecialization,true).freshness:R::DisplayRows{};};
     if(AlterEgo::RefreshUI::Row("compare",inspection.aggregate,"character build/equipment",
         AlterEgo::RefreshUI::StatusState(inspection.kind),{},inspection.busy||!target||!ready,nullptr,label.c_str(),true,now,disabledReason,
         nullptr,nullptr,false,nullptr,{},AlterEgo::RefreshUI::LazyRows::From(freshnessProvider))){
@@ -4020,7 +3838,7 @@ static void PollActiveLoadoutShortcut(bool gameplay,const std::optional<AlterEgo
     const bool automatic=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters);
     // Ordinary due predicate/worker admission apply 10-minute cadence, retries,
     // specialization debounce, permission gates and opportunistic cached peers.
-    if(automatic)if(const auto due=DueCharacterAddress(address->account,address->name,stamps,S::All))
+    if(automatic)if(const auto due=DueCharacterAddress(address->account,address->name,stamps,S::All,g_AutoRefreshOnSpecialization))
         GW2API::RequestCharacterActivityRefreshAddresses({*due},S::All);
     bool fresh=false;
     if(ch){
@@ -4085,24 +3903,9 @@ static void ObserveCharacterActivity(){
         g_CurrentCharName.clear();g_LiveSpecialization=0;
     }
     MigrateLegacyLoginHistory();
-    SyncLoginHistory();
+    if(ActivityRuntime::SyncLoginHistory())g_CharLastLoginSortDirty=true;
     SaveCharacterActivity();
     PollActiveLoadoutShortcut(nexus->IsGameplay,address);
-}
-static std::optional<AlterEgo::CharacterIdentity::Address> DueCharacterAddress(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand){
-    namespace A=AlterEgo::CharacterActivity;
-    namespace S=AlterEgo::CharacterScopes;
-    if(AlterEgo::Background::Workers().Stopping()||account.empty()||name.empty()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Characters)||
-       AlterEgo::GW2API::GetAccountStatus()!=AlterEgo::AccountStatus::Ready||
-       AlterEgo::GW2API::GetFetchStatus()==AlterEgo::FetchStatus::InProgress)return std::nullopt;
-    const auto access=AlterEgo::NativeAccounts::InspectCharacterAccess(account,name);
-    if(!access.linked||!access.verified||AlterEgo::NativeAccounts::VerifiedAccountForCharacter(name)!=account)return std::nullopt;
-    const auto address=AlterEgo::NativeAccounts::ResolveCharacterAddress(account,name);
-    if(!address)return std::nullopt;
-    std::lock_guard<std::mutex> lock(A::Mutex());
-    if(!S::Due(A::State(),{account,name},stamps,demand&S::Permitted(access.characters,access.builds,access.inventories),
-        A::Now(),g_AutoRefreshOnSpecialization))return std::nullopt;
-    return address;
 }
 
 using AlterEgo::UI::TabDropdownState;
@@ -4367,378 +4170,12 @@ static void RenderEditorNavigationConfirmation(){
     if(!g_EditorNavigation.destination.Valid())g_EditorSwitch={};
 }
 
-// Read-only projection of the current roster and existing cached scopes.
-// The Statistics view keeps only compact derived data, not source snapshots.
-struct StatisticsStatusSample {
-    AlterEgo::RefreshStatus::Aggregate aggregate,accountCoverage,storageCoverage,characterCoverage;
-    std::vector<AlterEgo::CharacterIdentity::Address> refresh,automatic;
-    std::vector<AlterEgo::NativeAccounts::InventorySource::Account> accountRefresh;
-    bool recentCompletion=false;
-};
-// Time is in scheduler seconds, not frames. Read-model publications and
-// admission/policy changes invalidate immediately; intermediate worker
-// progress is sampled at the next second if no other key changes.
-struct StatisticsPageState {
-    AlterEgo::StatisticsView::PageEditor mosaic;
-    AlterEgo::Statistics::VisitProjection<AlterEgo::StatisticsView::Prepared> data;
-    AlterEgo::Statistics::VisitKeyMemo<AlterEgo::NativeAccounts::InventorySource::ReadModel> visitKey;
-    std::vector<AlterEgo::RefreshStatus::Receipt> receipts;
-    // Only the live freshness footer uses this index. It never invalidates
-    // the displayed visit projection or owns a character source snapshot.
-    std::weak_ptr<const std::vector<AlterEgo::Character>> statusSource;
-    std::map<AlterEgo::CharacterOrder::Key,size_t> statusIndex;
-    std::weak_ptr<const AlterEgo::NativeAccounts::InventorySource::ReadModel> statusInventory;
-    AlterEgo::RefreshStatus::SampleCache<AlterEgo::Statistics::FooterKey,StatisticsStatusSample> footer;
-    void Reset(){mosaic.Leave();data.Reset();visitKey.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
-};
-static StatisticsPageState g_StatisticsPage;
 static AlterEgo::Navigation::VisiblePageVisit g_MainPageVisit;
-static void RecordStatisticsSave(bool success){g_StatisticsPage.mosaic.ObserveSave(g_StatisticsLayout,success);}
-static void RecordStatisticsLoad(){g_StatisticsPage.mosaic.Leave();g_StatisticsPage.mosaic.ObserveLoaded(g_StatisticsLayout);}
-static void ShutdownStatisticsPage(){g_StatisticsPage.mosaic.Shutdown();g_StatisticsPage.Reset();g_MainPageVisit.EndFrame(false);ResetCompletionMeasurements();AlterEgo::NativeAccounts::ResetInventoryPresentation();}
+static void ShutdownStatisticsPage(){AlterEgo::StatisticsPageRuntime::Shutdown();g_MainPageVisit.EndFrame(false);ResetCompletionMeasurements();AlterEgo::NativeAccounts::ResetInventoryPresentation();}
 static void RenderStatisticsRosterContext(){
     AlterEgo::RefreshStatus::Receipt receipt;
     RenderCharacterRosterContextImpl(&receipt);
-    if(receipt)g_StatisticsPage.receipts.push_back(std::move(receipt));
-}
-static AlterEgo::StatisticsView::Prepared PrepareStatistics(
-    const std::vector<AlterEgo::Character>& snapshotRows,
-    const std::shared_ptr<const AlterEgo::NativeAccounts::InventorySource::ReadModel>& inventory,
-    int64_t now){
-    namespace S=AlterEgo::CharacterScopes;
-    namespace C=AlterEgo::CharacterCalendar;
-    namespace R=AlterEgo::Statistics;
-    using namespace AlterEgo;
-    const auto* snapshot=&snapshotRows;
-    const auto& accounts=inventory->accounts;
-    const auto today=C::LocalToday();
-    R::Projection projection;
-    projection.all=g_SelectedAccountFilter.empty()&&GW2API::IsMultiAccount();
-    auto& rows=projection.rows;auto& accountRows=projection.accounts;
-    std::map<CharacterOrder::Key,const Character*> cache;
-    for(const auto& ch:*snapshot)cache.emplace(CharacterOrder::Key{ch.account_name,ch.name},&ch);
-    using InvKey=std::pair<std::string,std::string>;
-    struct BagEvidence {
-        R::SlotEvidence containers;
-        std::map<uint32_t,std::optional<uint32_t>> equipped;
-        std::map<uint32_t,R::SlotEvidence> contents;
-    };
-    std::map<InvKey,BagEvidence> bags;
-    std::map<InvKey,R::SlotEvidence> accountStorage;
-    std::map<std::string,std::map<uint32_t,int64_t>> armory;
-    for(const auto& bag:inventory->inventory.bags){
-        auto& evidence=bags[{bag.account,bag.character}];
-        evidence.containers.Add(bag.container.position,!bag.container.item);
-        if(bag.container.item)evidence.equipped.emplace(bag.container.position,bag.container.capacity);
-    }
-    const auto recordSlots=[&](const auto& source){
-        for(const auto& raw:source){
-            const auto& slot=raw.slot;
-            if(NativeInventory::EquippedBagObservation(slot)||NativeInventory::InstalledObservation(slot))continue;
-            if(slot.character.empty()){
-                if(slot.scope=="Bank"||slot.scope=="Shared inventory"){
-                    auto& evidence=accountStorage[{slot.account,slot.scope}];
-                    const auto position=NativeInventory::PositionIndex(slot.position);
-                    if(position)evidence.Add(*position,slot.id==0);else evidence.valid=false;
-                }else if(slot.scope=="Legendary Armory"&&slot.id&&slot.count>0)
-                    armory[slot.account].emplace(slot.id,slot.count);
-            }
-            if(slot.scope!="Bags")continue;
-            auto& evidence=bags[{slot.account,slot.character}];
-            const auto position=NativeInventory::DecodePhysicalPosition(slot);
-            if(!position){evidence.containers.valid=false;continue;}
-            evidence.contents[position->first-1].Add(position->second-1,slot.id==0);
-        }
-    };
-    recordSlots(inventory->inventory.rows);recordSlots(inventory->inventory.nonStock);
-    for(const auto& account:accounts){
-        if(!g_SelectedAccountFilter.empty()&&account.id!=g_SelectedAccountFilter)continue;
-        if(inventory->blockedCredentials.count(account.id))continue;
-        const auto roster=inventory->inventory.rosters.find(account.id);
-        R::AccountRow profile;profile.id=account.id;profile.label=account.label.empty()?account.name:account.label;
-        profile.rosterKnown=roster!=inventory->inventory.rosters.end();
-        {
-            const auto facts=inventory->inventory.accountFacts.find(account.id);
-            if(facts!=inventory->inventory.accountFacts.end())for(const auto& [field,value]:facts->second){
-                const auto stamp=value.observedUs/1000000;
-                if(stamp>0&&stamp<=now)profile.facts.emplace(field,R::AccountValue{stamp,value.number,value.text});
-            }
-            for(const char* scope:{"Bank","Shared inventory","Legendary Armory"}){
-                const auto state=inventory->scopes.find({account.id,scope,{}});
-                if(state==inventory->scopes.end()||state->second.success<=0||state->second.success>now)continue;
-                const auto stamp=state->second.success;
-                if(std::string(scope)=="Legendary Armory"){
-                    const auto entries=armory.find(account.id);
-                    int64_t types=0,copies=0;bool valid=true;
-                    if(entries!=armory.end())for(const auto& [id,count]:entries->second){
-                        if(count>INT64_MAX-copies){valid=false;break;}++types;copies+=count;
-                    }
-                    if(valid){profile.armoryTypes=types;profile.armoryCopies=copies;profile.armoryStamp=stamp;}
-                    continue;
-                }
-                const auto slots=accountStorage.find({account.id,scope});
-                const auto counts=slots==accountStorage.end()?std::make_pair(int64_t(0),int64_t(0)):slots->second.Counts();
-                if(std::string(scope)=="Bank"){profile.bank=counts.first;profile.bankFree=counts.second;profile.bankStamp=stamp;
-                    if(profile.bank>=0&&profile.bank%NativeInventory::BankSlotsPerTab==0)profile.bankTabs=profile.bank/NativeInventory::BankSlotsPerTab;}
-                else {profile.shared=counts.first;profile.sharedFree=counts.second;profile.sharedStamp=stamp;}
-            }
-        }
-        accountRows.push_back(std::move(profile));
-        if(roster==inventory->inventory.rosters.end()){++projection.unknownAccounts;continue;}
-        const auto accountBindings=inventory->bindings.find(account.id);
-        static const CharacterIdentity::Bindings noBindings;
-        const auto& bindings=accountBindings==inventory->bindings.end()?noBindings:accountBindings->second;
-        for(const auto& name:roster->second){
-            R::Row row;row.account=account.id;row.label=account.label.empty()?account.name:account.label;row.name=name;
-            S::Stamps stamps{};
-            const auto binding=bindings.find(name);
-            if(binding!=bindings.end()){
-                row.id=binding->second.id;
-                const auto found=cache.find({account.id,name});
-                if(found!=cache.end()){
-                    const auto& ch=*found->second;
-                    const auto evidence=CharacterIdentity::Normalize({ch.created,ch.profession,ch.race});
-                    if(evidence&&*evidence==binding->second.evidence){
-                        const auto core=ch.scope_stamps[S::Index(S::Core)],craft=ch.scope_stamps[S::Index(S::Crafting)];
-                        if(core>0&&core<=now){
-                            row.coreStamp=core;row.created=ch.created;row.profession=ch.profession;row.race=ch.race;row.gender=ch.gender;row.level=ch.level;
-                            row.seconds=ch.age>=0?ch.age:-1;row.deaths=ch.deaths>=0?ch.deaths:-1;row.birthday=C::Evaluate(C::Parse(ch.created),today);
-                        }
-                        for(auto scope:S::Ordered){
-                            const auto stamp=ch.scope_stamps[S::Index(scope)];
-                            if(stamp>0&&stamp<=now)stamps[S::Index(scope)]=stamp;
-                        }
-                        if(stamps[S::Index(S::Builds)]>0)row.capacity.buildTabs=static_cast<int64_t>(ch.build_tabs.size());
-                        if(stamps[S::Index(S::Tabs)]>0)row.capacity.equipmentTabs=static_cast<int64_t>(ch.equipment_tab_names.size());
-                        if(craft>0&&craft<=now&&ch.crafting_cached){
-                            row.craftStamp=craft;
-                            for(size_t i=0;i<ch.crafting.size();++i)if(!ch.crafting[i].empty())row.crafts.push_back({ch.crafting[i],i<ch.crafting_levels.size()?ch.crafting_levels[i]:-1,i<ch.crafting_active.size()?std::optional<bool>(ch.crafting_active[i]):std::nullopt});
-                        }
-                        const auto login=CharacterLastLogin(ch);if(login>0&&login<=now)row.login=login;
-                    }
-                }
-            }
-            if(binding!=bindings.end()){
-                const auto state=inventory->scopes.find({account.id,"Bags",name});
-                const auto b=bags.find({account.id,name});
-                if(CharacterIdentity::AdmittedBinding(bindings,name,binding->second)&&
-                   state!=inventory->scopes.end()&&state->second.success>0&&state->second.success<=now&&b!=bags.end()){
-                    const auto& evidence=b->second;
-                    const auto [count,empty]=evidence.containers.Counts();
-                    if(count>=0){
-                        row.capacity.bagSlots=count;row.capacity.equippedBags=count-empty;
-                        int64_t total=0,free=0;bool complete=true;
-                        for(const auto& [position,capacity]:evidence.equipped){
-                            const auto contents=evidence.contents.find(position);
-                            if(contents==evidence.contents.end()){
-                                if(!capacity||*capacity!=0)complete=false;
-                                continue;
-                            }
-                            const auto [slots,available]=contents->second.Counts(capacity);
-                            if(slots<0){complete=false;break;}
-                            total+=slots;free+=available;
-                        }
-                        for(const auto& [position,contents]:evidence.contents)
-                            if(!evidence.equipped.count(position))complete=false;
-                        if(complete){row.capacity.inventory=total;row.capacity.free=free;}
-                    }
-                }
-            }
-            rows.push_back(std::move(row));
-        }
-    }
-    return StatisticsView::Prepare(std::move(projection));
-}
-static void RenderStatisticsPage(uint64_t visit){
-    namespace S=AlterEgo::CharacterScopes;
-    namespace R=AlterEgo::Statistics;
-    using namespace AlterEgo;
-    // Observe exact completion before acquiring the immutable publications.
-    // Otherwise completion could race an earlier, obsolete source capture.
-    bool refreshed=RefreshStatus::ConsumeUpdated(g_StatisticsPage.receipts);
-    const auto snapshot=GW2API::GetCharacters();
-    const auto inventory=NativeAccounts::InventorySource::Read();
-    const auto& accounts=inventory->accounts;
-    const auto now=CharacterActivity::Now();
-    const auto roster=GW2API::InspectRosterRefresh();
-    SyncCharacterRosterRefresh(roster,now);
-    const auto& key=g_StatisticsPage.visitKey.Resolve(visit,g_SelectedAccountFilter,inventory);
-    const bool scopeChanged=!g_StatisticsPage.data.Matches(key);
-    if(scopeChanged){g_StatisticsPage.receipts.clear();g_StatisticsPage.footer.Reset();refreshed=false;}
-    if(refreshed)g_StatisticsPage.footer.Reset();
-    if(scopeChanged||refreshed)g_StatisticsPage.mosaic.ContentChanged(scopeChanged);
-    auto& prepared=g_StatisticsPage.data.Ensure(key,refreshed,[&]{return PrepareStatistics(*snapshot,inventory,now);});
-    // Freshness and request admission remain live; only displayed statistics
-    // are frozen. Reindex just the live status source on publication, not every frame.
-    if(g_StatisticsPage.statusSource.lock()!=snapshot){
-        g_StatisticsPage.footer.Reset();
-        auto& index=g_StatisticsPage.statusIndex;index.clear();
-        for(size_t i=0;i<snapshot->size();++i){const auto& ch=(*snapshot)[i];index.emplace(CharacterOrder::Key{ch.account_name,ch.name},i);}
-        g_StatisticsPage.statusSource=snapshot;
-    }
-    const auto currentCharacter=[&](const std::string& account,const std::string& name)->const Character*{
-        const auto& index=g_StatisticsPage.statusIndex;
-        const auto found=index.find({account,name});
-        return found==index.end()?nullptr:&(*snapshot)[found->second];
-    };
-    namespace I=NativeAccounts::InventorySource;
-    if(g_StatisticsPage.statusInventory.lock()!=inventory){
-        g_StatisticsPage.footer.Reset();g_StatisticsPage.statusInventory=inventory;
-    }
-    const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready;
-    const bool autoEnabled=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters);
-    const bool busy=GW2API::GetFetchStatus()==FetchStatus::InProgress||g_RosterNotice.fetching;
-    const bool storageBusy=I::Busy();
-    uint64_t activityRevision=0;
-    {
-        std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
-        activityRevision=CharacterActivity::State().Revision();
-    }
-    const R::FooterKey statusKey{now,activityRevision,AutoRefreshPolicy::GetMask(),
-        ready,AutoRefreshPolicy::Enabled(),busy,storageBusy,g_AutoRefreshOnSpecialization};
-    const auto inspect=[&]{
-        StatisticsStatusSample sample;
-        const auto storageWork=I::ReadProgress(inventory->credentialEpoch);
-        const auto storageInspection=[&](const I::Account& account,const std::string& scope,const std::string& name,bool qualified){
-            const I::ScopeKey key{account.id,scope,name};
-            // Use retained evidence from the same snapshot as the Statistics cards.
-            const auto stored=inventory->scopes.find(key),live=storageWork.scopes.find(key);
-            auto phase=storageWork.sharedWork.Get({inventory->credentialEpoch,key});
-            if(phase==RefreshStatus::Phase::Idle)phase=storageWork.active&&*storageWork.active==key?RefreshStatus::Phase::Working:
-                storageWork.pending&&*storageWork.pending==key?RefreshStatus::Phase::Queued:RefreshStatus::Phase::Idle;
-            auto inspected=I::InspectPublishedScope(account.id,scope,name,stored!=inventory->scopes.end()?&stored->second:nullptr,
-                live!=storageWork.scopes.end()?&live->second:nullptr,RefreshEngine::InventoryPermitted(account.permissions,scope),now,phase);
-            if(!ready)inspected.access=RefreshStatus::Access::NoAPI;
-            else if(!qualified){inspected.access=RefreshStatus::Access::Unverified;inspected.success=0;inspected.fresh=false;}
-            sample.aggregate.Add(inspected,now);
-            (scope==RefreshEngine::AccountProfile?sample.accountCoverage:sample.storageCoverage).Add(inspected,now);
-        };
-        for(const auto& account:accounts){
-            if(!g_SelectedAccountFilter.empty()&&account.id!=g_SelectedAccountFilter)continue;
-            const bool qualified=!inventory->blockedCredentials.count(account.id);
-            if(qualified&&(account.permissions.count("account")||account.permissions.count("inventories")))
-                sample.accountRefresh.push_back({account.id,account.name,account.label,account.permissions});
-            for(const char* scope:{RefreshEngine::AccountProfile,"Bank","Shared inventory","Legendary Armory"})
-                storageInspection(account,scope,{},qualified);
-            const auto accountRoster=inventory->inventory.rosters.find(account.id);
-            if(accountRoster==inventory->inventory.rosters.end()){
-                RefreshStatus::Scope missing;missing.automatic=autoEnabled;
-                missing.access=!ready?RefreshStatus::Access::NoAPI:!account.permissions.count("characters")?RefreshStatus::Access::Denied:RefreshStatus::Access::Unverified;
-                sample.aggregate.Add(missing,now);sample.characterCoverage.Add(missing,now);
-                continue;
-            }
-            const auto accountBindings=inventory->bindings.find(account.id);
-            static const CharacterIdentity::Bindings noBindings;
-            const auto& bindings=accountBindings==inventory->bindings.end()?noBindings:accountBindings->second;
-            for(const auto& name:accountRoster->second){
-                S::Stamps stamps{};
-                const auto binding=bindings.find(name);
-                const bool bound=qualified&&binding!=bindings.end();
-                if(bound){
-                    if(account.permissions.count("characters"))sample.refresh.push_back({account.id,name,binding->second,inventory->credentialEpoch});
-                    if(const auto* ch=currentCharacter(account.id,name)){
-                        const auto evidence=CharacterIdentity::Normalize({ch->created,ch->profession,ch->race});
-                        if(evidence&&*evidence==binding->second.evidence){
-                            for(auto scope:S::Ordered){const auto stamp=ch->scope_stamps[S::Index(scope)];
-                                if(stamp>0&&stamp<=now)stamps[S::Index(scope)]=stamp;}
-                            if(!ch->crafting_cached)stamps[S::Index(S::Crafting)]=0;
-                        }
-                    }
-                }
-                storageInspection(account,"Bags",name,bound);
-                const auto inspection=DescribeCharacterRefresh(account.id,name,stamps,S::Statistics,now,bound);
-                sample.aggregate.Merge(inspection.aggregate);
-                sample.characterCoverage.Merge(inspection.aggregate);
-                sample.recentCompletion=sample.recentCompletion||inspection.kind==RefreshStatus::Kind::Complete;
-                if(!busy&&autoEnabled&&bound){
-                    if(const auto due=DueCharacterAddress(account.id,name,stamps,S::Statistics))
-                        sample.automatic.push_back(*due);
-                }
-            }
-        }
-        return sample;
-    };
-    const bool newSample=!g_StatisticsPage.footer.Matches(statusKey);
-    auto& sample=g_StatisticsPage.footer.Get(statusKey,inspect);
-    const auto& aggregate=sample.aggregate;
-    // A visit projection can outlive a roster publication. Requalify its
-    // stable identity against the current roster for both explicit actions.
-    const auto qualifiedCharacter=[&](const R::Row& row)->const Character*{
-        const auto address=NativeAccounts::ResolveCharacterAddress(CharacterIdentity::Ref{row.account,row.id});
-        const auto* found=currentCharacter(row.account,row.name);
-        if(!address||address->name!=row.name||!found)return nullptr;
-        const auto actual=CharacterAddressFor(*found);
-        return actual&&CharacterIdentity::SameAddress(*actual,*address)?found:nullptr;
-    };
-    const auto open=[&](const R::Row& row){
-        if(const auto* found=qualifiedCharacter(row))
-            RequestUserNavigation(NavigationIntent::Character(SelectCharacterIdentity(*found)));
-    };
-    const auto characterActions=[&](const R::Row& row){
-        const auto* found=qualifiedCharacter(row);
-        RenderCharacterIdentityMenuActions(row.name,row.account,false,"Copy Name",
-            found&&!LibraryDraftOpen()&&!CaptureOpen());
-    };
-    const bool statisticsVisible=UI::BeginChild("##statistics_page",ImVec2(0,-RefreshUI::RowHeight()),false);
-    if(statisticsVisible)StatisticsView::Render(prepared,g_StatisticsLayout,g_StatisticsPage.mosaic,
-        {open,[](const std::string& p){return GetProfessionColor(p);},
-         [](const std::string& p){const auto id=GetProfessionIconId(p);if(!id)return;const auto* icon=IconManager::GetIcon(id);
-            if(icon&&icon->Resource){const float h=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(h,h));ImGui::SameLine();}},
-         []{return SaveSettings();},characterActions});
-    else g_StatisticsPage.mosaic.Leave();
-    ImGui::EndChild();
-    const auto& coverage=prepared.report;
-    // The same scoped roster notice projection serves Characters and Statistics.
-    // Global fetch busy is only an admission guard, never evidence that
-    // another account's request failed or is refreshing this scope.
-    auto kind=aggregate.Status();
-    if(!ready&&kind==RefreshStatus::Kind::NoScopes)kind=RefreshStatus::Kind::NoAPI;
-    if(kind==RefreshStatus::Kind::Ready&&sample.recentCompletion)kind=RefreshStatus::Kind::Complete;
-    const auto rosterPresentation=RefreshStatus::ProjectRosterNotice(kind,g_RosterNotice,g_SelectedAccountFilter,now,false);
-    kind=rosterPresentation.kind;
-    const auto label=rosterPresentation.label?std::string(rosterPresentation.label):RefreshStatus::ActivityLabel(kind,now,aggregate.retryAt);
-    const auto detailProvider=[&]() -> std::string {
-        return rosterPresentation.label&&kind==RefreshStatus::Kind::Failed?g_RosterNotice.notice:std::string{};
-    };
-    const auto activityProvider=[&]{auto rows=RefreshStatus::ActivityRows(aggregate,now,kind==RefreshStatus::Kind::Ready);
-        RefreshStatus::AppendRosterActivity(rows,g_RosterNotice,g_SelectedAccountFilter,now);return rows;};
-    const auto freshnessProvider=[&]{
-        namespace RS=AlterEgo::RefreshStatus;
-        return RS::DisplayRows{
-            RS::GroupRow("Account data",sample.accountCoverage),
-            RS::GroupRow("Character data",sample.characterCoverage),
-            {"Characters verified",std::to_string(coverage.totals.known)+"/"+std::to_string(prepared.rows.size())},
-            {"Crafting verified",std::to_string(coverage.craftKnown)+"/"+std::to_string(prepared.rows.size())},
-            RS::GroupRow("Storage",sample.storageCoverage),
-            {"Retrieval age",aggregate.newest?RS::Age(aggregate.newest,now)+(aggregate.oldest==aggregate.newest?"":" - "+RS::Age(aggregate.oldest,now)):"Not retrieved"}};
-    };
-    const char* why=!ready?"Link or verify an API account in Nexus options.":busy||storageBusy?"A character, roster or account request is already in progress.":"No eligible account or character data in this scope.";
-    if(RefreshUI::Row("statistics",aggregate,"account and character data",RefreshUI::StatusState(kind),{},
-        !ready||busy||storageBusy||(sample.refresh.empty()&&sample.accountRefresh.empty()),nullptr,label.c_str(),true,now,why,nullptr,RenderStatisticsRosterContext,false,
-        "Refresh account and character statistics in the selected scope.",RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider),RefreshUI::LazyRows::From(activityProvider))){
-        if(!sample.refresh.empty()){
-            auto receipt=RefreshStatus::NewReceipt();g_StatisticsPage.receipts.push_back(receipt);
-            GW2API::RequestCharacterRefreshAddresses(sample.refresh,S::Statistics,true,receipt);
-        }
-        if(!sample.accountRefresh.empty()){
-            auto receipt=RefreshStatus::NewReceipt();g_StatisticsPage.receipts.push_back(receipt);
-            I::RequestManualRefresh(sample.accountRefresh,inventory->credentialEpoch,RefreshEngine::StatisticsDemand,{},false,false,receipt);
-        }
-    }else if(newSample&&!sample.automatic.empty()&&!g_RosterNotice.fetching&&GW2API::GetFetchStatus()!=FetchStatus::InProgress){
-        // Explicit visible roster demand, not opportunistic expansion.
-        // Preserve active character priority and cap each automatic job.
-        auto& automatic=sample.automatic;
-        const auto active=CharacterActivity::ActiveKey();
-        std::stable_partition(automatic.begin(),automatic.end(),[&](const auto& address){
-            return address.account==active.first&&address.name==active.second;
-        });
-        if(automatic.size()>20)automatic.resize(20);
-        GW2API::RequestCharacterActivityRefreshAddresses(automatic,S::Statistics);
-    }else if(newSample&&!busy){
-        // Full character summaries already provide bags. The existing storage
-        // owner may repair independently due bag observations or account scopes.
-        I::PollVisibleDemand(g_SelectedAccountFilter,RefreshEngine::StatisticsDemand,false,false);
-    }
+    AlterEgo::StatisticsPageRuntime::RecordReceipt(std::move(receipt));
 }
 
 // Keep the same application window, tab bar and destination IDs. Do not
@@ -4897,7 +4334,7 @@ void AddonRender() {
         }
         ~MainPageFrame(){
             const bool visible=g_WindowVisible&&admitted;
-            if(statisticsTouched&&(!visible||page!=StatisticsPage))g_StatisticsPage.Reset();
+            if(statisticsTouched&&(!visible||page!=StatisticsPage))AlterEgo::StatisticsPageRuntime::Reset();
             if(inventoryTouched&&(!visible||page!=7))AlterEgo::NativeAccounts::ResetInventoryPresentation();
             if(completionTouched&&(!visible||(page!=3&&page!=6)))ResetCompletionMeasurements();
             AlterEgo::WikiConsumers::SetDemand(g_WindowVisible&&admitted?page:-1);
@@ -6098,7 +5535,7 @@ void AddonRender() {
         if(ImGui::BeginTabItem("Statistics",nullptr,NavigationTabFlags(g_NavigationView,StatisticsPage))){
             g_MainTab=StatisticsPage;pageFrame.Observe(StatisticsPage);
             TickCharacterLoad();
-            RenderStatisticsPage(mainPageVisit.Generation());ImGui::EndTabItem();
+            AlterEgo::StatisticsPageRuntime::Render(mainPageVisit.Generation(),g_SelectedAccountFilter,g_AutoRefreshOnSpecialization,g_RosterNotice,RenderStatisticsRosterContext);ImGui::EndTabItem();
             ProcessCharacterLoad();
         }
 
@@ -6440,11 +5877,11 @@ void AddonOptions() {
         []{g_ToastPosX=-1.0f;g_ToastPosY=100.0f;g_ToastPosInitialized=false;},
         {g_StorageMaintenanceResult,g_StorageMaintenancePending,g_StorageMaintenanceMessage,
             []() -> const char* {
-                if(!g_ActivityLoadValid)
+                if(!ActivityRuntime::ActivityLoadValid())
                     return "Login history could not be loaded from the account registry. The existing database is preserved; recover it with the addon unloaded.";
-                if(g_ActivityPersistence.load()==ActivityPersistence::DurableFailed)
+                if(ActivityRuntime::Persistence()==ActivityPersistence::DurableFailed)
                     return "Activity history save failed. Previously committed history is retained; unsaved activity will be retried.";
-                if(g_ActivityPersistence.load()==ActivityPersistence::PrivateIncomplete)
+                if(ActivityRuntime::Persistence()==ActivityPersistence::PrivateIncomplete)
                     return "Private activity verification is unavailable or incomplete. Durable login history is retained; unverified scopes will reconcile as required.";
                 return nullptr;
             },

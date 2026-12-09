@@ -1,5 +1,8 @@
 #include "CharacterCoordination.h"
 #include "NativeAccounts.h"
+#include "CharacterActivity.h"
+#include "AutoRefreshPolicy.h"
+#include "BackgroundWorkers.h"
 
 // Canonical sorter shared by the main roster and every character list.
 std::vector<std::string> OrderedCharacterAccounts(){
@@ -119,3 +122,73 @@ void FetchDetailsForCharacter(const AlterEgo::Character& ch) {
     if (!ch.profession.empty()) AlterEgo::GW2API::FetchProfessionInfoAsync(ch.profession);
 }
 
+
+CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand,int64_t now,bool autoOnSpec,bool qualified,bool includeFreshness){
+    namespace A=AlterEgo::CharacterActivity;
+    namespace S=AlterEgo::CharacterScopes;
+    namespace R=AlterEgo::RefreshStatus;
+    CharacterFooterInspection out;
+    const bool enabled=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Characters);
+    const bool linked=AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready;
+    const auto access=AlterEgo::NativeAccounts::InspectCharacterAccess(account,name);
+    const auto request=AlterEgo::GW2API::InspectCharacterRefresh(account,name,access.generation);
+    const auto& work=request.work;out.busy=request.busy;
+    std::array<A::Inspection,5> rows{};
+    {
+        std::lock_guard<std::mutex> lock(A::Mutex());
+        for(auto s:S::Ordered)if(demand&s)rows[S::Index(s)]=A::State().Inspect(
+            {account,name},S::Name(s),stamps[S::Index(s)],now,
+            autoOnSpec&&S::SpecSensitive(s));
+    }
+    const auto scopeLabel=[](S::Scope s)->const char*{
+        switch(s){case S::Core:return "Character details";case S::Builds:return "Build tabs";
+        case S::Tabs:return "Equipment tabs";case S::Physical:return "Physical equipment";
+        default:return "Crafting";}
+    };
+    const auto scopeAccess=[&](S::Scope s){
+        if(!linked)return R::Access::NoAPI;
+        if(!qualified||!access.linked||!access.verified)return R::Access::Unverified;
+        if(!access.characters||((s==S::Builds||s==S::Tabs)&&!access.builds)||(s==S::Physical&&!access.inventories))
+            return R::Access::Denied;
+        return R::Access::Allowed;
+    };
+    for(auto s:S::Ordered)if(demand&s){
+        const auto& row=rows[S::Index(s)];
+        R::Scope scope;scope.success=row.success;scope.attempt=row.attempt;scope.fresh=row.fresh;
+        scope.automatic=enabled;scope.access=scopeAccess(s);scope.eligibility=row.eligibility;
+        scope.error=row.error;scope.failed=!scope.error.empty();
+        if((work.failed&s)&&work.finished>=scope.success){
+            scope.failed=true;if(scope.error.empty())scope.error=work.detail.empty()?"Scope did not complete":work.detail;
+        }
+        if(work.requested&s){
+            if(work.phase==R::Phase::Working)scope.phase=(work.active&s)?R::Phase::Working:R::Phase::Queued;
+            else scope.phase=work.phase;
+        }
+        out.aggregate.Add(scope,now);
+        if(includeFreshness)out.freshness.push_back(R::ScopeRow(scopeLabel(s),scope,now));
+    }
+    out.kind=out.aggregate.Status();
+    if(work.finished>0&&now>=work.finished&&now-work.finished<4&&
+       (work.verified&demand)==demand&&out.kind==R::Kind::Ready)out.kind=R::Kind::Complete;
+    return out;
+}
+
+CharacterFooterInspection DescribeCharacterRefresh(const AlterEgo::Character& ch,AlterEgo::CharacterScopes::Mask demand,int64_t now,bool autoOnSpec,bool includeFreshness){
+    return DescribeCharacterRefresh(ch.account_name,ch.name,ch.scope_stamps,demand,now,autoOnSpec,true,includeFreshness);
+}
+
+std::optional<AlterEgo::CharacterIdentity::Address> DueCharacterAddress(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand,bool autoOnSpec){
+    namespace A=AlterEgo::CharacterActivity;
+    namespace S=AlterEgo::CharacterScopes;
+    if(AlterEgo::Background::Workers().Stopping()||account.empty()||name.empty()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Characters)||
+       AlterEgo::GW2API::GetAccountStatus()!=AlterEgo::AccountStatus::Ready||
+       AlterEgo::GW2API::GetFetchStatus()==AlterEgo::FetchStatus::InProgress)return std::nullopt;
+    const auto access=AlterEgo::NativeAccounts::InspectCharacterAccess(account,name);
+    if(!access.linked||!access.verified||AlterEgo::NativeAccounts::VerifiedAccountForCharacter(name)!=account)return std::nullopt;
+    const auto address=AlterEgo::NativeAccounts::ResolveCharacterAddress(account,name);
+    if(!address)return std::nullopt;
+    std::lock_guard<std::mutex> lock(A::Mutex());
+    if(!S::Due(A::State(),{account,name},stamps,demand&S::Permitted(access.characters,access.builds,access.inventories),
+        A::Now(),autoOnSpec))return std::nullopt;
+    return address;
+}
