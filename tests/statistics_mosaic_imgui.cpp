@@ -30,6 +30,25 @@ static const Native::CardFrame& Card(const Native::Result& r,G::Id id){
     assert(i!=r.cards.end());return *i;
 }
 int case_statistics_mosaic_imgui(int,char**){
+    // Capacity uses the existing core-qualified level and numeric ordering,
+    // but only the five storage/tab quantities contribute to Known total.
+    {
+        S::Projection p;
+        S::Row a;a.name="A";a.coreStamp=1;a.level=80;a.capacity={8,7,160,151,3,2};
+        S::Row b;b.name="B";b.coreStamp=1;b.level=12;b.capacity={5,4,100,0,4,3};
+        S::Row c;c.name="C";c.level=80;c.capacity.bagSlots=6;
+        p.rows={a,b,c};
+        auto data=V::Prepare(std::move(p));
+        assert((data.capacityCells[0]==std::array<std::string,7>{"A","80","8","160","151","3","2"}));
+        assert((data.capacityCells[1]==std::array<std::string,7>{"B","12","5","100","0","4","3"}));
+        assert((data.capacityCells[2]==std::array<std::string,7>{"C","Unknown","6","Unknown","Unknown","Unknown","Unknown"}));
+        assert((data.capacityTotals==std::array<std::string,5>{"19","260","151","7","5"}));
+        assert((data.capacityKnown==std::array<size_t,5>{3,2,2,2,2}));
+        for(bool asc:{true,false}){
+            const auto ordered=S::Ordered(data.rows,S::Level,asc);
+            assert(ordered[0]->name==(asc?"B":"A")&&ordered[1]->name==(asc?"A":"B")&&ordered[2]->name=="C");
+        }
+    }
     // Validate migration independently of native pixels and preserve exact
     // cache reference presence, including a present empty footprint.
     D::Preferences prefs;G::Core model;assert(D::InitialMosaic(model,prefs));

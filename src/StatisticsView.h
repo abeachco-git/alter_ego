@@ -35,8 +35,8 @@ struct Prepared {
     bool all=false;
     std::vector<std::array<std::string,9>> characterCells;
     std::vector<std::array<std::string,7>> capacityCells;
-    std::array<std::string,6> capacityTotals;
-    std::array<size_t,6> capacityKnown{};
+    std::array<std::string,5> capacityTotals;
+    std::array<size_t,5> capacityKnown{};
     std::vector<Metric> overview;
     SortOrder characterOrder,capacityOrder;
     UI::MeasurementCache<std::array<float,9>> characterWidths;

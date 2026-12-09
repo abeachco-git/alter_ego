@@ -223,13 +223,13 @@ static void CharacterTable(Prepared& data,const Actions& a){
         for(int i=5;i<=8;++i)Cell(i,cells[i],true);
     }ImGui::EndTable();
 }
-static constexpr std::array<MeasuredColumn,7> CapacityColumns={{{"Character",Name+1},{"Bag slots",BagSlots+1},{"Equipped",EquippedBags+1},
+static constexpr std::array<MeasuredColumn,7> CapacityColumns={{{"Character",Name+1},{"Level",Level+1},{"Bag slots",BagSlots+1},
         {"Inventory",InventorySlots+1},{"Free",FreeSlots+1,ImGuiTableColumnFlags_PreferSortDescending},{"Build tabs",BuildTabs+1},{"Equip. tabs",EquipmentTabs+1}}};
 static const std::array<float,7>& CapacityWidths(Prepared& data){
     return MeasureColumns(data.capacityWidths,CapacityColumns,[&](auto& measured){
         measured[0].Include("Known total");
         for(const auto& cells:data.capacityCells)for(size_t i=0;i<cells.size();++i)measured[i].Include(cells[i]);
-        for(int i=0;i<6;++i)measured[i+1].Include(data.capacityTotals[i]);
+        for(size_t i=0;i<data.capacityTotals.size();++i)measured[i+2].Include(data.capacityTotals[i]);
     });
 }
 static void CapacityTable(Prepared& data,const Actions& a){
@@ -244,8 +244,9 @@ static void CapacityTable(Prepared& data,const Actions& a){
         for(int i=1;i<=6;++i)Cell(i,cells[i],true);
     }
     ImGui::TableNextRow();Cell(0,"Known total");
-    for(int i=0;i<6;++i){
-        Cell(i+1,data.capacityTotals[i],true);
+    Cell(1,"");
+    for(size_t i=0;i<data.capacityTotals.size();++i){
+        Cell(int(i+2),data.capacityTotals[i],true);
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%zu of %zu characters reported",data.capacityKnown[i],rows.size());
     }
     ImGui::EndTable();
@@ -403,18 +404,18 @@ Prepared Prepare(Statistics::Projection input){
             const auto& craft=out.rows[r].crafts[c];
             out.crafts.push_back({r,c,{Count(craft.level),craft.active?(*craft.active?"Yes":"No"):"Unknown"}});
         }
-    std::array<int64_t,6> totals{};
+    std::array<int64_t,5> totals{};
     out.characterCells.reserve(out.rows.size());out.capacityCells.reserve(out.rows.size());
     for(const auto& r:out.rows){
         const auto label=CharacterLabel(r,out.all);
         out.characterCells.push_back({label,r.Core()&&!r.profession.empty()?r.profession:"Unknown",Count(r.Core()?r.level:-1),AgeText(r),
             Days(r.Core()?r.birthday.until:-1),Hours(r.Core()?r.seconds:-1),Count(r.Core()?r.deaths:-1),RateText(Rate(r)),Login(r)});
         std::array<std::string,7> cells;cells[0]=label;
-        for(int i=0;i<6;++i){const auto n=Value(r,BagSlots+i);cells[i+1]=Count(n?int64_t(*n):-1);
-            if(n){totals[i]+=int64_t(*n);++out.capacityKnown[i];}}
+        for(size_t i=1;i<cells.size();++i){const auto n=Value(r,int(CapacityColumns[i].id)-1);cells[i]=Count(n?int64_t(*n):-1);
+            if(i>=2&&n){totals[i-2]+=int64_t(*n);++out.capacityKnown[i-2];}}
         out.capacityCells.push_back(std::move(cells));
     }
-    for(int i=0;i<6;++i)out.capacityTotals[i]=Count(out.capacityKnown[i]?totals[i]:-1);
+    for(size_t i=0;i<totals.size();++i)out.capacityTotals[i]=Count(out.capacityKnown[i]?totals[i]:-1);
     out.overview={{"Characters",Count(t.count)},{"Level 80",t.known?Count(t.level80)+" / "+Count(t.count):"Unknown"},
         {"Playtime",Hours(t.playCount?t.seconds:-1)},{"Deaths",Count(t.deathCount?t.deaths:-1)},
         {"Average age",t.ageCount?std::to_string(static_cast<int64_t>(double(t.ageDays)/t.ageCount/365.2425))+"y "+std::to_string(static_cast<int64_t>(std::fmod(double(t.ageDays)/t.ageCount,365.2425)))+"d":"Unknown"},
