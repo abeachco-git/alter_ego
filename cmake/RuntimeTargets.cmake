@@ -96,6 +96,7 @@ set(SOURCES
     src/CharacterCoordination.cpp
     src/CharacterRosterOrder.cpp
     src/CharacterRosterView.cpp
+    src/CharacterRefreshPicker.cpp
     src/ChatBridge.cpp
     src/ShortcutHost.cpp
     src/StartupPreparation.cpp
