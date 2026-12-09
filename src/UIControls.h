@@ -188,7 +188,7 @@ float ActionFooterReserve(const char* primary="Save",const char* secondary="Canc
 void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin=24.f);
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary="Cancel",ButtonRole role=ButtonRole::Standard,
-    const char* reason=nullptr,bool pending=false,const char* error=nullptr);
+    const char* reason=nullptr,bool pending=false,const char* error=nullptr,bool showStatus=true);
 inline EditAction SaveCancel(const char* scope,bool canSave=true,const char* saveLabel="Save",
     const char* reason=nullptr,bool pending=false,const char* error=nullptr){
     return ActionFooter(scope,canSave,saveLabel,"Cancel",ButtonRole::Standard,reason,pending,error);

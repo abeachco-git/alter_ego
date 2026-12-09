@@ -175,7 +175,7 @@ void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin){
 
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary,ButtonRole role,
-    const char* reason,bool pending,const char* error){
+    const char* reason,bool pending,const char* error,bool showStatus){
     ImGui::PushID(scope);
     const float primaryWidth=ActionButtonWidth(primary),secondaryWidth=ActionButtonWidth(secondary);
     const bool fits=ImGui::GetContentRegionAvail().x>=ActionPairWidth(primary,secondary);
@@ -191,8 +191,8 @@ EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const bool save=draw(primary,primaryWidth,role,enabled&&!pending,pending?"Operation in progress.":reason);
     if(fits)ImGui::SameLine();
     const bool cancel=draw(secondary,secondaryWidth,ButtonRole::Standard,!pending,"Operation in progress.");
-    if(pending)ActionMessage("Working...");
-    if(error&&*error)ActionMessage(error,true);
+    if(showStatus&&pending)ActionMessage("Working...");
+    if(showStatus&&error&&*error)ActionMessage(error,true);
     ImGui::PopID();
     return save?EditAction::Save:cancel?EditAction::Cancel:EditAction::None;
 }

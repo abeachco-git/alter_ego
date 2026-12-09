@@ -646,10 +646,10 @@ static void SameLineGameMode(const char* label){
     const float right=ImGui::GetWindowPos().x+ImGui::GetContentRegionMax().x;
     if(right-ImGui::GetItemRectMax().x>=CompactGameModeChipWidth(label)+ImGui::GetStyle().ItemSpacing.x)ImGui::SameLine();
 }
-static float GameModeRowsHeight(float width){
+template<class Modes> static float GameModeRowsHeight(float width,const Modes& modes){
     float used=0.f;int rows=1;
     const float gap=ImGui::GetStyle().ItemSpacing.x;
-    for(const auto mode:kGameModes){
+    for(const auto mode:modes){
         const float w=CompactGameModeChipWidth(GameModeLabel(mode));
         if(used>0.f&&used+gap+w>width){++rows;used=0.f;}
         used+=used>0.f?gap+w:w;
@@ -3498,7 +3498,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
                 const bool valid=AlterEgo::LibraryRuntime::Draft().refsReady&&!stale&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&!AlterEgo::LibraryRuntime::Draft().name.empty();
                 const bool canSave=AlterEgo::EditorLifecycle::CanSave(valid,AlterEgo::LibraryRuntime::Draft().dirty,AlterEgo::LibraryRuntime::Draft().isNewBuild,AlterEgo::LibraryRuntime::Draft().savePending);
                 const char* why=stale?"Library changed. Reopen the Loadout before saving.":AlterEgo::LibraryRuntime::Draft().gearDialogOpen?"Apply or cancel gear customization first.":!AlterEgo::LibraryRuntime::Draft().refsReady?"References unavailable.":AlterEgo::LibraryRuntime::Draft().name.empty()?"Enter a name.":"No changes to save.";
-                const auto action=UI::SaveCancel("loadout_header",canSave,"Save",why,AlterEgo::LibraryRuntime::Draft().savePending);
+                const auto action=UI::ActionFooter("loadout_header",canSave,"Save","Cancel",UI::ButtonRole::Standard,why,AlterEgo::LibraryRuntime::Draft().savePending,nullptr,false);
                 if(action==AlterEgo::UI::EditAction::Save){
                     AlterEgo::LibraryRuntime::Draft().draft.name=AlterEgo::LibraryRuntime::Draft().name;AlterEgo::LibraryRuntime::Draft().draft.notes=AlterEgo::LibraryRuntime::Draft().notes;
                     if(AlterEgo::LibraryRuntime::Draft().draft.game_modes.empty())AlterEgo::LibraryRuntime::Draft().draft.game_modes={AlterEgo::LibraryRuntime::Draft().draft.game_mode};
@@ -3528,9 +3528,10 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
             if(!AlterEgo::LibraryRuntime::Draft().error.empty())UI::ActionMessage(AlterEgo::LibraryRuntime::Draft().error.c_str(),true);
         }
         const float modeStart=ImGui::GetCursorScreenPos().y;
-        const float modeHeight=GameModeRowsHeight(std::max(1.f,w));
+        const auto displayModes=build.game_modes.empty()?std::vector<AlterEgo::GameMode>{build.game_mode}:build.game_modes;
+        const float modeHeight=std::max(GameModeRowsHeight(std::max(1.f,w),kGameModes),
+            GameModeRowsHeight(std::max(1.f,w),displayModes));
         if(!editing){
-            const auto displayModes=build.game_modes.empty()?std::vector<AlterEgo::GameMode>{build.game_mode}:build.game_modes;
             for(size_t m=0;m<displayModes.size();++m){
                 if(m)SameLineGameMode(GameModeLabel(displayModes[m]));
                 RenderBuildModeBadge(GameModeLabel(displayModes[m]));
@@ -4375,7 +4376,8 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
                 ImGui::TextWrapped("Replace local infusion requirements with these guide-wide terrestrial targets? Slot placement, including aquatic infusions, is removed only on Save.");
                 if(AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer)for(const auto& inf:*AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer){
                     const auto item=AlterEgo::GW2API::GetItemInfo(inf.itemId);
-                    ImGui::BulletText("%d x %s (#%u)",inf.count,item?item->name.c_str():"Metadata pending",inf.itemId);
+                    ImGui::BulletText("%d x %s",inf.count,item&&!item->name.empty()?item->name.c_str():"Metadata pending");
+                    AlterEgo::UI::EntityContext("##guide_infusion_identity",[&]{CopyEntityMenu(item?item->name:std::string{},AlterEgo::LINK_ITEM,inf.itemId);});
                 }
                 if(AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer&&RenderActionButton("Adopt guide totals")){
                     if(AlterEgo::SourceRefresh::HasLocalInfusions(AlterEgo::LibraryRuntime::Draft().draft)&&AlterEgo::GetInfusionMode(AlterEgo::LibraryRuntime::Draft().draft)!=AlterEgo::InfusionMode::Totals)
@@ -4420,7 +4422,7 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
             if(inlineActions)ImGui::SameLine();
             if (AlterEgo::UI::AvailableActionButton("Open Source##snow",AlterEgo::UI::ButtonRole::Standard,true,nullptr,ImVec2(buttonWidth,0)))
                 ShellExecuteA(NULL, "open", build.source_url.c_str(), NULL, NULL, SW_SHOWNORMAL);
-            ImGui::SameLine();
+            if(available>=pairWidth)ImGui::SameLine();
             if (AlterEgo::UI::AvailableActionButton("Refresh Source##snow",AlterEgo::UI::ButtonRole::Standard,
                 !AlterEgo::LibraryRuntime::Draft().mode&&!g_BuildSourceBusy,"Finish the current edit or source refresh first.",ImVec2(buttonWidth,0)))
                 FetchBuildSource(build.source_url, build.id);
