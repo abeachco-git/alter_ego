@@ -420,8 +420,8 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
     };
 
     std::string subtitle=skin.rarity;
-    if(!skin.type.empty())subtitle+="  /  "+skin.type;
-    if(!skin.subtype.empty())subtitle+=" "+Skinventory::SkinCategorySubtype(skin.type,skin.subtype);
+    if(!skin.type.empty())subtitle+="  /  "+AlterEgo::CatalogEquipment::CategoryDisplayLabel(skin.type);
+    if(!skin.subtype.empty())subtitle+=" "+AlterEgo::CatalogEquipment::SubtypeDisplayLabel(skin.type,skin.subtype);
     if(!skin.weight_class.empty())subtitle+="  /  "+skin.weight_class;
     namespace UI=AlterEgo::UI;
     namespace R=AlterEgo::RefreshStatus;

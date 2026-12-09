@@ -283,7 +283,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     [ref]{inventoryView.navigation.characters.erase(ref);}});
             if(!scope.empty())c.push_back({"scope",scope,[&]{scope.clear();}});
             AddFacetChips(c,"binding",binding);
-            for(const auto& value:type)c.push_back({"type/"+value,value,[&type,&equipment,value]{type.erase(value);equipment.Prune(type);}});
+            for(const auto& value:type)c.push_back({"type/"+value,CatalogEquipment::CategoryDisplayLabel(value),[&type,&equipment,value]{type.erase(value);equipment.Prune(type);}});
             AddFacetChips(c,"armor_weight",equipment.weight);
             AddFacetChips(c,"armor_type",equipment.armorType);
             AddFacetChips(c,"weapon_type",equipment.weaponType);
@@ -306,7 +306,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             std::set<std::string> types=type;types.insert("Currency");
             for(const auto& r:v->inventory.rows)if(allowed(r.slot.account)&&!r.type.empty())types.insert(r.type);
             for(const auto& id:accessibleGuilds){auto g=v->inventory.guilds.find(id);if(g!=v->inventory.guilds.end())for(const auto& r:g->second.rows)if(!r.type.empty())types.insert(r.type);}
-            if(UI::MultiFilterChoice("Category",type,Choices(types)))equipment.Prune(type);
+            auto categoryOptions=Choices(types);
+            for(auto& option:categoryOptions)option.second=CatalogEquipment::CategoryDisplayLabel(option.first);
+            if(UI::MultiFilterChoice("Category",type,categoryOptions))equipment.Prune(type);
             const auto options=[](const std::vector<std::string>& ordered,const std::set<std::string>& observed){
                 std::vector<std::pair<std::string,std::string>> result;
                 for(const auto& value:ordered)result.emplace_back(value,value);
@@ -788,7 +790,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     }
     std::string subtitle;
     if(!itemRarity.empty()&&itemRarity!="Unknown")subtitle=itemRarity;
-    if(!itemType.empty()&&itemType!="Unknown"){if(!subtitle.empty())subtitle+=" / ";subtitle+=itemType;}
+    if(!itemType.empty()&&itemType!="Unknown"){if(!subtitle.empty())subtitle+=" / ";subtitle+=CatalogEquipment::CategoryDisplayLabel(itemType);}
     const auto quantity=std::string(observed?"Personal reported: ":"Personal: ")+UI::GroupDigits(std::to_string(total));
     UI::CatalogBanner(name,subtitle,itemRarity,quantity,group.id,definition?definition->icon_url:std::string{},ImGui::GetStyleColorVec4(ImGuiCol_Text));
     ImGui::PushID(static_cast<int>(group.id));ItemMenu(group.id,name,representative.chat,group.count>0?loadTargets(group.id):std::map<std::pair<std::string,std::string>,int64_t>{});ImGui::PopID();

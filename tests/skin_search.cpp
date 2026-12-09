@@ -10,6 +10,18 @@
 #include <cassert>
 int case_skin_search(int, char**) {
     {
+        namespace C=AlterEgo::CatalogEquipment;
+        assert(C::CategoryDisplayLabel("CraftingMaterial")=="Crafting Material");
+        assert(C::CategoryDisplayLabel("UpgradeComponent")=="Upgrade Component");
+        assert(C::CategoryDisplayLabel("Back")=="Back Item");
+        assert(C::SubtypeDisplayLabel("Armor","HelmAquatic")=="Aquatic Headgear");
+        assert(C::SubtypeDisplayLabel("Weapon","ShortBow")=="Short Bow");
+        assert(C::CategoryDisplayLabel("FutureKind")=="FutureKind");
+        assert(C::TypeKey("Armor","HelmAquatic")=="HelmAquatic");
+        assert(C::Allows({"CraftingMaterial"},"CraftingMaterial"));
+        assert(!C::Allows({"CraftingMaterial"},"Crafting Material"));
+    }
+    {
         using AlterEgo::GroupBrowse::SetBranch;
         using AlterEgo::GroupBrowse::SetTree;
         using AlterEgo::GroupBrowse::SetExpanded;

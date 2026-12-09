@@ -15,6 +15,22 @@ inline std::string TypeKey(const std::string& type, const std::string& subtype) 
     if (subtype == "Harpoon" || subtype == "Spear") return "Spear";
     return subtype;
 }
+// Display labels never replace filter keys or API metadata.
+inline std::string CategoryDisplayLabel(const std::string& kind){
+    if(kind=="CraftingMaterial")return "Crafting Material";
+    if(kind=="UpgradeComponent")return "Upgrade Component";
+    if(kind=="MiniPet")return "Miniature";
+    if(kind=="Gathering")return "Gathering Tool";
+    if(kind=="Back")return "Back Item";
+    if(kind=="Trait")return "Trait Guide";
+    if(kind=="PowerCore")return "Power Core";
+    if(kind=="JadeTechModule")return "Jade Tech Module";
+    return kind;
+}
+inline std::string SubtypeDisplayLabel(const std::string& kind,const std::string& subtype){
+    if(kind=="Armor"&&subtype=="HelmAquatic")return "Aquatic Headgear";
+    return TypeKey(kind,subtype);
+}
 inline const std::vector<std::string>& ArmorWeights(){static const std::vector<std::string> values={"Heavy","Medium","Light"};return values;}
 inline const std::vector<std::string>& ArmorTypes(){static const std::vector<std::string> values={"Helm","HelmAquatic","Shoulders","Coat","Gloves","Leggings","Boots"};return values;}
 inline const std::vector<std::string>& WeaponTypes(){static const std::vector<std::string> values={
