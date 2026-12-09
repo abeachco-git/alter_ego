@@ -274,6 +274,14 @@ void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBu
     if(mode==InfusionMode::Conflict)
         ImGui::TextWrapped("Both slot and aggregate requirements are stored. Neither is authoritative until you select a mode. Existing data is preserved.");
     const auto summary=GetSavedInfusionSummary(build);
+    // Keep the saved Loadout's long detail and editing controls behind the
+    // same native disclosure in both modes; actual changes to requirements
+    // may change the expanded content. Live character presentation is separate.
+    if(mode==InfusionMode::Slots)ImGui::TextDisabled("Per-configuration infusion totals");
+    else if(summary.present&&summary.complete)ImGui::Text("Agony Resistance: %d",summary.agonyResistance);
+    else if(!summary.complete)ImGui::TextColored(UI::WarningText,"Infusion totals unverified");
+    else ImGui::TextDisabled("No infusion totals specified");
+    if(!ImGui::CollapsingHeader("Infusion details###saved_infusion_details"))return;
     if(edit){
         if(mode!=InfusionMode::Slots&&RenderActionButton("Use equipment slots..."))
             ImGui::OpenPopup("##confirm_slot_mode");

@@ -532,7 +532,7 @@ void Controller::RenderFashionLibrary(uint64_t visit) {
         if(AvailableActionButton("Duplicate##fashion",ButtonRole::Standard,ready,reason))RunFashionAction(FashionAction::Duplicate,look);
         SameLineIfActionFits("Copy Chat Link");
         if(RenderActionButton("Copy Chat Link##fashion"))RunFashionAction(FashionAction::Copy,look);
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Copy Chat Link");
+        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Copy Chat Link");
         if(NativePreviewButton(context_.canPreview(),"##fashion"))RunFashionAction(FashionAction::Preview,look);
         SameLineIfActionFits("Delete");
         if(AvailableActionButton("Delete##fashion",ButtonRole::Destructive,ready,reason))RunFashionAction(FashionAction::Delete,look);
