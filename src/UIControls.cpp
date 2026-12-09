@@ -45,6 +45,25 @@ void DetailTooltip(const char* title,const char* body,ImVec4 color){
     ImGui::EndTooltip();
 }
 
+void TitledTooltip(const std::string& lines){
+    const auto split=lines.find('\n');
+    if(split==std::string::npos){DetailTooltip(lines.c_str());return;}
+    DetailTooltip(lines.substr(0,split).c_str(),lines.c_str()+split+1);
+}
+void CompletionEvidenceLine(CompletionEvidence evidence,const char* label){
+    ImVec4 color=TooltipBody;
+    const char* fallback="Remaining";
+    switch(evidence){
+    case CompletionEvidence::Remaining:break;
+    case CompletionEvidence::InProgress:color=ImGui::GetStyleColorVec4(ImGuiCol_Text);fallback="In progress";break;
+    case CompletionEvidence::Unclaimed:color=TooltipTitle;fallback="Completed - reward unclaimed";break;
+    case CompletionEvidence::Complete:color=SuccessText;fallback="Completed";break;
+    case CompletionEvidence::Unverified:color=WarningText;fallback="Unverified";break;
+    case CompletionEvidence::Failed:color=DestructiveText;fallback="Failed";break;
+    }
+    TooltipLine(label?label:fallback,color);
+}
+
 bool DrawEllipsizedText(ImDrawList* draw,ImVec2 min,ImVec2 max,ImU32 color,const std::string& text){
     const auto size=ImGui::CalcTextSize(text.c_str(),nullptr,false);
     const bool clipped=size.x>max.x-min.x;
@@ -247,6 +266,13 @@ void DrawMenuIcon(ImDrawList* draw,ImVec2 pos,MenuIcon icon,ImU32 color,float si
     auto rect=[&](float a,float b,float c,float d){draw->AddRect(p(a,b),p(c,d),color,s*.08f,0,thick);};
     auto circle=[&](float x,float y,float r){draw->AddCircle(p(x,y),s*r,color,12,thick);};
     switch(icon){
+    case MenuIcon::Settings:{
+        circle(.5f,.5f,.22f);circle(.5f,.5f,.36f);
+        for(int i=0;i<8;++i){
+            const float a=float(i)*.78539816f;
+            line(.5f+.36f*std::cos(a),.5f+.36f*std::sin(a),.5f+.48f*std::cos(a),.5f+.48f*std::sin(a));
+        }break;
+    }
     case MenuIcon::Filter:line(.08f,.13f,.92f,.13f);line(.92f,.13f,.62f,.49f);line(.62f,.49f,.62f,.85f);line(.62f,.85f,.38f,.94f);line(.38f,.94f,.38f,.49f);line(.38f,.49f,.08f,.13f);break;
     case MenuIcon::Clear:line(.2f,.2f,.8f,.8f);line(.8f,.2f,.2f,.8f);break;
     case MenuIcon::Search:circle(.42f,.42f,.29f);line(.63f,.63f,.91f,.91f);break;
@@ -266,6 +292,21 @@ void DrawMenuIcon(ImDrawList* draw,ImVec2 pos,MenuIcon icon,ImU32 color,float si
     case MenuIcon::Detach:line(.08f,.76f,.38f,.46f);line(.62f,.54f,.92f,.24f);line(.18f,.18f,.82f,.82f);break;
         case MenuIcon::Link:line(.12f,.60f,.12f,.80f);line(.12f,.80f,.32f,.88f);line(.32f,.88f,.63f,.57f);line(.37f,.43f,.68f,.12f);line(.68f,.12f,.88f,.20f);line(.88f,.20f,.88f,.40f);line(.88f,.40f,.60f,.68f);line(.32f,.68f,.68f,.32f);break;
     }
+}
+
+bool IconButton(const char* id,MenuIcon icon,const char* hint,bool enabled,const char* disabledReason){
+    const float height=ImGui::GetFrameHeight();
+    if(!enabled){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);}
+    const bool clicked=Button(id,ImVec2(height,height),ButtonRole::Compact);
+    if(ImGui::IsItemVisible()){
+        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+        const float size=ImGui::GetFontSize();
+        DrawMenuIcon(ImGui::GetWindowDrawList(),ImVec2((a.x+b.x-size)*.5f,(a.y+b.y-size)*.5f),
+            icon,ImGui::GetColorU32(ImGuiCol_Text),size);
+    }
+    if(enabled){if(ImGui::IsItemHovered())Hint(hint);}
+    else{DisabledHint(disabledReason?disabledReason:hint);ImGui::PopStyleVar();ImGui::PopItemFlag();}
+    return enabled&&clicked;
 }
 
 float FilterButtonWidth(int activeCount){

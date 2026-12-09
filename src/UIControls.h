@@ -90,6 +90,10 @@ inline void TooltipText(const char* title,const char* body){
 }
 void DetailTooltip(const char* title,const char* body=nullptr,ImVec4 color=TooltipTitle);
 inline void Hint(const char* text){DetailTooltip(text,nullptr,TooltipBody);}
+// A structured text tooltip whose first line is a qualified primary title.
+void TitledTooltip(const std::string& lines);
+enum class CompletionEvidence { Remaining, InProgress, Unclaimed, Complete, Unverified, Failed };
+void CompletionEvidenceLine(CompletionEvidence evidence,const char* label=nullptr);
 inline void DisabledHint(const char* reason){
     if(reason&&*reason&&ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))Hint(reason);
 }
@@ -224,10 +228,11 @@ public:
     MenuSection(const MenuSection&)=delete;
     MenuSection& operator=(const MenuSection&)=delete;
 };
-enum class MenuIcon { New, Paste, Edit, Rename, Duplicate, Copy, Share, Compare, Preview, Delete, Regenerate, Open, Detach, Link, Save, Search, Filter, Clear };
+enum class MenuIcon { New, Paste, Edit, Rename, Duplicate, Copy, Share, Compare, Preview, Delete, Regenerate, Open, Detach, Link, Save, Search, Filter, Clear, Settings };
 std::string MenuIconLabel(const char* label);
 void DrawMenuIcon(ImDrawList* draw,ImVec2 pos,MenuIcon icon,ImU32 color,float size);
 // Native compact funnel; count and button use the same effective metrics.
+bool IconButton(const char* id,MenuIcon icon,const char* hint,bool enabled=true,const char* disabledReason=nullptr);
 float FilterButtonWidth(int activeCount);
 bool FilterButton(int activeCount);
 bool MenuAction(const char* label,MenuIcon icon,bool enabled=true,const char* reason=nullptr,const char* description=nullptr);

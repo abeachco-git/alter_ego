@@ -1492,12 +1492,11 @@ static void RenderClearBanner(const std::string& title, const std::string& subti
         ImGui::BeginTooltip();
         AlterEgo::UI::TooltipLine(fullTooltipTitle && *fullTooltipTitle ?
             fullTooltipTitle : title.c_str(),AlterEgo::UI::TooltipTitle);
-        ImGui::TextDisabled("%s", !fetched ? "Unverified" : done ? "Completed" : "Remaining");
-        if (!subtitle.empty()) ImGui::TextDisabled("%s", subtitle.c_str());
-        if (tooltip && *tooltip) ImGui::TextWrapped("%s", tooltip);
-        if (!bountyDate.empty())
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.42f, 1.0f),
-                               "Daily bounty: %s", bountyDate.c_str());
+        namespace UI=AlterEgo::UI;
+        UI::CompletionEvidenceLine(!fetched?UI::CompletionEvidence::Unverified:done?UI::CompletionEvidence::Complete:UI::CompletionEvidence::Remaining);
+        UI::TooltipLine(subtitle.c_str());
+        if(tooltip&&*tooltip){ImGui::Separator();UI::TooltipLine(tooltip);}
+        if(!bountyDate.empty())UI::TooltipLine(("Daily bounty: "+bountyDate).c_str(),UI::WarningText);
         ImGui::EndTooltip();
     }
     AlterEgo::UI::EntityContext("##clear_actions",[&]{
@@ -1527,8 +1526,9 @@ static void EncounterChipDetails(const WingEncChip& chip) {
     if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         AlterEgo::UI::TooltipLine(chip.fullName.c_str(),AlterEgo::UI::TooltipTitle);
-        ImGui::TextDisabled("%s",!chip.verified ? "Unverified" : chip.done ? "Completed" : "Remaining");
-        if (!chip.bountyDate.empty()) ImGui::Text("Daily raid bounty: %s",chip.bountyDate.c_str());
+        namespace UI=AlterEgo::UI;
+        UI::CompletionEvidenceLine(!chip.verified?UI::CompletionEvidence::Unverified:chip.done?UI::CompletionEvidence::Complete:UI::CompletionEvidence::Remaining);
+        if(!chip.bountyDate.empty())UI::TooltipLine(("Daily raid bounty: "+chip.bountyDate).c_str(),UI::WarningText);
         ImGui::EndTooltip();
     }
     AlterEgo::UI::EntityContext("##encounter_actions",[&]{
@@ -1662,7 +1662,7 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
                             ") " + name;
                     }
                 }
-                AlterEgo::UI::Hint(info.c_str());
+                AlterEgo::UI::TitledTooltip(info);
             }
             if (!card.recommended) AlterEgo::UI::EntityContext("##fractal_title_actions",[&]{AchievementReferenceActions(card.title);});
         }
@@ -1712,10 +1712,14 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
                     info += "\nSelected: " +
                         FractalScales::TierScales(card.title, tier + 1);
                 }
-                info += !entry ? "\nNo objective data" :
-                    !fetched ? "\nUnverified" :
-                    done ? "\nCompleted" : "\nRemaining";
-                AlterEgo::UI::Hint(info.c_str());
+                namespace UI=AlterEgo::UI;
+                ImGui::BeginTooltip();
+                const auto split=info.find('\n');
+                UI::TooltipLine(info.substr(0,split).c_str(),UI::TooltipTitle);
+                if(split!=std::string::npos)UI::TooltipLine(info.c_str()+split+1);
+                UI::CompletionEvidenceLine(!entry||!fetched?UI::CompletionEvidence::Unverified:
+                    done?UI::CompletionEvidence::Complete:UI::CompletionEvidence::Remaining,!entry?"No objective data":nullptr);
+                ImGui::EndTooltip();
             }
             if (entry) AlterEgo::UI::EntityContext("##fractal_actions",[&]{AchievementReferenceActions(entry->name,entry->id);});
             ImGui::PopID();
@@ -1780,7 +1784,15 @@ static void RenderWingBanner(const std::string& wingShortName,const std::string&
     dl->PopClipRect();
     ImGui::SetCursorScreenPos(ImVec2(origin.x+pad,y));
     ImGui::InvisibleButton("##wing_label",ImVec2(labelW,rowH));
-    if(ImGui::IsItemHovered())AlterEgo::UI::Hint((wingFullName+"\n"+WingExpansion(wingId)+"\n"+fraction).c_str());
+    if(ImGui::IsItemHovered()){
+        namespace UI=AlterEgo::UI;
+        ImGui::BeginTooltip();
+        UI::TooltipLine(wingFullName.c_str(),UI::TooltipTitle);
+        UI::TooltipLine(std::string(WingExpansion(wingId)).c_str());
+        UI::CompletionEvidenceLine(!fetched?UI::CompletionEvidence::Unverified:complete?UI::CompletionEvidence::Complete:
+            doneCount>0?UI::CompletionEvidence::InProgress:UI::CompletionEvidence::Remaining,fraction.c_str());
+        ImGui::EndTooltip();
+    }
     AlterEgo::UI::EntityContext("##wing_actions",[&]{AchievementReferenceActions(wingFullName,wingId);});
     float iconX=iconStart;
     auto modifier=[&](bool enabled,uint32_t id,const char* tip){
@@ -2467,7 +2479,7 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
         draw->PopClipRect();
         ImGui::PushID(static_cast<int>(item.index));
         ImGui::InvisibleButton("##forecast",ImVec2(item.width,rowHeight));
-        if(ImGui::IsItemHovered())AlterEgo::UI::Hint(tile.tooltip.c_str());
+        if(ImGui::IsItemHovered())AlterEgo::UI::TitledTooltip(tile.tooltip);
         AlterEgo::UI::EntityContext("##forecast_actions",[&]{AchievementReferenceActions(tile.reference.empty()?tile.name:tile.reference);});
         ImGui::PopID();
     }
@@ -2490,7 +2502,12 @@ static bool ForecastHeading(const std::string& label,bool* expanded,float rightP
     AlterEgo::UI::DrawEllipsizedText(draw,ImVec2(origin.x+gutter,origin.y+(height-line)*.5f),
         ImVec2(origin.x+width,origin.y+(height+line)*.5f),CT::kForecastHeading,label);
     if(expanded&&ImGui::IsItemClicked(ImGuiMouseButton_Left)){*expanded=!*expanded;SaveClearUiSettings();}
-    if(ImGui::IsItemHovered())AlterEgo::UI::Hint((label+"\nUnverified rotation forecast; completion unknown.").c_str());
+    if(ImGui::IsItemHovered()){
+        ImGui::BeginTooltip();
+        AlterEgo::UI::TooltipLine(label.c_str(),AlterEgo::UI::TooltipTitle);
+        AlterEgo::UI::CompletionEvidenceLine(AlterEgo::UI::CompletionEvidence::Unverified,"Unverified rotation forecast; completion unknown.");
+        ImGui::EndTooltip();
+    }
     return !expanded||*expanded;
 }
 template<class Render>

@@ -216,13 +216,17 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const size_t unverified = result.UnverifiedCount();
     const ImVec4 warningColor = AlterEgo::UI::WarningText;
     const ImVec4 differenceColor = AlterEgo::UI::DifferenceText;
+    const bool buildIdentity=view.state.buildTab>=0||live.is_active||
+        (character->active_build_tab>0&&live.tab==character->active_build_tab);
+    const bool equipmentIdentity=view.state.equipmentTab>0||character->active_equipment_tab>0;
+    const bool verifiedMatch=AlterEgo::Recognize(result).Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity;
     if (differences)
-        ImGui::TextColored(differenceColor, "%zu difference%s",
+        ImGui::TextColored(differenceColor, "%zu field difference%s",
             differences, differences == 1 ? "" : "s");
-    else if (unknownComponents)
-        ImGui::TextColored(warningColor, "No verified differences");
+    else if (verifiedMatch)
+        ImGui::TextColored(AlterEgo::UI::SuccessText,"Verified complete match");
     else
-        ImGui::TextUnformatted("All compared components match");
+        ImGui::TextColored(warningColor,"No verified differences - comparison incomplete");
     if (unverified) {
         ImGui::SameLine();
         ImGui::TextColored(warningColor, "| %zu unverified", unverified);
@@ -230,11 +234,12 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     if (ImGui::IsItemHovered())
         AlterEgo::UI::Hint("Compared against retrieved character data. Unverified fields lack sufficient API data.");
     int bulkExpansion=-1;
-    ImGui::TextDisabled("%zu matching / %zu different / %zu not fully checked",
-        matchingComponents, differentComponents, unknownComponents);
-    if (ImGui::IsItemHovered())
-        AlterEgo::UI::Hint("Components with no saved data, no comparison rows, or unverified fields are not counted as matches.");
-    AlterEgo::UI::ExpansionItemContext("##compare_count_expansion",true,true,[&](bool open){bulkExpansion=open?1:0;});
+    if(!verifiedMatch){
+        ImGui::TextDisabled("%zu matching / %zu different / %zu not fully checked",
+            matchingComponents,differentComponents,unknownComponents);
+        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Components with no saved data, no comparison rows, or unverified fields are not counted as matches.");
+        AlterEgo::UI::ExpansionItemContext("##compare_count_expansion",true,true,[&](bool open){bulkExpansion=open?1:0;});
+    }
     if (saved.gear.empty())
         ImGui::TextDisabled("No saved equipment snapshot.");
     else if (character->equipment.empty())
@@ -243,8 +248,9 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     if (ImGui::IsItemHovered())
         AlterEgo::UI::Hint("Include matching fields and components with no recorded data.");
     ImGui::Separator();
-    if (!actionableComponents && !view.state.showMatches)
-        ImGui::TextDisabled("Nothing to change in the verified fields.");
+    if (!verifiedMatch&&!actionableComponents&&!view.state.showMatches)
+        ImGui::TextDisabled("Nothing to change in the verified fields; unchecked fields may remain.");
+    if(verifiedMatch&&!view.state.showMatches)return;
 
     // Separate exact-ID acquisition aid; never changes semantic comparison.
     // Aggregate deficits across the selected tab before checking stock.
@@ -273,7 +279,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         std::vector<std::pair<uint32_t,int>> missing;
         for(const auto& [id,count]:wanted)if(count>have[id])missing.emplace_back(id,count-have[id]);
         for(const auto& [id,count]:upgradesWanted)if(count>upgradesHave[id])missing.emplace_back(id,count-upgradesHave[id]);
-        if(!missing.empty()&&ImGui::TreeNode("Exact saved item and upgrade locations")){
+        if(!missing.empty()&&ImGui::TreeNode("Find required equipment")){
             ImGui::TextWrapped("Exact gear and upgrade ID deficits only; equivalent gear or attribute-based infusions may already match. Verify stats, restrictions and template reuse before moving items.");
             const auto verifiedOwner=AlterEgo::NativeAccounts::VerifiedAccountForCharacter(character->name);
             const auto owner=verifiedOwner==character->account_name?verifiedOwner:std::string{};
@@ -305,7 +311,8 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         ImGui::PushID(section.kind.c_str());
         const std::string status =
             section.differences
-                ? std::to_string(section.differences) + (section.differences == 1 ? " difference" : " differences")
+                ? std::to_string(section.differences) + (section.differences == 1 ? " difference" : " differences")+
+                    (section.unverified?" / "+std::to_string(section.unverified)+" unverified":"")
             : section.unverified
                 ? std::to_string(section.unverified) + " unverified"
             : (section.kind != "other" && !section.recorded) ? "Not recorded"
@@ -314,19 +321,22 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                 : section.kind=="aquatic"&&result.AquaticPartial()?"Partial match":"Matches";
         const std::string title = section.label + "  -  " + status +
             "###component_compare_section";
-        const ImGuiTreeNodeFlags flags = section.differences
-            ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None;
+        const ImGuiTreeNodeFlags flags=ImGuiTreeNodeFlags_None;
         const auto sectionId=ImGui::GetID(title.c_str());
         sectionIds.push_back(sectionId);
         if(bulkExpansion>=0)ImGui::SetNextItemOpen(bulkExpansion!=0);
         const bool expanded = ImGui::CollapsingHeader(title.c_str(), flags);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%zu match%s, %zu difference%s, %zu unverified\nSaved component: %s\nRight-click the header for component actions.",
-                section.matches, section.matches == 1 ? "" : "es",
-                section.differences, section.differences == 1 ? "" : "s",
-                section.unverified,
-                section.sourceName.empty() ? "No saved component name" :
-                    section.sourceName.c_str());
+        if(ImGui::IsItemHovered()){
+            namespace UI=AlterEgo::UI;
+            ImGui::BeginTooltip();
+            UI::TooltipLine(section.label.c_str(),UI::TooltipTitle);
+            UI::TooltipLine((std::to_string(section.matches)+" matching fields").c_str());
+            if(section.differences)UI::TooltipLine((std::to_string(section.differences)+" different fields").c_str(),UI::DifferenceText);
+            if(section.unverified)UI::TooltipLine((std::to_string(section.unverified)+" unverified fields").c_str(),UI::WarningText);
+            UI::TooltipLine(("Saved component: "+(section.sourceName.empty()?std::string("No saved component name"):section.sourceName)).c_str());
+            UI::TooltipLine("Right-click the header for component actions.");
+            ImGui::EndTooltip();
+        }
         if (ImGui::BeginPopupContextItem("##component_actions")) {
             if(!section.sourceId.empty()){
                 CopyNameMenuItem(section.sourceName);
@@ -352,10 +362,10 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                     ? "No verifiable fields in retrieved character data."
                     : "No fields saved for this component.");
             } else if (ImGui::BeginTable("##comparison_section", 3,
-                ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable)) {
+                ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg)) {
                 ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthStretch, 1.1f);
-                ImGui::TableSetupColumn("Saved", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-                ImGui::TableSetupColumn("Live", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                ImGui::TableSetupColumn("Required", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                ImGui::TableSetupColumn("Current", ImGuiTableColumnFlags_WidthStretch, 1.0f);
                 ImGui::TableHeadersRow();
                 size_t displayed = 0;
                 for (const auto* row : section.rows) {
@@ -622,8 +632,9 @@ void Render(const Context& view,uint64_t visit) {
     auto tabLabel = [](const AlterEgo::BuildTemplate& bt) {
         return bt.name.empty() ? ("Tab " + std::to_string(bt.tab)) : bt.name;
     };
+    const bool activeBuildKnown=live.is_active||(character->active_build_tab>0&&live.tab==character->active_build_tab);
     std::string currentTabLabel = view.state.buildTab < 0
-        ? "Active: " + tabLabel(live) : tabLabel(live);
+        ? (activeBuildKnown?"Active: ":"Active unverified; using ")+tabLabel(live) : tabLabel(live);
     // The equipment selector belongs to retrieved character data, not the
     // saved library. It remains available when the character has no matching
     // saved build or when a saved build contains no equipment snapshot.
@@ -642,18 +653,30 @@ void Render(const Context& view,uint64_t visit) {
     };
     std::string equipmentLabel = equipmentTabName(selectedEquipTab);
     if (view.state.equipmentTab == 0)
-        equipmentLabel = "Active: " + equipmentLabel;
-    ImGui::Spacing();
-    const bool customTabs = view.state.buildTab >= 0 || view.state.equipmentTab != 0;
-    const char* optionsLabel = customTabs || view.state.exactItems
-        ? "Comparison options (custom)###compare_options"
-        : "Comparison options###compare_options";
-    const bool optionsOpen = ImGui::CollapsingHeader(optionsLabel);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Build: %s\nEquipment: %s\nItem matching: %s",
-            currentTabLabel.c_str(), equipmentLabel.c_str(),
-            view.state.exactItems ? "Exact IDs" : "Equivalent stats");
-    if (optionsOpen) {
+        equipmentLabel = (character->active_equipment_tab>0&&character->active_equipment_tab==selectedEquipTab?
+            "Active: ":"Active unverified; using ")+equipmentLabel;
+    namespace UI=AlterEgo::UI;
+    // The existing character/Loadout controls remain independently usable.
+    // Template overrides and matching policy move to a single native popup.
+    const std::string summary="Build: "+currentTabLabel+"  |  Equipment: "+equipmentLabel+
+        (view.state.exactItems?"  |  Exact items":"");
+    ImGui::BeginGroup();
+    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float icon=ImGui::GetFrameHeight(),gap=ImGui::GetStyle().ItemSpacing.x;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+std::max(1.f,width-icon-gap));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(compareLabelColor,"%s",summary.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX(),ImGui::GetWindowContentRegionMax().x-icon));
+    if(UI::IconButton("##compare_options_button",UI::MenuIcon::Settings,"Comparison settings"))
+        ImGui::OpenPopup("##compare_options");
+    ImGui::EndGroup();
+    if(ImGui::IsPopupOpen("##compare_options")){
+        const float preferred=std::min(ImGui::GetFontSize()*36.f,
+            std::max(1.f,ImGui::GetIO().DisplaySize.x-2.f*ImGui::GetStyle().DisplaySafeAreaPadding.x));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(preferred,0),ImVec2(preferred,FLT_MAX));
+    }
+    if (ImGui::BeginPopup("##compare_options")) {
         if (ImGui::BeginTable("##compareTabs", 2,
             ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
             ImGui::TableNextRow();
@@ -695,6 +718,7 @@ void Render(const Context& view,uint64_t visit) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Require identical item IDs instead of equivalent equipment stats.");
         }
+        ImGui::EndPopup();
     }
     if (!saved) {
         if (builds.empty())
