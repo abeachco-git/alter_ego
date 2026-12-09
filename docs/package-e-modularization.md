@@ -135,3 +135,8 @@ Windows #1503 and all companion workflows passed. #1504 failed native regression
 
 - Move the existing Events: Chat payload types, bounded callback-copy inbox, Pie handshake/import/preview actions, render-owned notification and position state, and explicit import toast into ChatBridge.cpp. Existing external event names, payload bounds, callback gate leases, startup admission, subscription/announcement/unsubscription order, palette demand, UI IDs and import behavior retained. The application retains the detection preference and unrelated keybind toggles; the bridge publishes atomic callback admission and consumes the supplied render preference and current character. Explicit Pie import remains user-confirmed and takes precedence over automatic notification. Inbox discard remains after gate drain. No new event or callback ownership policy.
 - dllmain.cpp: 5765 → 5183 lines. Candidate pending qualification.
+
+## Ninth checkpoint — component naming domain (E5.3)
+
+- Component name origin serialization, deterministic content-derived names, collision detection, automatic name generation, pending metadata repairs, and edited automatic name refresh now have their own compiled implementation in ComposableNames.cpp, within the existing runtime-only Data Core target. Existing declarations, lookup contracts, component identity, validation and transaction call sites are unchanged. No duplicated naming logic or new mutable state.
+- ComposableLoadouts.cpp: 2260 → 1945 lines. Qualification pending.
