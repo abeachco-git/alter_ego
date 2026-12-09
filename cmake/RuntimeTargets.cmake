@@ -131,6 +131,7 @@ set(SOURCES
     src/NativeAccounts.cpp
     src/NativeAccountCredentials.cpp
     src/InventoryView.cpp
+    src/InventoryLocations.cpp
     src/CharacterDetailView.cpp
     src/StatisticsView.cpp
     src/LibraryDraft.cpp

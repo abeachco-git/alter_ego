@@ -160,3 +160,8 @@ Windows #1503 and all companion workflows passed. #1504 failed native regression
 
 - Move skill profession and specialization evidence/repair, ordinary and Revenant compatibility, staged reference qualification, companion capture merge, and capture-context qualification/preservation into ComposableSkillCompatibility.cpp. Existing public contract and transaction callers retain the same order and exact logic; the canonical graph validation, graph mutation and split/reuse mechanisms remain in ComposableLoadouts.cpp. No new ownership evidence, acceptance rules or state.
 - ComposableLoadouts.cpp: 1429 → 684 lines. Exact-commit qualification pending.
+
+## Thirteenth checkpoint — selected Inventory locations (E4.3)
+
+- InventoryLocations.cpp owns the entire selected-item location tree, shared item context actions, per-character/bag/slot geometry, common binding and per-row retained warnings, sockets/stat metadata demand and guild stock presentation. It borrows the existing read model and selected-item projection synchronously; no additional cache, row scan for grouping, storage access or freshness state. InventoryView retains selection, list/physical/group projections, market and acquisition panels. Exact locations, D2 grouping, IDs, warnings, account qualification and action logic remain unchanged.
+- InventoryView.cpp: 1288 → 1040 lines. Exact-commit qualification pending.
