@@ -4,6 +4,7 @@
 // Equipment placement and aggregate requirements are deliberately separate.
 // Shared by detailed Compare, recognition and advisory component hints.
 #include "ComposableLoadouts.h"
+#include "BuildCompareCore.h"
 #include <algorithm>
 #include <map>
 #include <string>
