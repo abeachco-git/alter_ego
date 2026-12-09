@@ -4,7 +4,7 @@
 #include "UntrustedInput.h"
 #include "EquipmentChoiceCore.h"
 #include "InfusionTotalsCore.h"
-#include "BuildCompareCore.h"
+#include "ChatLink.h"
 #include "SkillEditTypes.h"
 #include "ProfessionMetadataTypes.h"
 // Alter Ego v3 composable Loadout model.
@@ -20,6 +20,7 @@
 #include <limits>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>

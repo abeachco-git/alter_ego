@@ -1,5 +1,6 @@
 #include "SkillEditCore.h"
 #include "ComposableLoadouts.h"
+#include "BuildCompareCore.h"
 
 namespace AlterEgo::Composable {
 const std::array<std::string, 12>& Kinds() {

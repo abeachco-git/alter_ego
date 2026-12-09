@@ -1,5 +1,6 @@
 #include "../src/CharacterLoadoutExpectation.h"
 #include "../src/ComposableLoadouts.h"
+#include "../src/BuildCompareCore.h"
 #include "../src/ComposableSemantics.h"
 #include <cassert>
 #include <chrono>
