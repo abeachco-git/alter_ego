@@ -3,11 +3,15 @@
 // and editing. The caller owns all draft data and selection state.
 #include <nlohmann/json.hpp>
 #include <cstdint>
+#include <climits>
 #include <functional>
 #include <string>
 namespace AlterEgo { struct SavedBuild; }
 namespace AlterEgo::LibraryView {
 using ComponentJson=nlohmann::json;
+void ComponentNativeNumber(ComponentJson& data,const char* key,const char* label,int maximum=INT_MAX);
+void ComponentNativeText(ComponentJson& data,const char* key,const char* label);
+
 void DemandComponentItemMetadata(const std::string& kind,const ComponentJson& data);
 SavedBuild ComponentGearDisplay(const std::string& kind,const ComponentJson& data,const std::string& profession={});
 bool ComponentStoredNameActions(const ComponentJson& item,bool configuration=false);

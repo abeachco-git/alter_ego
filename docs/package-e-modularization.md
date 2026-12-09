@@ -236,3 +236,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 - Component gear projection and read-only/editable cards now share `ComponentGearPresentation`; item/stat demand, exact entity actions, infusion projection, and gear identity card IDs retain existing behavior. No editor draft or selection state is owned by this module.
 
 - Windows #1530/#1531 identified a remaining Settings callback to the relocated public catalog tick; Settings now calls the same RuntimeFrame paced admission owner with the existing startup coordinator. Offline tests passed 50/50 on both failed compile checkpoints. Requalification required.
+
+## Checkpoint 27 — component gear child editor and infusion mode ownership (E2.3/E2.4)
+
+- ComponentGearEditor owns existing child slot draft, field/catalog selection, exact candidate inputs and unsaved infusion mode alternatives. The parent supplies only its current JSON and synchronous edit identity; it retains dirty/close/save admission and transaction ownership. Existing slot apply/discard behavior, resets (including intentionally retained picker inputs), popup IDs and clipboard compatibility retained. Generic advanced fields shared through ComponentGearPresentation; no duplicate draft, request or persistence path. ComposableView.cpp 3562 → 2732 lines; ComponentGearEditor.cpp 848. Qualification pending.

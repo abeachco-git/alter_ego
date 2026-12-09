@@ -9,8 +9,31 @@
 #include "ItemPresentation.h"
 #include "TooltipCore.h"
 #include "UIControls.h"
+#include "imgui_internal.h"
 
 namespace AlterEgo::LibraryView {
+void ComponentNativeNumber(ComponentJson& data, const char* key,
+                                  const char* label, int maximum) {
+    int number = 0;
+    auto it = data.find(key);
+    if (it != data.end() && it->is_number_integer())
+        number = static_cast<int>(std::min<int64_t>(
+            std::max<int64_t>(0, it->get<int64_t>()), maximum));
+    ImGui::SetNextItemWidth(150.0f);
+    if (ImGui::InputInt(label, &number))
+        data[key] = std::max(0, std::min(number, maximum));
+}
+
+void ComponentNativeText(ComponentJson& data, const char* key,
+                                const char* label) {
+    const auto it = data.find(key);
+    std::string current = it != data.end() && it->is_string()
+        ? it->get<std::string>() : std::string();
+    ImGui::SetNextItemWidth(ImMax(160.0f, ImGui::GetContentRegionAvail().x * 0.75f));
+    if (AlterEgo::UI::InputText(label, current)) data[key] = current;
+}
+
+
 bool ComponentStoredNameActions(const ComponentJson& item,bool configuration){
     if(!item.is_object())return false;
     const auto text=[&](const char* field){
