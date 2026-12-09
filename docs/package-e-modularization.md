@@ -145,3 +145,7 @@ Windows #1503 and all companion workflows passed. #1504 failed native regression
 
 - BuildSourceRuntime.cpp owns provider URL normalization, worker launch, provider parse, interruption publication, mutex-protected result handoff and main-thread request/retired-import busy state. The existing background worker group remains authoritative; the Library editor retains exact generation/payload submission, modal fence, original revision checks, source projection, metadata demand and commit/staged-edit behavior. The same request headers, supported URLs, parser selection, error messages and worker cancellation callback remain. No new requests, parser, or destination.
 - LibraryView.cpp: 4261 → 4212 lines. Candidate pending qualification; source projection and narrow portable provider payload dependencies remain reviewable separately.
+
+## Seventh checkpoint qualification correction
+
+#1505 passed all four exact-commit workflows, qualifying the backup dependency correction. #1506 failed Windows DLL compilation because DecodeRanks is declared in CharacterOrderStore.h, not CharacterOrderCore.h. Add the direct declaration dependency in CharacterRosterOrder.cpp. No runtime change; later checkpoints inherit this correction and require integrated requalification.

@@ -1,6 +1,7 @@
 #include "CharacterRosterOrder.h"
 #include "CharacterCoordination.h"
 #include "CharacterOrderCore.h"
+#include "CharacterOrderStore.h"
 #include "CharacterActivityRuntime.h"
 #include "NativeAccounts.h"
 #include "AddonShared.h"
