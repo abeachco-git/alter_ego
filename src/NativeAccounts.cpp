@@ -8,6 +8,7 @@
 #include "CharacterOrderStore.h"
 #include "PetOwnership.h"
 #include "InventorySource.h"
+#include "InventoryPublicationCore.h"
 #include "StartupPersonalCore.h"
 #include "UntrustedInput.h"
 #include "AccountCommitGate.h"
@@ -217,43 +218,7 @@ std::optional<CharacterIdentity::RosterEvidence> VerifiedRegistryRoster(const st
         [&](Database::Connection& db){return CharacterIdentity::ReadVerifiedRoster(db,account);});
 }
 // Caller holds credentialMutex. Cache adoption is independently replayable.
-void ReindexView(View& next){
-    next.index.clear();next.scopes.clear();
-    for(size_t i=0;i<next.inventory.rows.size();++i)next.index[next.inventory.rows[i].slot.id].push_back(i);
-    for(auto& entry:next.index)std::sort(entry.second.begin(),entry.second.end(),[&](size_t a,size_t b){
-        return LocationLess(next.inventory.rows[a].slot,next.inventory.rows[b].slot);
-    });
-    for(const auto& s:next.inventory.states)next.scopes[{s.account,s.scope,s.character}]=s;
-}
-void FilterIdentityView(View& next,bool existingIndex=false){
-    const auto safe=[&](const std::string& account,const std::string& name){
-        if(name.empty())return true;
-        const auto it=next.bindings.find(account);
-        return it!=next.bindings.end()&&it->second.count(name);
-    };
-    const auto filterRows=[&](auto& rows){
-        rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
-            return (r.slot.scope=="Bags"||r.slot.scope=="Equipment")&&!safe(r.slot.account,r.slot.character);
-        }),rows.end());
-    };
-    const auto rowCount=next.inventory.rows.size();
-    filterRows(next.inventory.rows);
-    filterRows(next.inventory.nonStock);
-    auto& bags=next.inventory.bags;
-    bags.erase(std::remove_if(bags.begin(),bags.end(),[&](const auto& b){return !safe(b.account,b.character);}),bags.end());
-    auto& states=next.inventory.states;
-    const auto stateCount=states.size();
-    states.erase(std::remove_if(states.begin(),states.end(),[&](const auto& s){
-        return (s.scope=="Bags"||s.scope=="Equipment")&&!safe(s.account,s.character);
-    }),states.end());
-    // A copied, already-qualified publication has valid row indices and
-    // scopes whenever the corresponding vectors have not been compacted.
-    if(!existingIndex||rowCount!=next.inventory.rows.size())ReindexView(next);
-    else if(stateCount!=states.size()){
-        next.scopes.clear();
-        for(const auto& s:states)next.scopes[{s.account,s.scope,s.character}]=s;
-    }
-}
+using InventorySource::FilterIdentityView;
 void InvalidateIdentityProjection(const std::string& account,const std::set<std::string>& affected,bool all=false,bool rosterChanged=false){
     GW2API::DiscardIdentityCache(account,affected,all);
     for(auto it=identityProofs.begin();it!=identityProofs.end();){
@@ -265,16 +230,11 @@ void InvalidateIdentityProjection(const std::string& account,const std::set<std:
     std::lock_guard<std::mutex> lock(viewMutex);
     // Fail closed even if the subsequent disk reread fails.
     if(all||!affected.empty()||rosterChanged){
-        auto next=std::make_shared<View>(*view);
-        auto binding=next->bindings.find(account);
-        if(binding!=next->bindings.end()){
-            if(all)next->bindings.erase(binding);
-            else for(const auto& name:affected)binding->second.erase(name);
-        }
-        // Until the next successful join, the old roster cannot prove a
-        // current gameplay name after identity change or failed adoption.
-        next->inventory.rosters.erase(account);next->inventory.rosterStamps.erase(account);
-        FilterIdentityView(*next,true);retired=std::exchange(view,std::move(next));++inventoryGeneration;
+        // Preserve the generation signal and live-scope cleanup even when
+        // the affected evidence was already absent from the published view.
+        auto next=InventorySource::PrepareIdentityInvalidation(*view,account,affected,all);
+        if(next)retired=std::exchange(view,std::move(next));
+        ++inventoryGeneration;
     }
     for(auto it=liveScopes.begin();it!=liveScopes.end();){
         if(std::get<0>(it->first)==account&&!std::get<2>(it->first).empty()&&
@@ -432,13 +392,12 @@ void FailPublication(PublicationCandidate& candidate){
         next->bindings.clear();next->aliases.clear();next->identityRecords.clear();
         next->inventory=Projection{};next->inventory.privateReadFailed=true;
     }else{
-        next=std::make_shared<View>(*before);
-        next->inventory.privateReadFailed=true;
+        next=InventorySource::PrepareRetainedFailure(*before);
     }
     {
         std::lock_guard<std::mutex> lock(viewMutex);
-        if(view!=before||next->credentialEpoch!=registryGeneration.load())return;
-        view=std::move(next);++inventoryGeneration;
+        if(!InventorySource::CommitRetainedFailure(view,before,next,registryGeneration.load()))return;
+        ++inventoryGeneration;
         if(replaceRegistry)registryReady=true;
         AutoRefreshPolicy::SetAccountAvailable(usable);
     }
@@ -460,8 +419,7 @@ std::shared_ptr<const View> Snapshot(){
     std::lock_guard<std::mutex> lock(viewMutex);
     // A registry mutation can complete before its replacement projection.
     // No caller may treat the outgoing generation as current during that gap.
-    static const auto unavailable=std::make_shared<const View>();
-    return view->credentialEpoch==registryGeneration.load()?view:unavailable;
+    return InventorySource::QualifiedSnapshot(view,registryGeneration.load());
 }
 void Message(const std::string& msg,RefreshUI::State state=RefreshUI::State::Error){std::lock_guard<std::mutex> lock(viewMutex);message=msg;messageState=state;}
 std::string Status(){std::lock_guard<std::mutex> lock(viewMutex);return message;}

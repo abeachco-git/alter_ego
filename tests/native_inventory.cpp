@@ -15,6 +15,8 @@
 #include "../src/InventoryPhysicalCore.h"
 #include "../src/InventorySearchCore.h"
 #include "../src/InventoryPresentationCore.h"
+#include "../src/InventoryPublicationCore.h"
+#include <atomic>
 #include "../src/InventoryGroupCore.h"
 #include "../src/CharacterOrderCore.h"
 #include "../src/CharacterRosterSearch.h"
@@ -1646,8 +1648,168 @@ INSERT INTO character_identity_pending VALUES('A',1);
             std::sort(repeated.begin(),repeated.end());std::sort(reused.begin(),reused.end());
             std::cout<<"d2_inventory_prepare: rows="<<count
                 <<" repeated_median_ns="<<repeated[repeated.size()/2]
+                <<" repeated_p95_ns="<<repeated[(repeated.size()*95-1)/100]
                 <<" cold_ns="<<coldNs<<" reuse_median_ns="<<reused[reused.size()/2]
+                <<" reuse_p95_ns="<<reused[(reused.size()*95-1)/100]
                 <<" unchanged_builds=0"<<std::endl;
+        }
+    }
+    {
+        namespace P=NativeAccounts::InventorySource;
+        auto initial=std::make_shared<P::ReadModel>();
+        initial->credentialEpoch=17;
+        initial->accounts={{"account-a","A","",{"inventories","characters"}},{"account-b","B","",{"inventories","characters"}}};
+        initial->bindings["account-a"]["A"]={1,{"2020-01-01T00:00:00Z","Guardian","Human"},1};
+        initial->bindings["account-b"]["A"]={2,{"2020-01-01T00:00:00Z","Guardian","Human"},1};
+        initial->inventory.rosters["account-a"]={"A"};
+        initial->inventory.rosterStamps["account-a"]=100;
+        Row one,two,bank;one.slot=bag[0];two.slot=one.slot;two.slot.account="account-b";
+        bank.slot=one.slot;bank.slot.scope="Bank";bank.slot.character.clear();bank.slot.position="0";
+        initial->inventory.rows={one,two,bank};
+        initial->inventory.states={{"account-a","Bags","A","Ready",100,100},
+            {"account-b","Bags","A","Ready",100,100},{"account-a","Bank","","Ready",100,100}};
+        P::FilterIdentityView(*initial);
+        assert(initial->inventory.rows.size()==3&&initial->index.at(10).size()==3);
+        assert(!P::PrepareIdentityInvalidation(*initial,"absent",{"A"},false));
+        auto roster=P::PrepareIdentityInvalidation(*initial,"account-a",{},false);
+        assert(roster&&!roster->inventory.rosters.count("account-a")&&roster->index==initial->index);
+        assert(roster->bindings==initial->bindings&&roster->inventory.rows.size()==3);
+        auto removed=P::PrepareIdentityInvalidation(*initial,"account-a",{"A"},false);
+        assert(removed&&removed->inventory.rows.size()==2&&removed->index.at(10).size()==2);
+        assert(removed->bindings.at("account-b").count("A")==1&&!removed->bindings.at("account-a").count("A"));
+        assert(removed->scopes.count({"account-b","Bags","A"})&&removed->scopes.count({"account-a","Bank",""}));
+        assert(!removed->scopes.count({"account-a","Bags","A"}));
+        for(auto idx:removed->index.at(10))assert(removed->inventory.rows[idx].slot.scope=="Bank"||
+            removed->inventory.rows[idx].slot.account=="account-b");
+        auto all=P::PrepareIdentityInvalidation(*initial,"account-a",{},true);
+        assert(all&&all->inventory.rows.size()==2&&!all->bindings.count("account-a"));
+        assert(initial->inventory.rows.size()==3&&initial->inventory.rosters.count("account-a"));
+
+        // Production page owner holds one immutable source. Account/mode
+        // transition discards derived state; publication replacement and
+        // departure release the old source once external readers release it.
+        InventoryPagePresentation page;
+        std::shared_ptr<const P::ReadModel> first=initial;
+        std::weak_ptr<const P::ReadModel> weak=first;
+        auto& frame=page.Get(first,0,"account-a");
+        frame.groups.emplace_back();
+        frame.groups.front().locations.push_back(&first->inventory.rows[0]);
+        frame.layoutKey="old";
+        assert(page.Get(first,0,"account-a").groups.front().locations.front()->slot.id==10);
+        auto& other=page.Get(first,0,"account-b");
+        assert(other.groups.empty()&&other.layoutKey.empty()&&other.accounts.size()==1&&other.accounts[0].id=="account-b");
+        other.groups.emplace_back();
+        assert(page.Get(first,2,"account-b").groups.empty());
+        initial.reset();first.reset();assert(!weak.expired());
+        std::shared_ptr<const P::ReadModel> replacement=removed;
+        page.Get(replacement,2,"account-b");assert(weak.expired());
+        std::weak_ptr<const P::ReadModel> last=replacement;
+        removed.reset();replacement.reset();assert(!last.expired());
+        page.Reset();assert(last.expired());
+
+        // Concurrent failure preparation and epoch/source qualification.
+        std::shared_ptr<const P::ReadModel> current=roster;
+        roster.reset();std::mutex mutex;
+        std::atomic<bool> prepared{false},release{false};
+        bool committed=true;
+        std::thread writer([&]{
+            std::shared_ptr<const P::ReadModel> before;
+            {std::lock_guard<std::mutex> lock(mutex);before=current;}
+            auto next=P::PrepareRetainedFailure(*before);
+            prepared=true;
+            while(!release.load())std::this_thread::yield();
+            std::lock_guard<std::mutex> lock(mutex);
+            committed=P::CommitRetainedFailure(current,before,next,18);
+        });
+        while(!prepared.load())std::this_thread::yield();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            assert(P::QualifiedSnapshot(current,17)==current);
+            assert(P::QualifiedSnapshot(current,18)->accounts.empty());
+            all->credentialEpoch=18;current=all;
+        }
+        release=true;writer.join();assert(!committed&&current==all&&!current->inventory.privateReadFailed);
+        {
+            const auto before=current;auto next=P::PrepareRetainedFailure(*before);
+            std::lock_guard<std::mutex> lock(mutex);
+            assert(P::CommitRetainedFailure(current,before,next,18));
+            assert(current->inventory.privateReadFailed&&current->inventory.rows.size()==before->inventory.rows.size());
+            assert(!before->inventory.privateReadFailed);
+        }
+        std::cout<<"d2_publication_lifetime: source_replacement=retired page_departure=retired epoch_and_source_fence=passed"<<std::endl;
+    }
+    {
+        // Paired contention measurement using the production copy, commit and
+        // snapshot helpers. The baseline intentionally holds the reader mutex
+        // during the same copy; the current path does not. Synthetic row-vector
+        // payload bytes are a lower bound, not process RSS or allocator totals.
+        namespace P=NativeAccounts::InventorySource;
+        using Clock=std::chrono::steady_clock;
+        using Ns=std::chrono::nanoseconds;
+        for(const size_t count:{size_t{1500},size_t{15000},size_t{60000}}){
+            auto source=std::make_shared<P::ReadModel>();
+            source->credentialEpoch=17;source->inventory.rows.reserve(count);
+            const size_t characters=count==1500?10:count==15000?100:300;
+            for(size_t i=0;i<count;++i){
+                Row row;row.slot=bag[0];
+                row.slot.account="account-"+std::to_string(i%3);
+                row.slot.character="Character "+std::to_string(i%characters);
+                row.slot.position=std::to_string((i/characters)/20)+"/"+std::to_string((i/characters)%20);
+                row.slot.id=1+static_cast<uint32_t>(i%500);
+                row.name="Synthetic inventory definition "+std::to_string(row.slot.id);
+                row.rarity="Exotic";row.type="Weapon";
+                source->bindings[row.slot.account][row.slot.character]={static_cast<int64_t>(i%characters+1),{},1};
+                source->inventory.rows.push_back(std::move(row));
+            }
+            P::FilterIdentityView(*source);
+            assert(source->inventory.rows.size()==count);
+            for(const bool outside:{false,true}){
+                std::vector<int64_t> hold,wait,copy;
+                for(int i=0;i<12;++i){
+                    std::shared_ptr<const P::ReadModel> current=source;
+                    const auto before=current;
+                    std::mutex mutex;
+                    std::atomic<bool> go{false},attempt{false};
+                    int64_t waitNs=0;
+                    std::thread reader([&]{
+                        while(!go.load())std::this_thread::yield();
+                        const auto started=Clock::now();
+                        attempt=true;
+                        std::lock_guard<std::mutex> lock(mutex);
+                        waitNs=std::chrono::duration_cast<Ns>(Clock::now()-started).count();
+                        const auto read=P::QualifiedSnapshot(current,17);
+                        assert(read->inventory.rows.size()==count);
+                    });
+                    std::shared_ptr<P::ReadModel> next;
+                    if(outside){
+                        go=true;while(!attempt.load())std::this_thread::yield();
+                        const auto started=Clock::now();
+                        next=P::PrepareRetainedFailure(*before);
+                        copy.push_back(std::chrono::duration_cast<Ns>(Clock::now()-started).count());
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        const auto started=Clock::now();
+                        if(!outside){
+                            go=true;while(!attempt.load())std::this_thread::yield();
+                            const auto copying=Clock::now();
+                            next=P::PrepareRetainedFailure(*before);
+                            copy.push_back(std::chrono::duration_cast<Ns>(Clock::now()-copying).count());
+                        }
+                        assert(P::CommitRetainedFailure(current,before,next,17));
+                        hold.push_back(std::chrono::duration_cast<Ns>(Clock::now()-started).count());
+                    }
+                    reader.join();wait.push_back(waitNs);
+                    assert(current->inventory.privateReadFailed&&!before->inventory.privateReadFailed);
+                }
+                for(auto* values:{&hold,&wait,&copy})std::sort(values->begin(),values->end());
+                std::cout<<"d2_publication_contention: rows="<<count<<" characters="<<characters
+                    <<" outside_lock="<<outside<<" hold_median_ns="<<hold[hold.size()/2]
+                    <<" hold_p95_ns="<<hold[(hold.size()*95-1)/100]
+                    <<" wait_median_ns="<<wait[wait.size()/2]<<" wait_p95_ns="<<wait[(wait.size()*95-1)/100]
+                    <<" copy_median_ns="<<copy[copy.size()/2]
+                    <<" two_generation_row_payload_bytes="<<2*count*sizeof(Row)<<std::endl;
+            }
         }
     }
     {

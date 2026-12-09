@@ -330,6 +330,8 @@ jobs:
           grep -F "dashboard_grid_imgui:" build-tests/Testing/Temporary/LastTest.log
           grep -F "statistics_mosaic_imgui:" build-tests/Testing/Temporary/LastTest.log
           grep -F "d2_inventory_prepare:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "d2_publication_lifetime:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "d2_publication_contention:" build-tests/Testing/Temporary/LastTest.log
       - name: Probe real Snow Crows markup (optional, no retained source)
         if: steps.runtime_impact.outputs.required != 'false' && ((github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]'))
         continue-on-error: true

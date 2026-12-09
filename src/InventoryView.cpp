@@ -51,38 +51,7 @@ struct InventoryViewState {
     std::string physicalContextStorage;
 };
 InventoryViewState inventoryView;
-// Source declared first: borrowed rows/layouts retire before their owner.
-struct InventoryPresentationState {
-    std::shared_ptr<const View> source;
-    InventorySearchKey prevKey;
-    std::vector<InventorySearchGroup> groups;
-    uint64_t projectionRevision=0,lastVisit=0;
-    GroupTree tree;
-    uint64_t treeProjection=0,treeRevision=0,treeOrderRevision=0,candidateProjection=0;
-    std::vector<CharacterOrder::Key> treeCharacterOrder;
-    std::vector<std::string> treeAccountOrder;
-    std::set<CharacterOrder::Key> candidateCharacters;
-    std::map<std::pair<size_t,std::string>,int64_t> groupCounts;
-    std::map<size_t,std::string> firstGroup;
-    std::map<std::string,GroupPath> physicalPaths;
-    std::vector<std::string> storageOrder;
-    std::vector<GroupLine> visibleLines;
-    uint64_t visibleRevision=0;
-    std::set<std::string> visibleExpansion;
-    bool visibleForced=false;
-    std::string layoutKey;
-    std::vector<PhysicalSection> layout;
-    PhysicalMatchCache matches;
-    SelectedItemCache selectedItem;
-    uint32_t selectedCurrency=0;
-    std::string currencyAccount;
-    int64_t currencyTotal=0;
-    std::vector<const WalletRow*> currencyRows;
-    uint64_t professionRevision=~uint64_t(0);
-    std::map<CharacterOrder::Key,std::string> professions;
-    int mode=-1;
-};
-std::optional<InventoryPresentationState> inventoryPresentation;
+InventoryPagePresentation inventoryPresentation;
 // Index-only reuse shared by selected Inventory and Compare availability.
 // Keep no strong ownership and bound the number of retained item projections.
 struct LocationOrderMemo {
@@ -147,12 +116,6 @@ const std::vector<size_t>& CachedOrderedLocationRows(const std::shared_ptr<const
     memo.indices+=ordered.size();
     return memo.items.emplace(id,std::move(ordered)).first->second;
 }
-std::set<std::string> AccessibleGuilds(const View& v,const std::vector<Account>& accounts){
-    std::set<std::string> permitted;
-    for(const auto& a:accounts)
-        if(ScopePermitted(a,"Guild access")&&!v.blockedCredentials.count(a.id))permitted.insert(a.id);
-    return VerifiedGuildIds(v.inventory,permitted);
-}
 std::string GuildLabel(const GuildRow& g){
     return (g.name.empty()?g.id:g.name)+(g.tag.empty()?"":" ["+g.tag+"]");
 }
@@ -197,7 +160,7 @@ std::vector<std::pair<std::string,std::string>> Choices(const std::set<std::stri
     return out;
 }
 }
-void ResetInventoryPresentation(){inventoryPresentation.reset();locationOrderMemo={};}
+void ResetInventoryPresentation(){inventoryPresentation.Reset();locationOrderMemo={};}
 void RevealItem(uint32_t id){inventoryView.revealItem=id;}
 void RenderItemAvailability(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
     auto v=InventorySource::Read();if(account.empty()){ImGui::TextDisabled("Target account not verified");return;}
@@ -310,14 +273,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     auto v=InventorySource::Read();
     if(!Ready()){ResetInventoryPresentation();RenderSpinner("Loading linked accounts...");return;}
     if(v->accounts.empty()){ResetInventoryPresentation();ImGui::TextDisabled("Link an account in Nexus > Alter Ego options to browse Inventory.");return;}
-    if(!inventoryPresentation||inventoryPresentation->source!=v||
-       inventoryPresentation->mode!=inventoryView.inventoryPreferences.presentation){
-        inventoryPresentation.reset();
-        inventoryPresentation.emplace();
-        inventoryPresentation->source=v;
-        inventoryPresentation->mode=inventoryView.inventoryPreferences.presentation;
-    }
-    auto& prepared=*inventoryPresentation;
+    auto& prepared=inventoryPresentation.Get(v,inventoryView.inventoryPreferences.presentation,selectedAccount);
     const auto orderRevision=CharacterPresentationOrderRevision();
     const auto professionRevision=GW2API::GetCharacterDataRevision();
     if(prepared.professionRevision!=professionRevision){
@@ -343,10 +299,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         equipment={};transfer=0;
     }
     const bool multi=v->accounts.size()>1,all=multi&&selectedAccount.empty();
-    const auto accounts=SelectedAccounts(*v,selectedAccount);
+    const auto& accounts=prepared.accounts;
     const auto allowed=[&](const std::string& id){return std::any_of(accounts.begin(),accounts.end(),[&](const Account& a){return a.id==id;});};
     if(accounts.empty()){ResetInventoryPresentation();ImGui::TextDisabled("Select a linked account to browse.");return;}
-    const auto accessibleGuilds=AccessibleGuilds(*v,accounts);
+    const auto& accessibleGuilds=prepared.accessibleGuilds;
     if(scope=="Guild bank"&&accessibleGuilds.empty())scope.clear();
     InventorySource::PollVisibleDemand(selectedAccount,scope=="Guild bank"?"Guild bank":"Items",
         WalletMatchesSelection(scope,!characterFilter.empty(),binding,rarity,type,transfer!=0)&&equipment.Matches(type,"Currency"),
@@ -677,6 +633,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     if(physical){
         const auto storage=physicalPaths.find(nav.group);
         if(storage==physicalPaths.end()){
+            prepared.matches.Reset();std::vector<PhysicalSection>{}.swap(prepared.layout);prepared.layoutKey.clear();
             ImGui::TextDisabled("No storage location matches this account/character selection.");
             ImGui::EndChild();return;
         }
@@ -811,10 +768,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         ImGui::PopID();ImGui::EndChild();return;
     }
     selected=std::find_if(groups.begin(),groups.end(),[&](const Group& x){return x.id==nav.item&&x.currency==nav.currency;});
-    if(selected==groups.end()){ImGui::TextWrapped("Select an item or currency to view details.");ImGui::EndChild();return;}
+    if(selected==groups.end()){prepared.selectedItem.Reset();prepared.selectedCurrency=0;std::vector<const WalletRow*>{}.swap(prepared.currencyRows);ImGui::TextWrapped("Select an item or currency to view details.");ImGui::EndChild();return;}
     const auto& group=*selected;
     const auto groupQuantity=grouped?groupCounts.find({static_cast<size_t>(selected-groups.begin()),nav.group}):groupCounts.end();
     if(group.currency){
+        prepared.selectedItem.Reset();
         const auto& w=*group.balances.front();
         UI::CatalogBanner(group.name,"Currency","");
         ImGui::PushID("currency_details");ImGui::PushID(static_cast<int>(group.id));
@@ -854,6 +812,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 Acquisition::EntityType::Currency,group.name},selectedAccount);
         ImGui::PopID();ImGui::PopID();ImGui::EndChild();return;
     }
+    if(prepared.selectedCurrency){prepared.selectedCurrency=0;std::vector<const WalletRow*>{}.swap(prepared.currencyRows);}
     const auto& representative=*(group.locations.empty()?group.guildLocations.front():group.locations.front());
     const auto definition=GW2API::GetItemInfo(group.id);
     const auto name=definition&&!definition->name.empty()?definition->name:group.name.empty()?"Item #"+std::to_string(group.id):group.name;

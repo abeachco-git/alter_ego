@@ -3,6 +3,8 @@
 #include "InventoryPhysicalCore.h"
 #include "AcquisitionGraph.h"
 #include "RefreshStatusCore.h"
+#include "InventorySource.h"
+#include "CharacterOrderCore.h"
 
 namespace AlterEgo::NativeInventory {
 // Prepared indices only; all evidence and live freshness belong to the source.
@@ -126,4 +128,66 @@ inline PhysicalMatchProjection PreparePhysicalMatches(const Projection& source,
     return out;
 }
 using PhysicalMatchCache=RefreshStatus::SampleCache<PhysicalMatchKey,PhysicalMatchProjection>;
+// Source declared first: borrowed rows/layouts retire before their owner.
+struct InventoryPresentationState {
+    std::shared_ptr<const NativeAccounts::InventorySource::ReadModel> source;
+    InventorySearchKey prevKey;
+    std::vector<InventorySearchGroup> groups;
+    uint64_t projectionRevision=0,lastVisit=0;
+    GroupTree tree;
+    uint64_t treeProjection=0,treeRevision=0,treeOrderRevision=0,candidateProjection=0;
+    std::vector<CharacterOrder::Key> treeCharacterOrder;
+    std::vector<std::string> treeAccountOrder;
+    std::set<CharacterOrder::Key> candidateCharacters;
+    std::map<std::pair<size_t,std::string>,int64_t> groupCounts;
+    std::map<size_t,std::string> firstGroup;
+    std::map<std::string,GroupPath> physicalPaths;
+    std::vector<std::string> storageOrder;
+    std::vector<GroupLine> visibleLines;
+    uint64_t visibleRevision=0;
+    std::set<std::string> visibleExpansion;
+    bool visibleForced=false;
+    std::string layoutKey;
+    std::vector<PhysicalSection> layout;
+    PhysicalMatchCache matches;
+    SelectedItemCache selectedItem;
+    uint32_t selectedCurrency=0;
+    std::string currencyAccount;
+    int64_t currencyTotal=0;
+    std::vector<const WalletRow*> currencyRows;
+    uint64_t professionRevision=~uint64_t(0);
+    std::map<CharacterOrder::Key,std::string> professions;
+    int mode=-1;
+    std::string accountScope;
+    std::vector<NativeAccounts::InventorySource::Account> accounts;
+    std::set<std::string> accessibleGuilds;
+};
+
+inline std::set<std::string> AccessibleGuilds(const NativeAccounts::InventorySource::ReadModel& source,
+    const std::vector<NativeAccounts::InventorySource::Account>& accounts){
+    std::set<std::string> permitted;
+    for(const auto& a:accounts)
+        if(NativeAccounts::InventorySource::ScopePermitted(a,"Guild access")&&!source.blockedCredentials.count(a.id))
+            permitted.insert(a.id);
+    return VerifiedGuildIds(source.inventory,permitted);
+}
+// The renderer owns exactly one qualified source plus its dependent data.
+class InventoryPagePresentation {
+    std::optional<InventoryPresentationState> state_;
+public:
+    void Reset(){state_.reset();}
+    InventoryPresentationState& Get(const std::shared_ptr<const NativeAccounts::InventorySource::ReadModel>& source,
+                                    int mode,const std::string& account){
+        if(!state_||state_->source!=source||state_->mode!=mode||state_->accountScope!=account){
+            Reset();
+            state_.emplace();
+            state_->source=source;
+            state_->mode=mode;
+            state_->accountScope=account;
+            state_->accounts=NativeAccounts::InventorySource::SelectedAccounts(*source,account);
+            state_->accessibleGuilds=AccessibleGuilds(*source,state_->accounts);
+        }
+        return *state_;
+    }
+};
 }

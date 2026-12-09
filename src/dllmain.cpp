@@ -4478,8 +4478,8 @@ static bool NavigationTargetAvailable(const AlterEgo::EditorLifecycle::Navigatio
     if(intent.target==Target::EditorSwitch)return g_EditorSwitch.Available();
     if(intent.target==Target::Account){
         if(intent.id.empty())return true;
-        const auto& accounts=AlterEgo::GW2API::GetAccounts();
-        return std::any_of(accounts.begin(),accounts.end(),[&](const auto& a){return a.name==intent.id;});
+        const auto accounts=AlterEgo::NativeAccounts::LinkedAccountIds();
+        return std::find(accounts.begin(),accounts.end(),intent.id)!=accounts.end();
     }
     if(intent.target==Target::LibraryRecord){
         return LibraryRecordExists(intent.collection,intent.kind,intent.id);
@@ -5289,7 +5289,7 @@ void AddonRender() {
     BeginNavigationFrame();
         // Account selector shares the navigation header, never overlays main tabs.
         if (AlterEgo::GW2API::IsMultiAccount()) {
-            const auto& accounts = AlterEgo::GW2API::GetAccounts();
+            const auto& accounts = AlterEgo::GW2API::GetAccounts(false);
             std::string currentLabel = "All Accounts";
             for (const auto& acct : accounts) {
                 if (acct.name == g_SelectedAccountFilter) {
@@ -5409,7 +5409,7 @@ void AddonRender() {
                 bool showAcctHeaders = AlterEgo::GW2API::IsMultiAccount();
                 std::unordered_map<std::string, std::string> acctDisplayNames;
                 if (showAcctHeaders) {
-                    for (const auto& acct : AlterEgo::GW2API::GetAccounts())
+                    for (const auto& acct : AlterEgo::GW2API::GetAccounts(false))
                         acctDisplayNames[acct.name] = acct.display_name;
                 }
                 std::string lastAcctHeader;
@@ -6031,7 +6031,7 @@ void AddonRender() {
                 // Show pending character names grouped by account
                 if (!pendingNames.empty() && AlterEgo::GW2API::IsMultiAccount()) {
                     ImGui::Separator();
-                    const auto& accounts = AlterEgo::GW2API::GetAccounts();
+                    const auto& accounts = AlterEgo::GW2API::GetAccounts(false);
                     // Sort so current account appears first
                     const std::string& currentAcct = AlterEgo::GW2API::GetCurrentAccountName();
                     std::vector<int> acctOrder(accounts.size());

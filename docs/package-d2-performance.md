@@ -22,6 +22,27 @@ Owner approved the consolidated D2 implementation on 2026-12-09. Base: `955b5c8c
 
 Selected-item and physical destination projections now use the existing SampleCache key/rebuild helper. Native tests assert that 120 identical lookups cause zero repeated builds, exercise item/account/order/guild eligibility and destination/aggregate/sort/reset invalidation, and report isolated repeated-versus-reused production-helper timings for synthetic 25/250/1,000-location cases. These are preparation measurements, not full pre/post DLL measurements. The identity-invalidation copy remains exceptional and fenced; no temporary exposure of an unqualified identity or broad unavailable-account substitute is introduced.
 
+## #1496 intermediate qualification
+
+Exact commit `48ed4cd5b6c6e0bebfcd365eb7e397427091e538` passed all four workflows, including 49/49 native regression cases, sanitizer and Windows distribution checks. [Windows #1496](https://github.com/abeachco-git/alter_ego/actions/runs/48319895343), artifact 16294647021, archive SHA-256 `083d2589d20104bb800124f4923627d312155a39bef1ea11ba776bcc648bf5f1`, extracted x64 PE DLL SHA-256 `2d78349c2072d64a9182af01f720fb65ceef7d9ca0abf2c4eb7c25d18483362f`; independently verified archive CRCs, matching checksum, DLL commit string and notices presence.
+
+Native Linux CI selected-item helper measurements (synthetic repeated execution of the same production preparation, not a full old DLL baseline):
+
+| Locations | Repeated median | Cold cache | Reuse median |
+| --- | ---: | ---: | ---: |
+| 25 | 96.551 us | 98.675 us | 0.170 us |
+| 250 | 754.627 us | 635.763 us | 0.180 us |
+| 1,000 | 3,586.795 us | 2,530.711 us | 0.130 us |
+
+Zero redundant builds across 120 unchanged lookups. No in-game FPS or whole-process RSS extrapolation.
+
+## Subsequent lifecycle and publication qualification
+
+- Move the existing Inventory page owner into the portable presentation core; use exact publication, account scope and presentation mode qualification. Account/guild selection preparation is reused until one of these changes. Retire selected detail on loss of selection/type change and physical detail on loss of destination. Test actual source lifetime and account/mode reset, including valid borrowed rows while the owner is alive.
+- Move the canonical identity-filter and publication preparation/commit helpers into the portable Inventory publication core. A repeated invalidation with no matching published binding or roster avoids copying; roster-only invalidation retains existing qualified rows and indices. Preserve the generation notification, live-scope cleanup and immediate lock fence. Failed publication reuses the exact source/credential qualification at commit. No new storage owner or authoritative model.
+- Global account and character headers use the existing account presentation API without copying admission proofs or character lists. The default API still returns roster names for callers requiring them.
+- Native synthetic regression exercises removal of one account's binding while preserving another with the same character name, roster-only/repeated invalidation, old-source retirement and rejection of a prepared replacement after a newer source/epoch. Paired 1,500/15,000/60,000-row contention measurements use the same production copy and commit helpers, comparing copy-under-lock with copy-outside-lock; report median/p95 hold and wait, copy median and two-generation row payload lower bound. No claim of total allocation or actual process peak RAM.
+
 ## Outstanding
 
-Full production-helper baselines, allocation and retention measurements, concurrent publication regressions and remaining equivalent-consumer audit/implementation and qualification remain open. Identity invalidation still performs a large copy under the reader lock; further reduction must preserve immediate fencing and unaffected account data. Verify exact Windows/native/sanitizer/companion gates and actual DLL; do not treat this checkpoint as D2 completion or start D3.
+Final contention and source-retirement regression results, allocation and peak-memory measurements beyond the row-payload estimate, remaining equivalent-consumer reconciliation, and exact final binary qualification remain open. Identity invalidation still performs a large copy under the reader lock; further reduction must preserve immediate fencing and unaffected account data. Verify exact Windows/native/sanitizer/companion gates and actual DLL; do not treat this checkpoint as D2 completion or start D3.

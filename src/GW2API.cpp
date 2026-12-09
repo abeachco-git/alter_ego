@@ -23,6 +23,7 @@
 #include "RefreshEngine.h"
 #include "CharacterActivity.h"
 #include "NativeAccounts.h"
+#include "InventorySource.h"
 #include "PetOwnership.h"
 #include "CharacterToolsCore.h"
 #include "RefreshProgress.h"
@@ -208,12 +209,25 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         if(!NativeAccounts::Ready())return AccountStatus::Unknown;
         return NativeAccounts::HasLinkedAccounts()?AccountStatus::Ready:AccountStatus::Unavailable;
     }
-    std::vector<AccountInfo> GW2API::GetAccounts(){
+    std::vector<AccountInfo> GW2API::GetAccounts(bool includeCharacters){
+        // Presentation needs labels and optionally roster names, not copied
+        // admission proofs, permission maps or per-character bindings.
+        const auto source=NativeAccounts::InventorySource::Read();
+        const auto epoch=source->credentialEpoch;
         std::vector<AccountInfo> out;
-        for(const auto& a:NativeAccounts::Linked()){
+        if(epoch!=NativeAccounts::SelectionRevision().credentials)return out;
+        out.reserve(source->accounts.size());
+        for(const auto& a:source->accounts){
+            if(source->blockedCredentials.count(a.id))continue;
             AccountInfo row;row.name=a.id;row.label=a.label;row.display_name=a.label.empty()?a.name:a.label;
-            row.validated=true;row.characters.assign(a.characters.begin(),a.characters.end());out.push_back(std::move(row));
+            row.validated=true;
+            if(includeCharacters){
+                const auto roster=source->inventory.rosters.find(a.id);
+                if(roster!=source->inventory.rosters.end())row.characters.assign(roster->second.begin(),roster->second.end());
+            }
+            out.push_back(std::move(row));
         }
+        if(epoch!=NativeAccounts::SelectionRevision().credentials)out.clear();
         return out;
     }
     uint32_t GW2API::GetAccountCount(){return static_cast<uint32_t>(NativeAccounts::LinkedCount());}
