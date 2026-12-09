@@ -4,6 +4,7 @@
 
 namespace AlterEgo::StatisticsDashboard {
 inline constexpr const char* MosaicPreferenceKey="statistics_grid_layout_v1";
+inline constexpr const char* TableColumnsPreferenceKey="statistics_table_columns_v1";
 // The exact same bounded decoder is used at startup, backup restore and
 // in the native SettingsStore restart qualification.
 inline Preferences ReadPreferences(const Settings::Json& j){
@@ -30,6 +31,19 @@ inline Preferences ReadPreferences(const Settings::Json& j){
             p.mosaic=raw.get<std::vector<uint32_t>>();
         }catch(...){p.mosaic=std::vector<uint32_t>{};p.mosaicOpaque=true;}
     }
+    if(j.contains(TableColumnsPreferenceKey)){
+        try{
+            const auto& raw=j.at(TableColumnsPreferenceKey);
+            if(!raw.is_array()||raw.size()!=DefaultTableColumns.size())throw std::runtime_error("Invalid table order");
+            for(const auto& table:raw){
+                if(!table.is_array()||table.size()!=TableColumnOrder{}.size())throw std::runtime_error("Invalid table columns");
+                for(const auto& value:table)Settings::ValidateValue('u',value);
+            }
+            auto orders=raw.get<TableColumnOrders>();
+            if(!ValidTableColumns(orders))throw std::runtime_error("Invalid table order identities");
+            p.tableColumns=orders;
+        }catch(...){p.tableColumnsOpaque=true;}
+    }
     return p;
 }
 inline void WritePreferences(Settings::Json& j,const Preferences& p){
@@ -37,5 +51,7 @@ inline void WritePreferences(Settings::Json& j,const Preferences& p){
     j["statistics_card_hidden"]=p.hidden;j["statistics_card_full"]=p.full;
     if(p.mosaic&&!p.mosaicOpaque)j[MosaicPreferenceKey]=*p.mosaic;
     else j.erase(MosaicPreferenceKey);
+    if(!p.tableColumnsOpaque)j[TableColumnsPreferenceKey]=p.tableColumns;
+    else j.erase(TableColumnsPreferenceKey);
 }
 } // namespace AlterEgo::StatisticsDashboard

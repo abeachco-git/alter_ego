@@ -49,6 +49,18 @@ int case_statistics_mosaic_imgui(int,char**){
             assert(ordered[0]->name==(asc?"B":"A")&&ordered[1]->name==(asc?"A":"B")&&ordered[2]->name=="C");
         }
     }
+    // Stable IDs survive a preference round trip; malformed or duplicate
+    // column identities cannot replace the default permutation.
+    {
+        D::Preferences p;
+        std::swap(p.tableColumns[0][0],p.tableColumns[0][2]);
+        AlterEgo::Settings::Json doc;
+        D::WritePreferences(doc,p);
+        assert(D::ReadPreferences(doc)==p);
+        doc[D::TableColumnsPreferenceKey][0][0]=doc[D::TableColumnsPreferenceKey][0][1];
+        const auto invalid=D::ReadPreferences(doc);
+        assert(invalid.tableColumnsOpaque&&invalid.tableColumns==D::DefaultTableColumns);
+    }
     // Validate migration independently of native pixels and preserve exact
     // cache reference presence, including a present empty footprint.
     D::Preferences prefs;G::Core model;assert(D::InitialMosaic(model,prefs));

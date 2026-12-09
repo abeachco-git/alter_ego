@@ -63,11 +63,17 @@ struct QualificationProfile {
 };
 void RenderLegacyQualification(Prepared&,StatisticsDashboard::Preferences&,const Actions&,QualificationProfile&);
 #endif
+struct TableColumnSession {
+    ImGuiID nativeId=0;
+    int frame=-1;
+    StatisticsDashboard::TableColumnOrder applied{};
+};
 struct PageEditor {
 #ifdef AE_STATISTICS_QUALIFICATION
     QualificationProfile profile;
 #endif
     DashboardGridImGui::Editor editor;
+    std::array<TableColumnSession,4> tableSessions{};
     std::optional<std::vector<uint32_t>> loaded;
     std::array<uint32_t,11> legacyOrder=StatisticsDashboard::DefaultOrder;
     uint64_t scope=0,revision=0;
@@ -78,7 +84,7 @@ struct PageEditor {
     void ObserveSave(const StatisticsDashboard::Preferences& p,bool success){
         if(success)ObserveLoaded(p);else if(Pending(p))saveFailed=true;
     }
-    void Leave(){if(ready)editor.Leave();ready=false;}
+    void Leave(){if(ready)editor.Leave();ready=false;tableSessions={};}
     void ContentChanged(bool scopeChanged){
         if(scopeChanged){Leave();++scope;}
         ++revision;

@@ -17,6 +17,25 @@ inline constexpr const char* Title(uint32_t id){
     case 6:return "Race and Gender Distribution";case 7:return "Crafting Disciplines";default:return "";
     }
 }
+// Stable column user IDs, not visual positions. Zero pads shorter tables.
+using TableColumnOrder=std::array<uint32_t,9>;
+using TableColumnOrders=std::array<TableColumnOrder,4>;
+inline constexpr TableColumnOrders DefaultTableColumns{{
+    {Statistics::Name+1,Statistics::Profession+1,Statistics::Level+1,Statistics::Age+1,
+     Statistics::Birthday+1,Statistics::Playtime+1,Statistics::Deaths+1,Statistics::DeathRate+1,Statistics::LastLogin+1},
+    {Statistics::Name+1,Statistics::Level+1,Statistics::BagSlots+1,Statistics::InventorySlots+1,
+     Statistics::FreeSlots+1,Statistics::BuildTabs+1,Statistics::EquipmentTabs+1,0,0},
+    {1,2,3,4,5,0,0,0,0},{1,2,3,4,0,0,0,0,0}
+}};
+inline bool ValidTableColumns(const TableColumnOrders& orders){
+    for(size_t i=0;i<orders.size();++i){
+        const auto& expected=DefaultTableColumns[i];const auto& actual=orders[i];
+        const auto count=std::count_if(expected.begin(),expected.end(),[](auto id){return id!=0;});
+        if(!std::is_permutation(actual.begin(),actual.begin()+count,expected.begin())||
+            std::any_of(actual.begin()+count,actual.end(),[](auto id){return id!=0;}))return false;
+    }
+    return true;
+}
 struct Preferences {
     std::array<uint32_t,11> order=DefaultOrder;
     int expanded=Statistics::AllSections,hidden=0,full=0;
@@ -25,8 +44,11 @@ struct Preferences {
     // Malformed non-uint payload is retained by the settings extension owner.
     // Do not replace it with the runtime fallback until an explicit edit/reset.
     bool mosaicOpaque=false;
+    TableColumnOrders tableColumns=DefaultTableColumns;
+    bool tableColumnsOpaque=false;
     bool operator==(const Preferences& p)const{
-        return order==p.order&&expanded==p.expanded&&hidden==p.hidden&&full==p.full&&mosaic==p.mosaic&&mosaicOpaque==p.mosaicOpaque;
+        return order==p.order&&expanded==p.expanded&&hidden==p.hidden&&full==p.full&&mosaic==p.mosaic&&mosaicOpaque==p.mosaicOpaque&&
+            tableColumns==p.tableColumns&&tableColumnsOpaque==p.tableColumnsOpaque;
     }
     bool Visible(uint32_t id)const{return Valid(id)&&!(hidden&(1<<id));}
     bool Expanded(uint32_t id)const{return Valid(id)&&(expanded&(1<<id));}

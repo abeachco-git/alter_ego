@@ -91,16 +91,51 @@ static float MeasuredWidth(const std::array<float,N>& widths){
     float total=0;for(float width:widths)total+=std::ceil(width)+2*ImGui::GetStyle().CellPadding.x;
     return std::ceil(total)+2.f;
 }
+// Native ImGui owns header drag, click sorting, context-menu reset and
+// logical cell indices. Restore only on a new table visit or preference
+// change; record the final order after the mouse is released, not per drag step.
+struct TableColumnEdit {
+    const Dashboard::Preferences& frame;
+    Dashboard::Preferences& next;
+    std::array<TableColumnSession,4>& sessions;
+    template<size_t N> void Apply(size_t slot,const std::array<MeasuredColumn,N>& columns){
+        auto* table=GImGui->CurrentTable;
+        auto& session=sessions[slot];
+        const auto& wanted=frame.tableColumns[slot];
+        const auto now=ImGui::GetFrameCount();
+        const bool restore=session.nativeId!=table->ID||session.frame+1!=now||
+            session.applied!=wanted||table->IsInitializing;
+        if(restore){
+            for(size_t order=0;order<N;++order){
+                const auto it=std::find_if(columns.begin(),columns.end(),[&](const auto& c){return c.id==wanted[order];});
+                if(it==columns.end())return;
+                const int index=int(it-columns.begin());
+                table->Columns[index].DisplayOrder=static_cast<ImGuiTableColumnIdx>(order);
+                table->DisplayOrderToIndex[int(order)]=static_cast<ImGuiTableColumnIdx>(index);
+            }
+            session.applied=wanted;
+        }else if(!ImGui::IsMouseDown(0)){
+            Dashboard::TableColumnOrder actual{};
+            for(size_t order=0;order<N;++order)actual[order]=columns[table->DisplayOrderToIndex[int(order)]].id;
+            if(actual!=wanted){
+                next.tableColumns[slot]=actual;
+                next.tableColumnsOpaque=false;
+                session.applied=actual;
+            }
+        }
+        session.nativeId=table->ID;session.frame=now;
+    }
+};
 template<size_t N>
 static bool MeasuredTable(const char* id,const std::array<MeasuredColumn,N>& columns,
-    const std::array<float,N>& widths,size_t rows,bool sortable=true){
+    const std::array<float,N>& widths,size_t rows,bool sortable=true,TableColumnEdit* edit=nullptr,size_t slot=0){
     const auto& style=ImGui::GetStyle();
     const float width=MeasuredWidth(widths);
     const float available=std::max(1.f,ImGui::GetContentRegionAvail().x);
     // Intrinsic widths are cached; available width, scrolling and row height
     // still react immediately to window and section layout changes.
     const auto flags=(TableFlags&~ImGuiTableFlags_Resizable)|ImGuiTableFlags_NoSavedSettings|
-        (sortable?ImGuiTableFlags_Sortable:0);
+        (sortable?ImGuiTableFlags_Sortable:0)|(edit?ImGuiTableFlags_Reorderable:0);
     const bool scroll=available<width;
     const float height=scroll?TableScrollHeight(sortable?rows:(rows?rows-1:0),ImGui::GetTextLineHeight(),style.CellPadding.y,style.ScrollbarSize)+2.f:0.f;
     if(!ImGui::BeginTable(id,static_cast<int>(N),flags|(scroll?ImGuiTableFlags_ScrollX:0),
@@ -113,6 +148,7 @@ static bool MeasuredTable(const char* id,const std::array<MeasuredColumn,N>& col
         ImGui::TableSetupColumn(c.label,c.flags|(stretch?ImGuiTableColumnFlags_WidthStretch:ImGuiTableColumnFlags_WidthFixed),
             stretch?1.f:std::ceil(widths[i]),c.id);
     }
+    if(edit)edit->Apply(slot,columns);
     return true;
 }
 static void Pair(const char* label,const std::string& value){
@@ -195,11 +231,11 @@ static const std::array<float,9>& CharacterWidths(Prepared& data){
         for(const auto& cells:data.characterCells)for(size_t i=0;i<cells.size();++i)measured[i].Include(cells[i]);
     });
 }
-static void CharacterTable(Prepared& data,const Actions& a){
+static void CharacterTable(Prepared& data,const Actions& a,TableColumnEdit* edit=nullptr){
     const auto& rows=data.rows;
     const auto& columns=CharacterColumns;
     const auto& widths=CharacterWidths(data);
-    if(!MeasuredTable("##character_statistics_measured",columns,widths,rows.size()))return;
+    if(!MeasuredTable("##character_statistics_measured",columns,widths,rows.size(),true,edit,0))return;
     ImGui::TableHeadersRow();
 #ifdef AE_STATISTICS_QUALIFICATION
     if(qualifiedProfile&&qualifiedProfile->activeCard==4){
@@ -232,11 +268,11 @@ static const std::array<float,7>& CapacityWidths(Prepared& data){
         for(size_t i=0;i<data.capacityTotals.size();++i)measured[i+2].Include(data.capacityTotals[i]);
     });
 }
-static void CapacityTable(Prepared& data,const Actions& a){
+static void CapacityTable(Prepared& data,const Actions& a,TableColumnEdit* edit=nullptr){
     const auto& rows=data.rows;
     const auto& columns=CapacityColumns;
     const auto& widths=CapacityWidths(data);
-    if(!MeasuredTable("##character_capacity_measured",columns,widths,rows.size()+1))return;
+    if(!MeasuredTable("##character_capacity_measured",columns,widths,rows.size()+1,true,edit,1))return;
     ImGui::TableHeadersRow();const auto [col,asc]=Sort(Name+1,true);
     for(const auto* r:Sorted(data.capacityOrder,rows,col-1,asc)){
         const auto& cells=data.capacityCells[size_t(r-rows.data())];
@@ -267,11 +303,11 @@ static const std::array<float,5>& ProfessionWidths(Prepared& data){
         }
     });
 }
-static void ProfessionTable(Prepared& data,const Actions& a){
+static void ProfessionTable(Prepared& data,const Actions& a,TableColumnEdit* edit=nullptr){
     auto& groups=data.professions;
     const auto& columns=ProfessionColumns;
     const auto& widths=ProfessionWidths(data);
-    if(!MeasuredTable("##profession_statistics_measured",columns,widths,groups.size()))return;
+    if(!MeasuredTable("##profession_statistics_measured",columns,widths,groups.size(),true,edit,2))return;
     ImGui::TableHeadersRow();const auto [col,asc]=Sort(3,false);
     auto metric=[&](const Group& g)->std::optional<double>{const auto& t=g.totals;if(col==2)return double(t.count);if(col==3&&t.playCount)return double(t.seconds);if(col==4&&t.deathCount)return double(t.deaths);if(col==5)return t.Rate();return std::nullopt;};
     if(data.professionColumn!=col||data.professionAscending!=asc){
@@ -433,10 +469,10 @@ static const std::array<float,4>& CraftWidths(Prepared& data){
             }
         });
 }
-static void CraftTable(Prepared& data,const Actions& a){
+static void CraftTable(Prepared& data,const Actions& a,TableColumnEdit* edit=nullptr){
     const auto& rows=data.rows;auto& list=data.crafts;
     const auto& columns=CraftColumns;const auto& widths=CraftWidths(data);
-    if(!MeasuredTable("##crafts_measured",columns,widths,list.size()))return;
+    if(!MeasuredTable("##crafts_measured",columns,widths,list.size(),true,edit,3))return;
     ImGui::TableHeadersRow();
     const auto [col,asc]=Sort(1,true);
     if(data.craftColumn!=col||data.craftAscending!=asc){
@@ -542,6 +578,7 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
     bool migration=false;
     const bool ready=InitializeEditor(page,preferences,migration);
     const auto frame=preferences;auto next=frame;
+    TableColumnEdit columnEdit{frame,next,page.tableSessions};
     const auto setAllSections=[&](bool open){next.ExpandAll(open);};
     if(ready){page.editor.EditButton();ImGui::SameLine();}
     const bool restore=Dashboard::View::LayoutMenu(frame,next);
@@ -587,15 +624,15 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
                 if(!frame.Expanded(id))return;
                 switch(id){
                 case 0:OverviewTable(data);break;
-                case 4:CharacterTable(data,a);break;
-                case 1:CapacityTable(data,a);break;
+                case 4:CharacterTable(data,a,&columnEdit);break;
+                case 1:CapacityTable(data,a,&columnEdit);break;
                 case 8:case 9:case 10:case 11:AccountTable(data.accounts,id);break;
                 case 3:Bars("##playtime",data.playtimeBars,t.seconds,true,BarWidths(data,0,data.playtimeBars,true),a);break;
-                case 5:ProfessionTable(data,a);break;
+                case 5:ProfessionTable(data,a,&columnEdit);break;
                 case 6:
                     ImGui::TextUnformatted("Race");Bars("##race",data.raceBars,int64_t(t.count),false,BarWidths(data,1,data.raceBars,false),a);
                     ImGui::TextUnformatted("Gender");Bars("##gender",data.genderBars,int64_t(t.count),false,BarWidths(data,2,data.genderBars,false),a);break;
-                case 7:CraftTable(data,a);break;
+                case 7:CraftTable(data,a,&columnEdit);break;
                 }
             });
         if(result.policyRejected)ImGui::TextDisabled("Card layout cannot fit the current content.");

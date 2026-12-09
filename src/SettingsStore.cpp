@@ -14,7 +14,7 @@ const std::map<std::string,Fields>& Schema(){
         add(g,'r',{"window_transparency","char_list_width","lib_list_width","skin_list_width","inventory_list_width","fashion_list_width","component_list_width","equipment_set_list_width","toast_pos_x","toast_pos_y"});
         add(g,'s',{"fast_load_mode","seed_profile"});add(g,'U',{"wallet_pins","wallet_favorites","statistics_card_order"});
         // Versioned consumer-owned extension: pre-mosaic readers retain it on ordinary saves.
-        add(g,'x',{"statistics_grid_layout_v1"});
+        add(g,'x',{"statistics_grid_layout_v1","statistics_table_columns_v1"});
         add(g,'S',{"inventory_expanded_groups","guild_expanded_groups"});
         add(g,'o',{"font"});add(g,'i',{"font.face"});add(g,'s',{"font.path"});add(g,'r',{"font.px"});
         // Consumer-owned bounded preference; old readers retain it on normal saves.
