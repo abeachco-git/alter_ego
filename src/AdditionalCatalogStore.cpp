@@ -8,6 +8,13 @@ int64_t Stamp(Database::Connection& db,const std::string& d){
     return prior.Step()&&prior.Integer(0)<=observed?prior.Integer(0):0;
 }
 
+std::map<std::string,int64_t> ReadQualifiedCounts(Database::Connection& db){
+    std::map<std::string,int64_t> out;
+    auto q=db.Prepare("SELECT h.dataset,count(d.id) FROM public_additional_snapshots h LEFT JOIN public_additional_definitions d USING(dataset) WHERE h.complete=1 GROUP BY h.dataset,h.observed_us HAVING count(d.id)>0 AND min(d.observed_us)=h.observed_us AND max(d.observed_us)=h.observed_us");
+    while(q.Step())if(Supported(q.Text(0)))out.emplace(q.Text(0),q.Integer(1));
+    return out;
+}
+
 void RememberImportedCoverage(Database::Connection& db,const std::string& d,int64_t stamp){
     (void)Fields(d);if(stamp<=0)return;
     auto q=db.Prepare("SELECT observed_us,complete FROM public_additional_snapshots WHERE dataset=?");q.Bind(1,d);

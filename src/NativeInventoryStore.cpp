@@ -333,15 +333,20 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         }
     }
     // Header with zero members is verified empty. No new collection acquisition.
-    auto collections=db.Prepare("SELECT h.account,h.field,h.observed_us,count(v.ordinal) FROM private_observation_snapshots h LEFT JOIN private_observation_values v USING(account,character,field) WHERE h.character='' AND h.source='account-collection' AND h.field IN ('mount_types','mount_skins','gliders','minis','dyes','outfits','account_recipes','skin_ownership') GROUP BY h.account,h.field,h.observed_us");
+    auto collections=db.Prepare("SELECT h.account,h.field,h.observed_us,count(v.ordinal) FROM private_observation_snapshots h LEFT JOIN private_observation_values v USING(account,character,field) WHERE h.character='' AND h.source='account-collection' GROUP BY h.account,h.field,h.observed_us");
     while(collections.Step())out.accountFacts[collections.Text(0)].emplace(collections.Text(1),AccountFact{collections.Integer(2),collections.Integer(3),{}});
-    auto progress=db.Prepare("SELECT DISTINCT account,field FROM private_observation_snapshots WHERE character='' AND source='account-progression' AND field IN ('masteries','mastery_points','account_progression')");
+    auto progress=db.Prepare("SELECT DISTINCT account,field FROM private_observation_snapshots WHERE character='' AND source='account-progression' AND field IN ('masteries','mastery_points','account_progression','finishers','homestead_decorations')");
     while(progress.Step()){
         const auto account=progress.Text(0),field=progress.Text(1);
         const auto data=P::ReadAccountProgress(db,account,field);if(!data)continue;
         auto& facts=out.accountFacts[account];
         const auto put=[&](const std::string& key,int64_t value){facts.emplace(key,AccountFact{data->observedUs,value,{}});};
-        if(field=="masteries"){
+        if(field=="finishers"){
+            put("permanent_finishers",static_cast<int64_t>(std::count_if(data->members.begin(),data->members.end(),[](const auto& v){return v.done==1;})));
+        }else if(field=="homestead_decorations"){
+            // The endpoint reports placed decorations, not an unlock catalogue.
+            put("placed_decoration_types",static_cast<int64_t>(std::count_if(data->members.begin(),data->members.end(),[](const auto& v){return v.rank&&*v.rank>0;})));
+        }else if(field=="masteries"){
             int64_t total=0;bool known=true;
             // API levels are zero-based; an observed level zero means one completed tier.
             for(const auto& member:data->members){if(!member.rank||*member.rank>=INT64_MAX-total){known=false;break;}total+=*member.rank+1;}
@@ -438,10 +443,12 @@ PublicProjection ReadPublicProjection(Database::Connection& db,const Projection&
             }
         }catch(...){out.materialCategories.clear();out.invalidDetails=true;}
     }
+    out.collectionCatalogueCounts=AdditionalCatalog::ReadQualifiedCounts(db);
     tx.Commit();return out;
 }
 
 void EnrichProjection(Projection& out,PublicProjection definitions) {
+    out.collectionCatalogueCounts=std::move(definitions.collectionCatalogueCounts);
     if(definitions.invalidDetails)out.metadataError="Some cached item details are invalid";
     auto apply=[&](Row& r){
         auto i=definitions.items.find(r.slot.id);

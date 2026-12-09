@@ -30,6 +30,21 @@ static const Native::CardFrame& Card(const Native::Result& r,G::Id id){
     assert(i!=r.cards.end());return *i;
 }
 int case_statistics_mosaic_imgui(int,char**){
+    {
+        S::Projection p;S::AccountRow account;
+        account.facts["minis"]={1,0,{}};
+        account.facts["novelties"]={1,2,{}};
+        account.collectionCatalogueCounts={{"minis",10},{"mount_skins",20}};
+        p.accounts.push_back(account);
+        const auto data=V::Prepare(std::move(p));const auto& metrics=data.accounts.front().collections;
+        const auto value=[&](const std::string& label){
+            return std::find_if(metrics.begin(),metrics.end(),[&](const auto& m){return m.label==label;})->value;
+        };
+        assert(value("Miniatures")=="0 / 10");
+        assert(value("Mount skins")=="Unknown / 20");
+        assert(value("Novelties")=="2");
+        assert(value("Dyes")=="Unknown");
+    }
     // Capacity uses the existing core-qualified level and numeric ordering,
     // but only the five storage/tab quantities contribute to Known total.
     {

@@ -39,6 +39,7 @@ struct Projection {
     uint64_t publicGeneration=0; // exact in-process public invalidation token
     bool publicReadFailed=false,privateReadFailed=false;
     std::map<std::string,AccountFacts> accountFacts;
+    std::map<std::string,int64_t> collectionCatalogueCounts;
     bool NeedsLocalProjection(uint64_t generation)const{
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }
@@ -77,6 +78,7 @@ struct PublicProjection {
     std::map<uint32_t,ItemFlags> flags;
     bool invalidDetails=false;
     std::map<int64_t,MaterialCategoryPresentation> materialCategories;
+    std::map<std::string,int64_t> collectionCatalogueCounts;
 };
 // Capture exact IDs from all locations including installed sockets and guild
 // rows. Prepared point lookups keep SQL length bounded and avoid a full catalog

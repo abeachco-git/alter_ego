@@ -118,6 +118,7 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
         const auto roster=inventory->inventory.rosters.find(account.id);
         R::AccountRow profile;profile.id=account.id;profile.label=account.label.empty()?account.name:account.label;
         profile.rosterKnown=roster!=inventory->inventory.rosters.end();
+        profile.collectionCatalogueCounts=inventory->inventory.collectionCatalogueCounts;
         {
             const auto facts=inventory->inventory.accountFacts.find(account.id);
             if(facts!=inventory->inventory.accountFacts.end())for(const auto& [field,value]:facts->second){

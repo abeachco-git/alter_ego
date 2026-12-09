@@ -6,6 +6,8 @@
 namespace AlterEgo::AdditionalCatalog {
 struct Snapshot{int64_t stamp=0,observed=0;std::vector<Definition> definitions;std::map<std::string,int64_t> recordStamps;};
 int64_t Stamp(Database::Connection& db,const std::string& d);
+// Compact counts only when every retained definition belongs to the same complete observation.
+std::map<std::string,int64_t> ReadQualifiedCounts(Database::Connection& db);
 // Local-only evidence from a verified older complete imported observation.
 void RememberImportedCoverage(Database::Connection& db,const std::string& d,int64_t stamp);
 // Caller owns transaction and shared public repository serialization.

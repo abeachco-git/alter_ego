@@ -382,10 +382,38 @@ static AccountDisplay PrepareAccount(const AccountRow& account,const std::vector
         fact(progression,"Mastery points earned","mastery_earned",false,false,true);
         fact(progression,"Mastery points spent","mastery_spent",false,false,true);
         fact(progression,"Luck","progression/luck",false,false,true);
-        fact(collections,"Mount types","mount_types",false,false,true);fact(collections,"Mount skins","mount_skins",false,false,true);
-        fact(collections,"Gliders","gliders",false,false,true);fact(collections,"Miniatures","minis",false,false,true);
-        fact(collections,"Dyes","dyes",false,false,true);fact(collections,"Outfits","outfits",false,false,true);
-        fact(collections,"Recipes","account_recipes",false,false,true);fact(collections,"Wardrobe skins","skin_ownership",false,false,true);
+        const auto collection=[&](const char* label,const char* field,const char* dataset=nullptr){
+            fact(collections,label,field);
+            auto& metric=collections.back();
+            if(!metric.stamp)metric.detail="No verified account observation. Unknown is not zero.";
+            if(dataset){
+                const auto total=account.collectionCatalogueCounts.find(dataset);
+                if(total!=account.collectionCatalogueCounts.end()){
+                    metric.value+=" / "+Count(total->second);
+                    if(!metric.detail.empty())metric.detail+="\n";
+                    metric.detail+="Reported account count / complete cached public catalogue count. Not an exact completion percentage; identities may differ.";
+                }
+            }
+        };
+        collection("Wardrobe skins","skin_ownership");
+        collection("Dyes","dyes");
+        collection("Miniatures","minis","minis");
+        collection("Mount types","mount_types","mount_types");
+        collection("Mount skins","mount_skins","mount_skins");
+        collection("Gliders","gliders","gliders");
+        collection("Outfits","outfits","outfits");
+        collection("Novelties","novelties","novelties");
+        collection("Jade bots","jadebots","jadebots");
+        collection("Skiffs","skiffs","skiffs");
+        collection("Mail carriers","mailcarriers","mailcarriers");
+        collection("Permanent finishers","permanent_finishers");
+        collection("Titles","titles","titles");
+        collection("Emotes","emotes","emotes");
+        collection("Home nodes","home_nodes","home_nodes");
+        collection("Home cats","home_cats","home_cats");
+        collection("Homestead glyphs","homestead_glyphs");
+        collection("Placed decoration types","placed_decoration_types");
+        collection("Account recipes","account_recipes","recipes");
         return out;
 }
 static const std::array<float,2>& AccountWidths(const AccountDisplay& account){
