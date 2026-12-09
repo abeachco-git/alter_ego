@@ -215,3 +215,8 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 22 — composable deferred command transaction dispatch (E2.4)
 
 - ComposableCommands owns the existing typed command payload and synchronous dispatch to the authoritative GW2API transaction operations. ComposableView retains the sole pending command, generation/revision fence, originating draft flags, save result handling and post-commit navigation. Existing set selection out parameter and component-ID result retained. No new queue, worker, state exposure or bypass of atomic domain validation. Qualification pending.
+
+## Checkpoint 23 — composable revision-scoped read projection (E2.4)
+
+- ComposableReadProjection owns the existing cached JSON, parsed native graph, usage/effective Loadout indexes, skill owner evidence and revision counter, with read-only qualified accessors. The editor session no longer owns any of these fields. Exact snapshot refresh triggers, parsing, invalidation, index construction, and all consumer checks retained. No second graph or revision, no writable accessor. Qualification pending.
+- #1521/#1522 passed all four exact-commit workflows. #1522 independent archive verification: artifact 16329159251, archive 6,543,892 bytes SHA-256 24f282fc4e500a13e6becff4236877f2599f158d7b522818f85a6193619e33ae; DLL 9,911,808 bytes SHA-256 05fd2aaf732686700df6977b64c041333747e2243540cf8ef0e0a8c6bf181741, PE32+ x64, UCRT, GetAddonDef, exact version/run/commit and notices.

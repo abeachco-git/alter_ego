@@ -148,6 +148,7 @@ set(SOURCES
     src/BuildSourceRuntime.cpp
     src/ComposableView.cpp
     src/ComposableCommands.cpp
+    src/ComposableReadProjection.cpp
     src/LibraryEditorPresentation.cpp
     src/LoadoutGearEditor.cpp
     src/WeaponSkillView.cpp

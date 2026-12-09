@@ -116,6 +116,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "LibraryEditorPresentation.h"
 #include "ComposableView.h"
 #include "ComposableCommands.h"
+#include "ComposableReadProjection.h"
 namespace AlterEgo::LibraryView {
 using FashionAction=AlterEgo::FashionView::FashionAction;
 
@@ -203,12 +204,6 @@ struct ComposableSession {
     AlterEgo::UI::NameActionDraft ComponentNameAction;
     AlterEgo::RecordSelection::RevisionTarget ComponentNameTarget;
     std::string ComponentNameKind;
-    std::map<std::pair<std::string,std::string>,int> ComponentUsageIndex;
-    std::map<std::pair<std::string,std::string>,std::vector<std::string>> ComponentEffectiveLoadouts;
-    std::map<std::string,AlterEgo::Composable::SkillProfessionEvidence> ComponentSkillOwners;
-    AlterEgo::Composable::Document ComponentReferenceGraph;
-    bool ComponentReferenceGraphValid=false;
-    uint64_t ComponentProjectionGeneration=0;
     std::string ComponentGearSelectedSlot;
     std::string ComponentGearRemovalPending;
     bool ComponentGearOpenRequested=false,ComponentSlotOpen=false;
@@ -259,44 +254,6 @@ static ComposableSession session;
 
 
 
-
-// Revision-scoped derived read projection, not a persistent owner.
-// Reuse the graph already parsed for usage/ownership indexes to qualify
-// reference candidates against exactly the same saved graph as commit.
-
-const ComponentJson& ComponentUISnapshot(bool renew) {
-    static ComponentJson cached = ComponentJson::object();
-    static uint64_t previousRevision = 0;
-    const uint64_t revision = AlterEgo::GW2API::GetBuildLibraryRevision();
-    if (renew || revision != previousRevision || !cached.contains("loadouts")) {
-        ComponentJson latest;
-        if (AlterEgo::GW2API::GetComposableLoadouts(latest))
-            cached = std::move(latest);
-        else cached = ComponentJson::object();
-        session.ComponentUsageIndex.clear();session.ComponentEffectiveLoadouts.clear();
-        session.ComponentReferenceGraph={};std::string error;
-        session.ComponentSkillOwners.clear();
-        session.ComponentReferenceGraphValid=AlterEgo::Composable::FromJson(cached,session.ComponentReferenceGraph,error);
-        if(session.ComponentReferenceGraphValid){
-            const auto& graph=session.ComponentReferenceGraph;
-            for(const auto& l:graph.loadouts)for(const auto& [kind,id]:AlterEgo::Composable::EffectiveRefs(graph,l))
-                session.ComponentEffectiveLoadouts[{kind,id}].push_back(l.id);
-            const auto group=graph.components.find("skills");
-            if(group!=graph.components.end())for(const auto& part:group->second)
-                session.ComponentSkillOwners[part.id]=AlterEgo::Composable::SkillsOwnerEvidence(graph,part.id);
-        }else session.ComponentReferenceGraph={};
-        if (cached.contains("loadouts")) for (const auto& l : cached.at("loadouts"))
-            if (l.contains("refs") && l.at("refs").is_object())
-                for (auto ref=l.at("refs").begin(); ref!=l.at("refs").end(); ++ref)
-                    if(ref.value().is_string()) ++session.ComponentUsageIndex[{ref.key(),ref.value().get<std::string>()}];
-        if(cached.contains("equipment_sets"))for(const auto& set:cached.at("equipment_sets"))
-            for(auto ref=set.at("refs").begin();ref!=set.at("refs").end();++ref)
-                ++session.ComponentUsageIndex[{ref.key(),ref.value().get<std::string>()}];
-        previousRevision = revision;
-        ++session.ComponentProjectionGeneration;
-    }
-    return cached;
-}
 
 static const ComponentJson* ComponentUIFindLoadout(const ComponentJson& doc,
                                                     const std::string& id) {
@@ -400,29 +357,6 @@ static void RenderComponentContextImpact(const ComponentJson& stancePlan,const s
         RenderRevenantContextWarnings(raw,name);
     }
 }
-int ComponentUIUsage(const ComponentJson& doc, const std::string& kind,
-                             const std::string& id) {
-    (void)doc;
-    const auto it=session.ComponentUsageIndex.find({kind,id});
-    return it==session.ComponentUsageIndex.end()?0:it->second;
-}
-static const std::vector<std::string>& ComponentUIEffectiveLoadoutIds(const std::string& kind,const std::string& id) {
-    static const std::vector<std::string> empty;
-    const auto it=session.ComponentEffectiveLoadouts.find({kind,id});
-    return it==session.ComponentEffectiveLoadouts.end()?empty:it->second;
-}
-int ComponentUIEffectiveLoadoutCount(const std::string& kind,const std::string& id) {
-    return static_cast<int>(ComponentUIEffectiveLoadoutIds(kind,id).size());
-}
-std::string ComponentUIProfession(const std::string& kind,const ComponentJson& data,const std::string& id){
-    if(AlterEgo::Composable::IsCompanionKind(kind))return AlterEgo::Composable::CompanionProfession(kind);
-    if(kind=="base_build")return data.value("profession",std::string());
-    if(kind!="skills")return {};
-    const auto stored=AlterEgo::Composable::StoredSkillsProfession(data);
-    if(!stored.empty())return stored;
-    const auto it=session.ComponentSkillOwners.find(id);
-    return it==session.ComponentSkillOwners.end()?std::string{}:it->second.profession;
-}
 static AlterEgo::SkillEdit::LegendQualification ComponentUILegendQualification(const ComponentJson& data){
     return AlterEgo::SkillEdit::QualifyLegends(
         AlterEgo::SkillEdit::JsonCompanionSlots(data.value("legend_codes",ComponentJson::array()),255),
@@ -504,10 +438,10 @@ static bool ComponentBaseDraftReady(const ComponentJson& data){
 }
 static bool ComponentSkillsDraftReady(const ComponentJson& data){
     const auto profession=AlterEgo::Composable::StoredSkillsProfession(data);
-    const auto owner=session.ComponentSkillOwners.find(session.ComponentEditorId);
-    if(session.ComponentEditorMode=="edit"&&owner!=session.ComponentSkillOwners.end()&&
-       (owner->second.conflict||owner->second.incomplete||
-        (!owner->second.profession.empty()&&owner->second.profession!=profession)))return false;
+    const auto* owner=ComponentSkillOwner(session.ComponentEditorId);
+    if(session.ComponentEditorMode=="edit"&&owner&&
+       (owner->conflict||owner->incomplete||
+        (!owner->profession.empty()&&owner->profession!=profession)))return false;
     const auto elite=AlterEgo::Composable::StoredSkillsElite(data);
     return !profession.empty()&&profession!="Revenant"&&elite&&(*elite==0||ComponentUIElite("skills",data))&&
         !AlterEgo::Composable::InferSkillsProfession(data,AlterEgo::GW2API::CachedSkillProfessions,profession).conflict;
@@ -1749,9 +1683,9 @@ static void RenderComponentNativeEditor(const std::string& kind,
     std::string profession = ComponentNativeProfession(kind, id, data);
     if (kind == "skills") {
         using namespace AlterEgo;
-        const auto owner=session.ComponentSkillOwners.find(id);
-        const bool conflictingOwner=session.ComponentEditorMode=="edit"&&owner!=session.ComponentSkillOwners.end()&&
-            (owner->second.conflict||owner->second.incomplete);
+        const auto* owner=ComponentSkillOwner(id);
+        const bool conflictingOwner=session.ComponentEditorMode=="edit"&&owner&&
+            (owner->conflict||owner->incomplete);
         const auto fixed=ComponentNativeProfession(kind,id,session.ComponentEditorBaseline);
         const auto inferred=Composable::InferSkillsProfession(data,GW2API::CachedSkillProfessions);
         if(!conflictingOwner&&!data.contains("profession")){
@@ -2179,8 +2113,8 @@ void RenderComponentUIEditor() {
         static uint64_t matchedRevision = 0;
         static std::vector<NativeLibrary::Match> matches;
         ComponentUISnapshot();
-        const auto revision = session.ComponentProjectionGeneration;
-        const auto& document=session.ComponentReferenceGraph;
+        const auto revision = ComponentProjectionRevision();
+        const auto& document=ComponentGraph();
         if (revision != matchedRevision || matchedKind != session.ComponentEditorKind ||
             matchedId != session.ComponentEditorId || matchedMode != session.ComponentEditorMode ||
             matchedLoadout != session.ComponentEditorPrivateLoadoutId ||
@@ -2193,7 +2127,7 @@ void RenderComponentUIEditor() {
             matchedDraft = session.ComponentEditorDraft;
             matches.clear();
             similarName.clear();
-            if (!matchedDraft.empty() && session.ComponentReferenceGraphValid) {
+            if (!matchedDraft.empty() && ComponentGraphValid()) {
                 std::string profession;
                 if (matchedMode == "copy_for_loadout") {
                     if (const auto* l = Composable::FindLoadout(document, matchedLoadout))
@@ -2338,11 +2272,11 @@ static bool ComponentUICompatible(const ComponentJson& doc,
     if(!AlterEgo::Composable::KindApplies(kind,profession))return false;
     if(AlterEgo::Composable::IsCompanionKind(kind)){
         if(kind!="legends")return true;
-        const auto* part=AlterEgo::Composable::Find(session.ComponentReferenceGraph,kind,candidate.value("id",std::string()));
+        const auto* part=AlterEgo::Composable::Find(ComponentGraph(),kind,candidate.value("id",std::string()));
         if(!part)return false;
         auto destination=base->at("data");
         if(draft)destination["specializations"]=AlterEgo::GW2API::EditorBuildSnapshot(*draft).value("specializations",ComponentJson::array());
-        return AlterEgo::Composable::StancesReferenceAllowed(session.ComponentReferenceGraph,*part,destination,
+        return AlterEgo::Composable::StancesReferenceAllowed(ComponentGraph(),*part,destination,
             AlterEgo::GW2API::RevenantEliteContext,[](uint32_t id){return CanonicalCompanionIdentity(true,id);});
     }
     if (profession.empty()) return true;
@@ -2350,8 +2284,8 @@ static bool ComponentUICompatible(const ComponentJson& doc,
         return candidate.contains("data") &&
                candidate["data"].value("profession", std::string()) == profession;
     if (kind != "skills") return true;
-    const auto owner=session.ComponentSkillOwners.find(candidate.value("id",std::string()));
-    if(owner==session.ComponentSkillOwners.end()||owner->second.conflict||owner->second.incomplete||owner->second.profession!=profession)return false;
+    const auto* owner=ComponentSkillOwner(candidate.value("id",std::string()));
+    if(!owner||owner->conflict||owner->incomplete||owner->profession!=profession)return false;
     const auto elite=draft?AlterEgo::GW2API::QualifiedEliteId(draft->profession,
         {draft->specializations[0].spec_id,draft->specializations[1].spec_id,draft->specializations[2].spec_id}):
         AlterEgo::Composable::BaseElite(base->at("data"),AlterEgo::GW2API::QualifiedEliteId);
@@ -3266,7 +3200,7 @@ void RenderComponentLibrary() {
     const bool searching=!searchWords.empty();
     using Key=std::tuple<uint64_t,std::vector<std::string>,std::set<std::string>,bool,int,bool>;
     static ComponentBrowse::Preparation<Key,ComponentBrowse::ComponentRows> preparation;
-    const Key key{session.ComponentProjectionGeneration,searchWords,session.ComponentKindFilters,
+    const Key key{ComponentProjectionRevision(),searchWords,session.ComponentKindFilters,
         session.ComponentUnusedOnly,session.ComponentSort,session.ComponentSortAscending};
     preparation.Update(key,[&]{
         std::vector<std::string> kinds;
@@ -3353,8 +3287,8 @@ void RenderComponentLibrary() {
         if(kind=="base_build"||AlterEgo::Composable::IsCompanionKind(kind))RenderComponentProfessionLabel(ComponentUIProfession(kind,item->at("data"),id),ComponentUIElite(kind,item->at("data")));
         if(kind=="skills"){
             auto profession=ComponentUIProfession(kind,item->at("data"),id);
-            const auto owner=session.ComponentSkillOwners.find(id);
-            if(profession.empty()&&owner!=session.ComponentSkillOwners.end()&&!owner->second.conflict&&!owner->second.incomplete){
+            const auto* owner=ComponentSkillOwner(id);
+            if(profession.empty()&&owner&&!owner->conflict&&!owner->incomplete){
                 const auto inferred=AlterEgo::Composable::InferSkillsProfession(item->at("data"),AlterEgo::GW2API::CachedSkillProfessions);
                 profession=inferred.profession;
                 if(!profession.empty())ImGui::TextDisabled("Inferred from cached skills; open Edit to confirm.");
@@ -3383,13 +3317,13 @@ void RenderComponentLibrary() {
             static uint64_t duplicateRevision=0;
             static std::string duplicateKind,duplicateId;
             static std::vector<std::string> duplicates;
-            const auto& duplicateGraph=session.ComponentReferenceGraph;
-            const bool duplicateGraphReady=session.ComponentReferenceGraphValid;
+            const auto& duplicateGraph=ComponentGraph();
+            const bool duplicateGraphReady=ComponentGraphValid();
             static uint64_t duplicateProjection=0;
             static std::string pendingSource,pendingSurvivor,pendingKind;
             static uint64_t pendingRevision=0;
             const auto revision=AlterEgo::GW2API::GetBuildLibraryRevision();
-            if(duplicateRevision!=revision||duplicateProjection!=session.ComponentProjectionGeneration||duplicateKind!=kind||duplicateId!=id) {
+            if(duplicateRevision!=revision||duplicateProjection!=ComponentProjectionRevision()||duplicateKind!=kind||duplicateId!=id) {
                 duplicates.clear();
                 if(group!=doc["components"].end()&&group->is_array())
                     for(const auto& candidate:*group) {
@@ -3399,7 +3333,7 @@ void RenderComponentLibrary() {
                             (kind!="skills"||AlterEgo::Composable::StoredSkillsElite(item->at("data"))))
                             duplicates.push_back(other);
                     }
-                duplicateRevision=revision;duplicateProjection=session.ComponentProjectionGeneration;duplicateKind=kind;duplicateId=id;
+                duplicateRevision=revision;duplicateProjection=ComponentProjectionRevision();duplicateKind=kind;duplicateId=id;
             }
             ImGui::TextWrapped("Keep the selected component; explicitly replace references to an exact duplicate and remove that duplicate.");
             if(kind=="skills") ImGui::TextDisabled("Skills require matching, verified profession and specialization on both components.");
@@ -3450,7 +3384,7 @@ void RenderComponentLibrary() {
         const auto& effectiveIds=ComponentUIEffectiveLoadoutIds(kind,id);
         using UsersKey=std::tuple<uint64_t,std::string,std::string>;
         static ComponentBrowse::Preparation<UsersKey,ComponentBrowse::ComponentUsers> usedBy;
-        usedBy.Update({session.ComponentProjectionGeneration,kind,id},[&]{
+        usedBy.Update({ComponentProjectionRevision(),kind,id},[&]{
             return ComponentBrowse::PrepareComponentUsers(doc,kind,id,effectiveIds);
         });
         const auto& users=usedBy.Get();
@@ -3598,7 +3532,7 @@ void RenderEquipmentSetLibrary() {
     bool selectedVisible=false;
     if(sets.empty())ImGui::TextDisabled("No equipment sets. Right-click to create one.");
     const auto searchWords=AlterEgo::Search::Words(search);
-    projection.Update(session.ComponentProjectionGeneration,doc,searchWords);
+    projection.Update(ComponentProjectionRevision(),doc,searchWords);
     auto& usage=projection.usage;
     const auto selectedIndex=projection.byId.find(Browse().setSelectedId);
     if(selectedIndex!=projection.byId.end())selected=&sets[selectedIndex->second];
