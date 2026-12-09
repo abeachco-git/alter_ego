@@ -12,9 +12,6 @@
 
 namespace Skinventory {
 
-    // Format copper value as gold/silver/copper string
-    std::string FormatCoins(int copper);
-
     struct ItemPriceStatus {
         std::optional<PriceInfo> price;
         bool pending=false;
@@ -56,7 +53,6 @@ namespace Skinventory {
         // Is a price fetch in progress?
         static bool IsFetching();
         static std::string GetFetchStatus();
-        static std::string GetPriceFetchStatus();
         static std::pair<unsigned,unsigned> PriceProgressCounts();
         static std::vector<uint32_t> MappedPriceIds(const std::vector<uint32_t>& skin_ids);
         static AlterEgo::RefreshStatus::Aggregate InspectPriceActivity(const std::vector<uint32_t>& item_ids,int64_t now);
@@ -68,14 +64,12 @@ namespace Skinventory {
         static uint64_t GetMappingGeneration();
         static bool RefreshUpgradeCatalogAsync(bool manual, bool itemsOnly=false);
         static bool IsItemMapReady();
-        static uint32_t GetItemIdForSkin(uint32_t skin_id);
         static std::unordered_map<uint32_t,std::vector<uint32_t>> UniqueSkinCandidates();
         static std::string GetItemName(uint32_t item_id);
         static uint64_t GetPriceGeneration();
 
         // Persistence for item map
         static bool LoadItemMap();
-        static bool SaveItemMap();
 
         // Persistence for cached prices
         static bool LoadPriceCache();

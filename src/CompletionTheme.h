@@ -24,8 +24,6 @@ inline constexpr ImU32 kSecondaryBackground = IM_COL32(43, 46, 51, 245);
 inline constexpr ImU32 kCompletedBackground = IM_COL32(32, 35, 39, 245);
 inline constexpr ImU32 kAvailableIndicator = IM_COL32(69, 72, 79, 245);
 inline constexpr ImU32 kCompletedIndicator = IM_COL32(30, 33, 37, 245);
-inline constexpr ImU32 kRowBackground = kAvailableBackground;
-inline constexpr ImU32 kCompleteBorder = IM_COL32(105, 194, 126, 240);
 inline constexpr ImU32 kCompleteDot = IM_COL32(105, 204, 126, 255);
 inline constexpr ImU32 kCompleteMark = IM_COL32(137, 148, 141, 205);
 inline constexpr ImU32 kProgressTrack = IM_COL32(47, 49, 55, 200);
@@ -36,7 +34,6 @@ inline constexpr float kHeadingScale = 1.18f;
 inline constexpr ImU32 kCompleteText = IM_COL32(112, 120, 114, 235);
 inline constexpr ImU32 kSecondaryText = IM_COL32(174, 177, 172, 245);
 inline constexpr ImU32 kAvailableText = IM_COL32(236, 232, 221, 255);
-inline constexpr ImU32 kSelectedGold = IM_COL32(232, 196, 122, 230);
 inline constexpr ImU32 kInProgressGold = IM_COL32(244, 196, 122, 230);
 inline constexpr ImU32 kUnknownText = IM_COL32(160, 155, 140, 255);
 
@@ -129,10 +126,6 @@ inline void DrawCompleteMark(ImDrawList* draw, const ImVec2& center,
     draw->AddLine(ImVec2(center.x-radius*0.2f, center.y+radius*0.8f),
                   ImVec2(center.x+radius, center.y-radius*0.8f),
                   kCompleteMark, 1.5f);
-}
-inline ImU32 ProgressColor(int done, int total) {
-    if (total <= 0 || done <= 0) return kProgressTrack;
-    return done >= total ? kCompleteDot : kInProgressGold;
 }
 // Section-level bars: show only when partly complete. Fully complete is
 // already represented by the right-hand count; zero is not actionable.

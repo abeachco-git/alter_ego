@@ -128,7 +128,6 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     static GW2API::RosterRefreshInspection s_roster_refresh;
     std::string GW2API::s_active_character;
     std::vector<Character> GW2API::s_characters;
-    bool GW2API::s_has_character_data = false;
     time_t GW2API::s_last_updated = 0;
     std::vector<std::string> GW2API::s_pending_char_names;
     int GW2API::s_chars_fetched = 0;
@@ -230,33 +229,11 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         if(s_active_character!=name){s_active_character=name;++g_activeCharacterRevision;}
     }
     std::string GW2API::GetAccountForCharacter(const std::string& name){return NativeAccounts::VerifiedAccountForCharacter(name);}
-    std::vector<std::string> GW2API::GetAllCharacterNamesFromAccounts(const std::string& filter){
-        std::vector<std::string> out;
-        for(const auto& a:NativeAccounts::Linked())if(filter.empty()||a.id==filter)
-            out.insert(out.end(),a.characters.begin(),a.characters.end());
-        return out;
-    }
     void GW2API::QuerySkinUnlocks(const std::vector<uint32_t>&){ /* OwnedSkins owns the full account snapshot. */ }
     bool GW2API::HasSkinUnlockData(uint32_t){return Skinventory::OwnedSkins::HasDataForAccount(GetCurrentAccountName());}
     bool GW2API::IsSkinUnlocked(uint32_t id){return Skinventory::OwnedSkins::IsOwnedForAccount(GetCurrentAccountName(),id);}
     void GW2API::MarkSkinUnlocked(uint32_t){ /* The shared alert handler calls OwnedSkins::MarkOwned. */ }
-    void GW2API::QueryItemLocation(uint32_t){ /* Inventory locations are local, not network queries. */ }
-    const ItemLocationResult* GW2API::GetItemLocation(uint32_t id){
-        thread_local ItemLocationResult result;result={};result.item_id=id;
-        const auto locations=NativeAccounts::Locations(id);if(locations.empty())return nullptr;
-        for(const auto& x:locations){
-            ItemLocationEntry e;e.location=x.character.empty()?x.scope:x.character;
-            e.sublocation=x.scope+" / "+x.binding;e.account_name=x.account;
-            e.count=static_cast<int>(std::min<int64_t>(x.count,INT_MAX));result.total_count+=e.count;
-            result.locations.push_back(std::move(e));
-        }
-        return &result;
-    }
     void GW2API::RequestCharacterList(const std::string& account,RefreshStatus::Receipt receipt){RequestNativeCharacters({},true,true,{},account,CharacterScopes::All,true,{},{},receipt);}
-    void GW2API::RequestCharacterRefresh(const std::string& priority){RequestNativeCharacters({},false,true,priority);}
-    void GW2API::RequestCharacterRefreshSelected(const std::vector<std::string>& names,bool crafting){
-        if(!names.empty())RequestNativeCharacters(names,false,crafting,{});
-    }
     void GW2API::RequestCharacterRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,
             CharacterScopes::Mask demand,bool refreshCrafting,RefreshStatus::Receipt receipt){
         if(addresses.empty()||!demand){RefreshStatus::Finish(receipt,false);return;}
@@ -1273,9 +1250,6 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         return {s_fetch_status==FetchStatus::InProgress,s_character_work.Get({account,name},generation),s_fetch_message};
     }
 
-    std::string GW2API::GetFetchStatusMessage() {
-        std::lock_guard<std::mutex> lock(s_mutex);return s_fetch_message;
-    }
 
     std::string GW2API::GetCurrentFetchCharName() {
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -1284,15 +1258,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         return "";
     }
 
-    bool GW2API::HasCharacterData() {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        return s_has_character_data;
-    }
 
-    time_t GW2API::GetLastUpdated() {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        return s_last_updated;
-    }
 
     uint64_t GW2API::GetCharacterDataRevision() {
         return g_characterDataRevision.load();
@@ -1312,17 +1278,6 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         return g_charProjection;
     }
 
-    std::optional<Character> GW2API::GetCharacter(const std::string& name) {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        const Character* match=nullptr;
-        for(const auto& c:s_characters) {
-            if(c.name!=name)continue;
-            if(!match || (match->account_name.empty() && !c.account_name.empty()))match=&c;
-            else if(!c.account_name.empty() && !match->account_name.empty() && match->account_name!=c.account_name)
-                return std::nullopt;
-        }
-        return match?std::optional<Character>(*match):std::nullopt;
-    }
 
     std::vector<std::string> GW2API::GetPendingCharNames() {
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -1354,7 +1309,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             return (account.empty()||c.account_name==account)&&(all||names.count(c.name));
         }),s_characters.end());
         if(count!=s_characters.size()){
-            s_has_character_data=!s_characters.empty();++g_characterDataRevision;
+            ++g_characterDataRevision;
         }
     }
 
@@ -1511,7 +1466,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         if(current&&!current())return false;
         if(replacement){
             std::lock_guard<std::mutex> lock(s_mutex);
-            s_characters=std::move(candidate);s_has_character_data=!s_characters.empty();
+            s_characters=std::move(candidate);
             s_last_updated=stamp;++g_characterDataRevision;
         }
         return true;
@@ -1675,7 +1630,6 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             // parses successfully. Also reconstruct account ownership before
             // H&S sends a fresh accounts response.
             s_characters = std::move(restored);
-            s_has_character_data = !s_characters.empty();
             s_last_updated = loadedAt;
             g_characterDataRevision.fetch_add(1);
             return true;
@@ -1684,21 +1638,5 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         }
     }
 
-    // =========================================================================
-    // Palette ID Mapping
-    // =========================================================================
-
-    static const std::unordered_map<std::string, uint8_t> PROFESSION_CODES = {
-        {"Guardian", 1}, {"Warrior", 2}, {"Engineer", 3}, {"Ranger", 4},
-        {"Thief", 5}, {"Elementalist", 6}, {"Mesmer", 7}, {"Necromancer", 8},
-        {"Revenant", 9}
-    };
-
-    static std::string ProfessionFromCode(uint8_t code) {
-        for (const auto& [name, c] : PROFESSION_CODES) {
-            if (c == code) return name;
-        }
-        return "";
-    }
 
 } // namespace AlterEgo

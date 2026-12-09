@@ -321,9 +321,6 @@ Texture_t* IconManager::GetOrRequestIcon(uint32_t id,const std::string& iconUrl,
         [&](uint32_t,const std::string&){return GetByKey(key,id);},
         [&](uint32_t requested,const std::string& url,bool urgent){RequestKey(requested,key,url,urgent);});
 }
-void IconManager::RequestIcon(uint32_t id,const std::string& iconUrl,bool priority){
-    (void)GetOrRequestIcon(id,iconUrl,priority);
-}
 void IconManager::RequestKey(uint32_t id,const std::string& key,const std::string& url,bool priority){
     if(!s_API||s_StopWorker||!id||key.empty())return;
     const bool versioned=ArtworkRequest::VersionOwner(key)==id;
@@ -543,13 +540,5 @@ void IconManager::DownloadWorker(){
     }
 }
 
-bool IconManager::IsIconLoaded(uint32_t id){
-    const auto key=ResolveKey(id,{});
-    if(key.empty())return false;
-    std::lock_guard<std::mutex> lock(s_Mutex);
-    if(s_IconCache.count(key)||s_LoadingIcons.count(key))return true;
-    auto fail=s_FailedIcons.find(key);
-    return fail!=s_FailedIcons.end()&&std::chrono::steady_clock::now()-fail->second<std::chrono::seconds(RETRY_COOLDOWN_SEC);
-}
 
 } // namespace AlterEgo

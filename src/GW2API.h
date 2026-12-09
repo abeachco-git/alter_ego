@@ -161,14 +161,6 @@ namespace AlterEgo {
             std::string account_name;              // Native account GUID; legacy name/unknown rows remain readable
     };
 
-    // Item location result from native API cache query
-    struct ItemLocationEntry {
-        std::string location;       // e.g. "Bank", character name
-        std::string sublocation;    // e.g. "Bag", "Equipped"
-        int count = 0;
-        std::string account_name;   // Which account this location belongs to
-    };
-
     // Native account projection
     struct AccountInfo {
         std::string name;           // Stable native account GUID
@@ -177,13 +169,6 @@ namespace AlterEgo {
         int64_t last_updated = 0;
         bool validated = false;
         std::vector<std::string> characters; // Character names on this account
-    };
-
-    struct ItemLocationResult {
-        uint32_t item_id = 0;
-        std::string name;
-        int total_count = 0;
-        std::vector<ItemLocationEntry> locations;
     };
 
     // Game mode tags for saved builds
@@ -272,10 +257,7 @@ namespace AlterEgo {
 
         // --- native API integration ---
         static AccountStatus GetAccountStatus();
-        static void RequestCharacterRefresh(const std::string& priorityChar = ""); // Fetch all characters via native API
         static void RequestCharacterList(const std::string& account={},RefreshStatus::Receipt receipt={}); // Verify roster identities in the requested account scope
-        static void RequestCharacterRefreshSelected(
-            const std::vector<std::string>& names, bool refreshCrafting = true);
         static void RequestCharacterRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,
             CharacterScopes::Mask demand=CharacterScopes::All,bool refreshCrafting=true,RefreshStatus::Receipt receipt={});
         static void RequestCharacterActivityRefresh(const std::string& account,const std::string& name,CharacterScopes::Mask demand,bool manual=false);
@@ -284,7 +266,6 @@ namespace AlterEgo {
 
         // native API cached queries (synchronous, from native API in-memory cache)
         static void QuerySkinUnlocks(const std::vector<uint32_t>& skin_ids);
-        static void QueryItemLocation(uint32_t item_id);
 
         // --- Multi-account ---
         static uint32_t GetAccountCount();               // Number of configured accounts (0 = unknown)
@@ -294,7 +275,6 @@ namespace AlterEgo {
         static void SetCurrentAccountFromCharacter(const std::string& charName); // Map character to account
         static bool IsMultiAccount();                    // account_count > 1
         static bool HasAccountsData();                   // true if accounts have been queried
-        static std::vector<std::string> GetAllCharacterNamesFromAccounts(const std::string& accountFilter = "");
         static std::string GetAccountForCharacter(const std::string& charName);
 
         // --- Fetch state ---
@@ -303,18 +283,14 @@ namespace AlterEgo {
         static RosterRefreshInspection InspectRosterRefresh();
         struct CharacterRefreshInspection { bool busy=false; RefreshStatus::CharacterWork work; std::string message; };
         static CharacterRefreshInspection InspectCharacterRefresh(const std::string& account,const std::string& name,uint64_t generation);
-        static std::string GetFetchStatusMessage();
         static std::string GetCurrentFetchCharName();
 
         // --- Query ---
-        static bool HasCharacterData();
-        static time_t GetLastUpdated();
         static uint64_t GetCharacterDataRevision();
         static uint64_t GetBuildLibraryRevision();
 
         // Character access
         static std::shared_ptr<const std::vector<Character>> GetCharacters();
-        static std::optional<Character> GetCharacter(const std::string& name);
         static std::vector<std::string> GetPendingCharNames();
         // Cache adoption already committed on disk; discard only affected in-memory rows.
         static void DiscardIdentityCache(const std::string& account,const std::set<std::string>& names,bool all=false);
@@ -326,9 +302,6 @@ namespace AlterEgo {
         static bool IsSkinUnlocked(uint32_t skin_id);  // true if unlocked, false if unknown/locked
         static bool HasSkinUnlockData(uint32_t skin_id); // true if we've queried this skin
         static void MarkSkinUnlocked(uint32_t skin_id);  // mark a skin as unlocked (e.g. from Events: Alerts)
-
-        // Item location (from native API cache)
-        static const ItemLocationResult* GetItemLocation(uint32_t item_id);
 
         // Item/Skin/Spec/Trait/Skill/Color caches (public endpoints, fetched directly)
         static std::shared_ptr<const ItemInfo> GetItemInfo(uint32_t item_id);
@@ -400,12 +373,9 @@ namespace AlterEgo {
         // or -1 if persistence failed.
         static int AddSavedBuild(SavedBuild build,const std::string& setId={},const std::string& newSetName={},const std::set<std::string>& kinds={});
         static bool RemoveSavedBuild(const std::string& id,uint64_t expectedRevision=0);
-        static bool UpdateSavedBuild(const std::string& id, const std::string& name, const std::string& notes);
         static bool RenameSavedLoadout(const std::string& id,const std::string& name,uint64_t expectedRevision);
         static bool DuplicateSavedLoadout(const std::string& id,const std::string& name,uint64_t expectedRevision,std::string* savedId);
-        static bool SetSavedBuildGameMode(const std::string& id, GameMode mode);
         static bool SetSavedBuildGameModes(const std::string& id, const std::vector<GameMode>& modes);
-        static bool ReorderSavedBuild(int fromIdx, int toIdx);
         // Move a whole profession block, or an individual build within its own group.
         static bool ReorderSavedBuildGroup(const std::string& movedProfession,
                                            const std::string& targetProfession,
@@ -421,9 +391,6 @@ namespace AlterEgo {
         static bool AssignLoadoutComponent(const std::string& loadoutId,
                                            const std::string& kind,
                                            const std::string& componentId);
-        static bool CopyLoadoutComponent(const std::string& loadoutId,
-                                         const std::string& kind,
-                                         const std::string& newComponentName);
     static bool CopyEditedLoadoutComponent(const std::string& loadoutId,
         const std::string& kind, const std::string& sourceComponentId,
         const std::string& name, const nlohmann::json& data,uint64_t expectedRevision=0,
@@ -432,9 +399,6 @@ namespace AlterEgo {
             const std::string& kind, const std::string& sourceId,
             const std::string& candidateId, const nlohmann::json& draft,
             uint64_t expectedRevision,const nlohmann::json* reviewedBaseStances=nullptr);
-        static bool EditSharedLoadoutComponent(const std::string& kind,
-                                                const std::string& componentId,
-                                                const nlohmann::json& data);
     static bool EditAndRenameLoadoutComponent(const std::string& kind,
         const std::string& componentId, const std::string& name,
         const nlohmann::json& data,uint64_t expectedRevision=0,
@@ -462,8 +426,6 @@ namespace AlterEgo {
         static std::string SuggestLibraryComponentName(const std::string& kind,
                                                          const nlohmann::json& data,bool requestMissing=false);
         static void RepairPendingLibraryNames();
-        static std::string SuggestCapturedComponentName(const SavedBuild& capture,
-                                                        const std::string& kind);
         static bool SaveCapturedLoadoutComponent(const SavedBuild& capture,
                                                   const std::string& kind,
                                                   const std::string& name,
@@ -498,12 +460,9 @@ namespace AlterEgo {
         // All slottable skill IDs for a profession (from the palette map). Empty until
         // FetchProfessionPaletteAsync has run for that profession.
         static std::vector<uint32_t> GetProfessionSkillIds(const std::string& profession);
-        // Ranger pets (for the build editor's pet picker). Empty until fetched.
-        static std::vector<PetInfo> GetPets();
+        // Ranger pet catalog refresh.
         static void FetchPetsAsync();
-        // Revenant legend swap-skill icons. Maps AE legend byte code (13..19) -> the
-        // legend's swap skill id (its icon is the legend emblem). 0 if unknown.
-        static uint32_t GetLegendSwapSkill(uint8_t code);
+        // Revenant legend catalog refresh.
         static void FetchLegendsAsync();
         // Make an in-memory blank build (id assigned on AddSavedBuild).
         static SavedBuild CreateBlankBuild(const std::string& profession, GameMode mode);
@@ -534,16 +493,6 @@ namespace AlterEgo {
             const nlohmann::json& recordedSource={},const std::map<std::string,std::string>& recordedSourceRefs={},std::string* editError=nullptr,
             const nlohmann::json* reviewedSkillPlan=nullptr);
         static bool ConsolidateLoadoutComponent(const std::string& kind, const std::string& source, const std::string& survivor, uint64_t expectedRevision);
-        static bool ReplaceSavedBuildDefinition(const std::string& id, const SavedBuild& def);
-        // Write the whole library to an arbitrary path as JSON.
-        static bool ExportBuildLibraryToFile(const std::string& path);
-        // Load a previously exported library file. If replaceAll is true the
-        // current library is wiped first; otherwise builds are appended,
-        // skipping any whose id already exists. Returns false (and sets
-        // errOut) only if the file can't be opened or contains nothing valid.
-        static bool ImportBuildLibraryFromFile(const std::string& path, bool replaceAll,
-                                               int& addedOut, int& skippedOut,
-                                               std::string& errOut);
 
         // --- Palette ID mapping ---
         static uint32_t GetSkillIdFromPalette(const std::string& profession, uint16_t palette_id);
@@ -577,7 +526,6 @@ namespace AlterEgo {
         static std::string s_active_character;
 
         static std::vector<Character> s_characters;
-        static bool s_has_character_data;
         static time_t s_last_updated;
 
         // Pending character fetch state

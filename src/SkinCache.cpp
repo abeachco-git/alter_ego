@@ -48,43 +48,14 @@ namespace Skinventory {
         return std::nullopt;
     }
 
-    std::vector<uint32_t> SkinCache::GetSkinsByCategory(const std::string& type,
-                                                         const std::string& subtype,
-                                                         const std::string& weight_class) {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        CategoryKey key{type, SkinCategorySubtype(type, subtype), weight_class};
-        auto it = s_category_index.find(key);
-        if (it != s_category_index.end()) return it->second;
-        return {};
-    }
 
-    std::vector<std::string> SkinCache::GetArmorWeights() {
-        return {"Heavy", "Medium", "Light", "Clothing"};
-    }
 
-    std::vector<std::string> SkinCache::GetArmorSlots(const std::string& weight_class) {
-        (void)weight_class;
-        return {"Helm", "Shoulders", "Coat", "Gloves", "Leggings", "Boots"};
-    }
 
     std::vector<std::string> SkinCache::GetWeaponTypes() {
         return AlterEgo::CatalogEquipment::WeaponTypes();
     }
 
-    size_t SkinCache::GetTotalSkinCount() {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        return s_skins.size();
-    }
 
-    size_t SkinCache::GetCategorySkinCount(const std::string& type,
-                                           const std::string& subtype,
-                                           const std::string& weight_class) {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        CategoryKey key{type, SkinCategorySubtype(type, subtype), weight_class};
-        auto it = s_category_index.find(key);
-        if (it != s_category_index.end()) return it->second.size();
-        return 0;
-    }
 
     uint64_t SkinCache::GetGeneration() { return s_generation.load(); }
     std::vector<SkinInfo> SkinCache::GetCatalogSnapshot() {
@@ -92,13 +63,6 @@ namespace Skinventory {
         std::vector<SkinInfo> out;out.reserve(s_skins.size());
         for(const auto& kv:s_skins)out.push_back(kv.second);
         return out;
-    }
-    std::vector<uint32_t> SkinCache::GetAllSkinIds() {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        std::vector<uint32_t> ids;
-        ids.reserve(s_skins.size());
-        for (const auto& [id, skin] : s_skins) ids.push_back(id);
-        return ids;
     }
 
     void SkinCache::AdoptCommittedSkins(const json& rows) {

@@ -51,8 +51,6 @@ struct SelectedDemand {
 };
 enum class PurchaseSource { Stock, TradingPost, Vendor };
 enum class Decision { Unknown, Yes, No };
-inline const char* AffordabilityLabel(Decision d){return d==Decision::Yes?"Sufficient":d==Decision::No?"Insufficient":"Unknown";}
-inline const char* RequirementsLabel(Decision d){return d==Decision::Yes?"Met":d==Decision::No?"Unmet":"Unknown";}
 struct AcquisitionStock {uint32_t item=0;int64_t count=0;};
 template<class Count> AcquisitionStock FindAcquisitionStock(const std::vector<uint32_t>& items,Count count){
     for(auto id:items)if(id){const auto n=count(id);if(n>0)return {id,n};}

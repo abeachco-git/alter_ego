@@ -27,11 +27,9 @@ namespace Skinventory {
     AddonAPI_t* OwnedSkins::s_API = nullptr;
     std::string OwnedSkins::s_data_dir;
     std::unordered_set<uint32_t> OwnedSkins::s_owned_skins;
-    std::unordered_set<uint32_t> OwnedSkins::s_queried_skins;
     std::mutex OwnedSkins::s_mutex;
     std::atomic<bool> OwnedSkins::s_has_data{false};
     std::atomic<bool> OwnedSkins::s_querying{false};
-    std::atomic<bool> OwnedSkins::s_data_updated{false};
     std::string OwnedSkins::s_status_message = "Link an account in Nexus options";
     std::time_t OwnedSkins::s_last_success_time = 0;
     std::atomic<uint64_t> OwnedSkins::s_generation{0};
@@ -65,7 +63,7 @@ namespace Skinventory {
             std::lock_guard<std::mutex> lock(s_mutex);
             if(s_account_name==name)return;
             s_account_name=name;epoch=++accountEpoch;s_querying=false;s_has_data=false;
-            s_owned_skins.clear();s_queried_skins.clear();s_locally_marked.clear();
+            s_owned_skins.clear();s_locally_marked.clear();
             s_last_success_time=0;++s_generation;
             s_status_message="No ownership data - click Refresh";
         }
@@ -86,7 +84,6 @@ namespace Skinventory {
             }catch(...){}
         });
     }
-    bool OwnedSkins::ConsumeDataUpdatedFlag(){return s_data_updated.exchange(false);}
     AlterEgo::RefreshStatus::Scope OwnedSkins::InspectRefresh(int64_t now,bool automatic){
         namespace R=AlterEgo::RefreshStatus;
         namespace F=AlterEgo::RefreshEngine;
@@ -106,11 +103,6 @@ namespace Skinventory {
         if(scope.failed)scope.error=it->second.error;
         scope.eligibility=F::PaceDeferred(scope.eligibility,same?it->second.deferredUntil:0,now);
         return scope;
-    }
-    bool OwnedSkins::RefreshDue(){
-        const auto scope=InspectRefresh(std::time(nullptr),true);
-        return scope.access==AlterEgo::RefreshStatus::Access::Allowed&&
-            scope.phase==AlterEgo::RefreshStatus::Phase::Idle&&scope.eligibility.due;
     }
     void OwnedSkins::RequestOwnedSkinsViaApi(bool manual,AlterEgo::RefreshStatus::Receipt receipt){
         namespace R=AlterEgo::RefreshStatus;
@@ -188,7 +180,6 @@ namespace Skinventory {
             R::Finish(receipt,accepted&&published);
         },[epoch,receipt]{std::lock_guard<std::mutex> lock(s_mutex);if(accountEpoch==epoch){s_querying=false;}R::Finish(receipt,false);});
     }
-    void OwnedSkins::RequestOwnedSkins(const std::vector<uint32_t>&){RequestOwnedSkinsViaApi();}
     bool OwnedSkins::HasDataForAccount(const std::string& account){
         std::lock_guard<std::mutex> lock(s_mutex);return !account.empty()&&account==s_account_name&&s_has_data;
     }
@@ -229,40 +220,20 @@ namespace Skinventory {
         return s_has_data;
     }
 
-    bool OwnedSkins::IsAccountAvailable() {
-        std::string account;
-        {std::lock_guard<std::mutex> lock(s_mutex);account=s_account_name;}
-        const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
-        return !account.empty()&&credential.id==account&&credential.permissions.count("unlocks");
-    }
 
-    bool OwnedSkins::IsQuerying() {
-        return s_querying;
-    }
 
     std::string OwnedSkins::GetStatusMessage() {
         std::lock_guard<std::mutex> lock(s_mutex);
         return s_querying?"Retrieving skin ownership...":s_status_message;
     }
 
-    bool OwnedSkins::LastAttemptFailed(){
-        return InspectRefresh(std::time(nullptr),true).failed;
-    }
 
     std::time_t OwnedSkins::GetLastSuccessTime() {
         std::lock_guard<std::mutex> lock(s_mutex);
         return s_last_success_time;
     }
 
-    size_t OwnedSkins::GetOwnedCount() {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        return s_owned_skins.size();
-    }
 
-    size_t OwnedSkins::GetQueriedCount() {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        return s_queried_skins.size();
-    }
 
     std::unordered_set<uint32_t> OwnedSkins::GetOwnedSnapshot() {
         std::lock_guard<std::mutex> lock(s_mutex);return s_owned_skins;

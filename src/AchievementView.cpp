@@ -918,7 +918,6 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                     // Up/down arrow buttons (drawn triangles)
                     float btnSize = ImGui::GetFrameHeight();
                     ImVec4 dimCol(0.5f, 0.5f, 0.5f, 0.3f);
-                    ImVec4 normalCol(0.7f, 0.65f, 0.4f, 1.0f);
 
                     // Up button
                     bool canUp = idx > 0;

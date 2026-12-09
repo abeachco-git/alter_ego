@@ -1230,12 +1230,6 @@ const Component* ReusableForLoadout(const Document& doc, const std::string& kind
     return nullptr;
 }
 
-Json ReuseComparableBuild(const Json& raw) {
-    auto parts = Split(raw);
-    for (const auto& kind : {std::string("skills"), std::string("legends"), std::string("runes"), std::string("sigils"), std::string("infusions")})
-        parts[kind] = ReuseKey(kind, parts.at(kind));
-    return Json{{"metadata", Metadata(raw)}, {"components", parts}};
-}
 
 std::string ComponentNameKey(std::string name) {
     auto space = [](unsigned char c) { return std::isspace(c) != 0; };

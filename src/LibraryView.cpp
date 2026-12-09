@@ -119,17 +119,6 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 namespace AlterEgo::LibraryView {
 using FashionAction=AlterEgo::FashionView::FashionAction;
 BrowseState& Browse(){static BrowseState state;return state;}
-// Equipment slot display order (paper doll layout)
-static const char* EQUIPMENT_SLOTS_LEFT[] = {
-    "Helm", "Shoulders", "Coat", "Gloves", "Leggings", "Boots"
-};
-static const char* EQUIPMENT_SLOTS_RIGHT[] = {
-    "Backpack", "Accessory1", "Accessory2", "Amulet", "Ring1", "Ring2"
-};
-static const char* EQUIPMENT_SLOTS_WEAPONS[] = {
-    "WeaponA1", "WeaponA2", "WeaponB1", "WeaponB2",
-    "WeaponAquaticA", "WeaponAquaticB"
-};
 static bool g_NewBuildDialogOpen = false;
 static AddonWindowFocusRequest g_NewBuildDialogFocus;
 static std::string g_NewBuildError;

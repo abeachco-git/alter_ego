@@ -196,20 +196,6 @@ inline std::shared_ptr<ScopeClaim> ClaimScope(const ReferenceScope& scope,bool m
     ApiActivity::Session().ScopeAdmission(source,1,0,0,0);
     return claim;
 }
-template<class Stopping>
-inline bool WaitForScope(const ReferenceScope& scope,Stopping stopping,
-                         std::chrono::milliseconds timeout=std::chrono::seconds(30)){
-    auto& r=Metadata();const RegistryKey key{scope};
-    const auto until=MetadataRegistry::Clock::now()+timeout;
-    std::unique_lock<std::mutex> lock(r.mutex);
-    for(;;){
-        if(stopping())return false;
-        auto it=r.records.find(key);
-        if(it==r.records.end()||!it->second.pending)return true;
-        if(MetadataRegistry::Clock::now()>=until)return false;
-        r.changed.wait_until(lock,std::min(until,MetadataRegistry::Clock::now()+std::chrono::milliseconds(50)));
-    }
-}
 // Read-only inspection for refresh controls; no claim or diagnostic mutation.
 struct ScopedStatus {int64_t retrySeconds=0;ApiActivity::ScopeOutcome outcome=ApiActivity::ScopeOutcome::Unattempted;};
 inline ScopedStatus InspectScope(const ReferenceScope& scope){

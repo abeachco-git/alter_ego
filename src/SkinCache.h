@@ -68,25 +68,12 @@ namespace Skinventory {
 
         // Query cached skins (returns copy — safe across threads)
         static std::optional<SkinInfo> GetSkin(uint32_t id);
-        static std::vector<uint32_t> GetSkinsByCategory(const std::string& type,
-                                                         const std::string& subtype,
-                                                         const std::string& weight_class);
 
-        // Get all armor weight classes
-        static std::vector<std::string> GetArmorWeights();
-        // Get all armor subtypes (slots) for a weight class
-        static std::vector<std::string> GetArmorSlots(const std::string& weight_class);
         // Get all weapon subtypes
         static std::vector<std::string> GetWeaponTypes();
 
-        // Total skin counts
-        static size_t GetTotalSkinCount();
-        static std::vector<uint32_t> GetAllSkinIds();
         static uint64_t GetGeneration();
         static std::vector<SkinInfo> GetCatalogSnapshot();
-        static size_t GetCategorySkinCount(const std::string& type,
-                                           const std::string& subtype,
-                                           const std::string& weight_class);
 
         // Persistence
         static bool LoadFromDisk();

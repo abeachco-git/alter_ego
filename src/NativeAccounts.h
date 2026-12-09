@@ -44,7 +44,6 @@ std::string EffectiveBrowsingAccount(const std::string& selected);
 // Capture the credential generation at request admission, not after queueing.
 LinkedAccount FindLinked(const std::string& accountId);
 bool Ready();
-bool HasCharacterBinding(const std::string& account,const std::string& name);
 // Read-only identity projection; no SQL, transport, or native Fast Load changes.
 std::optional<CharacterIdentity::Address> ResolveCharacterAddress(const std::string& account,const std::string& name);
 std::optional<CharacterIdentity::Address> ResolveCharacterAddress(const CharacterIdentity::Ref& ref);

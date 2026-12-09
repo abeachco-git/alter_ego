@@ -119,7 +119,6 @@ namespace Skinventory {
         static std::unordered_map<uint32_t,std::string> s_imageErrors;
         static std::unordered_map<uint32_t,std::chrono::steady_clock::time_point> s_texturePending;
         static const int RETRY_COOLDOWN_SEC = AlterEgo::WikiFreshness::ArtworkRetry;
-        static const int64_t PERSISTENT_RETRY_DAYS = 7;
 
         static std::vector<QueuedRequest> s_requestQueue,s_remoteRequests;
         static AlterEgo::ArtworkIndex::WikiFiles s_indexedFiles;

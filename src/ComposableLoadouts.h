@@ -317,7 +317,6 @@ const Component* ReusableForLoadout(const Document& doc, const std::string& kind
                                           const Json& data, const std::string& profession,
                                           const Json* base=nullptr,const Json& legends=Json::array(),
                                           const SkillEliteContextLookup& context={});
-Json ReuseComparableBuild(const Json& raw);
 std::string ComponentNameKey(std::string name);
 bool ComponentNameAvailable(const Document& doc, const std::string& kind,
                                    const std::string& name, const std::string& exceptId = {});

@@ -137,10 +137,6 @@ public:
     }
     Phase Current() const noexcept {return phase_.load(std::memory_order_acquire);}
     bool Ready() const noexcept {return Current()==Phase::Ready;}
-    bool PreparationSettled() const noexcept {
-        const auto phase=Current();
-        return phase==Phase::Prepared||phase==Phase::Activating||phase==Phase::Ready||phase==Phase::Failed;
-    }
     // Preserve the post-preparation batch timing while independently fencing
     // owners. Full external integration readiness remains a stricter contract.
     bool PublicRefreshAvailable(Domain domain) const noexcept {

@@ -1059,21 +1059,11 @@ namespace AlterEgo {
         return out;
     }
 
-    std::vector<PetInfo> GW2API::GetPets() {
-        auto catalog=PublicCatalog::Get();std::vector<PetInfo> out;
-        for(const auto& p:catalog->pets)out.push_back({p.id,p.name,p.icon});
-        return out;
-    }
 
     void GW2API::FetchPetsAsync() {
         PublicCatalog::RefreshPets(GetDataDirectory(),false,PublicCatalog::Get()->pets.empty());
     }
 
-    uint32_t GW2API::GetLegendSwapSkill(uint8_t code) {
-        auto catalog=PublicCatalog::Get();
-        if(const auto* legend=PublicCatalog::FindLegend(catalog->legends,code))return legend->swap;
-        return 0;
-    }
 
     void GW2API::FetchLegendsAsync() {
         PublicCatalog::RefreshLegends(GetDataDirectory(),false,PublicCatalog::Get()->legends.empty());

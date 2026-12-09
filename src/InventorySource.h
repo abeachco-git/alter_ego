@@ -33,7 +33,6 @@ struct Progress {
 std::shared_ptr<const ReadModel> Read();
 Progress ReadProgress(uint64_t epoch);
 bool Busy();
-bool IsScopeFresh(const std::string& account,const std::string& scope,const std::string& character,int64_t success);
 // Stock eligibility intentionally excludes failed observations; it is not
 // the same as retained-data freshness or presence.
 bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,

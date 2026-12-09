@@ -61,7 +61,7 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 | Gear entity copy groups | EntityMenuCore.h / RenderGearEntityMenu / RenderSavedGearEntityMenu | ItemPresentation.cpp, shared component adapters |
 | Fashion clipboard actions and Wiki search | RenderFashionClipboardActions / ReferenceWikiSearchAction | FashionUI.cpp / AddonShared.h |
 | Optional native game preview | UI::NativePreviewMenuAction / UI::NativePreviewButton / CanPreviewInGame / PieUI_PreviewChatLink | UIControls.h / dllmain.cpp / FashionUI.cpp |
-| Gear catalog entry | UI::CatalogMatches, CatalogCard, CatalogOption; RenderWeaponTypeChoices | UIControls.h / LibraryEditorPresentation.cpp (full gear editor and standalone component dropdowns share filtering and descriptions) |
+| Gear catalog entry | UI::CatalogCard, CatalogOption; RenderWeaponTypeChoices | UIControls.h / LibraryEditorPresentation.cpp (full gear editor and standalone component dropdowns share filtering and descriptions) |
 | Native dropdown | UI::BeginCombo(id, preview, flags, width), UI::Combo | UIControls.h |
 | Gold dropdown | RenderThemedCombo or UI::BeginCombo with ComboRole::Gold | UIControls.h |
 | Dropdown option | UI::SelectableOption (standard selection/focus); custom drawing allowed | UIControls.h |
@@ -72,7 +72,7 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 | Section header (equipment/detail) | RenderSectionHeader | AddonShared.h |
 | Completion/group heading, checkmark, progress | CompletionTheme::SectionHeading, CenteredSectionToggle, DrawCompleteMark, RenderPartialProgress | CompletionTheme.h |
 | Custom group and compact inline disclosure | UI::DrawDisclosureChevron, UI::DisclosureToggle, UI::DisclosureHeading | UIControls.h |
-| Empty state and spinner | RenderEmptyCard / RenderSpinner | AddonShared.h |
+| Spinner | RenderSpinner | AddonShared.h |
 | Build and equipment template strip | RenderChipStrip | CharacterDetailView.cpp |
 | Character/profession text | RenderProfessionCharacterName / DrawProfessionCharacterName, GetProfessionColor | LibraryEditorPresentation.cpp |
 | Skill icons and bars | RenderSkillIcon / RenderEditableSkillIcon → RenderSkillIconCore; RenderSkillBarPreview / RenderSkillEditorSlot | LibraryEditorPresentation.cpp |

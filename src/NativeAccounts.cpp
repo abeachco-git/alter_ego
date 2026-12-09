@@ -1124,10 +1124,6 @@ LinkedAccount FindLinked(const std::string& id){
     return {};
 }
 bool Ready(){return registryReady.load();}
-bool HasCharacterBinding(const std::string& account,const std::string& name){
-    const auto v=Snapshot();const auto it=v->bindings.find(account);
-    return it!=v->bindings.end()&&it->second.count(name);
-}
 std::optional<CharacterIdentity::Address> ResolveCharacterAddress(const std::string& account,const std::string& name){
     const auto v=Snapshot();const auto it=v->bindings.find(account);
     if(it==v->bindings.end())return std::nullopt;
@@ -2033,7 +2029,6 @@ Progress ReadProgress(uint64_t epoch){
     p.busy=busy.load();return p;
 }
 bool Busy(){return busy.load();}
-bool IsScopeFresh(const std::string& account,const std::string& scope,const std::string& character,int64_t success){return ScopeFresh(account,scope,character,success);}
 bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,
     const std::string& character,std::optional<int64_t> observed){
     const auto it=v.scopes.find({account,scope,character});

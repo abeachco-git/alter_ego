@@ -29,14 +29,6 @@ inline std::string Identity(const Json& entry,
 inline void Add(Summary& s, const std::string& id, int count = 1) {
     if (!id.empty() && count > 0) s.counts[id] += count;
 }
-inline Json Part(const Document& doc, const Loadout& loadout,
-                 const std::string& kind) {
-    const auto refs=EffectiveRefs(doc,loadout);
-    auto it = refs.find(kind);
-    if (it == refs.end()) return Json::object();
-    const Component* item = Find(doc, kind, it->second);
-    return item ? item->data : Json::object();
-}
 inline Summary Runes(const Json& runes,const std::set<std::string>& knownEmpty={}) {
     Summary summary;
     if (runes.contains("gear") && runes.at("gear").is_object()) {

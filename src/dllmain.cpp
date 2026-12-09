@@ -607,11 +607,6 @@ static AlterEgo::AchievementRuntime::Coordinator g_Achievements;
 static AlterEgo::AchievementView::State g_AchView;
 static std::string GetAchievementCacheAccount();
 static bool g_AchBrowserRendered=false;
-// Monotonic ms helper for scheduling deferred/backoff queries on the render thread.
-static long long NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-}
 
 // Persistence & caching
 
@@ -1006,10 +1001,6 @@ static std::string GetAchievementCacheAccount() {
     return GetEffectiveAccountName();
 }
 
-bool WriteFileAtomic(const std::string& finalPath,const std::string& content) {
-    std::string error;
-    return AlterEgo::Storage::ReplaceFile(std::filesystem::u8path(finalPath),content,error);
-}
 static bool SavePreferenceFile(const std::string& group,const nlohmann::json& data,AlterEgo::Settings::RestoreState state) {
     try{return AlterEgo::Settings::SaveRestored(AlterEgo::GW2API::GetDataDirectory(),group,data,state);}
     catch(...){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Could not save preferences; previous database state retained.");return false;}
@@ -2688,7 +2679,6 @@ static std::string g_StorageMaintenanceMessage;
 
 static ImGuiStyle g_GW2Style;
 static std::vector<ImGuiStyle> g_StyleStack;
-static bool g_GW2StyleBuilt = false;
 
 static void PushGW2Theme() {
     g_StyleStack.push_back(ImGui::GetStyle());
@@ -6295,11 +6285,7 @@ void AddonRender() {
         }
 
         if (acctTabsDisabled) {
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.4f);
-            ImGui::TabItemButton("Achievements", ImGuiTabItemFlags_NoReorder);
-            ImGui::PopStyleVar();
-            if (ImGui::IsItemHovered())
-                AlterEgo::UI::Hint(acctTabTooltip);
+            AlterEgo::UI::UnavailableTabButton("Achievements",acctTabTooltip);
         } else {
             ImGuiTabBar* achTabBar = GImGui->CurrentTabBar;
             const ImGuiID beforeAchievements = achTabBar ? achTabBar->SelectedTabId : 0;

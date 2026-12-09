@@ -34,16 +34,8 @@ public:
     static Texture_t* GetOrRequestIcon(uint32_t id, const std::string& iconUrl,
                                        bool priority = false);
 
-    // Request icon to be loaded (async) - uses GW2 API icon URL.
-    // When priority=true, the request jumps to the front of the queue —
-    // useful for icons currently visible in the viewport.
-    static void RequestIcon(uint32_t id, const std::string& iconUrl, bool priority = false);
-
     // Process icon queue (call every frame, even when window is hidden)
     static void Tick();
-
-    // Check if icon is loaded
-    static bool IsIconLoaded(uint32_t id);
 
 private:
     static void ProcessRequestQueue(bool remote);

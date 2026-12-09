@@ -34,13 +34,6 @@ namespace Skinventory {
         // Request owned skins via native API API proxy (/v2/account/skins) — single request
         static void RequestOwnedSkinsViaApi(bool manual=true,AlterEgo::RefreshStatus::Receipt receipt={});
         static AlterEgo::RefreshStatus::Scope InspectRefresh(int64_t now,bool automatic);
-        // Read-only, account/credential-qualified ordinary freshness policy.
-        static bool RefreshDue();
-
-        // Request owned skin data from native API (batched, up to 200 at a time)
-        // Fallback if API proxy response is truncated.
-        static void RequestOwnedSkins(const std::vector<uint32_t>& skin_ids);
-
         // Check if a specific skin is owned (returns false if unknown/not yet queried)
         static bool IsOwned(uint32_t skin_id);
         static bool HasDataForAccount(const std::string& account);
@@ -52,23 +45,9 @@ namespace Skinventory {
         // Has native API responded with data?
         static bool HasData();
 
-        // Is native API available?
-        static bool IsAccountAvailable();
-
-        // Is a query in progress?
-        static bool IsQuerying();
-
-        // Was native API data updated since last check? (auto-clears on read)
-        static bool ConsumeDataUpdatedFlag();
-
         // Status message for UI
         static std::string GetStatusMessage();
-        static bool LastAttemptFailed();
         static std::time_t GetLastSuccessTime();
-
-        // Get counts
-        static size_t GetOwnedCount();
-        static size_t GetQueriedCount();
 
         // Generation counter — increments on every ownership change (for cache invalidation)
         static uint64_t GetGeneration();
@@ -78,11 +57,9 @@ namespace Skinventory {
         static AddonAPI_t* s_API;
         static std::string s_data_dir;
         static std::unordered_set<uint32_t> s_owned_skins;
-        static std::unordered_set<uint32_t> s_queried_skins; // All skins we've asked about
         static std::mutex s_mutex;
         static std::atomic<bool> s_has_data;
         static std::atomic<bool> s_querying;
-        static std::atomic<bool> s_data_updated;
         static std::string s_status_message;
         static std::time_t s_last_success_time;
         static std::atomic<uint64_t> s_generation;

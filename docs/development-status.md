@@ -2,9 +2,9 @@
 
 Current checkpoint summary, not a development log. Read this file at assignment start; consult only task-relevant historical evidence. Replace superseded checkpoints rather than append a running narrative. Detailed reports and exact hashes are retained in [the immutable 2026-12-07 evidence ledger](https://github.com/abeachco-git/alter_ego/blob/b3cdb858d227bc9f39056bc55442652eb176235b/docs/development-status.md) and [earlier evidence](https://github.com/abeachco-git/alter_ego/blob/b29a710d41e261c2881688005fcdce04eebb90c2/docs/development-status.md). Use [roadmap](roadmap.md) for approved outstanding engineering, [live acceptance](live-acceptance.md) for host scenarios and [release checklist](release-checklist.md) for distribution gates.
 
-## Active C2.1 workflow checkpoint
+## Active C3.1 workflow checkpoint
 
-C2 baseline `3858b9713e3205259584f13d95d8ccdc210d69d9`, [Windows #1489](https://github.com/abeachco-git/alter_ego/actions/runs/48290738299), passed 49/49 native and all applicable Windows, sanitizer, SQLite and companion workflow checks. Independent lead accepts the general C2 architecture and C1-F6 source. C2.1 corrects reference launch intention identity and exact capture source qualification; see [C2 implementation ledger](package-c2-ui-workflow.md). C2.1 exact-commit qualification pending; retain Package C on the roadmap. No C3 or in-game acceptance.
+C2 baseline `3858b9713e3205259584f13d95d8ccdc210d69d9`, [Windows #1489](https://github.com/abeachco-git/alter_ego/actions/runs/48290738299), passed 49/49 native and all applicable Windows, sanitizer, SQLite and companion workflow checks. Independent lead accepts the general C2 architecture and C1-F6 source. C2.1 corrects reference launch intention identity and exact capture source qualification; see [C2 implementation ledger](package-c2-ui-workflow.md). C2.1 #1490 passed all four workflows; C3 final checkpoint `609c199fd12e71278da74e290c132431877d324d`, [Windows #1492](https://github.com/abeachco-git/alter_ego/actions/runs/48299927315), passed all four workflows. Lead substantially accepts C3 functional implementation. C3.1 corrects Achievements availability and expands dead-code investigation; see [audit](package-c3-1-dead-code-audit.md). C3.1 qualification and independent acceptance pending; no in-game acceptance. Retain Package C on roadmap.
 
 ## Current verified baselines
 

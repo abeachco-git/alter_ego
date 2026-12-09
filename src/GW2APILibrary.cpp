@@ -9,7 +9,6 @@
 #include "NativeLibraryEditing.h"
 #include "InfusionTotalsCore.h"
 #include "SkillEditCore.h"
-#include "LibraryBackup.h"
 #include <algorithm>
 #include <chrono>
 #include <ctime>
@@ -109,12 +108,6 @@ namespace AlterEgo {
         if(ok&&savedId)*savedId=newId;
         return ok;
     }
-    bool GW2API::UpdateSavedBuild(const std::string& id,const std::string& name,const std::string& notes) {
-        return CommitComposableEdit([&](Composable::Document& doc,std::string&){
-            auto* l=Composable::FindLoadout(doc,id);if(!l)return false;
-            l->metadata["name"]=name;l->metadata["notes"]=notes;return true;
-        });
-    }
 
     std::optional<int> GW2API::ResolveBuildTraitChoice(uint32_t specId,int tier,int traitId,bool allowImportedChoice){
         const auto si=traitId>0?GetSpecInfo(specId):nullptr;
@@ -164,12 +157,6 @@ namespace AlterEgo {
         return b;
     }
 
-    bool GW2API::ReplaceSavedBuildDefinition(const std::string& id,const SavedBuild& def) {
-        SavedBuild draft=def;draft.id=id;return SaveEditedLoadout(draft);
-    }
-    bool GW2API::SetSavedBuildGameMode(const std::string& id,GameMode mode) {
-        return SetSavedBuildGameModes(id,{mode});
-    }
     bool GW2API::SetSavedBuildGameModes(const std::string& id,const std::vector<GameMode>& modes) {
         if(modes.empty())return false;
         return CommitComposableEdit([&](Composable::Document& doc,std::string&){
@@ -177,14 +164,6 @@ namespace AlterEgo {
             json values=json::array();
             for(auto mode:modes)if(std::find(values.begin(),values.end(),json(GameModeToStr(mode)))==values.end())values.push_back(GameModeToStr(mode));
             l->metadata["game_modes"]=values;l->metadata["game_mode"]=values.front();return true;
-        });
-    }
-    bool GW2API::ReorderSavedBuild(int fromIdx,int toIdx) {
-        return CommitComposableEdit([&](Composable::Document& doc,std::string&){
-            int n=static_cast<int>(doc.loadouts.size());
-            if(fromIdx<0||fromIdx>=n||toIdx<0||toIdx>n)return false;
-            auto item=std::move(doc.loadouts[fromIdx]);doc.loadouts.erase(doc.loadouts.begin()+fromIdx);
-            doc.loadouts.insert(doc.loadouts.begin()+(fromIdx<toIdx?toIdx-1:toIdx),std::move(item));return true;
         });
     }
     struct OrderedLoadout {std::string id,profession;};
@@ -203,8 +182,7 @@ namespace AlterEgo {
         return CommitComposableEdit([&](Composable::Document& doc,std::string&){return ReorderGraph(doc,[&](auto& order){return BuildGroupOrder::MoveWithinGroup(order,from,to,after);});});
     }
 
-    // Serialize a single SavedBuild to JSON. Used by SaveBuildLibrary and
-    // ExportBuildLibraryToFile so the on-disk format stays in lockstep.
+    // Serialize a single SavedBuild to the canonical composable edit representation.
     static json SerializeSavedBuild(const SavedBuild& b) {
         json bj;
         bj["id"] = b.id;
@@ -1027,18 +1005,6 @@ namespace AlterEgo {
         },true);
     }
 
-    bool GW2API::CopyLoadoutComponent(const std::string& loadoutId,
-                                      const std::string& kind,
-                                      const std::string& newComponentName) {
-        return CommitComposableEdit([&](Composable::Document& doc, std::string& error) {
-            static std::atomic<uint64_t> counter{0};
-            const std::string prefix = kind + ":" + loadoutId + ":copy:";
-            const std::string id = prefix + std::to_string(std::time(nullptr)) +
-                ":" + std::to_string(counter.fetch_add(1));
-            return Composable::CopyForLoadout(doc, loadoutId, kind, id,
-                                               newComponentName, error);
-        });
-    }
 
     bool GW2API::CopyEditedLoadoutComponent(const std::string& loadoutId,
                                             const std::string& kind,
@@ -1081,13 +1047,6 @@ namespace AlterEgo {
         },true);
     }
 
-    bool GW2API::EditSharedLoadoutComponent(const std::string& kind,
-                                             const std::string& componentId,
-                                             const nlohmann::json& data) {
-        return CommitComposableEdit([&](Composable::Document& doc, std::string& error) {
-            return Composable::UpdateShared(doc, kind, componentId, data, error);
-        },true);
-    }
 
     bool GW2API::EditAndRenameLoadoutComponent(const std::string& kind,
                                                const std::string& componentId,
@@ -1258,32 +1217,6 @@ namespace AlterEgo {
         });
     }
 
-    std::string GW2API::SuggestCapturedComponentName(const SavedBuild& capture,
-                                                      const std::string& kind) {
-        const auto fields = Composable::Split(SerializeSavedBuild(capture),GW2API::QualifiedEliteId);
-        auto selected = fields.find(kind);
-        if (selected == fields.end()) return "Component";
-        const auto proposed = SuggestLibraryComponentName(kind, selected->second);
-        nlohmann::json snapshot;
-        Composable::Document doc;
-        std::string error;
-        if (!GetComposableLoadouts(snapshot) || !Composable::FromJson(snapshot, doc, error))
-            return proposed;
-        const auto context=SerializeSavedBuild(capture);
-        for(const auto& match:NativeLibrary::EditIndex(doc).Matches(kind,selected->second,capture.profession,true)){
-            if(kind=="skills"){
-                const auto* candidate=Composable::Find(doc,kind,match.id);
-                if(!candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,context,
-                    context.value("legend_codes",json::array()),GW2API::QualifiedEliteId))continue;
-            }
-            if(kind=="legends"){
-                const auto* candidate=Composable::Find(doc,kind,match.id);
-                if(!candidate||!Composable::CurrentStancesReuseAllowed(doc,*candidate,context))continue;
-            }
-            return match.name;
-        }
-        return Composable::UniqueComponentName(doc, kind, proposed);
-    }
 
     bool GW2API::SaveCapturedLoadoutComponent(const SavedBuild& capture,
                                                const std::string& kind,
@@ -1476,17 +1409,5 @@ namespace AlterEgo {
         });
     }
 
-    bool GW2API::ExportBuildLibraryToFile(const std::string& path) {
-        std::string error;return Backup::Export(GetDataDirectory(),Backup::Builds,path,false,error);
-    }
-    bool GW2API::ImportBuildLibraryFromFile(const std::string& path,bool replaceAll,
-                                            int& addedOut,int& skippedOut,std::string& errOut) {
-        addedOut=skippedOut=0;
-        Backup::Package p;Backup::Plan plan;std::string recovery;
-        if(!Backup::ReadPackage(path,p,errOut)||!Backup::Prepare(GetDataDirectory(),p,Backup::Builds,replaceAll,plan,errOut)||
-           !Backup::Apply(GetDataDirectory(),plan,recovery,errOut))return false;
-        addedOut=static_cast<int>(plan.buildAdded);skippedOut=static_cast<int>(plan.buildSkipped);
-        return LoadBuildLibrary();
-    }
 
 } // namespace AlterEgo

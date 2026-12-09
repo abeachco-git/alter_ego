@@ -172,11 +172,9 @@ uint32_t GetProfessionBigIconId(const std::string& prof) {
     const uint32_t small = GetProfessionIconId(prof);
     return small ? small + 200000u : 0u;
 }
-// Icon size for item icons
-static const float SMALL_ICON_SIZE = 24.0f;
+// Trait icon sizes and specialization badge width.
 static const float TRAIT_ICON_SIZE = 32.0f;
 static const float MINOR_TRAIT_SIZE = 26.0f;
-static const float SPEC_PORTRAIT_SIZE = 100.0f;
 static const float SPEC_NAME_BADGE_WIDTH = 190.0f;
 
 // Keep every specialization name readable inside the left trait-art gutter.

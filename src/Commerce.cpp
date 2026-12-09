@@ -36,7 +36,6 @@ namespace Skinventory {
     // projections derive only from complete exact-item coverage.
     std::unordered_map<uint32_t,PriceInfo> itemPrices;
     AlterEgo::Market::Store market;
-    std::string priceStatus;
     PriceRefreshProgress priceProgress;
     std::unordered_map<uint32_t,PriceInfo> FetchItemBatch(const std::vector<uint32_t>& ids,HttpResponse& response){
         if(ids.empty())return {};
@@ -63,19 +62,6 @@ namespace Skinventory {
     std::atomic<bool> Commerce::s_item_map_ready{false};
     std::atomic<bool> Commerce::s_item_map_building{false};
 
-    std::string FormatCoins(int copper) {
-        if (copper <= 0) return "0c";
-
-        int gold = copper / 10000;
-        int silver = (copper % 10000) / 100;
-        int cop = copper % 100;
-
-        std::string result;
-        if (gold > 0) result += std::to_string(gold) + "g ";
-        if (silver > 0 || gold > 0) result += std::to_string(silver) + "s ";
-        result += std::to_string(cop) + "c";
-        return result;
-    }
 
     void Commerce::SetDataDirectory(const std::string& dir) {
         s_data_dir = dir;
@@ -109,15 +95,11 @@ namespace Skinventory {
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             priceProgress.Begin(static_cast<unsigned>(claim->ids.size()),s_fetching++==0);
-            priceStatus="Fetching prices "+std::to_string(priceProgress.done)+"/"+std::to_string(priceProgress.total);
         }
         auto finish=[](bool failed){
             std::lock_guard<std::mutex> lock(s_mutex);
             const bool last=--s_fetching==0;
             priceProgress.Finish(failed,last);
-            if(last){
-                priceStatus=priceProgress.retainedFailure?"Some prices could not be retrieved; previous prices retained.":"";
-            }
         };
         // The callback also runs on launch rejection; only a started,
         // non-cancelled job can report an unexpected worker failure.
@@ -141,7 +123,6 @@ namespace Skinventory {
                     std::lock_guard<std::mutex> lock(s_mutex);
                     outcome=ApplyPriceBatch(batch,needed,response,rows,saved,itemPrices,priceProgress);
                     if(!outcome.published.empty())++s_price_generation;
-                    priceStatus="Fetching prices "+std::to_string(priceProgress.done)+"/"+std::to_string(priceProgress.total);
                 }
                 outcome.Release(*claim,response);
                 if(!outcome.neutral.empty())break;
@@ -190,10 +171,6 @@ namespace Skinventory {
     }
     std::string Commerce::GetFetchStatus() {return GetItemMapStatus().detail;}
 
-    std::string Commerce::GetPriceFetchStatus(){
-        std::lock_guard<std::mutex> lock(s_mutex);
-        return priceStatus;
-    }
 
     std::pair<unsigned,unsigned> Commerce::PriceProgressCounts(){
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -218,10 +195,6 @@ namespace Skinventory {
         return s_item_map_ready;
     }
 
-    uint32_t Commerce::GetItemIdForSkin(uint32_t skin_id) {
-        const auto price = GetPrice(skin_id);
-        return price && price->tradeable ? price->item_id : 0;
-    }
     std::unordered_map<uint32_t,std::vector<uint32_t>> Commerce::UniqueSkinCandidates(){
         std::lock_guard<std::mutex> lock(s_mutex);
         std::unordered_map<uint32_t,unsigned> uses;
@@ -303,24 +276,12 @@ namespace Skinventory {
         const bool ok=market.Close();
         std::lock_guard<std::mutex> lock(s_mutex);
         itemPrices.clear();s_skin_to_item.clear();s_item_names.clear();s_vendor_prices.clear();
-        priceProgress={};priceStatus.clear();
+        priceProgress={};
         s_item_map_ready=false;++s_price_generation;++s_mapping_generation;
         return ok;
     }
 
     // Versioned derived cache: legacy one-item/rarity maps must be rebuilt.
-    bool Commerce::SaveItemMap() {
-        std::lock_guard<std::mutex> publication(s_publication_mutex);
-        if(s_data_dir.empty()) return false;
-        json skins=json::object(), names=json::object(), vendors=json::object();
-        {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            for(const auto& kv:s_skin_to_item) skins[std::to_string(kv.first)]=kv.second;
-            for(const auto& kv:s_item_names) names[std::to_string(kv.first)]=kv.second;
-            for(const auto& kv:s_vendor_prices) vendors[std::to_string(kv.first)]=kv.second;
-        }
-        return AlterEgo::Cache::WriteCommerceMapping(s_data_dir,json{{"version",2},{"skins",skins},{"names",names},{"vendors",vendors}});
-    }
 
     bool Commerce::LoadItemMap() {
         std::lock_guard<std::mutex> publication(s_publication_mutex);
