@@ -1,5 +1,13 @@
 #include "ScratchDirectory.h"
 #include "../src/LibraryBackup.h"
+#include "../src/BackupZip.h"
+#include "../src/CharacterActivityStore.h"
+#include "../src/CharacterIdentityStore.h"
+#include "../src/ExternalResourceSafety.h"
+#include "../src/NativeLibraryStore.h"
+#include "../src/PetOwnership.h"
+#include "../src/SettingsStore.h"
+#include "../src/StoragePaths.h"
 #include <cassert>
 #include <filesystem>
 #include <fstream>

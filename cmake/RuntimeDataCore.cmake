@@ -14,6 +14,7 @@ add_library(ae_runtime_data_core STATIC
     "${AE_DATA_ROOT}/src/ComposableLoadouts.cpp"
     "${AE_DATA_ROOT}/src/SkillEditCore.cpp"
     "${AE_DATA_ROOT}/src/NativeLibrary.cpp"
+    "${AE_DATA_ROOT}/src/LibraryBackup.cpp"
     "${AE_DATA_ROOT}/src/NativeLibraryEditing.cpp"
     "${AE_DATA_ROOT}/src/NativeInventoryStore.cpp"
     "${AE_DATA_ROOT}/src/NativeLibraryStore.cpp"

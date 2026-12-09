@@ -115,3 +115,9 @@ Qualification: source candidate only; exact-commit CI and binary inspection pend
 - VaultView.cpp owns complete per-period objective presentation and assistance. Existing preference values and layout are borrowed synchronously; the existing section heading action remains responsible for preference mutation/persistence. All objective IDs, row geometry, progress/claim logic and assistance actions preserved.
 - CompletionPresentation.cpp owns the existing single shared bounded text cache, UTC day header and anchored results child. The same reset entry point and call sites remain, no duplicate cache. Clears.cpp retains account, reset, refresh, persistence and scheduling authority, including the shared completion lock. No runtime policy changes.
 - Clears.cpp: 3547 → 3270 lines; VaultView.cpp 263, CompletionPresentation.cpp 41. Both are compiled runtime sources. Remaining independent Vault/Clears runtime decomposition and Clears visual sections remain open.
+
+## Sixth source checkpoint — backup implementation boundary
+
+- Move all 22 existing non-template backup implementation bodies to LibraryBackup.cpp in the canonical runtime-only Data Core. The backup interface retains the same value types, function signatures and group masks; ZIP parsing, platform paths, migration, preference and store dependencies are private to its implementation. Native regression consumers include the actual dependencies they use. No algorithm, validation, rollback or durable ownership change; no seed target changes.
+- LibraryBackup.h: 605 → 59 lines, LibraryBackup.cpp: 586 lines. Both native regression and Windows runtime use the existing runtime Data Core target. Qualification pending.
+- Exact-commit workflows for #1499, #1500 and #1501 all passed. #1502 and #1503 Windows builds in progress with companion seed/dependency verification successful. All remaining E1–E5 checklist items stay open until explicitly resolved and qualified.
