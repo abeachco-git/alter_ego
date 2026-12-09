@@ -286,3 +286,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 37 — shared companion and stance presentation (E2.5)
 
 - `LibraryCompanionPresentation.cpp` owns pet and legend metadata projection, catalog selection, companion tooltip/actions, shared pair editor, existing Revenant context projection and explicit utility-order actions. The existing single search state moves with its picker. Skill-strip rendering (including saved/inactive stance evidence with three- and five-slot strips) stays with the canonical skill owner; companion presentation calls the existing compiled five-slot strip and internal icon interfaces. All moved bodies retained unchanged; no additional catalog, cache, draft, input policy or persistence. Runtime target compiles the separate module. Qualification pending.
+
+## Checkpoint 38 — compiled portable dashboard layout engine (E5.1)
+
+- Move the existing concrete layout collision, placement, cache projection and transaction operations into `DashboardGridCore.cpp`. Small geometry predicates, normalization and read-only accessors remain inline; no representation, algorithm, layout, transaction, preference or public interface change. Runtime and native presentation regression targets compile the same implementation. GridStack attribution retained in the interface. Qualification pending.
