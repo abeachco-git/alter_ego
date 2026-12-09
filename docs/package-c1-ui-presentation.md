@@ -59,6 +59,8 @@ Audited base `969501b78074e7a21ebe9181487490c29211660f`: [Windows #1485](https:/
 | 4. Inventory classification | CatalogEquipment display labels for known raw type enums, reused for Inventory identity, category filter options and active chips, and Skins identity subtype. Raw keys remain unchanged; skin_search tests aliases, unknowns and exact filter keys. |
 | 5. Shopping prices | Reserve full ordinary coin width; bounded single-line preview for oversize mixed costs; full visible price-cell hover target, exact representative full cost first and capped alternative details after it. Preserve all existing ranking and totals. Native selector fixture checks row geometry, clipping branch and hover with a spanning selectable. |
 
+Additional owner-approved C1-F6: extend selected-item character location disclosures with actual physical bag-stack counts and reported quantity, adaptive nested bag groups, exact slot labels/context actions, and uniform binding evidence at the highest qualified expanded group. Keep per-row warnings and binding exceptions/unknowns. Small groups default open (up to three rows); larger character and bag groups default collapsed, per selected item. Nonphysical observations remain separate and do not count as stacks. Native Inventory regression covers 13 physical stacks (3,250), partial stacks, binding differences, and nonphysical observations. Exact-commit CI pending.
+
 The focused source candidate requires its own exact-commit CI; do not confuse successful #1485 with C1.1 qualification. Do not remove Package C from the roadmap, begin C2/C3 or assert in-game acceptance.
 
 ## Statistics performance evidence

@@ -1500,6 +1500,46 @@ INSERT INTO character_identity_pending VALUES('A',1);
     auto bag=ParseArray(Json::parse(R"([null,{"id":10,"count":2}])"),"account-a","Bags","A","2/");
     assert(bag.size()==2&&bag[0].id==0);bag.erase(bag.begin());
     assert(LocationLabel(bag[0])=="Bags / A / Bag 3 / Slot 2");
+    {
+        // C1-F6: count the actual storage rows, not quantity / max-stack.
+        std::vector<Slot> fixture(13,bag[0]);
+        std::vector<const Slot*> pointers;
+        std::vector<std::pair<uint32_t,size_t>> keys;
+        for(size_t i=0;i<fixture.size();++i){
+            auto& s=fixture[i];s.position=i==0?"1/17":"2/"+std::to_string(i-1);
+            s.count=250;s.binding=Binding::Account;
+            const auto p=CharacterStorageStack(s);assert(p);
+            pointers.push_back(&s);keys.emplace_back(p->first,0u);
+        }
+        auto summary=SummarizeLocations(pointers);
+        assert(summary.stacks==13&&summary.quantity==3250&&summary.otherLocations==0);
+        assert(summary.commonBinding&&summary.commonBinding->binding==Binding::Account);
+        const auto groups=Acquisition::GroupPresentationSources(keys,1);
+        assert(groups.size()==2&&groups[0].key.first==2&&groups[0].indices.size()==1);
+        assert(groups[1].key.first==3&&groups[1].indices.size()==12);
+        std::vector<const Slot*> bagPointers;
+        for(auto i:groups[1].indices)bagPointers.push_back(pointers[i]);
+        const auto bagSummary=SummarizeLocations(bagPointers);
+        assert(bagSummary.stacks==12&&bagSummary.quantity==3000&&bagSummary.commonBinding);
+        // The default acquisition grouping still leaves small lists flat.
+        const std::vector<int> smallKeys{1,1,2};
+        assert(Acquisition::GroupPresentationSources(smallKeys).size()==3);
+        assert(Acquisition::GroupPresentationSources(smallKeys,1).size()==2);
+        fixture.back().count=17;fixture.back().binding=Binding::Unknown;
+        summary=SummarizeLocations(pointers);
+        assert(summary.stacks==13&&summary.quantity==3017&&!summary.commonBinding);
+        fixture.back().binding=Binding::Account;fixture.back().boundTo="different";
+        assert(!SummarizeLocations(pointers).commonBinding);
+        fixture.back().boundTo.clear();
+        auto installed=InstalledSlot(fixture[0],fixture[0].id,6,"0/1/17");
+        auto equipped=EquippedBagSlot("account-a","A",BagContainer{1,fixture[0].id,20});
+        auto malformed=fixture[0];malformed.position="2/";
+        assert(!CharacterStorageStack(installed)&&!CharacterStorageStack(equipped)&&!CharacterStorageStack(malformed));
+        pointers.push_back(&installed);pointers.push_back(&equipped);pointers.push_back(&malformed);
+        summary=SummarizeLocations(pointers);
+        assert(summary.stacks==13&&summary.otherLocations==3&&summary.includesInstalled&&!summary.commonBinding);
+        assert(summary.quantity==3274);
+    }
     const auto bagSummary=Json::parse(R"({"name":"A","bags":[null,null,{"id":12345,"size":2,"inventory":[null,{"id":10,"count":2}]}],"equipment":[]})");
     const auto combinedBags=ParseBags(bagSummary,"account-a","A");
     assert(combinedBags.slots.size()==2&&combinedBags.slots[0].id==0&&combinedBags.slots[1].position==bag[0].position&&combinedBags.slots[1].id==bag[0].id&&combinedBags.slots[1].count==bag[0].count);

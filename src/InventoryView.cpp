@@ -818,17 +818,25 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(allowed(v->inventory.rows[idx].slot.account))rows.push_back(idx);
         return rows;
     }();
-    const auto renderLocation=[&](size_t idx,bool groupedCharacter){
+    const auto renderBinding=[](const LocationBindingEvidence& binding){
+        ImGui::TextDisabled("%s",binding.binding==Binding::Unknown?"Binding unknown":BindingName(binding.binding));
+        if(!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
+    };
+    const auto renderLocation=[&](size_t idx,bool groupedCharacter,bool hideBinding=false,bool groupedBag=false){
         const auto& row=v->inventory.rows[idx];const auto& slot=row.slot;
         ImGui::PushID(static_cast<int>(idx));
-        auto label=LocationLabel(slot);
+        const auto exactLabel=LocationLabel(slot);
+        auto label=exactLabel;
+        if(label=="Materials")label=StorageGroupLabel(slot.scope);
         if(groupedCharacter&&!slot.character.empty()){
             const auto marker=" / "+slot.character;
             const auto offset=slot.scope.size();
             if(label.compare(offset,marker.size(),marker)==0)label.erase(offset,marker.size());
         }
+        if(groupedCharacter)if(const auto p=CharacterStorageStack(slot))
+            label=(groupedBag?std::string{}:"Bag "+std::to_string(p->first)+" / ")+"Slot "+std::to_string(p->second);
         if(!groupedCharacter&&multi)for(const auto& a:v->accounts)if(a.id==slot.account){label=Display(a)+" / "+label;break;}
-        const auto amount="x"+UI::GroupDigits(std::to_string(slot.count));
+        const auto amount=UI::GroupDigits(std::to_string(slot.count));
         const auto pos=ImGui::GetCursorScreenPos();
         const auto width=std::max(1.f,ImGui::GetContentRegionAvail().x);
         const float amountWidth=ImGui::CalcTextSize(amount.c_str()).x;
@@ -850,8 +858,17 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 UI::DrawBoundedRowLabel(draw,ImVec2(pos.x+icon+ImGui::GetStyle().ItemInnerSpacing.x,a.y),right,
                     ImGui::GetColorU32(ImGuiCol_Text),label,amount);
             }
-            if(ImGui::IsItemHovered())UI::DetailTooltip(label.c_str(),amount.c_str());
-        }else ImGui::Selectable((label+" "+amount+"###location").c_str(),false);
+        }else{
+            ImGui::Selectable("###location",false,0,ImVec2(width,ImGui::GetTextLineHeight()));
+            const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+            UI::DrawBoundedRowLabel(ImGui::GetWindowDrawList(),ImVec2(pos.x,a.y),ImVec2(pos.x+width,b.y),
+                ImGui::GetColorU32(ImGuiCol_Text),label,amount);
+        }
+        if(ImGui::IsItemHovered()){
+            auto detail=exactLabel;
+            if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){detail=Display(a)+" / "+detail;break;}
+            UI::DetailTooltip(detail.c_str(),amount.c_str());
+        }
         if(ImGui::BeginPopupContextItem("##location_actions")){
             if(!slot.character.empty()){
                 const auto heading=UI::MenuObjectHeading("Character",slot.character);
@@ -866,10 +883,13 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             ImGui::EndPopup();
         }
         const auto warning=InventorySource::RetainedWarning(*v,slot.account,slot.scope,slot.character,row.captured);
-        const std::string binding=InstalledObservation(slot)?"Installed / ownership unverified":BindingName(slot.binding);
-        if(binding!="Unknown"&&binding!="")ImGui::TextDisabled("%s%s%s",binding.c_str(),*warning?" | ":"",warning);
-        else if(*warning)ImGui::TextDisabled("%s",warning);
-        if(!slot.boundTo.empty())ImGui::TextWrapped("Bound to %s",slot.boundTo.c_str());
+        if(!hideBinding){
+            const std::string binding=InstalledObservation(slot)?"Installed / ownership unverified":
+                slot.binding==Binding::Unknown&&groupedCharacter?"Binding unknown":BindingName(slot.binding);
+            if(binding!="Unknown"&&binding!="")ImGui::TextDisabled("%s%s%s",binding.c_str(),*warning?" | ":"",warning);
+            else if(*warning)ImGui::TextDisabled("%s",warning);
+            if(!slot.boundTo.empty())ImGui::TextWrapped("Bound to %s",slot.boundTo.c_str());
+        }else if(*warning)ImGui::TextDisabled("%s",warning);
         if(slot.charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(slot.charges));
         if(slot.stat>0&&slot.stat<=UINT32_MAX){
             const auto id=static_cast<uint32_t>(slot.stat);statDemand.push_back(id);
@@ -896,8 +916,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         for(size_t i=0;i<slot.infusions.size();++i)socket("Infusion",slot.infusions[i],static_cast<int>(i));
         ImGui::Separator();ImGui::PopID();
     };
-    // Group only repeated character locations in a larger result. Account
-    // identity remains part of the key; non-character rows remain individual.
+    // Reuse C1's ordered grouping, with account identity in each character
+    // key and exact individual rows for non-character/unknown locations.
     using StorageKey=std::tuple<std::string,std::string,size_t>;
     std::vector<StorageKey> keys;
     keys.reserve(locationRows.size());
@@ -905,26 +925,104 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const auto& slot=v->inventory.rows[idx].slot;
         keys.emplace_back(slot.account,slot.character,slot.character.empty()?idx:0u);
     }
-    for(const auto& group:Acquisition::GroupPresentationSources(keys)){
-        if(group.indices.size()==1){renderLocation(locationRows[group.indices.front()],false);continue;}
-        const auto& slot=v->inventory.rows[locationRows[group.indices.front()]].slot;
-        ImGui::PushID(slot.account.c_str());ImGui::PushID(slot.character.c_str());
-        auto title=slot.character+" ("+std::to_string(group.indices.size())+" locations)";
-        if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
-        const auto profession=professionFor(slot);
-        const bool open=ImGui::TreeNodeEx("###character_locations",ImGuiTreeNodeFlags_SpanAvailWidth);
+    const auto summarize=[&](const std::vector<size_t>& rows){
+        std::vector<const Slot*> slots;
+        slots.reserve(rows.size());
+        for(auto idx:rows)slots.push_back(&v->inventory.rows[idx].slot);
+        return SummarizeLocations(slots);
+    };
+    const auto stackLabel=[](size_t n){return UI::GroupDigits(std::to_string(n))+(n==1?" stack":" stacks");};
+    const auto heading=[&](const char* id,const std::string& title,const std::string& amount,
+                           const std::string& profession,bool small,bool bag,
+                           const LocationPresentationSummary& summary){
+        const bool open=ImGui::TreeNodeEx(id,ImGuiTreeNodeFlags_SpanAvailWidth|
+            (small?ImGuiTreeNodeFlags_DefaultOpen:0));
         if(ImGui::IsItemVisible()){
             const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
             const auto start=ImVec2(a.x+ImGui::GetTreeNodeToLabelSpacing(),a.y);
+            const float tail=ImGui::CalcTextSize(amount.c_str()).x;
+            const float tailX=std::max(start.x,b.x-tail);
             auto* draw=ImGui::GetWindowDrawList();
-            if(!profession.empty())DrawInventoryCharacterLabel(draw,start,b,profession,title);
-            else UI::DrawBoundedRowLabel(draw,start,b,ImGui::GetColorU32(ImGuiCol_Text),title);
-            if(ImGui::IsItemHovered())UI::DetailTooltip(title.c_str(),"Right-click for character actions.");
+            if(!profession.empty()){
+                DrawInventoryCharacterLabel(draw,start,ImVec2(std::max(start.x,tailX-ImGui::GetStyle().ItemInnerSpacing.x),b.y),profession,title);
+                UI::DrawBoundedRowLabel(draw,ImVec2(tailX,a.y),b,ImGui::GetColorU32(ImGuiCol_Text),"",amount);
+            }else{
+                auto left=start;
+                const float icon=ImGui::GetFontSize();
+                if(bag&&tailX-left.x>2*icon){
+                    UI::DrawMenuIcon(draw,ImVec2(left.x,a.y+(b.y-a.y-icon)*.5f),UI::MenuIcon::Open,
+                        ImGui::GetColorU32(ImGuiCol_TextDisabled),icon);
+                    left.x+=icon+ImGui::GetStyle().ItemInnerSpacing.x;
+                }
+                UI::DrawBoundedRowLabel(draw,left,b,ImGui::GetColorU32(ImGuiCol_Text),title,amount);
+            }
+            if(ImGui::IsItemHovered()){
+                auto detail=amount;
+                if(summary.commonBinding){
+                    detail+="\n";detail+=summary.commonBinding->binding==Binding::Unknown?"Binding unknown":BindingName(summary.commonBinding->binding);
+                    if(!summary.commonBinding->boundTo.empty())detail+="\nBound to "+summary.commonBinding->boundTo;
+                }else detail+="\nExpand to inspect individual binding evidence.";
+                if(summary.includesInstalled)detail+="\nIncludes installed observations; ownership unverified.";
+                if(!bag)detail+="\nRight-click for character actions.";
+                UI::DetailTooltip(title.c_str(),detail.c_str());
+            }
         }
+        return open;
+    };
+    ImGui::PushID(static_cast<int>(group.id));
+    for(const auto& characterGroup:Acquisition::GroupPresentationSources(keys,1)){
+        if(characterGroup.indices.size()==1){renderLocation(locationRows[characterGroup.indices.front()],false);continue;}
+        std::vector<size_t> rows;
+        rows.reserve(characterGroup.indices.size());
+        for(auto i:characterGroup.indices)rows.push_back(locationRows[i]);
+        const auto& slot=v->inventory.rows[rows.front()].slot;
+        const auto summary=summarize(rows);
+        ImGui::PushID(slot.account.c_str());ImGui::PushID(slot.character.c_str());
+        auto title=slot.character;
+        if(summary.stacks)title+=" · "+stackLabel(summary.stacks);
+        if(summary.otherLocations)title+=" · "+UI::GroupDigits(std::to_string(summary.otherLocations))+
+            (summary.otherLocations==1?" other location":" other locations");
+        if(summary.includesInstalled)title+=" (reported)";
+        if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
+        const bool open=heading("###character_locations",title,UI::GroupDigits(std::to_string(summary.quantity)),
+            professionFor(slot),rows.size()<=3,false,summary);
         UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
-        if(open){for(auto i:group.indices)renderLocation(locationRows[i],true);ImGui::TreePop();}
+        if(open){
+            if(summary.commonBinding)renderBinding(*summary.commonBinding);
+            // Only positively decoded loose bag slots share a bag key.
+            // Every other row retains its independent identity and details.
+            using BagKey=std::pair<uint32_t,size_t>;
+            std::vector<BagKey> bagKeys;
+            bagKeys.reserve(rows.size());
+            for(auto idx:rows){
+                const auto p=CharacterStorageStack(v->inventory.rows[idx].slot);
+                bagKeys.emplace_back(p?p->first:0u,p?0u:idx);
+            }
+            for(const auto& bagGroup:Acquisition::GroupPresentationSources(bagKeys,1)){
+                if(bagGroup.indices.size()==1){
+                    renderLocation(rows[bagGroup.indices.front()],true,summary.commonBinding.has_value());
+                    continue;
+                }
+                std::vector<size_t> bagRows;
+                bagRows.reserve(bagGroup.indices.size());
+                for(auto i:bagGroup.indices)bagRows.push_back(rows[i]);
+                const auto bagSummary=summarize(bagRows);
+                ImGui::PushID(static_cast<int>(bagGroup.key.first));
+                const auto bagTitle="Bag "+std::to_string(bagGroup.key.first)+" · "+stackLabel(bagSummary.stacks);
+                const bool bagOpen=heading("###bag_locations",bagTitle,UI::GroupDigits(std::to_string(bagSummary.quantity)),
+                    {},bagRows.size()<=3,true,bagSummary);
+                if(bagOpen){
+                    if(!summary.commonBinding&&bagSummary.commonBinding)renderBinding(*bagSummary.commonBinding);
+                    for(auto idx:bagRows)renderLocation(idx,true,summary.commonBinding.has_value()||bagSummary.commonBinding.has_value(),true);
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+            ImGui::TreePop();
+        }
         ImGui::PopID();ImGui::PopID();
     }
+    ImGui::PopID();
     if(guildEligible&&sharedTotal){
         RenderSectionHeader("Shared Guild Stock",UI::SectionGold);
         for(const auto& id:accessibleGuilds){

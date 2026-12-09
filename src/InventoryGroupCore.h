@@ -1,5 +1,6 @@
 #pragma once
 #include "GroupBrowseCore.h"
+#include "NativeInventoryCore.h"
 #include "CharacterSelectionCore.h"
 #include <algorithm>
 #include <cstdint>
@@ -68,6 +69,41 @@ inline std::string StorageGroupLabel(const std::string& s){
     if(s=="Shared inventory")return "Shared Inventory";
     if(s=="Delivery box")return "Trading Post Delivery";
     return s;
+}
+// Selected-item presentation only: one physical bag row is one stack,
+// regardless of quantity. Equipped containers and installed observations
+// must never become bag-stack counts or be grouped as physical bag slots.
+inline std::optional<PhysicalPosition> CharacterStorageStack(const Slot& s){
+    if(s.character.empty()||s.scope!="Bags"||s.count<=0||!s.id||
+        InstalledObservation(s)||EquippedBagObservation(s))return std::nullopt;
+    return DecodePhysicalPosition(s);
+}
+struct LocationBindingEvidence {
+    Binding binding=Binding::Unknown;
+    std::string boundTo;
+    bool operator==(const LocationBindingEvidence& b)const{
+        return binding==b.binding&&boundTo==b.boundTo;
+    }
+};
+struct LocationPresentationSummary {
+    size_t stacks=0,otherLocations=0;
+    int64_t quantity=0;
+    bool includesInstalled=false;
+    std::optional<LocationBindingEvidence> commonBinding;
+};
+inline LocationPresentationSummary SummarizeLocations(const std::vector<const Slot*>& slots){
+    LocationPresentationSummary out;
+    bool uniform=!slots.empty();
+    for(const auto* s:slots){
+        out.quantity+=s->count;
+        if(CharacterStorageStack(*s))++out.stacks;else ++out.otherLocations;
+        if(InstalledObservation(*s)){out.includesInstalled=true;uniform=false;continue;}
+        const LocationBindingEvidence binding{s->binding,s->boundTo};
+        if(!out.commonBinding)out.commonBinding=binding;
+        else if(!(*out.commonBinding==binding))uniform=false;
+    }
+    if(!uniform)out.commonBinding.reset();
+    return out;
 }
 struct GroupLeaf {size_t item=0;int64_t count=0;};
 struct GroupNode {

@@ -28,13 +28,14 @@ struct Target {
 enum class Method { DefaultSkin, Unlock, Recipe, AchievementReward, Vendor,
     Container, RelatedItem, CollectionMembership, Market };
 // Presentation-only grouping; keep the original first-occurrence ordering
-// and every individual source index. Small lists never acquire extra groups.
+// and every individual source index. Small acquisition lists remain flat by default;
+// storage disclosures may explicitly group repeated physical slots in smaller lists.
 template<class Key> struct PresentationGroup {Key key;std::vector<size_t> indices;};
-template<class Key> std::vector<PresentationGroup<Key>> GroupPresentationSources(const std::vector<Key>& keys){
+template<class Key> std::vector<PresentationGroup<Key>> GroupPresentationSources(const std::vector<Key>& keys,size_t flatLimit=3){
     std::vector<PresentationGroup<Key>> groups;
     std::map<Key,size_t> byMethod;
     for(size_t i=0;i<keys.size();++i){
-        if(keys.size()<=3){groups.push_back({keys[i],{i}});continue;}
+        if(keys.size()<=flatLimit){groups.push_back({keys[i],{i}});continue;}
         const auto entry=byMethod.emplace(keys[i],groups.size());
         if(entry.second)groups.push_back({keys[i],{}});
         groups[entry.first->second].indices.push_back(i);
