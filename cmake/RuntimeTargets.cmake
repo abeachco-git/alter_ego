@@ -103,6 +103,7 @@ set(SOURCES
     src/StatisticsPageRuntime.cpp
     src/AchievementView.cpp
     src/AchievementRuntime.cpp
+    src/AchievementTrackerPreferences.cpp
     src/SharedPresentation.cpp
     src/UIControls.cpp
     src/ItemPresentation.cpp

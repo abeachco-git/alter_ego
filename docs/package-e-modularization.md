@@ -224,3 +224,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 24 — per-feature session codecs (E1.4)
 
 - SessionPreferences owns Library browse, Compare and Skinventory session encoding and qualified decoding, including old preference migrations, bounded expansion keys and selection evidence. Existing owner references passed explicitly; the main application retains durable SaveRestored/RestoreDocument gates, account/character/page routing and early Library session restoration. No additional preferences or format changes; existing field ordering and default/error behavior retained. #1523 and #1525 Windows and all companion workflows passed; #1524 shadowed optional-stage helper corrected in #1525. New checkpoint qualification pending.
+
+## Checkpoint 25 — achievement tracker preferences (E1.2/E1.4)
+
+- AchievementTrackerPreferences owns pin and popout preference serialization/restoration, borrowing the existing achievement coordinator and view synchronously. The same progress mutex, durable group, qualified-save gate, legacy show-remaining fallback, detail filter validation and scroll restoration remain. No additional preference cache, new worker or lock exposure to other consumers. Main retains startup and restore-state ownership. Qualification pending.

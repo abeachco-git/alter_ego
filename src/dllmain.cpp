@@ -126,6 +126,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "AchievementDefinitionOwner.h"
 #include "AchievementView.h"
 #include "AchievementRuntime.h"
+#include "AchievementTrackerPreferences.h"
 #include "AdditionalCatalogStore.h"
 #include "UntrustedInput.h"
 #include "RevisionSnapshot.h"
@@ -704,67 +705,8 @@ static void LoadSession(){
 // Achievement Tracker — Persistence
 // =========================================================================
 
-static bool SaveAchTrackerState() {
-    if(!AlterEgo::Settings::Qualified(g_TrackerRestore))return false;
-    const std::string path = "ach_tracked.json";
-
-    nlohmann::json j;
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_Achievements.progress.mutex);
-        j["pinned"] = g_Achievements.pinned;
-        j["popout_visible"] = g_AchView.popoutVisible;
-        j["show_completed_steps"] = g_AchView.showCompletedSteps;
-        j["hide_empty_cats"] = g_AchView.hideEmptyCats;
-        j["hide_completed_cats"] = g_AchView.hideCompletedCats;
-        j["detail_filters"] = g_AchView.detailFilters;
-        j["selected_group"] = g_AchView.selectedGroupId;
-        j["selected_category"] = g_AchView.selectedCatId;
-        j["tree_width"] = g_AchView.treeWidth;
-        j["pinned_height"] = g_AchView.pinnedHeight;
-        j["tree_scroll_y"] = g_AchView.treeScrollY;
-        j["list_scroll_y"] = g_AchView.listScrollY;
-
-        nlohmann::json expanded = nlohmann::json::array();
-        for (const auto& [id, exp] : g_AchView.expandedInPopout) {
-            if (exp) expanded.push_back(id);
-        }
-        j["expanded_in_popout"] = expanded;
-    }
-
-    return SavePreferenceFile(path,j,g_TrackerRestore);
-}
-
-static void LoadAchTrackerState() {
-    const std::string path = "ach_tracked.json";
-    g_TrackerRestore=AlterEgo::Settings::RestoreDocument([&]{
-        return AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);
-    },[&](const nlohmann::json& j){
-        std::lock_guard<std::recursive_mutex> lock(g_Achievements.progress.mutex);
-        if(j.contains("detail_filters"))AlterEgo::Settings::ValidateValue('u',j.at("detail_filters"));
-        if (j.contains("pinned") && j["pinned"].is_array()) {
-            g_Achievements.pinned.clear();
-            for (const auto& id : j["pinned"]) g_Achievements.pinned.push_back(id.get<uint32_t>());
-        }
-        g_AchView.popoutVisible = j.value("popout_visible", false);
-        g_AchView.showCompletedSteps = j.value("show_completed_steps", !j.value("show_remaining", true));
-        g_AchView.hideEmptyCats = j.value("hide_empty_cats", false);
-        g_AchView.hideCompletedCats = j.value("hide_completed_cats", false);
-        g_AchView.detailFilters=j.value("detail_filters",0u)&AlterEgo::AchievementPresentation::AllFilters;
-        g_AchView.selectedGroupId = j.value("selected_group", "");
-        g_AchView.selectedCatId = j.value("selected_category", 0u);
-        g_AchView.treeWidth = j.value("tree_width", 220.0f);
-        g_AchView.pinnedHeight = j.value("pinned_height", 200.0f);
-        g_AchView.treeScrollY = j.value("tree_scroll_y", 0.0f);
-        g_AchView.listScrollY = j.value("list_scroll_y", 0.0f);
-        if (j.contains("expanded_in_popout") && j["expanded_in_popout"].is_array()) {
-            g_AchView.expandedInPopout.clear();
-            for (const auto& id : j["expanded_in_popout"]) {
-                g_AchView.expandedInPopout[id.get<uint32_t>()] = true;
-            }
-        }
-        if (g_AchView.selectedCatId > 0) g_AchView.restoreScroll = true;
-    });
-}
+static bool SaveAchTrackerState(){return AlterEgo::AchievementTrackerPreferences::Save(g_Achievements,g_AchView,g_TrackerRestore,SavePreferenceFile);}
+static void LoadAchTrackerState(){g_TrackerRestore=AlterEgo::AchievementTrackerPreferences::Load(g_Achievements,g_AchView);}
 
 // Render-thread adapters resolve the current account and selection explicitly.
 static void FetchAchCategoryDefs(uint32_t catId,bool automatic){
