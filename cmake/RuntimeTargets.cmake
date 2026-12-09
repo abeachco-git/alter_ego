@@ -94,6 +94,7 @@ add_custom_command(
 set(SOURCES
     src/dllmain.cpp
     src/CharacterCoordination.cpp
+    src/CharacterRosterOrder.cpp
     src/CharacterActivityRuntime.cpp
     src/StatisticsPageRuntime.cpp
     src/AchievementView.cpp

@@ -56,6 +56,7 @@
 #include "InventorySource.h"
 #include "CharacterSelectionCore.h"
 #include "CharacterCoordination.h"
+#include "CharacterRosterOrder.h"
 #include "EditorLifecycle.h"
 #include "AutoRefreshPolicy.h"
 #include "FontResolve.h"
@@ -464,8 +465,7 @@ static std::chrono::steady_clock::time_point g_StartupOrigin;
 static bool g_SettingsOwnerRegistered=false; // worker publishes before core
 static AlterEgo::Settings::RestoreState g_SettingsRestore=AlterEgo::Settings::RestoreState::Unavailable,
     g_SessionRestore=AlterEgo::Settings::RestoreState::Unavailable,
-    g_TrackerRestore=AlterEgo::Settings::RestoreState::Unavailable,
-    g_CharSortRestore=AlterEgo::Settings::RestoreState::Unavailable;
+    g_TrackerRestore=AlterEgo::Settings::RestoreState::Unavailable;
 static std::string g_StartupLibraryAlert;
 // Worker publishes the saved shell intent and immutable Library snapshot;
 // early browsing is host-owned, separate from the still-restoring core UI.
@@ -827,97 +827,14 @@ static void OnPieImportBuild(void* eventArgs);
 
 static void OnEvChatMessage(void* eventArgs);
 
-// Character list sorting
-// Append new modes to preserve values already stored in char_sort.json.
+namespace RosterOrder=AlterEgo::CharacterRosterOrder;
 enum CharSortMode { Sort_Custom = AlterEgo::CharacterOrder::Custom, Sort_Name = AlterEgo::CharacterOrder::Name, Sort_LastLogin = AlterEgo::CharacterOrder::LastLogin };
-static int g_CharSortMode = AlterEgo::CharacterOrder::DefaultMode;
-static bool g_CharSortAscending = AlterEgo::CharacterOrder::DefaultDirection;            // true = default direction, false = reversed
-static std::vector<int> g_CharDisplayOrder;        // indices into GetCharacters()
-static uint64_t g_CharOrderPreferenceRevision=0;
 static AlterEgo::CharacterIdentity::Selection g_CharDragSelection;
-static std::weak_ptr<const std::vector<AlterEgo::Character>> g_CharOrderRoster;
-static std::vector<std::string> g_CharOrderAccounts;
-static bool g_CharLastLoginSortDirty = false;        // rebuild recency sort after Mumble character change
-
 static bool SaveCharSortConfig();
-static void LoadCharSortConfig();
+static void RebuildCharDisplayOrder(const RosterOrder::Roster& roster=AlterEgo::GW2API::GetCharacters()){RosterOrder::Rebuild(roster);}
+static void EnsureCharDisplayOrder(const RosterOrder::Roster& roster){RosterOrder::Ensure(roster);}
 static int DaysUntilBirthday(const std::string& created);
 
-static AlterEgo::CharacterOrder::Entry CharacterOrderEntry(const AlterEgo::Character& ch){
-    AlterEgo::CharacterOrder::Entry entry{{ch.account_name,ch.name},ch.profession,ch.created,ch.level,
-        -1,CharacterLastLogin(ch)};
-    if(const auto address=CharacterAddressFor(ch))entry.ref=address->Reference();
-    return entry;
-}
-static std::vector<int> SortCharacterEntries(const std::vector<AlterEgo::CharacterOrder::Entry>& entries){
-    const auto ranks=AlterEgo::NativeAccounts::CustomOrderRanks();
-    return AlterEgo::CharacterOrder::Indices(entries,g_CharSortMode,g_CharSortAscending,{},
-        AlterEgo::GW2API::IsMultiAccount()?OrderedCharacterAccounts():std::vector<std::string>{},&ranks);
-}
-uint64_t CharacterPresentationOrderRevision(){
-    using namespace AlterEgo;
-    const auto account=NativeAccounts::SelectionRevision();
-    const auto key=std::make_tuple(GW2API::GetCharacterDataRevision(),
-        account.credentials,account.publication,account.ready,NativeAccounts::CustomOrderRevision(),
-        ActivityRuntime::LoginProjectionRevision(),g_CharSortMode,g_CharSortAscending,GW2API::ActiveCharacterRevision());
-    static auto previous=key;
-    static uint64_t revision=1;
-    if(previous!=key){previous=key;++revision;}
-    return revision;
-}
-std::vector<std::pair<std::string,std::string>> OrderedCharacterKeys(
-    const std::set<std::pair<std::string,std::string>>& requested){
-    using namespace AlterEgo;
-    // A bounded value-only cache: no character or account publication ownership.
-    static uint64_t memoRevision=0;
-    static size_t memoKeys=0;
-    static std::map<std::set<CharacterOrder::Key>,std::vector<CharacterOrder::Key>> memo;
-    const auto revision=CharacterPresentationOrderRevision();
-    if(memoRevision!=revision){memo.clear();memoKeys=0;memoRevision=revision;}
-    const auto hit=memo.find(requested);
-    if(hit!=memo.end())return hit->second;
-    auto remaining=requested;
-    std::vector<CharacterOrder::Entry> entries;
-    const auto chars=GW2API::GetCharacters();
-    for(const auto& ch:*chars){
-        const CharacterOrder::Key key{ch.account_name,ch.name};
-        if(remaining.erase(key))entries.push_back(CharacterOrderEntry(ch));
-    }
-    // Roster-only identities can still use Name, Custom and Last Login.
-    // For metadata-dependent modes they sort after fully retrieved characters.
-    for(const auto& key:remaining){
-        CharacterOrder::Entry entry;entry.key=key;
-        if(const auto address=NativeAccounts::ResolveCharacterAddress(key.first,key.second))entry.ref=address->Reference();
-        entry.login=ActivityRuntime::LastLogin(key.first,key.second);
-        entries.push_back(std::move(entry));
-    }
-    std::vector<CharacterOrder::Key> out;
-    for(int i:SortCharacterEntries(entries))out.push_back(entries[i].key);
-    if(CharacterPresentationOrderRevision()==revision){
-        if(memo.size()>=16||memoKeys+requested.size()>2048){memo.clear();memoKeys=0;}
-        if(requested.size()<=2048){memo.emplace(requested,out);memoKeys+=requested.size();}
-    }
-    return out;
-}
-std::vector<std::string> OrderedCharacterNames(const std::vector<std::string>& names){
-    using namespace AlterEgo;
-    std::set<CharacterOrder::Key> keys;
-    const auto chars=GW2API::GetCharacters();
-    for(const auto& name:names){
-        auto owner=GW2API::GetAccountForCharacter(name);
-        if(owner.empty()){
-            // Legacy/name-only UI records may not have a verified roster yet.
-            // Use a unique cached identity for presentation only.
-            std::set<std::string> candidates;
-            for(const auto& ch:*chars)if(ch.name==name&&!ch.account_name.empty())candidates.insert(ch.account_name);
-            if(candidates.size()==1)owner=*candidates.begin();
-        }
-        keys.emplace(owner,name);
-    }
-    std::vector<std::string> out;
-    for(const auto& key:OrderedCharacterKeys(keys))out.push_back(key.second);
-    return out;
-}
 static void ReconcileSelectedCharacter(){
     const auto old=g_SelectedCharacter.name;
     if(ResolveSelection(g_SelectedCharacter)&&old!=g_SelectedCharacter.name)g_DetailsFetched=false;
@@ -928,50 +845,20 @@ static int SelectedCharacterIndex(const std::vector<AlterEgo::Character>& chars)
     return -1;
 }
 static int SelectedCharacterDisplayIndex(){
-    const auto roster=g_CharOrderRoster.lock();
+    const auto roster=RosterOrder::CurrentRoster();
     if(!roster)return -1;
     const int index=SelectedCharacterIndex(*roster);
     if(index<0)return -1;
-    const auto it=std::find(g_CharDisplayOrder.begin(),g_CharDisplayOrder.end(),index);
-    return it==g_CharDisplayOrder.end()?-1:static_cast<int>(it-g_CharDisplayOrder.begin());
+    const auto it=std::find(RosterOrder::DisplayOrder().begin(),RosterOrder::DisplayOrder().end(),index);
+    return it==RosterOrder::DisplayOrder().end()?-1:static_cast<int>(it-RosterOrder::DisplayOrder().begin());
 }
 static void SelectCharacterAt(int displayIndex){
     g_SelectedCharacter={};
-    const auto roster=g_CharOrderRoster.lock();
-    if(!roster||displayIndex<0||displayIndex>=(int)g_CharDisplayOrder.size())return;
-    const int i=g_CharDisplayOrder[displayIndex];
+    const auto roster=RosterOrder::CurrentRoster();
+    if(!roster||displayIndex<0||displayIndex>=(int)RosterOrder::DisplayOrder().size())return;
+    const int i=RosterOrder::DisplayOrder()[displayIndex];
     if(i>=0&&i<(int)roster->size())g_SelectedCharacter=SelectCharacterIdentity((*roster)[i]);
 }
-static void RebuildCharDisplayOrder(const std::shared_ptr<const std::vector<AlterEgo::Character>>& charsSnapshot = AlterEgo::GW2API::GetCharacters()) {
-    std::vector<AlterEgo::CharacterOrder::Entry> entries;
-    entries.reserve(charsSnapshot->size());
-    for(const auto& ch:*charsSnapshot)entries.push_back(CharacterOrderEntry(ch));
-    g_CharDisplayOrder=SortCharacterEntries(entries);
-    g_CharOrderRoster=charsSnapshot;
-    g_CharOrderAccounts=OrderedCharacterAccounts();
-    g_CharOrderPreferenceRevision=AlterEgo::NativeAccounts::CustomOrderRevision();
-    if(g_CharSortMode==Sort_LastLogin)g_CharLastLoginSortDirty=false;
-}
-
-// Numeric indices are valid only for the roster they were built from. A data
-// refresh with unchanged identities/sort keys does not require a re-sort.
-static void EnsureCharDisplayOrder(const std::shared_ptr<const std::vector<AlterEgo::Character>>& roster){
-    const auto previous=g_CharOrderRoster.lock();
-    bool changed=!previous||previous->size()!=roster->size()||
-        g_CharOrderAccounts!=OrderedCharacterAccounts()||
-        (g_CharSortMode==Sort_Custom&&g_CharOrderPreferenceRevision!=AlterEgo::NativeAccounts::CustomOrderRevision())||
-        (g_CharSortMode==Sort_LastLogin&&g_CharLastLoginSortDirty);
-    if(!changed&&previous!=roster){
-        for(size_t i=0;i<roster->size();++i){
-            const auto& a=(*previous)[i];const auto& b=(*roster)[i];
-            if(a.name!=b.name||a.account_name!=b.account_name||
-                (g_CharSortMode==Sort_Custom&&(a.created!=b.created||a.profession!=b.profession||a.race!=b.race))){changed=true;break;}
-        }
-    }
-    if(!changed){g_CharOrderRoster=roster;return;}
-    RebuildCharDisplayOrder(roster);
-}
-
 // Character refresh selection popup state
 static bool g_RefreshPopupOpen = false;
 static AlterEgo::RefreshStatus::RosterNotice g_RosterNotice;
@@ -1237,33 +1124,7 @@ static void ImportPortableRegistryPreferences(){
     import("character_pets.json",AlterEgo::PetOwnership::DecodePortable,AlterEgo::NativeAccounts::StagePetOwnership);
 }
 
-// Character sort persistence
-static bool SaveCharSortConfig() {
-    if(!AlterEgo::Settings::Qualified(g_CharSortRestore))return false;
-    const std::string path = "char_sort.json";
-    nlohmann::json j;
-    j["sort_mode"] = g_CharSortMode;
-    j["sort_ascending"] = g_CharSortAscending;
-    return SavePreferenceFile(path,j,g_CharSortRestore);
-}
-
-static void LoadCharSortConfig() {
-    g_CharSortMode = AlterEgo::CharacterOrder::DefaultMode;
-    g_CharSortAscending = AlterEgo::CharacterOrder::DefaultDirection;
-    const std::string path = "char_sort.json";
-    g_CharSortRestore=AlterEgo::Settings::RestoreDocument([&]{
-        return AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);
-    },[&](const nlohmann::json& j){
-        if (j.contains("sort_mode")) g_CharSortMode = j["sort_mode"].get<int>();
-        if (j.contains("sort_ascending")) g_CharSortAscending = j["sort_ascending"].get<bool>();
-        AlterEgo::CharacterOrder::NormalizePreference(g_CharSortMode,g_CharSortAscending);
-        if(const auto staged=j.find("custom_order_refs");staged!=j.end()){
-            const auto ranks=AlterEgo::CharacterOrder::DecodeRanks(*staged);
-            if(AlterEgo::NativeAccounts::StageCustomOrder(ranks))
-                AlterEgo::Settings::AcknowledgeStagedOrder(AlterEgo::GW2API::GetDataDirectory(),*staged);
-        }
-    });
-}
+static bool SaveCharSortConfig(){return RosterOrder::SaveConfig(SavePreferenceFile);}
 
 // Session restore persistence
 
@@ -2475,7 +2336,7 @@ static void RenderCompareTab(uint64_t visit) {
     AlterEgo::CompareView::Render({
         g_CompareView,g_CurrentCharName,g_LiveSpecialization,
         [](const AlterEgo::CompareView::Roster& roster)->const std::vector<int>&{
-            EnsureCharDisplayOrder(roster);return g_CharDisplayOrder;
+            EnsureCharDisplayOrder(roster);return RosterOrder::DisplayOrder();
         },
         ResolveSelection,MatchesSelection,SelectCharacterIdentity,MarkNavigation,
         SelectProfessionCharacterEntry,
@@ -2548,8 +2409,8 @@ static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSel
         LoadLegacyLoginHistory();
         MigrateLegacyLoginHistory();
         ImportPortableLoginHistory();
-        if(ActivityRuntime::SyncLoginHistory())g_CharLastLoginSortDirty=true;
-        LoadCharSortConfig();
+        if(ActivityRuntime::SyncLoginHistory())RosterOrder::MarkLoginChanged();
+        RosterOrder::LoadConfig();
         RebuildCharDisplayOrder();
         LoadSession();
         ReloadClearUiSettings();
@@ -2746,8 +2607,8 @@ static void PrepareStartup(){
         LoadLegacyLoginHistory();
         MigrateLegacyLoginHistory();
         ImportPortableLoginHistory();
-        if(ActivityRuntime::SyncLoginHistory())g_CharLastLoginSortDirty=true;
-        LoadCharSortConfig();
+        if(ActivityRuntime::SyncLoginHistory())RosterOrder::MarkLoginChanged();
+        RosterOrder::LoadConfig();
         RebuildCharDisplayOrder();
     });
     StartupStep(AlterEgo::Startup::Step::Preferences,[&]{
@@ -2995,7 +2856,8 @@ void AddonLoad(AddonAPI_t* aApi) {
     const auto began=std::chrono::steady_clock::now();
     g_StartupOrigin=began;
     g_EventReminderSound=true;
-    g_SettingsRestore=g_SessionRestore=g_TrackerRestore=g_CharSortRestore=AlterEgo::Settings::RestoreState::Unavailable;
+    g_SettingsRestore=g_SessionRestore=g_TrackerRestore=AlterEgo::Settings::RestoreState::Unavailable;
+    RosterOrder::ResetRestoreQualification();
     APIDefs=aApi;
     g_Startup.Reset();
     AlterEgo::WikiReferenceStartup::Reset();
@@ -3903,7 +3765,7 @@ static void ObserveCharacterActivity(){
         g_CurrentCharName.clear();g_LiveSpecialization=0;
     }
     MigrateLegacyLoginHistory();
-    if(ActivityRuntime::SyncLoginHistory())g_CharLastLoginSortDirty=true;
+    if(ActivityRuntime::SyncLoginHistory())RosterOrder::MarkLoginChanged();
     SaveCharacterActivity();
     PollActiveLoadoutShortcut(nexus->IsGameplay,address);
 }
@@ -4523,7 +4385,7 @@ void AddonRender() {
         groupGaps.AfterFirstTab(); // only the two group boundaries get extra width
         if (charactersTabVisible) {
             g_MainTab = 0;pageFrame.Observe(0);
-            if(pageFrame.entered)g_CharOrderRoster.reset();
+            if(pageFrame.entered)RosterOrder::InvalidateRoster();
             const std::string memoryAccount=AlterEgo::GW2API::GetCurrentAccountName();
             TickCharacterLoad();
             AlterEgo::UI::BeginChild("##characters_page",
@@ -4560,7 +4422,7 @@ void AddonRender() {
                     (g_SelectedCharacter.Empty()||g_SelectedCharacter.preview||SelectionRetired(g_SelectedCharacter)||
                      (AlterEgo::NativeAccounts::Ready()&&!g_SelectedCharacter.ref.account.empty()&&
                       !AlterEgo::NativeAccounts::CharacterAccountLinked(g_SelectedCharacter.ref.account)))){
-                    const int chosen=g_CharDisplayOrder.empty()?-1:0;
+                    const int chosen=RosterOrder::DisplayOrder().empty()?-1:0;
                     g_CharacterDetail.buildTab=-1;SelectCharacterAt(chosen);g_DetailsFetched=false;
                 }
                 // Character list (left) + Detail panel (right)
@@ -4578,7 +4440,7 @@ void AddonRender() {
                 // Collect item rects for insertion-line drag-and-drop
                 struct CharItemRect { float yMin, yMax; int di; std::string acctName; };
                 std::vector<CharItemRect> itemRects;
-                itemRects.reserve(g_CharDisplayOrder.size());
+                itemRects.reserve(RosterOrder::DisplayOrder().size());
 
                 // Cache which character is currently being fetched
                 std::string fetchingCharName = AlterEgo::GW2API::GetCurrentFetchCharName();
@@ -4599,8 +4461,8 @@ void AddonRender() {
                 std::string lastAcctHeader;
                 bool seenKnownLogin=false,shownUnknownLogin=false;
 
-                for (int di = 0; di < (int)g_CharDisplayOrder.size(); di++) {
-                    int realIdx = g_CharDisplayOrder[di];
+                for (int di = 0; di < (int)RosterOrder::DisplayOrder().size(); di++) {
+                    int realIdx = RosterOrder::DisplayOrder()[di];
                     if (realIdx < 0 || realIdx >= (int)characters.size()) continue;
                     const auto& ch = characters[realIdx];
 
@@ -4623,7 +4485,7 @@ void AddonRender() {
                     }
 
                     const auto lastLogin=CharacterLastLogin(ch);
-                    if(g_CharSortMode==Sort_LastLogin){
+                    if(RosterOrder::Mode()==Sort_LastLogin){
                         if(lastLogin>0)seenKnownLogin=true;
                         else if(seenKnownLogin&&!shownUnknownLogin){
                             ImGui::Spacing();ImGui::Separator();ImGui::TextDisabled("No recorded login");
@@ -4771,7 +4633,7 @@ void AddonRender() {
                     itemRects.push_back({ rMin.y, rMax.y, di, ch.account_name });
 
                     // Drag source for Custom sort mode
-                    if (g_CharSortMode == Sort_Custom) {
+                    if (RosterOrder::Mode() == Sort_Custom) {
                         if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
                             g_CharDragSelection=SelectCharacterIdentity(ch);
                             ImGui::SetDragDropPayload("CHAR_REORDER",rowIdentity.c_str(),rowIdentity.size()+1);
@@ -4995,9 +4857,9 @@ void AddonRender() {
 
                 // Custom sort: draw insertion line and handle drop
                 int dragIndex=-1;
-                if(ResolveSelection(g_CharDragSelection))for(int di=0;di<(int)g_CharDisplayOrder.size();++di)
-                    if(MatchesSelection(g_CharDragSelection,characters[g_CharDisplayOrder[di]])){dragIndex=di;break;}
-                if(g_CharSortMode==Sort_Custom&&dragIndex>=0&&ImGui::GetDragDropPayload()!=nullptr&&
+                if(ResolveSelection(g_CharDragSelection))for(int di=0;di<(int)RosterOrder::DisplayOrder().size();++di)
+                    if(MatchesSelection(g_CharDragSelection,characters[RosterOrder::DisplayOrder()[di]])){dragIndex=di;break;}
+                if(RosterOrder::Mode()==Sort_Custom&&dragIndex>=0&&ImGui::GetDragDropPayload()!=nullptr&&
                     ImGui::GetDragDropPayload()->IsDataType("CHAR_REORDER")){
                     const std::string& srcAcct=g_CharDragSelection.ref.account;
 
@@ -5046,21 +4908,7 @@ void AddonRender() {
                             int dstDi = (insertIdx < (int)itemRects.size()) ? itemRects[insertIdx].di
                                 : (itemRects[acctLast].di + 1);
 
-                            if (srcDi != dstDi && srcDi >= 0 && srcDi < (int)g_CharDisplayOrder.size()) {
-                                int movedIdx = g_CharDisplayOrder[srcDi];
-                                g_CharDisplayOrder.erase(g_CharDisplayOrder.begin() + srcDi);
-                                int finalPos = (srcDi < dstDi) ? dstDi - 1 : dstDi;
-                                if (finalPos > (int)g_CharDisplayOrder.size())
-                                    finalPos = (int)g_CharDisplayOrder.size();
-                                g_CharDisplayOrder.insert(g_CharDisplayOrder.begin() + finalPos, movedIdx);
-                                // Update custom order
-                                std::vector<AlterEgo::CharacterIdentity::Address> ordered;
-                                for(int idx:g_CharDisplayOrder)if(characters[idx].account_name==srcAcct)
-                                    if(const auto address=CharacterAddressFor(characters[idx]))ordered.push_back(*address);
-                                if(!AlterEgo::NativeAccounts::SaveCustomOrder(srcAcct,ordered)&&APIDefs)
-                                    APIDefs->GUI_SendAlert("Could not save character order.");
-                                RebuildCharDisplayOrder(charactersSnapshot);
-                            }
+                            RosterOrder::MoveCustom(srcDi,dstDi,srcAcct,charactersSnapshot);
                         }
                         g_CharDragSelection={};
                     }
@@ -5597,21 +5445,21 @@ void AddonRender() {
             ImGui::TextDisabled("Sort by");
             const std::pair<int,const char*> modes[]={{Sort_LastLogin,"Last Login"},{Sort_Name,"Alphabetical"},{Sort_Custom,"Custom"}};
             for(const auto& [mode,label]:modes){
-                if(ImGui::MenuItem(label,nullptr,g_CharSortMode==mode)){
-                    if(g_CharSortMode!=mode){
-                        g_CharSortMode=mode;g_CharSortAscending=Order::DefaultDirection;
+                if(ImGui::MenuItem(label,nullptr,RosterOrder::Mode()==mode)){
+                    if(RosterOrder::Mode()!=mode){
+                        RosterOrder::SetMode(mode);
                         RebuildCharDisplayOrder();SaveCharSortConfig();
                     }
                     chosen=true;
                 }
             }
             ImGui::Separator();
-            const bool directionEnabled=g_CharSortMode!=Sort_Custom;
-            const bool ascending=Order::Ascending(g_CharSortMode,g_CharSortAscending);
+            const bool directionEnabled=RosterOrder::Mode()!=Sort_Custom;
+            const bool ascending=Order::Ascending(RosterOrder::Mode(),RosterOrder::Direction());
             for(const bool asc:{true,false}){
                 if(ImGui::MenuItem(asc?"Ascending":"Descending",nullptr,directionEnabled&&ascending==asc,directionEnabled)){
                     if(ascending!=asc){
-                        g_CharSortAscending=Order::DirectionForAscending(g_CharSortMode,asc);
+                        RosterOrder::SetDirection(Order::DirectionForAscending(RosterOrder::Mode(),asc));
                         RebuildCharDisplayOrder();SaveCharSortConfig();
                     }
                     chosen=true;

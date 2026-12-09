@@ -125,3 +125,8 @@ Qualification: source candidate only; exact-commit CI and binary inspection pend
 ## Sixth checkpoint qualification correction
 
 Windows #1503 and all companion workflows passed. #1504 failed native regression compilation because the backup regression used CharacterPreferenceStore and NativeLibraryEditing declarations through the former implementation header. Add direct includes to the regression consumer; do not restore transitive implementation dependencies. No production behavior change. Requalification required.
+
+## Seventh checkpoint — character order and sort preference ownership
+
+- CharacterRosterOrder.cpp owns the original immutable roster index projection, shared bounded order memo, sort preference qualification and custom rank persistence. The application owns selected character identity, drag geometry and navigation; its roster consumer reads the const display order and delegates custom reorder. Existing CharacterCoordination identity qualification and account order remain authoritative; SaveConfig uses the existing preference writer. No new cache, ordering policy, or disk format.
+- dllmain.cpp: 5917 → 5765 lines. The shared ordering functions retain their existing signatures. Candidate pending native and Windows qualification.
