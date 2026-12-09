@@ -62,10 +62,39 @@ struct PendingNavigation {
     void Clear(){destination={};requested=false;}
     NavigationIntent TakeDestination(){const auto result=destination;Clear();return result;}
 };
+// The launch is distinct from the working reference payload. Reopening the
+// same owner focuses the draft; a different initialized action replaces it
+// only through the established discard lifecycle.
+enum class ReferenceAction { Open, AssignComponent, ApplySet, DetachSet };
+struct ReferenceLaunch {
+    bool isSet=false;
+    std::string owner{},kind{},target{};
+    ReferenceAction action=ReferenceAction::Open;
+    bool SameOwner(const ReferenceLaunch& other)const{return isSet==other.isSet&&owner==other.owner;}
+    bool operator==(const ReferenceLaunch& other)const{
+        return SameOwner(other)&&action==other.action&&kind==other.kind&&target==other.target;
+    }
+    bool Focuses(const ReferenceLaunch& current)const{
+        return SameOwner(current)&&(action==ReferenceAction::Open||*this==current);
+    }
+    bool Valid()const{
+        if(owner.empty())return false;
+        if(action==ReferenceAction::Open)return kind.empty()&&target.empty();
+        if(isSet||target.empty())return false;
+        return action==ReferenceAction::AssignComponent?!kind.empty():kind.empty();
+    }
+};
+// Nested replacements may discard just the child, never its parent.
+struct EditorSwitchScope {
+    std::function<bool()> dirty{};
+    std::function<bool()> discard{};
+    bool ChildOnly()const{return bool(dirty)&&bool(discard);}
+};
 // A deferred launch owns its target evidence and is consumed only once.
 struct PendingEditorAction {
     std::function<bool()> available;
     std::function<void()> open;
+    EditorSwitchScope scope{};
     bool Available() const{return available&&open&&available();}
     bool Run(){
         auto action=std::move(*this);*this={};

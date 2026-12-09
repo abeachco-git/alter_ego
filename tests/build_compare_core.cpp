@@ -5,7 +5,44 @@
 #include <cassert>
 #include <nlohmann/json.hpp>
 #include <vector>
+#include <map>
 int case_build_compare_core(int, char**) {
+    {
+        using namespace AlterEgo::CaptureSource;
+        struct Build{int tab;};
+        struct Item{uint32_t id;std::string slot;int tab;bool physical_supplement=false;};
+        struct Character{
+            std::vector<Build> build_tabs;
+            std::vector<Item> equipment;
+            std::map<int,std::string> equipment_tab_names;
+            int active_equipment_tab=0;
+        };
+        Character ch{{{1},{4}},{{100,"Helm",2},{101,"Relic",0},{102,"Coat",3,true}},{},2};
+        const auto full=Required(0,0),build=Required(1,0),skills=Required(1,1),pet=Required(1,10),
+            legends=Required(1,11),gear=Required(1,4),set=Required(1,12),fashion=Required(3,0);
+        assert(full.build&&full.equipment&&build.build&&!build.equipment);
+        assert(skills.build&&!skills.equipment&&pet.build&&!pet.equipment&&legends.build&&!legends.equipment);
+        assert(!gear.build&&gear.equipment&&!set.build&&set.equipment&&!fashion.build&&fashion.equipment);
+        assert(Qualified(ch,full,4,2)&&!Qualified(ch,full,3,2)&&!Qualified(ch,full,4,3));
+        assert(Qualified(ch,build,4,99)&&Qualified(ch,set,0,2)&&Qualified(ch,gear,99,2));
+        assert(!Qualified(ch,set,0,0)&&!Qualified(ch,set,0,3));
+        assert(SameTabs(build,4,2,4,9)&&SameTabs(set,1,2,4,2)&&!SameTabs(full,4,2,4,9));
+        // A named tab with a shared relic is real; an arbitrary missing tab
+        // cannot be resurrected by that relic or a physical supplement.
+        ch.equipment_tab_names[5]="Other";
+        assert(Qualified(ch,gear,0,5)&&!Qualified(ch,gear,0,6));
+        ch.equipment_tab_names.erase(5);
+        assert(!Qualified(ch,gear,0,5));
+        bool draftRetained=true;
+        const auto deferred=[&]{return Qualified(ch,full,4,2);};
+        assert(deferred());
+        ch.equipment.erase(ch.equipment.begin());ch.active_equipment_tab=1;
+        assert(!deferred()&&draftRetained&&Qualified(ch,build,4,2));
+        ch.build_tabs.clear();
+        assert(!Qualified(ch,build,4,2)&&Qualified(ch,gear,0,1));
+        ch.equipment.clear();
+        assert(!Qualified(ch,gear,0,1)&&!Qualified(ch,full,4,2));
+    }
     {
         using namespace AlterEgo::LoadoutAlert;
         assert(Next(false,false,Observation::Difference));

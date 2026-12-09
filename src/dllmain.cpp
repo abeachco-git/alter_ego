@@ -4569,9 +4569,10 @@ bool RequestUserNavigation(AlterEgo::EditorLifecycle::NavigationIntent intent){
     }
     ApplyUserNavigation(intent);return true;
 }
-bool RequestLibraryEditorSwitch(std::function<bool()> available,std::function<void()> open){
+bool RequestLibraryEditorSwitch(std::function<bool()> available,std::function<void()> open,
+    AlterEgo::EditorLifecycle::EditorSwitchScope scope){
     if(g_EditorNavigation.destination.Valid())return false;
-    g_EditorSwitch={std::move(available),std::move(open)};
+    g_EditorSwitch={std::move(available),std::move(open),std::move(scope)};
     if(RequestUserNavigation(NavigationIntent::SwitchEditor()))return true;
     g_EditorSwitch={};return false;
 }
@@ -4588,12 +4589,16 @@ static void RenderEditorNavigationConfirmation(){
     if(!g_EditorNavigation.destination.Valid())return;
     bool keepEditing=false;
     const bool requested=g_EditorNavigation.TakeRequest();
-    if(AlterEgo::UI::DiscardRequested("Leave editor?##ae_navigation",requested,NavigationDraftDirty(),EditorNavigationSaving(),
+    const bool childOnly=g_EditorNavigation.destination.target==AlterEgo::EditorLifecycle::NavigationTarget::EditorSwitch&&
+        g_EditorSwitch.scope.ChildOnly();
+    const bool dirty=childOnly?g_EditorSwitch.scope.dirty():NavigationDraftDirty();
+    if(AlterEgo::UI::DiscardRequested("Leave editor?##ae_navigation",requested,dirty,EditorNavigationSaving(),
+        childOnly?"Unsaved reference changes will be lost. The parent Loadout draft will be retained.":
         "Unsaved changes in the current editor and its nested drafts will be lost.",&keepEditing)){
         if(!NavigationTargetAvailable(g_EditorNavigation.destination)){
             g_EditorNavigation.Clear();
             if(APIDefs)APIDefs->GUI_SendAlert("Navigation target is no longer available. Draft retained.");
-        }else if(DiscardNavigationDrafts())ApplyUserNavigation(g_EditorNavigation.TakeDestination());
+        }else if(childOnly?g_EditorSwitch.scope.discard():DiscardNavigationDrafts())ApplyUserNavigation(g_EditorNavigation.TakeDestination());
         else g_EditorNavigation.Clear();
     }else if(keepEditing||EditorNavigationSaving())g_EditorNavigation.Clear();
     if(!g_EditorNavigation.destination.Valid())g_EditorSwitch={};

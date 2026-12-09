@@ -162,13 +162,14 @@ struct ReferenceEditorDraft {
     bool closeRequested=false;
     uint64_t revision=0;
     std::string id,name,setId,fashionId,error;
+    AlterEgo::EditorLifecycle::ReferenceLaunch launch;
     ReferenceMap refs,originalRefs,inherited,originalInherited;
     std::string originalName,originalSet,originalFashion;
 };
 struct SeparateSetDraft {
     bool open=false,queued=false;
     uint64_t revision=0;
-    std::string loadoutId,name,initialName,error;
+    std::string loadoutId,sourceSetId,name,initialName,error;
     std::set<std::string> kinds,initialKinds;
     AddonWindowFocusRequest focus;
     bool Dirty()const{return name!=initialName||kinds!=initialKinds;}
@@ -2453,22 +2454,76 @@ static std::string ComponentUIRefName(const ComponentJson& doc,const std::string
     const auto* part=ComponentUIFind(doc,kind,id);
     return part?ComponentUIProfessionName(kind,*part):"(missing)";
 }
-static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet,std::function<void()> initialize={},std::function<bool()> qualify={}) {
-    const auto id=owner.value("id",std::string());
-    if(session.ReferenceEditor.open&&!session.ReferenceEditor.newSet&&session.ReferenceEditor.isSet==isSet&&session.ReferenceEditor.id==id){session.ReferenceEditor.focus.Request();return false;}
-    const bool parent=AlterEgo::LibraryRuntime::Draft().mode&&!isSet&&AlterEgo::LibraryRuntime::Draft().refsReady&&owner.value("id",std::string())==AlterEgo::LibraryRuntime::Draft().draftId;
-    if(parent&&(OtherLibraryEditorOpen()||AlterEgo::LibraryRuntime::Draft().gearDialogOpen)){
+using AlterEgo::EditorLifecycle::ReferenceAction;
+using AlterEgo::EditorLifecycle::ReferenceLaunch;
+static bool ReferenceEditorDirty(const ReferenceEditorDraft& e);
+static void SelectDraftEquipmentSet(ReferenceEditorDraft& e,const ComponentJson& doc,const std::string& id);
+static bool ReferenceParent(const ReferenceLaunch& launch){
+    const auto& parent=AlterEgo::LibraryRuntime::Draft();
+    return !launch.isSet&&parent.mode&&parent.refsReady&&parent.draftId==launch.owner;
+}
+static bool ReferenceLaunchAvailable(const ReferenceLaunch& launch){
+    if(!launch.Valid())return false;
+    const auto& doc=ComponentUISnapshot();
+    const auto* owner=launch.isSet?ComponentUIFindSet(doc,launch.owner):ComponentUIFindLoadout(doc,launch.owner);
+    if(!owner)return false;
+    if(launch.action==ReferenceAction::Open)return true;
+    const auto& parent=AlterEgo::LibraryRuntime::Draft();
+    const bool nested=ReferenceParent(launch);
+    const auto setId=nested?parent.setId:owner->value("equipment_set_id",std::string());
+    if(launch.action==ReferenceAction::ApplySet)return ComponentUIFindSet(doc,launch.target)!=nullptr;
+    if(launch.action==ReferenceAction::DetachSet)return setId==launch.target&&ComponentUIFindSet(doc,launch.target)!=nullptr;
+    const auto* part=ComponentUIFind(doc,launch.kind,launch.target);
+    if(!part)return false;
+    if(const auto* set=ComponentUIFindSet(doc,setId))if(set->at("refs").contains(launch.kind))return false;
+    if(!nested)return ComponentUICompatible(doc,*owner,launch.kind,*part);
+    auto projected=*owner;projected["refs"]=parent.refs;
+    return ComponentUICompatible(doc,projected,launch.kind,*part,&parent.draft);
+}
+static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet,ReferenceAction action=ReferenceAction::Open,
+                                 const std::string& kind={},const std::string& target={}){
+    const ReferenceLaunch launch{isSet,owner.value("id",std::string()),kind,target,action};
+    if(!ReferenceLaunchAvailable(launch)){if(APIDefs)APIDefs->GUI_SendAlert("Reference owner or target is no longer available.");return false;}
+    auto& current=session.ReferenceEditor;
+    if(current.open&&!current.newSet&&launch.Focuses(current.launch)){
+        current.focus.Request();return false;
+    }
+    const bool parent=ReferenceParent(launch);
+    const bool sibling=parent&&current.open&&current.parentDraft&&current.id==launch.owner;
+    if(parent&&(OtherLibraryEditorOpen()||AlterEgo::LibraryRuntime::Draft().gearDialogOpen)&&!sibling){
         if(APIDefs)APIDefs->GUI_SendAlert("Finish the nested editor before opening references.");return false;
     }
-    if(qualify&&!qualify()){if(APIDefs)APIDefs->GUI_SendAlert("Reference target is no longer available.");return false;}
-    if(!parent&&LibraryDraftOpen()){
-        RequestLibraryEditorSwitch([id,isSet,qualify]{const auto& doc=ComponentUISnapshot();return (isSet?ComponentUIFindSet(doc,id):ComponentUIFindLoadout(doc,id))!=nullptr&&(!qualify||qualify());},
-            [id,isSet,initialize,qualify]{const auto& doc=ComponentUISnapshot();if(const auto* current=isSet?ComponentUIFindSet(doc,id):ComponentUIFindLoadout(doc,id))BeginReferenceEditor(*current,isSet,initialize,qualify);});
+    if(sibling||(!parent&&LibraryDraftOpen())){
+        const auto revision=AlterEgo::LibraryRuntime::Draft().draftRevision;
+        const auto available=[launch,sibling,revision]{
+            return ReferenceLaunchAvailable(launch)&&(!sibling||(ReferenceParent(launch)&&
+                AlterEgo::LibraryRuntime::Draft().draftRevision==revision&&
+                revision==AlterEgo::GW2API::GetBuildLibraryRevision()&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen));
+        };
+        AlterEgo::EditorLifecycle::EditorSwitchScope scope;
+        if(sibling){
+            const auto original=current.launch;
+            const auto sameChild=[original,revision]{
+                const auto& e=session.ReferenceEditor;
+                return e.open&&e.parentDraft&&e.launch==original&&e.revision==revision;
+            };
+            scope.dirty=[sameChild]{return sameChild()&&ReferenceEditorDirty(session.ReferenceEditor);};
+            scope.discard=[sameChild]{
+                if(!sameChild())return false;
+                session.ReferenceEditor={};return true;
+            };
+        }
+        RequestLibraryEditorSwitch(available,[launch]{
+            const auto& doc=ComponentUISnapshot();
+            if(const auto* next=launch.isSet?ComponentUIFindSet(doc,launch.owner):ComponentUIFindLoadout(doc,launch.owner))
+                BeginReferenceEditor(*next,launch.isSet,launch.action,launch.kind,launch.target);
+        },std::move(scope));
         return false;
     }
+    if(EditorNavigationSaving()){if(APIDefs)APIDefs->GUI_SendAlert("An editor operation is pending. Finish or cancel it before switching.");return false;}
     auto& e=session.ReferenceEditor;e={};
     e.focus.Request();e.open=true;e.isSet=isSet;e.revision=AlterEgo::GW2API::GetBuildLibraryRevision();
-    e.id=owner.value("id",std::string());e.refs=e.originalRefs=ComponentUIRefs(owner);
+    e.launch=launch;e.id=launch.owner;e.refs=e.originalRefs=ComponentUIRefs(owner);
     if(isSet)e.name=e.originalName=owner.value("name",e.id);
     else {
         e.name=owner.at("metadata").value("name",e.id);
@@ -2481,7 +2536,9 @@ static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet,std::func
             e.fashionId=e.originalFashion=AlterEgo::LibraryRuntime::Draft().fashionId;
         }
     }
-    if(initialize)initialize();
+    if(action==ReferenceAction::AssignComponent)e.refs[kind]=target;
+    else if(action==ReferenceAction::ApplySet||action==ReferenceAction::DetachSet)
+        SelectDraftEquipmentSet(e,ComponentUISnapshot(),action==ReferenceAction::DetachSet?std::string():target);
     return true;
 }
 static void BeginNewEquipmentSet(){
@@ -2503,7 +2560,6 @@ static void SelectDraftEquipmentSet(ReferenceEditorDraft& e,const ComponentJson&
         for(const auto& [kind,ref]:ComponentUIRefs(*next))e.refs.erase(kind);
     e.setId=id;e.confirmed=false;
 }
-static void DraftSelectEquipmentSet(const ComponentJson& doc,const std::string& id){SelectDraftEquipmentSet(session.ReferenceEditor,doc,id);}
 static void RenderReferenceGroupLabel(const char* label) {
     ImGui::Spacing();ImGui::TextColored(AlterEgo::UI::SectionGold,"%s",label);ImGui::Separator();
 }
@@ -2781,7 +2837,6 @@ static void RenderReferencePreviewRow(const ComponentJson& doc,const std::string
 }
 static void BeginSeparateEquipmentSet(const std::string& loadoutId,const std::string& expectedSet){
     using namespace AlterEgo;
-    if(session.SeparateSet.open&&session.SeparateSet.loadoutId==loadoutId){session.SeparateSet.focus.Request();return;}
     const auto available=[loadoutId,expectedSet]{
         const auto& doc=ComponentUISnapshot();
         const auto* source=ComponentUIFindLoadout(doc,loadoutId);
@@ -2789,6 +2844,7 @@ static void BeginSeparateEquipmentSet(const std::string& loadoutId,const std::st
             (expectedSet.empty()||ComponentUIFindSet(doc,expectedSet));
     };
     if(!available()){if(APIDefs)APIDefs->GUI_SendAlert("Source Loadout or Equipment Set changed.");return;}
+    if(session.SeparateSet.open&&session.SeparateSet.loadoutId==loadoutId&&session.SeparateSet.sourceSetId==expectedSet){session.SeparateSet.focus.Request();return;}
     if(LibraryDraftOpen()){
         RequestLibraryEditorSwitch(available,[loadoutId,expectedSet]{BeginSeparateEquipmentSet(loadoutId,expectedSet);});return;
     }
@@ -2796,7 +2852,7 @@ static void BeginSeparateEquipmentSet(const std::string& loadoutId,const std::st
     const auto* source=ComponentUIFindLoadout(doc,loadoutId);
     const auto* linked=expectedSet.empty()?nullptr:ComponentUIFindSet(doc,expectedSet);
     if(!source||(!expectedSet.empty()&&!linked))return;
-    auto& e=session.SeparateSet;e={};e.loadoutId=loadoutId;
+    auto& e=session.SeparateSet;e={};e.loadoutId=loadoutId;e.sourceSetId=expectedSet;
     e.name=(linked?linked->value("name",expectedSet):source->at("metadata").value("name",loadoutId))+(linked?" - Copy":" - Equipment");
     for(const auto& entry:ComponentUIRefs(linked?*linked:*source))if(Composable::IsEquipmentKind(entry.first))e.kinds.insert(entry.first);
     e.initialName=e.name;e.initialKinds=e.kinds;
@@ -2870,7 +2926,7 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
             if(linked){
                 if(actions&&AlterEgo::UI::MenuAction("Open in Equipment Sets",AlterEgo::UI::MenuIcon::Open)){RequestLibraryRecord(3,linkedId);}
                 if(actions&&AlterEgo::UI::MenuAction("Edit Shared Set",AlterEgo::UI::MenuIcon::Edit))BeginReferenceEditor(*linked,true);
-                if(actions&&AlterEgo::UI::MenuAction("Detach Set",AlterEgo::UI::MenuIcon::Detach)){BeginReferenceEditor(*l,false,[]{DraftSelectEquipmentSet(ComponentUISnapshot(),"");});}
+                if(actions&&AlterEgo::UI::MenuAction("Detach Set",AlterEgo::UI::MenuIcon::Detach)){BeginReferenceEditor(*l,false,ReferenceAction::DetachSet,"",linkedId);}
                 CopyNameMenuItem(setLabel,"Copy Name",true);
             }
             if(actions&&AlterEgo::UI::MenuAction(linked?"Create Separate Set":"Save as Equipment Set",AlterEgo::UI::MenuIcon::Duplicate))
@@ -3454,7 +3510,7 @@ void RenderComponentLibrary() {
                     offered = true;
                     ImGui::PushID(targetId.c_str());
                     if(SelectComponentOwnerLoadout("##attach",doc,loadout,targetName)){
-                        BeginReferenceEditor(loadout,false,[kind,id]{session.ReferenceEditor.refs[kind]=id;},[kind,id]{return ComponentUIFind(ComponentUISnapshot(),kind,id)!=nullptr;});
+                        BeginReferenceEditor(loadout,false,ReferenceAction::AssignComponent,kind,id);
                     }
                     ImGui::PopID();
                 }
@@ -3636,7 +3692,7 @@ void RenderEquipmentSetLibrary() {
             const auto target=loadout.value("id",std::string());
             ImGui::PushID(target.c_str());
             if(UI::EntityOption((loadout.at("metadata").value("name",target)+"##"+target).c_str(),false,[&]{for(const auto& b:AlterEgo::GW2API::GetSavedBuilds())if(b.id==target){SavedLoadoutSelectorActions(b,nullptr);break;}})){
-                BeginReferenceEditor(loadout,false,[id]{DraftSelectEquipmentSet(ComponentUISnapshot(),id);},[id]{return ComponentUIFindSet(ComponentUISnapshot(),id)!=nullptr;});
+                BeginReferenceEditor(loadout,false,ReferenceAction::ApplySet,"",id);
             }
             ImGui::PopID();
         }

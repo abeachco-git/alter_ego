@@ -138,6 +138,35 @@ int case_navigation_history(int,char**){
         assert(switchPending.Queue(request,false)&&RequestClose(true,false)==CloseDecision::Close);
         assert(switchPending.TakeDestination()==request&&launch.Run()&&opened==1&&!launch.Run());
     }
+    {
+        const ReferenceLaunch ordinary{false,"L","","",ReferenceAction::Open};
+        const ReferenceLaunch assign{false,"L","armor","A",ReferenceAction::AssignComponent};
+        const ReferenceLaunch otherPart{false,"L","armor","B",ReferenceAction::AssignComponent};
+        const ReferenceLaunch otherKind{false,"L","weapons","A",ReferenceAction::AssignComponent};
+        const ReferenceLaunch apply{false,"L","","S",ReferenceAction::ApplySet};
+        const ReferenceLaunch detach{false,"L","","S",ReferenceAction::DetachSet};
+        const ReferenceLaunch otherSet{false,"L","","T",ReferenceAction::ApplySet};
+        const ReferenceLaunch setOwner{true,"L","","",ReferenceAction::Open};
+        assert(ordinary.Valid()&&assign.Valid()&&apply.Valid()&&detach.Valid());
+        assert(ordinary.Focuses(assign)&&assign.Focuses(assign)&&!assign.Focuses(ordinary));
+        assert(!otherPart.Focuses(assign)&&!otherKind.Focuses(assign)&&!otherSet.Focuses(apply));
+        assert(!apply.Focuses(assign)&&!detach.Focuses(apply)&&!ordinary.Focuses(setOwner));
+        assert(!(ReferenceLaunch{false,"L","armor","",ReferenceAction::AssignComponent}).Valid());
+        assert(!(ReferenceLaunch{true,"L","","S",ReferenceAction::ApplySet}).Valid());
+        bool parentDirty=true,childDirty=true,childOpen=true,targetExists=true;
+        int opened=0;
+        PendingEditorAction launch{[&]{return targetExists;},[&]{++opened;},
+            {[&]{return childDirty;},[&]{childOpen=false;return true;}}};
+        assert(launch.scope.ChildOnly()&&launch.scope.dirty());
+        assert(RequestClose(true,launch.scope.dirty(),true)==CloseDecision::KeepOpen);
+        assert(RequestClose(true,launch.scope.dirty())==CloseDecision::ConfirmDiscard);
+        assert(childOpen&&parentDirty&&opened==0); // cancellation never invokes discard
+        targetExists=false;assert(!launch.Available()&&childOpen&&parentDirty);
+        targetExists=true;childDirty=false;
+        assert(RequestClose(true,launch.scope.dirty())==CloseDecision::Close);
+        assert(launch.Available()&&launch.scope.discard()&&launch.Run()&&!launch.Run());
+        assert(!childOpen&&parentDirty&&opened==1);
+    }
     PendingNavigation pending;
     assert(!pending.Queue({5},true));
     const NavigationIntent destination{1,2};

@@ -48,6 +48,43 @@ inline bool IsEquipmentInCapturedBuild(const std::string& slot,
     return itemTab == selectedTab || (slot == "Relic" && itemTab == 0);
 }
 
+// The capture form and deferred launch share the same exact-source admission.
+namespace CaptureSource {
+struct Requirements {bool build=false,equipment=false;};
+inline Requirements Required(int target,int componentKind){
+    const bool fashion=target==3;
+    const bool buildComponent=componentKind==0||componentKind==1||componentKind==10||componentKind==11;
+    return {!fashion&&(target==0||buildComponent),fashion||target==0||!buildComponent};
+}
+template<class Character>
+auto FindBuild(const Character& source,int tab)->decltype(&source.build_tabs.front()){
+    if(tab<=0)return nullptr;
+    for(const auto& build:source.build_tabs)if(build.tab==tab)return &build;
+    return nullptr;
+}
+template<class Character>
+bool HasEquipment(const Character& source,int tab){
+    if(tab<=0)return false;
+    // A shared relic belongs to every *retrieved* tab, not arbitrary tab IDs.
+    // A tab name or exact active-tab identity is positive existence evidence.
+    const bool tabKnown=source.active_equipment_tab==tab||source.equipment_tab_names.count(tab)!=0;
+    bool shared=false;
+    for(const auto& item:source.equipment){
+        if(!item.id||item.physical_supplement||!IsEquipmentInCapturedBuild(item.slot,item.tab,tab))continue;
+        if(item.tab==tab)return true;
+        shared=true;
+    }
+    return tabKnown&&shared;
+}
+template<class Character>
+bool Qualified(const Character& source,Requirements required,int buildTab,int equipmentTab){
+    return (!required.build||FindBuild(source,buildTab))&&
+           (!required.equipment||HasEquipment(source,equipmentTab));
+}
+inline bool SameTabs(Requirements required,int buildA,int equipmentA,int buildB,int equipmentB){
+    return (!required.build||buildA==buildB)&&(!required.equipment||equipmentA==equipmentB);
+}
+}
 // Distinguish a real equipment mismatch from incomplete or missing API data.
 enum class GearMatchStatus {
     NoSavedGear, NoRetrievedGear, NotVerified, Different, MissingItem, Matches

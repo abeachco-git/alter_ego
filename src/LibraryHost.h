@@ -10,7 +10,8 @@ using NavigationIntent=AlterEgo::EditorLifecycle::NavigationIntent;
 void MarkNavigation();
 bool RequestUserNavigation(NavigationIntent intent);
 // Callbacks own stable target identities, never borrowed draft/row references.
-bool RequestLibraryEditorSwitch(std::function<bool()> available,std::function<void()> open);
+bool RequestLibraryEditorSwitch(std::function<bool()> available,std::function<void()> open,
+    AlterEgo::EditorLifecycle::EditorSwitchScope scope={});
 void RequestLibraryRecord(int collection,const std::string& id,const std::string& kind={});
 std::optional<AlterEgo::CharacterIdentity::Address> CharacterAddressFor(const AlterEgo::Character& ch);
 std::optional<AlterEgo::CharacterIdentity::Address> ResolveSourceIdentity(

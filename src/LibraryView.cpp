@@ -355,36 +355,44 @@ void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch, const AlterEgo::Buil
     const auto address=CharacterAddressFor(ch);
     static int launchBuildTab = 0, launchEquipmentTab = 0, launchKind = -1;
     if(!address){if(APIDefs)APIDefs->GUI_SendAlert("Character identity unavailable. Refresh and try again.");return;}
+    namespace Source=AlterEgo::CaptureSource;
+    const auto required=Source::Required(componentKind>=0?1:0,componentKind);
+    const int tab=bt.tab;
     if(g_SaveLibDialogOpen&&g_SaveLibAddress&&AlterEgo::CharacterIdentity::SameAddress(*address,*g_SaveLibAddress)&&
-        launchBuildTab==bt.tab&&launchEquipmentTab==requestedEquipment&&launchKind==componentKind){
+        launchKind==componentKind&&Source::SameTabs(required,launchBuildTab,launchEquipmentTab,tab,requestedEquipment)){
         g_SaveLibDialogFocus.Request();return;
     }
+    const auto source=BoundCharacter(address);
+    if(!source||!Source::Qualified(*source,required,tab,requestedEquipment)){
+        if(APIDefs)APIDefs->GUI_SendAlert("Requested character, build tab or equipment tab is unavailable. Current draft retained.");
+        return;
+    }
     if(LibraryDraftOpen()){
-        const int tab=bt.tab;
-        const auto available=[address,tab]{
-            const auto source=BoundCharacter(address);
-            return source&&(tab==0?!source->equipment.empty():std::any_of(source->build_tabs.begin(),source->build_tabs.end(),[tab](const auto& b){return b.tab==tab;}));
+        const auto available=[address,tab,requestedEquipment,required]{
+            const auto current=BoundCharacter(address);
+            return current&&Source::Qualified(*current,required,tab,requestedEquipment);
         };
-        RequestLibraryEditorSwitch(available,[address,tab,requestedEquipment,componentKind]{
-            const auto source=BoundCharacter(address);if(!source)return;
-            if(tab==0){OpenSaveLiveBuildDialog(*source,AlterEgo::BuildTemplate{},requestedEquipment,componentKind);return;}
-            const auto build=std::find_if(source->build_tabs.begin(),source->build_tabs.end(),[tab](const auto& b){return b.tab==tab;});
-            if(build!=source->build_tabs.end())OpenSaveLiveBuildDialog(*source,*build,requestedEquipment,componentKind);
+        RequestLibraryEditorSwitch(available,[address,tab,requestedEquipment,componentKind,required]{
+            const auto current=BoundCharacter(address);
+            if(!current||!Source::Qualified(*current,required,tab,requestedEquipment))return;
+            const auto* build=Source::FindBuild(*current,tab);
+            OpenSaveLiveBuildDialog(*current,build?*build:AlterEgo::BuildTemplate{},requestedEquipment,componentKind);
         });return;
     }
     g_SaveLibDialogFocus.Request();
     g_SaveLibAddress=address;
-    g_SaveLibAccount=ch.account_name;
-    launchBuildTab = bt.tab;
+    g_SaveLibAccount=source->account_name;
+    launchBuildTab = tab;
     launchEquipmentTab = requestedEquipment;
     launchKind = componentKind;
-    g_SaveLibCharName = ch.name;
-    g_SaveLibBuildTab = bt.tab;
-    const auto profession=bt.profession.empty()?ch.profession:bt.profession;
-    if(bt.tab>0&&componentKind<2&&!AlterEgo::GW2API::HasPaletteData(profession))
+    g_SaveLibCharName = source->name;
+    g_SaveLibBuildTab = tab;
+    const auto* selectedBuild=Source::FindBuild(*source,tab);
+    const auto profession=selectedBuild&&!selectedBuild->profession.empty()?selectedBuild->profession:source->profession;
+    if(selectedBuild&&componentKind<2&&!AlterEgo::GW2API::HasPaletteData(profession))
         AlterEgo::GW2API::FetchProfessionPaletteAsync(profession,true);
-    std::string defaultName = ch.name + " - " +
-        (bt.name.empty() ? ("Tab " + std::to_string(bt.tab)) : bt.name);
+    std::string defaultName = source->name + " - " +
+        (selectedBuild&&!selectedBuild->name.empty()?selectedBuild->name:("Tab "+std::to_string(tab)));
     snprintf(g_SaveLibName, sizeof(g_SaveLibName), "%s", defaultName.c_str());
     g_SaveLibModes = {AlterEgo::GameMode::PvE};
     g_SaveLibNameManuallyEdited = false;
@@ -2427,9 +2435,8 @@ static void RenderSaveToLibraryDialog() {
         }
     }
     const bool entireSet=g_SaveLibTarget==1&&g_SaveLibComponentKind==kSaveEntireEquipmentSet;
-    const bool componentBuild=g_SaveLibComponentKind<2||g_SaveLibComponentKind==10||g_SaveLibComponentKind==11;
-    const bool needsBuild=!fashion&&(g_SaveLibTarget==0||componentBuild);
-    const bool needsEquipment=fashion||g_SaveLibTarget==0||!componentBuild;
+    const auto required=CaptureSource::Required(g_SaveLibTarget,g_SaveLibComponentKind);
+    const bool needsBuild=required.build,needsEquipment=required.equipment;
     auto nameForBuild=[](const BuildTemplate& bt) {
         return bt.name.empty()?"Tab "+std::to_string(bt.tab):bt.name;
     };
@@ -2441,13 +2448,10 @@ static void RenderSaveToLibraryDialog() {
         return "Tab "+std::to_string(tab);
     };
     auto currentBuild=[&]() -> const BuildTemplate* {
-        if(sourceChar)for(const auto& bt:sourceChar->build_tabs)
-            if(bt.tab==g_SaveLibBuildTab)return &bt;
-        return nullptr;
+        return sourceChar?CaptureSource::FindBuild(*sourceChar,g_SaveLibBuildTab):nullptr;
     };
     auto hasEquipment=[&](int tab) {
-        return sourceChar&&std::any_of(sourceChar->equipment.begin(),sourceChar->equipment.end(),
-            [&](const auto& item){return item.id!=0&&IsEquipmentInCapturedBuild(item.slot,item.tab,tab);});
+        return sourceChar&&CaptureSource::HasEquipment(*sourceChar,tab);
     };
     if(needsBuild&&sourceChar&&g_SaveLibBuildTab==0&&!sourceChar->build_tabs.empty())
         g_SaveLibBuildTab=sourceChar->build_tabs[ActiveBuildIndex(*sourceChar)].tab;
@@ -2611,7 +2615,7 @@ static void RenderSaveToLibraryDialog() {
         if(APIDefs&&idx>=0)APIDefs->GUI_SendAlert("Loadout saved to library!");
         return idx>=0;
     };
-    const bool ready=sourceChar&&(!needsBuild||currentBuild())&&(!needsEquipment||hasEquipment(g_SaveLibEquipTab))&&
+    const bool ready=sourceChar&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
         (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
         (g_SaveLibTarget!=0||g_SaveLibEquipmentMode!=2||!Composable::ComponentNameKey(g_SaveLibSetName).empty())&&
         (!(entireSet||(g_SaveLibTarget==0&&g_SaveLibEquipmentMode==2))||!g_SaveLibSetKinds.empty());
