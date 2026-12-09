@@ -818,6 +818,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const auto& row=v->inventory.rows[idx];const auto& slot=row.slot;
         ImGui::PushID(static_cast<int>(idx));
         auto label=LocationLabel(slot);
+        if(groupedCharacter&&!slot.character.empty()){
+            const auto marker=" / "+slot.character;
+            const auto offset=slot.scope.size();
+            if(label.compare(offset,marker.size(),marker)==0)label.erase(offset,marker.size());
+        }
         if(!groupedCharacter&&multi)for(const auto& a:v->accounts)if(a.id==slot.account){label=Display(a)+" / "+label;break;}
         const auto amount="x"+UI::GroupDigits(std::to_string(slot.count));
         const auto pos=ImGui::GetCursorScreenPos();
@@ -900,11 +905,18 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(group.indices.size()==1){renderLocation(locationRows[group.indices.front()],false);continue;}
         const auto& slot=v->inventory.rows[locationRows[group.indices.front()]].slot;
         ImGui::PushID(slot.account.c_str());ImGui::PushID(slot.character.c_str());
-        const auto title=slot.character+" ("+std::to_string(group.indices.size())+" locations)###character_locations";
+        auto title=slot.character+" ("+std::to_string(group.indices.size())+" locations)";
+        if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
         const auto profession=professionFor(slot);
-        if(!profession.empty())ImGui::PushStyleColor(ImGuiCol_Text,GetProfessionColor(profession));
-        const bool open=ImGui::TreeNode(title.c_str());
-        if(!profession.empty())ImGui::PopStyleColor();
+        const bool open=ImGui::TreeNodeEx("###character_locations",ImGuiTreeNodeFlags_SpanAvailWidth);
+        if(ImGui::IsItemVisible()){
+            const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+            const auto start=ImVec2(a.x+ImGui::GetTreeNodeToLabelSpacing(),a.y);
+            auto* draw=ImGui::GetWindowDrawList();
+            if(!profession.empty())DrawInventoryCharacterLabel(draw,start,b,profession,title);
+            else UI::DrawBoundedRowLabel(draw,start,b,ImGui::GetColorU32(ImGuiCol_Text),title);
+            if(ImGui::IsItemHovered())UI::DetailTooltip(title.c_str(),"Right-click for character actions.");
+        }
         UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
         if(open){for(auto i:group.indices)renderLocation(locationRows[i],true);ImGui::TreePop();}
         ImGui::PopID();ImGui::PopID();

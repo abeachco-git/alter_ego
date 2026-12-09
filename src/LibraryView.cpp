@@ -2931,7 +2931,7 @@ void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool edita
 
 // Render the full gear section for a saved build
 static void RenderBuildGearPanel(AlterEgo::SavedBuild& build,bool editable) {
-    AlterEgo::UI::EquipmentLayout("##saved_gear",AlterEgo::LibraryRuntime::Draft().mode||AlterEgo::GearEdit::HasRecordedAquaticGear(build.gear),
+    AlterEgo::UI::EquipmentLayout("##saved_gear",true,
         [&](const char* slot){
             // Keep exact historical slot keys until a deliberate data edit.
             if(!build.gear.count(slot)&&std::strcmp(slot,"WeaponAquaticA")==0&&build.gear.count("AquaticA"))
@@ -2943,10 +2943,10 @@ static void RenderBuildGearPanel(AlterEgo::SavedBuild& build,bool editable) {
         [](const char* label,int){RenderSectionHeader(label,AlterEgo::UI::SectionGold);},
         AlterEgo::UI::AllEquipmentSections,[&]{
             const auto types=SavedWeaponTypes(build);
-            ImGui::PushID(build.id.c_str());ImGui::PushID(AlterEgo::LibraryRuntime::Draft().mode?1:0);
+            ImGui::PushID(build.id.c_str());
             RenderWeaponSkillSection(build.profession,SavedWeaponReferenceTypes(build),build.specializations,
                 &build.terrestrial_skills,&build.aquatic_skills);
-            ImGui::PopID();ImGui::PopID();
+            ImGui::PopID();
             if(std::none_of(types.begin(),types.end(),[](const auto& t){return !t.empty();})&&!build.weapons.empty()){
                 std::string names;
                 for(auto id:build.weapons){
@@ -3612,7 +3612,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
         },[&](int slot,int tier,int next){
             auto& prior=AlterEgo::LibraryRuntime::Draft().draft.specializations[slot].traits[tier];
             if(prior!=next){prior=next;MarkEditDirty();}
-        });
+        },true);
     if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().automaticSkillPruning.HasPending())
         AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Some recorded skills have unverified eligibility; rechecked before Save.");
 
@@ -3646,7 +3646,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
             if(state==State::Current||state==State::InactiveEvidence)
                 RenderLoadoutStanceUtilityActions(AlterEgo::LibraryRuntime::Draft().draft,env,position!=0);
         };
-        const bool aquatic=AlterEgo::LibraryRuntime::Draft().mode||!legend||AlterEgo::SkillEdit::SavedStanceEnvironmentVisible(stanceData,slots,1);
+        const bool aquatic=true; // same recorded/empty slot geometry in View and Edit
         if(const auto changed=RenderProfessionPairSection(legend,slots,AlterEgo::LibraryRuntime::Draft().mode&&stanceContextKnown,contexts,renderConfiguration,false,aquatic)){
             auto payload=skillSrc.CompanionPayload(legend);
             for(int i=0;i<4;++i)if(changed&(1u<<i)){
@@ -3666,13 +3666,8 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     if(skillSrc.profession!="Revenant"){
         RenderSkillSectionHeader(false);
         RenderBuildSkillRow(skillSrc,skillSz,skillEditable);
-        const bool recordedAquatic=AlterEgo::SkillEdit::HasSkillSelection(
-            AlterEgo::SkillEdit::WithPaletteBar(AlterEgo::SkillEdit::DisplayBar(skillSrc.aquatic_skills),
-                skillSrc.rev_active_palettes,true,false));
-        if(AlterEgo::LibraryRuntime::Draft().mode||recordedAquatic){
-            RenderSkillSectionHeader(true);
-            RenderBuildSkillRow(skillSrc,skillSz,skillEditable,true);
-        }
+        RenderSkillSectionHeader(true);
+        RenderBuildSkillRow(skillSrc,skillSz,skillEditable,true);
     }
 
     ImGui::Spacing();

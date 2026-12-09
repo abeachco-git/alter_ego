@@ -453,7 +453,7 @@ ImVec2 MeasureSpecializationEditor(const AlterEgo::SpecLine* lines){
     return {width,height};
 }
 void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string& profession,
-        bool editable,const std::function<void(int,uint32_t)>& specEdit,const std::function<void(int,int,int)>& traitEdit){
+        bool editable,const std::function<void(int,uint32_t)>& specEdit,const std::function<void(int,int,int)>& traitEdit,bool stableEditorGeometry){
     std::array<uint32_t,3> ids{};
     for(int i=0;i<3;++i)ids[i]=lines[i].spec_id;
     auto picker=[&](int i){
@@ -486,6 +486,12 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
             if(editable){
                 if(RenderChipButton("+ Choose specialization",false))ImGui::OpenPopup("##spec_picker");
                 picker(i);
+            }else if(stableEditorGeometry){
+                const auto pos=ImGui::GetCursorScreenPos();
+                const float w=std::min(ImGui::GetContentRegionAvail().x,AlterEgo::UI::CompactButtonWidth("+ Choose specialization"));
+                ImGui::Dummy(ImVec2(std::max(1.f,w),AlterEgo::UI::ActionButtonHeight()));
+                AlterEgo::UI::DrawBoundedRowLabel(ImGui::GetWindowDrawList(),pos,ImGui::GetItemRectMax(),
+                    ImGui::GetColorU32(ImGuiCol_TextDisabled),"(not selected)");
             }else ImGui::TextDisabled("(not selected)");
             ImGui::PopID();ImGui::Spacing();continue;
         }
@@ -673,7 +679,12 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
                 RenderChipButton(specName.c_str(),false);
                 nameActions(i,specName,specColor,specInfo?specInfo->profession:std::string{});
             }else{
-                ImGui::TextColored(specColor,"%s",specName.c_str());
+                if(stableEditorGeometry){
+                    const auto pos=ImGui::GetCursorScreenPos();
+                    const float w=std::max(1.f,std::min(ImGui::GetContentRegionAvail().x,AlterEgo::UI::CompactButtonWidth(specName.c_str())));
+                    ImGui::InvisibleButton("##spec_name",ImVec2(w,AlterEgo::UI::ActionButtonHeight()));
+                    AlterEgo::UI::DrawBoundedRowLabel(ImGui::GetWindowDrawList(),pos,ImGui::GetItemRectMax(),ImGui::GetColorU32(specColor),specName);
+                }else ImGui::TextColored(specColor,"%s",specName.c_str());
                 nameActions(i,specName,specColor,specInfo?specInfo->profession:std::string{});
             }
             if(specInfo&&specInfo->major_traits.size()>=9){

@@ -216,6 +216,18 @@ int case_selector_context(int, char**) {
         referenceHeight(true,width,scale);referenceHeight(false,width,scale);
         assert(std::abs(referenceHeight(true,width,scale)-referenceHeight(false,width,scale))<1.f);
     }
+    // Content measurement counts real native controls and artwork. It
+    // does not multiply fixed icon/body dimensions by the font ratio.
+    for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::Begin("Measured editor size");
+        ImGui::SetWindowFontScale(scale);
+        const auto small=MeasuredEditorSize(300.f,60.f);
+        const auto large=MeasuredEditorSize(300.f,120.f);
+        assert(small.x==large.x&&std::abs(large.y-small.y-60.f)<.01f);
+        const auto pending=MeasuredEditorSize(300.f,60.f,"Save",true,"Error");
+        assert(pending.y>small.y);
+        ImGui::End();ImGui::Render();
+    }
     // Compare the actual native tab rectangles, including the grouped
     // boundary, at the same style used by an ordinary detail strip.
     auto tabFrame=[&](float w,bool grouped){
