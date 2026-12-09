@@ -114,6 +114,7 @@ set(SOURCES
     src/AcquisitionRuntime.cpp
     src/AcquisitionView.cpp
     src/NavigationUI.cpp
+    src/EditorNavigationRuntime.cpp
     src/SettingsView.cpp
     src/ComparisonRuntime.cpp
     src/CompareView.cpp

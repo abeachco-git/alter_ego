@@ -199,3 +199,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 - `dllmain.cpp`: 4836 → 4197 lines; new roster view 687 lines. Exact-commit qualification pending.
 
 #1520 companion workflows passed; Windows compilation rejected a redundant namespace close in the roster extraction. Remove that brace, retaining all rendering logic. Requalification pending.
+
+## Checkpoint 19 — editor navigation admission and deferred intent ownership (E1.5)
+
+- EditorNavigationRuntime owns pending typed navigation and pending editor switch, admission, popup/text-input blocking, revalidation and child-only/parent discard confirmation. The application retains exact per-page intent availability/application, history capture/restore and early-domain replay. Existing no-op guard precedes admission; callback order, deferred target identity, reentrant switch behavior and popup IDs remain unchanged. No new mutable global exposure. Qualification pending.

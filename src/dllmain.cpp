@@ -82,6 +82,7 @@
 #include "SkinFilters.h"
 #include "SkinventoryView.h"
 #include "NavigationUI.h"
+#include "EditorNavigationRuntime.h"
 #include "SettingsView.h"
 #include "ComparisonRuntime.h"
 #include "CharacterDetailView.h"
@@ -2694,8 +2695,7 @@ using AlterEgo::UI::SyncTabDropdownOpen;
 // Runtime navigation adapters. Each capture/restore and action continues
 // to use the existing page owners; the history and input module sees only
 // typed snapshots and scoped synchronous callbacks.
-static AlterEgo::EditorLifecycle::PendingNavigation g_EditorNavigation;
-static AlterEgo::EditorLifecycle::PendingEditorAction g_EditorSwitch;
+namespace EditorNav=AlterEgo::EditorNavigationRuntime;
 static bool g_AccountFallbackNavigation=false;
 static NavigationSnapshot CaptureNavigation() {
     NavigationSnapshot s;
@@ -2728,12 +2728,7 @@ static NavigationSnapshot CaptureNavigation() {
     return s;
 }
 
-static bool NavigationBlocked(){
-    return EditorNavigationSaving()||
-        g_EditorNavigation.destination.Valid()||
-        ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel)||
-        ImGui::GetIO().WantTextInput;
-}
+static bool NavigationBlocked(){return EditorNav::Blocked();}
 
 static void ApplyAccountScope(const std::string& account){
     if(g_SelectedAccountFilter==account)return;
@@ -2802,7 +2797,7 @@ static const AlterEgo::SavedBuild* NavigationSavedBuild(const std::string& id){
 static bool NavigationTargetAvailable(const AlterEgo::EditorLifecycle::NavigationIntent& intent){
     using Target=AlterEgo::EditorLifecycle::NavigationTarget;
     if(!intent.Valid())return false;
-    if(intent.target==Target::EditorSwitch)return g_EditorSwitch.Available();
+    if(intent.target==Target::EditorSwitch)return EditorNav::EditorTargetAvailable();
     if(intent.target==Target::Account){
         if(intent.id.empty())return true;
         const auto accounts=AlterEgo::NativeAccounts::LinkedAccountIds();
@@ -2841,7 +2836,7 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
     g_StartupFeatureIntent.reset();
     switch(intent.target){
     case Target::EditorSwitch:{
-        if(!g_EditorSwitch.Run()&&APIDefs)APIDefs->GUI_SendAlert("Editor target is no longer available.");
+        EditorNav::ApplyEditorSwitch();
         return;
     }
     case Target::Account:
@@ -2898,26 +2893,18 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
         MarkNavigation();g_NavigationView.pageRequest=intent.page;
     }
 }
+static EditorNav::Actions EditorNavigationActions(){return {NavigationTargetAvailable,ApplyUserNavigation,[]{g_WindowVisible=true;}};}
 bool RequestUserNavigation(AlterEgo::EditorLifecycle::NavigationIntent intent){
     using Target=AlterEgo::EditorLifecycle::NavigationTarget;
     if(intent.target==Target::Account&&intent.id==g_SelectedAccountFilter)return false;
     if(intent.target==Target::Page&&intent.page==g_MainTab&&(!intent.history)&&
         (intent.collection<0||intent.collection==Browse().collection)&&
         (intent.inventoryPresentation<0||intent.inventoryPresentation==AlterEgo::NativeAccounts::GetInventoryPreferences().presentation))return false;
-    if(EditorNavigationSaving()){if(APIDefs)APIDefs->GUI_SendAlert("An editor operation is pending. Finish or cancel it before switching.");return false;}
-    if(ImGui::GetTopMostPopupModal()||g_EditorNavigation.destination.Valid()||!NavigationTargetAvailable(intent))return false;
-    if(LibraryDraftOpen()){
-        if(!g_EditorNavigation.Queue(intent,false))return false;
-        g_WindowVisible=true;return true;
-    }
-    ApplyUserNavigation(intent);return true;
+    return EditorNav::Request(intent,EditorNavigationActions());
 }
 bool RequestLibraryEditorSwitch(std::function<bool()> available,std::function<void()> open,
     AlterEgo::EditorLifecycle::EditorSwitchScope scope){
-    if(g_EditorNavigation.destination.Valid())return false;
-    g_EditorSwitch={std::move(available),std::move(open),std::move(scope)};
-    if(RequestUserNavigation(NavigationIntent::SwitchEditor()))return true;
-    g_EditorSwitch={};return false;
+    return EditorNav::RequestEditorSwitch(std::move(available),std::move(open),std::move(scope),RequestUserNavigation);
 }
 static void ReplayStartupFeatureIntent(int page){
     if(!g_StartupFeatureIntent||g_StartupFeatureIntent->page!=page)return;
@@ -2928,24 +2915,7 @@ static void ReplayStartupFeatureIntent(int page){
     const auto intent=pending.intent;g_StartupFeatureIntent.reset();
     if(NavigationTargetAvailable(intent)&&!LibraryDraftOpen())ApplyUserNavigation(intent);
 }
-static void RenderEditorNavigationConfirmation(){
-    if(!g_EditorNavigation.destination.Valid())return;
-    bool keepEditing=false;
-    const bool requested=g_EditorNavigation.TakeRequest();
-    const bool childOnly=g_EditorNavigation.destination.target==AlterEgo::EditorLifecycle::NavigationTarget::EditorSwitch&&
-        g_EditorSwitch.scope.ChildOnly();
-    const bool dirty=childOnly?g_EditorSwitch.scope.dirty():NavigationDraftDirty();
-    if(AlterEgo::UI::DiscardRequested("Leave editor?##ae_navigation",requested,dirty,EditorNavigationSaving(),
-        childOnly?"Unsaved reference changes will be lost. The parent Loadout draft will be retained.":
-        "Unsaved changes in the current editor and its nested drafts will be lost.",&keepEditing)){
-        if(!NavigationTargetAvailable(g_EditorNavigation.destination)){
-            g_EditorNavigation.Clear();
-            if(APIDefs)APIDefs->GUI_SendAlert("Navigation target is no longer available. Draft retained.");
-        }else if(childOnly?g_EditorSwitch.scope.discard():DiscardNavigationDrafts())ApplyUserNavigation(g_EditorNavigation.TakeDestination());
-        else g_EditorNavigation.Clear();
-    }else if(keepEditing||EditorNavigationSaving())g_EditorNavigation.Clear();
-    if(!g_EditorNavigation.destination.Valid())g_EditorSwitch={};
-}
+static void RenderEditorNavigationConfirmation(){EditorNav::RenderConfirmation(EditorNavigationActions());}
 
 static AlterEgo::Navigation::VisiblePageVisit g_MainPageVisit;
 static void ShutdownStatisticsPage(){AlterEgo::StatisticsPageRuntime::Shutdown();g_MainPageVisit.EndFrame(false);ResetCompletionMeasurements();AlterEgo::NativeAccounts::ResetInventoryPresentation();}
@@ -3205,7 +3175,7 @@ void AddonRender() {
     if (!g_WindowVisible) { g_StartupFeatureIntent.reset();AlterEgo::NativeAccounts::CancelInventorySearchFocus();CancelFastLoadUI();ClearNavigationInputRequest(); return; }
     ensureVisual();
 
-    if(inventoryShortcut||g_EditorNavigation.destination.Valid())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
+    if(inventoryShortcut||EditorNav::Pending())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(400, 300), ImVec2(FLT_MAX, FLT_MAX));
     const bool mainWindowContents=AlterEgo::UI::BeginWindow("Alter Ego", &g_WindowVisible,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
