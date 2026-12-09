@@ -397,6 +397,56 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
                 ImGui::PopID();
             }
         }
+        const auto points=AchievementPresentation::Calculate(def,evidence);
+        if(points.applicable&&points.total&&*points.total>0){
+            if(points.earned&&points.remaining){
+                ImGui::TextColored(UI::SuccessText,"%lld AP earned",(long long)*points.earned);
+                UI::SameLineIfActionFits("AP remaining");
+                ImGui::TextColored(*points.remaining?UI::TooltipTitle:UI::TooltipBody,"%lld AP remaining",(long long)*points.remaining);
+            }else ImGui::TextDisabled("AP earned / remaining unverified");
+        }
+        if(!hasBits&&max>1)RenderAchievementCounter(def,evidence,max);
+        if(hasBits){
+            using namespace AchievementPresentation;
+            size_t completed=0,unknown=0;
+            for(size_t i=0;i<def.bits.size();++i){
+                const auto state=AchievementObjectiveState(frame,def,i);
+                completed+=state==BitState::Complete;
+                unknown+=state==BitState::Unknown;
+            }
+            const size_t incomplete=def.bits.size()-completed-unknown;
+            // Finished or optional objectives are still inspectable; only
+            // positively incomplete rows are described as remaining work.
+            if(done){
+                const std::string label=completed==def.bits.size()?"Objectives (all completed)":
+                    "Objectives ("+std::to_string(completed)+"/"+std::to_string(def.bits.size())+" verified complete)";
+                if(AchievementDetailDisclosure("##finished_objectives",label)){
+                    ImGui::Indent(12.f);
+                    for(size_t i=0;i<def.bits.size();++i)RenderAchievementObjective(view,frame,def,i,false,itemDemand);
+                    ImGui::Unindent(12.f);
+                }
+            }else{
+                if(incomplete){
+                    ImGui::TextColored(UI::SectionGold,"Remaining objectives (%zu)",incomplete);
+                    for(size_t i=0;i<def.bits.size();++i)
+                        if(AchievementObjectiveState(frame,def,i)==BitState::Incomplete)
+                            RenderAchievementObjective(view,frame,def,i,false,itemDemand);
+                }
+                if(unknown){
+                    ImGui::TextColored(UI::WarningText,"Unverified objectives (%zu)",unknown);
+                    for(size_t i=0;i<def.bits.size();++i)
+                        if(AchievementObjectiveState(frame,def,i)==BitState::Unknown)
+                            RenderAchievementObjective(view,frame,def,i,false,itemDemand);
+                }
+                if(completed&&AchievementDetailDisclosure("##completed_objectives","Completed objectives ("+std::to_string(completed)+")")){
+                    ImGui::Indent(12.f);
+                    for(size_t i=0;i<def.bits.size();++i)
+                        if(AchievementObjectiveState(frame,def,i)==BitState::Complete)
+                            RenderAchievementObjective(view,frame,def,i,false,itemDemand);
+                    ImGui::Unindent(12.f);
+                }
+            }
+        }
         if(def.tiers&&def.tiers->size()>1){
             using namespace AchievementPresentation;
             const auto reached=std::count_if(def.tiers->begin(),def.tiers->end(),[&](const auto& t){
@@ -405,6 +455,13 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
             const auto unknownTiers=std::count_if(def.tiers->begin(),def.tiers->end(),[&](const auto& t){
                 return TierState(def,evidence,t.count)==BitState::Unknown;
             });
+            if(!done&&!unknownTiers){
+                const auto next=std::find_if(def.tiers->begin(),def.tiers->end(),[&](const auto& t){
+                    return TierState(def,evidence,t.count)==BitState::Incomplete;
+                });
+                if(next!=def.tiers->end())
+                    ImGui::TextColored(UI::SectionGold,"Next tier: %d objectives - %d AP",next->count,next->points);
+            }
             const std::string label=unknownTiers?"Achievement tiers (progress unverified)":
                 "Achievement tiers ("+std::to_string(reached)+"/"+std::to_string(def.tiers->size())+")";
             if(AchievementDetailDisclosure("##tiers",label)){
@@ -413,16 +470,10 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
                 for(const auto& tier:*def.tiers){
                     const auto state=TierState(def,evidence,tier.count);
                     RenderAchievementStepMark(state);
-                    ImGui::TextColored(CompletionTheme::TextColor(state==BitState::Complete),"Tier %d: %d objectives - %d AP",++tierNumber,tier.count,tier.points);
+                    ImGui::TextColored(state==BitState::Unknown?UI::WarningText:CompletionTheme::TextColor(state==BitState::Complete),"Tier %d: %d objectives - %d AP",++tierNumber,tier.count,tier.points);
                 }
                 ImGui::Unindent(12.f);
             }
-        }
-        const auto points=AchievementPresentation::Calculate(def,evidence);
-        if(points.applicable&&points.total&&*points.total>0&&!done){
-            if(points.earned&&points.remaining)
-                ImGui::TextDisabled("%lld AP earned / %lld AP remaining",(long long)*points.earned,(long long)*points.remaining);
-            else ImGui::TextDisabled("AP remaining unknown");
         }
         if(AchievementDefinitions::HasFlag(def,"Repeatable")){
             ImGui::TextDisabled("Repeatable");
@@ -430,7 +481,7 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
             if(def.point_cap&&*def.point_cap>=0)ImGui::Text("Point cap: %d AP",*def.point_cap);
         }
         if(def.rewards&&!def.rewards->empty()){
-            ImGui::TextDisabled("Rewards");
+            ImGui::TextColored(UI::SectionGold,"Rewards");
             int ordinal=0;
             for(const auto& reward:*def.rewards){
                 ImGui::PushID(ordinal++);
@@ -460,48 +511,6 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
                     if(!rewardName.empty())UI::EntityContext("##reward_title",[&]{CopyNameMenuItem(rewardName);ReferenceWikiSearchAction(rewardName);});
                 }
                 ImGui::PopID();
-            }
-        }
-        if(!hasBits&&max>1)RenderAchievementCounter(def,evidence,max);
-        if(hasBits){
-            using namespace AchievementPresentation;
-            size_t completed=0,unknown=0;
-            for(size_t i=0;i<def.bits.size();++i){
-                const auto state=AchievementObjectiveState(frame,def,i);
-                completed+=state==BitState::Complete;
-                unknown+=state==BitState::Unknown;
-            }
-            const size_t incomplete=def.bits.size()-completed-unknown;
-            // Finished or optional objectives are still inspectable; only
-            // positively incomplete rows are described as remaining work.
-            if(done){
-                const std::string label=completed==def.bits.size()?"Objectives (all completed)":
-                    "Objectives ("+std::to_string(completed)+"/"+std::to_string(def.bits.size())+" verified complete)";
-                if(AchievementDetailDisclosure("##finished_objectives",label)){
-                    ImGui::Indent(12.f);
-                    for(size_t i=0;i<def.bits.size();++i)RenderAchievementObjective(view,frame,def,i,false,itemDemand);
-                    ImGui::Unindent(12.f);
-                }
-            }else{
-                if(incomplete){
-                    ImGui::TextDisabled("Remaining objectives (%zu)",incomplete);
-                    for(size_t i=0;i<def.bits.size();++i)
-                        if(AchievementObjectiveState(frame,def,i)==BitState::Incomplete)
-                            RenderAchievementObjective(view,frame,def,i,false,itemDemand);
-                }
-                if(unknown){
-                    ImGui::TextDisabled("Unverified objectives (%zu)",unknown);
-                    for(size_t i=0;i<def.bits.size();++i)
-                        if(AchievementObjectiveState(frame,def,i)==BitState::Unknown)
-                            RenderAchievementObjective(view,frame,def,i,false,itemDemand);
-                }
-                if(completed&&AchievementDetailDisclosure("##completed_objectives","Completed objectives ("+std::to_string(completed)+")")){
-                    ImGui::Indent(12.f);
-                    for(size_t i=0;i<def.bits.size();++i)
-                        if(AchievementObjectiveState(frame,def,i)==BitState::Complete)
-                            RenderAchievementObjective(view,frame,def,i,false,itemDemand);
-                    ImGui::Unindent(12.f);
-                }
             }
         }
         ImGui::Unindent(16.f);
