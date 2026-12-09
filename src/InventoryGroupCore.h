@@ -60,7 +60,7 @@ inline std::string GroupIdentity(const CharacterIdentity::Binding& b){
     return GroupBrowse::PathKey({std::to_string(b.id),b.evidence.created,b.evidence.profession,b.evidence.race});
 }
 inline int StorageRank(const std::string& s){
-    const std::vector<std::string> order={"Bank","Shared inventory","Materials","Legendary Armory","Delivery box","Wallet","Equipment","Bags"};
+    static const std::vector<std::string> order={"Bank","Shared inventory","Materials","Legendary Armory","Delivery box","Wallet","Equipment","Bags"};
     auto it=std::find(order.begin(),order.end(),s);
     return static_cast<int>(it-order.begin());
 }

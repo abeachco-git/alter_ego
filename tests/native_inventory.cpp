@@ -1572,7 +1572,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
         b.slot.account="account-b";c.slot.character="Other";
         source.rows={a,b,c};
         auto guild=a;guild.slot.account="g";source.guilds["g"].rows.push_back(guild);
-        source.wallet={{"account-a","Zulu","",2,10},{"account-a","Alpha","",3,20},{"account-b","Other","",4,30}};
+        source.wallet={{"account-a","Zulu","",2,10,0,"",false},{"account-a","Alpha","",3,20,0,"",false},{"account-b","Other","",4,30,0,"",false}};
         InventorySearchGroup item;item.locations={&source.rows[0],&source.rows[1],&source.rows[2]};
         item.guildLocations={&source.guilds.at("g").rows[0]};
         InventorySearchGroup currencies;currencies.currency=true;
@@ -1586,6 +1586,69 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(wallet.items.empty()&&wallet.wallet.size()==2&&wallet.wallet[0]->id==3&&wallet.wallet[1]->id==2);
         const auto native=PreparePhysicalMatches(source,groups,{"account-a",{},"Wallet"},false);
         assert(native.wallet.size()==2&&native.wallet[0]->id==2&&native.wallet[1]->id==3);
+        PhysicalMatchCache cache;
+        int builds=0;
+        auto build=[&]{++builds;return PreparePhysicalMatches(source,groups,{"account-a",{},"Wallet"},true);};
+        for(int i=0;i<120;++i)assert(cache.Get({1,"wallet",true},build).wallet.size()==2);
+        assert(builds==1);
+        cache.Get({2,"wallet",true},build);
+        cache.Get({2,"different-destination",true},build);
+        cache.Get({2,"different-destination",false},build);
+        assert(builds==4);
+        cache.Reset();cache.Get({2,"different-destination",false},build);assert(builds==5);
+    }
+    {
+        // Native production-helper qualification. Compare repeated preparation
+        // of identical input with the exact cache path used by the renderer.
+        // Timings are observational, not pass/fail thresholds.
+        using Clock=std::chrono::steady_clock;
+        for(const size_t count:{size_t{25},size_t{250},size_t{1000}}){
+            Projection source;
+            source.rows.reserve(count);
+            std::vector<size_t> ordered;
+            ordered.reserve(count);
+            for(size_t i=0;i<count;++i){
+                Row row;row.slot=bag[0];row.slot.position=std::to_string(i/20)+"/"+std::to_string(i%20);
+                row.slot.count=250;
+                source.rows.push_back(std::move(row));ordered.push_back(i);
+            }
+            const auto allowed=[](const std::string& account){return account=="account-a";};
+            const std::set<std::string> guilds;
+            const SelectedItemKey key{10,"account-a",1,false};
+            int builds=0;
+            const auto build=[&]{++builds;return PrepareSelectedItem(source,ordered,10,guilds,false,allowed);};
+            const auto expected=static_cast<int64_t>(count)*250;
+            std::vector<int64_t> repeated,reused;
+            SelectedItemCache cache;
+            for(int i=0;i<40;++i){
+                const auto start=Clock::now();
+                const auto next=build();
+                repeated.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count());
+                assert(next.personalTotal==expected&&next.locations.size()==1&&next.locations.front().summary.stacks==count);
+            }
+            assert(builds==40);
+            const auto cold=Clock::now();
+            const auto& prepared=cache.Get(key,build);
+            const auto coldNs=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-cold).count();
+            assert(prepared.personalTotal==expected&&builds==41);
+            for(int i=0;i<120;++i){
+                const auto start=Clock::now();
+                const auto& hit=cache.Get(key,build);
+                reused.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count());
+                assert(&hit==&prepared&&hit.personalTotal==expected);
+            }
+            assert(builds==41);
+            cache.Get({10,"account-a",2,false},build);assert(builds==42);
+            cache.Get({10,"account-a",2,true},build);assert(builds==43);
+            cache.Get({10,"account-b",2,true},build);assert(builds==44);
+            cache.Get({11,"account-b",2,true},build);assert(builds==45);
+            cache.Reset();cache.Get(key,build);assert(builds==46);
+            std::sort(repeated.begin(),repeated.end());std::sort(reused.begin(),reused.end());
+            std::cout<<"d2_inventory_prepare: rows="<<count
+                <<" repeated_median_ns="<<repeated[repeated.size()/2]
+                <<" cold_ns="<<coldNs<<" reuse_median_ns="<<reused[reused.size()/2]
+                <<" unchanged_builds=0"<<std::endl;
+        }
     }
     {
         // Search projection must not retain an obsolete roster or re-match

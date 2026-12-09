@@ -2,6 +2,7 @@
 #include "InventorySearchCore.h"
 #include "InventoryPhysicalCore.h"
 #include "AcquisitionGraph.h"
+#include "RefreshStatusCore.h"
 
 namespace AlterEgo::NativeInventory {
 // Prepared indices only; all evidence and live freshness belong to the source.
@@ -56,7 +57,43 @@ std::vector<PreparedCharacterLocations> PrepareLocationGroups(const std::vector<
     }
     return out;
 }
+// Selected detail includes reported quantities, never verified sellable stock.
+// The caller owns the immutable source for the complete cache lifetime.
+using SelectedItemKey=std::tuple<uint32_t,std::string,uint64_t,bool>;
+struct SelectedItemProjection {
+    std::vector<PreparedCharacterLocations> locations;
+    int64_t personalTotal=0,observedTotal=0,sharedTotal=0;
+    std::map<std::string,int64_t> guildCounts;
+    std::map<std::pair<std::string,std::string>,int64_t> loadTargets;
+};
+template<class Allowed>
+SelectedItemProjection PrepareSelectedItem(const Projection& source,
+    const std::vector<size_t>& ordered,uint32_t item,const std::set<std::string>& guilds,
+    bool guildEligible,Allowed allowed){
+    SelectedItemProjection out;
+    std::vector<size_t> rows;
+    rows.reserve(ordered.size());
+    for(auto idx:ordered){
+        const auto& slot=source.rows[idx].slot;
+        if(!allowed(slot.account))continue;
+        rows.push_back(idx);
+        out.personalTotal+=slot.count;
+        if(InstalledObservation(slot))out.observedTotal+=slot.count;
+        if(!slot.character.empty())out.loadTargets[{slot.account,slot.character}]+=slot.count;
+    }
+    out.locations=PrepareLocationGroups(rows,[&](size_t i)->const Slot&{return source.rows[i].slot;});
+    if(guildEligible)for(const auto& id:guilds){
+        const auto g=source.guilds.find(id);
+        if(g==source.guilds.end())continue;
+        int64_t count=0;
+        for(const auto& row:g->second.rows)if(row.slot.id==item)count+=row.slot.count;
+        if(count){out.guildCounts.emplace(id,count);out.sharedTotal+=count;}
+    }
+    return out;
+}
+using SelectedItemCache=RefreshStatus::SampleCache<SelectedItemKey,SelectedItemProjection>;
 // Filtered membership and wallet ordering for just the selected destination.
+using PhysicalMatchKey=std::tuple<uint64_t,std::string,bool>;
 struct PhysicalMatchProjection {
     std::set<const Row*> items;
     std::vector<const WalletRow*> wallet;
@@ -88,4 +125,5 @@ inline PhysicalMatchProjection PreparePhysicalMatches(const Projection& source,
     }
     return out;
 }
+using PhysicalMatchCache=RefreshStatus::SampleCache<PhysicalMatchKey,PhysicalMatchProjection>;
 }

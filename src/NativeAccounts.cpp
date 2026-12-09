@@ -225,7 +225,7 @@ void ReindexView(View& next){
     });
     for(const auto& s:next.inventory.states)next.scopes[{s.account,s.scope,s.character}]=s;
 }
-void FilterIdentityView(View& next){
+void FilterIdentityView(View& next,bool existingIndex=false){
     const auto safe=[&](const std::string& account,const std::string& name){
         if(name.empty())return true;
         const auto it=next.bindings.find(account);
@@ -236,15 +236,23 @@ void FilterIdentityView(View& next){
             return (r.slot.scope=="Bags"||r.slot.scope=="Equipment")&&!safe(r.slot.account,r.slot.character);
         }),rows.end());
     };
+    const auto rowCount=next.inventory.rows.size();
     filterRows(next.inventory.rows);
     filterRows(next.inventory.nonStock);
     auto& bags=next.inventory.bags;
     bags.erase(std::remove_if(bags.begin(),bags.end(),[&](const auto& b){return !safe(b.account,b.character);}),bags.end());
     auto& states=next.inventory.states;
+    const auto stateCount=states.size();
     states.erase(std::remove_if(states.begin(),states.end(),[&](const auto& s){
         return (s.scope=="Bags"||s.scope=="Equipment")&&!safe(s.account,s.character);
     }),states.end());
-    ReindexView(next);
+    // A copied, already-qualified publication has valid row indices and
+    // scopes whenever the corresponding vectors have not been compacted.
+    if(!existingIndex||rowCount!=next.inventory.rows.size())ReindexView(next);
+    else if(stateCount!=states.size()){
+        next.scopes.clear();
+        for(const auto& s:states)next.scopes[{s.account,s.scope,s.character}]=s;
+    }
 }
 void InvalidateIdentityProjection(const std::string& account,const std::set<std::string>& affected,bool all=false,bool rosterChanged=false){
     GW2API::DiscardIdentityCache(account,affected,all);
@@ -266,7 +274,7 @@ void InvalidateIdentityProjection(const std::string& account,const std::set<std:
         // Until the next successful join, the old roster cannot prove a
         // current gameplay name after identity change or failed adoption.
         next->inventory.rosters.erase(account);next->inventory.rosterStamps.erase(account);
-        FilterIdentityView(*next);retired=std::exchange(view,std::move(next));++inventoryGeneration;
+        FilterIdentityView(*next,true);retired=std::exchange(view,std::move(next));++inventoryGeneration;
     }
     for(auto it=liveScopes.begin();it!=liveScopes.end();){
         if(std::get<0>(it->first)==account&&!std::get<2>(it->first).empty()&&
