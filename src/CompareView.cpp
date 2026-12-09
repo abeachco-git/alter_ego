@@ -373,7 +373,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                 status="Partial match";statusColor=ImGui::GetColorU32(UI::WarningText);
             }else{status="Matches";statusColor=ImGui::GetColorU32(UI::SuccessText);}
         }
-        if(status.empty()){status=std::move(uncertainty);statusColor=ImGui::GetColorU32(UI::WarningText);}
+        if(status.empty()){status=std::move(uncertainty);uncertainty.clear();statusColor=ImGui::GetColorU32(UI::WarningText);}
         const char* title="###component_compare_section";
         const auto sectionId=ImGui::GetID(title);
         sectionIds.push_back(sectionId);

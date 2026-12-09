@@ -286,6 +286,29 @@ int case_selector_context(int, char**) {
         assert(std::abs(overflowSize.x-width)<1.f&&std::abs(completeSize.x-width)<1.f);
         ImGui::End();ImGui::Render();
     }
+    // The price target covers the entire visible cell, even over a
+    // spanning selectable and away from the displayed text.
+    ImVec2 priceHover;
+    bool priceHovered=false;
+    const auto priceFrame=[&](ImVec2 mouse){
+        io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;
+        ImGui::NewFrame();ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,260));
+        ImGui::Begin("Shopping price hover");
+        if(ImGui::BeginTable("prices",2)){
+            ImGui::TableNextRow();ImGui::TableNextColumn();
+            ImGui::Selectable("Skin",false,ImGuiSelectableFlags_SpanAllColumns);
+            ImGui::TableNextColumn();
+            const auto pos=ImGui::GetCursorScreenPos();
+            const float width=ImGui::GetContentRegionAvail().x;
+            priceHover=ImVec2(pos.x+width*.85f,pos.y+ImGui::GetTextLineHeight()*.5f);
+            priceHovered=BoundedPricePreview(width*4.f,std::string(180,'W'),[]{assert(false);});
+            ImGui::EndTable();
+        }
+        ImGui::End();ImGui::Render();
+    };
+    priceFrame(ImVec2(-100,-100));priceFrame(priceHover);priceFrame(priceHover);
+    assert(priceHovered);
+    priceFrame(ImVec2(-100,-100));assert(!priceHovered);
     // Compare the actual native tab rectangles, including the grouped
     // boundary, at the same style used by an ordinary detail strip.
     auto tabFrame=[&](float w,bool grouped){

@@ -12,6 +12,7 @@
 #include "UIControls.h"
 #include "InventoryGroupCore.h"
 #include "CatalogPresentation.h"
+#include "CatalogEquipmentFilters.h"
 #include "GW2API.h"
 #include "AutoRefreshPolicy.h"
 #include "CharacterActivity.h"

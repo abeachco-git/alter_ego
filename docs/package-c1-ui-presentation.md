@@ -48,6 +48,19 @@ Owner-approved presentation scope, 2026-12-08. This ledger records the implement
 - `a80546a6f5111af353ffb01f9b169978f4ec7422`: expanded stance and complete saved infusion geometry.
 - `1c0cc0e9359e7f2e66b1e801f505ce19d7134084`: Inventory compile correction, picker sizing, shared Notes geometry and auxiliary tooltip migration.
 
+## C1.1 — focused independent lead corrections
+Audited base `969501b78074e7a21ebe9181487490c29211660f`: [Windows #1485](https://github.com/abeachco-git/alter_ego/actions/runs/48232475106) and the three independent seed/dependency workflows all completed successfully. The Windows workflow's native, sanitizer, SQLite, compilation, embedded asset/version, UCRT binary and distribution checks passed. Independent archive verification remains expressly waived. The lead accepts the general C1 presentation architecture, shared helpers, transparency, adaptive grouping and square-grid migration; no reopening.
+
+| Lead finding | Correction and focused regression |
+| --- | --- |
+| 1. Loadout header | Upper-right vertical Edit/Share stack; same measured width, height and positioning for Save/Cancel, with the same narrow-pane fallback. Existing draft validation and context actions retained. Native selector fixture compares actual stack rectangles at three widths/font scales. |
+| 2. Compare fields | Canonical slot naming and shared armor/trinket display order extracted to EquipmentChoice; only local presentation pointers sorted; recognized slot suffixes and aquatic aliases formatted without changing field keys or verdicts. build_compare_core tests natural armor order and label/alias identity. |
+| 3. Compare headings | Same native disclosure ID and last-item context target; separate bounded, right-aligned difference and uncertainty labels with independent semantic colors; narrow pane can reserve second line. Native selector fixture checks header ID/expansion. |
+| 4. Inventory classification | CatalogEquipment display labels for known raw type enums, reused for Inventory identity, category filter options and active chips, and Skins identity subtype. Raw keys remain unchanged; skin_search tests aliases, unknowns and exact filter keys. |
+| 5. Shopping prices | Reserve full ordinary coin width; bounded single-line preview for oversize mixed costs; full visible price-cell hover target, exact representative full cost first and capped alternative details after it. Preserve all existing ranking and totals. Native selector fixture checks row geometry, clipping branch and hover with a spanning selectable. |
+
+The focused source candidate requires its own exact-commit CI; do not confuse successful #1485 with C1.1 qualification. Do not remove Package C from the roadmap, begin C2/C3 or assert in-game acceptance.
+
 ## Statistics performance evidence
 Build [#1483](https://github.com/abeachco-git/alter_ego/actions/runs/48228903160) passed 49/49 native suites, including production Statistics mosaic migration and geometry. Its native production active-drag test (60 frames) measured mean 447.83 us/frame, peak 514.178 us; active resize (60 frames) mean 368.489 us, peak 503.257 us. Both recorded zero settings writes during active movement. Two-frame resize settlement averaged 1601.97 us, with a single write. This is synthetic native CI evidence, not an in-game FPS measurement.
 
