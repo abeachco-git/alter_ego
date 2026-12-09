@@ -235,6 +235,20 @@ int case_gear_edit_core(int, char**) {
     auto changed=AlterEgo::EquipmentChoice::PlanWeaponChange("WeaponA1","Sword","Axe",false);
     ApplyWeaponChange(weapon,"Axe",changed);
     assert(weapon.item_id==0&&weapon.weapon_type=="Axe"&&weapon.sigil2_id==0&&weapon.infusion_ids.size()==1);
+    {
+        std::map<std::string,Slot> gear;
+        gear["Ring1"]={};
+        RemoveProvisionalGearSlot(gear,"Ring1",false);assert(gear.count("Ring1")==1);
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.empty());
+        gear["Ring1"].stat_id=7;
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.count("Ring1")==1);
+        gear["Ring1"].stat_id=0;
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.empty());
+        gear["Ring1"].infusion_snapshot=true;
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.count("Ring1")==1);
+        gear["Ring1"].infusion_snapshot=false;gear["Ring1"].infusion_ids={0};
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.count("Ring1")==1);
+    }
     ComponentSlotDraft childSlot;
     const GearJson blank={{"extension",42}};
     assert(childSlot.Begin(blank,"Accessory1")&&!childSlot.Changed()&&childSlot.Result()==blank);

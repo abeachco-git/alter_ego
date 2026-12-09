@@ -116,6 +116,28 @@ int case_navigation_history(int,char**){
     assert(!submitted.Current(8,"submitted URL and name",true));
     assert(!submitted.Current(7,"changed name",true));
     assert(!submitted.Current(7,"submitted URL and name",false));
+    // The runtime uses the same pending navigation for editor replacement.
+    // Validation is evaluated again at consumption, and callback ownership is
+    // cleared before opening the successor (which may submit another launch).
+    {
+        int opened=0;bool available=true;
+        PendingEditorAction launch{[&]{return available;},[&]{++opened;}};
+        PendingNavigation switchPending;
+        const auto request=NavigationIntent::SwitchEditor();
+        assert(request.Valid()&&!switchPending.Queue(request,true));
+        assert(switchPending.Queue(request,false)&&!switchPending.Queue({7},false));
+        assert(switchPending.TakeRequest()&&RequestClose(true,true)==CloseDecision::ConfirmDiscard);
+        switchPending.Clear();launch={}; // Keep editing
+        assert(!launch.Run()&&opened==0);
+        launch={[&]{return available;},[&]{++opened;}};
+        assert(switchPending.Queue(request,false));
+        available=false;
+        assert(!launch.Available()&&!launch.Run()&&opened==0);
+        switchPending.Clear();
+        available=true;launch={[&]{return available;},[&]{++opened;}};
+        assert(switchPending.Queue(request,false)&&RequestClose(true,false)==CloseDecision::Close);
+        assert(switchPending.TakeDestination()==request&&launch.Run()&&opened==1&&!launch.Run());
+    }
     PendingNavigation pending;
     assert(!pending.Queue({5},true));
     const NavigationIntent destination{1,2};

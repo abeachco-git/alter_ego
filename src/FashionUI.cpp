@@ -493,7 +493,7 @@ void Controller::RenderFashionLibrary(uint64_t visit) {
         ImGui::PushID(look.id.c_str());
         const auto label=look.name+"###fashion_row";
         const bool clicked=ImGui::Selectable(label.c_str(),look.id==view.selectedId);
-        if(!context_.draftOpen()&&(clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&view.selectedId!=look.id){context_.markNavigation();view.selectedId=look.id;}
+        if((clicked||(!context_.draftOpen()&&ImGui::IsItemClicked(ImGuiMouseButton_Right)))&&view.selectedId!=look.id){context_.markNavigation();view.selectedId=look.id;}
         if(look.id==view.selectedId)selectedVisible=true;
         if (ImGui::BeginPopupContextItem("##fashion_actions")) {
             using namespace AlterEgo::UI;

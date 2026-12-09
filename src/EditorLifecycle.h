@@ -1,6 +1,8 @@
 #pragma once
 #include "CharacterSelectionCore.h"
 #include <cstdint>
+#include <functional>
+#include <utility>
 #include <string>
 // Pure draft lifecycle decisions, independent of ImGui, persistence and host input.
 namespace AlterEgo::EditorLifecycle {
@@ -59,6 +61,17 @@ struct PendingNavigation {
     bool TakeRequest(){const bool value=requested;requested=false;return value;}
     void Clear(){destination={};requested=false;}
     NavigationIntent TakeDestination(){const auto result=destination;Clear();return result;}
+};
+// A deferred launch owns its target evidence and is consumed only once.
+struct PendingEditorAction {
+    std::function<bool()> available;
+    std::function<void()> open;
+    bool Available() const{return available&&open&&available();}
+    bool Run(){
+        auto action=std::move(*this);*this={};
+        if(!action.Available())return false;
+        action.open();return true;
+    }
 };
 inline CloseDecision RequestClose(bool requested,bool dirty,bool pending=false){
     return !requested||pending?CloseDecision::KeepOpen:dirty?CloseDecision::ConfirmDiscard:CloseDecision::Close;

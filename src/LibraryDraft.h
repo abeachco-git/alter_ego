@@ -39,6 +39,8 @@ struct LoadoutDraft {
     bool gearDialogOpen = false;
     AlterEgo::SavedBuild gearDialogDraft;
     bool gearDialogDirty=false;
+    bool gearDialogInsertedSlot=false,gearSwitchRequested=false;
+    std::string gearSwitchSlot;
     nlohmann::json gearDialogBaseline;
     AddonWindowFocusRequest gearDialogFocus;
     std::string gearDialogSlot;          // Which slot is being edited
@@ -53,6 +55,7 @@ struct LoadoutDraft {
     void Begin(const SavedBuild& build);
     void MarkDirty();
     bool Dirty() const;
+    SavedBuild GearResult() const;
     bool GearDirty() const;
     void Close();
     bool DiscardProvisional(const std::string& id,uint64_t revision);

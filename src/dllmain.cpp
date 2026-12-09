@@ -4352,7 +4352,7 @@ using AlterEgo::UI::SyncTabDropdownOpen;
 // to use the existing page owners; the history and input module sees only
 // typed snapshots and scoped synchronous callbacks.
 static AlterEgo::EditorLifecycle::PendingNavigation g_EditorNavigation;
-static struct { std::function<bool()> available; std::function<void()> open; } g_EditorSwitch;
+static AlterEgo::EditorLifecycle::PendingEditorAction g_EditorSwitch;
 static bool g_AccountFallbackNavigation=false;
 static NavigationSnapshot CaptureNavigation() {
     NavigationSnapshot s;
@@ -4459,7 +4459,7 @@ static const AlterEgo::SavedBuild* NavigationSavedBuild(const std::string& id){
 static bool NavigationTargetAvailable(const AlterEgo::EditorLifecycle::NavigationIntent& intent){
     using Target=AlterEgo::EditorLifecycle::NavigationTarget;
     if(!intent.Valid())return false;
-    if(intent.target==Target::EditorSwitch)return g_EditorSwitch.available&&g_EditorSwitch.open&&g_EditorSwitch.available();
+    if(intent.target==Target::EditorSwitch)return g_EditorSwitch.Available();
     if(intent.target==Target::Account){
         if(intent.id.empty())return true;
         const auto& accounts=AlterEgo::GW2API::GetAccounts();
@@ -4498,8 +4498,8 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
     g_StartupFeatureIntent.reset();
     switch(intent.target){
     case Target::EditorSwitch:{
-        auto open=std::move(g_EditorSwitch.open);g_EditorSwitch={};
-        if(open)open();return;
+        if(!g_EditorSwitch.Run()&&APIDefs)APIDefs->GUI_SendAlert("Editor target is no longer available.");
+        return;
     }
     case Target::Account:
         ApplyAccountScope(intent.id);

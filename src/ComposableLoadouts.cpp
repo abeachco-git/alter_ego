@@ -1043,7 +1043,7 @@ std::string SuggestComponentName(const std::string& kind, const Json& data,
         };
         const auto describe=[](const NamedBar& bar){
             const auto full=bar.Full();
-            const auto count=std::count_if(full.begin(),full.end(),[](const auto& v){return !v.empty();});
+            const auto count=static_cast<size_t>(std::count_if(full.begin(),full.end(),[](const auto& v){return !v.empty();}));
             std::vector<std::string> selected;
             if(count<=3){
                 for(const auto& value:full)if(!value.empty())selected.push_back(value);
@@ -1057,7 +1057,7 @@ std::string SuggestComponentName(const std::string& kind, const Json& data,
             }
             std::string name;
             for(const auto& value:selected){if(!name.empty())name+=" / ";name+=value;}
-            if(count>static_cast<decltype(count)>(selected.size()))name+=" +"+std::to_string(count-selected.size());
+            if(count>selected.size())name+=" +"+std::to_string(count-selected.size());
             return name;
         };
         const auto land=data.contains("skills")&&data["skills"].is_object()?resolve(data["skills"]):NamedBar{};

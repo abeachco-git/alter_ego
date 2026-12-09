@@ -6,6 +6,8 @@
 #include "../src/VisibleItemDemand.h"
 #include "../src/CatalogRowCore.h"
 #include <cassert>
+#include <chrono>
+#include <cstdio>
 #include <map>
 #include <set>
 using namespace AlterEgo::AchievementNames;
@@ -92,6 +94,15 @@ int case_achievement_names(int,char**) {
         catalog->names[20000]="Arms";
         auto late=RankAchievementSearch(frame,AlterEgo::Search::Words("arms"),50,all);
         assert(late.truncated&&late.ids.front()==20000);
+        const auto started=std::chrono::steady_clock::now();
+        size_t resultCount=0;
+        for(int i=0;i<20;++i){
+            const auto q=AlterEgo::Search::Words(i%2?"up in arms":"arms");
+            resultCount+=RankAchievementSearch(frame,q,50,all).ids.size();
+        }
+        const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();
+        assert(resultCount==560);
+        std::printf("C2 achievement search: %zu synthetic names, 20 queries, %.3f ms/query\n",catalog->names.size(),double(elapsed)/20000.0);
     }
     const auto ids=ParseIds(Json::array({3,1,2}));
     assert(ids==std::vector<uint32_t>({1,2,3}));

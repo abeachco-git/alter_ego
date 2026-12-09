@@ -131,6 +131,18 @@ int case_composable_loadouts(int, char**) {
         assert(SuggestComponentName("skills",data,names)=="Utility One / Utility Two / Elite +2");
         data["aquatic_skills"]["heal"]=6;
         assert(SuggestComponentName("skills",data,names)=="Utility One / Utility Two / Elite +2 | Aquatic: Water Heal +4");
+        Document before;
+        before.components["weapons"].push_back({"manual","Custom",weapons,NameOrigin::Manual});
+        before.components["weapons"].push_back({"auto","Old automatic label",weapons,NameOrigin::Automatic});
+        auto after=before;
+        RefreshEditedAutomaticNames(before,after,{});
+        assert(after.components.at("weapons")[1].name=="Old automatic label"); // no migration
+        for(auto& component:after.components.at("weapons"))component.data=mixed;
+        RefreshEditedAutomaticNames(before,after,{});
+        assert(after.components.at("weapons")[0].name=="Custom");
+        assert(after.components.at("weapons")[1].name=="Berserker Sword / Viper Focus");
+        assert(after.components.at("weapons")[1].id=="auto");
+        assert(UniqueComponentName(after,"weapons","Berserker Sword / Viper Focus")=="Berserker Sword / Viper Focus (2)");
     }
     Json bar={{"heal",1},{"elite",2},{"utilities",{3,4,5}}};
     Json skillData={{"skills",bar},{"aquatic_skills",bar}};

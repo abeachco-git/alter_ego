@@ -1,5 +1,6 @@
 #include <windows.h>
 #include "LibraryDraft.h"
+#include "GearEditCore.h"
 namespace AlterEgo::LibraryRuntime {
 LoadoutDraft& Draft(){static LoadoutDraft draft;return draft;}
 void LoadoutDraft::Begin(const AlterEgo::SavedBuild& build) {
@@ -34,12 +35,19 @@ bool LoadoutDraft::Dirty() const{
     return current!=baseline||refs!=baselineRefs||!inheritedRefs.empty()||
         setId!=baselineSet||fashionId!=baselineFashion;
 }
+SavedBuild LoadoutDraft::GearResult() const{
+    auto result=gearDialogDraft;
+    // Inspection creates a provisional slot for the controls. Preserve real
+    // recorded empty slots and explicit infusion observations.
+    GearEdit::RemoveProvisionalGearSlot(result.gear,gearDialogSlot,gearDialogInsertedSlot);
+    return result;
+}
 bool LoadoutDraft::GearDirty() const{
-    return gearDialogOpen&&gearDialogDirty&&AlterEgo::GW2API::EditorBuildSnapshot(gearDialogDraft)!=gearDialogBaseline;
+    return gearDialogOpen&&AlterEgo::GW2API::EditorBuildSnapshot(GearResult())!=gearDialogBaseline;
 }
 void LoadoutDraft::Close(){
     mode=false;dirty=false;isNewBuild=false;draftId.clear();error.clear();
-    gearDialogOpen=false;
+    gearDialogOpen=false;gearSwitchSlot.clear();gearSwitchRequested=false;
 }
 bool LoadoutDraft::DiscardProvisional(const std::string& id,uint64_t revision){
     if(!AlterEgo::GW2API::RemoveSavedBuild(id,revision)){

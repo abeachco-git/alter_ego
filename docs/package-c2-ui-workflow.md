@@ -13,4 +13,17 @@ Source base: `4efb3c864aba4da0aaf965b03c4791de4823d429` (includes the concurrent
 
 Examples of generated display labels: repeated stat prefix removed from weapon lists; a five-skill bar with a heal, three utilities and elite displays two utility names, elite and +2. These are presentation labels, not matching keys. Existing records are not migrated.
 
-Remaining explicit limitations: not all specialized capture/creation and nested gear launch paths have been converted; these need focused follow-up before C2 lead closure. No Windows DLL or test result is claimed until the exact commit gates complete.
+## Correction and qualification checkpoint
+
+Candidate #1488 at `4968f07a1d604e9c5e9224109b4b3d924084f60c` failed native compilation: GCC rejected a const-qualified cast result under -Werror=ignored-qualifiers. The cast was corrected without changing compiler policy. The other three exact-commit workflows succeeded.
+
+Capture switching now requalifies the character and requested build tab by stable identity before discarding a draft; profession-specific creation uses the same admission path. Loadout gear customization supports same-slot focus and safe sibling switching without closing the parent; the child snapshot ignores only a truly empty provisional slot, and real recorded empty slots/explicit infusion observations remain intact. Component slot editing retains its established parent-input lock; a same-component launch focuses the child. Ordinary same-page browsing remains available for modeless editors; right-click launch does not change selection while a draft is open. The shared pending action now revalidates at consumption and clears its callback before execution; native navigation tests exercise rejection, cancellation, missing target and one-shot execution. Added synthetic search timing output; no performance claim before the regression completes.
+
+Separate-set creation and Fashion reference editing now use the same launch guard; assign/apply reference launches requalify both the owner and the target before discard. Direct paste/delete/backup transactions retain their existing restrictions (they do not launch an editor). Used-by rows explicitly mark unavailable targets; native projection tests cover duplicate names, reorder and deletion. Added exact provisional gear-slot tests and automatic-name/manual-name/identity tests.
+
+Representative naming changes:
+- Weapons/aquatic: "Berserker Focus / Berserker Sword" becomes "Berserker Focus / Sword"; mixed stats stay distinct.
+- Skills: "Heal / Utility One / Utility Two / Utility Three / Elite" becomes "Utility One / Utility Two / Elite +2"; a differing aquatic heal adds "| Aquatic: Water Heal +4". Actual skill and gear payloads are untouched.
+- The existing rules for base builds, armor/trinkets, runes/sigils, infusions, relics and companions remain; no mass rename is performed.
+
+Remaining qualification: complete exact-commit CI and review host focus/cancellation in game. The existing native ImGui fixtures target Dashboard and Statistics layouts rather than the Library runtime; new native tests exercise the actual shared admission/projection helpers. No verified DLL or performance result is claimed yet.

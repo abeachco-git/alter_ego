@@ -32,11 +32,15 @@ AchievementSearchResults RankAchievementSearch(const AchFrame& frame,const std::
         if(normalized==phrase)rank=0;
         else if(normalized.rfind(phrase,0)==0)rank=1;
         else if(normalized.find(phrase)!=std::string::npos)rank=2;
-        else if(Search::Matches(name,words,false))rank=3;
-        else if(!Search::Matches(name,words)){
-            const auto def=frame.catalog->defs.find(id);
-            if(def==frame.catalog->defs.end()||!def->second||
-                !Search::MatchesFields(words,{name,def->second->description,def->second->requirement}))continue;
+        else{
+            Search::PreparedField prepared(name);
+            const bool literal=std::all_of(words.begin(),words.end(),[&](const auto& word){return prepared.Match(word,false);});
+            if(literal)rank=3;
+            else if(!std::all_of(words.begin(),words.end(),[&](const auto& word){return prepared.Match(word);})){
+                const auto def=frame.catalog->defs.find(id);
+                if(def==frame.catalog->defs.end()||!def->second||
+                    !Search::MatchesFields(words,{name,def->second->description,def->second->requirement}))continue;
+            }
         }
         if(matches(id))candidates.push_back({rank,normalized,id});
     }

@@ -1891,7 +1891,9 @@ static bool ComponentUIStartEditor(const std::string& mode,
                                    const ComponentJson* component,const std::string& privateOwner={}) {
     if(session.ComponentEditorOpen&&session.ComponentEditorMode==mode&&session.ComponentEditorKind==kind&&
         session.ComponentEditorId==id&&session.ComponentEditorPrivateLoadoutId==privateOwner){
-        session.ComponentEditorFocus.Request();return false;
+        if(session.ComponentSlotOpen)ImGui::SetWindowFocus("Customize equipment##component_slot");
+        else session.ComponentEditorFocus.Request();
+        return false;
     }
     if(LibraryDraftOpen()){
         RequestLibraryEditorSwitch([kind,id,privateOwner]{
@@ -2451,16 +2453,17 @@ static std::string ComponentUIRefName(const ComponentJson& doc,const std::string
     const auto* part=ComponentUIFind(doc,kind,id);
     return part?ComponentUIProfessionName(kind,*part):"(missing)";
 }
-static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet,std::function<void()> initialize={}) {
+static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet,std::function<void()> initialize={},std::function<bool()> qualify={}) {
     const auto id=owner.value("id",std::string());
     if(session.ReferenceEditor.open&&!session.ReferenceEditor.newSet&&session.ReferenceEditor.isSet==isSet&&session.ReferenceEditor.id==id){session.ReferenceEditor.focus.Request();return false;}
     const bool parent=AlterEgo::LibraryRuntime::Draft().mode&&!isSet&&AlterEgo::LibraryRuntime::Draft().refsReady&&owner.value("id",std::string())==AlterEgo::LibraryRuntime::Draft().draftId;
     if(parent&&(OtherLibraryEditorOpen()||AlterEgo::LibraryRuntime::Draft().gearDialogOpen)){
         if(APIDefs)APIDefs->GUI_SendAlert("Finish the nested editor before opening references.");return false;
     }
+    if(qualify&&!qualify()){if(APIDefs)APIDefs->GUI_SendAlert("Reference target is no longer available.");return false;}
     if(!parent&&LibraryDraftOpen()){
-        RequestLibraryEditorSwitch([id,isSet]{const auto& doc=ComponentUISnapshot();return (isSet?ComponentUIFindSet(doc,id):ComponentUIFindLoadout(doc,id))!=nullptr;},
-            [id,isSet,initialize]{const auto& doc=ComponentUISnapshot();if(const auto* current=isSet?ComponentUIFindSet(doc,id):ComponentUIFindLoadout(doc,id))BeginReferenceEditor(*current,isSet,initialize);});
+        RequestLibraryEditorSwitch([id,isSet,qualify]{const auto& doc=ComponentUISnapshot();return (isSet?ComponentUIFindSet(doc,id):ComponentUIFindLoadout(doc,id))!=nullptr&&(!qualify||qualify());},
+            [id,isSet,initialize,qualify]{const auto& doc=ComponentUISnapshot();if(const auto* current=isSet?ComponentUIFindSet(doc,id):ComponentUIFindLoadout(doc,id))BeginReferenceEditor(*current,isSet,initialize,qualify);});
         return false;
     }
     auto& e=session.ReferenceEditor;e={};
@@ -2776,6 +2779,29 @@ static void RenderReferencePreviewRow(const ComponentJson& doc,const std::string
     RenderReferenceValue(doc,kind,ref,inherited,actions,empty);
     ImGui::PopID();
 }
+static void BeginSeparateEquipmentSet(const std::string& loadoutId,const std::string& expectedSet){
+    using namespace AlterEgo;
+    if(session.SeparateSet.open&&session.SeparateSet.loadoutId==loadoutId){session.SeparateSet.focus.Request();return;}
+    const auto available=[loadoutId,expectedSet]{
+        const auto& doc=ComponentUISnapshot();
+        const auto* source=ComponentUIFindLoadout(doc,loadoutId);
+        return source&&source->value("equipment_set_id",std::string())==expectedSet&&
+            (expectedSet.empty()||ComponentUIFindSet(doc,expectedSet));
+    };
+    if(!available()){if(APIDefs)APIDefs->GUI_SendAlert("Source Loadout or Equipment Set changed.");return;}
+    if(LibraryDraftOpen()){
+        RequestLibraryEditorSwitch(available,[loadoutId,expectedSet]{BeginSeparateEquipmentSet(loadoutId,expectedSet);});return;
+    }
+    const auto& doc=ComponentUISnapshot();
+    const auto* source=ComponentUIFindLoadout(doc,loadoutId);
+    const auto* linked=expectedSet.empty()?nullptr:ComponentUIFindSet(doc,expectedSet);
+    if(!source||(!expectedSet.empty()&&!linked))return;
+    auto& e=session.SeparateSet;e={};e.loadoutId=loadoutId;
+    e.name=(linked?linked->value("name",expectedSet):source->at("metadata").value("name",loadoutId))+(linked?" - Copy":" - Equipment");
+    for(const auto& entry:ComponentUIRefs(linked?*linked:*source))if(Composable::IsEquipmentKind(entry.first))e.kinds.insert(entry.first);
+    e.initialName=e.name;e.initialKinds=e.kinds;
+    e.revision=GW2API::GetBuildLibraryRevision();e.open=true;e.focus.Request();
+}
 void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
     using namespace AlterEgo;
     const auto& doc=ComponentUISnapshot();
@@ -2847,14 +2873,8 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
                 if(actions&&AlterEgo::UI::MenuAction("Detach Set",AlterEgo::UI::MenuIcon::Detach)){BeginReferenceEditor(*l,false,[]{DraftSelectEquipmentSet(ComponentUISnapshot(),"");});}
                 CopyNameMenuItem(setLabel,"Copy Name",true);
             }
-            if(actions&&AlterEgo::UI::MenuAction(linked?"Create Separate Set":"Save as Equipment Set",AlterEgo::UI::MenuIcon::Duplicate,!LibraryDraftOpen(),"Finish the current Library editor first.")){
-                auto& e=session.SeparateSet;e={};
-                e.loadoutId=loadoutId;
-                e.name=(linked?setLabel:l->at("metadata").value("name",loadoutId))+(linked?" - Copy":" - Equipment");
-                for(const auto& [kind,id]:(linked?inherited:direct))if(Composable::IsEquipmentKind(kind))e.kinds.insert(kind);
-                e.initialName=e.name;e.initialKinds=e.kinds;
-                e.revision=GW2API::GetBuildLibraryRevision();e.open=true;e.focus.Request();
-            }
+            if(actions&&AlterEgo::UI::MenuAction(linked?"Create Separate Set":"Save as Equipment Set",AlterEgo::UI::MenuIcon::Duplicate))
+                BeginSeparateEquipmentSet(loadoutId,linkedId);
             ImGui::EndPopup();
         }
         ImGui::PopID();
@@ -2873,7 +2893,7 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
             if(UI::ReferencePreviewRow("##reference","Fashion",look.name,false,"Right-click for Fashion actions.",true,true)&&actions){RequestLibraryRecord(1,look.id);}
             if(ImGui::BeginPopupContextItem("##fashion_actions")){
                 if(actions&&AlterEgo::UI::MenuAction("Open in Fashion",AlterEgo::UI::MenuIcon::Open)){RequestLibraryRecord(1,look.id);}
-                if(actions&&AlterEgo::UI::MenuAction("Edit Fashion",AlterEgo::UI::MenuIcon::Edit,!FashionController().view.dialog,"Save or cancel the current Fashion draft first."))FashionController().RunFashionAction(FashionAction::Edit,look);
+                if(actions&&AlterEgo::UI::MenuAction("Edit Fashion",AlterEgo::UI::MenuIcon::Edit))FashionController().RunFashionAction(FashionAction::Edit,look);
                 FashionController().RenderFashionClipboardActions(look);ImGui::EndPopup();
             }
         }
@@ -3259,7 +3279,7 @@ void RenderComponentLibrary() {
             const bool selected=session.ComponentSelectedKind==kind&&session.ComponentSelectedId==id;
             const bool clicked=ComponentUISelectable(kind,*item,"["+std::to_string(users)+"]","###row",selected);
             if(selected&&AlterEgo::GroupBrowse::ConsumeReveal(session.ComponentRevealId,AlterEgo::GroupBrowse::PathKey({kind,id})))ImGui::SetScrollHereY(.5f);
-            if(!LibraryDraftOpen()&&(clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&!selected){
+            if((clicked||(!LibraryDraftOpen()&&ImGui::IsItemClicked(ImGuiMouseButton_Right)))&&!selected){
                 MarkNavigation();session.ComponentSelectedKind=kind;session.ComponentSelectedId=id;selectedMatches=true;
             }
             if(ImGui::BeginPopupContextItem("##component_actions")){ComponentRowMenu(doc,kind,*item);ImGui::EndPopup();}
@@ -3434,7 +3454,7 @@ void RenderComponentLibrary() {
                     offered = true;
                     ImGui::PushID(targetId.c_str());
                     if(SelectComponentOwnerLoadout("##attach",doc,loadout,targetName)){
-                        BeginReferenceEditor(loadout,false,[kind,id]{if(ComponentUIFind(ComponentUISnapshot(),kind,id))session.ReferenceEditor.refs[kind]=id;});
+                        BeginReferenceEditor(loadout,false,[kind,id]{session.ReferenceEditor.refs[kind]=id;},[kind,id]{return ComponentUIFind(ComponentUISnapshot(),kind,id)!=nullptr;});
                     }
                     ImGui::PopID();
                 }
@@ -3540,7 +3560,7 @@ void RenderEquipmentSetLibrary() {
         const auto id=set.value("id",std::string()),name=set.value("name",id);
         ImGui::PushID(id.c_str());
         const bool clicked=UI::SelectableOption((name+"###set_row").c_str(),id==Browse().setSelectedId);
-        if(!LibraryDraftOpen()&&(clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&id!=Browse().setSelectedId) {
+        if((clicked||(!LibraryDraftOpen()&&ImGui::IsItemClicked(ImGuiMouseButton_Right)))&&id!=Browse().setSelectedId) {
             MarkNavigation();Browse().setSelectedId=id;selected=&set;
         }
         if(id==Browse().setSelectedId)selectedVisible=true;
@@ -3589,8 +3609,9 @@ void RenderEquipmentSetLibrary() {
         for(auto index:usersIt->second){
             const auto& l=doc.at("loadouts")[index];
             const auto target=l.value("id",std::string());
-            const auto label=l.at("metadata").value("name",target);
+            const auto name=l.at("metadata").value("name",target);
             const bool available=!target.empty()&&LibraryRecordExists(0,"",target);
+            const auto label=available?name:name+" (unavailable)";
             ImGui::PushID(target.c_str());
             if(UI::ReferencePreviewRow("##used_by","Loadout",label,false,
                 available?"Open Loadout; right-click for actions.":nullptr,available)&&available)
@@ -3615,7 +3636,7 @@ void RenderEquipmentSetLibrary() {
             const auto target=loadout.value("id",std::string());
             ImGui::PushID(target.c_str());
             if(UI::EntityOption((loadout.at("metadata").value("name",target)+"##"+target).c_str(),false,[&]{for(const auto& b:AlterEgo::GW2API::GetSavedBuilds())if(b.id==target){SavedLoadoutSelectorActions(b,nullptr);break;}})){
-                BeginReferenceEditor(loadout,false,[id]{const auto& current=ComponentUISnapshot();if(ComponentUIFindSet(current,id))DraftSelectEquipmentSet(current,id);});
+                BeginReferenceEditor(loadout,false,[id]{DraftSelectEquipmentSet(ComponentUISnapshot(),id);},[id]{return ComponentUIFindSet(ComponentUISnapshot(),id)!=nullptr;});
             }
             ImGui::PopID();
         }

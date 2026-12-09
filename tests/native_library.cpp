@@ -61,7 +61,10 @@ int case_native_library(int,char**) {
     {
         AlterEgo::ComponentBrowse::EquipmentSetProjection projection;
         Json doc={{"equipment_sets",Json::array({{{"id","a"},{"name","Alpha"}},{{"id","b"},{"name","Beta"}}})},
-                  {"loadouts",Json::array({{{"equipment_set_id","a"}},{{"equipment_set_id","b"}},{{"equipment_set_id","a"}}})}};
+                  {"loadouts",Json::array({
+                    {{"id","L1"},{"metadata",{{"name","Duplicate"}}},{"equipment_set_id","a"}},
+                    {{"id","L2"},{"metadata",{{"name","Other"}}},{"equipment_set_id","b"}},
+                    {{"id","L3"},{"metadata",{{"name","Duplicate"}}},{"equipment_set_id","a"}}})}};
         assert(projection.Update(1,doc,{})&&(projection.visible==std::vector<size_t>{0,1}));
         assert(projection.usage.at("a")==2&&(projection.users.at("a")==std::vector<size_t>{0,2}));
         for(int i=0;i<100;++i)assert(!projection.Update(1,doc,{}));
@@ -70,6 +73,14 @@ int case_native_library(int,char**) {
         doc["equipment_sets"].erase(doc["equipment_sets"].begin());
         assert(projection.Update(2,doc,{"beta"})&&projection.visible==std::vector<size_t>{0});
         assert(!projection.byId.count("a")&&projection.byId.at("b")==0);
+        assert(doc["loadouts"][projection.users.at("a")[0]]["id"]=="L1");
+        assert(doc["loadouts"][projection.users.at("a")[1]]["id"]=="L3");
+        std::swap(doc["loadouts"][0],doc["loadouts"][2]);
+        assert(projection.Update(3,doc,{"beta"}));
+        assert(doc["loadouts"][projection.users.at("a")[0]]["id"]=="L3");
+        doc["loadouts"].erase(doc["loadouts"].begin());
+        assert(projection.Update(4,doc,{"beta"})&&projection.usage.at("a")==1);
+        assert(doc["loadouts"][projection.users.at("a")[0]]["id"]=="L1");
     }
     Scratch tmp;
     Json legacy={{"builds",Json::array({

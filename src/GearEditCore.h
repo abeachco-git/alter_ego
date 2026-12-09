@@ -28,6 +28,15 @@ template<class Slot> bool HasRecordedGear(const Slot& s) {
         std::any_of(s.infusion_ids.begin(),s.infusion_ids.end(),[](auto id){return id!=0;})||
         std::any_of(s.infusion_attributes.begin(),s.infusion_attributes.end(),[](const auto& a){return !a.empty();});
 }
+// Only an initially absent, still entirely empty inspection slot is provisional.
+// Explicit observations (even zero-filled vectors) and existing empty rows
+// are real recorded state and must survive child draft cancellation/apply.
+template<class Gear> void RemoveProvisionalGearSlot(Gear& gear,const std::string& slot,bool inserted){
+    if(!inserted)return;
+    const auto it=gear.find(slot);
+    if(it!=gear.end()&&!HasRecordedGear(it->second)&&!it->second.infusion_snapshot&&
+        it->second.infusion_ids.empty()&&it->second.infusion_attributes.empty())gear.erase(it);
+}
 template<class Gear> bool HasRecordedAquaticGear(const Gear& gear) {
     for(const auto& [slot,value]:gear)
         if(EquipmentChoice::IsAquaticGearSlot(slot)&&HasRecordedGear(value))return true;
