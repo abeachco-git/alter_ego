@@ -158,6 +158,8 @@ class Editor {
     void AdvanceSettlement(const std::vector<Card>& cards,const Grid& g,Result& out);
     void Advance(const std::vector<Card>& cards,const Grid& g,const ImRect& view,Result& out);
 public:
+    // Reuse the exact native sizing policy for one-time consumer initialization.
+    static Grid MeasureGrid(Options options){return MakeGrid(options);}
     const G::Core& Geometry()const{return core_;}
     bool Editing()const{return editing_;}
     bool Active()const{return drag_.has_value();}

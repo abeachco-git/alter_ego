@@ -582,7 +582,22 @@ static const DashboardMeasurements& DashboardWidths(Prepared& data){
 }
 namespace Grid=DashboardGrid;
 namespace NativeGrid=DashboardGridImGui;
-static bool InitializeEditor(PageEditor& page,Dashboard::Preferences& preferences,bool& migration){
+static constexpr NativeGrid::Options MosaicOptions{Grid::MaxColumns,4.5f,1.25f,true};
+static bool MeasuredInitialMosaic(Grid::Core& core,Prepared& data){
+    const auto g=NativeGrid::Editor::MeasureGrid(MosaicOptions);
+    const auto& m=DashboardWidths(data);
+    const auto& style=ImGui::GetStyle();
+    const float paddingX=2*style.WindowPadding.x+2.f,paddingY=2*style.WindowPadding.y+1.f;
+    std::array<Grid::Rect,12> sizes{};
+    for(auto id:Dashboard::InitialPriority){
+        sizes[id].w=std::min(g.columns,g.Width(std::max(m.header[id],m.body[id]+paddingX)));
+        // Seed the expanded footprint even for initially hidden/collapsed
+        // cards; live policy owns visibility and exact body measurement.
+        sizes[id].h=g.Height(m.height[id]+paddingY);
+    }
+    return Dashboard::ContentMosaic(core,g.columns,sizes);
+}
+static bool InitializeEditor(PageEditor& page,Dashboard::Preferences& preferences,bool& migration,Prepared& data){
     if(page.ready&&page.loaded==preferences.mosaic&&
         (preferences.mosaic||page.legacyOrder==preferences.order))return true;
     page.Leave();page.invalidSaved=false;
@@ -601,10 +616,14 @@ static bool InitializeEditor(PageEditor& page,Dashboard::Preferences& preference
     }
     if(!restored){
         Grid::Core initial;
-        if(!Dashboard::InitialMosaic(initial,preferences))return false;
+        // Valid saved geometry and customized legacy ordering take precedence.
+        // Never repack on a resize, font change, new roster, or page revisit.
+        const bool measured=!preferences.mosaic&&!preferences.mosaicOpaque&&
+            preferences.order==Dashboard::DefaultOrder&&MeasuredInitialMosaic(initial,data);
+        if(!measured&&!Dashboard::InitialMosaic(initial,preferences))return false;
         const auto raw=Dashboard::EncodeMosaic(initial.PreferredLayouts());
         auto qualified=Dashboard::DecodeMosaic(raw);
-        if(!qualified||!page.editor.Restore(Dashboard::MosaicColumns,std::move(widgets),std::move(*qualified),true))return false;
+        if(!qualified||!page.editor.Restore(initial.Columns(),std::move(widgets),std::move(*qualified),true))return false;
         if(!preferences.mosaic){preferences.mosaic=raw;migration=true;}
     }
     page.loaded=preferences.mosaic;page.legacyOrder=preferences.order;page.ready=true;
@@ -618,7 +637,7 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
 #endif
     if(!page.durable)page.ObserveLoaded(preferences);
     bool migration=false;
-    const bool ready=InitializeEditor(page,preferences,migration);
+    const bool ready=InitializeEditor(page,preferences,migration,data);
     const auto frame=preferences;auto next=frame;
     TableColumnEdit columnEdit{frame,next,page.tableSessions};
     const auto setAllSections=[&](bool open){next.ExpandAll(open);};
@@ -652,7 +671,7 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
                 minimum,padding+(frame.Expanded(id)?measured.height[id]:0.f),
                 page.revision*2u+(frame.Expanded(id)?1u:0u),{},!frame.Expanded(id)});
         }
-        result=page.editor.Frame("##statistics_mosaic",page.scope,cards,{Grid::MaxColumns,4.5f,1.25f,true},
+        result=page.editor.Frame("##statistics_mosaic",page.scope,cards,MosaicOptions,
             [&](Grid::Id id,float height){
 #ifdef AE_STATISTICS_QUALIFICATION
                 page.profile.headerIds[id]=ImGui::GetCurrentWindowRead()->ID;
@@ -688,7 +707,7 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
     if(restore){
         page.Leave();
         bool resetMigration=false;
-        if(!InitializeEditor(page,next,resetMigration))next=frame;
+        if(!InitializeEditor(page,next,resetMigration,data))next=frame;
         else migration=true;
     }
     if(!(next==frame)){page.editor.Cancel();preferences=std::move(next);}

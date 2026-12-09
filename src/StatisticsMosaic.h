@@ -108,6 +108,19 @@ inline std::optional<std::vector<G::Core::Cache>> DecodeMosaic(const std::vector
     }
     return caches;
 }
+// Initial placement priority is distinct from legacy order/migration identity.
+// The existing grid chooses first-fit positions in the supplied order.
+inline constexpr std::array<uint32_t,11> InitialPriority{7,4,1,11,0,8,9,10,5,3,6};
+inline bool ContentMosaic(G::Core& core,int columns,const std::array<G::Rect,12>& sizes){
+    if(columns<1||columns>G::MaxColumns)return false;
+    std::vector<G::Widget> widgets;widgets.reserve(InitialPriority.size());
+    for(auto id:InitialPriority){
+        auto r=sizes[id];r.x=r.y=0;
+        if(r.w<1||r.w>columns||r.h<1||r.h>G::MaxRows)return false;
+        widgets.push_back({id,r,{},true});
+    }
+    return core.Reset(columns,std::move(widgets),true);
+}
 inline bool InitialMosaic(G::Core& core,const Preferences& p){
     // Seed hidden identities too; visibility/full width remain live policies.
     return core.Reset(MosaicColumns,MosaicWidgets(p,false));

@@ -41,7 +41,10 @@ inline bool LayoutMenu(const Preferences& frame,Preferences& next){
         ImGui::Separator();
         UI::ExpansionActions(true,true,[&](bool open){next.ExpandAll(open);});
         ImGui::Separator();
-        if(ImGui::MenuItem("Restore Default Layout")){next=Preferences{};restored=true;}
+        if(ImGui::MenuItem("Restore Default Layout")){
+            next=Preferences{};next.tableColumns=frame.tableColumns;
+            next.tableColumnsOpaque=frame.tableColumnsOpaque;restored=true;
+        }
         ImGui::EndPopup();
     }
     return restored;

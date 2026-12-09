@@ -76,6 +76,21 @@ int case_statistics_mosaic_imgui(int,char**){
         const auto invalid=D::ReadPreferences(doc);
         assert(invalid.tableColumnsOpaque&&invalid.tableColumns==D::DefaultTableColumns);
     }
+    // Measured first-fit placement is deterministic, bounded and uses the
+    // existing geometry engine. Test narrow and wide layouts independently
+    // of the rendering adapter and retain the real generation timing.
+    for(int columns:{1,12,36,64}){
+        std::array<G::Rect,12> sizes{};
+        for(auto id:D::InitialPriority)sizes[id]={0,0,std::min(columns,int(id==4?26:id==7?17:10)),int(id==11?23:5)};
+        G::Core first;assert(D::ContentMosaic(first,columns,sizes));
+        assert(G::Valid(first.Committed(),columns)&&first.Committed().size()==11);
+        assert(G::Find(first.Committed(),7)->rect.x==0&&G::Find(first.Committed(),7)->rect.y==0);
+        for(auto id:D::InitialPriority)assert(G::Find(first.Committed(),id)->rect.w==sizes[id].w);
+        const auto start=std::chrono::steady_clock::now();
+        for(int n=0;n<100;++n){G::Core repeat;assert(D::ContentMosaic(repeat,columns,sizes));assert(repeat.Committed()==first.Committed());}
+        std::cout<<"Statistics initial layout columns="<<columns<<" mean us: "
+            <<std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count()/100.<<"\n";
+    }
     // Validate migration independently of native pixels and preserve exact
     // cache reference presence, including a present empty footprint.
     D::Preferences prefs;G::Core model;assert(D::InitialMosaic(model,prefs));
@@ -191,6 +206,12 @@ int case_statistics_mosaic_imgui(int,char**){
     auto settle=[&](float width=1260.f){for(int i=0;i<8;++i)frame(width);};
     settle();assert(writes==1&&prefs.mosaic&&result.cards.size()==11);
     assert(decoratedNames>0&&data.characterReserve==18.f);
+    const auto firstGenerated=*prefs.mosaic;
+    const auto generated=D::DecodeMosaic(firstGenerated);assert(generated);
+    const auto* crafting=G::Find(generated->front().preferred,7);
+    assert(crafting&&crafting->rect.x==0&&crafting->rect.y==0);
+    // A generated layout stays stable across ordinary frames.
+    for(int i=0;i<8;++i){frame();assert(!result.policyUpdates&&!result.columnUpdates&&writes==1&&*prefs.mosaic==firstGenerated);}
     const auto squareColumns=[](const Native::Grid& g){
         return std::max(1,Native::Grid::Round((g.width+g.gapX)/g.pitchY,G::MaxColumns));
     };
@@ -324,7 +345,7 @@ int case_statistics_mosaic_imgui(int,char**){
     assert(!GImGui->OpenPopupStack.empty());
     auto* popup=GImGui->OpenPopupStack.back().Window;assert(popup&&popup->Active);
     click(popup->DC.LastItemRect.GetCenter());settle();
-    assert(writes==attempts+1&&page.saveFailed&&page.Pending(prefs)&&*prefs.mosaic==initial);
+    assert(writes==attempts+1&&page.saveFailed&&page.Pending(prefs)&&*prefs.mosaic==firstGenerated);
     assert(!(durable==prefs));
     failSave=false;durable=persist();page.ObserveSave(prefs,true);settle();
     assert(!page.Pending(prefs)&&!page.saveFailed);
