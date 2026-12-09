@@ -20,7 +20,7 @@ Owner-approved presentation scope, 2026-12-08. This is a partial source implemen
 | 11 Skins and Shopping | Qualified unlock header, removed duplicate status and ordinary ID, compact refresh icon, cached measured Shopping columns and right-aligned grouped coin quantities implemented. Remaining: hover grouping and narrow mixed-cost/summary verification, ownership evidence and context audit. |
 | 12 Wizard Vault/Clears | Clears tooltip presentation migrated; layout and reset mechanics unchanged. Remaining: equivalent tooltip consumer and visual audit. |
 | 13 Achievements | Reordered remaining objectives above tier and reward details, AP earned/remaining and next qualified tier presentation. Remaining: objective separator/markup audit and native/live qualification. Search ranking deferred to C2. |
-| 14 Statistics | Responsive measured tables, muted labels, chart use of available width implemented; approximately square grid resolution, compatible saved anchors/footprints, migrations and high-resolution performance qualification outstanding. |
+| 14 Statistics | Responsive measured tables, muted labels, chart use of available width implemented; square-pitch native adapter enabled, version-1 nominal horizontal anchors and footprints expanded by three before canonical responsive reflow; vertical spans unchanged. Migration and higher-resolution regression cases added. Exact CI, actual performance and live qualification outstanding. Old viewport pixels were never saved, so migration preserves relative geometry rather than reconstructing historical pixels. |
 | 15 Auxiliary surfaces | Outstanding: exhaustive equivalent search/filter/editor sizing and context audit; no font redesign. |
 
 ## Candidate source history
@@ -34,6 +34,8 @@ Owner-approved presentation scope, 2026-12-08. This is a partial source implemen
 - `93b147d9f83a2132d8ef09de21f263c6b4256559`: Inventory identity, price, contextual details and location presentation.
 - `78ef101f30127b6f8d4474e8fd1a04f2c8e33025`: Skins and Shopping presentation.
 - `88993816d5782281bdc35b54619851245a33bf92`: compact Loadout header.
+
+- `401d70e24fce4412d25f1712c15f9f8fee02597b`: Statistics square-pitch grid and compatible layout migration.
 
 ## Qualification and exclusions
 Native tests added for populated search clear target, geometry across font scales and widths, filter dimensions and transparency reset. The first source checkpoint `dc25b7f14d2a936ca712fcca5972ac3fbb13af87` passed Windows DLL #1481, vendored dependency, ArenaNet and Wiki verification; the subsequent candidate changes require their own exact-commit gates. Finish narrow/wide and 22 px presentation tests; native input behavior, context actions, tooltip layout, dialog sizing, view/edit geometry, comparison uncertainty, acquisition grouping, and grid cache migration/performance. Perform required exact-commit CI and independent matching DLL/notices verification. In-game acceptance remains owner-owned.

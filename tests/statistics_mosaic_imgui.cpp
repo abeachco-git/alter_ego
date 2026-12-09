@@ -54,7 +54,11 @@ int case_statistics_mosaic_imgui(int,char**){
     auto legacyWidgets=D::MosaicWidgets(prefs,false);
     for(auto& w:legacyWidgets){w.preferred.x/=D::MosaicHorizontalScale;w.preferred.w/=D::MosaicHorizontalScale;}
     G::Core oldModel;assert(oldModel.Reset(D::LegacyMosaicColumns,legacyWidgets));
-    const auto oldCaches=oldModel.PreferredLayouts();
+    auto oldCaches=oldModel.PreferredLayouts();
+    auto narrowCache=oldCaches.front();narrowCache.columns/=2;
+    for(auto& placed:narrowCache.preferred){placed.rect.x/=2;placed.rect.w/=2;}
+    narrowCache.footprint=G::Layout{};
+    oldCaches.push_back(narrowCache);
     auto legacyRaw=D::EncodeMosaic(oldCaches);legacyRaw.front()=D::LegacyMosaicVersion;
     const auto converted=D::DecodeMosaic(legacyRaw);assert(converted&&converted->size()==oldCaches.size());
     for(size_t i=0;i<oldCaches.size();++i){
