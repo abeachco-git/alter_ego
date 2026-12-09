@@ -173,11 +173,11 @@
       "paths": [
         {
           "path": "src/DashboardGridCore.h",
-          "git_object": "a409a5a0ce7a4eb246e8947fdedb0be40e5235f7"
+          "git_object": "e9774c8541a232683ee6691f995fba82f5f8fb87"
         },
         {
           "path": "src/DashboardGridCore.cpp",
-          "git_object": "d4c80184c4ac5b1c5549ecfc864fa63b107c7ac3"
+          "git_object": "d97b4a5175686f6fd9b481c6c751025c4ba8d89e"
         },
         {
           "path": "tests/fixtures/gridstack-v12.4.2/gridstack-engine.ts",
@@ -194,7 +194,7 @@
       ],
       "upstream_commit": "f292def5e17c20099596a794ae80e715e9fe769e",
       "policy": "manual",
-      "notes": "Selective native C++ geometry port. Package B1 adds a transaction-local content-height override and shares existing resize normalization; collision/compaction and upstream source inputs remain unchanged. Package E relocates reviewed concrete geometry operations unchanged into a compiled source; both adaptation blobs are pinned. Exact upstream TypeScript blobs are offline reference fixtures only; no JavaScript dependency in addon or ordinary native regressions.",
+      "notes": "Selective native C++ geometry port. Package B1 adds a transaction-local content-height override and shares existing resize normalization; collision/compaction and upstream source inputs remain unchanged. Package E relocates reviewed concrete geometry operations unchanged into a compiled source; both adaptation blobs are pinned. Statistics opts into reclaiming the leading gap when a hidden support is removed; generic authored-gap preservation and upstream inputs remain unchanged. Exact upstream TypeScript blobs are offline reference fixtures only; no JavaScript dependency in addon or ordinary native regressions.",
       "depends_on": []
     }
   ]
