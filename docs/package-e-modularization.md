@@ -211,3 +211,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 21 — startup public preparation and optional domain scheduling (E1.6)
 
 - StartupPreparation owns public ArenaNet preparation, optional-domain work and priority selection, Wiki fallback publication, artwork isolation, and shared repository/startup timing emission. The same joined worker calls it at the original points with the existing coordinator, immutable preference values and synchronous achievement restoration callback. Private reservation/restoration, shell/core publication, host activation, settings qualification and cancellation order remain with the application. No new worker, publication fence, request or readiness state. dllmain.cpp 4168 → 4058 lines. Exact-commit qualification pending.
+
+## Checkpoint 22 — composable deferred command transaction dispatch (E2.4)
+
+- ComposableCommands owns the existing typed command payload and synchronous dispatch to the authoritative GW2API transaction operations. ComposableView retains the sole pending command, generation/revision fence, originating draft flags, save result handling and post-commit navigation. Existing set selection out parameter and component-ID result retained. No new queue, worker, state exposure or bypass of atomic domain validation. Qualification pending.

@@ -115,6 +115,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include <climits>
 #include "LibraryEditorPresentation.h"
 #include "ComposableView.h"
+#include "ComposableCommands.h"
 namespace AlterEgo::LibraryView {
 using FashionAction=AlterEgo::FashionView::FashionAction;
 
@@ -143,19 +144,6 @@ static const char* ComponentLabel(const std::string& kind) {
     return "Unknown";
 }
 
-struct ComponentUICommand {
-    enum Type { None, Assign, CopyEditedForLoadout, SetFashion, Create, Duplicate,
-                Rename, EditShared, RemoveUnused, ImportPortableLoadout, ImportPortableComponent, Consolidate, ReuseEdited, ApplySet, RenameSet, RemoveSet, DetachSet, SaveSet, DuplicateSet, AssignSetPart, SaveReferences, SaveSetDraft, CreateSet } type = None;
-    std::string loadout_id, kind, component_id, name;
-    ComponentJson data = ComponentJson::object();
-    uint64_t expected_revision = 0;
-    std::string candidate_id;
-    AlterEgo::Composable::NameOrigin nameOrigin=AlterEgo::Composable::NameOrigin::Unknown;
-    bool generateName=false;
-    ComponentJson reviewedBaseStances=ComponentJson::array();
-};
-
-using ReferenceMap=std::map<std::string,std::string>;
 struct ReferenceEditorDraft {
     AddonWindowFocusRequest focus;
     bool open=false, isSet=false, queued=false, confirmed=false, parentDraft=false, newSet=false;
@@ -3741,57 +3729,19 @@ void ProcessComponentUICommand() {
         if(APIDefs) APIDefs->GUI_SendAlert(session.ComponentStatus.c_str());
         return;
     }
-    switch (command.type) {
+    const auto result=ExecuteComponentCommand(command,Browse().setSelectedId);
+    success=result.success;
+    if(success)switch(command.type){
     case ComponentUICommand::CreateSet:
-        success=API::CreateEquipmentSet(command.name,command.data.at("refs").get<ReferenceMap>(),command.expected_revision,&Browse().setSelectedId);
-        if(success){session.EquipmentSetSearch.clear();MarkNavigation();}
-        break;
-    case ComponentUICommand::SaveSetDraft:
-        success=API::SaveEquipmentSetDraft(command.loadout_id,command.name,command.data.at("refs").get<ReferenceMap>(),command.expected_revision);
-        break;
-    case ComponentUICommand::SaveReferences:
-        success=API::SaveLoadoutReferenceDraft(command.loadout_id,command.component_id,command.data.at("fashion").get<std::string>(),command.data.at("refs").get<ReferenceMap>(),command.expected_revision);
-        break;
-    case ComponentUICommand::ApplySet:
-        success=API::ApplyEquipmentSet(command.loadout_id,command.component_id);
-        break;
-    case ComponentUICommand::DetachSet:
-        success=API::DetachEquipmentSet(command.loadout_id);
-        break;
+        session.EquipmentSetSearch.clear();MarkNavigation();break;
     case ComponentUICommand::SaveSet:
-        success=API::SaveLoadoutAsEquipmentSet(command.loadout_id,command.name,&Browse().setSelectedId,command.data.get<std::set<std::string>>(),command.expected_revision);
-        if(success){Browse().collection=3;MarkNavigation();}
-        break;
-    case ComponentUICommand::DuplicateSet:
-        success=API::DuplicateEquipmentSet(command.component_id,command.name,&Browse().setSelectedId,command.expected_revision);
-        break;
-    case ComponentUICommand::AssignSetPart:
-        success=API::AssignEquipmentSetComponent(command.loadout_id,command.kind,command.component_id,command.expected_revision);
-        break;
-    case ComponentUICommand::RenameSet:
-        success=API::RenameEquipmentSet(command.component_id,command.name);
-        break;
+        Browse().collection=3;MarkNavigation();break;
     case ComponentUICommand::RemoveSet:
-        success=API::RemoveEquipmentSet(command.component_id,command.expected_revision);
-        if(success&&Browse().setSelectedId==command.component_id)Browse().setSelectedId.clear();
-        break;
-    case ComponentUICommand::Consolidate:
-        success=API::ConsolidateLoadoutComponent(command.kind,command.component_id,command.loadout_id,command.expected_revision);
-        break;
-    case ComponentUICommand::Assign:
-        success = API::AssignLoadoutComponent(
-            command.loadout_id, command.kind, command.component_id);
+        if(Browse().setSelectedId==command.component_id)Browse().setSelectedId.clear();
         break;
     case ComponentUICommand::ReuseEdited:
     case ComponentUICommand::CopyEditedForLoadout:
-        if (command.type == ComponentUICommand::ReuseEdited)
-            success = API::ReuseEditedLoadoutComponent(command.loadout_id, command.kind,
-                command.component_id, command.candidate_id, command.data, command.expected_revision,&command.reviewedBaseStances);
-        else
-            success = API::CopyEditedLoadoutComponent(
-                command.loadout_id, command.kind, command.component_id,
-                command.name, command.data,command.expected_revision,command.nameOrigin,&command.reviewedBaseStances);
-        if (success && Browse().collection == 2) {
+        if(Browse().collection==2){
             const auto& latest = ComponentUISnapshot();
             const auto* target = ComponentUIFindLoadout(latest, command.loadout_id);
             if (target && target->contains("refs"))
@@ -3799,49 +3749,21 @@ void ProcessComponentUICommand() {
                     target->at("refs").value(command.kind, std::string()));
         }
         break;
-    case ComponentUICommand::SetFashion:
-        success = API::SetLoadoutFashion(command.loadout_id, command.component_id);
+    case ComponentUICommand::Create:
+    case ComponentUICommand::ImportPortableComponent:
+        if(!result.componentId.empty())ComponentUIOpenLibrary(command.kind,result.componentId);
         break;
-    case ComponentUICommand::Create: {
-        std::string savedId;
-        success = API::CreateLoadoutComponent(command.kind, command.name, command.data,
-                                              &savedId,false,{},command.nameOrigin,command.generateName);
-        if (success && !savedId.empty()) ComponentUIOpenLibrary(command.kind, savedId);
-        break;
-    }
-    case ComponentUICommand::Duplicate:
-        success = API::DuplicateLoadoutComponent(
-            command.kind, command.component_id, command.name);
-        break;
-    case ComponentUICommand::Rename:
-        success = API::RenameLoadoutComponent(
-            command.kind, command.component_id, command.name,command.expected_revision,command.nameOrigin);
-        break;
-    case ComponentUICommand::EditShared:
-        success = API::EditAndRenameLoadoutComponent(
-            command.kind, command.component_id, command.name, command.data,command.expected_revision,command.nameOrigin,&command.reviewedBaseStances);
-        break;
-    case ComponentUICommand::ImportPortableComponent: {
-        std::string savedId;
-        success=API::ImportPortableComponent(command.data,&savedId);
-        if(success&&!savedId.empty())ComponentUIOpenLibrary(command.kind,savedId);
-        break;
-    }
     case ComponentUICommand::ImportPortableLoadout:
-        success = API::ImportPortableLoadout(command.data);
-        if (success) {
-            Browse().collection = 0;MarkNavigation();
-            const auto& builds = API::GetSavedBuilds();
-            if (!builds.empty()) Browse().selectedId=builds.back().id;
-            Browse().detailsFetched = false;
-        }
+        Browse().collection = 0;MarkNavigation();
+        {const auto& builds = API::GetSavedBuilds();
+        if (!builds.empty()) Browse().selectedId=builds.back().id;}
+        Browse().detailsFetched = false;
         break;
     case ComponentUICommand::RemoveUnused:
-        success=API::DeleteUnusedLoadoutComponent(command.kind,command.component_id,command.expected_revision);
-        if (success && session.ComponentSelectedKind==command.kind && session.ComponentSelectedId == command.component_id)
+        if(session.ComponentSelectedKind==command.kind&&session.ComponentSelectedId==command.component_id)
             session.ComponentSelectedId.clear();
         break;
-    default: break;
+    default:break;
     }
     if (success) {
         if(fromReferenceEditor)session.ReferenceEditor={};
