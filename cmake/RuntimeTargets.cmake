@@ -98,6 +98,7 @@ set(SOURCES
     src/CharacterRosterView.cpp
     src/ChatBridge.cpp
     src/ShortcutHost.cpp
+    src/StartupPreparation.cpp
     src/CharacterActivityRuntime.cpp
     src/StatisticsPageRuntime.cpp
     src/AchievementView.cpp

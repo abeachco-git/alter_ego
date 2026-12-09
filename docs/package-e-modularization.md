@@ -207,3 +207,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 20 — Clears public acquisition authority (E3)
 
 - ClearsPublicRuntime owns the existing public epoch cache, exact category route verification, shared ID claims, definition acquisition and raid rotation anchor. Private account progress, retry and rollover state remain under the existing Clears owner lock; previous-day qualified public fingerprints enter through one narrow operation. Existing acquisition order, timestamps, route URLs, cancellation checkpoints, grace and proof checks unchanged; no new public cache, lock order or network permission. Clears.cpp 3270 → 3129 lines. Exact-commit qualification pending.
+
+## Checkpoint 21 — startup public preparation and optional domain scheduling (E1.6)
+
+- StartupPreparation owns public ArenaNet preparation, optional-domain work and priority selection, Wiki fallback publication, artwork isolation, and shared repository/startup timing emission. The same joined worker calls it at the original points with the existing coordinator, immutable preference values and synchronous achievement restoration callback. Private reservation/restoration, shell/core publication, host activation, settings qualification and cancellation order remain with the application. No new worker, publication fence, request or readiness state. dllmain.cpp 4168 → 4058 lines. Exact-commit qualification pending.
