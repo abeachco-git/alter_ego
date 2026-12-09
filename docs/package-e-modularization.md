@@ -244,3 +244,9 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 28 — completion rendering and qualified view preferences (E3)
 
 - CompletionViews owns all Clears section/forecast/chip rendering, the Vault period composition, shared layout/collapse controls and existing restore-qualified UI preferences. Clears retains private account/cache synchronization, worker admission, rollover, exact snapshots and scroll-child admission; view functions borrow immutable copies only. Existing public layout/toggle API linkage, scroll IDs and verification epochs preserved. Shared fractal display-name projection moved to existing ClearsPublicRuntime so cache fingerprint preparation and views still use identical canonical Wiki rotation scope. Clears.cpp 3129 → 1709 lines. Qualification pending.
+
+## Checkpoint 29 — relational Library codec implementation (E5.1)
+
+- NativeLibraryCodec.cpp owns concrete SQL field tables, binding, payload, Loadout and Fashion encoding/decoding in the existing runtime Data Core. NativeLibraryCodec.h exposes only repository-required operations, forward-declared domain/database types and the small key/value interface. The shared metadata select expression is supplied by the same field table, not a duplicated SQL column list. Exact SQL, exception behavior, transactions and serialization retained. Header 504 → 31 lines. Qualification pending.
+
+- #1533 passed all four exact-commit workflows and independent archive verification: artifact 16332950736, archive 6,609,453 bytes SHA-256 426abc1c52e5c8b02fc81f3bff1a8c728fad0ccc166f84dd1f306a62e3855650; DLL 10,018,304 bytes SHA-256 2efd5927e9db461b1af5f58d7eb3e1c8302190cfa11042fd05e3591e9a2d0061; PE32+ x64, UCRT, GetAddonDef, exact embedded run/commit/version and notices verified.
