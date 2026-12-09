@@ -1,6 +1,100 @@
 #include "UIControls.h"
 
 namespace AlterEgo::UI {
+bool BeginChild(const char* id,ImVec2 size,bool border,ImGuiWindowFlags flags){
+    if(!PreserveChildBackground(ImGui::GetCurrentWindowRead()))
+        ApplyWindowBackground(ImGuiCol_ChildBg);
+    return ImGui::BeginChild(id,size,border,flags);
+}
+
+RowBadgeLayout MeasureRowBadges(float width,float minHeight,float left,float right,
+    float minTitleWidth,ImVec2 first,ImVec2 second,float tallestFixed,float verticalPadding,float gap){
+    const float line=ImGui::GetTextLineHeight();
+    const float badgeH=std::max(first.y,second.y);
+    const float badgeW=first.x+second.x+(first.x>0.f&&second.x>0.f?gap:0.f);
+    const float available=std::max(0.f,width-left-right);
+    RowBadgeLayout out;
+    out.below=badgeW>0.f&&badgeW+minTitleWidth+gap>available;
+    out.separate=out.below&&first.x>0.f&&second.x>0.f&&badgeW>std::max(0.f,width-right-8.f);
+    out.titleHeight=TextRowHeight(minHeight,std::max({line,tallestFixed,out.below?0.f:badgeH}),verticalPadding);
+    out.height=out.titleHeight;
+    out.titleRight=std::max(left,width-right-(out.below||badgeW<=0.f?0.f:badgeW+gap));
+    out.firstBadgeY=out.secondBadgeY=out.titleHeight*.5f;
+    if(out.below){
+        out.firstBadgeY=out.titleHeight+badgeH*.5f;
+        out.secondBadgeY=out.firstBadgeY+(out.separate?badgeH+gap:0.f);
+        out.height+=badgeH+(out.separate?badgeH+gap:0.f)+verticalPadding;
+    }
+    return out;
+}
+
+void AlignTextToActionHeight(float height){
+    auto& dc=ImGui::GetCurrentWindow()->DC;
+    dc.CurrLineTextBaseOffset=std::max(dc.CurrLineTextBaseOffset,(height-ImGui::GetTextLineHeight())*.5f);
+}
+
+bool NativePreviewMenuAction(bool available,bool separate){
+    if(!available)return false;
+    if(separate)ImGui::Separator();
+    return MenuAction(NativePreviewLabel,MenuIcon::Preview,true,nullptr,NativePreviewHint);
+}
+
+void FindInInventoryMenuAction(uint32_t item,void (*navigate)(uint32_t)){
+    const bool available=item!=0&&navigate!=nullptr;
+    if(MenuAction("Find in Inventory",MenuIcon::Search,available,
+        item==0?"Exact item identity is unavailable.":"Inventory navigation is unavailable.")&&available)navigate(item);
+}
+
+void SameLineIfActionFits(const char* label){
+    if(ImGui::GetWindowPos().x+ImGui::GetContentRegionMax().x-ImGui::GetItemRectMax().x>=CompactButtonWidth(label)+ImGui::GetStyle().ItemSpacing.x)ImGui::SameLine();
+}
+
+TabGroupGaps::TabGroupGaps(ImGuiTabBar* current,std::initializer_list<ImGuiID> before):bar(current){
+    if(!bar||!bar->WantLayout||!(bar->Flags&ImGuiTabBarFlags_FittingPolicyResizeDown))return;
+    int live=0;
+    for(const auto& tab:bar->Tabs){
+        if(tab.LastFrameVisible<bar->PrevFrameVisible||tab.WantClose)continue;
+        if(tab.Flags&(ImGuiTabItemFlags_Leading|ImGuiTabItemFlags_Trailing)){boundaries.clear();return;}
+        if(live++&&std::find(before.begin(),before.end(),tab.ID)!=before.end())boundaries.push_back(tab.ID);
+    }
+    reserved=TabGroupExtraGap*static_cast<float>(boundaries.size());
+    if(reserved<=0.f||bar->BarRect.GetWidth()<=reserved+1.f){reserved=0;return;}
+    originalMaxX=bar->BarRect.Max.x;
+    bar->BarRect.Max.x-=reserved;
+}
+
+void TabGroupGaps::AfterFirstTab(){
+    if(reserved<=0.f)return;
+    bar->BarRect.Max.x=originalMaxX;
+    if(!bar->WantLayout){
+        float offset=0.f;
+        for(auto& tab:bar->Tabs){
+            if(std::find(boundaries.begin(),boundaries.end(),tab.ID)!=boundaries.end())offset+=TabGroupExtraGap;
+            tab.Offset+=offset;
+        }
+        bar->ScrollingRectMaxX+=reserved;
+        bar->WidthAllTabs+=reserved;
+        bar->WidthAllTabsIdeal+=reserved;
+        auto* window=ImGui::GetCurrentWindow();
+        window->DC.CursorMaxPos.x=std::max(window->DC.CursorMaxPos.x,bar->BarRect.Min.x+bar->WidthAllTabs);
+        window->DC.IdealMaxPos.x=std::max(window->DC.IdealMaxPos.x,bar->BarRect.Min.x+bar->WidthAllTabsIdeal);
+    }
+    reserved=0.f;
+}
+
+TabGroupGaps::~TabGroupGaps(){if(reserved>0.f)bar->BarRect.Max.x=originalMaxX;}
+
+ImGuiID EditorBackgroundKey(){return ImHashStr("AlterEgo.EditorBackgroundRole");}
+
+void DrawSearchFrame(float available,float height){
+    const auto origin = ImGui::GetCursorScreenPos();
+    const auto& style = ImGui::GetStyle();
+    ImGui::RenderFrame(origin, ImVec2(origin.x + available, origin.y + height),
+        ImGui::GetColorU32(ImGuiCol_FrameBg), true, style.FrameRounding);
+}
+
+void PushLastItemScope(){ImGui::PushID(static_cast<int>(ImGui::GetCurrentWindow()->DC.LastItemId));}
+
 ImVec4 ReadableMetadataColor(ImVec4 color,int percent){
     const float blend=.45f*std::min(1.f,ClampWindowTransparency(percent)/50.f);
     const auto& text=ImGui::GetStyleColorVec4(ImGuiCol_Text);

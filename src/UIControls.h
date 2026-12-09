@@ -52,7 +52,7 @@ inline float ProtectedOverlayAlpha(float base,int percent){
     return ordinary<target?(target-ordinary)/(1.f-ordinary):0.f;
 }
 ImVec4 ReadableMetadataColor(ImVec4 color,int percent);
-inline ImGuiID EditorBackgroundKey(){return ImHashStr("AlterEgo.EditorBackgroundRole");}
+ImGuiID EditorBackgroundKey();
 bool PreserveChildBackground(const ImGuiWindow* parent);
 inline void ApplyWindowBackground(ImGuiCol color,BackgroundRole role=BackgroundRole::Ordinary){
     if(WindowTransparencyPercent&&role!=BackgroundRole::Editor)
@@ -67,11 +67,7 @@ inline bool BeginEditorWindow(const char* name,bool* open=nullptr,ImGuiWindowFla
 // Local decorative backing for compact status surfaces in ordinary windows.
 // No new item, cursor movement, hit target, style override or popup changes.
 void DrawProtectedBackground(ImVec2 min,ImVec2 max,float rounding=3.f);
-inline bool BeginChild(const char* id,ImVec2 size=ImVec2(0,0),bool border=false,ImGuiWindowFlags flags=0){
-    if(!PreserveChildBackground(ImGui::GetCurrentWindowRead()))
-        ApplyWindowBackground(ImGuiCol_ChildBg);
-    return ImGui::BeginChild(id,size,border,flags);
-}
+bool BeginChild(const char* id,ImVec2 size=ImVec2(0,0),bool border=false,ImGuiWindowFlags flags=0);
 
 // Anchored list: outer pane owns toolbar; only the inner results scroll.
 inline bool BeginAnchoredListPane(const char* id,ImVec2 size=ImVec2(0,0),bool border=true){
@@ -131,26 +127,8 @@ struct RowBadgeLayout {
     float height=0.f,titleHeight=0.f,titleRight=0.f,firstBadgeY=0.f,secondBadgeY=0.f;
     bool below=false,separate=false;
 };
-inline RowBadgeLayout MeasureRowBadges(float width,float minHeight,float left,float right,
-    float minTitleWidth,ImVec2 first,ImVec2 second,float tallestFixed,float verticalPadding,float gap){
-    const float line=ImGui::GetTextLineHeight();
-    const float badgeH=std::max(first.y,second.y);
-    const float badgeW=first.x+second.x+(first.x>0.f&&second.x>0.f?gap:0.f);
-    const float available=std::max(0.f,width-left-right);
-    RowBadgeLayout out;
-    out.below=badgeW>0.f&&badgeW+minTitleWidth+gap>available;
-    out.separate=out.below&&first.x>0.f&&second.x>0.f&&badgeW>std::max(0.f,width-right-8.f);
-    out.titleHeight=TextRowHeight(minHeight,std::max({line,tallestFixed,out.below?0.f:badgeH}),verticalPadding);
-    out.height=out.titleHeight;
-    out.titleRight=std::max(left,width-right-(out.below||badgeW<=0.f?0.f:badgeW+gap));
-    out.firstBadgeY=out.secondBadgeY=out.titleHeight*.5f;
-    if(out.below){
-        out.firstBadgeY=out.titleHeight+badgeH*.5f;
-        out.secondBadgeY=out.firstBadgeY+(out.separate?badgeH+gap:0.f);
-        out.height+=badgeH+(out.separate?badgeH+gap:0.f)+verticalPadding;
-    }
-    return out;
-}
+RowBadgeLayout MeasureRowBadges(float width,float minHeight,float left,float right,
+    float minTitleWidth,ImVec2 first,ImVec2 second,float tallestFixed,float verticalPadding,float gap);
 inline float MultilineHeight(float minimum,int lines){
     return std::max(minimum,ImGui::GetTextLineHeight()*std::max(1,lines)+2.f*ImGui::GetStyle().FramePadding.y);
 }
@@ -162,10 +140,7 @@ TileBadgeLayout MeasureTileBadge(ImVec2 min,ImVec2 max,const char* label,TileBad
 void DrawTileBadge(ImDrawList* draw,ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner,
     ImU32 textColor=IM_COL32_WHITE,ImU32 background=IM_COL32(0,0,0,190));
 // Use the native same-line baseline for text next to a custom-height action.
-inline void AlignTextToActionHeight(float height){
-    auto& dc=ImGui::GetCurrentWindow()->DC;
-    dc.CurrLineTextBaseOffset=std::max(dc.CurrLineTextBaseOffset,(height-ImGui::GetTextLineHeight())*.5f);
-}
+void AlignTextToActionHeight(float height);
 
 enum class ButtonRole { Standard, Compact, Destructive, CompactDestructive };
 bool Button(const char* label, ImVec2 size = ImVec2(0,0),
@@ -268,20 +243,12 @@ inline void RenderFieldConfigurationMenu(bool entities,bool canCopy,bool canPast
 // Optional native preview: never submit an item or its group divider when unavailable.
 inline constexpr const char* NativePreviewLabel="Preview in Game";
 inline constexpr const char* NativePreviewHint="Open the native game preview using Pie UI.";
-inline bool NativePreviewMenuAction(bool available,bool separate=false){
-    if(!available)return false;
-    if(separate)ImGui::Separator();
-    return MenuAction(NativePreviewLabel,MenuIcon::Preview,true,nullptr,NativePreviewHint);
-}
+bool NativePreviewMenuAction(bool available,bool separate=false);
 bool BeginActionMenu(const char* label,MenuIcon icon,bool enabled=true,const char* reason=nullptr);
 bool AvailableActionButton(const char* label,ButtonRole role,bool enabled=true,const char* reason=nullptr,ImVec2 size=ImVec2(0,0));
 // Preserve the nonselecting tab-button identity and native tab geometry.
 void UnavailableTabButton(const char* label,const char* reason);
-inline void FindInInventoryMenuAction(uint32_t item,void (*navigate)(uint32_t)){
-    const bool available=item!=0&&navigate!=nullptr;
-    if(MenuAction("Find in Inventory",MenuIcon::Search,available,
-        item==0?"Exact item identity is unavailable.":"Inventory navigation is unavailable.")&&available)navigate(item);
-}
+void FindInInventoryMenuAction(uint32_t item,void (*navigate)(uint32_t));
 // Shared outline disclosure geometry for custom collapsible groups.
 void DrawDisclosureChevron(ImDrawList* draw,ImVec2 c,bool expanded,ImU32 color,float s=1.f);
 bool DisclosureToggle(const char* id,bool expanded,const char* title,float height);
@@ -328,9 +295,10 @@ inline void ExpansionWindowContext(const char* id,bool enabled,const Apply& appl
         ExpansionActions(true,enabled,apply);ImGui::EndPopup();
     }
 }
+void PushLastItemScope();
 template<class Render>
 inline void EntityContext(const char* id, Render render) {
-    ImGui::PushID(static_cast<int>(ImGui::GetCurrentWindow()->DC.LastItemId));
+    PushLastItemScope();
     if (ImGui::BeginPopupContextItem(id)) { render(); ImGui::EndPopup(); }
     ImGui::PopID();
 }
@@ -418,10 +386,9 @@ inline void RenderNameAction(const char* popup,NameActionDraft& draft,bool valid
 inline float CompactButtonWidth(const char* label) {
     return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
 }
-inline void SameLineIfActionFits(const char* label){
-    if(ImGui::GetWindowPos().x+ImGui::GetContentRegionMax().x-ImGui::GetItemRectMax().x>=CompactButtonWidth(label)+ImGui::GetStyle().ItemSpacing.x)ImGui::SameLine();
-}
+void SameLineIfActionFits(const char* label);
 bool NativePreviewButton(bool available,const char* id="##native_preview");
+void DrawSearchFrame(float available,float height);
 template<class Edit, class Clear, class HasText>
 inline bool SearchFieldCore(const char* id, float width, Edit edit, Clear clear, HasText hasText) {
     ImGui::PushID(id);
@@ -432,10 +399,7 @@ inline bool SearchFieldCore(const char* id, float width, Edit edit, Clear clear,
     // One visual frame, two non-overlapping native item rectangles. Keep the
     // reserve even when empty: InputText owns its own clipping, scroll,
     // selection, clipboard menu and keyboard focus, not an overlapping icon.
-    const auto origin = ImGui::GetCursorScreenPos();
-    const auto& style = ImGui::GetStyle();
-    ImGui::RenderFrame(origin, ImVec2(origin.x + available, origin.y + height),
-        ImGui::GetColorU32(ImGuiCol_FrameBg), true, style.FrameRounding);
+    DrawSearchFrame(available,height);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0,0,0,0));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.f);
     ImGui::SetNextItemWidth(std::max(1.f, available - clearWidth));
@@ -531,40 +495,11 @@ struct TabGroupGaps {
     std::vector<ImGuiID> boundaries;
     float reserved=0.f;
     float originalMaxX=0.f;
-    TabGroupGaps(ImGuiTabBar* current,std::initializer_list<ImGuiID> before):bar(current){
-        if(!bar||!bar->WantLayout||!(bar->Flags&ImGuiTabBarFlags_FittingPolicyResizeDown))return;
-        int live=0;
-        for(const auto& tab:bar->Tabs){
-            if(tab.LastFrameVisible<bar->PrevFrameVisible||tab.WantClose)continue;
-            if(tab.Flags&(ImGuiTabItemFlags_Leading|ImGuiTabItemFlags_Trailing)){boundaries.clear();return;}
-            if(live++&&std::find(before.begin(),before.end(),tab.ID)!=before.end())boundaries.push_back(tab.ID);
-        }
-        reserved=TabGroupExtraGap*static_cast<float>(boundaries.size());
-        if(reserved<=0.f||bar->BarRect.GetWidth()<=reserved+1.f){reserved=0;return;}
-        originalMaxX=bar->BarRect.Max.x;
-        bar->BarRect.Max.x-=reserved;
-    }
+    TabGroupGaps(ImGuiTabBar* current,std::initializer_list<ImGuiID> before);
     TabGroupGaps(const TabGroupGaps&)=delete;
     TabGroupGaps& operator=(const TabGroupGaps&)=delete;
-    void AfterFirstTab(){
-        if(reserved<=0.f)return;
-        bar->BarRect.Max.x=originalMaxX;
-        if(!bar->WantLayout){
-            float offset=0.f;
-            for(auto& tab:bar->Tabs){
-                if(std::find(boundaries.begin(),boundaries.end(),tab.ID)!=boundaries.end())offset+=TabGroupExtraGap;
-                tab.Offset+=offset;
-            }
-            bar->ScrollingRectMaxX+=reserved;
-            bar->WidthAllTabs+=reserved;
-            bar->WidthAllTabsIdeal+=reserved;
-            auto* window=ImGui::GetCurrentWindow();
-            window->DC.CursorMaxPos.x=std::max(window->DC.CursorMaxPos.x,bar->BarRect.Min.x+bar->WidthAllTabs);
-            window->DC.IdealMaxPos.x=std::max(window->DC.IdealMaxPos.x,bar->BarRect.Min.x+bar->WidthAllTabsIdeal);
-        }
-        reserved=0.f;
-    }
-    ~TabGroupGaps(){if(reserved>0.f)bar->BarRect.Max.x=originalMaxX;}
+    void AfterFirstTab();
+    ~TabGroupGaps();
 };
 // Decorative group dividers in the actual enlarged central-tab gaps. Draw
 // after all tabs have submitted, with no hit target or navigation stop.

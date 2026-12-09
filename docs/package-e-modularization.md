@@ -269,3 +269,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 33 — compiled dashboard ImGui editor (E5.1)
 
 - Move 22 concrete Editor operations (grid construction, measurement sampling, policy reconciliation, handle/preview rendering, drag settlement, commit/cancel and lifecycle) into DashboardGridImGui.cpp. Preserve templated Frame and small inline geometry helpers to avoid callback allocation/type erasure and maintain exactly one body submission. No layout authority or state change. Runtime and presentation test targets compile the same implementation; header 660 → 331 lines. Qualification pending.
+
+## Checkpoint 34 — concrete shared UI controls (E5.1/E5.2)
+
+- Move concrete row badge geometry, child setup, alignment, preview/menu/navigation helpers and tab group layout lifecycle into existing UIControls.cpp. Generic search and entity context helpers delegate their native internal operations to compiled helpers, retaining caller-owned callbacks and scope. Internal include retained for this checkpoint until its actual consumers are audited. Header 692 → 627 lines. Qualification pending.
