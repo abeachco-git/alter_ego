@@ -121,6 +121,7 @@ set(SOURCES
     src/SessionPreferences.cpp
     src/SettingsView.cpp
     src/ComparisonRuntime.cpp
+    src/CharacterLoadoutRuntime.cpp
     src/CompareView.cpp
     src/FashionUI.cpp
     "${CMAKE_BINARY_DIR}/BuildInfo.cpp"

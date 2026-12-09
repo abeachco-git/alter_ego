@@ -84,7 +84,7 @@
 #include "NavigationUI.h"
 #include "EditorNavigationRuntime.h"
 #include "SettingsView.h"
-#include "ComparisonRuntime.h"
+#include "CharacterLoadoutRuntime.h"
 #include "CharacterDetailView.h"
 #include "AddonTheme.h"
 #include "ShortcutHost.h"
@@ -93,6 +93,12 @@ using AlterEgo::UI::ThemeGuard;
 #include "LibraryView.h"
 #include "LibraryHost.h"
 using namespace AlterEgo::LibraryView;
+using AlterEgo::CharacterLoadoutRuntime::GetActiveBuildIndex;
+using AlterEgo::CharacterLoadoutRuntime::GetActiveEquipmentTab;
+using AlterEgo::CharacterLoadoutRuntime::CalculateSavedVsLiveComparison;
+using AlterEgo::CharacterLoadoutRuntime::FindCompatibleLoadout;
+using AlterEgo::CharacterLoadoutRuntime::ExpectedLoadout;
+using AlterEgo::CharacterLoadoutRuntime::GetLoggedInSavedBuildMatch;
 using AlterEgo::CharacterDetailView::FindEquipment;
 using AlterEgo::CharacterDetailView::BuildWardrobeLink;
 using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
@@ -877,13 +883,6 @@ static void ActivateSavedBuildCompare(const AlterEgo::SavedBuild& build) {
 // Read-only saved-vs-retrieved comparison. Only checks gear fields that were
 // actually recorded in the saved set, so legacy builds don't produce false
 // mismatches for unknown infusions or exact item IDs.
-static int GetActiveBuildIndex(const AlterEgo::Character& ch) {
-    for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
-        if (ch.build_tabs[i].is_active) return i;
-    for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
-        if (ch.build_tabs[i].tab == ch.active_build_tab) return i;
-    return ch.build_tabs.empty() ? -1 : 0;
-}
 static bool HasLiveSpecCacheMismatch(const AlterEgo::Character& ch) {
     if (!g_WarnStaleSpecialization) return false;
     const int index = GetActiveBuildIndex(ch);
@@ -895,33 +894,6 @@ static const char* GetSpecNameForWarning(uint32_t id) {
     const auto info = AlterEgo::GW2API::GetSpecInfo(id);
     return info && !info->name.empty() ? info->name.c_str() : "Unknown";
 }
-static int GetActiveEquipmentTab(const AlterEgo::Character& ch) {
-    return ch.active_equipment_tab > 0 ? ch.active_equipment_tab : 1;
-}
-static AlterEgo::BuildComparison CalculateSavedVsLiveComparison(
-    const AlterEgo::SavedBuild& saved, const AlterEgo::Character& liveCharacter,
-    const AlterEgo::BuildTemplate& live, int equipmentTab, bool compareExactItems) {
-    return AlterEgo::ComparisonRuntime::Calculate(saved,liveCharacter,live,equipmentTab,compareExactItems,{
-        LiveCompanionSlots,RevenantTypedContext,CanonicalCompanionIdentity,
-        [](bool legend,uint32_t id){return ResolveProfessionChoice(legend,id).name;},
-        GearSlotDisplayName,ResolveGearInfusionCapacity});
-}
-
-// Expected identity, actual recognition and evidence are distinct. Both
-// Characters and automatic Compare consume the same ranked candidate results.
-static const AlterEgo::SavedBuild* FindCompatibleLoadout(const AlterEgo::Character& ch,const std::string& id){
-    for(const auto& saved:AlterEgo::GW2API::GetSavedBuilds())
-        if(saved.id==id&&saved.profession==ch.profession)return &saved;
-    return nullptr;
-}
-static AlterEgo::CharacterLoadout::Choice ExpectedLoadout(const AlterEgo::Character& ch){
-    using namespace AlterEgo::CharacterLoadout;
-    const auto address=CharacterAddressFor(ch);
-    if(!address)return {};
-    return Resolve(AlterEgo::NativeAccounts::ExpectedLoadout(address->Reference()),[&](const auto& id){
-        return FindCompatibleLoadout(ch,id)!=nullptr;
-    });
-}
 static void SetExpectedLoadout(const AlterEgo::Character& ch,const AlterEgo::CharacterLoadout::Choice& choice){
     const auto address=CharacterAddressFor(ch);
     if(!address){if(APIDefs)APIDefs->GUI_SendAlert("Character identity unavailable. Refresh and try again.");return;}
@@ -929,86 +901,6 @@ static void SetExpectedLoadout(const AlterEgo::Character& ch,const AlterEgo::Cha
     if(choice.mode==AlterEgo::CharacterLoadout::Mode::Explicit&&!FindCompatibleLoadout(ch,choice.id))return;
     if(!AlterEgo::NativeAccounts::SetExpectedLoadout(*address,choice))
         if(APIDefs)APIDefs->GUI_SendAlert("Could not save Loadout assignment.");
-}
-struct RankedRecognition {
-    std::string candidateId,matchedId;
-    AlterEgo::ConfigurationHealth health;
-    bool source=false,credible=false;
-};
-static RankedRecognition RankCharacterLoadouts(const AlterEgo::Character& ch,int buildIndex,int equipTab,bool credibleOnly){
-    RankedRecognition best;
-    if(buildIndex<0||buildIndex>=static_cast<int>(ch.build_tabs.size()))return best;
-    const auto address=CharacterAddressFor(ch);
-    const auto unique=address?AlterEgo::NativeAccounts::ResolveCharacterEvidence(address->account,address->binding.evidence):std::nullopt;
-    const bool verifiedSource=address&&unique&&AlterEgo::CharacterIdentity::SameAddress(*address,*unique);
-    for(const auto& saved:AlterEgo::GW2API::GetSavedBuilds()){
-        if(saved.profession!=ch.profession)continue;
-        const auto compared=CalculateSavedVsLiveComparison(saved,ch,ch.build_tabs[buildIndex],equipTab,false);
-        auto health=AlterEgo::SummarizeHealth(compared);
-        const auto& e=health.evidence;
-        const bool source=verifiedSource&&saved.source_identity&&saved.source_identity->Matches(*address);
-        const auto type=AlterEgo::ClassifyTemplateMatch(compared);
-        bool gearVerified=compared.EquipmentCovered();
-        for(const auto& row:compared.Rows())
-            if(AlterEgo::IsCharacterEquipmentMatchGroup(row.group)&&(!row.verified||!row.matches))gearVerified=false;
-        const bool credible=e.Full()||(type==AlterEgo::TemplateMatchStatus::Exact&&e.buildMatches>=3)||
-            (type==AlterEgo::TemplateMatchStatus::SkillsDiffer&&gearVerified)||
-            (source&&e.buildMatches>=3&&e.buildMatches>e.buildDifferences);
-        if(e.Full()&&best.matchedId.empty())best.matchedId=saved.id;
-        if(!e.Meaningful()||(credibleOnly&&!credible))continue;
-        if(best.candidateId.empty()||AlterEgo::PreferRecognition(e,best.health.evidence,source,best.source)){
-            best.candidateId=saved.id;best.health=std::move(health);best.source=source;best.credible=credible;
-        }
-    }
-    return best;
-}
-struct ActiveSavedBuildMatch {
-    std::string id,name,matchedId,tooltip;
-    std::vector<std::string> warnings;
-    bool show=false,full=false,explicitChoice=false;
-    AlterEgo::RecognitionEvidence evidence;
-};
-static const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Character& ch) {
-    static ActiveSavedBuildMatch cached;
-    static std::pair<std::string,std::string> key;
-    static uint64_t charRevision=0,libraryRevision=0,assignmentRevision=0;
-    static int buildTab=-99,equipTab=-99;
-    static std::chrono::steady_clock::time_point updated{};
-    const auto currentKey=std::make_pair(ch.account_name,ch.name);
-    const auto cr=AlterEgo::GW2API::GetCharacterDataRevision(),lr=AlterEgo::GW2API::GetBuildLibraryRevision();
-    const auto ar=AlterEgo::NativeAccounts::LoadoutPreferenceRevision();
-    const int bi=GetActiveBuildIndex(ch),et=GetActiveEquipmentTab(ch);
-    const auto now=std::chrono::steady_clock::now();
-    if(key==currentKey&&charRevision==cr&&libraryRevision==lr&&assignmentRevision==ar&&
-        buildTab==bi&&equipTab==et&&now-updated<std::chrono::milliseconds(500))return cached;
-    key=currentKey;charRevision=cr;libraryRevision=lr;assignmentRevision=ar;
-    buildTab=bi;equipTab=et;updated=now;cached={};
-    using Mode=AlterEgo::CharacterLoadout::Mode;
-    const auto choice=ExpectedLoadout(ch);
-    if(choice.mode==Mode::None)return cached;
-    cached.show=true;
-    cached.explicitChoice=choice.mode==Mode::Explicit;
-    const auto ranked=RankCharacterLoadouts(ch,bi,et,true);
-    cached.matchedId=ranked.matchedId;
-    const auto* expected=FindCompatibleLoadout(ch,cached.explicitChoice?choice.id:ranked.candidateId);
-    if(!expected){cached.name="No matching Loadout";cached.tooltip="Automatic recognition found no credible candidate in retrieved data.";return cached;}
-    cached.id=expected->id;cached.name=expected->name;
-    AlterEgo::ConfigurationHealth health;
-    if(cached.explicitChoice){
-        if(bi>=0)health=AlterEgo::SummarizeHealth(CalculateSavedVsLiveComparison(*expected,ch,ch.build_tabs[bi],et,false));
-        else health=AlterEgo::SummarizeHealth(AlterEgo::BuildComparison{});
-    }else health=ranked.health;
-    cached.evidence=health.evidence;
-    cached.full=health.evidence.Full();
-    if(cached.full)cached.matchedId=cached.id;
-    cached.warnings=health.warnings;
-    cached.tooltip=(cached.explicitChoice?"Expected: ":"Automatic candidate: ")+cached.name;
-    if(cached.full)cached.tooltip+="\nVerified functional match";
-    else for(const auto& detail:health.details)cached.tooltip+="\n"+detail;
-    if(!cached.matchedId.empty()&&cached.matchedId!=cached.id)
-        if(const auto* match=FindCompatibleLoadout(ch,cached.matchedId))cached.tooltip+="\nMatched: "+match->name;
-    cached.tooltip+="\nBased on retrieved API data.";
-    return cached;
 }
 void NavigateToCharacterLoadoutCompare(const AlterEgo::Character& ch, const AlterEgo::SavedBuild& saved){
     const auto selected=SelectCharacterIdentity(ch);
@@ -1140,7 +1032,7 @@ static void RenderCompareTab(uint64_t visit) {
         GameModeLabel,
         [](const AlterEgo::SavedBuild& saved,const AlterEgo::Character* ch){SavedLoadoutSelectorActions(saved,ch);},
         GetActiveBuildIndex,GetActiveEquipmentTab,GetRetrievedEquipmentTabCount,HasLiveSpecCacheMismatch,GetSpecNameForWarning,
-        [](const AlterEgo::Character& ch,int build,int equip){return RankCharacterLoadouts(ch,build,equip,false).candidateId;},
+        AlterEgo::CharacterLoadoutRuntime::BestCharacterLoadout,
         [](const AlterEgo::SavedBuild& saved,const AlterEgo::Character& character,const AlterEgo::BuildTemplate& live,int equipmentTab){
             DemandBuildReferenceMetadata(saved);
             DemandBuildReferenceMetadata(live);
