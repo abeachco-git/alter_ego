@@ -290,3 +290,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 38 — compiled portable dashboard layout engine (E5.1)
 
 - Move the existing concrete layout collision, placement, cache projection and transaction operations into `DashboardGridCore.cpp`. Small geometry predicates, normalization and read-only accessors remain inline; no representation, algorithm, layout, transaction, preference or public interface change. Runtime and native presentation regression targets compile the same implementation. GridStack attribution retained in the interface. Qualification pending.
+
+### Checkpoint 38 provenance correction
+
+- Dependency inventory #1527 rejected the changed pinned GridStack adaptation header as designed. Reconstructed the original header from the relocated function bodies and declarations byte-for-byte before advancing checkpoint 38; this is a reviewed local relocation, not an upstream upgrade or algorithm change. Record both exact new Git blobs in `dependencies.json`, retain the pinned upstream version, reference fixtures and MIT notices, and update the permanent ownership reference. No verification rule is modified. Requalification pending.
