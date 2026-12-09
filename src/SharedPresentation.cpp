@@ -6,7 +6,7 @@
 #include "UIControls.h"
 
 // Use one height for every compact mode chip, including the editor header.
-static float CompactGameModeChipHeight() {
+float CompactGameModeChipHeight() {
     return ImMax(22.0f, ImGui::GetTextLineHeight() + 4.0f);
 }
 
@@ -67,6 +67,8 @@ void RenderSectionHeaderAction(const char* label,ImVec4 color,const std::functio
         ImGui::SetCursorScreenPos(after);
     }else action();
 }
+
+float CompactGameModeChipWidth(const char* label){return ImGui::CalcTextSize(label,nullptr,true).x+16.f;}
 
 // Standard action button: font-responsive height and centered label.
 bool RenderActionButton(const char* label, ImVec2 size) {

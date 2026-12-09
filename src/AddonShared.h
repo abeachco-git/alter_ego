@@ -67,6 +67,8 @@ bool RenderGoldButton(const char* label, ImVec2 size = ImVec2(0, 0));
 
 // Small chip-style button — secondary action vocabulary.
 // active: highlighted when true. accentColor: pass ImVec4(0,0,0,0) for default gold tint.
+float CompactGameModeChipHeight();
+float CompactGameModeChipWidth(const char* label);
 bool RenderChipButton(const char* label, bool active, ImVec4 accentColor = ImVec4(0, 0, 0, 0), bool compact = false);
 
 // Gold-bordered combo box. Wraps ImGui::BeginCombo with themed styling.

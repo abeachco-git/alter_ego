@@ -639,18 +639,31 @@ const char* ProfessionFromCode(uint8_t code) {
 const char* GameModeLabel(AlterEgo::GameMode m);
 // Shared across New, Import, Save and saved-build Edit. Always retain at least one mode.
 
+static constexpr AlterEgo::GameMode kGameModes[]={
+    AlterEgo::GameMode::PvE,AlterEgo::GameMode::WvW,AlterEgo::GameMode::PvP,
+    AlterEgo::GameMode::Raid,AlterEgo::GameMode::Fractal,AlterEgo::GameMode::Other};
+static void SameLineGameMode(const char* label){
+    const float right=ImGui::GetWindowPos().x+ImGui::GetContentRegionMax().x;
+    if(right-ImGui::GetItemRectMax().x>=CompactGameModeChipWidth(label)+ImGui::GetStyle().ItemSpacing.x)ImGui::SameLine();
+}
+static float GameModeRowsHeight(float width){
+    float used=0.f;int rows=1;
+    const float gap=ImGui::GetStyle().ItemSpacing.x;
+    for(const auto mode:kGameModes){
+        const float w=CompactGameModeChipWidth(GameModeLabel(mode));
+        if(used>0.f&&used+gap+w>width){++rows;used=0.f;}
+        used+=used>0.f?gap+w:w;
+    }
+    return rows*(CompactGameModeChipHeight()+ImGui::GetStyle().ItemSpacing.y);
+}
 static bool RenderGameModeSelector(const char* id, std::vector<AlterEgo::GameMode>& chosen, bool wrap=false) {
-    static const AlterEgo::GameMode modes[] = {
-        AlterEgo::GameMode::PvE, AlterEgo::GameMode::WvW,
-        AlterEgo::GameMode::PvP, AlterEgo::GameMode::Raid,
-        AlterEgo::GameMode::Fractal, AlterEgo::GameMode::Other
-    };
+    const auto& modes=kGameModes;
     if (chosen.empty()) chosen.push_back(AlterEgo::GameMode::PvE);
     bool changed = false;
     ImGui::PushID(id);
     for (int i = 0; i < IM_ARRAYSIZE(modes); ++i) {
         const auto mode = modes[i];
-        if(i){if(wrap)AlterEgo::UI::SameLineIfActionFits(GameModeLabel(mode));else ImGui::SameLine(0.0f,4.0f);}
+        if(i){if(wrap)SameLineGameMode(GameModeLabel(mode));else ImGui::SameLine(0.0f,4.0f);}
         const bool active = std::find(chosen.begin(), chosen.end(), mode) != chosen.end();
         if (RenderChipButton(GameModeLabel(mode), active, ImVec4(0,0,0,0), true)) {
             if (active) {
@@ -3105,8 +3118,8 @@ static void RenderBuildSkillRow(const AlterEgo::SavedBuild& src,float sz,bool ed
 static void RenderBuildModeBadge(const char* mode) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 start = ImGui::GetCursorScreenPos();
-    const float padX = 7.0f, padY = 2.0f;
-    const ImVec2 size=AlterEgo::UI::TextBadgeSize(mode,ImVec2(padX,padY));
+    const float padX=8.f,padY=(CompactGameModeChipHeight()-ImGui::GetTextLineHeight())*.5f;
+    const ImVec2 size(CompactGameModeChipWidth(mode),CompactGameModeChipHeight());
     const ImVec2 end(start.x + size.x, start.y + size.y);
     dl->AddRectFilled(start, end, IM_COL32(54, 65, 62, 235), 3.0f);
     dl->AddRect(start, end, IM_COL32(129, 157, 142, 220), 3.0f);
@@ -3361,18 +3374,25 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImVec2 pos = ImGui::GetCursorScreenPos();
         float w = ImGui::GetContentRegionAvail().x;
-        float lineH = ImGui::GetTextLineHeightWithSpacing();
-        const float headerIconSz = 44.0f;
-        const float titleRowH=ImGui::GetFrameHeight(),modeRowH=std::max(22.f,ImGui::GetTextLineHeight()+4.f);
+        const float headerIconSz=std::min(std::max(44.f,ImGui::GetFontSize()*2.f),std::max(1.f,w*.2f));
+        const float titleRowH=std::max(ImGui::GetFrameHeight(),UI::ActionButtonHeight()),modeRowH=ImGui::GetTextLineHeight();
         const float headerTextGap=3.f;
-        const float actionWidth=UI::CompactButtonWidth("Edit")+UI::CompactButtonWidth("Share")+ImGui::GetStyle().ItemSpacing.x;
+        const float gap=ImGui::GetStyle().ItemSpacing.x,vgap=ImGui::GetStyle().ItemSpacing.y;
+        const float actionWidth=UI::ActionPairWidth("Save","Cancel");
         const bool inlineActions=showEditButton&&w>=headerIconSz+30.f+actionWidth+ImGui::GetFontSize()*10.f;
-        const float rightEdge=pos.x+w-10.f-(inlineActions?actionWidth+ImGui::GetStyle().ItemSpacing.x:0.f);
-        const float h=std::max(headerIconSz+10.f,titleRowH+modeRowH+headerTextGap+10.f);
+        const bool stackedActions=w-20.f<actionWidth;
+        const float rightEdge=pos.x+w-10.f-(inlineActions?actionWidth+gap:0.f);
+        const float identityH=std::max(headerIconSz+10.f,titleRowH+modeRowH+headerTextGap+10.f);
+        const float h=identityH+(showEditButton&&!inlineActions?(stackedActions?2.f:1.f)*(UI::ActionButtonHeight()+vgap):0.f);
         const auto actions=[&]{
-            if(UI::Button("Edit##headerBuild",ImVec2(0,0),UI::ButtonRole::Compact))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,build);
-            UI::SameLineIfActionFits("Share");
-            if(UI::Button("Share##headerBuild",ImVec2(0,0),UI::ButtonRole::Compact))ImGui::OpenPopup("##share_menu");
+            const float editWidth=UI::CompactButtonWidth("Edit"),shareWidth=UI::CompactButtonWidth("Share");
+            const auto start=ImGui::GetCursorScreenPos();
+            if(!stackedActions)ImGui::SetCursorScreenPos(ImVec2(pos.x+w-10.f-editWidth-shareWidth-gap,start.y));
+            else ImGui::SetCursorScreenPos(ImVec2(std::max(pos.x,pos.x+w-10.f-editWidth),start.y));
+            if(UI::Button("Edit##headerBuild",ImVec2(editWidth,UI::ActionButtonHeight()),UI::ButtonRole::Compact))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,build);
+            if(!stackedActions)ImGui::SameLine();
+            else ImGui::SetCursorScreenPos(ImVec2(std::max(pos.x,pos.x+w-10.f-shareWidth),start.y+UI::ActionButtonHeight()+vgap));
+            if(UI::Button("Share##headerBuild",ImVec2(shareWidth,UI::ActionButtonHeight()),UI::ButtonRole::Compact))ImGui::OpenPopup("##share_menu");
             if(ImGui::BeginPopup("##share_menu")){RenderBuildShareMenuItems(build);ImGui::EndPopup();}
         };
         const auto context=[&]{
@@ -3409,7 +3429,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
 
         // Class icon on the left — prefer elite-spec emblem, fall back to profession
         float iconLeft = pos.x + 10.0f;
-        float iconTop = pos.y + (h - headerIconSz) * 0.5f;
+        float iconTop = pos.y + (identityH - headerIconSz) * 0.5f;
         Texture_t* iconTex = nullptr;
         if (eliteSpec) {
             uint32_t specIconId = 2000000u + eliteSpec->id;
@@ -3434,7 +3454,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         // Calculate both row heights explicitly so its bottom never overlaps
         // the game-mode chips when action controls gain vertical padding.
 
-        float textTop = pos.y + (h - titleRowH - modeRowH - headerTextGap) * 0.5f;
+        float textTop = pos.y + (identityH - titleRowH - modeRowH - headerTextGap) * 0.5f;
 
         // Title: build name (editable input while editing). Subtitle: elite spec +
         // profession + mode (mode becomes clickable chips bound to the draft).
@@ -3450,7 +3470,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
             const float nameWidth=std::max(1.f,rightEdge-textX);
             ImGui::InvisibleButton("##header_name",ImVec2(nameWidth,titleRowH));
             const auto min=ImGui::GetItemRectMin(),max=ImGui::GetItemRectMax();
-            UI::DrawEllipsizedText(dl,min,max,ImGui::GetColorU32(profColor),build.name);
+            UI::DrawBoundedRowLabel(dl,min,max,ImGui::GetColorU32(profColor),build.name);
             if(ImGui::IsItemHovered())UI::DetailTooltip(build.name.c_str(),"Right-click for Loadout actions.");
             context();
         }
@@ -3465,25 +3485,10 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         UI::DrawEllipsizedText(dl,ImVec2(textX,textTop+titleRowH+headerTextGap),
             ImVec2(std::max(textX+1.f,rightEdge),textTop+titleRowH+headerTextGap+modeRowH),
             ImGui::GetColorU32(UI::TooltipBody),sub);
-        if(inlineActions){
-            ImGui::SetCursorScreenPos(ImVec2(pos.x+w-10.f-actionWidth,textTop));
-            if(!editing)actions();
-            else ImGui::TextColored(UI::WarningText,"Editing");
+        if(showEditButton){
+            const float actionX=stackedActions?std::max(pos.x,pos.x+w-10.f-std::max(UI::ActionButtonWidth("Save"),UI::ActionButtonWidth("Cancel"))):pos.x+w-10.f-actionWidth;
+            ImGui::SetCursorScreenPos(ImVec2(std::max(pos.x,actionX),inlineActions?textTop:pos.y+identityH));
         }
-        ImGui::SetCursorScreenPos(ImVec2(pos.x,pos.y+h+4));
-        if(!editing){
-            const auto displayModes=build.game_modes.empty()?std::vector<AlterEgo::GameMode>{build.game_mode}:build.game_modes;
-            for(size_t m=0;m<displayModes.size();++m){
-                if(m)AlterEgo::UI::SameLineIfActionFits(GameModeLabel(displayModes[m]));
-                RenderBuildModeBadge(GameModeLabel(displayModes[m]));
-            }
-        }else{
-            if(AlterEgo::LibraryRuntime::Draft().draft.game_modes.empty())AlterEgo::LibraryRuntime::Draft().draft.game_modes={AlterEgo::LibraryRuntime::Draft().draft.game_mode};
-            if(RenderGameModeSelector("saved-build-edit",AlterEgo::LibraryRuntime::Draft().draft.game_modes,true)){
-                AlterEgo::LibraryRuntime::Draft().draft.game_mode=AlterEgo::LibraryRuntime::Draft().draft.game_modes.front();MarkEditDirty();
-            }
-        }
-
         // Top-right header buttons. Editing: Save / Cancel. Otherwise: Share / Edit / Delete.
         if (showEditButton) {
             if (editing) {
@@ -3493,7 +3498,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
                 const bool valid=AlterEgo::LibraryRuntime::Draft().refsReady&&!stale&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&!AlterEgo::LibraryRuntime::Draft().name.empty();
                 const bool canSave=AlterEgo::EditorLifecycle::CanSave(valid,AlterEgo::LibraryRuntime::Draft().dirty,AlterEgo::LibraryRuntime::Draft().isNewBuild,AlterEgo::LibraryRuntime::Draft().savePending);
                 const char* why=stale?"Library changed. Reopen the Loadout before saving.":AlterEgo::LibraryRuntime::Draft().gearDialogOpen?"Apply or cancel gear customization first.":!AlterEgo::LibraryRuntime::Draft().refsReady?"References unavailable.":AlterEgo::LibraryRuntime::Draft().name.empty()?"Enter a name.":"No changes to save.";
-                const auto action=AlterEgo::UI::SaveCancel("loadout_header",canSave,"Save",why,AlterEgo::LibraryRuntime::Draft().savePending,AlterEgo::LibraryRuntime::Draft().error.c_str());
+                const auto action=UI::SaveCancel("loadout_header",canSave,"Save",why,AlterEgo::LibraryRuntime::Draft().savePending);
                 if(action==AlterEgo::UI::EditAction::Save){
                     AlterEgo::LibraryRuntime::Draft().draft.name=AlterEgo::LibraryRuntime::Draft().name;AlterEgo::LibraryRuntime::Draft().draft.notes=AlterEgo::LibraryRuntime::Draft().notes;
                     if(AlterEgo::LibraryRuntime::Draft().draft.game_modes.empty())AlterEgo::LibraryRuntime::Draft().draft.game_modes={AlterEgo::LibraryRuntime::Draft().draft.game_mode};
@@ -3510,13 +3515,40 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
                     }
                 }
             } else {
-            if(!inlineActions)actions();
+            actions();
 
             } // end else (non-edit Share / Edit / Delete cluster)
 
         }
 
-        // Native layout continues after the mode and action rows.
+        // Pending/error evidence is real content, not a mode-dependent spacer.
+        ImGui::SetCursorScreenPos(ImVec2(pos.x,pos.y+h+4.f));
+        if(editing){
+            if(AlterEgo::LibraryRuntime::Draft().savePending)UI::ActionMessage("Working...");
+            if(!AlterEgo::LibraryRuntime::Draft().error.empty())UI::ActionMessage(AlterEgo::LibraryRuntime::Draft().error.c_str(),true);
+        }
+        const float modeStart=ImGui::GetCursorScreenPos().y;
+        const float modeHeight=GameModeRowsHeight(std::max(1.f,w));
+        if(!editing){
+            const auto displayModes=build.game_modes.empty()?std::vector<AlterEgo::GameMode>{build.game_mode}:build.game_modes;
+            for(size_t m=0;m<displayModes.size();++m){
+                if(m)SameLineGameMode(GameModeLabel(displayModes[m]));
+                RenderBuildModeBadge(GameModeLabel(displayModes[m]));
+            }
+        }else{
+            if(AlterEgo::LibraryRuntime::Draft().draft.game_modes.empty())AlterEgo::LibraryRuntime::Draft().draft.game_modes={AlterEgo::LibraryRuntime::Draft().draft.game_mode};
+            if(RenderGameModeSelector("saved-build-edit",AlterEgo::LibraryRuntime::Draft().draft.game_modes,true)){
+                AlterEgo::LibraryRuntime::Draft().draft.game_mode=AlterEgo::LibraryRuntime::Draft().draft.game_modes.front();MarkEditDirty();
+            }
+        }
+
+
+        // Reserve the same native mode-control rows, including wrapping.
+        // A content change may grow the header but merely toggling Edit does not.
+        const float modeEnd=modeStart+modeHeight;
+        if(ImGui::GetCursorScreenPos().y<modeEnd)
+            ImGui::SetCursorScreenPos(ImVec2(pos.x,modeEnd));
+
     }
 
 }
@@ -4355,13 +4387,13 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
                 ImGui::EndPopup();
             }
         }
-        if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && !build.import_warning.empty()) {
+        if (!early && !build.import_warning.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.76f, 0.38f, 1.0f));
             ImGui::TextWrapped("Import needs review: %s", build.import_warning.c_str());
             ImGui::PopStyleColor();
         }
         ImGui::Separator();
-        if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && !build.source_url.empty()) {
+        if (!early && !build.source_url.empty()) {
             // Fixed-width adjacent actions. Only the URL consumes flexible
             // space; if the pair cannot physically fit beside it, move the
             // entire pair down together rather than resizing either button.
@@ -4386,10 +4418,11 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
                 ImGui::EndPopup();
             }
             if(inlineActions)ImGui::SameLine();
-            if (RenderActionButton("Open Source##snow",ImVec2(buttonWidth,0)))
+            if (AlterEgo::UI::AvailableActionButton("Open Source##snow",AlterEgo::UI::ButtonRole::Standard,true,nullptr,ImVec2(buttonWidth,0)))
                 ShellExecuteA(NULL, "open", build.source_url.c_str(), NULL, NULL, SW_SHOWNORMAL);
             ImGui::SameLine();
-            if (RenderActionButton("Refresh Source##snow",ImVec2(buttonWidth,0)) && !g_BuildSourceBusy)
+            if (AlterEgo::UI::AvailableActionButton("Refresh Source##snow",AlterEgo::UI::ButtonRole::Standard,
+                !AlterEgo::LibraryRuntime::Draft().mode&&!g_BuildSourceBusy,"Finish the current edit or source refresh first.",ImVec2(buttonWidth,0)))
                 FetchBuildSource(build.source_url, build.id);
             if (g_BuildSourceBusy) ImGui::TextDisabled("Fetching...");
             if (!g_BuildSourceRefreshError.empty())
