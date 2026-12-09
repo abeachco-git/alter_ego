@@ -728,8 +728,9 @@ static void RenderComponentInventory(const std::string& kind, const ComponentJso
     }
     if(kind=="runes"||kind=="sigils"){
         const auto summary=kind=="runes"?AlterEgo::Composable::Semantics::Runes(data):AlterEgo::Composable::Semantics::Sigils(data);
-        ImGui::TextDisabled("%s",summary.known?"Functional totals (slot independent where applicable)":"Totals cannot be verified from saved fields");
-        for(const auto& entry:summary.counts)ImGui::BulletText("%d x %s",entry.second,entry.first.c_str());
+        // Player-facing cards below show the recorded positions and names.
+        // Keep the semantic projection for qualification, not its raw keys.
+        if(!summary.known)ImGui::TextDisabled("Totals cannot be verified from saved fields");
     }
     if(kind=="relic")RenderComponentGearCards(kind,data,{});
     if(kind=="base_build"){

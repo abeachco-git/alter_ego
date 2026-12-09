@@ -104,14 +104,23 @@ static bool MeasuredTable(const char* id,const std::array<MeasuredColumn,N>& col
     const bool scroll=available<width;
     const float height=scroll?TableScrollHeight(sortable?rows:(rows?rows-1:0),ImGui::GetTextLineHeight(),style.CellPadding.y,style.ScrollbarSize)+2.f:0.f;
     if(!ImGui::BeginTable(id,static_cast<int>(N),flags|(scroll?ImGuiTableFlags_ScrollX:0),
-        ImVec2(std::min(width,available),height),scroll?width:0.f))return false;
+        ImVec2(available,height),scroll?width:0.f))return false;
     for(size_t i=0;i<N;++i){
         const auto& c=columns[i];
-        ImGui::TableSetupColumn(c.label,c.flags|ImGuiTableColumnFlags_WidthFixed,std::ceil(widths[i]),c.id);
+        // Spare width belongs to the identity/label column. Numeric
+        // columns retain their measured width and right alignment.
+        const bool stretch=!scroll&&i==0;
+        ImGui::TableSetupColumn(c.label,c.flags|(stretch?ImGuiTableColumnFlags_WidthStretch:ImGuiTableColumnFlags_WidthFixed),
+            stretch?1.f:std::ceil(widths[i]),c.id);
     }
     return true;
 }
-static void Pair(const char* label,const std::string& value){ImGui::TableNextRow();Cell(0,label);Cell(1,value,true);}
+static void Pair(const char* label,const std::string& value){
+    ImGui::TableNextRow();
+    ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    Cell(0,label);ImGui::PopStyleColor();
+    Cell(1,value,true);
+}
 static std::vector<BarDisplay> PrepareBars(std::vector<Group> groups,int64_t total,bool hours){
     std::vector<BarDisplay> out;
     if(total<=0)return out;
@@ -126,7 +135,7 @@ static std::vector<BarDisplay> PrepareBars(std::vector<Group> groups,int64_t tot
 }
 static const std::array<float,3>& BarWidths(Prepared& data,size_t index,const std::vector<BarDisplay>& groups,bool hours){
     return data.barWidths[index].Get(UI::CurrentMeasurementKey(),[&]{
-        std::array<float,3> widths{Em(7),Em(8),Em(6)};
+        std::array<float,3> widths{0.f,Em(4),0.f};
         const float icon=hours?ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.x:0.f;
         for(const auto& g:groups){
             widths[0]=std::max(widths[0],TextWidth(g.name)+icon);
@@ -144,7 +153,7 @@ static void Bars(const char* id,const std::vector<BarDisplay>& groups,int64_t to
     const float height=scroll?TableScrollHeight(groups.empty()?0:groups.size()-1,
         ImGui::GetTextLineHeight(),style.CellPadding.y,style.ScrollbarSize)+2.f:0.f;
     if(!ImGui::BeginTable(id,3,ImGuiTableFlags_SizingStretchProp|(scroll?ImGuiTableFlags_ScrollX:0),
-        ImVec2(std::min(available,std::max(minimum,Em(58))),height),scroll?minimum:0.f))return;
+        ImVec2(available,height),scroll?minimum:0.f))return;
     ImGui::TableSetupColumn("Name",ImGuiTableColumnFlags_WidthFixed,widths[0]);
     ImGui::TableSetupColumn("Share",ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("Value",ImGuiTableColumnFlags_WidthFixed,widths[2]);

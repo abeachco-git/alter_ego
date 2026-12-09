@@ -195,14 +195,25 @@ std::vector<std::string> Controller::CurrentFashionNames(const AlterEgo::Fashion
 }
 void Controller::RenderFashionDialog() {
     if (!view.dialog) return;
-    // Fixed initial dimensions, user-resizable thereafter. Do not combine
-    // an appearing-only width with AlwaysAutoResize: that made the window
-    // shrink and jump as optional character/duplicate fields changed.
-    const auto display=ImGui::GetIO().DisplaySize;
-    const ImVec2 maximum(std::max(1.f,display.x-24.f),std::max(1.f,display.y-24.f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(std::max(495.f,ImGui::GetFontSize()*34.f),maximum.x),
-        std::min(std::max(350.f,ImGui::GetFontSize()*24.f),maximum.y)),ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(475.f,maximum.x),std::min(310.f,maximum.y)),maximum);
+    // Measure the ordinary collapsed form, not a uniformly scaled
+    // workspace. Optional expansion can scroll; a user resize is retained.
+    namespace UI=AlterEgo::UI;
+    const auto& style=ImGui::GetStyle();
+    const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeight();
+    const float frame=ImGui::GetFrameHeight(),gap=style.ItemSpacing.y;
+    const float width=std::min(std::max(440.f,font*26.f),std::max(1.f,ImGui::GetIO().DisplaySize.x-24.f));
+    const float inner=std::max(1.f,width-2.f*style.WindowPadding.x-2.f*style.WindowBorderSize);
+    const int duplicate = !editing_ ? library_.FindExact(draft_.wardrobe_link) : -1;
+    const char* saveLabel=duplicate>=0?"Save Separate Copy":"Save";
+    float height=frame+2.f*(style.WindowPadding.y+style.WindowBorderSize)+
+        3.f*line+3.f*frame+UI::MultilineHeight(60.f,3)+7.f*gap;
+    if(!draft_.complete)height+=ImGui::CalcTextSize("Equipment capture may omit outfit and visibility settings.",nullptr,false,inner).y+gap;
+    if(duplicate>=0){
+        const auto message="Same appearance saved as '"+library_.looks[duplicate].name+"'.";
+        height+=ImGui::CalcTextSize(message.c_str(),nullptr,false,inner).y+gap+UI::ActionButtonHeight()+gap;
+    }
+    height+=UI::ActionFooterReserveForWidth(inner,saveLabel,"Cancel",false,error_.c_str());
+    UI::InitialEditorSize(ImVec2(width,height),ImVec2(std::max(280.f,font*15.f),frame*5.f));
     dialogFocus_.ApplyBeforeBegin();
     bool windowOpen=true;
     if (!AlterEgo::UI::BeginEditorWindow("Save Fashion##ae_fashion", &windowOpen)) {
@@ -215,7 +226,7 @@ void Controller::RenderFashionDialog() {
     AlterEgo::UI::InputTextWithHint("##fashion_name", "Fashion Template Name",
                              name_, sizeof(name_));
     ImGui::TextUnformatted("Armor weight");
-    ImGui::SetNextItemWidth(150);
+    ImGui::SetNextItemWidth(std::min(font*12.f,std::max(1.f,ImGui::GetContentRegionAvail().x)));
     AlterEgo::UI::Combo("##fashion_weight", &weightIndex_, kFashionWeights, IM_ARRAYSIZE(kFashionWeights));
     ImGui::TextUnformatted("Notes");
     AlterEgo::UI::InputTextMultiline("##fashion_notes", notes_, sizeof(notes_), ImVec2(-1, AlterEgo::UI::MultilineHeight(60.f,3)));
@@ -227,8 +238,6 @@ void Controller::RenderFashionDialog() {
     }
     if (!draft_.complete)
         AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Equipment capture may omit outfit and visibility settings.");
-    const int duplicate = !editing_
-        ? library_.FindExact(draft_.wardrobe_link) : -1;
     if (duplicate >= 0) {
         ImGui::TextWrapped("Same appearance saved as '%s'.", library_.looks[duplicate].name.c_str());
         if (RenderActionButton("Select Existing")) {
@@ -240,7 +249,6 @@ void Controller::RenderFashionDialog() {
     }
     // Shared standard-height action buttons, consistent with the existing
     // Save to Library dialog. Keep the duplicate action explicit.
-    const char* saveLabel = duplicate >= 0 ? "Save Separate Copy" : "Save";
     const bool dirty=FashionFormSnapshot()!=formBaseline_;
     const int current=editing_?AlterEgo::RecordSelection::ById(library_.looks,editBaseline_.id):-1;
     const bool stale=editing_&&(current<0||AlterEgo::Fashion::ToJson(library_.looks[current])!=AlterEgo::Fashion::ToJson(editBaseline_));

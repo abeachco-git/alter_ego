@@ -130,15 +130,28 @@ bool BeginConfirmationModal(const char* popup,const char* primary,const char* se
     return ImGui::BeginPopupModal(popup,nullptr,flags|ImGuiWindowFlags_AlwaysAutoResize);
 }
 
-float ActionFooterReserve(const char* primary,const char* secondary,
+float ActionFooterReserveForWidth(float width,const char* primary,const char* secondary,
     bool pending,const char* error) {
     const float spacing=ImGui::GetStyle().ItemSpacing.y;
-    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    width=std::max(1.f,width);
     const int rows=width>=ActionPairWidth(primary,secondary)?1:2;
     float height=rows*(ActionButtonHeight()+spacing);
     if(pending)height+=ImGui::CalcTextSize("Working...",nullptr,false,width).y+spacing;
     if(error&&*error)height+=ImGui::CalcTextSize(error,nullptr,false,width).y+spacing;
     return height;
+}
+
+float ActionFooterReserve(const char* primary,const char* secondary,bool pending,const char* error){
+    return ActionFooterReserveForWidth(ImGui::GetContentRegionAvail().x,primary,secondary,pending,error);
+}
+
+void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin){
+    const auto display=ImGui::GetIO().DisplaySize;
+    const ImVec2 maximum(std::max(1.f,display.x-margin),std::max(1.f,display.y-margin));
+    minimum=ImVec2(std::max(1.f,std::min(minimum.x,maximum.x)),std::max(1.f,std::min(minimum.y,maximum.y)));
+    ImGui::SetNextWindowSize(ImVec2(std::clamp(preferred.x,minimum.x,maximum.x),
+        std::clamp(preferred.y,minimum.y,maximum.y)),ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(minimum,maximum);
 }
 
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,

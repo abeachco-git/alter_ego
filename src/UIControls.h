@@ -175,8 +175,13 @@ inline float ActionPairWidth(const char* primary,const char* secondary){
 // Reserve the footer width before the auto-resize modal measures its content.
 bool BeginConfirmationModal(const char* popup,const char* primary,const char* secondary="Cancel",ImGuiWindowFlags flags=0);
 // Reserve only the actual footer content plus the gap after a scrolling child.
+float ActionFooterReserveForWidth(float width,const char* primary="Save",const char* secondary="Cancel",
+    bool pending=false,const char* error=nullptr);
 float ActionFooterReserve(const char* primary="Save",const char* secondary="Cancel",
     bool pending=false,const char* error=nullptr);
+// Initial content estimate only; subsequent user resizing and scrolling
+// remain native. Width and total height are already measured in pixels.
+void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin=24.f);
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary="Cancel",ButtonRole role=ButtonRole::Standard,
     const char* reason=nullptr,bool pending=false,const char* error=nullptr);
