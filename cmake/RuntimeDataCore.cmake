@@ -8,6 +8,7 @@ add_library(ae_runtime_data_core STATIC
     "${AE_DATA_ROOT}/src/NativeLibrarySchema.cpp"
     "${AE_DATA_ROOT}/src/MarketStore.cpp"
     "${AE_DATA_ROOT}/src/SettingsStore.cpp"
+    "${AE_DATA_ROOT}/src/DashboardGridCore.cpp"
     "${AE_DATA_ROOT}/src/CharacterIdentityStore.cpp"
     "${AE_DATA_ROOT}/src/CharacterActivity.cpp"
     "${AE_DATA_ROOT}/src/CacheDatabase.cpp"

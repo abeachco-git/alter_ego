@@ -298,3 +298,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 39 — feature-owned refresh status presentation (E1.2)
 
 - Move Skinventory and Achievement status rows into their existing compiled presentation owners, borrowing the same render-owned state, achievement coordinator and account provider. The Skinventory receipt, success time and account fence remain the same single function-local statics. Existing qualification, visible auto demand, manual refresh order, lazy activity/freshness detail providers and row IDs preserved. No new request owner, status policy or cache. `dllmain.cpp` delegates at the original call sites. Qualification pending.
+
+### Checkpoint 38 link correction
+
+- Windows #1547 native regression link failed because the persistence suite also invokes the dashboard engine through Statistics layout preference restoration. Put the portable compiled geometry implementation in the existing `ae_runtime_data_core` target, already linked by all native runtime regression suites and the Windows DLL. Remove the two direct source entries to avoid duplicate compilation. No seed-only target or test assertion changes. Vendored dependency #1528 passed with the reviewed adaptation blobs. Integrated requalification pending.
