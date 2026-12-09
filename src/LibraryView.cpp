@@ -3686,20 +3686,15 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
         AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().refsReady&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen ? &AlterEgo::LibraryRuntime::Draft().draft : nullptr,
         {AlterEgo::LibraryRuntime::Draft().infusionSlotDraft,AlterEgo::LibraryRuntime::Draft().infusionTotalsDraft,MarkEditDirty});
     ImGui::Spacing();
-    // Use the standard white, regular-size section label in both modes.
-    // Editing previously used muted brown and the read-only view compressed
-    // the heading into the notes body.
-    if (AlterEgo::LibraryRuntime::Draft().mode || !build.notes.empty()) {
-        ImGui::TextUnformatted("Notes");
-        if (AlterEgo::LibraryRuntime::Draft().mode) {
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-            if (AlterEgo::UI::InputTextMultiline("##edit_notes", AlterEgo::LibraryRuntime::Draft().notes, ImVec2(0, AlterEgo::UI::MultilineHeight(50.f,2))))
-                MarkEditDirty();
-            if (ImGui::IsItemDeactivatedAfterEdit()) MarkEditDirty();
-        } else {
-            ImGui::TextWrapped("%s", build.notes.c_str());
-        }
-    }
+    // The same native notes region in both modes. Read-only remains
+    // selectable/copyable without acquiring draft ownership.
+    ImGui::TextUnformatted("Notes");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    const bool editNotes=AlterEgo::LibraryRuntime::Draft().mode;
+    auto& notes=editNotes?AlterEgo::LibraryRuntime::Draft().notes:build.notes;
+    if(AlterEgo::UI::InputTextMultiline("##edit_notes",notes,ImVec2(0,AlterEgo::UI::MultilineHeight(50.f,2)),
+        editNotes?0:ImGuiInputTextFlags_ReadOnly)&&editNotes)MarkEditDirty();
+    if(editNotes&&ImGui::IsItemDeactivatedAfterEdit())MarkEditDirty();
 
 }
 
@@ -3794,7 +3789,7 @@ void RenderLibraryImportDialog() {
         ImGui::TextDisabled("Chat: %s (optional)",
             ChatAddonConnected() ? "Connected" : "Not detected");
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Events: Chat integration is optional. Install it from the Nexus addon library to import links shared in GW2 chat.");
+            AlterEgo::UI::Hint("Events: Chat integration is optional. Install it from the Nexus addon library to import links shared in GW2 chat.");
 
         // Any edit invalidates the outstanding submission, even if the
         // user later returns to identical input in this editor.

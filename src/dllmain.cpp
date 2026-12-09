@@ -6508,7 +6508,7 @@ void AddonRender() {
 
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", AlterEgo::BuildRelay::ImportTooltip());
+                AlterEgo::UI::Hint(AlterEgo::BuildRelay::ImportTooltip());
 
             ImGui::Separator();
             AlterEgo::UI::MenuSectionHeading("LIBRARIES");

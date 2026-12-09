@@ -1641,24 +1641,31 @@ static std::vector<uint32_t> SelectableBuildSkillIds(
 static bool RenderSkillPickerPopup(const char* popup,const std::string& profession,
         const char* role,const std::vector<uint32_t>& specs,bool allowAnySpec,
         uint32_t current,uint32_t& next,bool aquatic=false) {
+    if(!ImGui::IsPopupOpen(popup))return false;
+    const float popupWidth=std::max(4.f*46.f+ImGui::GetStyle().ScrollbarSize+2.f*ImGui::GetStyle().WindowPadding.x,
+        ImGui::GetFontSize()*19.f);
+    AlterEgo::UI::ContentSizedWindow(popupWidth);
     if(!ImGui::BeginPopup(popup))return false;
     bool selected=false;
-    ImGui::TextDisabled("%s - %s",profession.empty()?"Choose a profession":profession.c_str(),role);
+    AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
+        (std::string(profession.empty()?"Choose a profession":profession)+" - "+role).c_str());
     const auto choices=SelectableBuildSkillIds(profession,role,specs,allowAnySpec,aquatic,ImGui::IsWindowAppearing());
     if(aquatic){
-        ImGui::TextDisabled("Only verified underwater choices are selectable.");
+        AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Only verified underwater choices are selectable.");
         const auto info=AlterEgo::GW2API::GetSkillInfo(current);
         if(info&&info->no_underwater.value_or(false))ImGui::TextWrapped("Current skill is marked NoUnderwater; retained until you change it.");
     }
     if(choices.empty())ImGui::TextDisabled(profession.empty()?"Select a profession first.":
         "No eligible skills available (metadata may be loading).");
     else {
-        constexpr int columns=4;
         constexpr float cell=42.0f,gap=4.0f;
-        const float width=columns*(cell+gap)+gap*2+ImGui::GetStyle().ScrollbarSize;
+        const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
+        const float usable=std::max(1.f,width-ImGui::GetStyle().ScrollbarSize-2.f*ImGui::GetStyle().WindowPadding.x);
+        const int columns=AlterEgo::SkillEdit::IconColumns(usable,cell,gap,4);
         const float rows=static_cast<float>((choices.size()+columns-1)/columns);
         const float desired=rows*cell+(rows-1)*gap+2*ImGui::GetStyle().WindowPadding.y;
-        const float height=ImMin(desired,ImMin(360.0f,ImMax(80.0f,ImGui::GetIO().DisplaySize.y-100.0f)));
+        const float height=std::min(desired,std::max(cell,std::min(8.f*(cell+gap),
+            ImGui::GetIO().DisplaySize.y-6.f*ImGui::GetFrameHeightWithSpacing())));
         if(AlterEgo::UI::BeginChild("##skill_grid",ImVec2(width,height),true)) {
             for(size_t i=0;i<choices.size();++i) {
                 if(i%columns)ImGui::SameLine(0,gap);
@@ -1792,12 +1799,14 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
         }
     });
     if(!editable)return false;
+    if(ImGui::IsPopupOpen("##pair_choice"))
+        AlterEgo::UI::ContentSizedWindow(std::max(240.f,ImGui::GetFontSize()*17.f+30.f));
     if(!ImGui::BeginPopup("##pair_choice"))return changed;
     AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Environment eligibility not verified by catalog.");
     if(AlterEgo::UI::SelectableOption("(None)",current==0)){next=0;changed=true;ImGui::CloseCurrentPopup();}
     static std::string query;
     if(ImGui::IsWindowAppearing())query.clear();
-    AlterEgo::UI::SearchField("companion_picker_search",legend?"Search stances...":"Search pets...",query,280.f);
+    AlterEgo::UI::SearchField("companion_picker_search",legend?"Search stances...":"Search pets...",query);
     const auto words=AlterEgo::Search::Words(query);
     struct Option {uint32_t id;std::string label;uint32_t artwork;std::string url;bool disabled,selected;std::string reason;};
     std::vector<Option> options;
@@ -1825,7 +1834,8 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
     if(!options.empty()){
         namespace UI=AlterEgo::UI;
         const float iconSize=30.f,pitch=UI::CatalogRowHeight(iconSize);
-        if(AlterEgo::UI::BeginChild("##companion_options",ImVec2(280.f,std::min(360.f,pitch*options.size())),true)){
+        const float cap=std::max(pitch,std::min(10.f*pitch,ImGui::GetIO().DisplaySize.y-6.f*ImGui::GetFrameHeightWithSpacing()));
+        if(AlterEgo::UI::BeginChild("##companion_options",ImVec2(0.f,std::min(cap,pitch*static_cast<float>(options.size()))),true)){
             UI::CatalogLines(static_cast<int>(options.size()),pitch,0.f,[&](int index){
                 const auto& option=options[index];
                 ImGui::PushID(static_cast<int>(option.id));
@@ -2096,14 +2106,14 @@ bool RenderInfusionPositionSelect(const std::string& label,bool selected,const A
         const auto info=requirement.attribute.empty()&&requirement.exactId?AlterEgo::GW2API::GetItemInfo(requirement.exactId):nullptr;
         if(info&&!info->name.empty())RenderInstalledUpgradeTooltip(*info);
         else if(!requirement.attribute.empty())AlterEgo::UI::DetailTooltip(label.c_str(),"Flexible attribute requirement; no exact item or agony resistance is assumed.");
-        else ImGui::SetTooltip("%s",label.c_str());
+        else AlterEgo::UI::DetailTooltip(label.c_str());
     }
     return clicked;
 }
 bool RenderInfusionRemoveButton() {
     ImGui::SameLine();
     const bool clicked=AlterEgo::UI::SmallButton("X##removeInfusion");
-    if(ImGui::IsItemHovered())ImGui::SetTooltip("Remove infusion");
+    if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Remove infusion");
     return clicked;
 }
 // Same local catalog, matching mode, full uint32 item IDs and display for both

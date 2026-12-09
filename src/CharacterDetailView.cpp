@@ -679,7 +679,7 @@ void RenderCharacterToolsPanel(const AlterEgo::Character& ch,const Actions& acti
             }
             if(!reported){
                 ImGui::TextDisabled("Glyph: Unknown");
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("The GW2 API may omit installed glyphs. Unknown does not mean empty.");
+                if(ImGui::IsItemHovered())AlterEgo::UI::Hint("The GW2 API may omit installed glyphs. Unknown does not mean empty.");
             }
         }
         ImGui::EndGroup();

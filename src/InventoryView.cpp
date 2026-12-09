@@ -8,6 +8,7 @@
 #include "CharacterOrderCore.h"
 #include "AddonShared.h"
 #include "ItemDefinitionTypes.h"
+#include "TooltipCore.h"
 #include "UIControls.h"
 #include "InventoryGroupCore.h"
 #include "CatalogPresentation.h"

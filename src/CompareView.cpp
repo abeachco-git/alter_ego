@@ -754,7 +754,7 @@ void Render(const Context& view,uint64_t visit) {
         if (saved && !saved->gear.empty()) {
             ImGui::Checkbox("Exact item IDs##compare", &view.state.exactItems);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Require identical item IDs instead of equivalent equipment stats.");
+                AlterEgo::UI::Hint("Require identical item IDs instead of equivalent equipment stats.");
         }
         ImGui::EndPopup();
     }

@@ -2091,8 +2091,8 @@ static void RenderGw2ServerDay() {
         ClearsRotation::FloorDay(now) * ClearsRotation::kDay);
     ImGui::TextDisabled("GW2 Today: %s (UTC)", serverDay.c_str());
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Daily reset: 00:00 UTC. Weekly reset: Monday 07:30 UTC. "
-                          "GW2 Today can differ from your local date.");
+        AlterEgo::UI::DetailTooltip("GW2 Today (UTC)",
+            "Daily reset: 00:00 UTC. Weekly reset: Monday 07:30 UTC. GW2 Today can differ from your local date.");
 }
 
 // Same native content child and footer reservation as Compare, Inventory,
