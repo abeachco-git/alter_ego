@@ -192,3 +192,8 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 
 - #1510 verified independently: archive artifact 16326991875, SHA-256 `67f161c901a31ba643908a019ad7f6c79de3e730fb9e01297f832151caa62c6c`, 6,502,683 bytes; DLL `fc18c93d29aa8534b3c715772b468251a16e2fa90c0d017ad6f5d4ae83e5af4a`, 9,849,856 bytes, x64 UCRT, GetAddonDef, embedded exact run/commit/version and notices verified.
 - #1511/#1512/#1514/#1515 all four workflows passed. #1513 duplicate default argument was corrected by #1514. #1516 failed Windows compilation because the extracted shared skin context menu uses declarations in ItemPresentation.h; add the direct include, not a broad header bundle. Integrated requalification pending.
+
+### Checkpoint 18 — character roster presentation
+
+- `CharacterRosterView.cpp/.h`: roster search projection, account headers, row rendering, drag gesture, row context actions, and header metadata. Selection/reset/navigation and live recognition evidence are supplied by narrow synchronous callbacks. Search buffer remains session-owned; ordering remains with CharacterRosterOrder. Existing active-build resolution distinctions, row/popup IDs and context action order are preserved.
+- `dllmain.cpp`: 4836 → 4197 lines; new roster view 687 lines. Exact-commit qualification pending.

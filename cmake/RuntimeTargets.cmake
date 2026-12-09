@@ -95,6 +95,7 @@ set(SOURCES
     src/dllmain.cpp
     src/CharacterCoordination.cpp
     src/CharacterRosterOrder.cpp
+    src/CharacterRosterView.cpp
     src/ChatBridge.cpp
     src/ShortcutHost.cpp
     src/CharacterActivityRuntime.cpp
