@@ -1,6 +1,7 @@
 #include "ComposableReadProjection.h"
 #include "ComposableLoadouts.h"
 #include "GW2API.h"
+#include "SkillEditTypes.h"
 #include <map>
 #include <utility>
 namespace AlterEgo::LibraryView {
@@ -81,4 +82,31 @@ const Composable::SkillProfessionEvidence* ComponentSkillOwner(const std::string
 const Composable::Document& ComponentGraph(){return ComponentReferenceGraph;}
 bool ComponentGraphValid(){return ComponentReferenceGraphValid;}
 uint64_t ComponentProjectionRevision(){return ComponentProjectionGeneration;}
+const ComponentJson* ComponentUIFind(const ComponentJson& doc,
+                                            const std::string& kind,
+                                            const std::string& id) {
+    if (!doc.contains("components") || !doc["components"].is_object()) return nullptr;
+    auto collection = doc["components"].find(kind);
+    if (collection == doc["components"].end() || !collection->is_array())
+        return nullptr;
+    for (const auto& item : *collection)
+        if (item.is_object() && item.value("id", std::string()) == id) return &item;
+    return nullptr;
+}
+
+std::vector<std::array<uint32_t,3>> ComponentStanceOwnerSpecs(const std::string& kind,const std::string& id,const std::optional<std::string>& privateOwner){
+    std::vector<std::array<uint32_t,3>> out;
+    if(kind!="legends"||id.empty())return out;
+    const auto& doc=ComponentUISnapshot(false);
+    if(!doc.contains("loadouts"))return out;
+    for(const auto& owner:doc.at("loadouts")){
+        if(privateOwner&&owner.value("id",std::string())!=*privateOwner)continue;
+        const auto refs=owner.value("refs",ComponentJson::object());
+        if(refs.value(kind,std::string())!=id)continue;
+        const auto* base=ComponentUIFind(doc,"base_build",refs.value("base_build",std::string()));
+        out.push_back(base?AlterEgo::SkillEdit::ContextSpecializations(base->at("data")):std::array<uint32_t,3>{});
+    }
+    return out;
+}
+
 }

@@ -74,6 +74,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "ComposableCommands.h"
 #include "ComposableReadProjection.h"
 #include "ComponentGearPresentation.h"
+#include "ComponentPreview.h"
 #include "ComponentGearEditor.h"
 namespace AlterEgo::LibraryView {
 using FashionAction=AlterEgo::FashionView::FashionAction;
@@ -211,17 +212,6 @@ static const ComponentJson* ComponentUIFindLoadout(const ComponentJson& doc,
         if (item.is_object() && item.value("id", std::string()) == id) return &item;
     return nullptr;
 }
-const ComponentJson* ComponentUIFind(const ComponentJson& doc,
-                                            const std::string& kind,
-                                            const std::string& id) {
-    if (!doc.contains("components") || !doc["components"].is_object()) return nullptr;
-    auto collection = doc["components"].find(kind);
-    if (collection == doc["components"].end() || !collection->is_array())
-        return nullptr;
-    for (const auto& item : *collection)
-        if (item.is_object() && item.value("id", std::string()) == id) return &item;
-    return nullptr;
-}
 // Build references are always direct. Only the three contextual Build
 // payloads are needed for preview; no gear or database access.
 static ComponentJson ComponentUIRevenantContext(const ComponentJson& doc,const ComponentJson& refs,
@@ -238,18 +228,9 @@ static ComponentJson ComponentUIRevenantContext(const ComponentJson& doc,const C
     return raw;
 }
 static std::vector<std::array<uint32_t,3>> ComponentUIStanceOwnerSpecs(const std::string& kind,const std::string& id,bool forEditor=true){
-    std::vector<std::array<uint32_t,3>> out;
-    if(kind!="legends"||id.empty()||(forEditor&&session.ComponentEditorMode!="edit"&&session.ComponentEditorMode!="copy_for_loadout"))return out;
-    const auto& doc=ComponentUISnapshot();
-    if(!doc.contains("loadouts"))return out;
-    for(const auto& owner:doc.at("loadouts")){
-        if(forEditor&&session.ComponentEditorMode=="copy_for_loadout"&&owner.value("id",std::string())!=session.ComponentEditorPrivateLoadoutId)continue;
-        const auto refs=owner.value("refs",ComponentJson::object());
-        if(refs.value(kind,std::string())!=id)continue;
-        const auto* base=ComponentUIFind(doc,"base_build",refs.value("base_build",std::string()));
-        out.push_back(base?AlterEgo::SkillEdit::ContextSpecializations(base->at("data")):std::array<uint32_t,3>{});
-    }
-    return out;
+    if(kind!="legends"||id.empty()||(forEditor&&session.ComponentEditorMode!="edit"&&session.ComponentEditorMode!="copy_for_loadout"))return {};
+    return ComponentStanceOwnerSpecs(kind,id,forEditor&&session.ComponentEditorMode=="copy_for_loadout"?
+        std::optional<std::string>{session.ComponentEditorPrivateLoadoutId}:std::nullopt);
 }
 static std::vector<AlterEgo::SkillEdit::EliteContext> ComponentUIEliteContexts(const std::string& kind,const std::string& id){
     std::vector<AlterEgo::SkillEdit::EliteContext> out;
@@ -395,121 +376,6 @@ static bool ComponentSkillsDraftReady(const ComponentJson& data){
     return !profession.empty()&&profession!="Revenant"&&elite&&(*elite==0||ComponentUIElite("skills",data))&&
         !AlterEgo::Composable::InferSkillsProfession(data,AlterEgo::GW2API::CachedSkillProfessions,profession).conflict;
 }
-static std::string ComponentUIShortDescription(const std::string& kind,
-                                                const ComponentJson& data) {
-    if (!data.is_object()) return "Invalid data";
-    if (kind == "relic")
-        return data.value("relic_name", std::string("Relic")) +
-               (data.contains("relic_id") ? " (#" + data["relic_id"].dump() + ")" : "");
-    if (kind == "base_build") {
-        const std::string profession = data.value("profession", std::string());
-        return profession.empty() ? "Specializations and traits" : profession;
-    }
-    if (kind == "skills") return "Heal, utility and elite skills";
-    if (AlterEgo::Composable::IsCompanionKind(kind)) return "Terrestrial and aquatic selections";
-    if(kind=="infusions"){
-        const auto mode=AlterEgo::Composable::InfusionPayloadMode(data);
-        return mode==AlterEgo::InfusionMode::Conflict?"Mixed legacy requirements":
-            mode==AlterEgo::InfusionMode::Totals?"Aggregate AR / stat targets":"Per-slot infusion requirements";
-    }
-    if (kind == "runes") {
-        auto summary = AlterEgo::Composable::Semantics::Runes(data);
-        if (summary.known) {
-            int count = 0;
-            for (const auto& entry : summary.counts) count += entry.second;
-            return std::to_string(count) + " recorded runes";
-        }
-        return data.contains("rune_name") ? data.value("rune_name", std::string("Rune"))
-                                           : "Rune requirements unknown";
-    }
-    if (kind == "sigils") {
-        auto summary = AlterEgo::Composable::Semantics::Sigils(data);
-        if (summary.known) {
-            int count = 0;
-            for (const auto& entry : summary.counts) count += entry.second;
-            return std::to_string(count) + " sigils in weapon sets";
-        }
-        return "No recorded sigils";
-    }
-    if (data.contains("gear") && data["gear"].is_object())
-        return std::to_string(data["gear"].size()) + " equipment slots";
-    return "No saved fields";
-}
-// Human-readable inventory before the advanced JSON representation. This
-// remains deliberately lossless: it reads the same component payload, without
-// interpreting missing item names as empty slots.
-static void RenderComponentInventory(const std::string& kind, const ComponentJson& data,const std::string& id) {
-    if (!data.is_object()) return;
-    DemandComponentItemMetadata(kind,data);
-    if(kind=="infusions"){
-        AlterEgo::SavedBuild projection;
-        if(ComponentInfusionProjection(data,projection)){
-            const auto mode=AlterEgo::GetInfusionMode(projection);
-            if(mode==AlterEgo::InfusionMode::Conflict)ImGui::TextWrapped("Mixed legacy requirements: resolve in Edit before comparing.");
-            else if(mode==AlterEgo::InfusionMode::Totals)RenderInfusionTotals(GetSavedInfusionSummary(projection));
-            else RenderSlotInfusionSummaries(projection);
-        }else ImGui::TextDisabled("Unsupported infusion data; exact fields preserved.");
-    }
-    if(kind=="runes"||kind=="sigils"){
-        const auto summary=kind=="runes"?AlterEgo::Composable::Semantics::Runes(data):AlterEgo::Composable::Semantics::Sigils(data);
-        // Player-facing cards below show the recorded positions and names.
-        // Keep the semantic projection for qualification, not its raw keys.
-        if(!summary.known)ImGui::TextDisabled("Totals cannot be verified from saved fields");
-    }
-    if(kind=="relic")RenderComponentGearCards(kind,data,{});
-    if(kind=="base_build"){
-        const auto lines=AlterEgo::SkillEdit::JsonSpecializationLines<AlterEgo::SpecLine>(data);
-        AlterEgo::GW2API::FetchSpecDetailsAsync({lines[0].spec_id,lines[1].spec_id,lines[2].spec_id});
-        RenderSpecializationGrid(lines.data(),data.value("profession",std::string()),false,[](int,uint32_t){},[](int,int,int){});
-    }
-    if(AlterEgo::Composable::IsCompanionKind(kind)){
-        const bool legend=kind=="legends";
-        const auto field=data.find(AlterEgo::Composable::CompanionField(kind));
-        const auto payload=field==data.end()?nlohmann::json():*field;
-        auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(payload,legend?255u:UINT32_MAX);
-        RenderSectionHeader(legend?AlterEgo::Composable::kStancesLabel:"Pets",AlterEgo::UI::SectionGold);
-        std::vector<std::optional<uint32_t>> ownerThirds;
-        if(legend)for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id,false))ownerThirds.push_back(QualifiedStanceOwnerThird(specs,slots));
-        const auto third=CommonStanceOwnerThird(ownerThirds);
-        RenderProfessionPairSection(legend,slots,false,{},[&](size_t env,size_t position){
-            RenderSavedStancePosition(data,env,position,ICON_SIZE,third);
-        },false,!legend||AlterEgo::SkillEdit::SavedStanceEnvironmentVisible(data,slots,1));
-        if(legend&&data.contains("rev_active_palettes"))ImGui::TextDisabled("Original Revenant palette evidence retained");
-        if(legend&&data.contains("inactive_rev_skills")&&!AlterEgo::SkillEdit::ReadInactivePalettes(data))
-            ImGui::TextDisabled("Unrecognized inactive utility order; retained");
-    }
-    if (kind == "skills") {
-        namespace SE=AlterEgo::SkillEdit;
-        const auto evidence=SE::ReadPaletteEvidence(data);
-        for (const auto* bar : {"skills", "aquatic_skills"}) {
-            const bool aquatic=std::string(bar)=="aquatic_skills";
-            const bool malformed=data.contains(bar)&&!data[bar].is_object();
-            const auto slots=SE::JsonPaletteDisplayBar(
-                malformed?ComponentJson::object():data.value(bar,ComponentJson::object()),evidence,aquatic);
-            // An absent/empty aquatic selection may be omitted in a read-only
-            // view; unresolved wire or malformed stored evidence remains visible.
-            if(aquatic&&!malformed&&!SE::HasSkillSelection(slots))continue;
-            ImGui::PushID(bar);
-            RenderSkillSectionHeader(aquatic);
-            if(malformed)ImGui::TextDisabled("Unrecognized skill data");
-            else RenderSkillBarPreview(slots,ICON_SIZE,aquatic);
-            ImGui::PopID();
-        }
-        if(data.contains("rev_active_palettes"))ImGui::TextDisabled("Original Revenant palette evidence retained");
-        if(const auto inactive=SE::ReadInactivePalettes(data))
-            RenderInactiveRevenantOrder(*inactive,SE::ReadInactiveLegendContext(data),ICON_SIZE);
-        else if(data.contains("inactive_rev_skills"))ImGui::TextDisabled("Unrecognized inactive utility order; retained");
-    }
-    if(AlterEgo::EquipmentChoice::ComponentSections(kind)&&kind!="relic"&&
-       (kind!="infusions"||AlterEgo::Composable::InfusionPayloadMode(data)!=AlterEgo::InfusionMode::Totals)){
-        ImGui::PushID(id.c_str());
-        RenderComponentGearCards(kind,data,ComponentUIProfession(kind,data));
-        ImGui::PopID();
-        if(data.contains("gear")&&!data.at("gear").is_object())ImGui::TextDisabled("Unsupported recorded gear; retained.");
-    }
-}
-
-
 // Slot picker state is scoped to the active component draft and reset whenever
 // an editor opens. It never lives in canonical v3 component data.
 
