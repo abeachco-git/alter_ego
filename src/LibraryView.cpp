@@ -3345,8 +3345,11 @@ static void ExecuteSavedLoadoutAction(SavedLoadoutAction action,
         break;
     }
 }
+static void RenderSavedLoadoutClipboardActions(const AlterEgo::SavedBuild& saved);
 static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showEditButton = true) {
     const auto& display=AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().draftId==build.id?AlterEgo::LibraryRuntime::Draft().draft:build;
+    const bool editing=AlterEgo::LibraryRuntime::Draft().mode;
+    namespace UI=AlterEgo::UI;
     ImVec4 profColor = GetProfessionColor(display.profession);
     {
         // Use the same qualified current context as component selectors;
@@ -3360,8 +3363,30 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         float w = ImGui::GetContentRegionAvail().x;
         float lineH = ImGui::GetTextLineHeightWithSpacing();
         const float headerIconSz = 44.0f;
-        float h = std::max(lineH * 2.0f + 6.0f,
-            AlterEgo::LibraryRuntime::Draft().mode ? 68.0f : headerIconSz + 10.0f);
+        const float titleRowH=ImGui::GetFrameHeight(),modeRowH=std::max(22.f,ImGui::GetTextLineHeight()+4.f);
+        const float headerTextGap=3.f;
+        const float actionWidth=UI::CompactButtonWidth("Edit")+UI::CompactButtonWidth("Share")+ImGui::GetStyle().ItemSpacing.x;
+        const bool inlineActions=showEditButton&&w>=headerIconSz+30.f+actionWidth+ImGui::GetFontSize()*10.f;
+        const float rightEdge=pos.x+w-10.f-(inlineActions?actionWidth+ImGui::GetStyle().ItemSpacing.x:0.f);
+        const float h=std::max(headerIconSz+10.f,titleRowH+modeRowH+headerTextGap+10.f);
+        const auto actions=[&]{
+            if(UI::Button("Edit##headerBuild",ImVec2(0,0),UI::ButtonRole::Compact))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,build);
+            UI::SameLineIfActionFits("Share");
+            if(UI::Button("Share##headerBuild",ImVec2(0,0),UI::ButtonRole::Compact))ImGui::OpenPopup("##share_menu");
+            if(ImGui::BeginPopup("##share_menu")){RenderBuildShareMenuItems(build);ImGui::EndPopup();}
+        };
+        const auto context=[&]{
+            if(!editing&&ImGui::BeginPopupContextItem("##loadout_header_context")){
+                if(UI::MenuAction("Edit",UI::MenuIcon::Edit))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,build);
+                if(UI::MenuAction("Rename",UI::MenuIcon::Rename))ExecuteSavedLoadoutAction(SavedLoadoutAction::Rename,build);
+                if(UI::MenuAction("Duplicate",UI::MenuIcon::Duplicate))ExecuteSavedLoadoutAction(SavedLoadoutAction::Duplicate,build);
+                ImGui::Separator();RenderSavedLoadoutClipboardActions(build);ImGui::Separator();
+                if(UI::MenuAction("Compare",UI::MenuIcon::Compare))ExecuteSavedLoadoutAction(SavedLoadoutAction::Compare,build);
+                ImGui::Separator();
+                if(UI::MenuAction("Delete",UI::MenuIcon::Delete))ExecuteSavedLoadoutAction(SavedLoadoutAction::Delete,build);
+                ImGui::EndPopup();
+            }
+        };
         // Gradient bg using profession color
         ImU32 left = ImGui::ColorConvertFloat4ToU32(
             ImVec4(profColor.x * 0.24f, profColor.y * 0.24f, profColor.z * 0.24f, 0.55f));
@@ -3380,7 +3405,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         dl->AddLine(
             ImVec2(pos.x + 4, pos.y + h),
             ImVec2(pos.x + w, pos.y + h),
-            ImGui::ColorConvertFloat4ToU32(ImVec4(profColor.x, profColor.y, profColor.z, 0.35f)), 1.0f);
+            ImGui::ColorConvertFloat4ToU32(ImVec4(UI::SuccessText.x,UI::SuccessText.y,UI::SuccessText.z,0.55f)), 1.0f);
 
         // Class icon on the left — prefer elite-spec emblem, fall back to profession
         float iconLeft = pos.x + 10.0f;
@@ -3408,41 +3433,26 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         // An editable name is an input frame (taller than a text line).
         // Calculate both row heights explicitly so its bottom never overlaps
         // the game-mode chips when action controls gain vertical padding.
-        const float titleRowH = AlterEgo::LibraryRuntime::Draft().mode ? ImGui::GetFrameHeight()
-                                               : ImGui::GetTextLineHeight();
-        const float modeRowH = AlterEgo::LibraryRuntime::Draft().mode
-            ? ImMax(22.0f, ImGui::GetTextLineHeight() + 4.0f)
-            : ImGui::GetTextLineHeight();
-        const float headerTextGap = 3.0f;
+
         float textTop = pos.y + (h - titleRowH - modeRowH - headerTextGap) * 0.5f;
 
         // Title: build name (editable input while editing). Subtitle: elite spec +
         // profession + mode (mode becomes clickable chips bound to the draft).
         ImGui::SetCursorScreenPos(ImVec2(textX, textTop));
-        if (AlterEgo::LibraryRuntime::Draft().mode) {
-            const float nameWidth=std::max(1.f,std::min(220.f,ImGui::GetContentRegionAvail().x));
+        if (editing) {
+            const float nameWidth=std::max(1.f,rightEdge-textX);
             ImGui::SetNextItemWidth(nameWidth);
             ImGui::PushStyleColor(ImGuiCol_Text, profColor);
             if (AlterEgo::UI::InputText("##edit_name", AlterEgo::LibraryRuntime::Draft().name)) MarkEditDirty();
             ImGui::PopStyleColor();
 
-            // "EDITING" badge with a drawn dot (Nexus's font atlas has no ● glyph).
-            const char* badge = "EDITING";
-            ImVec2 ts = ImGui::CalcTextSize(badge);
-            float dotR = ts.y * 0.26f;
-            float bx = textX + nameWidth + 10.0f, by = textTop + 1.0f;
-            float gap = dotR * 2.0f + 6.0f;
-            if(bx+gap+ts.x+5<=pos.x+w){
-            dl->AddRectFilled(ImVec2(bx - 5, by - 2),
-                              ImVec2(bx + gap + ts.x + 5, by + ts.y + 2),
-                              IM_COL32(120, 90, 30, 230), 3.0f);
-            dl->AddCircleFilled(ImVec2(bx + dotR, by + ts.y * 0.5f), dotR,
-                                IM_COL32(240, 120, 120, 255));
-            dl->AddText(ImVec2(bx + gap, by), IM_COL32(245, 210, 120, 255), badge);
-            }
         } else {
-            ImGui::TextColored(profColor, "%s", build.name.c_str());
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",build.name.c_str());
+            const float nameWidth=std::max(1.f,rightEdge-textX);
+            ImGui::InvisibleButton("##header_name",ImVec2(nameWidth,titleRowH));
+            const auto min=ImGui::GetItemRectMin(),max=ImGui::GetItemRectMax();
+            UI::DrawEllipsizedText(dl,min,max,ImGui::GetColorU32(profColor),build.name);
+            if(ImGui::IsItemHovered())UI::DetailTooltip(build.name.c_str(),"Right-click for Loadout actions.");
+            context();
         }
 
         ImGui::SetCursorScreenPos(ImVec2(textX, textTop + titleRowH + headerTextGap));
@@ -3452,10 +3462,15 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         if(!elite)sub+=" / Specialization unverified";
         // Brighten the specialization/profession text. Show the read-only mode
         // in a compact high-contrast badge; editing keeps its existing chips.
-        ImGui::TextColored(ImVec4(0.87f, 0.86f, 0.79f, 1.0f),
-            "%s", sub.c_str());
+        UI::DrawEllipsizedText(dl,ImVec2(textX,textTop+titleRowH+headerTextGap),
+            ImVec2(std::max(textX+1.f,rightEdge),textTop+titleRowH+headerTextGap+modeRowH),
+            ImGui::GetColorU32(UI::TooltipBody),sub);
+        if(!editing&&inlineActions){
+            ImGui::SetCursorScreenPos(ImVec2(pos.x+w-10.f-actionWidth,textTop));
+            actions();
+        }
         ImGui::SetCursorScreenPos(ImVec2(pos.x,pos.y+h+4));
-        if(!AlterEgo::LibraryRuntime::Draft().mode){
+        if(!editing){
             const auto displayModes=build.game_modes.empty()?std::vector<AlterEgo::GameMode>{build.game_mode}:build.game_modes;
             for(size_t m=0;m<displayModes.size();++m){
                 if(m)AlterEgo::UI::SameLineIfActionFits(GameModeLabel(displayModes[m]));
@@ -3470,7 +3485,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
 
         // Top-right header buttons. Editing: Save / Cancel. Otherwise: Share / Edit / Delete.
         if (showEditButton) {
-            if (AlterEgo::LibraryRuntime::Draft().mode) {
+            if (editing) {
                 // Compare the actual editable fields and reference IDs, not sticky activity flags.
                 AlterEgo::LibraryRuntime::Draft().dirty=LoadoutDraftDirty();
                 const bool stale=AlterEgo::LibraryRuntime::Draft().draftRevision!=AlterEgo::GW2API::GetBuildLibraryRevision();
@@ -3494,27 +3509,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
                     }
                 }
             } else {
-            if (RenderActionButton("Edit##headerBuild")) ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit, build);
-            AlterEgo::UI::SameLineIfActionFits("Rename");
-            if (RenderActionButton("Rename##headerBuild")) ExecuteSavedLoadoutAction(SavedLoadoutAction::Rename, build);
-            AlterEgo::UI::SameLineIfActionFits("Duplicate");
-            if (RenderActionButton("Duplicate##headerBuild")) ExecuteSavedLoadoutAction(SavedLoadoutAction::Duplicate, build);
-            AlterEgo::UI::SameLineIfActionFits("Copy");
-            if (RenderActionButton("Copy##headerBuild")) ExecuteSavedLoadoutAction(SavedLoadoutAction::Copy, build);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copy Portable Loadout");
-            AlterEgo::UI::SameLineIfActionFits("Share");
-            if (RenderActionButton("Share##headerBuild")) ImGui::OpenPopup("##share_menu");
-            AlterEgo::UI::SameLineIfActionFits("Compare");
-            if (RenderActionButton("Compare##headerBuild")) ExecuteSavedLoadoutAction(SavedLoadoutAction::Compare, build);
-            AlterEgo::UI::SameLineIfActionFits("Delete");
-            if (AlterEgo::UI::Button("Delete##headerBuild", ImVec2(0,0), AlterEgo::UI::ButtonRole::Destructive)) ExecuteSavedLoadoutAction(SavedLoadoutAction::Delete, build);
-
-            // Share menu: the three share actions that used to live in the
-            // (now-removed) right-click context menu.
-            if (ImGui::BeginPopup("##share_menu")) {
-                RenderBuildShareMenuItems(build);
-                ImGui::EndPopup();
-            }
+            if(!inlineActions)actions();
 
             } // end else (non-edit Share / Edit / Delete cluster)
 
