@@ -8,7 +8,7 @@ Historically, user-led live testing was deferred. These are acceptance scenarios
 
 ## Architecture Package E — host acceptance
 
-Engineering and independent architectural review closed 2026-12-09 at [verified DLL #1566](https://github.com/abeachco-git/alter_ego/actions/runs/48420276842). In-game acceptance is not asserted. During ordinary owner use, verify startup/hidden-window maintenance and shutdown, chat and shortcut behavior, account/character selection and refresh, Statistics/Compare, Library capture/import/edit/reference and draft cancellation, Inventory locations and Shopping, Vault/Clears reset and refresh. Use existing regression scenarios when a concrete problem arises; no new comprehensive functional test or implementation program is implied. Report reproducible host regressions separately. [Engineering evidence](package-e-modularization.md).
+The modularization assignment and its independent architectural review closed 2026-12-09 at [verified DLL #1566](https://github.com/abeachco-git/alter_ego/actions/runs/48420276842). In-game acceptance is not asserted. During ordinary owner use, verify startup/hidden-window maintenance and shutdown, chat and shortcut behavior, account/character selection and refresh, Statistics/Compare, Library capture/import/edit/reference and draft cancellation, Inventory locations and Shopping, Vault/Clears reset and refresh. Use existing regression scenarios when a concrete problem arises; no new comprehensive functional test or implementation program is implied. Report reproducible host regressions separately. [Engineering evidence](package-e-modularization.md).
 
 ## Runtime performance D1 — outstanding host qualification
 
