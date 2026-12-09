@@ -190,10 +190,11 @@ void InitialCatalogSize(float contentWidth,int visibleRows,int formRows,float ar
 
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary,ButtonRole role,
-    const char* reason,bool pending,const char* error,bool showStatus){
+    const char* reason,bool pending,const char* error,bool showStatus,float stackWidth){
     ImGui::PushID(scope);
-    const float primaryWidth=ActionButtonWidth(primary),secondaryWidth=ActionButtonWidth(secondary);
-    const bool fits=ImGui::GetContentRegionAvail().x>=ActionPairWidth(primary,secondary);
+    const float primaryWidth=stackWidth>0.f?stackWidth:ActionButtonWidth(primary);
+    const float secondaryWidth=stackWidth>0.f?stackWidth:ActionButtonWidth(secondary);
+    const bool fits=stackWidth<=0.f&&ImGui::GetContentRegionAvail().x>=ActionPairWidth(primary,secondary);
     auto draw=[&](const char* label,float w,ButtonRole style,bool available,const char* why){
         if(!available){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);}
         const bool clicked=Button(label,ImVec2(w,0),style)&&available;

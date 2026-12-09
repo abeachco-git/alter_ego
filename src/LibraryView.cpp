@@ -3378,21 +3378,17 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         const float titleRowH=std::max(ImGui::GetFrameHeight(),UI::ActionButtonHeight()),modeRowH=ImGui::GetTextLineHeight();
         const float headerTextGap=3.f;
         const float gap=ImGui::GetStyle().ItemSpacing.x,vgap=ImGui::GetStyle().ItemSpacing.y;
-        const float actionWidth=UI::ActionPairWidth("Save","Cancel");
-        const bool inlineActions=showEditButton&&w>=headerIconSz+30.f+actionWidth+ImGui::GetFontSize()*10.f;
-        const bool stackedActions=w-20.f<actionWidth;
-        const float rightEdge=pos.x+w-10.f-(inlineActions?actionWidth+gap:0.f);
-        const float identityH=std::max(headerIconSz+10.f,titleRowH+modeRowH+headerTextGap+10.f);
-        const float h=identityH+(showEditButton&&!inlineActions?(stackedActions?2.f:1.f)*(UI::ActionButtonHeight()+vgap):0.f);
+        const auto stack=UI::HeaderActionStackSize(w-20.f);
+        const bool inlineActions=showEditButton&&w>=headerIconSz+30.f+stack.x+ImGui::GetFontSize()*6.f;
+        const float rightEdge=pos.x+w-10.f-(inlineActions?stack.x+gap:0.f);
+        const float identityH=std::max({headerIconSz+10.f,titleRowH+modeRowH+headerTextGap+10.f,
+            inlineActions?stack.y+10.f:0.f});
+        const float h=identityH+(showEditButton&&!inlineActions?stack.y+vgap+5.f:0.f);
         const auto actions=[&]{
-            const float editWidth=UI::CompactButtonWidth("Edit"),shareWidth=UI::CompactButtonWidth("Share");
-            const auto start=ImGui::GetCursorScreenPos();
-            if(!stackedActions)ImGui::SetCursorScreenPos(ImVec2(pos.x+w-10.f-editWidth-shareWidth-gap,start.y));
-            else ImGui::SetCursorScreenPos(ImVec2(std::max(pos.x,pos.x+w-10.f-editWidth),start.y));
-            if(UI::Button("Edit##headerBuild",ImVec2(editWidth,UI::ActionButtonHeight()),UI::ButtonRole::Compact))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,build);
-            if(!stackedActions)ImGui::SameLine();
-            else ImGui::SetCursorScreenPos(ImVec2(std::max(pos.x,pos.x+w-10.f-shareWidth),start.y+UI::ActionButtonHeight()+vgap));
-            if(UI::Button("Share##headerBuild",ImVec2(shareWidth,UI::ActionButtonHeight()),UI::ButtonRole::Compact))ImGui::OpenPopup("##share_menu");
+            if(UI::Button("Edit##headerBuild",ImVec2(stack.x,UI::ActionButtonHeight()),UI::ButtonRole::Compact))
+                ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,build);
+            if(UI::Button("Share##headerBuild",ImVec2(stack.x,UI::ActionButtonHeight()),UI::ButtonRole::Compact))
+                ImGui::OpenPopup("##share_menu");
             if(ImGui::BeginPopup("##share_menu")){RenderBuildShareMenuItems(build);ImGui::EndPopup();}
         };
         const auto context=[&]{
@@ -3486,8 +3482,9 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
             ImVec2(std::max(textX+1.f,rightEdge),textTop+titleRowH+headerTextGap+modeRowH),
             ImGui::GetColorU32(UI::TooltipBody),sub);
         if(showEditButton){
-            const float actionX=stackedActions?std::max(pos.x,pos.x+w-10.f-std::max(UI::ActionButtonWidth("Save"),UI::ActionButtonWidth("Cancel"))):pos.x+w-10.f-actionWidth;
-            ImGui::SetCursorScreenPos(ImVec2(std::max(pos.x,actionX),inlineActions?textTop:pos.y+identityH));
+            ImGui::SetCursorScreenPos(ImVec2(std::max(pos.x,pos.x+w-10.f-stack.x),inlineActions?pos.y+5.f:pos.y+identityH));
+            // Like Characters, keep both native buttons at the right-hand X.
+            ImGui::BeginGroup();
         }
         // Top-right header buttons. Editing: Save / Cancel. Otherwise: Share / Edit / Delete.
         if (showEditButton) {
@@ -3498,7 +3495,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
                 const bool valid=AlterEgo::LibraryRuntime::Draft().refsReady&&!stale&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&!AlterEgo::LibraryRuntime::Draft().name.empty();
                 const bool canSave=AlterEgo::EditorLifecycle::CanSave(valid,AlterEgo::LibraryRuntime::Draft().dirty,AlterEgo::LibraryRuntime::Draft().isNewBuild,AlterEgo::LibraryRuntime::Draft().savePending);
                 const char* why=stale?"Library changed. Reopen the Loadout before saving.":AlterEgo::LibraryRuntime::Draft().gearDialogOpen?"Apply or cancel gear customization first.":!AlterEgo::LibraryRuntime::Draft().refsReady?"References unavailable.":AlterEgo::LibraryRuntime::Draft().name.empty()?"Enter a name.":"No changes to save.";
-                const auto action=UI::ActionFooter("loadout_header",canSave,"Save","Cancel",UI::ButtonRole::Standard,why,AlterEgo::LibraryRuntime::Draft().savePending,nullptr,false);
+                const auto action=UI::ActionFooter("loadout_header",canSave,"Save","Cancel",UI::ButtonRole::Standard,why,AlterEgo::LibraryRuntime::Draft().savePending,nullptr,false,stack.x);
                 if(action==AlterEgo::UI::EditAction::Save){
                     AlterEgo::LibraryRuntime::Draft().draft.name=AlterEgo::LibraryRuntime::Draft().name;AlterEgo::LibraryRuntime::Draft().draft.notes=AlterEgo::LibraryRuntime::Draft().notes;
                     if(AlterEgo::LibraryRuntime::Draft().draft.game_modes.empty())AlterEgo::LibraryRuntime::Draft().draft.game_modes={AlterEgo::LibraryRuntime::Draft().draft.game_mode};
@@ -3517,8 +3514,8 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
             } else {
             actions();
 
-            } // end else (non-edit Share / Edit / Delete cluster)
-
+            } // end else (non-edit Edit / Share stack)
+            ImGui::EndGroup();
         }
 
         // Pending/error evidence is real content, not a mode-dependent spacer.

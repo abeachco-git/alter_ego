@@ -179,6 +179,11 @@ inline float ActionPairWidth(const char* primary,const char* secondary){
 // Reserve the footer width before the auto-resize modal measures its content.
 bool BeginConfirmationModal(const char* popup,const char* primary,const char* secondary="Cancel",ImGuiWindowFlags flags=0);
 // Reserve only the actual footer content plus the gap after a scrolling child.
+// Identical stack allocation for the two modes of a compact identity header.
+inline ImVec2 HeaderActionStackSize(float available){
+    const float natural=std::max({ActionButtonWidth("Edit"),ActionButtonWidth("Share"),ActionButtonWidth("Save"),ActionButtonWidth("Cancel")});
+    return ImVec2(std::max(1.f,std::min(available,natural)),2.f*ActionButtonHeight()+ImGui::GetStyle().ItemSpacing.y);
+}
 float ActionFooterReserveForWidth(float width,const char* primary="Save",const char* secondary="Cancel",
     bool pending=false,const char* error=nullptr);
 float ActionFooterReserve(const char* primary="Save",const char* secondary="Cancel",
@@ -193,7 +198,7 @@ ImVec2 MeasuredEditorSize(float contentWidth,float contentHeight,const char* pri
 void InitialCatalogSize(float contentWidth,int visibleRows,int formRows=2,float artworkHeight=0.f);
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary="Cancel",ButtonRole role=ButtonRole::Standard,
-    const char* reason=nullptr,bool pending=false,const char* error=nullptr,bool showStatus=true);
+    const char* reason=nullptr,bool pending=false,const char* error=nullptr,bool showStatus=true,float stackWidth=0.f);
 inline EditAction SaveCancel(const char* scope,bool canSave=true,const char* saveLabel="Save",
     const char* reason=nullptr,bool pending=false,const char* error=nullptr){
     return ActionFooter(scope,canSave,saveLabel,"Cancel",ButtonRole::Standard,reason,pending,error);

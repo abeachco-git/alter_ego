@@ -228,6 +228,29 @@ int case_selector_context(int, char**) {
         assert(pending.y>small.y);
         ImGui::End();ImGui::Render();
     }
+    // Real action-stack geometry must not change between View and Edit.
+    for(float width:{60.f,160.f,400.f})for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::Begin("Header action stack");
+        ImGui::SetWindowFontScale(scale);
+        const auto stack=HeaderActionStackSize(width);
+        const auto origin=ImGui::GetCursorScreenPos();
+        ImGui::BeginGroup();
+        Button("Edit",ImVec2(stack.x,ActionButtonHeight()),ButtonRole::Compact);
+        const auto first=ImGui::GetItemRectMin();
+        Button("Share",ImVec2(stack.x,ActionButtonHeight()),ButtonRole::Compact);
+        const auto second=ImGui::GetItemRectMin();
+        ImGui::EndGroup();
+        const auto viewSize=ImGui::GetItemRectSize();
+        ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+stack.y+20.f));
+        ImGui::BeginGroup();
+        ActionFooter("stack_test",true,"Save","Cancel",ButtonRole::Standard,nullptr,false,nullptr,false,stack.x);
+        ImGui::EndGroup();
+        const auto editSize=ImGui::GetItemRectSize();
+        assert(std::abs(first.x-second.x)<1.f&&second.y>first.y);
+        assert(std::abs(viewSize.x-editSize.x)<1.f&&std::abs(viewSize.y-editSize.y)<1.f);
+        assert(std::abs(viewSize.y-stack.y)<1.f&&stack.x<=width);
+        ImGui::End();ImGui::Render();
+    }
     // Compare the actual native tab rectangles, including the grouped
     // boundary, at the same style used by an ordinary detail strip.
     auto tabFrame=[&](float w,bool grouped){
