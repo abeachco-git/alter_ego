@@ -107,6 +107,8 @@ set(SOURCES
     src/InfusionTotalsView.cpp
     src/LibraryBackupUI.cpp
     src/SkinventoryView.cpp
+    src/SkinBrowserPresentation.cpp
+    src/SkinShoppingView.cpp
     src/AcquisitionRuntime.cpp
     src/AcquisitionView.cpp
     src/NavigationUI.cpp

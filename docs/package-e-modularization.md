@@ -172,3 +172,8 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 
 - AccountSettings.cpp owns the existing password-entry form, edit/discard guards, permission descriptions, unlink confirmation and status presentation. NativeAccounts retains secret construction and wiping at submission, credential validation, durable transaction and compensation, worker admission, busy state and synchronized status. A private synchronous link callback consumes the current typed buffer; no stored credential getter or mutable account state is introduced. Existing form IDs, password flag, buffer sizes, input erasure, permission list, confirmation and status order unchanged. Remove the shell-only dependency from the account owner.
 - NativeAccounts.cpp: 2073 → 2023 lines. Exact-commit qualification pending.
+
+## Fifteenth checkpoint — Skinventory Shopping and common Browser presentation (E4.4)
+
+- SkinShoppingView.cpp owns the existing full Shopping filter/representative projection, resource coverage, price demand, sort state, bounded alternative presentation and aggregate totals. SkinBrowserPresentation.cpp owns the existing single shared skin catalogue/ownership/facet snapshot, filter controls and exact skin context actions. No duplicate caches, additional request or changed ranking/classification. Existing view state and navigation callbacks are borrowed synchronously; the owner of cross-thread dirty publication remains unchanged.
+- SkinventoryView.cpp: 1085 → 524 lines. Shopping and Browser retain identical visit/refresh order, filters, quote/stock qualification, TP tie policy and estimate handling. Exact-commit qualification pending.
