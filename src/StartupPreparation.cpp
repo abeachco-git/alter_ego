@@ -66,7 +66,6 @@ bool PrepareArenaNet(Startup::Coordinator& coordinator,const std::string& mainte
 void PrepareOptional(Startup::Coordinator& coordinator,std::chrono::steady_clock::time_point origin,
     const std::string& maintenanceRoot,bool arenaQualified,bool wikiReserved,bool wikiAuto,bool marketRestored,
     Startup::Readiness (*restoreAchievements)()){
-    const auto step=[&](Startup::Step kind,auto work){Step(coordinator,kind,std::move(work));};
     // Existing joined startup lane continues optional work. Preserve the
     // existing automatic public batch admission at global activation.
     // Unexpected optional failures must not suppress the other domain.
@@ -74,7 +73,7 @@ void PrepareOptional(Startup::Coordinator& coordinator,std::chrono::steady_clock
     const auto optional=[&](Domain domain,AlterEgo::Startup::Step step,auto work){
         try{
             Readiness result=Readiness::Partial;
-            step(step,[&]{result=work();});
+            Step(coordinator,step,[&]{result=work();});
             coordinator.Publish(domain,result);
             if(result==Readiness::Unavailable)optionalFailure=true;
             const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-origin).count();
