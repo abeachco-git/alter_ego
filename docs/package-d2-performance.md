@@ -1,0 +1,18 @@
+# D2 — Large-account presentation and publication efficiency
+
+## Owner authorization and scope
+
+Owner approved the consolidated D2 implementation on 2026-12-09. Base: `955b5c8c069ed5e38f780440abe9116f53206766`. Preserve the existing storage, refresh, identity and user-interaction contracts; no new public acquisitions, schema or release changes.
+
+## Implementation checkpoint (qualification pending)
+
+- Inventory filtered aggregate, group tree and physical layout now share one explicitly page-owned immutable source. Page departure, hidden-window transition, unavailable account and joined unload retire the presentation. Source/mode replacement destroys all dependent projections before the backing owner.
+- Selected-item location grouping, stack/binding summaries and ordering are prepared for the selected item, account and ordering revision. Retained-data warnings and interactions remain live. Physical matching and wallet sort depend on the existing aggregate revision and selected destination. Reuse C1 grouping and canonical sort helpers.
+- Group-tree ordering is qualified by character, account/publication, custom order and login revisions, effective mode/direction and account ordering. Profession lookup uses a qualified per-page index.
+- Compare section projection is reused until its comparison result changes. The separate retained JSON document is removed; qualified source names are copied from a temporary graph.
+- Publication failure prepares retained replacement outside viewMutex; normal publication and invalidation retire outgoing large views outside the reader mutex. Identity invalidation copy/filter remains under the lock pending a safe narrower immediate fence design.
+- Native inventory regression covers prepared grouping and actual physical stack quantities.
+
+## Outstanding
+
+Full production-helper baselines, allocation and retention measurements, concurrent publication regressions and remaining equivalent-consumer audit/implementation (including roster/Library graph reuse and selected availability) remain open. Identity invalidation still performs large preparation under the reader lock. Verify exact Windows/native/sanitizer/companion gates and actual DLL; do not treat this checkpoint as D2 completion or start D3.

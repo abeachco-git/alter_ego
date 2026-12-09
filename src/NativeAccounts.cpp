@@ -251,6 +251,8 @@ void InvalidateIdentityProjection(const std::string& account,const std::set<std:
         if(it->first.first==account&&(all||affected.count(it->first.second)))it=identityProofs.erase(it);
         else ++it;
     }
+    // Keep the outgoing publication alive until the reader mutex is released.
+    std::shared_ptr<const View> retired;
     std::lock_guard<std::mutex> lock(viewMutex);
     // Fail closed even if the subsequent disk reread fails.
     if(all||!affected.empty()||rosterChanged){
@@ -263,7 +265,7 @@ void InvalidateIdentityProjection(const std::string& account,const std::set<std:
         // Until the next successful join, the old roster cannot prove a
         // current gameplay name after identity change or failed adoption.
         next->inventory.rosters.erase(account);next->inventory.rosterStamps.erase(account);
-        FilterIdentityView(*next);view=std::move(next);++inventoryGeneration;
+        FilterIdentityView(*next);retired=std::exchange(view,std::move(next));++inventoryGeneration;
     }
     for(auto it=liveScopes.begin();it!=liveScopes.end();){
         if(std::get<0>(it->first)==account&&!std::get<2>(it->first).empty()&&
@@ -347,7 +349,11 @@ PublicationCandidate PreparePublication(){
     }
     catch(...){
         // No registry proof: do not expose the old account/credential view.
-        std::lock_guard<std::mutex> lock(viewMutex);view=std::move(next);++inventoryGeneration;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+        std::shared_ptr<const View> retired;
+        {
+            std::lock_guard<std::mutex> lock(viewMutex);
+            retired=std::exchange(view,std::move(next));++inventoryGeneration;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+        }
         throw;
     }
     // Registry entries are previously validated links. Check actual local key
@@ -390,23 +396,42 @@ void CommitPublication(PublicationCandidate& candidate,Projection inventory,cons
     next->inventory=std::move(inventory);
     QualifyRosters(*next);
     FilterIdentityView(*next);
-    std::lock_guard<std::mutex> lock(viewMutex);
-    if(replaceMessage){message=msg;messageState=state;}
-    view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(candidate.usable);
+    std::shared_ptr<const View> retired;
+    {
+        std::lock_guard<std::mutex> lock(viewMutex);
+        if(replaceMessage){message=msg;messageState=state;}
+        retired=std::exchange(view,std::move(next));++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(candidate.usable);
+    }
 }
 void FailPublication(PublicationCandidate& candidate){
     auto& next=candidate.next;const bool usable=candidate.usable;
     // A successful link/unlink changes the credential epoch even if the
     // private owner is unreadable. Never retain the old accounts in that
     // case. Keep the verified registry available for manual repair.
-    std::lock_guard<std::mutex> lock(viewMutex);
-    if(next&&(view->credentialEpoch!=next->credentialEpoch||!registryReady)){
+    if(!next)return;
+    // The credential gate and publication serializer exclude other writers.
+    // Capture the current source briefly; copy/clear large projections outside
+    // the reader mutex. Keep the exact source/epoch qualification at commit.
+    std::shared_ptr<const View> before;
+    bool replaceRegistry=false;
+    {
+        std::lock_guard<std::mutex> lock(viewMutex);
+        before=view;
+        replaceRegistry=view->credentialEpoch!=next->credentialEpoch||!registryReady;
+    }
+    if(replaceRegistry){
         next->bindings.clear();next->aliases.clear();next->identityRecords.clear();
         next->inventory=Projection{};next->inventory.privateReadFailed=true;
-        view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(usable);
-    }else if(next){
-        auto retained=std::make_shared<View>(*view);
-        retained->inventory.privateReadFailed=true;view=std::move(retained);++inventoryGeneration;AutoRefreshPolicy::SetAccountAvailable(usable);
+    }else{
+        next=std::make_shared<View>(*before);
+        next->inventory.privateReadFailed=true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(viewMutex);
+        if(view!=before||next->credentialEpoch!=registryGeneration.load())return;
+        view=std::move(next);++inventoryGeneration;
+        if(replaceRegistry)registryReady=true;
+        AutoRefreshPolicy::SetAccountAvailable(usable);
     }
 }
 void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State state=RefreshUI::State::Ready){

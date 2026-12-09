@@ -81,6 +81,7 @@ void RenderSpinner(const char* label, ImVec4 color = ImVec4(0.7f, 0.85f, 0.95f, 
 
 // Canonical Characters sort preference for render-thread-only presentation subsets.
 std::vector<std::string> OrderedCharacterAccounts();
+uint64_t CharacterPresentationOrderRevision(); // render thread
 std::vector<std::pair<std::string,std::string>> OrderedCharacterKeys(
     const std::set<std::pair<std::string,std::string>>& requested);
 std::vector<std::string> OrderedCharacterNames(const std::vector<std::string>& names);

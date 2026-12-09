@@ -885,6 +885,17 @@ static std::vector<int> SortCharacterEntries(const std::vector<AlterEgo::Charact
     return AlterEgo::CharacterOrder::Indices(entries,g_CharSortMode,g_CharSortAscending,{},
         AlterEgo::GW2API::IsMultiAccount()?OrderedCharacterAccounts():std::vector<std::string>{},&ranks);
 }
+uint64_t CharacterPresentationOrderRevision(){
+    using namespace AlterEgo;
+    const auto key=std::make_tuple(GW2API::GetCharacterDataRevision(),
+        NativeAccounts::InventoryGeneration(),NativeAccounts::CustomOrderRevision(),
+        g_LoginProjectionRevision,g_CharSortMode,g_CharSortAscending,
+        GW2API::IsMultiAccount(),OrderedCharacterAccounts());
+    static auto previous=key;
+    static uint64_t revision=1;
+    if(previous!=key){previous=key;++revision;}
+    return revision;
+}
 std::vector<std::pair<std::string,std::string>> OrderedCharacterKeys(
     const std::set<std::pair<std::string,std::string>>& requested){
     using namespace AlterEgo;
@@ -4622,7 +4633,7 @@ static StatisticsPageState g_StatisticsPage;
 static AlterEgo::Navigation::VisiblePageVisit g_MainPageVisit;
 static void RecordStatisticsSave(bool success){g_StatisticsPage.mosaic.ObserveSave(g_StatisticsLayout,success);}
 static void RecordStatisticsLoad(){g_StatisticsPage.mosaic.Leave();g_StatisticsPage.mosaic.ObserveLoaded(g_StatisticsLayout);}
-static void ShutdownStatisticsPage(){g_StatisticsPage.mosaic.Shutdown();g_StatisticsPage.Reset();g_MainPageVisit.EndFrame(false);ResetCompletionMeasurements();}
+static void ShutdownStatisticsPage(){g_StatisticsPage.mosaic.Shutdown();g_StatisticsPage.Reset();g_MainPageVisit.EndFrame(false);ResetCompletionMeasurements();AlterEgo::NativeAccounts::ResetInventoryPresentation();}
 static void RenderStatisticsRosterContext(){
     AlterEgo::RefreshStatus::Receipt receipt;
     RenderCharacterRosterContextImpl(&receipt);
@@ -5103,6 +5114,7 @@ void AddonRender() {
         int page=-1;
         bool entered=false,admitted=false;
         bool statisticsTouched=visit.Page()==StatisticsPage;
+        bool inventoryTouched=visit.Page()==7;
         bool completionTouched=visit.Page()==3||visit.Page()==6;
         static AlterEgo::Startup::Domain Demand(int p){
             using namespace AlterEgo::Startup;
@@ -5115,6 +5127,7 @@ void AddonRender() {
         void Observe(int p,bool ready=true){
             page=p;admitted=ready;entered=ready&&visit.Observe(p);
             statisticsTouched=statisticsTouched||(ready&&p==StatisticsPage);
+            inventoryTouched=inventoryTouched||(ready&&p==7);
             completionTouched=completionTouched||(ready&&(p==3||p==6));
             AlterEgo::WikiConsumers::SetDemand(ready?p:-1);
             g_Startup.RequestOptional(Demand(g_WindowVisible?p:-1));
@@ -5123,6 +5136,7 @@ void AddonRender() {
         ~MainPageFrame(){
             const bool visible=g_WindowVisible&&admitted;
             if(statisticsTouched&&(!visible||page!=StatisticsPage))g_StatisticsPage.Reset();
+            if(inventoryTouched&&(!visible||page!=7))AlterEgo::NativeAccounts::ResetInventoryPresentation();
             if(completionTouched&&(!visible||(page!=3&&page!=6)))ResetCompletionMeasurements();
             AlterEgo::WikiConsumers::SetDemand(g_WindowVisible&&admitted?page:-1);
             g_Startup.RequestOptional(Demand(g_WindowVisible?page:-1));

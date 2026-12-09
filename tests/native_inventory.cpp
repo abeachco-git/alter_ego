@@ -14,6 +14,7 @@
 #include "../src/StartupPersonalCore.h"
 #include "../src/InventoryPhysicalCore.h"
 #include "../src/InventorySearchCore.h"
+#include "../src/InventoryPresentationCore.h"
 #include "../src/InventoryGroupCore.h"
 #include "../src/CharacterOrderCore.h"
 #include "../src/CharacterRosterSearch.h"
@@ -1514,6 +1515,12 @@ INSERT INTO character_identity_pending VALUES('A',1);
         auto summary=SummarizeLocations(pointers);
         assert(summary.stacks==13&&summary.quantity==3250&&summary.otherLocations==0);
         assert(summary.commonBinding&&summary.commonBinding->binding==Binding::Account);
+        std::vector<size_t> ordered(fixture.size());
+        std::iota(ordered.begin(),ordered.end(),size_t{0});
+        const auto prepared=PrepareLocationGroups(ordered,[&](size_t i)->const Slot&{return fixture[i];});
+        assert(prepared.size()==1&&prepared.front().summary.stacks==13&&prepared.front().summary.quantity==3250);
+        assert(prepared.front().bags.size()==2&&prepared.front().bags[0].rows==std::vector<size_t>{0});
+        assert(prepared.front().bags[1].summary.stacks==12&&prepared.front().bags[1].summary.quantity==3000);
         const auto groups=Acquisition::GroupPresentationSources(keys,1);
         assert(groups.size()==2&&groups[0].key.first==2&&groups[0].indices.size()==1);
         assert(groups[1].key.first==3&&groups[1].indices.size()==12);

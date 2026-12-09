@@ -154,4 +154,5 @@ struct StartupInventoryBrowse;
 void RenderStartupInventory(const StartupPersonalSnapshot& snapshot,const std::string& selectedAccount,StartupInventoryBrowse& browse,bool focus);
 void RenderInventory(const std::string& selectedAccount,const std::function<void()>& saveSettings,float& listWidth,uint64_t visit);
 void RenderInventoryStatusRow(const std::string& selectedAccount);
+void ResetInventoryPresentation(); // render owner, page departure or joined unload
 }

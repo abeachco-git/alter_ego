@@ -92,9 +92,15 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     // while the inputs are unchanged, rather than recomputing every render frame.
     // Expire after 500 ms as public item/stat metadata may arrive asynchronously
     // without changing the character or saved-build revision.
+    struct CompareSection {
+        std::string kind, label, sourceName, sourceId;
+        bool recorded = false;
+        std::vector<const AlterEgo::ComparisonRow*> rows;
+        size_t differences = 0, unverified = 0, matches = 0;
+    };
     struct ComparisonCache {
         AlterEgo::BuildComparison result;
-        nlohmann::json componentDoc = nlohmann::json::object();
+        std::vector<CompareSection> sections;
         std::string savedBuildId;
         std::string characterName,characterAccount;
         uint64_t characterRevision = 0;
@@ -122,12 +128,9 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         // Only the selected inputs need public definitions. Keep acquisition
         // separate from the pure comparison and its hover/context actions.
         view.demandMetadata(saved,*character,live,equipmentTab);
+        cache.sections.clear(); // borrowed rows must retire before replacing result
         cache.result = view.calculate(
             saved, *character, live, equipmentTab, view.state.exactItems);
-        if(cache.libraryRevision!=libraryRevision||cache.savedBuildId!=saved.id){
-            cache.componentDoc=nlohmann::json::object();
-            AlterEgo::GW2API::GetComposableLoadouts(cache.componentDoc);
-        }
         cache.visit=visit;
         cache.savedBuildId = saved.id;
         cache.characterName = character->name;
@@ -144,19 +147,14 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
 
     // One independently expandable section per v3 component; fields retain
     // the same semantic comparison rules as the active-character matcher.
-    struct CompareSection {
-        std::string kind, label, sourceName, sourceId;
-        bool recorded = false;
-        std::vector<const AlterEgo::ComparisonRow*> rows;
-        size_t differences = 0, unverified = 0, matches = 0;
-    };
     const struct { const char* kind; const char* label; } categories[] = {
         {"base_build", "Base Build"}, {"skills", "Skills"}, {"pets", "Pets"}, {"legends", AlterEgo::Composable::kStancesLabel},
         {"weapons", "Weapons"}, {"armor", "Armor"},
         {"trinkets", "Trinkets"}, {"runes", "Runes"},
         {"sigils", "Sigils"}, {"infusions", "Infusions"}, {"relic", "Relic"}, {"aquatic", "Aquatic"}
     };
-    std::vector<CompareSection> sections;
+    auto& sections=cache.sections;
+    if(sections.empty()){
     for (const auto& kind : categories)
         if(AlterEgo::Composable::KindApplies(kind.kind,saved.profession))sections.push_back({kind.kind, kind.label});
 
@@ -171,7 +169,8 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     if(sources.revision!=libraryRevision||sources.id!=saved.id){
         sources={};sources.revision=libraryRevision;sources.id=saved.id;
         AlterEgo::Composable::Document doc;std::string error;
-        if(AlterEgo::Composable::FromJson(cache.componentDoc,doc,error)){
+        nlohmann::json componentDoc;
+        if(AlterEgo::GW2API::GetComposableLoadouts(componentDoc)&&AlterEgo::Composable::FromJson(componentDoc,doc,error)){
             for(const auto& loadout:doc.loadouts){
                 if(loadout.id!=saved.id)continue;
                 for(const auto& [kind,id]:AlterEgo::Composable::EffectiveRefs(doc,loadout)){
@@ -215,6 +214,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
             return EquipmentChoice::ComparisonDisplayField(a->field).rank<
                 EquipmentChoice::ComparisonDisplayField(b->field).rank;
         });
+    }
     }
     size_t matchingComponents = 0, differentComponents = 0;
     size_t unknownComponents = 0, optionalComponents=0, actionableComponents = 0;

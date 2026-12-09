@@ -5,6 +5,7 @@
 #include "PublicCurrencyOwner.h"
 #include "InventoryPhysicalCore.h"
 #include "InventorySearchCore.h"
+#include "InventoryPresentationCore.h"
 #include "CharacterOrderCore.h"
 #include "AddonShared.h"
 #include "ItemDefinitionTypes.h"
@@ -50,6 +51,40 @@ struct InventoryViewState {
     std::string physicalContextStorage;
 };
 InventoryViewState inventoryView;
+// Source declared first: borrowed rows/layouts retire before their owner.
+struct InventoryPresentationState {
+    std::shared_ptr<const View> source;
+    InventorySearchKey prevKey;
+    std::vector<InventorySearchGroup> groups;
+    uint64_t projectionRevision=0,lastVisit=0;
+    GroupTree tree;
+    uint64_t treeProjection=0,treeRevision=0,treeOrderRevision=0,candidateProjection=0;
+    std::vector<CharacterOrder::Key> treeCharacterOrder;
+    std::vector<std::string> treeAccountOrder;
+    std::set<CharacterOrder::Key> candidateCharacters;
+    std::map<std::pair<size_t,std::string>,int64_t> groupCounts;
+    std::map<size_t,std::string> firstGroup;
+    std::map<std::string,GroupPath> physicalPaths;
+    std::vector<std::string> storageOrder;
+    std::vector<GroupLine> visibleLines;
+    uint64_t visibleRevision=0;
+    std::set<std::string> visibleExpansion;
+    bool visibleForced=false;
+    std::string layoutKey,matchPath;
+    std::vector<PhysicalSection> layout;
+    uint64_t matchRevision=0;
+    bool walletAlphabetical=false;
+    PhysicalMatchProjection matches;
+    uint32_t locationItem=0;
+    uint64_t locationOrder=0;
+    std::string locationAccount;
+    std::vector<PreparedCharacterLocations> locations;
+    uint64_t professionRevision=~uint64_t(0);
+    std::map<CharacterOrder::Key,std::string> professions;
+    int mode=-1;
+};
+std::optional<InventoryPresentationState> inventoryPresentation;
+
 GroupPath IdentityGroupPath(const View& v,const std::string& account,const std::string& name,const std::string& scope){
     GroupPath path{account,name,scope};
     if(name.empty())return path;
@@ -137,6 +172,7 @@ std::vector<std::pair<std::string,std::string>> Choices(const std::set<std::stri
     return out;
 }
 }
+void ResetInventoryPresentation(){inventoryPresentation.reset();}
 void RevealItem(uint32_t id){inventoryView.revealItem=id;}
 void RenderItemAvailability(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
     auto v=InventorySource::Read();if(account.empty()){ImGui::TextDisabled("Target account not verified");return;}
@@ -247,8 +283,28 @@ void RenderStartupInventory(const StartupPersonalSnapshot& snapshot,const std::s
 }
 void RenderInventory(const std::string& selectedAccount,const std::function<void()>& saveSettings,float& listWidth,uint64_t visit){
     auto v=InventorySource::Read();
-    if(!Ready()){RenderSpinner("Loading linked accounts...");return;}
-    if(v->accounts.empty()){ImGui::TextDisabled("Link an account in Nexus > Alter Ego options to browse Inventory.");return;}
+    if(!Ready()){ResetInventoryPresentation();RenderSpinner("Loading linked accounts...");return;}
+    if(v->accounts.empty()){ResetInventoryPresentation();ImGui::TextDisabled("Link an account in Nexus > Alter Ego options to browse Inventory.");return;}
+    if(!inventoryPresentation||inventoryPresentation->source!=v||
+       inventoryPresentation->mode!=inventoryView.inventoryPreferences.presentation){
+        inventoryPresentation.reset();
+        inventoryPresentation.emplace();
+        inventoryPresentation->source=v;
+        inventoryPresentation->mode=inventoryView.inventoryPreferences.presentation;
+    }
+    auto& prepared=*inventoryPresentation;
+    const auto orderRevision=CharacterPresentationOrderRevision();
+    const auto professionRevision=GW2API::GetCharacterDataRevision();
+    if(prepared.professionRevision!=professionRevision){
+        prepared.professions.clear();
+        const auto roster=GW2API::GetCharacters();
+        for(const auto& ch:*roster)prepared.professions.emplace(CharacterOrder::Key{ch.account_name,ch.name},ch.profession);
+        prepared.professionRevision=professionRevision;
+    }
+    const auto professionForKey=[&](const std::string& account,const std::string& name)->std::string{
+        const auto it=prepared.professions.find({account,name});
+        return it==prepared.professions.end()?std::string{}:it->second;
+    };
     auto& nav=inventoryView.navigation;
     auto& query=nav.query;auto& scope=nav.scope;auto& binding=nav.binding;
     auto& rarity=nav.rarity;auto& type=nav.type;auto& characterFilter=nav.characters;
@@ -264,7 +320,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const bool multi=v->accounts.size()>1,all=multi&&selectedAccount.empty();
     const auto accounts=SelectedAccounts(*v,selectedAccount);
     const auto allowed=[&](const std::string& id){return std::any_of(accounts.begin(),accounts.end(),[&](const Account& a){return a.id==id;});};
-    if(accounts.empty()){ImGui::TextDisabled("Select a linked account to browse.");return;}
+    if(accounts.empty()){ResetInventoryPresentation();ImGui::TextDisabled("Select a linked account to browse.");return;}
     const auto accessibleGuilds=AccessibleGuilds(*v,accounts);
     if(scope=="Guild bank"&&accessibleGuilds.empty())scope.clear();
     InventorySource::PollVisibleDemand(selectedAccount,scope=="Guild bank"?"Guild bank":"Items",
@@ -356,18 +412,18 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto walletFresh=[&](const WalletRow& w){return InventorySource::IsStoredScopeUsable(*v,w.account,"Wallet");};
     const auto currencyName=InventoryCurrencyName;
     const auto quantityText=[](uint32_t id,bool currency,int64_t count){if(currency&&id==1)return std::to_string(count/10000)+"g "+std::to_string(count/100%100)+"s "+std::to_string(count%100)+"c";return std::to_string(count);};
-    static std::shared_ptr<const View> previous;static InventorySearchKey prevKey;static std::vector<Group> groups;
-    static uint64_t projectionRevision=0,lastVisit=0;
+    auto& prevKey=prepared.prevKey;auto& groups=prepared.groups;
+    auto& projectionRevision=prepared.projectionRevision;auto& lastVisit=prepared.lastVisit;
     const int64_t freshnessBucket=transfer?Now()/10:0;
-    if(lastVisit!=visit||previous!=v||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
+    if(lastVisit!=visit||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
         binding,rarity,type,selectedCharacters,0,0,transfer,freshnessBucket,catalogLink,equipment)){
-        // Keep the previous publication alive until its borrowed results are replaced.
+        // Source is held by the page owner for every borrowed row.
         auto next=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
             tokens,0,0,transfer!=0,showResults,physical,allowed,
             [&](const Row& row){return InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink,equipment);
         prevKey={showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectedCharacters,
             0,0,transfer,freshnessBucket,catalogLink,equipment};
-        groups=std::move(next);previous=v;lastVisit=visit;++projectionRevision;
+        groups=std::move(next);lastVisit=visit;++projectionRevision;
     }
     const auto metaFor=[&](uint32_t id)->const ItemPresentation*{
         const auto it=v->inventory.metadata.find(id);return it==v->inventory.metadata.end()?nullptr:&it->second;
@@ -394,20 +450,14 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
 
     // Derive group buckets from the same filtered aggregate, not a second scan
     // or filter implementation. Rebuild only on a projection/character-order change.
-    static GroupTree tree;
-    static uint64_t treeProjection=0,treeRevision=0;
-    static std::vector<CharacterOrder::Key> treeCharacterOrder;
-    static std::vector<std::string> treeAccountOrder;
-    static uint64_t candidateProjection=0;
-    static std::set<CharacterOrder::Key> candidateCharacters;
-    static std::map<std::pair<size_t,std::string>,int64_t> groupCounts;
-    static std::map<size_t,std::string> firstGroup;
-    static std::map<std::string,GroupPath> physicalPaths;
-    static std::vector<std::string> storageOrder;
-    static std::vector<GroupLine> visibleLines;
-    static uint64_t visibleRevision=0;
-    static std::set<std::string> visibleExpansion;
-    static bool visibleForced=false;
+    auto& tree=prepared.tree;
+    auto& treeProjection=prepared.treeProjection;auto& treeRevision=prepared.treeRevision;
+    auto& treeCharacterOrder=prepared.treeCharacterOrder;auto& treeAccountOrder=prepared.treeAccountOrder;
+    auto& candidateProjection=prepared.candidateProjection;auto& candidateCharacters=prepared.candidateCharacters;
+    auto& groupCounts=prepared.groupCounts;auto& firstGroup=prepared.firstGroup;
+    auto& physicalPaths=prepared.physicalPaths;auto& storageOrder=prepared.storageOrder;
+    auto& visibleLines=prepared.visibleLines;auto& visibleRevision=prepared.visibleRevision;
+    auto& visibleExpansion=prepared.visibleExpansion;auto& visibleForced=prepared.visibleForced;
     const auto eligibleBranch=[&](const GroupNode& node){return !physical||!physicalPaths.count(node.key);};
     const auto setAllGroups=[&](bool open){if(tree.SetAll(inventoryView.expandedInventoryGroups,open,eligibleBranch))saveSettings();};
     if(grouped){
@@ -421,11 +471,13 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     if(selectedCharacters.Matches(a.id,name))candidateCharacters.emplace(a.id,name);
             }
         }
-        const auto characterOrder=OrderedCharacterKeys(candidateCharacters);
-        const auto accountOrderKeys=OrderedCharacterAccounts();
-        if(treeProjection!=projectionRevision||treeCharacterOrder!=characterOrder||treeAccountOrder!=accountOrderKeys){
+        if(treeProjection!=projectionRevision||prepared.treeOrderRevision!=orderRevision){
+            const auto characterOrder=OrderedCharacterKeys(candidateCharacters);
+            const auto accountOrderKeys=OrderedCharacterAccounts();
+            prepared.treeOrderRevision=orderRevision;
+            if(treeProjection!=projectionRevision||treeCharacterOrder!=characterOrder||treeAccountOrder!=accountOrderKeys){
             treeProjection=projectionRevision;treeCharacterOrder=characterOrder;treeAccountOrder=accountOrderKeys;++treeRevision;
-            tree.Clear();groupCounts.clear();firstGroup.clear();visibleLines.clear();physicalPaths.clear();storageOrder.clear();
+            visibleLines.clear();tree.Clear();groupCounts.clear();firstGroup.clear();physicalPaths.clear();storageOrder.clear();
             std::map<GroupPath,std::vector<GroupLeaf>> buckets;
             for(size_t i=0;i<groups.size();++i){
                 const auto& g=groups[i];std::map<GroupPath,int64_t> counts;
@@ -486,6 +538,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     tree.Add(path,accountLabels.at(path.account),all&&!guild,{},guild?accountLabels.at(path.account):std::string{},true);
                 }else tree.Add(path,accountLabels.at(path.account),all&&!guild,std::move(leaves),guild?accountLabels.at(path.account):std::string{},guild);
             }
+        }
         }
         if(!physical&&nav.item&&selected!=groups.end()){
             const size_t i=static_cast<size_t>(selected-groups.begin());
@@ -560,7 +613,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     if(!grouped){
         UI::CatalogRows(static_cast<int>(groups.size()),[&](int i){renderItem(i,groups[i],groups[i].count,{});});
     }else{
-        const auto characters=GW2API::GetCharacters();
         bool expansionChanged=false;
         UI::CatalogRows(static_cast<int>(visibleLines.size()),[&](int i){
             const auto& line=visibleLines[i];const auto& node=*line.node;
@@ -573,9 +625,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     MarkInventoryNavigation();nav.group=node.key;nav.item=0;nav.currency=false;
                 }
             }else{
-                std::string profession;
-                if(!node.character.empty())for(const auto& c:*characters)
-                    if(c.account_name==node.account&&c.name==node.character){profession=c.profession;break;}
+                const auto profession=node.character.empty()?std::string{}:professionForKey(node.account,node.character);
                 std::function<void(ImDrawList*,ImVec2,ImVec2)> decorate;
                 if(!profession.empty())decorate=[&](ImDrawList* d,ImVec2 a,ImVec2 b){DrawInventoryCharacterLabel(d,a,b,profession,node.label);};
                 const bool open=GroupBrowse::Expanded(inventoryView.expandedInventoryGroups,node.key,false,forceExpand);
@@ -622,20 +672,18 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(guild){ImGui::TextUnformatted("Shared coins:");ImGui::SameLine();RenderCoins(guildRow->coins);}
         // Filter matches reuse the same aggregate as List/Groups. All reported
         // physical slots remain present, including nonmatching items.
-        std::set<const Row*> matches;
-        std::set<const WalletRow*> matchingWallet;
-        for(const auto& group:groups){
-            for(const auto* row:group.locations)if(row->slot.account==path.account&&row->slot.scope==path.storage&&row->slot.character==path.character)matches.insert(row);
-            if(guild)for(const auto* row:group.guildLocations)if(row->slot.account==guildRow->id)matches.insert(row);
-            if(path.storage=="Wallet")for(const auto* w:group.balances)if(w->account==path.account)matchingWallet.insert(w);
+        if(prepared.matchRevision!=projectionRevision||prepared.matchPath!=nav.group||
+           prepared.walletAlphabetical!=inventoryView.inventoryPreferences.walletAlphabetical){
+            prepared.matches=PreparePhysicalMatches(v->inventory,groups,path,inventoryView.inventoryPreferences.walletAlphabetical);
+            prepared.matchRevision=projectionRevision;prepared.matchPath=nav.group;
+            prepared.walletAlphabetical=inventoryView.inventoryPreferences.walletAlphabetical;
         }
+        const auto& matches=prepared.matches.items;
         const bool filtering=catalogLink.active||!tokens.empty()||!binding.empty()||!rarity.empty()||!type.empty()||equipment.Active()||transfer;
         ImGui::PushID(nav.group.c_str());
         if(path.storage=="Wallet"){
-            std::vector<const WalletRow*> visible;
-            for(const auto& w:v->inventory.wallet)if(w.account==path.account&&matchingWallet.count(&w))visible.push_back(&w);
-            if(inventoryView.inventoryPreferences.walletAlphabetical)
-                std::stable_sort(visible.begin(),visible.end(),[](const auto* a,const auto* b){return CurrencyAlphabeticalLess(*a,*b);});
+            prepared.layout.clear();prepared.layoutKey.clear();
+            const auto& visible=prepared.matches.wallet;
             const float pitch=UI::WalletRowHeight();
             UI::CatalogLines(static_cast<int>(visible.size()),pitch,0.f,[&](int i){
                 const auto& w=*visible[i];ImGui::PushID(static_cast<int>(w.id));
@@ -654,12 +702,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             });
             if(visible.empty())ImGui::TextDisabled("No matching reported currencies.");
         }else{
-            static std::shared_ptr<const View> layoutView;
-            static std::string layoutKey;
-            static std::vector<PhysicalSection> layout;
+            auto& layoutKey=prepared.layoutKey;
+            auto& layout=prepared.layout;
             const auto key=GroupBrowse::PathKey({nav.group,inventoryView.inventoryPreferences.combineBags?"1":"0",inventoryView.inventoryPreferences.combineBank?"1":"0"});
-            if(layoutView!=v||layoutKey!=key){
-                layoutView=v;layoutKey=key;
+            if(layoutKey!=key){
+                layoutKey=key;
                 layout=PhysicalSections(v->inventory,path,inventoryView.inventoryPreferences.combineBags,inventoryView.inventoryPreferences.combineBank);
             }
             const float size=36.f,gap=3.f,pitch=UI::CatalogGridPitch(size,gap);
@@ -807,17 +854,15 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     if(groupQuantity!=groupCounts.end()&&groupQuantity->second!=total&&groupQuantity->second!=group.count)
         ImGui::TextDisabled("Selected group: %lld",static_cast<long long>(groupQuantity->second));
     RenderSectionHeader("Locations",UI::SectionGold);
-    const auto characters=GW2API::GetCharacters();
-    const auto professionFor=[&](const Slot& slot){
-        for(const auto& ch:*characters)if(ch.account_name==slot.account&&ch.name==slot.character)return ch.profession;
-        return std::string{};
-    };
-    const auto locationRows=[&]{
+    const auto professionFor=[&](const Slot& slot){return professionForKey(slot.account,slot.character);};
+    if(prepared.locationItem!=group.id||prepared.locationAccount!=selectedAccount||
+       prepared.locationOrder!=orderRevision){
         std::vector<size_t> rows;
         if(locations!=v->index.end())for(auto idx:OrderedLocationRows(*v,locations->second))
             if(allowed(v->inventory.rows[idx].slot.account))rows.push_back(idx);
-        return rows;
-    }();
+        prepared.locations=PrepareLocationGroups(rows,[&](size_t i)->const Slot&{return v->inventory.rows[i].slot;});
+        prepared.locationItem=group.id;prepared.locationAccount=selectedAccount;prepared.locationOrder=orderRevision;
+    }
     const auto renderBinding=[](const LocationBindingEvidence& binding){
         ImGui::TextDisabled("%s",binding.binding==Binding::Unknown?"Binding unknown":BindingName(binding.binding));
         if(!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
@@ -916,21 +961,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         for(size_t i=0;i<slot.infusions.size();++i)socket("Infusion",slot.infusions[i],static_cast<int>(i));
         ImGui::Separator();ImGui::PopID();
     };
-    // Reuse C1's ordered grouping, with account identity in each character
-    // key and exact individual rows for non-character/unknown locations.
-    using StorageKey=std::tuple<std::string,std::string,size_t>;
-    std::vector<StorageKey> keys;
-    keys.reserve(locationRows.size());
-    for(auto idx:locationRows){
-        const auto& slot=v->inventory.rows[idx].slot;
-        keys.emplace_back(slot.account,slot.character,slot.character.empty()?idx:0u);
-    }
-    const auto summarize=[&](const std::vector<size_t>& rows){
-        std::vector<const Slot*> slots;
-        slots.reserve(rows.size());
-        for(auto idx:rows)slots.push_back(&v->inventory.rows[idx].slot);
-        return SummarizeLocations(slots);
-    };
+    // Stable location grouping and binding summaries are prepared once.
+    // Retained-data warnings are evaluated live from the same source.
     const auto warningsFor=[&](const std::vector<size_t>& rows){
         return SummarizeLocationWarnings(rows,[&](size_t idx){
             const auto& row=v->inventory.rows[idx];const auto& slot=row.slot;
@@ -989,13 +1021,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         return open;
     };
     ImGui::PushID(static_cast<int>(group.id));
-    for(const auto& characterGroup:Acquisition::GroupPresentationSources(keys,1)){
-        if(characterGroup.indices.size()==1){renderLocation(locationRows[characterGroup.indices.front()],false);continue;}
-        std::vector<size_t> rows;
-        rows.reserve(characterGroup.indices.size());
-        for(auto i:characterGroup.indices)rows.push_back(locationRows[i]);
+    for(const auto& characterGroup:prepared.locations){
+        const auto& rows=characterGroup.rows;
+        if(rows.size()==1){renderLocation(rows.front(),false);continue;}
         const auto& slot=v->inventory.rows[rows.front()].slot;
-        const auto summary=summarize(rows);
+        const auto& summary=characterGroup.summary;
         ImGui::PushID(slot.account.c_str());ImGui::PushID(slot.character.c_str());
         auto title=slot.character;
         if(summary.stacks)title+=" · "+stackLabel(summary.stacks);
@@ -1008,26 +1038,15 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
         if(open){
             if(summary.commonBinding)renderBinding(*summary.commonBinding);
-            // Only positively decoded loose bag slots share a bag key.
-            // Every other row retains its independent identity and details.
-            using BagKey=std::pair<uint32_t,size_t>;
-            std::vector<BagKey> bagKeys;
-            bagKeys.reserve(rows.size());
-            for(auto idx:rows){
-                const auto p=CharacterStorageStack(v->inventory.rows[idx].slot);
-                bagKeys.emplace_back(p?p->first:0u,p?0u:idx);
-            }
-            for(const auto& bagGroup:Acquisition::GroupPresentationSources(bagKeys,1)){
-                if(bagGroup.indices.size()==1){
-                    renderLocation(rows[bagGroup.indices.front()],true,summary.commonBinding.has_value());
+            for(const auto& bagGroup:characterGroup.bags){
+                const auto& bagRows=bagGroup.rows;
+                if(bagRows.size()==1){
+                    renderLocation(bagRows.front(),true,summary.commonBinding.has_value());
                     continue;
                 }
-                std::vector<size_t> bagRows;
-                bagRows.reserve(bagGroup.indices.size());
-                for(auto i:bagGroup.indices)bagRows.push_back(rows[i]);
-                const auto bagSummary=summarize(bagRows);
-                ImGui::PushID(static_cast<int>(bagGroup.key.first));
-                const auto bagTitle="Bag "+std::to_string(bagGroup.key.first)+" · "+stackLabel(bagSummary.stacks);
+                const auto& bagSummary=bagGroup.summary;
+                ImGui::PushID(static_cast<int>(bagGroup.bag));
+                const auto bagTitle="Bag "+std::to_string(bagGroup.bag)+" · "+stackLabel(bagSummary.stacks);
                 const bool bagOpen=heading("###bag_locations",bagTitle,UI::GroupDigits(std::to_string(bagSummary.quantity)),
                     {},bagRows.size()<=3,true,bagSummary,bagRows);
                 if(bagOpen){
