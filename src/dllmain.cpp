@@ -866,7 +866,7 @@ static bool g_CharSortAscending = AlterEgo::CharacterOrder::DefaultDirection;   
 static std::vector<int> g_CharDisplayOrder;        // indices into GetCharacters()
 static uint64_t g_CharOrderPreferenceRevision=0;
 static AlterEgo::CharacterIdentity::Selection g_CharDragSelection;
-static std::shared_ptr<const std::vector<AlterEgo::Character>> g_CharOrderRoster;
+static std::weak_ptr<const std::vector<AlterEgo::Character>> g_CharOrderRoster;
 static std::vector<std::string> g_CharOrderAccounts;
 static bool g_CharLastLoginSortDirty = false;        // rebuild recency sort after Mumble character change
 
@@ -887,10 +887,10 @@ static std::vector<int> SortCharacterEntries(const std::vector<AlterEgo::Charact
 }
 uint64_t CharacterPresentationOrderRevision(){
     using namespace AlterEgo;
+    const auto account=NativeAccounts::SelectionRevision();
     const auto key=std::make_tuple(GW2API::GetCharacterDataRevision(),
-        NativeAccounts::InventoryGeneration(),NativeAccounts::CustomOrderRevision(),
-        g_LoginProjectionRevision,g_CharSortMode,g_CharSortAscending,
-        GW2API::IsMultiAccount(),OrderedCharacterAccounts());
+        account.credentials,account.publication,account.ready,NativeAccounts::CustomOrderRevision(),
+        g_LoginProjectionRevision,g_CharSortMode,g_CharSortAscending,GW2API::ActiveCharacterRevision());
     static auto previous=key;
     static uint64_t revision=1;
     if(previous!=key){previous=key;++revision;}
@@ -899,6 +899,14 @@ uint64_t CharacterPresentationOrderRevision(){
 std::vector<std::pair<std::string,std::string>> OrderedCharacterKeys(
     const std::set<std::pair<std::string,std::string>>& requested){
     using namespace AlterEgo;
+    // A bounded value-only cache: no character or account publication ownership.
+    static uint64_t memoRevision=0;
+    static size_t memoKeys=0;
+    static std::map<std::set<CharacterOrder::Key>,std::vector<CharacterOrder::Key>> memo;
+    const auto revision=CharacterPresentationOrderRevision();
+    if(memoRevision!=revision){memo.clear();memoKeys=0;memoRevision=revision;}
+    const auto hit=memo.find(requested);
+    if(hit!=memo.end())return hit->second;
     auto remaining=requested;
     std::vector<CharacterOrder::Entry> entries;
     const auto chars=GW2API::GetCharacters();
@@ -916,6 +924,10 @@ std::vector<std::pair<std::string,std::string>> OrderedCharacterKeys(
     }
     std::vector<CharacterOrder::Key> out;
     for(int i:SortCharacterEntries(entries))out.push_back(entries[i].key);
+    if(CharacterPresentationOrderRevision()==revision){
+        if(memo.size()>=16||memoKeys+requested.size()>2048){memo.clear();memoKeys=0;}
+        if(requested.size()<=2048){memo.emplace(requested,out);memoKeys+=requested.size();}
+    }
     return out;
 }
 std::vector<std::string> OrderedCharacterNames(const std::vector<std::string>& names){
@@ -947,17 +959,19 @@ static int SelectedCharacterIndex(const std::vector<AlterEgo::Character>& chars)
     return -1;
 }
 static int SelectedCharacterDisplayIndex(){
-    if(!g_CharOrderRoster)return -1;
-    const int index=SelectedCharacterIndex(*g_CharOrderRoster);
+    const auto roster=g_CharOrderRoster.lock();
+    if(!roster)return -1;
+    const int index=SelectedCharacterIndex(*roster);
     if(index<0)return -1;
     const auto it=std::find(g_CharDisplayOrder.begin(),g_CharDisplayOrder.end(),index);
     return it==g_CharDisplayOrder.end()?-1:static_cast<int>(it-g_CharDisplayOrder.begin());
 }
 static void SelectCharacterAt(int displayIndex){
     g_SelectedCharacter={};
-    if(!g_CharOrderRoster||displayIndex<0||displayIndex>=(int)g_CharDisplayOrder.size())return;
+    const auto roster=g_CharOrderRoster.lock();
+    if(!roster||displayIndex<0||displayIndex>=(int)g_CharDisplayOrder.size())return;
     const int i=g_CharDisplayOrder[displayIndex];
-    if(i>=0&&i<(int)g_CharOrderRoster->size())g_SelectedCharacter=SelectCharacterIdentity((*g_CharOrderRoster)[i]);
+    if(i>=0&&i<(int)roster->size())g_SelectedCharacter=SelectCharacterIdentity((*roster)[i]);
 }
 static void RebuildCharDisplayOrder(const std::shared_ptr<const std::vector<AlterEgo::Character>>& charsSnapshot = AlterEgo::GW2API::GetCharacters()) {
     std::vector<AlterEgo::CharacterOrder::Entry> entries;
@@ -973,13 +987,14 @@ static void RebuildCharDisplayOrder(const std::shared_ptr<const std::vector<Alte
 // Numeric indices are valid only for the roster they were built from. A data
 // refresh with unchanged identities/sort keys does not require a re-sort.
 static void EnsureCharDisplayOrder(const std::shared_ptr<const std::vector<AlterEgo::Character>>& roster){
-    bool changed=!g_CharOrderRoster||g_CharOrderRoster->size()!=roster->size()||
+    const auto previous=g_CharOrderRoster.lock();
+    bool changed=!previous||previous->size()!=roster->size()||
         g_CharOrderAccounts!=OrderedCharacterAccounts()||
         (g_CharSortMode==Sort_Custom&&g_CharOrderPreferenceRevision!=AlterEgo::NativeAccounts::CustomOrderRevision())||
         (g_CharSortMode==Sort_LastLogin&&g_CharLastLoginSortDirty);
-    if(!changed&&g_CharOrderRoster!=roster){
+    if(!changed&&previous!=roster){
         for(size_t i=0;i<roster->size();++i){
-            const auto& a=(*g_CharOrderRoster)[i];const auto& b=(*roster)[i];
+            const auto& a=(*previous)[i];const auto& b=(*roster)[i];
             if(a.name!=b.name||a.account_name!=b.account_name||
                 (g_CharSortMode==Sort_Custom&&(a.created!=b.created||a.profession!=b.profession||a.race!=b.race))){changed=true;break;}
         }
@@ -5387,6 +5402,9 @@ void AddonRender() {
                 // Prepare lowercase search string
                 const auto charSearchWords=AlterEgo::Search::Words(g_CharSearchBuf);
 
+                static AlterEgo::CharacterRosterSearch::PreparedMatches<AlterEgo::Character> rosterMatches;
+                rosterMatches.Update(charactersSnapshot,AlterEgo::GW2API::GetSpecializationNameRevision(),
+                    charSearchWords,MatchesCharacterRoster);
                 // Build account display name lookup for headers
                 bool showAcctHeaders = AlterEgo::GW2API::IsMultiAccount();
                 std::unordered_map<std::string, std::string> acctDisplayNames;
@@ -5407,7 +5425,7 @@ void AddonRender() {
                         continue;
 
                     // Apply search filter
-                    if(!MatchesCharacterRoster(ch,charSearchWords))continue;
+                    if(!rosterMatches.Matches(static_cast<size_t>(realIdx)))continue;
 
                     // Account group header
                     if (showAcctHeaders && ch.account_name != lastAcctHeader) {

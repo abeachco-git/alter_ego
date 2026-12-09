@@ -6,8 +6,8 @@ std::vector<std::string> OrderedCharacterAccounts(){
     std::vector<std::string> out;
     const auto current=AlterEgo::GW2API::GetCurrentAccountName();
     if(!current.empty())out.push_back(current);
-    for(const auto& acct:AlterEgo::GW2API::GetAccounts())
-        if(acct.name!=current)out.push_back(acct.name);
+    for(const auto& id:AlterEgo::NativeAccounts::LinkedAccountIds())
+        if(id!=current)out.push_back(id);
     return out;
 }
 // A stale cached character row must never resolve to a new owner of its name.

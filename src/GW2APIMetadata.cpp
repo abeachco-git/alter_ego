@@ -811,7 +811,8 @@ namespace AlterEgo {
                 v.minor_traits=row.at("minor_traits").get<std::vector<uint32_t>>();
                 v.major_traits=row.at("major_traits").get<std::vector<uint32_t>>();
                 const auto prior=s_spec_cache.find(id);
-                const bool changed=prior==s_spec_cache.end()||prior->second->name!=v.name;
+                const bool changed=prior==s_spec_cache.end()||prior->second->name!=v.name||
+                    prior->second->profession!=v.profession||prior->second->elite!=v.elite;
                 s_spec_cache[id]=std::make_shared<const SpecializationInfo>(std::move(v));
                 if(changed)++specializationNameRevision;
                 break;
@@ -900,7 +901,7 @@ namespace AlterEgo {
         };
         const auto unchanged=[](const auto*,const auto&){};
         load(s_spec_cache,D::Specializations,Cache::ReadStoredSpecializations,[](const SpecializationInfo* prior,const SpecializationInfo& next){
-            if(!prior||prior->name!=next.name)++specializationNameRevision;
+            if(!prior||prior->name!=next.name||prior->profession!=next.profession||prior->elite!=next.elite)++specializationNameRevision;
         });
         load(s_trait_cache,D::Traits,Cache::ReadStoredTraits,unchanged);
         load(s_skill_cache,D::Skills,Cache::ReadStoredSkills,unchanged);

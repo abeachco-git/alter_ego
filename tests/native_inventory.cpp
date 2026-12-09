@@ -1564,6 +1564,44 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(summary.stacks==13&&summary.otherLocations==3&&summary.includesInstalled&&!summary.commonBinding);
         assert(summary.quantity==3274);
     }
+    {
+        // Production destination projection: exact account/scope/character,
+        // independent guild namespace, and native wallet ordering.
+        Projection source;
+        Row a,b,c;a.slot=bag[0];b.slot=a.slot;c.slot=a.slot;
+        b.slot.account="account-b";c.slot.character="Other";
+        source.rows={a,b,c};
+        auto guild=a;guild.slot.account="g";source.guilds["g"].rows.push_back(guild);
+        source.wallet={{"account-a","Zulu","",2,10},{"account-a","Alpha","",3,20},{"account-b","Other","",4,30}};
+        InventorySearchGroup item;item.locations={&source.rows[0],&source.rows[1],&source.rows[2]};
+        item.guildLocations={&source.guilds.at("g").rows[0]};
+        InventorySearchGroup currencies;currencies.currency=true;
+        currencies.balances={&source.wallet[0],&source.wallet[1],&source.wallet[2]};
+        const std::vector<InventorySearchGroup> groups{item,currencies};
+        const auto personal=PreparePhysicalMatches(source,groups,{"account-a","A","Bags"},false);
+        assert(personal.items.size()==1&&personal.items.count(&source.rows[0])&&personal.wallet.empty());
+        const auto stash=PreparePhysicalMatches(source,groups,GuildGroupPath("g"),false);
+        assert(stash.items.size()==1&&stash.items.count(&source.guilds.at("g").rows[0]));
+        const auto wallet=PreparePhysicalMatches(source,groups,{"account-a",{},"Wallet"},true);
+        assert(wallet.items.empty()&&wallet.wallet.size()==2&&wallet.wallet[0]->id==3&&wallet.wallet[1]->id==2);
+        const auto native=PreparePhysicalMatches(source,groups,{"account-a",{},"Wallet"},false);
+        assert(native.wallet.size()==2&&native.wallet[0]->id==2&&native.wallet[1]->id==3);
+    }
+    {
+        // Search projection must not retain an obsolete roster or re-match
+        // unchanged rows. Metadata changes invalidate even with the same source.
+        CharacterRosterSearch::PreparedMatches<int> prepared;
+        auto source=std::make_shared<const std::vector<int>>(std::vector<int>{1,2,3});
+        std::weak_ptr<const std::vector<int>> weak=source;
+        int calls=0;
+        auto match=[&](int x,const std::vector<std::string>&){++calls;return x==2;};
+        prepared.Update(source,1,{"test"},match);
+        assert(calls==3&&!prepared.Matches(0)&&prepared.Matches(1));
+        prepared.Update(source,1,{"test"},match);assert(calls==3);
+        prepared.Update(source,2,{"test"},match);assert(calls==6);
+        prepared.Update(source,2,{},match);assert(calls==6&&prepared.Matches(0));
+        source.reset();assert(weak.expired());
+    }
     const auto bagSummary=Json::parse(R"({"name":"A","bags":[null,null,{"id":12345,"size":2,"inventory":[null,{"id":10,"count":2}]}],"equipment":[]})");
     const auto combinedBags=ParseBags(bagSummary,"account-a","A");
     assert(combinedBags.slots.size()==2&&combinedBags.slots[0].id==0&&combinedBags.slots[1].position==bag[0].position&&combinedBags.slots[1].id==bag[0].id&&combinedBags.slots[1].count==bag[0].count);

@@ -219,6 +219,7 @@ struct ComposableSession {
     std::map<std::pair<std::string,std::string>,std::vector<std::string>> ComponentEffectiveLoadouts;
     std::map<std::string,AlterEgo::Composable::SkillProfessionEvidence> ComponentSkillOwners;
     AlterEgo::Composable::Document ComponentReferenceGraph;
+    bool ComponentReferenceGraphValid=false;
     uint64_t ComponentProjectionGeneration=0;
     std::string ComponentGearSelectedSlot;
     std::string ComponentGearRemovalPending;
@@ -287,7 +288,8 @@ const ComponentJson& ComponentUISnapshot(bool renew) {
         session.ComponentUsageIndex.clear();session.ComponentEffectiveLoadouts.clear();
         session.ComponentReferenceGraph={};std::string error;
         session.ComponentSkillOwners.clear();
-        if(AlterEgo::Composable::FromJson(cached,session.ComponentReferenceGraph,error)){
+        session.ComponentReferenceGraphValid=AlterEgo::Composable::FromJson(cached,session.ComponentReferenceGraph,error);
+        if(session.ComponentReferenceGraphValid){
             const auto& graph=session.ComponentReferenceGraph;
             for(const auto& l:graph.loadouts)for(const auto& [kind,id]:AlterEgo::Composable::EffectiveRefs(graph,l))
                 session.ComponentEffectiveLoadouts[{kind,id}].push_back(l.id);
@@ -2188,8 +2190,9 @@ void RenderComponentUIEditor() {
         static std::string matchedKind, matchedId, matchedMode, matchedLoadout, similarName;
         static uint64_t matchedRevision = 0;
         static std::vector<NativeLibrary::Match> matches;
-        static Composable::Document matchedDocument;
-        const auto revision = GW2API::GetBuildLibraryRevision();
+        ComponentUISnapshot();
+        const auto revision = session.ComponentProjectionGeneration;
+        const auto& document=session.ComponentReferenceGraph;
         if (revision != matchedRevision || matchedKind != session.ComponentEditorKind ||
             matchedId != session.ComponentEditorId || matchedMode != session.ComponentEditorMode ||
             matchedLoadout != session.ComponentEditorPrivateLoadoutId ||
@@ -2202,11 +2205,7 @@ void RenderComponentUIEditor() {
             matchedDraft = session.ComponentEditorDraft;
             matches.clear();
             similarName.clear();
-            matchedDocument=Composable::Document{};
-            auto& document=matchedDocument;
-            std::string error;
-            if (!matchedDraft.empty() &&
-                Composable::FromJson(ComponentUISnapshot(), document, error)) {
+            if (!matchedDraft.empty() && session.ComponentReferenceGraphValid) {
                 std::string profession;
                 if (matchedMode == "copy_for_loadout") {
                     if (const auto* l = Composable::FindLoadout(document, matchedLoadout))
@@ -2231,8 +2230,8 @@ void RenderComponentUIEditor() {
         }
         auto visibleMatches=matches;
         if(matchedMode=="copy_for_loadout"&&(matchedKind=="skills"||matchedKind=="legends"))
-            NativeLibrary::FilterCurrentLoadoutMatches(matchedDocument,
-                Composable::FindLoadout(matchedDocument,matchedLoadout),matchedKind,visibleMatches,GW2API::QualifiedEliteId);
+            NativeLibrary::FilterCurrentLoadoutMatches(document,
+                Composable::FindLoadout(document,matchedLoadout),matchedKind,visibleMatches,GW2API::QualifiedEliteId);
         if (!visibleMatches.empty()) {
             ImGui::TextDisabled("Exact existing component%s", visibleMatches.size() == 1 ? "" : "s");
             const bool reuseAction=session.ComponentEditorMode=="create"||session.ComponentEditorMode=="copy_for_loadout";

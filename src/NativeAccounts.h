@@ -40,6 +40,7 @@ std::vector<LinkedAccount> Linked();
 AccountScope::Revision SelectionRevision();
 AccountScope::Registry BrowsingRegistry();
 std::size_t LinkedCount();
+std::vector<std::string> LinkedAccountIds(); // lightweight presentation order, no roster copies
 std::string EffectiveBrowsingAccount(const std::string& selected);
 // Capture the credential generation at request admission, not after queueing.
 LinkedAccount FindLinked(const std::string& accountId);

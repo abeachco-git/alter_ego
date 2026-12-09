@@ -11,8 +11,11 @@ Owner approved the consolidated D2 implementation on 2026-12-09. Base: `955b5c8c
 - Group-tree ordering is qualified by character, account/publication, custom order and login revisions, effective mode/direction and account ordering. Profession lookup uses a qualified per-page index.
 - Compare section projection is reused until its comparison result changes. The separate retained JSON document is removed; qualified source names are copied from a temporary graph.
 - Publication failure prepares retained replacement outside viewMutex; normal publication and invalidation retire outgoing large views outside the reader mutex. Identity invalidation copy/filter remains under the lock pending a safe narrower immediate fence design.
-- Native inventory regression covers prepared grouping and actual physical stack quantities.
+- Compare reads only the selected Loadout's component source labels from the existing typed authoritative graph, with exact revision qualification; Component editor match preparation reuses the existing parsed UI graph instead of retaining a second full document.
+- Character ordering uses lightweight linked IDs rather than copying roster and binding maps; bounded subset reuse is qualified by account/credential, character, custom sort and login revisions. Roster display order now holds only weak source identity. Search matches use the exact roster publication and search-relevant specialization metadata revision, without retaining the roster.
+- Selected location ordering is shared with Compare's availability renderer via a bounded weak-source index memo. Item totals, guild counts and currency details reuse the current selection projection.
+- Native inventory regression covers prepared grouping and actual physical stack quantities, destination and wallet parity, search invalidation and weak roster lifetime.
 
 ## Outstanding
 
-Full production-helper baselines, allocation and retention measurements, concurrent publication regressions and remaining equivalent-consumer audit/implementation (including roster/Library graph reuse and selected availability) remain open. Identity invalidation still performs large preparation under the reader lock. Verify exact Windows/native/sanitizer/companion gates and actual DLL; do not treat this checkpoint as D2 completion or start D3.
+Full production-helper baselines, allocation and retention measurements, concurrent publication regressions and remaining equivalent-consumer audit/implementation and qualification remain open. Identity invalidation still performs large preparation under the reader lock. Verify exact Windows/native/sanitizer/companion gates and actual DLL; do not treat this checkpoint as D2 completion or start D3.

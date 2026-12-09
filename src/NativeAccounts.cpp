@@ -40,6 +40,7 @@
 #include <mutex>
 #include <map>
 #include <sstream>
+#include <utility>
 
 namespace AlterEgo::NativeAccounts {
 namespace {
@@ -1122,6 +1123,17 @@ AccountScope::Registry BrowsingRegistry(){
     for(const auto& a:v->accounts)if(!v->blockedCredentials.count(a.id))
         result.accounts.push_back({a.id,a.name});
     return result;
+}
+std::vector<std::string> LinkedAccountIds(){
+    const auto source=Snapshot();
+    const auto epoch=source->credentialEpoch;
+    std::vector<std::string> ids;
+    if(epoch!=registryGeneration.load())return ids;
+    ids.reserve(source->accounts.size());
+    for(const auto& account:source->accounts)
+        if(!source->blockedCredentials.count(account.id))ids.push_back(account.id);
+    if(epoch!=registryGeneration.load())ids.clear();
+    return ids;
 }
 std::size_t LinkedCount(){
     const auto v=Snapshot();

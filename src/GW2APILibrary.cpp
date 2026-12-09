@@ -990,6 +990,19 @@ namespace AlterEgo {
         },!recordedEvidence,retainedSourceSlots?&recordedSource:nullptr,editError,&stagedStances);
     }
 
+    bool GW2API::GetLoadoutComponentSources(const std::string& id,uint64_t revision,
+        std::map<std::string,std::pair<std::string,std::string>>& sources){
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if(!g_loadoutDocumentLoaded||revision!=g_buildLibraryRevision.load())return false;
+        std::map<std::string,std::pair<std::string,std::string>> next;
+        if(const auto* loadout=Composable::FindLoadout(g_loadoutDocument,id))
+            for(const auto& [kind,ref]:Composable::EffectiveRefs(g_loadoutDocument,*loadout)){
+                const auto* part=Composable::Find(g_loadoutDocument,kind,ref);
+                if(part&&!part->data.empty())next[kind]={ref,part->name};
+            }
+        sources=std::move(next);return true;
+    }
+
     bool GW2API::GetComposableLoadouts(nlohmann::json& snapshot) {
         std::lock_guard<std::mutex> lock(s_mutex);
         if (!g_loadoutDocumentLoaded) return false;

@@ -79,11 +79,28 @@ struct InventoryPresentationState {
     uint64_t locationOrder=0;
     std::string locationAccount;
     std::vector<PreparedCharacterLocations> locations;
+    int64_t personalTotal=0,observedTotal=0,sharedTotal=0;
+    bool locationGuildEligible=false;
+    std::map<std::string,int64_t> selectedGuildCounts;
+    std::map<CharacterOrder::Key,int64_t> selectedLoadTargets;
+    uint32_t selectedCurrency=0;
+    std::string currencyAccount;
+    int64_t currencyTotal=0;
+    std::vector<const WalletRow*> currencyRows;
     uint64_t professionRevision=~uint64_t(0);
     std::map<CharacterOrder::Key,std::string> professions;
     int mode=-1;
 };
 std::optional<InventoryPresentationState> inventoryPresentation;
+// Index-only reuse shared by selected Inventory and Compare availability.
+// Keep no strong ownership and bound the number of retained item projections.
+struct LocationOrderMemo {
+    std::weak_ptr<const View> source;
+    uint64_t revision=0;
+    size_t indices=0;
+    std::map<uint32_t,std::vector<size_t>> items;
+};
+LocationOrderMemo locationOrderMemo;
 
 GroupPath IdentityGroupPath(const View& v,const std::string& account,const std::string& name,const std::string& scope){
     GroupPath path{account,name,scope};
@@ -121,6 +138,23 @@ static std::vector<size_t> OrderedLocationRows(const View& v,const std::vector<s
         return LocationLess(a,b);
     });
     return out;
+}
+const std::vector<size_t>& CachedOrderedLocationRows(const std::shared_ptr<const View>& source,
+    uint32_t id,uint64_t revision){
+    auto& memo=locationOrderMemo;
+    const bool same=!memo.source.owner_before(source)&&!source.owner_before(memo.source);
+    if(!same||memo.revision!=revision){memo={};memo.source=source;memo.revision=revision;}
+    const auto hit=memo.items.find(id);
+    if(hit!=memo.items.end())return hit->second;
+    const auto found=source->index.find(id);
+    static const std::vector<size_t> empty;
+    if(found==source->index.end())return empty;
+    if(memo.items.size()>=32||memo.indices+found->second.size()>16384){
+        memo.items.clear();memo.indices=0;
+    }
+    auto ordered=OrderedLocationRows(*source,found->second);
+    memo.indices+=ordered.size();
+    return memo.items.emplace(id,std::move(ordered)).first->second;
 }
 std::set<std::string> AccessibleGuilds(const View& v,const std::vector<Account>& accounts){
     std::set<std::string> permitted;
@@ -172,13 +206,13 @@ std::vector<std::pair<std::string,std::string>> Choices(const std::set<std::stri
     return out;
 }
 }
-void ResetInventoryPresentation(){inventoryPresentation.reset();}
+void ResetInventoryPresentation(){inventoryPresentation.reset();locationOrderMemo={};}
 void RevealItem(uint32_t id){inventoryView.revealItem=id;}
 void RenderItemAvailability(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
     auto v=InventorySource::Read();if(account.empty()){ImGui::TextDisabled("Target account not verified");return;}
     const auto it=v->index.find(id);if(it==v->index.end()){ImGui::TextDisabled("No cached locations (not proof of absence)");return;}
     const auto f=v->inventory.flags.count(id)?v->inventory.flags.at(id):ItemFlags{};
-    for(auto i:OrderedLocationRows(*v,it->second)){
+    for(auto i:CachedOrderedLocationRows(v,id,CharacterPresentationOrderRevision())){
         const auto& r=v->inventory.rows[i];const auto& s=r.slot;
         const auto a=std::find_if(v->accounts.begin(),v->accounts.end(),[&](const Account& a){return a.id==s.account;});
         if(a==v->accounts.end())continue;
@@ -682,7 +716,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const bool filtering=catalogLink.active||!tokens.empty()||!binding.empty()||!rarity.empty()||!type.empty()||equipment.Active()||transfer;
         ImGui::PushID(nav.group.c_str());
         if(path.storage=="Wallet"){
-            prepared.layout.clear();prepared.layoutKey.clear();
+            if(!prepared.layoutKey.empty()){std::vector<PhysicalSection>{}.swap(prepared.layout);prepared.layoutKey.clear();}
             const auto& visible=prepared.matches.wallet;
             const float pitch=UI::WalletRowHeight();
             UI::CatalogLines(static_cast<int>(visible.size()),pitch,0.f,[&](int i){
@@ -797,15 +831,22 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         ImGui::PushID("currency_details");ImGui::PushID(static_cast<int>(group.id));
         ItemMenu(group.id,group.name,{}, {},true);
         ImGui::TextDisabled("Currency ID: %u",group.id);
-        int64_t total=0;
-        for(const auto& balance:v->inventory.wallet)if(balance.id==group.id&&allowed(balance.account)&&balance.value>0)total+=balance.value;
+        if(prepared.selectedCurrency!=group.id||prepared.currencyAccount!=selectedAccount){
+            prepared.currencyRows.clear();prepared.currencyTotal=0;
+            for(const auto& balance:v->inventory.wallet)
+                if(balance.id==group.id&&allowed(balance.account)&&balance.value>0){
+                    prepared.currencyRows.push_back(&balance);prepared.currencyTotal+=balance.value;
+                }
+            prepared.selectedCurrency=group.id;prepared.currencyAccount=selectedAccount;
+        }
+        const auto total=prepared.currencyTotal;
         ImGui::Text("Total in account scope:");ImGui::SameLine();
         if(group.id==1)RenderCoins(total);else ImGui::Text("%lld",static_cast<long long>(total));
         if(total!=group.count)ImGui::TextDisabled("Matching filters: %s",quantityText(group.id,true,group.count).c_str());
         if(groupQuantity!=groupCounts.end())ImGui::TextDisabled("Selected group: %s",quantityText(group.id,true,groupQuantity->second).c_str());
         RenderSectionHeader("Locations",UI::SectionGold);
-        for(const auto& balance:v->inventory.wallet){
-            if(balance.id!=group.id||!allowed(balance.account)||balance.value<=0)continue;
+        for(const auto* balanceRow:prepared.currencyRows){
+            const auto& balance=*balanceRow;
             ImGui::PushID(balance.account.c_str());
             std::string label="Account Wallet";
             if(multi)for(const auto& a:accounts)if(a.id==balance.account){label=Display(a)+" / "+label;break;}
@@ -831,38 +872,49 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto& itemRarity=definition?definition->rarity:representative.rarity;
     const auto& itemType=definition?definition->type:representative.type;
     std::vector<uint32_t> definitionDemand{group.id},statDemand;
-    int64_t total=0,observed=0;const auto locations=v->index.find(group.id);
-    if(locations!=v->index.end())for(auto idx:locations->second){
-        const auto& s=v->inventory.rows[idx].slot;if(!allowed(s.account))continue;
-        total+=s.count;if(InstalledObservation(s))observed+=s.count;
+    if(prepared.locationItem!=group.id||prepared.locationAccount!=selectedAccount||
+       prepared.locationOrder!=orderRevision||prepared.locationGuildEligible!=guildEligible){
+        std::vector<size_t> rows;
+        prepared.personalTotal=prepared.observedTotal=prepared.sharedTotal=0;
+        prepared.selectedGuildCounts.clear();
+        for(auto idx:CachedOrderedLocationRows(v,group.id,orderRevision)){
+            const auto& slot=v->inventory.rows[idx].slot;
+            if(!allowed(slot.account))continue;
+            rows.push_back(idx);prepared.personalTotal+=slot.count;
+            if(InstalledObservation(slot))prepared.observedTotal+=slot.count;
+        }
+        prepared.locations=PrepareLocationGroups(rows,[&](size_t i)->const Slot&{return v->inventory.rows[i].slot;});
+        prepared.selectedLoadTargets=loadTargets(group.id);
+        if(guildEligible)for(const auto& id:accessibleGuilds){
+            const auto g=v->inventory.guilds.find(id);
+            if(g==v->inventory.guilds.end())continue;
+            int64_t count=0;
+            for(const auto& row:g->second.rows)if(row.slot.id==group.id)count+=row.slot.count;
+            if(count){prepared.selectedGuildCounts.emplace(id,count);prepared.sharedTotal+=count;}
+        }
+        prepared.locationItem=group.id;prepared.locationAccount=selectedAccount;
+        prepared.locationOrder=orderRevision;prepared.locationGuildEligible=guildEligible;
     }
+    const auto total=prepared.personalTotal,observed=prepared.observedTotal;
     std::string subtitle;
     if(!itemRarity.empty()&&itemRarity!="Unknown")subtitle=itemRarity;
     if(!itemType.empty()&&itemType!="Unknown"){if(!subtitle.empty())subtitle+=" / ";subtitle+=CatalogEquipment::CategoryDisplayLabel(itemType);}
     const auto quantity=std::string(observed?"Personal reported: ":"Personal: ")+UI::GroupDigits(std::to_string(total));
     UI::CatalogBanner(name,subtitle,itemRarity,quantity,group.id,definition?definition->icon_url:std::string{},ImGui::GetStyleColorVec4(ImGuiCol_Text));
-    ImGui::PushID(static_cast<int>(group.id));ItemMenu(group.id,name,representative.chat,group.count>0?loadTargets(group.id):std::map<std::pair<std::string,std::string>,int64_t>{});ImGui::PopID();
+    static const std::map<CharacterOrder::Key,int64_t> noTargets;
+    ImGui::PushID(static_cast<int>(group.id));ItemMenu(group.id,name,representative.chat,group.count>0?prepared.selectedLoadTargets:noTargets);ImGui::PopID();
     if(observed){
         ImGui::TextDisabled("Includes %lld installed observations",static_cast<long long>(observed));
         if(ImGui::IsItemHovered())UI::Hint("Socket IDs may represent shared template references or selected legendary effects. Installed observations are not verified physical ownership or loose stock.");
     }
     if(total!=group.count)ImGui::TextDisabled("Matching personal quantity: %lld",static_cast<long long>(group.count));
-    int64_t sharedTotal=0;
-    if(guildEligible)for(const auto& id:accessibleGuilds){auto g=v->inventory.guilds.find(id);if(g!=v->inventory.guilds.end())for(const auto& row:g->second.rows)if(row.slot.id==group.id)sharedTotal+=row.slot.count;}
+    const auto sharedTotal=prepared.sharedTotal;
     if(sharedTotal||group.shared)ImGui::Text("Shared guild quantity: %lld",static_cast<long long>(sharedTotal));
     if(sharedTotal!=group.shared)ImGui::TextDisabled("Matching shared quantity: %lld",static_cast<long long>(group.shared));
     if(groupQuantity!=groupCounts.end()&&groupQuantity->second!=total&&groupQuantity->second!=group.count)
         ImGui::TextDisabled("Selected group: %lld",static_cast<long long>(groupQuantity->second));
     RenderSectionHeader("Locations",UI::SectionGold);
     const auto professionFor=[&](const Slot& slot){return professionForKey(slot.account,slot.character);};
-    if(prepared.locationItem!=group.id||prepared.locationAccount!=selectedAccount||
-       prepared.locationOrder!=orderRevision){
-        std::vector<size_t> rows;
-        if(locations!=v->index.end())for(auto idx:OrderedLocationRows(*v,locations->second))
-            if(allowed(v->inventory.rows[idx].slot.account))rows.push_back(idx);
-        prepared.locations=PrepareLocationGroups(rows,[&](size_t i)->const Slot&{return v->inventory.rows[i].slot;});
-        prepared.locationItem=group.id;prepared.locationAccount=selectedAccount;prepared.locationOrder=orderRevision;
-    }
     const auto renderBinding=[](const LocationBindingEvidence& binding){
         ImGui::TextDisabled("%s",binding.binding==Binding::Unknown?"Binding unknown":BindingName(binding.binding));
         if(!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
@@ -1063,11 +1115,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     ImGui::PopID();
     if(guildEligible&&sharedTotal){
         RenderSectionHeader("Shared Guild Stock",UI::SectionGold);
-        for(const auto& id:accessibleGuilds){
-            auto it=v->inventory.guilds.find(id);if(it==v->inventory.guilds.end())continue;
-            const auto& guild=it->second;int64_t n=0;
-            for(const auto& row:guild.rows)if(row.slot.id==group.id)n+=row.slot.count;
-            if(!n)continue;
+        for(const auto& [id,n]:prepared.selectedGuildCounts){
+            const auto it=v->inventory.guilds.find(id);if(it==v->inventory.guilds.end())continue;
+            const auto& guild=it->second;
             ImGui::PushID(id.c_str());ImGui::TextWrapped("%s x%lld",GuildLabel(guild).c_str(),static_cast<long long>(n));
             ItemMenu(group.id,name,representative.chat);
             const auto warning=InventorySource::RetainedWarning(guild);

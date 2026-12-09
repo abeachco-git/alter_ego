@@ -167,18 +167,9 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     };
     static SectionSources sources;
     if(sources.revision!=libraryRevision||sources.id!=saved.id){
-        sources={};sources.revision=libraryRevision;sources.id=saved.id;
-        AlterEgo::Composable::Document doc;std::string error;
-        nlohmann::json componentDoc;
-        if(AlterEgo::GW2API::GetComposableLoadouts(componentDoc)&&AlterEgo::Composable::FromJson(componentDoc,doc,error)){
-            for(const auto& loadout:doc.loadouts){
-                if(loadout.id!=saved.id)continue;
-                for(const auto& [kind,id]:AlterEgo::Composable::EffectiveRefs(doc,loadout)){
-                    const auto* part=AlterEgo::Composable::Find(doc,kind,id);
-                    if(part&&!part->data.empty())sources.records[kind]={id,part->name};
-                }
-                break;
-            }
+        sources={};
+        if(AlterEgo::GW2API::GetLoadoutComponentSources(saved.id,libraryRevision,sources.records)){
+            sources.revision=libraryRevision;sources.id=saved.id;
         }
     }
     for(auto& section:sections){

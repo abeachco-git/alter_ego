@@ -388,6 +388,9 @@ namespace AlterEgo {
         // Kinds: base_build, skills, weapons, armor, trinkets, runes,
         // sigils, infusions, relic. IDs are stable and names are independent.
         static bool GetComposableLoadouts(nlohmann::json& snapshot);
+        // Narrow, revision-qualified presentation facts from the authoritative typed graph.
+        static bool GetLoadoutComponentSources(const std::string& id,uint64_t revision,
+            std::map<std::string,std::pair<std::string,std::string>>& sources);
         static bool AssignLoadoutComponent(const std::string& loadoutId,
                                            const std::string& kind,
                                            const std::string& componentId);
