@@ -260,3 +260,8 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 - CharacterActivity.cpp owns existing nontrivial tracker transitions, binding fencing, freshness and ticket decisions, portable login codecs, synchronized wrapper operations and singleton state/mutex accessors. Small value operations and simple accessors remain inline. BackgroundWorkers dependency is implementation-only; cancellation destructor and existing singleton identity preserved. No activity, refresh, schema or timing changes. Header 532 → 158 lines. Runtime Data Core only. Qualification pending.
 
 - #1534, #1535 and #1536 passed all four exact-commit workflows. #1537 exposed PrivateAccountAcquisition's indirect ClearsReset dependency during native compilation; corrected with its owning header, not by broadening PrivateObservations.h. #1538 and the correction require qualification.
+
+## Checkpoint 32 — stale direct include removal (E5.2)
+
+- Remove old broad editor/presentation/retrieval includes after extraction; retain owning interfaces and add explicit WikiRotationCore dependency in Clears. Direct counts (not transitive closure): src/ComposableView.cpp: 117 → 73; src/LibraryEditorPresentation.cpp: 111 → 67; src/LibraryView.cpp: 115 → 80; src/Clears.cpp: 57 → 44. Qualification pending.
+- #1536 independently verified artifact 16331651996: ZIP SHA-256 fe5b4473528902d3116b0a9242765ca91877433703160eee482e2cfbfbdb9996, DLL SHA-256 a13d0f73ce8bbee4cb5c53ec7c605b5b3360ec78822494f41122047fd215c186 (10,080,256 bytes); exact commit, run, version, x64 PE, UCRT, GetAddonDef, notices and archive integrity confirmed.
