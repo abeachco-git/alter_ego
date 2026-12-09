@@ -254,3 +254,7 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 30 — compiled private observation adapter (E5.1)
 
 - PrivateObservations.cpp owns concrete account/character/guild JSON projection, evidence validation, snapshot read/write and structured observation transactions. Header retains value types, collection policy constants, existing public functions and generic optional SQL binding used by NativeInventoryStore. Local projection/capture templates move with implementation. NativeInventoryStore directly declares its account cache/identity dependencies; storage, identity admission, monotonic observation fences and all SQL unchanged. Header 489 → 113 lines. Qualification pending.
+
+## Checkpoint 31 — compiled character activity tracker (E5.1)
+
+- CharacterActivity.cpp owns existing nontrivial tracker transitions, binding fencing, freshness and ticket decisions, portable login codecs, synchronized wrapper operations and singleton state/mutex accessors. Small value operations and simple accessors remain inline. BackgroundWorkers dependency is implementation-only; cancellation destructor and existing singleton identity preserved. No activity, refresh, schema or timing changes. Header 532 → 158 lines. Runtime Data Core only. Qualification pending.
