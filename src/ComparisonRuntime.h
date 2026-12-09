@@ -1,5 +1,5 @@
 #pragma once
-#include "GW2API.h"
+#include "CharacterBuildTypes.h"
 #include "BuildCompareCore.h"
 #include "GearEditCore.h"
 

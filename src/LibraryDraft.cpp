@@ -1,5 +1,6 @@
 #include <windows.h>
 #include "LibraryDraft.h"
+#include "GW2API.h"
 #include "GearEditCore.h"
 namespace AlterEgo::LibraryRuntime {
 LoadoutDraft& Draft(){static LoadoutDraft draft;return draft;}

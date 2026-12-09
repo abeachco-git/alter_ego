@@ -327,3 +327,8 @@ Source self-review: remove a repeated default argument from the new ItemMenu def
 ## Checkpoint 45 — character refresh selection workflow (E1.1)
 
 - `CharacterRefreshPicker.cpp` owns the same render-thread popup request, anchor, verified-address snapshot and selection buffers. Move admission snapshot construction and popup presentation/dispatch together, retaining original popup scope/ID, exact address revalidation, selected-character priority, roster busy checks, request owner and detail invalidation. Borrow the current account filter, selected-index callback, current selection and existing detail flag synchronously; no new retrieval or scheduling state. Footer remains in its coordinator with the existing activity/coverage policy. Qualification pending.
+
+## Checkpoint 46 — character/build value interface and direct dependency cleanup (E5.2)
+
+- Extract the unchanged character/account/equipment/build value declarations to `CharacterBuildTypes.h`. The API facade still includes the same types and existing compatibility dependencies; new value consumers need not include the facade or Nexus integration. Migrate the type-only LibraryDraft, CharacterDetailView and ComparisonRuntime interfaces, with explicit API service includes in their implementations. No type layout, defaults, names, signatures, metadata or persistence changes.
+- Audit actual dllmain declarations/usages after the preceding recognition, roster, comparison and editor extractions. Remove thirteen obsolete direct implementation headers and replace the indirect NativeLibraryEditing dependency with the actual NativeLibraryStore owner. `dllmain.cpp` direct includes 142 → 129; no body changes. Full dependency profile pending. Exact-commit qualification required.

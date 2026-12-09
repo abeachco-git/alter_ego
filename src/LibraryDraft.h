@@ -1,5 +1,6 @@
 #pragma once
-#include "GW2API.h"
+#include "CharacterBuildTypes.h"
+#include <set>
 #include "SkillEditCore.h"
 #include "BuildSourcePage.h"
 #include "AddonShared.h"

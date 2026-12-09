@@ -9,6 +9,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "CharacterDetailView.h"
+#include "GW2API.h"
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "ItemPresentation.h"

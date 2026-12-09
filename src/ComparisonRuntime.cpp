@@ -1,6 +1,7 @@
 #include "SkillEditCore.h"
 #include <windows.h>
 #include "ComparisonRuntime.h"
+#include "GW2API.h"
 #include "ComposableSemantics.h"
 #include "InfusionMatchCore.h"
 #include "InfusionTotalsView.h"
