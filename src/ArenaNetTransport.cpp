@@ -1,5 +1,6 @@
 #include "ArenaNetTransport.h"
 #include "ArenaNetAdmission.h"
+#include "RuntimeLifetime.h"
 #include "ApiActivity.h"
 #include "AutoRefreshPolicy.h"
 #include "HttpSafety.h"
@@ -16,8 +17,8 @@ namespace AlterEgo::ArenaNet {
 using Clock=std::chrono::steady_clock;
 bool IsApiUrl(const std::string& url){return url.rfind(std::string(Origin)+"/v2/",0)==0;}
 namespace {
-Admission gate;
-struct GateLease {~GateLease(){gate.Release();}};
+Runtime::Slot<Admission> gate;
+struct GateLease {~GateLease(){gate.Get().Release();}};
 Clock::time_point next{}, rateLimit{};
 struct Handle {
     HINTERNET value=nullptr;
@@ -27,7 +28,8 @@ struct Handle {
     Handle& operator=(const Handle&)=delete;
 };
 }
-size_t Waiting(){return gate.Waiting();}
+size_t Waiting(){return gate.Get().Waiting();}
+void ReleaseRuntimeAdmission(){gate.Release();}
 Skinventory::HttpResponse Get(const std::string& path,const std::string& key,const std::string& extraHeaders,const Skinventory::HttpClient::Cancellation& cancelled){
     using D=Skinventory::HttpDisposition;
     const auto local=[](D outcome){return Skinventory::HttpResponse{0,{},false,outcome};};
@@ -40,7 +42,7 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
     if(stopped()||!allowed())return local(stopped()?D::Cancelled:D::Deferred);
     // Interactive/objective work overtakes background discovery before
     // admission; FIFO within priority and aging prevent starvation.
-    const auto admission=gate.AcquireDetailed([&]{return stopped()||!allowed();},std::chrono::seconds(120),
+    const auto admission=gate.Get().AcquireDetailed([&]{return stopped()||!allowed();},std::chrono::seconds(120),
         ApiActivity::Priority(ApiActivity::CurrentReason()));
     if(admission!=AdmissionResult::Acquired){
         auto r=local(stopped()?D::Cancelled:D::Deferred);r.timedOut=admission==AdmissionResult::Expired;return r;

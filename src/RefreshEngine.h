@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include "ApiActivity.h"
+#include "RuntimeLifetime.h"
 #include "RefreshPolicy.h"
 #include "ReferenceScope.h"
 #include <cstdint>
@@ -65,7 +66,7 @@ struct MetadataRegistry {
     std::map<RegistryKey,Entry> records;
     Clock::time_point pruneAt{};
 };
-inline MetadataRegistry& Metadata(){static MetadataRegistry r;return r;}
+inline MetadataRegistry& Metadata(){return Runtime::Get<&Metadata>();}
 // Called only after callback drain and worker join; no live claim owners.
 inline void ResetMetadata(){auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);r.records.clear();r.pruneAt={};r.changed.notify_all();}
 // Startup-only reconstruction; live admission remains steady-clock based.

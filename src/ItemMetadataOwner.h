@@ -4,6 +4,7 @@
 #include "PublicCatalogCache.h"
 #include "RefreshEngine.h"
 #include "BackgroundWorkers.h"
+#include "RuntimeLifetime.h"
 #include "UntrustedInput.h"
 #include "HttpClient.h"
 #include <condition_variable>
@@ -25,7 +26,7 @@ struct Exchange {
     std::condition_variable changed;
     std::map<uint32_t,std::shared_ptr<Observation>> active;
 };
-inline Exchange& State(){static Exchange s;return s;}
+inline Exchange& State(){return Runtime::Get<&State>();}
 inline void MergeDemand(Observation& slot,Demand demand){
     slot.persist|=demand!=Demand::InitialDiscovery;
     slot.aliases|=demand==Demand::Details;

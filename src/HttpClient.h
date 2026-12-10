@@ -47,6 +47,8 @@ namespace Skinventory {
     class HttpClient {
     public:
         static std::size_t WikiWaiting();
+        // Only after callback drainage and all transport workers have joined.
+        static void ReleaseRuntimeAdmission();
 
         // Simple GET returning body only (empty on failure)
         static std::string Get(const std::string& url);

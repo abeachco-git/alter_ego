@@ -137,6 +137,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "BuildInfo.h"
 #include "RuntimeLifetime.h"
 #include "LifecycleLog.h"
+#include "ItemMetadataOwner.h"
 
 // Version constants
 #define V_MAJOR 1
@@ -171,6 +172,7 @@ static AlterEgo::LibraryView::BrowseState g_StartupLibraryBrowse;
 static std::shared_ptr<const std::vector<AlterEgo::SavedBuild>> g_StartupLoadouts;
 static std::optional<AlterEgo::Startup::ShortcutPreferences> g_StartupOptionShortcuts;
 static bool g_StartupOptionEdits=false; // host owned until callback drain
+static bool g_StartupOptionsPersisted=false; // early override committed; still merge at core admission
 static std::shared_ptr<const AlterEgo::NativeAccounts::StartupPersonalSnapshot> g_StartupPersonal;
 static AlterEgo::AccountScope::Normalizer g_StartupAccountNormalizer;
 static std::string g_StartupSelectedAccount;
@@ -1292,6 +1294,17 @@ static void ActivateStartupShortcuts(){
     }
 }
 static void ApplyAccountScope(const std::string& account);
+// A qualified early edit is durable immediately, even if core preparation
+// never finishes. Retain the override until the old startup snapshot is merged.
+static void PersistStartupShortcuts() noexcept {
+    if(!g_StartupOptionEdits||!g_StartupOptionShortcuts||g_StartupOptionsPersisted)return;
+    try{
+        const auto preferences=*g_StartupOptionShortcuts;
+        g_StartupOptionsPersisted=AlterEgo::Settings::SaveShortcutPreferences(
+            AlterEgo::GW2API::GetDataDirectory(),preferences.main,preferences.inventory);
+    }catch(...){g_StartupOptionsPersisted=false;}
+    if(!g_StartupOptionsPersisted)AlterEgo::LifecycleLog::Mark("early shortcut preference save failed; prior preferences retained");
+}
 static bool StartupUiReady(){
     using namespace AlterEgo;
     if(g_Startup.Shortcuts()==Startup::ShortcutPhase::Activating||
@@ -1300,7 +1313,11 @@ static bool StartupUiReady(){
     ActivateStartupShortcuts();
     return g_Startup.AdmitHost(Background::Workers(),[]{
         // Only the host merges early navigation after core's release boundary.
-        if(g_StartupOptionEdits&&g_StartupOptionShortcuts)ApplyShortcutPreferences(*g_StartupOptionShortcuts);
+        if(g_StartupOptionEdits&&g_StartupOptionShortcuts){
+            ApplyShortcutPreferences(*g_StartupOptionShortcuts);
+            PersistStartupShortcuts();
+            if(g_StartupOptionsPersisted)g_StartupOptionEdits=false;
+        }
         if(g_StartupLibraryVisited){
             const bool selected=g_StartupLibraryBrowse.selectedId!=g_StartupInitialLibrarySelection;
             if(selected)Browse().selectedId=g_StartupLibraryBrowse.selectedId;
@@ -1348,6 +1365,7 @@ static bool StartupUiReady(){
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
         const auto message=std::string("Startup milestone: core UI available (")+std::to_string(elapsed)+" ms since addon load)";
         if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+        AlterEgo::LifecycleLog::Mark(message);
         // Release early projections only after all fallible host work. A
         // failed activation remains terminal and never replays side effects.
         g_StartupPersonal.reset();g_StartupCharacterIntent.reset();g_StartupInventoryBrowse={};
@@ -1370,6 +1388,7 @@ static bool StartupUiReady(){
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
         const auto message=std::string("Addon initialization complete (")+std::to_string(elapsed)+" ms since addon load)";
         APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+        AlterEgo::LifecycleLog::Mark(message);
     });
 }
 static void RenderStartupDomainStatus(AlterEgo::Startup::Domain domain,const char* label){
@@ -1411,7 +1430,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_StartupSavedPage=0;g_StartupPageIntent.reset();g_StartupShellPresented=false;
     g_StartupLibraryVisited=false;g_StartupInventoryFocus=false;g_StartupLibraryPreferencesQualified=false;
     g_StartupInitialLibrarySelection.clear();g_StartupLibraryBrowse={};g_StartupLoadouts.reset();
-    g_StartupOptionShortcuts.reset();g_StartupOptionEdits=false;
+    g_StartupOptionShortcuts.reset();g_StartupOptionEdits=false;g_StartupOptionsPersisted=false;
     g_StartupPersonal.reset();g_StartupAccountNormalizer={};g_StartupSelectedAccount.clear();
     g_StartupAccountTouched=false;g_StartupInventorySearchPresented=false;g_StartupShellLogged=false;
     g_StartupSavedCharacter={};g_StartupCharacterIntent.reset();g_StartupInventoryBrowse={};
@@ -1467,8 +1486,9 @@ void AddonLoad(AddonAPI_t* aApi) {
 
     g_Startup.Start(AlterEgo::Background::Workers(),[]{
         try{StartupTimed("Total background preparation",[]{PrepareStartup();});}
-        catch(const AlterEgo::Background::Cancelled&){throw;}
+        catch(const AlterEgo::Background::Cancelled&){AlterEgo::LifecycleLog::Mark("startup preparation cancelled");throw;}
         catch(...){
+            AlterEgo::LifecycleLog::Mark("startup preparation failed");
             DrainRepositoryTimings();
             if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Startup preparation failed; existing committed data retained.");
             throw;
@@ -1550,12 +1570,10 @@ void AddonUnload() {
     // If core has not yet admitted a render, only the early preference
     // override is qualified. Persist that exact patch after the worker joins.
     if(g_StartupOptionEdits&&g_StartupOptionShortcuts){
-        try{
-            const auto preferences=*g_StartupOptionShortcuts;
-            if(AlterEgo::Settings::SaveShortcutPreferences(AlterEgo::GW2API::GetDataDirectory(),preferences.main,preferences.inventory))
-                g_StartupOptionEdits=false;
-            if(startupReady)ApplyShortcutPreferences(preferences);
-        }catch(...){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Early shortcut preference save incomplete; prior preferences retained.");}
+        PersistStartupShortcuts();
+        if(startupReady)ApplyShortcutPreferences(*g_StartupOptionShortcuts);
+        if(g_StartupOptionsPersisted)g_StartupOptionEdits=false;
+        else if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Early shortcut preference save incomplete; prior preferences retained.");
     }
     AlterEgo::Acquisition::Reset();
     // Dedicated artwork workers also finish before shared cache/state reset.
@@ -1643,6 +1661,10 @@ void AddonUnload() {
     AlterEgo::Runtime::Release<&AlterEgo::Cache::WikiCacheOwner>();
     AlterEgo::Runtime::Release<&AlterEgo::Cache::AccountCacheOwner>();
     AlterEgo::Runtime::Release<&AlterEgo::NativeLibrary::RuntimeStore>();
+    AlterEgo::Runtime::Release<&AlterEgo::ItemMetadata::State>();
+    AlterEgo::Runtime::Release<&AlterEgo::RefreshEngine::Metadata>();
+    AlterEgo::ArenaNet::ReleaseRuntimeAdmission();
+    Skinventory::HttpClient::ReleaseRuntimeAdmission();
     AlterEgo::Runtime::Release<&AlterEgo::Background::Workers>();
     try{Mark(std::string("cooperative teardown duration ms=")+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-unloadBegan).count()));}catch(...){}
     AlterEgo::LifecycleLog::End();
@@ -3265,10 +3287,10 @@ void AddonOptions() {
                 ImGui::TextDisabled("Quick Access");
                 auto& prefs=*g_StartupOptionShortcuts;
                 AlterEgo::SettingsView::RenderShortcutControl("Alter Ego icon",prefs.main,"Toggle the main window.",
-                    [](bool visible){g_StartupOptionEdits=true;UpdateMainShortcut(visible,false);});
+                    [](bool visible){g_StartupOptionEdits=true;g_StartupOptionsPersisted=false;UpdateMainShortcut(visible,false);PersistStartupShortcuts();});
                 AlterEgo::SettingsView::RenderShortcutControl("Inventory icon",prefs.inventory,"Open Inventory and focus search.",
-                    [](bool visible){g_StartupOptionEdits=true;UpdateInventoryShortcut(visible);});
-                if(g_StartupOptionEdits)ImGui::TextDisabled("Changes applied; saved at normal shutdown or the next settings save.");
+                    [](bool visible){g_StartupOptionEdits=true;g_StartupOptionsPersisted=false;UpdateInventoryShortcut(visible);PersistStartupShortcuts();});
+                if(g_StartupOptionEdits)ImGui::TextDisabled(g_StartupOptionsPersisted?"Changes saved.":"Changes applied; save failed, will retry.");
                 ImGui::Separator();
             }
             RenderStartupStatus();
@@ -3285,8 +3307,8 @@ void AddonOptions() {
         g_ShowCraftingIcons, g_ShowAge, g_ShowPlaytime, g_ShowLastLogin,
         g_BirthdayMode, g_FontConfig,
         SaveSettings, []{AlterEgo::RuntimeFrame::TickAutomaticPublicCatalogs(g_Startup);}, CancelFastLoadUI,
-        [](bool visible){if(g_StartupOptionEdits&&g_StartupOptionShortcuts)g_StartupOptionShortcuts->main=visible;UpdateMainShortcut(visible,false);},
-        [](bool visible){if(g_StartupOptionEdits&&g_StartupOptionShortcuts)g_StartupOptionShortcuts->inventory=visible;UpdateInventoryShortcut(visible);},
+        [](bool visible){if(g_StartupOptionEdits&&g_StartupOptionShortcuts){g_StartupOptionShortcuts->main=visible;g_StartupOptionsPersisted=false;}UpdateMainShortcut(visible,false);},
+        [](bool visible){if(g_StartupOptionEdits&&g_StartupOptionShortcuts){g_StartupOptionShortcuts->inventory=visible;g_StartupOptionsPersisted=false;}UpdateInventoryShortcut(visible);},
         AlterEgo::ChatBridge::PublishDetection,
         AlterEgo::ChatBridge::ResetPosition,
         {g_StorageMaintenanceResult,g_StorageMaintenancePending,g_StorageMaintenanceMessage,

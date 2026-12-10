@@ -4,6 +4,7 @@
 #include "HttpClient.h"
 #include "ArenaNetTransport.h"
 #include "ArenaNetAdmission.h"
+#include "RuntimeLifetime.h"
 #include "ApiActivity.h"
 #include "AutoRefreshPolicy.h"
 #include <thread>
@@ -18,7 +19,7 @@
 namespace Skinventory {
     namespace {
     using Clock=std::chrono::steady_clock;
-    AlterEgo::ArenaNet::Admission wikiGate;
+    AlterEgo::Runtime::Slot<AlterEgo::ArenaNet::Admission> wikiGate;
     Clock::time_point wikiNext{};
     // One shared admission gate for all runtime Wiki GETs and artwork. Hold
     // until the response completes; do not hold a domain or UI mutex here.
@@ -36,14 +37,14 @@ namespace Skinventory {
         explicit WikiLease(const std::string& source,const HttpClient::Cancellation& stop={})
             :wiki(AlterEgo::ApiActivity::WikiUrl(source)),url(source),cancelled(stop){
             if(!wiki||Stopped())return;
-            admission=wikiGate.AcquireDetailed([&]{return Stopped();},std::chrono::seconds(120),
+            admission=wikiGate.Get().AcquireDetailed([&]{return Stopped();},std::chrono::seconds(120),
                 AlterEgo::ApiActivity::Priority(AlterEgo::ApiActivity::CurrentReason()));
             acquired=admission==AlterEgo::ArenaNet::AdmissionResult::Acquired;
             if(!acquired)return;
             paced=AlterEgo::HttpSafety::WaitForPacing(wikiNext,[]{return Clock::now();},
                 [&]{return Stopped();},[]{return AlterEgo::Background::Workers().WaitFor(std::chrono::milliseconds(25));});
         }
-        ~WikiLease(){if(acquired)wikiGate.Release();}
+        ~WikiLease(){if(acquired)wikiGate.Get().Release();}
         bool Ready()const{return !Stopped()&&(!wiki||(acquired&&paced&&Clock::now()>=wikiNext));}
         void Starting(){if(wiki)wikiNext=Clock::now()+std::chrono::seconds(1);}
         void Status(int status){if(wiki&&status==429)wikiNext=std::max(wikiNext,Clock::now()+std::chrono::seconds(60));}
@@ -95,7 +96,8 @@ namespace Skinventory {
         return nullptr;
     }
     }
-    std::size_t HttpClient::WikiWaiting(){return wikiGate.Waiting();}
+    std::size_t HttpClient::WikiWaiting(){return wikiGate.Get().Waiting();}
+    void HttpClient::ReleaseRuntimeAdmission(){wikiGate.Release();}
 
     namespace {
     // All unkeyed GET callers share admission, network entry, status and body
