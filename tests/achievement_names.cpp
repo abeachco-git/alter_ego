@@ -274,6 +274,42 @@ int case_achievement_names(int,char**) {
     assert(AP::ObjectiveState(false,false)==AP::BitState::Unknown);
     assert(AP::ObjectiveState(false,true)==AP::BitState::Incomplete);
     assert(AP::ObjectiveState(true,false)==AP::BitState::Complete);
+    // Shiverpeak Explorer: surplus blank text slots must not become
+    // synthetic remaining objectives. Keep the original account bit ordinals.
+    {
+        auto explorer=ordinary;
+        explorer.max_count=175;
+        explorer.bits.assign(177,Bit{"Text",0,"Named area"});
+        explorer.bits[80]=Bit{"Text",0,""};
+        explorer.bits[159]=Bit{"Text",0,""};
+        explorer.bits[160]=Bit{"Text",0,"De Molish Post"};
+        const auto visible=AP::VisibleObjectives(explorer);
+        assert(visible.count==175&&!visible.Includes(explorer.bits[80])&&!visible.Includes(explorer.bits[159]));
+        size_t complete=0,remaining=0;
+        for(size_t i=0;i<explorer.bits.size();++i){
+            if(!visible.Includes(explorer.bits[i]))continue;
+            const auto state=AP::ObjectiveState(i!=160,true);
+            complete+=state==AP::BitState::Complete;
+            remaining+=state==AP::BitState::Incomplete;
+        }
+        assert(complete==174&&remaining==1&&visible.Includes(explorer.bits[160]));
+        assert(explorer.bits.size()==177&&explorer.bits[160].text=="De Molish Post");
+        explorer.max_count=177;
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.max_count=176;
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.max_count=0;
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.max_count=175;
+        explorer.bits[80]=Bit{"Item",42,""};
+        explorer.bits[159]=Bit{};
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.bits[80]=Bit{"Text",42,""};
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.bits[80]=Bit{"Text",0,""};
+        assert(AP::VisibleObjectives(explorer).count==176);
+        assert(AP::VisibleObjectives(explorer).Includes(explorer.bits[159]));
+    }
     // Tropical Explorer: completed fixed-count achievement may have no bits.
     auto all=ordinary;all.max_count=4;all.bits.resize(4);
     assert(AP::ObjectiveState(all,true,false,false)==AP::BitState::Complete);

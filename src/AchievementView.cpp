@@ -412,40 +412,43 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
         if(!hasBits&&max>1)RenderAchievementCounter(def,evidence,max);
         if(hasBits){
             using namespace AchievementPresentation;
+            const auto visibility=VisibleObjectives(def);
             size_t completed=0,unknown=0;
             for(size_t i=0;i<def.bits.size();++i){
+                if(!visibility.Includes(def.bits[i]))continue;
                 const auto state=AchievementObjectiveState(frame,def,i);
                 completed+=state==BitState::Complete;
                 unknown+=state==BitState::Unknown;
             }
-            const size_t incomplete=def.bits.size()-completed-unknown;
+            const size_t incomplete=visibility.count-completed-unknown;
             // Finished or optional objectives are still inspectable; only
             // positively incomplete rows are described as remaining work.
             if(done){
-                const std::string label=completed==def.bits.size()?"Objectives (all completed)":
-                    "Objectives ("+std::to_string(completed)+"/"+std::to_string(def.bits.size())+" verified complete)";
+                const std::string label=completed==visibility.count?"Objectives (all completed)":
+                    "Objectives ("+std::to_string(completed)+"/"+std::to_string(visibility.count)+" verified complete)";
                 if(AchievementDetailDisclosure("##finished_objectives",label)){
                     ImGui::Indent(12.f);
-                    for(size_t i=0;i<def.bits.size();++i)RenderAchievementObjective(view,frame,def,i,false,itemDemand);
+                    for(size_t i=0;i<def.bits.size();++i)
+                        if(visibility.Includes(def.bits[i]))RenderAchievementObjective(view,frame,def,i,false,itemDemand);
                     ImGui::Unindent(12.f);
                 }
             }else{
                 if(incomplete){
                     ImGui::TextColored(UI::SectionGold,"Remaining objectives (%zu)",incomplete);
                     for(size_t i=0;i<def.bits.size();++i)
-                        if(AchievementObjectiveState(frame,def,i)==BitState::Incomplete)
+                        if(visibility.Includes(def.bits[i])&&AchievementObjectiveState(frame,def,i)==BitState::Incomplete)
                             RenderAchievementObjective(view,frame,def,i,false,itemDemand);
                 }
                 if(unknown){
                     ImGui::TextColored(UI::WarningText,"Unverified objectives (%zu)",unknown);
                     for(size_t i=0;i<def.bits.size();++i)
-                        if(AchievementObjectiveState(frame,def,i)==BitState::Unknown)
+                        if(visibility.Includes(def.bits[i])&&AchievementObjectiveState(frame,def,i)==BitState::Unknown)
                             RenderAchievementObjective(view,frame,def,i,false,itemDemand);
                 }
                 if(completed&&AchievementDetailDisclosure("##completed_objectives","Completed objectives ("+std::to_string(completed)+")")){
                     ImGui::Indent(12.f);
                     for(size_t i=0;i<def.bits.size();++i)
-                        if(AchievementObjectiveState(frame,def,i)==BitState::Complete)
+                        if(visibility.Includes(def.bits[i])&&AchievementObjectiveState(frame,def,i)==BitState::Complete)
                             RenderAchievementObjective(view,frame,def,i,false,itemDemand);
                     ImGui::Unindent(12.f);
                 }
@@ -1110,7 +1113,12 @@ void RenderPopout(const Context& view,const AchFrame& frame){
                     ImGui::Indent(12.f);
                     if(disp.definition->bits.empty())
                         RenderAchievementCounter(*disp.definition,ResolvedAchievementProgress(frame,disp.achId),disp.max);
-                    else for(size_t i=0;i<disp.definition->bits.size();++i)AlterEgo::AchievementView::RenderAchievementObjective(view,frame,*disp.definition,i,true,itemDemand);
+                    else {
+                        const auto visibility=AchievementPresentation::VisibleObjectives(*disp.definition);
+                        for(size_t i=0;i<disp.definition->bits.size();++i)
+                            if(visibility.Includes(disp.definition->bits[i]))
+                                AlterEgo::AchievementView::RenderAchievementObjective(view,frame,*disp.definition,i,true,itemDemand);
+                    }
                     ImGui::Unindent(12.f);
                 }
             } else {

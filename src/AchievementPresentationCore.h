@@ -160,6 +160,29 @@ inline Objective ResolveObjective(const AchievementDefinitions::Bit& bit,size_t 
     }else out.label=bit.text.empty()?"Step "+std::to_string(ordinal+1):bit.text;
     return out;
 }
+// ArenaNet retains unused text-bit slots for stable account bit indices.
+// Hide only a structurally surplus set of explicitly blank text objectives.
+// An empty/missing type (e.g. recipe unlocks), a real ID, or a required
+// anonymous objective is not evidence of an unused slot.
+struct ObjectiveVisibility {
+    size_t count=0;
+    bool hideBlankText=false;
+    static bool BlankText(const AchievementDefinitions::Bit& bit){
+        return bit.type=="Text"&&!bit.item_id&&bit.text.empty();
+    }
+    bool Includes(const AchievementDefinitions::Bit& bit) const{
+        return !hideBlankText||!BlankText(bit);
+    }
+};
+inline ObjectiveVisibility VisibleObjectives(const AchievementDefinitions::Definition& d){
+    ObjectiveVisibility out{d.bits.size(),false};
+    if(d.max_count<=0||static_cast<size_t>(d.max_count)>=d.bits.size())return out;
+    const auto blank=static_cast<size_t>(std::count_if(d.bits.begin(),d.bits.end(),ObjectiveVisibility::BlankText));
+    if(blank&&d.bits.size()-blank>=static_cast<size_t>(d.max_count)){
+        out.count-=blank;out.hideBlankText=true;
+    }
+    return out;
+}
 enum class BitState { Unknown,Incomplete,Complete };
 inline BitState ObjectiveState(bool reportedComplete,bool listKnown){
     return reportedComplete?BitState::Complete:listKnown?BitState::Incomplete:BitState::Unknown;
