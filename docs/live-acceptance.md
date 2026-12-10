@@ -4,6 +4,8 @@
 
 ## Outstanding owner checks
 
+- [ ] Inline Library editing — DLL #1582: Components, New/Edit Equipment Sets and saved Fashion. Verify narrow/wide layout and anchored actions, same-list selection and filter retention, clean/dirty navigation, Cancel/Escape and hide/reopen, stale/rejected Save, component private/shared and nested slot editing, linked-set replacement consent, Fashion metadata and associations with unchanged wardrobe payload, and retained secondary forms. See [UI regression scenarios](regression-ui-library.md).
+
 - [ ] Statistics collection counts and account attribution — owner explicitly confirms not yet tested (2026-12-10). In the expanded Collections card, verify automatic demand, manual Refresh, collapse and hide behavior, per-account scope, verified zero versus Unknown, and the Wardrobe and Dyes percentages. With Full catalogue data, verify an additional percentage and a count-only category. See [Statistics collections](statistics-collections.md).
 - [ ] Achievement right-click Search GuildJen.
 
