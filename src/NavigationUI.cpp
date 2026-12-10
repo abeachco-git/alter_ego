@@ -38,10 +38,10 @@ ImGuiTabItemFlags NavigationDetailFlags(const NavigationUIState& state,int sub){
 ImGuiTabItemFlags NavigationTabFlags(const NavigationUIState& state,int page){
     return (state.pageRequest==page||(state.restore&&state.restore->page==page))?ImGuiTabItemFlags_SetSelected:0;
 }
-UINT NavigationWndProc(HWND,UINT msg,WPARAM wParam,LPARAM){
+UINT NavigationWndProc(HWND window,UINT msg,WPARAM wParam,LPARAM){
     AlterEgo::Callbacks::Gate::Lease lease(AlterEgo::Callbacks::Runtime());
     if(!lease)return 1;
-    AlterEgo::ChatBridge::ObserveWhisperInput(msg);
+    AlterEgo::ChatBridge::ObserveWhisperInput(window,msg);
     unsigned bit=0;int direction=0;bool up=false;
     if(msg==WM_XBUTTONDOWN||msg==WM_XBUTTONUP||msg==WM_XBUTTONDBLCLK){
         const auto x=HIWORD(wParam);if(x!=XBUTTON1&&x!=XBUTTON2)return 1;

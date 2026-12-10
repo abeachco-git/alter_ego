@@ -17,7 +17,8 @@ void DiscardPending(); // after callback gate drain
 // Render-owned explicit request, using the live rather than selected character.
 const char* WhisperSelfUnavailable(const std::string& link);
 void QueueWhisperSelf(const std::string& link);
-void ObserveWhisperInput(unsigned message);
+// The host supplies its actual game WndProc window; no class-name lookup.
+void ObserveWhisperInput(void* window,unsigned message);
 bool ToastActive();
 void RenderToast();
 struct ToastPosition {float x,y;};

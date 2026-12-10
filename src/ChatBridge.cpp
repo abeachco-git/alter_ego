@@ -618,16 +618,18 @@ struct MumbleChatPrefix {
     uint32_t mapId,mapType,shardId,instanceId,buildId,uiState;
 };
 static_assert(offsetof(MumbleChatPrefix,uiState)==1156,"MumbleLink layout");
-constexpr uint32_t kTextboxFocused=1u<<5;
+constexpr uint32_t kGameFocused=1u<<3,kTextboxFocused=1u<<5;
+std::atomic<HWND> g_WhisperGameWindow{nullptr};
 struct WhisperContext {
     std::string character;
     HWND window=nullptr;
     uint32_t tick=0;
     bool textbox=false;
+    bool gameFocused=false;
 };
-// Use the OS foreground window as the authoritative focus evidence. The
-// Mumble focus flag may lag while an in-game overlay owns input, and a
-// hooked WndProc's ANSI/Unicode attribute is not a gameplay identity signal.
+// Nexus's WndProc callback identifies the swap-chain output window.
+// Do not infer its identity from a class name or ANSI/Unicode attribute.
+// Foreground ownership is checked separately immediately before execution.
 std::optional<WhisperContext> ReadWhisperContext(const char*& reason){
     if(!APIDefs||!APIDefs->DataLink_Get){reason="Nexus DataLink is unavailable.";return std::nullopt;}
     const auto* nexus=static_cast<const NexusLinkData_t*>(APIDefs->DataLink_Get(DL_NEXUS_LINK));
@@ -637,12 +639,10 @@ std::optional<WhisperContext> ReadWhisperContext(const char*& reason){
     if(!mumble){reason="GW2 MumbleLink text-box status is unavailable.";return std::nullopt;}
     const auto* identity=APIDefs->DataLink_Get(DL_MUMBLE_LINK_IDENTITY);
     if(!identity){reason="Nexus character identity is unavailable.";return std::nullopt;}
-    const HWND window=GetForegroundWindow();
+    const HWND window=g_WhisperGameWindow.load();
     DWORD pid=0;
-    wchar_t windowClass[128]{};
-    if(!window||!GetWindowThreadProcessId(window,&pid)||pid!=GetCurrentProcessId()||
-       !GetClassNameW(window,windowClass,128)||lstrcmpW(windowClass,L"ArenaNet_Dx_Window_Class")!=0){
-        reason="The GW2 game window is not in the foreground.";return std::nullopt;
+    if(!window||!IsWindow(window)||!GetWindowThreadProcessId(window,&pid)||pid!=GetCurrentProcessId()){
+        reason="Nexus has not supplied a valid game input window yet.";return std::nullopt;
     }
     MumbleChatPrefix data{};
     bool coherent=false;
@@ -664,7 +664,17 @@ std::optional<WhisperContext> ReadWhisperContext(const char*& reason){
     if(!end||end==name){reason="Nexus has no complete active character name.";return std::nullopt;}
     reason=nullptr;
     return WhisperContext{std::string(name,static_cast<size_t>(end-name)),window,data.tick,
-        (data.uiState&kTextboxFocused)!=0};
+        (data.uiState&kTextboxFocused)!=0,(data.uiState&kGameFocused)!=0};
+}
+bool WhisperForeground(const WhisperContext& context){
+    const HWND foreground=GetForegroundWindow();
+    if(foreground==context.window)return true;
+    // Accept an in-process overlay/owner window only with independent
+    // game-focus evidence. Never send when another process owns foreground.
+    if(!foreground)return context.gameFocused;
+    DWORD pid=0;
+    if(!GetWindowThreadProcessId(foreground,&pid)||pid!=GetCurrentProcessId())return false;
+    return GetAncestor(foreground,GA_ROOTOWNER)==GetAncestor(context.window,GA_ROOTOWNER)||context.gameFocused;
 }
 enum class WhisperPhase {Idle,Queued,Opening,Typed};
 struct WhisperRequest {
@@ -707,6 +717,9 @@ void TickWhisper(){
     const char* contextReason=nullptr;
     const auto context=ReadWhisperContext(contextReason);
     if(!context){AbortWhisper(contextReason);return;}
+    if(!WhisperForeground(*context)){
+        AbortWhisper("Whisper Self cancelled: GW2 lost foreground focus.");return;
+    }
     if(context->character!=g_Whisper.context.character||context->window!=g_Whisper.context.window||
        g_WhisperInputRevision.load()!=g_Whisper.inputRevision){
         AbortWhisper("Whisper Self cancelled: game focus, character or input changed.");return;
@@ -776,7 +789,15 @@ void QueueWhisperSelf(const std::string& link){
     g_Whisper.inputRevision=g_WhisperInputRevision.load();
     g_Whisper.deadline=Clock::now()+std::chrono::seconds(1);
 }
-void ObserveWhisperInput(unsigned message){
+void ObserveWhisperInput(void* window,unsigned message){
+    const auto hwnd=static_cast<HWND>(window);
+    if(message==WM_NCDESTROY){
+        auto expected=hwnd;
+        g_WhisperGameWindow.compare_exchange_strong(expected,nullptr);
+        g_WhisperInputRevision.fetch_add(1);
+        return;
+    }
+    if(hwnd&&g_WhisperGameWindow.load()!=hwnd)g_WhisperGameWindow.store(hwnd);
     switch(message){
         case WM_KEYDOWN:case WM_SYSKEYDOWN:case WM_CHAR:case WM_SYSCHAR:
         case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:case WM_MBUTTONDOWN:case WM_XBUTTONDOWN:
@@ -812,7 +833,7 @@ void Drain(const std::string& currentCharacter,bool enabled){
     g_ChatBuildInbox.Drain([&](const auto& input){HandleChatBuildInput(input,currentCharacter,enabled);});
     g_PieBuildInbox.Drain([](const auto& input){HandlePieBuildInput(input);});
 }
-void DiscardPending(){g_Whisper={};(void)g_ChatBuildInbox.Take();(void)g_PieBuildInbox.Take();}
+void DiscardPending(){g_Whisper={};g_WhisperGameWindow.store(nullptr);(void)g_ChatBuildInbox.Take();(void)g_PieBuildInbox.Take();}
 bool ToastActive(){return g_BuildToast.active;}
 void RenderToast(){RenderBuildToast();}
 ToastPosition Position(){return {g_ToastPosX,g_ToastPosY};}
