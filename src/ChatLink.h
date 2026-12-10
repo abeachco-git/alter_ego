@@ -452,8 +452,9 @@ namespace AlterEgo {
 
         // Detect link type from a chat link string
         static ChatLinkType DetectType(const std::string& link);
-        // A single native link and live character name only.
-        static std::string WhisperSelfCommand(const std::string& character,const std::string& link);
+        // Validate a single native link and live character name; return only the
+        // recipient command. Tab must precede insertion of the validated link.
+        static std::string WhisperSelfRecipientCommand(const std::string& character,const std::string& link);
 
         // Decode an item chat link
         static bool DecodeItem(const std::string& link, DecodedItemLink& out);

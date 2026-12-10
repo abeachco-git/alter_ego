@@ -92,7 +92,7 @@ ChatLinkType ChatLink::DetectType(const std::string& link) {
     return (ChatLinkType)bytes[0];
 }
 
-std::string ChatLink::WhisperSelfCommand(const std::string& character,const std::string& link) {
+std::string ChatLink::WhisperSelfRecipientCommand(const std::string& character,const std::string& link) {
     if(character.empty()||character.size()>76||character.front()==' '||character.back()==' '||
        link.size()<4||link.size()>200||link.compare(0,2,"[&")!=0||link.back()!=']')return {};
     bool hasLetter=false;
@@ -103,7 +103,7 @@ std::string ChatLink::WhisperSelfCommand(const std::string& character,const std:
     if(!hasLetter)return {};
     const auto bytes=Base64Decode(link.substr(2,link.size()-3));
     if(bytes.empty()||bytes.front()<LINK_COIN||bytes.front()>LINK_WARDROBE_TMPL)return {};
-    return "/tell "+character+" "+link;
+    return "/tell "+character;
 }
 
 // --- Item encoding ---

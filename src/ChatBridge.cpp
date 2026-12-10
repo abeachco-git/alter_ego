@@ -676,11 +676,11 @@ bool WhisperForeground(const WhisperContext& context){
     if(!GetWindowThreadProcessId(foreground,&pid)||pid!=GetCurrentProcessId())return false;
     return GetAncestor(foreground,GA_ROOTOWNER)==GetAncestor(context.window,GA_ROOTOWNER)||context.gameFocused;
 }
-enum class WhisperPhase {Idle,Queued,Opening,Typed};
+enum class WhisperPhase {Idle,Queued,Opening,RecipientTyped,RecipientTabbed,MessageTyped};
 struct WhisperRequest {
     WhisperPhase phase=WhisperPhase::Idle;
     WhisperContext context;
-    std::wstring command;
+    std::wstring recipientCommand,message;
     uint64_t inputRevision=0;
     Clock::time_point deadline{},readyAfter{};
 };
@@ -700,7 +700,7 @@ const char* WhisperReason(const std::optional<WhisperContext>& context,const cha
     if(!context)return contextReason?contextReason:"Active gameplay context is unavailable.";
     if(context->textbox)return "Finish or close the active game text box first.";
     if(!APIDefs->GameBinds_IsBound(GB_UiChatCommand))return "Bind Chat Command in GW2 controls first.";
-    if(ChatLink::WhisperSelfCommand(context->character,link).empty())return "A valid native chat link and character are required.";
+    if(ChatLink::WhisperSelfRecipientCommand(context->character,link).empty())return "A valid native chat link and character are required.";
     return nullptr;
 }
 void WhisperAlert(const char* reason){
@@ -738,33 +738,61 @@ void TickWhisper(){
         APIDefs->GameBinds_InvokeAsync(GB_UiChatCommand,60);
         return;
     }
-    if(g_Whisper.phase==WhisperPhase::Opening){
-        // Require a fresh positive focus observation. Never type on a blind delay.
-        if(!context->textbox||context->tick==g_Whisper.context.tick||now<g_Whisper.readyAfter)return;
-        if(InputHeld()){AbortWhisper("Whisper Self cancelled: input is held.");return;}
-        const auto send=APIDefs->WndProc_SendToGameOnly;
-        for(size_t i=1;i<g_Whisper.command.size();++i){
-            if(g_WhisperInputRevision.load()!=g_Whisper.inputRevision){
-                AbortWhisper("Whisper Self cancelled: input changed; message not submitted.");return;
-            }
-            send(context->window,WM_CHAR,static_cast<WPARAM>(g_Whisper.command[i]),1);
-        }
-        g_Whisper.phase=WhisperPhase::Typed;
-        g_Whisper.readyAfter=Clock::now()+std::chrono::milliseconds(30);
-        return;
+    // MumbleLink confirms a textbox and fresh game ticks, but does not
+    // identify the specific recipient/message field. The native Tab
+    // transition is explicitly confirmed by the owner in-game.
+    if(!context->textbox){
+        if(g_Whisper.phase==WhisperPhase::Opening)return;
+        AbortWhisper("Whisper Self cancelled: chat lost focus.");return;
     }
-    if(!context->textbox){AbortWhisper("Whisper Self cancelled: chat lost focus.");return;}
-    if(now<g_Whisper.readyAfter)return;
+    if(now<g_Whisper.readyAfter||context->tick==g_Whisper.context.tick)return;
     if(InputHeld()||g_WhisperInputRevision.load()!=g_Whisper.inputRevision){
         AbortWhisper("Whisper Self cancelled: input changed; message not submitted.");return;
     }
     const auto send=APIDefs->WndProc_SendToGameOnly;
-    const LPARAM down=static_cast<LPARAM>((MapVirtualKeyW(VK_RETURN,MAPVK_VK_TO_VSC)<<16)|1u);
-    // One explicit submission; no retries or claim of confirmed server delivery.
-    g_Whisper={};
-    send(context->window,WM_KEYDOWN,VK_RETURN,down);
-    send(context->window,WM_CHAR,static_cast<WPARAM>('\r'),down);
-    send(context->window,WM_KEYUP,VK_RETURN,down|static_cast<LPARAM>(0xC0000000u));
+    auto type=[&](const std::wstring& text,size_t first){
+        for(size_t i=first;i<text.size();++i){
+            if(g_WhisperInputRevision.load()!=g_Whisper.inputRevision)return false;
+            send(context->window,WM_CHAR,static_cast<WPARAM>(text[i]),1);
+        }
+        return true;
+    };
+    auto key=[&](WPARAM vk,wchar_t ch){
+        const LPARAM down=static_cast<LPARAM>((MapVirtualKeyW(static_cast<UINT>(vk),MAPVK_VK_TO_VSC)<<16)|1u);
+        send(context->window,WM_KEYDOWN,vk,down);
+        send(context->window,WM_CHAR,static_cast<WPARAM>(ch),down);
+        send(context->window,WM_KEYUP,vk,down|static_cast<LPARAM>(0xC0000000u));
+    };
+    auto advance=[&](WhisperPhase phase,int delay){
+        g_Whisper.phase=phase;
+        g_Whisper.context.tick=context->tick;
+        g_Whisper.readyAfter=Clock::now()+std::chrono::milliseconds(delay);
+    };
+    switch(g_Whisper.phase){
+        case WhisperPhase::Opening:
+            // Slash was supplied by the native chat-command binding.
+            if(!type(g_Whisper.recipientCommand,1)){
+                AbortWhisper("Whisper Self cancelled: input changed; message not submitted.");return;
+            }
+            advance(WhisperPhase::RecipientTyped,60);
+            return;
+        case WhisperPhase::RecipientTyped:
+            key(VK_TAB,L'\t');
+            advance(WhisperPhase::RecipientTabbed,100);
+            return;
+        case WhisperPhase::RecipientTabbed:
+            if(!type(g_Whisper.message,0)){
+                AbortWhisper("Whisper Self cancelled: input changed; message not submitted.");return;
+            }
+            advance(WhisperPhase::MessageTyped,30);
+            return;
+        case WhisperPhase::MessageTyped:
+            // One explicit submission; no retries or claim of server delivery.
+            g_Whisper={};
+            key(VK_RETURN,L'\r');
+            return;
+        default:return;
+    }
 }
 }
 const char* WhisperSelfUnavailable(const std::string& link){
@@ -776,7 +804,7 @@ void QueueWhisperSelf(const std::string& link){
     const char* contextReason=nullptr;
     const auto context=ReadWhisperContext(contextReason);
     if(const auto* reason=WhisperReason(context,contextReason,link)){WhisperAlert(reason);return;}
-    const auto command=ChatLink::WhisperSelfCommand(context->character,link);
+    const auto command=ChatLink::WhisperSelfRecipientCommand(context->character,link);
     const int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,command.data(),static_cast<int>(command.size()),nullptr,0);
     if(length<=0){WhisperAlert("Whisper Self unavailable: invalid character encoding.");return;}
     std::wstring wide(static_cast<size_t>(length),L'\0');
@@ -785,9 +813,11 @@ void QueueWhisperSelf(const std::string& link){
     }
     g_Whisper.phase=WhisperPhase::Queued;
     g_Whisper.context=*context;
-    g_Whisper.command=std::move(wide);
+    g_Whisper.recipientCommand=std::move(wide);
+    // Native link validation admits only ASCII base64 and its wrapper.
+    g_Whisper.message.assign(link.begin(),link.end());
     g_Whisper.inputRevision=g_WhisperInputRevision.load();
-    g_Whisper.deadline=Clock::now()+std::chrono::seconds(1);
+    g_Whisper.deadline=Clock::now()+std::chrono::seconds(2);
 }
 void ObserveWhisperInput(void* window,unsigned message){
     const auto hwnd=static_cast<HWND>(window);
