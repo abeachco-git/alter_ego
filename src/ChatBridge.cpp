@@ -4,6 +4,7 @@
 #include "BuildInterchange.h"
 #include "CallbackLifetime.h"
 #include "ChatLink.h"
+#include "WhisperSelfValidation.h"
 #include "GW2API.h"
 #include "LibraryView.h"
 #include "StartupCoordinator.h"
@@ -700,7 +701,7 @@ const char* WhisperReason(const std::optional<WhisperContext>& context,const cha
     if(!context)return contextReason?contextReason:"Active gameplay context is unavailable.";
     if(context->textbox)return "Finish or close the active game text box first.";
     if(!APIDefs->GameBinds_IsBound(GB_UiChatCommand))return "Bind Chat Command in GW2 controls first.";
-    if(ChatLink::WhisperSelfRecipientCommand(context->character,link).empty())return "A valid native chat link and character are required.";
+    if(WhisperSelfRecipientCommand(context->character,link).empty())return "A valid native chat link and character are required.";
     return nullptr;
 }
 void WhisperAlert(const char* reason){
@@ -828,7 +829,7 @@ void QueueWhisperSelf(const std::string& link){
     const char* contextReason=nullptr;
     const auto context=ReadWhisperContext(contextReason);
     if(const auto* reason=WhisperReason(context,contextReason,link)){WhisperAlert(reason);return;}
-    const auto command=ChatLink::WhisperSelfRecipientCommand(context->character,link);
+    const auto command=WhisperSelfRecipientCommand(context->character,link);
     const int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,command.data(),static_cast<int>(command.size()),nullptr,0);
     if(length<=0){WhisperAlert("Whisper Self unavailable: invalid character encoding.");return;}
     std::wstring wide(static_cast<size_t>(length),L'\0');

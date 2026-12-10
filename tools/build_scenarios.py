@@ -19,6 +19,9 @@ ROOT = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
 SCENARIOS = {
     "runtime-ui-source": "src/SettingsView.cpp",
     "runtime-header": "src/UIControls.h",
+    "chat-transport-source": "src/ChatBridge.cpp",
+    "chat-link-shared-header": "src/ChatLink.h",
+    "whisper-validation-header": "src/WhisperSelfValidation.h",
     "private-repository": "src/NativeLibraryStore.cpp",
     "shared-core": "src/Geography.cpp",
     "seed-only": "tools/public_seed_items.cpp",
@@ -79,9 +82,75 @@ def compile_one(unit, env):
     if not output.is_file():
         raise ValueError("compiler produced no expected object")
     return {"source": unit["source"], "object": unit["object"],
-            "seconds": seconds, "direct_hits": counters.get("direct_cache_hit", 0),
+            "seconds": seconds, "object_bytes": output.stat().st_size,
+            "direct_hits": counters.get("direct_cache_hit", 0),
             "preprocessed_hits": counters.get("preprocessed_cache_hit", 0),
             "misses": counters.get("cache_miss", 0)}
+
+
+def native_debug_info_probe(units, env, scratch):
+    """Compare actual native Debug compiler commands in private caches.
+
+    -g1 retains minimal debug/line information; it is a diagnostic candidate,
+    not a change to the production native flags or sanitizer configuration.
+    """
+    selected = []
+    for source in ("tests/native_editing.cpp", "src/ChatLink.cpp", "lib/sqlite/sqlite3.c"):
+        unit = next((u for u in units if u["source"] == source), None)
+        if unit is not None and any(flag in ("-g", "-g2", "-ggdb", "-ggdb2")
+                                    for flag in unit["args"]):
+            selected.append(unit)
+    rows = {}
+    for label, extra in (("current", []), ("minimal_debug", ["-g1"])):
+        isolated = dict(env, CCACHE_DIR=str(scratch / ("native-debug-" + label)),
+                        CCACHE_MAXSIZE="512M")
+        commands = [dict(unit, args=unit["args"] + extra) for unit in selected]
+        cold = [compile_one(unit, isolated) for unit in commands]
+        warm = [compile_one(unit, isolated) for unit in commands]
+        rows[label] = {"cold": cold, "warm": warm,
+                       "cache_size_kibibyte": counter_snapshot(isolated).get("cache_size_kibibyte")}
+    return rows
+
+
+def metadata_probe(root, build, directory, options, commit, env):
+    """Measure actual generated identity changes with source bytes unchanged."""
+    commands_path = build / "compile_commands.json"
+    before_commands = json.loads(commands_path.read_text())
+    generated = [build / "BuildInfo.cpp", build / "BuildVersion.rc"]
+    before = {p.name: p.read_bytes() for p in generated}
+
+    def build_info_record(entries):
+        for entry in entries:
+            cwd = Path(entry["directory"]).resolve()
+            source = (cwd / entry["file"]).resolve()
+            if source != generated[0]:
+                continue
+            args = entry.get("arguments") or shlex.split(entry["command"])
+            output = (cwd / args[args.index("-o") + 1]).resolve()
+            if not output.is_relative_to(build) or not cwd.is_relative_to(build):
+                raise ValueError("metadata compiler output outside disposable build")
+            return {"source": "generated/BuildInfo.cpp", "object": output.relative_to(build).as_posix(),
+                    "output": output, "cwd": cwd, "args": args}
+        raise ValueError("missing BuildInfo compiler command")
+
+    isolated = dict(env, CCACHE_DIR=str(build.parent / "metadata-ccache"),
+                    CCACHE_MAXSIZE="64M")
+    original = build_info_record(before_commands)
+    cold = compile_one(original, isolated)
+    warm = compile_one(original, isolated)
+    # Change only the disposable build identity; never publish its objects.
+    metadata_env = dict(os.environ, GITHUB_ACTIONS="true", GITHUB_SHA=commit,
+                        GITHUB_RUN_NUMBER="2" if os.environ.get("GITHUB_RUN_NUMBER") == "1" else "1",
+                        GITHUB_RUN_ID="2" if os.environ.get("GITHUB_RUN_ID") == "1" else "1",
+                        GITHUB_RUN_ATTEMPT="1")
+    subprocess.run(["cmake", "-S", str(root / directory), "-B", str(build),
+                    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", *options],
+                   cwd=root, env=metadata_env, check=True)
+    after_commands = json.loads(commands_path.read_text())
+    changed = compile_one(build_info_record(after_commands), isolated)
+    return {"generated_changed": {p.name: p.read_bytes() != before[p.name] for p in generated},
+            "compiler_commands_unchanged": before_commands == after_commands,
+            "original_cold": cold, "original_warm": warm, "metadata_changed": changed}
 
 
 def run(workload):
@@ -137,12 +206,16 @@ def run(workload):
                     "name": name, "changed": path,
                     "affected_objects": sorted(expected),
                     "measured": actual, "restored": restored})
+            if workload == "native":
+                results["native_debug_info"] = native_debug_info_probe(units, env, tmp)
+            elif workload == "ucrt":
+                results["build_metadata"] = metadata_probe(root, build, directory, options, commit, env)
             out = ROOT / "build-metrics"
             out.mkdir(parents=True, exist_ok=True)
             (out / (workload + "-scenarios.json")).write_text(
                 json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print(f"{workload}: {len(samples)} representative objects, "
-                  f"{len(units)} compiler dependency records, five disposable scenarios")
+                  f"{len(units)} compiler dependency records, {len(SCENARIOS)} disposable scenarios")
         finally:
             git("worktree", "remove", "--force", str(root))
 
