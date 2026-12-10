@@ -20,6 +20,7 @@
 #include "CharacterActivity.h"
 #include "RefreshUI.h"
 #include "AcquisitionRuntime.h"
+#include "AcquisitionView.h"
 #include "Commerce.h"
 #include "CommercePriceCore.h"
 #include "ChatLink.h"
@@ -813,10 +814,32 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     if(groupQuantity!=groupCounts.end()&&groupQuantity->second!=total&&groupQuantity->second!=group.count)
         ImGui::TextDisabled("Selected group: %lld",static_cast<long long>(groupQuantity->second));
     InventoryLocations::Render(*v,detail,group.id,name,representative.chat,multi,guildEligible,professionForKey);
+    auto flags=v->inventory.flags.find(group.id);
+    constexpr unsigned detailParts=TooltipCore::ItemAll&~TooltipCore::ItemType;
+    const bool bound=flags!=v->inventory.flags.end()&&(flags->second.accountBound||flags->second.soulbound||flags->second.bindOnUse);
+    ItemInfo prior;
+    const bool fallback=!definition&&meta&&meta->complete;
+    if(fallback){prior.type=itemType;prior.rarity=itemRarity;prior.description=meta->description;prior.details=meta->details;}
+    const bool info=definition?HasItemDefinitionDetails(*definition,detailParts,true)||TooltipCore::VendorValue(definition->optional_metadata).has_value():
+        fallback?HasItemDefinitionDetails(prior,detailParts,true):true;
+    if(bound||info)RenderSectionHeader("Item Information",UI::SectionGold);
+    if(flags!=v->inventory.flags.end()){
+        if(flags->second.accountBound)ImGui::TextUnformatted("Account bound on acquire");
+        if(flags->second.soulbound)ImGui::TextUnformatted("Character bound on acquire");
+        if(flags->second.bindOnUse)ImGui::TextUnformatted("Binds on use");
+    }
+    if(definition){
+        RenderItemDefinitionDetails(*definition,detailParts,false,true);
+        RenderItemVendorValue(*definition);
+    }
+    else if(fallback){
+        // Retain a verified snapshot fallback without making it a competing owner.
+        RenderItemDefinitionDetails(prior,detailParts,false,true);
+    }else ImGui::TextDisabled("Detailed metadata not retrieved.");
     {
         using Skinventory::Commerce;
         const auto status=Commerce::GetItemPriceStatus(group.id);
-        RenderSectionHeaderAction("Trading Post",UI::SectionGold,[&]{
+        RenderSectionHeaderAction("Acquisition",UI::SectionGold,[&]{
             if(UI::IconButton("##refresh_item_price",UI::MenuIcon::Regenerate,"Refresh price",!status.pending,"Price request queued or refreshing."))
                 Commerce::RequestItemPrices({group.id},true);
         });
@@ -841,7 +864,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         }
         const auto quote=status.price?Skinventory::ProjectItemMarketQuote(*status.price,group.id,now,Commerce::PriceTTL):std::nullopt;
         if(quote){
-            RenderItemMarketQuote(*quote,false,true);
+            const auto balance=quote->buyFromTP?Acquisition::InspectCoinBalance(quote->buyFromTP,selectedAccount,*v):Acquisition::StockProgress{};
+            Acquisition::View::DrawInventoryMarketQuote(*quote,balance);
             SellableQuantity all,matching;
             const auto f=v->inventory.flags.find(group.id);
             if(f!=v->inventory.flags.end()){
@@ -855,7 +879,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 // unqualified total (which can include unsellable stock).
                 for(const auto* row:group.locations)add(matching,*row);
             }
-            ImGui::TextColored(UI::SectionGold,"Estimated instant sale after fees");
             const auto renderEstimate=[&](const char* label,const SellableQuantity& quantity){
                 ImGui::BeginGroup();
                 if(quantity.count){
@@ -871,8 +894,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 ImGui::EndGroup();
                 if(ImGui::IsItemHovered())UI::Hint("Potentially sellable items in fresh storage at the best cached buy price. Bound and unverified stock excluded. Order depth and actual fees may differ.");
             };
-            renderEstimate("All locations",all);
-            if(all.count!=matching.count)renderEstimate("Matching filters",matching);
+            renderEstimate("Net sale - all locations",all);
+            if(all.count!=matching.count)renderEstimate("Net sale - matching filters",matching);
+            ImGui::TextDisabled("%s",quote->age.c_str());
         }else if(status.price&&Skinventory::HasExactPriceObservation(*status.price,group.id)&&!status.price->tradeable)ImGui::TextDisabled("Not tradeable");
         else ImGui::TextDisabled("Price not retrieved");
         if(status.pending||status.retry_at>now||(status.price&&(now<status.price->fetched_at_unix||now-status.price->fetched_at_unix>=Commerce::PriceTTL)))
@@ -880,31 +904,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(!quote&&status.price)
             RefreshUI::Timestamp(static_cast<std::time_t>(status.price->fetched_at_unix),"Trading Post price");
     }
-    auto flags=v->inventory.flags.find(group.id);
-    constexpr unsigned detailParts=TooltipCore::ItemAll&~TooltipCore::ItemType;
-    const bool bound=flags!=v->inventory.flags.end()&&(flags->second.accountBound||flags->second.soulbound||flags->second.bindOnUse);
-    ItemInfo prior;
-    const bool fallback=!definition&&meta&&meta->complete;
-    if(fallback){prior.type=itemType;prior.rarity=itemRarity;prior.description=meta->description;prior.details=meta->details;}
-    const bool info=definition?HasItemDefinitionDetails(*definition,detailParts,true)||TooltipCore::VendorValue(definition->optional_metadata).has_value():
-        fallback?HasItemDefinitionDetails(prior,detailParts,true):true;
-    if(bound||info)RenderSectionHeader("Item Information",UI::SectionGold);
-    if(flags!=v->inventory.flags.end()){
-        if(flags->second.accountBound)ImGui::TextUnformatted("Account bound on acquire");
-        if(flags->second.soulbound)ImGui::TextUnformatted("Character bound on acquire");
-        if(flags->second.bindOnUse)ImGui::TextUnformatted("Binds on use");
-    }
-    if(definition){
-        RenderItemDefinitionDetails(*definition,detailParts,false,true);
-        RenderItemVendorValue(*definition);
-    }
-    else if(fallback){
-        // Retain a verified snapshot fallback without making it a competing owner.
-        RenderItemDefinitionDetails(prior,detailParts,false,true);
-    }else ImGui::TextDisabled("Detailed metadata not retrieved.");
     Acquisition::Panel(Acquisition::Surface::Inventory,
         {Acquisition::ScopeIdentity::Numeric(Acquisition::EntityType::Item,group.id),
-            Acquisition::EntityType::Item,name},selectedAccount);
+            Acquisition::EntityType::Item,name},selectedAccount,false);
     ImGui::EndChild();
 }
 void RenderInventoryStatusRow(const std::string& selectedAccount){

@@ -68,35 +68,35 @@ static void DrawCoinIcon(ImVec4 color, float radius) {
 }
 
 // Match the native coin renderer's text, icon and spacing widths.
-float CoinAmountWidth(int64_t copper) {
-    if(copper<=0)return ImGui::CalcTextSize("0").x+13.f;
-    const auto gold=copper/10000,silver=(copper%10000)/100,cop=copper%100;
+float CoinAmountWidth(int64_t copper,bool omitCopper) {
+    if(copper<=0&&!omitCopper)return ImGui::CalcTextSize("0").x+13.f;
+    const auto parts=AlterEgo::TooltipCore::CoinDisplay(copper,omitCopper);
     float width=0.f;
     const auto add=[&](int64_t value){
         if(width>0.f)width+=2.f;
         width+=ImGui::CalcTextSize(AlterEgo::UI::GroupDigits(std::to_string(value)).c_str()).x+12.f;
     };
-    if(gold>0)add(gold);
-    if(silver>0||gold>0)add(silver);
-    add(cop);
+    if(parts.gold>0)add(parts.gold);
+    if(parts.showSilver)add(parts.silver);
+    if(parts.showCopper)add(parts.copper);
     return width;
 }
-void RenderCoins(int64_t copper, bool muted, float wrapRight,const ImVec4* numberColor) {
+void RenderCoins(int64_t copper, bool muted, float wrapRight,const ImVec4* numberColor,bool omitCopper) {
     if(muted)ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.6f);
     const auto nextDenomination=[&](int64_t amount){
         const float width=ImGui::CalcTextSize(std::to_string(amount).c_str()).x+12.f;
         if(wrapRight<=0.f||ImGui::GetItemRectMax().x+2.f+width<=wrapRight)ImGui::SameLine(0,2);
     };
-    if (copper <= 0) {
+    if (copper <= 0&&!omitCopper) {
         ImGui::TextColored(numberColor?*numberColor:COIN_COPPER, "0");
         ImGui::SameLine(0, 2);
         DrawCoinIcon(COIN_COPPER, 5.0f);
         if(muted)ImGui::PopStyleVar();
         return;
     }
-    const auto gold = copper / 10000;
-    const int silver = static_cast<int>((copper % 10000) / 100);
-    const int cop = static_cast<int>(copper % 100);
+    const auto parts=AlterEgo::TooltipCore::CoinDisplay(copper,omitCopper);
+    const auto gold=parts.gold;
+    const int silver=static_cast<int>(parts.silver),cop=static_cast<int>(parts.copper);
 
     bool needSame = false;
     if (gold > 0) {
@@ -105,17 +105,19 @@ void RenderCoins(int64_t copper, bool muted, float wrapRight,const ImVec4* numbe
         DrawCoinIcon(COIN_GOLD, 5.0f);
         needSame = true;
     }
-    if (silver > 0 || gold > 0) {
+    if (parts.showSilver) {
         if (needSame) nextDenomination(silver);
         ImGui::TextColored(numberColor?*numberColor:COIN_SILVER, "%d", silver);
         ImGui::SameLine(0, 1);
         DrawCoinIcon(COIN_SILVER, 5.0f);
         needSame = true;
     }
-    if (needSame) nextDenomination(cop);
-    ImGui::TextColored(numberColor?*numberColor:COIN_COPPER, "%d", cop);
-    ImGui::SameLine(0, 1);
-    DrawCoinIcon(COIN_COPPER, 5.0f);
+    if(parts.showCopper){
+        if (needSame) nextDenomination(cop);
+        ImGui::TextColored(numberColor?*numberColor:COIN_COPPER, "%d", cop);
+        ImGui::SameLine(0, 1);
+        DrawCoinIcon(COIN_COPPER, 5.0f);
+    }
     if(muted)ImGui::PopStyleVar();
 }
 

@@ -14,6 +14,7 @@
 #include "../src/AcquisitionSources.h"
 #include "../src/ShoppingAcquisitionCore.h"
 #include "../src/MarketAcquisitionCore.h"
+#include "../src/TooltipCore.h"
 #include "../src/WikiReferenceQuery.h"
 #include "../src/UntrustedInput.h"
 #include "../src/PublicDatabaseIdentity.h"
@@ -821,6 +822,23 @@ void AcquisitionGraphFixtures(){
         const auto one=A::GroupPresentationSources(std::vector<Method>(4,Method::Vendor));
         assert(one.size()==1&&one[0].indices.size()==4);
         assert(A::GroupPresentationSources(std::vector<Method>{}).empty());
+        A::Node node;
+        for(auto method:{Method::Market,Method::Vendor,Method::Container,Method::Vendor,Method::Container}){
+            A::RouteNode entry;entry.evidence.method=method;node.alternatives.push_back(std::move(entry));
+        }
+        const auto separated=A::GroupNodeSources(node,true);
+        assert(separated.size()==2&&separated[0].indices==std::vector<size_t>({1,3})&&separated[1].indices==std::vector<size_t>({2,4}));
+        const auto ordinary=A::GroupNodeSources(node);
+        assert(ordinary.size()==3&&ordinary[0].key==Method::Market&&ordinary[0].indices==std::vector<size_t>{0});
+        node.alternatives.resize(1);assert(A::GroupNodeSources(node,true).empty()&&A::GroupNodeSources(node).size()==1);
+        const auto exact=AlterEgo::TooltipCore::CoinDisplay(9785467);
+        const auto compact=AlterEgo::TooltipCore::CoinDisplay(9785467,true);
+        assert(exact.gold==978&&exact.silver==54&&exact.copper==67&&exact.showCopper);
+        assert(compact.gold==978&&compact.silver==54&&compact.showSilver&&!compact.showCopper);
+        const auto smallWallet=AlterEgo::TooltipCore::CoinDisplay(99,true);
+        assert(smallWallet.gold==0&&smallWallet.silver==0&&smallWallet.showSilver&&!smallWallet.showCopper);
+        assert(A::ClassifyResourceAvailability(A::CompareStock(99,98,true),98)==Balance::Sufficient);
+        assert(A::ClassifyResourceAvailability(A::CompareStock(99,100,true),100)==Balance::Shortage);
         using Group=A::RequiredStockGroup;
         assert(A::ClassifyRequiredStock(A::CompareStock(5,5,false),5)==Group::Available);
         assert(A::ClassifyRequiredStock(A::CompareStock(2,5,true),5)==Group::Partial);

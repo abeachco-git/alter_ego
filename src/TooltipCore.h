@@ -13,6 +13,11 @@
 #include <map>
 namespace AlterEgo::TooltipCore {
 // Pure, display-only helpers. Never infer exact identities or empty slots.
+struct CoinDisplayParts {int64_t gold=0,silver=0,copper=0;bool showSilver=false,showCopper=true;};
+inline CoinDisplayParts CoinDisplay(int64_t amount,bool omitCopper=false){
+    const auto value=std::max<int64_t>(0,amount);
+    return {value/10000,(value%10000)/100,value%100,omitCopper||value>=100,!omitCopper};
+}
 std::string EntityName(const std::string& known,const std::string& stored={});
 enum class ItemContext { Standalone, InstalledUpgrade, ConfiguredEquipment };
 std::string StripGW2Markup(const std::string& text);

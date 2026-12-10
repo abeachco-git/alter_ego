@@ -56,14 +56,14 @@ void CostText(const std::string& text,bool muted,float right,bool inlineText=fal
     ImGui::PopTextWrapPos();
     if(muted)ImGui::PopStyleColor();
 }
-void CostCoins(int64_t amount,float right,float spacing=0.f){
-    CostSameLine(CoinAmountWidth(amount),spacing,right);
+void CostCoins(int64_t amount,float right,float spacing=0.f,bool omitCopper=false){
+    CostSameLine(CoinAmountWidth(amount,omitCopper),spacing,right);
     // Cost numerals use normal text or the scoped availability suffix
     // color. The denomination icons themselves remain unchanged.
     const auto numberColor=ImGui::GetStyleColorVec4(ImGuiCol_Text);
-    RenderCoins(amount,false,right,&numberColor);
+    RenderCoins(amount,false,right,&numberColor,omitCopper);
 }
-void DrawResourceBalance(bool coin,std::optional<int64_t> required,const StockProgress& progress,float right){
+void DrawResourceBalance(bool coin,std::optional<int64_t> required,const StockProgress& progress,float right,bool omitCopper=false){
     const auto state=ClassifyResourceAvailability(progress,required);
     if(state==ResourceAvailability::Hidden)return;
     const auto color=state==ResourceAvailability::Sufficient?UI::SuccessText:
@@ -77,7 +77,7 @@ void DrawResourceBalance(bool coin,std::optional<int64_t> required,const StockPr
         CostText(ResourceBalanceText(progress,required),false,right,true,gap);
     }else{
         CostText(progress.coverageComplete?"(Have":"(Have at least",false,right,true,gap);
-        CostCoins(*progress.available,right,gap);
+        CostCoins(*progress.available,right,gap,omitCopper);
         if(state==ResourceAvailability::Shortage){
             CostText(";",false,right,true);
             CostCoins(*progress.shortage,right,gap);
@@ -103,11 +103,34 @@ void DrawResourceCost(const std::string& name,bool coin,std::optional<int64_t> q
     ImGui::EndGroup();
 }
 
+void DrawInventoryMarketQuote(const Skinventory::ItemMarketQuote& quote,const StockProgress& balance){
+    const float right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
+    const float gap=ImGui::GetStyle().ItemInnerSpacing.x;
+    ImGui::BeginGroup();
+    CostText("TP Buy:",false,right);
+    if(quote.buyFromTP){
+        CostCoins(*quote.buyFromTP,right,gap);
+        DrawResourceBalance(true,quote.buyFromTP,balance,right,true);
+    }else CostText("No sell listings",true,right,true,gap);
+    ImGui::EndGroup();
+    if(ImGui::IsItemHovered())UI::Hint("Instant purchase price per item. Wallet display rounds down to silver; affordability uses the exact balance.");
+    const auto sellWidth=ImGui::CalcTextSize("Sell:").x+gap+
+        (quote.sellToTP?CoinAmountWidth(*quote.sellToTP):ImGui::CalcTextSize("No buy orders").x);
+    CostSameLine(sellWidth,ImGui::GetStyle().ItemSpacing.x*2.f,right);
+    ImGui::BeginGroup();
+    CostText("Sell:",false,right);
+    if(quote.sellToTP)CostCoins(*quote.sellToTP,right,gap);
+    else CostText("No buy orders",true,right,true,gap);
+    ImGui::EndGroup();
+    if(ImGui::IsItemHovered())UI::Hint("Instant sale price per item, before Trading Post fees.");
+}
+
 void DrawNode(const Node& node,Expansion& expansion,Startup::Readiness wiki,
               const ResourceInspector& resourceProgress,const AchievementInspector& achievementProgress,
-              std::optional<int64_t> needed,bool& changed,bool& opening){
+              std::optional<int64_t> needed,bool& changed,bool& opening,bool separateMarket){
     if(node.alternatives.empty()){
-        ImGui::TextDisabled(Startup::Usable(wiki)?"No qualified methods available":"No qualified local methods available");
+        ImGui::TextDisabled(separateMarket?"No other qualified methods available":
+            Startup::Usable(wiki)?"No qualified methods available":"No qualified local methods available");
         if(node.truncated)ImGui::TextDisabled("Exploration limit reached");
         return;
     }
@@ -214,10 +237,7 @@ void DrawNode(const Node& node,Expansion& expansion,Startup::Readiness wiki,
         ImGui::PopID();
     }
     ;
-    std::vector<Method> keys;
-    keys.reserve(node.alternatives.size());
-    for(const auto& route:node.alternatives)keys.push_back(route.evidence.method);
-    const auto groups=GroupPresentationSources(keys);
+    const auto groups=GroupNodeSources(node,separateMarket);
     const auto nodeId=PathId(node.path);
     ImGui::PushID(nodeId.c_str());
     for(const auto& group:groups){

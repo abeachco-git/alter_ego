@@ -50,6 +50,7 @@
 - [x] Wallet and currency reverse acquisition paths
 - [x] Vendor acquisition information and Have/shortage indicators
 - [x] Trading Post pricing and Shopping ranking
+- [ ] Consolidated Inventory item Acquisition: one market summary with exact Buy/Sell, rounded Have and exact affordability, narrow wrapping, missing/stale quotes, account changes, refresh, net sale/filter parity and unchanged alternative disclosures.
 - [x] Skins Browser grouping, filtering and ownership
 - [x] Shopping and Inventory context menus
 

@@ -686,6 +686,10 @@ StockProgress InspectRequiredItemStock(uint32_t id,int64_t required,const std::s
     const std::string& character,const I::ReadModel& view){
     return ResourceProgress({ScopeIdentity::Numeric(EntityType::Item,id),EntityType::Item,{}},required,account,view,character);
 }
+StockProgress InspectCoinBalance(std::optional<int64_t> required,const std::string& account,const I::ReadModel& view){
+    return ResourceProgress({ScopeIdentity::Numeric(EntityType::Currency,1),EntityType::Currency,"Coin"},
+        required,NativeAccounts::EffectiveBrowsingAccount(account),view);
+}
 void BeginFrame(Startup::Readiness wiki){State().wiki=wiki;State().BeginFrame();Shop().seen=false;}
 void EndFrame(){
     auto& s=State();
@@ -746,7 +750,7 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
     View::DrawNode(*snapshot->tree,s.expansion,snapshot->wiki,
         [&](const Target& t,std::optional<int64_t> needed){return ResourceProgress(t,needed,s.account,*view);},
         [&](const Target& t){return AchievementProgress(t,*snapshot,s.account,*view);},
-        1,changed,opening);
+        1,changed,opening,surface==Surface::Inventory&&target.identity.type==EntityType::Item);
     if(surface==Surface::Skins&&target.identity.type==EntityType::Skin){
         const auto id=target.identity.id;
         bool canonicalCoin=false,canonicalDescription=false;

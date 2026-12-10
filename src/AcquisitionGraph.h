@@ -114,6 +114,21 @@ struct Node {
     bool localAvailable=false,wikiAvailable=false,coverageComplete=false,truncated=false;
     std::vector<RouteNode> alternatives;
 };
+// Presentation only: the Inventory item root owns its market summary separately.
+// Return original route indices, so grouping never changes disclosure identities.
+inline std::vector<PresentationGroup<Method>> GroupNodeSources(const Node& node,bool separateMarket=false){
+    std::vector<Method> keys;
+    std::vector<size_t> indices;
+    keys.reserve(node.alternatives.size());indices.reserve(node.alternatives.size());
+    for(size_t i=0;i<node.alternatives.size();++i){
+        const auto method=node.alternatives[i].evidence.method;
+        if(separateMarket&&method==Method::Market)continue;
+        keys.push_back(method);indices.push_back(i);
+    }
+    auto groups=GroupPresentationSources(keys);
+    for(auto& group:groups)for(auto& index:group.indices)index=indices[index];
+    return groups;
+}
 struct Expansion {
     std::set<Path> open; // independent of current ordering and refresh results
     std::set<Path> further; // explicit approval to continue this path beyond default depth

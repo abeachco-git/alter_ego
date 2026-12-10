@@ -98,8 +98,8 @@ void DrawInventoryCharacterLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,const st
 // Common item presentation and actions, shared by Skinventory and native Inventory.
 ImVec4 GetRarityColor(const std::string& rarity);
 ImVec4 GetSkinRarityColor(const std::string& rarity);
-float CoinAmountWidth(int64_t copper);
-void RenderCoins(int64_t copper, bool muted=false, float wrapRight=0.f,const ImVec4* numberColor=nullptr);
+float CoinAmountWidth(int64_t copper,bool omitCopper=false);
+void RenderCoins(int64_t copper, bool muted=false, float wrapRight=0.f,const ImVec4* numberColor=nullptr,bool omitCopper=false);
 void MarkInventoryNavigation();
 bool FastLoadActionsEnabled();
 std::string CharacterLoadUnavailable(const std::string& character,const std::string& account);

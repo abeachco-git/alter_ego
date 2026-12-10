@@ -50,6 +50,9 @@ public:
 // Compare's exact item assistance; target character permits character-bound stock.
 StockProgress InspectRequiredItemStock(uint32_t id,int64_t required,const std::string& account,
     const std::string& character,const NativeAccounts::InventorySource::ReadModel& view);
+// Same account-scoped Wallet qualification as the selected acquisition graph.
+StockProgress InspectCoinBalance(std::optional<int64_t> required,const std::string& account,
+    const NativeAccounts::InventorySource::ReadModel& view);
 void RenderPurchaseDetails(const PurchaseOffer&);
 Inspection Inspect(Surface surface,bool details=false);
 }
