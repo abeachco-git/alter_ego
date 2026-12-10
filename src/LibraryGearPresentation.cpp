@@ -21,6 +21,7 @@
 #include "AddonShared.h"
 #include "ItemPresentation.h"
 #include "TooltipCore.h"
+#include "CatalogPresentation.h"
 
 namespace AlterEgo::LibraryView {
 // =========================================================================
@@ -364,11 +365,13 @@ static std::vector<AlterEgo::PublicCatalog::Entry> GearCatalog(const std::string
 // card or compact option presentation and retains ownership of its draft.
 void RenderGearCatalogChoices(const std::string& family,const std::string& filter,
     uint32_t currentId,const std::string& currentName,bool cards,const std::function<void(uint32_t,const std::string&)>& choose){
+    namespace UI=AlterEgo::UI;
+    using Info=decltype(AlterEgo::GW2API::GetItemInfo(0));
+    struct Row {AlterEgo::PublicCatalog::Entry entry;Info info;std::string bonus;};
+    std::vector<Row> rows;
     const auto searchWords=AlterEgo::Search::Words(filter);
-    for(const auto& e:GearCatalog(family)){
+    for(auto e:GearCatalog(family)){
         const auto info=AlterEgo::GW2API::GetItemInfo(e.item_id);
-        // These are equipment choices, not standalone inventory definitions.
-        // Use the same compact source-qualified lines as the equipped hover.
         std::string bonus=e.bonus;
         if(info){
             using namespace AlterEgo::TooltipCore;
@@ -378,16 +381,26 @@ void RenderGearCatalogChoices(const std::string& family,const std::string& filte
                 if(!bonus.empty())bonus+="; ";bonus+=line.text;
             }
         }
-        if(!AlterEgo::Search::MatchesFields(searchWords,{e.name,bonus}))continue;
+        if(AlterEgo::Search::MatchesFields(searchWords,{e.name,bonus}))rows.push_back({std::move(e),info,std::move(bonus)});
+    }
+    const float icon=24.f,pitch=UI::CatalogRowHeight(icon);
+    const auto draw=[&](int index){
+        const auto& r=rows[index];const auto& e=r.entry;
         ImGui::PushID(static_cast<int>(e.item_id));
         const bool selected=currentId?currentId==e.item_id:currentName==e.name;
-        bool clicked=cards?AlterEgo::UI::CatalogCard("##gear_option",e.name.c_str(),bonus.c_str(),selected):
-            AlterEgo::UI::CatalogOption(e.name.c_str(),bonus.c_str(),selected);
-        if(info&&ImGui::IsItemHovered())RenderInstalledUpgradeTooltip(*info);
-        AlterEgo::UI::EntityContext("##catalog_item_actions",[&]{CopyEntityMenu(e.name,AlterEgo::LINK_ITEM,e.item_id);});
+        bool clicked;
+        if(cards)clicked=UI::CatalogCard("##gear_option",e.name.c_str(),r.bonus.c_str(),selected);
+        else clicked=UI::CatalogRow(index,selected,e.item_id,r.info?r.info->icon_url:std::string{},e.name,e.rarity,
+            {},false,-1,[&]{if(r.info)RenderInstalledUpgradeTooltip(*r.info);else UI::DetailTooltip(e.name.c_str(),r.bonus.c_str());},icon).clicked;
+        if(cards&&r.info&&ImGui::IsItemHovered())RenderInstalledUpgradeTooltip(*r.info);
+        UI::EntityContext("##catalog_item_actions",[&]{CopyEntityMenu(e.name,AlterEgo::LINK_ITEM,e.item_id);});
         if(clicked)choose(e.item_id,e.name);
         ImGui::PopID();
-    }
+    };
+    if(cards){for(size_t i=0;i<rows.size();++i)draw(static_cast<int>(i));}
+    else RenderGearPickerRows("##catalog_results",rows.size(),pitch,[&]{
+        UI::CatalogLines(static_cast<int>(rows.size()),pitch,0.f,draw);
+    });
 }
 void SeedItemNameCache() {
     for (int i = 0; i < RUNE_COUNT; i++)
@@ -440,6 +453,8 @@ void RenderWeaponTypeChoices(const std::string& profession,const std::string& sl
     }
     if(!weapons)return;
     const auto searchWords=AlterEgo::Search::Words(filter);
+    struct Choice {std::string name,description;const AlterEgo::ProfessionWeaponData* data;};
+    std::vector<Choice> rows;
     for(const auto& [name,wd]:*weapons){
         if(!AlterEgo::EquipmentChoice::WeaponTypeEligible(slot,name,wd.mainhand,wd.offhand,wd.two_handed))continue;
         std::string desc=wd.two_handed?"Two-Handed":wd.mainhand&&wd.offhand?"Main / Off Hand":wd.mainhand?"Main Hand":"Off Hand";
@@ -449,6 +464,12 @@ void RenderWeaponTypeChoices(const std::string& profession,const std::string& sl
         }
         const auto label=WeaponDisplayName(name);
         if(!AlterEgo::Search::MatchesFields(searchWords,{label,name,desc}))continue;
+        rows.push_back({name,std::move(desc),&wd});
+    }
+    const auto draw=[&]{
+    for(const auto& row:rows){
+        const auto& name=row.name;const auto& desc=row.description;const auto& wd=*row.data;
+        const auto label=WeaponDisplayName(name);
         ImGui::PushID(name.c_str());
         const bool selected=current==name;
         const bool clicked=cards?AlterEgo::UI::CatalogCard("##weapon_option",label,desc.c_str(),selected):
@@ -457,6 +478,9 @@ void RenderWeaponTypeChoices(const std::string& profession,const std::string& sl
         if(clicked&&!selected)choose(name,wd);
         ImGui::PopID();
     }
+    };
+    if(cards)draw();
+    else RenderGearPickerRows("##weapon_results",rows.size(),ImGui::GetTextLineHeightWithSpacing(),draw);
 }
 void FetchChosenWeaponMetadata(const AlterEgo::ProfessionWeaponData& wd){
     std::vector<uint32_t> skillIds;
@@ -574,7 +598,9 @@ static std::vector<std::shared_ptr<const AlterEgo::ItemStatInfo>> GetSortedStatC
 // Share the sorted stat catalog, selected ID and attribute presentation.
 void RenderGearStatChoices(const char* filter,
     uint32_t current,bool cards,const std::function<void(uint32_t,const std::string&)>& choose){
-    for(const auto& stat:GetSortedStatCombos(filter)){
+    const auto rows=GetSortedStatCombos(filter);
+    const auto draw=[&]{
+    for(const auto& stat:rows){
         ImGui::PushID(static_cast<int>(stat->id));
         const bool selected=current==stat->id;
         if(cards){
@@ -606,6 +632,9 @@ void RenderGearStatChoices(const char* filter,
         NameOptionContext(stat->name);
         ImGui::PopID();
     }
+    };
+    if(cards)draw();
+    else RenderGearPickerRows("##stat_results",rows.size(),ImGui::GetTextLineHeightWithSpacing(),draw);
 }
 
 std::string InfusionPositionLabel(const AlterEgo::GearEdit::InfusionPosition& requirement) {
@@ -636,9 +665,8 @@ bool RenderInfusionRemoveButton() {
 // Same local catalog, matching mode, full uint32 item IDs and display for both
 // private gear customization and native component editors.
 void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requirement,
-        uint32_t& exactInput,const char* query,float resultsHeight,
+        uint32_t& exactInput,const char* query,
         const std::function<void(const AlterEgo::GearEdit::InfusionPosition&)>& apply) {
-    if(resultsHeight==0.f)resultsHeight=-std::max(1.f,ImGui::GetStyle().ItemSpacing.y);
     const bool flexible=!requirement.attribute.empty();
     if(ImGui::RadioButton("By Attribute",flexible)&&!flexible){requirement.attribute="Power";apply(requirement);}
     ImGui::SameLine();
@@ -647,14 +675,16 @@ void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requireme
     }
     if(!requirement.attribute.empty()){
         ImGui::TextWrapped("Matches any positive amount of this attribute. Agony resistance and cosmetic appearance are ignored.");
-        AlterEgo::UI::BeginChild("##infusionAttributes",ImVec2(0,resultsHeight),true);
         const auto searchWords=AlterEgo::Search::Words(query?query:"");
-        for(const auto* key:kInfusionStatNames){
-            const auto* label=InfusionAttributeLabel(key);
-            if(!AlterEgo::Search::Matches(label,searchWords))continue;
-            if(ImGui::Selectable(label,requirement.attribute==key)){requirement.attribute=key;apply(requirement);}
-        }
-        ImGui::EndChild();
+        std::vector<const char*> attrs;
+        for(const auto* key:kInfusionStatNames)
+            if(AlterEgo::Search::Matches(InfusionAttributeLabel(key),searchWords))attrs.push_back(key);
+        RenderGearPickerRows("##infusionAttributes",attrs.size(),ImGui::GetTextLineHeightWithSpacing(),[&]{
+            for(const auto* key:attrs)
+                if(ImGui::Selectable(InfusionAttributeLabel(key),requirement.attribute==key)){
+                    requirement.attribute=key;apply(requirement);ImGui::CloseCurrentPopup();
+                }
+        });
         return;
     }
     ImGui::TextWrapped("%s",InfusionPositionLabel(requirement).c_str());
@@ -665,25 +695,27 @@ void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requireme
     if(AlterEgo::UI::ChevronTreeNode("##infusion_recovery","Advanced recovery")){
         ImGui::SetNextItemWidth(130.0f);
         ImGui::InputScalar("Item ID",ImGuiDataType_U32,&exactInput);
-        if(exactInput&&RenderActionButton("Set exact ID"))setExact(exactInput);
+        if(exactInput&&RenderActionButton("Set exact ID")){setExact(exactInput);ImGui::CloseCurrentPopup();}
         ImGui::TreePop();
     }
     {
         const auto entries=AlterEgo::GW2API::SearchKnownInfusions(query?query:"",100,false);
         if(entries.size()==100)ImGui::TextDisabled("First 100 matches; search to narrow.");
-        const float row=ImGui::GetTextLineHeightWithSpacing();
-        const float height=resultsHeight>0?std::min(resultsHeight,AlterEgo::UI::BoundedPickerHeight(row*std::max<size_t>(1,entries.size()),row,5,10)):resultsHeight;
-        AlterEgo::UI::BeginChild("##knownInfusions",ImVec2(0,height),true);
-        for(const auto& entry:entries){
-            ImGui::PushID(static_cast<int>(entry.second));
-            const std::string label=entry.first+"###infusion_option";
-            if(ImGui::Selectable(label.c_str(),requirement.exactId==entry.second))setExact(entry.second);
-            if(ImGui::IsItemHovered())if(const auto info=AlterEgo::GW2API::GetItemInfo(entry.second))RenderInstalledUpgradeTooltip(*info);
-            AlterEgo::UI::EntityContext("##infusion_catalog_actions",[&]{CopyEntityMenu(entry.first,AlterEgo::LINK_ITEM,entry.second);});
-            ImGui::PopID();
-        }
+        namespace UI=AlterEgo::UI;
+        const float icon=24.f,pitch=UI::CatalogRowHeight(icon);
         if(entries.empty())ImGui::TextDisabled("No cached matches. Search or use Advanced recovery.");
-        ImGui::EndChild();
+        else RenderGearPickerRows("##knownInfusions",entries.size(),pitch,[&]{
+            UI::CatalogLines(static_cast<int>(entries.size()),pitch,0.f,[&](int index){
+                const auto& entry=entries[index];const auto info=AlterEgo::GW2API::GetItemInfo(entry.second);
+                ImGui::PushID(static_cast<int>(entry.second));
+                const auto hit=UI::CatalogRow(index,requirement.exactId==entry.second,entry.second,
+                    info?info->icon_url:std::string{},entry.first,info?info->rarity:std::string{}, {},false,-1,
+                    [&]{if(info)RenderInstalledUpgradeTooltip(*info);else UI::DetailTooltip(entry.first.c_str());},icon);
+                UI::EntityContext("##infusion_catalog_actions",[&]{CopyEntityMenu(entry.first,AlterEgo::LINK_ITEM,entry.second);});
+                if(hit.clicked){setExact(entry.second);ImGui::CloseCurrentPopup();}
+                ImGui::PopID();
+            });
+        });
     }
 }
 
@@ -780,7 +812,8 @@ bool RenderGearIdentityCard(const char* id,const std::string& label,uint32_t ico
     const auto pos=ImGui::GetCursorScreenPos();
     const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
     const float iconSize=(icon||reserveIcon)?24.f:0.f;
-    const float wrap=std::max(1.f,width-12.f-(iconSize?iconSize+6.f:0.f));
+    const float arrowWidth=interactive?ImGui::GetFontSize()+8.f:0.f;
+    const float wrap=std::max(1.f,width-12.f-(iconSize?iconSize+6.f:0.f)-arrowWidth);
     const float height=std::max(30.f,std::max(iconSize,ImGui::CalcTextSize(label.c_str(),nullptr,false,wrap).y)+8.f);
     const bool clicked=RenderGearFieldCard(id,pos,width,height,selected,interactive);
     auto* draw=ImGui::GetWindowDrawList();
@@ -793,6 +826,9 @@ bool RenderGearIdentityCard(const char* id,const std::string& label,uint32_t ico
     }
     draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(pos.x+6.f+(iconSize?iconSize+6.f:0.f),pos.y+4.f),
         IM_COL32(220,200,170,255),label.c_str(),nullptr,wrap);
+    if(interactive&&width>arrowWidth)
+        AlterEgo::UI::DrawDisclosureChevron(draw,ImVec2(pos.x+width-arrowWidth*.5f,pos.y+height*.5f),
+            false,ImGui::GetColorU32(ImGuiCol_Text),ImGui::GetFontSize()/13.f);
     return clicked;
 }
 std::string GearCatalogFieldLabel(const std::string& role,uint32_t id,const std::string& stored){
@@ -840,12 +876,8 @@ static bool GearExactItemAllowed(uint32_t id,const std::string& slot,const std::
     if(!id)return true;
     const auto info=AlterEgo::GW2API::GetItemInfo(id);
     if(!info)return false;
-    const auto field=[&](const char* key){
-        if(!info->details.is_object())return std::string{};
-        auto it=info->details.find(key);return it!=info->details.end()&&it->is_string()?it->get<std::string>():std::string{};
-    };
     if(IsWeaponSlot(slot)&&!GearWeaponChoice(profession,slot,weapon).has_value())return false;
-    return AlterEgo::EquipmentChoice::ExactItemMatchesSlot(slot,weapon,profession,info->type,field("type"),field("weight_class"));
+    return AlterEgo::EquipmentChoice::ExactItemDefinitionMatchesSlot(slot,weapon,profession,*info);
 }
 void RenderExactGearField(const std::string& slot,const std::string& profession,
         const std::string& weapon,uint32_t id,uint32_t stat,const std::string& stored,
@@ -869,7 +901,39 @@ void RenderExactGearField(const std::string& slot,const std::string& profession,
         ImGui::EndPopup();
     }
     if(hovered&&info)RenderSavedItemTooltip(id,stat);
-    if(ImGui::BeginPopup("##exact_item_picker")){
+    if(BeginGearFieldPopup("##exact_item_picker")){
+        // Only one native field popup can own this transient search.
+        // Rebuild on an explicit query change, not each render frame.
+        static std::string query;
+        static std::vector<std::pair<std::string,uint32_t>> matches;
+        if(ImGui::IsWindowAppearing()){query.clear();matches.clear();}
+        if(AlterEgo::UI::SearchField("exact_item_search","Search cached equipment...",query)){
+            if(!IsWeaponSlot(slot)||GearWeaponChoice(profession,slot,weapon).has_value())
+                matches=AlterEgo::GW2API::SearchKnownEquipment(query,slot,profession,weapon);
+            else matches.clear();
+        }
+        if(ImGui::Selectable("(none)",id==0)){apply(0);ImGui::CloseCurrentPopup();}
+        if(matches.empty())ImGui::TextDisabled(AlterEgo::Search::HasMinimumQuery(AlterEgo::Search::Words(query))?
+            "No compatible cached matches.":"Enter at least 3 characters.");
+        else{
+            namespace UI=AlterEgo::UI;
+            const float icon=24.f,pitch=UI::CatalogRowHeight(icon);
+            if(matches.size()==100)ImGui::TextDisabled("Showing up to 100 matches; narrow your search.");
+            RenderGearPickerRows("##exact_item_results",matches.size(),pitch,[&]{
+                UI::CatalogLines(static_cast<int>(matches.size()),pitch,0.f,[&](int index){
+                    const auto& [label,itemId]=matches[index];
+                    const auto item=AlterEgo::GW2API::GetItemInfo(itemId);
+                    ImGui::PushID(static_cast<int>(itemId));
+                    const auto hit=UI::CatalogRow(index,id==itemId,itemId,item?item->icon_url:std::string{},label,
+                        item?item->rarity:std::string{},"#"+std::to_string(itemId),false,-1,
+                        [&]{if(item)RenderSavedItemTooltip(itemId,stat);else UI::DetailTooltip(label.c_str());},icon);
+                    UI::EntityContext("##exact_item_actions",[&]{CopyEntityMenu(label,AlterEgo::LINK_ITEM,itemId);});
+                    if(hit.clicked&&GearExactItemAllowed(itemId,slot,profession,weapon)){apply(itemId);ImGui::CloseCurrentPopup();}
+                    ImGui::PopID();
+                });
+            });
+        }
+        if(AlterEgo::UI::ChevronTreeNode("##exact_item_recovery","Advanced recovery")){
         ImGui::SetNextItemWidth(180.f);ImGui::InputScalar("Item ID",ImGuiDataType_U32,&candidate);
         const auto selected=candidate?AlterEgo::GW2API::GetItemInfo(candidate):nullptr;
         if(candidate&&!selected){
@@ -884,46 +948,37 @@ void RenderExactGearField(const std::string& slot,const std::string& profession,
         if(AlterEgo::UI::MenuAction("Apply",AlterEgo::UI::MenuIcon::Edit,allowed,"Choose a verified compatible item.")){
             apply(candidate);ImGui::CloseCurrentPopup();
         }
+        ImGui::TreePop();
+        }
         ImGui::EndPopup();
     }
     ImGui::PopID();
 }
-// Shared customization layout: the current fields and the active catalog are
-// different concepts. Standalone component windows use this same focused
-// split when space permits, without exposing aggregate-only fields.
-void InitialGearCustomizeSize(){
-    const float scale=std::max(1.f,ImGui::GetFontSize()/16.f);
-    AlterEgo::UI::InitialEditorSize(ImVec2(660.f*scale,605.f*scale),ImVec2(575.f*scale,500.f*scale));
+// A compact, independently applied draft contains fields, not a permanent
+// catalogue pane. Native field popups share the bounded catalogue controls.
+void InitialGearCustomizeSize(int fieldRows){
+    const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeightWithSpacing();
+    // Font metrics are already in screen pixels. Never scale a pixel
+    // baseline a second time. Reserve the actual footer, not a catalog pane.
+    const float width=std::clamp(font*23.f,340.f,520.f);
+    const float height=std::clamp((fieldRows+4)*line+3*ImGui::GetFrameHeightWithSpacing(),270.f,560.f);
+    AlterEgo::UI::InitialEditorSize(ImVec2(width,height),ImVec2(std::min(width,320.f),std::min(height,240.f)));
 }
-bool BeginGearCustomizeColumns(float& height){
-    const auto& style=ImGui::GetStyle();
-    const float width=ImGui::GetContentRegionAvail().x;
-    height=std::max(1.f,ImGui::GetContentRegionAvail().y-2*style.CellPadding.y-2*style.ItemSpacing.y-2.f);
-    if(!ImGui::BeginTable("##custLayout",2,ImGuiTableFlags_BordersInnerV))return false;
-    const float left=std::min(width*.45f,std::max(width*.38f,ImGui::GetFontSize()*15.f));
-    ImGui::TableSetupColumn("##custLeft",ImGuiTableColumnFlags_WidthFixed,left);
-    ImGui::TableSetupColumn("##custRight",ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableNextRow();ImGui::TableNextColumn();
-    AlterEgo::UI::BeginChild("##gear_fields",ImVec2(0,height),false);
-    return true;
+bool BeginGearFieldPopup(const char* popup,float contentWidth){
+    if(!ImGui::IsPopupOpen(popup))return false;
+    const float font=ImGui::GetFontSize();
+    const float desired=std::max(contentWidth,font*20.f);
+    AlterEgo::UI::ContentSizedWindow(std::min(desired,font*29.f));
+    return ImGui::BeginPopup(popup);
 }
-void NextGearCustomizeColumn(float height){
-    ImGui::EndChild();ImGui::TableNextColumn();
-    AlterEgo::UI::BeginAnchoredListPane("##gear_catalog_pane",ImVec2(0,height),false);
-}
-void EndGearCustomizeColumns(){ImGui::EndChild();ImGui::EndTable();}
 void RenderGearPickerSearch(char (&query)[128]){
     AlterEgo::UI::SearchField("gear_catalog","Search...",query);
 }
 void RenderGearPickerSearch(std::string& query){AlterEgo::UI::SearchField("gear_catalog","Search...",query);}
-void RenderGearPickerList(const char* id,const std::function<void()>& draw,ImVec2 size){
-    if(size.y==0.f){
-        if(ImGui::GetCurrentWindowRead()->Flags&ImGuiWindowFlags_Popup){
-            const float row=std::max(static_cast<float>(ICON_SIZE),ImGui::GetTextLineHeightWithSpacing()*2.f)+ImGui::GetStyle().ItemSpacing.y;
-            size.y=AlterEgo::UI::BoundedPickerHeight(row*9.f,row,3,9);
-        }else size.y=-std::max(1.f,ImGui::GetStyle().ItemSpacing.y);
-    }
-    AlterEgo::UI::BeginChild(id,size,true);
+void RenderGearPickerRows(const char* id,size_t count,float rowHeight,const std::function<void()>& draw){
+    if(!count){ImGui::TextDisabled("No matching choices.");return;}
+    const float height=AlterEgo::UI::PickerResultsHeight(count,rowHeight,3,10);
+    AlterEgo::UI::BeginChild(id,ImVec2(0,height),true);
     draw();
     ImGui::EndChild();
 }

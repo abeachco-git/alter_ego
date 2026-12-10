@@ -104,7 +104,7 @@ bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
 // Native disclosure with a bounded title and two independent semantic
 // statuses. The native header remains the last item for context actions.
 bool StatusDisclosureHeader(const char* id,const std::string& title,const std::string& primary,ImU32 primaryColor,
-    const std::string& secondary={},ImU32 secondaryColor=0);
+    const std::string& secondary={},ImU32 secondaryColor=0,bool chevron=false);
 // Render a one-line, full-cell hover target. Draw native artwork/text
 // only when the entire measured row fits; otherwise show a bounded preview.
 bool BoundedPricePreview(float measuredWidth,const std::string& preview,
@@ -182,6 +182,7 @@ void InitialCatalogSize(float contentWidth,int visibleRows,int formRows=2,float 
 // Positive content-driven popup results height; fixed-size editor panes
 // retain their existing fill-remaining geometry.
 float BoundedPickerHeight(float desired,float rowHeight,int formRows=3,int maxRows=10);
+float PickerResultsHeight(size_t count,float rowHeight,int formRows=3,int maxRows=10);
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary="Cancel",ButtonRole role=ButtonRole::Standard,
     const char* reason=nullptr,bool pending=false,const char* error=nullptr,bool showStatus=true,float stackWidth=0.f);
@@ -259,6 +260,7 @@ bool DisclosureToggle(const char* id,bool expanded,const char* title,float heigh
 // clickable heading. Unlike group headings with drag/context actions, both
 // targets may toggle. No button fill, indentation or stored expansion policy.
 bool DisclosureHeading(const char* id,bool expanded,const char* title);
+bool StoredDisclosureHeading(const char* id,const char* title);
 // Native tree/header interaction, storage, IDs and nesting with the canonical
 // disclosure glyph. Opt in at the affected surface; menus and navigation are untouched.
 bool ChevronTreeNode(const char* label,ImGuiTreeNodeFlags flags=0);

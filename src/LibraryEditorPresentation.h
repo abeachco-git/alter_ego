@@ -59,7 +59,7 @@ std::string InfusionPositionLabel(const AlterEgo::GearEdit::InfusionPosition& re
 bool RenderInfusionPositionSelect(const std::string& label,bool selected,const AlterEgo::GearEdit::InfusionPosition& requirement);
 bool RenderInfusionRemoveButton();
 void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requirement,
-        uint32_t& exactInput,const char* query,float resultsHeight,
+        uint32_t& exactInput,const char* query,
         const std::function<void(const AlterEgo::GearEdit::InfusionPosition&)>& apply);
 bool GearGroupIncludes(const std::string& group,const std::string& slot);
 bool RenderInfusionPositionMenu(AlterEgo::BuildGearSlot& value,size_t index,
@@ -71,10 +71,8 @@ bool RenderGearIdentityCard(const char* id,const std::string& label,uint32_t ico
 std::string GearCatalogFieldLabel(const std::string& role,uint32_t id,const std::string& stored);
 std::string GearStatFieldLabel(uint32_t id,const std::string& stored);
 std::string GearWeaponLabel(const std::string& type);
-void InitialGearCustomizeSize();
-bool BeginGearCustomizeColumns(float& height);
-void NextGearCustomizeColumn(float height);
-void EndGearCustomizeColumns();
+void InitialGearCustomizeSize(int fieldRows);
+bool BeginGearFieldPopup(const char* popup,float contentWidth=0.f);
 void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool editable,
         const ComponentGearCardActions* component=nullptr);
 std::array<std::string,4> SavedWeaponTypes(const AlterEgo::SavedBuild& build);
@@ -90,7 +88,7 @@ void RenderGearWeaponContext(const std::string& profession,const std::string& sl
 void RenderExactGearField(const std::string& slot,const std::string& profession,
         const std::string& weapon,uint32_t id,uint32_t stat,const std::string& stored,
         uint32_t& candidate,const std::function<void(uint32_t)>& apply);
-void RenderGearPickerList(const char* id,const std::function<void()>& draw,ImVec2 size=ImVec2(0,0));
+void RenderGearPickerRows(const char* id,size_t count,float rowHeight,const std::function<void()>& draw);
 void RenderSkillBarPreview(const std::array<AlterEgo::SkillEdit::DisplaySlot,5>& slots,float size,bool aquatic=false,size_t firstSlot=0);
 void RenderGearPickerSearch(std::string& query);
 const char* WeaponDisplayName(const std::string& apiName);

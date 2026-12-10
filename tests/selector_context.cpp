@@ -260,13 +260,29 @@ int case_selector_context(int, char**) {
         const auto id=ImGui::GetID("###component_compare_section");
         ImGui::SetNextItemOpen(true,ImGuiCond_Always);
         assert(StatusDisclosureHeader("###component_compare_section","Armor","8 differences",
-            ImGui::GetColorU32(DifferenceText),"12 unverified",ImGui::GetColorU32(WarningText)));
+            ImGui::GetColorU32(DifferenceText),"12 unverified",ImGui::GetColorU32(WarningText),true));
         assert(ImGui::GetCurrentWindow()->DC.LastItemId==id);
         const auto size=ImGui::GetItemRectSize();
         assert(size.x>0.f&&size.y>=ImGui::GetTextLineHeight());
         ImGui::SetNextItemOpen(false,ImGuiCond_Always);
-        assert(!StatusDisclosureHeader("###component_compare_section","Armor","Matches",ImGui::GetColorU32(SuccessText)));
+        assert(!StatusDisclosureHeader("###component_compare_section","Armor","Matches",ImGui::GetColorU32(SuccessText),{},0,true));
         assert(ImGui::GetCurrentWindow()->DC.LastItemId==id);
+        ImGui::End();ImGui::Render();
+    }
+    // Same nesting level means identical inline disclosure label positions,
+    // irrespective of whether state belongs to a route or a stored group.
+    for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::SetNextWindowSize(ImVec2(420,400));ImGui::Begin("Acquisition disclosure geometry");
+        ImGui::SetWindowFontScale(scale);
+        const auto key=ImGui::GetID("group");
+        ImGui::GetStateStorage()->SetBool(key,true);
+        assert(StoredDisclosureHeading("group","Vendor group (3 offers)"));
+        const auto groupX=ImGui::GetItemRectMin().x;
+        DisclosureHeading("route",false,"Single vendor offer");
+        assert(std::abs(groupX-ImGui::GetItemRectMin().x)<.01f);
+        const float pitch=ImGui::GetTextLineHeightWithSpacing();
+        assert(PickerResultsHeight(1,pitch)<PickerResultsHeight(5,pitch));
+        assert(PickerResultsHeight(500,pitch)==PickerResultsHeight(10,pitch));
         ImGui::End();ImGui::Render();
     }
     // Mixed-price overflow must keep a one-line native target across

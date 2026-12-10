@@ -89,6 +89,10 @@ namespace AlterEgo {
         // Item/Skin/Spec/Trait/Skill/Color caches (public endpoints, fetched directly)
         static std::shared_ptr<const ItemInfo> GetItemInfo(uint32_t item_id);
         static uint32_t FindItemIdByName(const std::string& name); // searches item cache + name cache
+        // Local complete item definitions only. Keep duplicate names as
+        // separate IDs, with no network demand or name-to-ID inference.
+        static std::vector<std::pair<std::string,uint32_t>> SearchKnownEquipment(const std::string& query,
+            const std::string& slot,const std::string& profession,const std::string& weapon);
         static std::vector<std::pair<std::string, uint32_t>> SearchKnownInfusions(
             const std::string& query, size_t maxResults = 100, bool enrichment = false);
         static void CacheItemNameId(const std::string& name, uint32_t id); // add to persistent name→ID cache

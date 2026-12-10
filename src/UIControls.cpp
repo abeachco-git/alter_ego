@@ -185,7 +185,7 @@ bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
 }
 
 bool StatusDisclosureHeader(const char* id,const std::string& title,const std::string& primary,ImU32 primaryColor,
-    const std::string& secondary,ImU32 secondaryColor){
+    const std::string& secondary,ImU32 secondaryColor,bool chevron){
     const auto& style=ImGui::GetStyle();
     const float line=ImGui::GetTextLineHeight(),gap=style.ItemInnerSpacing.x;
     const float leftReserve=ImGui::GetTreeNodeToLabelSpacing();
@@ -196,7 +196,7 @@ bool StatusDisclosureHeader(const char* id,const std::string& title,const std::s
     const bool wrap=tail+gap+std::min(ImGui::CalcTextSize(title.c_str()).x,line*5.f)>avail;
     // A narrow pane reserves a second line, not a second interactive item.
     if(wrap)ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(style.FramePadding.x,style.FramePadding.y+(line+style.ItemSpacing.y)*.5f));
-    const bool open=ImGui::CollapsingHeader(id);
+    const bool open=chevron?ChevronTreeNode(id,"",ImGuiTreeNodeFlags_CollapsingHeader):ImGui::CollapsingHeader(id);
     if(wrap)ImGui::PopStyleVar();
     if(!ImGui::IsItemVisible())return open;
     const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
@@ -339,6 +339,12 @@ float BoundedPickerHeight(float desired,float rowHeight,int formRows,int maxRows
         std::max(0,formRows)*ImGui::GetFrameHeightWithSpacing();
     const float available=std::max(1.f,ImGui::GetIO().DisplaySize.y-chrome);
     return std::min(available,std::max(std::min(row,available),std::min(desired,row*std::max(1,maxRows))));
+}
+float PickerResultsHeight(size_t count,float rowHeight,int formRows,int maxRows){
+    const float row=std::max(1.f,rowHeight);
+    const auto visible=std::min(count,static_cast<size_t>(std::max(1,maxRows)));
+    const float padding=2.f*ImGui::GetStyle().WindowPadding.y;
+    return BoundedPickerHeight(row*std::max<size_t>(1,visible)+padding,row,formRows,maxRows+1);
 }
 void InitialCatalogSize(float contentWidth,int visibleRows,int formRows,float artworkHeight){
     const auto& style=ImGui::GetStyle();
@@ -572,6 +578,13 @@ bool DisclosureHeading(const char* id,bool expanded,const char* title){
     return arrow||label;
 }
 
+bool StoredDisclosureHeading(const char* id,const char* title){
+    const auto key=ImGui::GetID(id);
+    auto* storage=ImGui::GetStateStorage();
+    bool open=storage->GetBool(key,false);
+    if(DisclosureHeading(id,open,title)){open=!open;storage->SetBool(key,open);}
+    return open;
+}
 namespace {
 bool ChevronTreeNodeImpl(const char* id,const char* label,ImGuiTreeNodeFlags flags,bool separate){
     const auto native=[&]{return separate?ImGui::TreeNodeEx(id,flags,"%s",label):ImGui::TreeNodeEx(id,flags);};

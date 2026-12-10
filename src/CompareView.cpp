@@ -370,7 +370,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         sectionIds.push_back(sectionId);
         if(bulkExpansion>=0)ImGui::SetNextItemOpen(bulkExpansion!=0);
         const bool expanded=UI::StatusDisclosureHeader(title,section.label,status,statusColor,
-            uncertainty,ImGui::GetColorU32(UI::WarningText));
+            uncertainty,ImGui::GetColorU32(UI::WarningText),true);
         if(ImGui::IsItemHovered()){
             namespace UI=AlterEgo::UI;
             ImGui::BeginTooltip();

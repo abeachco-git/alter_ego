@@ -48,10 +48,7 @@ struct LoadoutDraft {
     uint32_t gearExactItemCandidate=0;
     std::string gearDialogBuildId;       // Which saved build
     char gearStatSearch[128] = "";       // Search filter for stat combos
-    uint32_t gearSelectedStatId = 0;     // Currently selected stat in dialog
-    int gearSelectorTab = 0;             // 0 = Stats, 1 = Rune/Sigil, 2 = Weapon Type
-    bool gearEditingSigil2 = false;      // true = editing second sigil slot (two-handed)
-    int gearEditingInfusionIndex = 0;
+    // The field's native popup ID identifies the active position.
     uint32_t gearExactInfusionId = 0;
     void Begin(const SavedBuild& build);
     void MarkDirty();

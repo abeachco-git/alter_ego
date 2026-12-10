@@ -46,11 +46,6 @@ static void OpenGearDialog(const std::string& buildId, const std::string& slot,
     AlterEgo::LibraryRuntime::Draft().gearDialogSlot = slot;
     AlterEgo::LibraryRuntime::Draft().gearExactItemCandidate=current.item_id;
     AlterEgo::LibraryRuntime::Draft().gearDialogBuildId = buildId;
-    AlterEgo::LibraryRuntime::Draft().gearSelectedStatId = current.stat_id;
-    bool isWeaponSlot = (slot.find("Weapon") == 0);
-    AlterEgo::LibraryRuntime::Draft().gearSelectorTab = isWeaponSlot ? 2 : 0;
-    AlterEgo::LibraryRuntime::Draft().gearEditingSigil2 = false;
-    AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex = 0;
     AlterEgo::LibraryRuntime::Draft().gearExactInfusionId = current.infusion_ids.empty()
         ? 0 : current.infusion_ids.front();
     memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch, 0, sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
@@ -298,7 +293,8 @@ void RenderGearCustomizeDialog() {
     }
 
     namespace UI=AlterEgo::UI;
-    InitialGearCustomizeSize();
+    const auto& slotName=AlterEgo::LibraryRuntime::Draft().gearDialogSlot;
+    InitialGearCustomizeSize(slotName=="Relic"?3:IsWeaponSlot(slotName)?10:IsArmorSlot(slotName)?8:7);
     AlterEgo::LibraryRuntime::Draft().gearDialogFocus.ApplyBeforeBegin();
     bool windowOpen=true;
     if (!AlterEgo::UI::BeginEditorWindow("Customize##GearDialog", &windowOpen)) {
@@ -317,12 +313,17 @@ void RenderGearCustomizeDialog() {
     bool isWeapon = IsWeaponSlot(AlterEgo::LibraryRuntime::Draft().gearDialogSlot);
     bool isRelic = (AlterEgo::LibraryRuntime::Draft().gearDialogSlot == "Relic");
 
-    AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Save applies to the Loadout draft; save the Loadout to persist.");
+    AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Apply updates the Loadout draft; Save persists it.");
     AlterEgo::UI::BeginChild("##gear_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
-    // Two-column layout: left = current item, right = selector
-    float columnsHeight=0.f;
-    if (BeginGearCustomizeColumns(columnsHeight)) {
-        // === LEFT: Current slot info ===
+    {
+        auto& search=AlterEgo::LibraryRuntime::Draft().gearStatSearch;
+        const auto openField=[&](const char* popup){memset(search,0,sizeof(search));ImGui::OpenPopup(popup);};
+        const auto pickField=[&](const char* popup,const std::function<void()>& draw){
+            if(!BeginGearFieldPopup(popup))return;
+            RenderGearPickerSearch(search);
+            draw();
+            ImGui::EndPopup();
+        };
         ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", GearSlotDisplayName(AlterEgo::LibraryRuntime::Draft().gearDialogSlot));
         ImGui::Separator();
 
@@ -336,10 +337,18 @@ void RenderGearCustomizeDialog() {
             commitGear();
         };
         if(isWeapon){
-            if(RenderGearIdentityCard("##weaponTypeArea",GearWeaponLabel(gs.weapon_type),GetLegendaryWeaponId(gs.weapon_type),AlterEgo::LibraryRuntime::Draft().gearSelectorTab==2,true,true)){
-                AlterEgo::LibraryRuntime::Draft().gearSelectorTab=2;memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
+            if(RenderGearIdentityCard("##weaponTypeArea",GearWeaponLabel(gs.weapon_type),GetLegendaryWeaponId(gs.weapon_type),ImGui::IsPopupOpen("##weapon_picker"),true,true)){
+                openField("##weapon_picker");
             }
             RenderGearWeaponContext(editBuild->profession,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,gs.weapon_type,changeWeapon);
+            pickField("##weapon_picker",[&]{
+                AlterEgo::GW2API::FetchProfessionPaletteAsync(editBuild->profession);
+                const auto weapons=AlterEgo::GW2API::GetProfessionWeapons(editBuild->profession);
+                if(!weapons){RenderSpinner("Loading weapon data...");return;}
+                if(ImGui::Selectable("(none)",gs.weapon_type.empty())){changeWeapon("",false);ImGui::CloseCurrentPopup();}
+                RenderWeaponTypeChoices(editBuild->profession,slotName,gs.weapon_type,search,false,
+                    [&](const std::string& name,const auto& wd){changeWeapon(name,wd.two_handed);FetchChosenWeaponMetadata(wd);ImGui::CloseCurrentPopup();});
+            });
             ImGui::PushID(editBuild->id.c_str());ImGui::PushID(AlterEgo::LibraryRuntime::Draft().gearDialogSlot.c_str());
             RenderWeaponSkillSection(editBuild->profession,SavedWeaponReferenceTypes(*editBuild),editBuild->specializations,
                 &editBuild->terrestrial_skills,&editBuild->aquatic_skills);
@@ -352,8 +361,8 @@ void RenderGearCustomizeDialog() {
 
         if (isRelic) {
             if(RenderGearIdentityCard("##relicArea",GearCatalogFieldLabel("Relic",editBuild->relic_id,editBuild->relic_name),
-                    editBuild->relic_id,AlterEgo::LibraryRuntime::Draft().gearSelectorTab==0,true,true)){
-                AlterEgo::LibraryRuntime::Draft().gearSelectorTab=0;memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
+                    editBuild->relic_id,ImGui::IsPopupOpen("##relic_picker"),true,true)){
+                openField("##relic_picker");
             }
             const bool relicHovered=ImGui::IsItemHovered();
             if(ImGui::BeginPopupContextItem("##relic_name")){
@@ -373,9 +382,14 @@ void RenderGearCustomizeDialog() {
                 ImGui::EndPopup();
             }
             if(relicHovered)if(auto info=AlterEgo::GW2API::GetItemInfo(editBuild->relic_id))RenderInstalledUpgradeTooltip(*info);
+            pickField("##relic_picker",[&]{
+                if(ImGui::Selectable("(none)")){editBuild->relic_id=0;editBuild->relic_name.clear();gs.item_id=0;commitGear();ImGui::CloseCurrentPopup();}
+                RenderGearCatalogChoices("Relic",search,editBuild->relic_id,editBuild->relic_name,false,
+                    [&](uint32_t id,const std::string& name){editBuild->relic_id=id;editBuild->relic_name=name;commitGear();ImGui::CloseCurrentPopup();});
+            });
         } else {
-            if(RenderGearIdentityCard("##statArea",GearStatFieldLabel(gs.stat_id,gs.stat_name),0,AlterEgo::LibraryRuntime::Draft().gearSelectorTab==0)){
-                AlterEgo::LibraryRuntime::Draft().gearSelectorTab=0;memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
+            if(RenderGearIdentityCard("##statArea",GearStatFieldLabel(gs.stat_id,gs.stat_name),0,ImGui::IsPopupOpen("##stats_picker"))){
+                openField("##stats_picker");
             }
             if(ImGui::BeginPopupContextItem("##stat_configuration")){
                 const auto info=AlterEgo::GW2API::GetItemStatInfo(gs.stat_id);
@@ -388,17 +402,23 @@ void RenderGearCustomizeDialog() {
                 const bool editable=!GearSlotBlocked(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot);
                 AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded&&editable,compatible,recorded&&editable,
                     [&]{Clipboard()=snapshot;},
-                    [&]{ApplyGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,Clipboard());AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=gs.stat_id;},
+                    [&]{ApplyGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,Clipboard());},
                     [&]{if(AlterEgo::UI::MenuAction("Copy to All Compatible Slots",AlterEgo::UI::MenuIcon::Copy,recorded&&editable))
                         CopyGearToGroup(*editBuild,snapshot,isArmor?"Armor":isWeapon?"Weapons":"Trinkets");},
-                    [&]{ClearGearSlot(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Stats);AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=0;});
+                    [&]{ClearGearSlot(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Stats);});
                 ImGui::EndPopup();
             }
 
+            pickField("##stats_picker",[&]{
+                if(ImGui::Selectable("(none)")){gs.stat_id=0;gs.stat_name.clear();commitGear();ImGui::CloseCurrentPopup();}
+                RenderGearStatChoices(search,gs.stat_id,false,[&](uint32_t id,const std::string& name){
+                    gs.stat_id=id;gs.stat_name=name;commitGear();ImGui::CloseCurrentPopup();
+                });
+            });
             RenderSelectedItemStatDetails(gs.item_id,gs.stat_id,false);
         }
 
-        // Rune/Sigil area (clickable to switch to rune/sigil tab)
+        // Each physical upgrade position has its own native picker.
         if (isArmor || isWeapon) {
             const bool known=isWeapon&&AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(gs.weapon_type)&&
                 AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(AlterEgo::LibraryRuntime::Draft().gearDialogSlot,gs.weapon_type);
@@ -424,15 +444,10 @@ void RenderGearCustomizeDialog() {
                     upgradeName = &gs.sigil2;
                 }
 
-                bool isActiveCard = (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 1) &&
-                    (isArmor || (!AlterEgo::LibraryRuntime::Draft().gearEditingSigil2 && sigilIdx == 0) || (AlterEgo::LibraryRuntime::Draft().gearEditingSigil2 && sigilIdx == 1));
-
                 const uint32_t upgradeId=isArmor?gs.rune_id:sigilIdx==1?gs.sigil2_id:gs.sigil_id;
                 ImGui::PushID(sigilIdx);
-                if(RenderGearIdentityCard("##upgradeArea",GearCatalogFieldLabel(upgradeLabel,upgradeId,*upgradeName),upgradeId,isActiveCard,true,true)){
-                    AlterEgo::LibraryRuntime::Draft().gearSelectorTab = 1;
-                    AlterEgo::LibraryRuntime::Draft().gearEditingSigil2 = (sigilIdx == 1);
-                    memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch, 0, sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
+                if(RenderGearIdentityCard("##upgradeArea",GearCatalogFieldLabel(upgradeLabel,upgradeId,*upgradeName),upgradeId,ImGui::IsPopupOpen("##upgrade_picker"),true,true)){
+                    openField("##upgrade_picker");
                 }
 
                 const bool upgradeHovered=ImGui::IsItemHovered();
@@ -475,6 +490,16 @@ void RenderGearCustomizeDialog() {
                     ImGui::EndPopup();
                 }
                 if(upgradeHovered)if(auto info=AlterEgo::GW2API::GetItemInfo(upgradeId))RenderInstalledUpgradeTooltip(*info);
+                pickField("##upgrade_picker",[&]{
+                    const auto assign=[&](uint32_t id,const std::string& name){
+                        if(isArmor){ExpandSharedRune(*editBuild);gs.rune_id=id;gs.rune=name;}
+                        else if(sigilIdx==1){gs.sigil2_id=id;gs.sigil2=name;}
+                        else{gs.sigil_id=id;gs.sigil=name;}
+                        commitGear();ImGui::CloseCurrentPopup();
+                    };
+                    if(ImGui::Selectable("(none)"))assign(0,"");
+                    RenderGearCatalogChoices(isArmor?"Rune":"Sigil",search,upgradeId,*upgradeName,false,assign);
+                });
                 ImGui::PopID();
             }
         }
@@ -492,11 +517,9 @@ void RenderGearCustomizeDialog() {
                 const auto item=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
                 const auto label="Slot "+std::to_string(i+1)+": "+InfusionPositionLabel(req);
                 ImGui::PushID(static_cast<int>(i));
-                if(RenderInfusionPositionSelect(label,AlterEgo::LibraryRuntime::Draft().gearSelectorTab==3&&AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex==static_cast<int>(i),req)){
-                    AlterEgo::LibraryRuntime::Draft().gearSelectorTab = 3;
-                    AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex = static_cast<int>(i);
+                if(RenderInfusionPositionSelect(label,ImGui::IsPopupOpen("##infusion_picker"),req)){
                     AlterEgo::LibraryRuntime::Draft().gearExactInfusionId = id;
-                    memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch, 0, sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
+                    openField("##infusion_picker");
                 }
                 bool removeInfusion = false;
                 if (ImGui::BeginPopupContextItem("##single_infusion_edit")) {
@@ -508,13 +531,15 @@ void RenderGearCustomizeDialog() {
                     ImGui::EndPopup();
                 }
                 const bool clickedRemove=RenderInfusionRemoveButton();
+                if(!clickedRemove&&!removeInfusion&&BeginGearFieldPopup("##infusion_picker")){
+                    RenderGearPickerSearch(search);
+                    RenderInfusionPositionPicker(req,AlterEgo::LibraryRuntime::Draft().gearExactInfusionId,search,[&](const auto& next){
+                            if(AlterEgo::GearEdit::SetInfusionPosition(gs,i,next))commitGear();
+                        });
+                    ImGui::EndPopup();
+                }
                 if (clickedRemove || removeInfusion) {
                     if(AlterEgo::GearEdit::RemoveInfusion(gs,i)){
-                        AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex=AlterEgo::GearEdit::InfusionSelectionAfterRemoval(
-                            AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex,i,AlterEgo::GearEdit::InfusionPositionCount(gs));
-                        AlterEgo::LibraryRuntime::Draft().gearExactInfusionId=AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex>=0
-                            ?AlterEgo::GearEdit::InfusionPositionAt(gs,AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex).exactId:0;
-                        if(AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex<0&&AlterEgo::LibraryRuntime::Draft().gearSelectorTab==3)AlterEgo::LibraryRuntime::Draft().gearSelectorTab=0;
                         commitGear();
                     }
                     ImGui::PopID();
@@ -528,10 +553,6 @@ void RenderGearCustomizeDialog() {
             if(AlterEgo::GearEdit::InfusionPositionCount(gs)>static_cast<size_t>(maxSlots))ImGui::TextDisabled("Recorded requirements exceed capacity; retained.");
             if (AlterEgo::GearEdit::InfusionPositionCount(gs)<static_cast<size_t>(maxSlots)&&
                 RenderActionButton("+ Add infusion")&&AlterEgo::GearEdit::AddInfusionPosition(gs,maxSlots)) {
-                AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex=static_cast<int>(AlterEgo::GearEdit::InfusionPositionCount(gs)-1);
-                AlterEgo::LibraryRuntime::Draft().gearExactInfusionId = 0;
-                AlterEgo::LibraryRuntime::Draft().gearSelectorTab = 3;
-                memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch, 0, sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
                 commitGear();
             }
         }
@@ -553,75 +574,6 @@ void RenderGearCustomizeDialog() {
             RenderActionButton("Apply Stat to All Trinkets"))
             CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Stats),"Trinkets");
 
-        // === RIGHT: Selector panel ===
-        NextGearCustomizeColumn(columnsHeight);
-
-        // Search bar (shared between tabs)
-        RenderGearPickerSearch(AlterEgo::LibraryRuntime::Draft().gearStatSearch);
-
-        if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 0 && isRelic) {
-            RenderGearPickerList("##relicList",[&]{
-            if(ImGui::Selectable("(none)")){editBuild->relic_id=0;editBuild->relic_name.clear();gs.item_id=0;commitGear();}
-            RenderGearCatalogChoices("Relic",AlterEgo::LibraryRuntime::Draft().gearStatSearch,editBuild->relic_id,editBuild->relic_name,true,
-                [&](uint32_t id,const std::string& name){editBuild->relic_id=id;editBuild->relic_name=name;commitGear();});
-            });
-        } else if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 0) {
-            RenderGearPickerList("##statList",[&]{
-            if(ImGui::Selectable("(none)")){gs.stat_id=0;gs.stat_name.clear();AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=0;commitGear();}
-            RenderGearStatChoices(AlterEgo::LibraryRuntime::Draft().gearStatSearch,AlterEgo::LibraryRuntime::Draft().gearSelectedStatId,true,[&](uint32_t id,const std::string& name){
-                AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=id;gs.stat_id=id;gs.stat_name=name;commitGear();
-            });
-            });
-        } else if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 1) {
-            RenderGearPickerList("##upgradeList",[&]{
-            if(ImGui::Selectable("(none)")){
-                if(isArmor){ExpandSharedRune(*editBuild);gs.rune_id=0;gs.rune.clear();}
-                else if(AlterEgo::LibraryRuntime::Draft().gearEditingSigil2){gs.sigil2_id=0;gs.sigil2.clear();}
-                else {gs.sigil_id=0;gs.sigil.clear();}
-                commitGear();
-            }
-            if(isArmor)RenderGearCatalogChoices("Rune",AlterEgo::LibraryRuntime::Draft().gearStatSearch,gs.rune_id,gs.rune,true,
-                [&](uint32_t id,const std::string& name){ExpandSharedRune(*editBuild);gs.rune_id=id;gs.rune=name;commitGear();});
-            else if(isWeapon&&(!AlterEgo::LibraryRuntime::Draft().gearEditingSigil2||
-                AlterEgo::GearEdit::PlanSigilPositions(AlterEgo::LibraryRuntime::Draft().gearDialogSlot,
-                    AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(gs.weapon_type),
-                    IsWeaponTwoHanded(editBuild->profession,gs.weapon_type),false,false).possible>=2))
-                RenderGearCatalogChoices("Sigil",AlterEgo::LibraryRuntime::Draft().gearStatSearch,
-                AlterEgo::LibraryRuntime::Draft().gearEditingSigil2?gs.sigil2_id:gs.sigil_id,AlterEgo::LibraryRuntime::Draft().gearEditingSigil2?gs.sigil2:gs.sigil,true,
-                [&](uint32_t id,const std::string& name){
-                    if(AlterEgo::LibraryRuntime::Draft().gearEditingSigil2){gs.sigil2_id=id;gs.sigil2=name;}
-                    else{gs.sigil_id=id;gs.sigil=name;}
-                    commitGear();
-                });
-            });
-        } else if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 2 && isWeapon) {
-            // --- Weapon type selector ---
-            AlterEgo::GW2API::FetchProfessionPaletteAsync(editBuild->profession);
-            const auto profWeapons = AlterEgo::GW2API::GetProfessionWeapons(editBuild->profession);
-            if (!profWeapons) {
-                RenderSpinner("Loading weapon data...");
-            } else {
-                RenderGearPickerList("##weaponTypeList",[&]{
-                if(ImGui::Selectable("(none)",gs.weapon_type.empty()))changeWeapon("",false);
-                RenderWeaponTypeChoices(editBuild->profession,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,gs.weapon_type,AlterEgo::LibraryRuntime::Draft().gearStatSearch,true,
-                    [&](const std::string& name,const auto& wd){
-                        changeWeapon(name,wd.two_handed);FetchChosenWeaponMetadata(wd);
-                    });
-                });
-            }
-        }
-
-        else if(AlterEgo::LibraryRuntime::Draft().gearSelectorTab==3&&!isRelic&&AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex>=0&&
-                static_cast<size_t>(AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex)<AlterEgo::GearEdit::InfusionPositionCount(gs)){
-            const auto index=static_cast<size_t>(AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex);
-            ImGui::Text("Infusion slot %d",AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex+1);
-            RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPositionAt(gs,index),
-                AlterEgo::LibraryRuntime::Draft().gearExactInfusionId,AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,[&](const auto& req){
-                    if(AlterEgo::GearEdit::SetInfusionPosition(gs,index,req))commitGear();
-                });
-        }
-
-        EndGearCustomizeColumns();
     }
     ImGui::EndChild();
     auto& owner=AlterEgo::LibraryRuntime::Draft();

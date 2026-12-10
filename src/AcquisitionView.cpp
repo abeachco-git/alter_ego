@@ -246,8 +246,9 @@ void DrawNode(const Node& node,Expansion& expansion,Startup::Readiness wiki,
             continue;
         }
         ImGui::PushID(static_cast<int>(group.key));
-        const auto title=std::string(MethodHeading(group.key))+" ("+std::to_string(group.indices.size())+")###method_group";
-        if(UI::ChevronTreeNode(title.c_str())){
+        const auto title=std::string(MethodHeading(group.key))+" ("+std::to_string(group.indices.size())+")";
+        if(UI::StoredDisclosureHeading("##method_group",title.c_str())){
+            ImGui::Indent();
             if(group.key==Method::Vendor){
                 for(const auto& vendor:GroupVendorSources(node,group.indices)){
                     if(vendor.indices.size()==1||vendor.key.front()!="vendor"){
@@ -257,13 +258,14 @@ void DrawNode(const Node& node,Expansion& expansion,Startup::Readiness wiki,
                     const auto& m=node.alternatives[vendor.indices.front()].evidence;
                     std::string heading=m.vendorPage;
                     if(vendor.key.size()>2){
-                        heading+=" — ";
+                        heading+=" - ";
                         for(size_t i=2;i<vendor.key.size();++i){if(i>2)heading+=", ";heading+=vendor.key[i];}
                     }
                     heading+=" ("+std::to_string(vendor.indices.size())+" offers)";
                     const auto id=PathId(vendor.key);
                     ImGui::PushID(id.c_str());
-                    if(UI::ChevronTreeNode("##vendor_offers",heading.c_str())){
+                    if(UI::StoredDisclosureHeading("##vendor_offers",heading.c_str())){
+                        ImGui::Indent();
                         ImGui::TextDisabled("Alternative offers (choose one)");
                         size_t ordinal=0;
                         for(auto index:vendor.indices){
@@ -272,12 +274,12 @@ void DrawNode(const Node& node,Expansion& expansion,Startup::Readiness wiki,
                             const auto label=route.exchangeHeading.empty()?"Offer "+std::to_string(ordinal):route.exchangeHeading;
                             renderRoute(route,label);
                         }
-                        ImGui::TreePop();
+                        ImGui::Unindent();
                     }
                     ImGui::PopID();
                 }
             }else for(auto index:group.indices)renderRoute(node.alternatives[index]);
-            ImGui::TreePop();
+            ImGui::Unindent();
         }
         ImGui::PopID();
     }

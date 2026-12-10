@@ -131,6 +131,17 @@ inline bool ExactItemMatchesSlot(const std::string& slot,const std::string& weap
             WeaponEnvironmentAllowed(slot,weapon)&&CanonicalWeaponType(weapon)==CanonicalWeaponType(subtype);
     return false;
 }
+// The cache picker and final application check share the identical
+// typed metadata predicate. A name match never authorizes a slot.
+template<class Item> bool ExactItemDefinitionMatchesSlot(const std::string& slot,const std::string& weapon,
+    const std::string& profession,const Item& info){
+    const auto field=[&](const char* key){
+        if(!info.details.is_object())return std::string{};
+        const auto it=info.details.find(key);
+        return it!=info.details.end()&&it->is_string()?it->template get<std::string>():std::string{};
+    };
+    return ExactItemMatchesSlot(slot,weapon,profession,info.type,field("type"),field("weight_class"));
+}
 // A deliberate weapon type change invalidates the old exact physical item.
 // Aquatic weapons never remove a terrestrial offhand. A repeated selection
 // must not discard captured IDs, upgrades or other recorded fields.

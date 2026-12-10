@@ -1,5 +1,6 @@
 #include "../src/EquipmentChoiceCore.h"
 #include <cassert>
+#include <nlohmann/json.hpp>
 int case_equipment_choice_core(int, char**) {
     using AlterEgo::EquipmentChoice::WeaponEligible;
     assert(WeaponEligible("WeaponA1", true, false, false));
@@ -23,5 +24,21 @@ int case_equipment_choice_core(int, char**) {
     assert(water.changed&&!water.trimToOne&&water.displacedOffhand.empty());
     const auto single=PlanWeaponChange("WeaponB1","Greatsword","Sword",false);
     assert(single.changed&&single.trimToOne&&single.displacedOffhand.empty());
+    // The exact item picker and final selection use this same typed
+    // definition check. Names alone and unqualified variants never authorize a slot.
+    using AlterEgo::EquipmentChoice::ExactItemDefinitionMatchesSlot;
+    struct Definition {std::string type;nlohmann::json details;};
+    const Definition light{"Armor",{{"type","Helm"},{"weight_class","Light"}}};
+    const Definition heavy{"Armor",{{"type","Helm"},{"weight_class","Heavy"}}};
+    const Definition malformed{"Armor",{{"type",17},{"weight_class","Light"}}};
+    const Definition aqua{"Weapon",{{"type","Trident"}}};
+    const Definition sword{"Weapon",{{"type","Sword"}}};
+    assert(ExactItemDefinitionMatchesSlot("Helm","","Necromancer",light));
+    assert(!ExactItemDefinitionMatchesSlot("Helm","","Necromancer",heavy));
+    assert(!ExactItemDefinitionMatchesSlot("Helm","","Necromancer",malformed));
+    assert(!ExactItemDefinitionMatchesSlot("Shoulders","","Necromancer",light));
+    assert(ExactItemDefinitionMatchesSlot("WeaponAquaticA","Trident","Necromancer",aqua));
+    assert(!ExactItemDefinitionMatchesSlot("WeaponA1","Trident","Necromancer",aqua));
+    assert(!ExactItemDefinitionMatchesSlot("WeaponAquaticA","Sword","Necromancer",sword));
     return 0;
 }

@@ -913,10 +913,14 @@ static bool RenderSkillPickerPopup(const char* popup,const std::string& professi
     const auto choices=SelectableBuildSkillIds(profession,role,specs,allowAnySpec,aquatic,opened);
     constexpr float cell=42.f,gap=4.f;
     const auto& style=ImGui::GetStyle();
-    const float overhead=style.ScrollbarSize+4.f*style.WindowPadding.x;
-    const int preferred=std::max(1,std::min(8,static_cast<int>(std::ceil(std::sqrt(static_cast<float>(choices.size())*1.5f)))));
+    const float overhead=4.f*style.WindowPadding.x;
+    const int preferred=std::max(1,std::min({8,static_cast<int>(choices.size()),static_cast<int>(std::ceil(std::sqrt(static_cast<float>(choices.size())*1.5f)))}));
     const int fit=AlterEgo::SkillEdit::IconColumns(std::max(1.f,ImGui::GetIO().DisplaySize.x-24.f-overhead),cell,gap,preferred);
-    const float gridWidth=fit*cell+(fit-1)*gap+overhead;
+    const auto idealRows=(choices.size()+fit-1)/fit;
+    const float idealHeight=idealRows*(cell+gap)+2.f*style.WindowPadding.y;
+    const bool scroll=idealRows>10||idealHeight>AlterEgo::UI::BoundedPickerHeight(idealHeight,cell+gap,aquatic?5:3,10);
+    const float scrollWidth=scroll?style.ScrollbarSize:0.f;
+    const float gridWidth=fit*cell+(fit-1)*gap+overhead+scrollWidth;
     const float popupWidth=std::max(gridWidth,ImGui::CalcTextSize("Clear slot").x+4.f*style.FramePadding.x+2.f*style.WindowPadding.x);
     AlterEgo::UI::ContentSizedWindow(popupWidth);
     if(!ImGui::BeginPopup(popup))return false;
@@ -932,7 +936,7 @@ static bool RenderSkillPickerPopup(const char* popup,const std::string& professi
         "No eligible skills available (metadata may be loading).");
     else {
         const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
-        const float usable=std::max(1.f,width-style.ScrollbarSize-2.f*style.WindowPadding.x);
+        const float usable=std::max(1.f,width-scrollWidth-2.f*style.WindowPadding.x);
         const int columns=AlterEgo::SkillEdit::IconColumns(usable,cell,gap,fit);
         const float rows=static_cast<float>((choices.size()+columns-1)/columns);
         const float desired=rows*cell+(rows-1)*gap+2*style.WindowPadding.y;

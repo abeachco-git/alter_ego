@@ -20,6 +20,8 @@
 #include "RefreshEngine.h"
 #include "HttpClient.h"
 #include "SkillEditCore.h"
+#include "EquipmentChoiceCore.h"
+#include "SearchCore.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -84,6 +86,25 @@ namespace AlterEgo {
         return 0;
     }
 
+    std::vector<std::pair<std::string,uint32_t>> GW2API::SearchKnownEquipment(const std::string& query,
+        const std::string& slot,const std::string& profession,const std::string& weapon){
+        std::vector<std::pair<std::string,uint32_t>> rows;
+        const auto words=Search::Words(query);
+        if(!Search::HasMinimumQuery(words))return rows;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            for(const auto& [id,info]:s_item_cache){
+                if(!info||!id||info->name.empty()||
+                    !Search::MatchesId(info->name,id,words)||
+                    !EquipmentChoice::ExactItemDefinitionMatchesSlot(slot,weapon,profession,*info))continue;
+                rows.emplace_back(info->name,id);
+            }
+        }
+        const auto cap=std::min<size_t>(100,rows.size());
+        std::partial_sort(rows.begin(),rows.begin()+cap,rows.end());
+        rows.resize(cap);
+        return rows;
+    }
     std::vector<std::pair<std::string, uint32_t>> GW2API::SearchKnownInfusions(
         const std::string& query, size_t maxResults, bool enrichment) {
         std::vector<std::pair<std::string, uint32_t>> results;
