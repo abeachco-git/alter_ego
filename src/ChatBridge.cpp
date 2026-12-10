@@ -618,33 +618,51 @@ struct MumbleChatPrefix {
     uint32_t mapId,mapType,shardId,instanceId,buildId,uiState;
 };
 static_assert(offsetof(MumbleChatPrefix,uiState)==1156,"MumbleLink layout");
-constexpr uint32_t kGameFocused=1u<<3,kTextboxFocused=1u<<5;
+constexpr uint32_t kTextboxFocused=1u<<5;
 struct WhisperContext {
     std::string character;
     HWND window=nullptr;
     uint32_t tick=0;
     bool textbox=false;
 };
-std::optional<WhisperContext> ReadWhisperContext(){
-    if(!APIDefs||!APIDefs->DataLink_Get)return std::nullopt;
+// Use the OS foreground window as the authoritative focus evidence. The
+// Mumble focus flag may lag while an in-game overlay owns input, and a
+// hooked WndProc's ANSI/Unicode attribute is not a gameplay identity signal.
+std::optional<WhisperContext> ReadWhisperContext(const char*& reason){
+    if(!APIDefs||!APIDefs->DataLink_Get){reason="Nexus DataLink is unavailable.";return std::nullopt;}
     const auto* nexus=static_cast<const NexusLinkData_t*>(APIDefs->DataLink_Get(DL_NEXUS_LINK));
+    if(!nexus){reason="Nexus gameplay status is unavailable.";return std::nullopt;}
+    if(!nexus->IsGameplay){reason="Nexus reports that gameplay is inactive.";return std::nullopt;}
     const auto* mumble=APIDefs->DataLink_Get(DL_MUMBLE_LINK);
+    if(!mumble){reason="GW2 MumbleLink text-box status is unavailable.";return std::nullopt;}
     const auto* identity=APIDefs->DataLink_Get(DL_MUMBLE_LINK_IDENTITY);
-    if(!nexus||!nexus->IsGameplay||!mumble||!identity)return std::nullopt;
+    if(!identity){reason="Nexus character identity is unavailable.";return std::nullopt;}
+    const HWND window=GetForegroundWindow();
+    DWORD pid=0;
+    wchar_t windowClass[128]{};
+    if(!window||!GetWindowThreadProcessId(window,&pid)||pid!=GetCurrentProcessId()||
+       !GetClassNameW(window,windowClass,128)||lstrcmpW(windowClass,L"ArenaNet_Dx_Window_Class")!=0){
+        reason="The GW2 game window is not in the foreground.";return std::nullopt;
+    }
     MumbleChatPrefix data{};
-    std::memcpy(&data,mumble,sizeof(data));
-    uint32_t tickAfter=0;
-    std::memcpy(&tickAfter,static_cast<const unsigned char*>(mumble)+offsetof(MumbleChatPrefix,tick),sizeof(tickAfter));
-    if(data.version<2||!data.tick||data.tick!=tickAfter||data.contextLength<48||
-       !(data.uiState&kGameFocused))return std::nullopt;
+    bool coherent=false;
+    for(int attempt=0;attempt<3;++attempt){
+        std::memcpy(&data,mumble,sizeof(data));
+        uint32_t tickAfter=0;
+        std::memcpy(&tickAfter,static_cast<const unsigned char*>(mumble)+offsetof(MumbleChatPrefix,tick),sizeof(tickAfter));
+        if(data.tick==tickAfter){coherent=true;break;}
+    }
+    if(!coherent){reason="MumbleLink is updating; try again.";return std::nullopt;}
+    // GW2's documented context layout and active map are the evidence for
+    // these flags; do not impose an undocumented minimum protocol version.
+    if(!data.tick||!data.mapId||data.contextLength<48||data.contextLength>256){
+        reason="MumbleLink has no valid active-map text-box status.";return std::nullopt;
+    }
     char name[20]{};
     std::memcpy(name,identity,sizeof(name)); // Nexus Mumble::Identity::Name
     const auto* end=static_cast<const char*>(std::memchr(name,0,sizeof(name)));
-    if(!end||end==name)return std::nullopt;
-    const HWND window=GetForegroundWindow();
-    DWORD pid=0;
-    if(!window||!GetWindowThreadProcessId(window,&pid)||pid!=GetCurrentProcessId()||!IsWindowUnicode(window))
-        return std::nullopt;
+    if(!end||end==name){reason="Nexus has no complete active character name.";return std::nullopt;}
+    reason=nullptr;
     return WhisperContext{std::string(name,static_cast<size_t>(end-name)),window,data.tick,
         (data.uiState&kTextboxFocused)!=0};
 }
@@ -665,11 +683,11 @@ bool InputHeld(){
     return (GetAsyncKeyState(VK_LBUTTON)&0x8000)||(GetAsyncKeyState(VK_RBUTTON)&0x8000)||
         (GetAsyncKeyState(VK_MBUTTON)&0x8000);
 }
-const char* WhisperReason(const std::optional<WhisperContext>& context,const std::string& link){
+const char* WhisperReason(const std::optional<WhisperContext>& context,const char* contextReason,const std::string& link){
     if(!APIDefs||!APIDefs->GameBinds_IsBound||!APIDefs->GameBinds_InvokeAsync||
        !APIDefs->WndProc_SendToGameOnly)return "Native chat input is unavailable.";
     if(g_Whisper.phase!=WhisperPhase::Idle)return "A whisper is already pending.";
-    if(!context)return "An active, focused game character is required.";
+    if(!context)return contextReason?contextReason:"Active gameplay context is unavailable.";
     if(context->textbox)return "Finish or close the active game text box first.";
     if(!APIDefs->GameBinds_IsBound(GB_UiChatCommand))return "Bind Chat Command in GW2 controls first.";
     if(ChatLink::WhisperSelfCommand(context->character,link).empty())return "A valid native chat link and character are required.";
@@ -686,8 +704,10 @@ void TickWhisper(){
     if(g_Whisper.phase==WhisperPhase::Idle)return;
     const auto now=Clock::now();
     if(now>=g_Whisper.deadline){AbortWhisper("Whisper Self timed out; no automatic retry.");return;}
-    const auto context=ReadWhisperContext();
-    if(!context||context->character!=g_Whisper.context.character||context->window!=g_Whisper.context.window||
+    const char* contextReason=nullptr;
+    const auto context=ReadWhisperContext(contextReason);
+    if(!context){AbortWhisper(contextReason);return;}
+    if(context->character!=g_Whisper.context.character||context->window!=g_Whisper.context.window||
        g_WhisperInputRevision.load()!=g_Whisper.inputRevision){
         AbortWhisper("Whisper Self cancelled: game focus, character or input changed.");return;
     }
@@ -734,10 +754,15 @@ void TickWhisper(){
     send(context->window,WM_KEYUP,VK_RETURN,down|static_cast<LPARAM>(0xC0000000u));
 }
 }
-const char* WhisperSelfUnavailable(const std::string& link){return WhisperReason(ReadWhisperContext(),link);}
+const char* WhisperSelfUnavailable(const std::string& link){
+    const char* contextReason=nullptr;
+    const auto context=ReadWhisperContext(contextReason);
+    return WhisperReason(context,contextReason,link);
+}
 void QueueWhisperSelf(const std::string& link){
-    const auto context=ReadWhisperContext();
-    if(const auto* reason=WhisperReason(context,link)){WhisperAlert(reason);return;}
+    const char* contextReason=nullptr;
+    const auto context=ReadWhisperContext(contextReason);
+    if(const auto* reason=WhisperReason(context,contextReason,link)){WhisperAlert(reason);return;}
     const auto command=ChatLink::WhisperSelfCommand(context->character,link);
     const int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,command.data(),static_cast<int>(command.size()),nullptr,0);
     if(length<=0){WhisperAlert("Whisper Self unavailable: invalid character encoding.");return;}
