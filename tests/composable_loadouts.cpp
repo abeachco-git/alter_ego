@@ -230,6 +230,27 @@ int case_composable_loadouts(int, char**) {
             for(const auto& l:document.loadouts)assert(!l.refs.count(kind));
         } else assert(document.components.at(kind).size()==2);
     }
+    // Bulk removal must leave the whole document unchanged on any invalid target.
+    {
+        auto candidate=document;
+        auto a=candidate.components.at("armor").front();a.id="bulk-unused-armor";a.name="Bulk unused armor";
+        auto b=candidate.components.at("weapons").front();b.id="bulk-unused-weapon";b.name="Bulk unused weapon";
+        candidate.components.at("armor").push_back(a);
+        candidate.components.at("weapons").push_back(b);
+        const auto used=candidate.loadouts.front().refs.at("armor");
+        assert(!RemoveUnreferenced(candidate,{{"armor",a.id},{"armor",used}},error));
+        assert(Find(candidate,"armor",a.id)&&Find(candidate,"armor",used));
+        assert(!RemoveUnreferenced(candidate,{{"armor",a.id},{"weapons","missing"}},error));
+        assert(Find(candidate,"armor",a.id)&&Find(candidate,"weapons",b.id));
+        assert(!RemoveUnreferenced(candidate,{{"armor",a.id},{"armor",a.id}},error));
+        candidate.equipment_sets.push_back({"bulk-set","Bulk set",{{"weapons",b.id}}});
+        assert(!RemoveUnreferenced(candidate,{{"armor",a.id},{"weapons",b.id}},error));
+        assert(Find(candidate,"armor",a.id)&&Find(candidate,"weapons",b.id));
+        candidate.equipment_sets.clear();
+        assert(RemoveUnreferenced(candidate,{{"armor",a.id},{"weapons",b.id}},error));
+        assert(!Find(candidate,"armor",a.id)&&!Find(candidate,"weapons",b.id));
+        assert(Find(candidate,"armor",used));
+    }
     // Exact independent companion choices, including unused Base Builds,
     // shared owners and wrong-profession legacy fields.
     {

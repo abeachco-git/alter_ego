@@ -496,6 +496,7 @@ bool CopyEditedForLoadout(Document& doc, const std::string& loadoutId,
 bool LinkFashion(Document& doc, const std::string& loadoutId,
                         const std::string& fashionId, std::string& error);
 bool RemoveLoadout(Document& doc, const std::string& id, std::string& error);
+bool RemoveUnreferenced(Document& doc, const std::vector<std::pair<std::string,std::string>>& targets, std::string& error);
 bool RemoveUnreferenced(Document& doc, const std::string& kind,
                               const std::string& id, std::string& error);
 

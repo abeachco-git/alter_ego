@@ -673,7 +673,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
             auto* storage=ImGui::GetStateStorage();
             const auto nodeId=ImGui::GetID(id.c_str());
             ImGui::PushStyleColor(ImGuiCol_Text, textCol);
-            const bool open = ImGui::TreeNodeEx(id.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth, "%s", "");
+            const bool open = AlterEgo::UI::ChevronTreeNode(id.c_str(),"",ImGuiTreeNodeFlags_SpanAvailWidth);
             ImGui::PopStyleColor();
             drawCountRow(ImVec2(origin.x + ImGui::GetTreeNodeToLabelSpacing(), origin.y),
                          ImVec2(right, ImGui::GetItemRectMax().y), name, st, false, textCol);

@@ -2650,7 +2650,7 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
         RenderSavedBuildHeader(build, /*showEditButton=*/true);
         if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft){
             ImGui::TextWrapped("Source refresh: proposed changes only. Review this draft before Save.");
-            if(ImGui::CollapsingHeader("Source refresh details"))for(const auto& note:AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes)ImGui::BulletText("%s",note.c_str());
+            if(AlterEgo::UI::ChevronHeader("Source refresh details"))for(const auto& note:AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes)ImGui::BulletText("%s",note.c_str());
             if(AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&RenderActionButton("Use guide infusion totals..."))ImGui::OpenPopup("##source_infusion_offer");
             if(ImGui::BeginPopup("##source_infusion_offer")){
                 ImGui::TextWrapped("Replace local infusion requirements with these guide-wide terrestrial targets? Slot placement, including aquatic infusions, is removed only on Save.");

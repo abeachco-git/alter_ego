@@ -87,7 +87,7 @@ namespace AlterEgo {
     std::vector<std::pair<std::string, uint32_t>> GW2API::SearchKnownInfusions(
         const std::string& query, size_t maxResults, bool enrichment) {
         std::vector<std::pair<std::string, uint32_t>> results;
-        if (query.empty() || maxResults == 0) return results;
+        if (maxResults == 0) return results;
         auto lower = [](std::string str) {
             std::transform(str.begin(), str.end(), str.begin(),
                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -102,6 +102,8 @@ namespace AlterEgo {
             if(results.size()>maxResults)results.resize(maxResults);
             return results;
         }
+        // Blank browsing is restricted to the qualified public catalog.
+        if(query.empty())return results;
         std::lock_guard<std::mutex> lock(s_mutex);
         for (const auto& [name, id] : s_item_name_id_cache) {
             const std::string folded = lower(name);

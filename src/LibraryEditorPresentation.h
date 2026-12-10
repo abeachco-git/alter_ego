@@ -71,6 +71,7 @@ bool RenderGearIdentityCard(const char* id,const std::string& label,uint32_t ico
 std::string GearCatalogFieldLabel(const std::string& role,uint32_t id,const std::string& stored);
 std::string GearStatFieldLabel(uint32_t id,const std::string& stored);
 std::string GearWeaponLabel(const std::string& type);
+void InitialGearCustomizeSize();
 bool BeginGearCustomizeColumns(float& height);
 void NextGearCustomizeColumn(float height);
 void EndGearCustomizeColumns();

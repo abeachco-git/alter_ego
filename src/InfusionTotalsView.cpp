@@ -286,7 +286,7 @@ void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBu
     else if(summary.present&&summary.complete)ImGui::Text("Agony Resistance: %d",summary.agonyResistance);
     else if(!summary.complete)ImGui::TextColored(UI::WarningText,"Infusion totals unverified");
     else ImGui::TextDisabled("No infusion totals specified");
-    if(!ImGui::CollapsingHeader("Infusion details###saved_infusion_details"))return;
+    if(!AlterEgo::UI::ChevronHeader("Infusion details###saved_infusion_details"))return;
     if(mode!=InfusionMode::Slots&&UI::AvailableActionButton("Use equipment slots...",UI::ButtonRole::Standard,edit!=nullptr,"Edit the Loadout to change infusion requirements."))
         ImGui::OpenPopup("##confirm_slot_mode");
     if(mode!=InfusionMode::Totals){
@@ -341,7 +341,7 @@ void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBu
             ImGui::EndPopup();
         }
         if(mode==InfusionMode::Slots&&context.totalsDraft&&
-            ImGui::CollapsingHeader("Previous aggregate targets (unsaved reference)")){
+            AlterEgo::UI::ChevronHeader("Previous aggregate targets (unsaved reference)")){
             auto prior=*context.totalsDraft;ForgetSlotInfusions(prior);
             ImGui::PushID("previous_targets");RenderInfusionTotals(GetSavedInfusionSummary(prior));ImGui::PopID();
         }

@@ -167,7 +167,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     const auto heading=[&](const char* id,const std::string& title,const std::string& amount,
                            const std::string& profession,bool small,bool bag,
                            const LocationPresentationSummary& summary,const WarningInputs& rows){
-        const bool open=ImGui::TreeNodeEx(id,ImGuiTreeNodeFlags_SpanAvailWidth|
+        const bool open=AlterEgo::UI::ChevronTreeNode(id,ImGuiTreeNodeFlags_SpanAvailWidth|
             (small?ImGuiTreeNodeFlags_DefaultOpen:0));
         if(ImGui::IsItemVisible()){
             const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();

@@ -477,7 +477,7 @@ static void ComponentNativeProfessionPair(ComponentJson& data,const char* key,
                                            const std::vector<AlterEgo::SkillEdit::EliteContext>& contexts,
                                            const StancePositionRenderer& configuration={}) {
     if(!eligible&&!data.contains(key))return;
-    if(!ImGui::TreeNodeEx(key,ImGuiTreeNodeFlags_DefaultOpen,"%s",label))return;
+    if(!AlterEgo::UI::ChevronTreeNode(key,label,ImGuiTreeNodeFlags_DefaultOpen))return;
     if(data.contains(key)&&!data[key].is_array()){
         ImGui::TextDisabled("Unrecognized array format; preserved.");ImGui::TreePop();return;
     }
@@ -490,7 +490,7 @@ static void ComponentNativeProfessionPair(ComponentJson& data,const char* key,
         if(const auto changed=RenderProfessionPairSection(legend,slots,true,contexts,configuration))
             for(size_t i=0;i<slots.values.size();++i)if(changed&(1u<<i))set(i,slots.values[i]);
     }else ImGui::TextDisabled("Not applicable to this profession; exact fields preserved.");
-    if(ImGui::TreeNode("##advanced_ids","Advanced recovery")){
+    if(AlterEgo::UI::ChevronTreeNode("##advanced_ids","Advanced recovery")){
         for(size_t i=0;i<4;++i){
             ImGui::PushID(static_cast<int>(i));
             ComponentJson original=i<values.size()?values[i]:ComponentJson(0);
@@ -820,7 +820,7 @@ static void RenderComponentUIEditor(bool selectedMatches,bool libraryAvailable){
         else if(uses==0&&effective==0)ImGui::TextDisabled("Unused");
         else if(effective==1)ImGui::TextDisabled("Used by 1 Loadout");
         else ImGui::TextDisabled("Used by 1 Equipment Set");
-        if (uses > 0 && ImGui::TreeNode("Affected Loadouts / equipment sets##component_shared_users")) {
+        if (uses > 0 && AlterEgo::UI::ChevronTreeNode("Affected Loadouts / equipment sets##component_shared_users")) {
             std::vector<std::pair<std::string,bool>> ownerRows;
             const auto& users=PreparedComponentUsers(snapshot,session.ComponentEditorKind,session.ComponentEditorId);
             for(auto index:users.directLoadouts){
@@ -1534,7 +1534,7 @@ static void RenderReferenceForm(bool inlineSet,bool windowOpen=true,const std::v
     if(e.isSet&&owner&&available){
         ImGui::Spacing();ImGui::TextWrapped("Save changes the shared set for %d linked Loadout(s). Removing a category preserves its previous selection on each Loadout.",users);
         if(adding()&&users)ImGui::Checkbox("Replace independent selections in linked Loadouts",&e.confirmed);
-        if(linkedUsers&&!linkedUsers->empty()&&ImGui::TreeNode("Linked Loadouts")){
+        if(linkedUsers&&!linkedUsers->empty()&&AlterEgo::UI::ChevronTreeNode("Linked Loadouts")){
             RenderEquipmentSetUsers(doc,*linkedUsers);ImGui::TreePop();
         }
     }
@@ -1954,6 +1954,60 @@ static void RenderComponentDeleteConfirm(const ComponentJson& doc){
     }else if(action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape()){d={};ImGui::CloseCurrentPopup();}
     ImGui::EndPopup();
 }
+using ComponentDeleteTargets=std::vector<std::pair<std::string,std::string>>;
+struct BulkComponentDeleteDraft {
+    ComponentDeleteTargets targets;
+    std::string category,error;
+    uint64_t revision=0;
+    bool pending=false;
+};
+static BulkComponentDeleteDraft g_BulkComponentDelete;
+static void BulkComponentDeleteMenu(const ComponentJson& doc,const std::string& category={}){
+    using namespace AlterEgo::UI;
+    ComponentDeleteTargets targets;
+    for(auto group=doc.at("components").begin();group!=doc.at("components").end();++group){
+        if(!category.empty()&&category!=group.key())continue;
+        for(const auto& item:group.value()){
+            const auto id=item.value("id",std::string{});
+            if(!id.empty()&&ComponentUIUsage(doc,group.key(),id)==0)targets.emplace_back(group.key(),id);
+        }
+    }
+    const bool editor=LibraryDraftOpen();
+    if(MenuAction(category.empty()?"Delete All Unused...":"Delete Unused...",MenuIcon::Delete,
+        !editor&&!targets.empty(),editor?"Finish the current Library editor first.":"No unused components in this scope."))
+        g_BulkComponentDelete={std::move(targets),category,{},AlterEgo::GW2API::GetBuildLibraryRevision(),true};
+}
+static void RenderBulkComponentDeleteConfirm(const ComponentJson& doc){
+    using namespace AlterEgo::UI;
+    auto& d=g_BulkComponentDelete;
+    if(d.pending){d.pending=false;ImGui::OpenPopup("Delete unused components##ae");}
+    if(!BeginConfirmationModal("Delete unused components##ae","Delete"))return;
+    bool valid=!d.targets.empty()&&!LibraryDraftOpen()&&d.revision==AlterEgo::GW2API::GetBuildLibraryRevision();
+    std::map<std::string,size_t> counts;
+    for(const auto& [kind,id]:d.targets){
+        ++counts[kind];
+        valid=valid&&ComponentUIFind(doc,kind,id)&&ComponentUIUsage(doc,kind,id)==0;
+    }
+    ImGui::TextWrapped("Permanently delete %zu unused component%s?",d.targets.size(),d.targets.size()==1?"":"s");
+    if(d.category.empty())ImGui::TextDisabled("All categories; search and filters do not limit deletion.");
+    else ImGui::TextDisabled("%s only; search and filters do not limit deletion.",ComponentLabel(d.category));
+    for(int n:kComponentGroupOrder){
+        const auto it=counts.find(kComponentKinds[n].kind);
+        if(it!=counts.end())ImGui::BulletText("%s: %zu",kComponentKinds[n].label,it->second);
+    }
+    ImGui::TextWrapped("Components used by Loadouts or Equipment Sets will be retained.");
+    if(!valid)ImGui::TextWrapped("Library changed or an editor is active. Cancel and review again.");
+    const auto action=ConfirmCancel("bulk_component_delete",valid,"Delete","Library changed or referenced.",d.error.c_str());
+    if(action==EditAction::Save){
+        if(AlterEgo::GW2API::DeleteUnusedLoadoutComponents(d.targets,d.revision)){
+            const auto selected=std::make_pair(session.ComponentSelectedKind,session.ComponentSelectedId);
+            if(std::find(d.targets.begin(),d.targets.end(),selected)!=d.targets.end())session.ComponentSelectedId.clear();
+            session.ComponentStatus="Deleted "+std::to_string(d.targets.size())+" unused components.";
+            d={};ImGui::CloseCurrentPopup();
+        }else d.error="Could not delete components. Original data retained.";
+    }else if(action==EditAction::Cancel||EditorEscape()){d={};ImGui::CloseCurrentPopup();}
+    ImGui::EndPopup();
+}
 static void OwnerLoadoutContext(const std::string& targetId){
     AlterEgo::UI::EntityContext("##owner_loadout_actions",[&]{
         for(const auto& b:AlterEgo::GW2API::GetSavedBuilds())if(b.id==targetId){SavedLoadoutSelectorActions(b,nullptr);break;}
@@ -2005,20 +2059,10 @@ void RenderComponentLibrary() {
             std::vector<std::pair<std::string,std::string>> kinds;
             for(int n:kComponentGroupOrder)kinds.emplace_back(kComponentKinds[n].kind,kComponentKinds[n].label);
             UI::MultiFilterChoice("Component type",session.ComponentKindFilters,kinds);
+            ImGui::Checkbox("Unused only",&session.ComponentUnusedOnly);
+            if(ImGui::IsItemHovered())UI::Hint("Only components not used by any Loadout or Equipment Set.");
         },
         [&]{session.ComponentKindFilters.clear();session.ComponentUnusedOnly=false;});
-    const char* sorts[]={"Name","Loadout count"};
-    const float gap=ImGui::GetStyle().ItemSpacing.x;
-    const float checkboxWidth=ImGui::GetFrameHeight()+ImGui::CalcTextSize("Unused only").x+ImGui::GetStyle().ItemInnerSpacing.x;
-    const float available=ImGui::GetContentRegionAvail().x;
-    const bool oneRow=available>=checkboxWidth+24.f+2*gap+75.f;
-    ImGui::SetNextItemWidth(std::max(50.f,std::min(120.f,available-24.f-gap-(oneRow?checkboxWidth+gap:0.f))));
-    if(UI::Combo("##component_sort",&session.ComponentSort,sorts,IM_ARRAYSIZE(sorts)))session.ComponentSortAscending=true;
-    if(ImGui::IsItemHovered()&&session.ComponentSort==1)UI::Hint("Sort by the number of Loadouts using each component.");
-    ImGui::SameLine();UI::SortDirectionButton("##component_sortdir",session.ComponentSortAscending);
-    if(oneRow)ImGui::SameLine();
-    ImGui::Checkbox("Unused only",&session.ComponentUnusedOnly);
-    if(ImGui::IsItemHovered())UI::Hint("Only components not used by any Loadout or Equipment Set.");
     if(!session.ComponentStatus.empty())ImGui::TextWrapped("%s",session.ComponentStatus.c_str());
     ImGui::Separator();
     const auto searchWords=AlterEgo::Search::Words(session.ComponentSearch);
@@ -2026,12 +2070,12 @@ void RenderComponentLibrary() {
     using Key=std::tuple<uint64_t,std::vector<std::string>,std::set<std::string>,bool,int,bool>;
     static ComponentBrowse::Preparation<Key,ComponentBrowse::ComponentRows> preparation;
     const Key key{ComponentProjectionRevision(),searchWords,session.ComponentKindFilters,
-        session.ComponentUnusedOnly,session.ComponentSort,session.ComponentSortAscending};
+        session.ComponentUnusedOnly,0,true};
     preparation.Update(key,[&]{
         std::vector<std::string> kinds;
         for(int n:kComponentGroupOrder)kinds.emplace_back(kComponentKinds[n].kind);
         return ComponentBrowse::PrepareComponents(doc,kinds,session.ComponentKindFilters,searchWords,
-            session.ComponentUnusedOnly,session.ComponentSort==1,session.ComponentSortAscending,
+            session.ComponentUnusedOnly,false,true,
             [&](const auto& kind,const auto& id){return ComponentUIUsage(doc,kind,id);},
             ComponentUIEffectiveLoadoutCount,
             [&](const auto& kind,const auto& item,const auto& id,const auto& name){
@@ -2069,6 +2113,7 @@ void RenderComponentLibrary() {
             UI::ExpansionActions(false,!searching,[&](bool open){
                 if(AlterEgo::GroupBrowse::SetExpanded(Browse().collapsedKinds,kind,true,open))SaveSession();
             });
+            ImGui::Separator();BulkComponentDeleteMenu(doc,kind);
             ImGui::EndPopup();
         }
         CompletionTheme::EndHeadingTarget(heading);
@@ -2096,7 +2141,8 @@ void RenderComponentLibrary() {
     if(session.ComponentRevealId==revealId)session.ComponentRevealId.clear();
     if(ImGui::BeginPopupContextWindow("##component_empty_actions",ImGuiPopupFlags_MouseButtonRight|ImGuiPopupFlags_NoOpenOverItems)){
         ComponentCreationMenu();ImGui::Separator();
-        UI::ExpansionActions(true,!searching,setAllGroups);ImGui::EndPopup();
+        UI::ExpansionActions(true,!searching,setAllGroups);
+        ImGui::Separator();BulkComponentDeleteMenu(doc);ImGui::EndPopup();
     }
     ImGui::EndChild(); // results
     ImGui::EndChild(); // anchored pane
@@ -2148,7 +2194,7 @@ void RenderComponentLibrary() {
             RunComponentAction(ComponentAction::Delete,kind,*item);
         ImGui::Separator();
         AlterEgo::UI::BeginChild("##component_detail_scroll",ImVec2(0,0),false);
-        if (ImGui::CollapsingHeader("Exact duplicates##component_duplicates")) {
+        if (AlterEgo::UI::ChevronHeader("Exact duplicates##component_duplicates")) {
             static uint64_t duplicateRevision=0;
             static std::string duplicateKind,duplicateId;
             static std::vector<std::string> duplicates;
@@ -2297,6 +2343,7 @@ void RenderComponentLibrary() {
     } // browse mode
     ImGui::EndChild();
     RenderComponentDeleteConfirm(doc);
+    RenderBulkComponentDeleteConfirm(doc);
 }
 
 

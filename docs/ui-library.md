@@ -32,6 +32,9 @@ The main window has shared Back/Forward controls, mouse side buttons and Alt+Lef
 
 ### Editor transaction convention
 
+Components browse sorts alphabetically within each category; Unused only lives in the shared search/filter toolbar. Sidebar empty-space Delete All Unused and category-header Delete Unused review exact unfiltered identities and counts. The revision-checked native transaction removes all or none, rejecting referenced, stale, missing or duplicate targets; active Library drafts block deletion. Direct Loadout and Equipment Set references both protect records. Single deletion shares the same domain removal operation. Both gear editors share display-bounded preferred 660 × 605 and minimum 575 × 500 baseline geometry with font-aware columns; field ownership, context actions and draft semantics remain separate. Auto-sizing pickers use positive bounded result heights instead of editor-panel fill-remaining geometry. Native tree/header interaction remains native when the scoped canonical chevron wrapper is used.
+
+
 Infusion group copy uses one typed policy in both editors: verified sockets can be filled; unverified destinations only replace existing recorded positions within the physical bound. Legacy-only, excess, missing or unowned positions are not rewritten. The shared Copy to Other Slots menu exposes only compatible groups and never includes the source; Fill This Item is a separate verified-capacity action.
 
 Standalone Sigils and aquatic weapon previews use individually scoped position cards with exact item artwork, wrapped names, position-specific entity context and a single icon/name hit target. Possible positions are distinguished from known physical capacity; out-of-bound recorded positions remain visible without enabling invalid edits. Independent Sigils never infer equipped weapon type from another component or imported non-owned fields.

@@ -204,8 +204,8 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
     if(!options.empty()){
         namespace UI=AlterEgo::UI;
         const float iconSize=30.f,pitch=UI::CatalogRowHeight(iconSize);
-        const float cap=std::max(pitch,std::min(10.f*pitch,ImGui::GetIO().DisplaySize.y-6.f*ImGui::GetFrameHeightWithSpacing()));
-        if(AlterEgo::UI::BeginChild("##companion_options",ImVec2(0.f,std::min(cap,pitch*static_cast<float>(options.size()))),true)){
+        const float height=UI::BoundedPickerHeight(pitch*static_cast<float>(options.size()),pitch,5);
+        if(AlterEgo::UI::BeginChild("##companion_options",ImVec2(0.f,height),true)){
             UI::CatalogLines(static_cast<int>(options.size()),pitch,0.f,[&](int index){
                 const auto& option=options[index];
                 ImGui::PushID(static_cast<int>(option.id));

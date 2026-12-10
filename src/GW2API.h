@@ -208,6 +208,8 @@ namespace AlterEgo {
                                            Composable::NameOrigin nameOrigin=Composable::NameOrigin::Manual);
         static bool DeleteUnusedLoadoutComponent(const std::string& kind,
                                                  const std::string& componentId,uint64_t expectedRevision=0);
+        static bool DeleteUnusedLoadoutComponents(const std::vector<std::pair<std::string,std::string>>& targets,
+                                                  uint64_t expectedRevision);
         // Capture an independent component from live or imported SavedBuild
         // data, without creating a new Loadout or mutating existing ones.
         static std::string SuggestLibraryComponentName(const std::string& kind,

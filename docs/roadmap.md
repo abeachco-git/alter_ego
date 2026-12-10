@@ -6,6 +6,8 @@ Active development remains on `experiment/composable-loadouts`. The eight-owner 
 
 ## Remaining approved engineering work
 
+- [ ] **Library and acquisition polish (owner approved 2026-12-10):** gear geometry, skill/catalog sizing, Components filter cleanup and atomic unused-component deletion; scoped chevron consistency and exact vendor/location grouping (source changes pending CI/delivery). Direct rune/sigil flyouts (including aquatic sigil positions), qualified blank infusion browsing and recovery controls implemented in source; verify Library picker behavior across Loadouts, Components, Sets and Fashion in game, including terrestrial/aquatic parity, specialization appearance and context-specific field ownership/actions. Leave Vault, Clears, tabs/menu arrows and forward/back unchanged. Acquisition: published Wiki v2 audit confirms distinct Gharr offers and unmapped ambiguous costs; see [audit](library-polish-2026-12-10.md). Do not guess IDs, discard distinct offers, expand acquisition or rebuild/publish seeds without owner discussion. Exact-commit qualification and verified DLL required.
+
 - [ ] **Achievement objective presentation:** omit surplus blank text-bit placeholders without changing original source ordinals or authoritative progress; browser and tracker share the presentation policy. Exact-commit CI and DLL delivery pending.
 
 - [ ] **Editable saved Fashion appearance:** owner-approved skin/outfit selection and compatible dye editing, typed skin/outfit chat-link paste, dye field copy/paste, transaction and existing preview reuse. Local catalogues only; qualify Windows regression, DLL delivery and owner live testing. No new seed publication or endpoint activation.

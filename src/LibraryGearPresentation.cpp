@@ -658,16 +658,22 @@ void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requireme
         return;
     }
     ImGui::TextWrapped("%s",InfusionPositionLabel(requirement).c_str());
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::InputScalar("Item ID",ImGuiDataType_U32,&exactInput);
     auto setExact=[&](uint32_t id){
         requirement.exactId=id;requirement.attribute.clear();exactInput=id;apply(requirement);
         if(id&&!AlterEgo::GW2API::GetItemInfo(id))AlterEgo::GW2API::FetchItemDetailsAsync({id});
     };
-    if(exactInput&&RenderActionButton("Set exact ID"))setExact(exactInput);
-    if(query&&*query){
-        const auto entries=AlterEgo::GW2API::SearchKnownInfusions(query,100,false);
-        AlterEgo::UI::BeginChild("##knownInfusions",ImVec2(0,resultsHeight),true);
+    if(AlterEgo::UI::ChevronTreeNode("##infusion_recovery","Advanced recovery")){
+        ImGui::SetNextItemWidth(130.0f);
+        ImGui::InputScalar("Item ID",ImGuiDataType_U32,&exactInput);
+        if(exactInput&&RenderActionButton("Set exact ID"))setExact(exactInput);
+        ImGui::TreePop();
+    }
+    {
+        const auto entries=AlterEgo::GW2API::SearchKnownInfusions(query?query:"",100,false);
+        if(entries.size()==100)ImGui::TextDisabled("First 100 matches; search to narrow.");
+        const float row=ImGui::GetTextLineHeightWithSpacing();
+        const float height=resultsHeight>0?std::min(resultsHeight,AlterEgo::UI::BoundedPickerHeight(row*std::max<size_t>(1,entries.size()),row,5,10)):resultsHeight;
+        AlterEgo::UI::BeginChild("##knownInfusions",ImVec2(0,height),true);
         for(const auto& entry:entries){
             ImGui::PushID(static_cast<int>(entry.second));
             const std::string label=entry.first+"###infusion_option";
@@ -676,9 +682,9 @@ void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requireme
             AlterEgo::UI::EntityContext("##infusion_catalog_actions",[&]{CopyEntityMenu(entry.first,AlterEgo::LINK_ITEM,entry.second);});
             ImGui::PopID();
         }
-        if(entries.empty())ImGui::TextDisabled("No cached matches. Enter an item ID instead.");
+        if(entries.empty())ImGui::TextDisabled("No cached matches. Search or use Advanced recovery.");
         ImGui::EndChild();
-    }else ImGui::TextDisabled("Use Search to filter cached infusion names.");
+    }
 }
 
 // Clipboard is typed and local to Alter Ego. Copying across slot types never
@@ -885,11 +891,17 @@ void RenderExactGearField(const std::string& slot,const std::string& profession,
 // Shared customization layout: the current fields and the active catalog are
 // different concepts. Standalone component windows use this same focused
 // split when space permits, without exposing aggregate-only fields.
+void InitialGearCustomizeSize(){
+    const float scale=std::max(1.f,ImGui::GetFontSize()/16.f);
+    AlterEgo::UI::InitialEditorSize(ImVec2(660.f*scale,605.f*scale),ImVec2(575.f*scale,500.f*scale));
+}
 bool BeginGearCustomizeColumns(float& height){
     const auto& style=ImGui::GetStyle();
+    const float width=ImGui::GetContentRegionAvail().x;
     height=std::max(1.f,ImGui::GetContentRegionAvail().y-2*style.CellPadding.y-2*style.ItemSpacing.y-2.f);
     if(!ImGui::BeginTable("##custLayout",2,ImGuiTableFlags_BordersInnerV))return false;
-    ImGui::TableSetupColumn("##custLeft",ImGuiTableColumnFlags_WidthFixed,220.f);
+    const float left=std::min(width*.45f,std::max(width*.38f,ImGui::GetFontSize()*15.f));
+    ImGui::TableSetupColumn("##custLeft",ImGuiTableColumnFlags_WidthFixed,left);
     ImGui::TableSetupColumn("##custRight",ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableNextRow();ImGui::TableNextColumn();
     AlterEgo::UI::BeginChild("##gear_fields",ImVec2(0,height),false);
@@ -905,7 +917,12 @@ void RenderGearPickerSearch(char (&query)[128]){
 }
 void RenderGearPickerSearch(std::string& query){AlterEgo::UI::SearchField("gear_catalog","Search...",query);}
 void RenderGearPickerList(const char* id,const std::function<void()>& draw,ImVec2 size){
-    if(size.y==0.f)size.y=-std::max(1.f,ImGui::GetStyle().ItemSpacing.y);
+    if(size.y==0.f){
+        if(ImGui::GetCurrentWindowRead()->Flags&ImGuiWindowFlags_Popup){
+            const float row=std::max(static_cast<float>(ICON_SIZE),ImGui::GetTextLineHeightWithSpacing()*2.f)+ImGui::GetStyle().ItemSpacing.y;
+            size.y=AlterEgo::UI::BoundedPickerHeight(row*9.f,row,3,9);
+        }else size.y=-std::max(1.f,ImGui::GetStyle().ItemSpacing.y);
+    }
     AlterEgo::UI::BeginChild(id,size,true);
     draw();
     ImGui::EndChild();

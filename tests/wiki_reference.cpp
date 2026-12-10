@@ -831,6 +831,21 @@ void AcquisitionGraphFixtures(){
         const auto ordinary=A::GroupNodeSources(node);
         assert(ordinary.size()==3&&ordinary[0].key==Method::Market&&ordinary[0].indices==std::vector<size_t>{0});
         node.alternatives.resize(1);assert(A::GroupNodeSources(node,true).empty()&&A::GroupNodeSources(node).size()==1);
+        A::Node vendorNode;
+        for(int i=0;i<5;++i){
+            A::RouteNode r;r.evidence.method=Method::Vendor;r.evidence.key="offer"+std::to_string(i);
+            r.evidence.vendorPage=i==4?"Other page":"Vendor page";
+            r.evidence.vendorLocations=i==2?std::vector<std::string>{"Different location"}:
+                i==1?std::vector<std::string>{"B","A"}:std::vector<std::string>{"A","B"};
+            if(i==3)r.evidence.vendorPage.clear();
+            vendorNode.alternatives.push_back(std::move(r));
+        }
+        const auto grouped=A::GroupVendorSources(vendorNode,{0,1,2,3,4});
+        assert(grouped.size()==4&&(grouped.front().indices==std::vector<size_t>{0,1}));
+        assert(grouped[1].indices==std::vector<size_t>{2}&&grouped[2].indices==std::vector<size_t>{3});
+        A::MethodEvidence offer;offer.method=Method::Vendor;
+        A::Component cost;cost.label="Verified source label";cost.quantity=1;offer.components.push_back(cost);
+        assert(A::ExchangeHeading(offer)=="Verified source label x1");
         const auto exact=AlterEgo::TooltipCore::CoinDisplay(9785467);
         const auto compact=AlterEgo::TooltipCore::CoinDisplay(9785467,true);
         assert(exact.gold==978&&exact.silver==54&&exact.copper==67&&exact.showCopper);

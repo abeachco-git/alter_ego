@@ -333,6 +333,13 @@ ImVec2 MeasuredEditorSize(float contentWidth,float contentHeight,const char* pri
     return {width+2.f*style.WindowPadding.x+style.ScrollbarSize,
         ImGui::GetFrameHeight()+2.f*style.WindowPadding.y+contentHeight+ActionFooterReserveForWidth(width,primary,"Cancel",pending,error)};
 }
+float BoundedPickerHeight(float desired,float rowHeight,int formRows,int maxRows){
+    const float row=std::max(1.f,rowHeight);
+    const float chrome=2.f*ImGui::GetStyle().WindowPadding.y+24.f+
+        std::max(0,formRows)*ImGui::GetFrameHeightWithSpacing();
+    const float available=std::max(1.f,ImGui::GetIO().DisplaySize.y-chrome);
+    return std::min(available,std::max(std::min(row,available),std::min(desired,row*std::max(1,maxRows))));
+}
 void InitialCatalogSize(float contentWidth,int visibleRows,int formRows,float artworkHeight){
     const auto& style=ImGui::GetStyle();
     const float line=ImGui::GetTextLineHeightWithSpacing(),frame=ImGui::GetFrameHeightWithSpacing();
@@ -564,6 +571,39 @@ bool DisclosureHeading(const char* id,bool expanded,const char* title){
     ImGui::PopID();
     return arrow||label;
 }
+
+namespace {
+bool ChevronTreeNodeImpl(const char* id,const char* label,ImGuiTreeNodeFlags flags,bool separate){
+    const auto native=[&]{return separate?ImGui::TreeNodeEx(id,flags,"%s",label):ImGui::TreeNodeEx(id,flags);};
+    if(flags&(ImGuiTreeNodeFlags_Leaf|ImGuiTreeNodeFlags_Bullet))return native();
+    const auto origin=ImGui::GetCursorScreenPos();
+    const auto& style=ImGui::GetStyle();
+    const bool framed=(flags&ImGuiTreeNodeFlags_Framed)!=0;
+    const float font=ImGui::GetFontSize();
+    const float baseline=ImGui::GetCurrentWindowRead()->DC.CurrLineTextBaseOffset;
+    const float offsetY=std::max(baseline,(framed||(flags&ImGuiTreeNodeFlags_FramePadding))?
+        style.FramePadding.y:std::min(baseline,style.FramePadding.y));
+    const auto color=ImGui::GetColorU32(ImGuiCol_Text);
+    ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(0,0,0,0));
+    const bool open=native();
+    ImGui::PopStyleColor();
+    if(ImGui::IsItemVisible()){
+        auto* draw=ImGui::GetWindowDrawList();
+        DrawDisclosureChevron(draw,ImVec2(origin.x+style.FramePadding.x+font*.5f,
+            origin.y+offsetY+font*.5f),open,color,font/13.f);
+        const char* end=ImGui::FindRenderedTextEnd(label);
+        if(end!=label){
+            const ImVec2 pos(origin.x+font+style.FramePadding.x*(framed?3.f:2.f),origin.y+offsetY);
+            if(framed)draw->PushClipRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),true);
+            draw->AddText(pos,color,label,end);
+            if(framed)draw->PopClipRect();
+        }
+    }
+    return open;
+}
+}
+bool ChevronTreeNode(const char* label,ImGuiTreeNodeFlags flags){return ChevronTreeNodeImpl(label,label,flags,false);}
+bool ChevronTreeNode(const char* id,const char* label,ImGuiTreeNodeFlags flags){return ChevronTreeNodeImpl(id,label,flags,true);}
 
 TabFlyoutResult TabFlyoutRow(const char* label,bool selected,const char* arrowId,const char* popup,float labelWidth){
     const float h=ImGui::GetTextLineHeightWithSpacing();

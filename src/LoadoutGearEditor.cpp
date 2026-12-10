@@ -298,10 +298,7 @@ void RenderGearCustomizeDialog() {
     }
 
     namespace UI=AlterEgo::UI;
-    const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeightWithSpacing();
-    const float width=std::max(460.f,2.f*(ICON_SIZE+font*12.f));
-    const float height=6.f*std::max(ICON_SIZE,2.f*line)+4.f*line;
-    UI::InitialEditorSize(UI::MeasuredEditorSize(width,height,"Apply"),ImVec2(font*16.f,line*7.f),24.f,ImGuiCond_FirstUseEver);
+    InitialGearCustomizeSize();
     AlterEgo::LibraryRuntime::Draft().gearDialogFocus.ApplyBeforeBegin();
     bool windowOpen=true;
     if (!AlterEgo::UI::BeginEditorWindow("Customize##GearDialog", &windowOpen)) {

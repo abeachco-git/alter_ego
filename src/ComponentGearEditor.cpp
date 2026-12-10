@@ -25,6 +25,8 @@ struct State {
     std::string ComponentGearPickerField,ComponentGearPickerSearch;
     uint32_t ComponentGearPickerExactInfusion=0,ComponentExactItemCandidate=0;
     std::string ComponentCatalogSearch;
+    std::string DirectUpgradeSlot,DirectUpgradeSearch;
+    int DirectUpgradePosition=0;
     std::string ComponentStatSearch;
     std::optional<ComponentJson> ComponentInfusionSlotDraft,ComponentInfusionTotalsDraft;
 };
@@ -44,6 +46,7 @@ struct ComponentGearPickerFrame {
 
 }
 void ResetForEditor(){
+    state.DirectUpgradeSlot.clear();state.DirectUpgradeSearch.clear();
     state.ComponentCatalogSearch.clear();
     state.ComponentStatSearch.clear();
     state.ComponentGearSelectedSlot.clear();
@@ -52,7 +55,7 @@ void ResetForEditor(){
     state.ComponentInfusionSlotDraft.reset();state.ComponentInfusionTotalsDraft.reset();
 }
 void CloseSlot(){state.ComponentSlotOpen=false;}
-void Discard(){state.ComponentSlotOpen=false;state.ComponentGearOpenRequested=false;state.ComponentGearSelectedSlot.clear();state.ComponentGearRemovalPending.clear();}
+void Discard(){state.DirectUpgradeSlot.clear();state.DirectUpgradeSearch.clear();state.ComponentSlotOpen=false;state.ComponentGearOpenRequested=false;state.ComponentGearSelectedSlot.clear();state.ComponentGearRemovalPending.clear();}
 bool SlotOpen(){return state.ComponentSlotOpen;}
 bool Dirty(){return state.ComponentSlotOpen&&state.ComponentSlotDraft.Changed();}
 // Physical gear stays per slot. Upgrade-only components own only their
@@ -526,10 +529,48 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
     };
     ImGui::TextDisabled("Select a slot to customize; right-click for actions.");
     ImGui::PushID(context.id.c_str());ImGui::PushID(context.privateOwner.c_str());
-    RenderComponentGearCards(kind,data,profession,choose,menu,state.ComponentGearSelectedSlot,[&](const std::string& slot,int i){
-        choose(slot);
-        if(state.ComponentGearOpenRequested)state.ComponentGearPickerField=i?"sigil2_id":"sigil_id";
-    },ComponentWeaponReferenceOwner(kind,context));
+    bool openUpgrade=false;
+    auto chooseUpgrade=[&](const std::string& slot,int position){
+        if(state.ComponentSlotOpen||state.ComponentGearOpenRequested||!ComponentNativeSlotAllowed(kind,slot)||
+            ComponentGearSlotBlocked(data,kind,slot,profession)||
+            !AlterEgo::GearEdit::ComponentOwnsField(kind,slot,GearCopyField::Upgrade))return;
+        state.DirectUpgradeSlot=slot;state.DirectUpgradePosition=position;
+        state.DirectUpgradeSearch.clear();openUpgrade=true;
+    };
+    RenderComponentGearCards(kind,data,profession,[&](const std::string& slot){
+        if(kind=="runes")chooseUpgrade(slot,0);else choose(slot);
+    },menu,state.ComponentGearSelectedSlot,chooseUpgrade,ComponentWeaponReferenceOwner(kind,context));
+    if(openUpgrade)ImGui::OpenPopup("##direct_upgrade");
+    if(ImGui::IsPopupOpen("##direct_upgrade"))
+        AlterEgo::UI::InitialCatalogSize(ImGui::CalcTextSize("Superior Rune of the Elementalist").x+ICON_SIZE,9,3,ICON_SIZE);
+    if(ImGui::BeginPopup("##direct_upgrade")){
+        const auto slot=state.DirectUpgradeSlot;
+        const int position=state.DirectUpgradePosition;
+        const bool rune=kind=="runes";
+        AlterEgo::GearEdit::ComponentSlotDraft draft;
+        bool valid=!state.ComponentSlotOpen&&!state.ComponentGearOpenRequested&&ComponentNativeSlotAllowed(kind,slot)&&
+            !ComponentGearSlotBlocked(data,kind,slot,profession)&&
+            AlterEgo::GearEdit::ComponentOwnsField(kind,slot,GearCopyField::Upgrade)&&
+            draft.Begin(data,slot);
+        if(valid){
+            auto& item=draft.working["gear"][slot];
+            const auto type=item.is_object()&&item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").get<std::string>():std::string{};
+            const bool known=kind=="aquatic"&&AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(type)&&AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(slot,type);
+            const int capacity=rune?1:AlterEgo::GearEdit::PlanSigilPositions(slot,known,known&&IsWeaponTwoHanded(profession,type),false,false).possible;
+            const char* idField=rune?"rune_id":position?"sigil2_id":"sigil_id";
+            const char* nameField=rune?"rune":position?"sigil2":"sigil";
+            ImGui::TextUnformatted(GearSlotDisplayName(slot));
+            if(RenderActionButton("Customize slot...")){
+                choose(slot);
+                if(state.ComponentGearOpenRequested)state.ComponentGearPickerField=idField;
+                ImGui::CloseCurrentPopup();
+            }else if(position>=0&&position<capacity&&ComponentCatalogFieldsValid(item,idField,nameField)){
+                RenderComponentCatalogPicker(item,idField,nameField,rune?"runes":"sigils",state.DirectUpgradeSearch,true);
+                if(draft.Changed())data=draft.Result();
+            }else ImGui::TextDisabled("Unrecognized or unavailable position; retained.");
+        }else ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     ImGui::PopID();ImGui::PopID();
     if(data.contains("gear")&&data.at("gear").is_object())
         for(const auto& slot:AlterEgo::Composable::Presentation::SortedGearSlots(data.at("gear"))){
@@ -549,12 +590,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
 void RenderSlot(ComponentJson& data,const std::string& kind,const std::string& profession,const Context& context){
     if(!state.ComponentSlotOpen)return;
     namespace UI=AlterEgo::UI;
-    const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeightWithSpacing();
-    const float width=std::max(460.f,ImGui::CalcTextSize("Customize equipment").x+2.f*(ICON_SIZE+font*12.f));
-    const int fields=kind=="infusions"?5:kind=="sigils"||kind=="aquatic"?6:3;
-    const float body=std::max(ICON_SIZE*5.f,fields*(std::max(ICON_SIZE,2.f*line)+ImGui::GetStyle().ItemSpacing.y));
-    UI::InitialEditorSize(UI::MeasuredEditorSize(width,body+line*2.f,"Apply"),
-        ImVec2(font*16.f,line*7.f));
+    InitialGearCustomizeSize();
     bool windowOpen=true;
     if(!AlterEgo::UI::BeginEditorWindow("Customize equipment##component_slot",&windowOpen)){ImGui::End();return;}
     auto& parent=data;
@@ -625,7 +661,7 @@ void RenderSlot(ComponentJson& data,const std::string& kind,const std::string& p
                 IsWeaponSlot(slot)?"Apply Stat to All Weapons":"Apply Stat to All Trinkets";
             if(clip.valid&&RenderActionButton(label))ComponentGearApplyGroup(data,kind,slot,profession,clip,water||weapon);
         }
-        if(ImGui::TreeNode("##advanced_recovery","Advanced recovery")){
+        if(AlterEgo::UI::ChevronTreeNode("##advanced_recovery","Advanced recovery")){
             if(kind=="armor"||kind=="weapons"||kind=="trinkets"||water){
                 ComponentNativeNumber(item, "stat_id", "Stat ID");
                 ComponentNativeText(item, "stat_name", "Stat name");
@@ -769,7 +805,7 @@ static bool ComponentNativeInfusionRequirements(ComponentJson& data) {
     if(mode==InfusionMode::Slots){
         ImGui::TextDisabled("Calculated from this terrestrial component only; aquatic upgrades belong to Aquatic.");
         RenderSlotInfusionSummaries(projection);
-        if(state.ComponentInfusionTotalsDraft&&ImGui::CollapsingHeader("Previous aggregate targets (unsaved reference)")){
+        if(state.ComponentInfusionTotalsDraft&&AlterEgo::UI::ChevronHeader("Previous aggregate targets (unsaved reference)")){
             SavedBuild previous;
             if(ComponentInfusionProjection(*state.ComponentInfusionTotalsDraft,previous)){
                 ForgetSlotInfusions(previous);
@@ -823,16 +859,16 @@ void Render(ComponentJson& data,const std::string& kind,const std::string& profe
             ImGui::EndPopup();
         }
         if(!valid)ImGui::TextDisabled("Unrecognized imported relic; retained.");
-        if (ImGui::TreeNode("##advanced_relic", "Advanced recovery")) {
+        if (AlterEgo::UI::ChevronTreeNode("##advanced_relic", "Advanced recovery")) {
             ComponentNativeNumber(data, "relic_id", "Relic item ID");
             ComponentNativeText(data, "relic_name", "Relic name");
             ImGui::TreePop();
         }
     } else {
         if(kind=="runes"&&(data.contains("rune_id")||data.contains("rune_name"))&&
-           ImGui::TreeNode("##legacy_rune","Legacy shared rune (positions unverified)")){
+           AlterEgo::UI::ChevronTreeNode("##legacy_rune","Legacy shared rune (positions unverified)")){
             ComponentNativeCatalogChoice(data,"rune_id","rune_name","runes");
-            if(ImGui::TreeNode("##shared_rune_advanced","Advanced recovery")){
+            if(AlterEgo::UI::ChevronTreeNode("##shared_rune_advanced","Advanced recovery")){
                 ComponentNativeNumber(data,"rune_id","Shared rune ID");
                 ComponentNativeText(data,"rune_name","Shared rune name");
                 ImGui::TreePop();

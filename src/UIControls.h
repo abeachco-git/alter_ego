@@ -179,6 +179,9 @@ void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin=24.f,ImGuiCo
 ImVec2 MeasuredEditorSize(float contentWidth,float contentHeight,const char* primary="Save",
     bool pending=false,const char* error=nullptr);
 void InitialCatalogSize(float contentWidth,int visibleRows,int formRows=2,float artworkHeight=0.f);
+// Positive content-driven popup results height; fixed-size editor panes
+// retain their existing fill-remaining geometry.
+float BoundedPickerHeight(float desired,float rowHeight,int formRows=3,int maxRows=10);
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary="Cancel",ButtonRole role=ButtonRole::Standard,
     const char* reason=nullptr,bool pending=false,const char* error=nullptr,bool showStatus=true,float stackWidth=0.f);
@@ -256,6 +259,11 @@ bool DisclosureToggle(const char* id,bool expanded,const char* title,float heigh
 // clickable heading. Unlike group headings with drag/context actions, both
 // targets may toggle. No button fill, indentation or stored expansion policy.
 bool DisclosureHeading(const char* id,bool expanded,const char* title);
+// Native tree/header interaction, storage, IDs and nesting with the canonical
+// disclosure glyph. Opt in at the affected surface; menus and navigation are untouched.
+bool ChevronTreeNode(const char* label,ImGuiTreeNodeFlags flags=0);
+bool ChevronTreeNode(const char* id,const char* label,ImGuiTreeNodeFlags flags=0);
+inline bool ChevronHeader(const char* label){return ChevronTreeNode(label,ImGuiTreeNodeFlags_CollapsingHeader);}
 // Shared split dropdown row: primary label navigates, independent side
 // chevron opens a flyout. Caller owns popup contents and close policy.
 struct TabFlyoutResult {bool clicked=false;ImVec2 anchor;};

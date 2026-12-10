@@ -577,7 +577,8 @@ void Controller::RenderAppearancePicker(DecodedWardrobeLink& w){
             return a.name==b.name?a.id<b.id:a.name<b.name;
         });
     }
-    UI::BeginChild("##appearance_choices",ImVec2(width,font*16.f),true);
+    const float pitch=dye?std::max(17.f,ImGui::GetTextLineHeight())+ImGui::GetStyle().ItemSpacing.y:UI::CatalogRowHeight();
+    UI::BeginChild("##appearance_choices",ImVec2(width,UI::BoundedPickerHeight(pitch*static_cast<float>(std::max<size_t>(1,appearanceChoices_.size())),pitch,6)),true);
     if(appearanceChoices_.empty())ImGui::TextDisabled("No compatible local matches.");
     const auto selected=dye?(w.*slot.dyes)[pickerDye_]:w.*slot.skin;
     if(dye){

@@ -9,6 +9,7 @@
 #include <memory>
 #include <limits>
 #include <atomic>
+#include <algorithm>
 
 namespace AlterEgo::Acquisition {
 using RefreshEngine::EntityType;
@@ -107,6 +108,7 @@ struct RouteNode {
     Path path;
     bool expanded=false,truncated=false;
     std::vector<RequirementNode> requirements;
+    std::string exchangeHeading; // display-only, never a purchase identity
 };
 struct Node {
     Target target;
@@ -128,6 +130,34 @@ inline std::vector<PresentationGroup<Method>> GroupNodeSources(const Node& node,
     auto groups=GroupPresentationSources(keys);
     for(auto& group:groups)for(auto& index:group.indices)index=indices[index];
     return groups;
+}
+// Group exact retained vendor page and location sets, never infer a common
+// NPC from similar page names. Keep every offer and its original path.
+inline std::vector<PresentationGroup<Path>> GroupVendorSources(const Node& node,const std::vector<size_t>& indices){
+    std::vector<Path> keys;
+    for(auto index:indices){
+        const auto& m=node.alternatives[index].evidence;
+        if(m.vendorPage.empty())keys.push_back({"unqualified",m.key});
+        else{
+            auto locations=m.vendorLocations;
+            std::sort(locations.begin(),locations.end());
+            locations.erase(std::unique(locations.begin(),locations.end()),locations.end());
+            Path key{"vendor",m.vendorPage};
+            key.insert(key.end(),locations.begin(),locations.end());
+            keys.push_back(std::move(key));
+        }
+    }
+    auto groups=GroupPresentationSources(keys,0);
+    for(auto& group:groups)for(auto& index:group.indices)index=indices[index];
+    return groups;
+}
+inline std::string ExchangeHeading(const MethodEvidence& method){
+    if(method.method!=Method::Vendor||method.components.size()!=1)return {};
+    const auto& cost=method.components.front();
+    if(cost.label.empty())return {};
+    const bool coin=cost.target&&cost.target->identity.type==EntityType::Currency&&cost.target->identity.id==1;
+    if(coin)return "Coin exchange";
+    return cost.label+(cost.quantity?" x"+std::to_string(*cost.quantity):"");
 }
 struct Expansion {
     std::set<Path> open; // independent of current ordering and refresh results
@@ -248,7 +278,7 @@ template<class Lookup> Node Resolve(const Target& selected,const Expansion& expa
         for(const auto& method:methods.alternatives){
             if(!VisibleAcquisition(method.availability)||method.key.empty()||!routeKeys.insert(method.key).second)continue;
             if(!take()){result.truncated=true;break;}
-            RouteNode route;route.evidence=method;route.evidence.components.clear();
+            RouteNode route;route.evidence=method;route.exchangeHeading=ExchangeHeading(method);route.evidence.components.clear();
             route.path=path;route.path.push_back(method.key);
             route.expanded=expansion.open.count(route.path)!=0;
             if(route.expanded){

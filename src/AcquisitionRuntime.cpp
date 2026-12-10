@@ -792,7 +792,7 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
         if(hasDescription){
             // Retained legacy rows lack typed offer provenance. Never
             // render their vendor, cost or guessed waypoint fields.
-            if(ImGui::TreeNode("Supplemental Wiki reference (not a purchase offer)")){
+            if(UI::ChevronTreeNode("Supplemental Wiki reference (not a purchase offer)")){
                 if(!description.acquisition.empty())ImGui::TextWrapped("Description: %s",description.acquisition.c_str());
                 if(!description.collection.empty())ImGui::TextWrapped("Collection: %s",description.collection.c_str());
                 if(!description.set_name.empty())ImGui::TextWrapped("Set: %s",description.set_name.c_str());

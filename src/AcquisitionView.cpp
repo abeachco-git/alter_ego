@@ -134,10 +134,10 @@ void DrawNode(const Node& node,Expansion& expansion,Startup::Readiness wiki,
         if(node.truncated)ImGui::TextDisabled("Exploration limit reached");
         return;
     }
-    const auto renderRoute=[&](const RouteNode& route){
+    const auto renderRoute=[&](const RouteNode& route,const std::string& groupedLabel=std::string{}){
         const auto& m=route.evidence;
         const auto id=PathId(route.path);ImGui::PushID(id.c_str());
-        auto label=m.label;
+        auto label=groupedLabel.empty()?m.label:groupedLabel;
         if(m.method==Method::Market&&m.observed>0&&!F::TimedFresh(m.observed,Now(),Skinventory::Commerce::PriceTTL)&&label.find("(stale quote)")==std::string::npos)label+=" (stale quote)";
         if(m.key.rfind("wiki:",0)==0&&m.oldestObserved>0&&
             !F::TimedFresh(m.oldestObserved,Now(),Q::For(W::ReferenceDataset::Vendors).interval))label+=" (stale)";
@@ -220,7 +220,7 @@ void DrawNode(const Node& node,Expansion& expansion,Startup::Readiness wiki,
                     (childOpen?"Collapse acquisition paths":"Explore acquisition paths"):nullptr))toggle();
                 if(child.boundary==Boundary::Cycle)ImGui::TextDisabled("Cycle; path stops here");
                 else if(child.boundary==Boundary::Budget)ImGui::TextDisabled("Exploration limit reached");
-                else if(child.boundary==Boundary::Unresolved)ImGui::TextDisabled("Identity unresolved");
+                else if(child.boundary==Boundary::Unresolved)ImGui::TextDisabled(flat&&!c.target?"Resource ID not verified; stock unknown":"Source identity not verified");
                 else if(!flat&&child.boundary==Boundary::FurtherExpansion)ImGui::TextDisabled("Expand to explore beyond the default boundary");
                 if(c.target&&c.target->identity.id&&c.target->identity.type==EntityType::Achievement){
                     ImGui::Indent();
@@ -247,8 +247,36 @@ void DrawNode(const Node& node,Expansion& expansion,Startup::Readiness wiki,
         }
         ImGui::PushID(static_cast<int>(group.key));
         const auto title=std::string(MethodHeading(group.key))+" ("+std::to_string(group.indices.size())+")###method_group";
-        if(ImGui::TreeNode(title.c_str())){
-            for(auto index:group.indices)renderRoute(node.alternatives[index]);
+        if(UI::ChevronTreeNode(title.c_str())){
+            if(group.key==Method::Vendor){
+                for(const auto& vendor:GroupVendorSources(node,group.indices)){
+                    if(vendor.indices.size()==1||vendor.key.front()!="vendor"){
+                        for(auto index:vendor.indices)renderRoute(node.alternatives[index]);
+                        continue;
+                    }
+                    const auto& m=node.alternatives[vendor.indices.front()].evidence;
+                    std::string heading=m.vendorPage;
+                    if(vendor.key.size()>2){
+                        heading+=" — ";
+                        for(size_t i=2;i<vendor.key.size();++i){if(i>2)heading+=", ";heading+=vendor.key[i];}
+                    }
+                    heading+=" ("+std::to_string(vendor.indices.size())+" offers)";
+                    const auto id=PathId(vendor.key);
+                    ImGui::PushID(id.c_str());
+                    if(UI::ChevronTreeNode("##vendor_offers",heading.c_str())){
+                        ImGui::TextDisabled("Alternative offers (choose one)");
+                        size_t ordinal=0;
+                        for(auto index:vendor.indices){
+                            const auto& route=node.alternatives[index];
+                            ++ordinal;
+                            const auto label=route.exchangeHeading.empty()?"Offer "+std::to_string(ordinal):route.exchangeHeading;
+                            renderRoute(route,label);
+                        }
+                        ImGui::TreePop();
+                    }
+                    ImGui::PopID();
+                }
+            }else for(auto index:group.indices)renderRoute(node.alternatives[index]);
             ImGui::TreePop();
         }
         ImGui::PopID();

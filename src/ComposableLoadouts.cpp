@@ -581,23 +581,31 @@ bool RemoveLoadout(Document& doc, const std::string& id, std::string& error) {
     }, error);
 }
 
-bool RemoveUnreferenced(Document& doc, const std::string& kind,
-                              const std::string& id, std::string& error) {
-    return Transaction(doc, [&](Document& next, std::string& err) {
-        if (!IsKind(kind)) return Fail(err, "Unknown component category.");
-        for (const auto& item : next.loadouts)
-            if (item.refs.count(kind) && item.refs.at(kind) == id)
-                return Fail(err, "Cannot remove a component still in use.");
+bool RemoveUnreferenced(Document& doc, const std::vector<std::pair<std::string,std::string>>& targets,
+                        std::string& error) {
+    if(targets.empty())return Fail(error,"No components selected.");
+    return Transaction(doc,[&](Document& next,std::string& err){
+        const std::set<std::pair<std::string,std::string>> selected(targets.begin(),targets.end());
+        if(selected.size()!=targets.size())return Fail(err,"Duplicate component target.");
+        for(const auto& [kind,id]:selected){
+            if(!IsKind(kind))return Fail(err,"Unknown component category.");
+            if(!Find(next,kind,id))return Fail(err,"Component not found.");
+        }
+        for(const auto& item:next.loadouts)
+            for(const auto& ref:item.refs)
+                if(selected.count({ref.first,ref.second}))return Fail(err,"Cannot remove a component still in use.");
         for(const auto& set:next.equipment_sets)
-            if(set.refs.count(kind)&&set.refs.at(kind)==id)
-                return Fail(err,"Cannot remove a component used by an equipment set.");
-        auto& list = next.components[kind];
-        auto it = std::find_if(list.begin(), list.end(),
-            [&](const Component& component) { return component.id == id; });
-        if (it == list.end()) return Fail(err, "Component not found.");
-        list.erase(it);
+            for(const auto& ref:set.refs)
+                if(selected.count({ref.first,ref.second}))return Fail(err,"Cannot remove a component used by an equipment set.");
+        for(auto& [kind,list]:next.components)
+            list.erase(std::remove_if(list.begin(),list.end(),[&](const Component& component){
+                return selected.count({kind,component.id})!=0;
+            }),list.end());
         return true;
-    }, error);
+    },error);
+}
+bool RemoveUnreferenced(Document& doc,const std::string& kind,const std::string& id,std::string& error){
+    return RemoveUnreferenced(doc,{{kind,id}},error);
 }
 
 bool Merge(const Document& current, const Document& incoming,

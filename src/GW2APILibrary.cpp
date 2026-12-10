@@ -1202,6 +1202,14 @@ namespace AlterEgo {
     }
 
 
+    bool GW2API::DeleteUnusedLoadoutComponents(const std::vector<std::pair<std::string,std::string>>& targets,
+                                               uint64_t expectedRevision) {
+        return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
+            if(expectedRevision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed; review again.");
+            return Composable::RemoveUnreferenced(doc,targets,error);
+        });
+    }
+
     std::string GW2API::SuggestLibraryComponentName(const std::string& kind,
                                                       const nlohmann::json& data,bool requestMissing) {
         if(!requestMissing)return Composable::SuggestComponentName(kind,data,LookupComponentDisplayName);

@@ -285,7 +285,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         std::vector<std::pair<uint32_t,int>> missing;
         for(const auto& [id,count]:wanted)if(count>have[id])missing.emplace_back(id,count-have[id]);
         for(const auto& [id,count]:upgradesWanted)if(count>upgradesHave[id])missing.emplace_back(id,count-upgradesHave[id]);
-        if(!missing.empty()&&ImGui::TreeNode("Find required equipment")){
+        if(!missing.empty()&&AlterEgo::UI::ChevronTreeNode("Find required equipment")){
             ImGui::TextWrapped("Exact gear and upgrade ID deficits only; equivalent gear or attribute-based infusions may already match. Verify stats, restrictions and template reuse before moving items.");
             const auto verifiedOwner=AlterEgo::NativeAccounts::VerifiedAccountForCharacter(character->name);
             const auto owner=verifiedOwner==character->account_name?verifiedOwner:std::string{};
@@ -305,7 +305,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                 const char* name=group==Group::Available?"Available":group==Group::Partial?"Partially available":
                     group==Group::NotFound?"Not found in verified loose stock":"Unknown or unverified";
                 const auto heading=std::string(name)+" ("+std::to_string(items.size())+")###required_group";
-                if(ImGui::TreeNode(heading.c_str())){
+                if(AlterEgo::UI::ChevronTreeNode(heading.c_str())){
                     for(const auto& required:items){
                         const auto id=required.id;const auto count=required.count;
                         ImGui::PushID(static_cast<int>(id));
@@ -319,7 +319,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                         }
                         const auto name=item&&!item->name.empty()?item->name:std::string("Item metadata pending");
                         const auto label=name+" - required x"+std::to_string(count)+"###acquisition";
-                        const bool expanded=ImGui::TreeNode(label.c_str());
+                        const bool expanded=AlterEgo::UI::ChevronTreeNode(label.c_str());
                         AlterEgo::UI::EntityContext("##acquisition_item_actions",[&]{
                             CopyEntityMenu(item?item->name:std::string{},AlterEgo::LINK_ITEM,id);
                             AlterEgo::UI::FindInInventoryMenuAction(id,view.openInventory);
