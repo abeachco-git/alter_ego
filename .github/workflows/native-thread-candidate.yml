@@ -1,0 +1,88 @@
+name: GCC native Windows thread candidate
+on:
+  push:
+    branches: [experiment/composable-loadouts]
+    paths: ['.github/workflows/native-thread-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: win32
+            digest: c9ae8e4a3afa667b3301dd28c567109d174a0fa0856a2eeaa85a91b89569a50b
+          - model: posix
+            digest: 26788998d615856a915e1eeacb0854fce87bc608fa9a0c16f96bcbfdcf3415c0
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify pinned GCC x64 UCRT SEH distribution
+        shell: pwsh
+        env:
+          MODEL: ${{ matrix.model }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '16.2.0-rt_v14-rev1'
+          $asset = "x86_64-16.2.0-release-$env:MODEL-seh-ucrt-rt_v14-rev1.7z"
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          $root = Join-Path $env:RUNNER_TEMP 'candidate-toolchain'
+          curl.exe --fail --location --retry 3 --output $archive "https://github.com/niXman/mingw-builds-binaries/releases/download/$tag/$asset"
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:DIGEST) { throw 'Compiler archive digest mismatch' }
+          7z x $archive "-o$root" -y
+          if ($LASTEXITCODE -ne 0) { throw 'Extraction failed' }
+          $gcc = @(Get-ChildItem $root -Filter gcc.exe -Recurse -File | Where-Object { $_.Directory.Name -eq 'bin' })
+          if ($gcc.Count -ne 1) { throw 'Expected exactly one GCC executable' }
+          $bin = $gcc[0].Directory.FullName
+          $bin | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+          "CANDIDATE_BIN=$bin" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compile unchanged lifecycle fixture and verify thread model
+        shell: pwsh
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = $env:CANDIDATE_BIN.Replace('\','/')
+          $version = (& "$bin/g++.exe" -v 2>&1 | Out-String)
+          $version
+          if ($version -notmatch "Thread model: $env:MODEL") { throw 'Wrong thread model' }
+          cmake -S tests/windows-lifecycle -B build-candidate -G Ninja "-DCMAKE_C_COMPILER=$bin/gcc.exe" "-DCMAKE_CXX_COMPILER=$bin/g++.exe" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map,fixture.map"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-candidate --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = @(Get-ChildItem build-candidate -Filter '*lifecycle_fixture.dll' -File)
+          if ($dll.Count -ne 1) { throw 'Fixture DLL missing or ambiguous' }
+          foreach ($f in @($dll[0].FullName, 'build-candidate/lifecycle_host.exe', 'build-candidate/lifecycle_supervisor.exe')) {
+            $imports = (& "$bin/objdump.exe" -p $f | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $imports -notmatch 'DLL Name: (ucrtbase.dll|api-ms-win-crt-)') { throw "Not UCRT: $f" }
+            if ($imports -match 'DLL Name: (msvcrt.dll|libwinpthread-1.dll|libstdc\+\+-6.dll|libgcc_s_seh-1.dll)') { throw "Unexpected dynamic dependency: $f" }
+            $imports -split "`n" | Select-String 'DLL Name:'
+          }
+          $map = Get-Content build-candidate/fixture.map -Raw
+          $usesPthread = $map -match 'lib(winpthread|pthread)\.a\('
+          if ($env:MODEL -eq 'win32' -and $usesPthread) { throw 'Native candidate linked Winpthread' }
+          if ($env:MODEL -eq 'posix' -and -not $usesPthread) { throw 'POSIX control did not link Winpthread' }
+          "Static Winpthread archive selected: $usesPthread"
+      - name: Run unchanged Windows loader and database recovery gate
+        shell: pwsh
+        run: |
+          ctest --test-dir build-candidate -V --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-thread-fixture-${{ matrix.model }}
+          path: |
+            build-candidate/*lifecycle_fixture.dll
+            build-candidate/lifecycle_host.exe
+            build-candidate/lifecycle_supervisor.exe
+            build-candidate/fixture.map
+            build-candidate/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
