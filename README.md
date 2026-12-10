@@ -20,7 +20,7 @@ You can link multiple Guild Wars 2 accounts and use the same saved loadouts acro
 4. Open Alter Ego's addon options in Nexus, enter your API key and link your account. You can link additional accounts here as well.
 5. Open Alter Ego using its Nexus quick-access icon. Select a character in **Characters** to view its equipment and build. Use **Refresh** if you need to request updated data.
 
-**First startup:** The Alter Ego quick-access icon may take a minute or longer to appear while the addon downloads and initializes its databases. This is normal on a new installation; the game should remain responsive during initialization.
+**First startup:** Alter Ego progressively initializes its local data and public reference databases. Quick Access and available local views can appear before all data is ready; downloads and import may take a minute or longer on a new installation. The game should remain responsive during initialization.
 
 Automatic API refresh is enabled by default after a usable account key is linked. The first retrieval can take time; the addon caches retrieved information so it can be browsed while newer data is being requested.
 
@@ -151,7 +151,7 @@ Native in-game appearance preview is available when the optional compatible [Pie
 
 Keep track of your objectives and recurring content:
 
-- **Wizard's Vault:** View daily, weekly and special objectives, reset countdowns, suggested locations, copyable waypoint links and event timers for supported objectives. Right-click a scheduled event to set or cancel a one-time reminder ten minutes before its start. Notifications remain available with the main window closed and support dismissal, a five-minute snooze when time permits, and qualified waypoint copying. The optional Windows sound is enabled by default. Reminders end at the event start or addon unload.
+- **Wizard's Vault:** View daily, weekly and special objectives, reset countdowns, suggested locations, copyable waypoint links and event timers for supported objectives. Supported chat-link menus also offer **Whisper Self**, which sends a clickable link to the active character using the game's Chat Command binding; it requires a compatible focused game client and can replace an unfocused chat draft. Right-click a scheduled event to set or cancel a one-time reminder ten minutes before its start. Notifications remain available with the main window closed and support dismissal, a five-minute snooze when time permits, and qualified waypoint copying. The optional Windows sound is enabled by default. Reminders end at the event start or addon unload.
 - **Clears:** Track daily fractals, raid bounties, weekly strikes and raid encounters. Preview upcoming fractal and raid bounty rotations; forecasts are marked unverified until confirmed. Both Clears and Vault support collapsible sections, completion filters and adjustable section layouts.
 - **Achievements:** Search achievements, review saved progress, tier and objective details, earned and remaining achievement points, rewards and category counts. Filter goals and pin them to a compact tracker. Right-click an achievement, category or named objective to search GuildJen for community guides.
 
@@ -171,6 +171,8 @@ Discover more about your account and how you play, either for one linked account
 - Compare playtime, deaths and deaths per hour, with sortable character statistics and profession summaries.
 - Review bag and template capacity, crafting disciplines, race and gender distribution.
 - Browse available account profile, progression, storage, armory and collection statistics.
+
+Arrange the dashboard's smart cards using the layout editor: drag, resize, hide or collapse cards, with changes saved for later sessions. Character table column order can be customized independently. Collection counts depend on available qualified account and reference data; exact completion percentages are not guaranteed.
 
 Character statistics describe the known current roster. Account lifetime playtime is reported separately where available. Information that has not been retrieved or verified is shown as unknown rather than treated as zero.
 
@@ -211,7 +213,7 @@ Optional Nexus event integrations include **Events: Chat** for chat link detecti
 
 Place a PNG or JPEG named exactly after your character (for example, `My Ranger.png`) in `<GW2>/addons/AlterEgo/portraits/` and reselect the character. Rename the file yourself if your character is renamed. Characters with identical names share a portrait.
 
-In Nexus options > Alter Ego > Appearance, select Nexus default or an installed Windows font and set its native pixel size. Segoe UI Regular (`segoeui.ttf`) is recommended on Windows 10 and 11. Install additional standalone `.ttf` or `.otf` fonts through Windows (right-click Install or Install for all users, normally `C:\Windows\Fonts`), then use Refresh fonts. Per-user Windows font installations are also discovered. Font collections and bitmap fonts are not supported. Alter Ego does not bundle fonts or read its former custom-font folder. Previous addon-folder font selections fall back to Nexus default; existing files are not deleted.
+In Nexus options > Alter Ego > Appearance, select Nexus Default with 100–150% relative text scaling, or an installed Windows font with a native pixel size. Segoe UI Regular (`segoeui.ttf`) is recommended on Windows 10 and 11. Install additional standalone `.ttf` or `.otf` fonts through Windows (right-click Install or Install for all users, normally `C:\Windows\Fonts`), then use Refresh fonts. Per-user Windows font installations are also discovered. Font collections and bitmap fonts are not supported. Alter Ego does not bundle fonts or read its former custom-font folder. Previous addon-folder font selections fall back to Nexus default; existing files are not deleted.
 
 </details>
 
@@ -234,7 +236,9 @@ Alter Ego uses independent public reference caches. Standard (default) and Full 
 | --- | --- |
 | ArenaNet Standard (default) | [Standard ZIP](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-standard.zip) |
 | ArenaNet Full | [Full ZIP](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) |
-| Wiki Reference (shared) | [Wiki ZIP](https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v1/wiki-reference.zip) |
+| Wiki Reference (shared; current reader) | [Wiki ZIP](https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v2/wiki-reference.zip) |
+
+Older preview DLLs that require Wiki reader contract 1 should use the [legacy Wiki ZIP](https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v1/wiki-reference.zip). Current builds use reader contract 2; Storage Rev 1 is unchanged.
 
 On a new installation, Alter Ego can automatically download the Standard and Wiki Reference seeds; Full is optional. The downloads save initial API and Wiki retrieval work. ArenaNet seeds are published on a weekly cycle, while the Wiki seed follows a separate approximately monthly cycle. Existing healthy caches are not periodically replaced; normal retrieval and manual updates preserve newer valid local information. Wiki coverage is partial.
 
