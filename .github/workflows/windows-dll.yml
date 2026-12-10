@@ -38,6 +38,7 @@ on:
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES.txt'
       - '.github/workflows/windows-dll.yml'
+      - '.github/ci/install-native-windows-toolchain.sh'
 
 jobs:
   build:
@@ -69,13 +70,17 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends             cmake make file python3 python3-pil ca-certificates ccache g++ g++-mingw-w64-ucrt64             gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 git
+      - name: Install qualified native Windows thread toolchain
+        if: github.ref_name == 'experiment/composable-loadouts' && !inputs.stock_toolchain
+        shell: bash
+        run: bash .github/ci/install-native-windows-toolchain.sh
       - name: Reject obsolete JavaScript action runtimes
         run: |
           python3 tools/check_action_runtime.py
           python3 -m unittest discover -s tools -p test_check_action_runtime.py
       - name: Verify toolchain and choose safe build parallelism
         run: |
-          x86_64-w64-mingw32ucrt-g++ --version
+          "${AE_WINDOWS_TOOLCHAIN_PREFIX:-x86_64-w64-mingw32ucrt}-g++" --version
           g++ --version
           cmake --version
           python3 -c "import PIL"
@@ -396,9 +401,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/alter-ego-ccache-ucrt
-          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ae-ccache-v3-ucrt-${{ env.AE_WINDOWS_TOOLCHAIN_ID || 'debian-posix' }}-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
+            ae-ccache-v3-ucrt-${{ env.AE_WINDOWS_TOOLCHAIN_ID || 'debian-posix' }}-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
       - name: Initialize Windows compiler cache statistics
         if: steps.runtime_impact.outputs.required != 'false'
         run: ccache --zero-stats
@@ -411,7 +416,9 @@ jobs:
           if [ "$AE_PROFILE_COMPILE" = true ]; then
             launcher="python3;$GITHUB_WORKSPACE/tools/build_metrics.py;compile;ccache"
           fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"             -DCMAKE_CXX_FLAGS="-mcrtdll=ucrtbase" -DCMAKE_C_FLAGS="-mcrtdll=ucrtbase"
+          crt=-mcrtdll=ucrtbase
+          if [ "${AE_WINDOWS_NATIVE_THREADS:-0}" = 1 ]; then crt=; fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_FLAGS="$crt" -DCMAKE_C_FLAGS="$crt"
       - name: Probe restored ucrt cache identity
         if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
         run: python3 tools/build_metrics.py cache-identity ucrt build
@@ -449,6 +456,11 @@ jobs:
             echo "Wrong CRT imported (MSVCRT)" >&2
             exit 1
           fi
+          if [ "${AE_WINDOWS_NATIVE_THREADS:-0}" = 1 ]; then
+            x86_64-w64-mingw32ucrt-objdump -p build/AlterEgo.dll > build/AlterEgo.imports.txt
+            if grep -Ei 'DLL Name: (libwinpthread-1.dll|libstdc\+\+-6.dll|libgcc_s_seh-1.dll)' build/AlterEgo.imports.txt; then exit 1; fi
+            if grep -E 'lib(winpthread|pthread)\.a\(' build/AlterEgo.map; then exit 1; fi
+          fi
       - name: Report Windows compiler cache statistics
         id: ucrt_cache_stats
         if: always() && steps.select_ucrt_cache.outcome == 'success'
@@ -482,7 +494,7 @@ jobs:
         continue-on-error: true
         with:
           path: /tmp/alter-ego-ccache-ucrt
-          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ae-ccache-v3-ucrt-${{ env.AE_WINDOWS_TOOLCHAIN_ID || 'debian-posix' }}-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Measure disposable native object rebuild scenarios
         if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
         run: python3 tools/build_scenarios.py native

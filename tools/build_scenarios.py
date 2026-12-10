@@ -26,8 +26,9 @@ SCENARIOS = {
 CONFIG = {
     "native": ("tests", ["-DCMAKE_BUILD_TYPE=Debug", "-DAE_RUNTIME_ONLY=ON"]),
     "ucrt": (".", ["-DCMAKE_BUILD_TYPE=Release",
-                   "-DCMAKE_CXX_FLAGS=-mcrtdll=ucrtbase",
-                   "-DCMAKE_C_FLAGS=-mcrtdll=ucrtbase"]),
+                   "-DCMAKE_CXX_STANDARD=17",
+                   "-DCMAKE_CXX_FLAGS=" + ("" if os.environ.get("AE_WINDOWS_NATIVE_THREADS") == "1" else "-mcrtdll=ucrtbase"),
+                   "-DCMAKE_C_FLAGS=" + ("" if os.environ.get("AE_WINDOWS_NATIVE_THREADS") == "1" else "-mcrtdll=ucrtbase")]),
     "seed": ("tests", ["-DCMAKE_BUILD_TYPE=Release", "-DAE_SEED_ONLY=ON",
                        "-DAE_SEED_LIVE_HTTP=ON"]),
 }

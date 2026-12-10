@@ -8,6 +8,7 @@ on:
       - 'cmake/SQLite.cmake'
       - 'lib/nlohmann/**'
       - '.github/ci/Dockerfile.ucrt'
+      - '.github/ci/install-native-windows-toolchain.sh'
       - 'lib/sqlite/**'
       - '.github/workflows/windows-lifecycle.yml'
   workflow_dispatch:
@@ -40,13 +41,23 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Install qualified native Windows thread toolchain
+        if: github.ref_name == 'experiment/composable-loadouts'
+        shell: bash
+        run: bash .github/ci/install-native-windows-toolchain.sh
       - name: Compile fixture with production UCRT toolchain
         run: |
-          x86_64-w64-mingw32ucrt-g++ --version
-          cmake -S tests/windows-lifecycle -B build-lifecycle -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-w64-mingw32ucrt-gcc -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32ucrt-g++ -DCMAKE_CXX_FLAGS=-mcrtdll=ucrtbase -DCMAKE_C_FLAGS=-mcrtdll=ucrtbase -DCMAKE_BUILD_TYPE=Release
+          prefix=${AE_WINDOWS_TOOLCHAIN_PREFIX:-x86_64-w64-mingw32ucrt}
+          crt=-mcrtdll=ucrtbase
+          if [ "${AE_WINDOWS_NATIVE_THREADS:-0}" = 1 ]; then crt=; fi
+          "$prefix-g++" --version
+          cmake -S tests/windows-lifecycle -B build-lifecycle -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER="$prefix-gcc" -DCMAKE_CXX_COMPILER="$prefix-g++" -DCMAKE_CXX_FLAGS="$crt" -DCMAKE_C_FLAGS="$crt" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map,fixture.map"
           cmake --build build-lifecycle --parallel 2
           x86_64-w64-mingw32ucrt-objdump -p build-lifecycle/liblifecycle_fixture.dll | grep -Ei 'DLL Name: (ucrtbase.dll|api-ms-win-crt-)'
           if x86_64-w64-mingw32ucrt-objdump -p build-lifecycle/liblifecycle_fixture.dll | grep -Ei 'DLL Name: (msvcrt.dll|libwinpthread-1.dll|libstdc\+\+-6.dll)'; then exit 1; fi
+          if [ "${AE_WINDOWS_NATIVE_THREADS:-0}" = 1 ]; then
+            if grep -E 'lib(winpthread|pthread)\.a\(' build-lifecycle/fixture.map; then exit 1; fi
+          fi
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: lifecycle-ucrt-fixture

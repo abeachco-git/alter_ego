@@ -313,8 +313,9 @@ def runtime_graph(root, scratch):
     deps = set()
     for name, source, options, expected in (
         ('windows', root, ['-DCMAKE_BUILD_TYPE=Release',
-                           '-DCMAKE_CXX_FLAGS=-mcrtdll=ucrtbase',
-                           '-DCMAKE_C_FLAGS=-mcrtdll=ucrtbase'],
+                           '-DCMAKE_CXX_STANDARD=17',
+                           '-DCMAKE_CXX_FLAGS=' + ('' if os.environ.get('AE_WINDOWS_NATIVE_THREADS') == '1' else '-mcrtdll=ucrtbase'),
+                           '-DCMAKE_C_FLAGS=' + ('' if os.environ.get('AE_WINDOWS_NATIVE_THREADS') == '1' else '-mcrtdll=ucrtbase')],
          {'src/dllmain.cpp', 'lib/sqlite/sqlite3.c'}),
         ('native', root / 'tests', ['-DCMAKE_BUILD_TYPE=Debug',
                                    '-DAE_RUNTIME_ONLY=ON'],
