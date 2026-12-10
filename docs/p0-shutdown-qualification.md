@@ -1,0 +1,36 @@
+# P0 shutdown safety — qualification and unresolved toolchain gate
+
+## Scope and original failure
+
+DLL #1568, commit `e5f0df8ff1f294d1c9cc1b0f1ae0e3ae4c5129ed`, hung in the CRT exit table during host process termination. WikiCacheOwner's function-local ConnectionOwner invoked Close, submitted a checkpoint to a terminated repository worker and waited on its future under loader lock. Destruction of the nested worker would independently join. The precise reason Nexus cooperative unload was bypassed or incomplete is not established.
+
+## Ownership corrections
+
+Runtime checkpoint `9b82387628419cb1db5e9cab5311b4c3afc22e83` (#1569) introduces trivially destructible explicit runtime slots for the eight repository owners, general worker group and dedicated artwork thread/synchronization resources. Cooperative unload closes admission, drains callbacks, joins worker lanes, closes repositories and explicitly releases retired owners. Stack/local repository owners retain RAII. Windows callback admission uses address-stable native SRW and condition-variable primitives. The diagnostic logger owns no implicit cleanup and writes only sparse safe-context milestones. All five #1569 workflows passed, including the original MSVC negative control and process-exit fixture. This is intermediate, not final qualification.
+
+Runtime follow-up `a4dd2b75b852e199b2910c21af8703e4ffcb77ea` (#1570) retires two transport admission gates and the metadata registry/item exchange. Inspection of the #1569 linker map found 946 nonempty CRT destructor wrapper sections, including duplicate compiler-emitted registrations for shared inline owners; direct disassembly found the remaining application condition-variable teardown paths and a libstdc++ TLS teardown calling pthread_key_delete. The latter takes runtime-internal locks; not evidence of the original hang, nor a proven absence of all third-party teardown risks. Earlier source review covered startup, repository, artwork, callback and network ownership; reminder state has no owned worker and font ownership follows the existing explicit host shutdown. Plain data/mutex destructors and scoped local WinINet/SQLite resources are not equivalent to a static owner joining active workers. This is a targeted lifecycle audit, not a proof of all indirect calls in every third-party destructor.
+
+Qualified early Quick Access changes now commit a typed preference patch at the explicit edit and preserve the override when the old startup snapshot merges. No schema, journaling, refresh cadence, additional request, main-branch or release change. Existing activity persistence has periodic/explicit saves; uncommitted transient UI intent and work cannot be promised durable at abrupt exit. No new periodic writes.
+
+## Exact Windows evidence
+
+Test-only diagnostic checkpoint `47cf4d1346a6b3f6a14e2a74bb491b7f2e8f3568` uses identical runtime source to #1570. [Lifecycle run #3](https://github.com/abeachco-git/alter_ego/actions/runs/48459923974): MSVC job 148857414926 passes all 22 scenarios, 4.53 seconds. UCRT job 148857834861 fails the repeated actual DLL unmap resource gate, while negative control and every host exit/recovery scenario passes. No gate has been relaxed.
+
+| 32 cycles | MSVC first / peak / last | Production UCRT first / peak / last |
+| --- | --- | --- |
+| DLL map/unmap only | 54 / 54 / 54 | 56 / 56 / 56 |
+| Plain std::thread and join | 48 / 48 / 48 | 52 / 114 / 114 |
+| Thread, mutex, condition and promise | 48 / 48 / 48 | 54 / 178 / 178 |
+| Repository open/close | 48 / 48 / 48 | 54 / 178 / 178 |
+| Background group open/join/release | 48 / 48 / 48 | 54 / 178 / 178 |
+| Metadata and admission acquire/release | 48 / 48 / 48 | 52 / 114 / 114 |
+| Complete lifecycle while DLL remains mapped | 48 / 48 / 48 | 54 / 54 / 54 |
+| Complete lifecycle with actual unmap | 48 / 48 / 48 | 54 / 178 / 178 |
+
+The plain thread control excludes application repository/slot ownership. The result implicates the existing statically linked GCC/POSIX thread runtime's repeated DLL unmap behavior; specific retained handle types and internal allocation sites are not yet established. A resident control proves no handle growth over those application lifecycle cycles, not absence of all memory or host callback leaks. The actual unmap gate remains failed. Upstream reports include [Winpthread TLS retention on unload](https://github.com/mingw-w64/mingw-w64/issues/52) and [maintainer discussion of handle/TLS retention](https://www.mail-archive.com/mingw-w64-public@lists.sourceforge.net/msg27470.html); these are related evidence, not proof of the exact same bug.
+
+The UCRT fixture reproduces the original negative-control hang and passes abrupt process exit with active/queued repository work, partial initialization, background workers and metadata waiters. A separate recovery process verifies previously committed WAL content and exclusion of interrupted writes. Migration recovery verifies the old version and committed row survive and successfully retries the migration. The loopback WinINet test interrupts a partial body written to a seed staging file; startup cleanup removes only the interrupted download and preserves an unrelated file. This is not a live production GitHub download, a full production seed import, or a full Nexus/game integration test.
+
+## Open gate and next investigation
+
+Do not mark P0 complete or waive the production UCRT resource gate. Investigate a minimal independent runtime reproducer, retained handle types, native-thread or corrected Winpthread toolchain alternatives, and preservation of the UCRT/ABI/static-distribution contract. A production compiler/runtime replacement is a substantive architectural decision; no replacement, pinning of the addon module, hot-reload prohibition, forced termination or detached worker workaround has been made. Any candidate must pass both actual FreeLibrary cycles and abrupt process-exit tests plus exact runtime/native/sanitizer/SQLite and binary delivery gates. Full addon Nexus/game acceptance remains owner-owned after independent lead review.
