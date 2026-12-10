@@ -15,11 +15,12 @@ struct Actions {
     std::function<void(ImDrawList*,ImVec2,ImVec2,const std::string&,const std::string&)> drawCharacter;
     float characterReserve=0.f;
 };
-struct Metric {std::string label,value,detail{};int64_t stamp=0;};
+struct Metric {std::string label,value,detail{};int64_t stamp=0;std::string total{};};
 struct AccountDisplay {
     std::string id,label;
     std::vector<Metric> profile,progression,storage,collections;
     mutable UI::MeasurementCache<std::array<float,2>> widths;
+    mutable UI::MeasurementCache<std::array<float,3>> collectionWidths;
 };
 struct SortOrder {
     int column=-1;bool ascending=false;

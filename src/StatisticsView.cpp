@@ -391,8 +391,9 @@ static AccountDisplay PrepareAccount(const AccountRow& account,const std::vector
                 const auto& completion=result->second;
                 char percentage[24];
                 std::snprintf(percentage,sizeof(percentage),"%.1f%%",100.0*completion.matched/completion.total);
-                metric.value=Count(completion.matched)+" / "+Count(completion.total)+" ("+percentage+")";
-                metric.detail="Completion within the qualified cached ArenaNet catalogue.";
+                metric.value=Count(completion.matched);
+                metric.total=Count(completion.total);
+                metric.detail=metric.value+" / "+metric.total+" ("+percentage+")\nCompletion within the qualified cached ArenaNet catalogue.";
                 if(completion.Unmatched()){
                     metric.detail+="\n"+Count(completion.owned)+" account IDs reported, including "+
                         Count(completion.Unmatched())+" outside this catalogue.";
@@ -414,25 +415,39 @@ static AccountDisplay PrepareAccount(const AccountRow& account,const std::vector
         collection("Jade bots","jadebots");
         collection("Skiffs","skiffs");
         collection("Mail carriers","mailcarriers");
-        collection("Permanent finishers","permanent_finishers");
+        collection("Finishers","permanent_finishers");
+        collections.back().detail+="\nPermanent finishers only; temporary uses are excluded.";
         collection("Titles","titles");
         collection("Emotes","emotes");
         collection("Home nodes","home_nodes");
         collection("Home cats","home_cats");
         collection("Homestead glyphs","homestead_glyphs");
-        collection("Placed decoration types","placed_decoration_types");
-        collection("Account recipes","account_recipes");
+        collection("Decorations","placed_decoration_types");
+        collections.back().detail+="\nDistinct placed decoration types with positive quantities.";
+        collection("Recipes","account_recipes");
         return out;
 }
 static const std::array<float,2>& AccountWidths(const AccountDisplay& account){
     return account.widths.Get(UI::CurrentMeasurementKey(),[&]{
         std::array<float,2> measured{};
-        for(const auto* list:{&account.profile,&account.progression,&account.storage,&account.collections})
+        for(const auto* list:{&account.profile,&account.progression,&account.storage})
             for(const auto& metric:*list){
                 measured[0]=std::max(measured[0],TextWidth(metric.label));
                 measured[1]=std::max(measured[1],TextWidth(metric.value));
             }
         return measured;
+    });
+}
+static const std::array<MeasuredColumn,3> CollectionColumns={{{"Collection",0},{"Owned",0},{"Total",0}}};
+static const std::array<float,3>& CollectionWidths(const AccountDisplay& account){
+    return account.collectionWidths.Get(UI::CurrentMeasurementKey(),[&]{
+        std::array<float,3> widths{TextWidth("Collection"),TextWidth("Owned"),TextWidth("Total")};
+        for(const auto& metric:account.collections){
+            widths[0]=std::max(widths[0],TextWidth(metric.label));
+            widths[1]=std::max(widths[1],TextWidth(metric.value));
+            widths[2]=std::max(widths[2],TextWidth(metric.total));
+        }
+        return widths;
     });
 }
 static void AccountTable(const std::vector<AccountDisplay>& accounts,uint32_t id){
@@ -443,14 +458,33 @@ static void AccountTable(const std::vector<AccountDisplay>& accounts,uint32_t id
         const auto& metrics=id==8?account.profile:id==9?account.progression:id==10?account.storage:account.collections;
         if(metrics.empty())ImGui::TextDisabled("No verified collection totals.");
         else{
-            const std::array<MeasuredColumn,2> columns={{{"",0},{"",0}}};
-            if(MeasuredTable("##account_metrics",columns,AccountWidths(account),metrics.size(),false)){
-                for(const auto& metric:metrics){
-                    Pair(metric.label.c_str(),metric.value);
-                    if(metric.stamp>0)FactTooltip(metric.stamp,metric.detail);
-                    else if(!metric.detail.empty()&&ImGui::IsItemHovered())ImGui::SetTooltip("%s",metric.detail.c_str());
+            const auto tooltip=[](const Metric& metric){
+                if(metric.stamp>0)FactTooltip(metric.stamp,metric.detail);
+                else if(!metric.detail.empty()&&ImGui::IsItemHovered())ImGui::SetTooltip("%s",metric.detail.c_str());
+            };
+            if(id==11){
+                if(MeasuredTable("##collection_metrics",CollectionColumns,CollectionWidths(account),metrics.size()+1,false)){
+                    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+                    Cell(0,"Collection");Cell(1,"Owned",true);Cell(2,"Total",true);
+                    for(const auto& metric:metrics){
+                        Pair(metric.label.c_str(),metric.value);
+                        tooltip(metric);
+                        ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                        Cell(2,metric.total,true);
+                        ImGui::PopStyleColor();
+                        if(!metric.total.empty())tooltip(metric);
+                    }
+                    ImGui::EndTable();
                 }
-                ImGui::EndTable();
+            }else{
+                const std::array<MeasuredColumn,2> columns={{{"",0},{"",0}}};
+                if(MeasuredTable("##account_metrics",columns,AccountWidths(account),metrics.size(),false)){
+                    for(const auto& metric:metrics){
+                        Pair(metric.label.c_str(),metric.value);
+                        tooltip(metric);
+                    }
+                    ImGui::EndTable();
+                }
             }
         }
         ImGui::PopID();
@@ -555,12 +589,17 @@ static const DashboardMeasurements& DashboardWidths(Prepared& data){
         m.body[3]=MeasuredWidth(BarWidths(data,0,data.playtimeBars,true));
         m.body[6]=std::max(MeasuredWidth(BarWidths(data,1,data.raceBars,false)),
             MeasuredWidth(BarWidths(data,2,data.genderBars,false)));
-        float accountWidth=TextWidth("No linked accounts in this scope.");
+        float accountWidth=TextWidth("No linked accounts in this scope."),collectionWidth=accountWidth;
         for(const auto& account:data.accounts){
             accountWidth=std::max(accountWidth,MeasuredWidth(AccountWidths(account)));
-            if(data.accounts.size()>1)accountWidth=std::max(accountWidth,TextWidth(account.label));
+            collectionWidth=std::max(collectionWidth,MeasuredWidth(CollectionWidths(account)));
+            if(data.accounts.size()>1){
+                accountWidth=std::max(accountWidth,TextWidth(account.label));
+                collectionWidth=std::max(collectionWidth,TextWidth(account.label));
+            }
         }
-        for(uint32_t id:{8u,9u,10u,11u})m.body[id]=accountWidth;
+        for(uint32_t id:{8u,9u,10u})m.body[id]=accountWidth;
+        m.body[11]=collectionWidth;
         // Conservative initial estimates from prepared row counts. Actual
         // native wrapping and scrollbar thresholds supersede these values.
         const auto& style=ImGui::GetStyle();
@@ -581,7 +620,7 @@ static const DashboardMeasurements& DashboardWidths(Prepared& data){
             for(const auto& account:data.accounts){
                 if(data.accounts.size()>1)h+=line+spacing;
                 const auto& metrics=id==8?account.profile:id==9?account.progression:id==10?account.storage:account.collections;
-                h+=metrics.empty()?line+spacing:table(metrics.size(),false);
+                h+=metrics.empty()?line+spacing:table(metrics.size(),id==11);
             }
             m.height[id]=std::max(line+spacing,h);
         }
@@ -741,12 +780,17 @@ static const DashboardMeasurements& LegacyDashboardWidths(Prepared& data){
         m.body[3]=MeasuredWidth(BarWidths(data,0,data.playtimeBars,true));
         m.body[6]=std::max(MeasuredWidth(BarWidths(data,1,data.raceBars,false)),
             MeasuredWidth(BarWidths(data,2,data.genderBars,false)));
-        float accountWidth=TextWidth("No linked accounts in this scope.");
+        float accountWidth=TextWidth("No linked accounts in this scope."),collectionWidth=accountWidth;
         for(const auto& account:data.accounts){
             accountWidth=std::max(accountWidth,MeasuredWidth(AccountWidths(account)));
-            if(data.accounts.size()>1)accountWidth=std::max(accountWidth,TextWidth(account.label));
+            collectionWidth=std::max(collectionWidth,MeasuredWidth(CollectionWidths(account)));
+            if(data.accounts.size()>1){
+                accountWidth=std::max(accountWidth,TextWidth(account.label));
+                collectionWidth=std::max(collectionWidth,TextWidth(account.label));
+            }
         }
-        for(uint32_t id:{8u,9u,10u,11u})m.body[id]=accountWidth;
+        for(uint32_t id:{8u,9u,10u})m.body[id]=accountWidth;
+        m.body[11]=collectionWidth;
         return m;
     });
 }

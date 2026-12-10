@@ -6,6 +6,8 @@ Active development remains on `experiment/composable-loadouts`. The eight-owner 
 
 ## Remaining approved engineering work
 
+- [ ] **Statistics Collections presentation:** separately aligned Owned and Total columns, muted qualified totals, hover-only completion percentages and shorter Finishers, Decorations and Recipes labels. Exact-commit CI and DLL delivery pending.
+
 - [ ] **Achievement objective presentation:** omit surplus blank text-bit placeholders without changing original source ordinals or authoritative progress; browser and tracker share the presentation policy. Exact-commit CI and DLL delivery pending.
 
 - [ ] **Editable saved Fashion appearance:** owner-approved skin/outfit selection and compatible dye editing, typed skin/outfit chat-link paste, dye field copy/paste, transaction and existing preview reuse. Local catalogues only; qualify Windows regression, DLL delivery and owner live testing. No new seed publication or endpoint activation.

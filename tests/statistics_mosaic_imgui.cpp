@@ -38,16 +38,22 @@ int case_statistics_mosaic_imgui(int,char**){
         account.collectionCompletion={{"minis",{0,0,10}},{"skin_ownership",{350,345,500}}};
         p.accounts.push_back(account);
         const auto data=V::Prepare(std::move(p));const auto& metrics=data.accounts.front().collections;
-        const auto value=[&](const std::string& label){
-            return std::find_if(metrics.begin(),metrics.end(),[&](const auto& m){return m.label==label;})->value;
+        const auto metric=[&](const std::string& label)->const V::Metric&{
+            const auto it=std::find_if(metrics.begin(),metrics.end(),[&](const auto& m){return m.label==label;});
+            assert(it!=metrics.end());return *it;
         };
-        assert(value("Miniatures")=="0 / 10 (0.0%)");
-        assert(value("Mount skins")=="Unknown");
-        assert(value("Wardrobe skins")=="345 / 500 (69.0%)");
-        const auto wardrobe=std::find_if(metrics.begin(),metrics.end(),[](const auto& m){return m.label=="Wardrobe skins";});
-        assert(wardrobe->detail.find("5 outside")!=std::string::npos);
-        assert(value("Novelties")=="2");
-        assert(value("Dyes")=="Unknown");
+        assert(metric("Miniatures").value=="0"&&metric("Miniatures").total=="10");
+        assert(metric("Miniatures").detail.find("0.0%")!=std::string::npos);
+        assert(metric("Mount skins").value=="Unknown"&&metric("Mount skins").total.empty());
+        const auto& wardrobe=metric("Wardrobe skins");
+        assert(wardrobe.value=="345"&&wardrobe.total=="500");
+        assert(wardrobe.detail.find("69.0%")!=std::string::npos);
+        assert(wardrobe.detail.find("5 outside")!=std::string::npos);
+        assert(metric("Novelties").value=="2"&&metric("Novelties").total.empty());
+        assert(metric("Dyes").value=="Unknown"&&metric("Dyes").total.empty());
+        assert(metric("Finishers").detail.find("Permanent finishers only")!=std::string::npos);
+        assert(metric("Decorations").detail.find("Distinct placed decoration types")!=std::string::npos);
+        assert(metric("Recipes").total.empty());
     }
     // Capacity uses the existing core-qualified level and numeric ordering,
     // but only the five storage/tab quantities contribute to Known total.
