@@ -1,0 +1,134 @@
+name: Linux native-thread GCC qualification
+on:
+  push:
+    branches: [experiment/composable-loadouts]
+    paths: ['.github/workflows/linux-native-thread-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fixture, full-addon]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install isolated research toolchain
+        shell: bash
+        run: |
+          set -euxo pipefail
+          tag=current-16-20261031-r0
+          asset=x-mingw64-win32-$tag.tar.zst
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/$asset" "https://github.com/redpanda-cpp/mingw-lite/releases/download/$tag/$asset"
+          echo "2acd7b9f7ab2db7f9691463b0db6c5c7421c5faf2d5491293567e6239e8d5672  $RUNNER_TEMP/$asset" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/mingw-parts"
+          tar --zstd -xf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/mingw-parts"
+          # Merge upstream documented target layers in reverse overlay precedence.
+          # This runner is disposable; do not alter the stock production image.
+          for layer in winpthreads mcfgthread headers gcc-lib gcc crt-target binutils; do
+            mapfile -t dirs < <(find "$RUNNER_TEMP/mingw-parts" -type d -path "*/$layer/usr/local")
+            if [ "${#dirs[@]}" = 0 ] && { [ "$layer" = mcfgthread ] || [ "$layer" = winpthreads ]; }; then continue; fi
+            test "${#dirs[@]}" = 1
+            sudo cp -a "${dirs[0]}/." /usr/local/
+          done
+          gcc=/usr/local/bin/x86_64-w64-mingw32-gcc
+          cxx=/usr/local/bin/x86_64-w64-mingw32-g++
+          test -x "$gcc" && test -x "$cxx"
+          "$cxx" -v 2>&1 | tee compiler.txt
+          grep -Fx 'Thread model: win32' compiler.txt
+          # Existing CMake expects the Debian UCRT-prefixed names. Test-only
+          # wrappers select the candidate executables without source edits.
+          mkdir "$RUNNER_TEMP/ae-candidate-bin"
+          for tool in gcc g++ windres objdump; do
+            test -x "/usr/local/bin/x86_64-w64-mingw32-$tool"
+            printf '#!/bin/sh\nexec /usr/local/bin/x86_64-w64-mingw32-%s "$@"\n' "$tool" > "$RUNNER_TEMP/ae-candidate-bin/x86_64-w64-mingw32ucrt-$tool"
+            chmod +x "$RUNNER_TEMP/ae-candidate-bin/x86_64-w64-mingw32ucrt-$tool"
+          done
+          echo "$RUNNER_TEMP/ae-candidate-bin" >> "$GITHUB_PATH"
+      - name: Build selected unchanged source target
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euxo pipefail
+          if [ "$TARGET" = fixture ]; then
+            cmake -S tests/windows-lifecycle -B build-candidate -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-w64-mingw32ucrt-gcc -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32ucrt-g++ -DCMAKE_BUILD_TYPE=Release "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map,fixture.map"
+          else
+            cmake -S . -B build-candidate -DCMAKE_BUILD_TYPE=Release
+          fi
+          /usr/bin/time -v cmake --build build-candidate --parallel 2 2>&1 | tee candidate-build.log
+      - name: Verify binary imports and absence of static Winpthread
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euxo pipefail
+          if [ "$TARGET" = fixture ]; then
+            files=(build-candidate/liblifecycle_fixture.dll build-candidate/lifecycle_host.exe build-candidate/lifecycle_supervisor.exe)
+            map=build-candidate/fixture.map
+          else
+            files=(build-candidate/AlterEgo.dll)
+            map=build-candidate/AlterEgo.map
+            python3 tools/verify_embedded_icons.py "${files[0]}"
+            python3 tools/verify_build_version.py "${files[0]}"
+            test -s LICENSE && test -s THIRD_PARTY_NOTICES.txt
+          fi
+          test -s "$map"
+          if grep -E 'lib(winpthread|pthread)\.a\(' "$map"; then exit 1; fi
+          for f in "${files[@]}"; do
+            x86_64-w64-mingw32ucrt-objdump -f "$f" | grep -E 'pei-x86-64|pe-x86-64'
+            x86_64-w64-mingw32ucrt-objdump -p "$f" > imports.txt
+            grep -Ei 'DLL Name: (ucrtbase.dll|api-ms-win-crt-)' imports.txt
+            if grep -Ei 'DLL Name: (msvcrt.dll|libwinpthread-1.dll|libstdc\+\+-6.dll|libgcc_s_seh-1.dll)' imports.txt; then exit 1; fi
+            grep 'DLL Name:' imports.txt
+            sha256sum "$f"
+            stat -c '%s bytes %n' "$f"
+          done
+          if [ "$TARGET" = full-addon ]; then
+            grep -E '^[[:space:]]*\[[[:space:]]*0\][[:space:]]+GetAddonDef$' imports.txt
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: matrix.target == 'fixture'
+        with:
+          name: linux-native-thread-fixture
+          path: |
+            build-candidate/liblifecycle_fixture.dll
+            build-candidate/lifecycle_host.exe
+            build-candidate/lifecycle_supervisor.exe
+            build-candidate/fixture.map
+            compiler.txt
+            candidate-build.log
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        if: matrix.target == 'full-addon'
+        with:
+          name: RESEARCH-ONLY-native-thread-AlterEgo
+          path: |
+            build-candidate/AlterEgo.dll
+            build-candidate/AlterEgo.map
+            compiler.txt
+            candidate-build.log
+            LICENSE
+            THIRD_PARTY_NOTICES.txt
+          if-no-files-found: error
+  windows-gate:
+    needs: build
+    if: always()
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-native-thread-fixture
+          path: candidate
+      - name: Run original actual Windows loader and recovery tests
+        shell: pwsh
+        run: |
+          $dir = (Resolve-Path candidate/build-candidate).Path
+          & "$dir/lifecycle_supervisor.exe" "$dir/lifecycle_host.exe" "$dir/liblifecycle_fixture.dll"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
