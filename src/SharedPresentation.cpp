@@ -5,6 +5,7 @@
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "AddonTheme.h"
+#include "ChatBridge.h"
 #include <vector>
 
 // Use one height for every compact mode chip, including the editor header.
@@ -175,8 +176,20 @@ void CopyNameMenuItem(const std::string& name,const char* label,bool icon) {
     if(!name.empty()&&(icon?AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Copy):ImGui::MenuItem(label)))CopyToClipboard(name);
 }
 
+void WhisperSelfMenuItem(const std::string& link) {
+    if(link.empty())return;
+    const auto* reason=AlterEgo::ChatBridge::WhisperSelfUnavailable(link);
+    ImGui::PushID(link.c_str());
+    if(AlterEgo::UI::MenuAction("Whisper Self",AlterEgo::UI::MenuIcon::Share,reason==nullptr,reason,
+       "Send this link to your active character through native game chat."))
+        AlterEgo::ChatBridge::QueueWhisperSelf(link);
+    ImGui::PopID();
+}
 void CopyNativeLinkMenuItem(const std::string& link,const char* label) {
     if(!link.empty()&&AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Link))CopyToClipboard(link);
+    ImGui::PushID(label);
+    WhisperSelfMenuItem(link);
+    ImGui::PopID();
 }
 
 void CopyEntityChatLink(AlterEgo::ChatLinkType kind,uint32_t id,const char* label,

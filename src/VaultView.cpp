@@ -244,10 +244,11 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
                     CopyToClipboard(link);
                     if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
                 };
-                AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),utc,copy);
+                const auto whisper=[](const std::string& link){WhisperSelfMenuItem(link);};
+                AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),utc,copy,whisper);
                 ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
                     ImGui::GetCursorScreenPos().y));
-                AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy);
+                AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy,whisper);
             }
             bottom = ImMax(bottom,ImGui::GetCursorScreenPos().y);
         }

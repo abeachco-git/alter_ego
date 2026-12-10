@@ -60,6 +60,7 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 | Compact character identity actions | RenderCharacterIdentityMenuActions / RenderCharacterLoadMenu | AddonShared.h / dllmain.cpp |
 | Gear entity copy groups | EntityMenuCore.h / RenderGearEntityMenu / RenderSavedGearEntityMenu | ItemPresentation.cpp, shared component adapters |
 | Fashion clipboard actions and Wiki search | RenderFashionClipboardActions / ReferenceWikiSearchAction | FashionUI.cpp / AddonShared.h |
+| Native chat-link actions | CopyNativeLinkMenuItem / CopyEntityChatLink / WhisperSelfMenuItem; Vault location menus inject the shared whisper action | SharedPresentation.cpp / ChatBridge.cpp |
 | Optional native game preview | UI::NativePreviewMenuAction / UI::NativePreviewButton / CanPreviewInGame / PieUI_PreviewChatLink | UIControls.h / dllmain.cpp / FashionUI.cpp |
 | Gear catalog entry | UI::CatalogCard, CatalogOption; RenderWeaponTypeChoices | UIControls.h / LibraryEditorPresentation.cpp (full gear editor and standalone component dropdowns share filtering and descriptions) |
 | Native dropdown | UI::BeginCombo(id, preview, flags, width), UI::Combo | UIControls.h |

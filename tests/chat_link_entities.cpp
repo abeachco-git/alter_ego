@@ -37,5 +37,13 @@ int case_chat_link_entities(int, char**) {
         assert(q.active&&!q.id&&!q.Matches(LINK_ITEM,3860)&&!q.Matches(LINK_SKIN,3860));
     }
     assert(!Search::ParseCatalogLink("Short Bow").active);
+    const auto waypoint=ChatLink::EncodeEntity(LINK_MAP,123);
+    assert(ChatLink::WhisperSelfCommand("My Character",waypoint)=="/tell My Character "+waypoint);
+    assert(ChatLink::WhisperSelfCommand("Jos\xc3\xa9",waypoint)=="/tell Jos\xc3\xa9 "+waypoint);
+    for(const auto* name:{""," "," My Character","My Character ","My\nCharacter","My/Character","My,Character","My1Character"})
+        assert(ChatLink::WhisperSelfCommand(name,waypoint).empty());
+    for(const auto& bad:std::vector<std::string>{"","[&???]","[&AAAA]","[&/wAA]","[&AAAA]\n","prefix "+waypoint,
+        waypoint+" suffix",waypoint+waypoint,"[&"+std::string(201,'A')+"]"})
+        assert(ChatLink::WhisperSelfCommand("My Character",bad).empty());
     return 0;
 }

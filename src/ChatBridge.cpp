@@ -13,6 +13,10 @@
 #include <atomic>
 #include <cstdint>
 #include <vector>
+#include <chrono>
+#include <cstddef>
+#include <cstring>
+#include <optional>
 
 using AlterEgo::UI::ThemeGuard;
 using namespace AlterEgo::LibraryView;
@@ -598,6 +602,165 @@ static void HandlePieBuildInput(const std::string& payload) {
 
 
 namespace AlterEgo::ChatBridge {
+namespace {
+using Clock=std::chrono::steady_clock;
+// Public GW2 MumbleLink ABI (Windows UTF-16, fixed-width fields), not an
+// executable address. Published contextLength can be 48 even though the
+// documented uiState follows it.
+struct MumbleChatPrefix {
+    uint32_t version,tick;
+    float avatar[9];
+    uint16_t name[256];
+    float camera[9];
+    uint16_t identity[256];
+    uint32_t contextLength;
+    uint8_t serverAddress[28];
+    uint32_t mapId,mapType,shardId,instanceId,buildId,uiState;
+};
+static_assert(offsetof(MumbleChatPrefix,uiState)==1156,"MumbleLink layout");
+constexpr uint32_t kGameFocused=1u<<3,kTextboxFocused=1u<<5;
+struct WhisperContext {
+    std::string character;
+    HWND window=nullptr;
+    uint32_t tick=0;
+    bool textbox=false;
+};
+std::optional<WhisperContext> ReadWhisperContext(){
+    if(!APIDefs||!APIDefs->DataLink_Get)return std::nullopt;
+    const auto* nexus=static_cast<const NexusLinkData_t*>(APIDefs->DataLink_Get(DL_NEXUS_LINK));
+    const auto* mumble=APIDefs->DataLink_Get(DL_MUMBLE_LINK);
+    const auto* identity=APIDefs->DataLink_Get(DL_MUMBLE_LINK_IDENTITY);
+    if(!nexus||!nexus->IsGameplay||!mumble||!identity)return std::nullopt;
+    MumbleChatPrefix data{};
+    std::memcpy(&data,mumble,sizeof(data));
+    uint32_t tickAfter=0;
+    std::memcpy(&tickAfter,static_cast<const unsigned char*>(mumble)+offsetof(MumbleChatPrefix,tick),sizeof(tickAfter));
+    if(data.version<2||!data.tick||data.tick!=tickAfter||data.contextLength<48||
+       !(data.uiState&kGameFocused))return std::nullopt;
+    char name[20]{};
+    std::memcpy(name,identity,sizeof(name)); // Nexus Mumble::Identity::Name
+    const auto* end=static_cast<const char*>(std::memchr(name,0,sizeof(name)));
+    if(!end||end==name)return std::nullopt;
+    const HWND window=GetForegroundWindow();
+    DWORD pid=0;
+    if(!window||!GetWindowThreadProcessId(window,&pid)||pid!=GetCurrentProcessId()||!IsWindowUnicode(window))
+        return std::nullopt;
+    return WhisperContext{std::string(name,static_cast<size_t>(end-name)),window,data.tick,
+        (data.uiState&kTextboxFocused)!=0};
+}
+enum class WhisperPhase {Idle,Queued,Opening,Typed};
+struct WhisperRequest {
+    WhisperPhase phase=WhisperPhase::Idle;
+    WhisperContext context;
+    std::wstring command;
+    uint64_t inputRevision=0;
+    Clock::time_point deadline{},readyAfter{};
+};
+WhisperRequest g_Whisper;
+std::atomic<uint64_t> g_WhisperInputRevision{0};
+bool InputHeld(){
+    // Only on explicit transitions, never during idle rendering.
+    for(int key=VK_BACK;key<=VK_OEM_CLEAR;++key)
+        if(GetAsyncKeyState(key)&0x8000)return true;
+    return (GetAsyncKeyState(VK_LBUTTON)&0x8000)||(GetAsyncKeyState(VK_RBUTTON)&0x8000)||
+        (GetAsyncKeyState(VK_MBUTTON)&0x8000);
+}
+const char* WhisperReason(const std::optional<WhisperContext>& context,const std::string& link){
+    if(!APIDefs||!APIDefs->GameBinds_IsBound||!APIDefs->GameBinds_InvokeAsync||
+       !APIDefs->WndProc_SendToGameOnly)return "Native chat input is unavailable.";
+    if(g_Whisper.phase!=WhisperPhase::Idle)return "A whisper is already pending.";
+    if(!context)return "An active, focused game character is required.";
+    if(context->textbox)return "Finish or close the active game text box first.";
+    if(!APIDefs->GameBinds_IsBound(GB_UiChatCommand))return "Bind Chat Command in GW2 controls first.";
+    if(ChatLink::WhisperSelfCommand(context->character,link).empty())return "A valid native chat link and character are required.";
+    return nullptr;
+}
+void WhisperAlert(const char* reason){
+    if(APIDefs&&APIDefs->GUI_SendAlert)APIDefs->GUI_SendAlert(reason);
+}
+void AbortWhisper(const char* reason){
+    g_Whisper={};
+    WhisperAlert(reason);
+}
+void TickWhisper(){
+    if(g_Whisper.phase==WhisperPhase::Idle)return;
+    const auto now=Clock::now();
+    if(now>=g_Whisper.deadline){AbortWhisper("Whisper Self timed out; no automatic retry.");return;}
+    const auto context=ReadWhisperContext();
+    if(!context||context->character!=g_Whisper.context.character||context->window!=g_Whisper.context.window||
+       g_WhisperInputRevision.load()!=g_Whisper.inputRevision){
+        AbortWhisper("Whisper Self cancelled: game focus, character or input changed.");return;
+    }
+    if(!APIDefs->WndProc_SendToGameOnly||!APIDefs->GameBinds_IsBound||
+       !APIDefs->GameBinds_InvokeAsync||!APIDefs->GameBinds_IsBound(GB_UiChatCommand)){
+        AbortWhisper("Whisper Self cancelled: chat input is unavailable.");return;
+    }
+    if(g_Whisper.phase==WhisperPhase::Queued){
+        if(context->textbox||InputHeld()){AbortWhisper("Whisper Self cancelled: finish typing or release held keys.");return;}
+        // The game command binding opens native chat and supplies the slash.
+        // Nexus owns the bounded key press/release, not an addon worker.
+        g_Whisper.context.tick=context->tick;
+        g_Whisper.phase=WhisperPhase::Opening;
+        g_Whisper.readyAfter=now+std::chrono::milliseconds(100);
+        APIDefs->GameBinds_InvokeAsync(GB_UiChatCommand,60);
+        return;
+    }
+    if(g_Whisper.phase==WhisperPhase::Opening){
+        // Require a fresh positive focus observation. Never type on a blind delay.
+        if(!context->textbox||context->tick==g_Whisper.context.tick||now<g_Whisper.readyAfter)return;
+        if(InputHeld()){AbortWhisper("Whisper Self cancelled: input is held.");return;}
+        const auto send=APIDefs->WndProc_SendToGameOnly;
+        for(size_t i=1;i<g_Whisper.command.size();++i){
+            if(g_WhisperInputRevision.load()!=g_Whisper.inputRevision){
+                AbortWhisper("Whisper Self cancelled: input changed; message not submitted.");return;
+            }
+            send(context->window,WM_CHAR,static_cast<WPARAM>(g_Whisper.command[i]),1);
+        }
+        g_Whisper.phase=WhisperPhase::Typed;
+        g_Whisper.readyAfter=Clock::now()+std::chrono::milliseconds(30);
+        return;
+    }
+    if(!context->textbox){AbortWhisper("Whisper Self cancelled: chat lost focus.");return;}
+    if(now<g_Whisper.readyAfter)return;
+    if(InputHeld()||g_WhisperInputRevision.load()!=g_Whisper.inputRevision){
+        AbortWhisper("Whisper Self cancelled: input changed; message not submitted.");return;
+    }
+    const auto send=APIDefs->WndProc_SendToGameOnly;
+    const LPARAM down=static_cast<LPARAM>((MapVirtualKeyW(VK_RETURN,MAPVK_VK_TO_VSC)<<16)|1u);
+    // One explicit submission; no retries or claim of confirmed server delivery.
+    g_Whisper={};
+    send(context->window,WM_KEYDOWN,VK_RETURN,down);
+    send(context->window,WM_CHAR,static_cast<WPARAM>('\r'),down);
+    send(context->window,WM_KEYUP,VK_RETURN,down|static_cast<LPARAM>(0xC0000000u));
+}
+}
+const char* WhisperSelfUnavailable(const std::string& link){return WhisperReason(ReadWhisperContext(),link);}
+void QueueWhisperSelf(const std::string& link){
+    const auto context=ReadWhisperContext();
+    if(const auto* reason=WhisperReason(context,link)){WhisperAlert(reason);return;}
+    const auto command=ChatLink::WhisperSelfCommand(context->character,link);
+    const int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,command.data(),static_cast<int>(command.size()),nullptr,0);
+    if(length<=0){WhisperAlert("Whisper Self unavailable: invalid character encoding.");return;}
+    std::wstring wide(static_cast<size_t>(length),L'\0');
+    if(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,command.data(),static_cast<int>(command.size()),wide.data(),length)!=length){
+        WhisperAlert("Whisper Self unavailable: invalid character encoding.");return;
+    }
+    g_Whisper.phase=WhisperPhase::Queued;
+    g_Whisper.context=*context;
+    g_Whisper.command=std::move(wide);
+    g_Whisper.inputRevision=g_WhisperInputRevision.load();
+    g_Whisper.deadline=Clock::now()+std::chrono::seconds(1);
+}
+void ObserveWhisperInput(unsigned message){
+    switch(message){
+        case WM_KEYDOWN:case WM_SYSKEYDOWN:case WM_CHAR:case WM_SYSCHAR:
+        case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:case WM_MBUTTONDOWN:case WM_XBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:case WM_RBUTTONDBLCLK:case WM_MBUTTONDBLCLK:case WM_XBUTTONDBLCLK:
+        case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:case WM_KILLFOCUS:case WM_ACTIVATEAPP:
+            g_WhisperInputRevision.fetch_add(1);break;
+        default:break;
+    }
+}
 void SubscribeChat(const Startup::Coordinator& startup){
     g_Startup=&startup;
     APIDefs->Events_Subscribe(EV_CHAT_MESSAGE,OnEvChatMessage);
@@ -619,11 +782,12 @@ void AnnounceReady(){
 }
 void PublishDetection(bool enabled){g_ChatDetectionEnabled.store(enabled);}
 void Drain(const std::string& currentCharacter,bool enabled){
+    TickWhisper();
     // Explicit Pie clicks retain precedence over automatic notifications.
     g_ChatBuildInbox.Drain([&](const auto& input){HandleChatBuildInput(input,currentCharacter,enabled);});
     g_PieBuildInbox.Drain([](const auto& input){HandlePieBuildInput(input);});
 }
-void DiscardPending(){(void)g_ChatBuildInbox.Take();(void)g_PieBuildInbox.Take();}
+void DiscardPending(){g_Whisper={};(void)g_ChatBuildInbox.Take();(void)g_PieBuildInbox.Take();}
 bool ToastActive(){return g_BuildToast.active;}
 void RenderToast(){RenderBuildToast();}
 ToastPosition Position(){return {g_ToastPosX,g_ToastPosY};}

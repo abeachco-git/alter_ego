@@ -14,6 +14,10 @@ void AnnounceReady();
 void PublishDetection(bool enabled);
 void Drain(const std::string& currentCharacter,bool enabled);
 void DiscardPending(); // after callback gate drain
+// Render-owned explicit request, using the live rather than selected character.
+const char* WhisperSelfUnavailable(const std::string& link);
+void QueueWhisperSelf(const std::string& link);
+void ObserveWhisperInput(unsigned message);
 bool ToastActive();
 void RenderToast();
 struct ToastPosition {float x,y;};

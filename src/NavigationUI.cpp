@@ -4,6 +4,7 @@
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "CallbackLifetime.h"
+#include "ChatBridge.h"
 #include "NavigationUI.h"
 #include <atomic>
 #include <tuple>
@@ -40,6 +41,7 @@ ImGuiTabItemFlags NavigationTabFlags(const NavigationUIState& state,int page){
 UINT NavigationWndProc(HWND,UINT msg,WPARAM wParam,LPARAM){
     AlterEgo::Callbacks::Gate::Lease lease(AlterEgo::Callbacks::Runtime());
     if(!lease)return 1;
+    AlterEgo::ChatBridge::ObserveWhisperInput(msg);
     unsigned bit=0;int direction=0;bool up=false;
     if(msg==WM_XBUTTONDOWN||msg==WM_XBUTTONUP||msg==WM_XBUTTONDBLCLK){
         const auto x=HIWORD(wParam);if(x!=XBUTTON1&&x!=XBUTTON2)return 1;

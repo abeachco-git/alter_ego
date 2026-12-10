@@ -21,8 +21,8 @@ inline constexpr char PopupId[]="##vault_assist_options";
 inline constexpr char LocationContextId[]="##vault_location_actions";
 // Explicit identity is required for groups (their last item ID can be zero or
 // the active child). A changed destination must not retarget an open menu.
-template<class Copy>
-inline void LocationContext(const char* surface,const VaultAssist::Destination& d,int64_t utc,const Copy& copy){
+template<class Copy,class Whisper>
+inline void LocationContext(const char* surface,const VaultAssist::Destination& d,int64_t utc,const Copy& copy,const Whisper& whisper){
     const auto occurrence=VaultAssist::QualifiedReminderStart(d,utc);
     if(d.link.empty()&&!occurrence)return;
     ImGui::PushID(surface);
@@ -32,6 +32,7 @@ inline void LocationContext(const char* surface,const VaultAssist::Destination& 
     ImGui::PushID(static_cast<int>(occurrence/60));
     if(ImGui::BeginPopupContextItem(LocationContextId)){
         if(!d.link.empty()&&UI::MenuAction("Copy Chat Link",UI::MenuIcon::Link))copy(d.link);
+        if(!d.link.empty())whisper(d.link);
         VaultReminderUI::Menu(d,utc);
         ImGui::EndPopup();
     }
@@ -52,8 +53,8 @@ inline void EvidenceAges(const VaultAssist::Destination& d,int64_t utc){
 // Native transient popup with injected explicit-copy action. The caller sorts
 // once before rendering the objective and its helper. No retrieval or host
 // calls belong to this renderer.
-template<class Copy>
-inline void Render(const VaultAssist::Options& options,float width,int64_t utc,const Copy& copy){
+template<class Copy,class Whisper>
+inline void Render(const VaultAssist::Options& options,float width,int64_t utc,const Copy& copy,const Whisper& whisper){
     using namespace VaultAssist;
     if(options.empty()||width<=0.f)return;
     const auto& first=options.front();
@@ -102,7 +103,7 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
         ImGui::GetColorU32(ImGuiCol_Text),scale);
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Suggested locations");
     ImGui::EndGroup();
-    LocationContext("helper",first,utc,copy);
+    LocationContext("helper",first,utc,copy,whisper);
     if(open||arrow)ImGui::OpenPopup(PopupId);
     if(ImGui::BeginPopup(PopupId)){
         ImGui::TextColored(UI::TooltipTitle,"Suggested locations");
@@ -131,7 +132,7 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
             UI::TooltipLine(option.note.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),320.f);
             EvidenceAges(option,utc);
             ImGui::EndGroup();
-            LocationContext("destination",option,utc,copy);
+            LocationContext("destination",option,utc,copy,whisper);
             if(i+1<options.size())ImGui::Separator();
             ImGui::PopID();
             ImGui::PopID();

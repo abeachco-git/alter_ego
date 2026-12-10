@@ -44,6 +44,7 @@ void CopyNameMenuItem(const std::string& name,const char* label="Copy Name",bool
 // Native link copy is distinct from typed equipment/configuration copy. The
 // existing item/simple encoders represent 24-bit IDs; never truncate a target.
 inline bool ChatLinkIdValid(uint32_t id) { return AlterEgo::ChatLink::EntityIdValid(id); }
+void WhisperSelfMenuItem(const std::string& link);
 void CopyNativeLinkMenuItem(const std::string& link,const char* label="Copy Chat Link");
 void CopyEntityChatLink(AlterEgo::ChatLinkType kind,uint32_t id,const char* label="Copy Chat Link",
                               uint32_t skin=0,uint32_t upgrade1=0,uint32_t upgrade2=0);
