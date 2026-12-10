@@ -80,6 +80,50 @@ int case_composable_loadouts(int, char**) {
     assert(SuggestComponentName("armor", sampleArmor) == "Berserker Armor");
     assert(SuggestComponentName("sigils", sampleSigils) == "Accuracy / Force");
     assert(SuggestComponentName("runes", sampleRunes) == "Scholar x2");
+    {
+        using AlterEgo::InfusionSummary;
+        const ComponentNameLookup names{ComponentNameLookup::Text{},[](uint32_t id)->std::optional<InfusionSummary>{
+            if(id<1||id>3)return std::nullopt;
+            struct Item { Json details; std::string name,description; };
+            Item item;
+            const int ar=id==1?10:id==2?9:11;
+            item.details["infix_upgrade"]["attributes"]=Json::array({
+                Json{{"attribute",id==2?"Precision":"Power"},{"modifier",5}}});
+            item.details["infix_upgrade"]["buff"]["description"]="+"+std::to_string(ar)+" Agony Resistance";
+            return AlterEgo::SummarizeInfusionItem(item);
+        }};
+        Json slots;
+        slots["gear"]["Helm"]["infusion_ids"]=Json::array({1,1});
+        slots["gear"]["WeaponA1"]["infusion_ids"]=Json::array({1,3});
+        slots["gear"]["WeaponB1"]["infusion_ids"]=Json::array({2,2});
+        slots["gear"]["HelmAquatic"]["infusion_ids"]=Json::array({3,3});
+        assert(SuggestComponentName("infusions",slots,names)=="38 AR / Power +10");
+        auto single=slots;single["gear"].erase("WeaponB1");
+        assert(SuggestComponentName("infusions",single,names)=="41 AR / Power +20");
+        const Json aggregate={{"infusion_summary_present",true},{"infusion_ar_total",38},{"infusion_stat_totals",{{"Power",10}}}};
+        assert(SuggestComponentName("infusions",aggregate,names)=="38 AR / Power +10");
+        auto unknown=slots;unknown["gear"]["Helm"]["infusion_ids"][0]=999;
+        bool pending=false;
+        assert(SuggestComponentName("infusions",unknown,names,&pending)=="Infusions (metadata pending)"&&pending);
+        auto flexible=slots;flexible["gear"]["Helm"]["infusion_attributes"]=Json::array({"Power",""});
+        assert(SuggestComponentName("infusions",flexible,names,&pending)=="Infusions (requirements)"&&!pending);
+        Document old;
+        old.components["infusions"].push_back({"manual","Keep this name",slots,NameOrigin::Manual});
+        old.components["infusions"].push_back({"auto","Long automatic item list",slots,NameOrigin::Automatic});
+        old.components["infusions"].push_back({"unknown","Keep until metadata arrives",unknown,NameOrigin::Automatic});
+        assert(RepairAutomaticInfusionNames(old,names));
+        assert(old.components["infusions"][0].name=="Keep this name");
+        assert(old.components["infusions"][1].name=="38 AR / Power +10");
+        assert(old.components["infusions"][2].name=="Keep until metadata arrives");
+        assert(!RepairAutomaticInfusionNames(old,names));
+        auto zero=slots;zero["gear"]["WeaponB1"]["infusion_ids"]=Json::array({0,0});
+        zero["gear"]["WeaponB1"]["infusion_snapshot"]=true;
+        assert(SuggestComponentName("infusions",zero,names)=="20 AR / Power +10");
+        auto conflict=slots;conflict["infusion_summary_present"]=true;
+        assert(SuggestComponentName("infusions",conflict,names)=="Infusions (mixed requirements)");
+        old.components["infusions"].push_back({"legacy","Legacy name",slots,NameOrigin::Unknown});
+        assert(!RepairAutomaticInfusionNames(old,names)&&old.components["infusions"].back().name=="Legacy name");
+    }
     Document named;
     named.components["armor"].push_back({"armor:one", "Berserker", sampleArmor});
     assert(UniqueComponentName(named, "armor", "Berserker") == "Berserker (2)");

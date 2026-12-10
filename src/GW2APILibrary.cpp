@@ -56,7 +56,13 @@ namespace AlterEgo {
 
     static json SerializeSavedBuild(const SavedBuild& b);
     static bool DeserializeSavedBuild(const json& j,SavedBuild& b);
-    static std::string LookupComponentDisplayName(const std::string&,uint32_t);
+    static std::string LookupComponentDisplayText(const std::string&,uint32_t);
+    static std::optional<InfusionSummary> LookupComponentInfusion(uint32_t id){
+        const auto item=GW2API::GetItemInfo(id);
+        if(!item||!item->details.is_object())return std::nullopt;
+        return SummarizeInfusionItem(*item);
+    }
+    static const Composable::ComponentNameLookup LookupComponentDisplayName{LookupComponentDisplayText,LookupComponentInfusion};
 
     int GW2API::AddSavedBuild(SavedBuild build,const std::string& setId,const std::string& newSetName,const std::set<std::string>& kinds) {
         int position=-1;
@@ -298,7 +304,7 @@ namespace AlterEgo {
         return snapshot;
     }
 
-    static std::string LookupComponentDisplayName(const std::string& category, uint32_t id) {
+    static std::string LookupComponentDisplayText(const std::string& category, uint32_t id) {
         if (category == "spec" || category == "spec_class") {
             if (const auto info = GW2API::GetSpecInfo(id)) {
                 if(category=="spec")return info->name;
@@ -1200,7 +1206,7 @@ namespace AlterEgo {
                                                       const nlohmann::json& data,bool requestMissing) {
         if(!requestMissing)return Composable::SuggestComponentName(kind,data,LookupComponentDisplayName);
         std::vector<uint32_t> specs,skills,items;
-        auto name=Composable::SuggestComponentName(kind,data,[&](const std::string& category,uint32_t id){
+        auto name=Composable::SuggestComponentName(kind,data,Composable::ComponentNameLookup{[&](const std::string& category,uint32_t id){
             auto resolved=LookupComponentDisplayName(category,id);
             if(resolved.empty()){
                 if(category=="spec"||category=="spec_class")specs.push_back(id);
@@ -1208,7 +1214,11 @@ namespace AlterEgo {
                 else if(category=="item")items.push_back(id);
             }
             return resolved;
-        });
+        },[&](uint32_t id){
+            auto value=LookupComponentInfusion(id);
+            if(!value||!value->complete)items.push_back(id);
+            return value;
+        }});
         auto dedup=[](auto& ids){std::sort(ids.begin(),ids.end());ids.erase(std::unique(ids.begin(),ids.end()),ids.end());};
         dedup(specs);dedup(skills);dedup(items);
         if(!specs.empty())FetchSpecDetailsAsync(specs);
@@ -1226,7 +1236,8 @@ namespace AlterEgo {
             const bool elite=Composable::RepairSkillsSpecializations(doc,GW2API::QualifiedEliteId,CachedSkillEliteRequirement);
             const bool names=Composable::RepairPendingNames(doc,LookupComponentDisplayName);
             const bool baseNames=Composable::RepairAutomaticBaseBuildNames(doc,LookupComponentDisplayName);
-            return names||baseNames||skills||elite;
+            const bool infusionNames=Composable::RepairAutomaticInfusionNames(doc,LookupComponentDisplayName);
+            return names||baseNames||infusionNames||skills||elite;
         });
     }
 

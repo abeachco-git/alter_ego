@@ -83,36 +83,7 @@ static AlterEgo::InfusionSummary ComputeInfusionSummary(
             total.complete = false;
             continue;
         }
-        int agonyAttr = 0;
-        int agonyBuff = 0;
-        auto infix = item->details.find("infix_upgrade");
-        if (infix != item->details.end() && infix->is_object()) {
-            auto attrs = infix->find("attributes");
-            if (attrs != infix->end() && attrs->is_array()) {
-                for (const auto& a : *attrs) {
-                    if (!a.is_object()) continue;
-                    const std::string attr = a.value("attribute", std::string());
-                    auto mod = a.find("modifier");
-                    if (attr.empty() || mod == a.end() || !mod->is_number()) continue;
-                    const int value = static_cast<int>(mod->get<double>());
-                    if (value <= 0) continue;
-                    if (attr == "AgonyResistance") agonyAttr += value;
-                    else total.stats[attr == "HealingPower" ? "Healing" : attr] += count * value;
-                }
-            }
-            auto buff = infix->find("buff");
-            if (buff != infix->end() && buff->is_object()) {
-                auto desc = buff->find("description");
-                if (desc != buff->end() && desc->is_string())
-                    agonyBuff = AlterEgo::ParseAgonyResistance(desc->get<std::string>());
-            }
-        }
-        // AR appears in buff text on many infusions, not in attributes.
-        if (!agonyAttr && !agonyBuff)
-            agonyBuff = AlterEgo::ParseAgonyResistance(item->description);
-        if (!agonyAttr && !agonyBuff)
-            agonyBuff = AlterEgo::ParseAgonyResistance(item->name);
-        total.agonyResistance += count * (agonyAttr ? agonyAttr : agonyBuff);
+        AlterEgo::AccumulateInfusionSummary(total,AlterEgo::SummarizeInfusionItem(*item),count);
     }
     return total;
 }

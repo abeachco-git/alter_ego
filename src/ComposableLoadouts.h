@@ -24,6 +24,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <type_traits>
 #include <vector>
 
 namespace AlterEgo { namespace Composable {
@@ -301,7 +302,19 @@ std::string RootFieldOwner(const std::string& field,const Json& root);
 std::map<std::string, Json> Split(const Json& old,const SkillEliteContextLookup& context={});
 Json Metadata(const Json& old);
 // Names describe reusable contents, not the source Loadout.
-using ComponentNameLookup = std::function<std::string(const std::string&, uint32_t)>;
+struct ComponentNameLookup {
+    using Text=std::function<std::string(const std::string&,uint32_t)>;
+    using Infusion=std::function<std::optional<InfusionSummary>(uint32_t)>;
+    Text text;
+    Infusion infusion;
+    ComponentNameLookup()=default;
+    ComponentNameLookup(Text names,Infusion summaries):text(std::move(names)),infusion(std::move(summaries)){}
+    template<class F,std::enable_if_t<!std::is_same_v<std::decay_t<F>,ComponentNameLookup>&&
+        std::is_invocable_r_v<std::string,F,const std::string&,uint32_t>,int> =0>
+    ComponentNameLookup(F&& names):text(std::forward<F>(names)){}
+    explicit operator bool()const{return bool(text);}
+    std::string operator()(const std::string& category,uint32_t id)const{return text?text(category,id):std::string{};}
+};
 std::string SuggestComponentName(const std::string& kind, const Json& data,
                                         const ComponentNameLookup& lookup = {},bool* missing=nullptr);
 
@@ -334,6 +347,7 @@ Component GeneratedComponent(const Document& doc,const std::string& kind,const s
 // cache-only; no request, waiting, or render-time maintenance is introduced.
 bool RepairPendingNames(Document& doc,const ComponentNameLookup& lookup);
 bool RepairAutomaticBaseBuildNames(Document& doc,const ComponentNameLookup& lookup);
+bool RepairAutomaticInfusionNames(Document& doc,const ComponentNameLookup& lookup);
 void RefreshEditedAutomaticNames(const Document& before,Document& after,const ComponentNameLookup& lookup);
 bool SplitLegacy(const Json& legacy, Document& output, std::string& error);
 

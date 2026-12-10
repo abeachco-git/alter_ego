@@ -247,6 +247,12 @@ void Controller::RenderFashionForm(bool inlineEdit,bool windowOpen){
     const int current=editing_?AlterEgo::RecordSelection::ById(library_.looks,editBaseline_.id):-1;
     const bool stale=editing_&&(current<0||AlterEgo::Fashion::ToJson(library_.looks[current])!=AlterEgo::Fashion::ToJson(editBaseline_));
     const char* footerError=stale?"Saved Fashion changed. Cancel and reopen.":error_.c_str();
+    const auto named=[&]{return std::string(name_).find_first_not_of(" \t\r\n")!=std::string::npos;};
+    const auto ready=[&]{return EditorLifecycle::CanSave(named()&&!stale,Dirty(),!editing_);};
+    const auto actions=[&]{return UI::SaveCancel("fashion_edit",ready(),saveLabel,
+        stale?"Saved Fashion changed. Cancel and reopen.":!named()?"Enter a name.":"No changes to save.",
+        false,inlineEdit?footerError:error_.c_str());};
+    UI::EditAction action{};
     // The inline and import forms share the same working fields and commit.
     ImGui::TextUnformatted("Name");
     ImGui::SetNextItemWidth(-1);
@@ -254,8 +260,9 @@ void Controller::RenderFashionForm(bool inlineEdit,bool windowOpen){
                              name_, sizeof(name_));
     if(inlineEdit){
         ImGui::TextDisabled("%s | Editing",draft_.complete?"Wardrobe Template":"Equipment-derived (partial)");
+        action=actions();
         ImGui::Separator();
-        UI::BeginChild("##fashion_form_scroll",ImVec2(0,-UI::ActionFooterReserve("Save","Cancel",false,footerError)),false);
+        UI::BeginChild("##fashion_form_scroll",ImVec2(0,0),false);
     }
     ImGui::TextUnformatted("Armor weight");
     ImGui::SetNextItemWidth(std::min(font*12.f,std::max(1.f,ImGui::GetContentRegionAvail().x)));
@@ -291,12 +298,8 @@ void Controller::RenderFashionForm(bool inlineEdit,bool windowOpen){
     // Shared standard-height action buttons, consistent with the existing
     // Save to Library dialog. Keep the duplicate action explicit.
     const bool dirty=FashionFormSnapshot()!=formBaseline_;
-    const bool named=std::string(name_).find_first_not_of(" \t\r\n")!=std::string::npos;
-    const bool ready=AlterEgo::EditorLifecycle::CanSave(named&&!stale,dirty,!editing_);
-    const auto action=AlterEgo::UI::SaveCancel("fashion_edit",ready,saveLabel,
-        stale?"Saved Fashion changed. Cancel and reopen.":!named?"Enter a name.":"No changes to save.",
-        false,inlineEdit?footerError:error_.c_str());
-    if(action==AlterEgo::UI::EditAction::Save) {
+    if(!inlineEdit)action=actions();
+    if(action==AlterEgo::UI::EditAction::Save&&ready()) {
         AlterEgo::Fashion::Look next = draft_;
         next.name = name_;
         next.notes = notes_;

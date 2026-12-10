@@ -83,30 +83,73 @@ std::string SuggestComponentName(const std::string& kind, const Json& data,
         }
     }
     if (kind == "runes" && names.empty()) add(field(data, "rune_name", "rune_id"));
-    if (kind == "infusions") {
-        if (data.contains("infusion_stat_totals") && data["infusion_stat_totals"].is_object())
-            for (auto it = data["infusion_stat_totals"].begin(); it != data["infusion_stat_totals"].end(); ++it)
-                if (it.value().is_number_integer() && it.value().get<int>() > 0)
-                    add(it.key() + " +" + it.value().dump());
-        if (data.contains("infusion_ar_total") && data["infusion_ar_total"].is_number_integer() &&
-            data["infusion_ar_total"].get<int>() > 0)
-            add(data["infusion_ar_total"].dump() + " AR");
-        if (names.empty() && data.contains("infusion_totals") && data["infusion_totals"].is_array())
-            for (const auto& item : data["infusion_totals"])
-                add(field(item, "attribute", "item_id"));
-        if(names.empty()&&data.contains("gear")&&data["gear"].is_object()){
-            for(const auto& slot:data["gear"]){
-                if(!slot.is_object())continue;
-                const auto ids=slot.find("infusion_ids");
-                const auto attrs=slot.find("infusion_attributes");
-                if(ids!=slot.end()&&ids->is_array()&&!ids->empty()){
-                    for(const auto& id:*ids)if(id.is_number_integer()&&id!=0)
-                        add(field(Json{{"id",id}},"name","id"));
-                }else if(attrs!=slot.end()&&attrs->is_array()){
-                    for(const auto& attr:*attrs)if(attr.is_string())add(attr.get<std::string>());
-                }else add(field(slot,"infusion"));
+    if(kind=="infusions"){
+        const auto mode=InfusionPayloadMode(data);
+        if(mode==InfusionMode::Conflict)return finish("Infusions (mixed requirements)");
+        InfusionSummary summary;
+        bool flexible=false;
+        const auto addItem=[&](InfusionSummary& target,uint32_t id,int count){
+            if(!id||count<=0)return;
+            const auto value=lookup.infusion?lookup.infusion(id):std::nullopt;
+            if(!value||!value->complete){target.complete=false;incomplete=true;return;}
+            AccumulateInfusionSummary(target,*value,count);
+        };
+        const auto numeric=data.find("infusion_stat_totals");
+        const auto ar=data.find("infusion_ar_total");
+        if((numeric!=data.end()&&numeric->is_object())||(ar!=data.end()&&ar->is_number_integer())){
+            if(numeric!=data.end()&&numeric->is_object())for(auto it=numeric->begin();it!=numeric->end();++it)
+                if(it.value().is_number_integer()&&it.value()>0&&it.value()<=INT32_MAX)summary.stats[it.key()]=it.value().get<int>();
+            if(ar!=data.end()&&ar->is_number_integer()&&*ar>0&&*ar<=INT32_MAX)summary.agonyResistance=ar->get<int>();
+        }else if(mode==InfusionMode::Totals){
+            const auto entries=data.find("infusion_totals");
+            if(entries!=data.end()&&entries->is_array())for(const auto& item:*entries){
+                if(!item.is_object()){flexible=true;continue;}
+                const auto count=item.find("count"),id=item.find("item_id");
+                if(count==item.end()||!count->is_number_integer()||*count<=0||*count>25){flexible=true;continue;}
+                const auto attr=item.find("attribute");
+                uint32_t value=0;
+                if((attr!=item.end()&&(!attr->is_string()||*attr!=""))||id==item.end()||!ReadItemId(*id,value)||!value){flexible=true;continue;}
+                addItem(summary,value,count->get<int>());
+            }
+        }else{
+            const auto gear=data.find("gear");
+            if(gear!=data.end()&&gear->is_object()){
+                const auto configs=InfusionConfigurations([&](const char* key){
+                    const auto slot=gear->find(key);
+                    return slot!=gear->end()&&slot->is_object()&&InfusionPayloadPresence(Json{{"gear",{{key,*slot}}}}).slots;
+                });
+                bool first=true;
+                for(const auto config:configs){
+                    if(config!=InfusionConfiguration::LandA&&config!=InfusionConfiguration::LandB)continue;
+                    InfusionSummary current;
+                    for(auto slot=gear->begin();slot!=gear->end();++slot){
+                        if(!InfusionSlotInConfiguration(slot.key(),config))continue;
+                        if(!slot->is_object()){flexible=true;continue;}
+                        const auto ids=slot->find("infusion_ids"),attrs=slot->find("infusion_attributes"),legacy=slot->find("infusion");
+                        if((ids!=slot->end()&&!ids->is_array())||(attrs!=slot->end()&&!attrs->is_array())){flexible=true;continue;}
+                        const size_t n=ids==slot->end()?0:ids->size(),m=attrs==slot->end()?0:attrs->size();
+                        if(!n&&!m&&legacy!=slot->end()&&(!legacy->is_string()||*legacy!=""))flexible=true;
+                        for(size_t i=0;i<std::max(n,m);++i){
+                            if(i<m&&(!(*attrs)[i].is_string()||(*attrs)[i]!="")){flexible=true;continue;}
+                            uint32_t id=0;
+                            if(i<n&&!ReadItemId((*ids)[i],id)){flexible=true;continue;}
+                            if(id)addItem(current,id,1);
+                        }
+                    }
+                    summary=first?current:MinimumInfusionSummary(std::move(summary),current);
+                    first=false;
+                }
             }
         }
+        if(incomplete)return finish("Infusions");
+        if(flexible||!summary.complete)return finish("Infusions (requirements)");
+        std::string label;
+        if(summary.agonyResistance>0)label=std::to_string(summary.agonyResistance)+" AR";
+        for(const auto& [stat,value]:summary.stats)if(value>0){
+            if(!label.empty())label+=" / ";
+            label+=stat+" +"+std::to_string(value);
+        }
+        return finish(label.empty()?(summary.present?"Infusions (requirements)":"Infusions (none specified)"):label);
     }
     if (kind == "base_build") {
         const auto profession=field(data,"profession");
@@ -305,6 +348,15 @@ bool RepairAutomaticBaseBuildNames(Document& doc,const ComponentNameLookup& look
     if(group!=doc.components.end())for(auto& part:group->second)
         if(IsAutomaticName(part.nameOrigin))
             changed=ApplyGeneratedName(doc,"base_build",part,lookup,true)||changed;
+    return changed;
+}
+
+bool RepairAutomaticInfusionNames(Document& doc,const ComponentNameLookup& lookup){
+    bool changed=false;
+    const auto group=doc.components.find("infusions");
+    if(group!=doc.components.end())for(auto& part:group->second)
+        if(IsAutomaticName(part.nameOrigin))
+            changed=ApplyGeneratedName(doc,"infusions",part,lookup,true)||changed;
     return changed;
 }
 

@@ -801,8 +801,17 @@ static void RenderComponentUIEditor(bool selectedMatches,bool libraryAvailable){
         session.ComponentEditorMode=="edit"?(shared?"Editing shared data":"Editing"):
         session.ComponentEditorMode=="duplicate"?"Duplicate & edit":
         session.ComponentEditorMode=="copy_for_loadout"?"Editing private copy":"New component");
+    const bool creating=session.ComponentEditorMode=="create"||session.ComponentEditorMode=="duplicate"||session.ComponentEditorMode=="copy_for_loadout";
+    const bool headerDirty=ComponentEditorDirty();
+    const bool named=!AlterEgo::Composable::ComponentNameKey(session.ComponentEditorName).empty();
+    const bool skillReady=(session.ComponentEditorKind!="skills"||ComponentSkillsDraftReady(session.ComponentEditorDraft))&&
+        (session.ComponentEditorKind!="base_build"||ComponentBaseDraftReady(session.ComponentEditorDraft));
+    const bool canSave=AlterEgo::EditorLifecycle::CanSave(libraryAvailable&&!childOpen&&!editorStale&&named&&session.ComponentEditorDraft.is_object()&&skillReady&&stanceReview.is_array(),headerDirty,creating,session.ComponentEditorSaveQueued);
+    const auto editAction=AlterEgo::UI::SaveCancel("component_editor",canSave,"Save",
+        !libraryAvailable?"Component library unavailable.":editorStale?"Library changed. Cancel and reopen.":!named?"Enter a component name.":!skillReady?"Choose a profession compatible with the recorded component and owners.":"No changes to save.",
+        session.ComponentEditorSaveQueued,footerError.c_str());
     ImGui::Separator();
-    UI::BeginChild("##component_form_scroll",ImVec2(0,-UI::ActionFooterReserve("Save","Cancel",session.ComponentEditorSaveQueued,footerError.c_str())),false,
+    UI::BeginChild("##component_form_scroll",ImVec2(0,0),false,
         childOpen?ImGuiWindowFlags_NoInputs:0);
     if (session.ComponentEditorMode == "edit") {
         if(shared)AlterEgo::UI::WrappedColoredText(ImVec4(.95f,.78f,.40f,1.f),
@@ -974,16 +983,8 @@ static void RenderComponentUIEditor(bool selectedMatches,bool libraryAvailable){
     RenderComponentNativeEditor(session.ComponentEditorKind,session.ComponentEditorId,session.ComponentEditorDraft);
     RenderComponentContextImpact(stanceReview,stanceReviewError);
     ImGui::EndChild(); // entire component form; actions always outside
-    const bool creating=session.ComponentEditorMode=="create"||session.ComponentEditorMode=="duplicate"||session.ComponentEditorMode=="copy_for_loadout";
     const bool dirty=ComponentEditorDirty();
-    const bool named=!AlterEgo::Composable::ComponentNameKey(session.ComponentEditorName).empty();
-    const bool skillReady=(session.ComponentEditorKind!="skills"||ComponentSkillsDraftReady(session.ComponentEditorDraft))&&
-        (session.ComponentEditorKind!="base_build"||ComponentBaseDraftReady(session.ComponentEditorDraft));
-    const bool canSave=AlterEgo::EditorLifecycle::CanSave(libraryAvailable&&!childOpen&&!editorStale&&named&&session.ComponentEditorDraft.is_object()&&skillReady&&stanceReview.is_array(),dirty,creating,session.ComponentEditorSaveQueued);
-    const auto editAction=AlterEgo::UI::SaveCancel("component_editor",canSave,"Save",
-        !libraryAvailable?"Component library unavailable.":editorStale?"Library changed. Cancel and reopen.":!named?"Enter a component name.":!skillReady?"Choose a profession compatible with the recorded component and owners.":"No changes to save.",
-        session.ComponentEditorSaveQueued,footerError.c_str());
-    if (editAction==AlterEgo::UI::EditAction::Save) {
+    if (editAction==AlterEgo::UI::EditAction::Save && canSave) {
         if (ComponentUIEditorCanCommit()) {
             ComponentUICommand cmd;
             cmd.kind = session.ComponentEditorKind;
@@ -1511,36 +1512,40 @@ static void RenderReferenceForm(bool inlineSet,bool windowOpen=true,const std::v
             doc.contains("loadouts")&&doc["loadouts"].is_array()&&(e.newSet||linkedUsers)));
     const char* error=!available?"Library unavailable; draft retained.":stale?
         "Library changed. Cancel and reopen to avoid overwriting newer changes.":e.error.c_str();
+    const int users=e.isSet&&owner&&available&&linkedUsers?static_cast<int>(linkedUsers->size()):0;
+    const auto adding=[&]{return e.isSet&&owner&&available&&std::any_of(e.refs.begin(),e.refs.end(),
+        [&](const auto& ref){return !e.originalRefs.count(ref.first);});};
+    const auto valid=[&]{return available&&!stale&&ReferenceEditorDirty(e)&&(!e.isSet||
+        (!e.refs.empty()&&!Composable::ComponentNameKey(e.name).empty()&&(!adding()||!users||e.confirmed)));};
+    const auto actions=[&]{return UI::SaveCancel("reference_editor",valid(),e.parentDraft?"Apply":"Save",
+        !available?"Library unavailable.":stale?"Library changed. Cancel and reopen.":!ReferenceEditorDirty(e)?"No changes to save.":e.refs.empty()&&e.isSet?"Include an equipment category.":"Review the required fields and shared replacement consent.",
+        e.queued,inlineSet?error:e.error.c_str());};
+    UI::EditAction action{};
     if(!e.isSet)ImGui::TextWrapped("%s",e.name.c_str());
     if(inlineSet){
         ImGui::SetNextItemWidth(-1);UI::InputText("##set_name",e.name);
         ImGui::TextDisabled("%s",e.newSet?"New Equipment Set":"Equipment Set | Editing");
+        action=actions();
         ImGui::Separator();
-        UI::BeginChild("##set_form_scroll",ImVec2(0,-UI::ActionFooterReserve("Save","Cancel",e.queued,error)),false);
+        UI::BeginChild("##set_form_scroll",ImVec2(0,0),false);
     }else if(stale)ImGui::TextWrapped("Library changed. Cancel and reopen to avoid overwriting newer changes.");
     if(available&&(owner||e.newSet))RenderEditableReferences(doc,owner,e);
     if(!e.isSet)RenderRevenantContextWarnings(ComponentUIRevenantContext(doc,ComponentJson(e.refs)));
-    int users=0;bool adding=false;
     if(e.isSet&&owner&&available){
-        if(linkedUsers)users=static_cast<int>(linkedUsers->size());
-        for(const auto& [kind,id]:e.refs)if(!e.originalRefs.count(kind))adding=true;
         ImGui::Spacing();ImGui::TextWrapped("Save changes the shared set for %d linked Loadout(s). Removing a category preserves its previous selection on each Loadout.",users);
-        if(adding&&users)ImGui::Checkbox("Replace independent selections in linked Loadouts",&e.confirmed);
+        if(adding()&&users)ImGui::Checkbox("Replace independent selections in linked Loadouts",&e.confirmed);
         if(linkedUsers&&!linkedUsers->empty()&&ImGui::TreeNode("Linked Loadouts")){
             RenderEquipmentSetUsers(doc,*linkedUsers);ImGui::TreePop();
         }
     }
     const bool dirty=ReferenceEditorDirty(e);
-    const bool valid=available&&!stale&&dirty&&(!e.isSet||(!e.refs.empty()&&!Composable::ComponentNameKey(e.name).empty()&&(!adding||!users||e.confirmed)));
     if(e.isSet&&e.refs.empty())ImGui::TextDisabled("Include at least one equipment category.");
     if(e.parentDraft)ImGui::TextWrapped("Apply stages selections in the Loadout draft. The top Save commits all changes; Cancel discards them.");
     else if(!e.isSet&&ComponentUIRef(e.refs,"base_build")!=ComponentUIRef(e.originalRefs,"base_build"))
         ImGui::TextWrapped("Changing Base Build clears verified incompatible skills and privately replaces Skills when necessary. Existing saved Skills are preserved.");
     if(inlineSet)ImGui::EndChild();
-    const auto action=UI::SaveCancel("reference_editor",valid,e.parentDraft?"Apply":"Save",
-        !available?"Library unavailable.":stale?"Library changed. Cancel and reopen.":!dirty?"No changes to save.":!e.refs.size()&&e.isSet?"Include an equipment category.":"Review the required fields and shared replacement consent.",
-        e.queued,inlineSet?error:e.error.c_str());
-    if(action==UI::EditAction::Save){
+    if(!inlineSet)action=actions();
+    if(action==UI::EditAction::Save&&valid()){
         if(e.parentDraft){
             if(ApplyParentReferenceDraft(e))e.open=false;
         }else{
