@@ -135,6 +135,7 @@ public:
 inline void Mark(Database::Connection& db,const std::string& dataset,int64_t stamp) {
     auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at WHERE excluded.saved_at<>reference_freshness.saved_at");
     q.Bind(1,dataset);q.Bind(2,stamp);q.Execute();
+    if(dataset=="public_skins"||dataset=="public_dyes")++Cache::InventoryPublicEpoch();
 }
 // Classify the committed observation, not a possibly superseded incoming row.
 // One prepared query per batch; only UpgradeComponent needs details decoding.
@@ -185,9 +186,13 @@ bool StoreImportedItemCoverage(Database::Connection& db,const std::set<uint32_t>
 struct Objective {std::string title,track;int64_t acclaim=0;};
 std::map<uint32_t,Objective> ParseObjectives(const Json& rows);
 inline void CatalogReadiness(Database::Connection& db,const std::string& key,int64_t stamp,bool complete,bool retainCoverage=false){
-    if(stamp<Fresh(db,key))return;
+    const auto prior=Fresh(db,key);
+    if(stamp<prior)return;
     if(complete)Mark(db,key,stamp);
-    else if(!retainCoverage) {auto q=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");q.Bind(1,key);q.Execute();}
+    else if(!retainCoverage){
+        auto q=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");q.Bind(1,key);q.Execute();
+        if(prior&&(key=="public_skins"||key=="public_dyes"))++Cache::InventoryPublicEpoch();
+    }
 }
 inline PublicSource::Normalized NormalizeObjectives(const Json& rows,const std::set<uint32_t>* expected=nullptr){
     return PublicSource::Normalize("vault",expected,rows,[](const Json& id){return Id(id);},[](const Json& row){(void)ParseObjectives(Json::array({row}));return row;});

@@ -7,6 +7,7 @@
 #include "RefreshEngine.h"
 #include "SectionRefresh.h"
 #include "AutoRefreshPolicy.h"
+#include <atomic>
 #include <tuple>
 #include <memory>
 #include <mutex>
@@ -31,6 +32,7 @@ struct Endpoint {
 };
 inline constexpr int64_t Day=ClearsReset::DailySeconds, SixHours=21600;
 inline constexpr Endpoint Endpoints[]={
+    {P::VerifiedSkinOwnership.field,"skins",Kind::Simple,true,false,Day,false,P::VerifiedSkinOwnership.field},
     {"mount_types","mounts/types",Kind::Simple,true,false,Day,false,"mount_types"},
     {"mount_skins","mounts/skins",Kind::Simple,true,false,Day,false,"mount_skins"},
     {"gliders","gliders",Kind::Simple,true,false,Day,false,"gliders"},
@@ -85,6 +87,29 @@ inline bool Due(const Endpoint& e,const std::string& account,P::AccountObservati
     return RefreshEngine::TimedEligibility(success,failed>=epoch?failed:0,now,e.interval,manual,epoch,offset).due;
 }
 enum class Outcome { Skipped, Cancelled, Failed, Committed, Deferred };
+enum class Start { Unavailable, Deferred, Started };
+struct CollectionRun {
+    std::atomic<bool> visible{true},deferred{false};
+    std::atomic<unsigned> failures{0};
+};
+// A visible visit can retry one neutral transport deferral. Failed HTTP
+// attempts retain their normal endpoint cooldown and eligibility.
+struct CollectionVisit {
+    bool requested=false,manual=false,retried=false;
+    int64_t retryAt=0;
+    void Refresh(){manual=true;retried=false;retryAt=0;}
+    bool Due(int64_t now,bool automatic)const{
+        return now>=retryAt&&(manual||(!requested&&automatic));
+    }
+    void Record(Start result,int64_t now){
+        if(result==Start::Deferred){retryAt=RefreshEngine::AddSeconds(now,1);return;}
+        requested=true;manual=false;retryAt=0;
+    }
+    void Resume(int64_t now){
+        if(retried)return;
+        requested=false;retried=true;retryAt=RefreshEngine::AddSeconds(now,5);
+    }
+};
 // Exact account, credential generation and endpoint single flight. Reuse
 // ordinary retry timing rather than the public per-ID metadata registry.
 using Key=std::tuple<std::string,uint64_t,std::string>;

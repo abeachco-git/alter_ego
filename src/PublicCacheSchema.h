@@ -28,7 +28,9 @@ inline uint64_t AcquisitionPublicGeneration(){return AcquisitionPublicEpoch().lo
 inline void InventoryPublicChanged(void*,int,const char* database,const char* table,sqlite3_int64) noexcept {
     if(!database||!table||std::string_view(database)!="main")return;
     const std::string_view name(table);
-    if(name=="reference_items"||name=="native_item_flags"||name=="native_currencies"||name=="public_additional_definitions")
+    if(name=="reference_items"||name=="native_item_flags"||name=="native_currencies"||
+       name=="public_additional_definitions"||name=="public_additional_snapshots"||
+       name=="skins"||name=="skin_flags"||name=="reference_dyes")
         ++InventoryPublicEpoch();
     if(name=="reference_items"||name=="public_additional_definitions"||name=="public_additional_values"||
        name=="achievement_definitions"||name=="achievement_rewards"||name=="commerce_skin_items"||

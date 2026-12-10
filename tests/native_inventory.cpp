@@ -11,6 +11,9 @@
 #include "../src/CharacterIdentityCache.h"
 #include "../src/CharacterActivityStore.h"
 #include "../src/NativeInventoryStore.h"
+#include "../src/PublicCatalogCache.h"
+#include "../src/SkinDataCache.h"
+#include "../src/ReferenceObservation.h"
 #include "../src/StartupPersonalCore.h"
 #include "../src/InventoryPhysicalCore.h"
 #include "../src/InventorySearchCore.h"
@@ -291,6 +294,72 @@ INSERT INTO achievement_bits(id,ordinal,type,item_id,present_mask) VALUES(21,0,'
         assert(P::CaptureAccount(root,"A",newer,103000001));
         v=Read(root);
         assert(findProfile(v).success==103&&findProfile(v).status=="Ready"&&v.accountFacts.at("A").at("age").number==200);
+
+        assert(P::CaptureAccountCollection(root,"A","skin_ownership",Json::array({10,40}),104000000));
+        assert(P::CaptureAccountCollection(root,"B","skin_ownership",Json::array({10,20}),104000000));
+        assert(P::CaptureAccountCollection(root,"A","dyes",Json::array({1,8}),104000000));
+        assert(!P::CaptureAccountCollection(root,"A","dyes",Json::array({1,1}),105000000));
+        assert(P::CaptureAccountCollection(root,"A","emotes",Json::array({"Dance"}),104000000));
+        assert(P::CaptureAccountCollection(root,"A","gliders",Json::array({1}),104000000));
+        auto publicDb=[&](const auto& update){
+            std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+            Cache::WithPublicCache(Storage::Paths(root).PublicCache(),Database::Connection::OpenMode::Create,
+                [&](auto& db){Database::Transaction tx(db);update(db);tx.Commit();});
+        };
+        publicDb([](auto& db){
+            const auto skin=[](int id,bool wardrobe){
+                return Cache::SkinObservation(Json{{"id",id},{"name","Fixture"},{"type","Back"},
+                    {"flags",wardrobe?Json::array({"ShowInWardrobe"}):Json::array()}});
+            };
+            Cache::SkinRequestStamps stamps{{10,101000000},{20,101000000},{40,101000000}};
+            Cache::StoreSkinRows(db,Cache::SkinProjection::Catalog,Json::array({skin(10,true),skin(20,true),skin(40,false)}),&stamps);
+            Cache::StoreSkinRows(db,Cache::SkinProjection::Fashion,Json::array({skin(50,true)}));
+            const auto dye=[](int id){return DyeObservation(Json{{"id",id},{"name","Fixture"},{"base_rgb",{1,2,3}}});};
+            Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::Dyes,Json::array({dye(0),dye(1),dye(2)}),101000000);
+        });
+        v=Read(root);
+        assert(v.collectionCompletion.empty());
+        assert(v.accountFacts.at("A").at("dyes").number==2);
+        publicDb([](auto& db){
+            PublicCatalog::Mark(db,"public_skins",101);
+            PublicCatalog::Mark(db,"public_dyes",101);
+        });
+        const auto standard=Read(root);
+        assert(standard.collectionMembers.empty());
+        assert(standard.collectionCompletion.at("A").size()==2);
+        assert((standard.collectionCompletion.at("A").at("skin_ownership")==CollectionCompletion::Result{2,1,2}));
+        assert((standard.collectionCompletion.at("B").at("skin_ownership")==CollectionCompletion::Result{2,2,2}));
+        assert((standard.collectionCompletion.at("A").at("dyes")==CollectionCompletion::Result{2,1,2}));
+        assert(!standard.collectionCompletion.at("B").count("dyes"));
+
+        publicDb([](auto& db){
+            assert(AdditionalCatalog::Store(db,"minis",Json::array({10,10,30}),
+                Json::array({{{"id",10},{"name","One"}},{{"id",30},{"name","Two"}}}),101000000,true));
+            assert(AdditionalCatalog::Store(db,"gliders",Json::array({1}),Json::array({{{"id",1}}}),101000000,true));
+            assert(AdditionalCatalog::Store(db,"emotes",Json::array({"Dance","dance"}),
+                Json::array({{{"id","dance"}}}),101000000,false));
+        });
+        const auto full=Read(root);
+        assert((full.collectionCompletion.at("A").at("minis")==CollectionCompletion::Result{0,0,2}));
+        const auto minis=full.collectionCompletion.at("B").at("minis");
+        assert((minis==CollectionCompletion::Result{2,1,2})&&minis.Unmatched()==1);
+        assert(!full.collectionCompletion.at("A").count("gliders"));
+        assert(!full.collectionCompletion.at("A").count("emotes"));
+        assert(full.accountFacts.at("A").at("gliders").number==1);
+        publicDb([](auto& db){
+            assert(AdditionalCatalog::Store(db,"emotes",Json::array({"Dance","dance"}),Json::array(
+                {{{"id","Dance"}},{{"id","dance"}}}),102000000,true));
+            // A complete marker with leftover definitions from another index
+            // must still present the owned count alone.
+            assert(AdditionalCatalog::Store(db,"minis",Json::array({10}),Json::array({{{"id",10}}}),102000000,true));
+            PublicCatalog::CatalogReadiness(db,"public_dyes",102,false);
+        });
+        const auto updatedCollections=Read(root);
+        assert(updatedCollections.publicGeneration!=full.publicGeneration);
+        assert(!updatedCollections.collectionCompletion.at("A").count("minis"));
+        assert(!updatedCollections.collectionCompletion.at("A").count("dyes"));
+        assert((updatedCollections.collectionCompletion.at("A").at("emotes")==CollectionCompletion::Result{1,1,2}));
+        assert(full.collectionCompletion.at("A").count("dyes"));
     }
     {
         Projection p;

@@ -382,38 +382,46 @@ static AccountDisplay PrepareAccount(const AccountRow& account,const std::vector
         fact(progression,"Mastery points earned","mastery_earned",false,false,true);
         fact(progression,"Mastery points spent","mastery_spent",false,false,true);
         fact(progression,"Luck","progression/luck",false,false,true);
-        const auto collection=[&](const char* label,const char* field,const char* dataset=nullptr){
+        const auto collection=[&](const char* label,const char* field){
             fact(collections,label,field);
             auto& metric=collections.back();
-            if(!metric.stamp)metric.detail="No verified account observation. Unknown is not zero.";
-            if(dataset){
-                const auto total=account.collectionCatalogueCounts.find(dataset);
-                if(total!=account.collectionCatalogueCounts.end()){
-                    metric.value+=" / "+Count(total->second);
-                    if(!metric.detail.empty())metric.detail+="\n";
-                    metric.detail+="Reported account count / complete cached public catalogue count. Not an exact completion percentage; identities may differ.";
+            if(!metric.stamp){
+                metric.detail="No verified account observation.";
+            }else if(const auto result=account.collectionCompletion.find(field);result!=account.collectionCompletion.end()){
+                const auto& completion=result->second;
+                char percentage[24];
+                std::snprintf(percentage,sizeof(percentage),"%.1f%%",100.0*completion.matched/completion.total);
+                metric.value=Count(completion.matched)+" / "+Count(completion.total)+" ("+percentage+")";
+                metric.detail="Completion within the qualified cached ArenaNet catalogue.";
+                if(completion.Unmatched()){
+                    metric.detail+="\n"+Count(completion.owned)+" account IDs reported, including "+
+                        Count(completion.Unmatched())+" outside this catalogue.";
                 }
+            }else if(const char* reason=CollectionCompletion::CountOnlyReason(field)){
+                metric.detail=reason;
+            }else{
+                metric.detail="A complete matching public catalogue is unavailable.";
             }
         };
         collection("Wardrobe skins","skin_ownership");
         collection("Dyes","dyes");
-        collection("Miniatures","minis","minis");
-        collection("Mount types","mount_types","mount_types");
-        collection("Mount skins","mount_skins","mount_skins");
-        collection("Gliders","gliders","gliders");
-        collection("Outfits","outfits","outfits");
-        collection("Novelties","novelties","novelties");
-        collection("Jade bots","jadebots","jadebots");
-        collection("Skiffs","skiffs","skiffs");
-        collection("Mail carriers","mailcarriers","mailcarriers");
+        collection("Miniatures","minis");
+        collection("Mount types","mount_types");
+        collection("Mount skins","mount_skins");
+        collection("Gliders","gliders");
+        collection("Outfits","outfits");
+        collection("Novelties","novelties");
+        collection("Jade bots","jadebots");
+        collection("Skiffs","skiffs");
+        collection("Mail carriers","mailcarriers");
         collection("Permanent finishers","permanent_finishers");
-        collection("Titles","titles","titles");
-        collection("Emotes","emotes","emotes");
-        collection("Home nodes","home_nodes","home_nodes");
-        collection("Home cats","home_cats","home_cats");
+        collection("Titles","titles");
+        collection("Emotes","emotes");
+        collection("Home nodes","home_nodes");
+        collection("Home cats","home_cats");
         collection("Homestead glyphs","homestead_glyphs");
         collection("Placed decoration types","placed_decoration_types");
-        collection("Account recipes","account_recipes","recipes");
+        collection("Account recipes","account_recipes");
         return out;
 }
 static const std::array<float,2>& AccountWidths(const AccountDisplay& account){

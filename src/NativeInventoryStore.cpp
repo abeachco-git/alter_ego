@@ -1,4 +1,5 @@
 #include "NativeInventoryStore.h"
+#include "PublicCatalogCache.h"
 
 namespace AlterEgo::NativeInventory {
 std::set<std::string> VerifiedGuildIds(const Projection& p,const std::set<std::string>& permittedAccounts) {
@@ -332,9 +333,19 @@ Projection ReadPrivateProjection(Database::Connection& db) {
             }
         }
     }
-    // Header with zero members is verified empty. No new collection acquisition.
-    auto collections=db.Prepare("SELECT h.account,h.field,h.observed_us,count(v.ordinal) FROM private_observation_snapshots h LEFT JOIN private_observation_values v USING(account,character,field) WHERE h.character='' AND h.source='account-collection' GROUP BY h.account,h.field,h.observed_us");
-    while(collections.Step())out.accountFacts[collections.Text(0)].emplace(collections.Text(1),AccountFact{collections.Integer(2),collections.Integer(3),{}});
+    // Project verified empty snapshots as zero; retain exact identities only
+    // until the separately locked public transaction has joined them.
+    auto collections=db.Prepare("SELECT account,field FROM private_observation_snapshots WHERE character='' AND source='account-collection'");
+    while(collections.Step()){
+        const auto account=collections.Text(0),field=collections.Text(1);
+        const auto data=P::ReadAccountCollection(db,account,field);
+        if(!data)continue;
+        out.accountFacts[account].emplace(field,AccountFact{data->observedUs,static_cast<int64_t>(data->members.size()),{}});
+        if(CollectionCompletion::HasCatalogue(field)){
+            auto& members=out.collectionMembers[account][field];
+            for(const auto& row:data->members)members.insert(row.text?*row.text:std::to_string(*row.number));
+        }
+    }
     auto progress=db.Prepare("SELECT DISTINCT account,field FROM private_observation_snapshots WHERE character='' AND source='account-progression' AND field IN ('masteries','mastery_points','account_progression','finishers','homestead_decorations')");
     while(progress.Step()){
         const auto account=progress.Text(0),field=progress.Text(1);
@@ -379,6 +390,18 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         g.coins+=sections.Integer(3);
     }
     tx.Commit();return out;
+}
+
+static CollectionCompletion::Identities ReadCollectionCatalogue(Database::Connection& db,const std::string& field){
+    if(field!="skin_ownership"&&field!="dyes")return AdditionalCatalog::ReadQualifiedIdentities(db,field);
+    const bool wardrobe=field=="skin_ownership";
+    if(!PublicCatalog::Fresh(db,wardrobe?"public_skins":"public_dyes"))return {};
+    auto rows=db.Prepare(wardrobe?
+        "SELECT s.id FROM skins s WHERE s.id BETWEEN 1 AND 4294967295 AND s.catalog=1 AND s.catalog_verified_at>0 AND EXISTS(SELECT 1 FROM skin_flags f WHERE f.skin_id=s.id AND f.value='ShowInWardrobe')":
+        "SELECT id FROM reference_dyes WHERE id>0 AND materials_known=1");
+    CollectionCompletion::Identities out;
+    while(rows.Step())out.insert(std::to_string(rows.Integer(0)));
+    return out;
 }
 
 PublicProjection ReadPublicProjection(Database::Connection& db,const Projection& privateRows) {
@@ -443,12 +466,21 @@ PublicProjection ReadPublicProjection(Database::Connection& db,const Projection&
             }
         }catch(...){out.materialCategories.clear();out.invalidDetails=true;}
     }
-    out.collectionCatalogueCounts=AdditionalCatalog::ReadQualifiedCounts(db);
+    std::map<std::string,CollectionCompletion::Identities> catalogues;
+    for(const auto& [account,fields]:privateRows.collectionMembers){
+        for(const auto& [field,owned]:fields){
+            auto [catalogue,inserted]=catalogues.try_emplace(field);
+            if(inserted)catalogue->second=ReadCollectionCatalogue(db,field);
+            if(!catalogue->second.empty())
+                out.collectionCompletion[account].emplace(field,CollectionCompletion::Match(owned,catalogue->second));
+        }
+    }
     tx.Commit();return out;
 }
 
 void EnrichProjection(Projection& out,PublicProjection definitions) {
-    out.collectionCatalogueCounts=std::move(definitions.collectionCatalogueCounts);
+    out.collectionCompletion=std::move(definitions.collectionCompletion);
+    out.collectionMembers.clear();
     if(definitions.invalidDetails)out.metadataError="Some cached item details are invalid";
     auto apply=[&](Row& r){
         auto i=definitions.items.find(r.slot.id);

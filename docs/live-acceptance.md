@@ -4,7 +4,7 @@
 
 ## Outstanding owner checks
 
-- [ ] Statistics collection counts and account attribution — owner explicitly confirms not yet tested (2026-12-10). Open the expanded Collections card with a linked account, verify automatic visible demand and manual Refresh, per-account scope and retained/unknown evidence, and qualified denominators when delivered. Do not infer unknown ownership as zero.
+- [ ] Statistics collection counts and account attribution — owner explicitly confirms not yet tested (2026-12-10). In the expanded Collections card, verify automatic demand, manual Refresh, collapse and hide behavior, per-account scope, verified zero versus Unknown, and the Wardrobe and Dyes percentages. With Full catalogue data, verify an additional percentage and a count-only category. See [Statistics collections](statistics-collections.md).
 - [ ] Achievement right-click Search GuildJen.
 
 ## Accepted functional scenarios — 2026-12-10

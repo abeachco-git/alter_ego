@@ -5,7 +5,6 @@
 #include "SkinDataCache.h"
 #include "SkinCache.h"
 #include "NativeAccounts.h"
-#include "PrivateObservations.h"
 #include "RefreshPolicy.h"
 #include <map>
 
@@ -161,9 +160,7 @@ namespace Skinventory {
             // Retain the exact authenticated response separately from the
             // UI's optimistic local unlock marks. The existing account/epoch
             // gate above qualified this response; no new retrieval or age.
-            (void)AlterEgo::Cache::PrivateObservations::CaptureAccountCollection(
-                s_data_dir,account,
-                AlterEgo::Cache::PrivateObservations::VerifiedSkinOwnership.field,result.data,result.observedUs);
+            AlterEgo::NativeAccounts::RecordVerifiedWardrobe(account,result.data,result.observedUs);
             if(!PersistOwnership(s_data_dir,account,snapshot)){
                 std::lock_guard<std::mutex> lock(s_mutex);
                 if(accountEpoch==epoch&&s_account_name==account){

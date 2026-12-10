@@ -2899,7 +2899,8 @@ int case_database_core(int, char**) {
         constexpr int64_t epoch=1795219200, us=1000000;
         const auto* daily=A::Find("dailycrafting");
         assert(daily&&A::Find("home_cats")&&std::string(A::Find("home_cats")->path).find("?v=")!=std::string::npos);
-        assert(!A::Find("luck")&&!A::Find("heropoints")&&!A::Find("skin_ownership"));
+        assert(!A::Find("luck")&&!A::Find("heropoints"));
+        assert(std::string(A::Find("skin_ownership")->path)=="skins");
         const std::set<std::string> scopes{"account","unlocks","progression"};
         assert(!A::Permitted(*A::Find("home_nodes"),{"account","unlocks"}));
         assert(A::Permitted(*A::Find("emotes"),{"account"}));
@@ -2933,7 +2934,7 @@ int case_database_core(int, char**) {
             else assert(endpoint.kind==A::Kind::Daily||std::string(endpoint.field)=="masteries"||std::string(endpoint.field)=="mastery_points"||std::string(endpoint.field)=="account_progression");
             assert(invoke("C",endpoint,J::array(),true,endpoint.liveQualified)==O::Skipped);
         }
-        assert(collectionDemandCount==18);
+        assert(collectionDemandCount==19);
         assert(calls==0&&writes==0);
         const auto* recipes=A::Find("account_recipes");assert(recipes);
         assert(invoke("C",*recipes,J::array(),false,true,200,0,{"account"})==O::Skipped);
@@ -3003,6 +3004,24 @@ int case_database_core(int, char**) {
         ticket=admission.Claim(key,epoch+4,true);assert(ticket&&ticket->failure==epoch);
         ticket->Finish(O::Committed,epoch+5);ticket=admission.Claim(key,epoch+6);assert(ticket&&ticket->failure==0);
         ticket.reset();other.reset();relink.reset();otherEndpoint.reset();admission.Reset();
+        A::CollectionVisit visit;
+        assert(visit.Due(epoch,true)&&!visit.Due(epoch,false));
+        visit.Record(A::Start::Deferred,epoch);
+        assert(!visit.requested&&!visit.Due(epoch,true)&&visit.Due(epoch+1,true));
+        visit.Refresh();
+        visit.Record(A::Start::Deferred,epoch+1);
+        assert(visit.manual&&visit.Due(epoch+2,false));
+        visit.Record(A::Start::Started,epoch+2);
+        assert(visit.requested&&!visit.Due(epoch+2,true));
+        visit.Resume(epoch+2);
+        assert(!visit.Due(epoch+6,true)&&visit.Due(epoch+7,true));
+        visit.Record(A::Start::Started,epoch+7);
+        visit.Resume(epoch+8);
+        assert(!visit.Due(epoch+20,true));
+        visit={};
+        assert(visit.Due(epoch+20,true));
+        assert(invoke("E",*A::Find("skin_ownership"),J::array({41,99}))==O::Committed);
+        assert(P::ReadAccountCollection(db,"E","skin_ownership")->members.size()==2);
         J physical=J::array({{{"id",88},{"location","EquippedFromLegendaryArmory"},{"slot","Helm"},{"tabs",{1,2}},
                               {"upgrades",{31}},{"infusions",J::array()},{"dyes",J::array({0,nullptr})},
                               {"stats",{{"id",0},{"attributes",{{"Power",123}}}}}},

@@ -43,19 +43,22 @@ struct StatisticsPageState {
     AlterEgo::Statistics::VisitProjection<AlterEgo::StatisticsView::Prepared> data;
     AlterEgo::Statistics::VisitKeyMemo<AlterEgo::NativeAccounts::InventorySource::ReadModel> visitKey;
     std::vector<AlterEgo::RefreshStatus::Receipt> receipts;
-    std::shared_ptr<std::atomic<bool>> collectionDemand;
-    bool collectionRequested=false,collectionManual=false;
+    std::shared_ptr<PrivateAccountAcquisition::CollectionRun> collectionRun;
+    PrivateAccountAcquisition::CollectionVisit collectionVisit;
     RefreshStatus::Receipt collectionReceipt;
     std::map<std::pair<std::string,std::string>,int64_t> collectionEvidence;
-    std::map<std::string,int64_t> collectionCatalogues;
+    CollectionCompletion::AccountResults collectionCompletion;
     // Only the live freshness footer uses this index. It never invalidates
     // the displayed visit projection or owns a character source snapshot.
     std::weak_ptr<const std::vector<AlterEgo::Character>> statusSource;
     std::map<AlterEgo::CharacterOrder::Key,size_t> statusIndex;
     std::weak_ptr<const AlterEgo::NativeAccounts::InventorySource::ReadModel> statusInventory;
     AlterEgo::RefreshStatus::SampleCache<AlterEgo::Statistics::FooterKey,StatisticsStatusSample> footer;
-    void Reset(){if(collectionDemand)collectionDemand->store(false);collectionDemand.reset();collectionReceipt.reset();
-        collectionRequested=collectionManual=false;collectionEvidence.clear();collectionCatalogues.clear();
+    void ResetCollectionDemand(){
+        if(collectionRun)collectionRun->visible=false;
+        collectionRun.reset();collectionReceipt.reset();collectionVisit={};
+    }
+    void Reset(){ResetCollectionDemand();collectionEvidence.clear();collectionCompletion.clear();
         mosaic.Leave();data.Reset();visitKey.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
 };
 static StatisticsPageState g_StatisticsPage;
@@ -126,7 +129,8 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
         const auto roster=inventory->inventory.rosters.find(account.id);
         R::AccountRow profile;profile.id=account.id;profile.label=account.label.empty()?account.name:account.label;
         profile.rosterKnown=roster!=inventory->inventory.rosters.end();
-        profile.collectionCatalogueCounts=inventory->inventory.collectionCatalogueCounts;
+        const auto completion=inventory->inventory.collectionCompletion.find(account.id);
+        if(completion!=inventory->inventory.collectionCompletion.end())profile.collectionCompletion=completion->second;
         {
             const auto facts=inventory->inventory.accountFacts.find(account.id);
             if(facts!=inventory->inventory.accountFacts.end())for(const auto& [field,value]:facts->second){
@@ -238,16 +242,17 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
     const bool scopeChanged=!g_StatisticsPage.data.Matches(key);
     if(scopeChanged){
         g_StatisticsPage.receipts.clear();g_StatisticsPage.footer.Reset();refreshed=false;
-        if(g_StatisticsPage.collectionDemand)g_StatisticsPage.collectionDemand->store(false);
-        g_StatisticsPage.collectionDemand.reset();g_StatisticsPage.collectionReceipt.reset();
-        g_StatisticsPage.collectionRequested=g_StatisticsPage.collectionManual=false;
+        g_StatisticsPage.ResetCollectionDemand();
     }
     // A collection publication is independent of roster/storage freshness.
     // Observe only compact collection evidence on a changed publication, so
     // a completed old visit cannot strand newly stored counts in the UI.
     if(scopeChanged||g_StatisticsPage.statusInventory.lock()!=inventory){
         std::map<std::pair<std::string,std::string>,int64_t> evidence;
+        CollectionCompletion::AccountResults completion;
         for(const auto& account:key.authorized){
+            const auto matched=inventory->inventory.collectionCompletion.find(account);
+            if(matched!=inventory->inventory.collectionCompletion.end())completion.emplace(account,matched->second);
             const auto facts=inventory->inventory.accountFacts.find(account);
             if(facts==inventory->inventory.accountFacts.end())continue;
             for(const auto& [field,fact]:facts->second){
@@ -257,9 +262,9 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
             }
         }
         refreshed|=!scopeChanged&&(evidence!=g_StatisticsPage.collectionEvidence||
-            inventory->inventory.collectionCatalogueCounts!=g_StatisticsPage.collectionCatalogues);
+            completion!=g_StatisticsPage.collectionCompletion);
         g_StatisticsPage.collectionEvidence=std::move(evidence);
-        g_StatisticsPage.collectionCatalogues=inventory->inventory.collectionCatalogueCounts;
+        g_StatisticsPage.collectionCompletion=std::move(completion);
     }
     if(refreshed)g_StatisticsPage.footer.Reset();
     if(scopeChanged||refreshed)g_StatisticsPage.mosaic.ContentChanged(scopeChanged);
@@ -387,10 +392,13 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
     else g_StatisticsPage.mosaic.Leave();
     ImGui::EndChild();
     const bool collectionVisible=statisticsVisible&&g_StatisticsLayout.Visible(11)&&g_StatisticsLayout.Expanded(11);
-    if(!collectionVisible){
-        if(g_StatisticsPage.collectionDemand)g_StatisticsPage.collectionDemand->store(false);
-        g_StatisticsPage.collectionDemand.reset();g_StatisticsPage.collectionRequested=g_StatisticsPage.collectionManual=false;
-    }
+    auto& collectionVisit=g_StatisticsPage.collectionVisit;
+    auto& collectionRun=g_StatisticsPage.collectionRun;
+    const auto& collectionReceipt=g_StatisticsPage.collectionReceipt;
+    if(!collectionVisible)g_StatisticsPage.ResetCollectionDemand();
+    const bool collectionWorking=collectionReceipt&&collectionReceipt->load()==RefreshStatus::Completion::Pending;
+    if(collectionRun&&!collectionWorking&&collectionRun->deferred.exchange(false))collectionVisit.Resume(now);
+    const unsigned collectionFailures=collectionRun?collectionRun->failures.load():0;
     const auto& coverage=prepared.report;
     // The same scoped roster notice projection serves Characters and Statistics.
     // Global fetch busy is only an admission guard, never evidence that
@@ -398,16 +406,27 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
     auto kind=aggregate.Status();
     if(!ready&&kind==RefreshStatus::Kind::NoScopes)kind=RefreshStatus::Kind::NoAPI;
     if(kind==RefreshStatus::Kind::Ready&&sample.recentCompletion)kind=RefreshStatus::Kind::Complete;
-    if(g_StatisticsPage.collectionReceipt&&g_StatisticsPage.collectionReceipt->load()==RefreshStatus::Completion::Pending&&
-        (kind==RefreshStatus::Kind::Ready||kind==RefreshStatus::Kind::Complete||kind==RefreshStatus::Kind::Due||kind==RefreshStatus::Kind::Scheduled))kind=RefreshStatus::Kind::Working;
+    if(kind==RefreshStatus::Kind::Ready||kind==RefreshStatus::Kind::Complete||kind==RefreshStatus::Kind::Due||
+        kind==RefreshStatus::Kind::Scheduled||kind==RefreshStatus::Kind::NoScopes||kind==RefreshStatus::Kind::NoData){
+        if(collectionWorking)kind=RefreshStatus::Kind::Working;
+        else if(collectionFailures)kind=RefreshStatus::Kind::Failed;
+    }
     const auto rosterPresentation=RefreshStatus::ProjectRosterNotice(kind,rosterNotice,selectedAccount,now,false);
     kind=rosterPresentation.kind;
     const auto label=rosterPresentation.label?std::string(rosterPresentation.label):RefreshStatus::ActivityLabel(kind,now,aggregate.retryAt);
     const auto detailProvider=[&]() -> std::string {
-        return rosterPresentation.label&&kind==RefreshStatus::Kind::Failed?rosterNotice.notice:std::string{};
+        if(rosterPresentation.label&&kind==RefreshStatus::Kind::Failed)return rosterNotice.notice;
+        if(collectionFailures)return "Some collections could not be retrieved. Verified collection data remains visible.";
+        return {};
     };
     const auto activityProvider=[&]{auto rows=RefreshStatus::ActivityRows(aggregate,now,kind==RefreshStatus::Kind::Ready);
-        RefreshStatus::AppendRosterActivity(rows,rosterNotice,selectedAccount,now);return rows;};
+        RefreshStatus::AppendRosterActivity(rows,rosterNotice,selectedAccount,now);
+        if(collectionWorking){
+            const auto progress=I::ReadProgress(inventory->credentialEpoch);
+            const std::string prefix="Collections / ";
+            rows.push_back({"Collections",progress.current.rfind(prefix,0)==0?progress.current.substr(prefix.size()):"Retrieving"});
+        }
+        return rows;};
     const auto freshnessProvider=[&]{
         namespace RS=AlterEgo::RefreshStatus;
         return RS::DisplayRows{
@@ -422,7 +441,7 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
     if(RefreshUI::Row("statistics",aggregate,"account and character data",RefreshUI::StatusState(kind),{},
         !ready||busy||storageBusy||(sample.refresh.empty()&&sample.accountRefresh.empty()&&!collectionVisible),nullptr,label.c_str(),true,now,why,nullptr,contextMenu,false,
         "Refresh account and character statistics in the selected scope.",RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider),RefreshUI::LazyRows::From(activityProvider))){
-        if(collectionVisible)g_StatisticsPage.collectionManual=true;
+        if(collectionVisible)collectionVisit.Refresh();
         if(!sample.refresh.empty()){
             auto receipt=RefreshStatus::NewReceipt();g_StatisticsPage.receipts.push_back(receipt);
             GW2API::RequestCharacterRefreshAddresses(sample.refresh,S::Statistics,true,receipt);
@@ -441,23 +460,23 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
         });
         if(automatic.size()>20)automatic.resize(20);
         GW2API::RequestCharacterActivityRefreshAddresses(automatic,S::Statistics);
-    }else if(newSample&&!busy&&!g_StatisticsPage.collectionManual&&
-        (!collectionVisible||g_StatisticsPage.collectionRequested||!AutoRefreshPolicy::Enabled())){
+    }else if(newSample&&!busy&&!collectionVisit.manual&&
+        (!collectionVisible||collectionVisit.requested||!AutoRefreshPolicy::Enabled())){
         // Full character summaries already provide bags. The existing storage
         // owner may repair independently due bag observations or account scopes.
         I::PollVisibleDemand(selectedAccount,RefreshEngine::StatisticsDemand,false,false);
     }
-    // One visible-visit demand (or an explicit refresh), not a new periodic
-    // poller. The existing owner serializes it with normal storage work.
-    if(collectionVisible&&ready&&!busy&&!I::Busy()&&
-        (g_StatisticsPage.collectionManual||(!g_StatisticsPage.collectionRequested&&AutoRefreshPolicy::Enabled()))){
-        if(!g_StatisticsPage.collectionDemand)g_StatisticsPage.collectionDemand=std::make_shared<std::atomic<bool>>(true);
+    // Keep the current visit eligible while a different owner has the worker.
+    // The existing owner serializes dispatched work with storage requests.
+    if(collectionVisible&&ready&&!busy&&!I::Busy()&&!collectionWorking&&collectionVisit.Due(now,AutoRefreshPolicy::Enabled())){
+        auto run=std::make_shared<PrivateAccountAcquisition::CollectionRun>();
         auto receipt=RefreshStatus::NewReceipt();
-        const bool manual=g_StatisticsPage.collectionManual;
-        if(NativeAccounts::RequestPrivateAccountData(selectedAccount,inventory->credentialEpoch,manual,g_StatisticsPage.collectionDemand,receipt)){
+        const auto admitted=NativeAccounts::RequestPrivateAccountData(selectedAccount,inventory->credentialEpoch,collectionVisit.manual,run,receipt);
+        collectionVisit.Record(admitted,now);
+        if(admitted==PrivateAccountAcquisition::Start::Started){
+            collectionRun=std::move(run);
             g_StatisticsPage.collectionReceipt=receipt;g_StatisticsPage.receipts.push_back(std::move(receipt));
         }
-        g_StatisticsPage.collectionRequested=true;g_StatisticsPage.collectionManual=false;
     }
 }
 

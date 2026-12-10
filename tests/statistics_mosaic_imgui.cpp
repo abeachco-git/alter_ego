@@ -34,14 +34,18 @@ int case_statistics_mosaic_imgui(int,char**){
         S::Projection p;S::AccountRow account;
         account.facts["minis"]={1,0,{}};
         account.facts["novelties"]={1,2,{}};
-        account.collectionCatalogueCounts={{"minis",10},{"mount_skins",20}};
+        account.facts["skin_ownership"]={1,350,{}};
+        account.collectionCompletion={{"minis",{0,0,10}},{"skin_ownership",{350,345,500}}};
         p.accounts.push_back(account);
         const auto data=V::Prepare(std::move(p));const auto& metrics=data.accounts.front().collections;
         const auto value=[&](const std::string& label){
             return std::find_if(metrics.begin(),metrics.end(),[&](const auto& m){return m.label==label;})->value;
         };
-        assert(value("Miniatures")=="0 / 10");
-        assert(value("Mount skins")=="Unknown / 20");
+        assert(value("Miniatures")=="0 / 10 (0.0%)");
+        assert(value("Mount skins")=="Unknown");
+        assert(value("Wardrobe skins")=="345 / 500 (69.0%)");
+        const auto wardrobe=std::find_if(metrics.begin(),metrics.end(),[](const auto& m){return m.label=="Wardrobe skins";});
+        assert(wardrobe->detail.find("5 outside")!=std::string::npos);
         assert(value("Novelties")=="2");
         assert(value("Dyes")=="Unknown");
     }

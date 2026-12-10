@@ -1,5 +1,6 @@
 #pragma once
 #include "CharacterCalendar.h"
+#include "CollectionCompletion.h"
 #include <algorithm>
 #include <array>
 #include <string>
@@ -45,7 +46,7 @@ struct AccountValue {int64_t stamp=0;std::optional<int64_t> number;std::optional
 struct AccountRow {
     std::string id,label;
     std::map<std::string,AccountValue> facts;
-    std::map<std::string,int64_t> collectionCatalogueCounts;
+    CollectionCompletion::Results collectionCompletion;
     int64_t bankTabs=-1,bank=-1,bankFree=-1,shared=-1,sharedFree=-1,armoryTypes=-1,armoryCopies=-1;
     int64_t bankStamp=0,sharedStamp=0,armoryStamp=0;
     bool rosterKnown=false;

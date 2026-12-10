@@ -423,12 +423,12 @@ std::shared_ptr<const View> Snapshot(){
 }
 void Message(const std::string& msg,RefreshUI::State state=RefreshUI::State::Error){std::lock_guard<std::mutex> lock(viewMutex);message=msg;messageState=state;}
 std::string Status(){std::lock_guard<std::mutex> lock(viewMutex);return message;}
-template<class Job> void Launch(Job job,std::optional<ScopeKey> pending={},uint64_t epoch=0,RefreshStatus::Receipt receipt={}){
-    if(busy.exchange(true)){RefreshStatus::Finish(receipt,false);return;}
+template<class Job> bool Launch(Job job,std::optional<ScopeKey> pending={},uint64_t epoch=0,RefreshStatus::Receipt receipt={}){
+    if(busy.exchange(true)){RefreshStatus::Finish(receipt,false);return false;}
     ClearProgress();
     {std::lock_guard<std::mutex> lock(viewMutex);pendingScopeKey=std::move(pending);progressEpoch=epoch;}
     Message("Working...",RefreshUI::State::Working);
-    Background::Workers().Launch([job=std::move(job),receipt]{
+    return Background::Workers().Launch([job=std::move(job),receipt]{
         try{job();}catch(const Background::Cancelled&){Message("Operation cancelled.");}catch(...){Message("Operation failed; previous verified data retained.");}
         if(receipt&&receipt->load()==RefreshStatus::Completion::Pending)RefreshStatus::Finish(receipt,false);
         ClearProgress();busy=false;
@@ -1467,14 +1467,21 @@ Result Request(const std::string& id,const std::string& path,const std::vector<s
     for(const auto& a:Linked())if(a.id==id)return Request(a,path,permissions);
     return {401,{},"No linked account"};
 }
-bool RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch,bool manual,
-        std::shared_ptr<const std::atomic<bool>> visibleDemand,RefreshStatus::Receipt receipt){
+void RecordVerifiedWardrobe(const std::string& account,const Json& data,int64_t stamp){
+    namespace P=Cache::PrivateObservations;
+    if(P::CaptureAccountCollection(root,account,P::VerifiedSkinOwnership.field,data,stamp)){
+        try{Publish("",false);}catch(const std::exception&){}
+    }
+}
+PrivateAccountAcquisition::Start RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch,bool manual,
+        std::shared_ptr<PrivateAccountAcquisition::CollectionRun> run,RefreshStatus::Receipt receipt){
     namespace A=PrivateAccountAcquisition;
     namespace P=Cache::PrivateObservations;
-    if(!Ready()||busy.load()||!visibleDemand||!visibleDemand->load()||
-        !AutoRefreshPolicy::AllowRequest(manual)||Background::Workers().Stopping())return false;
+    if(!run||!run->visible.load()||!AutoRefreshPolicy::AllowRequest(manual)||
+        Background::Workers().Stopping())return A::Start::Unavailable;
+    if(!Ready()||busy.load())return A::Start::Deferred;
     const auto admitted=Snapshot();
-    if(admitted->credentialEpoch!=epoch)return false;
+    if(admitted->credentialEpoch!=epoch)return A::Start::Deferred;
     // Plan only against the immutable account facts, then recheck the exact
     // durable observation on the worker. No per-endpoint thread or render SQL.
     using Work=std::pair<LinkedAccount,std::vector<const A::Endpoint*>>;
@@ -1497,18 +1504,18 @@ bool RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch
         }
         if(!endpoints.empty())work.emplace_back(std::move(credential),std::move(endpoints));
     }
-    if(work.empty())return false;
-    Launch([work=std::move(work),epoch,manual,visibleDemand,receipt]{
+    if(work.empty())return A::Start::Unavailable;
+    const bool launched=Launch([work=std::move(work),epoch,manual,run,receipt]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
         bool changed=false,stop=false;unsigned failures=0;
-        const auto demand=[&]{return visibleDemand->load()&&AutoRefreshPolicy::AllowRequest(manual);};
+        const auto demand=[&]{return run->visible.load()&&AutoRefreshPolicy::AllowRequest(manual);};
         for(const auto& entry:work){
             const auto& credential=entry.first;
             const auto alive=[&]{return !Background::Workers().Stopping()&&Current(credential);};
             for(const auto* endpoint:entry.second){
                 if(!alive()||!demand()){stop=true;break;}
                 const auto claim=privateAccountAdmission.Claim({credential.id,credential.generation,endpoint->field},Now(),manual);
-                if(!claim)continue;
+                if(!claim){run->deferred=true;continue;}
                 const auto read=[&]{
                     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
                     const auto path=Storage::Paths(root).AccountCache();
@@ -1536,11 +1543,12 @@ bool RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch
                 claim->Finish(outcome,Now());
                 changed|=outcome==A::Outcome::Committed;
                 if(outcome==A::Outcome::Failed)++failures;
-                // Do not fan out further calls on shared transport cooldown
-                // or authorization failure. A subsequent explicit visit or
-                // refresh uses ordinary admission/retry eligibility.
+                if(outcome==A::Outcome::Deferred)run->deferred=true;
+                // Authentication rejection is scoped to this credential.
+                // Transport cooldown and cancellation halt the batch.
+                if(status==401)break;
                 if(outcome==A::Outcome::Cancelled||outcome==A::Outcome::Deferred||
-                    status==401||status==429||status>=500){stop=true;break;}
+                    status==429||status>=500){stop=true;break;}
             }
             if(stop)break;
         }
@@ -1549,11 +1557,13 @@ bool RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch
             if(registryGeneration.load()!=epoch||Background::Workers().Stopping())throw Background::Cancelled{};
             Publish("",false);
         }
+        run->failures=failures;
         Message(failures?"Some collections could not be retrieved; verified data retained.":
-            "Collection retrieval finished.",RefreshUI::State::Ready);
+            run->deferred?"Collection retrieval deferred.":"Collection retrieval finished.",
+            failures?RefreshUI::State::Error:RefreshUI::State::Ready);
         RefreshStatus::Finish(receipt,changed);
     },{},epoch,receipt);
-    return true;
+    return launched?A::Start::Started:A::Start::Deferred;
 }
 // Shared storage publication: caller holds physicalMutex. Both targeted
 // and combined responses go through the identical parsers and durable owner.

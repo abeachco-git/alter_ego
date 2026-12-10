@@ -11,6 +11,7 @@ Start here to locate the owning module and its contracts. Do not read every doma
 | Public seed and geography | [Public seed](public-seed.md) | `PublicSeedImport`, `PublicSeedValidation.cpp`, `WikiSeed`, `WikiSeedStartup`, `PublicSeedRuntime`, `PublicDatabaseIdentity.h`, `tools/anet_seed_refresh.cpp` |
 | Library, gear, skills, stances, sharing | [Library](library.md) | `NativeLibraryStore.cpp`, `NativeLibraryEditing.cpp`, `LibraryDraft.cpp`, `LibraryEditorPresentation.cpp` |
 | Refresh, ArenaNet, Wiki, cache age | [Freshness](freshness.md) | `RefreshEngine.h`, `RefreshPolicy.h`, `NativeAccounts.cpp`, `PublicCatalog.h` |
+| Account collection coverage and completion | [Statistics collections](statistics-collections.md) | `PrivateAccountAcquisition.h`, `NativeInventoryStore.cpp`, `StatisticsPageRuntime.cpp` |
 | Threads, cancellation, shutdown | [Runtime lifecycle](runtime-lifecycle.md) | `BackgroundWorkers.h`, `dllmain.cpp`, transport and owner code |
 | Roster, identity, comparison, Fast Load | [Character integration](character-integration.md) | `CharacterCoordination.cpp`, `GameMemory.h`, `ComparisonRuntime.cpp` |
 | Test gates and CI | [Regression index](regression-testing.md) | `tests/`, `cmake/RuntimeTests.cmake` |

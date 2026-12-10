@@ -16,6 +16,7 @@
 #include "HttpClient.h"
 #include "InventoryNavigationTypes.h"
 #include "RefreshStatusCore.h"
+namespace AlterEgo::PrivateAccountAcquisition {enum class Start;struct CollectionRun;}
 namespace AlterEgo::NativeAccounts {
 struct LinkedAccount {
     std::string id,name,label;
@@ -94,8 +95,11 @@ Result Request(const std::string& accountId,const std::string& path,
 // One bounded visible Statistics demand, using the existing account worker,
 // per-endpoint admission, exact codecs and a receipt after publication.
 // The consumer clears its token on view closure or scope replacement.
-bool RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch,bool manual,
-    std::shared_ptr<const std::atomic<bool>> visibleDemand,RefreshStatus::Receipt receipt);
+PrivateAccountAcquisition::Start RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch,bool manual,
+    std::shared_ptr<PrivateAccountAcquisition::CollectionRun> run,RefreshStatus::Receipt receipt);
+// Skinventory already owns its authenticated request. The caller holds the
+// exact credential commit gate while sharing verified (unmodified) evidence.
+void RecordVerifiedWardrobe(const std::string& account,const nlohmann::json& data,int64_t stamp);
 bool RefreshRoster(const LinkedAccount& account,std::set<std::string>& names,bool verifyAll=false,bool* deferred=nullptr);
 struct PhysicalEquipmentResult {Result response;int64_t started=0,success=0;bool inventoryCommitted=false;bool persistenceFailed=false;};
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
