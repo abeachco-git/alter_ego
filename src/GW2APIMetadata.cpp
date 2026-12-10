@@ -196,6 +196,13 @@ namespace AlterEgo {
         return (it != s_dye_cache.end()) ? it->second : nullptr;
     }
 
+    std::vector<std::shared_ptr<const DyeColor>> GW2API::GetDyeCatalogSnapshot() {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        std::vector<std::shared_ptr<const DyeColor>> out;out.reserve(s_dye_cache.size());
+        for(const auto& entry:s_dye_cache)out.push_back(entry.second);
+        return out;
+    }
+
     std::shared_ptr<const ItemStatInfo> GW2API::GetItemStatInfo(uint32_t stat_id) {
         std::lock_guard<std::mutex> lock(s_mutex);
         auto it = s_itemstat_cache.find(stat_id);

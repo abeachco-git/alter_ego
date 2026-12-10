@@ -317,7 +317,7 @@ bool ChatLink::DecodeItem(const std::string& link, DecodedItemLink& out) {
     return true;
 }
 
-bool ChatLink::DecodeCatalogIdentity(const std::string& link,ChatLinkType& type,uint32_t& id){
+bool ChatLink::DecodeCatalogIdentity(const std::string& link,ChatLinkType& type,uint32_t& id,bool allowOutfit){
     type=static_cast<ChatLinkType>(0);id=0;
     if(link.size()<4||link.size()>4100||link.compare(0,2,"[&")!=0||
         link.find(']')!=link.size()-1)return false;
@@ -330,7 +330,7 @@ bool ChatLink::DecodeCatalogIdentity(const std::string& link,ChatLinkType& type,
     auto unpadded=canonical;while(!unpadded.empty()&&unpadded.back()=='=')unpadded.pop_back();
     if(payload!=canonical&&payload!=unpadded)return false;
     uint32_t candidate=0;
-    if(bytes[0]==LINK_SKIN){
+    if(bytes[0]==LINK_SKIN||(allowOutfit&&bytes[0]==LINK_OUTFIT)){
         if(bytes.size()!=5||bytes[4]!=0)return false;
         candidate=ReadU24LE(&bytes[1]);
     }else if(bytes[0]==LINK_ITEM){

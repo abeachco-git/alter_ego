@@ -43,6 +43,8 @@ struct Projection {
     // Staged only between the private and public read transactions.
     std::map<std::string,std::map<std::string,CollectionCompletion::Identities>> collectionMembers;
     CollectionCompletion::AccountResults collectionCompletion;
+    // Exact private ownership for local Fashion selectors; no new acquisition.
+    std::map<std::string,std::map<std::string,CollectionCompletion::Identities>> appearanceUnlocks;
     bool NeedsLocalProjection(uint64_t generation)const{
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }

@@ -106,6 +106,7 @@ namespace AlterEgo {
             return skill->professions;
         }
         static std::shared_ptr<const DyeColor> GetDyeColor(int color_id);
+        static std::vector<std::shared_ptr<const DyeColor>> GetDyeCatalogSnapshot();
         static std::shared_ptr<const ItemStatInfo> GetItemStatInfo(uint32_t stat_id);
         static std::unordered_map<uint32_t, std::shared_ptr<const ItemStatInfo>> GetAllItemStats();
         static bool FetchAllItemStatsAsync(bool manual=false);

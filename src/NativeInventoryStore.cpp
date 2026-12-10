@@ -344,6 +344,7 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         if(CollectionCompletion::HasCatalogue(field)){
             auto& members=out.collectionMembers[account][field];
             for(const auto& row:data->members)members.insert(row.text?*row.text:std::to_string(*row.number));
+            if(field=="dyes"||field=="outfits")out.appearanceUnlocks[account].emplace(field,members);
         }
     }
     auto progress=db.Prepare("SELECT DISTINCT account,field FROM private_observation_snapshots WHERE character='' AND source='account-progression' AND field IN ('masteries','mastery_points','account_progression','finishers','homestead_decorations')");

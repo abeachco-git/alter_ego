@@ -9,15 +9,27 @@
 #include "InventorySource.h"
 #include "IconManager.h"
 #include "TooltipCore.h"
+#include "SkinBrowserPresentation.h"
+#include "CatalogPresentation.h"
+#include "OwnedSkins.h"
+#include "AdditionalCatalogStore.h"
+#include "BackgroundWorkers.h"
 #include "ComposableLoadouts.h"
 #include "imgui_internal.h"
 #include <cfloat>
 #include <sstream>
 
 namespace AlterEgo::FashionView {
+namespace Edit=Fashion::Edit;
+struct OutfitPickerData {
+    struct Row {uint32_t id;std::string name;};
+    std::atomic<int> status{0}; // Loading, ready, failed; publishes immutable rows.
+    std::vector<Row> rows;
+};
 nlohmann::json Controller::FashionFormSnapshot(){
     return {{"name",std::string(name_)},{"notes",std::string(notes_)},
         {"characters",std::string(characterNames_)},{"weight",weightIndex_},
+        {"wardrobe_link",draft_.wardrobe_link},
         {"character_associations",AlterEgo::CharacterIdentity::EncodeAssociations(draft_.associations)}};
 }
 static const char* kFashionWeights[] = {"Unknown", "Light", "Medium", "Heavy", "Any"};
@@ -80,7 +92,9 @@ bool Controller::StartFashionEdit(const AlterEgo::Fashion::Look& look, int index
     weightIndex_ = 0;
     for (int i = 0; i < IM_ARRAYSIZE(kFashionWeights); ++i)
         if (look.weight == kFashionWeights[i]) weightIndex_ = i;
-    error_.clear();formBaseline_=FashionFormSnapshot();
+    error_.clear();appearanceError_.clear();pickerSlot_=nullptr;pickerKey_.clear();
+    appearanceChoices_.clear();pickerDyes_.clear();outfitChoices_.reset();
+    includeLocked_=true;formBaseline_=FashionFormSnapshot();
     if(editing_){
         view.selectedId=editBaseline_.id;
         context_.navigateCollection(1);
@@ -291,7 +305,9 @@ void Controller::RenderFashionForm(bool inlineEdit,bool windowOpen){
         AlterEgo::DecodedWardrobeLink w{};
         if(AlterEgo::Fashion::DecodeValid(draft_.wardrobe_link,w)){
             ImGui::Separator();
-            RenderFashionAppearance(w);
+            RenderAppearanceEditor(w);
+            const auto nextLink=ChatLink::EncodeWardrobe(w);
+            if(nextLink!=draft_.wardrobe_link)draft_.wardrobe_link=nextLink;
         }
         ImGui::EndChild();
     }
@@ -333,52 +349,301 @@ void Controller::RenderFashionForm(bool inlineEdit,bool windowOpen){
         ((!inlineEdit||ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows))&&UI::EditorEscape()),dirty))view.dialog=false;
 }
 
-static void RenderFashionSlot(const char* label, uint16_t skinID, const uint16_t* dyeIDs = nullptr) {
-    ImGui::PushID(label);
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine(126);
-    const auto skin = skinID ? AlterEgo::GW2API::GetSkinInfo(skinID) : nullptr;
-    if (!skinID) ImGui::TextDisabled("(none)");
-    else {
-        if (skin && !skin->icon_url.empty()) {
-            const auto* tex = AlterEgo::IconManager::GetOrRequestIcon(AlterEgo::ArtworkRequest::SkinKey(skinID),skin->icon_url);
-            if (tex && tex->Resource) {
-                ImGui::Image(tex->Resource, ImVec2(22, 22));
-                AlterEgo::UI::EntityContext("##fashion_skin_icon",[&]{CopyEntityMenu(skin->name,AlterEgo::LINK_SKIN,skinID);});
-                ImGui::SameLine();
-            }
-        }
-        if (skin && !skin->name.empty()) ImGui::TextUnformatted(skin->name.c_str());
-        else ImGui::Text("Skin #%u", skinID);
-        AlterEgo::UI::EntityContext("##fashion_skin_name",[&]{CopyEntityMenu(skin?skin->name:std::string{},AlterEgo::LINK_SKIN,skinID);});
+// Shared saved/draft swatches; keep exact material rendering and dye identity.
+static ImVec4 FashionDyeColor(const std::shared_ptr<const DyeColor>& dye,const std::string& material){
+    int r=dye?dye->r:65,g=dye?dye->g:65,b=dye?dye->b:65;
+    if(dye&&material=="cloth"){r=dye->cloth_r;g=dye->cloth_g;b=dye->cloth_b;}
+    else if(dye&&material=="leather"){r=dye->leather_r;g=dye->leather_g;b=dye->leather_b;}
+    else if(dye&&material=="metal"){r=dye->metal_r;g=dye->metal_g;b=dye->metal_b;}
+    return ImVec4(r/255.f,g/255.f,b/255.f,1.f);
+}
+static bool FashionSwatch(const char* label,int id,const std::string& material,
+    const std::function<void()>& menu={}){
+    const auto dye=id>1?GW2API::GetDyeColor(id):nullptr;
+    const bool clicked=ImGui::ColorButton(label,FashionDyeColor(dye,material),
+        ImGuiColorEditFlags_NoDragDrop|ImGuiColorEditFlags_NoTooltip,ImVec2(17,17));
+    const bool hovered=ImGui::IsItemHovered();
+    if(menu)UI::EntityContext("##fashion_dye_menu",menu);
+    if(hovered){
+        const auto name=TooltipCore::DyeName(id,dye?dye->name:std::string{});
+        UI::Hint((name.empty()?"Dye #"+std::to_string(id):name).c_str());
     }
-    if (dyeIDs) {
-        bool displayed = false;
-        ImGui::Indent(126);
-        for (int i = 0; i < 4; ++i) {
-            if (skin && i < (int)skin->dye_slot_materials.size() &&
-                skin->dye_slot_materials[i].empty()) continue;
-            const int id = dyeIDs[i];
-            if (id == 0 && (!skin || skin->dye_slot_count < 0)) continue;
-            if (displayed) ImGui::SameLine(0, 4);
-            displayed = true;
-            ImGui::PushID(i);
-            const auto dye = id > 1 ? AlterEgo::GW2API::GetDyeColor(id) : nullptr;
-            int r = dye ? dye->r : 65, g = dye ? dye->g : 65, b = dye ? dye->b : 65;
-            if (dye && skin && i < (int)skin->dye_slot_materials.size()) {
-                const auto& mat = skin->dye_slot_materials[i];
-                if (mat == "cloth") { r = dye->cloth_r; g = dye->cloth_g; b = dye->cloth_b; }
-                else if (mat == "leather") { r = dye->leather_r; g = dye->leather_g; b = dye->leather_b; }
-                else if (mat == "metal") { r = dye->metal_r; g = dye->metal_g; b = dye->metal_b; }
-            }
-            ImGui::ColorButton("##fashion_dye", ImVec4(r/255.f, g/255.f, b/255.f, 1.f),
-                ImGuiColorEditFlags_NoDragDrop | ImGuiColorEditFlags_NoTooltip, ImVec2(17, 17));
-            if(ImGui::IsItemHovered())AlterEgo::UI::Hint(AlterEgo::TooltipCore::DyeName(id,dye?dye->name:std::string{}).c_str());
+    return clicked;
+}
+static bool IsOutfit(const Edit::Slot& slot){return std::string(slot.category)=="Outfit";}
+static std::string DyeMaterial(const Edit::Slot& slot,const std::shared_ptr<const SkinInfo>& skin,int position){
+    if(IsOutfit(slot))return "cloth";
+    return skin&&position>=0&&position<(int)skin->dye_slot_materials.size()?skin->dye_slot_materials[position]:std::string{};
+}
+static int DyeChannel(const Edit::Slot& slot,const std::shared_ptr<const SkinInfo>& skin,int position){
+    if(IsOutfit(slot))return 1; // four template positions; not verified outfit geometry
+    return skin?Edit::Channel(skin->dye_slot_count,skin->dye_slot_materials,position):-1;
+}
+static std::shared_ptr<const SkinInfo> DyeSkin(const Edit::Slot& slot,const DecodedWardrobeLink& w){
+    return IsOutfit(slot)?nullptr:GW2API::GetSkinInfo(w.*slot.skin);
+}
+using AppearanceAction=std::function<void(const Edit::Slot&,int,bool)>;
+using AppearanceMenu=std::function<void(const Edit::Slot&,int)>;
+using OutfitName=std::function<std::string(uint32_t)>;
+static void RenderFashionSlot(const Edit::Slot& slot,const DecodedWardrobeLink& w,
+    const AppearanceAction& select={},const AppearanceMenu& menu={},const OutfitName& outfitName={}){
+    const bool outfit=IsOutfit(slot);
+    const auto id=w.*slot.skin;
+    if(outfit&&!id&&!select)return;
+    ImGui::PushID(slot.label);
+    ImGui::TextUnformatted(slot.label);
+    ImGui::SameLine(126);
+    const auto skin=id&&!outfit?GW2API::GetSkinInfo(id):nullptr;
+    const auto cached=id&&!outfit&&!skin?Skinventory::SkinCache::GetSkin(id):std::optional<Skinventory::SkinInfo>{};
+    std::string name=outfit?(outfitName?outfitName(id):std::string{}):skin?skin->name:cached?cached->name:std::string{};
+    const auto knownName=name;
+    const auto icon=skin?skin->icon_url:cached?cached->icon_url:std::string{};
+    const auto context=[&]{
+        if(id){if(outfit)CopyEntityChatLink(LINK_OUTFIT,id);else CopyEntityMenu(knownName,LINK_SKIN,id);}
+        if(menu)menu(slot,-1);
+    };
+    bool clicked=false;
+    if(!icon.empty()){
+        const auto* tex=IconManager::GetOrRequestIcon(ArtworkRequest::SkinKey(id),icon);
+        if(tex&&tex->Resource){
+            ImGui::Image(tex->Resource,ImVec2(22,22));clicked=select&&ImGui::IsItemClicked();
+            UI::EntityContext("##fashion_skin_icon",context);ImGui::SameLine();
+        }
+    }
+    if(name.empty())name=id?(outfit?"Outfit #":"Skin #")+std::to_string(id):"(none)";
+    if(select)clicked=UI::SelectableOption((name+"##fashion_skin_name").c_str())||clicked;
+    else if(!id)ImGui::TextDisabled("(none)");
+    else ImGui::TextUnformatted(name.c_str());
+    if(id||menu)UI::EntityContext("##fashion_skin_name_menu",context);
+    if(select)select(slot,-1,clicked);
+    // A context-menu replacement changes the draft immediately. Do not
+    // render old-channel hit targets against the new slot in this frame.
+    if(slot.dyes&&id==w.*slot.skin&&(!select||id)){
+        bool displayed=false;ImGui::Indent(126);
+        for(int i=0;i<4;++i){
+            const auto channel=DyeChannel(slot,skin,i);
+            const int dye=(w.*slot.dyes)[i];
+            if(channel==0||(!dye&&channel<0))continue;
+            if(displayed)ImGui::SameLine(0,4);
+            displayed=true;ImGui::PushID(i);
+            const bool hit=FashionSwatch("##fashion_dye",dye,DyeMaterial(slot,skin,i),
+                menu?std::function<void()>([&]{menu(slot,i);}):std::function<void()>{});
+            if(select)select(slot,i,hit&&channel==1);
             ImGui::PopID();
         }
         ImGui::Unindent(126);
+        if(select&&outfit)ImGui::TextDisabled("Outfit template dye positions; channel layout unverified");
+        else if(select&&(!skin||skin->dye_slot_count<0))ImGui::TextDisabled("Dye channels not yet verified");
     }
     ImGui::PopID();
+}
+static void RenderAppearance(const DecodedWardrobeLink& w,const AppearanceAction& select={},
+    const AppearanceMenu& menu={},const OutfitName& outfitName={}){
+    const auto draw=[&](size_t i){RenderFashionSlot(Edit::Slots[i],w,select,menu,outfitName);};
+    ImGui::TextDisabled("Armor, back and outfit");for(size_t i=0;i<8;++i)draw(i);
+    ImGui::Spacing();ImGui::TextDisabled("Weapons");for(size_t i=8;i<12;++i)draw(i);
+    if(ImGui::TreeNode("Underwater / visibility")){
+        for(size_t i=12;i<15;++i)draw(i);
+        ImGui::Text("Visibility: 0x%04X",w.visibility_flags);ImGui::TreePop();
+    }
+}
+static void RenderFashionAppearance(const DecodedWardrobeLink& w){RenderAppearance(w);}
+
+void Controller::LoadOutfitChoices(){
+    outfitChoices_=std::make_shared<OutfitPickerData>();
+    const auto target=outfitChoices_;const auto root=GW2API::GetDataDirectory();
+    Background::Workers().Launch([target,root]{
+        Background::Checkpoint();
+        const auto catalog=AdditionalCatalog::ReadCached(root,"outfits");
+        std::vector<OutfitPickerData::Row> rows;
+        for(const auto& def:catalog.definitions){
+            Background::Checkpoint();
+            const auto row=AdditionalCatalog::Decode("outfits",def);
+            const auto id=row.at("id").get<uint32_t>();const auto name=row.at("name").get<std::string>();
+            if(Edit::WireId(id)&&!name.empty())rows.push_back({id,name});
+        }
+        target->rows=std::move(rows);target->status.store(1);
+    },[target]{target->status.store(2);});
+}
+static std::string CurrentWeaponType(const Edit::Slot& slot,const DecodedWardrobeLink& w){
+    if(std::string(slot.category)!="Weapon")return {};
+    const auto current=Skinventory::SkinCache::GetSkin(w.*slot.skin);
+    return current?current->subtype:std::string{};
+}
+static bool TwoHanded(const std::string& type){
+    const auto family=EquipmentChoice::CanonicalWeaponType(type);
+    for(const auto& p:EquipmentChoice::PhysicalWeaponTypes)if(family==p.name)return p.twoHanded;
+    return false;
+}
+static bool MainHandBlocks(const Edit::Slot& slot,const DecodedWardrobeLink& w){
+    if(&slot!=&Edit::Slots[9] && &slot!=&Edit::Slots[11])return false;
+    const auto main=Skinventory::SkinCache::GetSkin(&slot==&Edit::Slots[9]?w.weapon_a_main:w.weapon_b_main);
+    return main&&TwoHanded(main->subtype);
+}
+static bool ValidSkinChoice(const Edit::Slot& slot,const DecodedWardrobeLink& w,
+    const Skinventory::SkinInfo& skin,const std::string& weight,const std::string& weapon,bool blocked){
+    if(!Edit::WireId(skin.id)||!Edit::Compatible(slot,skin.type,skin.subtype,skin.weight_class,weight,weapon))return false;
+    if(skin.type!="Weapon")return true;
+    // Do not silently displace a different slot's recorded appearance.
+    if(&slot==&Edit::Slots[8]&&w.weapon_a_off&&TwoHanded(skin.subtype))return false;
+    if(&slot==&Edit::Slots[10]&&w.weapon_b_off&&TwoHanded(skin.subtype))return false;
+    return !blocked;
+}
+bool Controller::ApplyAppearanceSkin(DecodedWardrobeLink& w,const Edit::Slot& slot,uint32_t id){
+    if(id==w.*slot.skin){appearanceError_.clear();return true;}
+    const bool outfit=IsOutfit(slot);
+    if(id&&outfit){
+        if(!outfitChoices_||outfitChoices_->status.load()!=1||
+            std::none_of(outfitChoices_->rows.begin(),outfitChoices_->rows.end(),[&](const auto& row){return row.id==id;})){
+            appearanceError_="Outfit is not in the local catalogue. Open the outfit selector first.";return false;
+        }
+    }else if(id){
+        const auto candidate=Skinventory::SkinCache::GetSkin(id);
+        if(!candidate||!ValidSkinChoice(slot,w,*candidate,kFashionWeights[weightIndex_],CurrentWeaponType(slot,w),MainHandBlocks(slot,w))){
+            appearanceError_="Skin is missing or incompatible with this slot, armor weight or weapon family.";return false;
+        }
+    }
+    if(id&&!Edit::WireId(id))return false;
+    const auto detail=id&&!outfit?GW2API::GetSkinInfo(id):nullptr;
+    Edit::SetSkin(w,slot,id,detail?detail->dye_slot_count:-1,detail?detail->dye_slot_materials:std::vector<std::string>{});
+    if(id&&!outfit&&!detail)GW2API::FetchSkinDetailsAsync({id});
+    appearanceError_.clear();return true;
+}
+static const CollectionCompletion::Identities* AppearanceOwnership(
+    const NativeAccounts::InventorySource::ReadModel& model,const std::string& account,const char* field){
+    if(account.empty()||model.blockedCredentials.count(account))return nullptr;
+    if(std::none_of(model.accounts.begin(),model.accounts.end(),[&](const auto& a){return a.id==account&&a.permissions.count("unlocks");}))return nullptr;
+    const auto a=model.inventory.appearanceUnlocks.find(account);
+    if(a==model.inventory.appearanceUnlocks.end())return nullptr;
+    const auto f=a->second.find(field);
+    return f==a->second.end()?nullptr:&f->second;
+}
+void Controller::RenderAppearancePicker(DecodedWardrobeLink& w){
+    if(!ImGui::BeginPopup("##fashion_appearance_picker"))return;
+    if(!pickerSlot_){ImGui::CloseCurrentPopup();ImGui::EndPopup();return;}
+    const auto& slot=*pickerSlot_;
+    const bool dye=pickerDye_>=0,outfit=!dye&&IsOutfit(slot);
+    const float font=ImGui::GetFontSize();
+    const float width=std::max(100.f,std::min(font*24.f,ImGui::GetIO().DisplaySize.x-40.f));
+    UI::SearchField("##appearance_search",dye?"Search dyes...":outfit?"Search outfits, ID or link...":"Search skins, ID or link...",appearanceSearch_,width);
+    const auto inventory=NativeAccounts::InventorySource::Read();
+    const auto account=GetEffectiveAccountName();
+    const auto* unlocked=(dye||outfit)&&inventory?AppearanceOwnership(*inventory,account,dye?"dyes":"outfits"):nullptr;
+    const auto* skins=!dye&&!outfit?&SkinBrowserPresentation::GetSkinBrowserData():nullptr;
+    const bool known=skins?skins->hasOwnership&&Skinventory::OwnedSkins::HasDataForAccount(account):unlocked!=nullptr;
+    if(known)ImGui::Checkbox("Include locked",&includeLocked_);
+    const auto apply=[&](uint32_t id){
+        if(dye){
+            if(!(w.*slot.skin)||DyeChannel(slot,DyeSkin(slot,w),pickerDye_)!=1||(id>1&&(!Edit::WireId(id)||!GW2API::GetDyeColor((int)id))))return false;
+            Edit::SetDye(w,slot,pickerDye_,id,true);return true;
+        }
+        return ApplyAppearanceSkin(w,slot,id);
+    };
+    if(RenderActionButton("Clear")&&apply(0))ImGui::CloseCurrentPopup();
+    if(dye){
+        ImGui::SameLine();
+        if(RenderActionButton("Dye Remover")&&apply(1))ImGui::CloseCurrentPopup();
+    }
+    const int outfitStatus=outfit&&outfitChoices_?outfitChoices_->status.load():0;
+    if(outfit&&outfitStatus!=1){
+        ImGui::TextDisabled(outfitStatus==0?"Reading local outfit catalogue...":"Local outfit catalogue unavailable.");
+        if(outfitStatus==2&&RenderActionButton("Retry"))LoadOutfitChoices();
+    }
+    const auto weapon=CurrentWeaponType(slot,w);
+    const bool blocked=MainHandBlocks(slot,w);
+    const std::string key=appearanceSearch_+"\n"+account+"\n"+kFashionWeights[weightIndex_]+"\n"+weapon+"\n"+
+        std::to_string(known)+std::to_string(includeLocked_)+std::to_string(outfitStatus)+std::to_string(blocked)+
+        (skins?std::to_string(skins->catalog)+":"+std::to_string(skins->ownership):std::string{});
+    if(key!=pickerKey_||pickerOwnership_.lock()!=inventory){
+        pickerKey_=key;pickerOwnership_=inventory;appearanceChoices_.clear();
+        const auto words=Search::Words(appearanceSearch_);
+        const bool link=appearanceSearch_.find("[&")!=std::string::npos;
+        const auto exact=Edit::LinkIdentity(appearanceSearch_,outfit?LINK_OUTFIT:LINK_SKIN);
+        const auto add=[&](uint32_t id,const std::string& name,const std::string& icon,const std::string& rarity,bool owned){
+            if(!Edit::WireId(id)||name.empty()||(known&&!includeLocked_&&!owned))return;
+            if(link?(!exact||dye||*exact!=id):!Search::MatchesId(name,id,words))return;
+            appearanceChoices_.push_back({id,name,icon,rarity,known?int(owned):-1});
+        };
+        if(skins)for(const auto& row:skins->rows){
+            if(ValidSkinChoice(slot,w,row,kFashionWeights[weightIndex_],weapon,blocked))
+                add(row.id,row.name,row.icon_url,row.rarity,known&&skins->owned.count(row.id));
+        }else if(dye)for(const auto& row:pickerDyes_){
+            if(row->id>1)add((uint32_t)row->id,row->name,{}, {},known&&unlocked->count(std::to_string(row->id)));
+        }else if(outfit&&outfitStatus==1)for(const auto& row:outfitChoices_->rows){
+            add(row.id,row.name,{}, {},known&&unlocked->count(std::to_string(row.id)));
+        }
+        std::sort(appearanceChoices_.begin(),appearanceChoices_.end(),[](const auto& a,const auto& b){
+            if(a.ownership!=b.ownership)return a.ownership>b.ownership;
+            return a.name==b.name?a.id<b.id:a.name<b.name;
+        });
+    }
+    UI::BeginChild("##appearance_choices",ImVec2(width,font*16.f),true);
+    if(appearanceChoices_.empty())ImGui::TextDisabled("No compatible local matches.");
+    const auto selected=dye?(w.*slot.dyes)[pickerDye_]:w.*slot.skin;
+    if(dye){
+        const auto material=DyeMaterial(slot,DyeSkin(slot,w),pickerDye_);
+        const float gap=ImGui::GetStyle().ItemSpacing.y;
+        UI::CatalogLines((int)appearanceChoices_.size(),std::max(17.f,ImGui::GetTextLineHeight())+gap,gap,[&](int index){
+            const auto& row=appearanceChoices_[index];
+            ImGui::PushID((int)row.id);
+            const bool hit=FashionSwatch("##candidate_dye",(int)row.id,material);ImGui::SameLine();
+            const auto label=row.name+(row.ownership==0?" (Locked)":"");
+            if((UI::SelectableOption(label.c_str(),selected==row.id)||hit)&&apply(row.id))ImGui::CloseCurrentPopup();
+            ImGui::PopID();
+        });
+    }else UI::CatalogRows((int)appearanceChoices_.size(),[&](int index){
+        const auto& row=appearanceChoices_[index];ImGui::PushID((int)row.id);
+        const auto hit=UI::CatalogRow(index,selected==row.id,outfit?0:ArtworkRequest::SkinKey(row.id),
+            outfit?std::string{}:row.icon,row.name,row.rarity,{},row.ownership==0,row.ownership,
+            [&]{UI::Hint(row.name.c_str());},16.f,outfit);
+        if(hit.clicked&&apply(row.id))ImGui::CloseCurrentPopup();
+        ImGui::PopID();
+    });
+    ImGui::EndChild();
+    if(!appearanceError_.empty())ImGui::TextWrapped("%s",appearanceError_.c_str());
+    ImGui::EndPopup();
+}
+void Controller::RenderAppearanceEditor(DecodedWardrobeLink& w){
+    ImGui::TextWrapped("Select a skin or dye swatch to change it; right-click for clipboard actions.");
+    if(UI::NativePreviewButton(context_.canPreview(),"##fashion_draft"))context_.preview(ChatLink::EncodeWardrobe(w));
+    bool open=false;
+    const auto choose=[&](const Edit::Slot& slot,int pos,bool clicked){
+        if(!clicked)return;
+        pickerSlot_=&slot;pickerDye_=pos;appearanceSearch_.clear();appearanceError_.clear();pickerKey_.clear();
+        if(pos>=0)pickerDyes_=GW2API::GetDyeCatalogSnapshot();
+        else if(IsOutfit(slot))LoadOutfitChoices();
+        open=true;
+    };
+    const auto menu=[&](const Edit::Slot& slot,int pos){
+        if(pos>=0){
+            const auto value=(w.*slot.dyes)[pos];
+            const bool supported=(w.*slot.skin)&&DyeChannel(slot,DyeSkin(slot,w),pos)==1;
+            const bool paste=supported&&copiedDye_&&(*copiedDye_<=1||GW2API::GetDyeColor(*copiedDye_));
+            UI::RenderFieldConfigurationMenu(false,value!=0,paste,supported&&value!=0,
+                [&]{copiedDye_=value;},[&]{Edit::SetDye(w,slot,pos,*copiedDye_,true);},[]{},
+                [&]{Edit::SetDye(w,slot,pos,0,true);});
+        }else{
+            if(UI::MenuAction("Paste Chat Link",UI::MenuIcon::Paste)){
+                const char* text=ImGui::GetClipboardText();size_t n=0;
+                if(text)while(n<4096&&text[n])++n;
+                const auto id=text&&n>0&&n<4096?Edit::LinkIdentity(std::string(text,n),IsOutfit(slot)?LINK_OUTFIT:LINK_SKIN):std::nullopt;
+                if(id&&IsOutfit(slot)&&(!outfitChoices_||outfitChoices_->status.load()!=1)){
+                    choose(slot,-1,true);appearanceSearch_=std::string(text,n);
+                }else if(id)ApplyAppearanceSkin(w,slot,*id);
+                else appearanceError_="Clipboard does not contain a valid chat link for this slot.";
+            }
+            if(UI::MenuAction("Clear Skin",UI::MenuIcon::Clear,(w.*slot.skin)!=0))ApplyAppearanceSkin(w,slot,0);
+        }
+    };
+    const auto outfitName=[&](uint32_t id)->std::string{
+        if(outfitChoices_&&outfitChoices_->status.load()==1)
+            for(const auto& row:outfitChoices_->rows)if(row.id==id)return row.name;
+        return {};
+    };
+    RenderAppearance(w,choose,menu,outfitName);
+    if(open)ImGui::OpenPopup("##fashion_appearance_picker");
+    RenderAppearancePicker(w);
+    if(!appearanceError_.empty())ImGui::TextWrapped("%s",appearanceError_.c_str());
 }
 
 // Shared actions for the detail toolbar and the list context menu.
@@ -502,48 +767,6 @@ void Controller::RenderFashionNameDialog(){
     if(!nameAction_.open)nameTarget_.reset();
 }
 
-// Shared read-only skin/dye presentation: editing metadata cannot change
-// the wardrobe payload or its provenance.
-static void RenderFashionAppearance(const AlterEgo::DecodedWardrobeLink& w){
-    ImGui::TextDisabled("Armor, back and outfit");
-    RenderFashionSlot("Head", w.helm_skin, w.helm_dyes);
-    RenderFashionSlot("Shoulders", w.shoulders_skin, w.shoulders_dyes);
-    RenderFashionSlot("Chest", w.chest_skin, w.chest_dyes);
-    RenderFashionSlot("Gloves", w.gloves_skin, w.gloves_dyes);
-    RenderFashionSlot("Legs", w.leggings_skin, w.leggings_dyes);
-    RenderFashionSlot("Boots", w.boots_skin, w.boots_dyes);
-    RenderFashionSlot("Back", w.backpack_skin, w.backpack_dyes);
-    if (w.outfit_id) {
-        ImGui::Text("Outfit #%u", w.outfit_id);
-        AlterEgo::UI::EntityContext("##fashion_outfit",[&]{CopyEntityChatLink(AlterEgo::LINK_OUTFIT,w.outfit_id);});
-        ImGui::Indent(126);
-        for (int i = 0; i < 4; ++i) {
-            if (i) ImGui::SameLine(0, 4);
-            ImGui::PushID(100+i);
-            int id = w.outfit_dyes[i];
-            const auto dye = id > 1 ? AlterEgo::GW2API::GetDyeColor(id) : nullptr;
-            ImGui::ColorButton("##outfit_dye", ImVec4(dye ? dye->cloth_r/255.f : .3f,
-                dye ? dye->cloth_g/255.f : .3f, dye ? dye->cloth_b/255.f : .3f, 1),
-                ImGuiColorEditFlags_NoTooltip, ImVec2(17,17));
-            if(ImGui::IsItemHovered())AlterEgo::UI::Hint(AlterEgo::TooltipCore::DyeName(id,dye?dye->name:std::string{}).c_str());
-            ImGui::PopID();
-        }
-        ImGui::Unindent(126);
-    }
-    ImGui::Spacing();
-    ImGui::TextDisabled("Weapons");
-    RenderFashionSlot("Set 1 main", w.weapon_a_main);
-    RenderFashionSlot("Set 1 off", w.weapon_a_off);
-    RenderFashionSlot("Set 2 main", w.weapon_b_main);
-    RenderFashionSlot("Set 2 off", w.weapon_b_off);
-    if (ImGui::TreeNode("Underwater / visibility")) {
-        RenderFashionSlot("Breather", w.aquabreather_skin);
-        RenderFashionSlot("Aquatic 1", w.aquatic_weapon_a);
-        RenderFashionSlot("Aquatic 2", w.aquatic_weapon_b);
-        ImGui::Text("Visibility: 0x%04X", w.visibility_flags);
-        ImGui::TreePop();
-    }
-}
 void Controller::RenderFashionLibrary(uint64_t visit) {
     // Collection-wide actions also appear in the native context menus.
     // Keep the shared search/filter toolbar inside the collection sidebar.

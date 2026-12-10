@@ -457,8 +457,9 @@ namespace AlterEgo {
         static bool DecodeItem(const std::string& link, DecodedItemLink& out);
 
         // Strict whole-link item/skin identity for catalog search; does not
-        // alter the established import/embedded-link decoder behavior.
-        static bool DecodeCatalogIdentity(const std::string& link,ChatLinkType& type,uint32_t& id);
+        // alter the established import/embedded-link decoder behavior. Outfit
+        // identities are opt-in for Fashion.
+        static bool DecodeCatalogIdentity(const std::string& link,ChatLinkType& type,uint32_t& id,bool allowOutfit=false);
 
         // Decode a build template chat link
         static bool DecodeBuild(const std::string& link, DecodedBuildLink& out);
