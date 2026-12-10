@@ -1,5 +1,7 @@
 # Live acceptance and regression scenarios
 
+**P0 shutdown owner closure (2026-12-10):** Owner considers the separate P0 shutdown corrective package closed and has authorized roadmap removal. Retain shutdown and recovery scenarios as regression references for P0; this disposition does not assert individual live results or a pass of the previously recorded actual-unmap toolchain gate. Unrelated feature-specific host acceptance and distribution gates remain separate.
+
 **Startup owner closure (2026-12-08):** All startup efficiency packages, including C1, are qualified and tested per the owner. Startup engineering and live acceptance are closed; the startup scenarios below are retained solely as regression references, not outstanding assignments. Individual host measurements are not independently asserted. See [development status](development-status.md#startup-efficiency--closed-2026-12-08) for the final CI checkpoint.
 
 **Owner disposition (2026-12-07):** the owner considers delivered work live-tested and accepted for roadmap closure, including the integrated seed/startup and Statistics dashboard work. The scenarios below are retained as reference for future regression investigation, not an active backlog for those accepted deliveries. Historical unchecked boxes and statements of pending testing predate this disposition; they do not establish individual test results. Specific measurements and host guarantees not independently documented remain unverified. New defects, new work, conditional endpoint qualification and separate release gates remain distinct.
