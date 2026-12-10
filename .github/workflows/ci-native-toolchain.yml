@@ -1,0 +1,66 @@
+name: Publish experimental native Windows toolchain
+on:
+  push:
+    branches: [experiment/composable-loadouts]
+    paths:
+      - '.github/ci/Dockerfile.native-ucrt'
+      - '.github/ci/install-native-windows-toolchain.sh'
+      - '.github/workflows/ci-native-toolchain.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: native-ucrt-toolchain-experimental
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref_name == 'experiment/composable-loadouts'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/alter-ego-ucrt-toolchain
+      TAG: trixie-exp-win32-gcc16-r1
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Authenticate for pinned base and publication
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build pinned experimental toolchain image
+        run: |
+          docker build --pull --no-cache \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -f .github/ci/Dockerfile.native-ucrt -t "$IMAGE:$TAG" .github/ci
+      - name: Verify prepared toolchain and host regressions compiler
+        run: |
+          docker run --rm "$IMAGE:$TAG" bash -ec '
+            expected=$(cat /etc/ae-native-toolchain.env)
+            for key in AE_WINDOWS_NATIVE_THREADS AE_WINDOWS_TOOLCHAIN_PREFIX AE_WINDOWS_TOOLCHAIN_ID; do
+              grep -Fx "$key=${!key}" <<<"$expected"
+            done
+            cmake --version
+            ccache --version
+            g++ --version
+            "$AE_WINDOWS_TOOLCHAIN_PREFIX-g++" -v 2>&1 | grep -Fx "Thread model: win32"
+            printf "int main(){return 0;}\n" >/tmp/native.cpp
+            g++ -fsanitize=address,undefined -fno-pie -no-pie /tmp/native.cpp -o /tmp/native
+            /tmp/native
+            python3 -c "import PIL"
+            printf "#include <thread>\n#include <mutex>\nint main(){std::mutex m;std::thread t([&]{std::lock_guard<std::mutex> l(m);});t.join();}\n" >/tmp/check.cpp
+            "$AE_WINDOWS_TOOLCHAIN_PREFIX-g++" -std=c++17 -static -static-libgcc -static-libstdc++ /tmp/check.cpp -o /tmp/check.exe -Wl,-Map,/tmp/check.map
+            "$AE_WINDOWS_TOOLCHAIN_PREFIX-objdump" -p /tmp/check.exe >/tmp/imports
+            grep -Ei "DLL Name: (ucrtbase.dll|api-ms-win-crt-)" /tmp/imports
+            if grep -Ei "DLL Name: (msvcrt.dll|libwinpthread-1.dll|libstdc\\+\\+-6.dll|libgcc_s_seh-1.dll)" /tmp/imports; then exit 1; fi
+            if grep -E "lib(winpthread|pthread)\\.a\\(" /tmp/check.map; then exit 1; fi
+          '
+      - name: Publish smoke-tested image
+        run: |
+          docker push "$IMAGE:$TAG"
+          docker inspect --format '{{json .RepoDigests}}' "$IMAGE:$TAG"
+      - name: Logout
+        if: always()
+        run: docker logout ghcr.io
