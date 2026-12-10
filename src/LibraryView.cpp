@@ -2966,7 +2966,7 @@ bool LibraryRecordExists(int collection,const std::string& kind,const std::strin
 }
 void OpenLibraryRecord(int collection,const std::string& kind,const std::string& id,bool preserveComponentFilters){
     if(collection==0){Browse().selectedId=id;Browse().revealId=id;Browse().detailsFetched=false;}
-    else if(collection==1){FashionController().view.selectedId=id;FashionController().view.search[0]=0;}
+    else if(collection==1){FashionController().view.selectedId=id;if(!preserveComponentFilters)FashionController().view.search[0]=0;}
     else if(collection==2)ComponentUIOpenLibrary(kind,id,preserveComponentFilters);
     else if(collection==3)Browse().setSelectedId=id;
 }
@@ -2985,7 +2985,7 @@ bool LibraryBeforeWindowVisualDemand(){
     return g_LibShowImport||g_NewBuildDialogOpen||g_SaveLibDialogOpen||
         (!g_LibNameTarget.id.empty()&&g_LibNameAction.open)||
         (draft.gearDialogOpen&&draft.mode&&draft.gearDialogBuildId==draft.draft.id)||
-        fashion.CreationOpen()||fashion.NameEditorOpen()||fashion.view.dialog||
+        fashion.CreationOpen()||fashion.NameEditorOpen()||fashion.ModelessEditOpen()||
         ComposableBeforeWindowVisualDemand();
 }
 void RenderLibraryDialogsBeforeWindow(){

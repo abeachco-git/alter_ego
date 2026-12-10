@@ -17,13 +17,13 @@ struct NavigationIntent {
     std::string id{},kind{};
     uint32_t record=0;
     CharacterIdentity::Selection character{};
-    // Same-list selection retains the component search and filters.
+    // Same-list selection retains the originating Library search and filters.
     bool preserveComponentFilters=false;
     static NavigationIntent SwitchEditor(){NavigationIntent n;n.target=NavigationTarget::EditorSwitch;return n;}
     static NavigationIntent InventorySearch(){NavigationIntent n{7};n.target=NavigationTarget::InventorySearch;return n;}
     static NavigationIntent LibraryRecord(int collection,const std::string& id,const std::string& kind={},bool preserveFilters=false){
         NavigationIntent n{1,collection};n.target=NavigationTarget::LibraryRecord;n.id=id;n.kind=kind;
-        n.preserveComponentFilters=collection==2&&preserveFilters;return n;
+        n.preserveComponentFilters=(collection==1||collection==2||collection==3)&&preserveFilters;return n;
     }
     static NavigationIntent Entity(NavigationTarget target,uint32_t id){
         NavigationIntent n;n.target=target;n.record=id;return n;

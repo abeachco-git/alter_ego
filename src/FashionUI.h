@@ -39,6 +39,8 @@ public:
     const std::vector<Fashion::Look>& Looks()const{return library_.looks;}
     int FindExact(const std::string& link)const{return library_.FindExact(link);}
     bool Dirty(){return FashionFormSnapshot()!=formBaseline_;}
+    bool InlineEditOpen()const{return view.dialog&&editing_;}
+    bool ModelessEditOpen()const{return view.dialog&&!editing_;}
     bool StartFashionImport(const std::string& input,const std::string& title);
     bool CaptureLiveFashion(const Character& ch,int tab,const std::string& name,Fashion::Look& look);
     bool SelectExistingFashion(int index,const Fashion::Look& captured);
@@ -79,6 +81,7 @@ private:
     nlohmann::json formBaseline_;
     nlohmann::json FashionFormSnapshot();
     bool StartFashionEdit(const Fashion::Look& look,int index=-1);
+    void RenderFashionForm(bool inlineEdit,bool windowOpen);
     void RenderFashionAssociations(Fashion::Look& draft);
     std::vector<std::string> CurrentFashionNames(const Fashion::Look& look);
     void CopyFashionWardrobeLink(const Fashion::Look& look);

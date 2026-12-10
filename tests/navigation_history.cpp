@@ -198,6 +198,20 @@ int case_navigation_history(int,char**){
     assert(!pending.destination.Valid());
     assert(pending.Queue(inlineSelection,false)&&RequestClose(true,false)==CloseDecision::Close);
     assert(pending.TakeDestination()==inlineSelection);
+    // Both additional inline collections use exact saved IDs and the same
+    // pending navigation contract; filters survive an accepted row switch.
+    for(int collection:{1,3}){
+        const auto row=NavigationIntent::LibraryRecord(collection,"other-id","",true);
+        assert(row.Valid()&&row.preserveComponentFilters);
+        assert(!(row==NavigationIntent::LibraryRecord(collection,"other-id")));
+        assert(!pending.Queue(row,true)&&pending.Queue(row,false));
+        assert(pending.TakeRequest()&&RequestClose(true,true)==CloseDecision::ConfirmDiscard);
+        assert(!pending.Queue(record,false)&&pending.destination==row);
+        pending.Clear(); // keep editing
+        assert(!pending.destination.Valid());
+        assert(pending.Queue(row,false)&&RequestClose(true,false)==CloseDecision::Close);
+        assert(pending.TakeDestination()==row);
+    }
     const auto shortcut=NavigationIntent::InventorySearch();
     assert(shortcut.Valid()&&shortcut.page==7&&!(shortcut==NavigationIntent{7}));
     assert(!pending.Queue(shortcut,true)&&pending.Queue(shortcut,false));
