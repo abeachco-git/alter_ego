@@ -1075,7 +1075,8 @@ int case_selector_context(int, char**) {
     ImGuiID vaultIds[3][5]{};
     ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3];
     bool vaultOpen[3]{};
-    std::vector<std::string> copied;
+    std::vector<std::string> copied,whispered;
+    ImVec2 vaultContextCopy{},vaultContextWhisper{};
     namespace VR=AlterEgo::VaultReminderUI;
     bool scheduleVault=false;
     const int64_t testUtc=VR::Utc();
@@ -1101,15 +1102,22 @@ int case_selector_context(int, char**) {
             if(scheduleVault)for(auto& d:options){d.starts={scheduleMinute};d.scheduleVerified=testUtc-60;}
             A::Sort(options,utc);
             const auto copy=[&](const std::string& link){copied.push_back(link);};
+            const auto whisper=[&](const std::string& link){
+                // Mirror the injected production menu action; preserve the
+                // real Copy target before the additional menu item is drawn.
+                vaultContextCopy=ImGui::GetCurrentWindow()->DC.LastItemRect.GetCenter();
+                if(MenuAction("Whisper Self",MenuIcon::Share))whispered.push_back(link);
+                vaultContextWhisper=ImGui::GetCurrentWindow()->DC.LastItemRect.GetCenter();
+            };
             ImGui::InvisibleButton("##vobj",ImVec2(280.f,ImGui::GetTextLineHeight()));
             vaultObjective[period]=ImGui::GetCurrentWindow()->DC.LastItemRect.GetCenter();
-            V::LocationContext("objective",options.front(),utc,copy);
+            V::LocationContext("objective",options.front(),utc,copy,whisper);
             const auto p=ImGui::GetCursorScreenPos();
             const float w=280.f,action=V::ActionWidth(),y=p.y+ImGui::GetTextLineHeight()*.5f;
             vaultHint[period]=ImVec2(p.x+30,y);
             vaultCopy[period]=ImVec2(p.x+w-action*1.5f,y);
             vaultMore[period]=ImVec2(p.x+w-action*.5f,y);
-            V::Render(options,w,utc,copy);
+            V::Render(options,w,utc,copy,whisper);
             vaultOpen[period]=ImGui::IsPopupOpen(V::PopupId);
         }
         ImGui::End();ImGui::Render();
@@ -1148,13 +1156,13 @@ int case_selector_context(int, char**) {
     copied.clear();
     rightClick(vaultObjective[0]);
     assert(copied.empty()&&!vaultOpen[0]);
-    leftClick(popupClickTarget(1));
-    assert(copied.size()==1&&copied.back()=="link0");
+    leftClick(vaultContextCopy);
+    assert(copied.size()==1&&copied.back()=="link0"&&whispered.empty());
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
     rightClick(vaultHint[1]);
     assert(copied.size()==1&&!vaultOpen[1]);
-    leftClick(popupClickTarget(1));
-    assert(copied.size()==2&&copied.back()=="link1");
+    leftClick(vaultContextCopy);
+    assert(copied.size()==2&&copied.back()=="link1"&&whispered.empty());
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
     leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
     assert(vaultOpen[2]);
@@ -1162,14 +1170,32 @@ int case_selector_context(int, char**) {
     // including its note. Its nested menu must copy that exact alternative.
     rightClick(popupClickTarget(1));
     assert(vaultOpen[2]&&copied.size()==2);
-    leftClick(popupClickTarget(2));
-    assert(copied.size()==3&&copied.back()=="alternative2");
+    leftClick(vaultContextCopy);
+    assert(copied.size()==3&&copied.back()=="alternative2"&&whispered.empty());
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
     leftClick(vaultMore[0]);vaultFrame(outside,false);vaultFrame(outside,false);
     assert(vaultOpen[0]);
     rightClick(popupClickTarget(1));
     assert(GImGui->OpenPopupStack.Size==1&&vaultOpen[0]&&copied.size()==3);
     vaultFrame(outside,false,false,true);
+    // Whisper is separate from Copy and must retain the exact destination
+    // on all three menu surfaces, including nested suggested locations.
+    vaultFrame(outside,false);
+    rightClick(vaultObjective[0]);
+    assert(whispered.empty());
+    leftClick(vaultContextWhisper);
+    assert(whispered.size()==1&&whispered.back()=="link0"&&copied.size()==3);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    rightClick(vaultHint[1]);leftClick(vaultContextWhisper);
+    assert(whispered.size()==2&&whispered.back()=="link1"&&copied.size()==3);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[2]);
+    rightClick(popupClickTarget(1));
+    assert(GImGui->OpenPopupStack.Size==2&&whispered.size()==2);
+    leftClick(vaultContextWhisper);
+    assert(whispered.size()==3&&whispered.back()=="alternative2"&&copied.size()==3);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
     // Exercise actual native reminder actions from the same production menu.
     // The chosen UTC occurrence is twenty minutes ahead, with no real wait.
     VR::StartSession();scheduleVault=true;
