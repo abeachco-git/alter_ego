@@ -57,7 +57,8 @@ int wmain(int argc,wchar_t** argv){
     fs::create_directories(dir);
     const auto file=(dir/L"proof.db").wstring();
     const std::wstring prefix=L"Local\\ae-lifecycle-"+std::to_wstring(GetCurrentProcessId());
-    for(const auto* raw:{L"unsafe",L"cooperative",L"exit",L"partial",L"active",L"queued",L"import",L"recover",L"background",L"failed-init",L"waits",L"migration",L"migration-recover",L"download",L"download-recover"}){
+    bool allPassed=true;
+    for(const auto* raw:{L"cooperative-module-only",L"cooperative-thread",L"cooperative-sync",L"cooperative-repository",L"cooperative-background",L"cooperative-metadata",L"cooperative-resident",L"unsafe",L"cooperative",L"exit",L"partial",L"active",L"queued",L"import",L"recover",L"background",L"failed-init",L"waits",L"migration",L"migration-recover",L"download",L"download-recover"}){
         std::wstring mode(raw);
         // Keep interrupted import DB for the next independent recovery process.
         if(mode!=L"recover"&&mode!=L"migration-recover"&&mode!=L"download-recover"){
@@ -84,8 +85,8 @@ int wmain(int argc,wchar_t** argv){
         if(result==WAIT_TIMEOUT){TerminateProcess(pi.hProcess,90);WaitForSingleObject(pi.hProcess,5000);}
         CloseHandle(pi.hProcess);CloseHandle(ready);CloseHandle(release);
         std::wcout<<mode<<L": ready="<<first<<L" exit="<<result<<L" code="<<code<<L" "<<(ok?L"PASS":L"FAIL")<<std::endl;
-        if(!ok)return 5;
+        if(!ok)allPassed=false;
     }
     fs::remove_all(dir);
-    return 0;
+    return allPassed?0:5;
 }

@@ -29,6 +29,39 @@ extern "C" __declspec(dllexport) int Run(const wchar_t* mode,const wchar_t* file
     try{
         const std::wstring scenario(mode);
         const auto path=std::filesystem::path(filename);
+        if(scenario==L"cooperative-thread"){
+            std::thread worker([]{});worker.join();SetEvent(ready);return 0;
+        }
+        if(scenario==L"cooperative-sync"){
+            std::mutex mutex;
+            std::condition_variable cv;
+            std::promise<void> done;
+            auto future=done.get_future();
+            bool readyToLeave=false;
+            std::thread worker([&]{
+                std::unique_lock<std::mutex> lock(mutex);
+                cv.wait(lock,[&]{return readyToLeave;});
+                done.set_value();
+            });
+            {std::lock_guard<std::mutex> lock(mutex);readyToLeave=true;}
+            cv.notify_one();future.get();worker.join();
+            SetEvent(ready);return 0;
+        }
+        if(scenario==L"cooperative-background"){
+            auto& group=Background::Workers();
+            if(!group.Open()||!group.Launch([]{}))return 24;
+            group.RequestStop();group.JoinAll();
+            Runtime::Release<&Background::Workers>();
+            SetEvent(ready);return 0;
+        }
+        if(scenario==L"cooperative-metadata"){
+            {auto job=ItemMetadata::Admit({42},ItemMetadata::Demand::Details,false);if(!job||job->owned.size()!=1)return 48;}
+            Runtime::Release<&ItemMetadata::State>();
+            Runtime::Release<&RefreshEngine::Metadata>();
+            if(!admission.Get().Acquire([]{return false;},std::chrono::seconds(1)))return 49;
+            admission.Get().Release();admission.Release();
+            SetEvent(ready);return 0;
+        }
         if(scenario==L"download-recover"){
             namespace Stage=PublicSeed::Stage;
             const auto root=path.parent_path();
@@ -158,7 +191,11 @@ extern "C" __declspec(dllexport) int Run(const wchar_t* mode,const wchar_t* file
             db.Exec("CREATE TABLE IF NOT EXISTS proof(id INTEGER PRIMARY KEY)");
             Database::Transaction tx(db);db.Exec("INSERT OR IGNORE INTO proof VALUES(1)");tx.Commit();
         });
-        if(scenario==L"cooperative"||scenario==L"failed-init"){
+        if(scenario==L"cooperative-repository"){
+            if(!owner.Close())return 12;
+            Runtime::Release<&SafeOwner>();SetEvent(ready);return 0;
+        }
+        if(scenario==L"cooperative"||scenario==L"cooperative-resident"||scenario==L"failed-init"){
             if(scenario==L"failed-init"){
                 try{owner.Call(path,DB::OpenMode::Create,[](Resource&){throw std::runtime_error("injected init failure");});return 23;}
                 catch(const std::runtime_error&){}
