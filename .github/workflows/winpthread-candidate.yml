@@ -1,0 +1,113 @@
+name: Winpthread-only candidate qualification
+on:
+  push:
+    branches: [experiment/composable-loadouts]
+    paths: ['.github/workflows/winpthread-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ${{ format('ghcr.io/{0}/alter-ego-ucrt-toolchain:trixie-exp-v1', github.repository_owner) }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build pinned upstream static Winpthread with current production GCC
+        shell: bash
+        run: |
+          set -euxo pipefail
+          x86_64-w64-mingw32ucrt-g++ -v
+          dpkg-query -W '*mingw*'
+          apt-get update
+          apt-get install -y --no-install-recommends autoconf automake libtool
+          revision=f5bc54f79df72d33e01516088b43d24bbfe36648
+          git init /tmp/mingw-source
+          git -C /tmp/mingw-source remote add origin https://github.com/mingw-w64/mingw-w64.git
+          git -C /tmp/mingw-source fetch --depth=1 origin "$revision"
+          git -C /tmp/mingw-source checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/mingw-source rev-parse HEAD)" = "$revision"
+          cd /tmp/mingw-source/mingw-w64-libraries/winpthreads
+          autoreconf -fi
+          ./configure --host=x86_64-w64-mingw32 --disable-shared --enable-static --with-winnt=win7 CC=x86_64-w64-mingw32ucrt-gcc AR=x86_64-w64-mingw32ucrt-ar RANLIB=x86_64-w64-mingw32ucrt-ranlib RC=x86_64-w64-mingw32ucrt-windres CFLAGS="-O2 -mcrtdll=ucrtbase"
+          make -j2 libwinpthread.la
+          mkdir -p /tmp/candidate-lib
+          cp .libs/libwinpthread.a /tmp/candidate-lib/libwinpthread.a
+          cp .libs/libwinpthread.a /tmp/candidate-lib/libpthread.a
+          sha256sum /tmp/candidate-lib/*.a
+      - name: Compare public synchronization type layouts
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat >/tmp/layout.c <<'EOF'
+          #include <pthread.h>
+          #include <semaphore.h>
+          #define TYPE(t) char abi_size_##t[sizeof(t)]; char abi_align_##t[_Alignof(t)]
+          TYPE(pthread_t);
+          TYPE(pthread_mutex_t);
+          TYPE(pthread_cond_t);
+          TYPE(pthread_rwlock_t);
+          TYPE(pthread_once_t);
+          TYPE(pthread_key_t);
+          TYPE(pthread_attr_t);
+          TYPE(sem_t);
+          EOF
+          cc=x86_64-w64-mingw32ucrt-gcc
+          "$cc" -mcrtdll=ucrtbase -c /tmp/layout.c -o /tmp/stock.o
+          "$cc" -mcrtdll=ucrtbase -I/tmp/mingw-source/mingw-w64-libraries/winpthreads/include -c /tmp/layout.c -o /tmp/new.o
+          # COFF common symbols encode their actual size as their value.
+          # Use -fcommon so object offsets cannot mask layout changes.
+          "$cc" -fcommon -mcrtdll=ucrtbase -c /tmp/layout.c -o /tmp/stock.o
+          "$cc" -fcommon -mcrtdll=ucrtbase -I/tmp/mingw-source/mingw-w64-libraries/winpthreads/include -c /tmp/layout.c -o /tmp/new.o
+          for v in stock new; do
+            x86_64-w64-mingw32ucrt-nm /tmp/$v.o | grep ' C abi_' | sort > /tmp/$v-layout.txt
+            test "$(wc -l < /tmp/$v-layout.txt)" -eq 16
+            cat /tmp/$v-layout.txt
+          done
+          diff -u /tmp/stock-layout.txt /tmp/new-layout.txt
+      - name: Relink unchanged fixture; prove replacement archive selected
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cmake -S tests/windows-lifecycle -B build-candidate -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-w64-mingw32ucrt-gcc -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32ucrt-g++ -DCMAKE_CXX_FLAGS=-mcrtdll=ucrtbase -DCMAKE_C_FLAGS=-mcrtdll=ucrtbase -DCMAKE_BUILD_TYPE=Release "-DCMAKE_SHARED_LINKER_FLAGS=-L/tmp/candidate-lib -Wl,-Map,fixture.map" "-DCMAKE_EXE_LINKER_FLAGS=-L/tmp/candidate-lib"
+          cmake --build build-candidate --parallel 2
+          grep -m 5 '/tmp/candidate-lib/lib.*pthread.a(' build-candidate/fixture.map
+          if grep -E '(^|[[:space:]])/usr/[^ ]*lib(winpthread|pthread)\.a\(' build-candidate/fixture.map; then exit 1; fi
+          for f in build-candidate/liblifecycle_fixture.dll build-candidate/lifecycle_host.exe build-candidate/lifecycle_supervisor.exe; do
+            x86_64-w64-mingw32ucrt-objdump -p "$f" > imports.txt
+            grep -Ei 'DLL Name: (ucrtbase.dll|api-ms-win-crt-)' imports.txt
+            if grep -Ei 'DLL Name: (msvcrt.dll|libwinpthread-1.dll|libstdc\+\+-6.dll|libgcc_s_seh-1.dll)' imports.txt; then exit 1; fi
+          done
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: winpthread-candidate-fixture
+          path: |
+            build-candidate/liblifecycle_fixture.dll
+            build-candidate/lifecycle_host.exe
+            build-candidate/lifecycle_supervisor.exe
+            build-candidate/fixture.map
+          if-no-files-found: error
+  windows-gate:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: winpthread-candidate-fixture
+          path: candidate
+      - name: Unchanged supervised Windows loader and recovery gate
+        shell: pwsh
+        run: |
+          $dir = (Resolve-Path candidate).Path
+          & "$dir/lifecycle_supervisor.exe" "$dir/lifecycle_host.exe" "$dir/liblifecycle_fixture.dll"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
