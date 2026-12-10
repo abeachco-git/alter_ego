@@ -7,11 +7,13 @@
 namespace AlterEgo::StartupPreparation {
 void DrainRepositoryTimings(bool wait=true);
 void RecordTiming(const char* label,std::chrono::steady_clock::time_point began);
+void RecordPhase(const char* label,const char* status) noexcept;
 template<class Work>
 void StartupTimed(const char* label,Work work){
     Background::Checkpoint();
     const auto began=std::chrono::steady_clock::now();
-    work();
+    RecordPhase(label,"begin");
+    try{work();}catch(...){RecordPhase(label,"interrupted or failed");throw;}
     RecordTiming(label,began);
     DrainRepositoryTimings();
     Background::Checkpoint();

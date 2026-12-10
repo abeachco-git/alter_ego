@@ -1,3 +1,4 @@
+#include "RuntimeLifetime.h"
 #include "SettingsStore.h"
 
 namespace AlterEgo::Settings {
@@ -144,5 +145,5 @@ void Put(Database::Connection& db,const std::string& group,const std::optional<J
     };walk(walk,*doc,"");
 }
 
-Database::ConnectionOwner<Connection>& Owner(){static Database::ConnectionOwner<Connection> owner;return owner;}
+Database::ConnectionOwner<Connection>& Owner(){return AlterEgo::Runtime::Get<&Owner>();}
 }

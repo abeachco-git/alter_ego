@@ -1,3 +1,4 @@
+#include "RuntimeLifetime.h"
 #include "BackgroundWorkers.h"
 #include "RefreshEngine.h"
 #include "Commerce.h"
@@ -35,7 +36,7 @@ namespace Skinventory {
     // All price observations share the existing Commerce state mutex. Skin
     // projections derive only from complete exact-item coverage.
     std::unordered_map<uint32_t,PriceInfo> itemPrices;
-    AlterEgo::Market::Store market;
+    AlterEgo::Market::Store& MarketOwner(){return AlterEgo::Runtime::Get<&MarketOwner>();}
     PriceRefreshProgress priceProgress;
     std::unordered_map<uint32_t,PriceInfo> FetchItemBatch(const std::vector<uint32_t>& ids,HttpResponse& response){
         if(ids.empty())return {};
@@ -117,7 +118,7 @@ namespace Skinventory {
                 }
                 HttpResponse response;auto rows=FetchItemBatch(needed,response);
                 Background::Checkpoint();
-                const bool saved=rows.empty()||market.Write(rows);
+                const bool saved=rows.empty()||MarketOwner().Write(rows);
                 PriceBatchOutcome outcome;
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
@@ -268,12 +269,13 @@ namespace Skinventory {
     bool Commerce::LoadPriceCache() {
         std::lock_guard<std::mutex> publication(s_publication_mutex);
         AlterEgo::Market::Prices rows;
-        const bool ok=!s_data_dir.empty()&&market.Open(s_data_dir,rows);
+        const bool ok=!s_data_dir.empty()&&MarketOwner().Open(s_data_dir,rows);
         std::lock_guard<std::mutex> lock(s_mutex);
         itemPrices=std::move(rows);++s_price_generation;return ok;
     }
     bool Commerce::Shutdown(){
-        const bool ok=market.Close();
+        const bool ok=MarketOwner().Close();
+        AlterEgo::Runtime::Release<&MarketOwner>();
         std::lock_guard<std::mutex> lock(s_mutex);
         itemPrices.clear();s_skin_to_item.clear();s_item_names.clear();s_vendor_prices.clear();
         priceProgress={};

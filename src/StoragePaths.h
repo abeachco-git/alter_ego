@@ -27,6 +27,7 @@ struct Paths {
     explicit Paths(const std::string& root) : base(std::filesystem::u8path(root)) {}
     std::filesystem::path base;
     std::filesystem::path ConfigDirectory() const { return base/"config"; }
+    std::filesystem::path LifecycleLog() const { return base/"logs"/"lifecycle.log"; }
     std::filesystem::path LibraryDirectory() const { return base/"library"; }
     std::filesystem::path CacheDirectory() const { return base/"cache"; }
     std::filesystem::path Accounts() const { return ConfigDirectory()/"accounts.db"; }

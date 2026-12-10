@@ -135,6 +135,8 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "CharacterOrderStore.h"
 #include "PetOwnership.h"
 #include "BuildInfo.h"
+#include "RuntimeLifetime.h"
+#include "LifecycleLog.h"
 
 // Version constants
 #define V_MAJOR 1
@@ -1395,6 +1397,7 @@ static void RenderStartupStatus(){
 void AddonLoad(AddonAPI_t* aApi) {
     const auto began=std::chrono::steady_clock::now();
     g_StartupOrigin=began;
+    try{AlterEgo::LifecycleLog::Begin(AlterEgo::GW2API::GetDataDirectory());}catch(...){}
     g_EventReminderSound=true;
     g_SettingsRestore=g_SessionRestore=g_TrackerRestore=AlterEgo::Settings::RestoreState::Unavailable;
     RosterOrder::ResetRestoreQualification();
@@ -1475,15 +1478,20 @@ void AddonLoad(AddonAPI_t* aApi) {
         std::chrono::steady_clock::now()-began).count();
     const auto message=std::string("AddonLoad host duration: ")+std::to_string(elapsed)+" ms; preparation queued";
     APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+    AlterEgo::LifecycleLog::Mark(message);
 }
 
 void AddonUnload() {
+    using AlterEgo::LifecycleLog::Mark;
+    const auto unloadBegan=std::chrono::steady_clock::now();
+    Mark("cooperative unload begin");
     AlterEgo::VaultReminderUI::BeginShutdown();
     const auto shutdownAt=AlterEgo::CharacterActivity::Now();
     // Stop worker admission first; an already-admitted UI callback may
     // still reach a demand entry while the callback gate is closing.
     AlterEgo::Background::Workers().RequestStop();
     AlterEgo::Callbacks::Runtime().Close();
+    Mark("callback and background admission closed");
     // Each published domain certifies its dedicated artwork queue has
     // completed setup. For an unpublished lane, join startup before touching it.
     if(g_Startup.Available(AlterEgo::Startup::Domain::Core))AlterEgo::IconManager::RequestStop();
@@ -1509,6 +1517,7 @@ void AddonUnload() {
     // No new callback body can enter; drain admitted work before teardown.
     // Do not hold a subsystem lock while waiting (events may reenter synchronously).
     AlterEgo::Callbacks::Runtime().Drain();
+    Mark("callbacks drained");
     ShutdownStatisticsPage();
     AlterEgo::VaultReminderUI::Shutdown();
     const bool startupReady=g_Startup.CoreActive();
@@ -1534,7 +1543,9 @@ void AddonUnload() {
     }
 
     // All one-shot jobs must finish before their state/API is destroyed.
+    Mark("background workers join begin");
     AlterEgo::Background::Workers().JoinAll();
+    Mark("background workers joined");
     DrainRepositoryTimings();
     // If core has not yet admitted a render, only the early preference
     // override is qualified. Persist that exact patch after the worker joins.
@@ -1548,9 +1559,14 @@ void AddonUnload() {
     }
     AlterEgo::Acquisition::Reset();
     // Dedicated artwork workers also finish before shared cache/state reset.
+    Mark("artwork workers join begin");
     Skinventory::WikiImage::Shutdown();
     AlterEgo::IconManager::Shutdown();
-    if(!AlterEgo::ArtworkIndex::Owner().Close()&&APIDefs)
+    Mark("artwork workers joined");
+    Mark("Artwork repository close begin");
+    const bool closedArtwork=AlterEgo::ArtworkIndex::Owner().Close();
+    Mark(closedArtwork?"Artwork repository closed":"Artwork repository checkpoint incomplete");
+    if(!closedArtwork&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Artwork checkpoint incomplete; committed cache/WAL retained.");
 
     // Persist achievement progress before shutting down the data subsystem,
@@ -1569,7 +1585,10 @@ void AddonUnload() {
 
     // Shutdown Skinventory subsystems
     Skinventory::OwnedSkins::Shutdown();
-    if(!Skinventory::Commerce::Shutdown()&&APIDefs)
+    Mark("Market repository close begin");
+    const bool closedMarket=Skinventory::Commerce::Shutdown();
+    Mark(closedMarket?"Market repository closed":"Market repository checkpoint incomplete");
+    if(!closedMarket&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Market checkpoint incomplete; committed cache/WAL retained.");
     AlterEgo::NativeAccounts::Shutdown();
     AlterEgo::GW2API::Shutdown();
@@ -1581,23 +1600,52 @@ void AddonUnload() {
         AlterEgo::GW2API::SaveItemNameCache();
     }
     AlterEgo::FontManager::Shutdown();
-    if(!AlterEgo::Settings::Owner().Close()&&APIDefs)
+    Mark("Settings repository close begin");
+    const bool closedSettings=AlterEgo::Settings::Owner().Close();
+    Mark(closedSettings?"Settings repository closed":"Settings repository checkpoint incomplete");
+    if(!closedSettings&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings checkpoint incomplete; committed database/WAL retained.");
-    if(!AlterEgo::CharacterIdentity::RegistryOwner().Close()&&APIDefs)
+    Mark("Accounts repository close begin");
+    const bool closedAccounts=AlterEgo::CharacterIdentity::RegistryOwner().Close();
+    Mark(closedAccounts?"Accounts repository closed":"Accounts repository checkpoint incomplete");
+    if(!closedAccounts&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry checkpoint incomplete; committed database/WAL retained.");
-    if(!AlterEgo::Cache::PublicCacheOwner().Close()&&APIDefs)
+    Mark("ArenaNet repository close begin");
+    const bool closedArenaNet=AlterEgo::Cache::PublicCacheOwner().Close();
+    Mark(closedArenaNet?"ArenaNet repository closed":"ArenaNet repository checkpoint incomplete");
+    if(!closedArenaNet&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public checkpoint incomplete; committed cache/WAL retained.");
-    if(!AlterEgo::Cache::WikiCacheOwner().Close()&&APIDefs)
+    Mark("Wiki repository close begin");
+    const bool closedWiki=AlterEgo::Cache::WikiCacheOwner().Close();
+    Mark(closedWiki?"Wiki repository closed":"Wiki repository checkpoint incomplete");
+    if(!closedWiki&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki checkpoint incomplete; committed cache/WAL retained.");
-    if(!AlterEgo::Cache::AccountCacheOwner().Close()&&APIDefs)
+    Mark("Private repository close begin");
+    const bool closedPrivate=AlterEgo::Cache::AccountCacheOwner().Close();
+    Mark(closedPrivate?"Private repository closed":"Private repository checkpoint incomplete");
+    if(!closedPrivate&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account checkpoint incomplete; committed cache/WAL retained.");
-    if(!AlterEgo::NativeLibrary::RuntimeStore().Close()&&APIDefs)
+    Mark("Library repository close begin");
+    const bool closedLibrary=AlterEgo::NativeLibrary::RuntimeStore().Close();
+    Mark(closedLibrary?"Library repository closed":"Library repository checkpoint incomplete");
+    if(!closedLibrary&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Library checkpoint incomplete; committed database/WAL retained.");
     g_StartupFeatureIntent.reset();
     g_StartupLoadouts.reset();g_StartupLibraryBrowse={};g_StartupPageIntent.reset();
     g_StartupPersonal.reset();g_StartupCharacterIntent.reset();g_StartupInventoryBrowse={};
     AlterEgo::WikiReferenceStartup::Reset();
     g_Startup.Reset();
+    // All borrowers are quiescent; release while outside loader lock.
+    AlterEgo::Runtime::Release<&AlterEgo::ArtworkIndex::Owner>();
+    AlterEgo::Runtime::Release<&AlterEgo::Settings::Owner>();
+    AlterEgo::Runtime::Release<&AlterEgo::CharacterIdentity::RegistryOwner>();
+    AlterEgo::Runtime::Release<&AlterEgo::Cache::PublicCacheOwner>();
+    AlterEgo::Runtime::Release<&AlterEgo::Cache::WikiCacheOwner>();
+    AlterEgo::Runtime::Release<&AlterEgo::Cache::AccountCacheOwner>();
+    AlterEgo::Runtime::Release<&AlterEgo::NativeLibrary::RuntimeStore>();
+    AlterEgo::Runtime::Release<&AlterEgo::Background::Workers>();
+    try{Mark(std::string("cooperative teardown duration ms=")+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-unloadBegan).count()));}catch(...){}
+    AlterEgo::LifecycleLog::End();
     APIDefs = nullptr;
 }
 

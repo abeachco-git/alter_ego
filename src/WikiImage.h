@@ -14,6 +14,7 @@
 #include <vector>
 #include <chrono>
 #include <thread>
+#include "RuntimeLifetime.h"
 #include <condition_variable>
 #include "nexus/Nexus.h"
 
@@ -125,9 +126,14 @@ namespace Skinventory {
         static AlterEgo::ArtworkIndex::WikiFiles s_indexedFiles;
         struct ReadyPreview {uint32_t id;std::string revision,path;};
         static AlterEgo::ArtworkScheduling::ReadyQueue<ReadyPreview> s_readyQueue;  // Qualified, waiting for texture load
-        static std::mutex s_mutex;
-        static std::thread s_workerThread,s_localThread;
-        static std::condition_variable s_queueCV;
+        struct WorkerResources {
+        std::mutex queueMutex;
+        std::thread local,remote;
+        std::condition_variable ready;
+    };
+    static AlterEgo::Runtime::Slot<WorkerResources> s_workerResources;
+        
+        
         static std::atomic<bool> s_stopWorker,s_ready;
 
         // Currency icon cache

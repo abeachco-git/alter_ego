@@ -1,0 +1,25 @@
+name: Windows DLL lifecycle regression
+on:
+  push:
+    branches: [main, experiment/composable-loadouts]
+    paths:
+      - 'src/**'
+      - 'tests/windows-lifecycle/**'
+      - 'cmake/SQLite.cmake'
+      - 'lib/sqlite/**'
+      - '.github/workflows/windows-lifecycle.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  process-exit:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Configure actual Windows DLL fixture
+        run: cmake -S tests/windows-lifecycle -B build-lifecycle -A x64
+      - name: Build actual repository and DLL fixture
+        run: cmake --build build-lifecycle --config Release --parallel 2
+      - name: Supervised process exit and recovery
+        run: ctest --test-dir build-lifecycle -C Release --output-on-failure

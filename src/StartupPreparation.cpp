@@ -1,3 +1,4 @@
+#include "LifecycleLog.h"
 #include "StartupPreparation.h"
 #include "RepositoryTiming.h"
 #include "AddonShared.h"
@@ -27,11 +28,15 @@ void DrainRepositoryTimings(bool wait){
     if(batch.dropped)APIDefs->Log(LOGL_WARNING,"AlterEgo","Repository timing buffer overflow; some samples omitted.");
 }
 
+void RecordPhase(const char* label,const char* status) noexcept {
+    try{LifecycleLog::Mark(std::string("startup phase: ")+label+" / "+status);}catch(...){}
+}
 void RecordTiming(const char* label,std::chrono::steady_clock::time_point began){
     const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now()-began).count();
     const auto message=std::string("Startup: ")+label+" ("+std::to_string(elapsed)+" ms)";
     if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+    LifecycleLog::Mark(message);
 }
 namespace {
 template<class Work>

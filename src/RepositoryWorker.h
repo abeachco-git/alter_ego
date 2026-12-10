@@ -109,6 +109,10 @@ public:
         {std::lock_guard<std::mutex> lock(mutex_);stopping_=true;}
         ready_.notify_one();thread_.join();
     }
+#ifdef AE_LIFECYCLE_TESTING
+    // Test-only observation of actual queued repository work.
+    std::size_t PendingCountForTest(){std::lock_guard<std::mutex> lock(mutex_);return commands_.size();}
+#endif
     template<class Fn> auto Call(Fn fn)->std::invoke_result_t<Fn,State&>{
         using R=std::invoke_result_t<Fn,State&>;
         static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R>,

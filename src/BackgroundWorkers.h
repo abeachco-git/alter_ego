@@ -1,4 +1,5 @@
 #pragma once
+#include "RuntimeLifetime.h"
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -158,8 +159,7 @@ public:
 };
 
 inline WorkerGroup& Workers() {
-    static WorkerGroup group;
-    return group;
+    return AlterEgo::Runtime::Get<&Workers>();
 }
 inline void Checkpoint() { Workers().Checkpoint(); }
 template<class Rep,class Period>

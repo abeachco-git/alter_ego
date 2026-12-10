@@ -1,3 +1,4 @@
+#include "RuntimeLifetime.h"
 #include "NativeLibraryStore.h"
 #include "UntrustedInput.h"
 #include "NativeLibrarySchema.h"
@@ -295,6 +296,6 @@ bool Store::Close(std::string* error) {
     if(error)error->clear();
     return CloseUnlocked(error);
 }
-Store& RuntimeStore(){static Store store;return store;}
+Store& RuntimeStore(){return AlterEgo::Runtime::Get<&RuntimeStore>();}
 
 } // namespace AlterEgo::NativeLibrary

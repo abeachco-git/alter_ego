@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <atomic>
 #include <thread>
+#include "RuntimeLifetime.h"
 #include <chrono>
 #include <utility>
 #include "nexus/Nexus.h"
@@ -64,11 +65,16 @@ private:
     // has a separate durable seven-day retry policy.
     static ArtworkIndex::Icons s_Index;
     static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_TexturePending;
-    static std::mutex s_IndexMutex; // serializes worker-side index transitions only
     static std::unordered_map<uint32_t,std::pair<std::string,std::string>> s_KeyMemo;
     static constexpr int64_t NETWORK_RETRY_SECONDS=7LL*86400;
     static const int RETRY_COOLDOWN_SEC = 300;
-    static std::mutex s_Mutex;
+    struct WorkerResources {
+        std::mutex queueMutex;
+        std::mutex indexMutex;
+        std::thread local,remote;
+        std::condition_variable ready;
+    };
+    static AlterEgo::Runtime::Slot<WorkerResources> s_workerResources;
     static std::string s_IconsDir;
 
     // Rate limiting
@@ -84,8 +90,8 @@ private:
     static unsigned s_LocalUrgent,s_RemoteUrgent;
 
     // Background download thread
-    static std::thread s_DownloadThread,s_LocalThread;
-    static std::condition_variable s_QueueCV;
+    
+    
     static std::atomic<bool> s_StopWorker;
 
     // Ready queue: items downloaded to disk, waiting for render-thread texture load

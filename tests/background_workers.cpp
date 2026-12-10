@@ -11,7 +11,31 @@
 #include <mutex>
 #include <stdexcept>
 
+namespace {
+struct LifetimeProbe {
+    inline static std::atomic<int> live{0};
+    LifetimeProbe(){++live;}
+    ~LifetimeProbe(){--live;}
+};
+LifetimeProbe& ProbeOwner(){return AlterEgo::Runtime::Get<&ProbeOwner>();}
+}
 int case_background_workers(int, char**) {
+    // Actual production slot: one owner, concurrent cold access, explicit
+    // destruction after borrowers have quiesced, and clean reload.
+    for(int cycle=0;cycle<32;++cycle){
+        std::vector<std::thread> borrowers;
+        for(int i=0;i<8;++i)borrowers.emplace_back([]{(void)ProbeOwner();});
+        for(auto& borrower:borrowers)borrower.join();
+        assert(LifetimeProbe::live==1);
+        AlterEgo::Runtime::Release<&ProbeOwner>();
+        assert(LifetimeProbe::live==0);
+    }
+    for(int cycle=0;cycle<16;++cycle){
+        auto& workers=AlterEgo::Background::Workers();
+        assert(workers.Open());assert(workers.Launch([]{}));workers.JoinAll();
+        assert(workers.RetainedCount()==0&&workers.ActiveCount()==0);
+        AlterEgo::Runtime::Release<&AlterEgo::Background::Workers>();
+    }
     // Exactly one check per cadence even after a long render gap; independent
     // owners may recover, and disabling consent revokes unissued checks.
     {

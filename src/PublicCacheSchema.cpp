@@ -1,3 +1,4 @@
+#include "RuntimeLifetime.h"
 #include "PublicCacheSchema.h"
 #include "Geography.h"
 #include "DatabaseLayout.h"
@@ -246,6 +247,6 @@ void VerifyPublicLayout(Database::Connection& db){
 }
 
 Database::ConnectionOwner<PublicCacheConnection>& PublicCacheOwner(){
-    static Database::ConnectionOwner<PublicCacheConnection> owner;return owner;
+    return AlterEgo::Runtime::Get<&PublicCacheOwner>();
 }
 }

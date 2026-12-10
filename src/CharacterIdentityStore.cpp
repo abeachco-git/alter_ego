@@ -1,3 +1,4 @@
+#include "RuntimeLifetime.h"
 #include "CharacterIdentityStore.h"
 
 namespace AlterEgo::CharacterIdentity {
@@ -62,7 +63,7 @@ CREATE TABLE activity_pending_logins(
 }
 
 Database::ConnectionOwner<RegistryConnection>& RegistryOwner(){
-    static Database::ConnectionOwner<RegistryConnection> owner;return owner;
+    return AlterEgo::Runtime::Get<&RegistryOwner>();
 }
 
 State Read(Database::Connection& db,const std::string& account){
