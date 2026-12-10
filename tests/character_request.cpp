@@ -187,12 +187,43 @@ int case_character_request(int,char**) {
     assert(CodeFingerprint(code,sizeof(code))==0xa430d84680aabd0bull);
     assert(CodeFingerprint(code,sizeof(code))!=CodeFingerprint(changed,sizeof(changed)));
     assert(CodeFingerprint(code,sizeof(code))!=CodeFingerprint(code,sizeof(code)-1));
-    static_assert(FindSwitchLayout(0x2c52000u)->entryFingerprint == 0xfb40a39a2ae09c8aull);
-    static_assert(FindSwitchLayout(0x2c69000u)->entryFingerprint == 0x27a3fbbbdcf009baull);
-    static_assert(FindSwitchLayout(0x2c69001u) == nullptr);
-    static_assert(FindSwitchLayout(0u) == nullptr);
-    const auto* november=FindSwitchLayout(0x2c52000u);
-    const auto* december=FindSwitchLayout(0x2c69000u);
+    constexpr auto all=[](const SwitchLayout&){return true;};
+    static_assert(SelectSwitchLayout(0x2c52000u,all)->entryFingerprint == 0xfb40a39a2ae09c8aull);
+    // Same image extent is ambiguous without independent code evidence.
+    static_assert(SelectSwitchLayout(0x2c69000u,all) == nullptr);
+    static_assert(SelectSwitchLayout(0x2c69001u,all) == nullptr);
+    static_assert(SelectSwitchLayout(0u,all) == nullptr);
+    const auto* november=SelectSwitchLayout(0x2c52000u,all);
+    const auto* december=SelectSwitchLayout(0x2c69000u,[](const SwitchLayout& l){
+        return l.entryFingerprint==0x27a3fbbbdcf009baull;
+    });
+    const auto* patch=SelectSwitchLayout(0x2c69000u,[](const SwitchLayout& l){
+        return l.entryFingerprint==0xa3b00fda801b4f6full;
+    });
+    assert(november && december && patch);
+    assert(december!=patch && december->imageSize==patch->imageSize);
+    assert(patch->requestAFingerprint==0x68dd51530e5246f9ull);
+    assert(patch->requestBFingerprint==0x95116e2d34c2aca0ull);
+    assert(SelectSwitchLayout(0x2c69000u,[](const SwitchLayout&){return false;})==nullptr);
+    assert(SnapshotFingerprint(code,sizeof(code),100,100,sizeof(code),CodeFingerprint(code,sizeof(code))));
+    assert(!SnapshotFingerprint(code,sizeof(code),100,99,1,CodeFingerprint(code,1)));
+    assert(!SnapshotFingerprint(code,sizeof(code),100,104,2,CodeFingerprint(code,2)));
+    assert(!SnapshotFingerprint(code,sizeof(code),100,105,1,CodeFingerprint(code,1)));
+    assert(!SnapshotFingerprint(changed,sizeof(changed),100,100,sizeof(code),CodeFingerprint(code,sizeof(code))));
+    // Synthetic full-function evidence: every complete body is required.
+    std::vector<unsigned char> sample(575,0x90);
+    SwitchLayout fixture{};
+    fixture.entry=100;fixture.requestA=183;fixture.requestB=445;
+    fixture.entryFingerprint=CodeFingerprint(sample.data(),83);
+    fixture.requestAFingerprint=CodeFingerprint(sample.data()+83,262);
+    fixture.requestBFingerprint=CodeFingerprint(sample.data()+345,230);
+    assert(MatchSwitchCode(fixture,sample.data(),sample.size(),100));
+    for(auto offset:{0u,83u,345u}){
+        sample[offset]^=1;
+        assert(!MatchSwitchCode(fixture,sample.data(),sample.size(),100));
+        sample[offset]^=1;
+    }
+    assert(!MatchSwitchCode(fixture,sample.data(),sample.size()-1,100));
     assert(november->entryFingerprint==0xfb40a39a2ae09c8aull);
     assert(december->entryFingerprint==0x27a3fbbbdcf009baull);
     assert(november->contextSlot!=december->contextSlot);

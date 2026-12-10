@@ -44,6 +44,7 @@ struct State {
     Address base = 0, ptrSlot = 0, countSlot = 0, threadSlot = 0;
     size_t imageSize = 0;
     Address swapContextSlot = 0;
+    const SwitchLayout* switchLayout = nullptr;
     bool resolved = false;
     bool gameplay = false;
     unsigned viewState = 0;
@@ -131,13 +132,14 @@ inline bool Resolve(State& s) {
         for (auto hit:t) agree=agree && Rip(code,bytes,hit,7,11)==candidate;
         if (agree) s.threadSlot=candidate;
     }
-    // November 17/24 and December 7 builds have separately qualified
-    // layouts. Require exact call-site agreement and the matching getter.
-    // ReadGameplay additionally verifies complete switch/request bodies.
-    const auto* layout=FindSwitchLayout(s.imageSize);
-    if (layout && w.size()==2) {
+    // Extent alone cannot identify a build. Match independently resolved
+    // call sites/getter/slot and all three complete function fingerprints.
+    // Keep roster admission independent of switch-profile admission.
+    s.switchLayout=nullptr;
+    s.swapContextSlot=0;
+    if (w.size()==2) {
         Address getter=Rip(code,bytes,w[0],1,5);
-        bool agree=getter==s.base+layout->getter && InImage(s,getter,8);
+        bool agree=InImage(s,getter,8);
         for (auto hit:w)
             agree=agree && Rip(code,bytes,hit,1,5)==getter &&
                 hit+24<=bytes.size() && bytes[hit+23]==0x60;
@@ -145,8 +147,14 @@ inline bool Resolve(State& s) {
         if (agree && ReadBytes(getter,g.data(),g.size()) &&
             g[0]==0x48 && g[1]==0x8b && g[2]==0x05 && g[7]==0xc3) {
             Address slot=getter+7+static_cast<int64_t>(Field<int32_t>(g.data(),3));
-            if (slot==s.base+layout->contextSlot && InImage(s,slot,sizeof(Address)))
-                s.swapContextSlot=slot;
+            if (InImage(s,slot,sizeof(Address))) {
+                s.switchLayout=SelectSwitchLayout(s.imageSize,[&](const SwitchLayout& candidate){
+                    return getter-s.base==candidate.getter &&
+                           slot-s.base==candidate.contextSlot &&
+                           MatchSwitchCode(candidate,bytes.data(),bytes.size(),code-s.base);
+                });
+                if (s.switchLayout) s.swapContextSlot=slot;
+            }
         }
     }
     if (r.size()!=1) {
@@ -243,8 +251,8 @@ template<std::size_t N> inline bool CheckFunction(const State& s, Address p, uin
 }
 inline bool ReadGameplay(State& s, Address& ctx, Address& vt, Address& entry) {
     s.viewState=0;
-    const auto* layout=FindSwitchLayout(s.imageSize);
-    if (!layout || !s.swapContextSlot || s.swapContextSlot!=s.base+layout->contextSlot) {
+    const auto* layout=s.switchLayout;
+    if (!layout || layout->imageSize!=s.imageSize || !s.swapContextSlot || s.swapContextSlot!=s.base+layout->contextSlot) {
         s.preflight="Character loading unavailable for this game build.";return false;
     }
     ctx=vt=entry=0; Address view=0;

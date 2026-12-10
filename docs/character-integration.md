@@ -23,8 +23,22 @@ retained separately for each build. Old binary SHA-256
 `67ebca2776db344d0ca3ea30f94f2c2f8ad3d202a9a52b1a24b56183bc12221e`;
 new binary SHA-256
 `ce326023a42c172009cb4dc824593f2a80a435f5a1e9dd39f777ab67d5446815`.
+The December 9 executable has the same image extent as December 7, but
+its inspected switch entry and getter moved by 64 bytes. All three complete
+switch/request bodies have different exact fingerprints: 20 of 575 bytes
+changed, confined to relative call/jump operands in the disassembly comparison.
+SHA-256: `c2500d0a240919869c3735a18c733d877f3f2146266b1ca377a116be997b2c6b`.
+The three original files each retain one roster, five agreeing thread, and two
+agreeing switch signature matches. Select a unique inspected layout by extent,
+recognized getter/slot and complete code fingerprints, not by extent alone;
+cache only that immutable profile. The same complete live checks are required
+at preflight. Unknown/ambiguous evidence still rejects switching; roster reads
+remain independent. This removes the same-extent profile collision, not the
+need to qualify changed code. No relative operands are ignored. A future
+relocation-tolerant design needs independent qualification of call destinations
+and other dependencies before any admission change.
 This is offline evidence only; Windows build and live roster/location and
-explicit switch verification for the new executable remain required.
+explicit switch verification for the December 9 executable remain required.
 Unrecognized layouts or changed function bodies fail closed. A request remains pending until the
 target identity is observed or a 60-second gameplay timeout expires. No
 automatic retry, game patch or thread injection. Memory metadata is validated
