@@ -2349,7 +2349,7 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
     case Target::Achievement:
         ApplyAchievementNavigation(CaptureAchFrame(),intent.record);return;
     case Target::LibraryRecord:
-        OpenLibraryRecord(intent.collection,intent.kind,intent.id);
+        OpenLibraryRecord(intent.collection,intent.kind,intent.id,intent.preserveComponentFilters);
 
         NavigateToLibraryCollection(intent.collection);return;
     case Target::Character:
@@ -3260,7 +3260,7 @@ void AddonRender() {
     if(preparationSettled)RenderLibraryBackupUI({LibraryDraftOpen,
         [] { return SaveSettings() && SaveSession() && SaveAchTrackerState() && SaveCharSortConfig(); },
         [] { return SaveCharacterActivity(true); }, LibraryBackupRestoreCurrentState});
-    RenderLibraryEditorsAfterWindow();
+    RenderLibraryEditorsAfterWindow(mainWindowContents&&g_WindowVisible&&g_MainTab==1);
 
     RenderEditorNavigationConfirmation();
     if(g_MainTab!=7&&g_NavigationView.pageRequest!=7)AlterEgo::NativeAccounts::CancelInventorySearchFocus();

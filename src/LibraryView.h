@@ -106,7 +106,7 @@ bool CaptureOpen();
 void CaptureLibraryNavigation(NavigationSnapshot& s);
 void RestoreLibraryNavigation(const NavigationSnapshot& s);
 bool LibraryRecordExists(int collection,const std::string& kind,const std::string& id);
-void OpenLibraryRecord(int collection,const std::string& kind,const std::string& id);
+void OpenLibraryRecord(int collection,const std::string& kind,const std::string& id,bool preserveComponentFilters=false);
 void OpenLibraryImport();
 bool LibraryBeforeWindowVisualDemand();
 void RenderLibraryDialogsBeforeWindow();
@@ -114,5 +114,5 @@ void RenderLibraryCollection(uint64_t parentVisit);
 // Immutable durable startup snapshot; no metadata demand, writes or editors.
 std::vector<SavedBuild> CaptureStartupLoadouts(const std::vector<SavedBuild>& builds);
 void RenderStartupLoadouts(const std::vector<SavedBuild>& builds,BrowseState& browse,bool referenceFailed);
-void RenderLibraryEditorsAfterWindow();
+void RenderLibraryEditorsAfterWindow(bool libraryVisible);
 }

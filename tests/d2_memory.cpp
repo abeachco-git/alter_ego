@@ -164,7 +164,10 @@ void Library(size_t count){
     }
     auto build=[&]{return PrepareComponentUsers(doc,"armor","armor-0",effective);};
     const auto expected=build();assert(expected.loadouts.size()==effective.size()&&!expected.sets.empty());
-    Measure("used_by_repeated_40",count,[&]{for(int i=0;i<40;++i){const auto users=build();assert(users.loadouts==expected.loadouts&&users.sets==expected.sets);}});
+    assert(expected.directLoadouts.size()==(count+2)/3);
+    const auto unavailable=PrepareComponentUsers(doc,"armor","armor-0",{});
+    assert(unavailable.loadouts.empty()&&unavailable.directLoadouts==expected.directLoadouts&&unavailable.sets==expected.sets);
+    Measure("used_by_repeated_40",count,[&]{for(int i=0;i<40;++i){const auto users=build();assert(users.loadouts==expected.loadouts&&users.sets==expected.sets&&users.directLoadouts==expected.directLoadouts);}});
     Preparation<uint64_t,ComponentUsers> users;
     Measure("used_by_cold",count,[&]{assert(users.Update(1,build));});
     const auto stable=Measure("used_by_reuse_120",count,[&]{for(int i=0;i<120;++i)assert(!users.Update(1,build));});

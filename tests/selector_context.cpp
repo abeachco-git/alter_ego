@@ -662,6 +662,23 @@ int case_selector_context(int, char**) {
     assert(std::abs(ImGui::GetItemRectMax().y-(y+available))<=3.f+ImGui::GetStyle().ItemSpacing.y);
     ImGui::End();ImGui::Render();
     }
+    // Inline component detail: keep identity and actions outside the scrolling payload.
+    for(float width:{150.f,420.f}){
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(500,340));
+        ImGui::Begin("Inline detail test");
+        BeginChild("detail",ImVec2(width,300),true);
+        ImGui::TextUnformatted("Component | Editing");
+        const float reserve=ActionFooterReserve();
+        const float y=ImGui::GetCursorScreenPos().y;
+        const float available=ImGui::GetContentRegionAvail().y;
+        BeginChild("payload",ImVec2(0,-reserve),false);
+        for(int i=0;i<35;++i)ImGui::Text("Field %d",i);
+        ImGui::EndChild();
+        SaveCancel("inline-component-footer");
+        assert(std::abs(ImGui::GetItemRectMax().y-(y+available))<=3.f+ImGui::GetStyle().ItemSpacing.y);
+        ImGui::EndChild();ImGui::End();ImGui::Render();
+    }
     // Shared availability must reject mouse input, including pending footers.
     {
         ImVec2 hit{},saveHit{};

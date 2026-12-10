@@ -188,6 +188,16 @@ int case_navigation_history(int,char**){
     assert(pending.Queue(record,false));
     assert(!pending.Queue(NavigationIntent::Account("account-b"),false));
     assert(pending.TakeRequest()&&pending.TakeDestination()==record);
+    // Inline Components row selection retains the originating list context.
+    const auto inlineSelection=NavigationIntent::LibraryRecord(2,"sigils-1","sigils",true);
+    assert(inlineSelection.Valid()&&inlineSelection.preserveComponentFilters&&!(inlineSelection==record));
+    assert(!NavigationIntent::LibraryRecord(0,"loadout","",true).preserveComponentFilters);
+    assert(!pending.Queue(inlineSelection,true)&&pending.Queue(inlineSelection,false));
+    assert(pending.TakeRequest()&&RequestClose(true,true)==CloseDecision::ConfirmDiscard);
+    pending.Clear(); // Keep editing leaves the current selection untouched.
+    assert(!pending.destination.Valid());
+    assert(pending.Queue(inlineSelection,false)&&RequestClose(true,false)==CloseDecision::Close);
+    assert(pending.TakeDestination()==inlineSelection);
     const auto shortcut=NavigationIntent::InventorySearch();
     assert(shortcut.Valid()&&shortcut.page==7&&!(shortcut==NavigationIntent{7}));
     assert(!pending.Queue(shortcut,true)&&pending.Queue(shortcut,false));

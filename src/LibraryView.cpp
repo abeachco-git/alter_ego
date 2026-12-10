@@ -2964,10 +2964,10 @@ bool LibraryRecordExists(int collection,const std::string& kind,const std::strin
     const auto sets=doc.find("equipment_sets");
     return sets!=doc.end()&&sets->is_array()&&std::any_of(sets->begin(),sets->end(),[&](const auto& set){return set.value("id",std::string{})==id;});
 }
-void OpenLibraryRecord(int collection,const std::string& kind,const std::string& id){
+void OpenLibraryRecord(int collection,const std::string& kind,const std::string& id,bool preserveComponentFilters){
     if(collection==0){Browse().selectedId=id;Browse().revealId=id;Browse().detailsFetched=false;}
     else if(collection==1){FashionController().view.selectedId=id;FashionController().view.search[0]=0;}
-    else if(collection==2)ComponentUIOpenLibrary(kind,id);
+    else if(collection==2)ComponentUIOpenLibrary(kind,id,preserveComponentFilters);
     else if(collection==3)Browse().setSelectedId=id;
 }
 void OpenLibraryImport(){
@@ -3019,9 +3019,9 @@ void RenderLibraryCollection(uint64_t parentVisit){
     else if(Browse().collection==2) { RenderComponentLibrary(); ProcessComponentUICommand(); }
     else { RenderEquipmentSetLibrary(); ProcessComponentUICommand(); }
 }
-void RenderLibraryEditorsAfterWindow(){
+void RenderLibraryEditorsAfterWindow(bool libraryVisible){
     if constexpr (AlterEgo::BuildRelay::Enabled) RenderShareRelayPopups();
-    RenderComponentUIEditor();
+    if(libraryVisible&&Browse().collection==2)RenderComponentSlotEditor();
     RenderReferenceEditor();
     RenderLoadoutSaveReview();
     ProcessComponentUICommand();
