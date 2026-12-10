@@ -676,7 +676,7 @@ bool WhisperForeground(const WhisperContext& context){
     if(!GetWindowThreadProcessId(foreground,&pid)||pid!=GetCurrentProcessId())return false;
     return GetAncestor(foreground,GA_ROOTOWNER)==GetAncestor(context.window,GA_ROOTOWNER)||context.gameFocused;
 }
-enum class WhisperPhase {Idle,Queued,Opening,RecipientTyped,RecipientTabbed,MessageTyped};
+enum class WhisperPhase {Idle,Queued,Opening,RecipientTyped,RecipientTabbed,MessageTyped,Submitted};
 struct WhisperRequest {
     WhisperPhase phase=WhisperPhase::Idle;
     WhisperContext context;
@@ -713,6 +713,29 @@ void AbortWhisper(const char* reason){
 void TickWhisper(){
     if(g_Whisper.phase==WhisperPhase::Idle)return;
     const auto now=Clock::now();
+    // Submission is already attempted; cleanup is best-effort and must never
+    // retry the message or act on a different textbox after user input.
+    if(g_Whisper.phase==WhisperPhase::Submitted){
+        if(now>=g_Whisper.deadline){g_Whisper={};return;}
+        const char* reason=nullptr;
+        const auto context=ReadWhisperContext(reason);
+        if(!context||!WhisperForeground(*context)||
+           context->character!=g_Whisper.context.character||context->window!=g_Whisper.context.window||
+           g_WhisperInputRevision.load()!=g_Whisper.inputRevision||InputHeld()||
+           !APIDefs->WndProc_SendToGameOnly){g_Whisper={};return;}
+        // Only a fresh observation after Enter can authorize Escape. If the
+        // game already released focus, leave every other window alone.
+        if(context->tick==g_Whisper.context.tick)return;
+        if(!context->textbox){g_Whisper={};return;}
+        if(now<g_Whisper.readyAfter)return;
+        const auto send=APIDefs->WndProc_SendToGameOnly;
+        const LPARAM down=static_cast<LPARAM>((MapVirtualKeyW(VK_ESCAPE,MAPVK_VK_TO_VSC)<<16)|1u);
+        g_Whisper={};
+        send(context->window,WM_KEYDOWN,VK_ESCAPE,down);
+        send(context->window,WM_CHAR,static_cast<WPARAM>(0x1b),down);
+        send(context->window,WM_KEYUP,VK_ESCAPE,down|static_cast<LPARAM>(0xC0000000u));
+        return;
+    }
     if(now>=g_Whisper.deadline){AbortWhisper("Whisper Self timed out; no automatic retry.");return;}
     const char* contextReason=nullptr;
     const auto context=ReadWhisperContext(contextReason);
@@ -788,7 +811,8 @@ void TickWhisper(){
             return;
         case WhisperPhase::MessageTyped:
             // One explicit submission; no retries or claim of server delivery.
-            g_Whisper={};
+            advance(WhisperPhase::Submitted,150);
+            g_Whisper.deadline=Clock::now()+std::chrono::milliseconds(750);
             key(VK_RETURN,L'\r');
             return;
         default:return;
