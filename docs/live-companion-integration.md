@@ -316,3 +316,19 @@ repository CI and consumer integration remain outstanding. ABI 1.1 has no
 active-only read scope; an explicitly negotiated compatible extension is
 needed before inactive-template work can be excluded from background reads.
 No private acquisition implementation or evidence is included here.
+
+## Package D — bounded typed host reads (candidate)
+
+The existing authenticated ModuleOwner call lease now admits all ten typed
+read operations through one shared wire-staging helper. Callers supply a
+synchronized current-context sampler, checked before and after the call.
+Capacity is bounded per domain; malformed envelopes, duplicate row keys,
+invalid row fields, unavailable capabilities and changed context never expose
+staged rows. Known zero and unknown values remain distinct; accepted partial
+payloads retain their status. The existing call gate prevents provider use
+following shutdown or disable. Domain owners still must validate semantic
+coverage and recheck identity at final publication. No new polling loop,
+capability mask expansion, native acquisition implementation, action dispatch,
+API suppression or production trust changes are included. Portable synthetic
+and existing Windows lifecycle regression cases cover the new paths;
+exact-commit qualification remains pending.

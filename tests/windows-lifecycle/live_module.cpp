@@ -125,6 +125,12 @@ void CrashAfterPromotion(const fs::path& root,const TrustFloor& trust){
 void Exercise(ModuleOwner& owner,bool synthetic){
     std::uint64_t result=0;
     assert(owner.EchoForQualification(123,result)==GWL_OK&&result==123);
+    // Both currently authenticated ABI variants advertise benign echo only.
+    // A read must not call a provider or inspect gameplay context.
+    auto forbidden=[]()->std::optional<GWL_Context>{assert(false&&"unadvertised read");return {};};
+    GWL_Request request{};
+    auto unavailable=owner.ReadWallet(request,2,forbidden);
+    assert(unavailable.disposition==ReadDisposition::Unavailable&&unavailable.status==GWL_UNAVAILABLE);
     auto stopped=owner.Stop();
     // Preserve the stronger deterministic synthetic BUSY assertion.
     // Real benign Live may return OK immediately once callers have drained.
@@ -132,6 +138,8 @@ void Exercise(ModuleOwner& owner,bool synthetic){
     else assert(stopped==ModuleOwner::StopResult::Busy||stopped==ModuleOwner::StopResult::Stopped);
     result=42;
     assert(owner.EchoForQualification(123,result)==GWL_STOPPING&&result==42);
+    auto closed=owner.ReadWallet(request,2,forbidden);
+    assert(closed.disposition==ReadDisposition::Unavailable&&closed.status==GWL_STOPPING);
     for(unsigned retry=0;retry<10&&stopped==ModuleOwner::StopResult::Busy;++retry)stopped=owner.Stop();
     assert(stopped==ModuleOwner::StopResult::Stopped);
     assert(!GetModuleHandleW(L"GW2Live.dll"));

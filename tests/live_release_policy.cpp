@@ -74,6 +74,55 @@ GWL_Status GWL_CALL IncompatibleDiscover(std::uint32_t,std::uint32_t,std::uint32
 GWL_Status GWL_CALL FixtureReadWallet(uint32_t,const GWL_Request*,GWL_Result*,GWL_WalletRow*,uint32_t){
     return GWL_UNAVAILABLE;
 }
+GWL_Status GWL_CALL ObservationWallet(uint32_t token,const GWL_Request* q,GWL_Result* out,GWL_WalletRow* rows,uint32_t capacity){
+    assert(token==1&&q&&out&&rows&&capacity==2);
+    out->size=sizeof(*out);out->request_id=q->request_id;out->context=q->context;
+    out->count=2;rows[0]={1,0,{GWL_VALUE_KNOWN,0,0}};
+    rows[1]={2,0,{GWL_VALUE_UNKNOWN,0,0}};
+    switch(q->request_id){
+    case 2:out->count=3;break;
+    case 3:rows[1].currency_id=1;break;
+    case 4:rows[1].balance.value=42;break;
+    case 5:++out->context.character_generation;break;
+    case 6:return GWL_UNAVAILABLE;
+    case 7:++out->request_id;break;
+    case 8:out->count=0;return GWL_OK;
+    case 9:return GWL_OK;
+    }
+    return GWL_PARTIAL;
+}
+void QualifyObservation(GWL_Request q){
+    auto current=[&]()->std::optional<GWL_Context>{return q.context;};
+    auto read=[&](uint32_t capacity=2){
+        return Detail::InvokeRead<GWL_WalletRow,GWL_MAX_CURRENCIES>(ObservationWallet,1,q,capacity,current);
+    };
+    auto r=read();
+    assert(r.disposition==ReadDisposition::Accepted&&r.status==GWL_PARTIAL&&r.rows.size()==2);
+    assert(r.rows[0].balance.state==GWL_VALUE_KNOWN&&r.rows[0].balance.value==0);
+    assert(r.rows[1].balance.state==GWL_VALUE_UNKNOWN);
+    for(auto id:{2u,3u,4u,5u,7u}){
+        q.request_id=id;r=read();
+        assert(r.disposition==ReadDisposition::InvalidPayload&&r.rows.empty()&&r.result.size==0);
+    }
+    q.request_id=6;r=read();
+    assert(r.disposition==ReadDisposition::ProviderStatus&&r.status==GWL_UNAVAILABLE&&r.rows.empty());
+    q.request_id=8;r=read();
+    assert(r.disposition==ReadDisposition::Accepted&&r.status==GWL_OK&&r.rows.empty());
+    q.request_id=9;r=read();assert(r.disposition==ReadDisposition::Accepted&&r.status==GWL_OK&&r.rows.size()==2);
+    assert(read(0).disposition==ReadDisposition::InvalidPayload);
+    assert(read(GWL_MAX_CURRENCIES+1).disposition==ReadDisposition::InvalidPayload);
+    unsigned samples=0;
+    auto changes=[&]()->std::optional<GWL_Context>{
+        auto c=q.context;if(++samples==2)++c.account_generation;return c;
+    };
+    r=Detail::InvokeRead<GWL_WalletRow,GWL_MAX_CURRENCIES>(ObservationWallet,1,q,2,changes);
+    assert(samples==2&&r.disposition==ReadDisposition::ContextChanged&&r.rows.empty());
+    auto absent=[]()->std::optional<GWL_Context>{return {};};
+    r=Detail::InvokeRead<GWL_WalletRow,GWL_MAX_CURRENCIES>(ObservationWallet,1,q,2,absent);
+    assert(r.disposition==ReadDisposition::ContextChanged&&r.rows.empty());
+    r=Detail::InvokeRead<GWL_WalletRow,GWL_MAX_CURRENCIES>(nullptr,1,q,2,current);
+    assert(r.disposition==ReadDisposition::Unavailable&&r.rows.empty());
+}
 void QualifyInterface(const Manifest& authenticated){
     auto api=NegotiateInterface(FixtureDiscover,authenticated);
     auto wrong=api;wrong.size-=1;
@@ -133,6 +182,7 @@ void QualifyInterface(const Manifest& authenticated){
     GWL_WalletRow wallet{1,0,{GWL_VALUE_UNKNOWN,0,0}};
     assert(gwl_contract::row(wallet)&&wallet.balance.state==GWL_VALUE_UNKNOWN);
     wallet.balance={GWL_VALUE_KNOWN,0,0};assert(gwl_contract::row(wallet));
+    QualifyObservation(q);
 }
 } // namespace
 int case_live_release_policy(int,char**){

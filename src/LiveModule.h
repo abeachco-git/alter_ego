@@ -46,6 +46,15 @@ class ModuleOwner {
         if(module_&&!FreeLibrary(module_)){retained_=true;return false;}
         module_=nullptr;version_.reset();identity_.reset();retained_=false;return true;
     }
+    template<class Row,uint32_t Maximum,class Pointer,class Current>
+    Observation<Row> Read(Pointer member,const GWL_Request& issued,uint32_t capacity,Current&& current){
+        Callbacks::Gate::Lease call(calls_);
+        if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
+        // API and token are immutable for the lifetime of the call lease.
+        // No read of the lifecycle owner's mutable running_ flag is needed.
+        return Detail::InvokeRead<Row,Maximum>(api_.*member,token_,issued,capacity,
+            std::forward<Current>(current));
+    }
 public:
     enum class StopResult { Stopped, Busy, Retained };
     ModuleOwner()=default;
@@ -152,6 +161,36 @@ public:
         retained_=module_!=nullptr;
     }
     const std::optional<Identity>& SelectedIdentity()const{return identity_;}
+    template<class Current> Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_BuildRow,GWL_MAX_TEMPLATES>(&GWL_ApiV1_1::read_build,issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_EquipmentRow,GWL_MAX_EQUIPMENT_ROWS>(&GWL_ApiV1_1::read_equipment,issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_ItemRow,GWL_MAX_ITEMS>(&GWL_ApiV1_1::read_inventory,issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_ItemRow> ReadSharedInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_ItemRow,GWL_MAX_ITEMS>(&GWL_ApiV1_1::read_shared_inventory,issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_ItemRow> ReadBank(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_ItemRow,GWL_MAX_ITEMS>(&GWL_ApiV1_1::read_bank,issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_MaterialRow> ReadMaterials(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_MaterialRow,GWL_MAX_ITEMS>(&GWL_ApiV1_1::read_materials,issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_CollectionRow> ReadCollections(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_CollectionRow,GWL_MAX_COLLECTION_ROWS>(&GWL_ApiV1_1::read_collections,issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_WalletRow> ReadWallet(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_WalletRow,GWL_MAX_CURRENCIES>(&GWL_ApiV1_1::read_wallet,issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_VaultRow,GWL_MAX_OBJECTIVES>(&GWL_ApiV1_1::read_vault,issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return Read<GWL_PetRow,GWL_MAX_PETS>(&GWL_ApiV1_1::read_pets,issued,capacity,std::forward<Current>(current));
+    }
 #ifdef AE_LIVE_MODULE_QUALIFICATION
     GWL_Status EchoForQualification(std::uint64_t value,std::uint64_t& output){
         Callbacks::Gate::Lease call(calls_);

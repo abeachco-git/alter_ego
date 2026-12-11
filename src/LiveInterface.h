@@ -9,6 +9,10 @@
 #include <cstring>
 #include <iterator>
 #include <type_traits>
+#include <algorithm>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 namespace AlterEgo::Live {
 static_assert(sizeof(void*)==8,"GW2Live ABI is Windows x64");
@@ -61,4 +65,62 @@ inline GWL_ApiV1_1 NegotiateManifestInterface(GWL_Discover discover,const Manife
     Require(status==GWL_OK,"interface_discovery");
     ValidateInterfaceV1_1(api,authenticated);return api;
 }
+// A wire-accepted response is not proof of domain completeness. The owning
+// broker must independently qualify public IDs, field coverage and identity
+// at publication. No provider-owned storage escapes this call.
+enum class ReadDisposition { Unavailable, ProviderStatus, ContextChanged, InvalidPayload, Accepted };
+template<class Row> struct Observation {
+    ReadDisposition disposition=ReadDisposition::Unavailable;
+    GWL_Status status=GWL_UNAVAILABLE;
+    GWL_Result result{};
+    std::vector<Row> rows;
+};
+namespace Detail {
+inline auto RowKey(const GWL_BuildRow& r){return std::make_tuple(r.index,0u,0u);}
+inline auto RowKey(const GWL_EquipmentRow& r){return std::make_tuple(r.template_index,r.slot,0u);}
+inline auto RowKey(const GWL_ItemRow& r){return std::make_tuple(r.kind,r.container,r.position);}
+inline auto RowKey(const GWL_MaterialRow& r){return std::make_tuple(r.item_id,0u,0u);}
+inline auto RowKey(const GWL_CollectionRow& r){return std::make_tuple(r.collection_id,r.position,0u);}
+inline auto RowKey(const GWL_WalletRow& r){return std::make_tuple(r.currency_id,0u,0u);}
+inline auto RowKey(const GWL_VaultRow& r){return std::make_tuple(r.group,r.objective_id,0u);}
+inline auto RowKey(const GWL_PetRow& r){return std::make_tuple(r.kind,r.position,0u);}
+template<class Row> bool ValidRows(const std::vector<Row>& rows){
+    std::vector<std::tuple<uint32_t,uint32_t,uint32_t>> keys;
+    keys.reserve(rows.size());
+    for(const auto& row:rows){
+        if(!gwl_contract::row(row))return false;
+        keys.push_back(RowKey(row));
+    }
+    std::sort(keys.begin(),keys.end());
+    return std::adjacent_find(keys.begin(),keys.end())==keys.end();
+}
+// Called with a live module lease. Current must supply a synchronized copy
+// of the existing gameplay context; it must not perform lifecycle actions.
+// It is sampled before and after the provider call. A final owner-side
+// publication fence is still mandatory, as context can change after return.
+template<class Row,uint32_t Maximum,class Current>
+Observation<Row> InvokeRead(GWL_Status (GWL_CALL *reader)(uint32_t,const GWL_Request*,GWL_Result*,Row*,uint32_t),
+    uint32_t token,GWL_Request issued,uint32_t capacity,Current&& current){
+    if(!reader||!token)return {};
+    if(!gwl_contract::request(issued)||!capacity||capacity>Maximum)
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
+    const auto before=current();
+    if(!before||!gwl_contract::same_context(issued.context,*before))
+        return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
+    std::vector<Row> staged(capacity);
+    GWL_Result received{};
+    const auto status=reader(token,&issued,&received,staged.data(),capacity);
+    const auto after=current();
+    if(!after||!gwl_contract::same_context(issued.context,*after))
+        return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
+    if(!gwl_contract::successful_read(status))
+        return {ReadDisposition::ProviderStatus,status,{},{}};
+    if(!gwl_contract::result(status,issued,*after,received,capacity,Maximum))
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
+    staged.resize(received.count);
+    if(!ValidRows(staged))
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
+    return {ReadDisposition::Accepted,status,received,std::move(staged)};
+}
+} // namespace Detail
 } // namespace AlterEgo::Live
