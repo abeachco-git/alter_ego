@@ -137,6 +137,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "BuildInfo.h"
 #include "RuntimeLifetime.h"
 #include "LifecycleLog.h"
+#include "LiveRuntime.h"
 #include "ItemMetadataOwner.h"
 
 // Version constants
@@ -1451,6 +1452,7 @@ void AddonLoad(AddonAPI_t* aApi) {
 
     // Initialize subsystems
     AlterEgo::GW2API::Initialize(APIDefs);
+    AlterEgo::Live::RuntimeHost::Begin(AlterEgo::GW2API::GetDataDirectory());
     AlterEgo::FontManager::Initialize(APIDefs);
     // Load icon textures from embedded PNG data
     AlterEgo::ShortcutHost::LoadTextures();
@@ -1566,6 +1568,7 @@ void AddonUnload() {
     Mark("background workers join begin");
     AlterEgo::Background::Workers().JoinAll();
     Mark("background workers joined");
+    AlterEgo::Live::RuntimeHost::ShutdownAfterDrain();
     DrainRepositoryTimings();
     // If core has not yet admitted a render, only the early preference
     // override is qualified. Persist that exact patch after the worker joins.

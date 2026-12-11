@@ -101,6 +101,7 @@ set(SOURCES
     src/ShortcutHost.cpp
     src/StartupPreparation.cpp
     src/RuntimeFrame.cpp
+    src/LiveRuntime.cpp
     src/CharacterActivityRuntime.cpp
     src/StatisticsPageRuntime.cpp
     src/AchievementView.cpp
@@ -201,6 +202,7 @@ target_link_libraries(AlterEgo
     gdi32
     wininet
     advapi32
+    bcrypt
     shell32
     comdlg32
 )

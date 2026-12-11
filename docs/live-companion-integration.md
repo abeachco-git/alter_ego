@@ -145,7 +145,7 @@ or production activation is provisioned.
 
 Manager composes the established Windows ledger, filesystem, module and
 release transport rather than owning a new thread or network implementation.
-Local activation is independent of update discovery. A signed policy update
+Local activation is independent of update discovery. Provisioning must supply the root-pinned initial signed policy pair as well as the pinned identity. Initialize a genuinely fresh ledger and capture the current process before any network check; absence persists even if another instance selects a version in the meantime. No operations are admitted if process capture fails. A signed policy update
 commits before discovery; an unavailable manifest cannot undo the accepted
 policy. Discovery uses the proposed fixed binary-channel tag, never latest;
 re-fetch the immutable pair and compare exact bytes. Explicit installation
@@ -157,6 +157,25 @@ binary, restart-only selection, update, rollback and removal. Production
 distribution coordination and trust provisioning remain separate. This layer
 is not yet connected to normal startup, background scheduling or UI; there
 is no production trusted root or network call.
+
+## Host runtime and Settings (candidate)
+
+LiveRuntime uses the existing RuntimeLifetime slot and BackgroundWorkers
+one-shot jobs, not an autonomous worker. AddonLoad queues only optional
+local preparation once trust is provisioned; ordinary production trust
+factory returns no value and creates no owner, files, worker or network
+request. The nonvisual RuntimeFrame maintenance tick admits checks after
+30 seconds following activation, then daily on success or hourly on failure.
+Explicit Settings actions capture the offered identity. Settings reads
+only the published in-memory snapshot; no rendering-thread network or
+verification. Shutdown occurs after callbacks and shared jobs drain, before
+the existing transport/runtime owners are released. No production key,
+endpoint activation, independent preferences storage or gameplay path.
+The collapsed GW2 Live Settings section states that trust is unavailable;
+no installation actions appear until separately provisioned. Runtime
+qualification, failure isolation measurements and UI acceptance remain open.
+The production trust factory must only be changed through an authorized
+reviewed host release, not a local preference or synthetic test key.
 
 ## Outstanding implementation
 

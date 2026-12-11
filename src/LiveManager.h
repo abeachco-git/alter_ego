@@ -22,10 +22,11 @@ public:
 private:
     std::filesystem::path root_;
     TrustFloor trust_;
+    SignedMetadata bootstrap_;
     Fetch fetch_;
     ModuleOwner module_;
     ManagerStatus status_;
-    bool activationAttempted_=false;
+    bool activationAttempted_=false,processCaptured_=false;
     struct Candidate {Manifest manifest;SignedMetadata pair;};
     std::optional<Candidate> candidate_;
 
@@ -63,9 +64,9 @@ private:
     }
     AcceptedPolicy ApplyPolicy(const SignedMetadata& pair){
         WindowsFiles::InstallLock lock(root_);
-        const bool fresh=lock.CanInitialize();
-        StateStore store(lock.StatePath(),trust_,fresh?std::optional<SignedMetadata>(pair):std::nullopt);
-        // Capture absence before any explicit install changes selection.
+        Require(processCaptured_,"process_selection_unavailable");
+        StateStore store(lock.StatePath(),trust_);
+        // Capture has already completed locally, before any network operation.
         store.CaptureProcess(WindowsFiles::CurrentProcess());
         auto accepted=store.UpdatePolicy(pair);
         if(status_.active&&!module_.Revalidate(accepted)){
@@ -87,10 +88,13 @@ private:
         return {std::move(manifest),std::move(immutable)};
     }
 public:
-    Manager(std::filesystem::path root,TrustFloor trust,Fetch fetch)
-        :root_(std::move(root)),trust_(std::move(trust)),fetch_(std::move(fetch)){
+    Manager(std::filesystem::path root,TrustFloor trust,SignedMetadata bootstrap,Fetch fetch)
+        :root_(std::move(root)),trust_(std::move(trust)),bootstrap_(std::move(bootstrap)),fetch_(std::move(fetch)){
         Require(trust_.root.size()==64&&trust_.verify&&fetch_,"trust_unavailable");
         ValidateState(trust_.floor);
+        const auto initial=Live::AcceptPolicy(trust_.floor,bootstrap_.bytes,bootstrap_.signature,trust_.root,trust_.verify);
+        Require(initial.state.revision==trust_.floor.revision&&initial.state.epoch==trust_.floor.epoch&&
+            initial.state.policyDigest==trust_.floor.policyDigest,"bootstrap_policy");
     }
     Manager(const Manager&)=delete;
     Manager& operator=(const Manager&)=delete;
@@ -99,16 +103,17 @@ public:
     void Activate(){
         Require(!activationAttempted_,"activation_already_attempted");activationAttempted_=true;
         WindowsFiles::InstallLock lock(root_);
-        if(lock.CanInitialize()){status_.message="Not installed";return;}
-        StateStore store(lock.StatePath(),trust_);
+        const bool fresh=lock.CanInitialize();
+        StateStore store(lock.StatePath(),trust_,fresh?std::optional<SignedMetadata>(bootstrap_):std::nullopt);
+        Observe(store);processCaptured_=true;
         WindowsFiles::PruneExitedProcesses(store);
-        Observe(store);
         status_.active=module_.Start(lock,store);
-        status_.message=status_.active?"Active":"Not active; restart required if installed";
+        status_.message=status_.active?"Active":status_.installed?"Installed; restart required if pending":"Not installed";
     }
     // Policy acceptance is independent of release discovery: an authentic
     // newer epoch/revocation survives a later manifest/download failure.
     void Check(const Cancel& cancel){
+        Require(processCaptured_,"process_selection_unavailable");
         ClearCandidate();status_.offline=false;
         try{
             RetryShutdown();
@@ -128,6 +133,7 @@ public:
     // Only an explicit action may call this, with the exact candidate
     // observed by the user. Do not silently select a newly published release.
     void Install(const Identity& approved,const Cancel& cancel){
+        Require(processCaptured_,"process_selection_unavailable");
         Require(candidate_&&Identify(candidate_->manifest)==approved,"candidate_changed");
         const auto policy=ApplyPolicy(Pair("security-policy","policy",cancel));
         const auto next=Discover(policy,cancel);
@@ -144,11 +150,13 @@ public:
         status_.message="Installed; restart the game to activate";
     }
     void Remove(){
+        Require(processCaptured_,"process_selection_unavailable");
         WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath(),trust_);
         store.CaptureProcess(WindowsFiles::CurrentProcess());store.Remove();Observe(store);
         ClearCandidate();status_.message="Removal selected; restart the game";
     }
     void Rollback(){
+        Require(processCaptured_,"process_selection_unavailable");
         WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath(),trust_);
         store.CaptureProcess(WindowsFiles::CurrentProcess());
         const auto previous=store.Current().state.previous;

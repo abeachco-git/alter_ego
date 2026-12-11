@@ -25,6 +25,7 @@
 #include "ArenaNetTransport.h"
 #include "HttpClient.h"
 #include "PublicSeedRuntime.h"
+#include "LiveRuntime.h"
 
 namespace AlterEgo::SettingsView {
 // Discover Windows-installed standalone fonts off the render thread.
@@ -292,7 +293,7 @@ bool RenderRosterAppearance(const RosterAppearance& prefs,bool menu){
 }
 void Render(const Context& view) {
     static bool accountsOpen=!NativeAccounts::HasLinkedAccounts(),generalOpen=true,appearanceOpen=true,charactersOpen=true,refreshOpen=true,maintenanceOpen=false;
-    static bool catalogsOpen=false,storageOpen=false,apiOpen=false,buildOpen=false;
+    static bool catalogsOpen=false,storageOpen=false,apiOpen=false,buildOpen=false,liveOpen=false;
     ImGui::TextDisabled("%s | %s",BuildInfo::Channel(),BuildInfo::FileVersion());
     if(const auto* warning=view.storage.activityWarning())ImGui::TextWrapped("%s",warning);
     if(view.storage.pending)ImGui::TextWrapped("Cache maintenance scheduled for restart.");
@@ -348,6 +349,30 @@ void Render(const Context& view) {
     if(ImGui::Checkbox("Event reminder sound",&view.eventReminderSound))view.savePreferences();
     if(ImGui::IsItemHovered())UI::Hint("Play the Windows notification sound when an event reminder is delivered.");
     ImGui::Unindent();}
+    if(Section("GW2 Live",liveOpen)){
+        using namespace AlterEgo::Live::RuntimeHost;
+        const auto live=Status();
+        if(!live.provisioned){
+            ImGui::TextWrapped("%s",live.message.c_str());
+        }else{
+            ImGui::TextUnformatted(live.active?"Active":live.installed?"Installed":"Not installed");
+            if(live.restartRequired)ImGui::TextWrapped("Restart the game to apply the selected change.");
+            if(live.revoked)ImGui::TextWrapped("The active release is no longer authorized.");
+            if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
+            if(!live.message.empty())ImGui::TextWrapped("%s",live.message.c_str());
+            if(live.busy)ImGui::TextDisabled("Companion operation in progress...");
+            else{
+                if(RenderActionButton("Check for updates"))Submit(Action::Check);
+                if(live.updateAvailable&&live.candidate){
+                    ImGui::Text("Available version: %s",live.availableVersion.c_str());
+                    if(RenderActionButton(live.installed?"Update":"Install"))Submit(Action::Install,live.candidate);
+                }
+                if(live.installed&&RenderActionButton("Remove on restart"))Submit(Action::Remove);
+                if(live.rollbackAvailable&&RenderActionButton("Rollback on restart"))Submit(Action::Rollback);
+            }
+        }
+        ImGui::Unindent();
+    }
     if(Section("Appearance",appearanceOpen)){
     if(UI::WindowTransparencyControl())view.savePreferences();
     ImGui::Spacing();

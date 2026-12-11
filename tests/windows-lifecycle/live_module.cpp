@@ -199,7 +199,13 @@ void Parent(const fs::path& source){
         return Skinventory::HttpResponse{200,it->second};
     };
     const Manager::Cancel running=[] {return false;};
-    Manager manager(managerRoot,trust,fetch);manager.Activate();
+    Manager manager(managerRoot,trust,policy,fetch);manager.Activate();
+    // A second installer can select a version before the first network
+    // check. The original process must still reload as absent.
+    {
+        InstallLock lock(managerRoot);StateStore store(lock.StatePath(),trust);
+        assert(!store.CaptureProcess(CurrentProcess()).selected);
+    }
     assert(!manager.Status().installed&&!manager.Status().active);
     manager.Check(running);assert(manager.Status().updateAvailable&&!manager.Status().installed);
     const auto approved=*manager.Status().candidate;

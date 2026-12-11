@@ -1,4 +1,5 @@
 #include "RuntimeFrame.h"
+#include "LiveRuntime.h"
 #include "AddonShared.h"
 #include "AccountScopeCore.h"
 #include "NativeAccounts.h"
@@ -121,6 +122,7 @@ void Maintain(Startup::Coordinator& startup,AccountScope::Normalizer& accountNor
     // Active-character and explicit inbox work has first admission opportunity.
     // Remaining public startup maintenance is paced and keeps its normal consent.
     TickAutomaticPublicCatalogs(startup);
+    AlterEgo::Live::RuntimeHost::Tick();
     if(achievementsAvailable)pollAchievementPersistence(); // load/save progress even while hidden
     SyncCompletionAccountCaches(true); // selected-account Clears/Vault snapshots, even with UI hidden
     Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());
