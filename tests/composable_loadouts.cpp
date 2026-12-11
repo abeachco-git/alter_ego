@@ -159,7 +159,7 @@ void CheckConfiguration(){
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer");
     assert(equipment&&!equipment->equipment.front().stat_id&&!equipment->equipment.front().upgrades_observed&&!equipment->equipment.front().infusions_observed);
     gear.item_id={GWL_VALUE_KNOWN,16};assert(!ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer"));
-    GWL_EquipmentRow ring=back;ring.slot=GWL_EQUIP_RING1;ring.item_id={GWL_VALUE_KNOWN,17};
+    GWL_EquipmentRow ring=back;ring.slot=GWL_EQUIP_RING_1;ring.item_id={GWL_VALUE_KNOWN,17};
     ring.infusions[0]={GWL_VALUE_KNOWN,42};ring.infusions[2]={GWL_VALUE_KNOWN,42};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
     assert(equipment&&equipment->equipment.front().infusions.size()==2&&!equipment->equipment.front().infusions_observed);
