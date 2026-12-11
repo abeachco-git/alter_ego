@@ -4,6 +4,7 @@
 #include "BackgroundWorkers.h"
 #include "LifecycleLog.h"
 #include "RuntimeLifetime.h"
+#include "NativeAccounts.h"
 #include <chrono>
 #include <mutex>
 #include <memory>
@@ -15,6 +16,8 @@ struct Owner {
     std::mutex mutex;
     std::unique_ptr<Manager> manager;
     Snapshot snapshot;
+    GameplayContext gameplay;
+    uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
     bool prepared=false,coreReady=false,initialCheckFinished=false;
     Clock::time_point prepareRetry{};
@@ -73,6 +76,9 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
         if(work==Work::Disable&&!state.snapshot.enabled)return false;
         if(work==Work::Rollback&&(!approved||!state.snapshot.rollbackIdentity||
             !(*approved==*state.snapshot.rollbackIdentity)))return false;
+        if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
+        ++state.managementRevision;
+        state.gameplay.Invalidate();
         state.snapshot.busy=true;
     }
     auto failure=[&state,work]{
@@ -110,10 +116,11 @@ Observation<Row> ReadOnWorker(const CurrentContext& current,Read&& read){
     if(!current||Background::Workers().Stopping())return {};
     auto* state=owner.Peek();if(!state)return {};
     Manager* manager=nullptr;
+    uint64_t managementRevision=0;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
-        manager=state->manager.get();
+        manager=state->manager.get();managementRevision=state->managementRevision;
     }
     if(!manager)return {};
     auto result=read(*manager);
@@ -122,7 +129,8 @@ Observation<Row> ReadOnWorker(const CurrentContext& current,Read&& read){
     // Recheck the host admission snapshot before returning staged observations.
     {
         std::lock_guard<std::mutex> lock(state->mutex);
-        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy||
+           state->managementRevision!=managementRevision)return {};
     }
     return result;
 }
@@ -154,6 +162,61 @@ void Tick() noexcept{
             Schedule(*state,prepared?Work::Check:Work::Prepare,{},true);
         }
     }catch(...){}
+}
+void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
+    uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept{
+    try{
+        if(auto* state=owner.Peek()){
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->gameplay.Observe(address,name,map,profession,race,specialization,Clock::now());
+        }
+    }catch(...){InvalidateGameplay();}
+}
+void InvalidateGameplay() noexcept{
+    try{if(auto* state=owner.Peek()){
+        std::lock_guard<std::mutex> lock(state->mutex);state->gameplay.Invalidate();
+    }}catch(...){}
+}
+void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept{
+    try{if(auto* state=owner.Peek()){
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->gameplay.InvalidateChanged(name,map,profession,race,specialization);
+    }}catch(...){}
+}
+std::optional<GameplayContext::Sample> CurrentGameplay(){
+    if(Background::Workers().Stopping())return {};
+    auto* state=owner.Peek();if(!state)return {};
+    std::optional<GameplayContext::Sample> sample;
+    uint64_t managementRevision=0;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+        sample=state->gameplay.Current(Clock::now());managementRevision=state->managementRevision;
+    }
+    if(!sample)return {};
+    // Reuse the existing unique observed-name mapping and credential
+    // generation check; the final domain owner must additionally use its
+    // durable binding/credential publication gate. No SQL or HTTP here.
+    const auto revision=NativeAccounts::SelectionRevision();
+    if(!revision.ready||revision.credentials!=sample->address.credentialGeneration)return {};
+    const auto current=NativeAccounts::ResolveObservedCharacter(sample->address.name);
+    NativeAccounts::LinkedAccount account;account.id=sample->address.account;account.generation=sample->address.credentialGeneration;
+    if(!current||!CharacterIdentity::SameAddress(*current,sample->address)||!NativeAccounts::Current(account))return {};
+    std::lock_guard<std::mutex> lock(state->mutex);
+    const auto latest=state->gameplay.Current(Clock::now());
+    if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy||
+       state->managementRevision!=managementRevision||!latest||
+       !gwl_contract::same_context(latest->wire,sample->wire))return {};
+    return latest;
+}
+std::optional<GWL_Request> NewGameplayRequest(const GameplayContext::Sample& expected){
+    const auto sample=CurrentGameplay();
+    if(!sample||!gwl_contract::same_context(sample->wire,expected.wire)||
+       !CharacterIdentity::SameAddress(sample->address,expected.address))return {};
+    auto* state=owner.Peek();if(!state)return {};
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+    return state->gameplay.Request(expected,Clock::now());
 }
 Snapshot Status(){
     if(auto* state=owner.Peek()){

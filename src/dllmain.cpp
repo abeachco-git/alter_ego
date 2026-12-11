@@ -1678,7 +1678,7 @@ void AddonUnload() {
 void OnMumbleIdentityUpdated(void* eventArgs) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
     if (!callbackLease||!g_Startup.CoreActive()) return;
-    if (!eventArgs) return;
+    if (!eventArgs){AlterEgo::Live::RuntimeHost::InvalidateGameplay();return;}
     const MumbleIdentity* id = (const MumbleIdentity*)eventArgs;
     char buf[20] = {};
     memcpy(buf, id->Name, 19);
@@ -1686,9 +1686,11 @@ void OnMumbleIdentityUpdated(void* eventArgs) {
     // Validate: GW2 character names contain only letters, spaces, hyphens, accented chars
     for (unsigned char c : newName) {
         if (c == ' ' || c == '-' || isalpha(c) || c >= 0x80) continue;
+        AlterEgo::Live::RuntimeHost::InvalidateGameplay();
         return; // invalid — likely garbage data from uninitialized MumbleLink
     }
-    if(newName.empty())return;
+    if(newName.empty()){AlterEgo::Live::RuntimeHost::InvalidateGameplay();return;}
+    AlterEgo::Live::RuntimeHost::InvalidateChangedGameplay(newName,id->MapID,id->Profession,id->Race,id->Specialization);
     // The event publishes verified account context immediately for alert
     // callbacks. Gameplay sampling is the sole owner of activity and UI state.
     AlterEgo::GW2API::SetCurrentAccountFromCharacter(newName);
@@ -2147,7 +2149,7 @@ static void ObserveCharacterActivity(){
     // Existing one-second owner cadence, independent of window visibility.
     AlterEgo::Background::Workers().ReapCompleted();
     const auto* nexus=APIDefs?static_cast<const NexusLinkData_t*>(APIDefs->DataLink_Get(DL_NEXUS_LINK)):nullptr;
-    if(!nexus){PollActiveLoadoutShortcut(false,std::nullopt);return;} // no reliable gameplay signal
+    if(!nexus){AlterEgo::Live::RuntimeHost::InvalidateGameplay();PollActiveLoadoutShortcut(false,std::nullopt);return;} // no reliable gameplay signal
     const auto* identity=static_cast<const MumbleIdentity*>(APIDefs->DataLink_Get(DL_MUMBLE_LINK_IDENTITY));
     std::string name;uint32_t spec=0;
     if(identity){
@@ -2156,6 +2158,9 @@ static void ObserveCharacterActivity(){
     }
     if(nexus->IsGameplay&&!name.empty())AlterEgo::GW2API::SetCurrentAccountFromCharacter(name);
     const auto address=AlterEgo::NativeAccounts::ResolveObservedCharacter(name);
+    if(nexus->IsGameplay&&identity)
+        AlterEgo::Live::RuntimeHost::ObserveGameplay(address,name,identity->MapID,identity->Profession,identity->Race,spec);
+    else AlterEgo::Live::RuntimeHost::InvalidateGameplay();
     {
         std::lock_guard<std::mutex> lock(A::Mutex());
         A::State().ObserveBound(address,spec,nexus->IsGameplay,A::Now());

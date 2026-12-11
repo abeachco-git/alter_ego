@@ -1,5 +1,6 @@
 #pragma once
 #include "LiveInterface.h"
+#include "LiveGameplayContext.h"
 #include <functional>
 #include <chrono>
 
@@ -20,6 +21,16 @@ void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point 
 void Tick() noexcept;
 Snapshot Status();
 bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
+// The existing render-owned one-second gameplay sampler is the sole
+// publisher; identity events can only invalidate. No new polling is started.
+void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
+    uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
+void InvalidateGameplay() noexcept;
+void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
+// Worker-side owned context and request allocation, requalified against the
+// current registry before use. These do not establish domain freshness.
+std::optional<GameplayContext::Sample> CurrentGameplay();
+std::optional<GWL_Request> NewGameplayRequest(const GameplayContext::Sample& expected);
 // Worker-only bounded read entry points for existing domain brokers.
 // Current is a synchronized gameplay/identity sample, never a render callback.
 // The owner must fence final publication separately. No work is scheduled here.

@@ -4,6 +4,7 @@
 #include "../src/LiveReleaseCng.h"
 #include "../src/LiveStateStore.h"
 #include "../src/LiveInterface.h"
+#include "../src/LiveGameplayContext.h"
 #include "../src/LiveStartupSchedule.h"
 #ifdef _WIN32
 #include "../src/LiveWindowsFiles.h"
@@ -90,6 +91,42 @@ GWL_Status GWL_CALL ObservationWallet(uint32_t token,const GWL_Request* q,GWL_Re
     case 9:return GWL_OK;
     }
     return GWL_PARTIAL;
+}
+void QualifyGameplayContext(){
+    using Clock=GameplayContext::Clock;
+    const auto now=Clock::time_point{}+std::chrono::seconds(10);
+    using namespace AlterEgo::CharacterIdentity;
+    Address a{"account-a","Hero",{3,{"2026-01-01T00:00:00Z","Guardian","Human"},1},7};
+    GameplayContext fence;
+    assert(!fence.Current(now));
+    assert(!fence.Observe({},"Hero",10,1,2,0,now));
+    assert(fence.Observe(a,"Hero",10,1,2,0,now));
+    const auto first=*fence.Current(now);
+    const auto req=fence.Request(first,now);
+    assert(req&&gwl_contract::request(*req)&&req->request_id==1);
+    assert(fence.Observe(a,"Hero",10,1,2,0,now+std::chrono::seconds(1)));
+    assert(gwl_contract::same_context(first.wire,fence.Current(now+std::chrono::seconds(1))->wire));
+    assert(fence.Request(first,now+std::chrono::seconds(1))->request_id==2);
+    fence.InvalidateChanged("Hero",10,1,2,3);
+    assert(!fence.Current(now+std::chrono::seconds(1)));
+    assert(fence.Observe(a,"Hero",10,1,2,3,now+std::chrono::seconds(1)));
+    auto second=*fence.Current(now+std::chrono::seconds(1));
+    assert(!gwl_contract::same_context(first.wire,second.wire)&&!fence.Request(first,now+std::chrono::seconds(1)));
+    assert(!fence.Current(now+std::chrono::seconds(4)));
+    assert(fence.Observe(a,"Hero",10,1,2,3,now+std::chrono::seconds(4)));
+    assert(!fence.Request(second,now+std::chrono::seconds(4)));
+    ++a.credentialGeneration;
+    assert(fence.Observe(a,"Hero",10,1,2,3,now+std::chrono::seconds(5)));
+    assert(fence.Current(now+std::chrono::seconds(5))->wire.credential_generation==8);
+    fence.Invalidate();
+    assert(!fence.Current(now+std::chrono::seconds(5)));
+    assert(!fence.Observe(a,"Other",10,1,2,3,now+std::chrono::seconds(6)));
+    assert(!fence.Observe(a,"Hero",0,1,2,3,now+std::chrono::seconds(6)));
+    assert(fence.Observe(a,"Hero",10,1,2,3,now+std::chrono::seconds(6)));
+    const auto prior=*fence.Current(now+std::chrono::seconds(6));
+    ++a.binding.revision;
+    assert(fence.Observe(a,"Hero",10,1,2,3,now+std::chrono::seconds(7)));
+    assert(!fence.Request(prior,now+std::chrono::seconds(7)));
 }
 void QualifyObservation(GWL_Request q){
     auto current=[&]()->std::optional<GWL_Context>{return q.context;};
@@ -183,6 +220,7 @@ void QualifyInterface(const Manifest& authenticated){
     assert(gwl_contract::row(wallet)&&wallet.balance.state==GWL_VALUE_UNKNOWN);
     wallet.balance={GWL_VALUE_KNOWN,0,0};assert(gwl_contract::row(wallet));
     QualifyObservation(q);
+    QualifyGameplayContext();
 }
 } // namespace
 int case_live_release_policy(int,char**){

@@ -379,3 +379,18 @@ against the shared character transaction bodies, assert the actual injected
 error and verify both direct and reopened snapshots. Add explicit persistent
 trigger rejection coverage; retain strict production layout checks.
 Exact-commit rerun is required.
+
+## Package D — host gameplay context (candidate)
+
+The existing nonvisual one-second gameplay sampler supplies the companion
+runtime with an owned, verified-address context; no new polling or private
+provider pointers are introduced. Identity events invalidate changed context
+but cannot establish it. Missing/expired samples, changed map/profession/race/
+specialization, binding and credential changes, and management transitions
+fence outstanding requests. Request IDs are allocated monotonically within
+the runtime lifetime. Registry checks are read-only; domain publication still
+requires the existing durable credential/binding gate and a final context
+check. Sampling remains dormant when production trust is absent. This is host
+identity infrastructure, not domain acquisition or current freshness. Synthetic
+context lifecycle tests cover invalidation, stale samples, credential changes
+and request generation; exact-commit CI is pending.
