@@ -38,6 +38,7 @@
 #include "../src/CacheMaintenance.h"
 #include "../src/CharacterCache.h"
 #include "../src/PrivateObservations.h"
+#include "../src/LiveConfigurationStore.h"
 #include "../src/PrivateAccountAcquisition.h"
 #include "../src/CharacterToolsCore.h"
 #include "../src/CompletionCache.h"
@@ -1505,7 +1506,7 @@ int case_database_core(int, char**) {
         namespace Storage=AlterEgo::Storage;
         for(const auto& v:std::vector<std::pair<int,int>>{{0x41454348,34},
             {Storage::Rev1::PublicApplicationId,1},{Storage::Rev1::AccountCacheApplicationId,1},
-            {Storage::Rev1::AccountCacheApplicationId,3},{0,0}}){
+            {Storage::Rev1::AccountCacheApplicationId,3},{Storage::Rev1::AccountCacheApplicationId,4},{0,0}}){
             const auto root=(temp.dir/("private-reject-"+std::to_string(v.first)+"-"+std::to_string(v.second))).u8string();
             const auto path=Storage::Paths(root).AccountCache();
             std::filesystem::create_directories(path.parent_path());
@@ -2778,6 +2779,61 @@ int case_database_core(int, char**) {
         db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1)");
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
         I::Address address{"A","Hero",{1,*evidence,1},1};
+        // Retained Live observations use the existing owner, exact binding,
+        // independently timestamped typed fields and no API clock writes.
+        namespace LC=AlterEgo::Cache::LiveConfigurationStore;
+        const LC::Field selection{LC::Kind::BuildSelection,0,0,0,1,{2}},
+            spec{LC::Kind::Specialization,2,0,0,4,{7,11,22,33}},
+            heal{LC::Kind::Heal,2,0,0,1,{42}},
+            item{LC::Kind::Item,1,GWL_EQUIP_HELM,0,1,{51}},
+            stat{LC::Kind::Stat,1,GWL_EQUIP_HELM,51,1,{61}};
+        const auto writeLive=[&](const I::Address& who,int64_t stamp,const std::vector<LC::Field>& fields){
+            DB::Transaction tx(db);const bool ok=LC::Store(db,who,stamp,fields);
+            if(ok)tx.Commit();return ok;
+        };
+        assert(writeLive(address,100,{selection,spec,heal,item,stat}));
+        assert(LC::Read(db,address).size()==5);
+        auto nextHeal=heal;nextHeal.values[0]=43;
+        assert(writeLive(address,110,{nextHeal}));
+        assert(writeLive(address,109,{heal}));
+        assert(writeLive(address,110,{heal}));
+        const auto readLive=LC::Read(db,address);
+        assert(readLive.size()==5&&readLive[2].field.kind==LC::Kind::Heal&&
+               readLive[2].field.values[0]==43&&readLive[2].observedUs==110&&readLive[2].apiUs==0);
+        assert(readLive[4].field.dependency==51&&readLive[4].observedUs==100);
+        assert(readLive[2].Eligible(110)&&!readLive[2].Eligible(0)&&!readLive[2].Eligible(111));
+        assert(readLive[4].Eligible(100,51)&&!readLive[4].Eligible(100,52));
+        auto staleAddress=address;staleAddress.binding.revision=2;
+        assert(!writeLive(staleAddress,120,{heal})&&LC::Read(db,staleAddress).empty());
+        auto malformed=stat;malformed.dependency=0;
+        assert(!writeLive(address,120,{heal,malformed}));
+        assert(!writeLive(address,120,{stat})); // no same-receipt base
+        assert(!writeLive(address,120,{item,LC::Field{LC::Kind::Stat,1,GWL_EQUIP_HELM,52,1,{61}}}));
+        assert(!writeLive(address,120,{heal,heal}));
+        assert(!writeLive(address,0,{heal}));
+        assert(LC::Read(db,address)[2].observedUs==110);
+        assert(db.Scalar("SELECT count(*) FROM character_snapshot")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots")==0);
+        assert(P::CaptureBuildTabs(root,address,J::array(),125));
+        assert(writeLive(address,124,{heal}));
+        assert(LC::Read(db,address)[2].observedUs==110&&LC::Read(db,address)[2].apiUs==125);
+        assert(!LC::Read(db,address)[2].Eligible(110));
+        assert(writeLive(address,126,{heal}));
+        assert(LC::Read(db,address)[2].observedUs==126);
+        // An omitted dependency is historical, not associated with a
+        // replacement item by slot alone. A late prior-item receipt cannot
+        // move the newer base item backwards.
+        auto newItem=item;newItem.values[0]=52;
+        assert(writeLive(address,127,{newItem}));
+        assert(writeLive(address,126,{item}));
+        const auto changed=LC::Read(db,address);
+        assert(changed[3].field.values[0]==52&&changed[4].field.dependency==51);
+        // Exercise maximum admitted template ID and failed transactions.
+        auto last=selection;last.values[0]=GWL_MAX_TEMPLATES;
+        assert(writeLive(address,128,{last}));
+        {DB::Transaction tx(db);assert(LC::Store(db,address,129,{selection}));}
+        assert(LC::Read(db,address).front().field.values[0]==GWL_MAX_TEMPLATES);
+        db.Exec("DELETE FROM private_observation_snapshots WHERE field='build_tabs'");
         J raw={{"name","Hero"},{"created",evidence->created},{"profession","Warrior"},{"race","Human"},
             {"title",0},{"guild",nullptr},{"flags",J::array()},{"recipes",{11,22}},{"backstory",{"2-1"}},
             {"training",J::array({{{"id",2},{"spent",0},{"done",false}}})},{"wvw_abilities",J::array({{{"id",3},{"rank",0}}})},
@@ -3146,6 +3202,7 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='pvp_summary'")==1);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs'")==1);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs'")>0);
+        assert(LC::Read(db,address).size()==5); // inventory maintenance is not a character configuration reset
         assert(P::ReadAccountCollection(db,"A","account_recipes")->observedUs==204);
         assert(readProgress("A","finishers")->observedUs==304);
         assert(P::ReadDailyCrafting(db,"C")->resetEpoch==epoch+A::Day);
@@ -3175,6 +3232,7 @@ int case_database_core(int, char**) {
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::Characters);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character<>''")==0);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values")==0&&LC::Read(db,address).empty());
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character=''")>0);
         assert(P::ReadAccountCollection(db,"A","homestead_glyphs")->members.size()==1);
         assert(P::ReadAccountCollection(db,"B","account_recipes")->members[0].number==44);
