@@ -42,7 +42,11 @@ private:
         Checkpoint(cancel);const auto url=Url(tag,asset);
         auto response=fetch_(url,cancel);Checkpoint(cancel);
         if(response.Neutral())throw std::runtime_error("cancelled");
-        Require(response.status_code==200,"distribution_unavailable");
+        if(response.status_code!=200){
+            const bool unavailable=response.networkUnavailable||response.status_code==404||
+                response.status_code==429||(response.status_code>=500&&response.status_code<=599);
+            throw std::runtime_error(unavailable?"distribution_unavailable":"distribution_rejected");
+        }
         Require(!response.body.empty()&&response.body.size()<=Distribution::Limit(url),"distribution_size");
         return std::move(response.body);
     }

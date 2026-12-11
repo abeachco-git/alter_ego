@@ -77,7 +77,15 @@ namespace Skinventory {
                 PublicDownloadAllowed(url),Clock::now()>=deadline);};
             if(!response.TryTransportEntry(ready,enter))return nullptr;
             AlterEgo::HttpSafety::Handle h(InternetOpenUrlA(session,url.c_str(),headers,headerSize,flags|INTERNET_FLAG_NO_AUTO_REDIRECT,0));
-            if(!h){response.timedOut=GetLastError()==ERROR_INTERNET_TIMEOUT||Clock::now()>=deadline;return nullptr;}
+            if(!h){
+                const auto error=GetLastError();
+                response.timedOut=error==ERROR_INTERNET_TIMEOUT||Clock::now()>=deadline;
+                if(liveAsset)response.networkUnavailable=error==ERROR_INTERNET_TIMEOUT||
+                    error==ERROR_INTERNET_CANNOT_CONNECT||error==ERROR_INTERNET_NAME_NOT_RESOLVED||
+                    error==ERROR_INTERNET_DISCONNECTED||error==ERROR_INTERNET_CONNECTION_ABORTED||
+                    error==ERROR_INTERNET_CONNECTION_RESET;
+                return nullptr;
+            }
             const int status=StatusCode(h);
             // Keep final HTTP status/rate-limit evidence even if cancellation
             // arrived during the synchronous network call.

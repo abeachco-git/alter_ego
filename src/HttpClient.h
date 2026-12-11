@@ -20,6 +20,9 @@ namespace Skinventory {
         bool attempted=false;
         HttpDisposition disposition=HttpDisposition::Unspecified;
         bool timedOut=false;
+        // Positive connectivity evidence only; rejected redirects, TLS or
+        // incomplete/oversized bodies do not qualify for offline Live use.
+        bool networkUnavailable=false;
         bool Neutral() const noexcept {return NeutralHttpDisposition(disposition);}
         // A completed transport attempt excludes neutral admission and
         // cancellation; use HasFailureEvidence for unsuccessful qualification.
@@ -41,7 +44,7 @@ namespace Skinventory {
         // Retrieval cooldown evidence excludes neutral transport cancellation;
         // preserve any earlier completed attempt across subsequent neutral work.
         void AccumulateCompletedAttempt(bool& prior) const noexcept {prior=prior||CompletedTransportAttempt();}
-        HttpResponse Incomplete() const {return {0,{},attempted,disposition,timedOut};}
+        HttpResponse Incomplete() const {return {0,{},attempted,disposition,timedOut,networkUnavailable};}
     };
 
     class HttpClient {
