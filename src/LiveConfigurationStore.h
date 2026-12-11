@@ -6,6 +6,7 @@
 #include <set>
 #include <tuple>
 #include <vector>
+#include <functional>
 
 namespace AlterEgo::Cache::LiveConfigurationStore {
 // Stable typed storage coordinates. These values are cache schema, not an
@@ -72,7 +73,8 @@ inline int64_t ApiWatermark(Database::Connection& db,const CharacterIdentity::Ad
 // Caller owns the existing account cache transaction and current character
 // credential/context gate. No API success clock or CharacterRows write.
 // Per-field updates reject older/equal observations and preserve omissions.
-inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,int64_t stamp,const std::vector<Field>& fields){
+inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,int64_t stamp,const std::vector<Field>& fields,size_t* admitted=nullptr){
+    if(admitted)*admitted=0;
     if(stamp<=0||fields.empty()||fields.size()>128||!Bound(db,a))return false;
     std::set<std::tuple<int,int,int>> keys;
     for(const auto& f:fields)
@@ -105,8 +107,28 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
         put.Bind(8,f.dependency);put.Bind(9,stamp);put.Bind(10,f.count);
         for(int i=0;i<4;++i)put.Bind(11+i,f.values[i]);
         put.Execute();put.Reset();
+        if(admitted)++*admitted;
     }
     return true;
+}
+// Worker-only owner adapter. Commit accepted independent fields even if a
+// newer API watermark supersedes another field. A complete current receipt
+// requires every submitted field to have won; a partial write is historical.
+inline bool Capture(const std::string& root,const CharacterIdentity::Address& a,int64_t stamp,
+    const std::vector<Field>& fields,const std::function<bool()>& stillCurrent){
+    if(root.empty()||fields.empty()||!stillCurrent||!stillCurrent())return false;
+    try{
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
+        std::filesystem::create_directories(path.parent_path());
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+            Database::Transaction tx(db);
+            size_t admitted=0;
+            if(!stillCurrent()||!Store(db,a,stamp,fields,&admitted)||!stillCurrent())return false;
+            tx.Commit();
+            return admitted==fields.size();
+        });
+    }catch(...){return false;}
 }
 inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdentity::Address& a){
     if(!Bound(db,a))return {};

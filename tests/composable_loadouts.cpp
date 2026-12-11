@@ -1,4 +1,4 @@
-#include "../src/LiveConfiguration.h"
+#include "../src/LiveConfigurationPersistence.h"
 #include "../src/PublicReferenceTypes.h"
 #include "../src/CharacterLoadoutExpectation.h"
 #include "../src/ComposableLoadouts.h"
@@ -138,6 +138,13 @@ void CheckConfiguration(){
     assert(projected->terrestrial_skills.heal==12&&!projected->terrestrial_skills.elite);
     assert(!projected->terrestrial_skills.empty_slots&&!projected->aquatic_skills.heal);
     assert(!projected->pets_known&&!projected->legends_known&&!projected->weapons_known);
+    const auto fields=Persistence::BuildFields(1,&*projected);
+    using K=AlterEgo::Cache::LiveConfigurationStore::Kind;
+    assert(fields.size()==3&&fields[0].kind==K::BuildSelection&&fields[1].kind==K::Specialization&&fields[2].kind==K::Heal);
+    assert(fields[1].values[0]==7&&fields[1].values[3]==7&&fields[2].values[0]==12);
+    for(const auto& field:fields)assert(AlterEgo::Cache::LiveConfigurationStore::Valid(field));
+    assert(Persistence::BuildFields(2,&*projected).empty());
+    assert(Persistence::BuildFields(2,nullptr).size()==1);
     row.active={};assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
     row={};row.active={GWL_VALUE_KNOWN,1};
     assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
@@ -155,6 +162,13 @@ void CheckConfiguration(){
     assert(qualified.id==15&&qualified.stat_id==3&&!qualified.skin&&qualified.upgrades_observed&&qualified.infusions_observed);
     assert(equipment->equipment.back().slot=="Backpack"&&!equipment->equipment.back().infusions_observed);
     assert(!equipment->scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]);
+    const auto gearFields=Persistence::EquipmentFields(2,&*equipment);
+    assert(gearFields.size()==7&&gearFields[0].kind==K::EquipmentSelection&&gearFields[1].kind==K::Item);
+    assert(gearFields[2].kind==K::Stat&&gearFields[2].dependency==15);
+    assert(gearFields[3].kind==K::Upgrades&&gearFields[4].kind==K::Infusions);
+    assert(gearFields[5].kind==K::Item&&gearFields[5].position==static_cast<int>(GWL_EQUIP_BACK));
+    assert(gearFields[6].kind==K::Stat&&gearFields[6].dependency==16);
+    for(const auto& field:gearFields)assert(AlterEgo::Cache::LiveConfigurationStore::Valid(field));
     gear.infusions[1]={};gear.upgrades[0]={};gear.stat_id={GWL_VALUE_KNOWN,99};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer");
     assert(equipment&&!equipment->equipment.front().stat_id&&!equipment->equipment.front().upgrades_observed&&!equipment->equipment.front().infusions_observed);
@@ -163,6 +177,8 @@ void CheckConfiguration(){
     ring.infusions[0]={GWL_VALUE_KNOWN,42};ring.infusions[2]={GWL_VALUE_KNOWN,42};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
     assert(equipment&&equipment->equipment.front().infusions.size()==2&&!equipment->equipment.front().infusions_observed);
+    const auto partialFields=Persistence::EquipmentFields(2,&*equipment);
+    assert(partialFields.size()==3&&std::none_of(partialFields.begin(),partialFields.end(),[](const auto& field){return field.kind==K::Infusions;}));
     ring.infusions[1]={GWL_VALUE_KNOWN,42};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
     assert(equipment&&equipment->equipment.front().infusions.size()==3&&equipment->equipment.front().infusions_observed);

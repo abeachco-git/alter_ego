@@ -2834,6 +2834,13 @@ int case_database_core(int, char**) {
         assert(writeLive(address,128,{last}));
         {DB::Transaction tx(db);assert(LC::Store(db,address,129,{selection}));}
         assert(LC::Read(db,address).front().field.values[0]==GWL_MAX_TEMPLATES);
+        // Owner adapter rechecks the context after staging and before commit.
+        int fences=0;
+        assert(!LC::Capture(root,address,130,{selection},[&]{return ++fences<3;}));
+        assert(LC::Read(db,address).front().observedUs==128);
+        assert(LC::Capture(root,address,131,{selection},[]{return true;}));
+        assert(LC::Read(db,address).front().observedUs==131);
+        assert(!LC::Capture(root,address,130,{selection},[]{return true;}));
         db.Exec("DELETE FROM private_observation_snapshots WHERE field='build_tabs'");
         J raw={{"name","Hero"},{"created",evidence->created},{"profession","Warrior"},{"race","Human"},
             {"title",0},{"guild",nullptr},{"flags",J::array()},{"recipes",{11,22}},{"backstory",{"2-1"}},
