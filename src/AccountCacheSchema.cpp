@@ -1,54 +1,8 @@
 #include "RuntimeLifetime.h"
 #include "AccountCacheSchema.h"
-#include "DatabaseLayout.h"
 
 namespace AlterEgo::Cache {
-namespace {
-void WalletSchema(Database::Connection& db){
-    db.Exec(R"SQL(
-CREATE TABLE native_wallet_api_observations(
-    account TEXT PRIMARY KEY,scope TEXT NOT NULL DEFAULT 'Wallet' CHECK(scope='Wallet'),
-    character TEXT NOT NULL DEFAULT '' CHECK(character=''),observed_us INTEGER NOT NULL CHECK(observed_us>0),
-    FOREIGN KEY(account,scope,character) REFERENCES native_inventory_scopes ON DELETE CASCADE
-) STRICT;
-CREATE TABLE native_wallet_provenance(
-    account TEXT NOT NULL,currency_id INTEGER NOT NULL CHECK(currency_id BETWEEN 1 AND 4294967295),
-    source TEXT NOT NULL CHECK(source IN ('api','api-legacy','live')),
-    observed_us INTEGER NOT NULL CHECK(observed_us>0),
-    PRIMARY KEY(account,currency_id),
-    FOREIGN KEY(account,currency_id) REFERENCES native_wallet ON DELETE CASCADE
-) STRICT;
-)SQL");
-}
-void CanonicalAccountV2(Database::Connection& db,int version){
-    CreateAccountCacheSchema(db,version);
-    WalletSchema(db);
-}
-}
-void VerifyAccountCacheLayout(Database::Connection& db){
-    const auto version=db.Scalar("PRAGMA user_version");
-    if(version==1)Database::VerifyLayout<CreateAccountCacheSchema>(db);
-    else if(version==Storage::Rev1::AccountCacheSchemaVersion)Database::VerifyLayout<CanonicalAccountV2>(db);
-    else throw Database::Error(SQLITE_SCHEMA,"Unsupported private cache revision");
-}
 void CreateAccountCacheSchema(Database::Connection& db,int version){
-    if(version==2){
-        // Legacy API completion age is a conservative upper bound, not an
-        // exact request timestamp. Unstamped rows remain provenance-unknown.
-        Database::VerifyLayout<CreateAccountCacheSchema>(db);
-        WalletSchema(db);
-        db.Exec(R"SQL(
-INSERT INTO native_wallet_api_observations(account,observed_us)
-SELECT account,success*1000000+999999 FROM native_inventory_scopes
-WHERE scope='Wallet' AND character='' AND success BETWEEN 1 AND 9223372036853;
-INSERT INTO native_wallet_provenance(account,currency_id,source,observed_us)
-SELECT w.account,w.currency_id,'api-legacy',s.observed_us
-FROM native_wallet w JOIN native_wallet_api_observations s USING(account)
-WHERE w.currency_id BETWEEN 1 AND 4294967295;
-)SQL");
-        Database::VerifyLayout<CanonicalAccountV2>(db);
-        return;
-    }
     if(version!=Storage::Rev1::SchemaVersion)throw Database::Error(SQLITE_ERROR,"Unknown account cache schema");
     db.Exec(R"SQL(
 CREATE TABLE achievement_snapshots(

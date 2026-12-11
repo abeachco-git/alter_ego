@@ -5,6 +5,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/WikiDataCore.cmake")
 add_library(ae_runtime_data_core STATIC
     "${AE_DATA_ROOT}/src/WikiCacheOwner.cpp"
     "${AE_DATA_ROOT}/src/AccountCacheSchema.cpp"
+    "${AE_DATA_ROOT}/src/AccountCacheRevision2.cpp"
     "${AE_DATA_ROOT}/src/NativeLibrarySchema.cpp"
     "${AE_DATA_ROOT}/src/MarketStore.cpp"
     "${AE_DATA_ROOT}/src/SettingsStore.cpp"

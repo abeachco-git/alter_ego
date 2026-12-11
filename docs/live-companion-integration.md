@@ -421,3 +421,12 @@ Qualification follow-up: the GCC 16 Windows fixture reported a
 maybe-uninitialized warning in the optional gameplay sample timestamp after
 invalidation. Store an explicitly initialized sample and validity bit instead;
 retain the same expiry and invalidation semantics and warnings-as-errors.
+
+The subsequent offline runs passed all 52/52 suites, but the independent SQL
+benchmark rejected the mixed Rev 1/Rev 2 source. Preserve the exact Rev 1
+source blob and use a separate explicit private revision implementation.
+The disposable SQL benchmark retains its Rev 1 extractor, migrates a
+populated private fixture using the actual two revision SQL blocks, asserts
+row/provenance preservation, measures migration time, and uses the current
+wallet projection query. Other owner revisions and qualification checks are
+unchanged. No baseline or schema guard is relaxed.

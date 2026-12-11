@@ -63,6 +63,24 @@ def initialize(path, mode, sync, source, application_id):
         db.execute(f"PRAGMA user_version={version}")
 
 
+def migrate_private(db):
+    # Keep the original Rev 1 extraction and validation intact. Apply the
+    # explicit runtime revision to the populated disposable predecessor.
+    version = rev1_constant("AccountCacheSchemaVersion")
+    source = (ROOT / "src/AccountCacheRevision2.cpp").read_text(encoding="utf-8")
+    blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
+    if version != 2 or len(blocks) != 2:
+        raise RuntimeError("Unrecognized private cache migration")
+    assert db.execute("PRAGMA user_version").fetchone() == (1,)
+    assert db.execute("PRAGMA application_id").fetchone() == (rev1_constant("AccountCacheApplicationId"),)
+    prior = db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall()
+    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(blocks) + f"\nPRAGMA user_version={version};\nCOMMIT;")
+    assert db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall() == prior
+    assert db.execute("SELECT count(*) FROM native_wallet_provenance WHERE source='api-legacy'").fetchone() == (len(prior),)
+    assert db.execute("SELECT count(*) FROM native_wallet_api_observations").fetchone() == (2,)
+    assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
 def seed(cache, public, market, library, mode, sync, scale, durable_sync):
     initialize(cache, mode, sync, "src/AccountCacheSchema.cpp", rev1_constant("AccountCacheApplicationId"))
     initialize(public, mode, sync, "src/PublicCacheSchema.cpp", public_database("ArenaNet")[0])
@@ -92,8 +110,10 @@ def seed(cache, public, market, library, mode, sync, scale, durable_sync):
                 db.execute("INSERT INTO native_inventory_scopes VALUES(?,'Bags',?,'Ready',1,1)", (account,hero))
                 db.executemany("INSERT INTO native_character_bags(account,character,position,item_id,capacity) VALUES(?,?,?,?,?)",
                                ((account,hero,j,10000+j if j<5 else None,20 if j<5 else None) for j in range(6)))
+            db.execute("INSERT INTO native_inventory_scopes VALUES(?,'Wallet','','Ready',1,1)", (account,))
             db.executemany("INSERT INTO native_wallet VALUES(?,?,?)", ((account,n,n*100) for n in range(1,51)))
         db.execute("COMMIT")
+        private_migration_ms = elapsed(lambda: migrate_private(db))
     with closing(connect(public, sync)) as db:
         db.execute("BEGIN IMMEDIATE")
         db.executemany("INSERT INTO reference_items(id,name,complete,verified_at) VALUES(?,?,1,1)",
@@ -131,6 +151,7 @@ def seed(cache, public, market, library, mode, sync, scale, durable_sync):
             db.execute("INSERT INTO loadout_components VALUES(?,'skills','skills-0')", (loadout,))
             db.executemany("INSERT INTO loadout_components VALUES(?,?,?)", ((loadout,kind,kind+"-0") for kind in gear_kinds if not linked or kind == "relic"))
         db.execute("COMMIT")
+    return private_migration_ms
 
 
 def elapsed(action):
@@ -157,7 +178,7 @@ def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
     durable_sync = durable_sync or sync
     cache, public, market, library = (directory/name for name in ("private.db",public_database("ArenaNet")[1],"market.db","library.db"))
     directory.mkdir()
-    seed(cache, public, market, library, mode, sync, scale, durable_sync)
+    private_migration_ms = seed(cache, public, market, library, mode, sync, scale, durable_sync)
 
     def startup():
         with closing(connect(cache, sync)) as c, closing(connect(library, durable_sync)) as l:
@@ -179,7 +200,8 @@ def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
         bags = c.execute("SELECT account,item_id,position,capacity FROM native_character_bags").fetchall()
         slots.extend((account,ident,1) for account,ident,position,capacity in bags if ident is not None)
         assert len(bags)==240*scale
-        wallet = c.execute("SELECT account,currency_id,value FROM native_wallet").fetchall()
+        wallet = c.execute("SELECT w.account,w.currency_id,w.value,coalesce(p.source,''),coalesce(p.observed_us,0) FROM native_wallet w LEFT JOIN native_wallet_provenance p USING(account,currency_id) ORDER BY w.currency_id,w.account").fetchall()
+        assert len(wallet) == 100 and all(row[3] == "api-legacy" and row[4] == 1999999 for row in wallet)
         c.execute("COMMIT")
         p.execute("BEGIN")
         items = {ident:p.execute("SELECT name,rarity,type,chat_link,icon,description,details,complete FROM reference_items WHERE id=?", (ident,)).fetchone()
@@ -232,6 +254,7 @@ def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
 
     result = {"journal": mode, "synchronous": sync if sync==durable_sync else "HYBRID",
               "cache_synchronous": sync, "library_synchronous": durable_sync,
+              "private_rev1_to_rev2_migration_ms": round(private_migration_ms, 3),
               "warm_startup": stats([elapsed(startup) for _ in range(repeats)]),
               "short_connection_character_write": stats([elapsed(lambda: reopen_write(n)) for n in range(repeats)])}
     with closing(connect(cache,sync)) as c, closing(connect(library,durable_sync)) as l, closing(connect(public,sync)) as p, closing(connect(market,sync)) as m:
