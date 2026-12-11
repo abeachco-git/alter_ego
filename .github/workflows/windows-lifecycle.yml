@@ -6,6 +6,7 @@ on:
       - 'src/**'
       - 'tests/windows-lifecycle/**'
       - 'tests/live_release_policy.cpp'
+      - 'include/gw2live.h'
       - 'cmake/SQLite.cmake'
       - 'lib/nlohmann/**'
       - '.github/ci/Dockerfile.ucrt'

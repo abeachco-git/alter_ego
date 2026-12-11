@@ -101,6 +101,19 @@ Physical version deletion and actual multi-process crash/liveness evidence
 are not yet qualified. The Windows lifecycle workflow now triggers on
 changes to the companion regression source itself.
 
+## Public C ABI negotiation
+
+The exact reviewed public `include/gw2live.h` from Live commit
+66939e848af4d50dfaa48f062262ab212148478f is synchronized without editing.
+LiveInterface validates the negotiated ABI/info sizes, versions, reserved
+fields, required function pointers, exact benign capability mask, and
+signed product version/commit identity. Layout assertions protect the
+Windows x64 calling contract. Standalone test-only function-table fixtures
+exercise missing/incompatible discovery and malformed interface responses.
+This is not proof of authentic mapping, module lifecycle, or any production
+capability. The eventual loader must authenticate before calling discovery
+and use a host admission lease. No private Live source or symbols copied.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery

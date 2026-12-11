@@ -3,6 +3,7 @@
 // actual Windows suite uses CNG to verify the same independent signatures.
 #include "../src/LiveReleaseCng.h"
 #include "../src/LiveStateStore.h"
+#include "../src/LiveInterface.h"
 #ifdef _WIN32
 #include "../src/LiveWindowsFiles.h"
 #endif
@@ -49,6 +50,50 @@ template<class F>void Reject(const char* expected,F f){
     assert(false&&"unexpected acceptance");
 }
 }
+namespace {
+GWL_Status GWL_CALL FixtureInitialize(std::uint32_t* token){if(!token)return GWL_INVALID_ARGUMENT;*token=1;return GWL_OK;}
+GWL_Status GWL_CALL FixtureEcho(std::uint32_t token,std::uint64_t value,std::uint64_t* out){
+    if(token!=1||!out)return GWL_INVALID_ARGUMENT;
+    *out=value;return GWL_OK;
+}
+GWL_Status GWL_CALL FixtureShutdown(std::uint32_t token){return token==1?GWL_OK:GWL_STALE_SESSION;}
+GWL_Status GWL_CALL FixtureDiscover(std::uint32_t major,std::uint32_t minor,std::uint32_t capacity,GWL_Api* out){
+    if(!out||capacity<sizeof(GWL_Api))return GWL_INVALID_ARGUMENT;
+    if(major!=GWL_ABI_MAJOR||minor!=GWL_ABI_MINOR)return GWL_INCOMPATIBLE_ABI;
+    GWL_Api api{};
+    api.size=sizeof(GWL_Api);api.abi_major=major;api.abi_minor=minor;
+    api.info.size=sizeof(GWL_Info);api.info.product_minor=1;api.info.capabilities=GWL_CAP_BENIGN_ECHO;
+    std::fill_n(api.info.commit,40,'0');
+    api.initialize=FixtureInitialize;api.echo=FixtureEcho;api.shutdown=FixtureShutdown;
+    *out=api;return GWL_OK;
+}
+GWL_Status GWL_CALL IncompatibleDiscover(std::uint32_t,std::uint32_t,std::uint32_t,GWL_Api*){
+    return GWL_INCOMPATIBLE_ABI;
+}
+void QualifyInterface(const Manifest& manifest){
+    auto api=NegotiateInterface(FixtureDiscover,manifest);
+    auto wrong=api;wrong.size-=1;
+    Reject("interface_abi",[&]{ValidateInterface(wrong,manifest);});
+    wrong=api;wrong.abi_minor+=1;
+    Reject("interface_abi",[&]{ValidateInterface(wrong,manifest);});
+    wrong=api;wrong.reserved=1;
+    Reject("interface_abi",[&]{ValidateInterface(wrong,manifest);});
+    wrong=api;wrong.info.capabilities|=UINT64_C(2);
+    Reject("interface_info",[&]{ValidateInterface(wrong,manifest);});
+    wrong=api;wrong.info.reserved[6]=1;
+    Reject("interface_info",[&]{ValidateInterface(wrong,manifest);});
+    wrong=api;wrong.info.product_patch=1;
+    Reject("interface_identity",[&]{ValidateInterface(wrong,manifest);});
+    wrong=api;wrong.info.commit[40]='0';
+    Reject("interface_identity",[&]{ValidateInterface(wrong,manifest);});
+    wrong=api;wrong.info.commit[0]='1';
+    Reject("interface_identity",[&]{ValidateInterface(wrong,manifest);});
+    wrong=api;wrong.echo=nullptr;
+    Reject("interface_functions",[&]{ValidateInterface(wrong,manifest);});
+    Reject("interface_export",[&]{NegotiateInterface(nullptr,manifest);});
+    Reject("interface_discovery",[&]{NegotiateInterface(IncompatibleDiscover,manifest);});
+}
+} // namespace
 int case_live_release_policy(int,char**){
     const auto floor=BootstrapFloor(1,1,"3f75673e5d4fc1c281831ac9133c198fff524d822d959d45d7d9deb88a3059a5");
     auto a=AcceptPolicy(floor,policy,fixtures[0].signature,root,verify);
@@ -58,6 +103,7 @@ int case_live_release_policy(int,char**){
     const std::string binary="synthetic DLL bytes (not executable)\n";
     auto m1=admit(2);VerifyBinary(m1,binary);a.state=SelectInstalled(a.state,m1,Intent::Install);
     auto m2=admit(1);VerifyBinary(m2,binary);a.state=SelectInstalled(a.state,m2,Intent::Install);
+    QualifyInterface(m2);
     assert(a.state.highSequence==2&&a.state.selected==Identify(m2)&&a.state.previous==Identify(m1));
     Reject("downgrade",[&]{admit(2);});
     Reject("selection",[&]{admit(2,Intent::ActivateSelected);});
