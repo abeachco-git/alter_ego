@@ -71,10 +71,13 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     if(!character){RenderUnavailableCompareTarget(matches,view);return;}
     if (view.state.buildTab >= (int)character->build_tabs.size())
         view.state.buildTab = -1;
-    const int activeBuildIndex = view.activeBuildIndex(*character);
-    if (activeBuildIndex < 0) return;
-    const int displayedBuildTab = view.state.buildTab < 0
-        ? activeBuildIndex : view.state.buildTab;
+    const uint64_t characterRevision = AlterEgo::GW2API::GetCharacterDataRevision();
+    const auto evidence=Live::RuntimeHost::CurrentConfiguration(character->account_name,character->name,characterRevision);
+    const int displayedBuildTab=ComparisonSelection::BuildIndex(*character,view.state.buildTab,view.activeBuildIndex(*character),evidence.ObservedBuildTab(*character));
+    if(displayedBuildTab<0){
+        ImGui::TextDisabled("Active build tab is not in retrieved data. Select a retrieved tab or refresh the character.");
+        return;
+    }
     const auto& live = character->build_tabs[displayedBuildTab];
 
     if (character->name == view.currentCharacter &&
@@ -113,12 +116,11 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         std::chrono::steady_clock::time_point updated{};
     };
     static ComparisonCache cache;
-    const int equipmentTab = view.state.equipmentTab == 0
-        ? view.activeEquipmentTab(*character) : view.state.equipmentTab;
-    const uint64_t characterRevision = AlterEgo::GW2API::GetCharacterDataRevision();
+    const int maxTab=view.equipmentTabCount(*character),activeTab=view.activeEquipmentTab(*character);
+    const int equipmentTab=ComparisonSelection::EquipmentTab(view.state.equipmentTab>0&&view.state.equipmentTab<=maxTab?view.state.equipmentTab:0,
+        activeTab>=1&&activeTab<=maxTab?activeTab:1,evidence.ObservedEquipmentTab(*character));
     const uint64_t libraryRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
     const auto now = std::chrono::steady_clock::now();
-    const auto evidence=Live::RuntimeHost::CurrentConfiguration(character->account_name,character->name,characterRevision);
     if (cache.buildSerial!=evidence.buildSerial||cache.equipmentSerial!=evidence.equipmentSerial||cache.visit!=visit || cache.savedBuildId != saved.id ||
         cache.characterName != character->name || cache.characterAccount!=character->account_name ||
         cache.characterRevision != characterRevision ||
@@ -223,12 +225,20 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const size_t unverified = result.UnverifiedCount();
     const ImVec4 warningColor = AlterEgo::UI::WarningText;
     const ImVec4 differenceColor = AlterEgo::UI::DifferenceText;
-    const bool buildIdentity=view.state.buildTab>=0||live.is_active||
-        (character->active_build_tab>0&&live.tab==character->active_build_tab);
-    const bool equipmentIdentity=equipmentTab>0&&equipmentTab<=view.equipmentTabCount(*character)&&
-        (view.state.equipmentTab>0||character->active_equipment_tab==equipmentTab);
-    const bool buildContradiction=evidence.buildConflict&&(view.state.buildTab<0||live.tab==character->active_build_tab)&&!result.PartialLiveBuild();
-    const bool equipmentContradiction=evidence.equipmentConflict&&(view.state.equipmentTab==0||equipmentTab==character->active_equipment_tab)&&!result.PartialLiveEquipment();
+    const int observedBuild=evidence.ObservedBuildTab(*character),observedEquipment=evidence.ObservedEquipmentTab(*character);
+    const bool buildIdentity=view.state.buildTab>=0||(observedBuild>0?live.tab==observedBuild:
+        live.is_active||(character->active_build_tab>0&&live.tab==character->active_build_tab));
+    const bool equipmentIdentity=equipmentTab>0&&
+        (observedEquipment==equipmentTab||equipmentTab<=view.equipmentTabCount(*character))&&
+        (view.state.equipmentTab>0||(observedEquipment>0?observedEquipment==equipmentTab:character->active_equipment_tab==equipmentTab));
+    // The comparison callback can see a newer receipt or expiry than the
+    // selector. Do not report a verified match from a stale API fallback.
+    const bool buildContradiction=!result.PartialLiveBuild()&&
+        ((observedBuild>0&&observedBuild==live.tab)||
+         (evidence.buildConflict&&(view.state.buildTab<0||live.tab==character->active_build_tab)));
+    const bool equipmentContradiction=!result.PartialLiveEquipment()&&
+        ((observedEquipment>0&&observedEquipment==equipmentTab)||
+         (evidence.equipmentConflict&&(view.state.equipmentTab==0||equipmentTab==character->active_equipment_tab)));
     if(result.PartialLiveBuild()||result.PartialLiveEquipment())
         ImGui::TextDisabled("Build: %s / equipment: %s",result.PartialLiveBuild()?"Live (partial)":"retrieved API",result.PartialLiveEquipment()?"Live (partial)":"retrieved API");
     if(buildContradiction||equipmentContradiction)
@@ -269,7 +279,12 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
 
     // Separate exact-ID acquisition aid; never changes semantic comparison.
     // Aggregate deficits across the selected tab before checking stock.
-    if(!saved.gear.empty()&&!character->equipment.empty()){
+    // Partial Live gear is not a complete stock deficit. Retain the API
+    // acquisition feature for retrieved comparisons, but never turn missing
+    // local coverage or a contradicted active tab into purchase advice.
+    if(!saved.gear.empty()&&(result.PartialLiveEquipment()||equipmentContradiction))
+        ImGui::TextDisabled("Equipment acquisition suggestions require reconciled equipment data.");
+    if(!saved.gear.empty()&&!character->equipment.empty()&&!result.PartialLiveEquipment()&&!equipmentContradiction){
         std::map<uint32_t,int> wanted,have;
         std::map<uint32_t,int> upgradesWanted,upgradesHave;
         for(const auto& [slot,gs]:saved.gear){
@@ -565,17 +580,21 @@ void Render(const Context& view,uint64_t visit) {
     static int autoBuildTab=-99,autoEquipTab=-99;
     static std::chrono::steady_clock::time_point autoUpdated{};
     const uint64_t charRev=AlterEgo::GW2API::GetCharacterDataRevision(),libraryRev=AlterEgo::GW2API::GetBuildLibraryRevision();
-    const int activeIndex=view.activeBuildIndex(*target);
-    const int currentBuild=view.state.buildTab>=0&&view.state.buildTab<static_cast<int>(target->build_tabs.size())?view.state.buildTab:activeIndex;
-    const int currentEquip=view.state.equipmentTab>0?view.state.equipmentTab:view.activeEquipmentTab(*target);
     const auto now=std::chrono::steady_clock::now();
     const auto liveEvidence=Live::RuntimeHost::CurrentConfiguration(target->account_name,target->name,charRev);
+    const int observedBuild=liveEvidence.ObservedBuildTab(*target),observedEquipment=liveEvidence.ObservedEquipmentTab(*target);
+    const int maxTab=view.equipmentTabCount(*target);
+    if(view.state.equipmentTab<0||view.state.equipmentTab>maxTab)view.state.equipmentTab=0;
+    const int activeTab=view.activeEquipmentTab(*target);
+    const int currentBuild=ComparisonSelection::BuildIndex(*target,view.state.buildTab,view.activeBuildIndex(*target),observedBuild);
+    const int currentEquip=ComparisonSelection::EquipmentTab(view.state.equipmentTab,
+        activeTab>=1&&activeTab<=maxTab?activeTab:1,observedEquipment);
     if (!view.state.manual &&
         (autoChar!=target->name||autoAccount!=target->account_name||autoRev!=charRev||autoLibraryRev!=libraryRev||autoBuildSerial!=liveEvidence.buildSerial||autoEquipmentSerial!=liveEvidence.equipmentSerial||
          autoBuildTab!=currentBuild||autoEquipTab!=currentEquip||now-autoUpdated>=std::chrono::milliseconds(500))) {
         autoChar=target->name;autoAccount=target->account_name;autoRev=charRev;autoLibraryRev=libraryRev;
         autoBuildTab=currentBuild;autoEquipTab=currentEquip;autoUpdated=now;autoBuildSerial=liveEvidence.buildSerial;autoEquipmentSerial=liveEvidence.equipmentSerial;
-        autoId=view.rankCandidate(*target,currentBuild,currentEquip);
+        autoId=currentBuild>=0?view.rankCandidate(*target,currentBuild,currentEquip):std::string{};
     }
     if (!view.state.manual) view.state.savedId = autoId;
 
@@ -597,10 +616,8 @@ void Render(const Context& view,uint64_t visit) {
     const AlterEgo::Character* character = target;
     if (view.state.buildTab >= (int)character->build_tabs.size())
         view.state.buildTab = -1;
-    const int activeBuild = view.activeBuildIndex(*character);
-    if (activeBuild < 0) return;
-    const auto& live = character->build_tabs[view.state.buildTab < 0
-        ? activeBuild : view.state.buildTab];
+    const int selectedBuild=ComparisonSelection::BuildIndex(*character,view.state.buildTab,view.activeBuildIndex(*character),observedBuild);
+    const auto* live=selectedBuild>=0?&character->build_tabs[selectedBuild]:nullptr;
     const ImVec4 compareLabelColor = ImGui::ColorConvertU32ToFloat4(
         AlterEgo::CompletionTheme::kAvailableText);
     if (ImGui::BeginTable("##compareSelectors", 2,
@@ -687,19 +704,15 @@ void Render(const Context& view,uint64_t visit) {
     auto tabLabel = [](const AlterEgo::BuildTemplate& bt) {
         return bt.name.empty() ? ("Tab " + std::to_string(bt.tab)) : bt.name;
     };
-    const bool activeBuildKnown=live.is_active||(character->active_build_tab>0&&live.tab==character->active_build_tab);
-    std::string currentTabLabel = view.state.buildTab < 0
-        ? (activeBuildKnown?"Active: ":"Active unverified; using ")+tabLabel(live) : tabLabel(live);
+    const bool activeBuildKnown=live&&(observedBuild>0?live->tab==observedBuild:
+        live->is_active||(character->active_build_tab>0&&live->tab==character->active_build_tab));
+    std::string currentTabLabel=live?(view.state.buildTab<0?
+        (activeBuildKnown?"Active: ":"Active unverified; using ")+tabLabel(*live):tabLabel(*live)):
+        observedBuild>0?"Active: Tab "+std::to_string(observedBuild)+" (not retrieved)":"Build unavailable";
     // The equipment selector belongs to retrieved character data, not the
     // saved library. It remains available when the character has no matching
     // saved build or when a saved build contains no equipment snapshot.
-    const int maxTab = view.equipmentTabCount(*character);
-    if (view.state.equipmentTab < 0 || view.state.equipmentTab > maxTab)
-        view.state.equipmentTab = 0;
-    const int activeTab = view.activeEquipmentTab(*character);
-    const int selectedEquipTab = view.state.equipmentTab == 0
-        ? ((activeTab >= 1 && activeTab <= maxTab) ? activeTab : 1)
-        : view.state.equipmentTab;
+    const int selectedEquipTab=currentEquip;
     auto equipmentTabName = [&](int tab) {
         const auto it = character->equipment_tab_names.find(tab);
         if (it != character->equipment_tab_names.end() && !it->second.empty())
@@ -708,7 +721,8 @@ void Render(const Context& view,uint64_t visit) {
     };
     std::string equipmentLabel = equipmentTabName(selectedEquipTab);
     if (view.state.equipmentTab == 0)
-        equipmentLabel = (character->active_equipment_tab>0&&character->active_equipment_tab==selectedEquipTab?
+        equipmentLabel = ((observedEquipment>0?observedEquipment==selectedEquipTab:
+            character->active_equipment_tab>0&&character->active_equipment_tab==selectedEquipTab)?
             "Active: ":"Active unverified; using ")+equipmentLabel;
     namespace UI=AlterEgo::UI;
     // The existing character/Loadout controls remain independently usable.
@@ -746,20 +760,20 @@ void Render(const Context& view,uint64_t visit) {
                 if (ImGui::Selectable("Active (auto)##build", view.state.buildTab < 0)) {view.markNavigation();view.state.buildTab = -1;}
                 for (int i = 0; i < (int)character->build_tabs.size(); ++i) {
                     const auto& bt = character->build_tabs[i];
-                    std::string label = tabLabel(bt) + (bt.is_active ? " (active)" : "");
+                    std::string label = tabLabel(bt) + ((observedBuild>0?bt.tab==observedBuild:bt.is_active) ? " (active)" : "");
                     ImGui::PushID(bt.tab);
                     if (AlterEgo::UI::EntityOption(label.c_str(), i == view.state.buildTab,[&]{CopyNameMenuItem(bt.name,"Copy Name",true);AlterEgo::LibraryView::RenderLiveBuildLinkCopy(*character,bt);})) {view.markNavigation();view.state.buildTab = i;}
                     ImGui::PopID();
                 }
                 ImGui::EndCombo();
-            }else{ImGui::PushID(character->account_name.c_str());ImGui::PushID(character->name.c_str());ImGui::PushID(live.tab);AlterEgo::UI::EntityContext("##compare_build_tab_actions",[&]{CopyNameMenuItem(live.name,"Copy Name",true);AlterEgo::LibraryView::RenderLiveBuildLinkCopy(*character,live);});ImGui::PopID();ImGui::PopID();ImGui::PopID();}
+            }else if(live){ImGui::PushID(character->account_name.c_str());ImGui::PushID(character->name.c_str());ImGui::PushID(live->tab);AlterEgo::UI::EntityContext("##compare_build_tab_actions",[&]{CopyNameMenuItem(live->name,"Copy Name",true);AlterEgo::LibraryView::RenderLiveBuildLinkCopy(*character,*live);});ImGui::PopID();ImGui::PopID();ImGui::PopID();}
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1.0f);
             if (AlterEgo::UI::BeginCombo("##compareEquipTab", equipmentLabel.c_str())) {
                 if (ImGui::Selectable("Active (auto)##equipment", view.state.equipmentTab == 0)) {view.markNavigation();view.state.equipmentTab = 0;}
                 for (int tab = 1; tab <= maxTab; ++tab) {
                     std::string name = equipmentTabName(tab);
-                    if (tab == character->active_equipment_tab) name += " (active)";
+                    if (tab == (observedEquipment>0?observedEquipment:character->active_equipment_tab)) name += " (active)";
                     ImGui::PushID(tab);
                     if (AlterEgo::UI::EntityOption(name.c_str(), tab == view.state.equipmentTab,[&]{CopyNameMenuItem(equipmentTabName(tab),"Copy Name",true);})) {view.markNavigation();view.state.equipmentTab = tab;}
                     ImGui::PopID();

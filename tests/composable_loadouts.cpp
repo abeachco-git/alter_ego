@@ -172,6 +172,17 @@ void CheckConfiguration(){
     assert(!ProjectActiveEquipment<ConfigurationCatalog>({back,back},"Necromancer"));
     gear={};gear.slot=GWL_EQUIP_HELM;gear.active={GWL_VALUE_KNOWN,1};gear.state=GWL_SLOT_EMPTY;
     assert(!ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer"));
+    // Active template selection must follow semantic tab identity, including
+    // sparse/reordered cached tabs, but never redirect explicit selections.
+    using namespace AlterEgo::ComparisonSelection;
+    AlterEgo::Character selected;
+    selected.build_tabs.resize(2);selected.build_tabs[0].tab=4;selected.build_tabs[1].tab=2;
+    assert(BuildIndex(selected,-1,0,2)==1);
+    assert(BuildIndex(selected,0,1,2)==0);
+    assert(BuildIndex(selected,-1,0,3)==-1);
+    assert(BuildIndex(selected,-1,0,0)==0);
+    selected.build_tabs[0].tab=2;assert(BuildIndex(selected,-1,0,2)==-1);
+    assert(EquipmentTab(0,1,4)==4&&EquipmentTab(1,1,4)==1&&EquipmentTab(0,2,0)==2);
 }
 }
 

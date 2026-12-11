@@ -85,6 +85,29 @@ inline bool SameTabs(Requirements required,int buildA,int equipmentA,int buildB,
     return (!required.build||buildA==buildB)&&(!required.equipment||equipmentA==equipmentB);
 }
 }
+// Read-only comparison selection. A fresh observation identifies a semantic
+// tab, not a vector position. Never select a different retrieved tab when
+// the observed active tab has no matching retrieved row. Manual selection
+// remains explicit and is never silently redirected.
+namespace ComparisonSelection {
+template<class Character>
+int BuildIndex(const Character& ch,int manualIndex,int retrievedIndex,int observedTab){
+    const auto valid=[&](int i){return i>=0&&i<static_cast<int>(ch.build_tabs.size());};
+    if(valid(manualIndex))return manualIndex;
+    if(observedTab>0){
+        int found=-1;
+        for(size_t i=0;i<ch.build_tabs.size();++i)if(ch.build_tabs[i].tab==observedTab){
+            if(found>=0)return -1; // ambiguous identity
+            found=static_cast<int>(i);
+        }
+        return found;
+    }
+    return valid(retrievedIndex)?retrievedIndex:-1;
+}
+inline int EquipmentTab(int manualTab,int retrievedTab,int observedTab){
+    return manualTab>0?manualTab:observedTab>0?observedTab:retrievedTab;
+}
+}
 // Distinguish a real equipment mismatch from incomplete or missing API data.
 enum class GearMatchStatus {
     NoSavedGear, NoRetrievedGear, NotVerified, Different, MissingItem, Matches

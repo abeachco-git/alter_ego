@@ -114,12 +114,14 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     const auto currentKey=std::make_pair(ch.account_name,ch.name);
     const auto cr=AlterEgo::GW2API::GetCharacterDataRevision(),lr=AlterEgo::GW2API::GetBuildLibraryRevision();
     const auto ar=AlterEgo::NativeAccounts::LoadoutPreferenceRevision();
-    const int bi=GetActiveBuildIndex(ch),et=GetActiveEquipmentTab(ch);
     const auto now=std::chrono::steady_clock::now();
     const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,cr);
+    const int observedBuild=evidence.ObservedBuildTab(ch),observedEquipment=evidence.ObservedEquipmentTab(ch);
+    const int bi=ComparisonSelection::BuildIndex(ch,-1,GetActiveBuildIndex(ch),observedBuild);
+    const int et=ComparisonSelection::EquipmentTab(0,GetActiveEquipmentTab(ch),observedEquipment);
     const bool currentBuild=bi>=0&&ApplicableBuild(evidence,ch,ch.build_tabs[bi]);
     const bool currentEquipment=ApplicableEquipment(evidence,ch,et);
-    const bool conflict=(evidence.equipmentConflict&&!currentEquipment)||(evidence.buildConflict&&!currentBuild);
+    const bool conflict=(observedBuild>0&&bi<0)||(evidence.equipmentConflict&&!currentEquipment)||(evidence.buildConflict&&!currentBuild);
     if(priorConflict==conflict&&priorBuildSerial==evidence.buildSerial&&priorEquipmentSerial==evidence.equipmentSerial&&key==currentKey&&charRevision==cr&&libraryRevision==lr&&assignmentRevision==ar&&
         buildTab==bi&&equipTab==et&&now-updated<std::chrono::milliseconds(500))return cached;
     priorConflict=conflict;priorBuildSerial=evidence.buildSerial;priorEquipmentSerial=evidence.equipmentSerial;key=currentKey;charRevision=cr;libraryRevision=lr;assignmentRevision=ar;
@@ -131,7 +133,7 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     cached.explicitChoice=choice.mode==Mode::Explicit;
     if(conflict){
         cached.name="Configuration changed";
-        cached.tooltip="Previously observed Live build or equipment contradicted retrieved API data. Loadout match remains unverified until comparable evidence resolves it.";
+        cached.tooltip=observedBuild>0&&bi<0?"Active build tab has no unambiguous retrieved template. Refresh the character to reconcile its selection.":"Previously observed Live build or equipment contradicted retrieved API data. Loadout match remains unverified until comparable evidence resolves it.";
         if(cached.explicitChoice)if(const auto* expected=FindCompatibleLoadout(ch,choice.id)){
             cached.id=expected->id;cached.name=expected->name;
         }

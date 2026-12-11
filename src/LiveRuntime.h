@@ -34,6 +34,12 @@ struct ConfigurationEvidence {
     std::shared_ptr<const BuildTemplate> activeBuild;
     uint64_t equipmentSerial=0;
     std::shared_ptr<const Character> activeEquipment;
+    int ObservedBuildTab(const Character& ch)const{
+        return activeBuild&&activeBuild->profession==ch.profession?activeBuild->tab:0;
+    }
+    int ObservedEquipmentTab(const Character& ch)const{
+        return activeEquipment&&activeEquipment->profession==ch.profession?activeEquipment->active_equipment_tab:0;
+    }
 };
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);
