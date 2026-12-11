@@ -28,6 +28,14 @@ inline std::string VersionDirectory(const Identity& id){
     Require(id.epoch>0&&id.epoch<=MaxNumber&&id.sequence>0&&id.sequence<=MaxNumber&&LowerHex(id.digest,64),"state_identity");
     return "e"+std::to_string(id.epoch)+"-s"+std::to_string(id.sequence)+"-"+id.digest;
 }
+inline Identity ParseVersionDirectory(const std::string& text){
+    Require(text.size()>=70&&text.size()<=106&&text.front()=='e',"state_identity");
+    const auto sep=text.find("-s"),end=text.find('-',sep==std::string::npos?0:sep+2);
+    Require(sep!=std::string::npos&&end!=std::string::npos,"state_identity");
+    Identity id{Number(std::string_view(text).substr(1,sep-1)),
+        Number(std::string_view(text).substr(sep+2,end-sep-2)),text.substr(end+1)};
+    Require(VersionDirectory(id)==text,"state_identity");return id;
+}
 class StateStore {
     static constexpr int ApplicationId=0x41454c31; // AEL1, independent optional trust ledger
     static constexpr int SchemaVersion=1;
@@ -52,20 +60,12 @@ class StateStore {
         return result;
     }
     static std::string EncodeIdentity(const Identity& id){return VersionDirectory(id);}
-    static Identity DecodeIdentity(const std::string& text){
-        Require(text.size()>=70&&text.size()<=106&&text.front()=='e',"state_identity");
-        const auto sep=text.find("-s"),end=text.find('-',sep==std::string::npos?0:sep+2);
-        Require(sep!=std::string::npos&&end!=std::string::npos,"state_identity");
-        Identity id{Number(std::string_view(text).substr(1,sep-1)),
-            Number(std::string_view(text).substr(sep+2,end-sep-2)),text.substr(end+1)};
-        Require(EncodeIdentity(id)==text,"state_identity");return id;
-    }
     static void BindIdentity(Database::Statement& q,int column,const std::optional<Identity>& id){
         if(id)q.Bind(column,EncodeIdentity(*id));else q.BindNull(column);
     }
     static std::optional<Identity> ReadIdentity(Database::Statement& q,int column){
         if(q.IsNull(column))return {};
-        return DecodeIdentity(q.Text(column));
+        return ParseVersionDirectory(q.Text(column));
     }
     static void ValidateLayout(Database::Connection& db){
         auto q=db.Prepare("SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name");

@@ -198,6 +198,25 @@ that the promoted orphan is exact and reusable on retry. Each child records
 elapsed time and handle counts for ten verified map/echo/unmap cycles.
 This is process-loss testing, not physical power-loss qualification.
 
+## Multi-instance retention and bounded cleanup (candidate)
+
+Private interoperability at the preceding public checkpoint passed under
+the production GCC host and exact qualified benign private provider. The
+native synthetic suite also passed interrupted promotion recovery. The
+host fixture now adds overlapping children holding two different process
+selections during update and removal, verifies same-process reload, and
+requires retirement of each version only after confirmed process exit.
+
+Cleanup is best-effort under InstallLock after local preparation or an
+explicit selection/removal. Reuse the ledger's canonical version directory
+decoder, enumerate at most 1024 entries, and exclude all selected, previous
+and live process identities. Require recognized complete matching immutable
+contents, no-reparse directory/file handles, and exclusive delete access
+to each known file before deletion. Unknown names, corrupt or incomplete
+versions, and busy or indeterminate paths are preserved. Never remove the
+trust ledger. No recurring filesystem scan. Actual Windows regression
+qualification of deletion behavior is pending.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery

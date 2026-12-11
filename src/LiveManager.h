@@ -94,6 +94,11 @@ private:
             throw;
         }
     }
+    static void Cleanup(WindowsFiles::InstallLock& lock,StateStore& store)noexcept{
+        // Best-effort only; never turn a successful selection into a
+        // failed install or delete a process-protected version.
+        try{WindowsFiles::PruneExitedProcesses(store);lock.CleanupUnprotected(store);}catch(...){}
+    }
     void ClearCandidate(){
         candidate_.reset();status_.candidate.reset();status_.updateAvailable=false;status_.availableVersion.clear();
     }
@@ -126,7 +131,7 @@ public:
         const bool fresh=lock.CanInitialize();
         StateStore store(lock.StatePath(),trust_,fresh?std::optional<SignedMetadata>(bootstrap_):std::nullopt);
         Observe(store);
-        WindowsFiles::PruneExitedProcesses(store);
+        Cleanup(lock,store);
         processCaptured_=true;
         status_.message="Waiting for startup update check";
     }
@@ -185,13 +190,13 @@ public:
         store.Select(next.pair,binary,Intent::Install,[&](const Manifest& manifest){
             Checkpoint(cancel);lock.Promote(manifest,next.pair,binary);
         });
-        Observe(store);status_.version=VersionText(next.manifest);ClearCandidate();
+        Observe(store);Cleanup(lock,store);status_.version=VersionText(next.manifest);ClearCandidate();
         status_.message="Installed; restart the game to activate";
     }
     void Remove(){
         Require(processCaptured_,"process_selection_unavailable");
         WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath(),trust_);
-        store.CaptureProcess(WindowsFiles::CurrentProcess());store.Remove();Observe(store);
+        store.CaptureProcess(WindowsFiles::CurrentProcess());store.Remove();Observe(store);Cleanup(lock,store);
         ClearCandidate();status_.message="Removal selected; restart the game";
     }
     void Rollback(){
@@ -202,7 +207,7 @@ public:
         Require(bool(previous),"rollback");
         auto version=lock.Open(*previous);const auto pair=version.Metadata();const auto binary=version.Binary();
         store.Select(pair,binary,Intent::ExplicitRollback,[&](const Manifest& manifest){version.Compare(manifest,pair);});
-        Observe(store);ClearCandidate();status_.message="Rollback selected; restart the game";
+        Observe(store);Cleanup(lock,store);ClearCandidate();status_.message="Rollback selected; restart the game";
     }
     void Shutdown(){
         status_.active=false;

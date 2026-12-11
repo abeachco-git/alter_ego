@@ -84,7 +84,7 @@ std::wstring Quote(const std::wstring& value){
     return L"\""+value+L"\"";
 }
 Handle SpawnChild(const fs::path& root,const TrustFloor& trust,std::wstring_view mode,std::uint64_t sequence,bool synthetic){
-    Require(mode==L"--child"||mode==L"--crash","fixture_mode");
+    Require(mode==L"--child"||mode==L"--crash"||mode==L"--overlap","fixture_mode");
     const auto exe=ExecutablePath();
     std::wstring command=Quote(exe)+L" "+std::wstring(mode)+L" "+Quote(root.native())+L" "+
         WideAscii(Hex(trust.root))+L" "+WideAscii(trust.floor.policyDigest)+L" "+std::to_wstring(sequence)+
@@ -133,6 +133,83 @@ void Exercise(ModuleOwner& owner,bool synthetic){
     for(unsigned retry=0;retry<10&&stopped==ModuleOwner::StopResult::Busy;++retry)stopped=owner.Stop();
     assert(stopped==ModuleOwner::StopResult::Stopped);
     assert(!GetModuleHandleW(L"GW2Live.dll"));
+}
+void WaitMarker(const fs::path& path){
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    while(!Exists(path)){
+        Require(std::chrono::steady_clock::now()<deadline,"fixture_marker_timeout");
+        Sleep(10);
+    }
+}
+void Overlap(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,bool synthetic){
+    ModuleOwner owner;
+    {
+        InstallLock lock(root);StateStore store(lock.StatePath(),trust);
+        assert(owner.Start(lock,store)&&owner.SelectedIdentity()->sequence==sequence);
+    }
+    const auto suffix=std::to_string(sequence);
+    WriteNew(root/fs::u8path("ready-"+suffix),"ready",16);
+    WaitMarker(root/fs::u8path("exit-"+suffix));
+    // Removal must not disturb an existing process selection or mapping.
+    std::uint64_t result=0;
+    assert(owner.EchoForQualification(19,result)==GWL_OK&&result==19);
+    Exercise(owner,synthetic);
+    {
+        InstallLock lock(root);StateStore store(lock.StatePath(),trust);
+        assert(!store.Current().state.selected);
+        assert(owner.Start(lock,store)&&owner.SelectedIdentity()->sequence==sequence);
+    }
+    Exercise(owner,synthetic);
+}
+void ConcurrentProcesses(const fs::path& root,const TrustFloor& trust,const SignedMetadata& bootstrap,
+                         const SignedMetadata& first,const SignedMetadata& next,std::string_view binary,bool synthetic){
+    Require(fs::create_directory(root),"fixture_root");
+    const auto id1=Identify(ParseManifest(first.bytes)),id2=Identify(ParseManifest(next.bytes));
+    const auto path1=root/"live"/"versions"/fs::u8path(VersionDirectory(id1));
+    const auto path2=root/"live"/"versions"/fs::u8path(VersionDirectory(id2));
+    {
+        InstallLock lock(root);StateStore store(lock.StatePath(),trust,bootstrap);
+        store.Select(first,binary,Intent::Install,[&](const Manifest& m){lock.Promote(m,first,binary);});
+    }
+    auto old=SpawnChild(root,trust,L"--overlap",1,synthetic);
+    WaitMarker(root/"ready-1");
+    {
+        InstallLock lock(root);StateStore store(lock.StatePath(),trust);
+        // Real independent child is using sequence 1 while this process
+        // commits sequence 2. No replacing a mapped DLL.
+        store.Select(next,binary,Intent::Install,[&](const Manifest& m){lock.Promote(m,next,binary);});
+        assert(PruneExitedProcesses(store)==0);
+        assert(lock.CleanupUnprotected(store)==0);
+    }
+    auto fresh=SpawnChild(root,trust,L"--overlap",2,synthetic);
+    WaitMarker(root/"ready-2");
+    {
+        InstallLock lock(root);StateStore store(lock.StatePath(),trust);
+        store.Remove();
+        assert(PruneExitedProcesses(store)==0);
+        assert(store.ProtectedVersions().size()==2);
+        assert(lock.CleanupUnprotected(store)==0&&Exists(path1)&&Exists(path2));
+        // An unknown directory is not a cleanup target.
+        const auto unknown=root/"live"/"versions"/"unrecognized";
+        Require(fs::create_directory(unknown),"fixture_root");
+        WriteNew(unknown/"keep.txt","preserve",32);
+    }
+    WriteNew(root/"exit-1","exit",16);AwaitChild(old,0);
+    {
+        InstallLock lock(root);StateStore store(lock.StatePath(),trust);
+        assert(PruneExitedProcesses(store)==1);
+        assert(lock.CleanupUnprotected(store)==1&&!Exists(path1)&&Exists(path2));
+    }
+    WriteNew(root/"exit-2","exit",16);AwaitChild(fresh,0);
+    {
+        InstallLock lock(root);StateStore store(lock.StatePath(),trust);
+        assert(PruneExitedProcesses(store)==1);
+        assert(lock.CleanupUnprotected(store)==1&&!Exists(path2));
+        assert(Exists(root/"live"/"versions"/"unrecognized"/"keep.txt"));
+        const auto saved=store.Current().state;
+        assert(!saved.selected&&!saved.previous&&saved.highSequence==2&&saved.highDigest==id2.digest);
+    }
+    std::cout<<"Concurrent mapped versions, pending removal, process restart and protected cleanup passed\n";
 }
 void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,bool synthetic){
     const SignedMetadata bootstrap{ReadFixture(root/L"bootstrap.txt"),ReadFixture(root/L"bootstrap.sig")};
@@ -278,6 +355,7 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
         assert(PruneExitedProcesses(store)==1);
         assert(store.Current().state.highSequence==2);
     }
+    ConcurrentProcesses(root/"overlap",trust,policy,first,next,binary,synthetic);
     // Isolated discovery/installation orchestration with the same exact
     // signed bytes and no production endpoint, network, or persisted key.
     const auto managerRoot=root/"manager";assert(fs::create_directory(managerRoot));
@@ -330,12 +408,13 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
 }
 int wmain(int argc,wchar_t** argv){
     try{
-        if(argc==7&&(std::wstring_view(argv[1])==L"--child"||std::wstring_view(argv[1])==L"--crash")){
+        if(argc==7&&(std::wstring_view(argv[1])==L"--child"||std::wstring_view(argv[1])==L"--crash"||std::wstring_view(argv[1])==L"--overlap")){
             const auto publicRoot=DecodeHex(NarrowAscii(argv[3]),128);
             const TrustFloor trust{BootstrapFloor(1,1,NarrowAscii(argv[4])),publicRoot,VerifyCng};
             const std::wstring_view kind=argv[6];
             Require(kind==L"synthetic"||kind==L"qualified","fixture_arguments");
             if(std::wstring_view(argv[1])==L"--crash")CrashAfterPromotion(fs::path(argv[2]),trust);
+            else if(std::wstring_view(argv[1])==L"--overlap")Overlap(fs::path(argv[2]),trust,Number(NarrowAscii(argv[5])),kind==L"synthetic");
             else Child(fs::path(argv[2]),trust,Number(NarrowAscii(argv[5])),kind==L"synthetic");
         }else if(argc==5&&std::wstring_view(argv[1])==L"--qualified"){
             // Only for a separately authorized private execution using

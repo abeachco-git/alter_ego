@@ -253,6 +253,64 @@ public:
         Storage::CheckMaintenancePath(versions_.Path(),name);
         return VersionLease(versions_.Path()/name);
     }
+    // Caller holds the same installation lock across protection enumeration
+    // and deletion. Only complete recognized immutable directories qualify.
+    // Unknown, corrupt, incomplete, busy or redirected paths are preserved.
+    std::size_t CleanupUnprotected(StateStore& store){
+        const auto protectedIds=store.ProtectedVersions();
+        std::vector<fs::path> candidates;
+        for(const auto& item:fs::directory_iterator(versions_.Path())){
+            // Bound work and preserve everything on excessive enumeration.
+            if(candidates.size()>=1024)return 0;
+            candidates.push_back(item.path().filename());
+        }
+        std::size_t removed=0;
+        for(const auto& name:candidates){
+            try{
+                const auto id=ParseVersionDirectory(name.u8string());
+                if(std::find(protectedIds.begin(),protectedIds.end(),id)!=protectedIds.end())continue;
+                const auto dir=versions_.Path()/name;
+                // Validate complete recognized content under read leases first.
+                {
+                    auto lease=Open(id);
+                    const auto pair=lease.Metadata();
+                    const auto m=ParseManifest(pair.bytes);
+                    Require(Identify(m)==id,"version_metadata");
+                    lease.Compare(m,pair);
+                }
+                // Acquire a no-delete-sharing directory handle with DELETE
+                // access. Existing version leases prevent acquiring it.
+                Handle directory(CreateFileW(dir.c_str(),DELETE|FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+                Require(bool(directory),"cleanup_busy");CheckHandle(directory.Get(),dir,true);
+                // Qualify every file before requesting any deletion.
+                std::vector<Handle> files;
+                std::size_t count=0;
+                for(const auto& item:fs::directory_iterator(dir)){
+                    const auto file=item.path().filename();
+                    Require(file==L"manifest.txt"||file==L"manifest.sig"||file==L"GW2Live.dll","version_contents");
+                    Require(++count<=3,"version_contents");
+                    const auto path=dir/file;
+                    Handle h(CreateFileW(path.c_str(),DELETE|FILE_READ_ATTRIBUTES,0,nullptr,
+                        OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+                    Require(bool(h),"cleanup_busy");CheckHandle(h.Get(),path,false);
+                    files.push_back(std::move(h));
+                }
+                Require(count==3,"version_contents");
+                FILE_DISPOSITION_INFO disposition{TRUE};
+                for(auto& file:files)
+                    Require(SetFileInformationByHandle(file.Get(),FileDispositionInfo,&disposition,sizeof(disposition))!=FALSE,"cleanup_file");
+                files.clear();
+                Require(SetFileInformationByHandle(directory.Get(),FileDispositionInfo,&disposition,sizeof(disposition))!=FALSE,"cleanup_directory");
+                ++removed;
+            }catch(const std::exception&){
+                // Cleanup is best effort and is never an installation gate.
+                // A partial cleanup cannot create a usable version.
+            }
+        }
+        return removed;
+    }
     void Promote(const Manifest& m,const SignedMetadata& pair,std::string_view bytes){
         Require(Digest(pair.bytes)==m.exactDigest&&pair.signature.size()==64,"version_metadata");
         VerifyBinary(m,bytes);
