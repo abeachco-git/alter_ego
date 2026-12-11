@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "CharacterLoadoutRuntime.h"
 #include "GW2API.h"
+#include "LiveRuntime.h"
 #include "NativeAccounts.h"
 #include "LibraryHost.h"
 #include "LibraryView.h"
@@ -82,6 +83,7 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     static ActiveSavedBuildMatch cached;
     static std::pair<std::string,std::string> key;
     static uint64_t charRevision=0,libraryRevision=0,assignmentRevision=0;
+    static bool priorConflict=false;
     static int buildTab=-99,equipTab=-99;
     static std::chrono::steady_clock::time_point updated{};
     const auto currentKey=std::make_pair(ch.account_name,ch.name);
@@ -89,15 +91,24 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     const auto ar=AlterEgo::NativeAccounts::LoadoutPreferenceRevision();
     const int bi=GetActiveBuildIndex(ch),et=GetActiveEquipmentTab(ch);
     const auto now=std::chrono::steady_clock::now();
-    if(key==currentKey&&charRevision==cr&&libraryRevision==lr&&assignmentRevision==ar&&
+    const bool conflict=Live::RuntimeHost::ConfigurationConflict(ch.account_name,ch.name,cr);
+    if(priorConflict==conflict&&key==currentKey&&charRevision==cr&&libraryRevision==lr&&assignmentRevision==ar&&
         buildTab==bi&&equipTab==et&&now-updated<std::chrono::milliseconds(500))return cached;
-    key=currentKey;charRevision=cr;libraryRevision=lr;assignmentRevision=ar;
+    priorConflict=conflict;key=currentKey;charRevision=cr;libraryRevision=lr;assignmentRevision=ar;
     buildTab=bi;equipTab=et;updated=now;cached={};
     using Mode=AlterEgo::CharacterLoadout::Mode;
     const auto choice=ExpectedLoadout(ch);
     if(choice.mode==Mode::None)return cached;
     cached.show=true;
     cached.explicitChoice=choice.mode==Mode::Explicit;
+    if(conflict){
+        cached.name="Configuration changed";
+        cached.tooltip="Live build or equipment differs from retrieved API data. Loadout match is unverified.";
+        if(cached.explicitChoice)if(const auto* expected=FindCompatibleLoadout(ch,choice.id)){
+            cached.id=expected->id;cached.name=expected->name;
+        }
+        return cached;
+    }
     const auto ranked=RankCharacterLoadouts(ch,bi,et,true);
     cached.matchedId=ranked.matchedId;
     const auto* expected=FindCompatibleLoadout(ch,cached.explicitChoice?choice.id:ranked.candidateId);

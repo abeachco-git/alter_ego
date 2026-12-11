@@ -1,3 +1,5 @@
+#include "../src/LiveConfiguration.h"
+#include "../src/PublicReferenceTypes.h"
 #include "../src/CharacterLoadoutExpectation.h"
 #include "../src/ComposableLoadouts.h"
 #include "../src/BuildCompareCore.h"
@@ -44,7 +46,52 @@ static const Json kExample = Json::parse(R"({
   }]
 })");
 
+namespace {
+struct ConfigurationCatalog {
+    static std::vector<uint32_t> GetProfessionSpecIds(const std::string&){return {7,9};}
+    static std::optional<AlterEgo::SpecializationInfo> GetSpecInfo(uint32_t id){
+        AlterEgo::SpecializationInfo spec;
+        spec.profession="Example";spec.id=id;spec.verified_at=1;spec.elite=id==9;
+        spec.major_traits={1,2,3,4,5,6,7,8,9};
+        return spec;
+    }
+    static std::optional<AlterEgo::SkillInfo> GetSkillInfo(uint32_t id){
+        AlterEgo::SkillInfo skill;skill.id=id;skill.type="Heal";skill.verified_at=1;
+        skill.professions={"Example"};return skill;
+    }
+};
+void CheckConfiguration(){
+    using namespace AlterEgo::Live::Configuration;
+    AlterEgo::Character ch;ch.profession="Example";ch.active_build_tab=1;ch.active_equipment_tab=2;
+    auto& build=ch.build_tabs.emplace_back();build.tab=1;
+    build.specializations[0].spec_id=7;build.specializations[0].traits[0]=2;
+    build.terrestrial_skills.heal=11;
+    GWL_BuildRow row{};
+    for(unsigned i=0;i<3;++i)row.traits[0][i]={GWL_VALUE_KNOWN,1u+i*3};
+    assert(ResolveLine<ConfigurationCatalog>(row,0,ch.profession)==7);
+    assert(BuildChanged<ConfigurationCatalog>(ch,row));
+    row.traits[0][2].value=4;
+    assert(!BuildChanged<ConfigurationCatalog>(ch,row));
+    row.skills[0]={GWL_VALUE_KNOWN,12};
+    assert(BuildChanged<ConfigurationCatalog>(ch,row));
+    row.skills[0]={};row.skills[4]={GWL_VALUE_KNOWN,12};
+    assert(!BuildChanged<ConfigurationCatalog>(ch,row));
+    row.index=1;assert(BuildChanged<ConfigurationCatalog>(ch,row));
+    auto& item=ch.equipment.emplace_back();item.tab=2;item.slot="Helm";item.id=15;
+    item.stat_id=3;item.infusions={42};item.infusions_observed=true;
+    GWL_EquipmentRow gear{};gear.template_index=1;gear.slot=GWL_EQUIP_HELM;
+    assert(!EquipmentChanged(ch,gear));
+    gear.state=GWL_SLOT_OCCUPIED;gear.item_id={GWL_VALUE_KNOWN,15};
+    gear.infusions[1]={GWL_VALUE_KNOWN,42};
+    assert(!EquipmentChanged(ch,gear));
+    gear.infusions[2]=gear.infusions[1];assert(EquipmentChanged(ch,gear));
+    item.infusions_observed=false;assert(!EquipmentChanged(ch,gear));
+    gear.stat_id={GWL_VALUE_KNOWN,4};assert(EquipmentChanged(ch,gear));
+}
+}
+
 int case_composable_loadouts(int, char**) {
+    CheckConfiguration();
     std::string error;
     {
         using AlterEgo::InfusionMode;

@@ -493,3 +493,26 @@ same pending state as an acknowledged submission. Neither permits a retry.
 The unprovisioned development host retains its existing execution path until
 the private replacement passes qualification. Map location sampling is shared
 with the roster display and must survive removal of legacy execution.
+
+### Active configuration and loadout recognition
+
+The one-second gameplay owner admits a shared background job on the central
+five-second active schedule, even with the window closed. Only independently
+admitted active build and equipment interfaces participate. The job needs an
+existing linked and verified character with character and build access.
+It does not fetch inactive tabs, inventory or wallet. The existing worker
+group drains before shutdown. Session, management and character revisions
+fence the short-lived conflict signal.
+
+Only a unique profession catalogue match across all three major trait tiers
+can establish a specialization from traits. A verified contradiction in the
+active tab, traits, skills or equipment withholds the Characters and Quick
+Access loadout match. Incomplete slot arrays cannot establish removal.
+No observations replace saved fields, count as API success or suppress API
+reconciliation. Full source-aware persistence and field coverage are open.
+This route remains dormant without admitted gameplay capabilities.
+
+Windows run 48891783200 (46040bcdb2a0b7669ea311e612a0a307890c4ff4) passed
+52/52 tests before this change. Artifact 16578056407 verified as x64 UCRT,
+10,269,184 bytes, DLL SHA-256
+9877317fb8a2bc620b1aa623fedafd2d078989189549cd85c1435a42b6108223.

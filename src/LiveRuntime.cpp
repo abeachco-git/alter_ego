@@ -1,4 +1,6 @@
 #include "LiveRuntime.h"
+#include "GW2API.h"
+#include "LiveConfiguration.h"
 #include "LiveStartupSchedule.h"
 #include "LiveManager.h"
 #include "BackgroundWorkers.h"
@@ -17,6 +19,10 @@ struct Owner {
     std::unique_ptr<Manager> manager;
     Snapshot snapshot;
     GameplayContext gameplay;
+    GWL_Context configurationContext{};
+    Clock::time_point configurationStart{},configurationReceived{};
+    uint64_t configurationRevision=0,configurationVersion=0;
+    bool configurationPending=false,configurationConflict=false;
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
     bool prepared=false,coreReady=false,initialCheckFinished=false,loadingCharacter=false;
@@ -163,12 +169,104 @@ void Tick() noexcept{
         }
     }catch(...){}
 }
+namespace {
+void ScheduleConfiguration(Owner& state){
+    constexpr uint64_t mask=GWL_CAP_BUILD|GWL_CAP_EQUIPMENT;
+    using namespace RefreshEngine;
+    uint64_t bits=0,revision=0;
+    const auto now=Clock::now();
+    GWL_Context expected{};
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        bits=state.snapshot.capabilities&mask;
+        if(!bits||!state.snapshot.enabled||!state.snapshot.active||state.snapshot.busy||
+           state.loadingCharacter||state.configurationPending)return;
+        const auto sample=state.gameplay.Current(now);
+        if(!sample)return;
+        expected=sample->wire;revision=state.managementRevision;
+        const bool same=state.configurationRevision==revision&&
+            gwl_contract::same_context(expected,state.configurationContext);
+        const auto last=same?std::optional<Clock::time_point>(state.configurationStart):std::nullopt;
+        const LiveReadDemand demand{true,false,false,false,false,true};
+        if(!LiveReadDue(LiveReadScope::ActiveBuild,demand,last,now))bits&=~GWL_CAP_BUILD;
+        if(!LiveReadDue(LiveReadScope::ActiveEquipment,demand,last,now))bits&=~GWL_CAP_EQUIPMENT;
+        if(!bits)return;
+        state.configurationPending=true;state.configurationStart=now;
+        state.configurationContext=expected;state.configurationRevision=revision;
+        if(!same)state.configurationConflict=false;
+    }
+    const auto finish=[&state]{
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.configurationPending=false;
+    };
+    Background::Workers().Launch([&state,expected,bits,revision,finish]{
+        const auto run=[&]{
+            const auto sample=CurrentGameplay();
+            if(!sample||!gwl_contract::same_context(expected,sample->wire))return;
+            const auto& address=sample->address;
+            const auto access=NativeAccounts::InspectCharacterAccess(address.account,address.name);
+            if(!access.linked||!access.verified||!access.characters||!access.builds||
+               access.generation!=address.credentialGeneration)return;
+            const auto version=GW2API::GetCharacterDataRevision();
+            const auto characters=GW2API::GetCharacters();
+            const auto ch=std::find_if(characters->begin(),characters->end(),[&](const auto& row){
+                return row.name==address.name&&row.account_name==address.account;
+            });
+            if(ch==characters->end())return;
+            const auto current=[]()->std::optional<GWL_Context>{
+                const auto fresh=CurrentGameplay();
+                return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
+            };
+            bool conflict=false,observed=false;
+            if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
+                const auto build=ReadBuild(*request,GWL_CONFIGURATION_ACTIVE,1,current);
+                if(build.disposition==ReadDisposition::Accepted&&build.rows.size()==1){
+                    observed=true;
+                    conflict=Configuration::BuildChanged<GW2API>(*ch,build.rows.front());
+                }
+            }
+            if(bits&GWL_CAP_EQUIPMENT)if(const auto request=NewGameplayRequest(*sample)){
+                const auto gear=ReadEquipment(*request,GWL_CONFIGURATION_ACTIVE,GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
+                if(gear.disposition==ReadDisposition::Accepted){
+                    observed=true;
+                    for(const auto& row:gear.rows)if(Configuration::EquipmentChanged(*ch,row))conflict=true;
+                }
+            }
+            const auto latest=current();
+            if(!observed||!latest||!gwl_contract::same_context(*latest,expected)||
+               version!=GW2API::GetCharacterDataRevision())return;
+            std::lock_guard<std::mutex> lock(state.mutex);
+            const auto check=state.gameplay.Current(Clock::now());
+            if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
+            state.configurationConflict=conflict;state.configurationVersion=version;
+            state.configurationReceived=state.configurationStart;
+        };
+        run();finish();
+    },finish);
+}
+}
+bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version){
+    auto* state=owner.Peek();if(!state)return false;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if(!state->configurationConflict||state->configurationVersion!=version||
+       state->managementRevision!=state->configurationRevision||state->snapshot.busy||
+       !state->snapshot.active||!state->snapshot.enabled)return false;
+    const auto now=Clock::now();
+    const auto sample=state->gameplay.Current(now);
+    return sample&&sample->address.account==account&&sample->address.name==name&&
+        gwl_contract::same_context(sample->wire,state->configurationContext)&&
+        now>=state->configurationReceived&&now-state->configurationReceived<
+            std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds);
+}
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
     uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept{
     try{
         if(auto* state=owner.Peek()){
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->gameplay.Observe(address,name,map,profession,race,specialization,Clock::now());
+            {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->gameplay.Observe(address,name,map,profession,race,specialization,Clock::now());
+            }
+            ScheduleConfiguration(*state);
         }
     }catch(...){InvalidateGameplay();}
 }

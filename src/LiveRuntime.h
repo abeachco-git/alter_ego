@@ -26,6 +26,7 @@ bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
 // publisher; identity events can only invalidate. No new polling is started.
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
     uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
+bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);
 void InvalidateGameplay() noexcept;
 void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
 // Worker-side owned context and request allocation, requalified against the
