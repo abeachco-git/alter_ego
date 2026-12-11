@@ -40,7 +40,9 @@ static AlterEgo::ObservedInfusion GetObservedInfusion(uint32_t itemId) {
 
 AlterEgo::BuildComparison Calculate(
     const AlterEgo::SavedBuild& saved, const AlterEgo::Character& liveCharacter,
-    const AlterEgo::BuildTemplate& live, int equipmentTab, bool compareExactItems,const Context& context) {
+    const AlterEgo::BuildTemplate& live, int equipmentTab, bool compareExactItems,const Context& context,
+    const Character* partialLiveEquipment) {
+    const auto& gearCharacter=partialLiveEquipment?*partialLiveEquipment:liveCharacter;
     AlterEgo::BuildComparison result;
     auto idKey = [](uint32_t id) { return std::to_string(id); };
     auto numberLabel = [](uint32_t id) { return id ? ("#" + std::to_string(id)) : "(empty)"; };
@@ -176,7 +178,7 @@ AlterEgo::BuildComparison Calculate(
 
     if (!saved.gear.empty() || !saved.infusion_totals.empty() || saved.relic_id || !saved.relic_name.empty()) {
         auto getEquipped = [&](const std::string& slot) -> const AlterEgo::EquipmentItem* {
-            return AlterEgo::FindComparisonEquipment(liveCharacter.equipment,slot,equipmentTab);
+            return AlterEgo::FindComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
         };
         for (const auto& entry : saved.gear) {
             const std::string& slot = entry.first;
@@ -185,8 +187,8 @@ AlterEgo::BuildComparison Calculate(
             const bool aquatic=AlterEgo::IsAquaticComparisonSlot(slot);
             const auto group=[&](const char* land){return aquatic?"Aquatic":land;};
             if (!eq || !eq->id) {
-                const bool tabKnown=liveCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0 &&
-                    (liveCharacter.equipment_tab_names.count(equipmentTab)||std::any_of(liveCharacter.equipment.begin(),liveCharacter.equipment.end(),[&](const auto& item){return item.tab==equipmentTab;}));
+                const bool tabKnown=gearCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0 &&
+                    (gearCharacter.equipment_tab_names.count(equipmentTab)||std::any_of(gearCharacter.equipment.begin(),gearCharacter.equipment.end(),[&](const auto& item){return item.tab==equipmentTab;}));
                 if(tabKnown)result.Add(group("Equipment"),slot,"present","missing","Equipped","Not equipped");
                 else result.AddUnverified(group("Equipment"),slot,"Equipped","Equipment not verified");
                 continue;
@@ -278,7 +280,7 @@ AlterEgo::BuildComparison Calculate(
                 if (runeId || !runeName.empty()) runeRequired = true;
             }
             const auto* liveItem = getEquipped(slot);
-            if (liveItem && !liveItem->upgrades.empty() && liveItem->upgrades[0])
+            if (liveItem && (!partialLiveEquipment||liveItem->upgrades_observed) && !liveItem->upgrades.empty() && liveItem->upgrades[0])
                 liveRunes["gear"][slot]["rune_id"] = liveItem->upgrades[0];
             else if(liveItem&&liveItem->upgrades_observed&&liveItem->upgrades.empty())observedEmptyRunes.insert(slot);
         }
@@ -331,11 +333,11 @@ AlterEgo::BuildComparison Calculate(
             if (!equipped) {
                 // Missing live equipment is not evidence that a saved sigil
                 // requirement was satisfied (or even definitely differs).
-                if (savedSigils["gear"].contains(slot))
+                if (partialLiveEquipment||savedSigils["gear"].contains(slot))
                     missingLiveSigilData = true;
                 continue;
             }
-            if(equipped->upgrades.empty()&&!equipped->upgrades_observed)missingLiveSigilData=true;
+            if(!equipped->upgrades_observed&&(partialLiveEquipment||equipped->upgrades.empty()))missingLiveSigilData=true;
             if (!equipped->upgrades.empty() && equipped->upgrades[0])
                 liveSigils["gear"][slot]["sigil_id"] = equipped->upgrades[0];
             if (equipped->upgrades.size() > 1 && equipped->upgrades[1])
@@ -369,7 +371,7 @@ AlterEgo::BuildComparison Calculate(
                 const auto* observed=getEquipped("HelmAquatic");
                 if(g.rune_id&&observed&&observed->upgrades_observed&&observed->upgrades.empty())
                     addId("Aquatic","Breather rune",g.rune_id,0,itemName);
-                else if(!g.rune_id||!observed||observed->upgrades.empty()||!observed->upgrades[0])
+                else if(!g.rune_id||!observed||(partialLiveEquipment&&!observed->upgrades_observed)||observed->upgrades.empty()||!observed->upgrades[0])
                     result.AddUnverified("Aquatic","Breather rune",g.rune_id?itemName(g.rune_id):g.rune,"Unverified");
                 else {
                     auto expected=savedRunes,actual=liveRunes;
@@ -405,7 +407,7 @@ AlterEgo::BuildComparison Calculate(
             expected=AlterEgo::CanonicalUtilitySequence(std::move(expected));
             observed=AlterEgo::CanonicalUtilitySequence(std::move(observed));
             const auto field=AlterEgo::CanonicalComparisonSlot(slot)+" sigils";
-            if((!g.sigil.empty()&&!g.sigil_id)||(!g.sigil2.empty()&&!g.sigil2_id)||!eq||(observed.empty()&&!eq->upgrades_observed))
+            if((!g.sigil.empty()&&!g.sigil_id)||(!g.sigil2.empty()&&!g.sigil2_id)||!eq||(!eq->upgrades_observed&&(partialLiveEquipment||observed.empty())))
                 result.AddUnverified("Aquatic",field,label(expected),label(observed));
             else result.AddVerdict("Aquatic",field,expected==observed?AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Different,label(expected),observed.empty()?"(empty)":label(observed));
             result.SetLastRowLinks(AlterEgo::LINK_ITEM,expected,observed);
@@ -432,7 +434,7 @@ AlterEgo::BuildComparison Calculate(
                 std::vector<AlterEgo::ObservedInfusion> installed;
                 for(auto id:eq->infusions)if(id)installed.push_back(GetObservedInfusion(id));
                 const auto capacity=context.resolveInfusionCapacity(slot,saved.profession,gear.weapon_type,eq->id,false);
-                const bool observedKnown=eq->infusions_observed||!installed.empty()||(capacity.verified&&capacity.limit==0);
+                const bool observedKnown=eq->infusions_observed||(!partialLiveEquipment&&(!installed.empty()||(capacity.verified&&capacity.limit==0)));
                 const auto verdict=AlterEgo::CompareInfusionRequirements(wanted,installed,observedKnown);
                 std::string expected,actual;
                 for(const auto& item:wanted){
@@ -444,7 +446,7 @@ AlterEgo::BuildComparison Calculate(
                     actual+=itemName(item.itemId);
                 }
                 if(expected.empty())expected="(none)";
-                if(actual.empty())actual="(none)";
+                if(actual.empty())actual=observedKnown?"(none)":"Unknown";
                 if(verdict==AlterEgo::InfusionMatchVerdict::NotVerified)
                     result.AddUnverified(infusionGroup,infusionField,expected,actual+" (metadata pending)");
                 else result.Add(infusionGroup,infusionField,"equivalent",
@@ -479,7 +481,7 @@ AlterEgo::BuildComparison Calculate(
         const auto requiredTotals=GetSavedInfusionSummary(saved);
         // Aggregate guide targets are terrestrial. Compare each configured land
         // weapon set independently; never add the alternate set or aquatic gear.
-        const auto available=LiveInfusionConfigurations(liveCharacter,equipmentTab);
+        const auto available=LiveInfusionConfigurations(gearCharacter,equipmentTab);
         const bool specified=std::any_of(saved.gear.begin(),saved.gear.end(),[](const auto& entry){
             const auto& slot=entry.first;const auto& gear=entry.second;
             return (slot=="WeaponA1"||slot=="WeaponA2"||slot=="WeaponB1"||slot=="WeaponB2")&&
@@ -490,16 +492,16 @@ AlterEgo::BuildComparison Calculate(
             return c==InfusionConfig::WaterA||c==InfusionConfig::WaterB;
         }),configs.end());
         for(auto config:configs){
-        const auto liveTotals=GetLiveInfusionSummary(liveCharacter,equipmentTab,config);
-        bool observedComplete=liveCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0;
-        for(const auto& eq:liveCharacter.equipment){
+        const auto liveTotals=GetLiveInfusionSummary(gearCharacter,equipmentTab,config);
+        bool observedComplete=gearCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0;
+        for(const auto& eq:gearCharacter.equipment){
             if(!eq.id||eq.tab!=equipmentTab||!AlterEgo::InfusionSlotInConfiguration(eq.slot,config)||eq.infusions_observed||!eq.infusions.empty())continue;
             const auto capacity=context.resolveInfusionCapacity(eq.slot,liveCharacter.profession,"",eq.id,false);
             if(!capacity.verified||capacity.limit>0)observedComplete=false;
         }
         const std::string prefix=configs.size()>1?std::string(AlterEgo::InfusionConfigurationLabel(config))+" / ":"";
         if (!requiredTotals.complete || !liveTotals.complete ||
-            liveCharacter.equipment.empty()||std::find(available.begin(),available.end(),config)==available.end()) {
+            gearCharacter.equipment.empty()||std::find(available.begin(),available.end(),config)==available.end()) {
             result.AddUnverified("Infusion totals", prefix+"Totals", "Unknown", "Metadata unavailable");
         } else {
             const int minAR = AlterEgo::AgonyRequirement(requiredTotals.agonyResistance);
@@ -534,9 +536,9 @@ AlterEgo::BuildComparison Calculate(
         if(g.item_id||g.stat_id||!g.stat_name.empty()||!g.weapon_type.empty())
             recorded.insert(AlterEgo::CanonicalComparisonSlot(slot));
     if(saved.relic_id||!saved.relic_name.empty())recorded.insert("Relic");
-    bool completeGear=liveCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0;
+    bool completeGear=gearCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0;
     bool hasLand=false;
-    for(const auto& e:liveCharacter.equipment){
+    for(const auto& e:gearCharacter.equipment){
         const auto slot=AlterEgo::CanonicalComparisonSlot(e.slot);
         if(!e.id||!AlterEgo::IsEquipmentInCapturedBuild(slot,e.tab,equipmentTab)||AlterEgo::IsAquaticComparisonSlot(slot))continue;
         hasLand=true;
@@ -544,12 +546,13 @@ AlterEgo::BuildComparison Calculate(
     }
     bool aquaticPartial=false;
     if(std::any_of(saved.gear.begin(),saved.gear.end(),[](const auto& entry){return AlterEgo::IsAquaticComparisonSlot(entry.first);})){
-        for(const auto& e:liveCharacter.equipment){
+        for(const auto& e:gearCharacter.equipment){
             const auto slot=AlterEgo::CanonicalComparisonSlot(e.slot);
             if(e.id&&e.tab==equipmentTab&&AlterEgo::IsAquaticComparisonSlot(slot)&&!recorded.count(slot))aquaticPartial=true;
         }
     }
     result.SetCoverage(completeBuild,completeGear&&hasLand&&!recorded.empty(),aquaticPartial);
+    if(partialLiveEquipment)result.MarkPartialLiveEquipment();
     return result;
 }
 

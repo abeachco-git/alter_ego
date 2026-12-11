@@ -55,6 +55,21 @@ struct ConfigurationCatalog {
         spec.major_traits={1,2,3,4,5,6,7,8,9};
         return spec;
     }
+    static std::optional<AlterEgo::ItemInfo> GetItemInfo(uint32_t id){
+        AlterEgo::ItemInfo item;item.id=id;item.verified_at=1;
+        if(id==15){item.type="Armor";item.details={{"type","Helm"},{"weight_class","Light"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object()})}};}
+        else if(id==16){item.type="Back";item.details=nlohmann::json::object();}
+        else if(id==17){item.type="Trinket";item.details={{"type","Ring"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object(),nlohmann::json::object(),nlohmann::json::object()})}};}
+        else if(id==42){item.type="UpgradeComponent";item.details={{"kind","Infusion"}};}
+        else if(id==43){item.type="UpgradeComponent";item.details={{"kind","Rune"}};}
+        else return {};
+        return item;
+    }
+    static std::string UpgradeKind(const AlterEgo::ItemInfo& item){return item.details.value("kind",std::string{});}
+    static std::optional<AlterEgo::ItemStatInfo> GetItemStatInfo(uint32_t id){
+        if(id!=3)return {};
+        AlterEgo::ItemStatInfo info;info.id=id;return info;
+    }
     static std::optional<AlterEgo::SkillInfo> GetSkillInfo(uint32_t id){
         AlterEgo::SkillInfo skill;skill.id=id;skill.type="Heal";skill.verified_at=1;
         skill.professions={"Example"};return skill;
@@ -129,6 +144,34 @@ void CheckConfiguration(){
     AlterEgo::BuildComparison comparison;comparison.SetCoverage(true,true);
     comparison.MarkPartialLiveBuild();assert(comparison.PartialLiveBuild()&&!comparison.BuildCovered()&&comparison.EquipmentCovered());
     assert(AlterEgo::Recognize(comparison).partialLiveBuild&&!AlterEgo::Recognize(comparison).Full());
+    comparison.MarkPartialLiveEquipment();assert(!comparison.EquipmentCovered()&&AlterEgo::Recognize(comparison).partialLiveEquipment);
+    gear={};gear.template_index=1;gear.slot=GWL_EQUIP_HELM;gear.active={GWL_VALUE_KNOWN,1};
+    gear.state=GWL_SLOT_OCCUPIED;gear.item_id={GWL_VALUE_KNOWN,15};gear.stat_id={GWL_VALUE_KNOWN,3};
+    gear.infusions[1]={GWL_VALUE_KNOWN,42};gear.upgrades[0]={GWL_VALUE_KNOWN,43};gear.skin_id={GWL_VALUE_KNOWN,15};
+    GWL_EquipmentRow back=gear;back.slot=GWL_EQUIP_BACK;back.item_id={GWL_VALUE_KNOWN,16};back.infusions[1]={};back.upgrades[0]={};
+    auto equipment=ProjectActiveEquipment<ConfigurationCatalog>({gear,back},"Necromancer");
+    assert(equipment&&equipment->active_equipment_tab==2&&equipment->equipment.size()==2);
+    const auto& qualified=equipment->equipment.front();
+    assert(qualified.id==15&&qualified.stat_id==3&&!qualified.skin&&qualified.upgrades_observed&&qualified.infusions_observed);
+    assert(equipment->equipment.back().slot=="Backpack"&&!equipment->equipment.back().infusions_observed);
+    assert(!equipment->scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]);
+    gear.infusions[1]={};gear.upgrades[0]={};gear.stat_id={GWL_VALUE_KNOWN,99};
+    equipment=ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer");
+    assert(equipment&&!equipment->equipment.front().stat_id&&!equipment->equipment.front().upgrades_observed&&!equipment->equipment.front().infusions_observed);
+    gear.item_id={GWL_VALUE_KNOWN,16};assert(!ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer"));
+    GWL_EquipmentRow ring=back;ring.slot=GWL_EQUIP_RING1;ring.item_id={GWL_VALUE_KNOWN,17};
+    ring.infusions[0]={GWL_VALUE_KNOWN,42};ring.infusions[2]={GWL_VALUE_KNOWN,42};
+    equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
+    assert(equipment&&equipment->equipment.front().infusions.size()==2&&!equipment->equipment.front().infusions_observed);
+    ring.infusions[1]={GWL_VALUE_KNOWN,42};
+    equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
+    assert(equipment&&equipment->equipment.front().infusions.size()==3&&equipment->equipment.front().infusions_observed);
+    ring.infusions[1]={GWL_VALUE_KNOWN,43}; // a Rune is not an infusion
+    equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
+    assert(equipment&&equipment->equipment.front().infusions.empty()&&!equipment->equipment.front().infusions_observed);
+    assert(!ProjectActiveEquipment<ConfigurationCatalog>({back,back},"Necromancer"));
+    gear={};gear.slot=GWL_EQUIP_HELM;gear.active={GWL_VALUE_KNOWN,1};gear.state=GWL_SLOT_EMPTY;
+    assert(!ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer"));
 }
 }
 

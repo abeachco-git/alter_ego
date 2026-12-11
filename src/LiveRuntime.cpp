@@ -7,6 +7,7 @@
 #include "LifecycleLog.h"
 #include "RuntimeLifetime.h"
 #include "NativeAccounts.h"
+#include "PublicCatalogCache.h"
 #include <chrono>
 #include <mutex>
 #include <memory>
@@ -20,12 +21,13 @@ struct Owner {
     Snapshot snapshot;
     GameplayContext gameplay;
     GWL_Context configurationContext{};
-    Clock::time_point configurationStart{},buildReceived{};
+    Clock::time_point configurationStart{},buildReceived{},equipmentReceived{};
     uint64_t configurationRevision=0,configurationVersion=0;
     bool configurationPending=false;
     Configuration::Conflicts configurationConflicts;
     std::shared_ptr<const BuildTemplate> activeBuild;
-    uint64_t buildSerial=0;
+    uint64_t buildSerial=0,equipmentSerial=0;
+    std::shared_ptr<const Character> activeEquipment;
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
     bool prepared=false,coreReady=false,initialCheckFinished=false,loadingCharacter=false;
@@ -173,6 +175,14 @@ void Tick() noexcept{
     }catch(...){}
 }
 namespace {
+struct EquipmentCatalog {
+    static auto GetItemInfo(uint32_t id){return GW2API::GetItemInfo(id);}
+    static auto GetItemStatInfo(uint32_t id){return GW2API::GetItemStatInfo(id);}
+    static std::string UpgradeKind(const ItemInfo& info){
+        try{return PublicCatalog::Kind(nlohmann::json{{"type",info.type},{"details",info.details}});}
+        catch(const std::exception&){return {};}
+    }
+};
 void ScheduleConfiguration(Owner& state){
     constexpr uint64_t mask=GWL_CAP_BUILD|GWL_CAP_EQUIPMENT;
     using namespace RefreshEngine;
@@ -196,7 +206,7 @@ void ScheduleConfiguration(Owner& state){
         if(!bits)return;
         state.configurationPending=true;state.configurationStart=now;
         state.configurationContext=expected;state.configurationRevision=revision;
-        if(!same){state.configurationConflicts={};state.activeBuild.reset();}
+        if(!same){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();}
     }
     const auto finish=[&state]{
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -222,7 +232,8 @@ void ScheduleConfiguration(Owner& state){
             };
             Configuration::Conflicts differences;
             std::shared_ptr<const BuildTemplate> projected;
-            bool observed=false,buildAttempted=false;
+            std::shared_ptr<const Character> projectedEquipment;
+            bool observed=false,buildAttempted=false,equipmentAttempted=false;
             if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
                 buildAttempted=true;
                 const auto build=ReadBuild(*request,GWL_CONFIGURATION_ACTIVE,1,current);
@@ -234,21 +245,25 @@ void ScheduleConfiguration(Owner& state){
                 }
             }
             if(bits&GWL_CAP_EQUIPMENT)if(const auto request=NewGameplayRequest(*sample)){
+                equipmentAttempted=true;
                 const auto gear=ReadEquipment(*request,GWL_CONFIGURATION_ACTIVE,GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
                 if(gear.disposition==ReadDisposition::Accepted){
                     observed=true;
                     for(const auto& row:gear.rows)Configuration::EquipmentDifferences(*ch,row,differences);
+                    if(auto qualified=Configuration::ProjectActiveEquipment<EquipmentCatalog>(gear.rows,ch->profession))
+                        projectedEquipment=std::make_shared<const Character>(std::move(*qualified));
                 }
             }
             const auto latest=current();
-            if((!observed&&!buildAttempted)||!latest||!gwl_contract::same_context(*latest,expected)||
+            if((!observed&&!buildAttempted&&!equipmentAttempted)||!latest||!gwl_contract::same_context(*latest,expected)||
                version!=GW2API::GetCharacterDataRevision())return;
             std::lock_guard<std::mutex> lock(state.mutex);
             const auto check=state.gameplay.Current(Clock::now());
             if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
-            if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();}
+            if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();}
             state.configurationConflicts.Reconcile(differences);state.configurationVersion=version;
             if(buildAttempted){state.activeBuild=std::move(projected);state.buildReceived=state.configurationStart;++state.buildSerial;}
+            if(equipmentAttempted){state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=state.configurationStart;++state.equipmentSerial;}
         };
         run();finish();
     },finish);
@@ -272,6 +287,10 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     if(state->activeBuild&&now>=state->buildReceived&&
        now-state->buildReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds)){
         result.activeBuild=state->activeBuild;result.buildSerial=state->buildSerial;
+    }
+    if(state->activeEquipment&&now>=state->equipmentReceived&&
+       now-state->equipmentReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds)){
+        result.activeEquipment=state->activeEquipment;result.equipmentSerial=state->equipmentSerial;
     }
     return result;
 }

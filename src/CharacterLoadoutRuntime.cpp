@@ -27,6 +27,11 @@ static bool ApplicableBuild(const Live::RuntimeHost::ConfigurationEvidence& evid
     return evidence.activeBuild&&evidence.activeBuild->tab==tab.tab&&
         evidence.activeBuild->profession==ch.profession;
 }
+static bool ApplicableEquipment(const Live::RuntimeHost::ConfigurationEvidence& evidence,
+        const Character& ch,int tab){
+    return evidence.activeEquipment&&evidence.activeEquipment->active_equipment_tab==tab&&
+        evidence.activeEquipment->profession==ch.profession;
+}
 static AlterEgo::BuildComparison CalculateWithEvidence(
     const AlterEgo::SavedBuild& saved, const AlterEgo::Character& liveCharacter,
     const AlterEgo::BuildTemplate& live, int equipmentTab, bool compareExactItems,
@@ -35,7 +40,8 @@ static AlterEgo::BuildComparison CalculateWithEvidence(
     auto result=AlterEgo::ComparisonRuntime::Calculate(saved,liveCharacter,useLive?*evidence.activeBuild:live,equipmentTab,compareExactItems,{
         LiveCompanionSlots,RevenantTypedContext,CanonicalCompanionIdentity,
         [](bool legend,uint32_t id){return ResolveProfessionChoice(legend,id).name;},
-        GearSlotDisplayName,ResolveGearInfusionCapacity});
+        GearSlotDisplayName,ResolveGearInfusionCapacity},
+        ApplicableEquipment(evidence,liveCharacter,equipmentTab)?evidence.activeEquipment.get():nullptr);
     if(useLive)result.MarkPartialLiveBuild();
     return result;
 }
@@ -102,7 +108,7 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     static std::pair<std::string,std::string> key;
     static uint64_t charRevision=0,libraryRevision=0,assignmentRevision=0;
     static bool priorConflict=false;
-    static uint64_t priorBuildSerial=0;
+    static uint64_t priorBuildSerial=0,priorEquipmentSerial=0;
     static int buildTab=-99,equipTab=-99;
     static std::chrono::steady_clock::time_point updated{};
     const auto currentKey=std::make_pair(ch.account_name,ch.name);
@@ -112,10 +118,11 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     const auto now=std::chrono::steady_clock::now();
     const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,cr);
     const bool currentBuild=bi>=0&&ApplicableBuild(evidence,ch,ch.build_tabs[bi]);
-    const bool conflict=evidence.equipmentConflict||(evidence.buildConflict&&!currentBuild);
-    if(priorConflict==conflict&&priorBuildSerial==evidence.buildSerial&&key==currentKey&&charRevision==cr&&libraryRevision==lr&&assignmentRevision==ar&&
+    const bool currentEquipment=ApplicableEquipment(evidence,ch,et);
+    const bool conflict=(evidence.equipmentConflict&&!currentEquipment)||(evidence.buildConflict&&!currentBuild);
+    if(priorConflict==conflict&&priorBuildSerial==evidence.buildSerial&&priorEquipmentSerial==evidence.equipmentSerial&&key==currentKey&&charRevision==cr&&libraryRevision==lr&&assignmentRevision==ar&&
         buildTab==bi&&equipTab==et&&now-updated<std::chrono::milliseconds(500))return cached;
-    priorConflict=conflict;priorBuildSerial=evidence.buildSerial;key=currentKey;charRevision=cr;libraryRevision=lr;assignmentRevision=ar;
+    priorConflict=conflict;priorBuildSerial=evidence.buildSerial;priorEquipmentSerial=evidence.equipmentSerial;key=currentKey;charRevision=cr;libraryRevision=lr;assignmentRevision=ar;
     buildTab=bi;equipTab=et;updated=now;cached={};
     using Mode=AlterEgo::CharacterLoadout::Mode;
     const auto choice=ExpectedLoadout(ch);
@@ -133,7 +140,7 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     const auto ranked=RankCharacterLoadouts(ch,bi,et,true,evidence);
     cached.matchedId=ranked.matchedId;
     const auto* expected=FindCompatibleLoadout(ch,cached.explicitChoice?choice.id:ranked.candidateId);
-    if(!expected){cached.name="No matching Loadout";cached.tooltip=currentBuild?"Automatic recognition found no credible candidate in the partial Live build and retrieved equipment.":"Automatic recognition found no credible candidate in retrieved data.";return cached;}
+    if(!expected){cached.name="No matching Loadout";cached.tooltip=(currentBuild||currentEquipment)?"Automatic recognition found no credible candidate in the available partial Live and retrieved API evidence.":"Automatic recognition found no credible candidate in retrieved data.";return cached;}
     cached.id=expected->id;cached.name=expected->name;
     AlterEgo::ConfigurationHealth health;
     if(cached.explicitChoice){
@@ -149,7 +156,8 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     else for(const auto& detail:health.details)cached.tooltip+="\n"+detail;
     if(!cached.matchedId.empty()&&cached.matchedId!=cached.id)
         if(const auto* match=FindCompatibleLoadout(ch,cached.matchedId))cached.tooltip+="\nMatched: "+match->name;
-    cached.tooltip+=health.evidence.partialLiveBuild?"\nPartial Live build; equipment based on retrieved API data.":"\nBased on retrieved API data.";
+    cached.tooltip+=health.evidence.partialLiveBuild?"\nBuild: partial Live":"\nBuild: retrieved API";
+    cached.tooltip+=health.evidence.partialLiveEquipment?"\nEquipment: partial Live":"\nEquipment: retrieved API";
     return cached;
 }
 } // namespace AlterEgo::CharacterLoadoutRuntime

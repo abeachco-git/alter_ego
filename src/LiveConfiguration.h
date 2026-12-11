@@ -3,6 +3,9 @@
 #include "BuildCompareCore.h"
 #include "CharacterBuildTypes.h"
 #include "RefreshPolicy.h"
+#include "EquipmentChoiceCore.h"
+#include "GearEditCore.h"
+#include "TooltipCore.h"
 #include <limits>
 
 namespace AlterEgo::Live::Configuration {
@@ -123,17 +126,85 @@ template<class Catalog>
 bool BuildChanged(const Character& ch,const GWL_BuildRow& row){
     return BuildDifferences<Catalog>(ch,row).Conflict();
 }
-inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row,Conflicts& result){
-    constexpr const char* slots[]={"","HelmAquatic","Back","Coat","Boots","Gloves","Helm","Leggings","Shoulders",
+inline const char* EquipmentSlot(uint32_t slot){
+    constexpr const char* slots[]={"","HelmAquatic","Backpack","Coat","Boots","Gloves","Helm","Leggings","Shoulders",
         "Accessory1","Accessory2","Ring1","Ring2","Amulet","WeaponA1","WeaponA2","WeaponB1","WeaponB2",
         "WeaponAquaticA","WeaponAquaticB","Relic"};
-    if(!row.slot||row.slot>=std::size(slots))return;
+    return slot&&slot<std::size(slots)?slots[slot]:nullptr;
+}
+// A transient gear-only Character projection uses the existing value model,
+// never copies API freshness or unknown instance attributes. It is not
+// admitted to the account cache or used as a complete equipment snapshot.
+template<class Catalog>
+std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentRow>& rows,const std::string& profession){
+    if(rows.size()>GWL_MAX_EQUIPMENT_ROWS||!gwl_contract::scoped_equipment(GWL_CONFIGURATION_ACTIVE,rows.data(),static_cast<uint32_t>(rows.size()))||
+        profession.empty())return {};
+    Character out;out.profession=profession;out.active_equipment_tab=static_cast<int>(rows.front().template_index)+1;
+    for(const auto& row:rows){
+        // Current qualification is positive-only. An unavailable item
+        // identity or zero reference does not establish a missing item.
+        if(row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id))continue;
+        const auto slot=EquipmentSlot(row.slot);if(!slot)continue;
+        const auto definition=Catalog::GetItemInfo(row.item_id.value);
+        if(!definition||definition->id!=row.item_id.value||definition->verified_at<=0)continue;
+        const auto weapon=definition->type=="Weapon"&&definition->details.is_object()&&
+            definition->details.contains("type")&&definition->details["type"].is_string()
+            ?definition->details["type"].template get<std::string>():std::string{};
+        if(std::string(slot)=="Relic"?definition->type!="Relic":
+            !EquipmentChoice::ExactItemDefinitionMatchesSlot(slot,weapon,profession,*definition))continue;
+        bool twoHanded=false;
+        if(!weapon.empty()){
+            const auto physical=std::find_if(std::begin(EquipmentChoice::PhysicalWeaponTypes),std::end(EquipmentChoice::PhysicalWeaponTypes),
+                [&](const auto& t){return t.name==EquipmentChoice::CanonicalWeaponType(weapon);});
+            if(physical==std::end(EquipmentChoice::PhysicalWeaponTypes)||
+               !EquipmentChoice::WeaponTypeEligible(slot,weapon,physical->mainhand,physical->offhand,physical->twoHanded))continue;
+            twoHanded=physical->twoHanded;
+        }
+        EquipmentItem item;item.tab=out.active_equipment_tab;item.slot=slot;item.id=row.item_id.value;
+        if(Positive(row.stat_id)){
+            const auto stat=Catalog::GetItemStatInfo(row.stat_id.value);
+            if(stat&&stat->id==row.stat_id.value)item.stat_id=row.stat_id.value;
+        }
+        // A full positive socket set can establish coverage. Do not infer
+        // removal or emptiness from an omitted/unknown position.
+        const auto collect=[&](const auto& positions,const char* kind,auto& dest){
+            bool valid=true;
+            for(const auto id:positions)if(Positive(id)){
+                const auto component=Catalog::GetItemInfo(id.value);
+                if(!component||component->id!=id.value||component->verified_at<=0||Catalog::UpgradeKind(*component)!=kind){
+                    valid=false;continue;
+                }
+                dest.push_back(id.value);
+            }
+            if(!valid)dest.clear();
+            return valid;
+        };
+        const auto upgradeCapacity=definition->type=="Armor"?1:GearEdit::SigilCapacity(slot,twoHanded);
+        if(upgradeCapacity>0&&collect(row.upgrades,definition->type=="Armor"?"Rune":"Sigil",item.upgrades)){
+            if(item.upgrades.size()>static_cast<size_t>(upgradeCapacity))item.upgrades.clear();
+            else item.upgrades_observed=item.upgrades.size()==static_cast<size_t>(upgradeCapacity);
+        }
+        if(item.slot!="Amulet"&&collect(row.infusions,"Infusion",item.infusions)){
+            const auto physical=GearEdit::InfusionCapacity(slot,twoHanded);
+            const auto sockets=TooltipCore::DefinitionInfusionSlots(definition->details);
+            const auto capacity=GearEdit::ResolveSocketCapacity(physical,sockets);
+            if(item.infusions.size()>static_cast<size_t>(capacity.limit))item.infusions.clear();
+            else item.infusions_observed=capacity.verified&&sockets&&*sockets<=static_cast<size_t>(physical)&&
+                capacity.limit>0&&item.infusions.size()==static_cast<size_t>(capacity.limit);
+        }
+        out.equipment.push_back(std::move(item));
+    }
+    return out.equipment.empty()?std::nullopt:std::optional<Character>(std::move(out));
+}
+inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row,Conflicts& result){
+    const auto slot=EquipmentSlot(row.slot);
+    if(!slot)return;
     const int tab=static_cast<int>(row.template_index)+1;
     if(ch.active_equipment_tab>0){
         result.equipmentTab.Compare(0,ch.active_equipment_tab!=tab);
         if(ch.active_equipment_tab!=tab)return;
     }
-    const auto* item=FindComparisonEquipment(ch.equipment,slots[row.slot],tab);
+    const auto* item=FindComparisonEquipment(ch.equipment,slot,tab);
     if(!item||!item->id||item->physical_supplement)return;
     auto& diff=result.equipment[row.slot];
     if(row.state==GWL_SLOT_EMPTY){diff.Compare(0,true);return;}

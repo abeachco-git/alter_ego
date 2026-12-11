@@ -106,7 +106,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         std::string characterName,characterAccount;
         uint64_t characterRevision = 0;
         uint64_t libraryRevision = 0;
-        uint64_t visit=0,buildSerial=0;
+        uint64_t visit=0,buildSerial=0,equipmentSerial=0;
         int buildTab = -1;
         int equipmentTab = -1;
         bool exactItems = false;
@@ -119,7 +119,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const uint64_t libraryRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
     const auto now = std::chrono::steady_clock::now();
     const auto evidence=Live::RuntimeHost::CurrentConfiguration(character->account_name,character->name,characterRevision);
-    if (cache.buildSerial!=evidence.buildSerial||cache.visit!=visit || cache.savedBuildId != saved.id ||
+    if (cache.buildSerial!=evidence.buildSerial||cache.equipmentSerial!=evidence.equipmentSerial||cache.visit!=visit || cache.savedBuildId != saved.id ||
         cache.characterName != character->name || cache.characterAccount!=character->account_name ||
         cache.characterRevision != characterRevision ||
         cache.libraryRevision != libraryRevision ||
@@ -133,7 +133,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         cache.sections.clear(); // borrowed rows must retire before replacing result
         cache.result = view.calculate(
             saved, *character, live, equipmentTab, view.state.exactItems);
-        cache.visit=visit;cache.buildSerial=evidence.buildSerial;
+        cache.visit=visit;cache.buildSerial=evidence.buildSerial;cache.equipmentSerial=evidence.equipmentSerial;
         cache.savedBuildId = saved.id;
         cache.characterName = character->name;
         cache.characterAccount=character->account_name;
@@ -228,9 +228,9 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const bool equipmentIdentity=equipmentTab>0&&equipmentTab<=view.equipmentTabCount(*character)&&
         (view.state.equipmentTab>0||character->active_equipment_tab==equipmentTab);
     const bool buildContradiction=evidence.buildConflict&&(view.state.buildTab<0||live.tab==character->active_build_tab)&&!result.PartialLiveBuild();
-    const bool equipmentContradiction=evidence.equipmentConflict&&(view.state.equipmentTab==0||equipmentTab==character->active_equipment_tab);
-    if(result.PartialLiveBuild())
-        ImGui::TextDisabled("Build: Live (partial) / equipment: retrieved API");
+    const bool equipmentContradiction=evidence.equipmentConflict&&(view.state.equipmentTab==0||equipmentTab==character->active_equipment_tab)&&!result.PartialLiveEquipment();
+    if(result.PartialLiveBuild()||result.PartialLiveEquipment())
+        ImGui::TextDisabled("Build: %s / equipment: %s",result.PartialLiveBuild()?"Live (partial)":"retrieved API",result.PartialLiveEquipment()?"Live (partial)":"retrieved API");
     if(buildContradiction||equipmentContradiction)
         ImGui::TextColored(warningColor,"Active configuration changed; retrieved comparison is incomplete");
     const bool verifiedMatch=AlterEgo::Recognize(result).Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity&&
@@ -247,7 +247,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         ImGui::TextColored(warningColor, "| %zu unverified", unverified);
     }
     if (ImGui::IsItemHovered())
-        AlterEgo::UI::Hint(result.PartialLiveBuild()?"Compared against qualified partial Live build and retrieved API equipment. Unknown build fields are not inferred.":"Compared against retrieved character data. Unverified fields lack sufficient evidence.");
+        AlterEgo::UI::Hint((result.PartialLiveBuild()||result.PartialLiveEquipment())?"Partial Live observations are compared only where qualified. Unknown fields are not inferred.":"Compared against retrieved character data. Unverified fields lack sufficient evidence.");
     int bulkExpansion=-1;
     if(!verifiedMatch){
         ImGui::TextDisabled("%zu matching / %zu different / %zu not fully checked",
@@ -257,7 +257,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     }
     if (saved.gear.empty())
         ImGui::TextDisabled("No saved equipment snapshot.");
-    else if (character->equipment.empty())
+    else if (character->equipment.empty()&&!result.PartialLiveEquipment())
         ImGui::TextDisabled("No retrieved equipment data.");
     ImGui::Checkbox("Show all components##compare", &view.state.showMatches);
     if (ImGui::IsItemHovered())
@@ -561,7 +561,7 @@ void Render(const Context& view,uint64_t visit) {
     }
 
     static std::string autoChar,autoAccount,autoId;
-    static uint64_t autoRev=0,autoLibraryRev=0,autoBuildSerial=0;
+    static uint64_t autoRev=0,autoLibraryRev=0,autoBuildSerial=0,autoEquipmentSerial=0;
     static int autoBuildTab=-99,autoEquipTab=-99;
     static std::chrono::steady_clock::time_point autoUpdated{};
     const uint64_t charRev=AlterEgo::GW2API::GetCharacterDataRevision(),libraryRev=AlterEgo::GW2API::GetBuildLibraryRevision();
@@ -571,10 +571,10 @@ void Render(const Context& view,uint64_t visit) {
     const auto now=std::chrono::steady_clock::now();
     const auto liveEvidence=Live::RuntimeHost::CurrentConfiguration(target->account_name,target->name,charRev);
     if (!view.state.manual &&
-        (autoChar!=target->name||autoAccount!=target->account_name||autoRev!=charRev||autoLibraryRev!=libraryRev||autoBuildSerial!=liveEvidence.buildSerial||
+        (autoChar!=target->name||autoAccount!=target->account_name||autoRev!=charRev||autoLibraryRev!=libraryRev||autoBuildSerial!=liveEvidence.buildSerial||autoEquipmentSerial!=liveEvidence.equipmentSerial||
          autoBuildTab!=currentBuild||autoEquipTab!=currentEquip||now-autoUpdated>=std::chrono::milliseconds(500))) {
         autoChar=target->name;autoAccount=target->account_name;autoRev=charRev;autoLibraryRev=libraryRev;
-        autoBuildTab=currentBuild;autoEquipTab=currentEquip;autoUpdated=now;autoBuildSerial=liveEvidence.buildSerial;
+        autoBuildTab=currentBuild;autoEquipTab=currentEquip;autoUpdated=now;autoBuildSerial=liveEvidence.buildSerial;autoEquipmentSerial=liveEvidence.equipmentSerial;
         autoId=view.rankCandidate(*target,currentBuild,currentEquip);
     }
     if (!view.state.manual) view.state.savedId = autoId;

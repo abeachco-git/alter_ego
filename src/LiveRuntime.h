@@ -32,6 +32,8 @@ struct ConfigurationEvidence {
     bool buildConflict=false,equipmentConflict=false;
     uint64_t buildSerial=0; // zero means no fresh positive receipt
     std::shared_ptr<const BuildTemplate> activeBuild;
+    uint64_t equipmentSerial=0;
+    std::shared_ptr<const Character> activeEquipment;
 };
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);
