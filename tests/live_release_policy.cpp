@@ -106,7 +106,19 @@ int case_live_release_policy(int,char**){
     // Real SQLite commits, independent process identities, interrupted
     // promotion and reopening with signed policy. No executable is loaded.
     namespace fs=std::filesystem;
-    const auto parent=fs::temp_directory_path();
+    const auto temp=fs::temp_directory_path();
+#ifdef _WIN32
+    // GetTempPath on hosted Windows can return an 8.3 alias (RUNNER~1).
+    // Expand that fixture input only; the production guard must still
+    // reject aliases and inspect every actual directory handle.
+    std::wstring expanded(32768,L'\0');
+    const DWORD expandedSize=GetLongPathNameW(temp.c_str(),expanded.data(),static_cast<DWORD>(expanded.size()));
+    assert(expandedSize!=0&&expandedSize<expanded.size());
+    expanded.resize(expandedSize);
+    const fs::path parent(expanded);
+#else
+    const auto parent=temp;
+#endif
     fs::path dir;
     for(unsigned i=0;i<100;++i){
         auto candidate=parent/("ae-live-state-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(i));
@@ -169,6 +181,9 @@ int case_live_release_policy(int,char**){
 #ifdef _WIN32
     {
         using namespace AlterEgo::Live::WindowsFiles;
+        if(!SamePath(temp.native(),parent.native())){
+            Reject("file_path_mismatch",[&]{DirectoryChain alias(temp);});
+        }
         const auto fileRoot=dir/"filesystem";fs::create_directory(fileRoot);
         std::cerr<<"Windows filesystem fixture: opening installation lock\n";
         InstallLock lock(fileRoot);

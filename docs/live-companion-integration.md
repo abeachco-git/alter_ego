@@ -85,6 +85,8 @@ remain required.
 
 The ledger checkpoint b31f6df9 passed all five workflows. At b31f864f, both actual Windows fixture runs failed during file-identity qualification (GCC exception `file_identity`; MSVC termination). The ordinary DLL and seed/dependency gates passed. [Failed lifecycle evidence](https://github.com/abeachco-git/alter_ego/actions/runs/48807750031). Distinguish handle query, final-path query and exact path mismatch; print fixture-only path diagnostics and accept the equivalent trailing-separator spelling only at a volume root. No reparse, hardlink, ordinary path or file-sharing checks are waived. Native mapping remains gated on the corrected filesystem tests.
 
+The follow-up [Windows run 48810284655](https://github.com/abeachco-git/alter_ego/actions/runs/48810284655) located the mismatch precisely: the hosted test temporary directory was supplied through the 8.3 alias `C:\Users\RUNNER~1`, but the normalized handle identified `C:\Users\runneradmin`. The adapter intentionally rejects this alias. Expand the fixture's temporary-directory input with GetLongPathNameW before creating the controlled test files; when an alias was supplied, separately assert that the unexpanded path is rejected. Production checks are unchanged. Ordinary DLL and all other workflows passed; native filesystem qualification remains open pending rerun.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery
