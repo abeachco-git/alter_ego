@@ -3,6 +3,9 @@
 // actual Windows suite uses CNG to verify the same independent signatures.
 #include "../src/LiveReleaseCng.h"
 #include "../src/LiveStateStore.h"
+#ifdef _WIN32
+#include "../src/LiveWindowsFiles.h"
+#endif
 #include <chrono>
 #include <filesystem>
 #include <cassert>
@@ -163,6 +166,50 @@ int case_live_release_policy(int,char**){
         assert(!store.CaptureProcess(p1).selected); // original process remains absent
     }
     assert(VersionDirectory(Identify(m2))=="e1-s2-"+m2.exactDigest);
+#ifdef _WIN32
+    {
+        using namespace AlterEgo::Live::WindowsFiles;
+        const auto fileRoot=dir/"filesystem";fs::create_directory(fileRoot);
+        InstallLock lock(fileRoot);
+        assert(lock.CanInitialize());
+        Reject("installation_busy",[&]{InstallLock duplicate(fileRoot);});
+        StateStore store(lock.StatePath(),trust,initial);
+        const auto process=CurrentProcess();
+        assert(process.pid==GetCurrentProcessId()&&process.creation!=0);
+        assert(!store.CaptureProcess(process).selected);
+        store.Select(first,binary,Intent::Install,[&](const Manifest& candidate){lock.Promote(candidate,first,binary);});
+        assert(!lock.CanInitialize());
+        assert(!store.CaptureProcess(process).selected);
+        {
+            auto leased=lock.Open(Identify(m1));
+            auto admitted=leased.Authenticate(store.Current(),verify,Intent::ActivateSelected);
+            assert(Identify(admitted)==Identify(m1));
+            // The held file denies writes, deletion and renaming.
+            HANDLE write=CreateFileW(leased.DllPath().c_str(),GENERIC_WRITE,FILE_SHARE_READ,
+                nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+            assert(write==INVALID_HANDLE_VALUE);
+            assert(!DeleteFileW(leased.DllPath().c_str()));
+            assert(!MoveFileExW(leased.DllPath().c_str(),(fileRoot/"renamed.dll").c_str(),0));
+        }
+        store.Select(second,binary,Intent::Install,[&](const Manifest& candidate){lock.Promote(candidate,second,binary);});
+        // Reuse a verified directory after an interrupted selection, never
+        // overwrite an immutable version.
+        lock.Promote(m2,second,binary);
+        auto dll=lock.Open(Identify(m2)).DllPath();
+        const auto hard=fileRoot/"hardlink.dll";
+        assert(CreateHardLinkW(hard.c_str(),dll.c_str(),nullptr));
+        Reject("file_identity",[&]{lock.Open(Identify(m2));});
+        assert(DeleteFileW(hard.c_str()));
+        auto extra=dll.parent_path()/"unexpected.txt";
+        WriteNew(extra,"x",1);
+        Reject("version_contents",[&]{lock.Open(Identify(m2));});
+        assert(DeleteFileW(extra.c_str()));
+        store.Select(first,binary,Intent::ExplicitRollback,[&](const Manifest& candidate){
+            auto oldVersion=lock.Open(Identify(candidate));oldVersion.Compare(candidate,first);
+        });
+        assert(store.Current().state.selected==Identify(m1)&&store.Current().state.highSequence==2);
+    }
+#endif
     std::cout<<"Live release policy/state passed ("
 #ifdef _WIN32
         <<"native CNG"

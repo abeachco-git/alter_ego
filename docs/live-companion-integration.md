@@ -52,6 +52,35 @@ lease liveness proof and loader adapter remain required. Synthetic fixture
 tests exercise real SQLite state transitions and reopen, not filesystem
 promotion or power-loss qualification.
 
+## Windows immutable filesystem boundary
+
+LiveWindowsFiles provides an explicit fixed-NTFS-only adapter with an
+exclusive cross-process file handle, no-delete ancestor directory handles,
+reparse and final-path checks, single-link file identity, bounded reads and
+same-volume unique staging. It uses CachePathGuard for classified paths,
+StateStore for durable selection and SeedChecksum for exact bytes. New
+files are created exclusively and flushed with FlushFileBuffers, staged
+bytes checked, directories promoted without replacement and final bytes
+checked before a ledger commit. Existing immutable directories can only
+be reused if exact metadata/signature and DLL bytes agree. Unknown files
+cause failure; cleanup is confined to known files in the operation's own
+stage. No automatic cleanup of old versions or stale leases yet.
+
+VersionLease retains read-only, write/delete-denying handles and guarded
+directory ancestry; authentication against current policy precedes any
+future mapping. Actual LoadLibraryExW continuity and dependency-search
+qualification are still outstanding. StateStore's callback must run with
+InstallLock held. Initial creation is allowed only with no state or prior
+version/staging evidence and authenticated metadata. An externally deleted
+entire trust root remains outside the replay-protection boundary. The
+adapter does not claim power-loss atomicity of directory+DB promotion;
+revalidate on startup and preserve previous verified selection for explicit
+recovery. No automatic rollback. Windows tests cover immutable promotion,
+reuse, exclusive lock rejection, process identity and held-file write/
+delete/rename rejection, hardlink and unknown-file rejection. Actual
+multi-process crash injection, reparse fixtures, mapping and lease cleanup
+remain required.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery
