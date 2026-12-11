@@ -20,6 +20,7 @@ struct Snapshot {
 void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept;
 void Tick() noexcept;
 Snapshot Status();
+bool HasCapability(uint64_t capability) noexcept;
 bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
 // The existing render-owned one-second gameplay sampler is the sole
 // publisher; identity events can only invalidate. No new polling is started.

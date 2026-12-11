@@ -11,6 +11,7 @@
 #include <map>
 #include <tuple>
 #include <optional>
+#include <functional>
 namespace AlterEgo::NativeInventory {
 struct ScopeState {std::string account,scope,character,status;int64_t attempted=0,success=0;};
 struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;};
@@ -74,7 +75,9 @@ void RecordWallet(const std::string& root,const ScopeState& state,const std::vec
 // fences. Only known, independently qualified public IDs and balances enter
 // this partial merge. False means no new rows; no API attempt/success writes.
 bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t observedUs,
-    const std::vector<CurrencyBalance>& qualified);
+    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent={});
+// Read-only public definition qualification; no HTTP or private database access.
+std::set<uint32_t> QualifiedCurrencyIds(const std::string& root,const std::set<uint32_t>& candidates);
 // Known-empty names and icons are verified metadata, not missing definitions.
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids);
 void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=Cache::ReferenceSnapshotTime());

@@ -42,9 +42,44 @@
 #include <filesystem>
 #include <chrono>
 #include <thread>
+#include "../src/LiveWalletPolicy.h"
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
+    {
+        // Source decision and pacing are exercised independently of a game
+        // process and use the exact production consumer helpers.
+        GWL_Context c{};c.size=sizeof(c);c.map_id=1;c.profession=1;
+        c.session_generation=c.account_generation=c.character_generation=c.credential_generation=1;
+        std::memcpy(c.character,"Hero",4);
+        using Clock=std::chrono::steady_clock;
+        const auto now=Clock::time_point{}+std::chrono::seconds(10);
+        LiveWallet::Cadence gate;
+        assert(gate.Claim(c,false,now));
+        assert(!gate.Claim(c,false,now+std::chrono::seconds(9)));
+        gate.Accepted(c,42);
+        assert(gate.Current(c,42,now+std::chrono::seconds(9)));
+        assert(!gate.Current(c,42,now+std::chrono::seconds(10)));
+        assert(!gate.Current(c,41,now));
+        assert(gate.Claim(c,true,now+std::chrono::seconds(1)));
+        ++c.character_generation;
+        assert(gate.Claim(c,false,now+std::chrono::seconds(2)));
+        assert(!gate.Current(c,42,now+std::chrono::seconds(2)));
+        const std::vector<GWL_WalletRow> wire{{1,0,{GWL_VALUE_KNOWN,0,0}},
+            {2,0,{GWL_VALUE_UNKNOWN,0,0}},{3,0,{GWL_VALUE_KNOWN,0,17}},
+            {4,0,{GWL_VALUE_KNOWN,0,UINT64_MAX}}};
+        const auto qualified=LiveWallet::Qualified(wire,{1,2,4});
+        assert(qualified.size()==1&&qualified.front().id==1&&qualified.front().value==0);
+        auto duplicate=wire;duplicate.push_back(wire.front());
+        assert(LiveWallet::Qualified(duplicate,{1}).empty());
+        WalletRow balance;balance.value=0;balance.source=WalletEvidence::Live;
+        assert(LiveWallet::SelectBalance(&balance,false,true)==0);
+        assert(!LiveWallet::SelectBalance(&balance,true,false));
+        assert(!LiveWallet::SelectBalance(nullptr,false,true));
+        assert(LiveWallet::SelectBalance(nullptr,true,false)==0);
+        balance.source=WalletEvidence::Api;balance.value=7;
+        assert(LiveWallet::SelectBalance(&balance,true,false)==7);
+    }
     {
         using D=Skinventory::HttpDisposition;
         TestSupport::ScratchDirectory fixture("ae-storage-admission");
@@ -2271,6 +2306,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
         const std::vector<CurrencyBalance> initial{{1,50},{2,9},{3,12}};
         RecordWallet(r,{"A","Wallet","","Ready",100,101},&initial,100000001);
         RecordWallet(r,{"B","Wallet","","Ready",100,101},&initial,100000001);
+        assert(!RecordLiveWallet(r,"A",101000000,{{1,99}},[]{return false;}));
         assert(RecordLiveWallet(r,"A",101000001,{{1,0},{4,8}}));
         assert(!RecordLiveWallet(r,"A",100000000,{{1,99},{5,1}}));
         assert(!RecordLiveWallet(r,"A",101000001,{{1,99}}));
@@ -2320,6 +2356,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
     const auto currencyStamp=Cache::ReferenceSnapshotTime();
     StoreCurrencies(root,Json::parse(R"([{"id":1,"name":"Coin","description":"","order":1,"icon":"https://render.guildwars2.com/file/test/1.png"}])"),currencyStamp);
     StoreCurrencies(root,Json::parse(R"([{"id":1,"name":"Stale coin","order":2,"icon":"old"}])"),currencyStamp-1);
+    assert(QualifiedCurrencyIds(root,{1,999999})==std::set<uint32_t>{1});
     auto g=ParseGuild(Json::parse(R"([{"upgrade_id":2,"size":0,"coins":0,"inventory":[]},{"upgrade_id":1,"size":2,"coins":500,"inventory":[{"id":10,"count":4},null]}])"),"guild-a");
     assert(g.sections.size()==2&&g.sections[0].id=="2"&&g.sections[0].capacity==0&&g.sections[1].capacity==2);
     GuildRow gr;gr.id="guild-a";gr.name="Guild";gr.status="Ready";gr.attempted=200;gr.success=200;

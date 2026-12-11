@@ -394,3 +394,30 @@ check. Sampling remains dormant when production trust is absent. This is host
 identity infrastructure, not domain acquisition or current freshness. Synthetic
 context lifecycle tests cover invalidation, stale samples, credential changes
 and request generation; exact-commit CI is pending.
+
+## Package D — wallet consumer integration (candidate)
+
+The existing account refresh worker now attempts eligible typed wallet reads
+before the requested API wallet operation. Visible wallet demand admits a
+coalesced local-only read on the existing account worker and 10-second
+monotonic policy; hidden views do not create demand. The ordinary API refresh
+preference and wallet dataset preference gate visible work. Manual refresh
+bypasses local pacing but retains API reconciliation. No API requests are
+suppressed: even OK is not yet independently proven complete. Known public
+currency IDs are checked against the canonical catalog; unknown, out-of-range
+or unmapped values are omitted. No new network work is performed by local
+reads. Account/character/credential and gameplay fences are checked before
+and immediately before committing the staged rows; a session-only receipt
+qualifies current balance evidence without keeping a second balance cache.
+Inventory and acquisition cost consumers distinguish current Live values
+(including zero) from retained Live rows and complete API evidence. A retained
+Live row cannot borrow API scope freshness. Existing API status remains
+independent; no local failure creates a red API status. Current production
+trust and capability admission remain unchanged, so this route cannot execute
+until a qualified provider is admitted. Selected-cost-only acquisition demand
+outside Inventory and additional domains still require integration.
+
+Qualification follow-up: the GCC 16 Windows fixture reported a
+maybe-uninitialized warning in the optional gameplay sample timestamp after
+invalidation. Store an explicitly initialized sample and validity bit instead;
+retain the same expiry and invalidation semantics and warnings-as-errors.

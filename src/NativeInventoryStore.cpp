@@ -222,7 +222,7 @@ void RecordWallet(const std::string& root,const ScopeState& state,const std::vec
     });
 }
 bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t observedUs,
-    const std::vector<CurrencyBalance>& qualified){
+    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent){
     if(account.empty()||observedUs<=0)throw std::runtime_error("Invalid Live wallet observation");
     ValidateWalletRows(qualified);
     if(qualified.empty())return false;
@@ -241,7 +241,20 @@ bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t
             provenance.Bind(1,account);provenance.Bind(2,r.id);provenance.Bind(3,observedUs);provenance.Execute();provenance.Reset();
             changed=true;
         }
+        if(stillCurrent&&!stillCurrent())return false;
         tx.Commit();return changed;
+    });
+}
+std::set<uint32_t> QualifiedCurrencyIds(const std::string& root,const std::set<uint32_t>& candidates){
+    std::set<uint32_t> out;
+    if(candidates.empty())return out;
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
+    if(!std::filesystem::exists(path))return out;
+    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+        auto q=db.Prepare("SELECT id FROM native_currencies WHERE id=?");
+        for(auto id:candidates){q.Bind(1,id);if(q.Step())out.insert(id);q.Reset();}
+        return out;
     });
 }
 

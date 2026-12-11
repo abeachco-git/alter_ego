@@ -659,11 +659,8 @@ StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,c
         return CompareStock(count,required,complete);
     }
     if(t.identity.type==EntityType::Currency){
-        if(!I::ScopePermitted(*a,"Wallet")||!I::IsStoredScopeUsable(view,account,"Wallet"))
-            return {};
-        int64_t count=0;
-        for(const auto& w:view.inventory.wallet)if(w.account==account&&w.id==t.identity.id){count=w.value;break;}
-        return CompareStock(count,required,true);
+        const auto count=I::WalletBalance(view,account,t.identity.id);
+        return count?CompareStock(*count,required,true):StockProgress{};
     }
     return {};
 }

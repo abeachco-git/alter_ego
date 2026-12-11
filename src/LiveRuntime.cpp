@@ -218,6 +218,14 @@ std::optional<GWL_Request> NewGameplayRequest(const GameplayContext::Sample& exp
     if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
     return state->gameplay.Request(expected,Clock::now());
 }
+bool HasCapability(uint64_t capability) noexcept{
+    try{if(auto* state=owner.Peek()){
+        std::lock_guard<std::mutex> lock(state->mutex);
+        return capability&&state->snapshot.active&&state->snapshot.enabled&&!state->snapshot.busy&&
+            (state->snapshot.capabilities&capability)==capability;
+    }}catch(...){}
+    return false;
+}
 Snapshot Status(){
     if(auto* state=owner.Peek()){
         std::lock_guard<std::mutex> lock(state->mutex);return state->snapshot;

@@ -18,11 +18,12 @@ public:
         Clock::time_point sampled{};
     };
 private:
-    std::optional<Sample> sample_;
+    Sample sample_{};
+    bool valid_=false;
     uint64_t generation_=0,request_=0;
     bool exhausted_=false;
 public:
-    void Invalidate(){sample_.reset();}
+    void Invalidate(){valid_=false;sample_=Sample{};}
     // The host owner serializes observation and sampling. Conservative
     // context changes invalidate all domains, including within-character
     // map/spec transitions and loss followed by recovery of the same name.
@@ -33,12 +34,12 @@ public:
            !CharacterIdentity::Text(name,GWL_NAME_BYTES-1)||!CharacterIdentity::Text(address->account)||
            address->binding.id<=0||address->binding.revision<=0||!address->credentialGeneration||
            !map||!profession){Invalidate();return false;}
-        if(sample_&&now<sample_->sampled){Invalidate();return false;}
-        const bool unchanged=sample_&&now-sample_->sampled<=std::chrono::seconds(2)&&
-            CharacterIdentity::SameAddress(sample_->address,*address)&&
-            sample_->wire.map_id==map&&sample_->wire.profession==profession&&
-            sample_->wire.race==race&&sample_->specialization==spec;
-        if(unchanged){sample_->sampled=now;return true;}
+        if(valid_&&now<sample_.sampled){Invalidate();return false;}
+        const bool unchanged=valid_&&now-sample_.sampled<=std::chrono::seconds(2)&&
+            CharacterIdentity::SameAddress(sample_.address,*address)&&
+            sample_.wire.map_id==map&&sample_.wire.profession==profession&&
+            sample_.wire.race==race&&sample_.specialization==spec;
+        if(unchanged){sample_.sampled=now;return true;}
         if(generation_==(std::numeric_limits<uint64_t>::max)()){
             exhausted_=true;Invalidate();return false;
         }
@@ -53,17 +54,17 @@ public:
         next.wire.credential_generation=address->credentialGeneration;
         std::memcpy(next.wire.character,name.data(),name.size());
         if(!gwl_contract::context(next.wire)){Invalidate();return false;}
-        sample_=std::move(next);return true;
+        sample_=std::move(next);valid_=true;return true;
     }
     // An identity event may invalidate immediately, but only the existing
     // gameplay sampler can establish a fresh, registry-qualified context.
     void InvalidateChanged(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t spec){
-        if(sample_&&(sample_->address.name!=name||sample_->wire.map_id!=map||
-           sample_->wire.profession!=profession||sample_->wire.race!=race||
-           sample_->specialization!=spec))Invalidate();
+        if(valid_&&(sample_.address.name!=name||sample_.wire.map_id!=map||
+           sample_.wire.profession!=profession||sample_.wire.race!=race||
+           sample_.specialization!=spec))Invalidate();
     }
     std::optional<Sample> Current(Clock::time_point now)const{
-        if(!sample_||now<sample_->sampled||now-sample_->sampled>std::chrono::seconds(2))return {};
+        if(!valid_||now<sample_.sampled||now-sample_.sampled>std::chrono::seconds(2))return {};
         return sample_;
     }
     std::optional<GWL_Request> Request(const Sample& expected,Clock::time_point now){

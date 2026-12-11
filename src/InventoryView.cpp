@@ -361,7 +361,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     }
     // Cache the filtered aggregate: rebuild only on a new projection or changed controls.
     using Group=InventorySearchGroup;
-    const auto walletFresh=[&](const WalletRow& w){return InventorySource::IsStoredScopeUsable(*v,w.account,"Wallet");};
+    const auto walletFresh=[&](const WalletRow& w){return InventorySource::IsWalletFresh(*v,w);};
     const auto currencyName=InventoryCurrencyName;
     const auto quantityText=[](uint32_t id,bool currency,int64_t count){if(currency&&id==1)return std::to_string(count/10000)+"g "+std::to_string(count/100%100)+"s "+std::to_string(count%100)+"c";return std::to_string(count);};
     auto& prevKey=prepared.prevKey;auto& groups=prepared.groups;
@@ -770,8 +770,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(multi)for(const auto& a:accounts)if(a.id==balance.account){label=Display(a)+" / "+label;break;}
             ImGui::TextUnformatted(label.c_str());ImGui::SameLine();
             if(group.id==1)RenderCoins(balance.value);else ImGui::Text("%lld",static_cast<long long>(balance.value));
-            const auto warning=InventorySource::RetainedWarning(*v,balance.account,"Wallet");
-            if(*warning)ImGui::TextDisabled("%s",warning);
+            if(balance.source==WalletEvidence::Live)
+                ImGui::TextDisabled("%s",InventorySource::IsWalletFresh(*v,balance)?"Live":"Live (retained)");
+            else{
+                const auto warning=InventorySource::RetainedWarning(*v,balance.account,"Wallet");
+                if(*warning)ImGui::TextDisabled("%s",warning);
+            }
             ImGui::Separator();ImGui::PopID();
         }
         if(!w.description.empty()){

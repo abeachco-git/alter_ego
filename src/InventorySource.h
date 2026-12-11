@@ -38,6 +38,10 @@ bool Busy();
 bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,
     const std::string& character={},std::optional<int64_t> observed={});
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row);
+// Exact known currency evidence: fresh qualified Live row or API coverage.
+// An omitted or expired Live balance cannot borrow API completeness.
+bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row);
+std::optional<int64_t> WalletBalance(const ReadModel& v,const std::string& account,uint32_t currency);
 const char* RetainedWarning(const ReadModel& v,const std::string& account,const std::string& scope,
     const std::string& character={},std::optional<int64_t> observed={});
 const char* RetainedWarning(const NativeInventory::GuildRow& g);
