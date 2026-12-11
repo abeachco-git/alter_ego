@@ -38,6 +38,7 @@ struct Paths {
     std::filesystem::path RetiredPublicCache() const { return CacheDirectory()/"public.db"; }
     std::filesystem::path RetiredArtworkReset() const { return CacheDirectory()/"retired-artwork-reset"; }
     std::filesystem::path PublicSeedInput() const { return base/"public-seed"; }
+    std::filesystem::path LiveDirectory() const { return base/"live"; }
     std::filesystem::path AccountCache() const { return CacheDirectory()/"private.db"; }
     std::filesystem::path MarketCache() const { return CacheDirectory()/"market.db"; }
     std::filesystem::path ArtworkCache() const { return CacheDirectory()/"artwork.db"; }

@@ -28,6 +28,30 @@ The existing HttpClient unkeyed request and HttpSafety paths now admit a separat
 
 At 86b94804, [Windows lifecycle run 48804409492](https://github.com/abeachco-git/alter_ego/actions/runs/48804409492) compiled the production GCC/UCRT fixture and passed native CNG signature/state tests and the existing UCRT lifecycle job. Independent MSVC compilation rejected an implicit narrowing in the existing SHA-256 padding helper (C4244). Correct the zero-padding literals to uint8_t without suppressing warnings or changing digest semantics; repeat actual Windows qualification. No complete delivery gate is asserted.
 
+## Durable trust ledger and process selection
+
+StateStore uses Database::Connection, Transaction and Migrate with a distinct
+optional AEL1 schema, FULL synchronization and DELETE journaling. Exact signed
+policy bytes, signature, policy high watermark, epoch, release high watermark,
+selected and previous identities commit together. An existing ledger must pass
+schema and signature preflight; creation requires explicit trusted initial
+metadata. Missing/corrupt state must not be silently reset by the adapter.
+Re-authenticate saved policy against both the independently pinned floor and
+the saved exact identity. No synthetic trust is embedded in runtime code.
+
+Select validates the current signed policy and candidate bytes under a writer
+transaction, requires a caller-supplied durable promotion/verification step,
+then commits selected state. An interrupted callback or commit cannot authorize
+an arbitrary historical rollback. Process records are immutable per PID and
+creation identity, including absent selections, until confirmed process exit.
+Removal and epoch transitions preserve process records for physical retention
+but cannot authorize revoked or old-epoch activation. ProtectedVersions
+enumerates selected/previous and process-lease identities; no automatic cleanup
+yet. The actual Windows cross-process lock, directory promotion, path guard,
+lease liveness proof and loader adapter remain required. Synthetic fixture
+tests exercise real SQLite state transitions and reopen, not filesystem
+promotion or power-loss qualification.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery

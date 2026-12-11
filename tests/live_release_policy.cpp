@@ -2,6 +2,9 @@
 // Portable tests exercise policy/state using an exact fixture oracle, while the
 // actual Windows suite uses CNG to verify the same independent signatures.
 #include "../src/LiveReleaseCng.h"
+#include "../src/LiveStateStore.h"
+#include <chrono>
+#include <filesystem>
 #include <cassert>
 #include <iostream>
 using namespace AlterEgo::Live;
@@ -97,6 +100,69 @@ int case_live_release_policy(int,char**){
     auto m=AuthenticateManifest(e,recovered,fixtures[6].signature,verify,Intent::Install);
     VerifyBinary(m,binary);e.state=SelectInstalled(e.state,m,Intent::Install);
     assert(e.state.highSequence==1&&e.state.epoch==2);
+    // Real SQLite commits, independent process identities, interrupted
+    // promotion and reopening with signed policy. No executable is loaded.
+    namespace fs=std::filesystem;
+    const auto parent=fs::temp_directory_path();
+    fs::path dir;
+    for(unsigned i=0;i<100;++i){
+        auto candidate=parent/("ae-live-state-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(i));
+        if(fs::create_directory(candidate)){dir=std::move(candidate);break;}
+    }
+    assert(!dir.empty());
+    struct Cleanup {fs::path dir;~Cleanup(){std::error_code ec;fs::remove_all(dir,ec);}} cleanup{dir};
+    const auto path=dir/"state";
+    const TrustFloor trust{floor,root,verify};
+    const SignedMetadata initial{policy,fixtures[0].signature};
+    const SignedMetadata first{old,fixtures[2].signature};
+    const SignedMetadata second{manifest,fixtures[1].signature};
+    const ProcessIdentity p1{17,100},p2{18,101},p3{17,102};
+    const auto noOp=[](const Manifest&){};
+    {
+        StateStore store(path,trust,initial);
+        assert(!store.CaptureProcess(p1).selected);
+        store.Select(first,binary,Intent::Install,noOp);
+        assert(!store.CaptureProcess(p1).selected);
+        assert(store.CaptureProcess(p2).selected==Identify(m1));
+        Reject("interrupted",[&]{store.Select(second,binary,Intent::Install,[](const Manifest&){throw std::runtime_error("interrupted");});});
+        assert(store.Current().state.selected==Identify(m1));
+        store.Select(second,binary,Intent::Install,noOp);
+        assert(store.CaptureProcess(p2).selected==Identify(m1));
+        assert(store.CaptureProcess(p3).selected==Identify(m2));
+        assert(store.ProtectedVersions().size()==2);
+    }
+    {
+        StateStore store(path,trust);
+        assert(store.Current().state.highSequence==2);
+        assert(!store.CaptureProcess(p1).selected);
+        assert(store.CaptureProcess(p2).selected==Identify(m1));
+        assert(store.CaptureProcess(p3).selected==Identify(m2));
+        Reject("downgrade",[&]{store.Select(first,binary,Intent::Install,noOp);});
+        store.Select(first,binary,Intent::ExplicitRollback,noOp);
+        assert(store.Current().state.highSequence==2);
+        store.Remove();
+        assert(store.Current().state.highSequence==2&&!store.Current().state.selected);
+        assert(store.ProtectedVersions().size()==2);
+        store.UpdatePolicy({revoked,fixtures[4].signature});
+        Reject("revoked_release",[&]{store.Select(second,binary,Intent::Install,noOp);});
+        store.UpdatePolicy({epoch,fixtures[5].signature});
+        assert(store.Current().state.epoch==2&&store.Current().state.highSequence==0);
+        assert(store.ProtectedVersions().size()==2); // retain older live leases
+        store.ForgetExitedProcess(p2);
+        assert(store.ProtectedVersions().size()==1);
+        store.ForgetExitedProcess(p3);
+        assert(store.ProtectedVersions().empty());
+    }
+    {
+        StateStore store(path,trust);
+        assert(store.Current().state.epoch==2&&store.Current().state.revision==3);
+        Reject("policy_replay",[&]{store.UpdatePolicy(initial);});
+        Reject("release_epoch",[&]{store.Select(second,binary,Intent::Install,noOp);});
+        store.Select({recovered,fixtures[6].signature},binary,Intent::Install,noOp);
+        assert(store.Current().state.selected==Identify(m));
+        assert(!store.CaptureProcess(p1).selected); // original process remains absent
+    }
+    assert(VersionDirectory(Identify(m2))=="e1-s2-"+m2.exactDigest);
     std::cout<<"Live release policy/state passed ("
 #ifdef _WIN32
         <<"native CNG"
