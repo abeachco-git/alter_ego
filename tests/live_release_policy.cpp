@@ -1,0 +1,111 @@
+// Independent synthetic P-256 fixtures; private keys discarded at generation.
+// Portable tests exercise policy/state using an exact fixture oracle, while the
+// actual Windows suite uses CNG to verify the same independent signatures.
+#include "../src/LiveReleaseCng.h"
+#include <cassert>
+#include <iostream>
+using namespace AlterEgo::Live;
+namespace {
+const std::string root=DecodeHex("f176a584f56082bb1b41866182f0ce8290a3a8d0e8d649bbd52f859ca81814b5b806e4989bc76617ebbe66de60491fcdd218b62310a8e65a0b2add01861fa1dd",128);
+const std::string signerHex="bd097bf3694fa2e334057a6b3c2690b6624955d3642d4696ebf91c4298a7875e3807533289126c19b7adfec1b6a477ad16f52ba62dcda38ee7a25311b6248589";
+const std::string signer=DecodeHex(signerHex,128);
+const std::string policy="schema=1\nproduct=GW2Live-policy\nrevision=1\nepoch=1\nminimum_sequence=1\nkeys="+signerHex+"\nrevoked=-\n";
+const std::string manifest="schema=1\nproduct=GW2Live\nversion=0.1.0\nabi=1.0\narchitecture=windows-x64\ncapability=benign-1\nfilename=GW2Live.dll\nsize=37\nsha256=069711acf1a4fab5ccc8b90c5387be67aaddfa6b69393c165f2fc24b0d4432ea\ncommit=0000000000000000000000000000000000000000\nepoch=1\nsequence=2\nkey=0e63a8f49e6f0f2fb8a436c4935c35441d45d034a1968a6044793a55576bf28c\npolicy=1\n";
+std::string Replace(std::string s,std::string_view from,std::string_view to){
+    const auto pos=s.find(from);assert(pos!=std::string::npos);s.replace(pos,from.size(),to);return s;
+}
+const std::string old=Replace(manifest,"sequence=2","sequence=1");
+const std::string conflict=Replace(manifest,"version=0.1.0","version=0.1.1");
+const std::string revoked=Replace(Replace(policy,"revision=1","revision=2"),"revoked=-","revoked=2");
+const std::string epoch=Replace(Replace(policy,"revision=1","revision=3"),"epoch=1","epoch=2");
+const std::string recovered=Replace(Replace(Replace(manifest,"epoch=1","epoch=2"),"sequence=2","sequence=1"),"policy=1","policy=3");
+struct Fixture {const std::string* key;const std::string* bytes;std::string signature;};
+const Fixture fixtures[]={
+    {&root,&policy,DecodeHex("f590a08d31c39f1597fa57ef5d51ab326744799afa5a77fb38ec2eb689a0ea1f6042c6f6e1866e1654ea3e79a77484d07334e30eea19b83c389a306c4f65f0fa",128)},
+    {&signer,&manifest,DecodeHex("f5c0ef836bc0e83fc7ecdec8bdc2a0193d4fd1b8ca003ed0b4851972e386adeec055dce6d2c490ab8999ce53c2b85d5bd098cfa313c63bad65d64c998b92bb50",128)},
+    {&signer,&old,DecodeHex("fab88f8f34f022e83999403f4d4f04d2eac65f85ae78ce67d01502ba994cc0c27649f9888c4ec3f4f10addc21f942704e71a103626553a7d273972c873a9414c",128)},
+    {&signer,&conflict,DecodeHex("a843bea425d1c0176d72b040b9e37e6e29542be314503e42ee5d3e13c70e60267bbfa9cd7b0c3f2ebdeefb59baef354d073a1072d9e89c06095903c62ea5b1cc",128)},
+    {&root,&revoked,DecodeHex("c25d63af98dc8ecbeda60874dc755c0493a996ddd16fcda856fe88a36828106b6b422525e4ba863cc483eb6c88e6654355c13255e243add333a7f79d06b2fc46",128)},
+    {&root,&epoch,DecodeHex("eaab8dd91dc7ce9adf5e9a964056bd40a284fb000ee9422badfd7d853016771e82612795b3a58ec7a3998c06e12b94ac830953e1c1a4ad2208ba3df19a281c87",128)},
+    {&signer,&recovered,DecodeHex("d3fe45ff5ba68674f5c2568c76775c94817e3ade12a576ff2e9b14e233c52fff367b235923998ce3ac699b1c5f7b1385ae8830d9c770013144ff9768a0cea3d7",128)}
+};
+#ifdef _WIN32
+constexpr VerifySignature verify=VerifyCng;
+#else
+bool FixtureOracle(std::string_view key,std::string_view bytes,std::string_view signature){
+    for(const auto& f:fixtures)if(key==*f.key&&bytes==*f.bytes&&signature==f.signature)return true;
+    return false;
+}
+constexpr VerifySignature verify=FixtureOracle;
+#endif
+template<class F>void Reject(const char* expected,F f){
+    try{f();}catch(const std::runtime_error& e){assert(std::string_view(e.what())==expected);return;}
+    assert(false&&"unexpected acceptance");
+}
+}
+int case_live_release_policy(int,char**){
+    const auto floor=BootstrapFloor(1,1,"3f75673e5d4fc1c281831ac9133c198fff524d822d959d45d7d9deb88a3059a5");
+    auto a=AcceptPolicy(floor,policy,fixtures[0].signature,root,verify);
+    auto admit=[&](unsigned i,Intent intent=Intent::Install){
+        return AuthenticateManifest(a,*fixtures[i].bytes,fixtures[i].signature,verify,intent);
+    };
+    const std::string binary="synthetic DLL bytes (not executable)\n";
+    auto m1=admit(2);VerifyBinary(m1,binary);a.state=SelectInstalled(a.state,m1,Intent::Install);
+    auto m2=admit(1);VerifyBinary(m2,binary);a.state=SelectInstalled(a.state,m2,Intent::Install);
+    assert(a.state.highSequence==2&&a.state.selected==Identify(m2)&&a.state.previous==Identify(m1));
+    Reject("downgrade",[&]{admit(2);});
+    Reject("selection",[&]{admit(2,Intent::ActivateSelected);});
+    Reject("rollback",[&]{admit(1,Intent::ExplicitRollback);});
+    Reject("sequence_conflict",[&]{admit(3);});
+    auto roll=admit(2,Intent::ExplicitRollback);
+    a.state=SelectInstalled(a.state,roll,Intent::ExplicitRollback);
+    assert(a.state.highSequence==2&&a.state.highDigest==m2.exactDigest&&a.state.selected==Identify(m1));
+    admit(2,Intent::ActivateSelected);
+    Reject("downgrade",[&]{admit(2);});
+    AuthenticateManifest(a,manifest,fixtures[1].signature,verify,Intent::ActivateProcessSelection,Identify(m2));
+    Reject("process_selection",[&]{AuthenticateManifest(a,manifest,fixtures[1].signature,verify,Intent::ActivateProcessSelection,Identify(m1));});
+    auto removed=RemoveSelection(a.state);assert(removed.highSequence==2&&removed.highDigest==m2.exactDigest&&!removed.selected&&!removed.previous);
+    Reject("binary_size",[&]{VerifyBinary(m2,"short");});
+    Reject("binary_digest",[&]{VerifyBinary(m2,std::string(binary.size(),'x'));});
+    Reject("signature",[&]{AuthenticateManifest(a,manifest,fixtures[2].signature,verify,Intent::Install);});
+    Reject("signature",[&]{AuthenticateManifest(a,conflict,fixtures[1].signature,verify,Intent::Install);});
+    Reject("unknown_key",[&]{AuthenticateManifest(a,Replace(manifest,m2.key,std::string(64,'0')),fixtures[1].signature,verify,Intent::Install);});
+    Reject("policy_signature",[&]{AcceptPolicy(floor,policy,fixtures[0].signature,signer,verify);});
+    Reject("policy_signature",[&]{AcceptPolicy(floor,policy,fixtures[1].signature,root,verify);});
+    Reject("policy_conflict",[&]{AcceptPolicy(BootstrapFloor(1,1,std::string(64,'0')),policy,fixtures[0].signature,root,verify);});
+    Reject("metadata_size",[&]{ParseManifest(std::string(MaxMetadata+1,'x'));});
+    Reject("encoding",[&]{ParseManifest(Replace(manifest,"\n","\r\n"));});
+    Reject("encoding",[&]{ParseManifest(manifest.substr(0,manifest.size()-1));});
+    Reject("fields",[&]{ParseManifest(manifest+"extra=1\n");});
+    Reject("fields",[&]{ParseManifest(Replace(manifest,"abi=","ABI="));});
+    Reject("abi",[&]{ParseManifest(Replace(manifest,"abi=1.0","abi=2.0"));});
+    Reject("architecture",[&]{ParseManifest(Replace(manifest,"windows-x64","windows-x86"));});
+    Reject("capability",[&]{ParseManifest(Replace(manifest,"benign-1","unknown"));});
+    Reject("schema",[&]{ParseManifest(Replace(manifest,"schema=1","schema=2"));});
+    Reject("integer",[&]{ParseManifest(Replace(manifest,"sequence=2","sequence=02"));});
+    Reject("integer",[&]{ParseManifest(Replace(manifest,"sequence=2","sequence=9223372036854775808"));});
+    Reject("integer",[&]{ParseManifest(Replace(manifest,"size=37","size=8388609"));});
+    Reject("keys",[&]{ParsePolicy(Replace(policy,signerHex,signerHex+","+signerHex));});
+    Reject("revoked",[&]{ParsePolicy(Replace(policy,"revoked=-","revoked=2,1"));});
+    assert(ParsePolicy(Replace(policy,"keys="+signerHex,"keys=-")).keys.empty());
+    auto r=AcceptPolicy(a.state,revoked,fixtures[4].signature,root,verify);
+    Reject("revoked_release",[&]{AuthenticateManifest(r,manifest,fixtures[1].signature,verify,Intent::ExplicitRollback);});
+    Reject("policy_replay",[&]{AcceptPolicy(r.state,policy,fixtures[0].signature,root,verify);});
+    auto e=AcceptPolicy(r.state,epoch,fixtures[5].signature,root,verify);
+    assert(e.state.epoch==2&&e.state.revision==3&&e.state.highSequence==0&&!e.state.selected&&!e.state.previous);
+    Reject("release_epoch",[&]{AuthenticateManifest(e,manifest,fixtures[1].signature,verify,Intent::Install);});
+    auto m=AuthenticateManifest(e,recovered,fixtures[6].signature,verify,Intent::Install);
+    VerifyBinary(m,binary);e.state=SelectInstalled(e.state,m,Intent::Install);
+    assert(e.state.highSequence==1&&e.state.epoch==2);
+    std::cout<<"Live release policy/state passed ("
+#ifdef _WIN32
+        <<"native CNG"
+#else
+        <<"portable fixture oracle; not cryptographic verification"
+#endif
+        <<")\n";
+    return 0;
+}
+#ifdef AE_LIVE_STANDALONE
+int main(int argc,char** argv){return case_live_release_policy(argc,argv);}
+#endif
