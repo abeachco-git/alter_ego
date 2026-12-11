@@ -13,7 +13,7 @@ namespace AlterEgo::Live {
 struct ManagerStatus {
     bool installed=false,active=false,restartRequired=false,rollbackAvailable=false;
     bool updateAvailable=false,offline=false,revoked=false;
-    std::optional<Identity> selected,process,candidate;
+    std::optional<Identity> selected,process,candidate,rollbackIdentity;
     std::string version,availableVersion,message;
 };
 class Manager {
@@ -65,7 +65,8 @@ private:
         const auto process=store.CaptureProcess(WindowsFiles::CurrentProcess());
         status_.selected=accepted.state.selected;status_.process=process.selected;
         status_.installed=bool(status_.selected);status_.restartRequired=!(status_.selected==status_.process);
-        status_.rollbackAvailable=bool(accepted.state.previous);
+        status_.rollbackIdentity=accepted.state.previous;
+        status_.rollbackAvailable=bool(status_.rollbackIdentity);
     }
     AcceptedPolicy ApplyPolicy(const SignedMetadata& pair){
         WindowsFiles::InstallLock lock(root_);
@@ -200,13 +201,13 @@ public:
         store.CaptureProcess(WindowsFiles::CurrentProcess());store.Remove();Observe(store);Cleanup(lock,store);
         ClearCandidate();status_.message="Removal selected; restart the game";
     }
-    void Rollback(){
+    void Rollback(const Identity& approved){
         Require(processCaptured_,"process_selection_unavailable");
         WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath(),trust_);
         store.CaptureProcess(WindowsFiles::CurrentProcess());
-        const auto previous=store.Current().state.previous;
-        Require(bool(previous),"rollback");
-        auto version=lock.Open(*previous);const auto pair=version.Metadata();const auto binary=version.Binary();
+        Observe(store);
+        Require(status_.rollbackIdentity&&*status_.rollbackIdentity==approved,"rollback_changed");
+        auto version=lock.Open(approved);const auto pair=version.Metadata();const auto binary=version.Binary();
         store.Select(pair,binary,Intent::ExplicitRollback,[&](const Manifest& manifest){version.Compare(manifest,pair);});
         Observe(store);Cleanup(lock,store);ClearCandidate();status_.message="Rollback selected; restart the game";
     }

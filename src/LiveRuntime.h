@@ -8,7 +8,7 @@ enum class Action { Check, Install, Remove, Rollback };
 struct Snapshot {
     bool provisioned=false,busy=false,installed=false,active=false,restartRequired=false;
     bool updateAvailable=false,rollbackAvailable=false,offline=false,revoked=false;
-    std::optional<Identity> candidate;
+    std::optional<Identity> candidate,rollbackIdentity;
     std::string availableVersion,message;
 };
 // No production trust is available in this build. Begin must not create

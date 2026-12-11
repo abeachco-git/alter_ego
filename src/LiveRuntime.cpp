@@ -32,6 +32,7 @@ Snapshot FromManager(const ManagerStatus& status){
     view.provisioned=true;view.installed=status.installed;view.active=status.active;
     view.restartRequired=status.restartRequired;view.updateAvailable=status.updateAvailable;
     view.rollbackAvailable=status.rollbackAvailable;view.offline=status.offline;view.revoked=status.revoked;
+    view.rollbackIdentity=status.rollbackIdentity;
     view.candidate=status.candidate;view.availableVersion=status.availableVersion;view.message=status.message;
     return view;
 }
@@ -67,7 +68,8 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
         if(work==Work::Install&&(!approved||!state.snapshot.candidate||
             !(*approved==*state.snapshot.candidate)))return false;
         if(work==Work::Remove&&!state.snapshot.installed)return false;
-        if(work==Work::Rollback&&!state.snapshot.rollbackAvailable)return false;
+        if(work==Work::Rollback&&(!approved||!state.snapshot.rollbackIdentity||
+            !(*approved==*state.snapshot.rollbackIdentity)))return false;
         state.snapshot.busy=true;
     }
     auto failure=[&state,work]{
@@ -86,7 +88,7 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
             case Work::Check:state.manager->Check(cancel);break;
             case Work::Install:state.manager->Install(*approved,cancel);break;
             case Work::Remove:state.manager->Remove();break;
-            case Work::Rollback:state.manager->Rollback();break;
+            case Work::Rollback:state.manager->Rollback(*approved);break;
             }
             Publish(state,work,false);
         }catch(const std::exception& e){
@@ -137,7 +139,7 @@ bool Submit(Action action,const std::optional<Identity>& approved) noexcept{
         case Action::Check:return Schedule(*state,Work::Check,{},false);
         case Action::Install:return Schedule(*state,Work::Install,approved,false);
         case Action::Remove:return Schedule(*state,Work::Remove,{},false);
-        case Action::Rollback:return Schedule(*state,Work::Rollback,{},false);
+        case Action::Rollback:return Schedule(*state,Work::Rollback,approved,false);
         }
     }catch(...){}
     return false;

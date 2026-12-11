@@ -493,7 +493,22 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     cancelOnBinary=false;cancelRequested=false;
     manager.Install(second,running);
     assert(manager.Status().selected==second&&manager.Status().rollbackAvailable);
-    manager.Rollback();assert(manager.Status().selected==approved);
+    assert(manager.Status().rollbackIdentity==approved);
+    // Another installation owner changes the previous selection after the UI
+    // has captured its approval. A stale approval must not roll back to second.
+    {
+        InstallLock lock(managerRoot);StateStore store(lock.StatePath(),trust);
+        auto version=lock.Open(approved);const auto pair=version.Metadata();
+        store.Select(pair,version.Binary(),Intent::ExplicitRollback,[&](const Manifest& m){version.Compare(m,pair);});
+    }
+    try{manager.Rollback(approved);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="rollback_changed");}
+    assert(manager.Status().selected==approved&&manager.Status().rollbackIdentity==second);
+    {
+        InstallLock lock(managerRoot);StateStore store(lock.StatePath(),trust);
+        assert(store.Current().state.selected==approved&&store.Current().state.previous==second&&store.Current().state.highSequence==2);
+    }
+    manager.Rollback(second);assert(manager.Status().selected==second);
+    manager.Rollback(approved);assert(manager.Status().selected==approved);
     manager.Remove();assert(!manager.Status().installed);
     manager.Shutdown();
     // Simulate loss of only the ledger after successful removal and cleanup.

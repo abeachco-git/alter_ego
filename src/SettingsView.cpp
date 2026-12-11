@@ -368,7 +368,11 @@ void Render(const Context& view) {
                     if(RenderActionButton(live.installed?"Update":"Install"))Submit(Action::Install,live.candidate);
                 }
                 if(live.installed&&RenderActionButton("Remove on restart"))Submit(Action::Remove);
-                if(live.rollbackAvailable&&RenderActionButton("Rollback on restart"))Submit(Action::Rollback);
+                if(live.rollbackAvailable&&live.rollbackIdentity){
+                    const auto& id=*live.rollbackIdentity;
+                    ImGui::Text("Rollback release: e%llu-s%llu",static_cast<unsigned long long>(id.epoch),static_cast<unsigned long long>(id.sequence));
+                    if(RenderActionButton("Rollback on restart"))Submit(Action::Rollback,live.rollbackIdentity);
+                }
             }
         }
         ImGui::Unindent();
