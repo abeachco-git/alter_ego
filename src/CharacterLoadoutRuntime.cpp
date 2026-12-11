@@ -103,7 +103,7 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     cached.explicitChoice=choice.mode==Mode::Explicit;
     if(conflict){
         cached.name="Configuration changed";
-        cached.tooltip="Live build or equipment differs from retrieved API data. Loadout match is unverified.";
+        cached.tooltip="Previously observed Live build or equipment contradicted retrieved API data. Loadout match remains unverified until comparable evidence resolves it.";
         if(cached.explicitChoice)if(const auto* expected=FindCompatibleLoadout(ch,choice.id)){
             cached.id=expected->id;cached.name=expected->name;
         }

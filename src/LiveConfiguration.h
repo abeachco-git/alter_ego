@@ -29,51 +29,109 @@ uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& pr
     const auto declared=row.specializations[line];
     return Positive(declared)&&declared.value!=resolved?0:resolved;
 }
+// Each field is compared independently. Absence of comparison is not
+// evidence of agreement; a partial observation cannot erase a contradiction.
+struct Differences {
+    uint32_t comparable=0,contradictory=0;
+    void Compare(unsigned field,bool different){
+        const uint32_t bit=uint32_t{1}<<field;
+        comparable|=bit;
+        if(different)contradictory|=bit;else contradictory&=~bit;
+    }
+    void Reconcile(const Differences& next){
+        contradictory=(contradictory&~next.comparable)|next.contradictory;
+        comparable|=next.comparable;
+    }
+    bool Conflict()const{return contradictory!=0;}
+};
+struct Conflicts {
+    Differences build,equipmentTab;
+    std::array<Differences,GWL_EQUIP_RELIC+1> equipment{};
+    void Reconcile(const Conflicts& next){
+        build.Reconcile(next.build);equipmentTab.Reconcile(next.equipmentTab);
+        for(size_t i=1;i<equipment.size();++i)equipment[i].Reconcile(next.equipment[i]);
+    }
+    bool Conflict()const{
+        return build.Conflict()||equipmentTab.Conflict()||
+            std::any_of(equipment.begin(),equipment.end(),[](const auto& d){return d.Conflict();});
+    }
+};
 template<class Catalog>
-bool BuildChanged(const Character& ch,const GWL_BuildRow& row){
+Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row){
+    Differences result;
     const int tab=static_cast<int>(row.index)+1;
-    if(ch.active_build_tab>0&&ch.active_build_tab!=tab)return true;
+    if(ch.active_build_tab>0){
+        result.Compare(0,ch.active_build_tab!=tab);
+        if(ch.active_build_tab!=tab)return result;
+    }
     for(const auto& build:ch.build_tabs)if(build.tab==tab){
         for(unsigned line=0;line<3;++line){
             const auto id=ResolveLine<Catalog>(row,line,ch.profession);
             if(!id)continue;
             const auto& old=build.specializations[line];
-            if(old.spec_id&&old.spec_id!=id)return true;
+            const unsigned base=1+4*line;
+            if(old.spec_id)result.Compare(base,old.spec_id!=id);
+            if(old.spec_id!=id)continue;
             for(unsigned i=0;i<3;++i)
-                if(old.traits[i]>0&&static_cast<uint32_t>(old.traits[i])!=row.traits[line][i].value)return true;
+                if(old.traits[i]>0)result.Compare(base+i+1,static_cast<uint32_t>(old.traits[i])!=row.traits[line][i].value);
         }
         const auto& bar=build.terrestrial_skills;
         const uint32_t skills[]={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};
         for(unsigned i=0;i<5;++i){
             const auto id=row.skills[i];
-            if(!Positive(id)||!skills[i]||id.value==skills[i])continue;
+            if(!Positive(id)||!skills[i])continue;
             const auto info=Catalog::GetSkillInfo(id.value);
             if(info&&info->id==id.value&&info->verified_at>0&&info->type==(i==0?"Heal":i==4?"Elite":"Utility")&&
-               std::find(info->professions.begin(),info->professions.end(),ch.profession)!=info->professions.end())return true;
+               std::find(info->professions.begin(),info->professions.end(),ch.profession)!=info->professions.end())
+                result.Compare(13+i,id.value!=skills[i]);
         }
+        break;
     }
-    return false;
+    return result;
 }
-inline bool EquipmentChanged(const Character& ch,const GWL_EquipmentRow& row){
+template<class Catalog>
+bool BuildChanged(const Character& ch,const GWL_BuildRow& row){
+    return BuildDifferences<Catalog>(ch,row).Conflict();
+}
+inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row,Conflicts& result){
     constexpr const char* slots[]={"","HelmAquatic","Back","Coat","Boots","Gloves","Helm","Leggings","Shoulders",
         "Accessory1","Accessory2","Ring1","Ring2","Amulet","WeaponA1","WeaponA2","WeaponB1","WeaponB2",
         "WeaponAquaticA","WeaponAquaticB","Relic"};
-    if(!row.slot||row.slot>=std::size(slots))return false;
+    if(!row.slot||row.slot>=std::size(slots))return;
     const int tab=static_cast<int>(row.template_index)+1;
-    if(ch.active_equipment_tab>0&&ch.active_equipment_tab!=tab)return true;
+    if(ch.active_equipment_tab>0){
+        result.equipmentTab.Compare(0,ch.active_equipment_tab!=tab);
+        if(ch.active_equipment_tab!=tab)return;
+    }
     const auto* item=FindComparisonEquipment(ch.equipment,slots[row.slot],tab);
-    if(!item||!item->id||item->physical_supplement)return false;
-    if(row.state==GWL_SLOT_EMPTY)return true;
-    if(row.state!=GWL_SLOT_OCCUPIED)return false;
-    if(Positive(row.item_id)&&row.item_id.value!=item->id)return true;
-    if(Positive(row.stat_id)&&item->stat_id&&row.stat_id.value!=item->stat_id)return true;
-    // Compare observed multiplicity, never interpret a gap as removal.
-    auto extra=[](const auto& ids,const auto& old){
-        for(auto id:ids)if(Positive(id)&&std::count(old.begin(),old.end(),id.value)<
-            std::count_if(std::begin(ids),std::end(ids),[&](auto v){return Positive(v)&&v.value==id.value;}))return true;
-        return false;
+    if(!item||!item->id||item->physical_supplement)return;
+    auto& diff=result.equipment[row.slot];
+    if(row.state==GWL_SLOT_EMPTY){diff.Compare(0,true);return;}
+    if(row.state!=GWL_SLOT_OCCUPIED)return;
+    diff.Compare(0,false);
+    if(Positive(row.item_id)){
+        diff.Compare(1,row.item_id.value!=item->id);
+        if(row.item_id.value!=item->id)return;
+    }else return; // dependent fields cannot clear another item's contradiction
+    if(Positive(row.stat_id)&&item->stat_id)diff.Compare(2,row.stat_id.value!=item->stat_id);
+    // A positive excess is evidence of change. Missing positions cannot
+    // establish equality or removal; only fully known arrays can do so.
+    const auto compare=[&](unsigned field,const auto& ids,const auto& old){
+        size_t positive=0;bool complete=true,extra=false;
+        for(auto id:ids){
+            complete=complete&&id.state==GWL_VALUE_KNOWN;
+            if(!Positive(id))continue;
+            ++positive;
+            if(std::count(old.begin(),old.end(),id.value)<
+               std::count_if(std::begin(ids),std::end(ids),[&](auto v){return Positive(v)&&v.value==id.value;}))extra=true;
+        }
+        if(extra)diff.Compare(field,true);
+        else if(complete)diff.Compare(field,positive!=old.size());
     };
-    return (item->upgrades_observed&&extra(row.upgrades,item->upgrades))||
-        (item->infusions_observed&&extra(row.infusions,item->infusions));
+    if(item->upgrades_observed)compare(3,row.upgrades,item->upgrades);
+    if(item->infusions_observed)compare(4,row.infusions,item->infusions);
+}
+inline bool EquipmentChanged(const Character& ch,const GWL_EquipmentRow& row){
+    Conflicts result;EquipmentDifferences(ch,row,result);return result.Conflict();
 }
 }

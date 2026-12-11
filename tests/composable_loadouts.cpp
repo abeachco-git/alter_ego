@@ -87,6 +87,32 @@ void CheckConfiguration(){
     gear.infusions[2]=gear.infusions[1];assert(EquipmentChanged(ch,gear));
     item.infusions_observed=false;assert(!EquipmentChanged(ch,gear));
     gear.stat_id={GWL_VALUE_KNOWN,4};assert(EquipmentChanged(ch,gear));
+    // Partial reads, including an accepted read of the other domain,
+    // cannot clear an unresolved field contradiction.
+    Conflicts retained,first,next;
+    row.index=0;row.skills[4]={};row.skills[0]={GWL_VALUE_KNOWN,12};
+    first.build=BuildDifferences<ConfigurationCatalog>(ch,row);
+    EquipmentDifferences(ch,gear,first);
+    retained.Reconcile(first);assert(retained.build.Conflict()&&retained.equipment[GWL_EQUIP_HELM].Conflict());
+    row.skills[0]={};
+    next.build=BuildDifferences<ConfigurationCatalog>(ch,row);
+    retained.Reconcile(next);assert(retained.build.Conflict()&&retained.equipment[GWL_EQUIP_HELM].Conflict());
+    row.skills[0]={GWL_VALUE_KNOWN,11};next={};
+    next.build=BuildDifferences<ConfigurationCatalog>(ch,row);
+    retained.Reconcile(next);assert(!retained.build.Conflict()&&retained.Conflict());
+    gear.stat_id={};next={};EquipmentDifferences(ch,gear,next);
+    retained.Reconcile(next);assert(retained.Conflict());
+    gear.stat_id={GWL_VALUE_KNOWN,3};next={};EquipmentDifferences(ch,gear,next);
+    retained.Reconcile(next);assert(!retained.Conflict());
+    // Partial infusion evidence must not imply a removal, or clear a
+    // previously observed excess. Complete known arrays can resolve it.
+    item.infusions_observed=true;gear.infusions[1]={GWL_VALUE_KNOWN,42};
+    gear.infusions[2]=gear.infusions[1];next={};EquipmentDifferences(ch,gear,next);
+    retained.Reconcile(next);assert(retained.Conflict());
+    gear.infusions[2]={};next={};EquipmentDifferences(ch,gear,next);
+    retained.Reconcile(next);assert(retained.Conflict());
+    gear.infusions[0]={GWL_VALUE_KNOWN,0};gear.infusions[2]={GWL_VALUE_KNOWN,0};
+    next={};EquipmentDifferences(ch,gear,next);retained.Reconcile(next);assert(!retained.Conflict());
 }
 }
 
