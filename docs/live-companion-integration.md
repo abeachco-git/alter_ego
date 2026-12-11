@@ -468,3 +468,18 @@ passed. Artifact `16573128142` matched its published ZIP digest. The extracted
 10,261,504-byte DLL matched the embedded commit, run and version `1.1.2.1625`,
 exported `GetAddonDef`, and imported the Windows UCRT. Its SHA-256 was
 `e65e8902762b21274e6b0a019ee23d624394939b0d619d792dce7c5b47514454`.
+
+## Manual Fast Load host transaction
+
+RuntimeHost takes an approved gameplay sample and the exact target binding.
+It reserves separate roster and action request IDs and excludes concurrent
+management changes for the duration of the call. One module lease spans a
+fresh complete roster and a single submission. The host checks both names,
+unique provider selection IDs, current bindings and the receipt identity.
+An acknowledgment establishes submission only. A malformed receipt leaves
+the outcome unconfirmed. No automatic retries are issued.
+
+The portable fixture exercises stale context, missing and duplicate roster
+entries, partial coverage, a busy provider and mismatched receipts. The
+private provider, signed admission, menu routing and stable target observation
+remain open. Keep the existing implementation through replacement qualification.

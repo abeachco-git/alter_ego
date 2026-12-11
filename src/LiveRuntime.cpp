@@ -19,7 +19,7 @@ struct Owner {
     GameplayContext gameplay;
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
-    bool prepared=false,coreReady=false,initialCheckFinished=false;
+    bool prepared=false,coreReady=false,initialCheckFinished=false,loadingCharacter=false;
     Clock::time_point prepareRetry{};
 };
 AlterEgo::Runtime::Slot<Owner> owner;
@@ -58,7 +58,7 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
     if(Background::Workers().Stopping())return false;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
-        if(state.snapshot.busy||!state.manager)return false;
+        if(state.snapshot.busy||state.loadingCharacter||!state.manager)return false;
         if(work==Work::Prepare){
             if(state.prepared||Clock::now()<state.prepareRetry)return false;
         }else{
@@ -225,6 +225,36 @@ bool HasCapability(uint64_t capability) noexcept{
             (state->snapshot.capabilities&capability)==capability;
     }}catch(...){}
     return false;
+}
+GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIdentity::Address& target){
+    if(target.account!=approved.address.account||
+       target.credentialGeneration!=approved.address.credentialGeneration||
+       target.name==approved.address.name)return GWL_INELIGIBLE;
+    auto* state=owner.Peek();
+    if(!state||!HasCapability(GWL_CAP_FAST_LOAD))return GWL_UNAVAILABLE;
+    const auto roster=NewGameplayRequest(approved);
+    const auto action=NewGameplayRequest(approved);
+    if(!roster||!action)return GWL_CONTEXT_CHANGED;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(state->snapshot.busy||state->loadingCharacter||!state->manager)return GWL_BUSY;
+        state->loadingCharacter=true;
+    }
+    struct Finish {
+        Owner& state;
+        ~Finish(){
+            std::lock_guard<std::mutex> lock(state.mutex);
+            state.loadingCharacter=false;
+        }
+    } finish{*state};
+    const auto current=[&]()->std::optional<GWL_Context>{
+        const auto sample=CurrentGameplay();
+        if(!sample||!CharacterIdentity::SameAddress(approved.address,sample->address))return {};
+        const auto verified=NativeAccounts::ResolveObservedCharacter(target.name);
+        if(!verified||!CharacterIdentity::SameAddress(target,*verified))return {};
+        return sample->wire;
+    };
+    return state->manager->ManualLoad(*roster,*action,target.name,current);
 }
 Snapshot Status(){
     if(auto* state=owner.Peek()){

@@ -167,6 +167,12 @@ public:
         return call?api_.observation.base.info.capabilities:0;
     }
     const std::optional<Identity>& SelectedIdentity()const{return identity_;}
+    template<class Current> GWL_Status ManualLoad(const GWL_Request& roster,const GWL_Request& action,
+        std::string_view target,Current&& current){
+        Callbacks::Gate::Lease call(calls_);
+        if(!call)return GWL_STOPPING;
+        return Detail::InvokeManualLoad(api_.observation,token_,roster,action,target,std::forward<Current>(current));
+    }
     template<class Current> Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};

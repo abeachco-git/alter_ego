@@ -89,6 +89,16 @@ template<class Row> struct Observation {
     std::vector<Row> rows;
 };
 namespace Detail {
+inline bool ValidRows(const std::vector<GWL_RosterRow>& rows){
+    for(auto it=rows.begin();it!=rows.end();++it){
+        if(!gwl_contract::row(*it))return false;
+        for(auto prior=rows.begin();prior!=it;++prior){
+            if(prior->selection_id==it->selection_id||
+               std::strcmp(prior->character,it->character)==0)return false;
+        }
+    }
+    return true;
+}
 inline auto RowKey(const GWL_BuildRow& r){return std::make_tuple(r.index,0u,0u);}
 inline auto RowKey(const GWL_EquipmentRow& r){return std::make_tuple(r.template_index,r.slot,0u);}
 inline auto RowKey(const GWL_ItemRow& r){return std::make_tuple(r.kind,r.container,r.position);}
@@ -141,6 +151,42 @@ Observation<Row> InvokeRead(GWL_Status (GWL_CALL *reader)(uint32_t,const GWL_Req
     if(!reader)return {};
     return InvokeReadStaged<Row,Maximum>(reader,token,issued,capacity,std::forward<Current>(current),
         [](const auto&){return true;});
+}
+// The caller holds one module lease for both operations. The selected
+// identity exists only for this explicit action and never enters a cache.
+template<class Current>
+GWL_Status InvokeManualLoad(const GWL_ApiV1_1& api,uint32_t token,const GWL_Request& roster,
+    const GWL_Request& action,std::string_view target,Current&& current){
+    if(!token||!(api.base.info.capabilities&GWL_CAP_FAST_LOAD)||
+       !api.read_load_roster||!api.fast_load)return GWL_UNAVAILABLE;
+    if(!gwl_contract::request(roster)||!gwl_contract::request(action)||
+       action.request_id<=roster.request_id||!gwl_contract::same_context(roster.context,action.context)||
+       target.empty()||target.size()>=GWL_NAME_BYTES||target.find('\0')!=std::string_view::npos||
+       target==action.context.character)return GWL_INVALID_ARGUMENT;
+    const auto observed=InvokeRead<GWL_RosterRow,GWL_MAX_ROSTER>(
+        api.read_load_roster,token,roster,GWL_MAX_ROSTER,current);
+    if(observed.disposition!=ReadDisposition::Accepted||observed.status!=GWL_OK)return GWL_UNAVAILABLE;
+    GWL_LoadRequest issued{};
+    issued.request=action;
+    issued.roster_request_id=roster.request_id;
+    bool activeFound=false;
+    for(const auto& row:observed.rows){
+        if(std::strcmp(row.character,action.context.character)==0)activeFound=true;
+        if(target==row.character){
+            issued.selection_id=row.selection_id;
+            std::memcpy(issued.target,row.character,sizeof(issued.target));
+        }
+    }
+    if(!activeFound||!gwl_contract::load_request(issued))return GWL_INELIGIBLE;
+    const auto before=current();
+    if(!before||!gwl_contract::same_context(action.context,*before))return GWL_CONTEXT_CHANGED;
+    GWL_LoadReceipt receipt{};
+    const auto status=api.fast_load(token,&issued,&receipt);
+    // A malformed acknowledgment cannot establish whether the action ran.
+    // Never resubmit it, even when the provider reports a transient error.
+    if(status==GWL_OK)return gwl_contract::receipt(issued,receipt)?GWL_OK:GWL_NOT_CONFIRMED;
+    if(status==GWL_PARTIAL||status>GWL_NOT_CONFIRMED)return GWL_NOT_CONFIRMED;
+    return status;
 }
 // Only a separately negotiated scoped pointer may serve scoped demand.
 // Missing scope support is unavailable; never emulate ACTIVE by requesting ALL.

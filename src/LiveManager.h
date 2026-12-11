@@ -140,6 +140,10 @@ public:
     // Observations use the module call gate; they do not read mutable
     // management state or retain provider function pointers.
     uint64_t Capabilities(){return module_.Capabilities();}
+    template<class Current> GWL_Status ManualLoad(const GWL_Request& roster,const GWL_Request& action,
+        std::string_view target,Current&& current){
+        return module_.ManualLoad(roster,action,target,std::forward<Current>(current));
+    }
     template<class Current> Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         return module_.ReadBuild(issued,scope,capacity,std::forward<Current>(current));
     }

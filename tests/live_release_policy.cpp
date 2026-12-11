@@ -148,6 +148,67 @@ GWL_Status GWL_CALL ScopedEquipmentFixture(uint32_t token,const GWL_Request* q,G
     if(q->request_id==2)rows[1].template_index=3;
     return GWL_PARTIAL;
 }
+namespace ManualFixture {
+unsigned submissions=0;
+enum class Failure { None, Partial, DuplicateName, DuplicateId, MissingActive, BadReceipt, Busy };
+Failure failure=Failure::None;
+GWL_Status GWL_CALL Roster(uint32_t token,const GWL_Request* request,GWL_Result* result,
+    GWL_RosterRow* rows,uint32_t capacity){
+    assert(token==1&&capacity==GWL_MAX_ROSTER);
+    result->size=sizeof(*result);
+    result->count=2;
+    result->context=request->context;
+    result->request_id=request->request_id;
+    rows[0].selection_id=12;
+    rows[1].selection_id=failure==Failure::DuplicateId?12:13;
+    std::memcpy(rows[0].character,"Fixture",8);
+    if(failure==Failure::MissingActive)rows[0].character[0]='X';
+    std::memcpy(rows[1].character,failure==Failure::DuplicateName?"Fixture":"Another",8);
+    return failure==Failure::Partial?GWL_PARTIAL:GWL_OK;
+}
+GWL_Status GWL_CALL Submit(uint32_t token,const GWL_LoadRequest* request,GWL_LoadReceipt* receipt){
+    ++submissions;
+    assert(token==1&&request->roster_request_id==1&&request->request.request_id==2);
+    assert(request->selection_id==13&&std::strcmp(request->target,"Another")==0);
+    if(failure==Failure::Busy)return GWL_BUSY;
+    receipt->size=sizeof(*receipt);
+    receipt->request_id=failure==Failure::BadReceipt?1:2;
+    return GWL_OK;
+}
+void Check(GWL_Request roster){
+    auto action=roster;
+    ++action.request_id;
+    GWL_ApiV1_1 api{};
+    api.base.info.capabilities=GWL_CAP_FAST_LOAD|GWL_CAP_BENIGN_ECHO;
+    api.read_load_roster=Roster;
+    unsigned samples=0,expire=0;
+    auto current=[&]()->std::optional<GWL_Context>{
+        if(++samples==expire)return {};
+        return roster.context;
+    };
+    auto issue=[&](std::string_view target){
+        samples=0;
+        return Detail::InvokeManualLoad(api,1,roster,action,target,current);
+    };
+    assert(issue("Another")==GWL_UNAVAILABLE);
+    api.fast_load=Submit;
+    assert(issue("Fixture")==GWL_INVALID_ARGUMENT);
+    assert(issue("Missing")==GWL_INELIGIBLE);
+    for(auto mode:{Failure::Partial,Failure::DuplicateName,Failure::DuplicateId,Failure::MissingActive}){
+        failure=mode;
+        assert(issue("Another")!=GWL_OK);
+    }
+    failure=Failure::None;
+    expire=3;
+    assert(issue("Another")==GWL_CONTEXT_CHANGED&&submissions==0);
+    expire=0;
+    assert(issue("Another")==GWL_OK&&submissions==1);
+    failure=Failure::BadReceipt;
+    assert(issue("Another")==GWL_NOT_CONFIRMED&&submissions==2);
+    failure=Failure::Busy;
+    assert(issue("Another")==GWL_BUSY&&submissions==3);
+}
+}
 void QualifyScopedObservation(GWL_Request q){
     auto current=[&]()->std::optional<GWL_Context>{return q.context;};
     auto build=[&](GWL_ConfigurationScope scope){
@@ -287,6 +348,7 @@ void QualifyInterface(const Manifest& authenticated){
     wallet.balance={GWL_VALUE_KNOWN,0,0};assert(gwl_contract::row(wallet));
     QualifyObservation(q);
     QualifyScopedObservation(q);
+    ManualFixture::Check(q);
     QualifyGameplayContext();
 }
 } // namespace

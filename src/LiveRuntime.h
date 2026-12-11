@@ -32,6 +32,8 @@ void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t pro
 // current registry before use. These do not establish domain freshness.
 std::optional<GameplayContext::Sample> CurrentGameplay();
 std::optional<GWL_Request> NewGameplayRequest(const GameplayContext::Sample& expected);
+// Render owner only, after the explicit user action. OK means submitted.
+GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIdentity::Address& target);
 // Worker-only bounded read entry points for existing domain brokers.
 // Current is a synchronized gameplay/identity sample, never a render callback.
 // The owner must fence final publication separately. No work is scheduled here.
