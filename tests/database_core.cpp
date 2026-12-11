@@ -2789,7 +2789,8 @@ int case_database_core(int, char**) {
             stat{LC::Kind::Stat,1,GWL_EQUIP_HELM,51,1,{61}};
         const auto writeLive=[&](const I::Address& who,int64_t stamp,const std::vector<LC::Field>& fields){
             DB::Transaction tx(db);const bool ok=LC::Store(db,who,stamp,fields);
-            if(ok)tx.Commit();return ok;
+            if(ok)tx.Commit();
+            return ok;
         };
         assert(writeLive(address,100,{selection,spec,heal,item,stat}));
         assert(LC::Read(db,address).size()==5);
