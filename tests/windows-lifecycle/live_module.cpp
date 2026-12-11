@@ -102,6 +102,51 @@ void Exercise(ModuleOwner& owner){
     assert(!GetModuleHandleW(L"GW2Live.dll"));
 }
 void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence){
+    const SignedMetadata bootstrap{ReadFixture(root/L"bootstrap.txt"),ReadFixture(root/L"bootstrap.sig")};
+    const SignedMetadata current=sequence==1?bootstrap:
+        SignedMetadata{ReadFixture(root/L"revoke.txt"),ReadFixture(root/L"revoke.sig")};
+    const Manager::Cancel running=[] {return false;};
+    enum class PolicyResponse { Invalid,Rejected,Offline,Valid };
+    auto mode=PolicyResponse::Invalid;
+    unsigned requests=0;
+    auto fetch=[&](const std::string& url,const Manager::Cancel& cancel){
+        ++requests;
+        assert(!GetModuleHandleW(L"GW2Live.dll"));
+        if(cancel())return Skinventory::HttpResponse{}.CancelledResult();
+        if(mode==PolicyResponse::Rejected)return Skinventory::HttpResponse{};
+        if(mode==PolicyResponse::Offline){
+            Skinventory::HttpResponse response;response.networkUnavailable=true;return response;
+        }
+        const auto asset=Distribution::Parse(url).asset;
+        if(asset==Distribution::Asset::Policy)return Skinventory::HttpResponse{200,current.bytes};
+        if(asset==Distribution::Asset::PolicySignature){
+            auto sig=current.signature;
+            if(mode==PolicyResponse::Invalid)sig[0]^=1;
+            return Skinventory::HttpResponse{200,std::move(sig)};
+        }
+        return Skinventory::HttpResponse{404,{}};
+    };
+    {
+        Manager manager(root,trust,bootstrap,fetch);manager.Prepare();
+        assert(requests==0&&!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
+        try{manager.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="policy_signature");}
+        assert(!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
+        mode=PolicyResponse::Rejected;
+        try{manager.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_rejected");}
+        assert(!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
+        mode=PolicyResponse::Offline;
+        try{manager.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_unavailable");}
+        assert(manager.Status().active&&manager.Status().offline&&GetModuleHandleW(L"GW2Live.dll"));
+        manager.Shutdown();assert(!GetModuleHandleW(L"GW2Live.dll"));
+    }
+    {
+        mode=PolicyResponse::Valid;
+        Manager manager(root,trust,bootstrap,fetch);manager.Prepare();
+        assert(!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
+        try{manager.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_unavailable");}
+        assert(manager.Status().active&&GetModuleHandleW(L"GW2Live.dll"));
+        manager.Shutdown();assert(!GetModuleHandleW(L"GW2Live.dll"));
+    }
     for(unsigned cycle=0;cycle<10;++cycle){
         ModuleOwner owner;
         {
@@ -158,6 +203,7 @@ void Parent(const fs::path& source){
     const auto first=releaseSigner.Sign(ManifestText(1,release,binary));
     const auto next=releaseSigner.Sign(ManifestText(2,release,binary));
     const auto revoked=rootSigner.Sign(PolicyText(2,release,"1"));
+    WriteNew(root/L"bootstrap.txt",policy.bytes,MaxMetadata);WriteNew(root/L"bootstrap.sig",policy.signature,64);
     WriteNew(root/L"next.txt",next.bytes,MaxMetadata);WriteNew(root/L"next.sig",next.signature,64);
     WriteNew(root/L"fixture.bin",binary,MaxBinary);
     WriteNew(root/L"revoke.txt",revoked.bytes,MaxMetadata);WriteNew(root/L"revoke.sig",revoked.signature,64);
