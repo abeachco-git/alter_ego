@@ -246,7 +246,31 @@ public:
         if(Exists(StatePath()))return false;
         // Absent state alongside version or staging evidence is not a fresh
         // installation. Preserve evidence for explicitly authorized recovery.
+        LARGE_INTEGER bytes{};
+        Require(GetFileSizeEx(lock_.Get(),&bytes)!=FALSE,"installation_marker");
+        if(bytes.QuadPart!=0)return false;
+        for(const auto* name:{L"state-journal",L"state-wal",L"state-shm"})
+            if(Exists(live_.Path()/name))return false;
         return fs::is_empty(versions_.Path())&&fs::is_empty(staging_.Path());
+    }
+    // Persist the fact of a successfully initialized ledger in the existing
+    // exclusive lock file. This is not a trust root, nor an alternate ledger.
+    // A missing DB after removal/cleanup must never reset high watermarks.
+    void RecordInitialized(){
+        constexpr std::string_view marker="AEL1-initialized\n";
+        LARGE_INTEGER size{},start{};
+        Require(GetFileSizeEx(lock_.Get(),&size)!=FALSE,"installation_marker");
+        Require(SetFilePointerEx(lock_.Get(),start,nullptr,FILE_BEGIN)!=FALSE,"installation_marker");
+        if(size.QuadPart!=0){
+            Require(size.QuadPart==static_cast<LONGLONG>(marker.size()),"installation_marker");
+            std::string saved(marker.size(),'\0');DWORD read=0;
+            Require(ReadFile(lock_.Get(),saved.data(),static_cast<DWORD>(saved.size()),&read,nullptr)!=FALSE&&
+                read==saved.size()&&saved==marker,"installation_marker");
+            return;
+        }
+        DWORD written=0;
+        Require(WriteFile(lock_.Get(),marker.data(),static_cast<DWORD>(marker.size()),&written,nullptr)!=FALSE&&
+            written==marker.size()&&FlushFileBuffers(lock_.Get())!=FALSE,"installation_marker");
     }
     VersionLease Open(const Identity& id)const{
         const auto name=fs::u8path(VersionDirectory(id));

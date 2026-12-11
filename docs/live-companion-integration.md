@@ -214,7 +214,11 @@ and live process identities. Require recognized complete matching immutable
 contents, no-reparse directory/file handles, and exclusive delete access
 to each known file before deletion. Unknown names, corrupt or incomplete
 versions, and busy or indeterminate paths are preserved. Never remove the
-trust ledger. No recurring filesystem scan. Actual Windows regression
+trust ledger. The existing installation lock file records successful ledger
+initialization durably, so missing state cannot be silently bootstrapped
+after all version directories have been cleaned. Journal/sidecar evidence
+also prevents fresh initialization. Deletion of all local trust evidence
+remains outside the threat boundary. No recurring filesystem scan. Actual Windows regression
 qualification of deletion behavior is pending.
 
 ## Outstanding implementation

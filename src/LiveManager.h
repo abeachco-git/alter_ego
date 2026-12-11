@@ -130,6 +130,7 @@ public:
         WindowsFiles::InstallLock lock(root_);
         const bool fresh=lock.CanInitialize();
         StateStore store(lock.StatePath(),trust_,fresh?std::optional<SignedMetadata>(bootstrap_):std::nullopt);
+        lock.RecordInitialized();
         Observe(store);
         Cleanup(lock,store);
         processCaptured_=true;

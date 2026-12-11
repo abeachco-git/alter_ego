@@ -403,6 +403,24 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     manager.Rollback();assert(manager.Status().selected==approved);
     manager.Remove();assert(!manager.Status().installed);
     manager.Shutdown();
+    // Simulate loss of only the ledger after successful removal and cleanup.
+    // The durable initialization marker must forbid bootstrap reset.
+    fs::path ledger;
+    {
+        InstallLock lock(managerRoot);ledger=lock.StatePath();
+        StateStore store(ledger,trust);assert(store.Current().state.highSequence==2);
+        assert(lock.CleanupUnprotected(store)==0);
+        assert(fs::is_empty(managerRoot/"live"/"versions"));
+    }
+    Require(DeleteFileW(ledger.c_str())!=FALSE,"fixture_missing_state");
+    {
+        InstallLock lock(managerRoot);assert(!lock.CanInitialize());
+    }
+    bool resetRejected=false;
+    try{
+        Manager reopened(managerRoot,trust,policy,fetch);reopened.Prepare();
+    }catch(const std::exception&){resetRejected=true;}
+    assert(resetRejected&&!Exists(ledger));
     std::cout<<"Authenticated Windows mapping, BUSY drainage, restart-only update, revocation and management passed\n";
 }
 }
