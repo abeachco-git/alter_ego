@@ -481,5 +481,15 @@ the outcome unconfirmed. No automatic retries are issued.
 
 The portable fixture exercises stale context, missing and duplicate roster
 entries, partial coverage, a busy provider and mismatched receipts. The
-private provider, signed admission, menu routing and stable target observation
-remain open. Keep the existing implementation through replacement qualification.
+private provider and signed admission remain open.
+
+The shared character menu captures both verified identities at selection.
+Provisioned hosts require an admitted companion and keep the existing On,
+Confirm first and Off interaction modes. The existing one-second gameplay
+sampler checks the target even when the window closes. Two consecutive matching
+observations must arrive before 60 seconds. A changed binding, missing identity
+or gap over two seconds breaks continuity. An uncertain receipt enters the
+same pending state as an acknowledged submission. Neither permits a retry.
+The unprovisioned development host retains its existing execution path until
+the private replacement passes qualification. Map location sampling is shared
+with the roster display and must survive removal of legacy execution.

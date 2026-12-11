@@ -1,8 +1,43 @@
 #pragma once
+#include "CharacterIdentityRuntime.h"
+#include <chrono>
+#include <optional>
 #include <string>
 #include <utility>
-// Presentation policy only; GameMemory owns validation and execution.
+// Render-owned confirmation and pending-outcome policy.
 namespace AlterEgo::FastLoadUI {
+class PendingLoad {
+    using Clock=std::chrono::steady_clock;
+    std::optional<CharacterIdentity::Address> target_;
+    Clock::time_point issued_{};
+    std::optional<Clock::time_point> firstMatch_;
+public:
+    bool Pending()const{return target_.has_value();}
+    void Begin(CharacterIdentity::Address target,Clock::time_point now){
+        target_=std::move(target);
+        issued_=now;
+        firstMatch_.reset();
+    }
+    std::string Observe(const std::optional<CharacterIdentity::Address>& active,Clock::time_point now){
+        if(!target_)return {};
+        if(now<issued_||now-issued_>=std::chrono::seconds(60)){
+            target_.reset();
+            return "Character load not confirmed; no automatic retry.";
+        }
+        if(!active||!CharacterIdentity::SameAddress(*target_,*active)){
+            firstMatch_.reset();
+            return {};
+        }
+        if(!firstMatch_||now-*firstMatch_>std::chrono::seconds(2)){
+            firstMatch_=now;
+            return {};
+        }
+        if(now<=*firstMatch_)return {};
+        auto message="Loaded "+target_->name+".";
+        target_.reset();
+        return message;
+    }
+};
 enum class Mode { Disabled, Enabled, Confirm };
 inline const char* ModeName(Mode mode){
     switch(mode){

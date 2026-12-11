@@ -1715,8 +1715,14 @@ void ProcessKeybind(const char* aIdentifier, bool aIsRelease) {
 // only execute after the active page and its popup have unwound.
 static std::pair<std::string,std::string> g_QueuedCharacterLoad;
 static AlterEgo::FastLoadUI::Confirmation g_FastLoadConfirmation;
+struct CompanionLoad {
+    AlterEgo::Live::GameplayContext::Sample active;
+    AlterEgo::CharacterIdentity::Address target;
+};
+static std::optional<CompanionLoad> g_ApprovedLoad;
+static AlterEgo::FastLoadUI::PendingLoad g_PendingLoad;
 bool FastLoadActionsEnabled(){return g_FastLoadMode!=AlterEgo::FastLoadUI::Mode::Disabled;}
-static void CancelFastLoadUI(){g_QueuedCharacterLoad={};g_FastLoadConfirmation.Clear();}
+static void CancelFastLoadUI(){g_QueuedCharacterLoad={};g_FastLoadConfirmation.Clear();g_ApprovedLoad.reset();}
 std::string CharacterLoadUnavailable(const std::string& character,const std::string& account){
     using namespace AlterEgo;
     if(!g_CurrentCharName.empty()&&character==g_CurrentCharName)return "Character already active.";
@@ -1724,6 +1730,14 @@ std::string CharacterLoadUnavailable(const std::string& character,const std::str
     const auto target=NativeAccounts::VerifiedAccountForCharacter(character);
     if(active.empty()||target.empty()||active!=target||(!account.empty()&&account!=target))
         return "Character ownership is unknown or belongs to another linked account.";
+    if(g_PendingLoad.Pending())return "Character load already pending.";
+    if(Live::RuntimeHost::Status().provisioned){
+        if(!Live::RuntimeHost::HasCapability(GWL_CAP_FAST_LOAD))return "GW2 Live character loading unavailable.";
+        const auto sample=Live::RuntimeHost::CurrentGameplay();
+        if(!sample||sample->address.name!=g_CurrentCharName||sample->address.account!=target||
+           !NativeAccounts::ResolveObservedCharacter(character))return "Live character identity unavailable.";
+        return {};
+    }
     return GameMemory::LoadUnavailableReason(g_CurrentCharName,character,GW2API::GetCurrentAccountName(),target);
 }
 bool RenderCharacterLoadMenu(const char* label,const std::string& character,const std::string& account){
@@ -1731,7 +1745,16 @@ bool RenderCharacterLoadMenu(const char* label,const std::string& character,cons
     const auto reason=CharacterLoadUnavailable(character,account);
     const bool clicked=AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Open,reason.empty(),reason.c_str());
     if(clicked){
+        if(g_FastLoadConfirmation.Pending()||!g_QueuedCharacterLoad.first.empty())return false;
         const auto verified=AlterEgo::NativeAccounts::VerifiedAccountForCharacter(character);
+        g_ApprovedLoad.reset();
+        if(AlterEgo::Live::RuntimeHost::Status().provisioned){
+            const auto active=AlterEgo::Live::RuntimeHost::CurrentGameplay();
+            const auto target=AlterEgo::NativeAccounts::ResolveObservedCharacter(character);
+            if(!active||!target||active->address.name!=g_CurrentCharName||
+               active->address.account!=verified||target->account!=verified)return false;
+            g_ApprovedLoad=CompanionLoad{*active,*target};
+        }
         if(g_FastLoadMode==AlterEgo::FastLoadUI::Mode::Confirm){
             if(!g_FastLoadConfirmation.Pending())
                 g_FastLoadConfirmation.Begin({character,verified},g_CurrentCharName,
@@ -1747,8 +1770,21 @@ static void TickCharacterLoad(){
 void ProcessCharacterLoad(){
     auto request=std::move(g_QueuedCharacterLoad);g_QueuedCharacterLoad={};
     if(request.first.empty())return;
+    auto approved=std::move(g_ApprovedLoad);
+    g_ApprovedLoad.reset();
     auto reason=CharacterLoadUnavailable(request.first,request.second);
-    if(reason.empty())reason=AlterEgo::GameMemory::Load(g_CurrentCharName,request.first,AlterEgo::GW2API::GetCurrentAccountName(),request.second);
+    if(reason.empty()&&(approved||AlterEgo::Live::RuntimeHost::Status().provisioned)){
+        reason="Character load unavailable.";
+        if(approved&&FastLoadActionsEnabled()&&approved->target.name==request.first&&
+           approved->target.account==request.second){
+            const auto issued=std::chrono::steady_clock::now();
+            const auto status=AlterEgo::Live::RuntimeHost::ManualLoad(approved->active,approved->target);
+            if(status==GWL_OK||status==GWL_NOT_CONFIRMED){
+                g_PendingLoad.Begin(std::move(approved->target),issued);
+                reason=status==GWL_OK?"Loading "+request.first+"...":"Waiting for character load confirmation.";
+            }
+        }
+    }else if(reason.empty())reason=AlterEgo::GameMemory::Load(g_CurrentCharName,request.first,AlterEgo::GW2API::GetCurrentAccountName(),request.second);
     if(APIDefs)APIDefs->GUI_SendAlert(reason.c_str());
 }
 // Stable root-window modal after the page and its popup have unwound.
@@ -2149,7 +2185,11 @@ static void ObserveCharacterActivity(){
     // Existing one-second owner cadence, independent of window visibility.
     AlterEgo::Background::Workers().ReapCompleted();
     const auto* nexus=APIDefs?static_cast<const NexusLinkData_t*>(APIDefs->DataLink_Get(DL_NEXUS_LINK)):nullptr;
-    if(!nexus){AlterEgo::Live::RuntimeHost::InvalidateGameplay();PollActiveLoadoutShortcut(false,std::nullopt);return;} // no reliable gameplay signal
+    const auto observeLoad=[&](const std::optional<AlterEgo::CharacterIdentity::Address>& active){
+        const auto notice=g_PendingLoad.Observe(active,now);
+        if(!notice.empty()&&APIDefs)APIDefs->GUI_SendAlert(notice.c_str());
+    };
+    if(!nexus){observeLoad({});AlterEgo::Live::RuntimeHost::InvalidateGameplay();PollActiveLoadoutShortcut(false,std::nullopt);return;} // no reliable gameplay signal
     const auto* identity=static_cast<const MumbleIdentity*>(APIDefs->DataLink_Get(DL_MUMBLE_LINK_IDENTITY));
     std::string name;uint32_t spec=0;
     if(identity){
@@ -2161,6 +2201,11 @@ static void ObserveCharacterActivity(){
     if(nexus->IsGameplay&&identity)
         AlterEgo::Live::RuntimeHost::ObserveGameplay(address,name,identity->MapID,identity->Profession,identity->Race,spec);
     else AlterEgo::Live::RuntimeHost::InvalidateGameplay();
+    if(g_PendingLoad.Pending()){
+        const auto sample=AlterEgo::Live::RuntimeHost::CurrentGameplay();
+        if(sample&&nexus->IsGameplay&&identity)observeLoad(sample->address);
+        else observeLoad({});
+    }
     {
         std::lock_guard<std::mutex> lock(A::Mutex());
         A::State().ObserveBound(address,spec,nexus->IsGameplay,A::Now());

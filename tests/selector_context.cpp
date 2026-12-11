@@ -28,6 +28,28 @@ int case_selector_context(int, char**) {
     assert(!IsActive("Other","account","Active","account"));
     assert(!IsActive("Active","other","Active","account"));
     assert(!IsActive("Active","","Active",""));
+    {
+        using Clock=std::chrono::steady_clock;
+        const auto now=Clock::time_point{};
+        const auto seconds=[](int n){return std::chrono::seconds(n);};
+        AlterEgo::CharacterIdentity::Address target{"account","Other",{4,{},1},7};
+        PendingLoad pending;
+        pending.Begin(target,now);
+        assert(pending.Observe(target,now+seconds(1)).empty());
+        auto replaced=target;
+        ++replaced.binding.revision;
+        assert(pending.Observe(replaced,now+seconds(2)).empty());
+        assert(pending.Observe(target,now+seconds(3)).empty());
+        assert(pending.Observe({},now+seconds(4)).empty());
+        assert(pending.Observe(target,now+seconds(5)).empty());
+        assert(pending.Observe(target,now+seconds(8)).empty());
+        assert(pending.Observe(target,now+seconds(9))=="Loaded Other.");
+        assert(!pending.Pending());
+        pending.Begin(target,now);
+        assert(pending.Observe(target,now+seconds(59)).empty());
+        assert(pending.Observe(target,now+seconds(60))=="Character load not confirmed; no automatic retry.");
+        assert(!pending.Pending());
+    }
     // Compact/expanded, active match and warning lines, and font scaling
     // all use the same centered block inside the selectable's real bounds.
     for (bool compact : {false, true}) {
