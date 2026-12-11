@@ -114,5 +114,5 @@ void RenderLibraryCollection(uint64_t parentVisit);
 // Immutable durable startup snapshot; no metadata demand, writes or editors.
 std::vector<SavedBuild> CaptureStartupLoadouts(const std::vector<SavedBuild>& builds);
 void RenderStartupLoadouts(const std::vector<SavedBuild>& builds,BrowseState& browse,bool referenceFailed);
-void RenderLibraryEditorsAfterWindow(bool libraryVisible);
+void RenderLibraryEditorsAfterWindow();
 }

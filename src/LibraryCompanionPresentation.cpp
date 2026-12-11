@@ -160,7 +160,7 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
     if(ImGui::IsItemHovered()){
         RenderCompanionTooltip(display,editable&&display.description.empty()?"Click to choose; right-click for actions.":"");
     }
-    if(clicked&&editable)ImGui::OpenPopup("##pair_choice");
+    if(clicked&&editable)AlterEgo::UI::OpenContainedPopup("##pair_choice");
     bool changed=false;
     AlterEgo::UI::EntityContext("##pair_context",[&]{
         if(current)ProfessionChoiceActions(legend,display);
@@ -169,9 +169,14 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
         }
     });
     if(!editable)return false;
-    if(ImGui::IsPopupOpen("##pair_choice"))
-        AlterEgo::UI::ContentSizedWindow(std::max(240.f,ImGui::GetFontSize()*17.f+30.f));
-    if(!ImGui::BeginPopup("##pair_choice"))return changed;
+    if(ImGui::IsPopupOpen("##pair_choice")){
+        namespace UI=AlterEgo::UI;
+        float content=UI::PickerSearchWidth(legend?"Search stances...":"Search pets...");
+        if(legend)for(const auto& l:LegendOptions())content=std::max(content,UI::CatalogRowIntrinsicWidth(l.name,30.f));
+        else for(const auto& p:pets)content=std::max(content,UI::CatalogRowIntrinsicWidth(p.name,30.f));
+        UI::SetPickerContentWidth(content,legend?LegendOptions().size()>UI::DefaultPickerRows:pets.size()>UI::DefaultPickerRows);
+    }
+    if(!AlterEgo::UI::BeginContainedPopup("##pair_choice"))return changed;
     AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Environment eligibility not verified by catalog.");
     if(AlterEgo::UI::SelectableOption("(None)",current==0)){next=0;changed=true;ImGui::CloseCurrentPopup();}
     static std::string query;
@@ -204,7 +209,7 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
     if(!options.empty()){
         namespace UI=AlterEgo::UI;
         const float iconSize=30.f,pitch=UI::CatalogRowHeight(iconSize);
-        const float height=UI::BoundedPickerHeight(pitch*static_cast<float>(options.size()),pitch,5);
+        const float height=UI::PickerResultsHeight(options.size(),pitch,UI::ActionButtonHeight());
         if(AlterEgo::UI::BeginChild("##companion_options",ImVec2(0.f,height),true)){
             UI::CatalogLines(static_cast<int>(options.size()),pitch,0.f,[&](int index){
                 const auto& option=options[index];
@@ -222,7 +227,7 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
         }
         ImGui::EndChild();
     }else if(!query.empty())ImGui::TextDisabled("No matching companions.");
-    ImGui::EndPopup();
+    AlterEgo::UI::EndSelectionPopup();
     return changed;
 }
 
@@ -385,10 +390,10 @@ bool RenderConfigureStanceBar(nlohmann::json& data,size_t env,size_t position,
     const auto* definition=PublicCatalog::FindLegend(catalog->legends,position?second:first);
     if(!definition||!definition->heal||!definition->elite||!definition->utilities||definition->utilities->size()!=3)return false;
     ImGui::PushID("configure_stance");
-    if(UI::AvailableActionButton("Configure utility order",UI::ButtonRole::Standard,editable,"Edit the Loadout to configure utilities."))ImGui::OpenPopup("##configure_order");
+    if(UI::AvailableActionButton("Configure utility order",UI::ButtonRole::Standard,editable,"Edit the Loadout to configure utilities."))AlterEgo::UI::OpenContainedPopup("##configure_order");
     if(!editable){ImGui::PopID();return false;}
     bool changed=false;
-    if(ImGui::BeginPopup("##configure_order")){
+    if(AlterEgo::UI::BeginContainedPopup("##configure_order")){
         std::array<uint32_t,3> order={definition->utilities->at(0),definition->utilities->at(1),definition->utilities->at(2)};
         std::sort(order.begin(),order.end());
         auto name=[](uint32_t id){
@@ -406,7 +411,7 @@ bool RenderConfigureStanceBar(nlohmann::json& data,size_t env,size_t position,
             if(UI::SelectableOption(label.c_str(),false)){data=std::move(candidate);changed=true;ImGui::CloseCurrentPopup();break;}
         }while(std::next_permutation(order.begin(),order.end()));
         if(!any)ImGui::TextDisabled("No complete context-qualified utility order available.");
-        ImGui::EndPopup();
+        AlterEgo::UI::EndSelectionPopup();
     }
     ImGui::PopID();return changed;
 }
@@ -423,10 +428,10 @@ bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool ina
     const auto ownerThird=CommonStanceOwnerThird(ownerThirds);
     ImGui::PushID(static_cast<int>(env));ImGui::PushID(inactive?"inactive_order":"active_order");
     const auto label="Reorder utilities";
-    if(UI::AvailableActionButton(label,UI::ButtonRole::Standard,editable,"Edit the Loadout to reorder utilities."))ImGui::OpenPopup("##utility_order");
+    if(UI::AvailableActionButton(label,UI::ButtonRole::Standard,editable,"Edit the Loadout to reorder utilities."))AlterEgo::UI::OpenContainedPopup("##utility_order");
     if(!editable){ImGui::PopID();ImGui::PopID();return false;}
     bool changed=false;
-    if(ImGui::BeginPopup("##utility_order")){
+    if(AlterEgo::UI::BeginContainedPopup("##utility_order")){
         bool any=false;
         for(size_t swap=0;swap<2;++swap){
             auto candidate=data;
@@ -443,7 +448,7 @@ bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool ina
             }
         }
         if(!any)ImGui::TextDisabled("Utility order or owner context is not verified.");
-        ImGui::EndPopup();
+        AlterEgo::UI::EndSelectionPopup();
     }
     ImGui::PopID();ImGui::PopID();return changed;
 }

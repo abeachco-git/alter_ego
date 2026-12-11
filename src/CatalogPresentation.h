@@ -83,6 +83,12 @@ inline void CatalogTileCount(const std::string& count){
 inline void CatalogScrollToRow(int row,float pitch){
     ImGui::SetScrollY(CatalogCenteredScroll(row,pitch,ImGui::GetWindowHeight()));
 }
+// Intrinsic width of the same icon/name/indicator geometry used by CatalogRow.
+inline float CatalogRowIntrinsicWidth(const std::string& name,float iconSize=16.f,
+    const std::string& trailing={},bool ownership=false){
+    return 8.f+iconSize+6.f+ImGui::CalcTextSize(name.c_str()).x+6.f+
+        (ownership?16.f:trailing.empty()?0.f:ImGui::CalcTextSize(trailing.c_str()).x+12.f);
+}
 inline CatalogRowResult CatalogRow(int row,bool selected,uint32_t iconId,
     const std::string& url,const std::string& name,const std::string& rarity,
     const std::string& trailing={},bool dim=false,int ownership=-1,const std::function<void()>& details={},

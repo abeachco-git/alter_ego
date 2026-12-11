@@ -3260,7 +3260,7 @@ void AddonRender() {
     if(preparationSettled)RenderLibraryBackupUI({LibraryDraftOpen,
         [] { return SaveSettings() && SaveSession() && SaveAchTrackerState() && SaveCharSortConfig(); },
         [] { return SaveCharacterActivity(true); }, LibraryBackupRestoreCurrentState});
-    RenderLibraryEditorsAfterWindow(mainWindowContents&&g_WindowVisible&&g_MainTab==1);
+    RenderLibraryEditorsAfterWindow();
 
     RenderEditorNavigationConfirmation();
     if(g_MainTab!=7&&g_NavigationView.pageRequest!=7)AlterEgo::NativeAccounts::CancelInventorySearchFocus();

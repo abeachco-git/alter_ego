@@ -4,6 +4,7 @@
 #include "SkillEditCore.h"
 #include "BuildSourcePage.h"
 #include "AddonShared.h"
+#include "UIControlTypes.h"
 #include <optional>
 
 namespace AlterEgo::LibraryRuntime {
@@ -43,7 +44,7 @@ struct LoadoutDraft {
     bool gearDialogInsertedSlot=false,gearSwitchRequested=false;
     std::string gearSwitchSlot;
     nlohmann::json gearDialogBaseline;
-    AddonWindowFocusRequest gearDialogFocus;
+    AlterEgo::UI::DraftFlyoutState gearFlyout,gearSwitchFlyout;
     std::string gearDialogSlot;          // Which slot is being edited
     uint32_t gearExactItemCandidate=0;
     std::string gearDialogBuildId;       // Which saved build

@@ -23,21 +23,22 @@ static void MarkEditDirty(){LibraryRuntime::Draft().MarkDirty();}
 static bool GearDraftDirty(){return LibraryRuntime::Draft().GearDirty();}
 // Open the gear customize dialog for a specific slot
 static void OpenGearDialog(const std::string& buildId, const std::string& slot,
-                           const AlterEgo::BuildGearSlot& current) {
+                           const AlterEgo::BuildGearSlot& current,const ImRect& anchor) {
     if(!AlterEgo::LibraryRuntime::Draft().mode||AlterEgo::LibraryRuntime::Draft().draft.id!=buildId||GearSlotBlocked(AlterEgo::LibraryRuntime::Draft().draft,slot))return;
     auto& owner=AlterEgo::LibraryRuntime::Draft();
-    if(owner.gearDialogOpen&&owner.gearDialogSlot==slot){owner.gearDialogFocus.Request();return;}
+    if(owner.gearDialogOpen&&owner.gearDialogSlot==slot)return;
     if(EditorNavigationSaving()||owner.draftRevision!=AlterEgo::GW2API::GetBuildLibraryRevision()){
         if(APIDefs)APIDefs->GUI_SendAlert("Finish the pending save or reopen the changed Loadout first.");return;
     }
     if(owner.gearDialogOpen){
         if(owner.gearSwitchSlot.empty()&&!ImGui::GetTopMostPopupModal()){
-            owner.gearSwitchSlot=slot;owner.gearSwitchRequested=true;owner.gearDialogFocus.Request();
+            owner.gearSwitchSlot=slot;owner.gearSwitchRequested=true;
+            AlterEgo::UI::RequestDraftFlyout(owner.gearSwitchFlyout,anchor);
         }
         return;
     }
     owner.gearSwitchSlot.clear();owner.gearSwitchRequested=false;
-    owner.gearDialogFocus.Request();
+    AlterEgo::UI::RequestDraftFlyout(owner.gearFlyout,anchor);
     owner.gearDialogDraft=owner.draft;
     owner.gearDialogBaseline=AlterEgo::GW2API::EditorBuildSnapshot(owner.gearDialogDraft);
     owner.gearDialogInsertedSlot=!owner.gearDialogDraft.gear.count(slot);
@@ -228,6 +229,7 @@ static void CopyWeaponSetSigils(AlterEgo::SavedBuild& b,const std::string& sourc
     MarkGearEditDirty(b);
 }
 static void RenderGearEditContext(AlterEgo::SavedBuild& b,const std::string& slot,bool& clearAfter) {
+    const auto anchor=AlterEgo::UI::LastItemRect();
     if (!ImGui::BeginPopupContextItem("##gear_edit_context")) return;
     const bool relic = slot == "Relic";
     const auto saved=b.gear.find(slot);
@@ -238,7 +240,7 @@ static void RenderGearEditContext(AlterEgo::SavedBuild& b,const std::string& slo
     auto capture = [&](GearCopyField field) { return CaptureGearClipboard(b,slot,field); };
     if (AlterEgo::UI::MenuAction("Edit",AlterEgo::UI::MenuIcon::Edit)) {
         auto c = capture(GearCopyField::All); c.data.slot = slot;
-        OpenGearDialog(b.id,slot,c.data);
+        OpenGearDialog(b.id,slot,c.data,anchor);
     }
     if (AlterEgo::UI::BeginActionMenu("Copy",AlterEgo::UI::MenuIcon::Copy)) {
         if (ImGui::MenuItem(relic ? "Relic" : "Configuration")) Clipboard() = capture(relic ? GearCopyField::Relic : GearCopyField::All);
@@ -293,14 +295,10 @@ void RenderGearCustomizeDialog() {
     }
 
     namespace UI=AlterEgo::UI;
+    auto& flyout=AlterEgo::LibraryRuntime::Draft().gearFlyout;
     const auto& slotName=AlterEgo::LibraryRuntime::Draft().gearDialogSlot;
-    InitialGearCustomizeSize(slotName=="Relic"?3:IsWeaponSlot(slotName)?10:IsArmorSlot(slotName)?8:7);
-    AlterEgo::LibraryRuntime::Draft().gearDialogFocus.ApplyBeforeBegin();
-    bool windowOpen=true;
-    if (!AlterEgo::UI::BeginEditorWindow("Customize##GearDialog", &windowOpen)) {
-        ImGui::End();
-        return;
-    }
+    if(!UI::BeginDraftFlyout("##loadout_gear_customize",flyout,
+            MeasureGearCustomizeWidth(AlterEgo::LibraryRuntime::Draft().gearDialogDraft,slotName)))return;
 
     // The child owns a separate equipment draft; Cancel or the window close
     // button cannot modify the parent Loadout draft.
@@ -313,16 +311,15 @@ void RenderGearCustomizeDialog() {
     bool isWeapon = IsWeaponSlot(AlterEgo::LibraryRuntime::Draft().gearDialogSlot);
     bool isRelic = (AlterEgo::LibraryRuntime::Draft().gearDialogSlot == "Relic");
 
-    AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Apply updates the Loadout draft; Save persists it.");
-    AlterEgo::UI::BeginChild("##gear_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
+    UI::BeginDraftFlyoutBody("##gear_customize_body",flyout);
     {
         auto& search=AlterEgo::LibraryRuntime::Draft().gearStatSearch;
-        const auto openField=[&](const char* popup){memset(search,0,sizeof(search));ImGui::OpenPopup(popup);};
-        const auto pickField=[&](const char* popup,const std::function<void()>& draw){
-            if(!BeginGearFieldPopup(popup))return;
+        const auto openField=[&](const char* popup){memset(search,0,sizeof(search));UI::OpenContainedPopup(popup);};
+        const auto pickField=[&](const char* popup,const std::function<void()>& draw,float contentWidth=0.f,bool scroll=false){
+            if(!BeginGearFieldPopup(popup,contentWidth,scroll))return;
             RenderGearPickerSearch(search);
             draw();
-            ImGui::EndPopup();
+            UI::EndSelectionPopup();
         };
         ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", GearSlotDisplayName(AlterEgo::LibraryRuntime::Draft().gearDialogSlot));
         ImGui::Separator();
@@ -386,7 +383,7 @@ void RenderGearCustomizeDialog() {
                 if(ImGui::Selectable("(none)")){editBuild->relic_id=0;editBuild->relic_name.clear();gs.item_id=0;commitGear();ImGui::CloseCurrentPopup();}
                 RenderGearCatalogChoices("Relic",search,editBuild->relic_id,editBuild->relic_name,false,
                     [&](uint32_t id,const std::string& name){editBuild->relic_id=id;editBuild->relic_name=name;commitGear();ImGui::CloseCurrentPopup();});
-            });
+            },ImGui::IsPopupOpen("##relic_picker")?MeasureGearCatalogWidth("Relic"):0.f,true);
         } else {
             if(RenderGearIdentityCard("##statArea",GearStatFieldLabel(gs.stat_id,gs.stat_name),0,ImGui::IsPopupOpen("##stats_picker"))){
                 openField("##stats_picker");
@@ -414,7 +411,7 @@ void RenderGearCustomizeDialog() {
                 RenderGearStatChoices(search,gs.stat_id,false,[&](uint32_t id,const std::string& name){
                     gs.stat_id=id;gs.stat_name=name;commitGear();ImGui::CloseCurrentPopup();
                 });
-            });
+            },ImGui::IsPopupOpen("##stats_picker")?MeasureGearStatWidth():0.f,true);
             RenderSelectedItemStatDetails(gs.item_id,gs.stat_id,false);
         }
 
@@ -499,7 +496,7 @@ void RenderGearCustomizeDialog() {
                     };
                     if(ImGui::Selectable("(none)"))assign(0,"");
                     RenderGearCatalogChoices(isArmor?"Rune":"Sigil",search,upgradeId,*upgradeName,false,assign);
-                });
+                },ImGui::IsPopupOpen("##upgrade_picker")?MeasureGearCatalogWidth(isArmor?"Rune":"Sigil"):0.f,true);
                 ImGui::PopID();
             }
         }
@@ -536,7 +533,7 @@ void RenderGearCustomizeDialog() {
                     RenderInfusionPositionPicker(req,AlterEgo::LibraryRuntime::Draft().gearExactInfusionId,search,[&](const auto& next){
                             if(AlterEgo::GearEdit::SetInfusionPosition(gs,i,next))commitGear();
                         });
-                    ImGui::EndPopup();
+                    UI::EndSelectionPopup();
                 }
                 if (clickedRemove || removeInfusion) {
                     if(AlterEgo::GearEdit::RemoveInfusion(gs,i)){
@@ -575,7 +572,7 @@ void RenderGearCustomizeDialog() {
             CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Stats),"Trinkets");
 
     }
-    ImGui::EndChild();
+    UI::EndDraftFlyoutBody(flyout);
     auto& owner=AlterEgo::LibraryRuntime::Draft();
     const bool dirty=GearDraftDirty();
     const auto action=AlterEgo::UI::SaveCancel("gear_customize",dirty,"Apply","No equipment changes to apply.");
@@ -587,7 +584,8 @@ void RenderGearCustomizeDialog() {
     }else{
         const bool requested=owner.gearSwitchRequested;owner.gearSwitchRequested=false;
         bool keepEditing=false;
-        const bool closing=!windowOpen||action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape();
+        const bool closing=flyout.dismissRequested||action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape();
+        flyout.dismissRequested=false;
         const bool pending=EditorNavigationSaving();
         if(AlterEgo::UI::DiscardRequested("Discard gear changes?",requested||closing,dirty,pending,
             "Unsaved equipment changes will be lost.",&keepEditing)){
@@ -600,11 +598,12 @@ void RenderGearCustomizeDialog() {
             owner.gearSwitchSlot.clear();
         }else if(keepEditing||pending)owner.gearSwitchSlot.clear();
     }
-    ImGui::End();
+    if(!owner.gearDialogOpen)ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
     if(!nextSlot.empty()){
         AlterEgo::BuildGearSlot current;
         const auto it=owner.draft.gear.find(nextSlot);if(it!=owner.draft.gear.end())current=it->second;
-        current.slot=nextSlot;OpenGearDialog(owner.draft.id,nextSlot,current);
+        current.slot=nextSlot;OpenGearDialog(owner.draft.id,nextSlot,current,UI::DraftFlyoutAnchor(owner.gearSwitchFlyout));
     }
 }
 
@@ -755,7 +754,7 @@ void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool edita
         else{
             AlterEgo::BuildGearSlot current;
             if(gearSlot)current=*gearSlot;
-            current.slot=slot;OpenGearDialog(build.id,slot,current);
+            current.slot=slot;OpenGearDialog(build.id,slot,current,AlterEgo::UI::LastItemRect());
         }
     }
     // Keep the native row as the context owner, and do not retain iterators

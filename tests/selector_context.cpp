@@ -65,6 +65,46 @@ int case_selector_context(int, char**) {
         assert(callbacks==2);
         ImGui::End();ImGui::Render();
     }
+    // Use actual ImGui windows, not only numerical size helper assertions.
+    // The first native auto-fit frame is hidden; verify the visible frames
+    // and an independently anchored nested selector against the same root.
+    for(bool right:{false,true})for(bool bottom:{false,true}){
+        int visible=0,nestedVisible=0;
+        for(int frame=0;frame<5;++frame){
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(120,90),ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(300,250),ImGuiCond_Always);
+            ImGui::Begin("Contained flyout fixture",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            const auto bounds=ContainedFlyoutBounds();
+            ImGui::SetCursorScreenPos(ImVec2(right?bounds.Max.x-45.f:bounds.Min.x+12.f,
+                bottom?bounds.Max.y-34.f:bounds.Min.y+38.f));
+            ImGui::Dummy(ImVec2(30,18));
+            if(frame==0)OpenContainedPopup("##outer");
+            if(BeginContainedPopup("##outer")){
+                if(!ImGui::GetCurrentWindowRead()->Hidden){
+                    ++visible;
+                    const auto rect=ImGui::GetCurrentWindowRead()->Rect();
+                    assert(bounds.Contains(rect));
+                }
+                ImGui::TextUnformatted("A short option");
+                ImGui::Dummy(ImVec2(100,20));
+                if(frame==2)OpenContainedPopup("##nested");
+                if(BeginContainedPopup("##nested")){
+                    if(!ImGui::GetCurrentWindowRead()->Hidden){
+                        ++nestedVisible;
+                        assert(bounds.Contains(ImGui::GetCurrentWindowRead()->Rect()));
+                    }
+                    ImGui::TextUnformatted("Nested choice");
+                    if(frame==4)ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+                if(frame==4)ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+            ImGui::End();ImGui::Render();
+        }
+        assert(visible>0&&nestedVisible>0);
+    }
     int selected=0,context=-1;
     ImVec2 second,preview;
     const ImVec2 outside(-100,-100);
@@ -282,7 +322,8 @@ int case_selector_context(int, char**) {
         assert(std::abs(groupX-ImGui::GetItemRectMin().x)<.01f);
         const float pitch=ImGui::GetTextLineHeightWithSpacing();
         assert(PickerResultsHeight(1,pitch)<PickerResultsHeight(5,pitch));
-        assert(PickerResultsHeight(500,pitch)==PickerResultsHeight(10,pitch));
+        assert(PickerResultsHeight(500,pitch)==PickerResultsHeight(DefaultPickerRows,pitch));
+        assert(PickerResultsHeight(3,pitch)<PickerResultsHeight(DefaultPickerRows,pitch));
         ImGui::End();ImGui::Render();
     }
     // Mixed-price overflow must keep a one-line native target across

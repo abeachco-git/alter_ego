@@ -361,6 +361,12 @@ static std::vector<AlterEgo::PublicCatalog::Entry> GearCatalog(const std::string
     if(kind=="Relic")for(const auto& e:RELIC_LIST)rows.push_back({e.name,"Legacy entry (not refreshed)",kind,"",e.item_id});
     return rows;
 }
+float MeasureGearCatalogWidth(const std::string& family){
+    float width=0.f;
+    for(const auto& entry:GearCatalog(family))
+        width=std::max(width,AlterEgo::UI::CatalogRowIntrinsicWidth(entry.name,24.f));
+    return width;
+}
 // Catalog selection has one eligibility/filter/ID policy. The caller chooses
 // card or compact option presentation and retains ownership of its draft.
 void RenderGearCatalogChoices(const std::string& family,const std::string& filter,
@@ -596,6 +602,12 @@ static std::vector<std::shared_ptr<const AlterEgo::ItemStatInfo>> GetSortedStatC
 }
 
 // Share the sorted stat catalog, selected ID and attribute presentation.
+float MeasureGearStatWidth(){
+    float width=0.f;
+    for(const auto& stat:GetSortedStatCombos(""))
+        width=std::max(width,ImGui::CalcTextSize(stat->name.c_str()).x+2.f*ImGui::GetStyle().FramePadding.x);
+    return width;
+}
 void RenderGearStatChoices(const char* filter,
     uint32_t current,bool cards,const std::function<void(uint32_t,const std::string&)>& choose){
     const auto rows=GetSortedStatCombos(filter);
@@ -667,13 +679,16 @@ bool RenderInfusionRemoveButton() {
 void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requirement,
         uint32_t& exactInput,const char* query,
         const std::function<void(const AlterEgo::GearEdit::InfusionPosition&)>& apply) {
-    const bool flexible=!requirement.attribute.empty();
-    if(ImGui::RadioButton("By Attribute",flexible)&&!flexible){requirement.attribute="Power";apply(requirement);}
+    // Mode is local picker state. Cancel cannot change the owning draft.
+    const auto modeKey=ImGui::GetID("##infusion_choice_mode");
+    auto* storage=ImGui::GetStateStorage();
+    if(ImGui::IsWindowAppearing())storage->SetBool(modeKey,!requirement.attribute.empty());
+    bool flexible=storage->GetBool(modeKey,!requirement.attribute.empty());
+    if(ImGui::RadioButton("By Attribute",flexible))flexible=true;
     ImGui::SameLine();
-    if(ImGui::RadioButton("Exact item",!flexible)&&flexible){
-        requirement.attribute.clear();exactInput=requirement.exactId;apply(requirement);
-    }
-    if(!requirement.attribute.empty()){
+    if(ImGui::RadioButton("Exact item",!flexible))flexible=false;
+    storage->SetBool(modeKey,flexible);
+    if(flexible){
         ImGui::TextWrapped("Matches any positive amount of this attribute. Agony resistance and cosmetic appearance are ignored.");
         const auto searchWords=AlterEgo::Search::Words(query?query:"");
         std::vector<const char*> attrs;
@@ -886,7 +901,7 @@ void RenderExactGearField(const std::string& slot,const std::string& profession,
     const auto info=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
     const auto name=info&&!info->name.empty()?info->name:!stored.empty()?stored:id?"Item #"+std::to_string(id)+" (metadata pending)":"Not specified";
     if(RenderGearIdentityCard("##exact_item",std::string("Exact item: ")+name,id,ImGui::IsPopupOpen("##exact_item_picker"),true,true)){
-        candidate=id;ImGui::OpenPopup("##exact_item_picker");
+        candidate=id;AlterEgo::UI::OpenContainedPopup("##exact_item_picker");
     }
     const bool hovered=ImGui::IsItemHovered();
     if(ImGui::BeginPopupContextItem("##exact_item_configuration")){
@@ -901,12 +916,19 @@ void RenderExactGearField(const std::string& slot,const std::string& profession,
         ImGui::EndPopup();
     }
     if(hovered&&info)RenderSavedItemTooltip(id,stat);
-    if(BeginGearFieldPopup("##exact_item_picker")){
-        // Only one native field popup can own this transient search.
-        // Rebuild on an explicit query change, not each render frame.
-        static std::string query;
-        static std::vector<std::pair<std::string,uint32_t>> matches;
-        if(ImGui::IsWindowAppearing()){query.clear();matches.clear();}
+    // Only one native field popup owns the transient search.
+    static std::string query;
+    static std::vector<std::pair<std::string,uint32_t>> matches;
+    static float exactWidth=0.f;
+    if(ImGui::IsPopupOpen("##exact_item_picker")){
+        const float hintWidth=AlterEgo::UI::PickerSearchWidth("Search cached equipment...");
+        if(GImGui->OpenPopupStack[GImGui->BeginPopupStack.Size].OpenFrameCount==ImGui::GetFrameCount()){
+            query.clear();matches.clear();exactWidth=hintWidth;
+        }
+        for(const auto& [label,itemId]:matches)
+            exactWidth=std::max(exactWidth,AlterEgo::UI::CatalogRowIntrinsicWidth(label,24.f,"#"+std::to_string(itemId)));
+    }
+    if(BeginGearFieldPopup("##exact_item_picker",exactWidth,matches.size()>AlterEgo::UI::DefaultPickerRows)){
         if(AlterEgo::UI::SearchField("exact_item_search","Search cached equipment...",query)){
             if(!IsWeaponSlot(slot)||GearWeaponChoice(profession,slot,weapon).has_value())
                 matches=AlterEgo::GW2API::SearchKnownEquipment(query,slot,profession,weapon);
@@ -950,26 +972,61 @@ void RenderExactGearField(const std::string& slot,const std::string& profession,
         }
         ImGui::TreePop();
         }
-        ImGui::EndPopup();
+        AlterEgo::UI::EndSelectionPopup();
     }
     ImGui::PopID();
 }
-// A compact, independently applied draft contains fields, not a permanent
-// catalogue pane. Native field popups share the bounded catalogue controls.
-void InitialGearCustomizeSize(int fieldRows){
-    const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeightWithSpacing();
-    // Font metrics are already in screen pixels. Never scale a pixel
-    // baseline a second time. Reserve the actual footer, not a catalog pane.
-    const float width=std::clamp(font*23.f,340.f,520.f);
-    const float height=std::clamp((fieldRows+4)*line+3*ImGui::GetFrameHeightWithSpacing(),270.f,560.f);
-    AlterEgo::UI::InitialEditorSize(ImVec2(width,height),ImVec2(std::min(width,320.f),std::min(height,240.f)));
+// The same field names, card chrome and action sizes as the actual renderers.
+float MeasureGearCustomizeWidth(const AlterEgo::SavedBuild& build,const std::string& slot,
+        const std::string& componentKind){
+    namespace UI=AlterEgo::UI;
+    const auto it=build.gear.find(slot);
+    const AlterEgo::BuildGearSlot empty;
+    const auto& gs=it==build.gear.end()?empty:it->second;
+    const bool aggregate=componentKind.empty(),water=componentKind=="aquatic";
+    const bool weapon=IsWeaponSlot(slot),armor=IsArmorSlot(slot),relic=slot=="Relic";
+    float width=ImGui::CalcTextSize(GearSlotDisplayName(slot)).x;
+    const auto field=[&](const std::string& label,bool artwork){
+        width=std::max(width,ImGui::CalcTextSize(label.c_str()).x+12.f+
+            (artwork?30.f:0.f)+ImGui::GetFontSize()+8.f);
+    };
+    const auto action=[&](const char* label){width=std::max(width,UI::ActionButtonWidth(label));};
+    if(relic)field(GearCatalogFieldLabel("Relic",build.relic_id,build.relic_name),true);
+    else{
+        if(aggregate||water||componentKind=="weapons"||componentKind=="armor"||componentKind=="trinkets"){
+            if(weapon)field(GearWeaponLabel(gs.weapon_type),true);
+            field(GearCatalogFieldLabel("Exact item",gs.item_id,{}),true);
+            field(GearStatFieldLabel(gs.stat_id,gs.stat_name),false);
+            if(gs.stat_id||!gs.stat_name.empty())action(armor?"Apply Stat to All Armor":weapon?
+                "Apply Stat to All Weapons":"Apply Stat to All Trinkets");
+        }
+        if((aggregate||water||componentKind=="runes")&&armor){
+            field(GearCatalogFieldLabel("Rune",gs.rune_id,gs.rune),true);
+            if(gs.rune_id||!gs.rune.empty())action("Apply Rune to All Armor");
+        }
+        if((aggregate||water||componentKind=="sigils")&&weapon){
+            field(GearCatalogFieldLabel("Sigil 1",gs.sigil_id,gs.sigil),true);
+            if(gs.sigil2_id||!gs.sigil2.empty()||IsWeaponTwoHanded(build.profession,gs.weapon_type))
+                field(GearCatalogFieldLabel("Sigil 2",gs.sigil2_id,gs.sigil2),true);
+        }
+        if((aggregate||water||componentKind=="infusions")&&slot!="Amulet"){
+            for(size_t i=0;i<AlterEgo::GearEdit::InfusionPositionCount(gs);++i){
+                const auto label="Slot "+std::to_string(i+1)+": "+
+                    InfusionPositionLabel(AlterEgo::GearEdit::InfusionPositionAt(gs,i));
+                width=std::max(width,ImGui::CalcTextSize(label.c_str()).x+
+                    UI::CompactButtonWidth("X")+ImGui::GetStyle().ItemSpacing.x);
+            }
+            action("+ Add infusion");
+        }
+        if(!aggregate)action("Remove recorded slot...");
+    }
+    return width;
 }
-bool BeginGearFieldPopup(const char* popup,float contentWidth){
+bool BeginGearFieldPopup(const char* popup,float contentWidth,bool resultsScroll){
+    namespace UI=AlterEgo::UI;
     if(!ImGui::IsPopupOpen(popup))return false;
-    const float font=ImGui::GetFontSize();
-    const float desired=std::max(contentWidth,font*20.f);
-    AlterEgo::UI::ContentSizedWindow(std::min(desired,font*29.f));
-    return ImGui::BeginPopup(popup);
+    UI::SetPickerContentWidth(std::max(contentWidth,UI::PickerSearchWidth("Search...")),resultsScroll);
+    return UI::BeginContainedPopup(popup);
 }
 void RenderGearPickerSearch(char (&query)[128]){
     AlterEgo::UI::SearchField("gear_catalog","Search...",query);
@@ -977,7 +1034,7 @@ void RenderGearPickerSearch(char (&query)[128]){
 void RenderGearPickerSearch(std::string& query){AlterEgo::UI::SearchField("gear_catalog","Search...",query);}
 void RenderGearPickerRows(const char* id,size_t count,float rowHeight,const std::function<void()>& draw){
     if(!count){ImGui::TextDisabled("No matching choices.");return;}
-    const float height=AlterEgo::UI::PickerResultsHeight(count,rowHeight,3,10);
+    const float height=AlterEgo::UI::PickerResultsHeight(count,rowHeight,AlterEgo::UI::ActionButtonHeight());
     AlterEgo::UI::BeginChild(id,ImVec2(0,height),true);
     draw();
     ImGui::EndChild();

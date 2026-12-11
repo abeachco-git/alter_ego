@@ -519,13 +519,23 @@ static const CollectionCompletion::Identities* AppearanceOwnership(
     return f==a->second.end()?nullptr:&f->second;
 }
 void Controller::RenderAppearancePicker(DecodedWardrobeLink& w){
-    if(!ImGui::BeginPopup("##fashion_appearance_picker"))return;
-    if(!pickerSlot_){ImGui::CloseCurrentPopup();ImGui::EndPopup();return;}
+    if(!ImGui::IsPopupOpen("##fashion_appearance_picker"))return;
+    if(!pickerSlot_){
+        if(UI::BeginContainedPopup("##fashion_appearance_picker")){ImGui::CloseCurrentPopup();ImGui::EndPopup();}
+        return;
+    }
     const auto& slot=*pickerSlot_;
     const bool dye=pickerDye_>=0,outfit=!dye&&IsOutfit(slot);
-    const float font=ImGui::GetFontSize();
-    const float width=std::max(100.f,std::min(font*24.f,ImGui::GetIO().DisplaySize.x-40.f));
-    UI::SearchField("##appearance_search",dye?"Search dyes...":outfit?"Search outfits, ID or link...":"Search skins, ID or link...",appearanceSearch_,width);
+    const char* hint=dye?"Search dyes...":outfit?"Search outfits, ID or link...":"Search skins, ID or link...";
+    float contentWidth=std::max(UI::PickerSearchWidth(hint),UI::CompactButtonWidth("Include locked"));
+    if(dye)contentWidth=std::max(contentWidth,UI::ActionPairWidth("Clear","Dye Remover"));
+    for(const auto& row:appearanceChoices_)
+        contentWidth=std::max(contentWidth,UI::CatalogRowIntrinsicWidth(row.name+(dye&&row.ownership==0?" (Locked)":""),16.f));
+    pickerWidth_=std::max(pickerWidth_,contentWidth);
+    UI::SetPickerContentWidth(pickerWidth_,appearanceChoices_.size()>UI::DefaultPickerRows);
+    if(!UI::BeginContainedPopup("##fashion_appearance_picker"))return;
+    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    UI::SearchField("##appearance_search",hint,appearanceSearch_,width);
     const auto inventory=NativeAccounts::InventorySource::Read();
     const auto account=GetEffectiveAccountName();
     const auto* unlocked=(dye||outfit)&&inventory?AppearanceOwnership(*inventory,account,dye?"dyes":"outfits"):nullptr;
@@ -578,7 +588,7 @@ void Controller::RenderAppearancePicker(DecodedWardrobeLink& w){
         });
     }
     const float pitch=dye?std::max(17.f,ImGui::GetTextLineHeight())+ImGui::GetStyle().ItemSpacing.y:UI::CatalogRowHeight();
-    UI::BeginChild("##appearance_choices",ImVec2(width,UI::BoundedPickerHeight(pitch*static_cast<float>(std::max<size_t>(1,appearanceChoices_.size())),pitch,6)),true);
+    UI::BeginChild("##appearance_choices",ImVec2(width,UI::PickerResultsHeight(appearanceChoices_.size(),pitch,UI::ActionButtonHeight()+(appearanceError_.empty()?0.f:ImGui::GetTextLineHeightWithSpacing()))),true);
     if(appearanceChoices_.empty())ImGui::TextDisabled("No compatible local matches.");
     const auto selected=dye?(w.*slot.dyes)[pickerDye_]:w.*slot.skin;
     if(dye){
@@ -602,15 +612,17 @@ void Controller::RenderAppearancePicker(DecodedWardrobeLink& w){
     });
     ImGui::EndChild();
     if(!appearanceError_.empty())ImGui::TextWrapped("%s",appearanceError_.c_str());
-    ImGui::EndPopup();
+    UI::EndSelectionPopup();
 }
 void Controller::RenderAppearanceEditor(DecodedWardrobeLink& w){
     ImGui::TextWrapped("Select a skin or dye swatch to change it; right-click for clipboard actions.");
     if(UI::NativePreviewButton(context_.canPreview(),"##fashion_draft"))context_.preview(ChatLink::EncodeWardrobe(w));
     bool open=false;
+    ImRect anchor;
     const auto choose=[&](const Edit::Slot& slot,int pos,bool clicked){
         if(!clicked)return;
         pickerSlot_=&slot;pickerDye_=pos;appearanceSearch_.clear();appearanceError_.clear();pickerKey_.clear();
+        appearanceChoices_.clear();pickerWidth_=0.f;anchor=UI::ContextLaunchAnchor();
         if(pos>=0)pickerDyes_=GW2API::GetDyeCatalogSnapshot();
         else if(IsOutfit(slot))LoadOutfitChoices();
         open=true;
@@ -642,7 +654,7 @@ void Controller::RenderAppearanceEditor(DecodedWardrobeLink& w){
         return {};
     };
     RenderAppearance(w,choose,menu,outfitName);
-    if(open)ImGui::OpenPopup("##fashion_appearance_picker");
+    if(open)UI::OpenContainedPopup("##fashion_appearance_picker",anchor);
     RenderAppearancePicker(w);
     if(!appearanceError_.empty())ImGui::TextWrapped("%s",appearanceError_.c_str());
 }

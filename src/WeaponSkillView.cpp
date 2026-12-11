@@ -159,8 +159,8 @@ void RenderReferenceBar(const WS::Bar& bar,std::vector<uint32_t>& demand){
                 ImGui::GetColorU32(icon?ImGuiCol_Text:ImGuiCol_TextDisabled),icon?IM_COL32(20,20,20,230):0);
             if(!icon&&ImGui::IsItemHovered())UI::DetailTooltip(ReferenceEvidenceLabel(slot.evidence),
                 inspect?"Inspect reference candidates":nullptr);
-            if((clicked&&!canCycle)||inspectRequested)ImGui::OpenPopup("##reference_candidates");
-            if(ImGui::BeginPopup("##reference_candidates")){
+            if((clicked&&!canCycle)||inspectRequested)UI::OpenContainedPopup("##reference_candidates",ImRect(pos,ImVec2(pos.x+ICON_SIZE,pos.y+ICON_SIZE)));
+            if(UI::BeginContainedPopup("##reference_candidates")){
                 ImGui::TextDisabled("%s",ReferenceEvidenceLabel(slot.evidence));
                 const auto ids=WP::CandidateIds(slot);
                 for(auto candidateId:ids){
@@ -182,7 +182,7 @@ void RenderReferenceBar(const WS::Bar& bar,std::vector<uint32_t>& demand){
                     ImGui::PopStyleColor();
                     ImGui::EndGroup();ImGui::PopID();
                 }
-                ImGui::EndPopup();
+                UI::EndSelectionPopup();
             }
         }
         ImGui::PopID();

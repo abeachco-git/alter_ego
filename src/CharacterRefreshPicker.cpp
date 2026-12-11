@@ -53,13 +53,19 @@ void Render(const CharacterIdentity::Selection& selection,bool rosterFetching,bo
 // Character refresh selection popup: OpenPopup and BeginPopup share
 // the same parent window scope after the content child has ended.
 if (g_RefreshPopupOpen) {
-    ImGui::OpenPopup("Select Characters to Refresh");
-    // Top-left of the footer button is the bottom-left pivot of
-    // the picker; ImGui clamps it to the available viewport.
-    ImGui::SetNextWindowPos(g_RefreshPopupAnchor,ImGuiCond_Appearing,ImVec2(0.f,1.f));
+    AlterEgo::UI::OpenContainedPopup("Select Characters to Refresh",ImRect(g_RefreshPopupAnchor,g_RefreshPopupAnchor));
     g_RefreshPopupOpen = false;
 }
-if (ImGui::BeginPopup("Select Characters to Refresh")) {
+if(ImGui::IsPopupOpen("Select Characters to Refresh")){
+    namespace UI=AlterEgo::UI;
+    const auto& style=ImGui::GetStyle();
+    float width=std::max(ImGui::CalcTextSize("Select characters to refresh:").x,
+        UI::ActionPairWidth("Refresh Selected (999)","Cancel"));
+    for(const auto& name:g_RefreshNames)
+        width=std::max(width,ImGui::CalcTextSize((name+" (unavailable)").c_str()).x+ImGui::GetFrameHeight()+style.ItemSpacing.x);
+    UI::SetPickerContentWidth(width,g_RefreshNames.size()>UI::DefaultPickerRows);
+}
+if (AlterEgo::UI::BeginContainedPopup("Select Characters to Refresh")) {
     ImGui::Text("Select characters to refresh:");
     ImGui::Spacing();
     if(g_RefreshNames.empty()){
@@ -94,7 +100,8 @@ if (ImGui::BeginPopup("Select Characters to Refresh")) {
 
     ImGui::Separator();
 
-    AlterEgo::UI::BeginChild("##charCheckList", ImVec2(280, 300), true);
+    AlterEgo::UI::BeginChild("##charCheckList", ImVec2(0,AlterEgo::UI::PickerResultsHeight(g_RefreshNames.size(),
+        ImGui::GetFrameHeightWithSpacing(),2*AlterEgo::UI::ActionButtonHeight()+2*ImGui::GetStyle().ItemSpacing.y)), true);
     const auto cachedCharsSnapshot = AlterEgo::GW2API::GetCharacters();
     const auto& cachedChars = *cachedCharsSnapshot;
     for (size_t i = 0; i < g_RefreshNames.size(); i++) {
@@ -148,7 +155,7 @@ if (ImGui::BeginPopup("Select Characters to Refresh")) {
         g_RefreshPopupOpen = false;
         ImGui::CloseCurrentPopup();
     }
-    ImGui::SameLine();
+    if(ImGui::GetContentRegionAvail().x>=AlterEgo::UI::ActionPairWidth(btnLabel,"Cancel"))ImGui::SameLine();
     if (RenderActionButton("Cancel")) {
         g_RefreshPopupOpen = false;
         ImGui::CloseCurrentPopup();

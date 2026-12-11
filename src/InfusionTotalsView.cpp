@@ -288,14 +288,14 @@ void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBu
     else ImGui::TextDisabled("No infusion totals specified");
     if(!AlterEgo::UI::ChevronHeader("Infusion details###saved_infusion_details"))return;
     if(mode!=InfusionMode::Slots&&UI::AvailableActionButton("Use equipment slots...",UI::ButtonRole::Standard,edit!=nullptr,"Edit the Loadout to change infusion requirements."))
-        ImGui::OpenPopup("##confirm_slot_mode");
+        UI::OpenContainedPopup("##confirm_slot_mode");
     if(mode!=InfusionMode::Totals){
         if(mode==InfusionMode::Conflict)UI::SameLineIfActionFits("Use totals...");
         if(UI::AvailableActionButton("Use totals...",UI::ButtonRole::Standard,edit!=nullptr,"Edit the Loadout to change infusion requirements."))
-            ImGui::OpenPopup("##confirm_total_mode");
+            UI::OpenContainedPopup("##confirm_total_mode");
     }
     if(edit){
-        if(ImGui::BeginPopup("##confirm_slot_mode")){
+        if(UI::BeginContainedPopup("##confirm_slot_mode")){
             ImGui::TextWrapped("Aggregate targets will be removed on Save. Configure individual equipment slots; no automatic distribution.");
             if(RenderActionButton("Switch to slots")){
                 context.totalsDraft=*edit;
@@ -305,7 +305,7 @@ void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBu
             }
             ImGui::EndPopup();
         }
-        if(ImGui::BeginPopup("##confirm_total_mode")){
+        if(UI::BeginContainedPopup("##confirm_total_mode")){
             ImGui::TextWrapped("Individual infusion identities and placement will be removed on Save. You can switch back before saving.");
             auto configs=SavedInfusionConfigurations(build);
             configs.erase(std::remove_if(configs.begin(),configs.end(),[](auto c){
@@ -352,8 +352,8 @@ void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBu
         if(edit&&summary.complete)update=[&](const InfusionSummary& next){UpdateInfusionEditDraft(*edit,next,context.markDirty);};
         if(!build.infusion_totals.empty())ImGui::TextDisabled("Imported aggregate recommendations; editing converts to numeric targets.");
         if(!summary.complete&&UI::AvailableActionButton("Replace with blank manual totals...",UI::ButtonRole::Standard,edit!=nullptr,"Edit the Loadout to change infusion requirements."))
-            ImGui::OpenPopup("##manual_targets");
-        if(edit&&ImGui::BeginPopup("##manual_targets")){
+            UI::OpenContainedPopup("##manual_targets");
+        if(edit&&UI::BeginContainedPopup("##manual_targets")){
             ImGui::TextWrapped("Imported amounts cannot be verified. Starting blank replaces these recommendations on Save.");
             if(RenderActionButton("Start manual totals")){
                 UpdateInfusionEditDraft(*edit,{true,true,0,{}},context.markDirty);ImGui::CloseCurrentPopup();

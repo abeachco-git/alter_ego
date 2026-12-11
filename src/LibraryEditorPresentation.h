@@ -71,8 +71,11 @@ bool RenderGearIdentityCard(const char* id,const std::string& label,uint32_t ico
 std::string GearCatalogFieldLabel(const std::string& role,uint32_t id,const std::string& stored);
 std::string GearStatFieldLabel(uint32_t id,const std::string& stored);
 std::string GearWeaponLabel(const std::string& type);
-void InitialGearCustomizeSize(int fieldRows);
-bool BeginGearFieldPopup(const char* popup,float contentWidth=0.f);
+float MeasureGearCustomizeWidth(const AlterEgo::SavedBuild& build,const std::string& slot,
+    const std::string& componentKind={});
+bool BeginGearFieldPopup(const char* popup,float contentWidth=0.f,bool resultsScroll=false);
+float MeasureGearCatalogWidth(const std::string& family);
+float MeasureGearStatWidth();
 void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool editable,
         const ComponentGearCardActions* component=nullptr);
 std::array<std::string,4> SavedWeaponTypes(const AlterEgo::SavedBuild& build);

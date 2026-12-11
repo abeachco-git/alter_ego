@@ -84,6 +84,7 @@ private:
     struct AppearanceChoice {uint32_t id;std::string name,icon,rarity;int ownership=-1;};
     const Fashion::Edit::Slot* pickerSlot_=nullptr;
     int pickerDye_=-1;
+    float pickerWidth_=0.f;
     bool includeLocked_=true;
     std::optional<uint16_t> copiedDye_;
     std::string appearanceSearch_,appearanceError_,pickerKey_;

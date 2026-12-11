@@ -640,7 +640,6 @@ static bool ComponentUIStartEditor(const std::string& mode,
                                    const std::string& privateOwner={}) {
     if(session.ComponentEditorOpen&&session.ComponentEditorMode==mode&&session.ComponentEditorKind==kind&&
         session.ComponentEditorId==id&&session.ComponentEditorPrivateLoadoutId==privateOwner){
-        if(ComponentGearEditor::SlotOpen())ImGui::SetWindowFocus("Customize equipment##component_slot");
         return false;
     }
     if(LibraryDraftOpen()){
@@ -1012,6 +1011,12 @@ static void RenderComponentUIEditor(bool selectedMatches,bool libraryAvailable){
         }
     }
     if(childOpen)ImGui::PopItemFlag();
+    // The contained secondary editor is rendered in its owning detail pane,
+    // after restoring item flags; the draft stays alive when this pane hides.
+    if(session.ComponentEditorOpen&&ComponentGearEditor::SlotOpen())
+        ComponentGearEditor::RenderSlot(session.ComponentEditorDraft,session.ComponentEditorKind,
+            ComponentNativeProfession(session.ComponentEditorKind,session.ComponentEditorId,session.ComponentEditorDraft),
+            {session.ComponentEditorMode,session.ComponentEditorId,session.ComponentEditorPrivateLoadoutId});
     // A focused editor's Escape must not capture the surrounding list.
     const bool closeRequested=!childOpen&&(editAction==UI::EditAction::Cancel||
         (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)&&UI::EditorEscape()));
@@ -1019,10 +1024,6 @@ static void RenderComponentUIEditor(bool selectedMatches,bool libraryAvailable){
         session.ComponentEditorOpen=false;ComponentGearEditor::CloseSlot();
     }
     ImGui::PopID();ImGui::PopID();ImGui::PopID();
-}
-void RenderComponentSlotEditor(){
-    if(session.ComponentEditorOpen&&ComponentGearEditor::SlotOpen())
-        ComponentGearEditor::RenderSlot(session.ComponentEditorDraft,session.ComponentEditorKind,ComponentNativeProfession(session.ComponentEditorKind,session.ComponentEditorId,session.ComponentEditorDraft),{session.ComponentEditorMode,session.ComponentEditorId,session.ComponentEditorPrivateLoadoutId});
 }
 static bool ComponentUICompatible(const ComponentJson& doc,
                                   const ComponentJson& target,
@@ -2027,7 +2028,7 @@ void RenderComponentLibrary() {
     const auto& doc=ComponentUISnapshot();
     if(!doc.contains("components")||!doc["components"].is_object()){
         if(session.ComponentEditorOpen){
-            UI::BeginChild("##component_detail",ImVec2(0,0),true,ComponentGearEditor::SlotOpen()?ImGuiWindowFlags_NoInputs:0);
+            UI::BeginChild("##component_detail",ImVec2(0,0),true);
             RenderComponentUIEditor(true,false);
             ImGui::EndChild();
         }else ImGui::TextDisabled("Component library is not available.");
@@ -2147,8 +2148,7 @@ void RenderComponentLibrary() {
     ImGui::EndChild(); // results
     ImGui::EndChild(); // anchored pane
     if(split.Divider("##component_split",Browse().componentWidth))SaveSettings();
-    UI::BeginChild("##component_detail",ImVec2(0,0),true,
-        session.ComponentEditorOpen&&ComponentGearEditor::SlotOpen()?ImGuiWindowFlags_NoInputs:0);
+    UI::BeginChild("##component_detail",ImVec2(0,0),true);
     if(session.ComponentEditorOpen){
         // A draft owns the detail even if its source is filtered out or no
         // saved source exists. Browsing never reinitializes its payload.

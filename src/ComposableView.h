@@ -21,7 +21,6 @@ void PastePortableLoadout();
 void CopyPortableLoadout(const std::string& loadoutId);
 void RenderLoadoutComponentSelectors(const std::string& loadoutId);
 void RenderComponentNameEditor();
-void RenderComponentSlotEditor();
 void RenderReferenceEditor();
 void RenderLoadoutSaveReview();
 void RenderComponentLibrary();

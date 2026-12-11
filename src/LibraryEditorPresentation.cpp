@@ -394,7 +394,7 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
     std::array<uint32_t,3> ids{};
     for(int i=0;i<3;++i)ids[i]=lines[i].spec_id;
     auto picker=[&](int i){
-        if(editable&&ImGui::BeginPopup("##spec_picker")){
+        if(editable&&AlterEgo::UI::BeginContainedPopup("##spec_picker")){
             uint32_t next=ids[i];
             if(RenderSpecializationChoices(profession,ids,i,next)){
                 if(next!=ids[i])specEdit(i,next);
@@ -404,7 +404,7 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
         }
     };
     auto nameActions=[&](int i,const std::string& name,ImVec4 color,const std::string& fallback){
-        if(editable&&ImGui::IsItemClicked())ImGui::OpenPopup("##spec_picker");
+        if(editable&&ImGui::IsItemClicked())AlterEgo::UI::OpenContainedPopup("##spec_picker");
         const bool hovered=ImGui::IsItemHovered();
         if(ImGui::BeginPopupContextItem("##spec_context")){
             CopyNameMenuItem(name);
@@ -421,7 +421,7 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
         ImGui::PushID(i);
         if (spec.spec_id == 0) {
             if(editable){
-                if(RenderChipButton("+ Choose specialization",false))ImGui::OpenPopup("##spec_picker");
+                if(RenderChipButton("+ Choose specialization",false))AlterEgo::UI::OpenContainedPopup("##spec_picker");
                 picker(i);
             }else if(stableEditorGeometry){
                 const auto pos=ImGui::GetCursorScreenPos();
@@ -913,17 +913,18 @@ static bool RenderSkillPickerPopup(const char* popup,const std::string& professi
     const auto choices=SelectableBuildSkillIds(profession,role,specs,allowAnySpec,aquatic,opened);
     constexpr float cell=42.f,gap=4.f;
     const auto& style=ImGui::GetStyle();
+    namespace UI=AlterEgo::UI;
+    const auto bounds=UI::ContainedFlyoutBounds();
     const float overhead=4.f*style.WindowPadding.x;
     const int preferred=std::max(1,std::min({8,static_cast<int>(choices.size()),static_cast<int>(std::ceil(std::sqrt(static_cast<float>(choices.size())*1.5f)))}));
-    const int fit=AlterEgo::SkillEdit::IconColumns(std::max(1.f,ImGui::GetIO().DisplaySize.x-24.f-overhead),cell,gap,preferred);
-    const auto idealRows=(choices.size()+fit-1)/fit;
-    const float idealHeight=idealRows*(cell+gap)+2.f*style.WindowPadding.y;
-    const bool scroll=idealRows>10||idealHeight>AlterEgo::UI::BoundedPickerHeight(idealHeight,cell+gap,aquatic?5:3,10);
-    const float scrollWidth=scroll?style.ScrollbarSize:0.f;
-    const float gridWidth=fit*cell+(fit-1)*gap+overhead+scrollWidth;
-    const float popupWidth=std::max(gridWidth,ImGui::CalcTextSize("Clear slot").x+4.f*style.FramePadding.x+2.f*style.WindowPadding.x);
-    AlterEgo::UI::ContentSizedWindow(popupWidth);
-    if(!ImGui::BeginPopup(popup))return false;
+    const int fit=AlterEgo::SkillEdit::IconColumns(std::max(1.f,bounds.GetWidth()-overhead),cell,gap,preferred);
+    const float gridWidth=fit*cell+(fit-1)*gap+overhead;
+    const auto heading=std::string(profession.empty()?"Choose a profession":profession)+" - "+role;
+    const float popupWidth=std::min(bounds.GetWidth(),std::max({gridWidth,
+        UI::ActionPairWidth("Clear slot","Cancel")+2.f*style.WindowPadding.x,
+        ImGui::CalcTextSize(heading.c_str()).x+2.f*style.WindowPadding.x}));
+    UI::ContentSizedWindow(popupWidth);
+    if(!UI::BeginContainedPopup(popup))return false;
     bool selected=false;
     AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
         (std::string(profession.empty()?"Choose a profession":profession)+" - "+role).c_str());
@@ -936,11 +937,18 @@ static bool RenderSkillPickerPopup(const char* popup,const std::string& professi
         "No eligible skills available (metadata may be loading).");
     else {
         const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
-        const float usable=std::max(1.f,width-scrollWidth-2.f*style.WindowPadding.x);
-        const int columns=AlterEgo::SkillEdit::IconColumns(usable,cell,gap,fit);
-        const float rows=static_cast<float>((choices.size()+columns-1)/columns);
-        const float desired=rows*cell+(rows-1)*gap+2*style.WindowPadding.y;
-        const float height=AlterEgo::UI::BoundedPickerHeight(desired,cell+gap,aquatic?5:3,10);
+        const float reserved=ImGui::GetCursorScreenPos().y-ImGui::GetWindowPos().y+
+            UI::ActionFooterReserveForWidth(width,"Clear slot","Cancel")+style.WindowPadding.y;
+        const float availableHeight=std::max(1.f,bounds.GetHeight()-reserved);
+        const float usable=std::max(1.f,width-2.f*style.WindowPadding.x);
+        int columns=AlterEgo::SkillEdit::IconColumns(usable,cell,gap,fit);
+        const auto gridHeight=[&](int n){
+            const float rows=static_cast<float>((choices.size()+n-1)/n);
+            return rows*cell+(rows-1)*style.ItemSpacing.y+2.f*style.WindowPadding.y;
+        };
+        if(gridHeight(columns)>availableHeight)
+            columns=AlterEgo::SkillEdit::IconColumns(std::max(1.f,usable-style.ScrollbarSize),cell,gap,fit);
+        const float height=std::min(gridHeight(columns),availableHeight);
         if(AlterEgo::UI::BeginChild("##skill_grid",ImVec2(width,height),true)) {
             for(size_t i=0;i<choices.size();++i) {
                 if(i%columns)ImGui::SameLine(0,gap);
@@ -958,10 +966,9 @@ static bool RenderSkillPickerPopup(const char* popup,const std::string& professi
         }
         ImGui::EndChild();
     }
-    if(AlterEgo::UI::Button("Clear slot",ImVec2(0,0),AlterEgo::UI::ButtonRole::Compact)){
-        next=0;selected=true;
-    }
-    if(selected)ImGui::CloseCurrentPopup();
+    const auto action=UI::ActionFooter("skill_picker_actions",true,"Clear slot","Cancel",UI::ButtonRole::Compact);
+    if(action==UI::EditAction::Save){next=0;selected=true;}
+    if(selected||action==UI::EditAction::Cancel)ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
     return selected;
 }
@@ -978,7 +985,7 @@ static bool RenderSkillEditorSlot(uint32_t current,float size,const std::string&
     if(current)AlterEgo::GW2API::FetchSkillDetailsAsync({current},aquatic);
     const auto pos=ImGui::GetCursorScreenPos();
     const bool opened=RenderSkillIconCore(current,size,true,false,{},label,evidence==E::Empty,unresolved);
-    if(opened)ImGui::OpenPopup("##skill_picker");
+    if(opened)AlterEgo::UI::OpenContainedPopup("##skill_picker");
     const bool hovered=ImGui::IsItemHovered();
     bool changed=false;
     auto choose=[&](uint32_t id){

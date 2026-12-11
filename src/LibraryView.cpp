@@ -2651,8 +2651,8 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
         if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft){
             ImGui::TextWrapped("Source refresh: proposed changes only. Review this draft before Save.");
             if(AlterEgo::UI::ChevronHeader("Source refresh details"))for(const auto& note:AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes)ImGui::BulletText("%s",note.c_str());
-            if(AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&RenderActionButton("Use guide infusion totals..."))ImGui::OpenPopup("##source_infusion_offer");
-            if(ImGui::BeginPopup("##source_infusion_offer")){
+            if(AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&RenderActionButton("Use guide infusion totals..."))AlterEgo::UI::OpenContainedPopup("##source_infusion_offer");
+            if(AlterEgo::UI::BeginContainedPopup("##source_infusion_offer")){
                 ImGui::TextWrapped("Replace local infusion requirements with these guide-wide terrestrial targets? Slot placement, including aquatic infusions, is removed only on Save.");
                 if(AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer)for(const auto& inf:*AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer){
                     const auto item=AlterEgo::GW2API::GetItemInfo(inf.itemId);
@@ -2738,6 +2738,7 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
 
         ImGui::Separator();
         RenderSavedBuildPreview(build);
+        RenderGearCustomizeDialog();
         ImGui::EndChild(); // ##LibDetailScroll
         // Paint the edit-state outline around the fixed viewport instead of
         // inside its scrolling contents. The 12px inner padding above reserves
@@ -2980,11 +2981,9 @@ void OpenLibraryImport(){
     g_LibImportError.clear();ClearPaletteRetry();
 }
 bool LibraryBeforeWindowVisualDemand(){
-    const auto& draft=AlterEgo::LibraryRuntime::Draft();
     auto& fashion=FashionController();
     return g_LibShowImport||g_NewBuildDialogOpen||g_SaveLibDialogOpen||
         (!g_LibNameTarget.id.empty()&&g_LibNameAction.open)||
-        (draft.gearDialogOpen&&draft.mode&&draft.gearDialogBuildId==draft.draft.id)||
         fashion.CreationOpen()||fashion.NameEditorOpen()||fashion.ModelessEditOpen()||
         ComposableBeforeWindowVisualDemand();
 }
@@ -2996,7 +2995,6 @@ void RenderLibraryDialogsBeforeWindow(){
     FashionController().RenderFashionCreationDialog();
     FashionController().RenderFashionNameDialog();
     RenderSeparateEquipmentSetEditor();
-    RenderGearCustomizeDialog();
     RenderNewBuildDialog();
     RenderLoadoutNameEditor();
     RenderComponentNameEditor();
@@ -3019,9 +3017,8 @@ void RenderLibraryCollection(uint64_t parentVisit){
     else if(Browse().collection==2) { RenderComponentLibrary(); ProcessComponentUICommand(); }
     else { RenderEquipmentSetLibrary(); ProcessComponentUICommand(); }
 }
-void RenderLibraryEditorsAfterWindow(bool libraryVisible){
+void RenderLibraryEditorsAfterWindow(){
     if constexpr (AlterEgo::BuildRelay::Enabled) RenderShareRelayPopups();
-    if(libraryVisible&&Browse().collection==2)RenderComponentSlotEditor();
     RenderReferenceEditor();
     RenderLoadoutSaveReview();
     ProcessComponentUICommand();

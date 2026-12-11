@@ -21,6 +21,7 @@ struct State {
     std::string ComponentGearSelectedSlot;
     std::string ComponentGearRemovalPending;
     bool ComponentGearOpenRequested=false,ComponentSlotOpen=false;
+    AlterEgo::UI::DraftFlyoutState slotFlyout;
     AlterEgo::GearEdit::ComponentSlotDraft ComponentSlotDraft;
     uint32_t ComponentExactItemCandidate=0;
     std::string ComponentCatalogSearch;
@@ -110,7 +111,7 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,ComponentJson& data
         const auto label="Slot "+std::to_string(i+1)+": "+InfusionPositionLabel(req);
         const bool clicked=RenderInfusionPositionSelect(label,ImGui::IsPopupOpen("##component_infusion_picker"),req);
         if(clicked){
-            input=req.exactId;query.clear();ImGui::OpenPopup("##component_infusion_picker");
+            input=req.exactId;query.clear();AlterEgo::UI::OpenContainedPopup("##component_infusion_picker");
         }
         bool remove=false;
         if(ImGui::BeginPopupContextItem("##component_infusion_context")){
@@ -127,7 +128,7 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,ComponentJson& data
             RenderGearPickerSearch(query);
             RenderInfusionPositionPicker(InfusionPositionAt(value,i),input,query.c_str(),
                 [&](const auto& next){changed=SetInfusionPosition(value,i,next)||changed;});
-            ImGui::EndPopup();
+            AlterEgo::UI::EndSelectionPopup();
         }
         if(remove){
             changed=RemoveInfusion(value,i)||changed;
@@ -152,13 +153,13 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,ComponentJson& data
 
 // Every field has one native transient picker; the parent retains the draft.
 template<class Draw> static bool RenderComponentChoiceField(const char* popup,
-        const std::string& label,uint32_t icon,std::string& query,Draw draw,bool reserveIcon=false){
+        const std::string& label,uint32_t icon,std::string& query,Draw draw,bool reserveIcon=false,float contentWidth=0.f){
     if(RenderNativeGearFieldCard(label,icon,ImGui::IsPopupOpen(popup),true,reserveIcon)){
-        query.clear();ImGui::OpenPopup(popup);
+        query.clear();AlterEgo::UI::OpenContainedPopup(popup);
     }
-    if(!BeginGearFieldPopup(popup))return false;
+    if(!BeginGearFieldPopup(popup,contentWidth))return false;
     draw(query,true);
-    ImGui::EndPopup();
+    AlterEgo::UI::EndSelectionPopup();
     return true;
 }
 static bool ComponentCatalogFieldsValid(const ComponentJson& item,const char* idField,const char* nameField){
@@ -228,7 +229,9 @@ static void ComponentNativeCatalogChoice(ComponentJson& item,const char* idField
     auto draw=[&item,idField,nameField,family](std::string& query,bool popup){
         RenderComponentCatalogPicker(item,idField,nameField,family,query,popup);
     };
-    if(!RenderComponentChoiceField("##catalog",shown,selectedId,state.ComponentCatalogSearch,draw,true)){
+    const auto familyLabel=std::strcmp(family,"runes")==0?"Rune":std::strcmp(family,"sigils")==0?"Sigil":"Relic";
+    const float pickerWidth=ImGui::IsPopupOpen("##catalog")?MeasureGearCatalogWidth(familyLabel):0.f;
+    if(!RenderComponentChoiceField("##catalog",shown,selectedId,state.ComponentCatalogSearch,draw,true,pickerWidth)){
         if(info&&ImGui::IsItemHovered())RenderInstalledUpgradeTooltip(*info);
         if(ImGui::BeginPopupContextItem("##native_upgrade_context")){
             RenderComponentCatalogContext(item,idField,nameField,family,bulk);
@@ -257,7 +260,8 @@ static void ComponentNativeStatChoice(ComponentJson& item,
             if(popup){query.clear();ImGui::CloseCurrentPopup();}
         });
     };
-    if(!RenderComponentChoiceField("##stats",shown,0,state.ComponentStatSearch,draw)&&
+    if(!RenderComponentChoiceField("##stats",shown,0,state.ComponentStatSearch,draw,false,
+        ImGui::IsPopupOpen("##stats")?MeasureGearStatWidth():0.f)&&
        ImGui::BeginPopupContextItem("##native_stat_context")){
         using AlterEgo::UI::MenuAction;
         using AlterEgo::UI::MenuIcon;
@@ -427,6 +431,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
         if(state.ComponentSlotOpen||ComponentGearSlotBlocked(data,kind,slot,profession))return;
         if(!ComponentNativeSlotAllowed(kind,slot)&&!(data.contains("gear")&&data.at("gear").contains(slot)))return;
         state.ComponentGearSelectedSlot=slot;state.ComponentGearRemovalPending.clear();state.ComponentGearOpenRequested=true;
+        AlterEgo::UI::RequestDraftFlyout(state.slotFlyout,AlterEgo::UI::ContextLaunchAnchor());
         state.ComponentCatalogSearch.clear();state.ComponentStatSearch.clear();
     };
     auto menu=[&](const std::string& slot){
@@ -468,6 +473,10 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                 }
                 ImGui::EndMenu();
             }
+            // Keep exact-ID/name recovery available for independent
+            // upgrades without adding a second step to ordinary selection.
+            if((kind=="runes"||kind=="sigils")&&AlterEgo::UI::MenuAction("Advanced recovery...",AlterEgo::UI::MenuIcon::Edit))
+                choose(slot);
             if (AlterEgo::UI::MenuAction("Remove Recorded Slot...",AlterEgo::UI::MenuIcon::Delete,present)) {
                 choose(slot);
                 state.ComponentGearRemovalPending = slot;
@@ -478,18 +487,20 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
     ImGui::TextDisabled("Select a slot to customize; right-click for actions.");
     ImGui::PushID(context.id.c_str());ImGui::PushID(context.privateOwner.c_str());
     bool openUpgrade=false;
+    ImRect upgradeAnchor;
     auto chooseUpgrade=[&](const std::string& slot,int position){
         if(state.ComponentSlotOpen||state.ComponentGearOpenRequested||!ComponentNativeSlotAllowed(kind,slot)||
             ComponentGearSlotBlocked(data,kind,slot,profession)||
             !AlterEgo::GearEdit::ComponentOwnsField(kind,slot,GearCopyField::Upgrade))return;
         state.DirectUpgradeSlot=slot;state.DirectUpgradePosition=position;
-        state.DirectUpgradeSearch.clear();openUpgrade=true;
+        state.DirectUpgradeSearch.clear();upgradeAnchor=AlterEgo::UI::ContextLaunchAnchor();openUpgrade=true;
     };
     RenderComponentGearCards(kind,data,profession,[&](const std::string& slot){
         if(kind=="runes")chooseUpgrade(slot,0);else choose(slot);
     },menu,state.ComponentGearSelectedSlot,chooseUpgrade,ComponentWeaponReferenceOwner(kind,context));
-    if(openUpgrade)ImGui::OpenPopup("##direct_upgrade");
-    if(BeginGearFieldPopup("##direct_upgrade")){
+    if(openUpgrade)AlterEgo::UI::OpenContainedPopup("##direct_upgrade",upgradeAnchor);
+    if(BeginGearFieldPopup("##direct_upgrade",ImGui::IsPopupOpen("##direct_upgrade")?
+            MeasureGearCatalogWidth(kind=="runes"?"Rune":"Sigil"):0.f,true)){
         const auto slot=state.DirectUpgradeSlot;
         const int position=state.DirectUpgradePosition;
         const bool rune=kind=="runes";
@@ -506,15 +517,12 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
             const char* idField=rune?"rune_id":position?"sigil2_id":"sigil_id";
             const char* nameField=rune?"rune":position?"sigil2":"sigil";
             ImGui::TextUnformatted(GearSlotDisplayName(slot));
-            if(RenderActionButton("Customize slot...")){
-                choose(slot);
-                ImGui::CloseCurrentPopup();
-            }else if(position>=0&&position<capacity&&ComponentCatalogFieldsValid(item,idField,nameField)){
+            if(position>=0&&position<capacity&&ComponentCatalogFieldsValid(item,idField,nameField)){
                 RenderComponentCatalogPicker(item,idField,nameField,rune?"runes":"sigils",state.DirectUpgradeSearch,true);
                 if(draft.Changed())data=draft.Result();
             }else ImGui::TextDisabled("Unrecognized or unavailable position; retained.");
         }else ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
+        AlterEgo::UI::EndSelectionPopup();
     }
     ImGui::PopID();ImGui::PopID();
     if(data.contains("gear")&&data.at("gear").is_object())
@@ -528,23 +536,21 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
         state.ComponentGearOpenRequested=false;
         if(!ComponentGearSlotBlocked(data,kind,state.ComponentGearSelectedSlot,profession)&&state.ComponentSlotDraft.Begin(data,state.ComponentGearSelectedSlot)){
             state.ComponentSlotOpen=true;
-            ImGui::SetWindowFocus("Customize equipment##component_slot");
         }
     }
 }
 void RenderSlot(ComponentJson& data,const std::string& kind,const std::string& profession,const Context& context){
     if(!state.ComponentSlotOpen)return;
     namespace UI=AlterEgo::UI;
-    InitialGearCustomizeSize(kind=="aquatic"?9:kind=="infusions"?7:kind=="weapons"?7:5);
-    bool windowOpen=true;
-    if(!AlterEgo::UI::BeginEditorWindow("Customize equipment##component_slot",&windowOpen)){ImGui::End();return;}
+    const auto& slotName=state.ComponentSlotDraft.slot;
+    if(!UI::BeginDraftFlyout("##component_slot_customize",state.slotFlyout,
+            MeasureGearCustomizeWidth(ComponentGearDisplay(kind,state.ComponentSlotDraft.working,profession),slotName,kind)))return;
     auto& parent=data;
     {
     auto& data=state.ComponentSlotDraft.working;
     const std::string slot=state.ComponentSlotDraft.slot;
+    UI::BeginDraftFlyoutBody("##component_customize_body",state.slotFlyout);
     ImGui::TextColored(AlterEgo::UI::SectionGold,"%s",GearSlotDisplayName(slot));
-    ImGui::TextDisabled("Apply updates the component draft; Save persists it.");
-    AlterEgo::UI::BeginChild("##component_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
     ImGui::PushID(slot.c_str());
     const bool blocked=ComponentGearSlotBlocked(parent,kind,slot,profession);
     if(blocked){
@@ -648,20 +654,23 @@ void RenderSlot(ComponentJson& data,const std::string& kind,const std::string& p
         ImGui::PopID();ImGui::PopID();
     }
     ImGui::PopID();
-    ImGui::EndChild();
+    UI::EndDraftFlyoutBody(state.slotFlyout);
     }
     const bool dirty=state.ComponentSlotDraft.Changed();
+    const bool dismissed=state.slotFlyout.dismissRequested;
+    state.slotFlyout.dismissRequested=false;
     const bool blocked=ComponentGearSlotBlocked(parent,kind,state.ComponentSlotDraft.slot,profession);
     const auto action=AlterEgo::UI::SaveCancel("component_slot",dirty&&!blocked,"Apply",blocked?"Offhand unavailable.":"No changes to apply.");
     if(action==AlterEgo::UI::EditAction::Save){
         parent=state.ComponentSlotDraft.Result();
         state.ComponentGearSelectedSlot.clear();state.ComponentGearRemovalPending.clear();
         state.ComponentSlotOpen=false;
-    }else if(AlterEgo::UI::DiscardRequested("Discard slot changes?",!windowOpen||action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape(),dirty)){
+    }else if(AlterEgo::UI::DiscardRequested("Discard slot changes?",dismissed||action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape(),dirty)){
         state.ComponentGearSelectedSlot.clear();state.ComponentGearRemovalPending.clear();
         state.ComponentSlotOpen=false;
     }
-    ImGui::End();
+    if(!state.ComponentSlotOpen)ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 static bool ComponentNativeInfusionRequirements(ComponentJson& data) {
@@ -776,17 +785,18 @@ static bool ComponentNativeInfusionRequirements(ComponentJson& data) {
 
 void Render(ComponentJson& data,const std::string& kind,const std::string& profession,const Context& context){
     if (kind == "relic") {
-        bool open=false;
+        bool open=false;ImRect anchor;
         const bool valid=ComponentCatalogFieldsValid(data,"relic_id","relic_name");
         RenderComponentGearCards(kind,data,{},[&](const std::string&){
-            if(valid){open=true;state.ComponentCatalogSearch.clear();}
+            if(valid){open=true;anchor=ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());state.ComponentCatalogSearch.clear();}
         },[&](const std::string&){
             RenderComponentCatalogContext(data,"relic_id","relic_name","relic");
         },{});
-        if(open)ImGui::OpenPopup("Choose relic##component_relic");
-        if(BeginGearFieldPopup("Choose relic##component_relic")){
+        if(open)AlterEgo::UI::OpenContainedPopup("Choose relic##component_relic",anchor);
+        if(BeginGearFieldPopup("Choose relic##component_relic",ImGui::IsPopupOpen("Choose relic##component_relic")?
+                MeasureGearCatalogWidth("Relic"):0.f,true)){
             RenderComponentCatalogPicker(data,"relic_id","relic_name","relic",state.ComponentCatalogSearch,true);
-            ImGui::EndPopup();
+            AlterEgo::UI::EndSelectionPopup();
         }
         if(!valid)ImGui::TextDisabled("Unrecognized imported relic; retained.");
         if (AlterEgo::UI::ChevronTreeNode("##advanced_relic", "Advanced recovery")) {

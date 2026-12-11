@@ -340,11 +340,32 @@ float BoundedPickerHeight(float desired,float rowHeight,int formRows,int maxRows
     const float available=std::max(1.f,ImGui::GetIO().DisplaySize.y-chrome);
     return std::min(available,std::max(std::min(row,available),std::min(desired,row*std::max(1,maxRows))));
 }
-float PickerResultsHeight(size_t count,float rowHeight,int formRows,int maxRows){
+float PickerResultsHeight(size_t count,float rowHeight,float trailingHeight,int maxRows){
+    const auto& style=ImGui::GetStyle();
     const float row=std::max(1.f,rowHeight);
     const auto visible=std::min(count,static_cast<size_t>(std::max(1,maxRows)));
-    const float padding=2.f*ImGui::GetStyle().WindowPadding.y;
-    return BoundedPickerHeight(row*std::max<size_t>(1,visible)+padding,row,formRows,maxRows+1);
+    const float padding=2.f*style.WindowPadding.y+2.f*style.ChildBorderSize;
+    const float desired=row*std::max<size_t>(1,visible)+padding;
+    const auto bounds=ContainedFlyoutBounds();
+    const float consumed=std::max(0.f,ImGui::GetCursorScreenPos().y-ImGui::GetWindowPos().y);
+    const float available=std::max(1.f,bounds.GetHeight()-consumed-style.WindowPadding.y-
+        style.ItemSpacing.y-std::max(0.f,trailingHeight));
+    return std::min(desired,available);
+}
+float PickerSearchWidth(const char* hint){
+    const auto& style=ImGui::GetStyle();
+    return ImGui::CalcTextSize(hint).x+2.f*style.FramePadding.x+ImGui::GetFrameHeight();
+}
+void SetPickerContentWidth(float contentWidth,bool resultsScroll){
+    const auto& style=ImGui::GetStyle();
+    const float width=std::max(contentWidth,ActionButtonWidth("Cancel"))+
+        2.f*style.WindowPadding.x+(resultsScroll?style.ScrollbarSize:0.f);
+    const float bounded=std::max(1.f,std::min(width,ContainedFlyoutBounds().GetWidth()));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(bounded,0),ImVec2(bounded,FLT_MAX));
+}
+void EndSelectionPopup(const char* cancelLabel){
+    if(Button(cancelLabel,ImVec2(0,0),ButtonRole::Compact))ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 void InitialCatalogSize(float contentWidth,int visibleRows,int formRows,float artworkHeight){
     const auto& style=ImGui::GetStyle();
@@ -680,6 +701,138 @@ int ResizeString(ImGuiInputTextCallbackData* data) {
         data->Buf = str->data();
     }
     return 0;
+}
+
+namespace {
+const ImGuiWindow* FlyoutRoot(){
+    const auto* root=ImGui::GetCurrentWindowRead();
+    // Native popup roots are separate windows; follow their actual parent
+    // chain rather than using RootWindow (which stops at a popup).
+    while(root->ParentWindow&&(root->Flags&(ImGuiWindowFlags_ChildWindow|ImGuiWindowFlags_Popup)))
+        root=root->ParentWindow;
+    return root;
+}
+}
+ImRect ContainedFlyoutBounds(){
+    const auto* root=FlyoutRoot();
+    const auto display=ImGui::GetIO().DisplaySize;
+    const auto safe=ImGui::GetStyle().DisplaySafeAreaPadding;
+    const ImVec2 lo(std::ceil(std::max(root->Pos.x,safe.x)),
+                    std::ceil(std::max(root->Pos.y,safe.y)));
+    const ImVec2 hi(std::floor(std::min(root->Pos.x+root->Size.x,display.x-safe.x)),
+                    std::floor(std::min(root->Pos.y+root->Size.y,display.y-safe.y)));
+    return ImRect(lo,ImVec2(std::max(lo.x,hi.x),std::max(lo.y,hi.y)));
+}
+namespace {
+ImGuiID FlyoutAnchorKey(ImGuiID id,const char* field){return ImHashStr(field,0,id);}
+}
+void OpenContainedPopup(const char* popup,const ImRect& anchor){
+    auto* owner=ImGui::GetCurrentWindow();
+    const auto id=owner->GetID(popup);
+    auto& storage=owner->StateStorage;
+    // Window-relative coordinates move with the owner, including nested
+    // flyouts. No global popup registry or persistent settings are needed.
+    storage.SetFloat(FlyoutAnchorKey(id,"ae_anchor_left"),anchor.Min.x-owner->Pos.x);
+    storage.SetFloat(FlyoutAnchorKey(id,"ae_anchor_top"),anchor.Min.y-owner->Pos.y);
+    storage.SetFloat(FlyoutAnchorKey(id,"ae_anchor_right"),anchor.Max.x-owner->Pos.x);
+    storage.SetFloat(FlyoutAnchorKey(id,"ae_anchor_bottom"),anchor.Max.y-owner->Pos.y);
+    ImGui::OpenPopup(popup);
+}
+bool BeginContainedPopup(const char* popup,ImGuiWindowFlags flags){
+    if(!ImGui::IsPopupOpen(popup))return ImGui::BeginPopup(popup,flags);
+    auto& g=*GImGui;
+    const auto* owner=ImGui::GetCurrentWindowRead();
+    const auto id=ImGui::GetID(popup);
+    const auto& storage=owner->StateStorage;
+    const auto bounds=ContainedFlyoutBounds();
+    const ImVec2 limit(bounds.GetWidth(),bounds.GetHeight());
+    if(limit.x<1.f||limit.y<1.f){g.NextWindowData.ClearFlags();return false;}
+    const ImRect anchor(
+        ImVec2(owner->Pos.x+storage.GetFloat(FlyoutAnchorKey(id,"ae_anchor_left")),
+               owner->Pos.y+storage.GetFloat(FlyoutAnchorKey(id,"ae_anchor_top"))),
+        ImVec2(owner->Pos.x+storage.GetFloat(FlyoutAnchorKey(id,"ae_anchor_right")),
+               owner->Pos.y+storage.GetFloat(FlyoutAnchorKey(id,"ae_anchor_bottom"))));
+    ImVec2 minimum(0,0),maximum=limit;
+    if(g.NextWindowData.Flags&ImGuiNextWindowDataFlags_HasSizeConstraint){
+        const auto requested=g.NextWindowData.SizeConstraintRect;
+        maximum=ImVec2(std::clamp(requested.Max.x,1.f,limit.x),
+                       std::clamp(requested.Max.y,1.f,limit.y));
+        minimum=ImVec2(std::clamp(requested.Min.x,0.f,maximum.x),
+                       std::clamp(requested.Min.y,0.f,maximum.y));
+    }
+    ImGui::SetNextWindowSizeConstraints(minimum,maximum);
+    // Dear ImGui 1.80 measures newly opened auto-resize popups in a hidden
+    // frame. On visible frames use its exact next auto-fit calculation with
+    // the same size constraints that BeginPopup will consume.
+    auto* previous=g.OpenPopupStack[g.BeginPopupStack.Size].Window;
+    ImVec2 expected=previous?ImGui::CalcWindowNextAutoFitSize(previous):maximum;
+    expected=ImVec2(std::clamp(expected.x,1.f,maximum.x),
+                    std::clamp(expected.y,1.f,maximum.y));
+    ImGuiDir direction=previous?previous->AutoPosLastDirection:ImGuiDir_Down;
+    auto pos=ImGui::FindBestWindowPosForPopupEx(ImVec2(anchor.Min.x,anchor.Max.y),expected,&direction,bounds,anchor,
+        ImGuiPopupPositionPolicy_Default);
+    pos.x=std::clamp(pos.x,bounds.Min.x,bounds.Max.x-expected.x);
+    pos.y=std::clamp(pos.y,bounds.Min.y,bounds.Max.y-expected.y);
+    if(previous)previous->AutoPosLastDirection=direction;
+    ImGui::SetNextWindowPos(pos,ImGuiCond_Always);
+    return ImGui::BeginPopup(popup,flags|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize);
+}
+
+ImRect ContextLaunchAnchor(){
+    const auto* window=ImGui::GetCurrentWindowRead();
+    if((window->Flags&ImGuiWindowFlags_Popup)&&window->ParentWindow)
+        return window->ParentWindow->DC.LastItemRect;
+    return LastItemRect();
+}
+void RequestDraftFlyout(DraftFlyoutState& state,const ImRect& anchor){
+    const auto origin=FlyoutRoot()->Pos;
+    state={};
+    state.left=anchor.Min.x-origin.x;state.top=anchor.Min.y-origin.y;
+    state.right=anchor.Max.x-origin.x;state.bottom=anchor.Max.y-origin.y;
+}
+ImRect DraftFlyoutAnchor(const DraftFlyoutState& state){
+    const auto origin=FlyoutRoot()->Pos;
+    return ImRect(ImVec2(origin.x+state.left,origin.y+state.top),
+        ImVec2(origin.x+state.right,origin.y+state.bottom));
+}
+bool BeginDraftFlyout(const char* popup,DraftFlyoutState& state,float contentWidth){
+    const auto bounds=ContainedFlyoutBounds();
+    if(bounds.GetWidth()<1.f||bounds.GetHeight()<1.f)return false;
+    const auto frame=ImGui::GetFrameCount();
+    if(!ImGui::IsPopupOpen(popup)){
+        // Do not steal an unrelated modal's focus. A hidden/collapsed owner
+        // suspends rendering; resume its draft without treating that as Cancel.
+        if(ImGui::GetTopMostPopupModal()){state.lastFrame=-1;return false;}
+        if(state.lastFrame>=0&&frame==state.lastFrame+1)state.dismissRequested=true;
+        OpenContainedPopup(popup,DraftFlyoutAnchor(state));
+    }
+    state.lastFrame=frame;
+    const auto& style=ImGui::GetStyle();
+    const float padX=2.f*style.WindowPadding.x,padY=2.f*style.WindowPadding.y;
+    float width=std::clamp(std::max(contentWidth,ActionPairWidth("Apply","Cancel"))+padX,
+        1.f,bounds.GetWidth());
+    auto footer=[&]{return ActionFooterReserveForWidth(std::max(1.f,width-padX),"Apply","Cancel");};
+    float maximumBody=std::max(1.f,bounds.GetHeight()-padY-footer());
+    if(state.bodyHeight>maximumBody){
+        width=std::min(bounds.GetWidth(),width+style.ScrollbarSize);
+        maximumBody=std::max(1.f,bounds.GetHeight()-padY-footer());
+    }
+    // A newly opened ImGui popup has a hidden measurement frame. Use that
+    // frame to observe the actual form, then size to its natural content.
+    state.bodyLimit=std::min(maximumBody,state.bodyHeight>0.f?state.bodyHeight:maximumBody);
+    const float height=std::min(bounds.GetHeight(),state.bodyLimit+padY+footer());
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width,height),ImVec2(width,height));
+    return BeginContainedPopup(popup,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+}
+void BeginDraftFlyoutBody(const char* id,DraftFlyoutState& state){
+    BeginChild(id,ImVec2(0,std::max(1.f,state.bodyLimit)),false);
+}
+void EndDraftFlyoutBody(DraftFlyoutState& state){
+    const auto* body=ImGui::GetCurrentWindowRead();
+    if(!body->SkipItems)
+        state.bodyHeight=std::max(1.f,std::ceil(body->DC.CursorMaxPos.y-body->DC.CursorStartPos.y+
+            2.f*body->WindowPadding.y));
+    ImGui::EndChild();
 }
 
 void ContentSizedWindow(float preferredWidth,float margin){

@@ -182,7 +182,12 @@ void InitialCatalogSize(float contentWidth,int visibleRows,int formRows=2,float 
 // Positive content-driven popup results height; fixed-size editor panes
 // retain their existing fill-remaining geometry.
 float BoundedPickerHeight(float desired,float rowHeight,int formRows=3,int maxRows=10);
-float PickerResultsHeight(size_t count,float rowHeight,int formRows=3,int maxRows=10);
+inline constexpr int DefaultPickerRows=5;
+// Results use actual row pitch; trailingHeight reserves controls below them.
+float PickerResultsHeight(size_t count,float rowHeight,float trailingHeight=0.f,int maxRows=DefaultPickerRows);
+float PickerSearchWidth(const char* hint);
+void SetPickerContentWidth(float contentWidth,bool resultsScroll=false);
+void EndSelectionPopup(const char* cancelLabel="Cancel");
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary="Cancel",ButtonRole role=ButtonRole::Standard,
     const char* reason=nullptr,bool pending=false,const char* error=nullptr,bool showStatus=true,float stackWidth=0.f);
@@ -351,6 +356,24 @@ inline bool InputTextMultiline(const char* label, std::string& str, const ImVec2
 // At small display heights the window scrolls, including its footer; no
 // unconditional child-height or hidden-message reserve is needed.
 void ContentSizedWindow(float preferredWidth,float margin=24.f);
+// Opt-in containment for selection and customization flyouts only. Ordinary
+// context menus and independent transactional windows keep native placement.
+// The originating root window bounds every level of the popup chain.
+ImRect ContainedFlyoutBounds();
+void OpenContainedPopup(const char* popup,const ImRect& anchor);
+inline void OpenContainedPopup(const char* popup){
+    OpenContainedPopup(popup,ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax()));
+}
+bool BeginContainedPopup(const char* popup,ImGuiWindowFlags flags=0);
+// Capture a row anchor before a deferred launch. Context action launchers
+// may use the original context item's rectangle without moving the menu.
+inline ImRect LastItemRect(){return ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());}
+ImRect ContextLaunchAnchor();
+void RequestDraftFlyout(DraftFlyoutState& state,const ImRect& anchor);
+ImRect DraftFlyoutAnchor(const DraftFlyoutState& state);
+bool BeginDraftFlyout(const char* popup,DraftFlyoutState& state,float contentWidth);
+void BeginDraftFlyoutBody(const char* id,DraftFlyoutState& state);
+void EndDraftFlyoutBody(DraftFlyoutState& state);
 // Name-only record operations. The caller owns the stable target, validation
 // and commit. Failed transactions leave the modeless draft intact.
 template<class Commit>
@@ -582,7 +605,7 @@ inline bool SearchToolbar(const char* id, const char* hint, Query& query,
     const bool sameRow = avail >= reserve + ImGui::GetFrameHeight() + gap + ImGui::GetFontSize() * 6.0f;
     bool changed = SearchField("search", hint, query, sameRow ? avail - reserve : avail, focusSearch);
     if (sameRow) ImGui::SameLine();
-    if (FilterButton(activeCount)) ImGui::OpenPopup("##filters");
+    if (FilterButton(activeCount)) OpenContainedPopup("##filters");
     if (actionLabel) {
         if (sameRow || avail >= fw + gap + aw) ImGui::SameLine();
         const bool clicked = actionIcon?IconButton("##toolbar_action",*actionIcon,actionLabel,actionEnabled,disabledReason):Button(actionLabel);
@@ -596,7 +619,7 @@ inline bool SearchToolbar(const char* id, const char* hint, Query& query,
         const float displayWidth=std::max(1.f,ImGui::GetIO().DisplaySize.x-2.f*style.DisplaySafeAreaPadding.x);
         ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(minWidth,displayWidth),0.f),ImVec2(displayWidth,FLT_MAX));
     }
-    if (ImGui::BeginPopup("##filters")) {
+    if (BeginContainedPopup("##filters")) {
         drawFilters();
         if(FilterPopupFooter(ActiveFilterCount(collectFilters())>0))resetFilters();
         ImGui::EndPopup();
