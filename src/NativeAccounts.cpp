@@ -771,7 +771,8 @@ std::set<std::string> AccountStoragePlan(const View& v,const Account& a,const st
     for(const auto* name:RefreshEngine::AccountStorageScopes)scopes.emplace_back(name);
     if(stats)scopes.push_back(RefreshEngine::AccountProfile);
     for(const auto& scope:scopes){
-        const bool seed=requested==scope||(requested=="Items"&&(scope!="Wallet"||includeWallet))||(stats&&RefreshEngine::StatisticsAccountScope(scope));
+        if(scope=="Wallet"&&requested=="Items"&&!includeWallet)continue;
+        const bool seed=requested==scope||requested=="Items"||(stats&&RefreshEngine::StatisticsAccountScope(scope));
         const auto it=v.scopes.find({a.id,scope,{}});
         auto inspected=InspectStorageScope(a.id,scope,{},it==v.scopes.end()?nullptr:&it->second,ScopePermitted(a,scope),now);
         rows.push_back({scope,inspected.automatic&&inspected.access==RefreshStatus::Access::Allowed,
@@ -873,9 +874,8 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
             // Explicit refresh uses Live first for the eligible active
             // account. Keep the ordinary API reconciliation until complete
             // provider coverage and reconciliation are independently proven.
-            const bool walletRequested=accountBatch?accountPlan.count("Wallet")!=0:
-                onlyScope.empty()||onlyScope=="Wallet"||(includeWallet&&onlyScope=="Items");
-            if(walletRequested&&(!automatic||ScopeDue(*previous,a.id,"Wallet")))
+            const bool walletDemand=RefreshEngine::WalletDemand(onlyScope,includeWallet);
+            if(walletDemand&&(!accountBatch||accountPlan.count("Wallet"))&&(!automatic||ScopeDue(*previous,a.id,"Wallet")))
                 (void)TryLiveWallet(linked,!automatic);
             std::unique_lock<std::mutex> credentialLock(credentialMutex);
             checkCurrent();
@@ -1001,7 +1001,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 publishProgress();
             };
             if(accountBatch?accountPlan.count("Wallet")!=0:
-                (onlyScope.empty()||onlyScope=="Wallet"||(includeWallet&&onlyScope=="Items"))&&(!automatic||ScopeDue(*previous,a.id,"Wallet"))){
+                walletDemand&&(!automatic||ScopeDue(*previous,a.id,"Wallet"))){
                 checkCurrent();
                 ScopeState state{a.id,"Wallet","","Ready",Now(),0};
                 BeginScope(state,"Wallet");
@@ -2065,7 +2065,7 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
     static auto last=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
     const bool apiDue=now-last>=std::chrono::seconds(5);
-    const bool localWallet=(requested=="Wallet"||(requested=="Items"&&includeWallet))&&
+    const bool localWallet=RefreshEngine::WalletDemand(requested,includeWallet)&&
         AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Wallet)&&LiveHost::HasCapability(GWL_CAP_WALLET);
     if(!apiDue&&!localWallet)return; // preserve dormant/API-only render pacing
     auto v=Snapshot();auto active=CharacterActivity::ActiveKey();
@@ -2085,7 +2085,7 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
             if(AccountStoragePlan(*v,a,requested,includeWallet,Now()).empty())return false;
             last=now;Refresh({a},v->credentialEpoch,requested,true,{}, {},includeWallet,true);return true;
         };
-        if(requested=="Wallet"){if(runAccount())return;continue;}
+        if(requested=="Wallet"){if(run("Wallet"))return;continue;}
         if(requested=="Guild bank"){if(run("Guild access"))return;continue;}
         if(stats){
             if(runAccount())return;

@@ -931,6 +931,9 @@ int case_section_refresh(int, char**) {
         const auto resetRetry=section(now-10,true,true,30);
         assert(resetRetry.eligibility.reason==F::WaitReason::Retry&&!resetRetry.fresh&&!resetRetry.periodComplete);
         assert(section(now-10,true,true).eligibility.due);
+        assert(F::WalletDemand("",false)&&F::WalletDemand("Wallet",false));
+        assert(F::WalletDemand("Items",true)&&!F::WalletDemand("Items",false));
+        assert(!F::WalletDemand(F::StatisticsDemand,true)&&!F::WalletDemand("Bank",true));
         using C=F::AccountStorageCandidate;
         std::vector<C> candidates{
             {"Bank",true,true,true,{F::WaitReason::Due,now,true}},

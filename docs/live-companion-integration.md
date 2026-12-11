@@ -414,8 +414,13 @@ Inventory and acquisition cost consumers distinguish current Live values
 Live row cannot borrow API scope freshness. Existing API status remains
 independent; no local failure creates a red API status. Current production
 trust and capability admission remain unchanged, so this route cannot execute
-until a qualified provider is admitted. Selected-cost-only acquisition demand
-outside Inventory and additional domains still require integration.
+until a qualified provider is admitted. The selected Skins acquisition panel
+requests Wallet only when it displays a currency cost for a resolved account.
+Shopping uses its existing offer evaluation to request Wallet when an evaluated
+cost uses a currency. Its inventory demand requires a linked account and an
+eligible skin to evaluate. Both use the existing account demand planner and
+ordinary API reconciliation. Wallet-only demand does not trigger an inventory
+storage batch. Additional domains still require integration.
 
 Qualification follow-up: the GCC 16 Windows fixture reported a
 maybe-uninitialized warning in the optional gameplay sample timestamp after
@@ -456,4 +461,10 @@ manager and module boundaries; older unscoped configuration pointers are
 never substituted. Other typed reads retain the prior signatures. Native
 Windows fixture tests exercise signed scoped mapping with disposable keys,
 absent operations, closed admission, rollback and revocation. No production
-trust or gameplay capability mask changes. Exact-commit qualification pending.
+trust or gameplay capability mask changes. At `772f40da`, the
+[GCC Windows build #1625](https://github.com/abeachco-git/alter_ego/actions/runs/48885552087)
+and the [Windows lifecycle workflow](https://github.com/abeachco-git/alter_ego/actions/runs/48885552053)
+passed. Artifact `16573128142` matched its published ZIP digest. The extracted
+10,261,504-byte DLL matched the embedded commit, run and version `1.1.2.1625`,
+exported `GetAddonDef`, and imported the Windows UCRT. Its SHA-256 was
+`e65e8902762b21274e6b0a019ee23d624394939b0d619d792dce7c5b47514454`.

@@ -487,7 +487,6 @@ void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRunt
             if(state.activeTab!=1)runtime.markNavigation();
             state.activeTab = 1;childVisit.Observe(1);
             ImGui::Spacing();
-            AlterEgo::NativeAccounts::InventorySource::PollVisibleDemand(runtime.account(),"Items",true,false);
             RenderSkinShoppingList(state,runtime,childVisit.Generation());
             ImGui::EndTabItem();
         }

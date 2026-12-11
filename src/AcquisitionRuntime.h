@@ -44,6 +44,7 @@ public:
     explicit PurchaseEvaluation(std::string account);
     AcquisitionStock Stock(uint32_t skin,const SkinCandidateMap& candidates)const;
     PurchaseOffer Evaluate(const MethodEvidence&,uint32_t,PurchaseSource,bool fresh);
+    bool NeedsWallet()const;
     ResourceCoverage Coverage()const{ResourceCoverage out;for(const auto& entry:resources_)out.Add(entry.second);return out;}
 };
 // Reuse the same complete-coverage and usable-loose-stock qualifier for

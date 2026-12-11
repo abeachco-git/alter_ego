@@ -744,8 +744,12 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
     }
     if(snapshot->unavailable)ImGui::TextColored(UI::WarningText,"%s",snapshot->missingWiki?"Wiki database missing":"Wiki database unavailable");
     bool changed=false,opening=false;
-    View::DrawNode(*snapshot->tree,s.expansion,snapshot->wiki,
-        [&](const Target& t,std::optional<int64_t> needed){return ResourceProgress(t,needed,s.account,*view);},
+    bool walletDemand=false;
+    const auto inspectResource=[&](const Target& resource,std::optional<int64_t> needed){
+        walletDemand|=resource.identity.type==EntityType::Currency;
+        return ResourceProgress(resource,needed,s.account,*view);
+    };
+    View::DrawNode(*snapshot->tree,s.expansion,snapshot->wiki,inspectResource,
         [&](const Target& t){return AchievementProgress(t,*snapshot,s.account,*view);},
         1,changed,opening,surface==Surface::Inventory&&target.identity.type==EntityType::Item);
     if(surface==Surface::Skins&&target.identity.type==EntityType::Skin){
@@ -781,7 +785,7 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
                 ImGui::TextWrapped("%s",estimate.detail.c_str());
                 const float right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
                 View::DrawResourceCost("Coin",true,cost.quantity,cost.quantity,false,true,
-                    ResourceProgress(*cost.target,cost.quantity,s.account,*view),right);
+                    inspectResource(*cost.target,cost.quantity),right);
             }
         }
         const auto description=Skinventory::WikiImage::GetWikiData(id);
@@ -799,6 +803,7 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
                  !snapshot->unavailable&&!s.busy&&!s.pending){
             Skinventory::WikiImage::RequestSupplementalMetadata(id,target.label,skinWeight);
         }
+        if(walletDemand&&!s.account.empty())I::PollVisibleDemand(s.account,"Wallet",false,false);
     }
     if(changed)Queue(s,false,opening);
 }
@@ -866,6 +871,11 @@ PurchaseOffer PurchaseEvaluation::Evaluate(const MethodEvidence& m,uint32_t item
         if(it==resources_.end())it=resources_.emplace(target.identity,ResourceProgress(target,{},account_,*view_)).first;
         const auto& prior=it->second;
         return prior.available?CompareStock(*prior.available,needed,prior.coverageComplete):StockProgress{};
+    });
+}
+bool PurchaseEvaluation::NeedsWallet()const{
+    return !account_.empty()&&std::any_of(resources_.begin(),resources_.end(),[](const auto& entry){
+        return entry.first.type==EntityType::Currency;
     });
 }
 Inspection Inspect(Surface surface,bool details){

@@ -105,6 +105,7 @@ void RenderSkinShoppingList(SkinventoryViewState& state,const SkinventoryViewRun
     if(lastReference!=referenceGeneration){lastReference=referenceGeneration;state.shopListDirty=true;}
     static std::vector<ShopCandidate> candidates;
     static bool needsInitial=true;
+    static bool inventoryDemand=false,walletDemand=false;
     const auto owned=Skinventory::OwnedSkins::GetGeneration();
     const auto priceGen=Skinventory::Commerce::GetPriceGeneration();
     static uint64_t lastInventory=0;
@@ -198,6 +199,8 @@ void RenderSkinShoppingList(SkinventoryViewState& state,const SkinventoryViewRun
             }
         }
         state.shopResourceCoverage=evaluation.Coverage();
+        inventoryDemand=!priceIds.empty();
+        walletDemand=evaluation.NeedsWallet();
         state.shopPriceItemIds=Skinventory::Commerce::MappedPriceIds(priceIds);
         state.shopPriceSampleAt=0; // exact unfiltered scope changed
         if(!isFetching&&s_needsFetch&&(automaticPrices||s_forcePriceFetch)) {
@@ -206,6 +209,8 @@ void RenderSkinShoppingList(SkinventoryViewState& state,const SkinventoryViewRun
         }
         filterDirty=true;
     }
+    if(inventoryDemand&&!shopAccount.empty())
+        AlterEgo::NativeAccounts::InventorySource::PollVisibleDemand(shopAccount,"Items",walletDemand,false);
     if(state.shopPriceSampleAt!=clockNow){
         state.shopPriceActivity=Skinventory::Commerce::InspectPriceActivity(state.shopPriceItemIds,clockNow);
         state.shopPriceSampleAt=clockNow;

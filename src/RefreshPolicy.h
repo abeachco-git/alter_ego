@@ -81,6 +81,9 @@ inline bool StatisticsAccountScope(const std::string& scope){
 }
 inline bool SharedAccountStorage(const std::string& scope){return SharedActivityStorage(scope)||scope=="Wallet"||scope=="Delivery box"||scope==AccountProfile;}
 inline constexpr const char* AccountStorageScopes[]={"Wallet",ScopeName::Bank,ScopeName::Shared,ScopeName::Materials,ScopeName::Armory,"Delivery box"};
+inline bool WalletDemand(const std::string& scope,bool includeWallet){
+    return scope.empty()||scope=="Wallet"||(scope=="Items"&&includeWallet);
+}
 inline int64_t ActivitySeconds(bool accountWide,const std::string& scope){
     return !accountWide||(SharedAccountStorage(scope)&&scope!=ScopeName::Armory)?CharacterSeconds:BrowseSeconds;
 }
