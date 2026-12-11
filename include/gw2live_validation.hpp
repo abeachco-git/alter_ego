@@ -1,0 +1,115 @@
+#pragma once
+// Public ABI invariants only; no game access or domain persistence.
+// Both producer and consumer must independently check identity and semantics.
+#include "gw2live.h"
+#include <cstddef>
+#include <cstring>
+#include <type_traits>
+
+namespace gwl_contract {
+inline bool capabilities(const GWL_ApiV1_1& a,uint64_t expected) noexcept {
+    const auto bits=a.base.info.capabilities;
+    if(bits!=expected||(bits&~GWL_CAP_KNOWN_V1_1)||!(bits&GWL_CAP_BENIGN_ECHO))return false;
+    const auto agrees=[bits](uint64_t bit,bool present){return bool(bits&bit)==present;};
+    return agrees(GWL_CAP_BUILD,a.read_build!=nullptr)&&
+        agrees(GWL_CAP_EQUIPMENT,a.read_equipment!=nullptr)&&
+        agrees(GWL_CAP_INVENTORY,a.read_inventory!=nullptr)&&
+        agrees(GWL_CAP_SHARED_INVENTORY,a.read_shared_inventory!=nullptr)&&
+        agrees(GWL_CAP_BANK,a.read_bank!=nullptr)&&
+        agrees(GWL_CAP_MATERIALS,a.read_materials!=nullptr)&&
+        agrees(GWL_CAP_COLLECTIONS,a.read_collections!=nullptr)&&
+        agrees(GWL_CAP_WALLET,a.read_wallet!=nullptr)&&
+        agrees(GWL_CAP_VAULT,a.read_vault!=nullptr)&&
+        agrees(GWL_CAP_RANGER_PETS,a.read_pets!=nullptr)&&
+        agrees(GWL_CAP_FAST_LOAD,a.read_load_roster!=nullptr)&&
+        agrees(GWL_CAP_FAST_LOAD,a.fast_load!=nullptr);
+}
+// Canonical, bounded string representation. Actual character-name encoding
+// and independently observed identity are a provider/host responsibility.
+inline bool name(const char (&value)[GWL_NAME_BYTES]) noexcept {
+    const auto* end=static_cast<const char*>(std::memchr(value,0,sizeof(value)));
+    if(!end||end==value)return false;
+    for(auto p=end;p!=value+sizeof(value);++p)if(*p)return false;
+    return true;
+}
+inline bool context(const GWL_Context& c) noexcept {
+    return c.size==sizeof(c)&&c.map_id&&c.session_generation&&
+        c.account_generation&&c.character_generation&&c.credential_generation&&name(c.character);
+}
+inline bool same_context(const GWL_Context& a,const GWL_Context& b) noexcept {
+    return context(a)&&context(b)&&a.map_id==b.map_id&&a.profession==b.profession&&a.race==b.race&&
+        a.session_generation==b.session_generation&&a.account_generation==b.account_generation&&
+        a.character_generation==b.character_generation&&a.credential_generation==b.credential_generation&&
+        std::memcmp(a.character,b.character,sizeof(a.character))==0;
+}
+inline bool request(const GWL_Request& r) noexcept {
+    return r.size==sizeof(r)&&r.reserved==0&&r.request_id&&context(r.context);
+}
+inline bool successful_read(GWL_Status status) noexcept {return status==GWL_OK||status==GWL_PARTIAL;}
+inline bool result(GWL_Status status,const GWL_Request& issued,const GWL_Context& current,
+                   const GWL_Result& received,uint32_t capacity,uint32_t maximum) noexcept {
+    return successful_read(status)&&request(issued)&&capacity<=maximum&&
+        received.size==sizeof(received)&&received.reserved==0&&
+        received.count<=capacity&&received.request_id==issued.request_id&&
+        same_context(issued.context,received.context)&&same_context(issued.context,current);
+}
+inline bool value(const GWL_U32& v) noexcept {
+    return v.state==GWL_VALUE_KNOWN||(v.state==GWL_VALUE_UNKNOWN&&v.value==0);
+}
+inline bool value(const GWL_U64& v) noexcept {
+    return v.reserved==0&&(v.state==GWL_VALUE_KNOWN||(v.state==GWL_VALUE_UNKNOWN&&v.value==0));
+}
+inline bool flag(const GWL_U32& v) noexcept {return value(v)&&v.value<=1;}
+inline bool slot(uint32_t v) noexcept {return v<=GWL_SLOT_OCCUPIED;}
+inline bool no_value(const GWL_U32& v) noexcept {return v.state==GWL_VALUE_UNKNOWN&&v.value==0;}
+inline bool optional_id(const GWL_U32& v) noexcept {return value(v);}
+template<class T,std::size_t N,class Check>
+inline bool all(const T (&a)[N],Check check) noexcept {
+    for(const auto& v:a)if(!check(v))return false;
+    return true;
+}
+inline bool row(const GWL_BuildRow& r) noexcept {
+    return r.index<GWL_MAX_TEMPLATES&&!r.reserved&&flag(r.active)&&
+        all(r.skills,optional_id)&&all(r.specializations,optional_id)&&
+        all(r.traits,[](const auto& traits){return all(traits,optional_id);});
+}
+inline bool row(const GWL_EquipmentRow& r) noexcept {
+    if(r.template_index>=GWL_MAX_TEMPLATES||r.slot<GWL_EQUIP_HELM_AQUATIC||
+        r.slot>GWL_EQUIP_RELIC||r.reserved||!slot(r.state)||!flag(r.active))return false;
+    if(r.state!=GWL_SLOT_OCCUPIED)
+        return no_value(r.item_id)&&no_value(r.stat_id)&&no_value(r.skin_id)&&
+            all(r.upgrades,no_value)&&all(r.infusions,no_value);
+    return optional_id(r.item_id)&&optional_id(r.stat_id)&&optional_id(r.skin_id)&&
+        all(r.upgrades,optional_id)&&all(r.infusions,optional_id)&&
+        (r.item_id.state!=GWL_VALUE_KNOWN||r.item_id.value!=0);
+}
+inline bool row(const GWL_ItemRow& r) noexcept {
+    if((r.kind!=GWL_ITEM_POSITION&&r.kind!=GWL_BAG_POSITION)||!slot(r.state))return false;
+    if(r.state!=GWL_SLOT_OCCUPIED)
+        return no_value(r.item_id)&&no_value(r.quantity)&&no_value(r.bag_capacity);
+    return optional_id(r.item_id)&&value(r.quantity)&&value(r.bag_capacity)&&
+        (r.item_id.state!=GWL_VALUE_KNOWN||r.item_id.value!=0)&&
+        (r.quantity.state!=GWL_VALUE_KNOWN||r.quantity.value!=0)&&
+        (r.kind==GWL_BAG_POSITION||no_value(r.bag_capacity));
+}
+inline bool row(const GWL_MaterialRow& r) noexcept {return r.item_id&&!r.reserved&&value(r.quantity);}
+inline bool row(const GWL_CollectionRow& r) noexcept {return r.collection_id&&optional_id(r.item_id)&&flag(r.owned);}
+inline bool row(const GWL_WalletRow& r) noexcept {return r.currency_id&&!r.reserved&&value(r.balance);}
+inline bool row(const GWL_VaultRow& r) noexcept {
+    return r.group>=GWL_VAULT_DAILY&&r.group<=GWL_VAULT_SPECIAL&&r.objective_id&&
+        value(r.required)&&value(r.progress)&&flag(r.claimed);
+}
+inline bool row(const GWL_PetRow& r) noexcept {
+    return (r.kind==GWL_PET_ROSTER||r.kind==GWL_PET_EQUIPPED)&&optional_id(r.pet_id)&&flag(r.unlocked);
+}
+inline bool row(const GWL_RosterRow& r) noexcept {return r.selection_id&&name(r.character);}
+// Only validates the wire shape. Fresh roster membership, explicit host
+// confirmation and actual action preflight must still be enforced separately.
+inline bool load_request(const GWL_LoadRequest& r) noexcept {
+    return request(r.request)&&r.roster_request_id&&r.selection_id&&name(r.target)&&
+        std::memcmp(r.target,r.request.context.character,sizeof(r.target))!=0;
+}
+inline bool receipt(const GWL_LoadRequest& issued,const GWL_LoadReceipt& received) noexcept {
+    return received.size==sizeof(received)&&!received.reserved&&received.request_id==issued.request.request_id;
+}
+}

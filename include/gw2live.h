@@ -42,6 +42,165 @@ typedef struct GWL_Api {
     GWL_Echo echo;
     GWL_Shutdown shutdown;
 } GWL_Api;
+/* ABI 1.1 is separately negotiated. GWL_Api remains the exact 1.0 prefix.
+ * Public values are never raw game pointers, native IDs, or research fields.
+ * A capability bit and its typed function(s) are present together. */
+#define GWL_ABI_OBSERVATION_MINOR 1u
+#define GWL_CAP_BUILD             (UINT64_C(1)<<1)
+#define GWL_CAP_EQUIPMENT         (UINT64_C(1)<<2)
+#define GWL_CAP_INVENTORY         (UINT64_C(1)<<3)
+#define GWL_CAP_SHARED_INVENTORY  (UINT64_C(1)<<4)
+#define GWL_CAP_BANK              (UINT64_C(1)<<5)
+#define GWL_CAP_MATERIALS         (UINT64_C(1)<<6)
+#define GWL_CAP_COLLECTIONS       (UINT64_C(1)<<7)
+#define GWL_CAP_WALLET            (UINT64_C(1)<<8)
+#define GWL_CAP_VAULT             (UINT64_C(1)<<9)
+#define GWL_CAP_RANGER_PETS       (UINT64_C(1)<<10)
+#define GWL_CAP_FAST_LOAD         (UINT64_C(1)<<11)
+#define GWL_CAP_KNOWN_V1_1        ((UINT64_C(1)<<12)-1)
+#define GWL_UNAVAILABLE 7u
+#define GWL_INELIGIBLE 8u
+#define GWL_CONTEXT_CHANGED 9u
+#define GWL_INCOMPATIBLE_LAYOUT 10u
+#define GWL_CAPACITY 11u
+#define GWL_PARTIAL 12u
+#define GWL_NOT_CONFIRMED 13u
+
+#define GWL_NAME_BYTES 128u
+#define GWL_MAX_TEMPLATES 16u
+#define GWL_MAX_ITEMS 4096u
+#define GWL_MAX_COLLECTION_ROWS 8192u
+#define GWL_MAX_CURRENCIES 512u
+#define GWL_MAX_OBJECTIVES 512u
+#define GWL_MAX_PETS 512u
+#define GWL_MAX_ROSTER 256u
+
+/* Generations are opaque host fences; name/map/profession/race are
+ * independently corroborated where required. No credentials cross the ABI. */
+typedef struct GWL_Context {
+    uint32_t size, map_id, profession, race;
+    uint64_t session_generation, account_generation, character_generation, credential_generation;
+    char character[GWL_NAME_BYTES];
+} GWL_Context;
+typedef struct GWL_Request {
+    uint32_t size, reserved;
+    uint64_t request_id;
+    GWL_Context context;
+} GWL_Request;
+
+/* On OK or PARTIAL, count is the actual number of initialized rows.
+ * Complete means complete for the documented domain and scope, not the
+ * entire account. A capacity failure never returns truncated rows.
+ * On other statuses caller output is unchanged. */
+typedef struct GWL_Result {
+    uint32_t size, count, duration_us, reserved;
+    uint64_t request_id;
+    GWL_Context context;
+} GWL_Result;
+#define GWL_VALUE_UNKNOWN 0u
+#define GWL_VALUE_KNOWN 1u
+typedef struct GWL_U32 { uint32_t state, value; } GWL_U32;
+typedef struct GWL_U64 { uint32_t state, reserved; uint64_t value; } GWL_U64;
+#define GWL_SLOT_UNKNOWN 0u
+#define GWL_SLOT_EMPTY 1u
+#define GWL_SLOT_OCCUPIED 2u
+/* Template indices are zero-based, independent of active selection.
+ * An unavailable row is not an unused template. */
+typedef struct GWL_BuildRow {
+    uint32_t index, reserved;
+    GWL_U32 active, skills[5], specializations[3], traits[3][3];
+} GWL_BuildRow;
+/* Public equipment slots. Never expose an unqualified native slot index. */
+#define GWL_EQUIP_HELM_AQUATIC 1u
+#define GWL_EQUIP_BACK 2u
+#define GWL_EQUIP_COAT 3u
+#define GWL_EQUIP_BOOTS 4u
+#define GWL_EQUIP_GLOVES 5u
+#define GWL_EQUIP_HELM 6u
+#define GWL_EQUIP_LEGGINGS 7u
+#define GWL_EQUIP_SHOULDERS 8u
+#define GWL_EQUIP_ACCESSORY_1 9u
+#define GWL_EQUIP_ACCESSORY_2 10u
+#define GWL_EQUIP_RING_1 11u
+#define GWL_EQUIP_RING_2 12u
+#define GWL_EQUIP_AMULET 13u
+#define GWL_EQUIP_WEAPON_A_MAIN 14u
+#define GWL_EQUIP_WEAPON_A_OFF 15u
+#define GWL_EQUIP_WEAPON_B_MAIN 16u
+#define GWL_EQUIP_WEAPON_B_OFF 17u
+#define GWL_EQUIP_WEAPON_AQUATIC_A 18u
+#define GWL_EQUIP_WEAPON_AQUATIC_B 19u
+#define GWL_EQUIP_RELIC 20u
+#define GWL_MAX_EQUIPMENT_ROWS (GWL_MAX_TEMPLATES*20u)
+typedef struct GWL_EquipmentRow {
+    uint32_t template_index, slot, state, reserved;
+    GWL_U32 active, item_id, stat_id, skin_id, upgrades[2], infusions[3];
+} GWL_EquipmentRow;
+#define GWL_ITEM_POSITION 1u
+#define GWL_BAG_POSITION 2u
+typedef struct GWL_ItemRow {
+    uint32_t kind, container, position, state;
+    GWL_U32 item_id, quantity, bag_capacity;
+} GWL_ItemRow;
+typedef struct GWL_MaterialRow { uint32_t item_id, reserved; GWL_U64 quantity; } GWL_MaterialRow;
+typedef struct GWL_CollectionRow {
+    uint32_t collection_id, position;
+    GWL_U32 item_id, owned;
+} GWL_CollectionRow;
+typedef struct GWL_WalletRow { uint32_t currency_id, reserved; GWL_U64 balance; } GWL_WalletRow;
+#define GWL_VAULT_DAILY 1u
+#define GWL_VAULT_WEEKLY 2u
+#define GWL_VAULT_SPECIAL 3u
+typedef struct GWL_VaultRow {
+    uint32_t group, objective_id;
+    GWL_U32 required, progress, claimed;
+} GWL_VaultRow;
+#define GWL_PET_ROSTER 1u
+#define GWL_PET_EQUIPPED 2u
+typedef struct GWL_PetRow {
+    uint32_t kind, position;
+    GWL_U32 pet_id, unlocked;
+} GWL_PetRow;
+typedef struct GWL_RosterRow {
+    char character[GWL_NAME_BYTES];
+    uint64_t selection_id;
+} GWL_RosterRow;
+/* Selection ID is provider-issued and scoped to a fresh roster/request.
+ * The host must present and confirm the exact selected character. */
+typedef struct GWL_LoadRequest {
+    GWL_Request request;
+    uint64_t roster_request_id, selection_id;
+    char target[GWL_NAME_BYTES];
+} GWL_LoadRequest;
+typedef struct GWL_LoadReceipt {
+    uint32_t size, reserved;
+    uint64_t request_id;
+} GWL_LoadReceipt;
+/* All read calls have the same ownership and bounded extent contract,
+ * with domain-specific row types. No generic data or execution channel. */
+typedef GWL_Status (GWL_CALL *GWL_ReadBuild)(uint32_t,const GWL_Request*,GWL_Result*,GWL_BuildRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadEquipment)(uint32_t,const GWL_Request*,GWL_Result*,GWL_EquipmentRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadItems)(uint32_t,const GWL_Request*,GWL_Result*,GWL_ItemRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadMaterials)(uint32_t,const GWL_Request*,GWL_Result*,GWL_MaterialRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadCollections)(uint32_t,const GWL_Request*,GWL_Result*,GWL_CollectionRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadWallet)(uint32_t,const GWL_Request*,GWL_Result*,GWL_WalletRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadVault)(uint32_t,const GWL_Request*,GWL_Result*,GWL_VaultRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadPets)(uint32_t,const GWL_Request*,GWL_Result*,GWL_PetRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadRoster)(uint32_t,const GWL_Request*,GWL_Result*,GWL_RosterRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_FastLoad)(uint32_t,const GWL_LoadRequest*,GWL_LoadReceipt*);
+typedef struct GWL_ApiV1_1 {
+    GWL_Api base;
+    GWL_ReadBuild read_build;
+    GWL_ReadEquipment read_equipment;
+    GWL_ReadItems read_inventory, read_shared_inventory, read_bank;
+    GWL_ReadMaterials read_materials;
+    GWL_ReadCollections read_collections;
+    GWL_ReadWallet read_wallet;
+    GWL_ReadVault read_vault;
+    GWL_ReadPets read_pets;
+    GWL_ReadRoster read_load_roster;
+    GWL_FastLoad fast_load;
+} GWL_ApiV1_1;
 typedef GWL_Status (GWL_CALL *GWL_Discover)(uint32_t,uint32_t,uint32_t,GWL_Api*);
 GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* output);
 #ifdef __cplusplus

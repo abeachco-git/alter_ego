@@ -71,6 +71,9 @@ GWL_Status GWL_CALL FixtureDiscover(std::uint32_t major,std::uint32_t minor,std:
 GWL_Status GWL_CALL IncompatibleDiscover(std::uint32_t,std::uint32_t,std::uint32_t,GWL_Api*){
     return GWL_INCOMPATIBLE_ABI;
 }
+GWL_Status GWL_CALL FixtureReadWallet(uint32_t,const GWL_Request*,GWL_Result*,GWL_WalletRow*,uint32_t){
+    return GWL_UNAVAILABLE;
+}
 void QualifyInterface(const Manifest& authenticated){
     auto api=NegotiateInterface(FixtureDiscover,authenticated);
     auto wrong=api;wrong.size-=1;
@@ -93,6 +96,32 @@ void QualifyInterface(const Manifest& authenticated){
     Reject("interface_functions",[&]{ValidateInterface(wrong,authenticated);});
     Reject("interface_export",[&]{NegotiateInterface(nullptr,authenticated);});
     Reject("interface_discovery",[&]{NegotiateInterface(IncompatibleDiscover,authenticated);});
+    GWL_ApiV1_1 extended{};extended.base=api;
+    extended.base.size=sizeof(extended);extended.base.abi_minor=GWL_ABI_OBSERVATION_MINOR;
+    ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO);
+    Reject("interface_abi",[&]{ValidateInterface(extended.base,authenticated);});
+    extended.read_wallet=FixtureReadWallet;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO);});
+    extended.base.info.capabilities|=GWL_CAP_WALLET;
+    Reject("interface_info",[&]{ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO);});
+    ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO|GWL_CAP_WALLET);
+    extended.read_wallet=nullptr;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO|GWL_CAP_WALLET);});
+    // Reject stale identity and malformed result extent before adoption.
+    GWL_Request q{};q.size=sizeof(q);q.request_id=1;q.context.size=sizeof(q.context);
+    q.context.map_id=1;q.context.session_generation=1;q.context.account_generation=2;
+    q.context.character_generation=3;q.context.credential_generation=4;
+    std::memcpy(q.context.character,"Fixture",8);
+    GWL_Result observation{};observation.size=sizeof(observation);observation.count=1;
+    observation.request_id=q.request_id;observation.context=q.context;
+    assert(gwl_contract::result(GWL_PARTIAL,q,q.context,observation,1,GWL_MAX_CURRENCIES));
+    auto changed=q.context;++changed.account_generation;
+    assert(!gwl_contract::result(GWL_PARTIAL,q,changed,observation,1,GWL_MAX_CURRENCIES));
+    assert(!gwl_contract::result(GWL_OK,q,q.context,observation,0,GWL_MAX_CURRENCIES));
+    assert(!gwl_contract::result(GWL_UNAVAILABLE,q,q.context,observation,1,GWL_MAX_CURRENCIES));
+    GWL_WalletRow wallet{1,0,{GWL_VALUE_UNKNOWN,0,0}};
+    assert(gwl_contract::row(wallet)&&wallet.balance.state==GWL_VALUE_UNKNOWN);
+    wallet.balance={GWL_VALUE_KNOWN,0,0};assert(gwl_contract::row(wallet));
 }
 } // namespace
 int case_live_release_policy(int,char**){

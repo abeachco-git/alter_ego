@@ -3,6 +3,7 @@
 // Negotiation is permitted only AFTER authenticated Windows mapping and
 // within the caller's module-admission lease.
 #include "../include/gw2live.h"
+#include "../include/gw2live_validation.hpp"
 #include "LiveReleasePolicy.h"
 #include <cstddef>
 #include <cstring>
@@ -18,10 +19,11 @@ static_assert(offsetof(GWL_Api,info)==16&&offsetof(GWL_Api,initialize)==88&&
 static_assert(offsetof(GWL_Info,capabilities)==16&&offsetof(GWL_Info,commit)==24&&
               offsetof(GWL_Info,reserved)==65);
 
-inline void ValidateInterface(const GWL_Api& api,const Manifest& authenticated){
-    Require(api.size==sizeof(GWL_Api)&&api.abi_major==GWL_ABI_MAJOR&&
-        api.abi_minor==GWL_ABI_MINOR&&api.reserved==0,"interface_abi");
-    Require(api.info.size==sizeof(GWL_Info)&&api.info.capabilities==GWL_CAP_BENIGN_ECHO&&
+inline void ValidateInterfacePrefix(const GWL_Api& api,const Manifest& authenticated,
+                                    std::uint32_t size,std::uint32_t minor,std::uint64_t capabilities){
+    Require(api.size==size&&api.abi_major==GWL_ABI_MAJOR&&
+        api.abi_minor==minor&&api.reserved==0,"interface_abi");
+    Require(api.info.size==sizeof(GWL_Info)&&api.info.capabilities==capabilities&&
         std::all_of(std::begin(api.info.reserved),std::end(api.info.reserved),
                     [](std::uint8_t value){return value==0;}),"interface_info");
     Require(api.info.product_major==authenticated.version[0]&&
@@ -30,6 +32,17 @@ inline void ValidateInterface(const GWL_Api& api,const Manifest& authenticated){
         LowerHex(authenticated.commit,40)&&api.info.commit[40]=='\0'&&
         std::memcmp(api.info.commit,authenticated.commit.data(),40)==0,"interface_identity");
     Require(api.initialize&&api.echo&&api.shutdown,"interface_functions");
+}
+inline void ValidateInterface(const GWL_Api& api,const Manifest& authenticated){
+    ValidateInterfacePrefix(api,authenticated,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);
+}
+// Staged contract validator. The production loader still negotiates ONLY
+// the version authorized by its signed manifest (currently ABI 1.0).
+inline void ValidateInterfaceV1_1(const GWL_ApiV1_1& api,const Manifest& authenticated,
+                                  std::uint64_t expectedCapabilities){
+    ValidateInterfacePrefix(api.base,authenticated,sizeof(GWL_ApiV1_1),
+                            GWL_ABI_OBSERVATION_MINOR,expectedCapabilities);
+    Require(gwl_contract::capabilities(api,expectedCapabilities),"interface_capabilities");
 }
 inline GWL_Api NegotiateInterface(GWL_Discover discover,const Manifest& authenticated){
     Require(discover!=nullptr,"interface_export");

@@ -267,7 +267,7 @@ Package D captures the complete prior release identity in the Settings
 snapshot, checks it at background admission, and revalidates the exact
 identity under InstallLock and the existing authenticated Select transaction.
 An intervening rollback selection change rejects stale approval. The native
-fixture covers that case; exact-commit qualification remains pending.
+fixture covers that case; exact-commit qualification passed at c5634ce4.
 The fixed discovery channel is the only accepted discovery path; legacy
 GitHub latest paths are rejected and covered by transport regression tests.
 
@@ -280,10 +280,14 @@ clearing those latches; a fresh game process is required. Other host instances
 observe the preference on their next management check, not via a new polling
 worker. Native fixtures cover actual mapped disable, retained updates, same-
 process reload rejection and a new process activation. Exact-commit Windows
-qualification remains pending.
+qualification passed at c5634ce4.
 
 Remaining: qualified typed observation/action integration, exact-commit
 regression and DLL delivery. Preserve the 20-second minimum
 startup update check and ordinary behavior without the companion. No private
 research/source transfer. Package E owns production root provisioning,
 actual endpoint qualification, publication and owner-operated acceptance.
+
+## Typed interface continuation (candidate)
+
+Synchronize only the public ABI and portable wire validators from the reviewed companion contract. ABI 1.0 negotiation remains the sole production path authorized by signed release metadata; the staged 1.1 validator requires exact version, source identity, declared mask and all corresponding function pointers. No automatic fallback to a different authenticated contract. Common validators reject unknown masks, mismatched operation pointers, changed request/context generations, invalid capacities and malformed field representations. They do not establish domain completeness, public identifier equivalence or game semantics. No host consumer adopts a companion observation at this checkpoint. Further implementation and exact-commit qualification remain pending.
