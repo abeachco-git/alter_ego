@@ -1556,6 +1556,15 @@ int case_database_core(int, char**) {
         {
             Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
             assert(db.Scalar("SELECT count(*) FROM native_wallet_provenance")==2);
+            // A persistent unexpected schema object is not a supported layout.
+            db.Exec("CREATE TRIGGER unexpected_wallet_trigger BEFORE INSERT ON native_wallet BEGIN SELECT RAISE(ABORT,'unexpected'); END");
+            bool rejected=false;
+            try{Cache::AccountCacheConnection incompatible(path.u8string(),DB::Connection::OpenMode::Existing);}
+            catch(const DB::Error&){rejected=true;}
+            assert(rejected);
+            db.Exec("DROP TRIGGER unexpected_wallet_trigger");
+            assert(db.Scalar("SELECT count(*) FROM native_wallet")==2);
+            db.Verify();
         }
     }
     {
@@ -3270,21 +3279,37 @@ int case_database_core(int, char**) {
         assert(Cache::ReadCharacters(root)==afterIncrement);
         // Fault injection after the prior character snapshot exists:
         // failed storage must preserve both the old rows and scope clocks.
-        db.Exec("CREATE TRIGGER reject_character_write BEFORE INSERT ON character_equipment BEGIN SELECT RAISE(ABORT,'test rollback'); END");
+        // Inject on an already validated connection so strict schema
+        // preflight cannot turn this into a mere open-rejection test.
+        db.Exec("CREATE TEMP TRIGGER reject_character_write BEFORE INSERT ON main.character_equipment BEGIN SELECT RAISE(ABORT,'test rollback'); END");
         auto interrupted=one;interrupted["data_refreshed"]=103;interrupted["tabs_verified"]=103;
         interrupted["equipment"][0]["infusions"]={66};
-        assert(!Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({interrupted})}},true));
+        bool writeRolledBack=false;
+        try{
+            DB::Transaction tx(db);
+            Cache::CharacterRows::Store(db,J{{"last_updated",103},{"characters",J::array({interrupted})}},true);
+            tx.Commit();
+        }catch(const DB::Error& e){writeRolledBack=std::string(e.what()).find("test rollback")!=std::string::npos;}
+        assert(writeRolledBack);
+        assert(Cache::CharacterRows::Read(db)==afterIncrement);
         assert(Cache::ReadCharacters(root)==afterIncrement);
-        db.Exec("DROP TRIGGER reject_character_write");
+        db.Exec("DROP TRIGGER temp.reject_character_write");
         auto newChar=one;newChar["name"]="New Hero";
         assert(Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({newChar})}},true));
         const auto beforeDelete=Cache::ReadCharacters(root);
         assert(beforeDelete->at("characters").size()==4);
         // Abort mid-transaction: neither account may be partially removed.
-        db.Exec("CREATE TRIGGER reject_roster_delete BEFORE DELETE ON character_rows WHEN OLD.account_name='A_B' BEGIN SELECT RAISE(ABORT,'test rollback'); END");
-        assert(!Cache::DeleteAbsentCharacters(root,{{"A.B",{"New Hero"}},{"A_B",{}}}));
+        db.Exec("CREATE TEMP TRIGGER reject_roster_delete BEFORE DELETE ON main.character_rows WHEN OLD.account_name='A_B' BEGIN SELECT RAISE(ABORT,'test rollback'); END");
+        bool deleteRolledBack=false;
+        try{
+            DB::Transaction tx(db);
+            assert(Cache::CharacterRows::DeleteAbsent(db,{{"A.B",{"New Hero"}},{"A_B",{}}}));
+            tx.Commit();
+        }catch(const DB::Error& e){deleteRolledBack=std::string(e.what()).find("test rollback")!=std::string::npos;}
+        assert(deleteRolledBack);
+        assert(Cache::CharacterRows::Read(db)==beforeDelete);
         assert(Cache::ReadCharacters(root)==beforeDelete);
-        db.Exec("DROP TRIGGER reject_roster_delete");
+        db.Exec("DROP TRIGGER temp.reject_roster_delete");
         assert(Cache::DeleteAbsentCharacters(root,{{"A.B",{"New Hero"}},{"",{}}}));
         const auto afterDelete=Cache::ReadCharacters(root);
         assert(afterDelete->at("characters").size()==3);

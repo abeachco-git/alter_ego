@@ -370,3 +370,12 @@ The source writer and projection are implemented; actual live identity-fenced
 worker caller, public ID qualification, UI source presentation and demand
 integration remain open. Do not advertise a wallet capability or suppress API
 work on the strength of this persistence implementation alone.
+
+Qualification follow-up: Windows lifecycle passed and the first offline run
+passed 51/52 suites, including native inventory. Database-core's existing
+persistent trigger fault fixture was rejected by the new exact-layout gate
+before reaching its transaction. Use connection-local temporary triggers
+against the shared character transaction bodies, assert the actual injected
+error and verify both direct and reopened snapshots. Add explicit persistent
+trigger rejection coverage; retain strict production layout checks.
+Exact-commit rerun is required.
