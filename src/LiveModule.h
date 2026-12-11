@@ -119,6 +119,16 @@ public:
         if(status!=GWL_OK){CloseControls();retained_=true;return StopResult::Retained;}
         return UnmapClosed()?StopResult::Stopped:StopResult::Retained;
     }
+    // Shared bounded cooperative retry for revocation and ordinary host
+    // shutdown. BUSY is never a license to force-unmap. The runtime gate
+    // was closed and drained by Stop before any external shutdown attempt.
+    StopResult StopCooperatively(){
+        for(unsigned attempt=0;attempt<3;++attempt){
+            const auto result=Stop();
+            if(result!=StopResult::Busy)return result;
+        }
+        return StopResult::Busy;
+    }
     // Immediately after an authenticated policy change, close admission if
     // eligibility is lost. Never activate a different version.
     bool Revalidate(const AcceptedPolicy& accepted){
@@ -127,7 +137,7 @@ public:
             version_->Authenticate(accepted,VerifyCng,Intent::ActivateProcessSelection,identity_);
             return true;
         }catch(...){
-            Stop();return false;
+            StopCooperatively();return false;
         }
     }
     // Final host unload may abandon a BUSY/uncertain companion only after all

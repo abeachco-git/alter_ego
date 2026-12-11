@@ -6,6 +6,8 @@
 #include <fstream>
 #include <iostream>
 #include <chrono>
+#include <psapi.h>
+#include <tlhelp32.h>
 
 using namespace AlterEgo::Live;
 using namespace AlterEgo::Live::WindowsFiles;
@@ -211,6 +213,26 @@ void ConcurrentProcesses(const fs::path& root,const TrustFloor& trust,const Sign
     }
     std::cout<<"Concurrent mapped versions, pending removal, process restart and protected cleanup passed\n";
 }
+struct Resources {DWORD handles=0,threads=0;SIZE_T privateBytes=0;};
+Resources SampleResources(){
+    Resources sample;
+    Require(GetProcessHandleCount(GetCurrentProcess(),&sample.handles)!=FALSE,"fixture_handle_count");
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb=sizeof(counters);
+    Require(K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+        sizeof(counters))!=FALSE,"fixture_memory");
+    sample.privateBytes=counters.PrivateUsage;
+    Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0));
+    Require(bool(snapshot),"fixture_threads");
+    THREADENTRY32 thread{};thread.dwSize=sizeof(thread);
+    Require(Thread32First(snapshot.Get(),&thread)!=FALSE,"fixture_threads");
+    do{if(thread.th32OwnerProcessID==GetCurrentProcessId())++sample.threads;}while(Thread32Next(snapshot.Get(),&thread));
+    Require(GetLastError()==ERROR_NO_MORE_FILES&&sample.threads>0,"fixture_threads");
+    return sample;
+}
+long long ElapsedUs(std::chrono::steady_clock::time_point began){
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-began).count();
+}
 void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,bool synthetic){
     const SignedMetadata bootstrap{ReadFixture(root/L"bootstrap.txt"),ReadFixture(root/L"bootstrap.sig")};
     const SignedMetadata current=sequence==1?bootstrap:
@@ -237,7 +259,10 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
         return Skinventory::HttpResponse{404,{}};
     };
     {
-        Manager manager(root,trust,bootstrap,fetch);manager.Prepare();
+        Manager manager(root,trust,bootstrap,fetch);
+        const auto prepareBegan=std::chrono::steady_clock::now();
+        manager.Prepare();
+        std::cout<<"Installed local preparation: "<<ElapsedUs(prepareBegan)<<" us\n";
         assert(requests==0&&!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
         try{manager.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="policy_signature");}
         assert(!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
@@ -245,9 +270,13 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
         try{manager.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_rejected");}
         assert(!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
         mode=PolicyResponse::Offline;
+        const auto checkBegan=std::chrono::steady_clock::now();
         try{manager.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_unavailable");}
         assert(manager.Status().active&&manager.Status().offline&&GetModuleHandleW(L"GW2Live.dll"));
+        std::cout<<"Offline authenticated activation: "<<ElapsedUs(checkBegan)<<" us\n";
+        const auto shutdownBegan=std::chrono::steady_clock::now();
         manager.Shutdown();assert(!GetModuleHandleW(L"GW2Live.dll"));
+        std::cout<<"Cooperative manager shutdown: "<<ElapsedUs(shutdownBegan)<<" us\n";
     }
     {
         mode=PolicyResponse::Valid;
@@ -257,8 +286,7 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
         assert(manager.Status().active&&GetModuleHandleW(L"GW2Live.dll"));
         manager.Shutdown();assert(!GetModuleHandleW(L"GW2Live.dll"));
     }
-    DWORD handlesBefore=0,handlesAfter=0;
-    Require(GetProcessHandleCount(GetCurrentProcess(),&handlesBefore)!=FALSE,"fixture_handle_count");
+    const auto before=SampleResources();
     const auto cyclesBegan=std::chrono::steady_clock::now();
     for(unsigned cycle=0;cycle<10;++cycle){
         ModuleOwner owner;
@@ -269,9 +297,11 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
         }
         Exercise(owner,synthetic);
     }
-    Require(GetProcessHandleCount(GetCurrentProcess(),&handlesAfter)!=FALSE,"fixture_handle_count");
-    const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-cyclesBegan).count();
-    std::cout<<"Ten verified map/echo/unmap cycles: "<<elapsed<<" us; handles "<<handlesBefore<<" -> "<<handlesAfter<<'\n';
+    const auto elapsed=ElapsedUs(cyclesBegan);
+    const auto after=SampleResources();
+    assert(before.handles==after.handles&&before.threads==after.threads);
+    std::cout<<"Ten verified map/echo/unmap cycles: "<<elapsed<<" us; handles "<<before.handles<<" -> "<<after.handles
+        <<"; threads "<<before.threads<<" -> "<<after.threads<<"; private bytes "<<before.privateBytes<<" -> "<<after.privateBytes<<'\n';
     if(sequence==1){
         ModuleOwner owner;
         {
@@ -290,6 +320,9 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
             SignedMetadata revoked{ReadFixture(root/L"revoke.txt"),ReadFixture(root/L"revoke.sig")};
             const auto policy=store.UpdatePolicy(revoked);
             assert(!owner.Revalidate(policy));
+            // Forced first BUSY from synthetic fixture must be cooperatively
+            // retried now, not on a future network check.
+            assert(!GetModuleHandleW(L"GW2Live.dll"));
             std::uint64_t out=0;
             assert(owner.EchoForQualification(1,out)==GWL_STOPPING);
         }
@@ -421,7 +454,10 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
         return Skinventory::HttpResponse{200,it->second};
     };
     const Manager::Cancel running=[] {return false;};
-    Manager manager(managerRoot,trust,policy,fetch);manager.Prepare();
+    Manager manager(managerRoot,trust,policy,fetch);
+    const auto prepareBegan=std::chrono::steady_clock::now();
+    manager.Prepare();
+    std::cout<<"Uninstalled local preparation: "<<ElapsedUs(prepareBegan)<<" us\n";
     // A second installer can select a version before the first network
     // check. The original process must still reload as absent.
     {

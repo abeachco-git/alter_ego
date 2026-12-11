@@ -238,6 +238,28 @@ cancellation during binary download must preserve the previous selected
 version and release watermark. These are standalone deterministic tests;
 in-flight WinINet cancellation timing is not inferred from them.
 
+## Final standalone qualification follow-up (candidate)
+
+Private rerun passed against the multi-instance/recovery host checkpoint
+1d6f32b9; exact provider identity and repository boundary verified privately.
+Both native Windows jobs at f130432c executed incompatible identity,
+tampered installed bytes/signature and missing binary rejection; all five
+public workflows passed. Controlled download cancellation preserves previous
+selection and release watermark. No real game/network acceptance inferred.
+
+Use the same bounded cooperative shutdown retry for policy revocation and
+normal host shutdown; a remaining BUSY/uncertain module is never force
+unmapped, and its host admission remains closed. The synthetic fixture
+requires its deliberate first BUSY to be retried during revocation itself.
+Standalone measurement now records local preparation (installed and fresh),
+offline activation, cooperative shutdown, and handle/thread/private-memory
+samples around repeated authenticated lifecycle cycles. This measures the
+standalone host integration, not complete Nexus or game startup.
+
+Owner explicitly deferred in-game/Nexus acceptance until after publication
+on 2026-12-11. See [live acceptance](live-acceptance.md). Production trust,
+publication and actual game capabilities remain excluded from Package C.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery

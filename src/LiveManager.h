@@ -58,7 +58,7 @@ private:
     }
     void RetryShutdown(){
         // Runtime caller owns the retry cadence. No force-unmapping.
-        if(!status_.active&&module_.SelectedIdentity())module_.Stop();
+        if(!status_.active&&module_.SelectedIdentity())module_.StopCooperatively();
     }
     void Observe(StateStore& store){
         const auto accepted=store.Current();
@@ -214,12 +214,7 @@ public:
         status_.active=false;
         // Bounded retry count is not a force-unload deadline. The companion
         // is retained if it cannot confirm successful shutdown.
-        for(unsigned attempt=0;attempt<3;++attempt){
-            const auto result=module_.Stop();
-            if(result==ModuleOwner::StopResult::Stopped)return;
-            if(result==ModuleOwner::StopResult::Retained)break;
-        }
-        module_.RetainUntilExit();
+        if(module_.StopCooperatively()!=ModuleOwner::StopResult::Stopped)module_.RetainUntilExit();
     }
 };
 } // namespace AlterEgo::Live
