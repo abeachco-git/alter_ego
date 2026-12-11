@@ -170,13 +170,17 @@ int case_live_release_policy(int,char**){
     {
         using namespace AlterEgo::Live::WindowsFiles;
         const auto fileRoot=dir/"filesystem";fs::create_directory(fileRoot);
+        std::cerr<<"Windows filesystem fixture: opening installation lock\n";
         InstallLock lock(fileRoot);
+        std::cerr<<"Windows filesystem fixture: lock acquired\n";
         assert(lock.CanInitialize());
         Reject("installation_busy",[&]{InstallLock duplicate(fileRoot);});
         StateStore store(lock.StatePath(),trust,initial);
+        std::cerr<<"Windows filesystem fixture: ledger initialized\n";
         const auto process=CurrentProcess();
         assert(process.pid==GetCurrentProcessId()&&process.creation!=0);
         assert(!store.CaptureProcess(process).selected);
+        std::cerr<<"Windows filesystem fixture: first promotion\n";
         store.Select(first,binary,Intent::Install,[&](const Manifest& candidate){lock.Promote(candidate,first,binary);});
         assert(!lock.CanInitialize());
         assert(!store.CaptureProcess(process).selected);
@@ -220,5 +224,8 @@ int case_live_release_policy(int,char**){
     return 0;
 }
 #ifdef AE_LIVE_STANDALONE
-int main(int argc,char** argv){return case_live_release_policy(argc,argv);}
+int main(int argc,char** argv){
+    try{return case_live_release_policy(argc,argv);}
+    catch(const std::exception& e){std::cerr<<"Live qualification exception: "<<e.what()<<'\n';return 1;}
+}
 #endif

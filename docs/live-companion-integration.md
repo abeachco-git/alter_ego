@@ -81,6 +81,10 @@ delete/rename rejection, hardlink and unknown-file rejection. Actual
 multi-process crash injection, reparse fixtures, mapping and lease cleanup
 remain required.
 
+## Filesystem qualification correction
+
+The ledger checkpoint b31f6df9 passed all five workflows. At b31f864f, both actual Windows fixture runs failed during file-identity qualification (GCC exception `file_identity`; MSVC termination). The ordinary DLL and seed/dependency gates passed. [Failed lifecycle evidence](https://github.com/abeachco-git/alter_ego/actions/runs/48807750031). Distinguish handle query, final-path query and exact path mismatch; print fixture-only path diagnostics and accept the equivalent trailing-separator spelling only at a volume root. No reparse, hardlink, ordinary path or file-sharing checks are waived. Native mapping remains gated on the corrected filesystem tests.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery

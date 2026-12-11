@@ -13,6 +13,9 @@
 #include <filesystem>
 #include <iterator>
 #include <utility>
+#ifdef AE_LIVE_STANDALONE
+#include <iostream>
+#endif
 
 namespace AlterEgo::Live::WindowsFiles {
 namespace fs=std::filesystem;
@@ -33,14 +36,32 @@ inline bool SamePath(const std::wstring& a,const std::wstring& b){
 }
 inline void CheckHandle(HANDLE h,const fs::path& path,bool directory){
     BY_HANDLE_FILE_INFORMATION info{};
-    Require(GetFileInformationByHandle(h,&info)!=FALSE,"file_identity");
+    Require(GetFileInformationByHandle(h,&info)!=FALSE,"file_handle_information");
     Require((info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)==0,"reparse_path");
     Require(bool(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==directory,"file_type");
     if(!directory)Require(info.nNumberOfLinks==1&&GetFileType(h)==FILE_TYPE_DISK,"file_identity");
     std::wstring final(32768,L'\0');
     const DWORD n=GetFinalPathNameByHandleW(h,final.data(),static_cast<DWORD>(final.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
-    Require(n!=0&&n<final.size(),"file_identity");final.resize(n);
-    Require(SamePath(final,L"\\\\?\\"+path.native()),"file_identity");
+    const auto error=n==0?GetLastError():0;
+#ifdef AE_LIVE_STANDALONE
+    if(!n||n>=final.size())
+        std::wcerr<<L"Final path query failed for fixture "<<path.native()<<L" error="<<error<<L'\n';
+#else
+    (void)error;
+#endif
+    Require(n!=0&&n<final.size(),"file_final_path");final.resize(n);
+    auto expected=L"\\\\?\\"+path.native();
+    // Windows may report a volume-root name with or without a trailing
+    // separator. This equivalence is restricted to the drive root.
+    if(path==path.root_path()){
+        if(!final.empty()&&final.back()==L'\\')final.pop_back();
+        if(!expected.empty()&&expected.back()==L'\\')expected.pop_back();
+    }
+#ifdef AE_LIVE_STANDALONE
+    if(!SamePath(final,expected))
+        std::wcerr<<L"Fixture path mismatch: expected "<<expected<<L" actual "<<final<<L'\n';
+#endif
+    Require(SamePath(final,expected),"file_path_mismatch");
 }
 inline fs::path AbsoluteLocal(const fs::path& path){
     Require(!path.empty(),"storage_root");
