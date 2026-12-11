@@ -22,18 +22,12 @@ inline bool IsImmutableTag(std::string_view tag){
 enum class Asset { Invalid,Policy,PolicySignature,Manifest,ManifestSignature,Binary };
 struct Request {
     Asset asset=Asset::Invalid;
-    bool latest=false,immutable=false;
+    bool discovery=false,immutable=false;
 };
 inline Request Parse(std::string_view url){
     if(!ExternalResource::SafeUrlText(url)||!Starts(url,Origin)||
        url.find_first_of("?#%")!=std::string_view::npos)return {};
     url.remove_prefix(Origin.size());
-    if(Starts(url,"latest/download/")){
-        url.remove_prefix(std::string_view("latest/download/").size());
-        if(url=="manifest.txt")return {Asset::Manifest,true,false};
-        if(url=="manifest.sig")return {Asset::ManifestSignature,true,false};
-        return {};
-    }
     if(!Starts(url,"download/"))return {};
     url.remove_prefix(std::string_view("download/").size());
     const auto slash=url.find('/');
@@ -44,8 +38,7 @@ inline Request Parse(std::string_view url){
         if(name=="policy.sig")return {Asset::PolicySignature,false,false};
         return {};
     }
-    // Reserved candidate discovery channel; publication and final contract
-    // coordination are separate. The policy release is never discovery.
+    // Reserved binary discovery channel; policy is never discovery.
     if(tag=="binary-channel"){
         if(name=="manifest.txt")return {Asset::Manifest,true,false};
         if(name=="manifest.sig")return {Asset::ManifestSignature,true,false};
@@ -87,7 +80,7 @@ inline bool Redirect(std::string_view from,std::string_view to){
     const auto source=Parse(from);
     if(source.asset==Asset::Invalid)return false; // no redirects from CDN
     const auto target=Parse(to);
-    if(source.latest&&target.immutable&&source.asset==target.asset)return true;
+    if(source.discovery&&target.immutable&&source.asset==target.asset)return true;
     return CdnAsset(to);
 }
 } // namespace AlterEgo::Live::Distribution

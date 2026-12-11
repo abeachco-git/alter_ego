@@ -1,8 +1,7 @@
-# GW2 Live host integration — Package C (open)
+# GW2 Live host integration — Package C (engineering accepted), Package D (open)
 
 Reference: reviewed Live release contract at 66939e848af4d50dfaa48f062262ab212148478f.
-Owner authorizes benign host integration only. No production root, endpoint,
-installation, game-memory capability or publication is authorized.
+Package C established benign host integration. Package D is authorized for capability integration and residual corrections; Package E owns production provisioning and publication.
 
 ## First independently testable layer
 
@@ -20,9 +19,9 @@ installation, game-memory capability or publication is authorized.
 
 ## Dedicated release transport
 
-The existing HttpClient unkeyed request and HttpSafety paths now admit a separate, explicitly requested Live asset policy. General external origin classification does not authorize release URLs. Fixed security-policy and immutable release paths have per-asset size caps; discovery latest is an untrusted hint only. Redirects may enter a narrowly scoped GitHub release-asset HTTPS origin; no further CDN redirect, account headers, automatic origin auth or cookies. All inputs remain subject to exact signature and digest verification before use. No production request is scheduled. Actual CDN compatibility requires controlled qualification; no production endpoint exists.
+The existing HttpClient unkeyed request and HttpSafety paths now admit a separate, explicitly requested Live asset policy. General external origin classification does not authorize release URLs. Fixed security-policy, binary-channel discovery, and immutable release paths have per-asset size caps. GitHub latest-release paths are not admitted. Redirects may enter a narrowly scoped GitHub release-asset HTTPS origin; no further CDN redirect, account headers, automatic origin auth or cookies. All inputs remain subject to exact signature and digest verification before use. No production request is scheduled. Actual CDN compatibility requires controlled qualification; no production endpoint exists.
 
-**Lead coordination:** propose a reserved, mutable binary discovery tag (e.g. `binary-channel`) containing only the signed manifest/signature pair, independently of `security-policy` and immutable binary tags. Do not publish or assume this endpoint exists; reconcile with Live's release contract before wiring discovery. Latest must not be relied on to distinguish policy-only releases. An inconsistent pair fails closed; re-fetch exact immutable manifest/signature and compare before staging.
+**Accepted distribution contract:** the reserved mutable `binary-channel` tag contains only the signed manifest/signature pair, independently of `security-policy` and immutable `e<epoch>-s<sequence>` binary tags. GitHub latest-release semantics are not used. An inconsistent pair fails closed; re-fetch exact immutable manifest/signature and compare before staging. Actual endpoint provisioning and distribution qualification belong to Package E.
 
 ## Initial qualification
 
@@ -147,7 +146,7 @@ Manager composes the established Windows ledger, filesystem, module and
 release transport rather than owning a new thread or network implementation.
 Local activation is independent of update discovery. Provisioning must supply the root-pinned initial signed policy pair as well as the pinned identity. Initialize a genuinely fresh ledger and capture the current process before any network check; absence persists even if another instance selects a version in the meantime. No operations are admitted if process capture fails. A signed policy update
 commits before discovery; an unavailable manifest cannot undo the accepted
-policy. Discovery uses the proposed fixed binary-channel tag, never latest;
+policy. Discovery uses the accepted fixed binary-channel tag, never latest;
 re-fetch the immutable pair and compare exact bytes. Explicit installation
 requires the exact previously offered identity, refreshes policy and discovery,
 verifies bounded binary bytes, then atomically selects after immutable
@@ -260,24 +259,21 @@ Owner explicitly deferred in-game/Nexus acceptance until after publication
 on 2026-12-11. See [live acceptance](live-acceptance.md). Production trust,
 publication and actual game capabilities remain excluded from Package C.
 
-## Outstanding implementation
+## Package D residual corrections and outstanding integration
 
-Qualify the dedicated transport and agree explicit binary release discovery
-with the lead; authenticate immutable metadata before download promotion.
-Reuse StoragePaths, AtomicFile and existing transactional storage, but require
-an independent crash-consistent install/state design, cross-process lock,
-process identity leases and handle-protected verification through mapping.
-Persist policy bytes, signatures, watermarks and epoch transitions together.
-The pure state types are internal adapter inputs, not independent proof of
-persistent-state authenticity or of a valid process lease. Authenticate
-current policy and selected bytes again on startup. Reuse CallbackLifetime,
-RuntimeLifetime, BackgroundWorkers and LifecycleLog for lifecycle, and the
-existing Settings controls. Ensure no production trust until separately
-authorized. No hot swap, game capability, private source transfer or change
-to ordinary host functionality.
+Package C engineering is lead accepted; preserve its authenticated install,
+process selection, verified loader and cooperative lifecycle architecture.
+Package D captures the complete prior release identity in the Settings
+snapshot, checks it at background admission, and revalidates the exact
+identity under InstallLock and the existing authenticated Select transaction.
+An intervening rollback selection change rejects stale approval. The native
+fixture covers that case; exact-commit qualification remains pending.
+The fixed discovery channel is the only accepted discovery path; legacy
+GitHub latest paths are rejected and covered by transport regression tests.
 
-Engineering and lead acceptance remain open: portable/Windows regression,
-installation and recovery, reparse/TOCTOU qualification, restart-only
-activation, revocation, resource measurements, Settings, and exact artifact
-delivery. Owner-operated Nexus/game acceptance and production provisioning
-remain separate. Do not begin Package D.
+Remaining: independently persisted enable/disable with cooperative drainage
+and restart-only reactivation, qualified typed observation/action integration,
+exact-commit regression and DLL delivery. Preserve the 20-second minimum
+startup update check and ordinary behavior without the companion. No private
+research/source transfer. Package E owns production root provisioning,
+actual endpoint qualification, publication and owner-operated acceptance.
