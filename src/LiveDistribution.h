@@ -44,6 +44,13 @@ inline Request Parse(std::string_view url){
         if(name=="policy.sig")return {Asset::PolicySignature,false,false};
         return {};
     }
+    // Reserved candidate discovery channel; publication and final contract
+    // coordination are separate. The policy release is never discovery.
+    if(tag=="binary-channel"){
+        if(name=="manifest.txt")return {Asset::Manifest,true,false};
+        if(name=="manifest.sig")return {Asset::ManifestSignature,true,false};
+        return {};
+    }
     if(!IsImmutableTag(tag))return {};
     if(name=="manifest.txt")return {Asset::Manifest,false,true};
     if(name=="manifest.sig")return {Asset::ManifestSignature,false,true};

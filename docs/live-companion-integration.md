@@ -141,6 +141,23 @@ measurements, reparse/TOCTOU tests and runtime/Settings integration remain
 open. Actual module qualification requires passing CI; no production trust
 or production activation is provisioned.
 
+## Serialized management operations (candidate)
+
+Manager composes the established Windows ledger, filesystem, module and
+release transport rather than owning a new thread or network implementation.
+Local activation is independent of update discovery. A signed policy update
+commits before discovery; an unavailable manifest cannot undo the accepted
+policy. Discovery uses the proposed fixed binary-channel tag, never latest;
+re-fetch the immutable pair and compare exact bytes. Explicit installation
+requires the exact previously offered identity, refreshes policy and discovery,
+verifies bounded binary bytes, then atomically selects after immutable
+promotion. Rollback and removal preserve process selection and trust high
+watermarks. Synthetic asset-provider tests cover changed publications, missing
+binary, restart-only selection, update, rollback and removal. Production
+distribution coordination and trust provisioning remain separate. This layer
+is not yet connected to normal startup, background scheduling or UI; there
+is no production trusted root or network call.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery

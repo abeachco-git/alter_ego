@@ -1,6 +1,7 @@
 // Actual Windows mapping qualification. All signing keys are ephemeral
 // test-process keys; no private key or production trust is persisted.
-#include "../../src/LiveModule.h"
+#include "../../src/LiveManager.h"
+#include <map>
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -180,7 +181,47 @@ void Parent(const fs::path& source){
         assert(PruneExitedProcesses(store)==1);
         assert(store.Current().state.highSequence==2);
     }
-    std::cout<<"Authenticated Windows mapping, BUSY drainage, restart-only update and revocation passed\n";
+    // Isolated discovery/installation orchestration with the same exact
+    // signed bytes and no production endpoint, network, or persisted key.
+    const auto managerRoot=root/"manager";assert(fs::create_directory(managerRoot));
+    const auto base=std::string(Distribution::Origin)+"download/";
+    std::map<std::string,std::string> assets;
+    auto setPair=[&](const std::string& tag,const std::string& stem,const SignedMetadata& pair){
+        assets[base+tag+"/"+stem+".txt"]=pair.bytes;
+        assets[base+tag+"/"+stem+".sig"]=pair.signature;
+    };
+    setPair("security-policy","policy",policy);setPair("binary-channel","manifest",first);
+    setPair("e1-s1","manifest",first);assets[base+"e1-s1/GW2Live.dll"]=binary;
+    const auto fetch=[&](const std::string& url,const Manager::Cancel& cancel){
+        if(cancel())return Skinventory::HttpResponse{}.CancelledResult();
+        auto it=assets.find(url);
+        if(it==assets.end())return Skinventory::HttpResponse{404,{}};
+        return Skinventory::HttpResponse{200,it->second};
+    };
+    const Manager::Cancel running=[] {return false;};
+    Manager manager(managerRoot,trust,fetch);manager.Activate();
+    assert(!manager.Status().installed&&!manager.Status().active);
+    manager.Check(running);assert(manager.Status().updateAvailable&&!manager.Status().installed);
+    const auto approved=*manager.Status().candidate;
+    // A changed discovery signature/pair cannot silently select another DLL.
+    setPair("binary-channel","manifest",next);setPair("e1-s2","manifest",next);
+    assets[base+"e1-s2/GW2Live.dll"]=binary;
+    try{manager.Install(approved,running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="candidate_changed");}
+    setPair("binary-channel","manifest",first);
+    manager.Install(approved,running);
+    assert(manager.Status().installed&&manager.Status().restartRequired&&!manager.Status().active);
+    setPair("binary-channel","manifest",next);
+    manager.Check(running);assert(manager.Status().updateAvailable);
+    const auto second=*manager.Status().candidate;
+    assets.erase(base+"e1-s2/GW2Live.dll");
+    try{manager.Install(second,running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_unavailable");}
+    assert(manager.Status().selected==approved);
+    assets[base+"e1-s2/GW2Live.dll"]=binary;manager.Install(second,running);
+    assert(manager.Status().selected==second&&manager.Status().rollbackAvailable);
+    manager.Rollback();assert(manager.Status().selected==approved);
+    manager.Remove();assert(!manager.Status().installed);
+    manager.Shutdown();
+    std::cout<<"Authenticated Windows mapping, BUSY drainage, restart-only update, revocation and management passed\n";
 }
 }
 int wmain(int argc,wchar_t** argv){
