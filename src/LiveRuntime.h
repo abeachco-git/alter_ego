@@ -1,5 +1,6 @@
 #pragma once
-#include "LiveReleasePolicy.h"
+#include "LiveInterface.h"
+#include <functional>
 #include <chrono>
 
 namespace AlterEgo::Live::RuntimeHost {
@@ -9,6 +10,7 @@ struct Snapshot {
     bool provisioned=false,busy=false,installed=false,active=false,restartRequired=false;
     bool updateAvailable=false,rollbackAvailable=false,offline=false,revoked=false;
     bool enabled=true;
+    uint64_t capabilities=0;
     std::optional<Identity> candidate,rollbackIdentity;
     std::string availableVersion,message;
 };
@@ -18,6 +20,20 @@ void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point 
 void Tick() noexcept;
 Snapshot Status();
 bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
+// Worker-only bounded read entry points for existing domain brokers.
+// Current is a synchronized gameplay/identity sample, never a render callback.
+// The owner must fence final publication separately. No work is scheduled here.
+using CurrentContext=std::function<std::optional<GWL_Context>()>;
+Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_ItemRow> ReadSharedInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_ItemRow> ReadBank(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_MaterialRow> ReadMaterials(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_CollectionRow> ReadCollections(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_WalletRow> ReadWallet(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 // Called only after host callbacks and the shared worker group drain.
 void ShutdownAfterDrain() noexcept;
 }

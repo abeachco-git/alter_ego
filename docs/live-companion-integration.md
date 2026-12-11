@@ -332,3 +332,25 @@ capability mask expansion, native acquisition implementation, action dispatch,
 API suppression or production trust changes are included. Portable synthetic
 and existing Windows lifecycle regression cases cover the new paths;
 exact-commit qualification remains pending.
+
+## Package D — runtime read access and Fast Load migration (candidate)
+
+Existing domain workers can invoke each typed read through RuntimeHost and
+Manager, without creating a separate worker or retaining a module pointer.
+RuntimeHost checks the current management snapshot and worker stop state;
+ModuleOwner retains authoritative authenticated call admission and drainage.
+The published capability mask comes from the mapped authenticated interface
+under its lease, not from a release manifest or installed file alone. The
+current signed contract still permits benign echo only. Final domain identity
+and publication checks, source-aware persistence and actual caller integration
+remain open; no API demand has been suppressed.
+
+Owner direction 2026-12-11: after the companion Fast Load replacement is
+wired and engineering-qualified, remove the legacy native Fast Load
+implementation from Alter Ego (including its implementation-only dependencies
+and obsolete tests). Preserve the existing user-facing selection, mode,
+confirmation, eligibility and pending-outcome behavior in the host. The
+companion is the only eventual execution owner; unavailable/disabled Live
+must not fall back to a second native execution path after migration. Do not
+remove the current implementation before the replacement is qualified. No
+new character action or automatic retry is authorized.

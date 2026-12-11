@@ -160,6 +160,11 @@ public:
         running_=false;calls_.Close();calls_.Drain();CloseControls();
         retained_=module_!=nullptr;
     }
+    // Snapshot of the authenticated interface, never the manifest alone.
+    uint64_t Capabilities(){
+        Callbacks::Gate::Lease call(calls_);
+        return call?api_.base.info.capabilities:0;
+    }
     const std::optional<Identity>& SelectedIdentity()const{return identity_;}
     template<class Current> Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return Read<GWL_BuildRow,GWL_MAX_TEMPLATES>(&GWL_ApiV1_1::read_build,issued,capacity,std::forward<Current>(current));

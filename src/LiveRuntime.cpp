@@ -39,6 +39,7 @@ Snapshot FromManager(const ManagerStatus& status){
 enum class Work { Prepare,Check,Install,Remove,Rollback,Enable,Disable };
 void Publish(Owner& state,Work work,bool failed,const std::string& message={}){
     auto view=FromManager(state.manager->Status());
+    view.capabilities=view.active&&view.enabled?state.manager->Capabilities():0;
     if(!message.empty())view.message=message;
     std::lock_guard<std::mutex> lock(state.mutex);
     state.snapshot=std::move(view);
@@ -101,6 +102,30 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
         }
     },failure);
 }
+// Called only within existing host worker ownership. Manager destruction
+// follows worker drain; management operations close the independent module
+// gate before unloading. Never hold the snapshot mutex across provider code.
+template<class Row,class Read>
+Observation<Row> ReadOnWorker(const CurrentContext& current,Read&& read){
+    if(!current||Background::Workers().Stopping())return {};
+    auto* state=owner.Peek();if(!state)return {};
+    Manager* manager=nullptr;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+        manager=state->manager.get();
+    }
+    if(!manager)return {};
+    auto result=read(*manager);
+    if(Background::Workers().Stopping())return {};
+    // A management transition may have happened while the read was admitted.
+    // Recheck the host admission snapshot before returning staged observations.
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+    }
+    return result;
+}
 }
 void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept{
     try{
@@ -149,6 +174,36 @@ bool Submit(Action action,const std::optional<Identity>& approved) noexcept{
         }
     }catch(...){}
     return false;
+}
+Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_BuildRow>(current,[&](Manager& manager){return manager.ReadBuild(issued,capacity,current);});
+}
+Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_EquipmentRow>(current,[&](Manager& manager){return manager.ReadEquipment(issued,capacity,current);});
+}
+Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_ItemRow>(current,[&](Manager& manager){return manager.ReadInventory(issued,capacity,current);});
+}
+Observation<GWL_ItemRow> ReadSharedInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_ItemRow>(current,[&](Manager& manager){return manager.ReadSharedInventory(issued,capacity,current);});
+}
+Observation<GWL_ItemRow> ReadBank(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_ItemRow>(current,[&](Manager& manager){return manager.ReadBank(issued,capacity,current);});
+}
+Observation<GWL_MaterialRow> ReadMaterials(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_MaterialRow>(current,[&](Manager& manager){return manager.ReadMaterials(issued,capacity,current);});
+}
+Observation<GWL_CollectionRow> ReadCollections(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_CollectionRow>(current,[&](Manager& manager){return manager.ReadCollections(issued,capacity,current);});
+}
+Observation<GWL_WalletRow> ReadWallet(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_WalletRow>(current,[&](Manager& manager){return manager.ReadWallet(issued,capacity,current);});
+}
+Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_VaultRow>(current,[&](Manager& manager){return manager.ReadVault(issued,capacity,current);});
+}
+Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_PetRow>(current,[&](Manager& manager){return manager.ReadPets(issued,capacity,current);});
 }
 void ShutdownAfterDrain() noexcept{
     auto* state=owner.Peek();if(!state)return;

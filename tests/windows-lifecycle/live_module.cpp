@@ -129,6 +129,7 @@ void Exercise(ModuleOwner& owner,bool synthetic){
     // A read must not call a provider or inspect gameplay context.
     auto forbidden=[]()->std::optional<GWL_Context>{assert(false&&"unadvertised read");return {};};
     GWL_Request request{};
+    assert(owner.Capabilities()==GWL_CAP_BENIGN_ECHO);
     auto unavailable=owner.ReadWallet(request,2,forbidden);
     assert(unavailable.disposition==ReadDisposition::Unavailable&&unavailable.status==GWL_UNAVAILABLE);
     auto stopped=owner.Stop();
@@ -138,6 +139,7 @@ void Exercise(ModuleOwner& owner,bool synthetic){
     else assert(stopped==ModuleOwner::StopResult::Busy||stopped==ModuleOwner::StopResult::Stopped);
     result=42;
     assert(owner.EchoForQualification(123,result)==GWL_STOPPING&&result==42);
+    assert(owner.Capabilities()==0);
     auto closed=owner.ReadWallet(request,2,forbidden);
     assert(closed.disposition==ReadDisposition::Unavailable&&closed.status==GWL_STOPPING);
     for(unsigned retry=0;retry<10&&stopped==ModuleOwner::StopResult::Busy;++retry)stopped=owner.Stop();

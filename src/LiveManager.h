@@ -137,6 +137,39 @@ public:
     Manager(const Manager&)=delete;
     Manager& operator=(const Manager&)=delete;
     const ManagerStatus& Status()const{return status_;} // serialized owner only
+    // Observations use the module call gate; they do not read mutable
+    // management state or retain provider function pointers.
+    uint64_t Capabilities(){return module_.Capabilities();}
+    template<class Current> Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadBuild(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadEquipment(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadInventory(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_ItemRow> ReadSharedInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadSharedInventory(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_ItemRow> ReadBank(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadBank(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_MaterialRow> ReadMaterials(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadMaterials(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_CollectionRow> ReadCollections(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadCollections(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_WalletRow> ReadWallet(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadWallet(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadVault(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadPets(issued,capacity,std::forward<Current>(current));
+    }
     // Early optional local preparation: capture the exact process selection
     // before another instance can install, but never map any module here.
     void Prepare(){
