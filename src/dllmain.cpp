@@ -1452,7 +1452,7 @@ void AddonLoad(AddonAPI_t* aApi) {
 
     // Initialize subsystems
     AlterEgo::GW2API::Initialize(APIDefs);
-    AlterEgo::Live::RuntimeHost::Begin(AlterEgo::GW2API::GetDataDirectory());
+    AlterEgo::Live::RuntimeHost::Begin(AlterEgo::GW2API::GetDataDirectory(),began);
     AlterEgo::FontManager::Initialize(APIDefs);
     // Load icon textures from embedded PNG data
     AlterEgo::ShortcutHost::LoadTextures();

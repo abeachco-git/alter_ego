@@ -4,6 +4,7 @@
 #include "../src/LiveReleaseCng.h"
 #include "../src/LiveStateStore.h"
 #include "../src/LiveInterface.h"
+#include "../src/LiveStartupSchedule.h"
 #ifdef _WIN32
 #include "../src/LiveWindowsFiles.h"
 #endif
@@ -95,6 +96,22 @@ void QualifyInterface(const Manifest& authenticated){
 }
 } // namespace
 int case_live_release_policy(int,char**){
+    {
+        using namespace std::chrono;
+        const auto launch=StartupSchedule::Clock::time_point{};
+        StartupSchedule timing(launch);
+        assert(!timing.Ready(launch+seconds(19),true,true));
+        assert(!timing.Ready(launch+seconds(20),false,true));
+        assert(!timing.Ready(launch+seconds(20),true,false));
+        assert(timing.Ready(launch+seconds(20),true,true));
+        timing.Complete(launch+seconds(21),false);
+        assert(!timing.Ready(launch+seconds(320),true,true));
+        assert(timing.Ready(launch+seconds(321),true,true));
+        timing.Complete(launch+seconds(322),true);
+        assert(!timing.Ready(launch+hours(48),true,true));
+        StartupSchedule reloaded(launch+hours(48));
+        assert(reloaded.Ready(launch+hours(48)+seconds(20),true,true));
+    }
     const auto floor=BootstrapFloor(1,1,"3f75673e5d4fc1c281831ac9133c198fff524d822d959d45d7d9deb88a3059a5");
     auto a=AcceptPolicy(floor,policy,fixtures[0].signature,root,verify);
     auto admit=[&](unsigned i,Intent intent=Intent::Install){

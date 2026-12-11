@@ -164,8 +164,7 @@ LiveRuntime uses the existing RuntimeLifetime slot and BackgroundWorkers
 one-shot jobs, not an autonomous worker. AddonLoad queues only optional
 local preparation once trust is provisioned; ordinary production trust
 factory returns no value and creates no owner, files, worker or network
-request. The nonvisual RuntimeFrame maintenance tick admits checks after
-30 seconds following activation, then daily on success or hourly on failure.
+request. Owner-approved startup policy: early local preparation captures the process selection without mapping. The nonvisual RuntimeFrame maintenance tick admits the first check at least 20 seconds after AddonLoad and only after core readiness and local preparation. Every addon load (including Nexus reload) gets a fresh in-memory schedule; no persisted or 24-hour cooldown, and no periodic success polling. Failures retry after five minutes; manual checks remain available after the startup fence. The initial check authenticates policy before mapping the captured version. Only transport unavailability permits offline activation against retained authenticated policy; invalid policy or cancellation fails closed. Discovery failure after successful policy acceptance does not undo that policy.
 Explicit Settings actions capture the offered identity. Settings reads
 only the published in-memory snapshot; no rendering-thread network or
 verification. Shutdown occurs after callbacks and shared jobs drain, before

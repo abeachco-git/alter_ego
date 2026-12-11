@@ -199,7 +199,7 @@ void Parent(const fs::path& source){
         return Skinventory::HttpResponse{200,it->second};
     };
     const Manager::Cancel running=[] {return false;};
-    Manager manager(managerRoot,trust,policy,fetch);manager.Activate();
+    Manager manager(managerRoot,trust,policy,fetch);manager.Prepare();
     // A second installer can select a version before the first network
     // check. The original process must still reload as absent.
     {
@@ -207,7 +207,8 @@ void Parent(const fs::path& source){
         assert(!store.CaptureProcess(CurrentProcess()).selected);
     }
     assert(!manager.Status().installed&&!manager.Status().active);
-    manager.Check(running);assert(manager.Status().updateAvailable&&!manager.Status().installed);
+    assert(!GetModuleHandleW(L"GW2Live.dll"));
+    manager.Check(running);assert(manager.Status().updateAvailable&&!manager.Status().installed&&!manager.Status().active);
     const auto approved=*manager.Status().candidate;
     // A changed discovery signature/pair cannot silently select another DLL.
     setPair("binary-channel","manifest",next);setPair("e1-s2","manifest",next);

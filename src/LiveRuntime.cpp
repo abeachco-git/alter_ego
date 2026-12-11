@@ -1,4 +1,5 @@
 #include "LiveRuntime.h"
+#include "LiveStartupSchedule.h"
 #include "LiveManager.h"
 #include "BackgroundWorkers.h"
 #include "LifecycleLog.h"
@@ -14,7 +15,9 @@ struct Owner {
     std::mutex mutex;
     std::unique_ptr<Manager> manager;
     Snapshot snapshot;
-    Clock::time_point nextCheck{};
+    std::optional<StartupSchedule> schedule;
+    bool prepared=false,coreReady=false,initialCheckFinished=false;
+    Clock::time_point prepareRetry{};
 };
 AlterEgo::Runtime::Slot<Owner> owner;
 // This function is intentionally unprovisioned. A separate reviewed host
@@ -32,57 +35,68 @@ Snapshot FromManager(const ManagerStatus& status){
     view.candidate=status.candidate;view.availableVersion=status.availableVersion;view.message=status.message;
     return view;
 }
-void Publish(Owner& state,bool failed,const std::string& message={}){
+enum class Work { Prepare,Check,Install,Remove,Rollback };
+void Publish(Owner& state,Work work,bool failed,const std::string& message={}){
     auto view=FromManager(state.manager->Status());
     if(!message.empty())view.message=message;
     std::lock_guard<std::mutex> lock(state.mutex);
     state.snapshot=std::move(view);
-    state.nextCheck=Clock::now()+(failed?std::chrono::hours(1):std::chrono::hours(24));
+    if(work==Work::Prepare){
+        state.prepared=!failed;
+        if(failed)state.prepareRetry=Clock::now()+std::chrono::minutes(5);
+    }else if(work==Work::Check){
+        state.initialCheckFinished=true;
+        state.schedule->Complete(Clock::now(),!failed);
+    }
 }
-enum class Work { Activate,Check,Install,Remove,Rollback };
 bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,bool automatic){
     if(Background::Workers().Stopping())return false;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         if(state.snapshot.busy||!state.manager)return false;
-        if(automatic&&Clock::now()<state.nextCheck)return false;
+        if(work==Work::Prepare){
+            if(state.prepared||Clock::now()<state.prepareRetry)return false;
+        }else{
+            if(!state.coreReady||!state.prepared)return false;
+            if(work==Work::Check){
+                if(automatic&&!state.schedule->Ready(Clock::now(),state.coreReady,state.prepared))return false;
+                // Manual check cannot bypass the initial startup fence.
+                if(!state.initialCheckFinished&&!state.schedule->InitialDelayElapsed(Clock::now(),state.coreReady,state.prepared))return false;
+            }else if(!state.initialCheckFinished)return false;
+        }
         if(work==Work::Install&&(!approved||!state.snapshot.candidate||
             !(*approved==*state.snapshot.candidate)))return false;
         if(work==Work::Remove&&!state.snapshot.installed)return false;
         if(work==Work::Rollback&&!state.snapshot.rollbackAvailable)return false;
         state.snapshot.busy=true;
     }
-    auto failure=[&state]{
+    auto failure=[&state,work]{
         std::lock_guard<std::mutex> lock(state.mutex);
         state.snapshot.busy=false;
         state.snapshot.message="Companion operation unavailable";
-        state.nextCheck=Clock::now()+std::chrono::hours(1);
+        if(work==Work::Prepare)state.prepareRetry=Clock::now()+std::chrono::minutes(5);
+        else if(work==Work::Check)state.schedule->Complete(Clock::now(),false);
     };
     return Background::Workers().Launch([&state,work,approved]{
         const Manager::Cancel cancel=[] {return Background::Workers().Stopping();};
         if(cancel())throw Background::Cancelled{};
         try{
             switch(work){
-            case Work::Activate:state.manager->Activate();break;
+            case Work::Prepare:state.manager->Prepare();break;
             case Work::Check:state.manager->Check(cancel);break;
             case Work::Install:state.manager->Install(*approved,cancel);break;
             case Work::Remove:state.manager->Remove();break;
             case Work::Rollback:state.manager->Rollback();break;
             }
-            Publish(state,false);
-            if(work==Work::Activate){
-                std::lock_guard<std::mutex> lock(state.mutex);
-                state.nextCheck=Clock::now()+std::chrono::seconds(30);
-            }
+            Publish(state,work,false);
         }catch(const std::exception& e){
-            // Never expose transport URLs, paths or credentials in logs.
             LifecycleLog::Mark("Live companion operation failed; ordinary addon unaffected");
-            Publish(state,true,e.what());
+            Publish(state,work,true,e.what());
         }
     },failure);
 }
 }
-void Begin(const std::string& storageRoot) noexcept{
+void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept{
     try{
         auto trust=ProductionTrust();
         if(!trust)return;
@@ -92,11 +106,23 @@ void Begin(const std::string& storageRoot) noexcept{
                 return Skinventory::HttpClient::GetLiveAsset(url,cancel);
             });
         state.snapshot.provisioned=true;
-        Schedule(state,Work::Activate,{},false);
+        state.snapshot.message="Waiting for startup update check";
+        state.schedule.emplace(launched);
+        Schedule(state,Work::Prepare,{},false);
     }catch(...){LifecycleLog::Mark("Live companion preparation unavailable");}
 }
 void Tick() noexcept{
-    try{if(auto* state=owner.Peek())Schedule(*state,Work::Check,{},true);}catch(...){}
+    try{
+        if(auto* state=owner.Peek()){
+            bool prepared=false;
+            {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->coreReady=true; // invoked only after core host activation
+                prepared=state->prepared;
+            }
+            Schedule(*state,prepared?Work::Check:Work::Prepare,{},true);
+        }
+    }catch(...){}
 }
 Snapshot Status(){
     if(auto* state=owner.Peek()){

@@ -7,6 +7,7 @@
 #include "LiveDistribution.h"
 #include "HttpClient.h"
 #include <functional>
+#include <exception>
 
 namespace AlterEgo::Live {
 struct ManagerStatus {
@@ -75,6 +76,20 @@ private:
         Observe(store);
         return accepted;
     }
+    void ActivateCaptured(const Cancel& cancel){
+        Checkpoint(cancel);
+        if(activationAttempted_)return;
+        WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath(),trust_);
+        Observe(store);
+        activationAttempted_=true;
+        try{status_.active=module_.Start(lock,store);}
+        catch(const std::exception& e){
+            const std::string_view reason=e.what();
+            if(reason=="revoked_release"||reason=="release_epoch"||reason=="unknown_key"||reason=="policy_required")
+                status_.revoked=true;
+            throw;
+        }
+    }
     void ClearCandidate(){
         candidate_.reset();status_.candidate.reset();status_.updateAvailable=false;status_.availableVersion.clear();
     }
@@ -92,23 +107,24 @@ public:
         :root_(std::move(root)),trust_(std::move(trust)),bootstrap_(std::move(bootstrap)),fetch_(std::move(fetch)){
         Require(trust_.root.size()==64&&trust_.verify&&fetch_,"trust_unavailable");
         ValidateState(trust_.floor);
-        const auto initial=Live::AcceptPolicy(trust_.floor,bootstrap_.bytes,bootstrap_.signature,trust_.root,trust_.verify);
-        Require(initial.state.revision==trust_.floor.revision&&initial.state.epoch==trust_.floor.epoch&&
-            initial.state.policyDigest==trust_.floor.policyDigest,"bootstrap_policy");
     }
     Manager(const Manager&)=delete;
     Manager& operator=(const Manager&)=delete;
     const ManagerStatus& Status()const{return status_;} // serialized owner only
-    // Local startup only. Do not require network before ordinary host use.
-    void Activate(){
-        Require(!activationAttempted_,"activation_already_attempted");activationAttempted_=true;
+    // Early optional local preparation: capture the exact process selection
+    // before another instance can install, but never map any module here.
+    void Prepare(){
+        if(processCaptured_)return;
+        const auto initial=Live::AcceptPolicy(trust_.floor,bootstrap_.bytes,bootstrap_.signature,trust_.root,trust_.verify);
+        Require(initial.state.revision==trust_.floor.revision&&initial.state.epoch==trust_.floor.epoch&&
+            initial.state.policyDigest==trust_.floor.policyDigest,"bootstrap_policy");
         WindowsFiles::InstallLock lock(root_);
         const bool fresh=lock.CanInitialize();
         StateStore store(lock.StatePath(),trust_,fresh?std::optional<SignedMetadata>(bootstrap_):std::nullopt);
-        Observe(store);processCaptured_=true;
+        Observe(store);
         WindowsFiles::PruneExitedProcesses(store);
-        status_.active=module_.Start(lock,store);
-        status_.message=status_.active?"Active":status_.installed?"Installed; restart required if pending":"Not installed";
+        processCaptured_=true;
+        status_.message="Waiting for startup update check";
     }
     // Policy acceptance is independent of release discovery: an authentic
     // newer epoch/revocation survives a later manifest/download failure.
@@ -117,14 +133,33 @@ public:
         ClearCandidate();status_.offline=false;
         try{
             RetryShutdown();
-            const auto policy=ApplyPolicy(Pair("security-policy","policy",cancel));
-            auto next=Discover(policy,cancel);
-            const auto id=Identify(next.manifest);
-            if(!status_.selected||!(*status_.selected==id)){
-                status_.candidate=id;status_.updateAvailable=true;
-                status_.availableVersion=VersionText(next.manifest);candidate_=std::move(next);
-                status_.message="Verified release available";
-            }else status_.message="Selected release is current";
+            std::optional<AcceptedPolicy> policy;
+            try{policy=ApplyPolicy(Pair("security-policy","policy",cancel));}
+            catch(const std::exception& e){
+                // Only a genuine transport outage permits offline activation
+                // against the last durable authenticated policy. Bad signatures,
+                // replay, conflicts, local errors and cancellation fail closed.
+                if(std::string_view(e.what())=="distribution_unavailable"){
+                    status_.offline=true;
+                    ActivateCaptured(cancel);
+                }
+                throw;
+            }
+            // A valid policy is already durable. Failure to discover a release
+            // cannot undo it or prevent a still-authorized selected version
+            // from activating. Do not activate on cancellation.
+            std::exception_ptr discoveryFailure;
+            try{
+                auto next=Discover(*policy,cancel);
+                const auto id=Identify(next.manifest);
+                if(!status_.selected||!(*status_.selected==id)){
+                    status_.candidate=id;status_.updateAvailable=true;
+                    status_.availableVersion=VersionText(next.manifest);candidate_=std::move(next);
+                    status_.message="Verified release available";
+                }else status_.message="Selected release is current";
+            }catch(...){discoveryFailure=std::current_exception();}
+            ActivateCaptured(cancel);
+            if(discoveryFailure)std::rethrow_exception(discoveryFailure);
         }catch(const std::exception& e){
             status_.offline=std::string_view(e.what())=="distribution_unavailable";
             status_.message=e.what();throw;

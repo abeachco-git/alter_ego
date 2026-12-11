@@ -1,5 +1,6 @@
 #pragma once
 #include "LiveReleasePolicy.h"
+#include <chrono>
 
 namespace AlterEgo::Live::RuntimeHost {
 // Host callbacks consume a bounded in-memory snapshot only.
@@ -12,7 +13,7 @@ struct Snapshot {
 };
 // No production trust is available in this build. Begin must not create
 // state, a worker, or a network request in that configuration.
-void Begin(const std::string& storageRoot) noexcept;
+void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept;
 void Tick() noexcept;
 Snapshot Status();
 bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
