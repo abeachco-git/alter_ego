@@ -5,6 +5,7 @@
 #include <cassert>
 #include <fstream>
 #include <iostream>
+#include <chrono>
 
 using namespace AlterEgo::Live;
 using namespace AlterEgo::Live::WindowsFiles;
@@ -54,10 +55,10 @@ std::string PolicyText(std::uint64_t revision,const std::string& releaseKey,std:
     return "schema=1\nproduct=GW2Live-policy\nrevision="+std::to_string(revision)+
         "\nepoch=1\nminimum_sequence=1\nkeys="+Hex(releaseKey)+"\nrevoked="+std::string(revoked)+"\n";
 }
-std::string ManifestText(std::uint64_t sequence,const std::string& key,std::string_view binary){
+std::string ManifestText(std::uint64_t sequence,const std::string& key,std::string_view binary,std::string_view commit){
     return "schema=1\nproduct=GW2Live\nversion=0.1.0\nabi=1.0\narchitecture=windows-x64\n"
         "capability=benign-1\nfilename=GW2Live.dll\nsize="+std::to_string(binary.size())+
-        "\nsha256="+Digest(binary)+"\ncommit="+std::string(40,'0')+
+        "\nsha256="+Digest(binary)+"\ncommit="+std::string(commit)+
         "\nepoch=1\nsequence="+std::to_string(sequence)+"\nkey="+Digest(key)+"\npolicy=1\n";
 }
 std::string ReadFixture(const fs::path& path){
@@ -82,26 +83,58 @@ std::wstring Quote(const std::wstring& value){
     Require(value.find(L'"')==std::wstring::npos&&!value.empty()&&value.back()!=L'\\',"fixture_argument");
     return L"\""+value+L"\"";
 }
-void RunChild(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence){
+Handle SpawnChild(const fs::path& root,const TrustFloor& trust,std::wstring_view mode,std::uint64_t sequence,bool synthetic){
+    Require(mode==L"--child"||mode==L"--crash","fixture_mode");
     const auto exe=ExecutablePath();
-    std::wstring command=Quote(exe)+L" --child "+Quote(root.native())+L" "+
-        WideAscii(Hex(trust.root))+L" "+WideAscii(trust.floor.policyDigest)+L" "+std::to_wstring(sequence);
+    std::wstring command=Quote(exe)+L" "+std::wstring(mode)+L" "+Quote(root.native())+L" "+
+        WideAscii(Hex(trust.root))+L" "+WideAscii(trust.floor.policyDigest)+L" "+std::to_wstring(sequence)+
+        (synthetic?L" synthetic":L" qualified");
     STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION process{};
     Require(CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process)!=FALSE,"fixture_child");
     Handle child(process.hProcess),thread(process.hThread);
-    Require(WaitForSingleObject(child.Get(),30000)==WAIT_OBJECT_0,"fixture_child_timeout");
-    DWORD code=1;Require(GetExitCodeProcess(child.Get(),&code)!=FALSE&&code==0,"fixture_child_exit");
+    return child;
 }
-void Exercise(ModuleOwner& owner){
+void AwaitChild(Handle& child,DWORD expected){
+    if(WaitForSingleObject(child.Get(),30000)!=WAIT_OBJECT_0){
+        // This is only a disposable standalone test child, never a game or
+        // production provider. Do not leave a timed-out fixture running.
+        TerminateProcess(child.Get(),1);
+        WaitForSingleObject(child.Get(),5000);
+        throw std::runtime_error("fixture_child_timeout");
+    }
+    DWORD code=1;Require(GetExitCodeProcess(child.Get(),&code)!=FALSE&&code==expected,"fixture_child_exit");
+}
+void RunChild(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,bool synthetic){
+    auto child=SpawnChild(root,trust,L"--child",sequence,synthetic);
+    AwaitChild(child,0);
+}
+void CrashAfterPromotion(const fs::path& root,const TrustFloor& trust){
+    InstallLock lock(root);StateStore store(lock.StatePath(),trust);
+    SignedMetadata next{ReadFixture(root/L"next.txt"),ReadFixture(root/L"next.sig")};
+    const auto binary=ReadFixture(root/L"fixture.bin");
+    store.Select(next,binary,Intent::Install,[&](const Manifest& m){
+        lock.Promote(m,next,binary);
+        // Simulate abrupt process loss before the durable selected-state
+        // transaction commits, without invoking C++ stack unwinding.
+        ExitProcess(73);
+    });
+    throw std::runtime_error("fixture_crash_not_reached");
+}
+void Exercise(ModuleOwner& owner,bool synthetic){
     std::uint64_t result=0;
     assert(owner.EchoForQualification(123,result)==GWL_OK&&result==123);
-    assert(owner.Stop()==ModuleOwner::StopResult::Busy);
+    auto stopped=owner.Stop();
+    // Preserve the stronger deterministic synthetic BUSY assertion.
+    // Real benign Live may return OK immediately once callers have drained.
+    if(synthetic)assert(stopped==ModuleOwner::StopResult::Busy);
+    else assert(stopped==ModuleOwner::StopResult::Busy||stopped==ModuleOwner::StopResult::Stopped);
     result=42;
     assert(owner.EchoForQualification(123,result)==GWL_STOPPING&&result==42);
-    assert(owner.Stop()==ModuleOwner::StopResult::Stopped);
+    for(unsigned retry=0;retry<10&&stopped==ModuleOwner::StopResult::Busy;++retry)stopped=owner.Stop();
+    assert(stopped==ModuleOwner::StopResult::Stopped);
     assert(!GetModuleHandleW(L"GW2Live.dll"));
 }
-void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence){
+void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,bool synthetic){
     const SignedMetadata bootstrap{ReadFixture(root/L"bootstrap.txt"),ReadFixture(root/L"bootstrap.sig")};
     const SignedMetadata current=sequence==1?bootstrap:
         SignedMetadata{ReadFixture(root/L"revoke.txt"),ReadFixture(root/L"revoke.sig")};
@@ -147,6 +180,9 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence){
         assert(manager.Status().active&&GetModuleHandleW(L"GW2Live.dll"));
         manager.Shutdown();assert(!GetModuleHandleW(L"GW2Live.dll"));
     }
+    DWORD handlesBefore=0,handlesAfter=0;
+    Require(GetProcessHandleCount(GetCurrentProcess(),&handlesBefore)!=FALSE,"fixture_handle_count");
+    const auto cyclesBegan=std::chrono::steady_clock::now();
     for(unsigned cycle=0;cycle<10;++cycle){
         ModuleOwner owner;
         {
@@ -154,8 +190,11 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence){
             assert(owner.Start(lock,store));
             assert(owner.SelectedIdentity()&&owner.SelectedIdentity()->sequence==sequence);
         }
-        Exercise(owner);
+        Exercise(owner,synthetic);
     }
+    Require(GetProcessHandleCount(GetCurrentProcess(),&handlesAfter)!=FALSE,"fixture_handle_count");
+    const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-cyclesBegan).count();
+    std::cout<<"Ten verified map/echo/unmap cycles: "<<elapsed<<" us; handles "<<handlesBefore<<" -> "<<handlesAfter<<'\n';
     if(sequence==1){
         ModuleOwner owner;
         {
@@ -167,7 +206,7 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence){
             assert(store.Current().state.selected->sequence==2);
             assert(owner.SelectedIdentity()->sequence==1);
         }
-        Exercise(owner);
+        Exercise(owner,synthetic);
         {
             InstallLock lock(root);StateStore store(lock.StatePath(),trust);
             assert(owner.Start(lock,store)&&owner.SelectedIdentity()->sequence==1);
@@ -188,7 +227,7 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence){
     }
     std::cout<<"Actual module process sequence "<<sequence<<" passed\n";
 }
-void Parent(const fs::path& source){
+void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::string_view expectedDigest){
     auto temp=fs::temp_directory_path();
     std::wstring longPath(32768,L'\0');
     const DWORD n=GetLongPathNameW(temp.c_str(),longPath.data(),static_cast<DWORD>(longPath.size()));
@@ -197,11 +236,12 @@ void Parent(const fs::path& source){
     Require(fs::create_directory(root),"fixture_root");
     struct Cleanup {fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{root};
     const auto binary=ReadFixture(source);
+    if(!synthetic)Require(Digest(binary)==expectedDigest,"qualified_binary_digest");
     Signer rootSigner,releaseSigner;const auto release=releaseSigner.Public();
     const auto policy=rootSigner.Sign(PolicyText(1,release,"-"));
     const TrustFloor trust{BootstrapFloor(1,1,Digest(policy.bytes)),rootSigner.Public(),VerifyCng};
-    const auto first=releaseSigner.Sign(ManifestText(1,release,binary));
-    const auto next=releaseSigner.Sign(ManifestText(2,release,binary));
+    const auto first=releaseSigner.Sign(ManifestText(1,release,binary,commit));
+    const auto next=releaseSigner.Sign(ManifestText(2,release,binary,commit));
     const auto revoked=rootSigner.Sign(PolicyText(2,release,"1"));
     WriteNew(root/L"bootstrap.txt",policy.bytes,MaxMetadata);WriteNew(root/L"bootstrap.sig",policy.signature,64);
     WriteNew(root/L"next.txt",next.bytes,MaxMetadata);WriteNew(root/L"next.sig",next.signature,64);
@@ -214,14 +254,25 @@ void Parent(const fs::path& source){
         store.Select(first,binary,Intent::Install,[&](const Manifest& m){lock.Promote(m,first,binary);});
         assert(!absent.Start(lock,store)); // installation cannot change this process
     }
-    RunChild(root,trust,1);
+    {
+        auto crashed=SpawnChild(root,trust,L"--crash",2,synthetic);
+        AwaitChild(crashed,73);
+        InstallLock lock(root);StateStore store(lock.StatePath(),trust);
+        // Atomic DB rollback preserves prior selected identity and high
+        // watermark. Promoted orphan must be exact and reusable, not selected.
+        const auto state=store.Current().state;
+        assert(state.selected&&state.selected->sequence==1&&state.highSequence==1&&!state.previous);
+        const auto m=ParseManifest(next.bytes);auto orphan=lock.Open(Identify(m));
+        orphan.Compare(m,next);
+    }
+    RunChild(root,trust,1,synthetic);
     {
         InstallLock lock(root);StateStore store(lock.StatePath(),trust);
         assert(store.Current().state.selected->sequence==2);
         assert(PruneExitedProcesses(store)==1);
         ModuleOwner absent;assert(!absent.Start(lock,store));
     }
-    RunChild(root,trust,2);
+    RunChild(root,trust,2,synthetic);
     {
         InstallLock lock(root);StateStore store(lock.StatePath(),trust);
         assert(PruneExitedProcesses(store)==1);
@@ -279,12 +330,21 @@ void Parent(const fs::path& source){
 }
 int wmain(int argc,wchar_t** argv){
     try{
-        if(argc==6&&std::wstring_view(argv[1])==L"--child"){
+        if(argc==7&&(std::wstring_view(argv[1])==L"--child"||std::wstring_view(argv[1])==L"--crash")){
             const auto publicRoot=DecodeHex(NarrowAscii(argv[3]),128);
             const TrustFloor trust{BootstrapFloor(1,1,NarrowAscii(argv[4])),publicRoot,VerifyCng};
-            Child(fs::path(argv[2]),trust,Number(NarrowAscii(argv[5])));
+            const std::wstring_view kind=argv[6];
+            Require(kind==L"synthetic"||kind==L"qualified","fixture_arguments");
+            if(std::wstring_view(argv[1])==L"--crash")CrashAfterPromotion(fs::path(argv[2]),trust);
+            else Child(fs::path(argv[2]),trust,Number(NarrowAscii(argv[5])),kind==L"synthetic");
+        }else if(argc==5&&std::wstring_view(argv[1])==L"--qualified"){
+            // Only for a separately authorized private execution using
+            // independently pinned qualified binary bytes and commit.
+            const auto commit=NarrowAscii(argv[3]),digest=NarrowAscii(argv[4]);
+            Require(commit.size()==40&&digest.size()==64,"fixture_arguments");
+            Parent(fs::path(argv[2]),false,commit,digest);
         }else{
-            Require(argc==2,"fixture_arguments");Parent(fs::path(argv[1]));
+            Require(argc==2,"fixture_arguments");Parent(fs::path(argv[1]),true,std::string(40,'0'),{});
         }
         return 0;
     }catch(const std::exception& e){std::cerr<<"Live module qualification: "<<e.what()<<'\n';return 1;}

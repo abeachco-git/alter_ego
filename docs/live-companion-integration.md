@@ -176,6 +176,28 @@ qualification, failure isolation measurements and UI acceptance remain open.
 The production trust factory must only be changed through an authorized
 reviewed host release, not a local preference or synthetic test key.
 
+## Private interoperability and interrupted-promotion qualification (candidate)
+
+The existing Windows standalone host fixture retains its strict synthetic
+BUSY path; a distinct `--qualified <dll-path> <commit> <sha256>` invocation
+accepts only independently pinned benign bytes and authenticates them with
+fresh ephemeral test keys. The actual provider may confirm cooperative
+shutdown immediately instead of returning the synthetic fixture's forced
+BUSY. All signature, ABI, restart-only, policy and loader gates are the same.
+The public workflow continues using only its independently built synthetic
+fixture. No private binary, source, symbols, credentials, or download token
+may be placed in the public repository, workflow, or artifact. Actual
+private execution requires a separately authorized private Windows runner
+using the pinned public host test executable and private qualified binary.
+No production trust or publication is involved.
+
+A disposable test child now exits after immutable version promotion but
+before committing the selected-state transaction. The parent reopens the
+ledger and checks that previous selection and high watermark survived, and
+that the promoted orphan is exact and reusable on retry. Each child records
+elapsed time and handle counts for ten verified map/echo/unmap cycles.
+This is process-loss testing, not physical power-loss qualification.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery
