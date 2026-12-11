@@ -13,12 +13,12 @@
       "paths": [
         {
           "path": "lib/imgui",
-          "git_object": "6f2bc850ca67cb780ded94dd2d70e5eb30bb8af2"
+          "git_object": "c0b758ee89d7396e29d87384fa3aeb95d924c649"
         }
       ],
       "upstream_commit": "58075c4414b985b352d10718b02a8c43f25efd7c",
       "policy": "abi-locked",
-      "notes": "Nexus requires ImGui 1.80. Local copy and modified stb headers; upstream commit is the release baseline, not a claim of byte identity.",
+      "notes": "Nexus requires ImGui 1.80. Local copy and modified stb headers; upstream commit is the release baseline, not a claim of byte identity. Local opt-in BeginComboWithin shares native combo rendering/input and accepts explicit application bounds; no public ABI or context layout change.",
       "depends_on": [
         "stb-rect-pack",
         "stb-textedit",

@@ -1,5 +1,11 @@
 #include "UIControls.h"
 
+// Local vendored extension; no new public ImGui ABI or context fields.
+namespace ImGui {
+bool BeginComboWithin(const char* label,const char* preview,ImGuiComboFlags flags,const ImRect& bounds);
+bool ComboWithin(const char* label,int* selected,const char* const items[],int count,int height,const ImRect& bounds);
+}
+
 namespace AlterEgo::UI {
 bool BeginChild(const char* id,ImVec2 size,bool border,ImGuiWindowFlags flags){
     if(!PreserveChildBackground(ImGui::GetCurrentWindowRead()))
@@ -673,12 +679,16 @@ bool BeginCombo(const char* id, const char* preview,
         ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.08f, 0.07f, 0.05f, 0.98f));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.5f);
     }
-    const bool open = ImGui::BeginCombo(id, preview, flags);
+    const bool open = ImGui::BeginComboWithin(id, preview, flags, ContainedFlyoutBounds());
     if (role == ComboRole::Gold) {
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(6);
     }
     return open;
+}
+
+bool Combo(const char* label,int* selected,const char* const items[],int count,int height){
+    return ImGui::ComboWithin(label,selected,items,count,height,ContainedFlyoutBounds());
 }
 
 bool SortDirectionButton(const char* id,bool& ascending,float width){

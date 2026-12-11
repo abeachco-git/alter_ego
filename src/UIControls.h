@@ -278,10 +278,8 @@ TabFlyoutResult TabFlyoutRow(const char* label,bool selected,const char* arrowId
 bool BeginCombo(const char* id, const char* preview,
                        ImGuiComboFlags flags = 0, float width = -1.0f,
                        ComboRole role = ComboRole::Native);
-inline bool Combo(const char* label, int* selected, const char* const items[], int count,
-                  int height = -1) {
-    return ImGui::Combo(label, selected, items, count, height);
-}
+bool Combo(const char* label, int* selected, const char* const items[], int count,
+           int height = -1);
 // Shared direction button; sorting remains a domain decision.
 bool SortDirectionButton(const char* id,bool& ascending,float width=24.f);
 inline bool SelectableOption(const char* label, bool selected = false) {

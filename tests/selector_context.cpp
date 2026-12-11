@@ -105,6 +105,49 @@ int case_selector_context(int, char**) {
         }
         assert(visible>0&&nestedVisible>0);
     }
+    // Ordinary native combos use the same parent bounds without replacing
+    // their item IDs or native input path. Test both edges, oversize explicit
+    // constraints, and nesting under an application flyout.
+    for(bool nested:{false,true})for(bool right:{false,true})for(bool bottom:{false,true}){
+        int visible=0;
+        for(int frame=0;frame<7;++frame){
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(120,90),ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(300,250),ImGuiCond_Always);
+            ImGui::Begin("Contained combo fixture",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            const auto bounds=ContainedFlyoutBounds();
+            ImGui::SetCursorScreenPos(ImVec2(right?bounds.Max.x-110.f:bounds.Min.x+12.f,
+                bottom?bounds.Max.y-35.f:bounds.Min.y+38.f));
+            if(nested){
+                ImGui::Dummy(ImVec2(30,18));
+                if(frame==0)OpenContainedPopup("##combo_owner");
+            }
+            const bool owner=!nested||BeginContainedPopup("##combo_owner");
+            if(owner){
+                if((nested&&frame==2)||(!nested&&frame==0))ImGui::OpenPopup("##bounded_combo");
+                ImGui::SetNextWindowSizeConstraints(ImVec2(400,0),ImVec2(600,500));
+                if(BeginCombo("##bounded_combo","Choice",0,100.f)){
+                    if(!ImGui::GetCurrentWindowRead()->Hidden){
+                        ++visible;
+                        assert(bounds.Contains(ImGui::GetCurrentWindowRead()->Rect()));
+                    }
+                    for(int n=0;n<30;++n){
+                        ImGui::PushID(n);
+                        ImGui::Selectable("A long choice with native selection",n==0);
+                        ImGui::PopID();
+                    }
+                    if(frame==6)ImGui::CloseCurrentPopup();
+                    ImGui::EndCombo();
+                }
+                if(nested){
+                    if(frame==6)ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+            }
+            ImGui::End();ImGui::Render();
+        }
+        assert(visible>0);
+    }
     int selected=0,context=-1;
     ImVec2 second,preview;
     const ImVec2 outside(-100,-100);
