@@ -3,6 +3,7 @@
 #include <atomic>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 namespace {
 std::atomic<bool> active{false};
@@ -26,12 +27,17 @@ GWL_Status GWL_CALL Shutdown(std::uint32_t token){
 }
 extern "C" GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(
     std::uint32_t major,std::uint32_t minor,std::uint32_t capacity,GWL_Api* output){
-    if(major!=GWL_ABI_MAJOR||minor!=GWL_ABI_MINOR)return GWL_INCOMPATIBLE_ABI;
+    if(major!=GWL_ABI_MAJOR||(minor!=GWL_ABI_MINOR&&minor!=GWL_ABI_OBSERVATION_MINOR))return GWL_INCOMPATIBLE_ABI;
+    if(minor==GWL_ABI_OBSERVATION_MINOR&&capacity<sizeof(GWL_ApiV1_1))return GWL_INVALID_ARGUMENT;
     if(!output||capacity<sizeof(GWL_Api))return GWL_INVALID_ARGUMENT;
     GWL_Api api{};api.size=sizeof(api);api.abi_major=major;api.abi_minor=minor;
     api.info.size=sizeof(GWL_Info);api.info.product_minor=1;
     api.info.capabilities=GWL_CAP_BENIGN_ECHO;
     std::fill_n(api.info.commit,40,'0');
     api.initialize=Initialize;api.echo=Echo;api.shutdown=Shutdown;
+    if(minor==GWL_ABI_OBSERVATION_MINOR){
+        GWL_ApiV1_1 extended{};extended.base=api;extended.base.size=sizeof(extended);
+        std::memcpy(output,&extended,sizeof(extended));return GWL_OK;
+    }
     *output=api;return GWL_OK;
 }

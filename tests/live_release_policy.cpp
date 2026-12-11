@@ -98,15 +98,26 @@ void QualifyInterface(const Manifest& authenticated){
     Reject("interface_discovery",[&]{NegotiateInterface(IncompatibleDiscover,authenticated);});
     GWL_ApiV1_1 extended{};extended.base=api;
     extended.base.size=sizeof(extended);extended.base.abi_minor=GWL_ABI_OBSERVATION_MINOR;
-    ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO);
+    const auto typedBytes=Replace(Replace(manifest,"abi=1.0","abi=1.1"),"benign-1","typed-1-1");
+    const auto typed=ParseManifest(typedBytes);
+    assert(typed.abiMinor==1&&typed.capabilities==GWL_CAP_BENIGN_ECHO);
+    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
+        typedBytes,fixtures[1].signature,verify,Intent::Install);});
+    Reject("capability",[&]{ParseManifest(Replace(typedBytes,"typed-1-1","typed-1-3"));});
+    Reject("capability",[&]{ParseManifest(Replace(typedBytes,"typed-1-1","typed-1-01"));});
+    Reject("capability",[&]{ParseManifest(Replace(typedBytes,"typed-1-1","benign-1"));});
+    Reject("capability",[&]{ParseManifest(Replace(manifest,"benign-1","typed-1-1"));});
+    ValidateInterfaceV1_1(extended,typed);
+    Reject("interface_manifest",[&]{ValidateInterfaceV1_1(extended,authenticated);});
     Reject("interface_abi",[&]{ValidateInterface(extended.base,authenticated);});
+    Reject("interface_discovery",[&]{NegotiateManifestInterface(FixtureDiscover,typed);});
     extended.read_wallet=FixtureReadWallet;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO);});
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_1(extended,typed);});
     extended.base.info.capabilities|=GWL_CAP_WALLET;
-    Reject("interface_info",[&]{ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO);});
-    ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO|GWL_CAP_WALLET);
+    Reject("interface_info",[&]{ValidateInterfaceV1_1(extended,typed);});
     extended.read_wallet=nullptr;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_1(extended,authenticated,GWL_CAP_BENIGN_ECHO|GWL_CAP_WALLET);});
+    extended.base.info.capabilities=GWL_CAP_BENIGN_ECHO;
+    ValidateInterfaceV1_1(extended,typed);
     // Reject stale identity and malformed result extent before adoption.
     GWL_Request q{};q.size=sizeof(q);q.request_id=1;q.context.size=sizeof(q.context);
     q.context.map_id=1;q.context.session_generation=1;q.context.account_generation=2;

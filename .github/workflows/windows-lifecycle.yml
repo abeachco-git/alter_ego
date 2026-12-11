@@ -89,5 +89,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$dir/live_module_native.exe" "$dir/GW2LiveFixture.dll"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$dir/live_module_native.exe" --typed-fixture "$dir/GW2LiveFixture.dll"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$dir/lifecycle_supervisor.exe" "$dir/lifecycle_host.exe" "$dir/liblifecycle_fixture.dll"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

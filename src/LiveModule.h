@@ -13,7 +13,7 @@ class ModuleOwner {
     HMODULE module_=nullptr;
     std::unique_ptr<WindowsFiles::VersionLease> version_;
     std::optional<Identity> identity_;
-    GWL_Api api_{};
+    GWL_ApiV1_1 api_{};
     std::uint32_t token_=0;
     Callbacks::Gate control_; // lifecycle owner only
     Callbacks::Gate calls_;   // admitted runtime callers
@@ -83,12 +83,17 @@ public:
             {
                 Callbacks::Gate::Lease control(control_);
                 Require(bool(control),"interface_admission");
-                api_=NegotiateInterface(discover,manifest);
-                Require(OwnsAddress(module_,api_.initialize)&&OwnsAddress(module_,api_.echo)&&
-                    OwnsAddress(module_,api_.shutdown),"interface_functions");
+                api_=NegotiateManifestInterface(discover,manifest);
+                Require(OwnsAddress(module_,api_.base.initialize)&&OwnsAddress(module_,api_.base.echo)&&
+                    OwnsAddress(module_,api_.base.shutdown),"interface_functions");
+                const auto owned=[&](auto pointer){return !pointer||OwnsAddress(module_,pointer);};
+                Require(owned(api_.read_build)&&owned(api_.read_equipment)&&owned(api_.read_inventory)&&
+                    owned(api_.read_shared_inventory)&&owned(api_.read_bank)&&owned(api_.read_materials)&&
+                    owned(api_.read_collections)&&owned(api_.read_wallet)&&owned(api_.read_vault)&&
+                    owned(api_.read_pets)&&owned(api_.read_load_roster)&&owned(api_.fast_load),"interface_functions");
                 initializationAttempted=true;
                 std::uint32_t token=0;
-                const auto status=api_.initialize(&token);
+                const auto status=api_.base.initialize(&token);
                 Require(status==GWL_OK&&token!=0,"interface_initialize");
                 token_=token;
             }
@@ -108,12 +113,12 @@ public:
         running_=false;calls_.Close();calls_.Drain();
         if(!module_)return StopResult::Stopped;
         if(retained_)return StopResult::Retained;
-        Require(token_!=0&&api_.shutdown!=nullptr,"interface_shutdown");
+        Require(token_!=0&&api_.base.shutdown!=nullptr,"interface_shutdown");
         GWL_Status status=GWL_STOPPING;
         {
             Callbacks::Gate::Lease control(control_);
             Require(bool(control),"interface_admission");
-            status=api_.shutdown(token_);
+            status=api_.base.shutdown(token_);
         }
         if(status==GWL_BUSY)return StopResult::Busy;
         if(status!=GWL_OK){CloseControls();retained_=true;return StopResult::Retained;}
@@ -151,7 +156,7 @@ public:
     GWL_Status EchoForQualification(std::uint64_t value,std::uint64_t& output){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return GWL_STOPPING;
-        return api_.echo(token_,value,&output);
+        return api_.base.echo(token_,value,&output);
     }
 #endif
 };

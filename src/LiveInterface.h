@@ -34,15 +34,15 @@ inline void ValidateInterfacePrefix(const GWL_Api& api,const Manifest& authentic
     Require(api.initialize&&api.echo&&api.shutdown,"interface_functions");
 }
 inline void ValidateInterface(const GWL_Api& api,const Manifest& authenticated){
+    Require(authenticated.abiMinor==GWL_ABI_MINOR&&authenticated.capabilities==GWL_CAP_BENIGN_ECHO,"interface_manifest");
     ValidateInterfacePrefix(api,authenticated,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);
 }
-// Staged contract validator. The production loader still negotiates ONLY
-// the version authorized by its signed manifest (currently ABI 1.0).
-inline void ValidateInterfaceV1_1(const GWL_ApiV1_1& api,const Manifest& authenticated,
-                                  std::uint64_t expectedCapabilities){
+// Typed discovery must match the exact authenticated ABI and admitted mask.
+inline void ValidateInterfaceV1_1(const GWL_ApiV1_1& api,const Manifest& authenticated){
+    Require(authenticated.abiMinor==GWL_ABI_OBSERVATION_MINOR&&authenticated.capabilities==TypedAdmittedMask,"interface_manifest");
     ValidateInterfacePrefix(api.base,authenticated,sizeof(GWL_ApiV1_1),
-                            GWL_ABI_OBSERVATION_MINOR,expectedCapabilities);
-    Require(gwl_contract::capabilities(api,expectedCapabilities),"interface_capabilities");
+                            GWL_ABI_OBSERVATION_MINOR,authenticated.capabilities);
+    Require(gwl_contract::capabilities(api,authenticated.capabilities),"interface_capabilities");
 }
 inline GWL_Api NegotiateInterface(GWL_Discover discover,const Manifest& authenticated){
     Require(discover!=nullptr,"interface_export");
@@ -51,5 +51,14 @@ inline GWL_Api NegotiateInterface(GWL_Discover discover,const Manifest& authenti
     Require(status==GWL_OK,"interface_discovery");
     ValidateInterface(api,authenticated);
     return api;
+}
+inline GWL_ApiV1_1 NegotiateManifestInterface(GWL_Discover discover,const Manifest& authenticated){
+    Require(discover!=nullptr,"interface_export");
+    GWL_ApiV1_1 api{};
+    if(authenticated.abiMinor==GWL_ABI_MINOR){api.base=NegotiateInterface(discover,authenticated);return api;}
+    Require(authenticated.abiMinor==GWL_ABI_OBSERVATION_MINOR&&authenticated.capabilities==TypedAdmittedMask,"interface_manifest");
+    const auto status=discover(GWL_ABI_MAJOR,authenticated.abiMinor,static_cast<std::uint32_t>(sizeof(api)),&api.base);
+    Require(status==GWL_OK,"interface_discovery");
+    ValidateInterfaceV1_1(api,authenticated);return api;
 }
 } // namespace AlterEgo::Live

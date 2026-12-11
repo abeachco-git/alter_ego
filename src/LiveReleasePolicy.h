@@ -2,6 +2,7 @@
 // Portable GW2 Live release admission. Wire contract: Live 66939e848af4d50d.
 // No network, persistence, loading, trust provisioning or private Live code.
 #include "SeedChecksum.h"
+#include "../include/gw2live.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -100,8 +101,11 @@ inline Policy ParsePolicy(std::string_view bytes){
     },"revoked");
     return p;
 }
+inline constexpr std::uint64_t TypedAdmittedMask=GWL_CAP_BENIGN_ECHO;
 struct Manifest {
     std::array<std::uint32_t,3> version{};
+    std::uint32_t abiMinor=GWL_ABI_MINOR;
+    std::uint64_t capabilities=GWL_CAP_BENIGN_ECHO;
     std::uint64_t size=0,epoch=0,sequence=0,policy=0;
     std::string binaryDigest,commit,key,exactDigest;
 };
@@ -110,8 +114,13 @@ inline Manifest ParseManifest(std::string_view bytes){
                                "filename","size","sha256","commit","epoch","sequence","key","policy"});
     Require(f[0]=="1","schema");Require(f[1]=="GW2Live","product");
     Manifest m;m.version=Version(f[2]);
-    Require(f[3]=="1.0","abi");Require(f[4]=="windows-x64","architecture");
-    Require(f[5]=="benign-1","capability");Require(f[6]=="GW2Live.dll","filename");
+    Require(f[3]=="1.0"||f[3]=="1.1","abi");Require(f[4]=="windows-x64","architecture");
+    if(f[3]=="1.0")Require(f[5]=="benign-1","capability");
+    else{
+        Require(f[5]=="typed-1-"+std::to_string(TypedAdmittedMask),"capability");
+        m.abiMinor=GWL_ABI_OBSERVATION_MINOR;m.capabilities=TypedAdmittedMask;
+    }
+    Require(f[6]=="GW2Live.dll","filename");
     m.size=Number(f[7],MaxBinary);
     Require(LowerHex(f[8],64)&&LowerHex(f[9],40)&&LowerHex(f[12],64),"hex");
     m.binaryDigest=f[8];m.commit=f[9];m.epoch=Number(f[10]);m.sequence=Number(f[11]);
