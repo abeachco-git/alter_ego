@@ -98,10 +98,10 @@ template<class Row> bool ValidRows(const std::vector<Row>& rows){
 // of the existing gameplay context; it must not perform lifecycle actions.
 // It is sampled before and after the provider call. A final owner-side
 // publication fence is still mandatory, as context can change after return.
-template<class Row,uint32_t Maximum,class Current>
-Observation<Row> InvokeRead(GWL_Status (GWL_CALL *reader)(uint32_t,const GWL_Request*,GWL_Result*,Row*,uint32_t),
-    uint32_t token,GWL_Request issued,uint32_t capacity,Current&& current){
-    if(!reader||!token)return {};
+template<class Row,uint32_t Maximum,class Reader,class Current,class Validate>
+Observation<Row> InvokeReadStaged(Reader&& reader,uint32_t token,GWL_Request issued,uint32_t capacity,
+    Current&& current,Validate&& validate){
+    if(!token)return {};
     if(!gwl_contract::request(issued)||!capacity||capacity>Maximum)
         return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
     const auto before=current();
@@ -118,9 +118,36 @@ Observation<Row> InvokeRead(GWL_Status (GWL_CALL *reader)(uint32_t,const GWL_Req
     if(!gwl_contract::result(status,issued,*after,received,capacity,Maximum))
         return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
     staged.resize(received.count);
-    if(!ValidRows(staged))
+    if(!ValidRows(staged)||!validate(staged))
         return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
     return {ReadDisposition::Accepted,status,received,std::move(staged)};
+}
+template<class Row,uint32_t Maximum,class Current>
+Observation<Row> InvokeRead(GWL_Status (GWL_CALL *reader)(uint32_t,const GWL_Request*,GWL_Result*,Row*,uint32_t),
+    uint32_t token,GWL_Request issued,uint32_t capacity,Current&& current){
+    if(!reader)return {};
+    return InvokeReadStaged<Row,Maximum>(reader,token,issued,capacity,std::forward<Current>(current),
+        [](const auto&){return true;});
+}
+// Only a separately negotiated scoped pointer may serve scoped demand.
+// Missing scope support is unavailable; never emulate ACTIVE by requesting ALL.
+template<class Row,uint32_t Maximum,class Current>
+Observation<Row> InvokeScopedRead(GWL_Status (GWL_CALL *reader)(uint32_t,const GWL_Request*,GWL_ConfigurationScope,GWL_Result*,Row*,uint32_t),
+    uint32_t token,GWL_Request issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+    static_assert(std::is_same_v<Row,GWL_BuildRow>||std::is_same_v<Row,GWL_EquipmentRow>);
+    if(!reader||!token)return {};
+    if(!gwl_contract::configuration_scope(scope))
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
+    return InvokeReadStaged<Row,Maximum>(
+        [reader,scope](uint32_t session,const GWL_Request* q,GWL_Result* out,Row* rows,uint32_t cap){
+            return reader(session,q,scope,out,rows,cap);
+        },token,issued,capacity,std::forward<Current>(current),
+        [scope](const std::vector<Row>& rows){
+            const auto count=static_cast<uint32_t>(rows.size());
+            if constexpr(std::is_same_v<Row,GWL_BuildRow>)
+                return gwl_contract::scoped_build(scope,rows.data(),count);
+            else return gwl_contract::scoped_equipment(scope,rows.data(),count);
+        });
 }
 } // namespace Detail
 } // namespace AlterEgo::Live

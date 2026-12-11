@@ -430,3 +430,18 @@ populated private fixture using the actual two revision SQL blocks, asserts
 row/provenance preservation, measures migration time, and uses the current
 wallet projection query. Other owner revisions and qualification checks are
 unchanged. No baseline or schema guard is relaxed.
+
+## Package D — scoped configuration contract (candidate)
+
+Synchronized the two public interface headers exactly with the privately
+reviewed ABI 1.2 contract. ACTIVE and ALL are explicit arguments on scoped
+build/equipment pointers, not a host-side filter on an unscoped read. The
+existing typed wire staging helper now serves scoped and unscoped consumers
+without duplicating context fences, extent validation, row validation or
+failure handling. Scoped replies additionally reject ambiguous or mixed
+active templates. Missing scoped pointers return unavailable; no fallback to
+an all-template reader. Synthetic fixture coverage includes stale context,
+invalid scope, missing pointer and mixed-template responses. Signed admission
+continues to accept only the previous benign contracts; the 1.2 manifest
+rejection is explicitly tested. No runtime configuration monitoring or new
+capability activation is implied by this boundary qualification.

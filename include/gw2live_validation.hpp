@@ -24,6 +24,21 @@ inline bool capabilities(const GWL_ApiV1_1& a,uint64_t expected) noexcept {
         agrees(GWL_CAP_FAST_LOAD,a.read_load_roster!=nullptr)&&
         agrees(GWL_CAP_FAST_LOAD,a.fast_load!=nullptr);
 }
+// The separately negotiated scoped ABI must not have a second unscoped
+// configuration execution path. Other capability pointers retain 1.1 rules.
+inline bool capabilities(const GWL_ApiV1_2& a,uint64_t expected) noexcept {
+    constexpr uint64_t configuration=GWL_CAP_BUILD|GWL_CAP_EQUIPMENT;
+    const auto bits=a.observation.base.info.capabilities;
+    if(bits!=expected||a.observation.read_build||a.observation.read_equipment||
+       bool(bits&GWL_CAP_BUILD)!=(a.read_scoped_build!=nullptr)||
+       bool(bits&GWL_CAP_EQUIPMENT)!=(a.read_scoped_equipment!=nullptr))return false;
+    auto common=a.observation;
+    common.base.info.capabilities=bits&~configuration;
+    return capabilities(common,expected&~configuration);
+}
+inline bool configuration_scope(GWL_ConfigurationScope scope) noexcept {
+    return scope==GWL_CONFIGURATION_ACTIVE||scope==GWL_CONFIGURATION_ALL;
+}
 // Canonical, bounded string representation. Actual character-name encoding
 // and independently observed identity are a provider/host responsibility.
 inline bool name(const char (&value)[GWL_NAME_BYTES]) noexcept {
@@ -82,6 +97,42 @@ inline bool row(const GWL_EquipmentRow& r) noexcept {
     return optional_id(r.item_id)&&optional_id(r.stat_id)&&optional_id(r.skin_id)&&
         all(r.upgrades,optional_id)&&all(r.infusions,optional_id)&&
         (r.item_id.state!=GWL_VALUE_KNOWN||r.item_id.value!=0);
+}
+// Scope validation is independent of semantic completeness. An active
+// response cannot contain another template, or an ambiguous active marker.
+inline bool scoped_build(GWL_ConfigurationScope scope,const GWL_BuildRow* rows,uint32_t count) noexcept {
+    if(!configuration_scope(scope)||!rows||!count||count>GWL_MAX_TEMPLATES||
+       (scope==GWL_CONFIGURATION_ACTIVE&&count!=1))return false;
+    uint32_t seen=0,active=0;
+    for(uint32_t i=0;i<count;++i){
+        const auto& r=rows[i];
+        if(!row(r)||r.active.state!=GWL_VALUE_KNOWN)return false;
+        const uint32_t bit=uint32_t{1}<<r.index;
+        if(seen&bit)return false;
+        seen|=bit;active+=r.active.value;
+    }
+    return active==1;
+}
+inline bool scoped_equipment(GWL_ConfigurationScope scope,const GWL_EquipmentRow* rows,uint32_t count) noexcept {
+    if(!configuration_scope(scope)||!rows||!count||count>GWL_MAX_EQUIPMENT_ROWS)return false;
+    uint32_t seen[GWL_MAX_TEMPLATES]{},selected=GWL_MAX_TEMPLATES;
+    uint32_t knownInactive=0;
+    for(uint32_t i=0;i<count;++i){
+        const auto& r=rows[i];
+        if(!row(r)||r.active.state!=GWL_VALUE_KNOWN)return false;
+        const uint32_t bit=uint32_t{1}<<(r.slot-1);
+        if(seen[r.template_index]&bit)return false;
+        seen[r.template_index]|=bit;
+        if(r.active.value){
+            if((selected!=GWL_MAX_TEMPLATES&&selected!=r.template_index)||
+               (knownInactive&(uint32_t{1}<<r.template_index)))return false;
+            selected=r.template_index;
+        }else{
+            if(scope==GWL_CONFIGURATION_ACTIVE||selected==r.template_index)return false;
+            knownInactive|=uint32_t{1}<<r.template_index;
+        }
+    }
+    return selected!=GWL_MAX_TEMPLATES;
 }
 inline bool row(const GWL_ItemRow& r) noexcept {
     if((r.kind!=GWL_ITEM_POSITION&&r.kind!=GWL_BAG_POSITION)||!slot(r.state))return false;

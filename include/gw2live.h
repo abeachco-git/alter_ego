@@ -201,6 +201,21 @@ typedef struct GWL_ApiV1_1 {
     GWL_ReadRoster read_load_roster;
     GWL_FastLoad fast_load;
 } GWL_ApiV1_1;
+/* ABI 1.2: explicit configuration scope. The 1.1 prefix is unchanged
+ * in size/layout; its unscoped build/equipment pointers MUST be null in 1.2.
+ * All other operations keep their 1.1 signatures and semantics.
+ * No implicit fallback to an all-template operation is allowed. */
+#define GWL_ABI_SCOPED_MINOR 2u
+typedef uint32_t GWL_ConfigurationScope;
+#define GWL_CONFIGURATION_ACTIVE 1u
+#define GWL_CONFIGURATION_ALL 2u
+typedef GWL_Status (GWL_CALL *GWL_ReadScopedBuild)(uint32_t,const GWL_Request*,GWL_ConfigurationScope,GWL_Result*,GWL_BuildRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadScopedEquipment)(uint32_t,const GWL_Request*,GWL_ConfigurationScope,GWL_Result*,GWL_EquipmentRow*,uint32_t);
+typedef struct GWL_ApiV1_2 {
+    GWL_ApiV1_1 observation;
+    GWL_ReadScopedBuild read_scoped_build;
+    GWL_ReadScopedEquipment read_scoped_equipment;
+} GWL_ApiV1_2;
 typedef GWL_Status (GWL_CALL *GWL_Discover)(uint32_t,uint32_t,uint32_t,GWL_Api*);
 GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* output);
 #ifdef __cplusplus

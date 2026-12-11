@@ -128,6 +128,57 @@ void QualifyGameplayContext(){
     assert(fence.Observe(a,"Hero",10,1,2,3,now+std::chrono::seconds(7)));
     assert(!fence.Request(prior,now+std::chrono::seconds(7)));
 }
+GWL_Status GWL_CALL ScopedBuildFixture(uint32_t token,const GWL_Request* q,GWL_ConfigurationScope scope,GWL_Result* out,GWL_BuildRow* rows,uint32_t cap){
+    assert(token==1&&q&&out&&rows&&cap==2);
+    assert(gwl_contract::configuration_scope(scope));
+    out->size=sizeof(*out);out->request_id=q->request_id;out->context=q->context;
+    out->count=scope==GWL_CONFIGURATION_ACTIVE?1:2;
+    rows[0].index=2;rows[0].active={GWL_VALUE_KNOWN,1};
+    if(out->count==2){rows[1].index=3;rows[1].active={GWL_VALUE_KNOWN,0};}
+    if(q->request_id==2){out->count=2;rows[1].index=3;rows[1].active={GWL_VALUE_KNOWN,0};}
+    if(q->request_id==3)rows[0].active.value=0;
+    if(q->request_id==4)++out->context.character_generation;
+    return GWL_PARTIAL;
+}
+GWL_Status GWL_CALL ScopedEquipmentFixture(uint32_t token,const GWL_Request* q,GWL_ConfigurationScope scope,GWL_Result* out,GWL_EquipmentRow* rows,uint32_t cap){
+    assert(token==1&&q&&out&&rows&&cap==2&&scope==GWL_CONFIGURATION_ACTIVE);
+    out->size=sizeof(*out);out->request_id=q->request_id;out->context=q->context;out->count=2;
+    rows[0].template_index=2;rows[0].active={GWL_VALUE_KNOWN,1};rows[0].slot=GWL_EQUIP_COAT;
+    rows[1]=rows[0];rows[1].slot=GWL_EQUIP_BOOTS;
+    if(q->request_id==2)rows[1].template_index=3;
+    return GWL_PARTIAL;
+}
+void QualifyScopedObservation(GWL_Request q){
+    auto current=[&]()->std::optional<GWL_Context>{return q.context;};
+    auto build=[&](GWL_ConfigurationScope scope){
+        return Detail::InvokeScopedRead<GWL_BuildRow,GWL_MAX_TEMPLATES>(ScopedBuildFixture,1,q,scope,2,current);
+    };
+    q.request_id=1;
+    const auto active=build(GWL_CONFIGURATION_ACTIVE);
+    assert(active.disposition==ReadDisposition::Accepted&&active.rows.size()==1&&active.rows[0].index==2);
+    const auto all=build(GWL_CONFIGURATION_ALL);
+    assert(all.disposition==ReadDisposition::Accepted&&all.rows.size()==2);
+    assert(build(0).disposition==ReadDisposition::InvalidPayload);
+    for(auto id:{2u,3u,4u}){
+        q.request_id=id;
+        const auto bad=build(GWL_CONFIGURATION_ACTIVE);
+        assert(bad.disposition==ReadDisposition::InvalidPayload&&bad.rows.empty());
+    }
+    q.request_id=1;
+    const auto missing=Detail::InvokeScopedRead<GWL_BuildRow,GWL_MAX_TEMPLATES>(nullptr,1,q,GWL_CONFIGURATION_ACTIVE,2,current);
+    assert(missing.disposition==ReadDisposition::Unavailable&&missing.rows.empty());
+    auto gear=[&]{return Detail::InvokeScopedRead<GWL_EquipmentRow,GWL_MAX_EQUIPMENT_ROWS>(
+        ScopedEquipmentFixture,1,q,GWL_CONFIGURATION_ACTIVE,2,current);};
+    assert(gear().disposition==ReadDisposition::Accepted);
+    q.request_id=2;
+    assert(gear().disposition==ReadDisposition::InvalidPayload);
+    unsigned samples=0;
+    auto changing=[&]()->std::optional<GWL_Context>{auto c=q.context;if(++samples==2)++c.character_generation;return c;};
+    q.request_id=1;
+    const auto changed=Detail::InvokeScopedRead<GWL_BuildRow,GWL_MAX_TEMPLATES>(
+        ScopedBuildFixture,1,q,GWL_CONFIGURATION_ACTIVE,2,changing);
+    assert(changed.disposition==ReadDisposition::ContextChanged&&changed.rows.empty());
+}
 void QualifyObservation(GWL_Request q){
     auto current=[&]()->std::optional<GWL_Context>{return q.context;};
     auto read=[&](uint32_t capacity=2){
@@ -185,6 +236,8 @@ void QualifyInterface(const Manifest& authenticated){
     GWL_ApiV1_1 extended{};extended.base=api;
     extended.base.size=sizeof(extended);extended.base.abi_minor=GWL_ABI_OBSERVATION_MINOR;
     const auto typedBytes=Replace(Replace(manifest,"abi=1.0","abi=1.1"),"benign-1","typed-1-1");
+    // Discovery support is not signed production admission.
+    Reject("abi",[&]{ParseManifest(Replace(typedBytes,"abi=1.1","abi=1.2"));});
     const auto typed=ParseManifest(typedBytes);
     assert(typed.abiMinor==1&&typed.capabilities==GWL_CAP_BENIGN_ECHO);
     Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
@@ -220,6 +273,7 @@ void QualifyInterface(const Manifest& authenticated){
     assert(gwl_contract::row(wallet)&&wallet.balance.state==GWL_VALUE_UNKNOWN);
     wallet.balance={GWL_VALUE_KNOWN,0,0};assert(gwl_contract::row(wallet));
     QualifyObservation(q);
+    QualifyScopedObservation(q);
     QualifyGameplayContext();
 }
 } // namespace
