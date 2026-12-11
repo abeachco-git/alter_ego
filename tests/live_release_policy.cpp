@@ -70,28 +70,28 @@ GWL_Status GWL_CALL FixtureDiscover(std::uint32_t major,std::uint32_t minor,std:
 GWL_Status GWL_CALL IncompatibleDiscover(std::uint32_t,std::uint32_t,std::uint32_t,GWL_Api*){
     return GWL_INCOMPATIBLE_ABI;
 }
-void QualifyInterface(const Manifest& manifest){
-    auto api=NegotiateInterface(FixtureDiscover,manifest);
+void QualifyInterface(const Manifest& authenticated){
+    auto api=NegotiateInterface(FixtureDiscover,authenticated);
     auto wrong=api;wrong.size-=1;
-    Reject("interface_abi",[&]{ValidateInterface(wrong,manifest);});
+    Reject("interface_abi",[&]{ValidateInterface(wrong,authenticated);});
     wrong=api;wrong.abi_minor+=1;
-    Reject("interface_abi",[&]{ValidateInterface(wrong,manifest);});
+    Reject("interface_abi",[&]{ValidateInterface(wrong,authenticated);});
     wrong=api;wrong.reserved=1;
-    Reject("interface_abi",[&]{ValidateInterface(wrong,manifest);});
+    Reject("interface_abi",[&]{ValidateInterface(wrong,authenticated);});
     wrong=api;wrong.info.capabilities|=UINT64_C(2);
-    Reject("interface_info",[&]{ValidateInterface(wrong,manifest);});
+    Reject("interface_info",[&]{ValidateInterface(wrong,authenticated);});
     wrong=api;wrong.info.reserved[6]=1;
-    Reject("interface_info",[&]{ValidateInterface(wrong,manifest);});
+    Reject("interface_info",[&]{ValidateInterface(wrong,authenticated);});
     wrong=api;wrong.info.product_patch=1;
-    Reject("interface_identity",[&]{ValidateInterface(wrong,manifest);});
+    Reject("interface_identity",[&]{ValidateInterface(wrong,authenticated);});
     wrong=api;wrong.info.commit[40]='0';
-    Reject("interface_identity",[&]{ValidateInterface(wrong,manifest);});
+    Reject("interface_identity",[&]{ValidateInterface(wrong,authenticated);});
     wrong=api;wrong.info.commit[0]='1';
-    Reject("interface_identity",[&]{ValidateInterface(wrong,manifest);});
+    Reject("interface_identity",[&]{ValidateInterface(wrong,authenticated);});
     wrong=api;wrong.echo=nullptr;
-    Reject("interface_functions",[&]{ValidateInterface(wrong,manifest);});
-    Reject("interface_export",[&]{NegotiateInterface(nullptr,manifest);});
-    Reject("interface_discovery",[&]{NegotiateInterface(IncompatibleDiscover,manifest);});
+    Reject("interface_functions",[&]{ValidateInterface(wrong,authenticated);});
+    Reject("interface_export",[&]{NegotiateInterface(nullptr,authenticated);});
+    Reject("interface_discovery",[&]{NegotiateInterface(IncompatibleDiscover,authenticated);});
 }
 } // namespace
 int case_live_release_policy(int,char**){

@@ -6,6 +6,7 @@
 #include "LiveReleasePolicy.h"
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <type_traits>
 
 namespace AlterEgo::Live {

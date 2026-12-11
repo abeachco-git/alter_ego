@@ -112,7 +112,34 @@ Windows x64 calling contract. Standalone test-only function-table fixtures
 exercise missing/incompatible discovery and malformed interface responses.
 This is not proof of authentic mapping, module lifecycle, or any production
 capability. The eventual loader must authenticate before calling discovery
-and use a host admission lease. No private Live source or symbols copied.
+and use a host admission lease. No private Live source or symbols copied. The initial ABI checkpoint passed native GCC but MSVC identified a fixture parameter shadowing a global fixture name (C4459); rename it, retain warnings-as-errors and rerun.
+
+## Actual Windows module boundary (candidate)
+
+The corrected filesystem and process-retirement checkpoint passed all three
+jobs of [Windows lifecycle 48812205318](https://github.com/abeachco-git/alter_ego/actions/runs/48812205318).
+ModuleOwner consumes the captured current-process selection under InstallLock,
+re-authenticates signed policy/manifest/binary via CNG, retains protected
+VersionLease handles through absolute-path LoadLibraryExW with system-only
+dependency search, rejects preexisting mappings, verifies mapped path and
+export/function ownership, and negotiates the reviewed ABI. Lifecycle-owner
+control calls and runtime calls use separate canonical CallbackLifetime
+gates. Runtime admission closes and drains before shutdown; BUSY permits a
+retry, unknown results or uncertain initialization retain the module until
+process exit, and no pointers survive unmapping. Revalidation closes runtime
+admission when authenticated policy disallows the selected version.
+The runtime owner must serialize lifecycle calls, retry BUSY on its worker
+and explicitly drain before releasing its RuntimeLifetime slot.
+
+The standalone Windows fixture is independently compiled from public ABI
+test code, not the private companion. Ephemeral CNG keys sign exact fixture
+bytes inside the test only. Native tests cover actual mapping/unmapping,
+BUSY retry, absence, restart-only selection across child processes, pending
+updates, revocation and stale lease retirement. Actual private benign DLL
+interoperability, crash injection, concurrent request drainage, resource
+measurements, reparse/TOCTOU tests and runtime/Settings integration remain
+open. Actual module qualification requires passing CI; no production trust
+or production activation is provisioned.
 
 ## Outstanding implementation
 

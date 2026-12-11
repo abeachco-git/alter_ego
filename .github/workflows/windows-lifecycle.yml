@@ -53,12 +53,13 @@ jobs:
           crt=-mcrtdll=ucrtbase
           if [ "${AE_WINDOWS_NATIVE_THREADS:-0}" = 1 ]; then crt=; fi
           "$prefix-g++" --version
-          cmake -S tests/windows-lifecycle -B build-lifecycle -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER="$prefix-gcc" -DCMAKE_CXX_COMPILER="$prefix-g++" -DCMAKE_CXX_FLAGS="$crt" -DCMAKE_C_FLAGS="$crt" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map,fixture.map"
+          cmake -S tests/windows-lifecycle -B build-lifecycle -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER="$prefix-gcc" -DCMAKE_CXX_COMPILER="$prefix-g++" -DCMAKE_CXX_FLAGS="$crt" -DCMAKE_C_FLAGS="$crt" -DCMAKE_BUILD_TYPE=Release
           cmake --build build-lifecycle --parallel 2
           x86_64-w64-mingw32ucrt-objdump -p build-lifecycle/liblifecycle_fixture.dll | grep -Ei 'DLL Name: (ucrtbase.dll|api-ms-win-crt-)'
           if x86_64-w64-mingw32ucrt-objdump -p build-lifecycle/liblifecycle_fixture.dll | grep -Ei 'DLL Name: (msvcrt.dll|libwinpthread-1.dll|libstdc\+\+-6.dll)'; then exit 1; fi
+          if x86_64-w64-mingw32ucrt-objdump -p build-lifecycle/GW2LiveFixture.dll | grep -Ei 'DLL Name: (msvcrt.dll|libwinpthread-1.dll|libstdc\+\+-6.dll)'; then exit 1; fi
           if [ "${AE_WINDOWS_NATIVE_THREADS:-0}" = 1 ]; then
-            if grep -E 'lib(winpthread|pthread)\.a\(' build-lifecycle/fixture.map; then exit 1; fi
+            if grep -E 'lib(winpthread|pthread)\.a\(' build-lifecycle/fixture.map build-lifecycle/live-fixture.map; then exit 1; fi
           fi
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -68,6 +69,8 @@ jobs:
             build-lifecycle/lifecycle_host.exe
             build-lifecycle/lifecycle_supervisor.exe
             build-lifecycle/live_release_native.exe
+            build-lifecycle/live_module_native.exe
+            build-lifecycle/GW2LiveFixture.dll
           if-no-files-found: error
   ucrt-process-exit:
     needs: ucrt-fixture
@@ -83,6 +86,8 @@ jobs:
         run: |
           $dir = (Resolve-Path lifecycle-ucrt).Path
           & "$dir/live_release_native.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$dir/live_module_native.exe" "$dir/GW2LiveFixture.dll"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$dir/lifecycle_supervisor.exe" "$dir/lifecycle_host.exe" "$dir/liblifecycle_fixture.dll"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
