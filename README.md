@@ -269,6 +269,8 @@ Alter Ego is a companion for browsing, planning and tracking, not a system for a
 
 **Artwork and memory usage:** Nexus manages loaded artwork textures and retains them until Guild Wars 2 is closed. Extended browsing of items, skins and other artwork may gradually increase graphics memory usage. Restarting the game releases these resources.
 
+**Addon reloads:** GCC-built previews may retain approximately 89 KiB of process memory each time Alter Ego is unloaded and reloaded through Nexus while Guild Wars 2 remains running. This is a known potential memory leak associated with DLL reloads, not opening or closing the Alter Ego window. Normal use is not expected to be affected; substantial accumulation would require unusually frequent reloads (thousands in a single game session). Completely closing and restarting Guild Wars 2 releases the retained memory; restarting Windows is not necessary.
+
 ## Help and development
 
 When reporting an issue, include the addon version, the affected feature and steps to reproduce it. Do not share API keys or private account exports publicly.
