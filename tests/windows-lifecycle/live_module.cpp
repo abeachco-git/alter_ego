@@ -304,6 +304,49 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
     }
     std::cout<<"Actual module process sequence "<<sequence<<" passed\n";
 }
+// Exercise the real Windows loader boundary with exact signed bytes, then
+// corrupt only our isolated test installation. No damaged code is mapped.
+void NegativeMapping(const fs::path& root,const TrustFloor& trust,const SignedMetadata& bootstrap,
+                     Signer& signer,const std::string& release,std::string_view binary,std::string_view commit){
+    Require(fs::create_directory(root),"fixture_root");
+    const auto good=signer.Sign(ManifestText(1,release,binary,commit));
+    std::string wrongCommit(commit);wrongCommit[0]=wrongCommit[0]=='0'?'1':'0';
+    const auto wrong=signer.Sign(ManifestText(1,release,binary,wrongCommit));
+    auto exercise=[&](const char* name,const SignedMetadata& pair,const char* expected,auto damage){
+        const auto dir=root/name;Require(fs::create_directory(dir),"fixture_root");
+        InstallLock lock(dir);StateStore store(lock.StatePath(),trust,bootstrap);
+        const auto id=Identify(ParseManifest(pair.bytes));
+        store.Select(pair,binary,Intent::Install,[&](const Manifest& m){lock.Promote(m,pair,binary);});
+        const auto installed=dir/"live"/"versions"/fs::u8path(VersionDirectory(id));
+        damage(installed);
+        ModuleOwner owner;bool rejected=false;
+        try{owner.Start(lock,store);}catch(const std::runtime_error& e){
+            rejected=std::string_view(e.what())==expected;
+            if(!rejected)throw;
+        }
+        assert(rejected&&!GetModuleHandleW(L"GW2Live.dll"));
+        assert(owner.Stop()==ModuleOwner::StopResult::Stopped);
+        assert(store.Current().state.selected==id);
+    };
+    const auto noDamage=[](const fs::path&){};
+    exercise("wrong-interface-identity",wrong,"interface_identity",noDamage);
+    exercise("tampered-binary",good,"binary_digest",[&](const fs::path& installed){
+        auto damaged=std::string(binary);damaged.back()^=1;
+        const auto file=installed/L"GW2Live.dll";
+        Require(DeleteFileW(file.c_str())!=FALSE,"fixture_damage");
+        WriteNew(file,damaged,MaxBinary);
+    });
+    exercise("tampered-signature",good,"signature",[&](const fs::path& installed){
+        auto damaged=good.signature;damaged.front()^=1;
+        const auto file=installed/L"manifest.sig";
+        Require(DeleteFileW(file.c_str())!=FALSE,"fixture_damage");
+        WriteNew(file,damaged,64);
+    });
+    exercise("incomplete-version",good,"file_open",[](const fs::path& installed){
+        Require(DeleteFileW((installed/L"GW2Live.dll").c_str())!=FALSE,"fixture_damage");
+    });
+    std::cout<<"Actual mapping rejects incompatible identity, damaged binary/signature and missing file\n";
+}
 void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::string_view expectedDigest){
     auto temp=fs::temp_directory_path();
     std::wstring longPath(32768,L'\0');
@@ -356,6 +399,7 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
         assert(store.Current().state.highSequence==2);
     }
     ConcurrentProcesses(root/"overlap",trust,policy,first,next,binary,synthetic);
+    NegativeMapping(root/"negative",trust,policy,releaseSigner,release,binary,commit);
     // Isolated discovery/installation orchestration with the same exact
     // signed bytes and no production endpoint, network, or persisted key.
     const auto managerRoot=root/"manager";assert(fs::create_directory(managerRoot));
@@ -367,8 +411,11 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     };
     setPair("security-policy","policy",policy);setPair("binary-channel","manifest",first);
     setPair("e1-s1","manifest",first);assets[base+"e1-s1/GW2Live.dll"]=binary;
+    bool cancelRequested=false,cancelOnBinary=false;
     const auto fetch=[&](const std::string& url,const Manager::Cancel& cancel){
         if(cancel())return Skinventory::HttpResponse{}.CancelledResult();
+        if(cancelOnBinary&&Distribution::Parse(url).asset==Distribution::Asset::Binary)
+            cancelRequested=true;
         auto it=assets.find(url);
         if(it==assets.end())return Skinventory::HttpResponse{404,{}};
         return Skinventory::HttpResponse{200,it->second};
@@ -398,7 +445,17 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     assets.erase(base+"e1-s2/GW2Live.dll");
     try{manager.Install(second,running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_unavailable");}
     assert(manager.Status().selected==approved);
-    assets[base+"e1-s2/GW2Live.dll"]=binary;manager.Install(second,running);
+    assets[base+"e1-s2/GW2Live.dll"]=binary;
+    cancelOnBinary=true;
+    const Manager::Cancel cancelling=[&]{return cancelRequested;};
+    try{manager.Install(second,cancelling);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="cancelled");}
+    assert(cancelRequested&&manager.Status().selected==approved&&!manager.Status().active);
+    {
+        InstallLock lock(managerRoot);StateStore store(lock.StatePath(),trust);
+        assert(store.Current().state.selected==approved&&store.Current().state.highSequence==1);
+    }
+    cancelOnBinary=false;cancelRequested=false;
+    manager.Install(second,running);
     assert(manager.Status().selected==second&&manager.Status().rollbackAvailable);
     manager.Rollback();assert(manager.Status().selected==approved);
     manager.Remove();assert(!manager.Status().installed);

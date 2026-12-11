@@ -221,6 +221,23 @@ also prevents fresh initialization. Deletion of all local trust evidence
 remains outside the threat boundary. No recurring filesystem scan. Actual Windows regression
 qualification of deletion behavior is pending.
 
+## Negative loader and cancellation qualification (candidate)
+
+At 1d6f32b9 all five public workflows passed. Both native Windows
+compiler jobs executed concurrent mapped versions, pending removal,
+process-specific reload and protected cleanup. GCC measured 80.143 and
+83.213 ms for ten authenticated cycles each; handle counts 60 to 60.
+Missing-ledger rejection also passed. The private qualification is
+re-pinned to this reviewed public checkpoint; provider identity unchanged.
+
+Add actual ModuleOwner startup rejection with damaged exact installed
+binary, damaged signature, missing binary and authenticated manifest
+with an incompatible commit identity. Tests require no surviving mapped
+module and unchanged selected identity. A controlled asset transport
+cancellation during binary download must preserve the previous selected
+version and release watermark. These are standalone deterministic tests;
+in-flight WinINet cancellation timing is not inferred from them.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery
