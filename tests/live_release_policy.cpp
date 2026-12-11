@@ -163,7 +163,9 @@ int case_live_release_policy(int,char**){
         store.UpdatePolicy({epoch,fixtures[5].signature});
         assert(store.Current().state.epoch==2&&store.Current().state.highSequence==0);
         assert(store.ProtectedVersions().size()==2); // retain older live leases
-        store.ForgetExitedProcess(p2);
+        assert(store.PruneExitedProcesses([&](ProcessIdentity process){return process.pid==p2.pid&&process.creation==p2.creation;})==1);
+        assert(store.ProtectedVersions().size()==1);
+        assert(store.PruneExitedProcesses([](ProcessIdentity){return false;})==0);
         assert(store.ProtectedVersions().size()==1);
         store.ForgetExitedProcess(p3);
         assert(store.ProtectedVersions().empty());
@@ -194,10 +196,20 @@ int case_live_release_policy(int,char**){
         std::cerr<<"Windows filesystem fixture: ledger initialized\n";
         const auto process=CurrentProcess();
         assert(process.pid==GetCurrentProcessId()&&process.creation!=0);
+        assert(CheckProcessLiveness(process)==ProcessLiveness::Alive);
+        const ProcessIdentity recycled{process.pid,process.creation-1};
+        assert(recycled.creation!=0);
+        assert(CheckProcessLiveness(recycled)==ProcessLiveness::Exited);
         assert(!store.CaptureProcess(process).selected);
+        assert(!store.CaptureProcess(recycled).selected);
+        assert(PruneExitedProcesses(store)==1);
+        assert(PruneExitedProcesses(store)==0);
         std::cerr<<"Windows filesystem fixture: first promotion\n";
         store.Select(first,binary,Intent::Install,[&](const Manifest& candidate){lock.Promote(candidate,first,binary);});
         assert(!lock.CanInitialize());
+        assert(!store.CaptureProcess(process).selected);
+        assert(store.CaptureProcess(recycled).selected==Identify(m1));
+        assert(PruneExitedProcesses(store)==1);
         assert(!store.CaptureProcess(process).selected);
         {
             auto leased=lock.Open(Identify(m1));

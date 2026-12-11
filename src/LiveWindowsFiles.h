@@ -290,11 +290,42 @@ public:
         auto promoted=Open(Identify(m));promoted.Compare(m,pair);
     }
 };
-inline ProcessIdentity CurrentProcess(){
+inline std::optional<std::uint64_t> ProcessCreation(HANDLE process){
     FILETIME creation{},exit{},kernel{},user{};
-    Require(GetProcessTimes(GetCurrentProcess(),&creation,&exit,&kernel,&user)!=FALSE,"process_identity");
+    if(!GetProcessTimes(process,&creation,&exit,&kernel,&user))return {};
     ULARGE_INTEGER value{};value.LowPart=creation.dwLowDateTime;value.HighPart=creation.dwHighDateTime;
-    Require(value.QuadPart!=0,"process_identity");return {GetCurrentProcessId(),value.QuadPart};
+    if(!value.QuadPart)return {};
+    return value.QuadPart;
+}
+inline ProcessIdentity CurrentProcess(){
+    const auto creation=ProcessCreation(GetCurrentProcess());
+    Require(bool(creation),"process_identity");return {GetCurrentProcessId(),*creation};
+}
+enum class ProcessLiveness { Alive, Exited, Unknown };
+inline ProcessLiveness CheckProcessLiveness(ProcessIdentity process){
+    Require(process.pid!=0&&process.creation!=0,"process_identity");
+    // Query and wait on an actual kernel process object, not solely a PID.
+    // Access denied or any ambiguous result must preserve the process record.
+    const auto raw=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,process.pid);
+    if(!raw){
+        return GetLastError()==ERROR_INVALID_PARAMETER?ProcessLiveness::Exited:ProcessLiveness::Unknown;
+    }
+    Handle handle(raw);
+    const auto created=ProcessCreation(handle.Get());
+    if(!created)return ProcessLiveness::Unknown;
+    if(*created!=process.creation)return ProcessLiveness::Exited;
+    const auto wait=WaitForSingleObject(handle.Get(),0);
+    if(wait==WAIT_OBJECT_0)return ProcessLiveness::Exited;
+    if(wait==WAIT_TIMEOUT)return ProcessLiveness::Alive;
+    return ProcessLiveness::Unknown;
+}
+// Invoked under the same InstallLock as state selection and future cleanup.
+// This retires only process records; physical version deletion remains a
+// separate operation with its own protected-version and filesystem checks.
+inline std::size_t PruneExitedProcesses(StateStore& store){
+    return store.PruneExitedProcesses([](ProcessIdentity process){
+        return CheckProcessLiveness(process)==ProcessLiveness::Exited;
+    });
 }
 } // namespace AlterEgo::Live::WindowsFiles
 #endif

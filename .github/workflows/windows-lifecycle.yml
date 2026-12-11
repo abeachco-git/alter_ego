@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/windows-lifecycle/**'
+      - 'tests/live_release_policy.cpp'
       - 'cmake/SQLite.cmake'
       - 'lib/nlohmann/**'
       - '.github/ci/Dockerfile.ucrt'

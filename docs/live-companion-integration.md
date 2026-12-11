@@ -87,6 +87,20 @@ The ledger checkpoint b31f6df9 passed all five workflows. At b31f864f, both actu
 
 The follow-up [Windows run 48810284655](https://github.com/abeachco-git/alter_ego/actions/runs/48810284655) located the mismatch precisely: the hosted test temporary directory was supplied through the 8.3 alias `C:\Users\RUNNER~1`, but the normalized handle identified `C:\Users\runneradmin`. The adapter intentionally rejects this alias. Expand the fixture's temporary-directory input with GetLongPathNameW before creating the controlled test files; when an alias was supplied, separately assert that the unexpanded path is rejected. Production checks are unchanged. Ordinary DLL and all other workflows passed; native filesystem qualification remains open pending rerun.
 
+## Stale process-record retirement
+
+StateStore can retire records in one writer transaction after affirmative
+liveness proof. The Windows adapter queries a process handle with limited
+query and synchronize rights, compares its creation FILETIME, then observes
+its nonblocking signaled state. A recycled PID or confirmed exited process
+can be retired; access denial, indeterminate creation identity and failed
+wait retain the record. The installation owner must hold the external lock.
+Tests check the actual current process and an intentionally mismatched
+creation identity, plus portable state preservation on a negative proof.
+Physical version deletion and actual multi-process crash/liveness evidence
+are not yet qualified. The Windows lifecycle workflow now triggers on
+changes to the companion regression source itself.
+
 ## Outstanding implementation
 
 Qualify the dedicated transport and agree explicit binary release discovery

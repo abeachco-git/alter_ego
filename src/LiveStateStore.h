@@ -5,6 +5,7 @@
 // across publication and commit, and ensure process identities are genuine.
 #include "Database.h"
 #include "LiveReleasePolicy.h"
+#include <charconv>
 
 namespace AlterEgo::Live {
 struct SignedMetadata {
@@ -86,6 +87,23 @@ class StateStore {
         q.Bind(1,static_cast<std::int64_t>(process.pid));
         // FILETIME is unsigned; canonical decimal avoids signed overflow.
         q.Bind(2,std::to_string(process.creation));
+    }
+    std::vector<ProcessIdentity> ReadProcessIdentities(){
+        std::vector<ProcessIdentity> result;
+        auto q=db_.Prepare("SELECT pid,creation,typeof(pid),typeof(creation),length(creation) FROM process_selection");
+        while(q.Step()){
+            Require(result.size()<1024,"process_capacity");
+            const auto pid=ReadNumber(q,0);
+            Require(pid>0&&pid<=UINT32_MAX&&q.Text(2)=="integer"&&
+                q.Text(3)=="text"&&q.Integer(4)>0&&q.Integer(4)<=20,"process_identity");
+            const auto text=q.Text(1);
+            std::uint64_t creation=0;
+            const auto parsed=std::from_chars(text.data(),text.data()+text.size(),creation);
+            Require(parsed.ec==std::errc{}&&parsed.ptr==text.data()+text.size()&&
+                creation!=0&&std::to_string(creation)==text,"process_identity");
+            result.push_back({static_cast<std::uint32_t>(pid),creation});
+        }
+        return result;
     }
     struct Snapshot {
         AcceptedPolicy accepted;
@@ -190,6 +208,21 @@ public:
         Database::Transaction tx(db_);Read();
         auto q=db_.Prepare("DELETE FROM process_selection WHERE pid=? AND creation=?");
         BindProcess(q,process);q.Execute();tx.Commit();
+    }
+    // The installation owner holds the external lock. Keep the complete
+    // read/proof/delete sequence in one writer transaction. A failed or
+    // indeterminate liveness check is not a proof of process exit.
+    template<class ConfirmExited>
+    std::size_t PruneExitedProcesses(ConfirmExited exited){
+        Database::Transaction tx(db_);Read();
+        const auto processes=ReadProcessIdentities();
+        auto q=db_.Prepare("DELETE FROM process_selection WHERE pid=? AND creation=?");
+        std::size_t count=0;
+        for(const auto& process:processes){
+            if(!exited(process))continue;
+            BindProcess(q,process);q.Execute();q.Reset();++count;
+        }
+        tx.Commit();return count;
     }
     // No deletion occurs here. The filesystem adapter must combine these
     // identities with the current selected/previous versions under the same
