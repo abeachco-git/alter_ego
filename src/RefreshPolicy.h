@@ -1,6 +1,8 @@
 #pragma once
 #include "RefreshPrimitives.h"
 #include <cstdint>
+#include <chrono>
+#include <optional>
 #include <limits>
 #include <string>
 #include <set>
@@ -13,6 +15,51 @@ inline constexpr int64_t BrowseSeconds=1800, DefaultObjectiveSeconds=900;
 inline constexpr int64_t CharacterSeconds=600, LogoutGraceSeconds=600, SkinOwnershipSeconds=900;
 inline constexpr int64_t RosterSeconds=86400, SeasonSeconds=86400;
 inline constexpr int64_t SpecializationDebounceSeconds=8;
+// Live observation policy belongs to the same refresh decision engine as
+// ArenaNet. These intervals are monotonic attempt pacing, not API clocks.
+enum class LiveReadScope { ActiveBuild, ActiveEquipment, InactiveBuild, InactiveEquipment,
+    Inventory, SharedInventory, Wallet, Bank, Materials, Vault, PetCollection, SecondaryCollections };
+inline constexpr int64_t LiveConfigurationSeconds=5, LiveInventorySeconds=10,
+    LiveStorageSeconds=15, LivePetCollectionSeconds=30;
+inline constexpr bool LiveBackgroundScope(LiveReadScope scope){
+    return scope==LiveReadScope::ActiveBuild||scope==LiveReadScope::ActiveEquipment;
+}
+// Zero means acquisition on a demand edge or explicit request, never a loop.
+inline constexpr int64_t LiveReadSeconds(LiveReadScope scope){
+    switch(scope){
+    case LiveReadScope::ActiveBuild:case LiveReadScope::ActiveEquipment:return LiveConfigurationSeconds;
+    case LiveReadScope::Inventory:case LiveReadScope::SharedInventory:case LiveReadScope::Wallet:return LiveInventorySeconds;
+    case LiveReadScope::Bank:case LiveReadScope::Materials:case LiveReadScope::Vault:return LiveStorageSeconds;
+    case LiveReadScope::PetCollection:return LivePetCollectionSeconds;
+    case LiveReadScope::InactiveBuild:case LiveReadScope::InactiveEquipment:case LiveReadScope::SecondaryCollections:return 0;
+    }
+    return 0;
+}
+// The canonical domain owner supplies current identity/capability eligibility,
+// combined actual demand and a single claim across all consumers. Reset the
+// attempt sample on context change; a remembered tab is not actual demand.
+struct LiveReadDemand {
+    bool eligible=false, demanded=false, manual=false, pending=false;
+    bool newDemand=false, needsObservation=true;
+};
+inline bool LiveReadDue(LiveReadScope scope,const LiveReadDemand& d,
+    std::optional<std::chrono::steady_clock::time_point> lastStart,
+    std::chrono::steady_clock::time_point now){
+    if(!d.eligible||d.pending||(!LiveBackgroundScope(scope)&&!d.demanded&&!d.manual))return false;
+    if(d.manual)return true;
+    if(d.newDemand&&d.needsObservation)return true;
+    const auto interval=LiveReadSeconds(scope);
+    if(!interval)return !lastStart&&d.needsObservation;
+    if(!lastStart)return LiveBackgroundScope(scope)||d.needsObservation;
+    return now>=*lastStart&&now-*lastStart>=std::chrono::seconds(interval);
+}
+// Domain-local field masks are derived only after identity, wire, semantic,
+// and freshness checks. Retained observations never qualify as current Live.
+// Reconciliation and API-only fields cannot be suppressed by a Live read.
+inline constexpr uint64_t LiveApiRemainder(uint64_t required,uint64_t qualifiedCurrentLive,
+    uint64_t reconciliation,bool liveEligible){
+    return required&(~(liveEligible?qualifiedCurrentLive:UINT64_C(0))|reconciliation);
+}
 namespace ScopeName {
 inline constexpr char Core[]="Core", Builds[]="BuildTabs", Tabs[]="EquipmentTabs",
     Physical[]="PhysicalSupplement", Crafting[]="Crafting", Bank[]="Bank",

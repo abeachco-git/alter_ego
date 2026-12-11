@@ -293,3 +293,26 @@ actual endpoint qualification, publication and owner-operated acceptance.
 Synchronize only the public ABI and portable wire validators from the reviewed companion contract. Signed metadata explicitly selects ABI 1.0/benign-1 or ABI 1.1/typed-1-1. The latter admits only benign echo; new gameplay bits remain rejected. The validator requires exact version, source identity, declared mask and all corresponding function pointers, and the loader checks pointer ownership under the existing module lease. No automatic fallback to a different authenticated contract. Common validators reject unknown masks, mismatched operation pointers, changed request/context generations, invalid capacities and malformed field representations. They do not establish domain completeness, public identifier equivalence or game semantics. No host consumer adopts a companion observation at this checkpoint. Further implementation and exact-commit qualification remain pending.
 
 Actual standalone fixtures exercise authenticated installation and mapping for both signed ABI revisions. A 1.1 manifest cannot fall back to a 1.0-only provider. Exact-commit qualification pending. No production trust provisioning or capability activation.
+
+## Package D — Live source decision policy (candidate)
+
+The canonical RefreshPolicy now defines the owner-approved acquisition intervals:
+active build and equipment 5 seconds; inventory, shared inventory and wallet
+10 seconds; bank, materials and Vault 15 seconds; pet collection 30 seconds;
+inactive templates and secondary collections on demand. Active configuration
+monitoring is independent of main-window visibility. Other scopes require
+current consumer demand or explicit manual acquisition. A pending canonical
+claim prevents another admission; a new demand with insufficient data may
+acquire promptly. Attempt pacing uses the monotonic clock, separate from API
+freshness. Fast Load is not a read scope.
+
+The field-level API remainder predicate preserves reconciliation requirements
+and API fallback for missing or ineligible Live coverage. Callers must supply
+identity- and freshness-qualified field masks and coalesced actual demand.
+These portable policy helpers do not themselves start acquisition, advertise
+capabilities, change any API timestamps or suppress existing API requests.
+Focused standalone GCC ASan/UBSan and Clang decision tests passed; full
+repository CI and consumer integration remain outstanding. ABI 1.1 has no
+active-only read scope; an explicitly negotiated compatible extension is
+needed before inactive-template work can be excluded from background reads.
+No private acquisition implementation or evidence is included here.

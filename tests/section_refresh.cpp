@@ -25,6 +25,40 @@ int case_section_refresh(int, char**) {
     using namespace AlterEgo::SectionRefresh;
     const std::time_t now = 2000000;
     namespace F=AlterEgo::RefreshEngine;
+    {
+        using S=F::LiveReadScope;
+        using Clock=std::chrono::steady_clock;
+        using namespace std::chrono;
+        using F::LiveReadDue;using F::LiveReadSeconds;using F::LiveApiRemainder;
+        const auto sample=Clock::time_point{}+seconds(100);
+        F::LiveReadDemand d;d.eligible=true;
+        for(auto scope:{S::ActiveBuild,S::ActiveEquipment}){
+            assert(LiveReadDue(scope,d,{},sample));
+            assert(!LiveReadDue(scope,d,sample-seconds(4),sample));
+            assert(LiveReadDue(scope,d,sample-seconds(5),sample));
+        }
+        for(auto scope:{S::Inventory,S::SharedInventory,S::Wallet,S::Bank,S::Materials,S::Vault,S::PetCollection,S::SecondaryCollections,S::InactiveBuild,S::InactiveEquipment}){
+            assert(!LiveReadDue(scope,d,{},sample));
+            d.demanded=true;assert(LiveReadDue(scope,d,{},sample));
+            const auto interval=LiveReadSeconds(scope);
+            if(interval){assert(!LiveReadDue(scope,d,sample-seconds(interval-1),sample));assert(LiveReadDue(scope,d,sample-seconds(interval),sample));}
+            else assert(!LiveReadDue(scope,d,sample-seconds(100),sample));
+            d.newDemand=true;assert(LiveReadDue(scope,d,sample,sample));
+            d.pending=true;assert(!LiveReadDue(scope,d,sample,sample));
+            d.pending=false;d.newDemand=false;d.demanded=false;
+        }
+        d.demanded=true;d.newDemand=true;d.needsObservation=false;
+        assert(!LiveReadDue(S::Inventory,d,sample,sample));
+        assert(!LiveReadDue(S::SecondaryCollections,d,{},sample));
+        d.manual=true;assert(LiveReadDue(S::Inventory,d,sample,sample));
+        d.pending=true;assert(!LiveReadDue(S::Inventory,d,sample,sample));
+        d.pending=false;d.eligible=false;assert(!LiveReadDue(S::Inventory,d,{},sample));
+        assert(LiveApiRemainder(15,3,0,true)==12);
+        assert(LiveApiRemainder(15,15,0,true)==0);
+        assert(LiveApiRemainder(15,15,4,true)==4);
+        assert(LiveApiRemainder(15,15,0,false)==15);
+        assert(LiveApiRemainder(1,0,8,true)==1);
+    }
     assert(F::ObjectiveMinutes()==15);
     F::SetObjectiveMinutes(20);assert(F::ObjectiveSeconds()==1200);
     F::SetObjectiveMinutes(15);
