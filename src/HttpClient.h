@@ -60,6 +60,8 @@ namespace Skinventory {
         // stop predicate covering its original visit and acquisition claim.
         using Cancellation = std::function<bool()>;
         static HttpResponse GetWikiEx(const std::string& url, const Cancellation& cancelled);
+        // Dedicated fixed release asset policy; no credentials or arbitrary origins.
+        static HttpResponse GetLiveAsset(const std::string& url,const Cancellation& cancelled);
 
         // GET with full response and custom headers (e.g. "X-App-Secret: value\r\n")
         static HttpResponse GetEx(const std::string& url, const std::string& headers);

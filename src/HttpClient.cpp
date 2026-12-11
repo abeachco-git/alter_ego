@@ -1,5 +1,6 @@
 #include "HttpSafety.h"
 #include "ExternalResourceSafety.h"
+#include "LiveDistribution.h"
 #include "UntrustedInput.h"
 #include "HttpClient.h"
 #include "ArenaNetTransport.h"
@@ -58,6 +59,7 @@ namespace Skinventory {
     }
     namespace {
     namespace R=AlterEgo::ExternalResource;
+    namespace L=AlterEgo::Live::Distribution;
     std::size_t LimitFor(const std::string& url) {
         if(R::ArtworkUrl(url))return R::ArtworkBytes;
         if(R::Classify(url)==R::Origin::Wiki)return AlterEgo::Untrusted::Wiki.bytes;
@@ -65,10 +67,10 @@ namespace Skinventory {
         return 64u*1024u*1024u;
     }
     HINTERNET OpenChecked(HINTERNET session,const std::string& initial,const char* headers,DWORD headerSize,DWORD flags,AlterEgo::HttpSafety::Deadline deadline,HttpResponse& response,
-                         const HttpClient::Cancellation& cancelled,const std::function<void()>& enter) {
+                         const HttpClient::Cancellation& cancelled,const std::function<void()>& enter,bool liveAsset) {
         const auto stopped=[&]{return AlterEgo::Background::Workers().Stopping()||(cancelled&&cancelled());};
         if(!AlterEgo::HttpSafety::CheckRequestReady(response,stopped(),PublicDownloadAllowed(initial),
-            Clock::now()>=deadline,R::Classify(initial)!=R::Origin::Unknown))return nullptr;
+            Clock::now()>=deadline,liveAsset?L::Limit(initial)!=0:R::Classify(initial)!=R::Origin::Unknown))return nullptr;
         auto url=initial;
         for(unsigned hop=0;hop<=4;++hop){
             const auto ready=[&]{return AlterEgo::HttpSafety::CheckRequestReady(response,stopped(),
@@ -90,7 +92,7 @@ namespace Skinventory {
             char combined[16385]{};DWORD length=sizeof(combined);
             if(!InternetCombineUrlA(url.c_str(),location,combined,&length,0))return nullptr;
             std::string next(combined);
-            if(!R::SafeRedirect(url,next,headers!=nullptr))return nullptr;
+            if(liveAsset?!L::Redirect(url,next):!R::SafeRedirect(url,next,headers!=nullptr))return nullptr;
             url=std::move(next);
         }
         return nullptr;
@@ -104,9 +106,11 @@ namespace Skinventory {
     // handling. Artwork publication and caller-specific qualification remain
     // outside this transport boundary.
     HttpResponse GetUnkeyed(const std::string& url,const std::string* headers=nullptr,
-                            const HttpClient::Cancellation& cancelled={},bool* responseOpened=nullptr) {
+                            const HttpClient::Cancellation& cancelled={},bool* responseOpened=nullptr,bool liveAsset=false) {
         using namespace AlterEgo;
         HttpResponse result;
+        const auto limit=liveAsset?L::Limit(url):LimitFor(url);
+        if(liveAsset&&(!limit||headers||!cancelled)){result.disposition=HttpDisposition::SetupFailure;return result;}
         const auto stopped=[&]{return Background::Workers().Stopping()||(cancelled&&cancelled());};
         if(stopped())return result.CancelledResult();
         WikiLease wiki(url,cancelled);
@@ -125,11 +129,12 @@ namespace Skinventory {
             return result.Incomplete();
         }
         HttpSafety::Configure(session);
-        constexpr DWORD flags=INTERNET_FLAG_RELOAD|INTERNET_FLAG_NO_CACHE_WRITE|INTERNET_FLAG_SECURE;
+        const DWORD flags=INTERNET_FLAG_RELOAD|INTERNET_FLAG_NO_CACHE_WRITE|INTERNET_FLAG_SECURE|
+            (liveAsset?(INTERNET_FLAG_NO_COOKIES|INTERNET_FLAG_NO_AUTH|INTERNET_FLAG_NO_UI):0);
         std::optional<ApiActivity::Attempt> activity;
         const auto enter=[&]{wiki.Starting();activity.emplace(ArtworkEndpoint(url),TrackedArtwork(url));};
         HttpSafety::Handle response(OpenChecked(session,url,headers?headers->c_str():nullptr,
-            headers?static_cast<DWORD>(headers->size()):0,flags,deadline,result,cancelled,enter));
+            headers?static_cast<DWORD>(headers->size()):0,flags,deadline,result,cancelled,enter,liveAsset));
         const auto cancel=[&]{
             if(activity)activity->Cancel();
             return result.CancelledResult();
@@ -148,7 +153,7 @@ namespace Skinventory {
         if(responseOpened)*responseOpened=true;
         const bool complete=HttpSafety::ReadBody(response,[&](const char* data,DWORD count){
             result.body.append(data,count);
-        },LimitFor(url),deadline,&result.timedOut,cancelled);
+        },limit,deadline,&result.timedOut,cancelled);
         if(complete)activity->Complete();
         if(stopped())return cancel();
         return complete?std::move(result):result.Incomplete();
@@ -165,6 +170,9 @@ namespace Skinventory {
     HttpResponse HttpClient::GetWikiEx(const std::string& url,const Cancellation& cancelled) {
         if(R::Classify(url)!=R::Origin::Wiki||!cancelled)return {};
         return GetUnkeyed(url,nullptr,cancelled);
+    }
+    HttpResponse HttpClient::GetLiveAsset(const std::string& url,const Cancellation& cancelled) {
+        return GetUnkeyed(url,nullptr,cancelled,nullptr,true);
     }
     HttpResponse HttpClient::GetEx(const std::string& url,const std::string& headers) {
         if(AlterEgo::ArenaNet::IsApiUrl(url))return AlterEgo::ArenaNet::Get(url.substr(std::strlen(AlterEgo::ArenaNet::Origin)),{},headers);

@@ -44,7 +44,7 @@ function(ae_suite name)
     endforeach()
 endfunction()
 
-ae_suite(live CASES live_release_policy)
+ae_suite(live CASES live_release_policy live_distribution)
 if(WIN32)
     target_link_libraries(ae_live PRIVATE bcrypt)
 endif()

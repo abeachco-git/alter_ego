@@ -56,8 +56,8 @@ public:
         if(finished_)throw std::runtime_error("SHA-256 already finalized");
         finished_=true;
         block_[used_++]=0x80;
-        if(used_>56){std::fill(block_.begin()+used_,block_.end(),0);Compress();used_=0;}
-        std::fill(block_.begin()+used_,block_.begin()+56,0);
+        if(used_>56){std::fill(block_.begin()+used_,block_.end(),uint8_t{0});Compress();used_=0;}
+        std::fill(block_.begin()+used_,block_.begin()+56,uint8_t{0});
         for(unsigned i=0;i<8;++i)block_[63-i]=static_cast<uint8_t>((length_*8)>>(i*8));
         Compress();
         constexpr char digits[]="0123456789abcdef";

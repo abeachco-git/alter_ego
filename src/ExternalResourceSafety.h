@@ -8,9 +8,13 @@
 
 namespace AlterEgo::ExternalResource {
 enum class Origin { Unknown, Wiki, Render, SnowCrows, MetaBattle, Relay };
+inline bool SafeUrlText(std::string_view url) {
+    if(url.empty()||url.size()>16384)return false;
+    for(unsigned char c:url)if(c<=32||c==127||c=='\\')return false;
+    return true;
+}
 inline Origin Classify(std::string_view url) {
-    if(url.size()>16384) return Origin::Unknown;
-    for(unsigned char c:url) if(c<=32 || c==127 || c=='\\')return Origin::Unknown;
+    if(!SafeUrlText(url))return Origin::Unknown;
     auto starts=[&](std::string_view p){return url.substr(0,p.size())==p;};
     if(starts("https://wiki.guildwars2.com/"))return Origin::Wiki;
     if(starts("https://render.guildwars2.com/"))return Origin::Render;

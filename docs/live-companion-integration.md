@@ -18,11 +18,20 @@ installation, game-memory capability or publication is authorized.
 - The public runtime does not yet consume this layer. No actual companion
   management or activation is implemented in this checkpoint.
 
+## Dedicated release transport
+
+The existing HttpClient unkeyed request and HttpSafety paths now admit a separate, explicitly requested Live asset policy. General external origin classification does not authorize release URLs. Fixed security-policy and immutable release paths have per-asset size caps; discovery latest is an untrusted hint only. Redirects may enter a narrowly scoped GitHub release-asset HTTPS origin; no further CDN redirect, account headers, automatic origin auth or cookies. All inputs remain subject to exact signature and digest verification before use. No production request is scheduled. Actual CDN compatibility requires controlled qualification; no production endpoint exists.
+
+**Lead coordination:** propose a reserved, mutable binary discovery tag (e.g. `binary-channel`) containing only the signed manifest/signature pair, independently of `security-policy` and immutable binary tags. Do not publish or assume this endpoint exists; reconcile with Live's release contract before wiring discovery. Latest must not be relied on to distinguish policy-only releases. An inconsistent pair fails closed; re-fetch exact immutable manifest/signature and compare before staging.
+
+## Initial qualification
+
+At 86b94804, [Windows lifecycle run 48804409492](https://github.com/abeachco-git/alter_ego/actions/runs/48804409492) compiled the production GCC/UCRT fixture and passed native CNG signature/state tests and the existing UCRT lifecycle job. Independent MSVC compilation rejected an implicit narrowing in the existing SHA-256 padding helper (C4244). Correct the zero-padding literals to uint8_t without suppressing warnings or changing digest semantics; repeat actual Windows qualification. No complete delivery gate is asserted.
+
 ## Outstanding implementation
 
-Audit actual HTTP callers and extend the canonical transport with bounded
-credential-free distribution origin/redirect policy; choose explicit binary
-release discovery; authenticate immutable metadata before download promotion.
+Qualify the dedicated transport and agree explicit binary release discovery
+with the lead; authenticate immutable metadata before download promotion.
 Reuse StoragePaths, AtomicFile and existing transactional storage, but require
 an independent crash-consistent install/state design, cross-process lock,
 process identity leases and handle-protected verification through mapping.
