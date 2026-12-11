@@ -946,8 +946,9 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 BeginScope(state,"Wallet");
                 try{
                     if(!a.permissions.count("wallet"))throw std::runtime_error("Missing wallet permission");
+                    const auto observedUs=Cache::ObservationTime();
                     auto rows=ParseWallet(fetchAccount("/v2/account/wallet"));state.success=Now();
-                    commit([&]{RecordWallet(root,state,&rows);});currencyMetadataNeeded=true;
+                    commit([&]{RecordWallet(root,state,&rows,observedUs);});currencyMetadataNeeded=true;
                 }catch(const DeferredRequest&){EndScope(state,true);state.attempted=0;}
                 catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();state.status=a.permissions.count("wallet")?"Wallet request failed":"Missing permissions";commit([&]{RecordWallet(root,state);});}
                 if(state.attempted){EndScope(state);publishProgress();}

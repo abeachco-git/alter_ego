@@ -135,11 +135,14 @@ Connection::Connection(const std::string& utf8Path, OpenMode mode,
             throw Error(SQLITE_ERROR, "Foreign key enforcement unavailable");
         if (expected) {
             Timing::Span timing("schema and compatibility validation");
-            if (expected->applicationId <= 0 || expected->version <= 0)
+            if (expected->applicationId <= 0 || expected->version <= 0 ||
+                expected->minimumWritableVersion<0 || expected->minimumWritableVersion>expected->version)
                 throw Error(SQLITE_MISUSE, "Invalid expected database schema");
             const auto id = Scalar("PRAGMA application_id");
             const auto version = Scalar("PRAGMA user_version");
-            if (id == expected->applicationId && version == expected->version) {
+            const bool predecessor=mode!=OpenMode::ReadOnly&&expected->minimumWritableVersion>0&&
+                version>=expected->minimumWritableVersion&&version<expected->version;
+            if (id == expected->applicationId && (version == expected->version||predecessor)) {
                 if (expected->validateLayout) expected->validateLayout(*this);
                 if (expected->verify) Verify();
             } else if (!(mayInitialize && id == 0 && version == 0 &&

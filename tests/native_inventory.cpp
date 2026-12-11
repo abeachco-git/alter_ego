@@ -2264,6 +2264,56 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(ValidInventoryPresentation(0)&&ValidInventoryPresentation(1)&&ValidInventoryPresentation(2)&&!ValidInventoryPresentation(-1)&&!ValidInventoryPresentation(3));
     WalletRow alpha;alpha.name="Alpha";alpha.id=4;WalletRow beta;beta.name="Beta";beta.id=2;
     assert(CurrencyAlphabeticalLess(alpha,beta));
+    // Shared wallet store: partial Live observations preserve missing
+    // fields and do not create API freshness or duplicate account balances.
+    {
+        const auto r=root+"-live-wallet";
+        const std::vector<CurrencyBalance> initial{{1,50},{2,9},{3,12}};
+        RecordWallet(r,{"A","Wallet","","Ready",100,101},&initial,100000001);
+        RecordWallet(r,{"B","Wallet","","Ready",100,101},&initial,100000001);
+        assert(RecordLiveWallet(r,"A",101000001,{{1,0},{4,8}}));
+        assert(!RecordLiveWallet(r,"A",100000000,{{1,99},{5,1}}));
+        assert(!RecordLiveWallet(r,"A",101000001,{{1,99}}));
+        assert(!RecordLiveWallet(r,"A",102000000,{}));
+        bool bad=false;try{RecordLiveWallet(r,"A",102000000,{{1,3},{1,4}});}catch(...){bad=true;}assert(bad);
+        const auto snapshot=[&]{
+            auto p=Read(r);std::map<std::pair<std::string,uint32_t>,WalletRow> result;
+            for(const auto& row:p.wallet)assert(result.emplace(std::make_pair(row.account,row.id),row).second);
+            return result;
+        };
+        auto balances=snapshot();
+        assert(balances.size()==7&&balances.at({"A",1}).value==0&&balances.at({"A",1}).source==WalletEvidence::Live);
+        assert(balances.at({"A",2}).value==9&&balances.at({"A",2}).source==WalletEvidence::Api);
+        assert(balances.at({"B",1}).value==50);
+        const std::vector<CurrencyBalance> olderApi{{1,77},{2,21}};
+        RecordWallet(r,{"A","Wallet","","Ready",100,102},&olderApi,100500000);
+        balances=snapshot();
+        assert(balances.at({"A",1}).value==0&&balances.at({"A",4}).value==8);
+        assert(balances.at({"A",2}).value==21&&balances.count({"A",3})==0);
+        RecordWallet(r,{"A","Wallet","","Failed",103,0});
+        balances=snapshot();assert(balances.at({"A",1}).observedUs==101000001);
+        const auto path=AlterEgo::Storage::Paths(r).AccountCache().u8string();
+        {
+            Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT success FROM native_inventory_scopes WHERE account='A' AND scope='Wallet'")==102);
+            assert(db.Scalar("SELECT observed_us FROM native_wallet_api_observations WHERE account='A'")==100500000);
+            db.Verify();
+        }
+        const std::vector<CurrencyBalance> newerApi{{1,19}};
+        RecordWallet(r,{"A","Wallet","","Ready",104,105},&newerApi,104000000);
+        balances=snapshot();
+        assert(balances.at({"A",1}).value==19&&balances.at({"A",1}).source==WalletEvidence::Api);
+        assert(balances.count({"A",2})==0&&balances.count({"A",4})==0);
+        assert(!RecordLiveWallet(r,"A",103999999,{{4,6}}));
+        assert(RecordLiveWallet(r,"C",105000000,{{1,0}}));
+        balances=snapshot();assert(balances.at({"C",1}).value==0&&balances.at({"C",1}).source==WalletEvidence::Live);
+        {
+            Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE account='C' AND scope='Wallet'")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet_api_observations WHERE account='C'")==0);
+        }
+        std::filesystem::remove_all(r);
+    }
     auto wallet=ParseWallet(Json::parse(R"([{"id":1,"value":123456},{"id":2,"value":0}])"));
     RecordWallet(root,{"account-a","Wallet","","Ready",200,200},&wallet);
     RecordWallet(root,{"account-a","Wallet","","Failed",201,0});

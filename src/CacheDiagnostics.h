@@ -76,6 +76,7 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
         db.Exec("BEGIN");
         if(identity==Rev1::PublicApplicationId)Cache::VerifyPublicLayout(db);
         if(identity==Rev1::WikiApplicationId)Cache::VerifyWikiLayout(db);
+        if(identity==Rev1::AccountCacheApplicationId)Cache::VerifyAccountCacheLayout(db);
         auto check=db.Prepare("PRAGMA quick_check");
         if(!check.Step()||check.Text(0)!="ok"||check.Step()) {
             result.status="Quick check failed";return result;
@@ -201,7 +202,7 @@ inline CacheDiagnostics InspectStorage(const std::string& root) {
     }
     {
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
-        out.accountCache=InspectDatabase(paths.AccountCache(),Rev1::AccountCacheApplicationId,Rev1::SchemaVersion,false,out.datasets);
+        out.accountCache=InspectDatabase(paths.AccountCache(),Rev1::AccountCacheApplicationId,Rev1::AccountCacheSchemaVersion,false,out.datasets);
     }
     out.wikiCache=InspectDatabase(paths.WikiCache(),Rev1::WikiApplicationId,Rev1::SchemaVersion,false,out.datasets);
     out.market=InspectDatabase(paths.MarketCache(),Rev1::MarketApplicationId,Rev1::SchemaVersion,false,out.datasets);

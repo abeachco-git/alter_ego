@@ -354,3 +354,19 @@ companion is the only eventual execution owner; unavailable/disabled Live
 must not fall back to a second native execution path after migration. Do not
 remove the current implementation before the replacement is qualified. No
 new character action or automatic retry is authorized.
+
+## Package D — wallet persistence (candidate)
+
+The existing wallet domain now has one canonical value per account/currency
+with winning source and observation age, and an independent API snapshot
+watermark. API request-start observations use the same timestamp helper
+as account storage. Known qualified Live values (including zero) merge
+independently; unknown/omitted values never delete prior data. Older snapshots
+cannot overwrite newer accepted values. Partial Live writes never mark API
+scope success or fabricate complete wallet coverage. The private cache owner
+has an explicit revision-1 to revision-2 migration and retention/negative
+layout regression cases; no other database revision changes. See storage.md.
+The source writer and projection are implemented; actual live identity-fenced
+worker caller, public ID qualification, UI source presentation and demand
+integration remain open. Do not advertise a wallet capability or suppress API
+work on the strength of this persistence implementation alone.

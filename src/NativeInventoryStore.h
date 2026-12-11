@@ -16,7 +16,9 @@ struct ScopeState {std::string account,scope,character,status;int64_t attempted=
 struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;};
 struct BagRow {std::string account,character;BagContainer container;int64_t captured=0;};
 struct ItemPresentation {std::string icon,description;Json details=Json::object();bool complete=false;};
-struct WalletRow {std::string account,name,description;uint32_t id=0;int64_t value=0;int order=0;std::string icon;bool iconKnown=false;};
+enum class WalletEvidence {Unknown,Api,LegacyApi,Live};
+struct WalletRow {std::string account,name,description;uint32_t id=0;int64_t value=0;int order=0;std::string icon;bool iconKnown=false;
+    WalletEvidence source=WalletEvidence::Unknown;int64_t observedUs=0;};
 struct GuildRow {std::string id,name,tag,status;int64_t attempted=0,success=0,coins=0;std::vector<Row> rows,nonStock;std::vector<GuildSection> sections;};
 struct MaterialCategoryPresentation {std::string name;std::optional<int64_t> order;std::map<uint32_t,size_t> itemOrder;};
 struct AccountFact {int64_t observedUs=0;std::optional<int64_t> number;std::optional<std::string> text;};
@@ -67,7 +69,12 @@ bool StoreRoster(const std::string& root,const std::string& account,const std::s
 // Native enrichment uses the same item-detail transaction and watermark as
 // direct item lookup and Commerce; caller holds ItemPublicationMutex through adoption.
 Json StoreNames(const std::string& root,const Json& rows,int64_t stamp=Cache::ReferenceSnapshotTime());
-void RecordWallet(const std::string& root,const ScopeState& state,const std::vector<CurrencyBalance>* rows=nullptr);
+void RecordWallet(const std::string& root,const ScopeState& state,const std::vector<CurrencyBalance>* rows=nullptr,int64_t observedUs=0);
+// Caller holds exact current account/credential and gameplay publication
+// fences. Only known, independently qualified public IDs and balances enter
+// this partial merge. False means no new rows; no API attempt/success writes.
+bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t observedUs,
+    const std::vector<CurrencyBalance>& qualified);
 // Known-empty names and icons are verified metadata, not missing definitions.
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids);
 void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=Cache::ReferenceSnapshotTime());

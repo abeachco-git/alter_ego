@@ -1499,12 +1499,13 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name='unrelated'") == 1);
     }
     {
-        // A clean private owner never opens a foreign/older/future schema for
-        // migration, even when a writer asks to create it.
+        // The private owner accepts only the exact known predecessor for
+        // migration, never foreign, malformed, or future schemas.
         namespace Cache=AlterEgo::Cache;
         namespace Storage=AlterEgo::Storage;
         for(const auto& v:std::vector<std::pair<int,int>>{{0x41454348,34},
-            {Storage::Rev1::PublicApplicationId,1},{Storage::Rev1::AccountCacheApplicationId,2},{0,0}}){
+            {Storage::Rev1::PublicApplicationId,1},{Storage::Rev1::AccountCacheApplicationId,1},
+            {Storage::Rev1::AccountCacheApplicationId,3},{0,0}}){
             const auto root=(temp.dir/("private-reject-"+std::to_string(v.first)+"-"+std::to_string(v.second))).u8string();
             const auto path=Storage::Paths(root).AccountCache();
             std::filesystem::create_directories(path.parent_path());
@@ -1530,6 +1531,34 @@ int case_database_core(int, char**) {
         assert(Storage::ReadMigrationBytes(orphan.u8string()+"-wal")=="retain");
     }
     {
+        namespace Cache=AlterEgo::Cache;
+        namespace Storage=AlterEgo::Storage;
+        const auto root=(temp.dir/"private-wallet-migration").u8string();
+        const auto path=Storage::Paths(root).AccountCache();
+        std::filesystem::create_directories(path.parent_path());
+        {
+            DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,Storage::Rev1::AccountCacheApplicationId,1,Cache::CreateAccountCacheSchema);
+            db.Exec("INSERT INTO native_inventory_scopes VALUES('A','Wallet','','Failed',101,100);"
+                    "INSERT INTO native_wallet VALUES('A',1,0),('A',2,7);"
+                    "INSERT INTO character_snapshot VALUES(1,99);");
+        }
+        {
+            Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("PRAGMA user_version")==Storage::Rev1::AccountCacheSchemaVersion);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet")==2);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet_provenance WHERE source='api-legacy' AND observed_us=100999999")==2);
+            assert(db.Scalar("SELECT observed_us FROM native_wallet_api_observations WHERE account='A'")==100999999);
+            assert(db.Scalar("SELECT success FROM native_inventory_scopes WHERE account='A'")==100);
+            assert(db.Scalar("SELECT last_updated FROM character_snapshot")==99);
+            db.Verify();
+        }
+        {
+            Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet_provenance")==2);
+        }
+    }
+    {
         namespace Cache = AlterEgo::Cache;
         const auto root = temp.dir.u8string();
         assert(!Cache::ReadAchievements(root, "Account.1234"));
@@ -1546,7 +1575,7 @@ int case_database_core(int, char**) {
             const auto path=AlterEgo::Storage::Paths(root).AccountCache();
             Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
             assert(db.Scalar("PRAGMA application_id")==AlterEgo::Storage::Rev1::AccountCacheApplicationId);
-            assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
+            assert(db.Scalar("PRAGMA user_version")==AlterEgo::Storage::Rev1::AccountCacheSchemaVersion&&db.Scalar("PRAGMA synchronous")==1);
             assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('reference_items','commerce_latest_prices','accounts','public_vault_season')")==0);
             auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
         }
