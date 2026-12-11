@@ -271,9 +271,19 @@ fixture covers that case; exact-commit qualification remains pending.
 The fixed discovery channel is the only accepted discovery path; legacy
 GitHub latest paths are rejected and covered by transport regression tests.
 
-Remaining: independently persisted enable/disable with cooperative drainage
-and restart-only reactivation, qualified typed observation/action integration,
-exact-commit regression and DLL delivery. Preserve the 20-second minimum
+Independent enable/disable is stored in the existing AEL1 ledger (schema v2),
+separately from installation and trust. Exact v1 schema and signed policy are
+verified before migration. Disable closes/drains the current host admission,
+preserves installed and process-protected identities, and latches existing
+process records against reactivation. Enable changes the preference without
+clearing those latches; a fresh game process is required. Other host instances
+observe the preference on their next management check, not via a new polling
+worker. Native fixtures cover actual mapped disable, retained updates, same-
+process reload rejection and a new process activation. Exact-commit Windows
+qualification remains pending.
+
+Remaining: qualified typed observation/action integration, exact-commit
+regression and DLL delivery. Preserve the 20-second minimum
 startup update check and ordinary behavior without the companion. No private
 research/source transfer. Package E owns production root provisioning,
 actual endpoint qualification, publication and owner-operated acceptance.

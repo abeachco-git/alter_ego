@@ -4,10 +4,11 @@
 
 namespace AlterEgo::Live::RuntimeHost {
 // Host callbacks consume a bounded in-memory snapshot only.
-enum class Action { Check, Install, Remove, Rollback };
+enum class Action { Check, Install, Remove, Rollback, Enable, Disable };
 struct Snapshot {
     bool provisioned=false,busy=false,installed=false,active=false,restartRequired=false;
     bool updateAvailable=false,rollbackAvailable=false,offline=false,revoked=false;
+    bool enabled=true;
     std::optional<Identity> candidate,rollbackIdentity;
     std::string availableVersion,message;
 };

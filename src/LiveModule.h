@@ -60,7 +60,7 @@ public:
     bool Start(WindowsFiles::InstallLock& lock,StateStore& store){
         Require(!module_&&!retained_,"module_already_owned");
         auto selection=store.CaptureProcess(WindowsFiles::CurrentProcess());
-        if(!selection.selected)return false;
+        if(!selection.enabled||!selection.activationAllowed||!selection.selected)return false;
         auto version=std::make_unique<WindowsFiles::VersionLease>(lock.Open(*selection.selected));
         const auto manifest=version->Authenticate(store.Current(),VerifyCng,
             Intent::ActivateProcessSelection,selection.selected);

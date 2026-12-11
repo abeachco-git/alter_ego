@@ -355,7 +355,7 @@ void Render(const Context& view) {
         if(!live.provisioned){
             ImGui::TextWrapped("%s",live.message.c_str());
         }else{
-            ImGui::TextUnformatted(live.active?"Active":live.installed?"Installed":"Not installed");
+            ImGui::TextUnformatted(live.active?"Active":live.installed?(live.enabled?"Installed":"Installed (disabled)"):"Not installed");
             if(live.restartRequired)ImGui::TextWrapped("Restart the game to apply the selected change.");
             if(live.revoked)ImGui::TextWrapped("The active release is no longer authorized.");
             if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
@@ -366,6 +366,10 @@ void Render(const Context& view) {
                 if(live.updateAvailable&&live.candidate){
                     ImGui::Text("Available version: %s",live.availableVersion.c_str());
                     if(RenderActionButton(live.installed?"Update":"Install"))Submit(Action::Install,live.candidate);
+                }
+                if(live.installed||!live.enabled){
+                    if(RenderActionButton(live.enabled?"Disable capabilities":"Enable on restart"))
+                        Submit(live.enabled?Action::Disable:Action::Enable);
                 }
                 if(live.installed&&RenderActionButton("Remove on restart"))Submit(Action::Remove);
                 if(live.rollbackAvailable&&live.rollbackIdentity){

@@ -209,9 +209,38 @@ int case_live_release_policy(int,char**){
         assert(store.CaptureProcess(p3).selected==Identify(m2));
         assert(store.ProtectedVersions().size()==2);
     }
+    // Reconstruct the exact previous schema from this controlled fixture.
+    // Opening it must migrate in place without changing trust/selection.
+    {
+        AlterEgo::Database::Connection legacy(path.u8string(),AlterEgo::Database::Connection::OpenMode::Existing);
+        AlterEgo::Database::Transaction tx(legacy);
+        legacy.Exec("ALTER TABLE trust_state DROP COLUMN enabled");
+        legacy.Exec("ALTER TABLE process_selection DROP COLUMN activation_allowed");
+        legacy.Exec("PRAGMA user_version=1");legacy.Verify();tx.Commit();
+    }
     {
         StateStore store(path,trust);
         assert(store.Current().state.highSequence==2);
+        const auto before=store.CaptureProcess(p2);
+        assert(before.enabled&&before.activationAllowed&&before.selected==Identify(m1));
+        store.SetEnabled(false);
+        const auto after=store.CaptureProcess(p2);
+        assert(!after.enabled&&!after.activationAllowed&&after.selected==before.selected);
+        assert(store.Current().state.selected==Identify(m2)&&store.ProtectedVersions().size()==2);
+    }
+    {
+        StateStore store(path,trust);
+        assert(store.Current().state.highSequence==2);
+        assert(!store.CaptureProcess(p2).enabled&&!store.CaptureProcess(p2).activationAllowed);
+        const ProcessIdentity disabledProcess{19,103},newProcess{19,104};
+        const auto disabled=store.CaptureProcess(disabledProcess);
+        assert(!disabled.enabled&&!disabled.activationAllowed&&disabled.selected==Identify(m2));
+        store.SetEnabled(true);
+        assert(store.CaptureProcess(p2).enabled&&!store.CaptureProcess(p2).activationAllowed);
+        assert(!store.CaptureProcess(disabledProcess).activationAllowed);
+        const auto fresh=store.CaptureProcess(newProcess);
+        assert(fresh.enabled&&fresh.activationAllowed&&fresh.selected==Identify(m2));
+        store.ForgetExitedProcess(disabledProcess);store.ForgetExitedProcess(newProcess);
         assert(!store.CaptureProcess(p1).selected);
         assert(store.CaptureProcess(p2).selected==Identify(m1));
         assert(store.CaptureProcess(p3).selected==Identify(m2));

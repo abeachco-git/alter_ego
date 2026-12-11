@@ -23,6 +23,7 @@ struct ProcessIdentity {
 struct ProcessSelection {
     ProcessIdentity process;
     std::optional<Identity> selected;
+    bool enabled=true,activationAllowed=true;
 };
 inline std::string VersionDirectory(const Identity& id){
     Require(id.epoch>0&&id.epoch<=MaxNumber&&id.sequence>0&&id.sequence<=MaxNumber&&LowerHex(id.digest,64),"state_identity");
@@ -38,11 +39,15 @@ inline Identity ParseVersionDirectory(const std::string& text){
 }
 class StateStore {
     static constexpr int ApplicationId=0x41454c31; // AEL1, independent optional trust ledger
-    static constexpr int SchemaVersion=1;
+    static constexpr int SchemaVersion=2;
     static constexpr auto StateTable=
         "CREATE TABLE trust_state(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL,epoch INTEGER NOT NULL,policy_digest TEXT NOT NULL,high_sequence INTEGER NOT NULL,high_digest TEXT NOT NULL,selected TEXT,previous TEXT,policy_bytes TEXT NOT NULL,policy_signature TEXT NOT NULL)";
     static constexpr auto ProcessTable=
         "CREATE TABLE process_selection(pid INTEGER NOT NULL,creation TEXT NOT NULL,selected TEXT,PRIMARY KEY(pid,creation)) WITHOUT ROWID";
+    static constexpr auto StateTableV2=
+        "CREATE TABLE trust_state(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL,epoch INTEGER NOT NULL,policy_digest TEXT NOT NULL,high_sequence INTEGER NOT NULL,high_digest TEXT NOT NULL,selected TEXT,previous TEXT,policy_bytes TEXT NOT NULL,policy_signature TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN(0,1)))";
+    static constexpr auto ProcessTableV2=
+        "CREATE TABLE process_selection(pid INTEGER NOT NULL,creation TEXT NOT NULL,selected TEXT, activation_allowed INTEGER NOT NULL DEFAULT 1 CHECK(activation_allowed IN(0,1)),PRIMARY KEY(pid,creation)) WITHOUT ROWID";
     TrustFloor trust_;
     Database::Connection db_;
     static std::int64_t SqlNumber(std::uint64_t n){
@@ -67,11 +72,30 @@ class StateStore {
         if(q.IsNull(column))return {};
         return ParseVersionDirectory(q.Text(column));
     }
-    static void ValidateLayout(Database::Connection& db){
+    static void ValidateTables(Database::Connection& db,const char* process,const char* state){
         auto q=db.Prepare("SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name");
-        Require(q.Step()&&q.Text(0)=="process_selection"&&q.Text(1)==ProcessTable,"state_schema");
-        Require(q.Step()&&q.Text(0)=="trust_state"&&q.Text(1)==StateTable,"state_schema");
+        Require(q.Step()&&q.Text(0)=="process_selection"&&q.Text(1)==process,"state_schema");
+        Require(q.Step()&&q.Text(0)=="trust_state"&&q.Text(1)==state,"state_schema");
         Require(!q.Step(),"state_schema");
+    }
+    static void ValidateLayoutV1(Database::Connection& db){ValidateTables(db,ProcessTable,StateTable);}
+    static void ValidateLayout(Database::Connection& db){ValidateTables(db,ProcessTableV2,StateTableV2);}
+    static Database::Connection Open(const std::filesystem::path& path,bool fresh){
+        using DB=Database::Connection;
+        try{
+            return DB(path.u8string(),fresh?DB::OpenMode::Create:DB::OpenMode::Existing,
+                DB::ExpectedSchema{ApplicationId,SchemaVersion,true,ValidateLayout});
+        }catch(const Database::Error& e){
+            if(fresh||e.code!=SQLITE_NOTADB)throw;
+        }
+        // Only the exact, integrity-checked v1 layout may be migrated.
+        return DB(path.u8string(),DB::OpenMode::Existing,
+            DB::ExpectedSchema{ApplicationId,1,true,ValidateLayoutV1});
+    }
+    bool ReadEnabled(){
+        auto q=db_.Prepare("SELECT enabled FROM trust_state WHERE id=1 AND typeof(enabled)='integer' AND enabled IN(0,1)");
+        Require(q.Step(),"activation_preference");const bool enabled=q.Integer(0)==1;
+        Require(!q.Step(),"activation_preference");return enabled;
     }
     static TrustFloor CheckedTrust(TrustFloor trust){
         ValidateState(trust.floor);
@@ -141,18 +165,29 @@ public:
     StateStore(const std::filesystem::path& path,TrustFloor trust,
                const std::optional<SignedMetadata>& initialize={})
         :trust_(CheckedTrust(std::move(trust))),
-         db_(path.u8string(),initialize?Database::Connection::OpenMode::Create:Database::Connection::OpenMode::Existing,
-            Database::Connection::ExpectedSchema{ApplicationId,SchemaVersion,true,ValidateLayout}){
-        if(db_.Scalar("PRAGMA user_version")==0){
-            Require(bool(initialize),"state_missing");
-            const auto a=Live::AcceptPolicy(trust_.floor,initialize->bytes,initialize->signature,trust_.root,trust_.verify);
-            Database::Migrate(db_,ApplicationId,SchemaVersion,[&](Database::Connection& db,int){
-                db.Exec(StateTable);db.Exec(ProcessTable);Write(a.state,*initialize);
+         db_(Open(path,bool(initialize))){
+        const auto version=db_.Scalar("PRAGMA user_version");
+        if(version<SchemaVersion){
+            std::optional<AcceptedPolicy> initial;
+            if(version==0){
+                Require(bool(initialize),"state_missing");
+                initial=Live::AcceptPolicy(trust_.floor,initialize->bytes,initialize->signature,trust_.root,trust_.verify);
+            }else{
+                // Authenticate retained policy before changing the v1 schema.
+                Database::Transaction tx(db_,Database::Transaction::Mode::Read);Read();tx.Commit();
+            }
+            Database::Migrate(db_,ApplicationId,SchemaVersion,[&](Database::Connection& db,int step){
+                if(step==1){Require(bool(initial)&&bool(initialize),"state_missing");db.Exec(StateTable);db.Exec(ProcessTable);Write(initial->state,*initialize);}
+                else if(step==2){
+                    db.Exec("ALTER TABLE trust_state ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN(0,1))");
+                    db.Exec("ALTER TABLE process_selection ADD COLUMN activation_allowed INTEGER NOT NULL DEFAULT 1 CHECK(activation_allowed IN(0,1))");
+                    ValidateLayout(db);
+                }else Require(false,"state_schema");
             });
         }
         ValidateLayout(db_);
         Database::Transaction tx(db_,Database::Transaction::Mode::Read);
-        Read();tx.Commit();
+        Read();ReadEnabled();tx.Commit();
     }
     AcceptedPolicy Current(){
         Database::Transaction tx(db_,Database::Transaction::Mode::Read);
@@ -184,23 +219,41 @@ public:
         auto next=RemoveSelection(snapshot.accepted.state);
         Write(next,snapshot.signedPolicy);tx.Commit();return next;
     }
+    // Installation preference is deliberately independent of selected bytes.
+    // Disable latches every existing process record without releasing any
+    // version lease. Enabling only changes the preference, never the latch.
+    void SetEnabled(bool enabled){
+        Database::Transaction tx(db_);Read();ReadEnabled();
+        auto q=db_.Prepare("UPDATE trust_state SET enabled=? WHERE id=1 AND enabled<>?");
+        const std::int64_t value=enabled?1:0;q.Bind(1,value);q.Bind(2,value);q.Execute();
+        if(!enabled){
+            Require(db_.Scalar("SELECT count(*) FROM process_selection")<=1024,"process_capacity");
+            db_.Exec("UPDATE process_selection SET activation_allowed=0 WHERE activation_allowed<>0");
+        }
+        tx.Commit();
+    }
     ProcessSelection CaptureProcess(ProcessIdentity process){
         CheckProcess(process);
         Database::Transaction tx(db_);auto snapshot=Read();
         std::optional<Identity> selected;
-        bool found=false;
+        const bool enabled=ReadEnabled();bool allowed=enabled,found=false;
         {
-            auto q=db_.Prepare("SELECT selected FROM process_selection WHERE pid=? AND creation=?");
+            auto q=db_.Prepare("SELECT selected,activation_allowed,typeof(activation_allowed) FROM process_selection WHERE pid=? AND creation=?");
             BindProcess(q,process);found=q.Step();
-            if(found){selected=ReadIdentity(q,0);Require(!q.Step(),"process_conflict");}
+            if(found){
+                selected=ReadIdentity(q,0);
+                Require(q.Text(2)=="integer"&&(q.Integer(1)==0||q.Integer(1)==1),"process_activation");
+                allowed=q.Integer(1)==1;
+                Require((enabled||!allowed)&&!q.Step(),"process_activation");
+            }
         }
         if(!found){
             Require(db_.Scalar("SELECT count(*) FROM process_selection")<1024,"process_capacity");
             selected=snapshot.accepted.state.selected;
-            auto q=db_.Prepare("INSERT INTO process_selection(pid,creation,selected) VALUES(?,?,?)");
-            BindProcess(q,process);BindIdentity(q,3,selected);q.Execute();
+            auto q=db_.Prepare("INSERT INTO process_selection(pid,creation,selected,activation_allowed) VALUES(?,?,?,?)");
+            BindProcess(q,process);BindIdentity(q,3,selected);q.Bind(4,static_cast<std::int64_t>(allowed));q.Execute();
         }
-        tx.Commit();return {process,std::move(selected)};
+        tx.Commit();return {process,std::move(selected),enabled,allowed};
     }
     // Caller must establish that this exact process identity is no longer
     // alive. Never retire a lease merely because Nexus unloaded.

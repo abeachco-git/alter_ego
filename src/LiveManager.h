@@ -13,6 +13,7 @@ namespace AlterEgo::Live {
 struct ManagerStatus {
     bool installed=false,active=false,restartRequired=false,rollbackAvailable=false;
     bool updateAvailable=false,offline=false,revoked=false;
+    bool enabled=true,activationAllowed=true;
     std::optional<Identity> selected,process,candidate,rollbackIdentity;
     std::string version,availableVersion,message;
 };
@@ -64,22 +65,36 @@ private:
         const auto accepted=store.Current();
         const auto process=store.CaptureProcess(WindowsFiles::CurrentProcess());
         status_.selected=accepted.state.selected;status_.process=process.selected;
-        status_.installed=bool(status_.selected);status_.restartRequired=!(status_.selected==status_.process);
+        status_.installed=bool(status_.selected);status_.enabled=process.enabled;
+        status_.activationAllowed=process.activationAllowed;
+        status_.restartRequired=!(status_.selected==status_.process)||
+            (status_.enabled&&status_.installed&&!status_.activationAllowed);
         status_.rollbackIdentity=accepted.state.previous;
         status_.rollbackAvailable=bool(status_.rollbackIdentity);
     }
+    void DrainDisabled(){
+        if(status_.enabled&&status_.activationAllowed)return;
+        activationAttempted_=true;status_.active=false;
+        module_.StopCooperatively();
+    }
+    void RefreshLocalActivation(){
+        {WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath(),trust_);Observe(store);}
+        DrainDisabled();
+    }
     AcceptedPolicy ApplyPolicy(const SignedMetadata& pair){
-        WindowsFiles::InstallLock lock(root_);
-        Require(processCaptured_,"process_selection_unavailable");
-        StateStore store(lock.StatePath(),trust_);
-        // Capture has already completed locally, before any network operation.
-        store.CaptureProcess(WindowsFiles::CurrentProcess());
-        auto accepted=store.UpdatePolicy(pair);
-        if(status_.active&&!module_.Revalidate(accepted)){
-            status_.active=false;status_.revoked=true;
-        }
-        Observe(store);
-        return accepted;
+        auto accepted=[&]{
+            WindowsFiles::InstallLock lock(root_);
+            Require(processCaptured_,"process_selection_unavailable");
+            StateStore store(lock.StatePath(),trust_);
+            // Capture has already completed locally, before any network operation.
+            store.CaptureProcess(WindowsFiles::CurrentProcess());
+            auto policy=store.UpdatePolicy(pair);
+            if(status_.active&&!module_.Revalidate(policy)){
+                status_.active=false;status_.revoked=true;
+            }
+            Observe(store);return policy;
+        }();
+        DrainDisabled();return accepted;
     }
     void ActivateCaptured(const Cancel& cancel){
         Checkpoint(cancel);
@@ -87,6 +102,7 @@ private:
         WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath(),trust_);
         Observe(store);
         activationAttempted_=true;
+        if(!status_.enabled||!status_.activationAllowed)return;
         try{status_.active=module_.Start(lock,store);}
         catch(const std::exception& e){
             const std::string_view reason=e.what();
@@ -143,7 +159,7 @@ public:
         Require(processCaptured_,"process_selection_unavailable");
         ClearCandidate();status_.offline=false;
         try{
-            RetryShutdown();
+            RefreshLocalActivation();RetryShutdown();
             std::optional<AcceptedPolicy> policy;
             try{policy=ApplyPolicy(Pair("security-policy","policy",cancel));}
             catch(const std::exception& e){
@@ -193,7 +209,21 @@ public:
             Checkpoint(cancel);lock.Promote(manifest,next.pair,binary);
         });
         Observe(store);Cleanup(lock,store);status_.version=VersionText(next.manifest);ClearCandidate();
-        status_.message="Installed; restart the game to activate";
+        status_.message=status_.enabled?"Installed; restart the game to activate":"Installed; capabilities disabled";
+    }
+    void SetEnabled(bool enabled){
+        Require(processCaptured_,"process_selection_unavailable");
+        // Close and drain local admission even if preference persistence fails.
+        // Report failure rather than claiming the durable choice was saved.
+        if(!enabled){activationAttempted_=true;status_.active=false;module_.StopCooperatively();}
+        {
+            WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath(),trust_);
+            Observe(store);store.SetEnabled(enabled);Observe(store);
+        }
+        // The transaction is complete; never hold InstallLock across drainage.
+        DrainDisabled();
+        status_.message=enabled?(status_.restartRequired?"Enabled; restart the game to activate":"Capabilities enabled"):
+            "Capabilities disabled; installed release retained";
     }
     void Remove(){
         Require(processCaptured_,"process_selection_unavailable");

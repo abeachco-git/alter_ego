@@ -335,6 +335,28 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
             assert(!GetModuleHandleW(L"GW2Live.dll"));
         }
     }
+    if(sequence==2){
+        // A real mapped module drains on disable; updates remain independent.
+        // Enabling again cannot reactivate on this process or Nexus reload.
+        mode=PolicyResponse::Offline;
+        Manager manager(root,trust,bootstrap,fetch);manager.Prepare();
+        try{manager.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_unavailable");}
+        assert(manager.Status().active&&GetModuleHandleW(L"GW2Live.dll"));
+        const auto selected=manager.Status().selected;
+        manager.SetEnabled(false);
+        assert(!manager.Status().enabled&&!manager.Status().active&&manager.Status().installed&&manager.Status().selected==selected);
+        assert(!GetModuleHandleW(L"GW2Live.dll"));
+        const auto previousRequests=requests;
+        try{manager.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_unavailable");}
+        assert(requests>previousRequests&&!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
+        manager.SetEnabled(true);
+        assert(manager.Status().enabled&&manager.Status().restartRequired&&!manager.Status().active);
+        manager.Shutdown();
+        Manager reloaded(root,trust,bootstrap,fetch);reloaded.Prepare();
+        try{reloaded.Check(running);assert(false);}catch(const std::runtime_error& ex){assert(std::string_view(ex.what())=="distribution_unavailable");}
+        assert(reloaded.Status().enabled&&reloaded.Status().restartRequired&&!reloaded.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
+        reloaded.Shutdown();
+    }
     std::cout<<"Actual module process sequence "<<sequence<<" passed\n";
 }
 // Exercise the real Windows loader boundary with exact signed bytes, then
@@ -430,6 +452,12 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
         InstallLock lock(root);StateStore store(lock.StatePath(),trust);
         assert(PruneExitedProcesses(store)==1);
         assert(store.Current().state.highSequence==2);
+    }
+    // A newly created game-process identity may activate after re-enable.
+    RunChild(root,trust,2,synthetic);
+    {
+        InstallLock lock(root);StateStore store(lock.StatePath(),trust);
+        assert(PruneExitedProcesses(store)==1&&store.Current().state.highSequence==2);
     }
     ConcurrentProcesses(root/"overlap",trust,policy,first,next,binary,synthetic);
     NegativeMapping(root/"negative",trust,policy,releaseSigner,release,binary,commit);

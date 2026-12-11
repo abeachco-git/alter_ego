@@ -29,14 +29,14 @@ std::optional<ProvisionedTrust> ProductionTrust(){return std::nullopt;}
 
 Snapshot FromManager(const ManagerStatus& status){
     Snapshot view;
-    view.provisioned=true;view.installed=status.installed;view.active=status.active;
+    view.provisioned=true;view.installed=status.installed;view.active=status.active;view.enabled=status.enabled;
     view.restartRequired=status.restartRequired;view.updateAvailable=status.updateAvailable;
     view.rollbackAvailable=status.rollbackAvailable;view.offline=status.offline;view.revoked=status.revoked;
     view.rollbackIdentity=status.rollbackIdentity;
     view.candidate=status.candidate;view.availableVersion=status.availableVersion;view.message=status.message;
     return view;
 }
-enum class Work { Prepare,Check,Install,Remove,Rollback };
+enum class Work { Prepare,Check,Install,Remove,Rollback,Enable,Disable };
 void Publish(Owner& state,Work work,bool failed,const std::string& message={}){
     auto view=FromManager(state.manager->Status());
     if(!message.empty())view.message=message;
@@ -68,6 +68,8 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
         if(work==Work::Install&&(!approved||!state.snapshot.candidate||
             !(*approved==*state.snapshot.candidate)))return false;
         if(work==Work::Remove&&!state.snapshot.installed)return false;
+        if(work==Work::Enable&&state.snapshot.enabled)return false;
+        if(work==Work::Disable&&!state.snapshot.enabled)return false;
         if(work==Work::Rollback&&(!approved||!state.snapshot.rollbackIdentity||
             !(*approved==*state.snapshot.rollbackIdentity)))return false;
         state.snapshot.busy=true;
@@ -89,6 +91,8 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
             case Work::Install:state.manager->Install(*approved,cancel);break;
             case Work::Remove:state.manager->Remove();break;
             case Work::Rollback:state.manager->Rollback(*approved);break;
+            case Work::Enable:state.manager->SetEnabled(true);break;
+            case Work::Disable:state.manager->SetEnabled(false);break;
             }
             Publish(state,work,false);
         }catch(const std::exception& e){
@@ -140,6 +144,8 @@ bool Submit(Action action,const std::optional<Identity>& approved) noexcept{
         case Action::Install:return Schedule(*state,Work::Install,approved,false);
         case Action::Remove:return Schedule(*state,Work::Remove,{},false);
         case Action::Rollback:return Schedule(*state,Work::Rollback,approved,false);
+        case Action::Enable:return Schedule(*state,Work::Enable,{},false);
+        case Action::Disable:return Schedule(*state,Work::Disable,{},false);
         }
     }catch(...){}
     return false;
