@@ -113,6 +113,22 @@ void CheckConfiguration(){
     retained.Reconcile(next);assert(retained.Conflict());
     gear.infusions[0]={GWL_VALUE_KNOWN,0};gear.infusions[2]={GWL_VALUE_KNOWN,0};
     next={};EquipmentDifferences(ch,gear,next);retained.Reconcile(next);assert(!retained.Conflict());
+    row={};row.active={GWL_VALUE_KNOWN,1};
+    for(unsigned i=0;i<3;++i)row.traits[0][i]={GWL_VALUE_KNOWN,1u+i*3};
+    row.skills[0]={GWL_VALUE_KNOWN,12};row.skills[4]={GWL_VALUE_KNOWN,12};
+    auto projected=ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession);
+    assert(projected&&projected->is_active&&projected->tab==1);
+    assert(projected->specializations[0].spec_id==7&&projected->specializations[0].traits[2]==7);
+    assert(!projected->specializations[1].spec_id&&!projected->specializations[1].explicitly_empty);
+    assert(projected->terrestrial_skills.heal==12&&!projected->terrestrial_skills.elite);
+    assert(!projected->terrestrial_skills.empty_slots&&!projected->aquatic_skills.heal);
+    assert(!projected->pets_known&&!projected->legends_known&&!projected->weapons_known);
+    row.active={};assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
+    row={};row.active={GWL_VALUE_KNOWN,1};
+    assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
+    AlterEgo::BuildComparison comparison;comparison.SetCoverage(true,true);
+    comparison.MarkPartialLiveBuild();assert(comparison.PartialLiveBuild()&&!comparison.BuildCovered()&&comparison.EquipmentCovered());
+    assert(AlterEgo::Recognize(comparison).partialLiveBuild&&!AlterEgo::Recognize(comparison).Full());
 }
 }
 

@@ -20,10 +20,12 @@ struct Owner {
     Snapshot snapshot;
     GameplayContext gameplay;
     GWL_Context configurationContext{};
-    Clock::time_point configurationStart{};
+    Clock::time_point configurationStart{},buildReceived{};
     uint64_t configurationRevision=0,configurationVersion=0;
     bool configurationPending=false;
     Configuration::Conflicts configurationConflicts;
+    std::shared_ptr<const BuildTemplate> activeBuild;
+    uint64_t buildSerial=0;
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
     bool prepared=false,coreReady=false,initialCheckFinished=false,loadingCharacter=false;
@@ -194,7 +196,7 @@ void ScheduleConfiguration(Owner& state){
         if(!bits)return;
         state.configurationPending=true;state.configurationStart=now;
         state.configurationContext=expected;state.configurationRevision=revision;
-        if(!same)state.configurationConflicts={};
+        if(!same){state.configurationConflicts={};state.activeBuild.reset();}
     }
     const auto finish=[&state]{
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -219,12 +221,16 @@ void ScheduleConfiguration(Owner& state){
                 return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
             };
             Configuration::Conflicts differences;
-            bool observed=false;
+            std::shared_ptr<const BuildTemplate> projected;
+            bool observed=false,buildAttempted=false;
             if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
+                buildAttempted=true;
                 const auto build=ReadBuild(*request,GWL_CONFIGURATION_ACTIVE,1,current);
                 if(build.disposition==ReadDisposition::Accepted&&build.rows.size()==1){
                     observed=true;
                     differences.build=Configuration::BuildDifferences<GW2API>(*ch,build.rows.front());
+                    if(auto qualified=Configuration::ProjectActiveBuild<GW2API>(build.rows.front(),ch->profession))
+                        projected=std::make_shared<const BuildTemplate>(std::move(*qualified));
                 }
             }
             if(bits&GWL_CAP_EQUIPMENT)if(const auto request=NewGameplayRequest(*sample)){
@@ -235,28 +241,43 @@ void ScheduleConfiguration(Owner& state){
                 }
             }
             const auto latest=current();
-            if(!observed||!latest||!gwl_contract::same_context(*latest,expected)||
+            if((!observed&&!buildAttempted)||!latest||!gwl_contract::same_context(*latest,expected)||
                version!=GW2API::GetCharacterDataRevision())return;
             std::lock_guard<std::mutex> lock(state.mutex);
             const auto check=state.gameplay.Current(Clock::now());
             if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
-            if(state.configurationVersion!=version)state.configurationConflicts={};
+            if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();}
             state.configurationConflicts.Reconcile(differences);state.configurationVersion=version;
+            if(buildAttempted){state.activeBuild=std::move(projected);state.buildReceived=state.configurationStart;++state.buildSerial;}
         };
         run();finish();
     },finish);
 }
 }
-bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version){
-    auto* state=owner.Peek();if(!state)return false;
+ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version){
+    ConfigurationEvidence result;
+    auto* state=owner.Peek();if(!state)return result;
     std::lock_guard<std::mutex> lock(state->mutex);
-    if(!state->configurationConflicts.Conflict()||state->configurationVersion!=version||
+    if(state->configurationVersion!=version||
        state->managementRevision!=state->configurationRevision||state->snapshot.busy||
-       !state->snapshot.active||!state->snapshot.enabled)return false;
+       !state->snapshot.active||!state->snapshot.enabled)return result;
     const auto now=Clock::now();
     const auto sample=state->gameplay.Current(now);
-    return sample&&sample->address.account==account&&sample->address.name==name&&
-        gwl_contract::same_context(sample->wire,state->configurationContext);
+    if(!sample||sample->address.account!=account||sample->address.name!=name||
+       !gwl_contract::same_context(sample->wire,state->configurationContext))return result;
+    const auto& conflicts=state->configurationConflicts;
+    result.buildConflict=conflicts.build.Conflict();
+    result.equipmentConflict=conflicts.equipmentTab.Conflict()||
+        std::any_of(conflicts.equipment.begin(),conflicts.equipment.end(),[](const auto& d){return d.Conflict();});
+    if(state->activeBuild&&now>=state->buildReceived&&
+       now-state->buildReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds)){
+        result.activeBuild=state->activeBuild;result.buildSerial=state->buildSerial;
+    }
+    return result;
+}
+bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version){
+    const auto evidence=CurrentConfiguration(account,name,version);
+    return evidence.buildConflict||evidence.equipmentConflict;
 }
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
     uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept{

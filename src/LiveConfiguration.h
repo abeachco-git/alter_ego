@@ -3,6 +3,7 @@
 #include "BuildCompareCore.h"
 #include "CharacterBuildTypes.h"
 #include "RefreshPolicy.h"
+#include <limits>
 
 namespace AlterEgo::Live::Configuration {
 // Only positive contradictions invalidate recognition. A partial agreement
@@ -11,7 +12,7 @@ inline bool Positive(GWL_U32 id){return id.state==GWL_VALUE_KNOWN&&id.value!=0;}
 template<class Catalog>
 uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& profession){
     if(line>=3||profession.empty())return 0;
-    for(auto id:row.traits[line])if(!Positive(id))return 0;
+    for(auto id:row.traits[line])if(!Positive(id)||id.value>static_cast<uint32_t>((std::numeric_limits<int>::max)()))return 0;
     uint32_t resolved=0;
     for(auto id:Catalog::GetProfessionSpecIds(profession)){
         const auto spec=Catalog::GetSpecInfo(id);
@@ -28,6 +29,39 @@ uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& pr
     }
     const auto declared=row.specializations[line];
     return Positive(declared)&&declared.value!=resolved?0:resolved;
+}
+// Qualification is shared by comparison and projection. Only positive
+// catalog-qualified IDs enter the partial active template.
+template<class Catalog>
+uint32_t ResolveSkill(GWL_U32 id,unsigned position,const std::string& profession){
+    if(position>=5||!Positive(id)||profession.empty())return 0;
+    const auto info=Catalog::GetSkillInfo(id.value);
+    return info&&info->id==id.value&&info->verified_at>0&&
+        info->type==(position==0?"Heal":position==4?"Elite":"Utility")&&
+        std::find(info->professions.begin(),info->professions.end(),profession)!=info->professions.end()?id.value:0;
+}
+template<class Catalog>
+std::optional<BuildTemplate> ProjectActiveBuild(const GWL_BuildRow& row,const std::string& profession){
+    if(!gwl_contract::scoped_build(GWL_CONFIGURATION_ACTIVE,&row,1)||profession.empty())return {};
+    BuildTemplate out;out.tab=static_cast<int>(row.index)+1;out.is_active=true;out.profession=profession;
+    bool known=false;
+    for(unsigned line=0;line<3;++line){
+        auto& spec=out.specializations[line];
+        spec.spec_id=ResolveLine<Catalog>(row,line,profession);
+        if(!spec.spec_id)continue;
+        known=true;
+        for(unsigned tier=0;tier<3;++tier)spec.traits[tier]=static_cast<int>(row.traits[line][tier].value);
+    }
+    // Stance-dependent skill semantics require independently qualified
+    // companion context. Do not substitute direct IDs for stance palettes.
+    if(profession!="Revenant"){
+        auto& bar=out.terrestrial_skills;
+        uint32_t* slots[]={&bar.heal,&bar.utilities[0],&bar.utilities[1],&bar.utilities[2],&bar.elite};
+        for(unsigned i=0;i<5;++i){*slots[i]=ResolveSkill<Catalog>(row.skills[i],i,profession);known=known||*slots[i]!=0;}
+    }
+    // Unknown fields stay unknown: no borrowed aquatic, companion or
+    // proficiency evidence, no manufactured empty flags, no API clock.
+    return known?std::optional<BuildTemplate>(std::move(out)):std::nullopt;
 }
 // Each field is compared independently. Absence of comparison is not
 // evidence of agreement; a partial observation cannot erase a contradiction.
@@ -78,12 +112,8 @@ Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row){
         const auto& bar=build.terrestrial_skills;
         const uint32_t skills[]={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};
         for(unsigned i=0;i<5;++i){
-            const auto id=row.skills[i];
-            if(!Positive(id)||!skills[i])continue;
-            const auto info=Catalog::GetSkillInfo(id.value);
-            if(info&&info->id==id.value&&info->verified_at>0&&info->type==(i==0?"Heal":i==4?"Elite":"Utility")&&
-               std::find(info->professions.begin(),info->professions.end(),ch.profession)!=info->professions.end())
-                result.Compare(13+i,id.value!=skills[i]);
+            const auto id=ResolveSkill<Catalog>(row.skills[i],i,ch.profession);
+            if(id&&skills[i])result.Compare(13+i,id!=skills[i]);
         }
         break;
     }

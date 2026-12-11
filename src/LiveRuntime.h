@@ -1,7 +1,9 @@
 #pragma once
 #include "LiveInterface.h"
 #include "LiveGameplayContext.h"
+#include "CharacterBuildTypes.h"
 #include <functional>
+#include <memory>
 #include <chrono>
 
 namespace AlterEgo::Live::RuntimeHost {
@@ -26,6 +28,12 @@ bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
 // publisher; identity events can only invalidate. No new polling is started.
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
     uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
+struct ConfigurationEvidence {
+    bool buildConflict=false,equipmentConflict=false;
+    uint64_t buildSerial=0; // zero means no fresh positive receipt
+    std::shared_ptr<const BuildTemplate> activeBuild;
+};
+ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);
 void InvalidateGameplay() noexcept;
 void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;

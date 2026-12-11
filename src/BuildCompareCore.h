@@ -244,8 +244,10 @@ public:
         rows.back().linkType=type;rows.back().savedLinks=std::move(saved);rows.back().liveLinks=std::move(live);
     }
     void SetCoverage(bool build,bool equipment,bool partialAquatic=false) { buildCoverage=build; equipmentCoverage=equipment; aquaticPartial=partialAquatic; }
+    void MarkPartialLiveBuild(){partialLiveBuild=true;buildCoverage=false;}
+    bool PartialLiveBuild() const {return partialLiveBuild;}
     bool AquaticPartial() const {return aquaticPartial;}
-    bool BuildCovered() const { return buildCoverage; }
+    bool BuildCovered() const { return buildCoverage&&!partialLiveBuild; }
     bool EquipmentCovered() const { return equipmentCoverage; }
     size_t DifferenceCount() const { return differences; }
     size_t UnverifiedCount() const { return unverified; }
@@ -255,7 +257,7 @@ private:
     std::vector<ComparisonRow> rows;
     size_t differences = 0;
     size_t unverified = 0;
-    bool buildCoverage=false, equipmentCoverage=false, aquaticPartial=false;
+    bool buildCoverage=false, equipmentCoverage=false, aquaticPartial=false,partialLiveBuild=false;
 };
 
 // Compare, Character health and recognition use identical slot evidence.
@@ -374,7 +376,7 @@ inline TemplateMatchStatus ClassifyTemplateMatch(const BuildComparison& comparis
 struct RecognitionEvidence {
     size_t matches=0, differences=0, unverified=0;
     size_t buildMatches=0, buildDifferences=0;
-    bool buildCovered=false,equipmentCovered=false,aquaticPartial=false;
+    bool buildCovered=false,equipmentCovered=false,aquaticPartial=false,partialLiveBuild=false;
     bool Full() const {return buildCovered&&equipmentCovered&&!aquaticPartial&&matches>0&&!differences&&!unverified;}
     bool Meaningful() const {return matches>0;}
     int Rank() const {
@@ -385,7 +387,7 @@ struct RecognitionEvidence {
 };
 inline RecognitionEvidence Recognize(const BuildComparison& comparison) {
     RecognitionEvidence r;
-    r.buildCovered=comparison.BuildCovered();r.equipmentCovered=comparison.EquipmentCovered();r.aquaticPartial=comparison.AquaticPartial();
+    r.buildCovered=comparison.BuildCovered();r.equipmentCovered=comparison.EquipmentCovered();r.aquaticPartial=comparison.AquaticPartial();r.partialLiveBuild=comparison.PartialLiveBuild();
     for(const auto& row:comparison.Rows()){
         const bool build=!IsGearComparisonGroup(row.group);
         if(!row.verified)++r.unverified;
