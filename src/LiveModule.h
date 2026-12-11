@@ -13,7 +13,7 @@ class ModuleOwner {
     HMODULE module_=nullptr;
     std::unique_ptr<WindowsFiles::VersionLease> version_;
     std::optional<Identity> identity_;
-    GWL_ApiV1_1 api_{};
+    GWL_ApiV1_2 api_{};
     std::uint32_t token_=0;
     Callbacks::Gate control_; // lifecycle owner only
     Callbacks::Gate calls_;   // admitted runtime callers
@@ -52,7 +52,7 @@ class ModuleOwner {
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
         // API and token are immutable for the lifetime of the call lease.
         // No read of the lifecycle owner's mutable running_ flag is needed.
-        return Detail::InvokeRead<Row,Maximum>(api_.*member,token_,issued,capacity,
+        return Detail::InvokeRead<Row,Maximum>(api_.observation.*member,token_,issued,capacity,
             std::forward<Current>(current));
     }
 public:
@@ -93,16 +93,17 @@ public:
                 Callbacks::Gate::Lease control(control_);
                 Require(bool(control),"interface_admission");
                 api_=NegotiateManifestInterface(discover,manifest);
-                Require(OwnsAddress(module_,api_.base.initialize)&&OwnsAddress(module_,api_.base.echo)&&
-                    OwnsAddress(module_,api_.base.shutdown),"interface_functions");
+                Require(OwnsAddress(module_,api_.observation.base.initialize)&&OwnsAddress(module_,api_.observation.base.echo)&&
+                    OwnsAddress(module_,api_.observation.base.shutdown),"interface_functions");
                 const auto owned=[&](auto pointer){return !pointer||OwnsAddress(module_,pointer);};
-                Require(owned(api_.read_build)&&owned(api_.read_equipment)&&owned(api_.read_inventory)&&
-                    owned(api_.read_shared_inventory)&&owned(api_.read_bank)&&owned(api_.read_materials)&&
-                    owned(api_.read_collections)&&owned(api_.read_wallet)&&owned(api_.read_vault)&&
-                    owned(api_.read_pets)&&owned(api_.read_load_roster)&&owned(api_.fast_load),"interface_functions");
+                Require(owned(api_.observation.read_build)&&owned(api_.observation.read_equipment)&&owned(api_.observation.read_inventory)&&
+                    owned(api_.observation.read_shared_inventory)&&owned(api_.observation.read_bank)&&owned(api_.observation.read_materials)&&
+                    owned(api_.observation.read_collections)&&owned(api_.observation.read_wallet)&&owned(api_.observation.read_vault)&&
+                    owned(api_.observation.read_pets)&&owned(api_.observation.read_load_roster)&&owned(api_.observation.fast_load)&&
+                    owned(api_.read_scoped_build)&&owned(api_.read_scoped_equipment),"interface_functions");
                 initializationAttempted=true;
                 std::uint32_t token=0;
-                const auto status=api_.base.initialize(&token);
+                const auto status=api_.observation.base.initialize(&token);
                 Require(status==GWL_OK&&token!=0,"interface_initialize");
                 token_=token;
             }
@@ -122,12 +123,12 @@ public:
         running_=false;calls_.Close();calls_.Drain();
         if(!module_)return StopResult::Stopped;
         if(retained_)return StopResult::Retained;
-        Require(token_!=0&&api_.base.shutdown!=nullptr,"interface_shutdown");
+        Require(token_!=0&&api_.observation.base.shutdown!=nullptr,"interface_shutdown");
         GWL_Status status=GWL_STOPPING;
         {
             Callbacks::Gate::Lease control(control_);
             Require(bool(control),"interface_admission");
-            status=api_.base.shutdown(token_);
+            status=api_.observation.base.shutdown(token_);
         }
         if(status==GWL_BUSY)return StopResult::Busy;
         if(status!=GWL_OK){CloseControls();retained_=true;return StopResult::Retained;}
@@ -163,14 +164,18 @@ public:
     // Snapshot of the authenticated interface, never the manifest alone.
     uint64_t Capabilities(){
         Callbacks::Gate::Lease call(calls_);
-        return call?api_.base.info.capabilities:0;
+        return call?api_.observation.base.info.capabilities:0;
     }
     const std::optional<Identity>& SelectedIdentity()const{return identity_;}
-    template<class Current> Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,uint32_t capacity,Current&& current){
-        return Read<GWL_BuildRow,GWL_MAX_TEMPLATES>(&GWL_ApiV1_1::read_build,issued,capacity,std::forward<Current>(current));
+    template<class Current> Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+        Callbacks::Gate::Lease call(calls_);
+        if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
+        return Detail::InvokeScopedRead<GWL_BuildRow,GWL_MAX_TEMPLATES>(api_.read_scoped_build,token_,issued,scope,capacity,std::forward<Current>(current));
     }
-    template<class Current> Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,uint32_t capacity,Current&& current){
-        return Read<GWL_EquipmentRow,GWL_MAX_EQUIPMENT_ROWS>(&GWL_ApiV1_1::read_equipment,issued,capacity,std::forward<Current>(current));
+    template<class Current> Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+        Callbacks::Gate::Lease call(calls_);
+        if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
+        return Detail::InvokeScopedRead<GWL_EquipmentRow,GWL_MAX_EQUIPMENT_ROWS>(api_.read_scoped_equipment,token_,issued,scope,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return Read<GWL_ItemRow,GWL_MAX_ITEMS>(&GWL_ApiV1_1::read_inventory,issued,capacity,std::forward<Current>(current));
@@ -200,7 +205,7 @@ public:
     GWL_Status EchoForQualification(std::uint64_t value,std::uint64_t& output){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return GWL_STOPPING;
-        return api_.base.echo(token_,value,&output);
+        return api_.observation.base.echo(token_,value,&output);
     }
 #endif
 };

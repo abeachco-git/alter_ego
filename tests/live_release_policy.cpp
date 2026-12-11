@@ -236,8 +236,21 @@ void QualifyInterface(const Manifest& authenticated){
     GWL_ApiV1_1 extended{};extended.base=api;
     extended.base.size=sizeof(extended);extended.base.abi_minor=GWL_ABI_OBSERVATION_MINOR;
     const auto typedBytes=Replace(Replace(manifest,"abi=1.0","abi=1.1"),"benign-1","typed-1-1");
-    // Discovery support is not signed production admission.
-    Reject("abi",[&]{ParseManifest(Replace(typedBytes,"abi=1.1","abi=1.2"));});
+    const auto scopedBytes=Replace(Replace(typedBytes,"abi=1.1","abi=1.2"),"typed-1-1","scoped-1-1");
+    const auto scoped=ParseManifest(scopedBytes);
+    assert(scoped.abiMinor==GWL_ABI_SCOPED_MINOR&&scoped.capabilities==GWL_CAP_BENIGN_ECHO);
+    Reject("capability",[&]{ParseManifest(Replace(scopedBytes,"scoped-1-1","scoped-1-3"));});
+    Reject("capability",[&]{ParseManifest(Replace(scopedBytes,"scoped-1-1","scoped-1-01"));});
+    Reject("capability",[&]{ParseManifest(Replace(scopedBytes,"scoped-1-1","typed-1-1"));});
+    Reject("capability",[&]{ParseManifest(Replace(typedBytes,"typed-1-1","scoped-1-1"));});
+    GWL_ApiV1_2 v2{};v2.observation.base=api;
+    v2.observation.base.size=sizeof(v2);v2.observation.base.abi_minor=GWL_ABI_SCOPED_MINOR;
+    ValidateInterfaceV1_2(v2,scoped);
+    Reject("interface_discovery",[&]{NegotiateManifestInterface(FixtureDiscover,scoped);});
+    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
+        scopedBytes,fixtures[1].signature,verify,Intent::Install);});
+    v2.read_scoped_build=ScopedBuildFixture;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,scoped);});
     const auto typed=ParseManifest(typedBytes);
     assert(typed.abiMinor==1&&typed.capabilities==GWL_CAP_BENIGN_ECHO);
     Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),

@@ -445,3 +445,15 @@ invalid scope, missing pointer and mixed-template responses. Signed admission
 continues to accept only the previous benign contracts; the 1.2 manifest
 rejection is explicitly tested. No runtime configuration monitoring or new
 capability activation is implied by this boundary qualification.
+
+## Package D — authenticated scoped runtime (candidate)
+
+The benign-only ABI 1.2 signed pair is now explicit: scoped-1-1. The loader
+negotiates exactly the authenticated version into one extended table, verifies
+ownership of both scoped pointers and preserves the existing lifecycle lease.
+Build and equipment entry points require explicit scope at the runtime,
+manager and module boundaries; older unscoped configuration pointers are
+never substituted. Other typed reads retain the prior signatures. Native
+Windows fixture tests exercise signed scoped mapping with disposable keys,
+absent operations, closed admission, rollback and revocation. No production
+trust or gameplay capability mask changes. Exact-commit qualification pending.

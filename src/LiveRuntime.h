@@ -36,8 +36,8 @@ std::optional<GWL_Request> NewGameplayRequest(const GameplayContext::Sample& exp
 // Current is a synchronized gameplay/identity sample, never a render callback.
 // The owner must fence final publication separately. No work is scheduled here.
 using CurrentContext=std::function<std::optional<GWL_Context>()>;
-Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
-Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_ItemRow> ReadSharedInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_ItemRow> ReadBank(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);

@@ -61,3 +61,5 @@ endif()
 add_test(NAME live.actual_module COMMAND live_module_native "$<TARGET_FILE:live_companion_fixture>")
 add_test(NAME live.actual_typed_module COMMAND live_module_native --typed-fixture "$<TARGET_FILE:live_companion_fixture>")
 set_tests_properties(live.actual_module PROPERTIES TIMEOUT 120)
+
+add_test(NAME live.actual_scoped_module COMMAND live_module_native --scoped-fixture "$<TARGET_FILE:live_companion_fixture>")

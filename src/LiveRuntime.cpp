@@ -246,11 +246,11 @@ bool Submit(Action action,const std::optional<Identity>& approved) noexcept{
     }catch(...){}
     return false;
 }
-Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_BuildRow>(current,[&](Manager& manager){return manager.ReadBuild(issued,capacity,current);});
+Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_BuildRow>(current,[&](Manager& manager){return manager.ReadBuild(issued,scope,capacity,current);});
 }
-Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_EquipmentRow>(current,[&](Manager& manager){return manager.ReadEquipment(issued,capacity,current);});
+Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_EquipmentRow>(current,[&](Manager& manager){return manager.ReadEquipment(issued,scope,capacity,current);});
 }
 Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
     return ReadOnWorker<GWL_ItemRow>(current,[&](Manager& manager){return manager.ReadInventory(issued,capacity,current);});

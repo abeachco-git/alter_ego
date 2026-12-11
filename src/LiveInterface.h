@@ -56,14 +56,27 @@ inline GWL_Api NegotiateInterface(GWL_Discover discover,const Manifest& authenti
     ValidateInterface(api,authenticated);
     return api;
 }
-inline GWL_ApiV1_1 NegotiateManifestInterface(GWL_Discover discover,const Manifest& authenticated){
+inline void ValidateInterfaceV1_2(const GWL_ApiV1_2& api,const Manifest& authenticated){
+    Require(authenticated.abiMinor==GWL_ABI_SCOPED_MINOR&&authenticated.capabilities==GWL_CAP_BENIGN_ECHO,"interface_manifest");
+    ValidateInterfacePrefix(api.observation.base,authenticated,sizeof(api),
+                            GWL_ABI_SCOPED_MINOR,authenticated.capabilities);
+    Require(gwl_contract::capabilities(api,authenticated.capabilities),"interface_capabilities");
+}
+inline GWL_ApiV1_2 NegotiateManifestInterface(GWL_Discover discover,const Manifest& authenticated){
     Require(discover!=nullptr,"interface_export");
-    GWL_ApiV1_1 api{};
-    if(authenticated.abiMinor==GWL_ABI_MINOR){api.base=NegotiateInterface(discover,authenticated);return api;}
-    Require(authenticated.abiMinor==GWL_ABI_OBSERVATION_MINOR&&authenticated.capabilities==TypedAdmittedMask,"interface_manifest");
-    const auto status=discover(GWL_ABI_MAJOR,authenticated.abiMinor,static_cast<std::uint32_t>(sizeof(api)),&api.base);
+    GWL_ApiV1_2 api{};
+    if(authenticated.abiMinor==GWL_ABI_MINOR){api.observation.base=NegotiateInterface(discover,authenticated);return api;}
+    if(authenticated.abiMinor==GWL_ABI_OBSERVATION_MINOR){
+        Require(authenticated.capabilities==TypedAdmittedMask,"interface_manifest");
+        const auto status=discover(GWL_ABI_MAJOR,authenticated.abiMinor,sizeof(api.observation),&api.observation.base);
+        Require(status==GWL_OK,"interface_discovery");
+        ValidateInterfaceV1_1(api.observation,authenticated);
+        return api;
+    }
+    Require(authenticated.abiMinor==GWL_ABI_SCOPED_MINOR&&authenticated.capabilities==GWL_CAP_BENIGN_ECHO,"interface_manifest");
+    const auto status=discover(GWL_ABI_MAJOR,authenticated.abiMinor,sizeof(api),&api.observation.base);
     Require(status==GWL_OK,"interface_discovery");
-    ValidateInterfaceV1_1(api,authenticated);return api;
+    ValidateInterfaceV1_2(api,authenticated);return api;
 }
 // A wire-accepted response is not proof of domain completeness. The owning
 // broker must independently qualify public IDs, field coverage and identity

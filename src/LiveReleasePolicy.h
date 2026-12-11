@@ -114,11 +114,14 @@ inline Manifest ParseManifest(std::string_view bytes){
                                "filename","size","sha256","commit","epoch","sequence","key","policy"});
     Require(f[0]=="1","schema");Require(f[1]=="GW2Live","product");
     Manifest m;m.version=Version(f[2]);
-    Require(f[3]=="1.0"||f[3]=="1.1","abi");Require(f[4]=="windows-x64","architecture");
+    Require(f[3]=="1.0"||f[3]=="1.1"||f[3]=="1.2","abi");Require(f[4]=="windows-x64","architecture");
     if(f[3]=="1.0")Require(f[5]=="benign-1","capability");
-    else{
+    else if(f[3]=="1.1"){
         Require(f[5]=="typed-1-"+std::to_string(TypedAdmittedMask),"capability");
         m.abiMinor=GWL_ABI_OBSERVATION_MINOR;m.capabilities=TypedAdmittedMask;
+    }else{
+        Require(f[5]=="scoped-1-1","capability");
+        m.abiMinor=GWL_ABI_SCOPED_MINOR;m.capabilities=GWL_CAP_BENIGN_ECHO;
     }
     Require(f[6]=="GW2Live.dll","filename");
     m.size=Number(f[7],MaxBinary);
