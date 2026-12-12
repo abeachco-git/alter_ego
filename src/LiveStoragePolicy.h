@@ -82,8 +82,11 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
         Slot slot;slot.account=account;slot.character=character;slot.scope=scope;
         slot.position=bags?std::to_string(row.container)+"/"+std::to_string(row.position):std::to_string(row.position);
         if(row.state==GWL_SLOT_OCCUPIED){
-            if(!Known(row.item_id)||!Known(row.quantity)||!publicIds.count(row.item_id.value))continue;
-            slot.id=row.item_id.value;slot.count=row.quantity.value;
+            if(!Known(row.item_id)||!publicIds.count(row.item_id.value))continue;
+            if(Known(row.quantity)&&!row.quantity.value)return {};
+            slot.id=row.item_id.value;
+            if(Known(row.quantity))slot.count=row.quantity.value;
+            else extentKnown=false; // occupied identity is valid, full stock coverage is not
         }
         // No binding, stat, charge, socket or instance identity is available
         // on this wire. Do not borrow those fields from a previous occupant.

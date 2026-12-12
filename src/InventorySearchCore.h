@@ -100,7 +100,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         if(showResults&&!transfer&&minQuantity<=0&&freshness!=2&&!live.receipts.empty())
             for(const auto& row:projection.liveItems){
                 const auto& s=row.slot;
-                if(s.count<=0||!live.Matches(row)||!allowed(s.account)||!itemMatches(row)||
+                if(!LiveDisplayItem(s)||!live.Matches(row)||!allowed(s.account)||!itemMatches(row)||
                     !selectedCharacters.Matches(s.account,s.character))continue;
                 itemGroup(row).liveLocations.push_back(&row);
             }

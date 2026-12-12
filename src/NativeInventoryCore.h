@@ -32,6 +32,12 @@ struct Slot {
     // Retrieval-only source evidence; not rehydrated into the Inventory UI.
     Cache::PrivateObservations::EquipmentValues sourceDetails;
 };
+// The positional Live wire has no known-zero occupied item. A zero count
+// with a nonzero item in this display-only projection means unavailable,
+// never zero stock. Material observations retain genuine zero balances.
+inline bool LivePositionScope(const Slot& s){return s.scope=="Bags"||s.scope=="Bank"||s.scope=="Shared inventory";}
+inline bool LiveQuantityKnown(const Slot& s){return !(s.id&&s.count==0&&LivePositionScope(s));}
+inline bool LiveDisplayItem(const Slot& s){return s.id&&(s.count>0||!LiveQuantityKnown(s));}
 // Display-only observation, not a member of the canonical physical-stock
 // vector or ownership index. The runtime must still qualify its receipt.
 struct LiveItemEvidence {
@@ -66,7 +72,7 @@ struct LiveItemAdmission {
         for(const auto& row:rows){
             const auto& s=row.slot;
             if(s.account!=owner||s.scope!=scope||s.character!=name||!Matches(row))continue;
-            if(s.position.empty()||!positions.insert(s.position).second)return false;
+            if(!LiveQuantityKnown(s)||s.position.empty()||!positions.insert(s.position).second)return false;
             ++found;
         }
         return found==expected->second;

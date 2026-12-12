@@ -2878,6 +2878,25 @@ int case_database_core(int, char**) {
         // reconciliation without changing the retained API data.
         db.Exec("INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',101000006) ON CONFLICT(account,scope,character) DO UPDATE SET observed_us=excluded.observed_us");
         assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        // Occupied unknown quantities survive retention and do not erase a
+        // comparable API count. A different item still contradicts occupancy.
+        auto unknownQuantity=occupied;unknownQuantity.quantity={};
+        auto unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_OK,{unknownQuantity,empty},{11});
+        assert(unknownBank&&!unknownBank->completePositions);
+        receipt=LS::Capture(root,L::Domain::Bank,address,101000007,*unknownBank,[]{return true;});
+        assert(receipt.Complete(2)&&!receipt.completePositions);
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(!projection.states[0].liveConflict);
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& row){
+            return row.slot.id==11&&row.slot.position=="0"&&!AlterEgo::NativeInventory::LiveQuantityKnown(row.slot);
+        }));
+        assert(db.Scalar("SELECT quantity FROM native_inventory_slots WHERE scope='Bank' AND position='0'")==2);
+        unknownQuantity.item_id=known(12);
+        unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{unknownQuantity,empty},{12});
+        assert(unknownBank&&LS::Capture(root,L::Domain::Bank,address,101000008,*unknownBank,[]{return true;}).Complete(2));
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=101000009 WHERE scope='Bank'");
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
         // Character-scoped and shared account observations remain independent.
         const GWL_ItemRow bagRow{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(1)};
         const auto bag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},GWL_OK,{occupied,bagRow},{11,99});assert(bag&&bag->completePositions);

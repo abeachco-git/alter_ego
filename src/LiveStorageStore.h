@@ -15,7 +15,7 @@ inline auto Key(const Field& f){return std::make_tuple(f.kind,f.container,f.posi
 inline bool Valid(L::Domain domain,const Field& f){
     if(domain==L::Domain::Materials||!*L::Scope(domain)||f.container>=GWL_MAX_ITEMS||f.position>=GWL_MAX_ITEMS||f.capacity>GWL_MAX_ITEMS)return false;
     if(f.kind==GWL_ITEM_POSITION)
-        return (domain==L::Domain::Bags||!f.container)&&!f.capacity&&bool(f.item)==bool(f.quantity);
+        return (domain==L::Domain::Bags||!f.container)&&!f.capacity&&(f.item||!f.quantity);
     return f.kind==GWL_BAG_POSITION&&domain==L::Domain::Bags&&!f.container&&!f.quantity&&(f.item||!f.capacity);
 }
 inline const std::string& Character(L::Domain domain,const CharacterIdentity::Address& a){
@@ -102,6 +102,9 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
     if(stamp<=0||fields.empty()||fields.size()>GWL_MAX_ITEMS||!Bound(db,domain,a))return false;
     std::set<std::tuple<uint32_t,uint32_t,uint32_t>> keys;
     for(const auto& f:fields)if(!Valid(domain,f)||!keys.insert(Key(f)).second)return false;
+    if(std::any_of(fields.begin(),fields.end(),[](const Field& f){
+        return f.kind==GWL_ITEM_POSITION&&f.item&&!f.quantity;
+    }))completePositions=false;
     if(ApiWatermark(db,domain,a)>=stamp)return true; // API wins ties
     const bool bags=domain==L::Domain::Bags;
     const int64_t binding=bags?a.binding.id:0,revision=bags?a.binding.revision:0;
@@ -256,7 +259,7 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
             // establish comparable occupancy. Explicit API null is empty.
             const auto apiItem=q.IsNull(11)?0:q.Integer(11),apiQuantity=q.Integer(12);
             if((apiItem==0&&apiQuantity==0)||(apiItem>0&&apiQuantity>0))
-                conflict=item!=apiItem||quantity!=apiQuantity;
+                conflict=item!=apiItem||(quantity>0&&quantity!=apiQuantity);
         }else if(kind==GWL_BAG_POSITION&&!q.IsNull(13)){
             const auto apiItem=q.IsNull(14)?0:q.Integer(14);
             conflict=item!=apiItem||(item>0&&capacity>0&&!q.IsNull(15)&&capacity!=q.Integer(15));

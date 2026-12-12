@@ -128,6 +128,14 @@ int case_native_inventory(int,char**){
         // cannot establish a shortage against older API coverage.
         admission.account="other";
         assert(assess(admission).count==5&&!assess(admission).complete);
+        model.inventory.liveItems[0].slot.count=0;
+        assert(!LiveQuantityKnown(model.inventory.liveItems[0].slot));
+        assert(assess(admission).count==5&&!assess(admission).complete);
+        admission.account="a";
+        admission.completeRows={{"Bank",1}};
+        assert(!S::SelectLiveStock(model,admission).Supersedes(bank.slot));
+        assert(assess(admission).count==5&&!assess(admission).complete);
+        admission.completeRows.clear();admission.account="other";
         model.inventory.liveItems[0].slot.count=3;
         assert(assess(admission).count==5&&assess(admission).complete);
         model.inventory.liveItems[0].slot.account="other";
@@ -143,7 +151,7 @@ int case_native_inventory(int,char**){
         p.liveItems.push_back(live);
         live.slot.id=43;live.name="Live only";p.liveItems.push_back(live);
         live.slot.id=44;live.observedUs=99;live.name="Retained";p.liveItems.push_back(live);
-        live.slot.id=45;live.observedUs=100;live.slot.count=0;p.liveItems.push_back(live);
+        live.slot.id=45;live.observedUs=100;live.slot.count=0;live.name="Unknown quantity";live.slot.position="1";p.liveItems.push_back(live);
         live.slot.id=46;live.slot.count=1;live.slot.account="other";p.liveItems.push_back(live);
         LiveItemAdmission admission{"a","Hero",{{"Bank",100}}};
         const auto run=[&](const LiveItemAdmission& current,bool physical=false,bool transfer=false,int min=0,
@@ -153,24 +161,26 @@ int case_native_inventory(int,char**){
                 [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},current);
         };
         auto groups=run(admission);
-        assert(groups.size()==2&&groups[0].id==42&&groups[0].count==3&&groups[0].liveLocations.size()==1);
+        assert(groups.size()==3&&groups[0].id==42&&groups[0].count==3&&groups[0].liveLocations.size()==1);
         assert(groups[1].id==43&&groups[1].count==0&&groups[1].locations.empty()&&groups[1].liveLocations.size()==1);
+        assert(groups[2].id==45&&groups[2].count==0&&groups[2].liveLocations.size()==1);
+        assert(!LiveQuantityKnown(groups[2].liveLocations.front()->slot));
         groups=run(admission,false,false,0,{"live"});
         assert(groups.size()==1&&groups.front().id==43);
         assert(run({}).size()==1);
-        assert(run(admission,true).size()==2);
+        assert(run(admission,true).size()==3);
         // Physical positions share a single layout but keep both sources.
         p.rows.front().slot.position="0";p.liveItems[0].slot.position="0";
         p.liveItems[1].slot.position="2";
         auto physical=PhysicalSections(p,{"a","","Bank"},false,false,admission);
         assert(physical.size()==1&&physical[0].cells.size()==3);
         assert(physical[0].cells[0]==&p.rows.front()&&physical[0].LiveAt(0)==&p.liveItems[0]);
-        assert(!physical[0].cells[1]&&!physical[0].LiveAt(1));
+        assert(!physical[0].cells[1]&&physical[0].ItemAt(1)==45&&physical[0].LiveAt(1));
         assert(physical[0].ItemAt(2)==43&&physical[0].LiveAt(2)==&p.liveItems[1]);
         p.liveItems[0].slot.id=0;p.liveItems[0].slot.count=0;
         physical=PhysicalSections(p,{"a","","Bank"},false,false,admission);
         assert(physical[0].cells[0]==&p.rows.front()&&physical[0].LiveAt(0)&&physical[0].ItemAt(0)==0);
-        assert(!physical[0].LiveAt(1));
+        assert(physical[0].ItemAt(1)==45&&physical[0].LiveAt(1));
         p.liveItems[0].slot.id=42;p.liveItems[0].slot.count=6;
         physical=PhysicalSections(p,{"a","","Bank"});
         assert(physical.size()==1&&physical[0].cells.size()==1&&!physical[0].LiveAt(0));
@@ -270,7 +280,10 @@ int case_native_inventory(int,char**){
         assert(admitted&&!admitted->completePositions);
         auto unknown=first;unknown.quantity={};
         admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{unknown,empty},{11});
-        assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==1);
+        assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==2);
+        assert(admitted->values.slots.front().id==11&&!LiveQuantityKnown(admitted->values.slots.front()));
+        auto sharedUnknown=L::Qualify(L::Domain::Shared,"account","",flat,GWL_PARTIAL,{unknown,empty},{11});
+        assert(sharedUnknown&&sharedUnknown->values.slots.size()==2&&!sharedUnknown->completePositions);
         admitted=L::Qualify(L::Domain::Shared,"account","",flat,GWL_OK,{first,empty},{});
         assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==1);
         admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{first},{11});
@@ -284,6 +297,9 @@ int case_native_inventory(int,char**){
         assert(admitted&&admitted->completePositions&&admitted->values.containers.size()==2);
         assert(admitted->values.containers[0].capacity==2&&!admitted->values.containers[1].item);
         assert(admitted->values.slots[0].position=="0/0"&&admitted->values.slots[1].position=="0/1");
+        auto bagUnknown=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_PARTIAL,{empty,absentBag,unknown,bag},{11,99});
+        assert(bagUnknown&&!bagUnknown->completePositions&&bagUnknown->values.slots.size()==2);
+        assert(bagUnknown->values.slots[0].id==11&&!LiveQuantityKnown(bagUnknown->values.slots[0]));
         auto inconsistent=bag;inconsistent.bag_capacity=known(3);
         assert(!L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{inconsistent,first},{11,99}));
         auto wrongBag=first;wrongBag.container=1;

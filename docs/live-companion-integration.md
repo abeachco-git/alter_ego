@@ -861,3 +861,7 @@ Exact scoped mask 3199 permits the Ranger pet reader in addition to mask 2175. H
 ### Private wallet admission
 
 Exact scoped mask 3455 admits wallet in addition to 3199. The host retains exact authenticated mask/pointer verification and existing demand-driven wallet acquisition, catalogue checks, independent failure state and API fallback. Positive balance observations are partial; missing balances never establish zero or completeness. Coin uses copper units. Private fixture mode `--qualified-wallet` tests authenticated admission, fail-closed standalone acquisition and independent inventory access. Production publication and in-game acceptance remain separate.
+
+### Optional positional quantity correction (candidate)
+
+Qualified occupied Live positions remain visible when quantity is unavailable, including ordinary bags, shared inventory and bank. AE1C revision 7 retains these rows independently from API stock. Search, category facets, physical cells and detail labels share the optional quantity policy; no numeric label is shown for unavailable quantities. The existing complete-stock gate remains conservative when any positional quantity is unavailable, and unknown observations never authorize a confirmed shortage. A material balance of zero remains distinct and authoritative only when positively qualified. No changes to cadence, capability masks, public ABI or private provider acquisition. Exact-commit qualification pending.

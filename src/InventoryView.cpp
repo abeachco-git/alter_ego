@@ -318,7 +318,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             UI::MultiFilterChoice("Binding",binding,Choices({"Unknown","Unbound","Account bound","Character bound"}));
             std::set<std::string> types=type;types.insert("Currency");
             for(const auto& r:v->inventory.rows)if(allowed(r.slot.account)&&!r.type.empty())types.insert(r.type);
-            for(const auto& r:v->inventory.liveItems)if(liveAdmission.Matches(r)&&r.slot.count>0&&allowed(r.slot.account)&&!r.type.empty())types.insert(r.type);
+            for(const auto& r:v->inventory.liveItems)if(liveAdmission.Matches(r)&&LiveDisplayItem(r.slot)&&allowed(r.slot.account)&&!r.type.empty())types.insert(r.type);
             for(const auto& id:accessibleGuilds){auto g=v->inventory.guilds.find(id);if(g!=v->inventory.guilds.end())for(const auto& r:g->second.rows)if(!r.type.empty())types.insert(r.type);}
             auto categoryOptions=Choices(types);
             for(auto& option:categoryOptions)option.second=CatalogEquipment::CategoryDisplayLabel(option.first);
@@ -335,7 +335,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 if(r.type=="Weapon")weapons.insert(CatalogEquipment::TypeKey(r.type,r.subtype));
             };
             for(const auto& r:v->inventory.rows)if(allowed(r.slot.account))collect(r);
-            for(const auto& r:v->inventory.liveItems)if(liveAdmission.Matches(r)&&r.slot.count>0&&allowed(r.slot.account))collect(r);
+            for(const auto& r:v->inventory.liveItems)if(liveAdmission.Matches(r)&&LiveDisplayItem(r.slot)&&allowed(r.slot.account))collect(r);
             for(const auto& id:accessibleGuilds){auto g=v->inventory.guilds.find(id);if(g!=v->inventory.guilds.end())for(const auto& r:g->second.rows)collect(r);}
             if(CatalogEquipment::Allows(type,"Armor")){
                 UI::MultiFilterChoice("Armor weight",equipment.weight,options(CatalogEquipment::ArmorWeights(),weights));
@@ -716,14 +716,15 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 const auto bg=ImGui::ColorConvertFloat4ToU32(ImVec4(color.x*.18f,color.y*.18f,color.z*.18f,1.f));
                 const auto border=ImGui::ColorConvertFloat4ToU32(dim?ImVec4(color.x*.55f,color.y*.55f,color.z*.55f,.85f):color);
                 const auto url=current?current->icon_url:meta?meta->icon:std::string{};
-                const auto hit=UI::CatalogTile("##slot",size,slot.count>0||!url.empty()?slot.id:0,url,active,bg,border,
+                const auto hit=UI::CatalogTile("##slot",size,slot.count>0||(live&&LiveDisplayItem(slot))||!url.empty()?slot.id:0,url,active,bg,border,
                     dim?IM_COL32(160,160,160,110):IM_COL32_WHITE);
-                if(live)UI::CatalogTileCount(slot.count==1?"L":"L "+std::to_string(slot.count));
+                if(live)UI::CatalogTileCount(!LiveQuantityKnown(slot)||slot.count==1?"L":"L "+std::to_string(slot.count));
                 else if(slot.count!=1)UI::CatalogTileCount(std::to_string(slot.count));
                 if(hit.hovered){
                     ImGui::BeginTooltip();
                     ImGui::TextColored(color,"%s",name.c_str());
-                    ImGui::TextDisabled("%s / x%lld",LocationLabel(slot).c_str(),static_cast<long long>(slot.count));
+                    if(live&&!LiveQuantityKnown(slot))ImGui::TextDisabled("%s",LocationLabel(slot).c_str());
+                    else ImGui::TextDisabled("%s / x%lld",LocationLabel(slot).c_str(),static_cast<long long>(slot.count));
                     if(live)ImGui::TextDisabled("Live observation; not included in API stock totals");
                     else if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
                     else ImGui::TextDisabled("%s",BindingName(slot.binding));
@@ -870,7 +871,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         for(const auto& slot:liveLocations){
             auto label=LocationLabel(slot);
             if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){label=Display(a)+" / "+label;break;}
-            ImGui::TextWrapped("%s x%s",label.c_str(),UI::GroupDigits(std::to_string(slot.count)).c_str());
+            if(!LiveQuantityKnown(slot))ImGui::TextWrapped("%s",label.c_str());
+            else ImGui::TextWrapped("%s x%s",label.c_str(),UI::GroupDigits(std::to_string(slot.count)).c_str());
         }
         ImGui::TextDisabled("Separate observations; not included in API totals.");
     }

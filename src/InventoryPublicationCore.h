@@ -82,7 +82,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
             if(!current){
                 // A retained positive absent from the older API snapshot is
                 // not usable stock, but it cannot prove a shortage either.
-                if(checkCoverage&&s.count>0&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
+                if(checkCoverage&&LiveDisplayItem(s)&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
                    !completePosition(s.scope,s.character)){
                     bool comparable=false;
                     if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){
@@ -97,7 +97,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
                 continue;
             }
             if(s.scope=="Materials"&&s.character.empty())continue; // exact selection above
-            if(s.count>0&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
+            if(LiveDisplayItem(s)&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
                 (s.scope=="Bank"||s.scope=="Shared inventory"||s.scope=="Bags")){
                 // Even a partial positive observation may be an unrepresented
                 // or differently bound item. Do not infer a confirmed shortage.
