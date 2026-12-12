@@ -2841,6 +2841,16 @@ int case_database_core(int, char**) {
         assert(LC::Capture(root,address,131,{selection},[]{return true;}));
         assert(LC::Read(db,address).front().observedUs==131);
         assert(!LC::Capture(root,address,130,{selection},[]{return true;}));
+        // Mixed-source receipt accepts independently newer fields without
+        // reviving an older active marker or dependent prior-item fact.
+        const auto mixed=LC::CaptureFields(root,address,130,{selection,heal},[]{return true;});
+        assert(mixed.fields.size()==1&&!mixed.Selection(LC::Kind::BuildSelection)&&mixed.Find(LC::Kind::Heal,2));
+        assert(!mixed.Complete(2));
+        const auto rejectedBase=LC::CaptureFields(root,address,126,{stat,item},[]{return true;});
+        assert(rejectedBase.fields.empty());
+        assert(LC::Read(db,address)[4].observedUs==100);
+        const auto reordered=LC::CaptureFields(root,address,132,{stat,item},[]{return true;});
+        assert(reordered.Complete(2)&&reordered.Find(LC::Kind::Stat,1,GWL_EQUIP_HELM));
         db.Exec("DELETE FROM private_observation_snapshots WHERE field='build_tabs'");
         J raw={{"name","Hero"},{"created",evidence->created},{"profession","Warrior"},{"race","Human"},
             {"title",0},{"guild",nullptr},{"flags",J::array()},{"recipes",{11,22}},{"backstory",{"2-1"}},

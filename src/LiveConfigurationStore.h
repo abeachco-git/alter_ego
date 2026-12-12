@@ -73,8 +73,8 @@ inline int64_t ApiWatermark(Database::Connection& db,const CharacterIdentity::Ad
 // Caller owns the existing account cache transaction and current character
 // credential/context gate. No API success clock or CharacterRows write.
 // Per-field updates reject older/equal observations and preserve omissions.
-inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,int64_t stamp,const std::vector<Field>& fields,size_t* admitted=nullptr){
-    if(admitted)*admitted=0;
+inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,int64_t stamp,const std::vector<Field>& fields,std::vector<Field>* admitted=nullptr){
+    if(admitted)admitted->clear();
     if(stamp<=0||fields.empty()||fields.size()>128||!Bound(db,a))return false;
     std::set<std::tuple<int,int,int>> keys;
     for(const auto& f:fields)
@@ -93,9 +93,17 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
     const auto key=[&](auto& q,const Field& f,int offset){
         q.Bind(1,a.account);q.Bind(2,a.name);q.Bind(3+offset,static_cast<int>(f.kind));q.Bind(4+offset,f.tab);q.Bind(5+offset,f.position);
     };
-    for(const auto& f:fields){
+    // Stage base identities before dependent fields, regardless of input
+    // order. A rejected base cannot authorize a current socket or stat.
+    std::vector<Field> winners;
+    winners.reserve(fields.size());
+    for(int pass=0;pass<2;++pass)for(const auto& f:fields){
+        if((f.dependency!=0)!=(pass==1))continue;
         const auto api=f.kind==Kind::BuildSelection?activeBuild:f.kind==Kind::EquipmentSelection?activeEquipment:Build(f.kind)?builds:equipment;
         if(api>=stamp)continue;
+        if(f.dependency&&std::none_of(winners.begin(),winners.end(),[&](const auto& item){
+            return item.kind==Kind::Item&&item.tab==f.tab&&item.position==f.position&&item.values[0]==f.dependency;
+        }))continue;
         key(prior,f,0);
         bool stale=false;
         if(prior.Step()){
@@ -107,28 +115,46 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
         put.Bind(8,f.dependency);put.Bind(9,stamp);put.Bind(10,f.count);
         for(int i=0;i<4;++i)put.Bind(11+i,f.values[i]);
         put.Execute();put.Reset();
-        if(admitted)++*admitted;
+        winners.push_back(f);
     }
+    if(admitted)*admitted=std::move(winners);
     return true;
 }
-// Worker-only owner adapter. Commit accepted independent fields even if a
-// newer API watermark supersedes another field. A complete current receipt
-// requires every submitted field to have won; a partial write is historical.
-inline bool Capture(const std::string& root,const CharacterIdentity::Address& a,int64_t stamp,
+// The receipt contains only fields accepted in this exact committed
+// transaction. A failed transaction never returns staged winners.
+struct Receipt {
+    std::vector<Field> fields;
+    bool Complete(size_t submitted)const{return submitted>0&&fields.size()==submitted;}
+    const Field* Find(Kind kind,int tab=0,int position=0)const{
+        const auto it=std::find_if(fields.begin(),fields.end(),[&](const auto& f){
+            return f.kind==kind&&f.tab==tab&&f.position==position;
+        });
+        return it==fields.end()?nullptr:&*it;
+    }
+    int Selection(Kind kind)const{
+        const auto* f=Find(kind);
+        return f?static_cast<int>(f->values[0]):0;
+    }
+};
+inline Receipt CaptureFields(const std::string& root,const CharacterIdentity::Address& a,int64_t stamp,
     const std::vector<Field>& fields,const std::function<bool()>& stillCurrent){
-    if(root.empty()||fields.empty()||!stillCurrent||!stillCurrent())return false;
+    if(root.empty()||fields.empty()||!stillCurrent||!stillCurrent())return {};
     try{
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->Receipt{
             Database::Transaction tx(db);
-            size_t admitted=0;
-            if(!stillCurrent()||!Store(db,a,stamp,fields,&admitted)||!stillCurrent())return false;
+            Receipt receipt;
+            if(!stillCurrent()||!Store(db,a,stamp,fields,&receipt.fields)||!stillCurrent())return {};
             tx.Commit();
-            return admitted==fields.size();
+            return receipt;
         });
-    }catch(...){return false;}
+    }catch(...){return {};}
+}
+inline bool Capture(const std::string& root,const CharacterIdentity::Address& a,int64_t stamp,
+    const std::vector<Field>& fields,const std::function<bool()>& stillCurrent){
+    return CaptureFields(root,a,stamp,fields,stillCurrent).Complete(fields.size());
 }
 inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdentity::Address& a){
     if(!Bound(db,a))return {};

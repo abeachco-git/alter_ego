@@ -6,6 +6,7 @@ namespace AlterEgo::Live::Configuration {
 namespace Persistence {
 using Cache::LiveConfigurationStore::Field;
 using Cache::LiveConfigurationStore::Kind;
+using Cache::LiveConfigurationStore::Receipt;
 // Only the existing catalog-qualified projections are encoded. The
 // validated scoped marker may qualify selection independently, but does
 // not establish the presence or completeness of any template body.
@@ -50,6 +51,43 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment){
         sockets(Kind::Infusions,item.infusions,item.infusions_observed,3);
     }
     return out;
+}
+// Project only receipt-qualified values. The original projection is not a
+// second source of truth after any submitted field loses arbitration.
+inline std::optional<BuildTemplate> AdmittedBuild(const BuildTemplate& build,const Receipt& receipt){
+    BuildTemplate out;out.tab=build.tab;out.profession=build.profession;out.is_active=true;
+    bool known=false;
+    for(int i=0;i<3;++i)if(const auto* field=receipt.Find(Kind::Specialization,build.tab,i)){
+        auto& spec=out.specializations[i];spec.spec_id=field->values[0];
+        for(int j=0;j<3;++j)spec.traits[j]=static_cast<int>(field->values[j+1]);
+        known=true;
+    }
+    auto& bar=out.terrestrial_skills;
+    if(const auto* f=receipt.Find(Kind::Heal,build.tab)){bar.heal=f->values[0];known=true;}
+    for(int i=0;i<3;++i)if(const auto* f=receipt.Find(Kind::Utility,build.tab,i)){bar.utilities[i]=f->values[0];known=true;}
+    if(const auto* f=receipt.Find(Kind::Elite,build.tab)){bar.elite=f->values[0];known=true;}
+    return known?std::optional<BuildTemplate>(std::move(out)):std::nullopt;
+}
+inline std::optional<Character> AdmittedEquipment(const Character& equipment,const Receipt& receipt){
+    Character out;out.profession=equipment.profession;out.active_equipment_tab=equipment.active_equipment_tab;
+    const int tab=out.active_equipment_tab;
+    for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+        const int pos=static_cast<int>(slot);
+        const auto* base=receipt.Find(Kind::Item,tab,pos);
+        if(!base)continue;
+        EquipmentItem item;item.id=base->values[0];item.slot=EquipmentSlot(slot);item.tab=tab;
+        if(const auto* f=receipt.Find(Kind::Stat,tab,pos))
+            if(f->dependency==item.id)item.stat_id=f->values[0];
+        const auto sockets=[&](Kind kind,std::vector<uint32_t>& ids,bool& complete){
+            const auto* f=receipt.Find(kind,tab,pos);
+            if(!f||f->dependency!=item.id)return;
+            ids.assign(f->values.begin(),f->values.begin()+f->count);complete=true;
+        };
+        sockets(Kind::Upgrades,item.upgrades,item.upgrades_observed);
+        sockets(Kind::Infusions,item.infusions,item.infusions_observed);
+        out.equipment.push_back(std::move(item));
+    }
+    return out.equipment.empty()?std::nullopt:std::optional<Character>(std::move(out));
 }
 }
 }

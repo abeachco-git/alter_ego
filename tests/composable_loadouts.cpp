@@ -145,6 +145,11 @@ void CheckConfiguration(){
     for(const auto& field:fields)assert(AlterEgo::Cache::LiveConfigurationStore::Valid(field));
     assert(Persistence::BuildFields(2,&*projected).empty());
     assert(Persistence::BuildFields(2,nullptr).size()==1);
+    const Persistence::Receipt healOnly{{fields[2]}};
+    const auto admittedBuild=Persistence::AdmittedBuild(*projected,healOnly);
+    assert(admittedBuild&&admittedBuild->tab==1&&admittedBuild->terrestrial_skills.heal==12);
+    assert(!admittedBuild->specializations[0].spec_id&&!healOnly.Selection(K::BuildSelection));
+    assert(!Persistence::AdmittedBuild(*projected,Persistence::Receipt{{fields[0]}}));
     row.active={};assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
     row={};row.active={GWL_VALUE_KNOWN,1};
     assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
@@ -169,6 +174,12 @@ void CheckConfiguration(){
     assert(gearFields[5].kind==K::Item&&gearFields[5].position==static_cast<int>(GWL_EQUIP_BACK));
     assert(gearFields[6].kind==K::Stat&&gearFields[6].dependency==16);
     for(const auto& field:gearFields)assert(AlterEgo::Cache::LiveConfigurationStore::Valid(field));
+    const Persistence::Receipt acceptedGear{{gearFields[0],gearFields[1],gearFields[3],gearFields[5]}};
+    const auto admittedGear=Persistence::AdmittedEquipment(*equipment,acceptedGear);
+    assert(admittedGear&&admittedGear->equipment.size()==2&&acceptedGear.Selection(K::EquipmentSelection)==2);
+    const auto* acceptedHelm=AlterEgo::FindComparisonEquipment(admittedGear->equipment,"Helm",2);
+    assert(acceptedHelm&&acceptedHelm->id==15&&!acceptedHelm->stat_id&&acceptedHelm->upgrades_observed&&!acceptedHelm->infusions_observed);
+    assert(!Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{{gearFields[2]}}));
     gear.infusions[1]={};gear.upgrades[0]={};gear.stat_id={GWL_VALUE_KNOWN,99};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer");
     assert(equipment&&!equipment->equipment.front().stat_id&&!equipment->equipment.front().upgrades_observed&&!equipment->equipment.front().infusions_observed);

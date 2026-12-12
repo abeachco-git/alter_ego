@@ -271,7 +271,7 @@ void ScheduleConfiguration(Owner& state){
             // holding the Live owner mutex across SQLite. Each domain uses
             // its actual read-start watermark. A stale or rejected receipt
             // cannot replace current API values.
-            bool buildStored=false,equipmentStored=false;
+            Cache::LiveConfigurationStore::Receipt buildReceipt,equipmentReceipt;
             if(!buildFields.empty()||!equipmentFields.empty()){
                 NativeAccounts::LinkedAccount linked;
                 linked.id=address.account;linked.generation=address.credentialGeneration;
@@ -281,9 +281,9 @@ void ScheduleConfiguration(Owner& state){
                     return fresh&&gwl_contract::same_context(*fresh,expected);
                 };
                 NativeAccounts::CommitIfCharacterCurrent(linked,address,[&]{
-                    if(!buildFields.empty())buildStored=Cache::LiveConfigurationStore::Capture(state.storageRoot,address,buildStamp,buildFields,stillCurrent);
-                    if(!equipmentFields.empty())equipmentStored=Cache::LiveConfigurationStore::Capture(state.storageRoot,address,equipmentStamp,equipmentFields,stillCurrent);
-                    return buildStored||equipmentStored;
+                    if(!buildFields.empty())buildReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,buildStamp,buildFields,stillCurrent);
+                    if(!equipmentFields.empty())equipmentReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,equipmentStamp,equipmentFields,stillCurrent);
+                    return !buildReceipt.fields.empty()||!equipmentReceipt.fields.empty();
                 });
             }
             // Do not let a failed cache admission erase an already known
@@ -291,9 +291,19 @@ void ScheduleConfiguration(Owner& state){
             // Keep only protective contradiction signals from the failed
             // receipt, never an apparent agreement or a fresh projection.
             const auto protect=[](Configuration::Differences& d){d.comparable=d.contradictory;};
-            if(!buildStored){projected.reset();protect(differences.build);}
-            if(!equipmentStored){
-                projectedEquipment.reset();protect(differences.equipmentTab);
+            if(!buildReceipt.Complete(buildFields.size())){
+                if(projected){
+                    auto admitted=Configuration::Persistence::AdmittedBuild(*projected,buildReceipt);
+                    projected=admitted?std::make_shared<const BuildTemplate>(std::move(*admitted)):nullptr;
+                }
+                protect(differences.build);
+            }
+            if(!equipmentReceipt.Complete(equipmentFields.size())){
+                if(projectedEquipment){
+                    auto admitted=Configuration::Persistence::AdmittedEquipment(*projectedEquipment,equipmentReceipt);
+                    projectedEquipment=admitted?std::make_shared<const Character>(std::move(*admitted)):nullptr;
+                }
+                protect(differences.equipmentTab);
                 for(auto& d:differences.equipment)protect(d);
             }
             if(version!=GW2API::GetCharacterDataRevision())return;
@@ -304,11 +314,11 @@ void ScheduleConfiguration(Owner& state){
             state.configurationConflicts.Reconcile(differences);state.configurationVersion=version;
             if(buildAttempted){
                 state.activeBuild=std::move(projected);state.buildReceived=state.configurationStart;++state.buildSerial;
-                state.buildSelection=buildStored?static_cast<int>(buildFields.front().values[0]):0;
+                state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
             }
             if(equipmentAttempted){
                 state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=state.configurationStart;++state.equipmentSerial;
-                state.equipmentSelection=equipmentStored?static_cast<int>(equipmentFields.front().values[0]):0;
+                state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
             }
         };
         run();finish();
@@ -331,11 +341,11 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     result.equipmentConflict=conflicts.equipmentTab.Conflict()||
         std::any_of(conflicts.equipment.begin(),conflicts.equipment.end(),[](const auto& d){return d.Conflict();});
     result.profession=sample->address.binding.evidence.profession;
-    if(state->buildSelection>0&&now>=state->buildReceived&&
+    if((state->buildSelection>0||state->activeBuild)&&now>=state->buildReceived&&
        now-state->buildReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds)){
         result.activeBuild=state->activeBuild;result.buildSerial=state->buildSerial;result.buildSelection=state->buildSelection;
     }
-    if(state->equipmentSelection>0&&now>=state->equipmentReceived&&
+    if((state->equipmentSelection>0||state->activeEquipment)&&now>=state->equipmentReceived&&
        now-state->equipmentReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds)){
         result.activeEquipment=state->activeEquipment;result.equipmentSerial=state->equipmentSerial;result.equipmentSelection=state->equipmentSelection;
     }
