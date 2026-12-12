@@ -979,12 +979,14 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
             if(tab==(observed>0?observed:ch.active_equipment_tab)){
                 const int buildTab=evidence.ObservedBuildTab(ch);
                 if(evidence.activeBuild&&evidence.activeBuild->profession==ch.profession&&
-                   (buildTab>0?evidence.activeBuild->tab==buildTab:!evidence.buildConflict))
+                   (buildTab>0?evidence.activeBuild->tab==buildTab:
+                    !evidence.BuildConflictFor(evidence.activeBuild->tab,ch.active_build_tab)))
                     active=evidence.activeBuild.get();
-                else if(!evidence.buildConflict){
+                else {
                     bool multiple=false;
                     for(const auto& build:ch.build_tabs)if(buildTab>0?build.tab==buildTab:build.is_active){if(active)multiple=true;active=&build;}
-                    if(multiple||(active&&active->profession!=ch.profession))active=nullptr;
+                    if(multiple||(active&&(active->profession!=ch.profession||
+                        evidence.BuildConflictFor(active->tab,ch.active_build_tab))))active=nullptr;
                 }
             }
             ImGui::PushID(ch.name.c_str());ImGui::PushID(ch.created.c_str());ImGui::PushID(tab);
@@ -1091,7 +1093,8 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     // pet choices, and preserve the automatic detail selection.
     const auto configuration=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
     const int observed=configuration.ObservedBuildTab(ch);
-    const int activeTab=configuration.buildConflict?0:observed>0?observed:ch.active_build_tab;
+    const int candidateTab=observed>0?observed:ch.active_build_tab;
+    const int activeTab=configuration.BuildConflictFor(candidateTab,ch.active_build_tab)?0:candidateTab;
     const auto active=[&](uint32_t id){return activeTab>0&&PO::InTab(membership,id,activeTab);};
     const int viewedIndex=ConfigurationComparison::DetailBuildIndex(ch,state.buildTab,observed);
     const int viewedTab=viewedIndex>=0?ch.build_tabs[viewedIndex].tab:observed;
