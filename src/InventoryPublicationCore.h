@@ -12,6 +12,87 @@ inline bool CurrentPublishedIdentity(const ReadModel& view,const CharacterIdenti
     const auto account=view.bindings.find(address.account);
     return account!=view.bindings.end()&&CharacterIdentity::AdmittedBinding(account->second,address.name,address.binding);
 }
+inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::LiveItemAdmission admission){
+    LiveStockSelection out;
+    if(v.inventory.privateReadFailed||admission.account.empty()||v.blockedCredentials.count(admission.account))return out;
+    out.admission=std::move(admission);
+    for(const auto* scope:{"Bank","Shared inventory","Bags"}){
+        const std::string name=std::string(scope)=="Bags"?out.admission.character:std::string{};
+        if(out.admission.CompleteScope(v.inventory.liveItems,out.admission.account,scope,name))
+            out.fullScopes.emplace(scope,name);
+    }
+    return out;
+}
+// The same calculation serves loose-stock assistance and acquisition shortage
+// coverage. Never sum a current material observation with the API quantity
+// for that item. Complete positional coverage proves quantity/absence, not
+// instance usability; a positive unknown-binding observation cannot prove
+// a usable item or a shortage. No API observation is copied into a Live row.
+template<class ScopeFresh>
+StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::string& account,
+    const std::string& character,int64_t stat,const LiveStockSelection& live,ScopeFresh fresh){
+    using namespace NativeInventory;
+    StockAssessment out;
+    if(!id||account.empty()||v.inventory.privateReadFailed||v.blockedCredentials.count(account))return out;
+    const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==account;});
+    if(a==v.accounts.end())return out;
+    const auto flags=v.inventory.flags.find(id);
+    const auto f=flags==v.inventory.flags.end()?ItemFlags{}:flags->second;
+    const bool active=live.admission.account==account;
+    const auto completePosition=[&](const std::string& scope,const std::string& name){
+        return active&&ScopePermitted(*a,scope)&&live.Replaces(scope,name);
+    };
+    const auto scopeFresh=[&](const std::string& scope,const std::string& name={},std::optional<int64_t> stamp={}){
+        return ScopePermitted(*a,scope)&&fresh(scope,name,stamp);
+    };
+    const auto roster=v.inventory.rosters.find(account);
+    const Slot* material=nullptr;
+    bool duplicateMaterial=false,positivePosition=false,overflow=false;
+    if(active){
+        const auto& rows=v.inventory.liveItems; // immutable publication sorts by item ID
+        const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
+        for(auto it=first;it!=rows.end()&&it->slot.id==id;++it){
+            const auto& s=it->slot;
+            if(!ScopePermitted(*a,s.scope)||!live.admission.Matches(*it))continue;
+            if(s.scope=="Materials"&&s.character.empty()){
+                if(material)duplicateMaterial=true;
+                else material=&s;
+            }else if(s.count>0&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
+                (s.scope=="Bank"||s.scope=="Shared inventory"||s.scope=="Bags")){
+                // Even a partial positive observation may be an unrepresented
+                // or differently bound item. Do not infer a confirmed shortage.
+                positivePosition=true;
+            }
+        }
+    }
+    const auto add=[&](int64_t n){
+        if(n<0||n>std::numeric_limits<int64_t>::max()-out.count)overflow=true;
+        else out.count+=n;
+    };
+    const auto covered=[&](const std::string& scope,const std::string& name={}){
+        return completePosition(scope,name)||scopeFresh(scope,name);
+    };
+    out.complete=f.known&&!duplicateMaterial&&!positivePosition&&
+        covered("Bank")&&covered("Shared inventory")&&
+        (material||scopeFresh("Materials"))&&scopeFresh("Roster")&&roster!=v.inventory.rosters.end();
+    if(out.complete)for(const auto& name:roster->second)if(!covered("Bags",name)){out.complete=false;break;}
+    if(material&&!duplicateMaterial){
+        if(material->count>0){
+            if(UsableLoose(*material,account,character,f,true,stat))add(material->count);
+            else out.complete=false;
+        }
+    }
+    if(auto it=v.index.find(id);it!=v.index.end())for(auto index:it->second){
+        const auto& row=v.inventory.rows[index];const auto& s=row.slot;
+        if(s.account!=account||EquippedBagObservation(s)||InstalledObservation(s)||
+            (s.scope!="Bank"&&s.scope!="Shared inventory"&&s.scope!="Materials"&&s.scope!="Bags"))continue;
+        if(completePosition(s.scope,s.character)||(s.scope=="Materials"&&material))continue;
+        if(UsableLoose(s,account,character,f,scopeFresh(s.scope,s.character,row.captured),stat))add(s.count);
+        else out.complete=false;
+    }
+    if(overflow)return {};
+    return out;
+}
 inline void ReindexView(ReadModel& next){
     next.index.clear();next.scopes.clear();
     for(size_t i=0;i<next.inventory.rows.size();++i)next.index[next.inventory.rows[i].slot.id].push_back(i);

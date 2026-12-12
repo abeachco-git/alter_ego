@@ -629,34 +629,15 @@ void Start(Runtime& s){
     },[]{State().busy=false;});
 }
 StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,const std::string& account,
-                         const I::ReadModel& view,const std::string& character={}){
+                         const I::ReadModel& view,const std::string& character={},const I::LiveStockSelection* current=nullptr){
     if(account.empty())return {};
     if(view.blockedCredentials.count(account))return {};
     const auto a=std::find_if(view.accounts.begin(),view.accounts.end(),[&](const auto& row){return row.id==account;});
     if(a==view.accounts.end())return {};
     if(t.identity.type==EntityType::Item){
-        // Reuse the existing qualified loose-stock helper. Zero or a
-        // partial fresh sum does not establish a confirmed shortage.
-        const auto count=I::LooseCount(view,t.identity.id,account,character);
-        // Shortage requires complete fresh personal loose-storage coverage.
-        const auto fresh=[&](const std::string& scope,const std::string& character={}){
-            return I::ScopePermitted(*a,scope)&&I::IsStoredScopeUsable(view,account,scope,character);
-        };
-        const auto roster=view.inventory.rosters.find(account);
-        const auto flags=view.inventory.flags.find(t.identity.id);
-        bool complete=!view.inventory.privateReadFailed&&flags!=view.inventory.flags.end()&&flags->second.known&&
-            fresh("Bank")&&fresh("Shared inventory")&&fresh("Materials")&&fresh("Roster")&&roster!=view.inventory.rosters.end();
-        if(complete)for(const auto& ch:roster->second)if(!fresh("Bags",ch)){complete=false;break;}
-        // Restricted or stale stock cannot prove a shortage.
-        if(auto it=view.index.find(t.identity.id);it!=view.index.end())for(auto index:it->second){
-            const auto& row=view.inventory.rows[index];const auto& slot=row.slot;
-            if(slot.account==account&&
-               (slot.scope=="Bank"||slot.scope=="Shared inventory"||slot.scope=="Materials"||slot.scope=="Bags")&&
-               !NativeInventory::EquippedBagObservation(slot)&&!NativeInventory::InstalledObservation(slot)&&
-               (!I::IsFresh(view,row)||!NativeInventory::UsableLoose(slot,account,character,flags!=view.inventory.flags.end()?flags->second:NativeInventory::ItemFlags{},true)))
-                complete=false;
-        }
-        return CompareStock(count,required,complete);
+        // One canonical selection supplies both quantity and shortage coverage.
+        const auto stock=I::AssessLooseStock(view,t.identity.id,account,character,-1,current);
+        return CompareStock(stock.count,required,stock.complete);
     }
     if(t.identity.type==EntityType::Currency){
         const auto count=I::WalletBalance(view,account,t.identity.id);
@@ -856,11 +837,12 @@ PurchaseEvaluation::PurchaseEvaluation(std::string account)
     :account_(NativeAccounts::EffectiveBrowsingAccount(account)),view_(I::Read()){
     // An explicit All Accounts selection is not a pooled resource balance.
     if(account.empty())account_.clear();
+    liveStock_=std::make_shared<const I::LiveStockSelection>(I::CurrentLiveStockSelection(*view_,account_));
 }
 AcquisitionStock PurchaseEvaluation::Stock(uint32_t skin,const SkinCandidateMap& candidates)const{
     if(account_.empty()||view_->blockedCredentials.count(account_))return {};
     auto found=candidates.find(skin);if(found==candidates.end())return {};
-    return FindAcquisitionStock(found->second,[&](uint32_t id){return I::LooseCount(*view_,id,account_);});
+    return FindAcquisitionStock(found->second,[&](uint32_t id){return I::AssessLooseStock(*view_,id,account_,{},-1,liveStock_.get()).count;});
 }
 AcquisitionStock SkinStock(uint32_t skin,const std::string& account,const SkinCandidateMap& candidates){
     return PurchaseEvaluation(account).Stock(skin,candidates);
@@ -868,7 +850,7 @@ AcquisitionStock SkinStock(uint32_t skin,const std::string& account,const SkinCa
 PurchaseOffer PurchaseEvaluation::Evaluate(const MethodEvidence& m,uint32_t item,PurchaseSource source,bool fresh){
     return PurchaseFromMethod(m,item,source,fresh,[&](const Target& target,std::optional<int64_t> needed){
         auto it=resources_.find(target.identity);
-        if(it==resources_.end())it=resources_.emplace(target.identity,ResourceProgress(target,{},account_,*view_)).first;
+        if(it==resources_.end())it=resources_.emplace(target.identity,ResourceProgress(target,{},account_,*view_,{},liveStock_.get())).first;
         const auto& prior=it->second;
         return prior.available?CompareStock(*prior.available,needed,prior.coverageComplete):StockProgress{};
     });

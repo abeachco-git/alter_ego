@@ -69,6 +69,46 @@ int case_native_inventory(int,char**){
         assert(!Source::CurrentPublishedIdentity(published,address));
     }
     {
+        namespace S=AlterEgo::NativeAccounts::InventorySource;
+        S::ReadModel model;
+        model.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+        model.inventory.rosters["a"].insert("Hero");
+        model.inventory.flags[42]=ItemFlags{true,false,false,false};
+        Row bank;bank.slot.account="a";bank.slot.scope="Bank";bank.slot.position="0";
+        bank.slot.id=42;bank.slot.count=3;bank.slot.binding=Binding::Unbound;
+        model.inventory.rows.push_back(bank);
+        Row material=bank;material.slot.scope="Materials";material.slot.count=2;material.slot.binding=Binding::Unknown;
+        model.inventory.rows.push_back(material);
+        S::ReindexView(model);
+        const auto fresh=[](const std::string&,const std::string&,std::optional<int64_t>){return true;};
+        auto assess=[&](const LiveItemAdmission& admission,int64_t stat=-1){
+            return S::EvaluateLooseStock(model,42,"a","Hero",stat,S::SelectLiveStock(model,admission),fresh);
+        };
+        assert(assess({}).count==5&&assess({}).complete);
+        LiveItemEvidence live;live.slot=material.slot;live.slot.position="42";live.slot.count=7;live.observedUs=100;
+        model.inventory.liveItems={live};
+        LiveItemAdmission admission{"a","Hero",{{"Materials",100}}};
+        assert(assess(admission).count==10&&assess(admission).complete);
+        assert(assess(admission,123).count==0&&!assess(admission,123).complete);
+        model.inventory.liveItems[0].slot.count=0;
+        assert(assess(admission).count==3&&assess(admission).complete);
+        model.inventory.liveItems[0].observedUs=99;
+        assert(assess(admission).count==5);
+        LiveItemEvidence empty;empty.slot=bank.slot;empty.slot.id=0;empty.slot.count=0;
+        empty.slot.binding=Binding::Unknown;empty.observedUs=100;
+        model.inventory.liveItems={empty};
+        admission.receipts={{"Bank",100}};admission.completeRows={{"Bank",1}};
+        assert(assess(admission).count==2&&assess(admission).complete);
+        model.inventory.liveItems[0].slot.id=42;model.inventory.liveItems[0].slot.count=8;
+        assert(assess(admission).count==2&&!assess(admission).complete);
+        admission.completeRows.clear(); // partial does not establish an extent
+        assert(assess(admission).count==5&&!assess(admission).complete);
+        admission.account="other";
+        assert(assess(admission).count==5&&assess(admission).complete);
+        model.inventory.privateReadFailed=true;
+        assert(assess(admission).count==0&&!assess(admission).complete);
+    }
+    {
         Projection p;
         Row api;api.slot.account="a";api.slot.scope="Bank";api.slot.id=42;api.slot.count=3;api.name="Example";
         p.rows.push_back(api);

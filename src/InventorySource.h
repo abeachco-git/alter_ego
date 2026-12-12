@@ -50,6 +50,19 @@ std::optional<int64_t> WalletBalance(const ReadModel& v,const std::string& accou
 const char* RetainedWarning(const ReadModel& v,const std::string& account,const std::string& scope,
     const std::string& character={},std::optional<int64_t> observed={});
 const char* RetainedWarning(const NativeInventory::GuildRow& g);
+// One evaluation owns a current receipt selection from its immutable source.
+// A complete position extent may supersede API quantity, not grant binding.
+struct LiveStockSelection {
+    NativeInventory::LiveItemAdmission admission;
+    std::set<std::pair<std::string,std::string>> fullScopes;
+    bool Replaces(const std::string& scope,const std::string& character)const{
+        return fullScopes.count({scope,character})!=0;
+    }
+};
+struct StockAssessment {int64_t count=0;bool complete=false;};
+LiveStockSelection CurrentLiveStockSelection(const ReadModel& v,const std::string& account);
+StockAssessment AssessLooseStock(const ReadModel& v,uint32_t id,const std::string& account,
+    const std::string& character={},int64_t stat=-1,const LiveStockSelection* current=nullptr);
 int64_t LooseCount(const ReadModel& v,uint32_t id,const std::string& account,const std::string& character={},int64_t stat=-1);
 bool IsGuildFresh(const NativeInventory::GuildRow& g);
 RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,

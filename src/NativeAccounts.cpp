@@ -1975,13 +1975,22 @@ std::vector<Location> Locations(uint32_t id){
     return out;
 }
 uint64_t InventoryGeneration(){return inventoryGeneration.load();}
+InventorySource::LiveStockSelection InventorySource::CurrentLiveStockSelection(const ReadModel& v,const std::string& account){
+    if(account.empty())return {};
+    auto admission=CurrentLiveItemAdmission(v,account);
+    if(admission.account!=account)return {};
+    return SelectLiveStock(v,std::move(admission));
+}
+InventorySource::StockAssessment InventorySource::AssessLooseStock(const ReadModel& v,uint32_t id,const std::string& account,
+    const std::string& character,int64_t stat,const LiveStockSelection* current){
+    const auto owned=current?LiveStockSelection{}:CurrentLiveStockSelection(v,account);
+    return EvaluateLooseStock(v,id,account,character,stat,current?*current:owned,
+        [&](const std::string& scope,const std::string& name,std::optional<int64_t> stamp){
+            return IsStoredScopeUsable(v,account,scope,name,stamp);
+        });
+}
 int64_t InventorySource::LooseCount(const ReadModel& v,uint32_t id,const std::string& account,const std::string& character,int64_t stat){
-    if(account.empty()||v.blockedCredentials.count(account)||std::none_of(v.accounts.begin(),v.accounts.end(),[&](const Account& a){return a.id==account;}))return 0;
-    const auto it=v.index.find(id);if(it==v.index.end())return 0;
-    auto flags=v.inventory.flags.find(id);const auto f=flags==v.inventory.flags.end()?ItemFlags{}:flags->second;
-    int64_t count=0;
-    for(auto i:it->second){const auto& r=v.inventory.rows[i];if(UsableLoose(r.slot,account,character,f,Fresh(v,r),stat))count+=r.slot.count;}
-    return count;
+    return AssessLooseStock(v,id,account,character,stat).count;
 }
 int64_t LooseCount(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
     return InventorySource::LooseCount(*Snapshot(),id,account,character,stat);

@@ -766,3 +766,21 @@ physical-stock vector. The database regression now checks both the occupied
 row and the independently observed empty row, including exact coordinates,
 source timestamps and unchanged API stock. This corrects the obsolete
 positive-only projection assertion identified in build #1660.
+
+
+### Loose-stock source arbitration (candidate)
+
+The existing loose-stock and acquisition shortage consumers now share one
+read-only assessment. An exact current material ID/quantity (including zero)
+replaces that item's API material quantity using the existing material
+binding/stat qualifier. An independently complete positional receipt excludes
+retained API quantities in that scope; positive Live occupants without
+instance usability evidence do not become usable stock or prove a shortage.
+A partial positional receipt does not establish absence. Prior comparable
+contradiction protection remains active. Acquisition evaluation captures one
+receipt selection for its synchronous immutable read-model rebuild rather
+than repeating full-position scans per item. No public acquisition, schema,
+polling, signed capability or transfer/sale policy change. Historical API
+binding/stat metadata is never attached to a Live item. Positional quantities
+are not yet usable positive stock unless a future qualified contract provides
+sufficient instance evidence. Exact CI pending.
