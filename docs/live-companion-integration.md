@@ -731,3 +731,18 @@ when no API item row exists. Physical grid overlay and complete-coverage
 quantity arbitration remain open. No schema, cadence or production provider
 admission change. Regression tests cover current/expired receipts, Live-only
 search, mixed sources, zero, filters and protection of stock quantities.
+
+
+### Physical Inventory Live cell presentation (candidate)
+
+The existing storage grid now overlays current independently qualified
+positive positions and semantic material quantities in the same layout.
+Cells identify Live evidence and retain API pointers separately; never borrow
+old occupant metadata or include Live cells in stock/transfer/load targets.
+Explicitly qualified container capacity can replace retained display geometry;
+unknown holes are not treated as empty. Current receipts invalidate physical
+layout and filters. Missing API retrieval does not block a qualified Live
+cell from display. Incomplete coverage remains visible; complete-coverage
+stock arbitration and explicit empty-position presentation remain open.
+Tests cover exact positional overlay, unknown holes and expiry fallback.
+No schema, new worker, API request suppression or provider admission change.

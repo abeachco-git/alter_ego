@@ -274,7 +274,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto allowed=[&](const std::string& id){return std::any_of(accounts.begin(),accounts.end(),[&](const Account& a){return a.id==id;});};
     if(accounts.empty()){ResetInventoryPresentation();ImGui::TextDisabled("Select a linked account to browse.");return;}
     const auto& accessibleGuilds=prepared.accessibleGuilds;
-    const auto liveAdmission=physical?LiveItemAdmission{}:InventorySource::CurrentLiveItemAdmission(*v,selectedAccount);
+    const auto liveAdmission=InventorySource::CurrentLiveItemAdmission(*v,selectedAccount);
     if(scope=="Guild bank"&&accessibleGuilds.empty())scope.clear();
     const auto liveCharacters=ProjectCharacters(characterFilter,v->bindings,v->credentialEpoch);
     InventorySource::PollVisibleDemand(selectedAccount,scope=="Guild bank"?"Guild bank":"Items",
@@ -376,6 +376,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         auto next=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
             tokens,0,0,transfer!=0,showResults,physical,allowed,
             [&](const Row& row){return InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink,equipment,liveAdmission);
+        if(prepared.liveAdmission!=liveAdmission)prepared.layoutKey.clear();
         prepared.liveAdmission=liveAdmission;
         prevKey={showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectedCharacters,
             0,0,transfer,freshnessBucket,catalogLink,equipment};
@@ -636,7 +637,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         RenderSectionHeader(guild?GuildLabel(*guildRow).c_str():StorageGroupLabel(path.storage).c_str(),UI::SectionGold);
         const auto state=v->scopes.find({path.account,path.storage,path.character});
         const bool observed=guild?guildRow->success>0:state!=v->scopes.end()&&state->second.success>0;
-        if(!observed){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
+        const bool liveObserved=!guild&&liveAdmission.account==path.account&&
+            (path.character.empty()||path.character==liveAdmission.character)&&liveAdmission.receipts.count(path.storage);
+        if(!observed&&!liveObserved){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
+        if(liveObserved)ImGui::TextDisabled("Live cells (L); other cells are retained API or unknown.");
         const auto warning=guild?InventorySource::RetainedWarning(*guildRow):InventorySource::RetainedWarning(*v,path.account,path.storage,path.character);
         if(*warning)ImGui::TextDisabled("%s",warning);
         if(guild){ImGui::TextUnformatted("Shared coins:");ImGui::SameLine();RenderCoins(guildRow->coins);}
@@ -675,35 +679,38 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             const auto key=GroupBrowse::PathKey({nav.group,inventoryView.inventoryPreferences.combineBags?"1":"0",inventoryView.inventoryPreferences.combineBank?"1":"0"});
             if(layoutKey!=key){
                 layoutKey=key;
-                layout=PhysicalSections(v->inventory,path,inventoryView.inventoryPreferences.combineBags,inventoryView.inventoryPreferences.combineBank);
+                layout=PhysicalSections(v->inventory,path,inventoryView.inventoryPreferences.combineBags,inventoryView.inventoryPreferences.combineBank,liveAdmission);
             }
             const float size=36.f,gap=3.f,pitch=UI::CatalogGridPitch(size,gap);
-            const auto drawCell=[&](const Row* row,size_t ordinal){
+            const auto drawCell=[&](const Row* row,const LiveItemEvidence* live,size_t ordinal){
                 ImGui::PushID(static_cast<int>(ordinal));
-                if(!row||!row->slot.id){
+                if(!live&&(!row||!row->slot.id)){
                     UI::CatalogTile("##slot",size,0,"",false,IM_COL32(0,0,0,125),IM_COL32(120,110,90,100));
                     if(!row)UI::CatalogTileCount("?");
                     if(ImGui::IsItemHovered())UI::Hint(row?"Empty slot (reported)":"Slot contents not reported");
                     ImGui::PopID();return;
                 }
-                const auto& slot=row->slot;
+                const auto& slot=live?live->slot:row->slot;
                 const auto current=GW2API::GetItemInfo(slot.id);
                 const auto* meta=metaFor(slot.id);
-                const auto name=current&&!current->name.empty()?current->name:row->name.empty()?"Item #"+std::to_string(slot.id):row->name;
-                const auto rarity=current?current->rarity:row->rarity;
+                const auto& reportedName=live?live->name:row->name;
+                const auto name=current&&!current->name.empty()?current->name:reportedName.empty()?"Item #"+std::to_string(slot.id):reportedName;
+                const auto rarity=current?current->rarity:live?live->rarity:row->rarity;
                 const auto color=GetSkinRarityColor(rarity);
-                const bool dim=filtering&&!matches.count(row),active=!nav.currency&&nav.item==slot.id;
+                const bool dim=filtering&&!(live?destination.liveItems.count(live):matches.count(row)),active=!nav.currency&&nav.item==slot.id;
                 const auto bg=ImGui::ColorConvertFloat4ToU32(ImVec4(color.x*.18f,color.y*.18f,color.z*.18f,1.f));
                 const auto border=ImGui::ColorConvertFloat4ToU32(dim?ImVec4(color.x*.55f,color.y*.55f,color.z*.55f,.85f):color);
                 const auto url=current?current->icon_url:meta?meta->icon:std::string{};
                 const auto hit=UI::CatalogTile("##slot",size,slot.count>0||!url.empty()?slot.id:0,url,active,bg,border,
                     dim?IM_COL32(160,160,160,110):IM_COL32_WHITE);
-                if(slot.count!=1)UI::CatalogTileCount(std::to_string(slot.count));
+                if(live)UI::CatalogTileCount(slot.count==1?"L":"L "+std::to_string(slot.count));
+                else if(slot.count!=1)UI::CatalogTileCount(std::to_string(slot.count));
                 if(hit.hovered){
                     ImGui::BeginTooltip();
                     ImGui::TextColored(color,"%s",name.c_str());
                     ImGui::TextDisabled("%s / x%lld",LocationLabel(slot).c_str(),static_cast<long long>(slot.count));
-                    if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
+                    if(live)ImGui::TextDisabled("Live observation; not included in API stock totals");
+                    else if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
                     else ImGui::TextDisabled("%s",BindingName(slot.binding));
                     if(slot.charges>=0)ImGui::Text("Charges: %lld",static_cast<long long>(slot.charges));
                     if(current)RenderItemDefinitionDetails(*current,TooltipCore::ItemAll,true);
@@ -711,8 +718,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     ImGui::EndTooltip();
                 }
                 std::map<std::pair<std::string,std::string>,int64_t> targets;
-                if(!guild&&!slot.character.empty()&&slot.count>0&&!InstalledObservation(slot))targets[{slot.account,slot.character}]=slot.count;
-                ItemMenu(slot.id,name,row->chat,targets);
+                if(!live&&!guild&&!slot.character.empty()&&slot.count>0&&!InstalledObservation(slot))targets[{slot.account,slot.character}]=slot.count;
+                ItemMenu(slot.id,name,live?live->chat:row->chat,targets);
                 if(hit.clicked&&!active){MarkInventoryNavigation();nav.item=slot.id;nav.currency=false;}
                 ImGui::PopID();
             };
@@ -721,8 +728,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 ImGui::PushID(section.key.c_str());
                 const auto label=section.label+(section.capacity?" ("+std::to_string(*section.capacity)+" slots)":"");
                 const auto expansion=GroupBrowse::PathKey({"physical",nav.group,section.key});
-                const auto found=scrollPending&&!nav.currency?std::find_if(section.cells.begin(),section.cells.end(),[&](const Row* row){return row&&row->slot.id==nav.item;}):section.cells.end();
-                if(found!=section.cells.end())GroupBrowse::Reveal(inventoryView.expandedInventoryGroups,expansion,true);
+                size_t found=section.cells.size();
+                if(scrollPending&&!nav.currency&&nav.item)
+                    for(size_t i=0;i<section.cells.size();++i)if(section.ItemAt(i)==nav.item){found=i;break;}
+                if(found!=section.cells.size())GroupBrowse::Reveal(inventoryView.expandedInventoryGroups,expansion,true);
                 const bool open=GroupBrowse::Expanded(inventoryView.expandedInventoryGroups,expansion,true);
                 if(UI::DisclosureHeading("##section",open,label.c_str())&&GroupBrowse::Toggle(inventoryView.expandedInventoryGroups,expansion))saveSettings();
                 UI::ExpansionItemContext("##physical_group_expansion",false,true,[&](bool value){
@@ -731,14 +740,14 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 if(open){
                     const int cols=UI::CatalogGridColumns(ImGui::GetContentRegionAvail().x,size,gap);
                     const int rows=(static_cast<int>(section.cells.size())+cols-1)/cols;
-                    if(found!=section.cells.end()){
-                        const float y=ImGui::GetCursorPosY()+static_cast<float>((found-section.cells.begin())/cols)*pitch;
+                    if(found!=section.cells.size()){
+                        const float y=ImGui::GetCursorPosY()+static_cast<float>(found/static_cast<size_t>(cols))*pitch;
                         ImGui::SetScrollY(ImMax(0.f,y-ImGui::GetWindowHeight()*.5f));scrollPending=false;
                     }
                     UI::CatalogLines(rows,pitch,gap,[&](int r){
                         for(int c=0;c<cols;++c){
                             const size_t i=static_cast<size_t>(r)*cols+c;if(i>=section.cells.size())break;
-                            if(c)ImGui::SameLine(0,gap);drawCell(section.cells[i],i);
+                            if(c)ImGui::SameLine(0,gap);drawCell(section.cells[i],section.LiveAt(i),i);
                         }
                     });
                     if(section.cells.empty())ImGui::TextDisabled("No reported slots or items.");

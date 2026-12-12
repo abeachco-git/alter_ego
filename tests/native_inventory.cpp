@@ -91,7 +91,17 @@ int case_native_inventory(int,char**){
         groups=run(admission,false,false,0,{"live"});
         assert(groups.size()==1&&groups.front().id==43);
         assert(run({}).size()==1);
-        assert(run(admission,true).size()==1);
+        assert(run(admission,true).size()==2);
+        // Physical positions share a single layout but keep both sources.
+        p.rows.front().slot.position="0";p.liveItems[0].slot.position="0";
+        p.liveItems[1].slot.position="2";
+        auto physical=PhysicalSections(p,{"a","","Bank"},false,false,admission);
+        assert(physical.size()==1&&physical[0].cells.size()==3);
+        assert(physical[0].cells[0]==&p.rows.front()&&physical[0].LiveAt(0)==&p.liveItems[0]);
+        assert(!physical[0].cells[1]&&!physical[0].LiveAt(1));
+        assert(physical[0].ItemAt(2)==43&&physical[0].LiveAt(2)==&p.liveItems[1]);
+        physical=PhysicalSections(p,{"a","","Bank"});
+        assert(physical.size()==1&&physical[0].cells.size()==1&&!physical[0].LiveAt(0));
         assert(run(admission,false,true).empty());
         assert(run(admission,false,false,1).size()==1);
         assert(p.rows.size()==1&&p.rows.front().slot.count==3);

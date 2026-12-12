@@ -8,12 +8,30 @@ struct PhysicalSection {
     std::string key,label;
     std::vector<const Row*> cells;
     std::optional<uint32_t> capacity;
+    // Positive or explicit zero current observations at independently known
+    // positions. The API pointer is retained separately, never used as the
+    // Live occupant's instance metadata.
+    std::map<size_t,const LiveItemEvidence*> liveCells{};
+    const LiveItemEvidence* LiveAt(size_t index)const{
+        const auto it=liveCells.find(index);return it==liveCells.end()?nullptr:it->second;
+    }
+    uint32_t ItemAt(size_t index)const{
+        if(const auto* live=LiveAt(index))return live->slot.id;
+        return index<cells.size()&&cells[index]?cells[index]->slot.id:0;
+    }
 };
 inline constexpr uint32_t MaxPhysicalSpan=100000;
 inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const GroupPath& path,
-    bool combineBags=false,bool combineBank=false){
+    bool combineBags=false,bool combineBank=false,const LiveItemAdmission& admission={}){
     std::vector<PhysicalSection> sections;
     std::vector<const Row*> unplaced,rows,installed,containers;
+    std::vector<const LiveItemEvidence*> liveRows,liveContainers;
+    if(!admission.receipts.empty())for(const auto& row:p.liveItems){
+        const auto& s=row.slot;
+        if(!admission.Matches(row)||s.account!=path.account||s.scope!=path.storage||s.character!=path.character)continue;
+        if(EquippedBagObservation(s))liveContainers.push_back(&row);
+        else liveRows.push_back(&row);
+    }
     std::map<std::string,size_t> byKey;
     const auto section=[&](const std::string& key,const std::string& label,
                            std::optional<uint32_t> capacity=std::nullopt)->PhysicalSection&{
@@ -55,6 +73,18 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
             section(std::to_string(bag.container.position),title,bag.container.capacity);
         }
     }
+    // A current independently qualified container may replace retained API
+    // geometry for this display. Contents beyond a known current capacity
+    // are not placed into that container; retained API observations remain
+    // available in the existing unplaced section.
+    if(path.storage=="Bags")for(const auto* row:liveContainers){
+        const auto& s=row->slot;
+        const auto bag=PositionIndex(std::string_view(s.position).substr(EquippedBagPrefix.size()));
+        if(!bag)continue;
+        auto& part=section(std::to_string(*bag),"Bag "+std::to_string(*bag+1));
+        part.label="Bag "+std::to_string(*bag+1)+" (Live container)";
+        part.capacity=s.bagCapacity;
+    }
     // Numeric source order where reported, before categorization.
     std::stable_sort(rows.begin(),rows.end(),[](const Row* a,const Row* b){
         const auto pa=PositionIndex(a->slot.position),pb=PositionIndex(b->slot.position);
@@ -95,13 +125,39 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
             section(type,type).cells.push_back(row);
         }else section("reported","Reported order").cells.push_back(row);
     }
+    // Current positive positional observations use their own coordinates.
+    // Do not infer a complete extent from a highest occupied slot.
+    const auto placeLive=[&](PhysicalSection& part,uint32_t ordinal,const LiveItemEvidence* row){
+        if(ordinal>=MaxPhysicalSpan)return;
+        if(part.capacity&&ordinal>=*part.capacity)part.capacity.reset(); // retained geometry is no longer reliable
+        if(part.cells.size()<=ordinal)part.cells.resize(static_cast<size_t>(ordinal)+1,nullptr);
+        part.liveCells.emplace(ordinal,row);
+    };
+    for(const auto* row:liveRows){
+        const auto& s=row->slot;
+        if(path.storage=="Bags"){
+            const auto pos=DecodePhysicalPosition(s);if(!pos)continue;
+            const auto bag=pos->first-1;
+            placeLive(section(std::to_string(bag),"Bag "+std::to_string(bag+1)),pos->second-1,row);
+        }else if(path.storage=="Bank"||path.storage=="Shared inventory"){
+            const auto pos=DecodePhysicalPosition(s);const auto raw=PositionIndex(s.position);
+            if(!pos||!raw)continue;
+            if(path.storage=="Bank"&&!combineBank)
+                placeLive(section(std::to_string(pos->first),"Bank tab "+std::to_string(pos->first)),pos->second-1,row);
+            else placeLive(section("slots",path.storage=="Bank"?"Bank":"Shared Inventory"),*raw,row);
+        }
+    }
     // Only explicit capacity or reported ordinal establishes a cell. Holes
     // are unknown, not fabricated empty slots. Bound malformed extents.
     for(auto& part:sections)if(part.capacity&&*part.capacity<=MaxPhysicalSpan&&part.cells.size()<*part.capacity)
         part.cells.resize(*part.capacity,nullptr);
     if(path.storage=="Bags"&&combineBags){
         PhysicalSection combined{"combined","Combined bags",{},{}};
-        for(const auto& part:sections)combined.cells.insert(combined.cells.end(),part.cells.begin(),part.cells.end());
+        for(const auto& part:sections){
+            const auto offset=combined.cells.size();
+            combined.cells.insert(combined.cells.end(),part.cells.begin(),part.cells.end());
+            for(const auto& [index,row]:part.liveCells)combined.liveCells.emplace(offset+index,row);
+        }
         sections.clear();sections.push_back(std::move(combined));
     }
     if(path.storage=="Materials"){
@@ -124,6 +180,26 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
             return oa&&ob&&*oa<*ob;
         });
     }
+    // Material identity is semantic, not a source-array offset. Overlay a
+    // matching item in the same grid, or add a Live-only cell without
+    // fabricating a category. Perform this after API material ordering.
+    if(path.storage=="Materials")for(const auto* row:liveRows){
+        bool placed=false;
+        for(auto& part:sections){
+            const auto found=std::find_if(part.cells.begin(),part.cells.end(),[&](const auto* api){
+                return api&&api->slot.id==row->slot.id;
+            });
+            if(found!=part.cells.end()){
+                part.liveCells.emplace(static_cast<size_t>(found-part.cells.begin()),row);
+                placed=true;break;
+            }
+        }
+        if(!placed){
+            auto it=std::find_if(sections.begin(),sections.end(),[](const auto& part){return part.key=="material:unknown";});
+            if(it==sections.end()){sections.push_back({"material:unknown","Unreported category",{},{}});it=std::prev(sections.end());}
+            const auto index=it->cells.size();it->cells.push_back(nullptr);it->liveCells.emplace(index,row);
+        }
+    }
     if(!unplaced.empty())sections.push_back({"unplaced","Unplaced observations (position unavailable)",std::move(unplaced),{}});
     // Explicit non-slot observations are separate, never inserted into bag
     // contents or counted as additional loose stock; reveal can still find them.
@@ -133,6 +209,19 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
                    PositionIndex(std::string_view(b->slot.position).substr(EquippedBagPrefix.size())).value_or(UINT32_MAX);
         });
         sections.push_back({"equipped-bags","Equipped bag containers",std::move(containers),{}});
+    }
+    if(!liveContainers.empty()){
+        auto it=std::find_if(sections.begin(),sections.end(),[](const auto& part){return part.key=="equipped-bags";});
+        if(it==sections.end()){sections.push_back({"equipped-bags","Equipped bag containers",{},{}});it=std::prev(sections.end());}
+        for(const auto* row:liveContainers){
+            const auto found=std::find_if(it->cells.begin(),it->cells.end(),[&](const auto* api){
+                return api&&api->slot.position==row->slot.position;
+            });
+            size_t index=0;
+            if(found==it->cells.end()){index=it->cells.size();it->cells.push_back(nullptr);}
+            else index=static_cast<size_t>(found-it->cells.begin());
+            it->liveCells.emplace(index,row);
+        }
     }
     if(!installed.empty())sections.push_back({"installed","Installed observations (ownership unverified)",std::move(installed),{}});
     return sections;

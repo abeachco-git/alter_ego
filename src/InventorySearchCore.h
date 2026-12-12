@@ -95,9 +95,9 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
             if(g==projection.guilds.end()||(freshness!=0&&!freshnessMatches(guildFresh(g->second))))continue;
             for(const auto& row:g->second.rows)if(itemMatches(row))addItem(row,true);
         }
-        // Physical grids require a separate position/coverage reconciliation;
-        // do not expose a search hit there which cannot be rendered honestly.
-        if(showResults&&!physical&&!transfer&&minQuantity<=0&&freshness!=2&&!live.receipts.empty())
+        // Partial Live evidence may establish a match in every view; the
+        // physical projection independently places only qualified coordinates.
+        if(showResults&&!transfer&&minQuantity<=0&&freshness!=2&&!live.receipts.empty())
             for(const auto& row:projection.liveItems){
                 const auto& s=row.slot;
                 if(s.count<=0||!live.Matches(row)||!allowed(s.account)||!itemMatches(row)||

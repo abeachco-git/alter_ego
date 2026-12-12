@@ -132,6 +132,7 @@ using SelectedItemCache=RefreshStatus::SampleCache<SelectedItemKey,SelectedItemP
 using PhysicalMatchKey=std::tuple<uint64_t,std::string,bool>;
 struct PhysicalMatchProjection {
     std::set<const Row*> items;
+    std::set<const LiveItemEvidence*> liveItems;
     std::vector<const WalletRow*> wallet;
 };
 inline PhysicalMatchProjection PreparePhysicalMatches(const Projection& source,
@@ -152,6 +153,9 @@ inline PhysicalMatchProjection PreparePhysicalMatches(const Projection& source,
             for(const auto* row:group.locations)
                 if(row->slot.account==path.account&&row->slot.scope==path.storage&&row->slot.character==path.character)
                     out.items.insert(row);
+            for(const auto* row:group.liveLocations)
+                if(row->slot.account==path.account&&row->slot.scope==path.storage&&row->slot.character==path.character)
+                    out.liveItems.insert(row);
         }
     }
     if(wallet){
