@@ -43,6 +43,7 @@
 #include <chrono>
 #include <thread>
 #include "../src/LiveWalletPolicy.h"
+#include "../src/LiveStoragePolicy.h"
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
@@ -79,6 +80,50 @@ int case_native_inventory(int,char**){
         assert(LiveWallet::SelectBalance(nullptr,true,false)==0);
         balance.source=WalletEvidence::Api;balance.value=7;
         assert(LiveWallet::SelectBalance(&balance,true,false)==7);
+    }
+    {
+        namespace L=LiveStorage;
+        const auto known=[](uint32_t n){return GWL_U32{GWL_VALUE_KNOWN,n};};
+        GWL_ItemRow first{GWL_ITEM_POSITION,0,0,GWL_SLOT_OCCUPIED,known(11),known(5),{}};
+        GWL_ItemRow empty{GWL_ITEM_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
+        L::Extent flat{2,{},true};
+        auto admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{first,empty},{11});
+        assert(admitted&&admitted->completePositions&&admitted->values.slots.size()==2);
+        assert(admitted->values.slots.front().id==11&&admitted->values.slots.front().count==5);
+        assert(admitted->values.slots.front().binding==Binding::Unknown&&admitted->values.slots.front().stat==-1);
+        assert(admitted->values.slots.back().id==0&&admitted->values.slots.back().count==0);
+        assert(!L::Qualify(L::Domain::Bank,"account","Hero",flat,GWL_OK,{first,empty},{11}));
+        assert(!L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{first,first},{11}));
+        auto outside=first;outside.position=2;
+        assert(!L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{outside},{11}));
+        admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_PARTIAL,{first,empty},{11});
+        assert(admitted&&!admitted->completePositions);
+        auto unknown=first;unknown.quantity={};
+        admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{unknown,empty},{11});
+        assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==1);
+        admitted=L::Qualify(L::Domain::Shared,"account","",flat,GWL_OK,{first,empty},{});
+        assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==1);
+        admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{first},{11});
+        assert(admitted&&!admitted->completePositions);
+        admitted=L::Qualify(L::Domain::Bank,"account","",{},GWL_OK,{},{11});
+        assert(admitted&&!admitted->completePositions);
+        L::Extent bagLayout{0,{2u,0u},true};
+        GWL_ItemRow bag{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(2)};
+        GWL_ItemRow absentBag{GWL_BAG_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
+        admitted=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{empty,absentBag,first,bag},{11,99});
+        assert(admitted&&admitted->completePositions&&admitted->values.containers.size()==2);
+        assert(admitted->values.containers[0].capacity==2&&!admitted->values.containers[1].item);
+        assert(admitted->values.slots[0].position=="0/0"&&admitted->values.slots[1].position=="0/1");
+        auto inconsistent=bag;inconsistent.bag_capacity=known(3);
+        assert(!L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{inconsistent,first},{11,99}));
+        auto wrongBag=first;wrongBag.container=1;
+        assert(!L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{wrongBag},{11,99}));
+        bag.bag_capacity={};
+        admitted=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{empty,absentBag,first,bag},{11,99});
+        assert(admitted&&!admitted->completePositions&&!admitted->values.containers[0].capacity);
+        bagLayout.bags[0].reset();
+        admitted=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{empty,absentBag,first,bag},{11,99});
+        assert(admitted&&!admitted->completePositions&&admitted->values.slots.empty());
     }
     {
         using D=Skinventory::HttpDisposition;

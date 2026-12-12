@@ -549,3 +549,25 @@ request cannot delay the other domain's five-second background check.
 Local absence or failure does not change API status. All-template API
 reconciliation remains necessary; no unsupported coverage is inferred.
 Consolidated qualification pending; no provider admission or schema change.
+
+### Inventory and bank typed admission foundation (candidate)
+
+The storage qualification adapter projects bounded, independently qualified
+canonical position evidence into the existing Slot/BagSnapshot representation.
+It distinguishes unknown, occupied and explicitly empty positions; requires
+positive verified item IDs and observed quantities; rejects duplicate and
+out-of-extent coordinates; and requires independent extent, bag capacity and
+full position coverage before a positional snapshot is complete. Missing
+binding, stats, charges and sockets remain unknown. Partial data cannot
+establish scope totals or a whole-snapshot replacement. Bank/shared extents
+and character bag geometry are independent. Synthetic regressions cover
+unknown quantities, absent and occupied bags, mismatched capacities, omitted
+rows, invalid positions and complete versus partial replies.
+
+Provider-side canonical coordinate, extent, readiness and field qualification
+remain necessary. The current API Record writer deletes/replaces entire
+scopes and couples the rows to API attempt/success; it cannot admit partial
+Live snapshots without per-position provenance and independent source clocks.
+Do not use that writer for Live or activate new polling before safe canonical
+persistence and consumer arbitration are implemented. No cache revision,
+provider admission, polling, API suppression or stock behavior change yet.
