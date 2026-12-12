@@ -203,6 +203,45 @@ void CheckConfiguration(){
     const auto* acceptedHelm=AlterEgo::FindComparisonEquipment(admittedGear->equipment,"Helm",2);
     assert(acceptedHelm&&acceptedHelm->id==15&&!acceptedHelm->stat_id&&acceptedHelm->upgrades_observed&&!acceptedHelm->infusions_observed);
     assert(!Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{{gearFields[2]}}));
+    // Positive same-tab fallback; do not borrow old socket arrays when a
+    // partial group or a replacement base item has been observed.
+    AlterEgo::Character gearApi;gearApi.profession="Necromancer";
+    gearApi.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
+    auto apiHelm=*acceptedHelm;apiHelm.stat_id=3;apiHelm.infusions={42};apiHelm.infusions_observed=true;
+    gearApi.equipment.push_back(apiHelm);
+    AlterEgo::EquipmentItem boots;boots.slot="Boots";boots.id=88;boots.tab=2;boots.upgrades={43};boots.upgrades_observed=true;
+    gearApi.equipment.push_back(boots);
+    auto wrongGear=boots;wrongGear.slot="Coat";wrongGear.tab=1;gearApi.equipment.push_back(wrongGear);
+    wrongGear.tab=2;wrongGear.physical_supplement=true;gearApi.equipment.push_back(wrongGear);
+    const auto gearFallback=CC::Equipment(gearApi,*admittedGear,false);
+    const auto* helmFallback=AlterEgo::FindComparisonEquipment(gearFallback.value.equipment,"Helm",2);
+    assert(helmFallback&&helmFallback->stat_id==3&&helmFallback->infusions_observed&&helmFallback->infusions.size()==1);
+    assert(gearFallback.Has("Helm",CC::Stat|CC::Infusions)&&!gearFallback.Has("Helm",CC::Base|CC::Upgrades));
+    assert(gearFallback.Has("Boots",CC::Base)&&!gearFallback.Has("Coat",CC::Base));
+    assert(!gearFallback.value.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]);
+    assert(!CC::Equipment(gearApi,*admittedGear,true).Any());
+    auto replacement=*admittedGear;
+    const auto replacementHelm=[&]()->AlterEgo::EquipmentItem&{
+        return *std::find_if(replacement.equipment.begin(),replacement.equipment.end(),[](const auto& item){return item.slot=="Helm";});
+    };
+    replacementHelm().id=99;
+    auto replaceFallback=CC::Equipment(gearApi,replacement,false);
+    assert(!replaceFallback.Has("Helm",CC::Stat|CC::Infusions));
+    replacement=*admittedGear;replacementHelm().infusions={99};
+    replaceFallback=CC::Equipment(gearApi,replacement,false);
+    assert(!replaceFallback.Has("Helm",CC::Infusions));
+    gearApi.equipment.push_back(apiHelm);
+    assert(!CC::Equipment(gearApi,*admittedGear,false).Has("Helm",CC::Stat|CC::Infusions));
+    AlterEgo::BuildComparison sourceCheck;
+    sourceCheck.Add("Equipment stats","Helm","3","3","3","3");
+    sourceCheck.Add("Runes","Types / counts","1","2","1","2");
+    sourceCheck.Add("Infusion totals","Agony Resistance","1","1","1","1");
+    sourceCheck.ClassifySources([&](const auto& row){return gearFallback.Source(row);});
+    assert(sourceCheck.Rows()[0].source==AlterEgo::ComparisonSource::ApiFallback);
+    assert(sourceCheck.Rows()[1].source==AlterEgo::ComparisonSource::MixedApiLive);
+    assert(!sourceCheck.Rows()[1].verified&&!sourceCheck.Rows()[2].verified);
+    assert(sourceCheck.DifferenceCount()==0&&sourceCheck.UnverifiedCount()==2);
+    assert(AlterEgo::Recognize(sourceCheck).equipmentApiFallback&&!AlterEgo::Recognize(sourceCheck).buildApiFallback);
     gear.infusions[1]={};gear.upgrades[0]={};gear.stat_id={GWL_VALUE_KNOWN,99};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer");
     assert(equipment&&!equipment->equipment.front().stat_id&&!equipment->equipment.front().upgrades_observed&&!equipment->equipment.front().infusions_observed);

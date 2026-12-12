@@ -1,6 +1,8 @@
 #pragma once
 #include "CharacterBuildTypes.h"
 #include "BuildCompareCore.h"
+#include "EquipmentChoiceCore.h"
+#include <iterator>
 
 namespace AlterEgo::ConfigurationComparison {
 // A comparison-only overlay; neither durable source is changed. Unknown
@@ -87,6 +89,110 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
     }
     if(!out.value.weapons_known&&out.value.weapons.empty()&&(api->weapons_known||!api->weapons.empty())){
         out.value.weapons=api->weapons;out.value.weapons_known=api->weapons_known;out.weapons=true;
+    }
+    return out;
+}
+
+// These bits describe values copied for comparison, not live instance
+// identity. Exact same slot/tab/base ID is necessary but does not prove
+// that a legendary or duplicate item is the same configured instance.
+enum EquipmentFallbackField : unsigned {Base=1,Stat=2,Upgrades=4,Infusions=8};
+struct EquipmentFallback {
+    Character value;
+    std::map<std::string,unsigned> api;
+    bool Any()const{return !api.empty();}
+    bool Has(const std::string& slot,unsigned mask)const{
+        const auto it=api.find(CanonicalComparisonSlot(slot));
+        return it!=api.end()&&(it->second&mask);
+    }
+    template<class Filter> bool AnyOf(unsigned mask,Filter filter)const{
+        for(const auto& [slot,bits]:api)if((bits&mask)&&filter(slot))return true;
+        return false;
+    }
+    ComparisonSource Source(const ComparisonRow& row)const{
+        const auto partial=ComparisonSource::PartialLive;
+        const auto fallback=ComparisonSource::ApiFallback;
+        const auto mixed=ComparisonSource::MixedApiLive;
+        const auto armor=[](const std::string& s){
+            return std::any_of(std::begin(EquipmentChoice::ArmorDisplaySlots),std::end(EquipmentChoice::ArmorDisplaySlots),
+                [&](const char* slot){return s==slot;});
+        };
+        const auto landWeapon=[](const std::string& s){
+            return std::any_of(std::begin(EquipmentChoice::WeaponDisplaySlots),std::end(EquipmentChoice::WeaponDisplaySlots),
+                [&](const char* slot){return s==slot;});
+        };
+        // Aggregates are deliberately conservative: a fallback contributor
+        // means these totals are not a verified current configuration.
+        if(row.group=="Runes")return AnyOf(Base|Upgrades,armor)?mixed:partial;
+        if(row.group=="Sigils")return AnyOf(Base|Upgrades,landWeapon)?mixed:partial;
+        if(row.group=="Infusion totals")return AnyOf(Base|Infusions,[](const std::string& s){
+            return !IsAquaticComparisonSlot(s);
+        })?mixed:partial;
+        if(row.group=="Relic")return Has("Relic",Base)?fallback:partial;
+        if(row.group=="Aquatic"&&row.field=="Underwater rune configuration")
+            return AnyOf(Base|Upgrades,[&](const std::string& s){return s=="HelmAquatic"||(armor(s)&&s!="Helm");})?mixed:partial;
+        if(row.group=="Aquatic"&&row.field=="Breather rune")return Has("HelmAquatic",Base|Upgrades)?fallback:partial;
+        const auto field=EquipmentChoice::ComparisonDisplayField(row.field).label;
+        for(const auto& [slot,bits]:api){
+            const auto label=EquipmentChoice::ComparisonDisplayField(slot).label;
+            const bool direct=CanonicalComparisonSlot(row.field)==slot||field==label;
+            const bool infusion=field==label+" infusions";
+            const bool sigils=field==label+" sigils";
+            if(infusion&&(bits&(Base|Infusions)))return fallback;
+            if(sigils&&(bits&(Base|Upgrades)))return fallback;
+            if(!direct)continue;
+            if(row.group=="Equipment stats")return (bits&Stat)?fallback:(bits&Base)?fallback:partial;
+            if(row.group=="Equipment"||row.group=="Exact item IDs"||row.group=="Weapon types")
+                return (bits&Base)?fallback:partial;
+            // Aquatic uses the same row label for base IDs, stats and weapon
+            // types. Do not ascribe an ambiguous mixed row to a pure source.
+            if(row.group=="Aquatic")return (bits&Base)?fallback:(bits&Stat)?mixed:partial;
+        }
+        return partial;
+    }
+};
+inline bool ConfigurationSlot(const std::string& slot){
+    const auto in=[&](const auto& slots){return std::any_of(std::begin(slots),std::end(slots),
+        [&](const char* s){return slot==s;});};
+    return slot=="Relic"||in(EquipmentChoice::ArmorDisplaySlots)||in(EquipmentChoice::TrinketDisplaySlots)||
+        in(EquipmentChoice::WeaponDisplaySlots)||in(EquipmentChoice::AquaticDisplaySlots);
+}
+inline EquipmentFallback Equipment(const Character& owner,const Character& current,bool contradicted){
+    EquipmentFallback out;out.value=current;
+    const int tab=current.active_equipment_tab;
+    if(contradicted||tab<=0||current.profession!=owner.profession||
+       !owner.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)])return out;
+    // Exact tab rows only. The shared relic/physical supplement path is
+    // not sufficient instance or selected-tab evidence for this overlay.
+    std::map<std::string,const EquipmentItem*> api;
+    std::set<std::string> ambiguous;
+    for(const auto& item:owner.equipment){
+        const auto slot=CanonicalComparisonSlot(item.slot);
+        if(item.tab!=tab||item.physical_supplement||!ConfigurationSlot(slot))continue;
+        if(!api.emplace(slot,&item).second)ambiguous.insert(slot);
+    }
+    // Missing rows remain unknown unless there is a positive API row;
+    // no missing slot or implicit empty socket is inferred from a scope.
+    for(const auto& [slot,src]:api){
+        if(ambiguous.count(slot)||!src->id)continue;
+        auto dst=std::find_if(out.value.equipment.begin(),out.value.equipment.end(),[&](const auto& item){
+            return item.tab==tab&&CanonicalComparisonSlot(item.slot)==slot;
+        });
+        unsigned bits=0;
+        if(dst==out.value.equipment.end()){
+            EquipmentItem item;item.tab=tab;item.slot=slot;item.id=src->id;
+            out.value.equipment.push_back(std::move(item));
+            dst=std::prev(out.value.equipment.end());bits|=Base;
+        }
+        if(dst->id!=src->id||dst->physical_supplement)continue;
+        if(!dst->stat_id&&src->stat_id){dst->stat_id=src->stat_id;bits|=Stat;}
+        if(!dst->upgrades_observed&&dst->upgrades.empty()&&src->upgrades_observed){
+            dst->upgrades=src->upgrades;dst->upgrades_observed=true;bits|=Upgrades;
+        }
+        if(!dst->infusions_observed&&dst->infusions.empty()&&src->infusions_observed){
+            dst->infusions=src->infusions;dst->infusions_observed=true;bits|=Infusions;
+        }
+        if(bits)out.api.emplace(slot,bits);
     }
     return out;
 }

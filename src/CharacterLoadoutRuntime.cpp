@@ -40,15 +40,17 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     const bool useLive=ApplicableBuild(evidence,liveCharacter,live);
     const bool useEquipment=ApplicableEquipment(evidence,liveCharacter,equipmentTab);
     std::optional<ConfigurationComparison::BuildFallback> fallback;
+    std::optional<ConfigurationComparison::EquipmentFallback> equipmentFallback;
     if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.activeBuild,evidence.buildConflict);
+    if(useEquipment)equipmentFallback=ConfigurationComparison::Equipment(liveCharacter,*evidence.activeEquipment,evidence.equipmentConflict);
     auto result=AlterEgo::ComparisonRuntime::Calculate(saved,liveCharacter,fallback?fallback->value:live,equipmentTab,compareExactItems,{
         LiveCompanionSlots,RevenantTypedContext,CanonicalCompanionIdentity,
         [](bool legend,uint32_t id){return ResolveProfessionChoice(legend,id).name;},
         GearSlotDisplayName,ResolveGearInfusionCapacity},
-        useEquipment?evidence.activeEquipment.get():nullptr);
+        equipmentFallback?&equipmentFallback->value:nullptr);
     if(useLive)result.MarkPartialLiveBuild();
     result.ClassifySources([&](const ComparisonRow& row){
-        if(IsGearComparisonGroup(row.group))return useEquipment?ComparisonSource::PartialLive:ComparisonSource::RetrievedApi;
+        if(IsGearComparisonGroup(row.group))return equipmentFallback?equipmentFallback->Source(row):ComparisonSource::RetrievedApi;
         if(!useLive)return ComparisonSource::RetrievedApi;
         return fallback&&fallback->IsApi(row)?ComparisonSource::ApiFallback:ComparisonSource::PartialLive;
     });
@@ -173,9 +175,11 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     if(!cached.matchedId.empty()&&cached.matchedId!=cached.id)
         if(const auto* match=FindCompatibleLoadout(ch,cached.matchedId))cached.tooltip+="\nMatched: "+match->name;
     cached.tooltip+=health.evidence.partialLiveBuild?
-        (health.evidence.apiFallback?"\nBuild: partial Live + retrieved API fallback":"\nBuild: partial Live"):
+        (health.evidence.buildApiFallback?"\nBuild: partial Live + retrieved API fallback":"\nBuild: partial Live"):
         "\nBuild: retrieved API";
-    cached.tooltip+=health.evidence.partialLiveEquipment?"\nEquipment: partial Live":"\nEquipment: retrieved API";
+    cached.tooltip+=health.evidence.partialLiveEquipment?
+        (health.evidence.equipmentApiFallback?"\nEquipment: partial Live + retrieved API fallback":"\nEquipment: partial Live"):
+        "\nEquipment: retrieved API";
     return cached;
 }
 } // namespace AlterEgo::CharacterLoadoutRuntime

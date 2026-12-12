@@ -215,7 +215,7 @@ inline StatEquivalence CompareStatDefinitions(
     return StatEquivalence::NotVerified;
 }
 
-enum class ComparisonSource { RetrievedApi, PartialLive, ApiFallback };
+enum class ComparisonSource { RetrievedApi, PartialLive, ApiFallback, MixedApiLive };
 struct ComparisonRow {
     std::string group;
     std::string field;
@@ -289,10 +289,21 @@ public:
     size_t UnverifiedCount() const { return unverified; }
     const std::vector<ComparisonRow>& Rows() const { return rows; }
     template<class Classify> void ClassifySources(Classify classify){
-        for(auto& row:rows)row.source=classify(row);
+        for(auto& row:rows){
+            row.source=classify(row);
+            // A combined historical/current aggregate cannot establish a
+            // current match or difference, even when all IDs are positive.
+            if(row.source==ComparisonSource::MixedApiLive&&row.verified){
+                if(!row.matches)--differences;
+                row.verified=false;row.matches=false;++unverified;
+            }
+        }
+    }
+    static bool IsApiFallback(ComparisonSource source){
+        return source==ComparisonSource::ApiFallback||source==ComparisonSource::MixedApiLive;
     }
     bool HasApiFallback()const{
-        return std::any_of(rows.begin(),rows.end(),[](const auto& row){return row.source==ComparisonSource::ApiFallback;});
+        return std::any_of(rows.begin(),rows.end(),[](const auto& row){return IsApiFallback(row.source);});
     }
 
 private:
@@ -419,6 +430,7 @@ struct RecognitionEvidence {
     size_t matches=0, differences=0, unverified=0;
     size_t buildMatches=0, buildDifferences=0;
     bool buildCovered=false,equipmentCovered=false,aquaticPartial=false,partialLiveBuild=false,partialLiveEquipment=false,apiFallback=false;
+    bool buildApiFallback=false,equipmentApiFallback=false;
     bool Full() const {return buildCovered&&equipmentCovered&&!aquaticPartial&&matches>0&&!differences&&!unverified;}
     bool Meaningful() const {return matches>0;}
     int Rank() const {
@@ -432,6 +444,9 @@ inline RecognitionEvidence Recognize(const BuildComparison& comparison) {
     r.buildCovered=comparison.BuildCovered();r.equipmentCovered=comparison.EquipmentCovered();r.aquaticPartial=comparison.AquaticPartial();r.partialLiveBuild=comparison.PartialLiveBuild();r.partialLiveEquipment=comparison.PartialLiveEquipment();r.apiFallback=comparison.HasApiFallback();
     for(const auto& row:comparison.Rows()){
         const bool build=!IsGearComparisonGroup(row.group);
+        if(BuildComparison::IsApiFallback(row.source)){
+            if(build)r.buildApiFallback=true;else r.equipmentApiFallback=true;
+        }
         if(!row.verified)++r.unverified;
         else if(row.matches){++r.matches;if(build)++r.buildMatches;}
         else {++r.differences;if(build)++r.buildDifferences;}

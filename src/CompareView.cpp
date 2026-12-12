@@ -226,11 +226,14 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         evidence.buildConflict&&(view.state.buildTab<0||live.tab==character->active_build_tab);
     const bool equipmentContradiction=!result.PartialLiveEquipment()&&
         evidence.equipmentConflict&&(view.state.equipmentTab==0||equipmentTab==character->active_equipment_tab);
+    const auto recognition=AlterEgo::Recognize(result);
     if(result.PartialLiveBuild()||result.PartialLiveEquipment())
-        ImGui::TextDisabled("Build: %s / equipment: %s",result.PartialLiveBuild()?(result.HasApiFallback()?"Live + API fallback":"Live (partial)"):"retrieved API",result.PartialLiveEquipment()?"Live (partial)":"retrieved API");
+        ImGui::TextDisabled("Build: %s / equipment: %s",
+            result.PartialLiveBuild()?(recognition.buildApiFallback?"Live + API fallback":"Live (partial)"):"retrieved API",
+            result.PartialLiveEquipment()?(recognition.equipmentApiFallback?"Live + API fallback":"Live (partial)"):"retrieved API");
     if(buildContradiction||equipmentContradiction)
         ImGui::TextColored(warningColor,"Active configuration changed; retrieved comparison is incomplete");
-    const bool verifiedMatch=AlterEgo::Recognize(result).Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity&&
+    const bool verifiedMatch=recognition.Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity&&
         !buildContradiction&&!equipmentContradiction;
     if (differences)
         ImGui::TextColored(differenceColor, "%zu field difference%s",
@@ -507,6 +510,8 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                     if(!liveHandled)linkMenu(row->liveLinks,"##live_link_actions");
                     if(row->source==ComparisonSource::ApiFallback)
                         ImGui::TextDisabled("Retrieved API");
+                    else if(row->source==ComparisonSource::MixedApiLive)
+                        ImGui::TextDisabled("Live + API (not verified)");
                 }
                 if (!displayed) {
                     ImGui::TableNextRow();
