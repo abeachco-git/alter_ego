@@ -1,6 +1,7 @@
 #include "VaultView.h"
 #include "CompletionPresentation.h"
 #include "NativeProgress.h"
+#include "SectionRefresh.h"
 #include "VaultAssistanceUI.h"
 #include "VaultObjectiveFacts.h"
 #include "PublicCatalog.h"
@@ -177,7 +178,9 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
     if (period.meta_reward_claimed) earnedAA += period.meta_reward_astral;
     char suffix[64], summary[96];
     snprintf(suffix, sizeof(suffix), "(%s)", resetLabel);
-    if(unknownReward)
+    if(period.objectives.empty())
+        snprintf(summary,sizeof(summary),"No current objective data");
+    else if(unknownReward)
         snprintf(summary,sizeof(summary),"%d/%zu claimed   %d/%d known AA (+ ?)",
                  claimedCount,period.objectives.size(),earnedAA,totalAA);
     else
@@ -185,9 +188,8 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
                  claimedCount, period.objectives.size(), earnedAA, totalAA);
     // A Vault period is fully claimed only after both its objectives and
     // all available Astral Acclaim (including its meta reward) are claimed.
-    const bool fullyClaimed = !unknownReward && !period.objectives.empty() &&
-        claimedCount == static_cast<int>(period.objectives.size()) &&
-        earnedAA >= totalAA;
+    const bool fullyClaimed = !unknownReward &&
+        SectionRefresh::VaultClaimed(period,sectionIndex<2) && earnedAA >= totalAA;
     if (!toggle(sectionIndex, title, suffix,
                                   summary, fullyClaimed,seasonEnd))
         return;
@@ -197,6 +199,15 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
     }
 
     ImGui::Indent(4.0f);
+    if(sectionIndex<2){
+        using State=SectionRefresh::VaultChestState;
+        switch(SectionRefresh::VaultChest(period)){
+            case State::Claimed: ImGui::TextDisabled("Completion chest (API): claimed");break;
+            case State::Available: ImGui::TextColored(ImVec4(1.f,.85f,.45f,1.f),"Completion chest (API): available to claim");break;
+            case State::Incomplete: ImGui::TextDisabled("Completion chest (API): %d/%d",period.meta_progress_current,period.meta_progress_complete);break;
+            case State::Unknown: ImGui::TextDisabled("Completion chest (API): status unavailable");break;
+        }
+    }
     // Gold while partial; no redundant bar for 0% or 100%.
     if (completedCount > 0 &&
         completedCount < static_cast<int>(period.objectives.size())) {

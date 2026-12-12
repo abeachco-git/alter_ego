@@ -325,7 +325,7 @@ static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_
     const auto readyAt=reset>0?reset+ClearsReset::kResetBufferSeconds:0;
     const VaultPeriod* periods[]={&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial};
     const auto& retry=g_VaultSectionRetry[i];
-    const bool complete=AlterEgo::SectionRefresh::VaultClaimed(*periods[i])&&(i!=2||(end>now));
+    const bool complete=AlterEgo::SectionRefresh::VaultClaimed(*periods[i],i<2)&&(i!=2||(end>now));
     return AlterEgo::SectionRefresh::Inspect(g_VaultSectionSuccess[i],now,
         i==2?F::BrowseSeconds:F::ObjectiveSeconds(),F::Offset(g_VaultCacheAccount+"/vault/"+std::to_string(i)),
         readyAt,readyAt,complete,VaultRolloverPending(i)||retry.at!=0,retry.Remaining(tick),
@@ -333,10 +333,9 @@ static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_
 }
 // Called only with g_ClearsMutex. Current epoch and API snapshot identity
 // fence a display-only receipt across resets, account switches and refresh.
-static LV::Fence LiveVaultFenceLocked(){
+static LV::Fence LiveVaultFenceLocked(std::time_t now=std::time(nullptr)){
     LV::Fence f;f.account=g_VaultCacheAccount;f.generation=g_VaultGeneration.load();
     f.seasonRevision=g_VaultSeasonRevision;
-    const auto now=std::time(nullptr);
     const auto wall=std::chrono::system_clock::from_time_t(now);
     const auto end=std::chrono::system_clock::to_time_t(g_VaultSeasonEnd);
     f.epochs={ResetEpoch(CalcLastDailyReset(wall)),ResetEpoch(CalcLastWeeklyReset(wall)),end};
@@ -1295,11 +1294,15 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         daily=g_VaultDaily;weekly=g_VaultWeekly;special=g_VaultSpecial;seasonEnd=g_VaultSeasonEnd;
+        const auto now=std::time(nullptr);
+        const auto fence=LiveVaultFenceLocked(now);
+        VaultPeriod* periods[]={&daily,&weekly,&special};
+        for(size_t i=0;i<3;++i)
+            if(!LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i))))*periods[i]={};
         if(liveSample&&liveSample->address.account==g_VaultCacheAccount&&
-           g_LiveVaultEvidence.fence==LiveVaultFenceLocked()&&
+           g_LiveVaultEvidence.fence==fence&&
            gwl_contract::same_context(g_LiveVaultEvidence.context,liveSample->wire)&&
            g_LiveVaultCadence.Current(liveSample->wire,g_LiveVaultEvidence.stamp,std::chrono::steady_clock::now())){
-            VaultPeriod* periods[]={&daily,&weekly,&special};
             for(size_t i=0;i<3;++i)if(g_LiveVaultEvidence.fence.eligible[i]){
                 const auto group=static_cast<uint32_t>(i)+GWL_VAULT_DAILY;
                 liveProgress=LV::Overlay(*periods[i],group,g_LiveVaultEvidence.progress)||liveProgress;

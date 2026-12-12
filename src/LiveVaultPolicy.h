@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeProgressCore.h"
 #include "LiveDemandCadence.h"
+#include "SectionRefresh.h"
 #include <array>
 #include <map>
 
@@ -19,6 +20,16 @@ struct Fence {
             success==b.success&&epochs==b.epochs&&eligible==b.eligible;
     }
 };
+// Display validity is separate from the API reset grace and Live admission.
+// An unknown season deadline does not invalidate a successful API snapshot;
+// a known expired deadline or pending rollover does.
+inline bool ApiDisplayCurrent(const Fence& fence,size_t index,int64_t now,bool rolloverPending){
+    if(index>=3||rolloverPending||now<=0)return false;
+    const auto epoch=fence.epochs[index];
+    if(index<2&&epoch<=0)return false;
+    if(index==2&&epoch>0&&now>=epoch)return false;
+    return SectionRefresh::VerifiedPeriod(fence.success[index],now,index<2?epoch:0);
+}
 // Daily ends may use the inclusive final second; the API reset is the
 // following midnight. Weekly and special deadlines must match exactly.
 inline int64_t ExpectedEnd(const Fence& fence,size_t index){

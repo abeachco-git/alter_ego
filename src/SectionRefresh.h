@@ -29,12 +29,23 @@ inline RefreshStatus::Scope Inspect(int64_t success,int64_t now,int64_t interval
     out.eligibility=F::TimedEligibility(success,0,now,interval,false,minimumEpoch,offset);
     return out;
 }
+enum class VaultChestState { Unknown, Incomplete, Available, Claimed };
 template<class Period>
-bool VaultClaimed(const Period& period) {
+VaultChestState VaultChest(const Period& period){
+    if(period.objectives.empty())return VaultChestState::Unknown;
+    if(period.meta_reward_claimed)return VaultChestState::Claimed;
+    if(period.meta_progress_complete<=0||period.meta_progress_current<0)return VaultChestState::Unknown;
+    return period.meta_progress_current>=period.meta_progress_complete?
+        VaultChestState::Available:VaultChestState::Incomplete;
+}
+template<class Period>
+bool VaultClaimed(const Period& period,bool requiresChest=false) {
     if (period.objectives.empty()) return false;
     for (const auto& objective : period.objectives)
         if (!objective.claimed) return false;
-    // An available meta reward must also have been claimed.
+    // Daily/weekly group chest claims are independent of reward amount.
+    if(requiresChest)return period.meta_reward_claimed;
+    // Preserve the existing no-chest convention for other periods.
     return period.meta_reward_astral <= 0 || period.meta_reward_claimed;
 }
 template<class EntryContainer>
