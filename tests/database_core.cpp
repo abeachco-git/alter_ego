@@ -3109,6 +3109,37 @@ int case_database_core(int, char**) {
             assert(LC::Store(db,address,142,{gearSelection,item,partialInfusions},&winners));
             assert(winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::EquipmentSelection)==1);
         }
+        // Isolate inactive-build receipts from the earlier equipment fixture:
+        // selection and bodies arbitrate independently, equality favors API,
+        // and an aborted transaction cannot expose any staged winners.
+        const LC::Field inactiveHeal{LC::Kind::Heal,1,0,0,1,{44}},
+            inactiveSpec{LC::Kind::Specialization,3,0,0,4,{8,12,23,34}};
+        const auto priorCount=LC::Read(db,address).size();
+        int buildFences=0;
+        assert(LC::CaptureFields(root,address,136,{selection,inactiveHeal,inactiveSpec},
+            [&]{return ++buildFences<3;}).fields.empty());
+        assert(LC::Read(db,address).size()==priorCount);
+        {
+            DB::Transaction tx(db);
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",138,P::ProjectBuildTabs(J::array())));
+            assert(P::Store(db,"A","Hero",1,1,"character-summary",140,
+                {{"active_build_tab",{P::Scalar(J(2),"number")}}}));
+            std::vector<LC::Field> winners;
+            assert(LC::Store(db,address,139,{selection,spec,heal,inactiveHeal,inactiveSpec},&winners));
+            LC::Receipt receipt{winners};
+            assert(receipt.fields.size()==4&&!receipt.Selection(LC::Kind::BuildSelection)&&
+                receipt.Find(LC::Kind::Heal,1)&&receipt.Find(LC::Kind::Specialization,3,0));
+            assert(LC::Store(db,address,140,{selection,spec,heal,inactiveHeal,inactiveSpec},&winners));
+            assert(winners.size()==4&&!LC::Receipt{winners}.Selection(LC::Kind::BuildSelection));
+            assert(LC::Store(db,address,139,{inactiveHeal,inactiveSpec},&winners)&&winners.empty());
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",141,P::ProjectBuildTabs(J::array())));
+            assert(LC::Store(db,address,141,{selection,inactiveHeal,inactiveSpec},&winners)&&winners.empty());
+            assert(LC::Store(db,address,142,{selection,inactiveHeal,inactiveSpec},&winners));
+            assert(winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::BuildSelection)==2);
+            for(const auto& retained:LC::Read(db,address))if(retained.field.tab==3)
+                assert(!retained.Eligible(0)&&!retained.Eligible(141)&&retained.Eligible(142));
+        }
+        assert(LC::Read(db,address).size()==priorCount);
         db.Exec("DELETE FROM private_observation_snapshots WHERE field='build_tabs'");
         J raw={{"name","Hero"},{"created",evidence->created},{"profession","Warrior"},{"race","Human"},
             {"title",0},{"guild",nullptr},{"flags",J::array()},{"recipes",{11,22}},{"backstory",{"2-1"}},

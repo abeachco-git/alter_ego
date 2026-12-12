@@ -34,6 +34,14 @@ struct ConfigurationDemand {
         if(generation!=(std::numeric_limits<uint64_t>::max)())++generation;
         return true;
     }
+    struct Issued {
+        int tab=0;
+        uint64_t generation=0;
+        GWL_ConfigurationScope Scope()const{return tab>0?GWL_CONFIGURATION_ALL:GWL_CONFIGURATION_ACTIVE;}
+    };
+    Issued Issue(bool includeInactive,const GWL_Context& expected,uint64_t rev,Clock::time_point now)const{
+        return includeInactive&&Matches(expected,rev,now)?Issued{tab,generation}:Issued{};
+    }
     bool Admits(int requested,uint64_t issued,const GWL_Context& expected,uint64_t rev,Clock::time_point now)const{
         return requested>0&&tab==requested&&generation==issued&&Matches(expected,rev,now);
     }

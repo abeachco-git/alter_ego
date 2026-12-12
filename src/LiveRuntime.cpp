@@ -228,10 +228,7 @@ struct ConfigurationWork {
     GWL_Context expected{};
     uint64_t bits=0,revision=0;
     Clock::time_point started{};
-    int inactiveTab=0;
-    uint64_t demandGeneration=0;
-    int inactiveBuildTab=0;
-    uint64_t buildDemandGeneration=0;
+    ConfigurationDemand::Issued equipmentDemand,buildDemand;
 };
 std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t requested,
     const CharacterIdentity::Address* manualTarget=nullptr){
@@ -255,11 +252,9 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
     state.configurationPending=true;
     state.configurationContext=expected;state.configurationRevision=revision;
     if(!same){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildConflicts={};state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveConflicts={};state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
-    const bool demand=!manualTarget&&state.inactiveDemand.Matches(expected,revision,now);
-    const bool buildDemand=!manualTarget&&state.inactiveBuildDemand.Matches(expected,revision,now);
-    return ConfigurationWork{expected,bits,revision,now,demand?state.inactiveDemand.tab:0,
-        demand?state.inactiveDemand.generation:0,buildDemand?state.inactiveBuildDemand.tab:0,
-        buildDemand?state.inactiveBuildDemand.generation:0};
+    return ConfigurationWork{expected,bits,revision,now,
+        state.inactiveDemand.Issue(!manualTarget,expected,revision,now),
+        state.inactiveBuildDemand.Issue(!manualTarget,expected,revision,now)};
 }
 void FinishConfiguration(Owner& state){
     std::lock_guard<std::mutex> lock(state.mutex);
@@ -296,9 +291,9 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
         buildAttempted=true;
         buildStamp=Cache::ObservationTime();
-        const auto scope=work.inactiveBuildTab>0?GWL_CONFIGURATION_ALL:GWL_CONFIGURATION_ACTIVE;
+        const auto scope=work.buildDemand.Scope();
         const auto build=ReadBuild(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_TEMPLATES:1,current);
-        inactiveBuildTab=work.inactiveBuildTab;
+        inactiveBuildTab=work.buildDemand.tab;
         if(build.disposition==ReadDisposition::Accepted&&
            gwl_contract::scoped_build(scope,build.rows.data(),static_cast<uint32_t>(build.rows.size()))){
             const auto active=std::find_if(build.rows.begin(),build.rows.end(),[](const auto& row){return row.active.value!=0;});
@@ -328,9 +323,9 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(bits&GWL_CAP_EQUIPMENT)if(const auto request=NewGameplayRequest(*sample)){
         equipmentAttempted=true;
         equipmentStamp=Cache::ObservationTime();
-        const auto scope=work.inactiveTab>0?GWL_CONFIGURATION_ALL:GWL_CONFIGURATION_ACTIVE;
+        const auto scope=work.equipmentDemand.Scope();
         const auto gear=ReadEquipment(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
-        inactiveTab=work.inactiveTab;
+        inactiveTab=work.equipmentDemand.tab;
         if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
             const auto active=std::find_if(gear.rows.begin(),gear.rows.end(),[](const auto& row){return row.active.state==GWL_VALUE_KNOWN&&row.active.value;});
             if(active!=gear.rows.end()){
@@ -412,7 +407,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(buildAttempted){
         state.activeBuild=std::move(projected);state.buildReceived=started;++state.buildSerial;
         state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
-        if(state.inactiveBuildDemand.Admits(work.inactiveBuildTab,work.buildDemandGeneration,expected,revision,Clock::now())){
+        if(state.inactiveBuildDemand.Admits(work.buildDemand.tab,work.buildDemand.generation,expected,revision,Clock::now())){
             if(state.inactiveBuildTab!=inactiveBuildTab)state.inactiveBuildConflicts={};
             state.inactiveBuildTab=inactiveBuildTab;
             state.inactiveBuildConflicts.Reconcile(inactiveBuildDifferences);
@@ -425,7 +420,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
         // Active-only preflight does not acquire, refresh or erase a
         // separately demanded body. A completed obsolete demand cannot publish.
-        if(state.inactiveDemand.Admits(work.inactiveTab,work.demandGeneration,expected,revision,Clock::now())){
+        if(state.inactiveDemand.Admits(work.equipmentDemand.tab,work.equipmentDemand.generation,expected,revision,Clock::now())){
             if(state.inactiveTab!=inactiveTab)state.inactiveConflicts={};
             state.inactiveTab=inactiveTab;
             state.inactiveConflicts.Reconcile(inactiveDifferences);

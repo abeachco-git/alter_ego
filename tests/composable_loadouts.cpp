@@ -204,6 +204,161 @@ void CheckConfiguration(){
     Differences agreements;agreements.Compare(0,false);agreements.Compare(1,false);agreements.Compare(13,false);agreements.Compare(14,true);
     Persistence::RestrictBuildAgreement(agreements,inactiveReceipt,1,false);
     assert(agreements.comparable==((1u<<13)|(1u<<14))&&agreements.contradictory==(1u<<14));
+    // Inactive body receipts have their own freshness, selection, demand,
+    // and identity. Exercise the actual frame adapters and watcher claim.
+    {
+        using namespace AlterEgo::Live;
+        using namespace AlterEgo::Live::RuntimeHost;
+        using namespace std::chrono_literals;
+        auto target=ch;target.account_name="A";target.name="Hero";
+        target.active_build_tab=2;target.active_equipment_tab=1;
+        target.build_tabs={*thirdBody,*secondBody,*firstBody};
+        target.build_tabs.back().terrestrial_skills.elite=55;
+        target.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=1;
+        const auto buildOne=std::make_shared<const AlterEgo::BuildTemplate>(*firstBody);
+        const auto buildTwo=std::make_shared<const AlterEgo::BuildTemplate>(*secondBody);
+        const auto buildThree=std::make_shared<const AlterEgo::BuildTemplate>(*thirdBody);
+        auto eq=target;eq.active_equipment_tab=3;
+        const auto gearThree=std::make_shared<const AlterEgo::Character>(eq);
+        eq.active_equipment_tab=1;
+        const auto gearOne=std::make_shared<const AlterEgo::Character>(eq);
+        ConfigurationDemand buildDemand,gearDemand;
+        GWL_Context ctx{};ctx.size=sizeof(ctx);ctx.session_generation=1;
+        ctx.account_generation=1;ctx.character_generation=1;ctx.credential_generation=1;
+        ctx.map_id=1;ctx.profession=1;ctx.character[0]='A';
+        GameplayContext::Sample sample;sample.address.account="A";sample.address.name="Hero";
+        sample.address.credentialGeneration=1;sample.wire=ctx;
+        std::optional<GameplayContext::Sample> current=sample;
+        auto clock=ConfigurationDemand::Clock::time_point{};
+        uint64_t revision=1,credentials=1,serial=1;
+        int buildRenewals=0,gearRenewals=0,reads=0,activeMarker=2;
+        bool ready=true,activeFresh=true,buildFresh=true,buildConflict=false;
+        std::shared_ptr<const AlterEgo::BuildTemplate> displayBuild;
+        std::shared_ptr<const AlterEgo::Character> displayGear;
+        const auto demandBuild=[&](const std::string& account,const std::string& name,int tab){
+            if(!ConfigurationTargetMatches(current,account,name,ready,credentials))return;
+            if(!tab){if(buildDemand.Cancel())displayBuild.reset();return;}
+            ++buildRenewals;
+            if(buildDemand.Renew(tab,current->wire,revision,clock))displayBuild.reset();
+        };
+        const auto demandGear=[&](const std::string& account,const std::string& name,int tab){
+            if(!ConfigurationTargetMatches(current,account,name,ready,credentials))return;
+            ++gearRenewals;
+            if(gearDemand.Renew(tab,current->wire,revision,clock))displayGear.reset();
+        };
+        const auto read=[&](const std::string& account,const std::string& name,uint64_t){
+            ++reads;ConfigurationEvidence out;
+            if(!ConfigurationTargetMatches(current,account,name,ready,credentials))return out;
+            out.profession=target.profession;
+            out.PublishBuild(activeFresh,buildFresh,buildDemand.Matches(current->wire,revision,clock),
+                9,serial,activeMarker,activeFresh?buildTwo:nullptr,buildDemand.tab,displayBuild,buildConflict);
+            out.PublishEquipment(true,true,gearDemand.Matches(current->wire,revision,clock),
+                11,1,gearOne,gearDemand.tab,displayGear,false);
+            return out;
+        };
+        const auto characters=[&](const AlterEgo::Character& owner,int tab,bool explicitTab){
+            return ResolveVisibleBuildEvidence(owner,tab,explicitTab,1,
+                read(owner.account_name,owner.name,1),demandBuild,read);
+        };
+        const auto compare=[&](const AlterEgo::Character& owner,int bt,bool eb,int et,bool ee){
+            return ResolveVisibleConfigurationEvidence(owner,bt,eb,et,ee,1,
+                read(owner.account_name,owner.name,1),demandBuild,demandGear,read);
+        };
+        auto active=characters(target,2,false);
+        assert(!buildRenewals&&!gearRenewals&&active.ObservedBuildTab(target)==2&&active.ObservedEquipmentTab(target)==1);
+        assert(buildDemand.Issue(true,ctx,revision,clock).Scope()==GWL_CONFIGURATION_ACTIVE);
+        assert(gearDemand.Issue(true,ctx,revision,clock).Scope()==GWL_CONFIGURATION_ACTIVE);
+        auto pending=characters(target,1,true);
+        const auto pendingKey=pending.ComparisonKey(target,1,1);
+        const auto firstIssue=buildDemand.Issue(true,ctx,revision,clock);
+        assert(firstIssue.tab==1&&firstIssue.Scope()==GWL_CONFIGURATION_ALL&&buildRenewals==1&&!gearRenewals);
+        assert(buildDemand.Issue(false,ctx,revision,clock).Scope()==GWL_CONFIGURATION_ACTIVE);
+        assert(gearDemand.Issue(true,ctx,revision,clock).Scope()==GWL_CONFIGURATION_ACTIVE);
+        clock+=1s;
+        auto cached=characters(target,1,true);
+        assert(cached.ComparisonKey(target,1,1)==pendingKey&&buildRenewals==2);
+        assert(buildDemand.Admits(1,firstIssue.generation,ctx,revision,clock));
+        displayBuild=buildOne;
+        auto received=characters(target,1,true);
+        assert(received.BuildFor(target,1)==buildOne.get()&&received.ComparisonKey(target,1,1)!=pendingKey);
+        assert(received.ObservedBuildTab(target)==2&&!received.ActiveRecognition().BuildFor(target,1));
+        assert(received.ActiveRecognition().BuildFor(target,2)==buildTwo.get());
+        assert(!received.ActiveRecognition().inactiveBuildSerial);
+        // Independent selection and body admission, even with no active receipt.
+        activeFresh=false;activeMarker=0;
+        auto bodyOnly=read("A","Hero",1);
+        assert(!bodyOnly.ObservedBuildTab(target)&&!bodyOnly.buildSerial&&bodyOnly.BuildFor(target,1)==buildOne.get());
+        activeFresh=true;activeMarker=2;
+        const auto mixed=AlterEgo::ConfigurationComparison::Build(target,*received.BuildFor(target,1),false);
+        assert(mixed.elite&&mixed.value.terrestrial_skills.elite==55&&!mixed.value.is_active);
+        assert(!AlterEgo::ConfigurationComparison::Build(target,*received.BuildFor(target,1),true).Any());
+        buildConflict=true;auto contradicted=read("A","Hero",1);
+        assert(contradicted.BuildConflictFor(1,2)&&!contradicted.buildConflict);
+        assert(contradicted.ComparisonKey(target,1,1)!=received.ComparisonKey(target,1,1));
+        buildFresh=false;auto stale=read("A","Hero",1);
+        assert(!stale.BuildFor(target,1)&&stale.BuildConflictFor(1,2));
+        assert(stale.ComparisonKey(target,1,1)!=contradicted.ComparisonKey(target,1,1));
+        buildFresh=true;buildConflict=false;
+        characters(target,2,false);
+        assert(!buildDemand.tab&&!buildDemand.Admits(1,firstIssue.generation,ctx,revision,clock));
+        // Compare establishes its own simultaneous demand with one shared
+        // post-renewal read. Characters need not have inspected either tab.
+        const int before=reads;
+        auto both=compare(target,3,true,3,true);
+        assert(reads==before+2&&buildDemand.tab==3&&gearDemand.tab==3&&gearRenewals==1);
+        assert(buildDemand.Issue(true,ctx,revision,clock).Scope()==GWL_CONFIGURATION_ALL);
+        assert(gearDemand.Issue(true,ctx,revision,clock).Scope()==GWL_CONFIGURATION_ALL);
+        AlterEgo::RefreshEngine::ActiveConfigurationCadence cadence;
+        const auto due=cadence.Claim(true,true,false,clock);assert(due.build&&due.equipment);
+        const auto manual=cadence.Claim(true,false,true,clock+1s);assert(manual.build&&!manual.equipment);
+        const auto background=cadence.Claim(true,true,false,clock+5s);assert(!background.build&&background.equipment);
+        assert(buildDemand.tab==3&&gearDemand.tab==3); // narrow manual preflight retains display demand
+        displayBuild=buildThree;displayGear=gearThree;
+        auto simultaneous=compare(target,3,true,3,true);
+        assert(simultaneous.BuildFor(target,3)==buildThree.get()&&simultaneous.EquipmentFor(target,3)==gearThree.get());
+        assert(simultaneous.ComparisonKey(target,3,3)!=both.ComparisonKey(target,3,3));
+        const auto old=buildDemand.generation;
+        auto changed=compare(target,1,true,3,true);
+        assert(!changed.BuildFor(target,3)&&changed.EquipmentFor(target,3)==gearThree.get());
+        assert(!buildDemand.Admits(3,old,ctx,revision,clock));
+        displayBuild=buildOne;++serial;
+        auto renewed=compare(target,1,true,3,true);
+        const auto beforeActive=gearDemand.generation;
+        auto autoBuild=compare(target,2,false,3,true);
+        assert(!autoBuild.BuildFor(target,1)&&autoBuild.EquipmentFor(target,3)==gearThree.get());
+        assert(gearDemand.generation==beforeActive&&!buildDemand.tab);
+        auto reopen=compare(target,1,true,3,true);
+        const auto opened=buildDemand.generation;
+        clock+=2s;
+        assert(!buildDemand.Admits(1,opened,ctx,revision,clock));
+        assert(!read("A","Hero",1).BuildFor(target,1));
+        auto reopened=compare(target,1,true,3,true);
+        assert(!reopened.BuildFor(target,1)&&!buildDemand.Admits(1,opened,ctx,revision,clock));
+        const auto newGeneration=buildDemand.generation;
+        auto changedContext=ctx;++changedContext.character_generation;
+        assert(!buildDemand.Admits(1,newGeneration,changedContext,revision,clock));
+        changedContext=ctx;++changedContext.account_generation;
+        assert(!buildDemand.Admits(1,newGeneration,changedContext,revision,clock));
+        changedContext=ctx;++changedContext.credential_generation;
+        assert(!buildDemand.Admits(1,newGeneration,changedContext,revision,clock));
+        changedContext=ctx;++changedContext.map_id;
+        assert(!buildDemand.Admits(1,newGeneration,changedContext,revision,clock));
+        assert(!buildDemand.Admits(1,newGeneration,ctx,revision+1,clock));
+        const auto count=buildRenewals;
+        auto other=target;other.account_name="B";assert(!compare(other,1,true,3,true).BuildFor(other,1));
+        other=target;other.name="Other";assert(!characters(other,1,true).BuildFor(other,1));
+        credentials=2;assert(!characters(target,1,true).BuildFor(target,1));assert(buildRenewals==count);
+        // Unavailable metadata and profession-specific unknowns are not empty.
+        auto missing=allBuilds;missing.front().traits[0][0].value=9999;missing.front().skills[0]={};
+        assert(!ProjectBuildTab<ConfigurationCatalog>(missing,target.profession,GWL_CONFIGURATION_ALL,3));
+        const auto revBuild=ProjectBuildTab<ConfigurationCatalog>(allBuilds,"Revenant",GWL_CONFIGURATION_ALL,1);
+        assert(!revBuild||!revBuild->terrestrial_skills.heal);
+        AlterEgo::BuildComparison result;result.SetCoverage(true,true);
+        result.Add("Terrestrial skills","Heal","11","12","11","12");
+        result.InvalidateBuild();
+        assert(!result.BuildCovered()&&result.EquipmentCovered()&&result.UnverifiedCount()==1&&
+            !result.DifferenceCount()&&!AlterEgo::Recognize(result).Full());
+    }
     // Compare only with an exact, previously retrieved tab. Live values
     // win; unknown utility positions do not construct a mixed set.
     namespace CC=AlterEgo::ConfigurationComparison;

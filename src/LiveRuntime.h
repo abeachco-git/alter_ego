@@ -71,7 +71,7 @@ struct ConfigurationEvidence {
     bool BuildConflictFor(int tab,int retrievedActive=0)const{
         const bool active=tab==buildSelection||(activeBuild&&activeBuild->tab==tab);
         if(!active&&tab>0&&tab==inactiveBuildTab)return inactiveBuildConflict;
-        return (active||tab==retrievedActive)&&buildConflict;
+        return (active||tab==retrievedActive||(!retrievedActive&&!buildSelection&&!activeBuild))&&buildConflict;
     }
     void PublishEquipment(bool activeFresh,bool inactiveFresh,bool demanded,uint64_t serial,int selection,
         const std::shared_ptr<const Character>& active,int inactiveTab,
@@ -146,12 +146,14 @@ inline bool ConfigurationTargetMatches(const std::optional<GameplayContext::Samp
 // Render-frame admission, deliberately outside ranking/comparison caches.
 // Only an explicit inactive inspection renews demand. The existing owner
 // validates identity and generation; reread after renewal retires stale bodies.
+inline int VisibleInactiveTab(int tab,bool explicitTab,int observed,int retrievedActive){
+    const int active=observed>0?observed:retrievedActive;
+    return explicitTab&&tab!=active&&tab>0&&tab<=static_cast<int>(GWL_MAX_TEMPLATES)?tab:0;
+}
 template<class Demand,class Read>
 ConfigurationEvidence ResolveVisibleEquipmentEvidence(const Character& ch,int tab,bool explicitTab,
     uint64_t version,ConfigurationEvidence evidence,Demand demand,Read read){
-    const int observed=evidence.ObservedEquipmentTab(ch);
-    const int active=observed>0?observed:ch.active_equipment_tab;
-    if(!explicitTab||tab==active||tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES)){
+    if(!VisibleInactiveTab(tab,explicitTab,evidence.ObservedEquipmentTab(ch),ch.active_equipment_tab)){
         evidence.inactiveEquipment.reset();return evidence;
     }
     demand(ch.account_name,ch.name,tab);
@@ -163,9 +165,7 @@ inline ConfigurationEvidence ResolveVisibleEquipmentEvidence(const Character& ch
         DemandInactiveEquipment,CurrentConfiguration);
 }
 inline int VisibleInactiveBuildTab(const Character& ch,int tab,bool explicitTab,const ConfigurationEvidence& evidence){
-    const int observed=evidence.ObservedBuildTab(ch);
-    const int active=observed>0?observed:ch.active_build_tab;
-    return explicitTab&&tab!=active&&tab>0&&tab<=static_cast<int>(GWL_MAX_TEMPLATES)?tab:0;
+    return VisibleInactiveTab(tab,explicitTab,evidence.ObservedBuildTab(ch),ch.active_build_tab);
 }
 template<class Demand,class Read>
 ConfigurationEvidence ResolveVisibleBuildEvidence(const Character& ch,int tab,bool explicitTab,
@@ -188,17 +188,27 @@ inline ConfigurationEvidence ResolveVisibleBuildEvidence(const Character& ch,int
 // Combined Compare demand renews both independent selectors before the
 // caches are read. A reread of one domain must not revive another's
 // excluded display body.
+template<class BuildDemand,class EquipmentDemand,class Read>
+ConfigurationEvidence ResolveVisibleConfigurationEvidence(const Character& ch,
+    int buildTab,bool explicitBuild,int equipmentTab,bool explicitEquipment,uint64_t version,
+    ConfigurationEvidence evidence,BuildDemand demandBuild,EquipmentDemand demandEquipment,Read read){
+    const int requestedBuild=VisibleInactiveBuildTab(ch,buildTab,explicitBuild,evidence);
+    const int requestedEquipment=VisibleInactiveTab(equipmentTab,explicitEquipment,
+        evidence.ObservedEquipmentTab(ch),ch.active_equipment_tab);
+    demandBuild(ch.account_name,ch.name,requestedBuild);
+    if(requestedEquipment)demandEquipment(ch.account_name,ch.name,requestedEquipment);
+    if(requestedBuild||requestedEquipment)evidence=read(ch.account_name,ch.name,version);
+    if(!requestedBuild||!VisibleInactiveBuildTab(ch,buildTab,explicitBuild,evidence)||evidence.inactiveBuildTab!=buildTab)
+        evidence.ExcludeInactiveBuild();
+    if(!requestedEquipment||!VisibleInactiveTab(equipmentTab,explicitEquipment,evidence.ObservedEquipmentTab(ch),ch.active_equipment_tab)||
+       evidence.inactiveEquipmentTab!=equipmentTab)evidence.inactiveEquipment.reset();
+    return evidence;
+}
 inline ConfigurationEvidence ResolveVisibleConfigurationEvidence(const Character& ch,
     int buildTab,bool explicitBuild,int equipmentTab,bool explicitEquipment,uint64_t version,
     ConfigurationEvidence evidence){
-    evidence=ResolveVisibleBuildEvidence(ch,buildTab,explicitBuild,version,std::move(evidence));
-    evidence=ResolveVisibleEquipmentEvidence(ch,equipmentTab,explicitEquipment,version,std::move(evidence));
-    if(!VisibleInactiveBuildTab(ch,buildTab,explicitBuild,evidence)||evidence.inactiveBuildTab!=buildTab)
-        evidence.ExcludeInactiveBuild();
-    const int observed=evidence.ObservedEquipmentTab(ch);
-    if(!explicitEquipment||equipmentTab==(observed>0?observed:ch.active_equipment_tab))
-        evidence.inactiveEquipment.reset();
-    return evidence;
+    return ResolveVisibleConfigurationEvidence(ch,buildTab,explicitBuild,equipmentTab,explicitEquipment,version,
+        std::move(evidence),DemandInactiveBuild,DemandInactiveEquipment,CurrentConfiguration);
 }
 void InvalidateGameplay() noexcept;
 void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
