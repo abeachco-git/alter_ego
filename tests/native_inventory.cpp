@@ -44,6 +44,7 @@
 #include <thread>
 #include "../src/LiveWalletPolicy.h"
 #include "../src/LiveStoragePolicy.h"
+#include "../src/LiveMaterialsPolicy.h"
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
@@ -179,6 +180,20 @@ int case_native_inventory(int,char**){
         assert(!R::LiveStorageDemand("Wallet","Bank",false));
         assert(!R::LiveStorageDemand("Bank","Bags",false));
         assert(R::LiveStorageDemand("Bank","Bank",false));
+        assert(R::LiveStorageDemand("Materials","Materials",false));
+        assert(!R::LiveStorageDemand("Materials","Materials",true));
+        assert(!R::LiveStorageDemand(R::StatisticsDemand,"Materials",false));
+        assert(gate.Claim(L::Domain::Materials,c,false,tick));
+        assert(!gate.Due(L::Domain::Materials,c,false,tick+std::chrono::seconds(14)));
+        assert(gate.Due(L::Domain::Materials,c,false,tick+std::chrono::seconds(15)));
+        const std::vector<GWL_MaterialRow> materialRows{{11,0,{GWL_VALUE_KNOWN,0,0}},
+            {12,0,{GWL_VALUE_KNOWN,0,UINT64_C(4294967296)}},
+            {13,0,{GWL_VALUE_UNKNOWN,0,0}},{14,0,{GWL_VALUE_KNOWN,0,UINT64_MAX}},
+            {15,0,{GWL_VALUE_KNOWN,0,3}}};
+        const auto quantities=LiveMaterials::Qualified(materialRows,{11,12,13,14});
+        assert(quantities.size()==2&&quantities.at(11)==0&&quantities.at(12)==INT64_C(4294967296));
+        auto duplicate=materialRows;duplicate.push_back(materialRows.front());
+        assert(LiveMaterials::Qualified(duplicate,{11}).empty());
         assert(R::LiveStorageDemand(R::StatisticsDemand,"Shared inventory",false));
     }
     {

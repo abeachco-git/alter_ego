@@ -103,7 +103,8 @@ inline bool WalletDemand(const std::string& scope,bool includeWallet){
 // API batch. A character facet never requests account-wide storage.
 inline bool LiveStorageDemand(const std::string& requested,const std::string& scope,bool characterRestricted){
     using namespace ScopeName;
-    if(scope!=Bags&&scope!=Bank&&scope!=Shared)return false;
+    if(scope!=Bags&&scope!=Bank&&scope!=Shared&&scope!=Materials)return false;
+    if(scope==Materials&&requested==StatisticsDemand)return false;
     if(characterRestricted&&scope!=Bags)return false;
     return requested.empty()||requested=="Items"||requested==scope||requested==StatisticsDemand;
 }

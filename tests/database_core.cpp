@@ -40,6 +40,7 @@
 #include "../src/PrivateObservations.h"
 #include "../src/LiveConfigurationStore.h"
 #include "../src/LiveStorageStore.h"
+#include "../src/LiveMaterialsStore.h"
 #include "../src/PrivateAccountAcquisition.h"
 #include "../src/CharacterToolsCore.h"
 #include "../src/CompletionCache.h"
@@ -2788,7 +2789,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',100000001);");
         }
         C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==4);
+        assert(db.Scalar("PRAGMA user_version")==5);
         assert(db.Scalar("SELECT quantity FROM native_inventory_slots")==2);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
         const I::Address address{"A","Hero",{1,*evidence,1},1};
@@ -2850,6 +2851,51 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_values")==3);
         S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Inventory);
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_values")==0);
+        db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace M=C::LiveMaterialsStore;
+        namespace S=AlterEgo::Storage;
+        const auto root=(temp.dir/"private-live-materials").u8string();
+        const S::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
+        {
+            DB::Connection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,4,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1);"
+                "INSERT INTO native_inventory_scopes VALUES('A','Materials','','Ready',100,100);"
+                "INSERT INTO native_inventory_slots VALUES('A','Materials','','9',11,2,0,'',-1,-1);"
+                "INSERT INTO native_inventory_slots VALUES('A','Materials','','1',12,0,0,'',-1,-1);"
+                "INSERT INTO native_inventory_slot_stamps VALUES('A','Materials','',100000001);"
+                "INSERT INTO private_live_storage_values VALUES('A','Bank','',0,0,1,0,0,100000002,11,2,0);");
+        }
+        C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==5&&db.Scalar("SELECT count(*) FROM private_live_storage_values")==1);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        const auto current=[] {return true;};
+        assert(!M::Capture(root,address,100000001,{{11,0}},current));
+        assert(M::Capture(root,address,100000002,{{11,0},{12,0},{13,INT64_C(4294967296)}},current));
+        assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==INT64_C(4294967296));
+        auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(projection.states.size()==1&&projection.states[0].liveConflict);
+        assert(projection.rows.size()==1&&projection.rows[0].slot.count==2);
+        assert(!M::Capture(root,address,100000002,{{11,9}},current));
+        assert(M::Capture(root,address,100000003,{{11,2}},current));
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        assert(M::Capture(root,address,100000004,{{12,1}},current));
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        int fences=0;
+        assert(!M::Capture(root,address,100000005,{{12,0}},[&]{return ++fences<3;}));
+        assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=12")==1);
+        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000004");
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Characters);
+        assert(db.Scalar("SELECT count(*) FROM private_live_material_values")==3);
+        S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Inventory);
+        assert(db.Scalar("SELECT count(*) FROM private_live_material_values")==0);
         db.Verify();
     }
     {

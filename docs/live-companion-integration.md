@@ -653,3 +653,20 @@ API batching does not create independent wallet Live demand. Ordinary
 intervals, provider admission, API reconciliation and stock semantics are
 unchanged. Portable regression cases cover reopened, duplicate and continuous
 frames and pending edge retention. No new worker or database revision.
+
+### Material storage admission (candidate)
+
+Material observations use the same account worker, actual inventory demand,
+independent fifteen-second cadence and canonical scope conflict projection.
+Material identity is a public item ID, not an API array index; explicit zero
+is known and unsigned quantities must fit the SQLite signed 64-bit range.
+The public material catalogue and verified item definitions independently
+qualify candidate IDs. AE1C revision 5 adds a distinct semantic-key table,
+preserving the exact revision-4 positional layout. API request watermarks win
+ties; unknown or omitted rows do not become zero, and newer contradictions
+with unique comparable API entries withhold retained stock usability without
+altering API success or failure. No additional stock, coverage suppression,
+new worker, or production capability admission. Character resets preserve
+account-wide material evidence; Inventory maintenance clears it. Regression
+cases cover populated migration, large quantities, zero, stale and partial
+observations, rollback, explicit API reconciliation and selective reset.

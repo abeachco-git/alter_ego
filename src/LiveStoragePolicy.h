@@ -8,7 +8,7 @@ namespace AlterEgo::NativeInventory::LiveStorage {
 // Canonical positions are zero-based: flat bank/shared rows use container 0;
 // bag container rows use container 0 and position=bag index; bag contents
 // use container=bag index and position=slot index.
-enum class Domain { Bags, Bank, Shared };
+enum class Domain { Bags, Bank, Shared, Materials };
 struct Extent {
     uint32_t flatSlots=0;
     // nullopt: known bag position, capacity/occupancy extent unknown;
@@ -25,6 +25,7 @@ inline const char* Scope(Domain d){
     case Domain::Bags:return "Bags";
     case Domain::Bank:return "Bank";
     case Domain::Shared:return "Shared inventory";
+    case Domain::Materials:return "Materials";
     }
     return "";
 }
@@ -34,7 +35,7 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
     const std::vector<GWL_ItemRow>& wire,const std::set<uint32_t>& publicIds){
     const bool bags=domain==Domain::Bags;
     const auto scope=Scope(domain);
-    if(!*scope||account.empty()||(bags?character.empty():!character.empty())||
+    if(domain==Domain::Materials||!*scope||account.empty()||(bags?character.empty():!character.empty())||
        !gwl_contract::successful_read(status)||wire.size()>GWL_MAX_ITEMS)return {};
     if((bags&&extent.flatSlots)||(!bags&&!extent.bags.empty())||
        extent.flatSlots>GWL_MAX_ITEMS||extent.bags.size()>GWL_MAX_ITEMS)return {};
@@ -103,7 +104,7 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
 inline std::optional<Admission> QualifyReply(Domain domain,const std::string& account,
     const std::string& character,GWL_Status status,const std::vector<GWL_ItemRow>& rows,
     const std::set<uint32_t>& publicIds,const std::set<uint32_t>& publicBags){
-    if(!gwl_contract::successful_read(status)||rows.empty()||rows.size()>GWL_MAX_ITEMS)return {};
+    if(domain==Domain::Materials||!gwl_contract::successful_read(status)||rows.empty()||rows.size()>GWL_MAX_ITEMS)return {};
     const bool complete=status==GWL_OK;
     Extent extent;extent.complete=complete;
     std::vector<GWL_ItemRow> wire=rows;
@@ -139,21 +140,23 @@ inline std::optional<Admission> QualifyReply(Domain domain,const std::string& ac
     }
     return Qualify(domain,account,character,extent,status,wire,publicIds);
 }
-inline constexpr Domain Domains[]={Domain::Bags,Domain::Bank,Domain::Shared};
+inline constexpr Domain Domains[]={Domain::Bags,Domain::Bank,Domain::Shared,Domain::Materials};
 inline constexpr uint64_t Capability(Domain domain){
     return domain==Domain::Bags?GWL_CAP_INVENTORY:domain==Domain::Bank?GWL_CAP_BANK:
-        domain==Domain::Shared?GWL_CAP_SHARED_INVENTORY:0;
+        domain==Domain::Shared?GWL_CAP_SHARED_INVENTORY:domain==Domain::Materials?GWL_CAP_MATERIALS:0;
 }
 struct Cadences {
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Inventory> bags;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Bank> bank;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::SharedInventory> shared;
+    LiveDemand::Cadence<RefreshEngine::LiveReadScope::Materials> materials;
     using Clock=std::chrono::steady_clock;
     void ObserveDemand(Domain domain,const GWL_Context& context,uint64_t frame){
         switch(domain){
         case Domain::Bags:bags.ObserveDemand(context,frame);break;
         case Domain::Bank:bank.ObserveDemand(context,frame);break;
         case Domain::Shared:shared.ObserveDemand(context,frame);break;
+        case Domain::Materials:materials.ObserveDemand(context,frame);break;
         }
     }
     bool Due(Domain domain,const GWL_Context& context,bool manual,Clock::time_point now)const{
@@ -161,6 +164,7 @@ struct Cadences {
         case Domain::Bags:return bags.Due(context,manual,now);
         case Domain::Bank:return bank.Due(context,manual,now);
         case Domain::Shared:return shared.Due(context,manual,now);
+        case Domain::Materials:return materials.Due(context,manual,now);
         }
         return false;
     }
@@ -169,6 +173,7 @@ struct Cadences {
         case Domain::Bags:return bags.Claim(context,manual,now);
         case Domain::Bank:return bank.Claim(context,manual,now);
         case Domain::Shared:return shared.Claim(context,manual,now);
+        case Domain::Materials:return materials.Claim(context,manual,now);
         }
         return false;
     }

@@ -1,6 +1,7 @@
 #include "NativeInventoryStore.h"
 #include "PublicCatalogCache.h"
 #include "LiveStorageStore.h"
+#include "LiveMaterialsStore.h"
 
 namespace AlterEgo::NativeInventory {
 std::set<std::string> VerifiedGuildIds(const Projection& p,const std::set<std::string>& permittedAccounts) {
@@ -276,6 +277,33 @@ QualifiedStorageItems QualifiedStorageIds(const std::string& root,const std::set
     });
 }
 
+std::set<uint32_t> QualifiedMaterialIds(const std::string& root,const std::set<uint32_t>& candidates){
+    std::set<uint32_t> out;
+    if(candidates.empty())return out;
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
+    if(!std::filesystem::exists(path))return out;
+    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+        const auto catalog=AdditionalCatalog::Read(db,"materials");
+        std::map<uint32_t,size_t> occurrences;
+        for(const auto& def:catalog.definitions){
+            const auto stamp=catalog.recordStamps.find(def.id);
+            if(stamp==catalog.recordStamps.end()||stamp->second<=0)continue;
+            const auto row=AdditionalCatalog::Decode("materials",def);
+            if(!row.contains("items"))continue;
+            for(const auto& value:row.at("items")){
+                const auto id=value.get<uint32_t>();
+                if(candidates.count(id))++occurrences[id];
+            }
+        }
+        auto q=db.Prepare("SELECT 1 FROM reference_items WHERE id=? AND verified_at>0 AND complete=1");
+        for(const auto& [id,count]:occurrences)if(id&&count==1){
+            q.Bind(1,id);if(q.Step())out.insert(id);q.Reset();
+        }
+        return out;
+    });
+}
+
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids) {
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();
@@ -357,7 +385,8 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     // Compare in the same private snapshot as the API rows, before public
     // enrichment. No Live row is inserted into the physical-stock projection.
-    const auto conflicts=Cache::LiveStorageStore::ReadConflicts(db);
+    auto conflicts=Cache::LiveStorageStore::ReadConflicts(db);
+    Cache::LiveMaterialsStore::AddConflicts(db,conflicts);
     auto q=db.Prepare("SELECT account,scope,character,status,attempted,success FROM native_inventory_scopes ORDER BY account,scope,character");
     while(q.Step())out.states.push_back({q.Text(0),q.Text(1),q.Text(2),q.Text(3),q.Integer(4),q.Integer(5),
         conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0});

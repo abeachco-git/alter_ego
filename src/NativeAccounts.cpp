@@ -20,6 +20,7 @@
 #include "LiveRuntime.h"
 #include "LiveWalletPolicy.h"
 #include "LiveStorageStore.h"
+#include "LiveMaterialsStore.h"
 #include "InventoryGroupCore.h"
 #include "InventoryPhysicalCore.h"
 #include "InventorySearchCore.h"
@@ -871,6 +872,18 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             const auto fresh=LiveHost::CurrentGameplay();
             return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
         };
+        if(domain==LiveStorage::Domain::Materials){
+            const auto result=LiveHost::ReadMaterials(*request,GWL_MAX_ITEMS,current);
+            if(result.disposition!=Live::ReadDisposition::Accepted)return false;
+            std::set<uint32_t> candidates;
+            for(const auto& row:result.rows)if(row.item_id)candidates.insert(row.item_id);
+            const auto values=LiveMaterials::Qualified(result.rows,QualifiedMaterialIds(root,candidates));
+            if(values.empty())return false;
+            const auto stillCurrent=[&]{return CurrentLiveContext(request->context);};
+            return CommitIfCharacterCurrent(account,sample->address,[&]{
+                return Cache::LiveMaterialsStore::Capture(root,sample->address,observedUs,values,stillCurrent);
+            });
+        }
         const auto read=bags?LiveHost::ReadInventory:domain==LiveStorage::Domain::Bank?LiveHost::ReadBank:LiveHost::ReadSharedInventory;
         const auto result=read(*request,GWL_MAX_ITEMS,current);
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;

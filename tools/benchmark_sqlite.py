@@ -69,7 +69,7 @@ def migrate_private(db):
     version = rev1_constant("AccountCacheSchemaVersion")
     source = (ROOT / "src/AccountCacheRevision2.cpp").read_text(encoding="utf-8")
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    if version != 4 or len(blocks) != 2:
+    if version != 5 or len(blocks) != 2:
         raise RuntimeError("Unrecognized private cache migration")
     revision3 = (ROOT / "src/AccountCacheRevision3.h").read_text(encoding="utf-8")
     extra = re.findall(r'R"SQL\((.*?)\)SQL"', revision3, re.S)
@@ -79,12 +79,17 @@ def migrate_private(db):
     storage = re.findall(r'R"SQL\((.*?)\)SQL"', revision4, re.S)
     if len(storage) != 1:
         raise RuntimeError("Unrecognized private storage revision")
+    revision5 = (ROOT / "src/AccountCacheRevision5.h").read_text(encoding="utf-8")
+    materials = re.findall(r'R"SQL\((.*?)\)SQL"', revision5, re.S)
+    if len(materials) != 1:
+        raise RuntimeError("Unrecognized private materials revision")
     assert db.execute("PRAGMA user_version").fetchone() == (1,)
     assert db.execute("PRAGMA application_id").fetchone() == (rev1_constant("AccountCacheApplicationId"),)
     prior = db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall()
-    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(blocks) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
+    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(blocks) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
     assert db.execute("SELECT count(*) FROM private_live_configuration_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_storage_values").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM private_live_material_values").fetchone() == (0,)
     assert db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall() == prior
     assert db.execute("SELECT count(*) FROM native_wallet_provenance WHERE source='api-legacy'").fetchone() == (len(prior),)
     assert db.execute("SELECT count(*) FROM native_wallet_api_observations").fetchone() == (2,)

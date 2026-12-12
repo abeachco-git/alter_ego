@@ -151,7 +151,7 @@ inline void InvalidateAccountDatabase(const fs::path& path,CacheOperation op){
     case CacheOperation::Inventory:
         // Retain the roster, account profile, independent character projections and public catalogs.
         db.Exec("DELETE FROM native_inventory_scopes WHERE scope NOT IN ('Roster','Account profile'); DELETE FROM native_wallet;"
-                "DELETE FROM private_live_storage_values; DELETE FROM native_guild_access; DELETE FROM native_guilds;"
+                "DELETE FROM private_live_material_values; DELETE FROM private_live_storage_values; DELETE FROM native_guild_access; DELETE FROM native_guilds;"
                 "DELETE FROM activity_scopes WHERE scope IN ('Bags','Equipment','Bank','Shared inventory','Materials','Legendary Armory');"
                 "DELETE FROM private_observation_snapshots WHERE field IN ('equipment_physical','equipment_physical_summary','bags_discovery');");break;
     case CacheOperation::AccountProgress:

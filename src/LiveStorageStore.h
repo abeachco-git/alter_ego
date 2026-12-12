@@ -13,7 +13,7 @@ struct Field {
 };
 inline auto Key(const Field& f){return std::make_tuple(f.kind,f.container,f.position);}
 inline bool Valid(L::Domain domain,const Field& f){
-    if(!*L::Scope(domain)||f.container>=GWL_MAX_ITEMS||f.position>=GWL_MAX_ITEMS||f.capacity>GWL_MAX_ITEMS)return false;
+    if(domain==L::Domain::Materials||!*L::Scope(domain)||f.container>=GWL_MAX_ITEMS||f.position>=GWL_MAX_ITEMS||f.capacity>GWL_MAX_ITEMS)return false;
     if(f.kind==GWL_ITEM_POSITION)
         return (domain==L::Domain::Bags||!f.container)&&!f.capacity&&bool(f.item)==bool(f.quantity);
     return f.kind==GWL_BAG_POSITION&&domain==L::Domain::Bags&&!f.container&&!f.quantity&&(f.item||!f.capacity);
@@ -23,7 +23,7 @@ inline const std::string& Character(L::Domain domain,const CharacterIdentity::Ad
     return domain==L::Domain::Bags?a.name:none;
 }
 inline bool Bound(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a){
-    return *L::Scope(domain)&&MatchesCharacterBinding(db,a);
+    return domain!=L::Domain::Materials&&*L::Scope(domain)&&MatchesCharacterBinding(db,a);
 }
 inline std::optional<std::vector<Field>> Fields(L::Domain domain,const CharacterIdentity::Address& a,const L::Admission& admission){
     if(!*L::Scope(domain)||a.account.empty()||a.name.empty()||
@@ -68,11 +68,14 @@ inline int64_t ApiWatermark(int64_t success,std::optional<int64_t> exact){
     constexpr auto max=(std::numeric_limits<int64_t>::max)();
     return success>(max-999999)/1000000?max:success*1000000+999999;
 }
-inline int64_t ApiWatermark(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a){
+inline int64_t ApiWatermark(Database::Connection& db,const std::string& account,const std::string& scope,const std::string& character){
     auto q=db.Prepare("SELECT s.success,t.observed_us FROM native_inventory_scopes s LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) WHERE s.account=? AND s.scope=? AND s.character=?");
-    q.Bind(1,a.account);q.Bind(2,std::string(L::Scope(domain)));q.Bind(3,Character(domain,a));
+    q.Bind(1,account);q.Bind(2,scope);q.Bind(3,character);
     if(!q.Step())return 0;
     return ApiWatermark(q.Integer(0),q.IsNull(1)?std::nullopt:std::optional<int64_t>(q.Integer(1)));
+}
+inline int64_t ApiWatermark(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a){
+    return ApiWatermark(db,a.account,L::Scope(domain),Character(domain,a));
 }
 struct Retained {
     Field field;

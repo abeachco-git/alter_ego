@@ -19,7 +19,7 @@ inline constexpr int RetiredPublicApplicationId=0x41453150; // AE1P
 inline constexpr int PublicApplicationId=ArenaNet.applicationId;
 inline constexpr int WikiApplicationId=Wiki.applicationId;
 inline constexpr int AccountCacheApplicationId=0x41453143; // AE1C
-inline constexpr int AccountCacheSchemaVersion=4; // independent private cache revision
+inline constexpr int AccountCacheSchemaVersion=5; // independent private cache revision
 inline constexpr int MarketApplicationId=0x4145314d; // AE1M
 }
 inline constexpr int kAccountRegistryApplicationId=Rev1::AccountsApplicationId;
