@@ -28,6 +28,12 @@ struct ConfigurationDemand {
         tab=requested;revision=rev;context=expected;lastSeen=now;
         return changed;
     }
+    bool Cancel(){
+        if(!tab)return false;
+        tab=0;lastSeen={};
+        if(generation!=(std::numeric_limits<uint64_t>::max)())++generation;
+        return true;
+    }
     bool Admits(int requested,uint64_t issued,const GWL_Context& expected,uint64_t rev,Clock::time_point now)const{
         return requested>0&&tab==requested&&generation==issued&&Matches(expected,rev,now);
     }
