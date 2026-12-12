@@ -69,7 +69,7 @@ def migrate_private(db):
     version = rev1_constant("AccountCacheSchemaVersion")
     source = (ROOT / "src/AccountCacheRevision2.cpp").read_text(encoding="utf-8")
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    if version != 5 or len(blocks) != 2:
+    if version != 6 or len(blocks) != 2:
         raise RuntimeError("Unrecognized private cache migration")
     revision3 = (ROOT / "src/AccountCacheRevision3.h").read_text(encoding="utf-8")
     extra = re.findall(r'R"SQL\((.*?)\)SQL"', revision3, re.S)
