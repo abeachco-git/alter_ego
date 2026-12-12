@@ -760,3 +760,9 @@ positions instead of obsolete API geometry; partial replies retain the
 existing conservative overlay. Installed observations remain separate API
 evidence. No material completeness claim, stock usability change, API
 suppression, schema revision or new scheduling path. Exact CI pending.
+
+The explicit-empty projection changes the retained-evidence vector, not the
+physical-stock vector. The database regression now checks both the occupied
+row and the independently observed empty row, including exact coordinates,
+source timestamps and unchanged API stock. This corrects the obsolete
+positive-only projection assertion identified in build #1660.
