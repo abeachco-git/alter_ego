@@ -526,3 +526,14 @@ build default is shared with Characters and loadout recognition, including
 the semantic API active tab when row flags are absent. Sparse, explicit,
 out-of-range and absent selections are covered by portable regression cases.
 Consolidated qualification remains pending.
+
+
+### Package D — shared build contradiction admission correction (candidate)
+
+Direct Revenant skill IDs cannot establish a stance-palette contradiction,
+matching the existing positive projection qualification boundary. Build body
+comparison now uses the existing exact semantic tab selection helper, refusing
+ambiguous retrieved tabs while retaining independent active-tab contradictions.
+Regression cases exercise catalogue-positive but unqualified Revenant skills,
+ambiguous tab ordering and independent tab changes. Consolidated CI pending;
+no provider activation, schema, cadence or API admission change.

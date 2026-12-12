@@ -37,7 +37,9 @@ uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& pr
 // catalog-qualified IDs enter the partial active template.
 template<class Catalog>
 uint32_t ResolveSkill(GWL_U32 id,unsigned position,const std::string& profession){
-    if(position>=5||!Positive(id)||profession.empty())return 0;
+    // Stance-dependent skill semantics are not qualified by direct IDs.
+    // Both projection and contradiction checks must use the same boundary.
+    if(position>=5||!Positive(id)||profession.empty()||profession=="Revenant")return 0;
     const auto info=Catalog::GetSkillInfo(id.value);
     return info&&info->id==id.value&&info->verified_at>0&&
         info->type==(position==0?"Heal":position==4?"Elite":"Utility")&&
@@ -101,7 +103,9 @@ Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row){
         result.Compare(0,ch.active_build_tab!=tab);
         if(ch.active_build_tab!=tab)return result;
     }
-    for(const auto& build:ch.build_tabs)if(build.tab==tab){
+    const int index=ComparisonSelection::BuildIndex(ch,-1,-1,tab);
+    if(index>=0){
+        const auto& build=ch.build_tabs[index];
         for(unsigned line=0;line<3;++line){
             const auto id=ResolveLine<Catalog>(row,line,ch.profession);
             if(!id)continue;
@@ -118,7 +122,6 @@ Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row){
             const auto id=ResolveSkill<Catalog>(row.skills[i],i,ch.profession);
             if(id&&skills[i])result.Compare(13+i,id!=skills[i]);
         }
-        break;
     }
     return result;
 }

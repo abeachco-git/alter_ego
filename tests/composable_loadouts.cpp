@@ -73,7 +73,7 @@ struct ConfigurationCatalog {
     }
     static std::optional<AlterEgo::SkillInfo> GetSkillInfo(uint32_t id){
         AlterEgo::SkillInfo skill;skill.id=id;skill.type="Heal";skill.verified_at=1;
-        skill.professions={"Example"};return skill;
+        skill.professions={"Example","Revenant"};return skill;
     }
 };
 void CheckConfiguration(){
@@ -90,6 +90,19 @@ void CheckConfiguration(){
     assert(!BuildChanged<ConfigurationCatalog>(ch,row));
     row.skills[0]={GWL_VALUE_KNOWN,12};
     assert(BuildChanged<ConfigurationCatalog>(ch,row));
+    // A catalogue-qualified direct ID still cannot establish a Revenant
+    // stance-palette comparison. The independent active marker remains usable.
+    auto revenant=ch;revenant.profession="Revenant";
+    assert(!ResolveSkill<ConfigurationCatalog>(row.skills[0],0,revenant.profession));
+    assert(!BuildChanged<ConfigurationCatalog>(revenant,row));
+    auto ambiguous=ch;ambiguous.build_tabs.push_back(ambiguous.build_tabs.front());
+    ambiguous.build_tabs.back().terrestrial_skills.heal=12;
+    assert(!BuildChanged<ConfigurationCatalog>(ambiguous,row));
+    std::swap(ambiguous.build_tabs[0],ambiguous.build_tabs[1]);
+    assert(!BuildChanged<ConfigurationCatalog>(ambiguous,row));
+    auto otherTab=row;otherTab.index=1;
+    assert(BuildChanged<ConfigurationCatalog>(revenant,otherTab));
+    assert(BuildChanged<ConfigurationCatalog>(ambiguous,otherTab));
     row.skills[0]={};row.skills[4]={GWL_VALUE_KNOWN,12};
     assert(!BuildChanged<ConfigurationCatalog>(ch,row));
     row.index=1;assert(BuildChanged<ConfigurationCatalog>(ch,row));
