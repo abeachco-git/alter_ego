@@ -456,6 +456,74 @@ void CheckConfiguration(){
         auto changedContext=context;++changedContext.credential_generation;
         assert(!demand.Admits(2,demand.generation,changedContext,1,now+3s));
         assert(!demand.Admits(2,demand.generation,context,2,now+3s));
+        // The exact frame adapter used by Compare runs even on cache hits.
+        // Model the existing owner and watcher using real demand, admission,
+        // evidence publication and cache keys, not a second demand policy.
+        {
+            using namespace AlterEgo::Live::RuntimeHost;
+            auto target=*admitted;target.account_name="A";target.name="Hero";target.active_equipment_tab=1;
+            AlterEgo::Live::GameplayContext::Sample sample;
+            sample.address.account=target.account_name;sample.address.name=target.name;
+            sample.address.credentialGeneration=1;sample.wire=context;
+            std::optional<AlterEgo::Live::GameplayContext::Sample> current=sample;
+            ConfigurationDemand visible;auto clock=now;uint64_t credentials=1;
+            int renewals=0,reads=0;bool ready=true;
+            std::shared_ptr<const AlterEgo::Character> body;
+            const auto demandFrame=[&](const std::string& account,const std::string& name,int tab){
+                if(!ConfigurationTargetMatches(current,account,name,ready,credentials))return;
+                ++renewals;
+                if(visible.Renew(tab,current->wire,1,clock))body.reset();
+            };
+            const auto readFrame=[&](const std::string& account,const std::string& name,uint64_t){
+                ++reads;ConfigurationEvidence out;
+                if(!ConfigurationTargetMatches(current,account,name,ready,credentials))return out;
+                out.profession=target.profession;
+                out.PublishEquipment(true,true,visible.Matches(current->wire,1,clock),11,1,activeBody,
+                    visible.tab,body,false);
+                return out;
+            };
+            const auto frame=[&](const AlterEgo::Character& ch,int tab,bool explicitTab){
+                return ResolveVisibleEquipmentEvidence(ch,tab,explicitTab,1,
+                    readFrame(ch.account_name,ch.name,1),demandFrame,readFrame);
+            };
+            auto initial=frame(target,1,false);assert(!renewals&&!initial.EquipmentFor(target,2));
+            auto pending=frame(target,2,true);assert(renewals==1&&!pending.EquipmentFor(target,2));
+            const auto pendingKey=pending.ComparisonKey(target,2);
+            const auto issued=visible.generation;
+            clock+=1s;auto cached=frame(target,2,true);
+            assert(renewals==2&&cached.ComparisonKey(target,2)==pendingKey&&visible.Admits(2,issued,context,1,clock));
+            // Same serial (active receipt still available), new body changes
+            // both ranking and detail keys; each receives the post-demand body.
+            body=inactiveBody;
+            auto received=frame(target,2,true);
+            assert(received.EquipmentFor(target,2)==body.get()&&received.ComparisonKey(target,2)!=pendingKey);
+            assert(!received.ActiveRecognition().EquipmentFor(target,2));
+            auto changed=received;changed.inactiveEquipmentConflict=true;
+            assert(changed.ComparisonKey(target,2)!=received.ComparisonKey(target,2));
+            auto switched=frame(target,3,true);
+            assert(visible.tab==3&&!visible.Admits(2,issued,context,1,clock)&&!switched.EquipmentFor(target,2));
+            auto third=*inactiveBody;third.active_equipment_tab=3;
+            for(auto& eq:third.equipment)eq.tab=3;
+            body=std::make_shared<const AlterEgo::Character>(third);
+            const auto thirdFrame=frame(target,3,true);
+            assert(thirdFrame.EquipmentFor(target,3));
+            const auto thirdGeneration=visible.generation;
+            const auto beforeActive=renewals;
+            auto activeFrame=frame(target,1,false);
+            assert(renewals==beforeActive&&!activeFrame.EquipmentFor(target,3)&&activeFrame.EquipmentFor(target,1));
+            clock+=2s;assert(!visible.Admits(3,thirdGeneration,context,1,clock));
+            const auto expiredFrame=readFrame(target.account_name,target.name,1);
+            assert(!expiredFrame.EquipmentFor(target,3));
+            assert(expiredFrame.equipmentSerial==thirdFrame.equipmentSerial&&
+                expiredFrame.ComparisonKey(target,3)!=thirdFrame.ComparisonKey(target,3));
+            auto reopenedFrame=frame(target,3,true);
+            assert(!reopenedFrame.EquipmentFor(target,3)&&!visible.Admits(3,thirdGeneration,context,1,clock));
+            const auto beforeOther=renewals;
+            auto other=target;other.account_name="B";assert(!frame(other,2,true).EquipmentFor(other,2));
+            other=target;other.name="Other";assert(!frame(other,2,true).EquipmentFor(other,2));
+            credentials=2;assert(!frame(target,2,true).EquipmentFor(target,2));
+            assert(renewals==beforeOther&&reads>0);
+        }
         Conflicts agreement;agreement.equipmentTab.Compare(0,false);
         agreement.equipment[GWL_EQUIP_HELM].Compare(0,false);
         agreement.equipment[GWL_EQUIP_HELM].Compare(3,true);

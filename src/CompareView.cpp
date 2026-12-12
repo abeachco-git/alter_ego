@@ -56,12 +56,10 @@ static void RenderUnavailableCompareTarget(const std::vector<const AlterEgo::Cha
     }
 }
 static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const Context& view,uint64_t visit,
-    const Character* character,uint64_t characterRevision,const Live::RuntimeHost::ConfigurationEvidence& evidence) {
-    // Use the frame's exact target and receipt for selection, ranking and
+    const Character* character,uint64_t characterRevision,int displayedBuildTab,int equipmentTab,
+    const Live::RuntimeHost::ConfigurationEvidence& evidence) {
+    // Use the frame's exact target, tabs and receipt for ranking and
     // detailed comparison. Navigation changes take effect next frame.
-    if (view.state.buildTab >= (int)character->build_tabs.size())
-        view.state.buildTab = -1;
-    const int displayedBuildTab=ComparisonSelection::BuildIndex(*character,view.state.buildTab,view.activeBuildIndex(*character),evidence.ObservedBuildTab(*character));
     const auto* selected=ComparisonSelection::BuildSource(*character,displayedBuildTab,evidence.ObservedBuildTab(*character),evidence.activeBuild.get());
     if(!selected){
         ImGui::TextDisabled("Active build body is unavailable. Select a retrieved tab or refresh the character.");
@@ -98,19 +96,18 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         std::string characterName,characterAccount;
         uint64_t characterRevision = 0;
         uint64_t libraryRevision = 0;
-        uint64_t visit=0,buildSerial=0,equipmentSerial=0;
+        uint64_t visit=0;
+        decltype(evidence.ComparisonKey(*character,equipmentTab)) evidenceKey{};
         int buildTab = -1;
         int equipmentTab = -1;
         bool exactItems = false;
         std::chrono::steady_clock::time_point updated{};
     };
     static ComparisonCache cache;
-    const int maxTab=view.equipmentTabCount(*character),activeTab=view.activeEquipmentTab(*character);
-    const int equipmentTab=ComparisonSelection::EquipmentTab(view.state.equipmentTab>0&&view.state.equipmentTab<=maxTab?view.state.equipmentTab:0,
-        activeTab>=1&&activeTab<=maxTab?activeTab:1,evidence.ObservedEquipmentTab(*character));
+    const auto evidenceKey=evidence.ComparisonKey(*character,equipmentTab);
     const uint64_t libraryRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
     const auto now = std::chrono::steady_clock::now();
-    if (cache.buildSerial!=evidence.buildSerial||cache.equipmentSerial!=evidence.equipmentSerial||cache.visit!=visit || cache.savedBuildId != saved.id ||
+    if (cache.evidenceKey!=evidenceKey||cache.visit!=visit || cache.savedBuildId != saved.id ||
         cache.characterName != character->name || cache.characterAccount!=character->account_name ||
         cache.characterRevision != characterRevision ||
         cache.libraryRevision != libraryRevision ||
@@ -124,7 +121,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         cache.sections.clear(); // borrowed rows must retire before replacing result
         cache.result = view.calculate(
             saved, *character, live, equipmentTab, view.state.exactItems,evidence);
-        cache.visit=visit;cache.buildSerial=evidence.buildSerial;cache.equipmentSerial=evidence.equipmentSerial;
+        cache.visit=visit;cache.evidenceKey=evidenceKey;
         cache.savedBuildId = saved.id;
         cache.characterName = character->name;
         cache.characterAccount=character->account_name;
@@ -576,24 +573,34 @@ void Render(const Context& view,uint64_t visit) {
     }
 
     static std::string autoChar,autoAccount,autoId;
-    static uint64_t autoRev=0,autoLibraryRev=0,autoBuildSerial=0,autoEquipmentSerial=0;
+    static uint64_t autoRev=0,autoLibraryRev=0;
+    static decltype(activeEvidence.ComparisonKey(*target,0)) autoEvidenceKey{};
     static int autoBuildTab=-99,autoEquipTab=-99;
     static std::chrono::steady_clock::time_point autoUpdated{};
     const auto now=std::chrono::steady_clock::now();
-    const auto liveEvidence=target->account_name==currentAccount&&target->name==view.currentCharacter?
-        activeEvidence:Live::RuntimeHost::ConfigurationEvidence{};
-    const int observedBuild=liveEvidence.ObservedBuildTab(*target),observedEquipment=liveEvidence.ObservedEquipmentTab(*target);
+    const bool currentTarget=target->account_name==currentAccount&&target->name==view.currentCharacter;
+    auto liveEvidence=currentTarget?activeEvidence:Live::RuntimeHost::ConfigurationEvidence{};
     const int maxTab=view.equipmentTabCount(*target);
     if(view.state.equipmentTab<0||view.state.equipmentTab>maxTab)view.state.equipmentTab=0;
     const int activeTab=view.activeEquipmentTab(*target);
+    if(view.state.buildTab>=static_cast<int>(target->build_tabs.size()))view.state.buildTab=-1;
+    // Demand belongs to the visible selector, not to a cache miss, saved
+    // loadout availability or public metadata lookup. Both comparison paths
+    // consume the same post-renewal snapshot and exact frame tab.
+    const int requestedEquip=ComparisonSelection::EquipmentTab(view.state.equipmentTab,
+        activeTab>=1&&activeTab<=maxTab?activeTab:1,liveEvidence.ObservedEquipmentTab(*target));
+    if(currentTarget)liveEvidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(
+        *target,requestedEquip,view.state.equipmentTab>0,charRev,std::move(liveEvidence));
+    const int observedBuild=liveEvidence.ObservedBuildTab(*target),observedEquipment=liveEvidence.ObservedEquipmentTab(*target);
     const int currentBuild=ComparisonSelection::BuildIndex(*target,view.state.buildTab,view.activeBuildIndex(*target),observedBuild);
     const int currentEquip=ComparisonSelection::EquipmentTab(view.state.equipmentTab,
         activeTab>=1&&activeTab<=maxTab?activeTab:1,observedEquipment);
+    const auto evidenceKey=liveEvidence.ComparisonKey(*target,currentEquip);
     if (!view.state.manual &&
-        (autoChar!=target->name||autoAccount!=target->account_name||autoRev!=charRev||autoLibraryRev!=libraryRev||autoBuildSerial!=liveEvidence.buildSerial||autoEquipmentSerial!=liveEvidence.equipmentSerial||
+        (autoChar!=target->name||autoAccount!=target->account_name||autoRev!=charRev||autoLibraryRev!=libraryRev||autoEvidenceKey!=evidenceKey||
          autoBuildTab!=currentBuild||autoEquipTab!=currentEquip||now-autoUpdated>=std::chrono::milliseconds(500))) {
         autoChar=target->name;autoAccount=target->account_name;autoRev=charRev;autoLibraryRev=libraryRev;
-        autoBuildTab=currentBuild;autoEquipTab=currentEquip;autoUpdated=now;autoBuildSerial=liveEvidence.buildSerial;autoEquipmentSerial=liveEvidence.equipmentSerial;
+        autoBuildTab=currentBuild;autoEquipTab=currentEquip;autoUpdated=now;autoEvidenceKey=evidenceKey;
         autoId=view.rankCandidate(*target,currentBuild,currentEquip,liveEvidence);
     }
     if (!view.state.manual) view.state.savedId = autoId;
@@ -614,9 +621,7 @@ void Render(const Context& view,uint64_t visit) {
             }
     }
     const AlterEgo::Character* character = target;
-    if (view.state.buildTab >= (int)character->build_tabs.size())
-        view.state.buildTab = -1;
-    const int selectedBuild=ComparisonSelection::BuildIndex(*character,view.state.buildTab,view.activeBuildIndex(*character),observedBuild);
+    const int selectedBuild=currentBuild;
     const auto* live=ComparisonSelection::BuildSource(*character,selectedBuild,observedBuild,liveEvidence.activeBuild.get());
     const ImVec4 compareLabelColor = ImGui::ColorConvertU32ToFloat4(
         AlterEgo::CompletionTheme::kAvailableText);
@@ -799,7 +804,7 @@ void Render(const Context& view,uint64_t visit) {
     }
     ImGui::Spacing();
     AlterEgo::UI::BeginChild("##CompareResultScroll", ImVec2(0, 0), false);
-    RenderSavedVsLiveComparison(*saved,view,visit,character,charRev,liveEvidence);
+    RenderSavedVsLiveComparison(*saved,view,visit,character,charRev,currentBuild,currentEquip,liveEvidence);
     ImGui::EndChild();
 }
 

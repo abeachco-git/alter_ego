@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <chrono>
+#include <tuple>
 
 namespace AlterEgo::Live::RuntimeHost {
 // Host callbacks consume a bounded in-memory snapshot only.
@@ -75,6 +76,15 @@ struct ConfigurationEvidence {
     int ObservedEquipmentTab(const Character& ch)const{
         return equipmentSerial&&profession==ch.profession?equipmentSelection:0;
     }
+    // A shared receipt serial alone cannot identify independent expiration,
+    // rejection or visibility changes of the selected equipment body.
+    auto ComparisonKey(const Character& ch,int tab)const{
+        const auto* body=EquipmentFor(ch,tab);
+        return std::make_tuple(buildSerial,equipmentSerial,ObservedBuildTab(ch),
+            ObservedEquipmentTab(ch),bool(activeBuild),body!=nullptr,
+            body!=nullptr&&body==inactiveEquipment.get(),buildConflict,
+            EquipmentConflictFor(tab,ch.active_equipment_tab));
+    }
     // Explicit tab inspection may use an inactive body. Automatic active
     // recognition cannot treat it as evidence of the active template.
     ConfigurationEvidence ActiveRecognition()const{
@@ -91,6 +101,30 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);
 // Record visible inactive-tab demand; the existing watcher owns acquisition.
 void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept;
+// Both publication and visible demand use the same verified gameplay target.
+inline bool ConfigurationTargetMatches(const std::optional<GameplayContext::Sample>& sample,
+    const std::string& account,const std::string& name,bool ready,uint64_t credentials){
+    return sample&&ready&&credentials==sample->address.credentialGeneration&&
+        sample->address.account==account&&sample->address.name==name;
+}
+// Render-frame admission, deliberately outside ranking/comparison caches.
+// Only an explicit inactive inspection renews demand. The existing owner
+// validates identity and generation; reread after renewal retires stale bodies.
+template<class Demand,class Read>
+ConfigurationEvidence ResolveVisibleEquipmentEvidence(const Character& ch,int tab,bool explicitTab,
+    uint64_t version,ConfigurationEvidence evidence,Demand demand,Read read){
+    const int observed=evidence.ObservedEquipmentTab(ch);
+    const int active=observed>0?observed:ch.active_equipment_tab;
+    if(!explicitTab||tab==active)return evidence.ActiveRecognition();
+    if(tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES))return evidence.ActiveRecognition();
+    demand(ch.account_name,ch.name,tab);
+    return read(ch.account_name,ch.name,version);
+}
+inline ConfigurationEvidence ResolveVisibleEquipmentEvidence(const Character& ch,int tab,bool explicitTab,
+    uint64_t version,ConfigurationEvidence evidence){
+    return ResolveVisibleEquipmentEvidence(ch,tab,explicitTab,version,std::move(evidence),
+        DemandInactiveEquipment,CurrentConfiguration);
+}
 void InvalidateGameplay() noexcept;
 void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
 // Worker-only manual refresh preflight. Shares the background configuration

@@ -900,10 +900,8 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     if (state.equipmentTab > 0 && state.equipmentTab <= maxTab)
         tab = state.equipmentTab;
     std::optional<ConfigurationComparison::EquipmentFallback> projection;
-    if(tab!=active){
-        Live::RuntimeHost::DemandInactiveEquipment(ch.account_name,ch.name,tab);
-        evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
-    }
+    evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,tab,state.equipmentTab>0,
+        GW2API::GetCharacterDataRevision(),std::move(evidence));
     if(const auto* gear=evidence.EquipmentFor(ch,tab))
         projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentConflictFor(tab,ch.active_equipment_tab));
     const bool missingBody=evidence.MissingSelectedEquipmentBody(ch,tab,

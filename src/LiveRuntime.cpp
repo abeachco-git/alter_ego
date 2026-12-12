@@ -424,8 +424,7 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     const auto now=Clock::now();
     const auto sample=state->gameplay.Current(now);
     const auto credentials=NativeAccounts::SelectionRevision();
-    if(!sample||!credentials.ready||credentials.credentials!=sample->address.credentialGeneration||
-       sample->address.account!=account||sample->address.name!=name||
+    if(!ConfigurationTargetMatches(sample,account,name,credentials.ready,credentials.credentials)||
        !gwl_contract::same_context(sample->wire,state->configurationContext))return result;
     const auto& conflicts=state->configurationConflicts;
     result.buildConflict=conflicts.build.Conflict();
@@ -454,8 +453,7 @@ void DemandInactiveEquipment(const std::string& account,const std::string& name,
         std::lock_guard<std::mutex> lock(state->mutex);
         const auto sample=state->gameplay.Current(now);
         const auto credentials=NativeAccounts::SelectionRevision();
-        if(!sample||!credentials.ready||credentials.credentials!=sample->address.credentialGeneration||
-           sample->address.account!=account||sample->address.name!=name||
+        if(!ConfigurationTargetMatches(sample,account,name,credentials.ready,credentials.credentials)||
            !state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return;
         const bool sameIdentity=state->inactiveDemand.revision==state->managementRevision&&
             gwl_contract::same_context(state->inactiveDemand.context,sample->wire);
