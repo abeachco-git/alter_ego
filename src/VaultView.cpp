@@ -51,10 +51,10 @@ static VaultRowMetrics MeasureVaultRow(const VaultObjective& obj){
         m.tagSize=MeasureCompletionText(obj.track.c_str());
         m.tagWidth=m.tagSize.x+8.f*m.scale;
     }
-    m.pill="+"+std::to_string(obj.acclaim);
+    m.pill=obj.rewardKnown?"+"+std::to_string(obj.acclaim):"?";
     m.pillSize=MeasureCompletionText(m.pill.c_str());
     m.pillWidth=m.pillSize.x+10.f*m.scale;
-    if(!m.done&&obj.progress_complete>1){
+    if(!m.done&&(obj.progress_complete>1||obj.liveOnly)){
         m.progress=std::to_string(obj.progress_current)+"/"+std::to_string(obj.progress_complete);
         m.progressSize=MeasureCompletionText(m.progress.c_str());
         m.progressWidth=m.progressSize.x+6.f*m.scale;
@@ -140,6 +140,8 @@ static void RenderVaultObjectiveRow(int period,const VaultObjective& obj,float w
     if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         AlterEgo::UI::TooltipLine(obj.title.c_str(),AlterEgo::UI::TooltipTitle);
+        if(obj.liveOnly)ImGui::TextDisabled("Current objective observed by Live (ID %u)",obj.id);
+        if(!obj.rewardKnown)ImGui::TextDisabled("Astral Acclaim reward not resolved by API yet");
         if (claimed)
             ImGui::TextColored(ImVec4(0.55f, 0.88f, 0.58f, 1.0f), "Completed - reward claimed");
         else if (done)
@@ -165,20 +167,25 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
     // One heading for title, reset, claimed count and Astral Acclaim.
     // Count progress by completed objectives, independent of claiming rewards.
     int claimedCount = 0, completedCount = 0, totalAA = 0, earnedAA = 0;
+    bool unknownReward=false;
     for (const auto& o : period.objectives) {
-        if (o.claimed) { ++claimedCount; earnedAA += o.acclaim; }
+        if (o.claimed) { ++claimedCount; if(o.rewardKnown)earnedAA += o.acclaim; }
         if (o.claimed || o.isDone()) ++completedCount;
-        totalAA += o.acclaim;
+        if(o.rewardKnown)totalAA += o.acclaim;else unknownReward=true;
     }
     totalAA += period.meta_reward_astral;
     if (period.meta_reward_claimed) earnedAA += period.meta_reward_astral;
     char suffix[64], summary[96];
     snprintf(suffix, sizeof(suffix), "(%s)", resetLabel);
-    snprintf(summary, sizeof(summary), "%d/%zu claimed   %d/%d AA",
-             claimedCount, period.objectives.size(), earnedAA, totalAA);
+    if(unknownReward)
+        snprintf(summary,sizeof(summary),"%d/%zu claimed   %d/%d known AA (+ ?)",
+                 claimedCount,period.objectives.size(),earnedAA,totalAA);
+    else
+        snprintf(summary, sizeof(summary), "%d/%zu claimed   %d/%d AA",
+                 claimedCount, period.objectives.size(), earnedAA, totalAA);
     // A Vault period is fully claimed only after both its objectives and
     // all available Astral Acclaim (including its meta reward) are claimed.
-    const bool fullyClaimed = !period.objectives.empty() &&
+    const bool fullyClaimed = !unknownReward && !period.objectives.empty() &&
         claimedCount == static_cast<int>(period.objectives.size()) &&
         earnedAA >= totalAA;
     if (!toggle(sectionIndex, title, suffix,

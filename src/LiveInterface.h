@@ -164,10 +164,8 @@ Observation<GWL_VaultRow> InvokeVaultRead(GWL_ReadVault reader,uint32_t token,GW
         [reader,&expected](uint32_t session,const GWL_Request* q,GWL_Result* out,GWL_VaultRow* rows,uint32_t cap){
             return reader(session,q,expected.data(),static_cast<uint32_t>(expected.size()),out,rows,cap);
         },token,issued,capacity,std::forward<Current>(current),[&expected](const std::vector<GWL_VaultRow>& rows){
-            if(rows.empty()||rows.size()>expected.size())return false;
-            for(const auto& row:rows)if(std::none_of(expected.begin(),expected.end(),
-                [&](const auto& key){return gwl_contract::vault_matches(row,key);}))return false;
-            return true;
+            return gwl_contract::vault_reply(expected.data(),static_cast<uint32_t>(expected.size()),
+                rows.data(),static_cast<uint32_t>(rows.size()));
         });
 }
 // The caller holds one module lease for both operations. The selected

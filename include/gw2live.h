@@ -154,7 +154,8 @@ typedef struct GWL_WalletRow { uint32_t currency_id, reserved; GWL_U64 balance; 
 #define GWL_VAULT_WEEKLY 2u
 #define GWL_VAULT_SPECIAL 3u
 /* Verified host objective coordinates for a single current API period.
- * The provider returns only matches; unmatched native IDs stay private. */
+ * Exact matches anchor the group and period. Additional objective IDs may
+ * be returned for that same anchored group, with known status and target. */
 typedef struct GWL_VaultExpected {
     uint32_t group, objective_id, required, reserved;
     uint64_t reset_unix_ms;

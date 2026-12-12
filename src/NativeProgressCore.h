@@ -109,6 +109,8 @@ struct Objective {
     uint32_t id=0;std::string title,track;
     int32_t acclaim=0,progress_current=0,progress_complete=0;
     bool claimed=false;
+    // Transient display only; API/cache rows retain the default known reward.
+    bool rewardKnown=true,liveOnly=false;
     bool isDone() const {return progress_complete>0&&progress_current>=progress_complete;}
 };
 struct Period {

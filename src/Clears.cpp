@@ -26,6 +26,7 @@
 #include "GW2API.h"
 #include "NativeProgress.h"
 #include "LiveVaultPolicy.h"
+#include "PublicCatalog.h"
 #include "LiveRuntime.h"
 #include "ObservationTime.h"
 #include "ArenaNetTransport.h"
@@ -1290,6 +1291,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
     std::chrono::system_clock::time_point seasonEnd;
     const auto liveSample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
     bool liveProgress=false;
+    const auto catalog=liveSample?AlterEgo::PublicCatalog::Get():nullptr;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         daily=g_VaultDaily;weekly=g_VaultWeekly;special=g_VaultSpecial;seasonEnd=g_VaultSeasonEnd;
@@ -1298,11 +1300,21 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
            gwl_contract::same_context(g_LiveVaultEvidence.context,liveSample->wire)&&
            g_LiveVaultCadence.Current(liveSample->wire,g_LiveVaultEvidence.stamp,std::chrono::steady_clock::now())){
             VaultPeriod* periods[]={&daily,&weekly,&special};
-            for(size_t i=0;i<3;++i)if(g_LiveVaultEvidence.fence.eligible[i])
-                liveProgress=LV::Overlay(*periods[i],static_cast<uint32_t>(i)+GWL_VAULT_DAILY,g_LiveVaultEvidence.progress)||liveProgress;
+            for(size_t i=0;i<3;++i)if(g_LiveVaultEvidence.fence.eligible[i]){
+                const auto group=static_cast<uint32_t>(i)+GWL_VAULT_DAILY;
+                liveProgress=LV::Overlay(*periods[i],group,g_LiveVaultEvidence.progress)||liveProgress;
+                liveProgress=LV::AppendUnresolved(*periods[i],group,g_LiveVaultEvidence.progress,[&](auto& o){
+                    if(!catalog)return;
+                    const auto it=catalog->objectives.find(o.id);
+                    if(it==catalog->objectives.end()||it->second.title.empty()||
+                       it->second.acclaim<0||it->second.acclaim>10000)return;
+                    o.title=it->second.title;o.track=it->second.track;
+                    o.acclaim=static_cast<int32_t>(it->second.acclaim);o.rewardKnown=true;
+                })||liveProgress;
+            }
         }
     }
-    if(liveProgress)ImGui::TextDisabled("Objective progress and individual claims include Live observations; rewards and meta progress use retrieved API data.");
+    if(liveProgress)ImGui::TextDisabled("Objective progress and individual claims include Live observations; unknown reward metadata is not included.");
 
     AlterEgo::CompletionViews::RenderVaultPeriods(dailyResetStr,weeklyResetStr,daily,weekly,special,seasonEnd);
     ImGui::EndChild();

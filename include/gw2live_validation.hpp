@@ -174,6 +174,38 @@ inline bool vault_matches(const GWL_VaultRow& r,const GWL_VaultExpected& e) noex
         (r.period_end_unix_ms.value==e.reset_unix_ms||
          (r.group==GWL_VAULT_DAILY&&e.reset_unix_ms>1000u&&r.period_end_unix_ms.value==e.reset_unix_ms-1000u));
 }
+// An additional objective may be displayed only in a group with a returned
+// exact API anchor and identical observed period. A conflicting expected ID
+// must never become an additional objective.
+inline bool vault_admitted(const GWL_VaultRow& r,const GWL_VaultExpected* expected,uint32_t expectedCount,
+    const GWL_VaultRow* observed,uint32_t observedCount) noexcept {
+    if(!row(r)||!expected||!observed||expectedCount>GWL_MAX_OBJECTIVES||observedCount>GWL_MAX_OBJECTIVES)return false;
+    for(uint32_t j=0;j<expectedCount;++j){
+        if(r.group==expected[j].group&&r.objective_id==expected[j].objective_id)
+            return vault_matches(r,expected[j]);
+    }
+    if(r.required.state!=GWL_VALUE_KNOWN||!r.required.value||r.required.value>1000000u||
+       r.progress.state!=GWL_VALUE_KNOWN||r.progress.value>r.required.value||
+       r.claimed.state!=GWL_VALUE_KNOWN||(r.claimed.value&&r.progress.value!=r.required.value)||
+       r.period_end_unix_ms.state!=GWL_VALUE_KNOWN)return false;
+    for(uint32_t i=0;i<observedCount;++i){
+        const auto& anchor=observed[i];
+        if(anchor.group!=r.group||anchor.period_end_unix_ms.value!=r.period_end_unix_ms.value)continue;
+        for(uint32_t j=0;j<expectedCount;++j)if(vault_matches(anchor,expected[j]))return true;
+    }
+    return false;
+}
+inline bool vault_reply(const GWL_VaultExpected* expected,uint32_t expectedCount,
+    const GWL_VaultRow* observed,uint32_t observedCount) noexcept {
+    if(!vault_expected(expected,expectedCount)||!observed||!observedCount||observedCount>GWL_MAX_OBJECTIVES)return false;
+    for(uint32_t i=0;i<observedCount;++i){
+        if(!vault_admitted(observed[i],expected,expectedCount,observed,observedCount))return false;
+        for(uint32_t j=0;j<i;++j)if(observed[j].group==observed[i].group&&
+            (observed[j].objective_id==observed[i].objective_id||
+             observed[j].period_end_unix_ms.value!=observed[i].period_end_unix_ms.value))return false;
+    }
+    return true;
+}
 inline bool row(const GWL_PetRow& r) noexcept {
     return (r.kind==GWL_PET_ROSTER||r.kind==GWL_PET_EQUIPPED)&&optional_id(r.pet_id)&&flag(r.unlocked);
 }

@@ -61,6 +61,27 @@ int case_section_refresh(int, char**) {
         assert(gwl_contract::vault_matches(row,expected[0]));
         assert(!gwl_contract::vault_matches(weekly,expected[0]));
         assert(V::Expected(locked,{&period,nullptr,nullptr}).empty());
+        auto unresolved=row;unresolved.objective_id=215;unresolved.required=known(1);
+        unresolved.progress=known(0);unresolved.claimed=known(0);
+        std::vector<GWL_VaultRow> combined{row,unresolved};
+        assert(gwl_contract::vault_reply(expected.data(),1,combined.data(),2));
+        assert(!gwl_contract::vault_reply(expected.data(),1,&unresolved,1));
+        auto additional=V::Qualified(combined,f,observed);
+        auto copy=period;
+        assert(V::AppendUnresolved(copy,GWL_VAULT_DAILY,additional,[](auto&){}));
+        assert(copy.objectives.size()==2&&copy.objectives.back().id==215&&
+            copy.objectives.back().progress_current==0&&copy.objectives.back().progress_complete==1&&
+            !copy.objectives.back().rewardKnown&&copy.objectives.back().liveOnly);
+        assert(copy.objectives.back().title=="Objective 215 - ID not resolved by API yet");
+        assert(period.objectives.size()==1);
+        assert(!V::AppendUnresolved(copy,GWL_VAULT_DAILY,additional,[](auto&){}));
+        copy=period;
+        assert(V::AppendUnresolved(copy,GWL_VAULT_DAILY,additional,[](auto& obj){
+            obj.title="Resolved objective";obj.rewardKnown=true;obj.acclaim=300;
+        }));
+        assert(copy.objectives.back().rewardKnown&&copy.objectives.back().acclaim==300);
+        Period unanchored;
+        assert(!V::AppendUnresolved(unanchored,GWL_VAULT_DAILY,additional,[](auto&){}));
         auto missing=o;missing.id=12;period.objectives.push_back(missing);
         assert(V::Overlay(period,GWL_VAULT_DAILY,values));
         assert(period.objectives[0].progress_current==7&&!period.objectives[0].claimed&&period.objectives[1].progress_current==2);
