@@ -275,12 +275,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     if(accounts.empty()){ResetInventoryPresentation();ImGui::TextDisabled("Select a linked account to browse.");return;}
     const auto& accessibleGuilds=prepared.accessibleGuilds;
     if(scope=="Guild bank"&&accessibleGuilds.empty())scope.clear();
+    const auto liveCharacters=ProjectCharacters(characterFilter,v->bindings,v->credentialEpoch);
     InventorySource::PollVisibleDemand(selectedAccount,scope=="Guild bank"?"Guild bank":"Items",
         WalletMatchesSelection(scope,!characterFilter.empty(),binding,rarity,type,transfer!=0)&&equipment.Matches(type,"Currency"),
-        GuildMatchesSelection(scope,!characterFilter.empty(),transfer!=0));
+        GuildMatchesSelection(scope,!characterFilter.empty(),transfer!=0),scope,liveCharacters);
     const UI::SplitPanel split(listWidth,420.f,200.f,240.f);
     AlterEgo::UI::BeginChild("InventoryList",ImVec2(split.left,0),true);
-    ProjectCharacters(characterFilter,v->bindings,v->credentialEpoch);
     const auto previousQuery=query;
     const int focusSearch=inventoryView.searchFocusFrames;
     if(focusSearch>0)--inventoryView.searchFocusFrames;

@@ -602,3 +602,27 @@ positive current Live coverage. Ordinary refresh cadence and retries remain
 unchanged, and the no-provider path retains its original API projections.
 Synthetic cases exercise the exact private publication, matching/mismatching
 positions, omission, and API precedence. No runtime capability activation.
+
+### Demand-driven storage acquisition (candidate)
+
+Existing account-worker admission now serves the active, exact verified
+character's bags and the corresponding account's bank/shared inventory.
+Visible Live demand uses the actual storage facet and exact character filter;
+manual requests use their already-admitted scope and identity. Automatic API
+batching cannot create extra Live demand. Independent monotonic pacing reuses
+the wallet cadence implementation (bags/shared 10 seconds, bank 15 seconds).
+A quiet local worker publishes once after its admitted domains; no new worker
+loop, network access, API success clock, or scope completion is manufactured.
+Public ID and bag-category qualification uses bounded local catalogue lookups.
+
+Producer contract: every returned coordinate must be independently qualified
+for its domain, zero-based and in the current verified geometry. OK attests
+complete positional extent, including explicit empties; host checks contiguous
+flat positions or explicit bag capacities and total cardinality. PARTIAL
+never establishes full extent; flat coordinates use only a safety ceiling,
+and bag contents require explicit same-reply capacity. Unknown definitions,
+quantities and positions are not converted to empty or added to API stock.
+The native producer and signed capability admission remain unavailable, so
+these host consumers are dormant in ordinary production. No API suppression,
+provider admission, binary publication or user-facing positive Live stock
+claim is enabled. Consolidated qualification pending.

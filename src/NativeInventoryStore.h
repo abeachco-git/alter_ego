@@ -82,6 +82,8 @@ bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t
     const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent={});
 // Read-only public definition qualification; no HTTP or private database access.
 std::set<uint32_t> QualifiedCurrencyIds(const std::string& root,const std::set<uint32_t>& candidates);
+struct QualifiedStorageItems {std::set<uint32_t> items,bags;};
+QualifiedStorageItems QualifiedStorageIds(const std::string& root,const std::set<uint32_t>& candidates);
 // Known-empty names and icons are verified metadata, not missing definitions.
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids);
 void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=Cache::ReferenceSnapshotTime());

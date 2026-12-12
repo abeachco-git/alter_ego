@@ -17,6 +17,7 @@
 #include "PublicCurrencyOwner.h"
 #include "LiveRuntime.h"
 #include "LiveWalletPolicy.h"
+#include "LiveStorageStore.h"
 #include "InventoryGroupCore.h"
 #include "InventoryPhysicalCore.h"
 #include "InventorySearchCore.h"
@@ -82,6 +83,8 @@ std::atomic<bool> busy{false};
 std::atomic<bool> metadataPublicationPending{false};
 std::mutex liveWalletMutex;
 LiveWallet::Cadence liveWalletCadence; // no balances; existing account worker owns acquisition
+std::mutex liveStorageMutex;
+LiveStorage::Cadences liveStorageCadences; // no items; same account worker
 std::mutex physicalMutex,rosterMutex;
 struct PhysicalEntry {uint64_t epoch=0;PhysicalEquipmentResult value;std::chrono::steady_clock::time_point finished{};CharacterIdentity::Binding binding;};
 std::map<std::pair<std::string,std::string>,PhysicalEntry> physicalCache,bagCache;
@@ -789,7 +792,7 @@ bool Fresh(const ReadModel& v,const Row& row){
     return InventorySource::IsStoredScopeUsable(v,s.account,s.scope,s.character,row.captured);
 }
 namespace LiveHost=AlterEgo::Live::RuntimeHost;
-bool CurrentWalletContext(const GWL_Context& expected){
+bool CurrentLiveContext(const GWL_Context& expected){
     const auto sample=LiveHost::CurrentGameplay();
     return sample&&gwl_contract::same_context(expected,sample->wire);
 }
@@ -821,7 +824,7 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
         for(const auto& row:result.rows)if(row.balance.state==GWL_VALUE_KNOWN)candidates.insert(row.currency_id);
         const auto rows=LiveWallet::Qualified(result.rows,QualifiedCurrencyIds(root,candidates));
         if(rows.empty())return false;
-        const auto stillCurrent=[&]{return CurrentWalletContext(request->context);};
+        const auto stillCurrent=[&]{return CurrentLiveContext(request->context);};
         return CommitIfCharacterCurrent(account,sample->address,[&]{
             if(!stillCurrent()||!RecordLiveWallet(root,account.id,observedUs,rows,stillCurrent))return false;
             // A successful historical write is not necessarily a current
@@ -831,6 +834,53 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
                 liveWalletCadence.Accepted(request->context,observedUs);
             }
             return true;
+        });
+    }catch(const Background::Cancelled&){throw;}
+    catch(...){Background::Checkpoint();return false;}
+}
+// The existing account worker owns all local storage acquisition. Only
+// qualified, independently typed observations enter the private repository;
+// no API success, failure, transport or second physical-stock projection.
+bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool manual,
+    const std::optional<GWL_Context>& admitted={},const std::string& onlyCharacter={},
+    const CharacterFilter& characters={}){
+    try{
+        Background::Checkpoint();
+        const std::string scope=LiveStorage::Scope(domain);
+        if(!RefreshEngine::InventoryPermitted(account.permissions,scope)||
+           (!manual&&!AutoScope(scope))||!LiveHost::HasCapability(LiveStorage::Capability(domain)))return false;
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||sample->address.account!=account.id||
+           sample->address.credentialGeneration!=account.generation||
+           (admitted&&!gwl_contract::same_context(*admitted,sample->wire)))return false;
+        const bool bags=domain==LiveStorage::Domain::Bags;
+        if(bags?((!onlyCharacter.empty()&&onlyCharacter!=sample->address.name)||!characters.Accepts(sample->address)):
+            (!onlyCharacter.empty()||characters.restricted))return false;
+        const auto request=LiveHost::NewGameplayRequest(*sample);
+        if(!request)return false;
+        {
+            std::lock_guard<std::mutex> lock(liveStorageMutex);
+            if(!liveStorageCadences.Claim(domain,request->context,manual,std::chrono::steady_clock::now()))return false;
+        }
+        const auto observedUs=Cache::ObservationTime();
+        const auto current=[]()->std::optional<GWL_Context>{
+            const auto fresh=LiveHost::CurrentGameplay();
+            return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
+        };
+        const auto read=bags?LiveHost::ReadInventory:domain==LiveStorage::Domain::Bank?LiveHost::ReadBank:LiveHost::ReadSharedInventory;
+        const auto result=read(*request,GWL_MAX_ITEMS,current);
+        if(result.disposition!=Live::ReadDisposition::Accepted)return false;
+        std::set<uint32_t> candidates;
+        for(const auto& row:result.rows)
+            if(row.item_id.state==GWL_VALUE_KNOWN&&row.item_id.value)candidates.insert(row.item_id.value);
+        const auto definitions=QualifiedStorageIds(root,candidates);
+        const auto qualified=LiveStorage::QualifyReply(domain,account.id,bags?sample->address.name:std::string{},
+            result.status,result.rows,definitions.items,definitions.bags);
+        if(!qualified)return false;
+        const auto stillCurrent=[&]{return CurrentLiveContext(request->context);};
+        return CommitIfCharacterCurrent(account,sample->address,[&]{
+            const auto receipt=Cache::LiveStorageStore::Capture(root,domain,sample->address,observedUs,*qualified,stillCurrent);
+            return !receipt.fields.empty();
         });
     }catch(const Background::Cancelled&){throw;}
     catch(...){Background::Checkpoint();return false;}
@@ -880,6 +930,12 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
             const bool walletDemand=RefreshEngine::WalletDemand(onlyScope,includeWallet);
             if(walletDemand&&(!accountBatch||accountPlan.count("Wallet"))&&(!automatic||ScopeDue(*previous,a.id,"Wallet")))
                 (void)TryLiveWallet(linked,!automatic);
+            // Manual acquisition is narrow and shares the visible-domain
+            // claim. Opportunistic automatic API batching never creates new
+            // Live storage demand outside the visible consumer.
+            if(!automatic)for(const auto domain:LiveStorage::Domains)
+                if(RefreshEngine::LiveStorageDemand(onlyScope,LiveStorage::Scope(domain),characterFilter.restricted))
+                    (void)TryLiveStorage(linked,domain,true,{},onlyCharacter,characterFilter);
             std::unique_lock<std::mutex> credentialLock(credentialMutex);
             checkCurrent();
             Secret key(Key(a.id));credentialLock.unlock();
@@ -1989,6 +2045,7 @@ void Shutdown(){
     // Called only after managed workers join.
     startupPublication.reset();startupIdentityPrepared=false;
     {std::lock_guard<std::mutex> lock(liveWalletMutex);liveWalletCadence={};}
+    {std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences={};}
     registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
     identityStates.clear();identityRosterBlocked.clear();credentialBlocked.clear();verifiedRosters.clear();identityProofs.clear();identityConfirmation.clear();identityRecoveryAttempts.clear();
     std::lock_guard<std::mutex> lock(viewMutex);view=std::make_shared<View>();loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();++loadoutPreferenceRevision;petOwnership=std::make_shared<PetOwnership::Projection>();customOrder=std::make_shared<CharacterOrder::OrderProjection>();++customOrderRevision;renameNotices.clear();renameNoticesPending.store(false,std::memory_order_release);effectiveSelection.Reset();message.clear();root.clear();
@@ -2062,7 +2119,47 @@ static bool PollLiveWallet(const View& v,const std::vector<Account>& accounts){
         },{},v.credentialEpoch,{},true);
     }catch(...){return false;}
 }
-static void PollDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet=false,bool includeGuild=false){
+static uint64_t LiveStorageDemandMask(const std::string& requested,const CharacterFilter& characters){
+    uint64_t bits=0;
+    for(const auto domain:LiveStorage::Domains){
+        const std::string scope=LiveStorage::Scope(domain);
+        const auto capability=LiveStorage::Capability(domain);
+        if(RefreshEngine::LiveStorageDemand(requested,scope,characters.restricted)&&AutoScope(scope)&&LiveHost::HasCapability(capability))
+            bits|=capability;
+    }
+    return bits;
+}
+static bool PollLiveStorage(const View& v,const std::vector<Account>& accounts,uint64_t bits,const CharacterFilter& characters){
+    if(!bits)return false;
+    try{
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||sample->address.credentialGeneration!=v.credentialEpoch||
+           v.blockedCredentials.count(sample->address.account))return false;
+        const auto a=std::find_if(accounts.begin(),accounts.end(),[&](const auto& row){return row.id==sample->address.account;});
+        if(a==accounts.end())return false;
+        uint64_t due=0;
+        {
+            std::lock_guard<std::mutex> lock(liveStorageMutex);
+            const auto now=std::chrono::steady_clock::now();
+            for(const auto domain:LiveStorage::Domains){
+                const auto bit=LiveStorage::Capability(domain);
+                if((bits&bit)&&ScopePermitted(*a,LiveStorage::Scope(domain))&&
+                   (domain!=LiveStorage::Domain::Bags||characters.Accepts(sample->address))&&
+                   liveStorageCadences.Due(domain,sample->wire,false,now))due|=bit;
+            }
+        }
+        if(!due)return false;
+        LinkedAccount linked;linked.id=a->id;linked.generation=v.credentialEpoch;linked.permissions=a->permissions;
+        return Launch([linked,context=sample->wire,due,characters]{
+            bool changed=false;
+            for(const auto domain:LiveStorage::Domains)if(due&LiveStorage::Capability(domain))
+                changed=TryLiveStorage(linked,domain,false,context,{},characters)||changed;
+            if(changed)(void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
+        },{},v.credentialEpoch,{},true);
+    }catch(...){return false;}
+}
+static void PollDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet=false,bool includeGuild=false,
+    const std::string& liveScope={},const CharacterFilter& liveCharacters={}){
     PollPublicProjection();
     if(!AutoRefreshPolicy::Enabled()||!Ready()||busy.load())return;
     static auto last=std::chrono::steady_clock::time_point{};
@@ -2070,12 +2167,14 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
     const bool apiDue=now-last>=std::chrono::seconds(5);
     const bool localWallet=RefreshEngine::WalletDemand(requested,includeWallet)&&
         AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Wallet)&&LiveHost::HasCapability(GWL_CAP_WALLET);
-    if(!apiDue&&!localWallet)return; // preserve dormant/API-only render pacing
+    const auto localStorage=LiveStorageDemandMask(liveScope.empty()?requested:liveScope,liveCharacters);
+    if(!apiDue&&!localWallet&&!localStorage)return; // preserve dormant/API-only render pacing
     auto v=Snapshot();auto active=CharacterActivity::ActiveKey();
     auto selected=selectedAccount;
     const bool stats=requested==RefreshEngine::StatisticsDemand;
     if(!stats&&selected.empty()&&v->accounts.size()>1){selected=active.first;if(selected.empty())return;}
     const auto accounts=SelectedAccounts(*v,selected);
+    if(localStorage&&PollLiveStorage(*v,accounts,localStorage,liveCharacters))return;
     if(localWallet&&PollLiveWallet(*v,accounts))return;
     if(!apiDue)return;
     for(const auto& a:accounts){
@@ -2191,7 +2290,10 @@ RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std:
         retained=RefreshStatus::WithActivityOutcome(std::move(retained),InspectStorageScope(account,scope,character,live,permitted,now,phase));
     return retained;
 }
-void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild){PollDemand(selectedAccount,requested,includeWallet,includeGuild);}
+void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild,
+    const std::string& liveScope,const CharacterFilter& liveCharacters){
+    PollDemand(selectedAccount,requested,includeWallet,includeGuild,liveScope,liveCharacters);
+}
 void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild,RefreshStatus::Receipt receipt){Refresh(accounts,epoch,scope,false,{},characters,includeWallet,false,includeGuild,receipt);}
 }
 

@@ -124,6 +124,44 @@ int case_native_inventory(int,char**){
         bagLayout.bags[0].reset();
         admitted=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{empty,absentBag,first,bag},{11,99});
         assert(admitted&&!admitted->completePositions&&admitted->values.slots.empty());
+        // The typed reply's OK attests independently verified whole extent.
+        // PARTIAL positions never become a complete scope.
+        admitted=L::QualifyReply(L::Domain::Bank,"account","",GWL_OK,{first,empty},{11},{});
+        assert(admitted&&admitted->completePositions);
+        auto hole=empty;hole.position=2;
+        assert(!L::QualifyReply(L::Domain::Bank,"account","",GWL_OK,{first,hole},{11},{}));
+        admitted=L::QualifyReply(L::Domain::Bank,"account","",GWL_PARTIAL,{hole},{11},{});
+        assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==1);
+        bag.bag_capacity=known(2);
+        admitted=L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_OK,{bag,first,empty,absentBag},{11,99},{99});
+        assert(admitted&&admitted->completePositions);
+        assert(!L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_OK,{bag,first,absentBag},{11,99},{99}));
+        admitted=L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{first},{11,99},{99});
+        assert(admitted&&!admitted->completePositions&&admitted->values.slots.empty());
+        admitted=L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{bag,first},{11,99},{});
+        assert(admitted&&!admitted->completePositions&&admitted->values.containers.empty()&&admitted->values.slots.size()==1);
+        GWL_Context c{};c.size=sizeof(c);c.map_id=1;c.profession=1;
+        c.session_generation=c.account_generation=c.character_generation=c.credential_generation=1;
+        std::memcpy(c.character,"Hero",4);
+        const auto tick=std::chrono::steady_clock::time_point{}+std::chrono::seconds(20);
+        L::Cadences gate;
+        assert(gate.Claim(L::Domain::Bags,c,false,tick));
+        assert(gate.Claim(L::Domain::Bank,c,false,tick));
+        assert(gate.Claim(L::Domain::Shared,c,false,tick));
+        assert(gate.Due(L::Domain::Bags,c,false,tick+std::chrono::seconds(10)));
+        assert(!gate.Due(L::Domain::Bank,c,false,tick+std::chrono::seconds(10)));
+        assert(gate.Due(L::Domain::Shared,c,false,tick+std::chrono::seconds(10)));
+        assert(gate.Claim(L::Domain::Bank,c,true,tick+std::chrono::seconds(1)));
+        assert(!gate.Due(L::Domain::Bank,c,false,tick+std::chrono::seconds(15)));
+        ++c.character_generation;
+        assert(gate.Due(L::Domain::Bank,c,false,tick+std::chrono::seconds(2)));
+        namespace R=AlterEgo::RefreshEngine;
+        assert(R::LiveStorageDemand("Items","Bags",true));
+        assert(!R::LiveStorageDemand("Items","Bank",true));
+        assert(!R::LiveStorageDemand("Wallet","Bank",false));
+        assert(!R::LiveStorageDemand("Bank","Bags",false));
+        assert(R::LiveStorageDemand("Bank","Bank",false));
+        assert(R::LiveStorageDemand(R::StatisticsDemand,"Shared inventory",false));
     }
     {
         using D=Skinventory::HttpDisposition;

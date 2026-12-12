@@ -259,6 +259,23 @@ std::set<uint32_t> QualifiedCurrencyIds(const std::string& root,const std::set<u
     });
 }
 
+QualifiedStorageItems QualifiedStorageIds(const std::string& root,const std::set<uint32_t>& candidates){
+    QualifiedStorageItems out;
+    if(candidates.empty())return out;
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
+    if(!std::filesystem::exists(path))return out;
+    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+        auto q=db.Prepare("SELECT type FROM reference_items WHERE id=? AND verified_at>0 AND complete=1");
+        for(auto id:candidates){
+            q.Bind(1,id);
+            if(q.Step()){out.items.insert(id);if(q.Text(0)=="Bag")out.bags.insert(id);}
+            q.Reset();
+        }
+        return out;
+    });
+}
+
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids) {
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();

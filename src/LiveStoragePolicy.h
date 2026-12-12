@@ -1,6 +1,6 @@
 #pragma once
 #include "NativeInventoryCore.h"
-#include "../include/gw2live_validation.hpp"
+#include "LiveDemandCadence.h"
 
 namespace AlterEgo::NativeInventory::LiveStorage {
 // Geometry must be independently qualified for the current provider read.
@@ -95,4 +95,76 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
     std::sort(out.values.slots.begin(),out.values.slots.end(),LocationLess);
     return out;
 }
+// A qualified provider promises canonical per-row coordinates independently
+// of whether its response is complete. OK additionally attests the entire
+// independently verified extent, including explicit empty positions.
+// PARTIAL may use the global safety ceiling for flat coordinates, never as
+// a storage extent; bag contents need an explicit same-reply capacity.
+inline std::optional<Admission> QualifyReply(Domain domain,const std::string& account,
+    const std::string& character,GWL_Status status,const std::vector<GWL_ItemRow>& rows,
+    const std::set<uint32_t>& publicIds,const std::set<uint32_t>& publicBags){
+    if(!gwl_contract::successful_read(status)||rows.empty()||rows.size()>GWL_MAX_ITEMS)return {};
+    const bool complete=status==GWL_OK;
+    Extent extent;extent.complete=complete;
+    std::vector<GWL_ItemRow> wire=rows;
+    if(domain!=Domain::Bags){
+        extent.flatSlots=complete?static_cast<uint32_t>(wire.size()):GWL_MAX_ITEMS;
+    }else{
+        size_t bagRows=0,lookupSize=0;
+        for(const auto& row:wire){
+            if(!gwl_contract::row(row)||row.position>=GWL_MAX_ITEMS||row.container>=GWL_MAX_ITEMS)return {};
+            if(row.kind==GWL_BAG_POSITION){
+                if(row.container)return {};
+                ++bagRows;lookupSize=std::max(lookupSize,static_cast<size_t>(row.position)+1);
+            }else lookupSize=std::max(lookupSize,static_cast<size_t>(row.container)+1);
+        }
+        if(complete&&(!bagRows||lookupSize!=bagRows))return {};
+        // A sparse lookup in PARTIAL is not a claimed bag count.
+        extent.bags.resize(complete?bagRows:lookupSize);
+        size_t total=bagRows;
+        std::set<uint32_t> seenBags;
+        for(auto& row:wire)if(row.kind==GWL_BAG_POSITION){
+            if(!seenBags.insert(row.position).second)return {};
+            if(row.state==GWL_SLOT_EMPTY)extent.bags[row.position]=0;
+            else if(row.state==GWL_SLOT_OCCUPIED&&Known(row.bag_capacity)&&row.bag_capacity.value){
+                const auto capacity=row.bag_capacity.value;
+                if(capacity>GWL_MAX_ITEMS-total)return {};
+                total+=capacity;extent.bags[row.position]=capacity;
+            }else if(complete)return {};
+            // The provider's geometry is independent of public metadata.
+            // An unqualified bag definition must not become a bag identity.
+            if(Known(row.item_id)&&!publicBags.count(row.item_id.value))row.item_id={};
+        }
+        if(complete&&total!=wire.size())return {};
+    }
+    return Qualify(domain,account,character,extent,status,wire,publicIds);
+}
+inline constexpr Domain Domains[]={Domain::Bags,Domain::Bank,Domain::Shared};
+inline constexpr uint64_t Capability(Domain domain){
+    return domain==Domain::Bags?GWL_CAP_INVENTORY:domain==Domain::Bank?GWL_CAP_BANK:
+        domain==Domain::Shared?GWL_CAP_SHARED_INVENTORY:0;
+}
+struct Cadences {
+    LiveDemand::Cadence<RefreshEngine::LiveReadScope::Inventory> bags;
+    LiveDemand::Cadence<RefreshEngine::LiveReadScope::Bank> bank;
+    LiveDemand::Cadence<RefreshEngine::LiveReadScope::SharedInventory> shared;
+    using Clock=std::chrono::steady_clock;
+    bool Due(Domain domain,const GWL_Context& context,bool manual,Clock::time_point now)const{
+        switch(domain){
+        case Domain::Bags:return bags.Due(context,manual,now);
+        case Domain::Bank:return bank.Due(context,manual,now);
+        case Domain::Shared:return shared.Due(context,manual,now);
+        }
+        return false;
+    }
+    bool Claim(Domain domain,const GWL_Context& context,bool manual,Clock::time_point now){
+        switch(domain){
+        case Domain::Bags:return bags.Claim(context,manual,now);
+        case Domain::Bank:return bank.Claim(context,manual,now);
+        case Domain::Shared:return shared.Claim(context,manual,now);
+        }
+        return false;
+    }
+};
+
 }

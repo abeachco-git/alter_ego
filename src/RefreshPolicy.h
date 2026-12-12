@@ -99,6 +99,14 @@ inline constexpr const char* AccountStorageScopes[]={"Wallet",ScopeName::Bank,Sc
 inline bool WalletDemand(const std::string& scope,bool includeWallet){
     return scope.empty()||scope=="Wallet"||(scope=="Items"&&includeWallet);
 }
+// Live storage follows actual consumer demand, not the broader opportunistic
+// API batch. A character facet never requests account-wide storage.
+inline bool LiveStorageDemand(const std::string& requested,const std::string& scope,bool characterRestricted){
+    using namespace ScopeName;
+    if(scope!=Bags&&scope!=Bank&&scope!=Shared)return false;
+    if(characterRestricted&&scope!=Bags)return false;
+    return requested.empty()||requested=="Items"||requested==scope||requested==StatisticsDemand;
+}
 inline int64_t ActivitySeconds(bool accountWide,const std::string& scope){
     return !accountWide||(SharedAccountStorage(scope)&&scope!=ScopeName::Armory)?CharacterSeconds:BrowseSeconds;
 }
