@@ -39,6 +39,7 @@
 #include "../src/CharacterCache.h"
 #include "../src/PrivateObservations.h"
 #include "../src/LiveConfigurationStore.h"
+#include "../src/LiveStorageStore.h"
 #include "../src/PrivateAccountAcquisition.h"
 #include "../src/CharacterToolsCore.h"
 #include "../src/CompletionCache.h"
@@ -2767,6 +2768,77 @@ int case_database_core(int, char**) {
         assert(Storage::ReadMigrationBytes(paths.LibraryDirectory()/"ach_tracked.json")=="pins");
         assert(Storage::ReadMigrationBytes(paths.ConfigDirectory()/"settings.json")=="settings");
         assert(!Storage::RunStartupMaintenance(root).attempted);
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace L=AlterEgo::NativeInventory::LiveStorage;
+        namespace LS=C::LiveStorageStore;
+        namespace S=AlterEgo::Storage;
+        const auto root=(temp.dir/"private-live-storage").u8string();
+        const S::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
+        // Exercise populated revision 3 -> 4, not only new databases.
+        {
+            DB::Connection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,3,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1);"
+                "INSERT INTO native_inventory_scopes VALUES('A','Bank','','Ready',100,100);"
+                "INSERT INTO native_inventory_slots VALUES('A','Bank','','0',11,2,1,'',-1,-1);"
+                "INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',100000001);");
+        }
+        C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==4);
+        assert(db.Scalar("SELECT quantity FROM native_inventory_slots")==2);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        const auto known=[](uint32_t n){return GWL_U32{GWL_VALUE_KNOWN,n};};
+        const GWL_ItemRow occupied{GWL_ITEM_POSITION,0,0,GWL_SLOT_OCCUPIED,known(11),known(5),{}},
+            empty{GWL_ITEM_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
+        const auto bank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{occupied,empty},{11});assert(bank);
+        const auto bankFields=LS::Fields(L::Domain::Bank,address,*bank);assert(bankFields&&bankFields->size()==2);
+        assert(LS::Capture(root,L::Domain::Bank,address,100000001,*bank,[]{return true;}).fields.empty());
+        auto receipt=LS::Capture(root,L::Domain::Bank,address,100000002,*bank,[]{return true;});
+        assert(receipt.Complete(2));
+        auto rows=LS::Read(db,L::Domain::Bank,address);
+        assert(rows.size()==2&&rows[0].field.quantity==5&&rows[1].field.item==0&&rows[1].field.quantity==0);
+        assert(rows[0].Eligible(receipt.stamp)&&!rows[0].Eligible(0)&&!rows[0].Eligible(receipt.stamp+1));
+        assert(db.Scalar("SELECT quantity FROM native_inventory_slots")==2);
+        assert(db.Scalar("SELECT success FROM native_inventory_scopes")==100);
+        auto change=occupied;change.quantity=known(7);
+        const auto partial=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{change},{11});assert(partial);
+        receipt=LS::Capture(root,L::Domain::Bank,address,100000003,*partial,[]{return true;});
+        assert(receipt.Complete(1));rows=LS::Read(db,L::Domain::Bank,address);
+        assert(rows[0].field.quantity==7&&rows[0].Eligible(receipt.stamp)&&!rows[1].Eligible(receipt.stamp));
+        receipt=LS::Capture(root,L::Domain::Bank,address,100000002,*bank,[]{return true;});
+        assert(receipt.fields.empty()&&LS::Read(db,L::Domain::Bank,address)[0].field.quantity==7);
+        int fences=0;
+        assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[&]{return ++fences<3;}).fields.empty());
+        assert(LS::Read(db,L::Domain::Bank,address)[0].observedUs==100000003);
+        auto wrong=address;wrong.binding.revision++;
+        assert(LS::Read(db,L::Domain::Bank,wrong).empty());
+        assert(LS::Capture(root,L::Domain::Bank,wrong,100000004,*bank,[]{return true;}).fields.empty());
+        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000004");
+        rows=LS::Read(db,L::Domain::Bank,address);
+        assert(!rows[0].Eligible(100000003)&&rows[0].apiUs==100000004);
+        assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;}).fields.empty());
+        db.Exec("DELETE FROM native_inventory_slot_stamps");
+        assert(LS::ApiWatermark(db,L::Domain::Bank,address)==100999999);
+        // Character-scoped and shared account observations remain independent.
+        const GWL_ItemRow bagRow{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(1)};
+        const auto bag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},GWL_OK,{occupied,bagRow},{11,99});assert(bag&&bag->completePositions);
+        const auto shared=L::Qualify(L::Domain::Shared,"A","",L::Extent{2,{},true},GWL_PARTIAL,{empty},{11});assert(shared);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000000,*bag,[]{return true;}).Complete(2));
+        assert(LS::Capture(root,L::Domain::Shared,address,101000000,*shared,[]{return true;}).Complete(1));
+        assert(LS::Read(db,L::Domain::Bags,address).size()==2);
+        assert(LS::Read(db,L::Domain::Shared,address).size()==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==1);
+        S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Characters);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_values WHERE scope='Bags'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_values")==3);
+        S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Inventory);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_values")==0);
+        db.Verify();
     }
     {
         namespace P=AlterEgo::Cache::PrivateObservations;

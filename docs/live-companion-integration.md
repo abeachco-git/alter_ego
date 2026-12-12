@@ -571,3 +571,19 @@ Live snapshots without per-position provenance and independent source clocks.
 Do not use that writer for Live or activate new polling before safe canonical
 persistence and consumer arbitration are implemented. No cache revision,
 provider admission, polling, API suppression or stock behavior change yet.
+
+### Inventory and bank durable source evidence (candidate)
+
+AE1C revision 4 adds independent per-coordinate typed observations for bags,
+bank and shared inventory. Existing API rows and attempt/success clocks are
+unchanged. Exact API slot request timestamps win ties; legacy completion
+seconds are conservatively bounded. Character binding checks reuse the
+configuration cache binding helper; character adoption/reset prunes bag
+observations and preserves independent account-wide evidence. Inventory
+reset clears all new rows. Older and omitted positions remain historical;
+only exact current committed receipts can qualify for later arbitration.
+Regression cases cover populated revision-3 migration, stale/API ties,
+partial and empty observations, context-fenced rollback, identity checks and
+selective reset. The benchmark migration follows the same append-only DDL.
+Provider geometry and runtime publication remain outstanding; no capability
+activation, API suppression or stock changes are authorized by this slice.

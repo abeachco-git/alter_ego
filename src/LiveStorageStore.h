@@ -1,0 +1,163 @@
+#pragma once
+#include "AccountCacheSchema.h"
+#include "CacheCharacterBinding.h"
+#include "LiveStoragePolicy.h"
+#include <functional>
+
+namespace AlterEgo::Cache::LiveStorageStore {
+namespace L=NativeInventory::LiveStorage;
+static_assert(GWL_MAX_ITEMS==4096&&GWL_ITEM_POSITION==1&&GWL_BAG_POSITION==2,
+    "Storage coordinate bound changes require an explicit schema revision");
+struct Field {
+    uint32_t kind=GWL_ITEM_POSITION,container=0,position=0,item=0,quantity=0,capacity=0;
+};
+inline auto Key(const Field& f){return std::make_tuple(f.kind,f.container,f.position);}
+inline bool Valid(L::Domain domain,const Field& f){
+    if(!*L::Scope(domain)||f.container>=GWL_MAX_ITEMS||f.position>=GWL_MAX_ITEMS||f.capacity>GWL_MAX_ITEMS)return false;
+    if(f.kind==GWL_ITEM_POSITION)
+        return (domain==L::Domain::Bags||!f.container)&&!f.capacity&&bool(f.item)==bool(f.quantity);
+    return f.kind==GWL_BAG_POSITION&&domain==L::Domain::Bags&&!f.container&&!f.quantity&&(f.item||!f.capacity);
+}
+inline const std::string& Character(L::Domain domain,const CharacterIdentity::Address& a){
+    static const std::string none;
+    return domain==L::Domain::Bags?a.name:none;
+}
+inline bool Bound(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a){
+    return *L::Scope(domain)&&MatchesCharacterBinding(db,a);
+}
+inline std::optional<std::vector<Field>> Fields(L::Domain domain,const CharacterIdentity::Address& a,const L::Admission& admission){
+    if(!*L::Scope(domain)||a.account.empty()||a.name.empty()||
+       admission.values.slots.size()+admission.values.containers.size()>GWL_MAX_ITEMS)return {};
+    std::vector<Field> out;
+    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> keys;
+    const auto append=[&](Field f){
+        if(!Valid(domain,f)||!keys.insert(Key(f)).second)return false;
+        out.push_back(f);return true;
+    };
+    for(const auto& s:admission.values.slots){
+        if(s.account!=a.account||s.character!=Character(domain,a)||s.scope!=L::Scope(domain)||
+           s.count<0||s.count>UINT32_MAX||s.binding!=NativeInventory::Binding::Unknown||
+           !s.boundTo.empty()||s.stat!=-1||s.charges!=-1||!s.upgrades.empty()||!s.infusions.empty()||
+           s.bagCapacity||!s.sourceDetails.empty())return {};
+        Field f;f.item=s.id;f.quantity=static_cast<uint32_t>(s.count);
+        if(domain==L::Domain::Bags){
+            const auto slash=s.position.find('/');
+            if(slash==std::string::npos)return {};
+            const auto bag=NativeInventory::PositionIndex(std::string_view(s.position).substr(0,slash));
+            const auto slot=NativeInventory::PositionIndex(std::string_view(s.position).substr(slash+1));
+            if(!bag||!slot||s.position!=std::to_string(*bag)+"/"+std::to_string(*slot))return {};
+            f.container=*bag;f.position=*slot;
+        }else{
+            const auto slot=NativeInventory::PositionIndex(s.position);
+            if(!slot||s.position!=std::to_string(*slot))return {};
+            f.position=*slot;
+        }
+        if(!append(f))return {};
+    }
+    for(const auto& b:admission.values.containers){
+        if((b.item&&!*b.item)||(b.capacity&&!*b.capacity))return {};
+        if(!append({GWL_BAG_POSITION,0,b.position,b.item.value_or(0),0,b.capacity.value_or(0)}))return {};
+    }
+    return out;
+}
+inline int64_t ApiWatermark(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a){
+    auto q=db.Prepare("SELECT s.success,t.observed_us FROM native_inventory_scopes s LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) WHERE s.account=? AND s.scope=? AND s.character=?");
+    q.Bind(1,a.account);q.Bind(2,std::string(L::Scope(domain)));q.Bind(3,Character(domain,a));
+    if(!q.Step())return 0;
+    if(!q.IsNull(1))return q.Integer(1);
+    // Legacy observations lack exact request-start provenance. Use the
+    // conservative end of the completion second, not a fabricated exact time.
+    const auto success=q.Integer(0);
+    if(success<=0)return 0;
+    constexpr auto max=(std::numeric_limits<int64_t>::max)();
+    return success>(max-999999)/1000000?max:success*1000000+999999;
+}
+struct Retained {
+    Field field;
+    int64_t observedUs=0,apiUs=0;
+    bool Eligible(int64_t currentReceipt)const{
+        return currentReceipt>0&&observedUs==currentReceipt&&observedUs>apiUs;
+    }
+};
+struct Receipt {
+    int64_t stamp=0;
+    std::vector<Field> fields;
+    // Completeness of submitted writes only; never scope completeness.
+    bool Complete(size_t submitted)const{return stamp>0&&submitted>0&&fields.size()==submitted;}
+};
+inline void ScopeKey(Database::Statement& q,L::Domain domain,const CharacterIdentity::Address& a){
+    q.Bind(1,a.account);q.Bind(2,std::string(L::Scope(domain)));q.Bind(3,Character(domain,a));
+}
+// Same account owner and caller-owned transaction; never touch the API
+// snapshot, its attempt/success clocks or the physical-stock index.
+inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a,
+    int64_t stamp,const std::vector<Field>& fields,Receipt* admitted=nullptr){
+    if(admitted)*admitted={};
+    if(stamp<=0||fields.empty()||fields.size()>GWL_MAX_ITEMS||!Bound(db,domain,a))return false;
+    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> keys;
+    for(const auto& f:fields)if(!Valid(domain,f)||!keys.insert(Key(f)).second)return false;
+    if(ApiWatermark(db,domain,a)>=stamp)return true; // API wins ties
+    const bool bags=domain==L::Domain::Bags;
+    const int64_t binding=bags?a.binding.id:0,revision=bags?a.binding.revision:0;
+    auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us FROM private_live_storage_values WHERE account=? AND scope=? AND character=? AND kind=? AND container=? AND position=?");
+    auto put=db.Prepare("INSERT INTO private_live_storage_values VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(account,scope,character,kind,container,position) DO UPDATE SET observed_us=excluded.observed_us,item_id=excluded.item_id,quantity=excluded.quantity,capacity=excluded.capacity");
+    const auto key=[&](Database::Statement& q,const Field& f,int offset){
+        ScopeKey(q,domain,a);q.Bind(4+offset,f.kind);q.Bind(5+offset,f.container);q.Bind(6+offset,f.position);
+    };
+    Receipt result;result.stamp=stamp;
+    for(const auto& f:fields){
+        key(prior,f,0);
+        bool stale=false;
+        if(prior.Step()){
+            if(prior.Integer(0)!=binding||prior.Integer(1)!=revision)return false;
+            stale=prior.Integer(2)>=stamp;
+        }
+        prior.Reset();if(stale)continue;
+        key(put,f,2);put.Bind(4,binding);put.Bind(5,revision);
+        put.Bind(9,stamp);put.Bind(10,f.item);put.Bind(11,f.quantity);put.Bind(12,f.capacity);
+        put.Execute();put.Reset();result.fields.push_back(f);
+    }
+    // Even the union of historical positions must remain bounded. Reject
+    // inconsistent geometry instead of growing storage without limit.
+    auto count=db.Prepare("SELECT count(*) FROM private_live_storage_values WHERE account=? AND scope=? AND character=?");
+    ScopeKey(count,domain,a);
+    if(!count.Step()||count.Integer(0)>GWL_MAX_ITEMS)return false;
+    if(admitted)*admitted=std::move(result);
+    return true;
+}
+inline Receipt Capture(const std::string& root,L::Domain domain,const CharacterIdentity::Address& a,
+    int64_t stamp,const L::Admission& admission,const std::function<bool()>& stillCurrent){
+    try{
+        if(root.empty()||!stillCurrent||!stillCurrent())return {};
+        const auto fields=Fields(domain,a,admission);
+        if(!fields||fields->empty())return {};
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
+        std::filesystem::create_directories(path.parent_path());
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->Receipt{
+            Database::Transaction tx(db);Receipt receipt;
+            if(!stillCurrent()||!Store(db,domain,a,stamp,*fields,&receipt)||!stillCurrent())return {};
+            tx.Commit();return receipt;
+        });
+    }catch(...){return {};}
+}
+// Caller owns the account connection/read transaction. No retained row alone
+// can establish present gameplay eligibility.
+inline std::vector<Retained> Read(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a){
+    if(!Bound(db,domain,a))return {};
+    const bool bags=domain==L::Domain::Bags;
+    const auto api=ApiWatermark(db,domain,a);
+    auto q=db.Prepare("SELECT kind,container,position,item_id,quantity,capacity,observed_us FROM private_live_storage_values WHERE account=? AND scope=? AND character=? AND binding_id=? AND binding_revision=? ORDER BY kind,container,position");
+    ScopeKey(q,domain,a);q.Bind(4,bags?a.binding.id:0);q.Bind(5,bags?a.binding.revision:0);
+    std::vector<Retained> out;
+    while(q.Step()){
+        Field f{static_cast<uint32_t>(q.Integer(0)),static_cast<uint32_t>(q.Integer(1)),static_cast<uint32_t>(q.Integer(2)),
+            static_cast<uint32_t>(q.Integer(3)),static_cast<uint32_t>(q.Integer(4)),static_cast<uint32_t>(q.Integer(5))};
+        const auto stamp=q.Integer(6);
+        if(!Valid(domain,f)||stamp<=0||out.size()>=GWL_MAX_ITEMS)throw std::runtime_error("Invalid retained storage observation");
+        out.push_back({f,stamp,api});
+    }
+    return out;
+}
+}
