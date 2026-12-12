@@ -28,6 +28,14 @@ int case_section_refresh(int, char**) {
     namespace F=AlterEgo::RefreshEngine;
     {
         namespace V=AlterEgo::NativeProgress::LiveVault;
+        V::ApiAccess access;
+        assert(!access.Denied(0)&&!access.Denied(1)&&!access.Denied(2));
+        access.Failed(1,403);assert(!access.Denied(0)&&access.Denied(1)&&!access.Denied(2));
+        access.Failed(1,503);assert(access.Denied(1));
+        access.Verified(0);assert(access.Denied(1));
+        access.Verified(1);assert(!access.Denied(1));
+        access.Failed(2,401);assert(access.Denied(0)&&access.Denied(1)&&access.Denied(2));
+        access.Verified(2);assert(access.Denied(0)&&access.Denied(1)&&!access.Denied(2));
         V::DemandEpoch demand;
         const auto first=demand.Begin();assert(demand.Current(first)&&demand.Begin()==first);
         demand.End();assert(!demand.Current(first));

@@ -118,7 +118,8 @@ static bool g_VaultInitialAttempted = false;
 static bool g_VaultResponsesOK[3] = {};
 static std::array<std::time_t,3> g_VaultSectionSuccess{};
 static bool g_VaultTerminal[3]={};
-static bool g_VaultBatchFailed=false,g_VaultPermissionDenied=false;
+static bool g_VaultBatchFailed=false;
+static AlterEgo::NativeProgress::LiveVault::ApiAccess g_VaultApiAccess;
 static std::time_t g_VaultLastSuccessTime = 0;
 // Protected by g_ClearsMutex; complete only when all periods are verified.
 static void UpdateVaultFreshness(){
@@ -326,11 +327,13 @@ static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_
     const auto readyAt=reset>0?reset+ClearsReset::kResetBufferSeconds:0;
     const VaultPeriod* periods[]={&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial};
     const auto& retry=g_VaultSectionRetry[i];
-    const bool complete=AlterEgo::SectionRefresh::VaultClaimed(*periods[i],i<2)&&(i!=2||(end>now));
-    return AlterEgo::SectionRefresh::Inspect(g_VaultSectionSuccess[i],now,
+    const bool complete=!g_VaultApiAccess.Denied(i)&&AlterEgo::SectionRefresh::VaultClaimed(*periods[i],i<2)&&(i!=2||(end>now));
+    auto scope=AlterEgo::SectionRefresh::Inspect(g_VaultSectionSuccess[i],now,
         i==2?F::BrowseSeconds:F::ObjectiveSeconds(),F::Offset(g_VaultCacheAccount+"/vault/"+std::to_string(i)),
         readyAt,readyAt,complete,VaultRolloverPending(i)||retry.at!=0,retry.Remaining(tick),
         AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault),manual,i==2&&expired);
+    if(g_VaultApiAccess.Denied(i))scope.access=AlterEgo::RefreshStatus::Access::Denied;
+    return scope;
 }
 // Called only with g_ClearsMutex. Current epoch and API snapshot identity
 // fence a display-only receipt across resets, account switches and refresh.
@@ -344,7 +347,7 @@ static LV::Fence LiveVaultFenceLocked(std::time_t now=std::time(nullptr)){
     for(size_t i=0;i<3;++i){
         f.success[i]=g_VaultSectionSuccess[i];
         const auto minimum=i==2?g_VaultSpecialResetEpoch:f.epochs[i];
-        f.eligible[i]=!g_VaultPermissionDenied&&!periods[i]->objectives.empty()&&LV::PeriodCurrent(f,i,now)&&
+        f.eligible[i]=!g_VaultApiAccess.Denied(i)&&!periods[i]->objectives.empty()&&LV::PeriodCurrent(f,i,now)&&
             !VaultRolloverPending(static_cast<uint8_t>(i))&&
             (i<2?minimum>0&&now>=minimum+ClearsReset::kResetBufferSeconds:end>now)&&
             AlterEgo::SectionRefresh::VerifiedPeriod(f.success[i],now,minimum>0?minimum+ClearsReset::kResetBufferSeconds:0);
@@ -616,8 +619,10 @@ static void RefreshVaultSeason(bool manual){
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             if(season.verifiedAt<g_PublicVaultSeasonSuccess)return;
             const auto previous=g_VaultSeasonEnd;
+            // A changed verified deadline fences an in-flight Special response,
+            // even when metadata arrives before the old deadline expires.
+            if(previous!=tp)++g_VaultSeasonRevision;
             if(previous!=std::chrono::system_clock::time_point{}&&previous<=std::chrono::system_clock::now()&&previous!=tp){
-                ++g_VaultSeasonRevision;
                 if(!g_VaultSpecialRolloverPending){g_VaultPriorSpecial=g_VaultSpecial;g_VaultSpecialResetEpoch=ResetEpoch(previous);}
                 g_VaultSpecialRolloverPending=true;g_VaultSectionRetry[2].Reset();
                 g_VaultSpecial={};g_VaultSectionSuccess[2]=0;
@@ -695,7 +700,7 @@ static void FetchVaultData(bool skipClaimedSections) {
         g_VaultFetching = true;
         g_VaultInitialAttempted = true;
         g_VaultLastAttemptFailed = false;
-        g_VaultBatchFailed=false;g_VaultPermissionDenied=false;
+        g_VaultBatchFailed=false;
         g_VaultStatusMessage = skipClaimedSections
             ? "Refreshing unclaimed Vault sections..." : "Fetching Vault objectives (0/3)...";
         const auto wall=std::chrono::system_clock::from_time_t(now);
@@ -759,12 +764,13 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
             else if(type==1){g_VaultWeekly=std::move(period);g_VaultWeeklyRolloverPending=false;g_VaultPriorWeekly={};}
             else {g_VaultSpecial=std::move(period);g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;}
             g_VaultSectionRetry[type].Reset();
+            g_VaultApiAccess.Verified(type);
             g_VaultSectionSuccess[type]=std::time(nullptr);
             
             g_VaultResponsesOK[type]=true;UpdateVaultFreshness();save=true;
         }else{
             g_VaultBatchFailed=true;
-            if(status==401||status==403)g_VaultPermissionDenied=true;
+            g_VaultApiAccess.Failed(type,status);
             const std::string why=held?"Rollover unverified: API returned unchanged prior period":
                 !error.empty()?error:status>0?"HTTP "+std::to_string(status):"Refresh failed";
             g_VaultSectionRetry[type].Fail(NowMs(),why);
@@ -1264,6 +1270,8 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         g_VaultFetching = false;
         g_VaultRetryAtMs = 0;
         g_VaultDaily = {}; g_VaultWeekly = {}; g_VaultSpecial = {};
+        g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
+        g_VaultApiAccess={};
         g_VaultFetched = false;
         g_VaultSectionSuccess={};UpdateVaultFreshness();
         g_VaultInitialAttempted = false;
@@ -1629,7 +1637,7 @@ void SyncCompletionAccountCaches(bool render) {
         g_ClearsStatusMsg.clear();
 
         g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
-        g_VaultPermissionDenied=false;
+        g_VaultApiAccess={};
         g_VaultFetching = false;
         g_VaultFetched = false;
         g_VaultInitialAttempted = false;

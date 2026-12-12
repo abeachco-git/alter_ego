@@ -16,6 +16,18 @@ struct DemandEpoch {
     void End(){if(active){++generation;active=false;}}
     bool Current(uint64_t token)const{return active&&token==generation;}
 };
+// Authentication failure is account-wide; endpoint authorization is scoped.
+// A failed request is not evidence of game entitlement. Only a subsequent
+// accepted API response clears that section's denial, not a new batch.
+struct ApiAccess {
+    std::array<bool,3> denied{};
+    bool Denied(size_t index)const{return index>=denied.size()||denied[index];}
+    void Failed(size_t index,int status){
+        if(status==401)denied.fill(true);
+        else if(status==403&&index<denied.size())denied[index]=true;
+    }
+    void Verified(size_t index){if(index<denied.size())denied[index]=false;}
+};
 // The existing Vault owner defines the verified API period. A provider must
 // independently corroborate its current reset period before returning rows;
 // receipt time by itself is not proof of objective-period identity.
