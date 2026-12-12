@@ -75,6 +75,17 @@ struct ConfigurationEvidence {
     int ObservedEquipmentTab(const Character& ch)const{
         return equipmentSerial&&profession==ch.profession?equipmentSelection:0;
     }
+    // Explicit tab inspection may use an inactive body. Automatic active
+    // recognition cannot treat it as evidence of the active template.
+    ConfigurationEvidence ActiveRecognition()const{
+        auto out=*this;out.inactiveEquipment.reset();
+        return out; // retain protective contradictions
+    }
+    template<class HasRetrievedBody>
+    bool MissingSelectedEquipmentBody(const Character& ch,int tab,HasRetrievedBody hasRetrievedBody)const{
+        const int observed=ObservedEquipmentTab(ch);
+        return observed>0&&tab==observed&&!EquipmentFor(ch,tab)&&!hasRetrievedBody(ch,tab);
+    }
 };
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);

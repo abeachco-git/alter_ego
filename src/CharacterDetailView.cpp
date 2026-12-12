@@ -906,7 +906,8 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     }
     if(const auto* gear=evidence.EquipmentFor(ch,tab))
         projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentConflictFor(tab,ch.active_equipment_tab));
-    const bool missingBody=observed>0&&tab==observed&&!projection&&!CaptureSource::HasEquipment(ch,tab);
+    const bool missingBody=evidence.MissingSelectedEquipmentBody(ch,tab,
+        [](const Character& owner,int selected){return CaptureSource::HasEquipment(owner,selected);});
     if(missingBody){
         projection.emplace();projection->value.profession=ch.profession;projection->value.active_equipment_tab=tab;
     }

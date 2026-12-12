@@ -222,8 +222,8 @@ void CheckConfiguration(){
     const auto* acceptedHelm=AlterEgo::FindComparisonEquipment(admittedGear->equipment,"Helm",2);
     assert(acceptedHelm&&acceptedHelm->id==15&&!acceptedHelm->stat_id&&acceptedHelm->upgrades_observed&&!acceptedHelm->infusions_observed);
     assert(!Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{{gearFields[2]}}));
-    // Positive same-tab fallback; do not borrow old socket arrays when a
-    // partial group or a replacement base item has been observed.
+    // Positive same-tab fallback; never borrow an incompatible socket
+    // array or dependent fields belonging to a replacement base item.
     AlterEgo::Character gearApi;gearApi.profession="Necromancer";
     gearApi.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
     auto apiHelm=*acceptedHelm;apiHelm.stat_id=3;apiHelm.infusions={42};apiHelm.infusions_observed=true;
@@ -232,6 +232,29 @@ void CheckConfiguration(){
     gearApi.equipment.push_back(boots);
     auto wrongGear=boots;wrongGear.slot="Coat";wrongGear.tab=1;gearApi.equipment.push_back(wrongGear);
     wrongGear.tab=2;wrongGear.physical_supplement=true;gearApi.equipment.push_back(wrongGear);
+    // Full capacity establishes a complete collection even if unused
+    // wire positions are unknown. Receipt qualification is still necessary.
+    {
+        Conflicts raw;
+        gearApi.active_equipment_tab=2;
+        EquipmentDifferences(gearApi,gear,raw);
+        assert(!(raw.equipment[GWL_EQUIP_HELM].comparable&(1u<<4)));
+        auto complete=Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{gearFields});
+        assert(complete);
+        Persistence::CompareAdmittedComponents(gearApi,complete.operator->(),raw,true);
+        assert((raw.equipment[GWL_EQUIP_HELM].comparable&(1u<<4))&&!raw.equipment[GWL_EQUIP_HELM].Conflict());
+        Conflicts prior;prior.equipment[GWL_EQUIP_HELM].Compare(4,true);
+        prior.Reconcile(raw);assert(!prior.equipment[GWL_EQUIP_HELM].Conflict());
+        Conflicts rejected;
+        Persistence::CompareAdmittedComponents(gearApi,admittedGear.operator->(),rejected,true);
+        assert(!(rejected.equipment[GWL_EQUIP_HELM].comparable&(1u<<4)));
+        auto changed=gearApi;changed.equipment.front().id=99;
+        Persistence::CompareAdmittedComponents(changed,complete.operator->(),rejected,true);
+        assert(!(rejected.equipment[GWL_EQUIP_HELM].comparable&(1u<<4)));
+        auto different=gearApi;different.equipment.front().infusions={42,42};
+        Persistence::CompareAdmittedComponents(different,complete.operator->(),rejected,true);
+        assert(rejected.equipment[GWL_EQUIP_HELM].Conflict());
+    }
     const auto gearFallback=CC::Equipment(gearApi,*admittedGear,false);
     const auto* helmFallback=AlterEgo::FindComparisonEquipment(gearFallback.value.equipment,"Helm",2);
     assert(helmFallback&&helmFallback->stat_id==3&&helmFallback->infusions_observed&&helmFallback->infusions.size()==1);
@@ -402,6 +425,14 @@ void CheckConfiguration(){
         ConfigurationEvidence selectedOnly;selectedOnly.profession=evidence.profession;
         selectedOnly.PublishEquipment(true,true,true,11,1,{},2,inactiveBody,false);
         assert(selectedOnly.ObservedEquipmentTab(*admitted)==1&&selectedOnly.EquipmentFor(*admitted,2)==inactiveBody.get());
+        const auto hasBody=[](const AlterEgo::Character& owner,int tab){return AlterEgo::CaptureSource::HasEquipment(owner,tab);};
+        assert(selectedOnly.MissingSelectedEquipmentBody(*admitted,1,hasBody));
+        assert(!selectedOnly.MissingSelectedEquipmentBody(*admitted,2,hasBody));
+        assert(!selectedOnly.ActiveRecognition().EquipmentFor(*admitted,2));
+        auto activeApi=*admitted;activeApi.active_equipment_tab=2;
+        assert(!evidence.ActiveRecognition().EquipmentFor(activeApi,2));
+        stale.inactiveEquipmentConflict=true;
+        assert(stale.ActiveRecognition().EquipmentConflictFor(2));
         ConfigurationEvidence activeOnly;activeOnly.profession=evidence.profession;
         auto activeBody=std::make_shared<const AlterEgo::Character>(*admittedZero);
         activeOnly.PublishEquipment(true,false,true,12,1,activeBody,2,{},false);

@@ -39,6 +39,14 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     std::optional<ConfigurationComparison::EquipmentFallback> equipmentFallback;
     if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.activeBuild,evidence.buildConflict);
     if(useEquipment)equipmentFallback=ConfigurationComparison::Equipment(liveCharacter,*evidence.EquipmentFor(liveCharacter,equipmentTab),equipmentConflict);
+    // A selection marker alone is not an equipment body. Do not infer
+    // missing slots or use a shared relic from an unretrieved template.
+    if(evidence.MissingSelectedEquipmentBody(liveCharacter,equipmentTab,
+        [](const Character& ch,int tab){return CaptureSource::HasEquipment(ch,tab);})){
+        equipmentFallback.emplace();
+        equipmentFallback->value.profession=liveCharacter.profession;
+        equipmentFallback->value.active_equipment_tab=equipmentTab;
+    }
     auto result=AlterEgo::ComparisonRuntime::Calculate(saved,liveCharacter,fallback?fallback->value:live,equipmentTab,compareExactItems,{
         LiveCompanionSlots,RevenantTypedContext,CanonicalCompanionIdentity,
         [](bool legend,uint32_t id){return ResolveProfessionChoice(legend,id).name;},
@@ -132,7 +140,7 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     const auto cr=AlterEgo::GW2API::GetCharacterDataRevision(),lr=AlterEgo::GW2API::GetBuildLibraryRevision();
     const auto ar=AlterEgo::NativeAccounts::LoadoutPreferenceRevision();
     const auto now=std::chrono::steady_clock::now();
-    const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,cr);
+    const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,cr).ActiveRecognition();
     const int observedBuild=evidence.ObservedBuildTab(ch),observedEquipment=evidence.ObservedEquipmentTab(ch);
     const int bi=ComparisonSelection::BuildIndex(ch,-1,GetActiveBuildIndex(ch),observedBuild);
     const int et=ComparisonSelection::EquipmentTab(0,GetActiveEquipmentTab(ch),observedEquipment);
