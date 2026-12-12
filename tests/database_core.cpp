@@ -2789,7 +2789,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',100000001);");
         }
         C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==Storage::Rev1::AccountCacheSchemaVersion);
+        assert(db.Scalar("PRAGMA user_version")==S::Rev1::AccountCacheSchemaVersion);
         assert(db.Scalar("SELECT quantity FROM native_inventory_slots")==2);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
         const I::Address address{"A","Hero",{1,*evidence,1},1};
@@ -2926,7 +2926,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO private_live_storage_values VALUES('A','Bank','',0,0,1,0,0,100000002,11,2,0);");
         }
         C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==Storage::Rev1::AccountCacheSchemaVersion&&db.Scalar("SELECT count(*) FROM private_live_storage_values")==1);
+        assert(db.Scalar("PRAGMA user_version")==S::Rev1::AccountCacheSchemaVersion&&db.Scalar("SELECT count(*) FROM private_live_storage_values")==1);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
         const I::Address address{"A","Hero",{1,*evidence,1},1};
         const auto current=[] {return true;};
