@@ -626,3 +626,18 @@ The native producer and signed capability admission remain unavailable, so
 these host consumers are dormant in ordinary production. No API suppression,
 provider admission, binary publication or user-facing positive Live stock
 claim is enabled. Consolidated qualification pending.
+
+### Ranger pet collection positive evidence (candidate)
+
+The visible Pets panel requests only its exact current Ranger's qualified
+Live pet observations at the existing thirty-second demand cadence. The
+existing account worker, cached public pet catalogue, character identity
+commit gate and durable PetOwnership repository are reused. Only explicitly
+unlocked roster IDs with independently qualified definitions are accumulated;
+unknown/negative/omitted rows never delete observations or manual choices.
+Ambiguous or malformed rows are rejected. Equipped positions do not establish
+roster ownership, active build membership or summoned-pet identity. No
+new database revision, background loop, endpoint or API coverage claim.
+The signed provider capability remains unavailable in ordinary production.
+Portable qualification cases cover partial, unknown, negative, conflicting
+and malformed evidence, independent catalogue admission and the cadence.

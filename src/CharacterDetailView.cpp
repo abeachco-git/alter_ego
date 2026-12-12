@@ -1100,6 +1100,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     GW2API::FetchPetsAsync();
     const auto catalog=PublicCatalog::Get();
     if(catalog->pets.empty()){RenderSpinner("Loading pet catalog...");return;}
+    if(address)NativeAccounts::PollPetDemand(*address);
     auto& search=state.petSearch;
     auto& filter=state.petFilter;
     auto& mode=state.petMode;
@@ -1112,7 +1113,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     },[&]{UI::FilterChoice("Ownership",filter,filters,IM_ARRAYSIZE(filters));},[&state]{state.petFilter=0;});
     const char* views[]={"List","Grid"};
     UI::FilterChoice("View",mode,views,IM_ARRAYSIZE(views));
-    ImGui::TextDisabled("Ownership is manual or observed in retrieved builds; not a game unlock list.");
+    ImGui::TextDisabled("Ownership is manual or observed in retrieved builds and qualified Live evidence; not a complete game unlock list.");
     if(!buildsVerified)ImGui::TextDisabled("Build membership unavailable until verified character data is retrieved.");
     if(!address)ImGui::TextDisabled("Verified character identity unavailable; ownership edits disabled.");
     const auto words=Search::Words(search);

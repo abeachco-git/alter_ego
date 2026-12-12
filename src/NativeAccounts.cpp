@@ -8,6 +8,8 @@
 #include "CharacterPreferenceStore.h"
 #include "CharacterOrderStore.h"
 #include "PetOwnership.h"
+#include "LivePetPolicy.h"
+#include "PublicCatalog.h"
 #include "InventorySource.h"
 #include "InventoryPublicationCore.h"
 #include "StartupPersonalCore.h"
@@ -85,6 +87,8 @@ std::mutex liveWalletMutex;
 LiveWallet::Cadence liveWalletCadence; // no balances; existing account worker owns acquisition
 std::mutex liveStorageMutex;
 LiveStorage::Cadences liveStorageCadences; // no items; same account worker
+std::mutex livePetsMutex;
+PetOwnership::LiveEvidence::Cadence livePetsCadence;
 std::mutex physicalMutex,rosterMutex;
 struct PhysicalEntry {uint64_t epoch=0;PhysicalEquipmentResult value;std::chrono::steady_clock::time_point finished{};CharacterIdentity::Binding binding;};
 std::map<std::pair<std::string,std::string>,PhysicalEntry> physicalCache,bagCache;
@@ -1370,15 +1374,17 @@ bool SetCharacterPetOwnership(const CharacterIdentity::Address& address,uint32_t
         PublishPets(std::move(*next));return true;
     });}catch(...){return false;}
 }
-bool RecordCommittedPets(const CharacterIdentity::Address& address,const std::set<uint32_t>& pets){
+bool RecordCommittedPets(const CharacterIdentity::Address& address,const std::set<uint32_t>& pets,const std::function<bool()>& stillCurrent){
+    if(stillCurrent&&!stillCurrent())return false;
     if(address.binding.evidence.profession!="Ranger"||pets.empty())return true;
     const auto existing=CharacterPets(address.Reference());
     if(std::all_of(pets.begin(),pets.end(),[&](uint32_t id){return PetOwnership::Get(existing,id).observed;}))return true;
     try{
         auto next=CharacterIdentity::EditRegistryProjection(AccountPath(),Database::Connection::OpenMode::Existing,
             [&](Database::Connection& db){
+                if(stillCurrent&&!stillCurrent())return false;
                 if(!PetOwnership::Observe(db,address.Reference(),pets))return false;
-                return true;
+                return !stillCurrent||stillCurrent();
             },[](Database::Connection& db){return std::make_shared<PetOwnership::Projection>(PetOwnership::Read(db));});
         if(!next)return false;
         PublishPets(std::move(*next));return true;
@@ -2046,6 +2052,7 @@ void Shutdown(){
     startupPublication.reset();startupIdentityPrepared=false;
     {std::lock_guard<std::mutex> lock(liveWalletMutex);liveWalletCadence={};}
     {std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences={};}
+    {std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence={};}
     registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
     identityStates.clear();identityRosterBlocked.clear();credentialBlocked.clear();verifiedRosters.clear();identityProofs.clear();identityConfirmation.clear();identityRecoveryAttempts.clear();
     std::lock_guard<std::mutex> lock(viewMutex);view=std::make_shared<View>();loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();++loadoutPreferenceRevision;petOwnership=std::make_shared<PetOwnership::Projection>();customOrder=std::make_shared<CharacterOrder::OrderProjection>();++customOrderRevision;renameNotices.clear();renameNoticesPending.store(false,std::memory_order_release);effectiveSelection.Reset();message.clear();root.clear();
@@ -2222,6 +2229,50 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
     last=now;
 }
 void PollItemDemand(const std::string& selectedAccount){PollDemand(selectedAccount,"Items");}
+// Actual visible Pets demand only. The existing account worker and exact
+// character publication gate own the operation; no new timer/thread or HTTP.
+void PollPetDemand(const CharacterIdentity::Address& address){
+    try{
+        if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters)||
+           !Ready()||busy.load()||address.binding.evidence.profession!="Ranger"||
+           !LiveHost::HasCapability(GWL_CAP_RANGER_PETS))return;
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||!CharacterIdentity::SameAddress(address,sample->address))return;
+        {
+            std::lock_guard<std::mutex> lock(livePetsMutex);
+            if(!livePetsCadence.Due(sample->wire,false,std::chrono::steady_clock::now()))return;
+        }
+        LinkedAccount account;account.id=address.account;account.generation=address.credentialGeneration;
+        (void)Launch([account,address,context=sample->wire]{
+            Background::Checkpoint();
+            if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters))return;
+            const auto current=LiveHost::CurrentGameplay();
+            if(!current||!CharacterIdentity::SameAddress(address,current->address)||
+               !gwl_contract::same_context(context,current->wire))return;
+            const auto request=LiveHost::NewGameplayRequest(*current);
+            if(!request)return;
+            {
+                std::lock_guard<std::mutex> lock(livePetsMutex);
+                if(!livePetsCadence.Claim(context,false,std::chrono::steady_clock::now()))return;
+            }
+            const auto catalog=PublicCatalog::Get();
+            std::set<uint32_t> publicIds;
+            for(const auto& pet:catalog->pets)if(pet.id)publicIds.insert(pet.id);
+            if(publicIds.empty())return;
+            const auto result=LiveHost::ReadPets(*request,GWL_MAX_PETS,[]()->std::optional<GWL_Context>{
+                const auto fresh=LiveHost::CurrentGameplay();
+                return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
+            });
+            if(result.disposition!=Live::ReadDisposition::Accepted)return;
+            const auto pets=PetOwnership::LiveEvidence::Qualified(result.rows,publicIds);
+            if(pets.empty())return;
+            const auto stillCurrent=[&]{return CurrentLiveContext(context);};
+            (void)CommitIfCharacterCurrent(account,address,[&]{
+                return RecordCommittedPets(address,pets,stillCurrent);
+            });
+        },{},address.credentialGeneration,{},true);
+    }catch(...){}
+}
 namespace InventorySource {
 std::shared_ptr<const ReadModel> Read(){return Snapshot();}
 Progress ReadProgress(uint64_t epoch){

@@ -1,4 +1,5 @@
 #include "../src/LiveConfigurationPersistence.h"
+#include "../src/LivePetPolicy.h"
 #include "../src/ConfigurationComparisonCore.h"
 #include "../src/PublicReferenceTypes.h"
 #include "../src/CharacterLoadoutExpectation.h"
@@ -317,6 +318,35 @@ void CheckConfiguration(){
 
 int case_composable_loadouts(int, char**) {
     CheckConfiguration();
+    {
+        namespace P=AlterEgo::PetOwnership::LiveEvidence;
+        const auto known=[](uint32_t v){return GWL_U32{GWL_VALUE_KNOWN,v};};
+        GWL_PetRow owned{GWL_PET_ROSTER,0,known(11),known(1)};
+        GWL_PetRow unknown{GWL_PET_ROSTER,1,known(12),{}};
+        GWL_PetRow negative{GWL_PET_ROSTER,2,known(13),known(0)};
+        GWL_PetRow equipped{GWL_PET_EQUIPPED,0,known(14),known(1)};
+        GWL_PetRow absentCatalog{GWL_PET_ROSTER,3,known(15),known(1)};
+        const std::set<uint32_t> catalog{11,12,13,14};
+        assert(P::Qualified({owned,unknown,negative,equipped,absentCatalog},catalog)==std::set<uint32_t>{11});
+        assert(P::Qualified({owned,owned},catalog).empty());
+        auto duplicate=owned;duplicate.position=4;
+        assert(P::Qualified({owned,duplicate},catalog).empty());
+        auto contradictory=equipped;contradictory.pet_id=known(11);contradictory.unlocked=known(0);
+        assert(P::Qualified({owned,contradictory},catalog).empty());
+        auto malformed=unknown;malformed.unlocked={GWL_VALUE_UNKNOWN,1};
+        assert(P::Qualified({owned,malformed},catalog).empty());
+        assert(P::Qualified({unknown,negative,equipped},catalog).empty());
+        GWL_Context c{};c.size=sizeof(c);c.map_id=1;c.profession=4;
+        c.session_generation=c.account_generation=c.character_generation=c.credential_generation=1;
+        std::memcpy(c.character,"Hero",4);
+        P::Cadence cadence;
+        const auto t=std::chrono::steady_clock::time_point{}+std::chrono::seconds(1);
+        assert(cadence.Claim(c,false,t));
+        assert(!cadence.Due(c,false,t+std::chrono::seconds(29)));
+        assert(cadence.Due(c,false,t+std::chrono::seconds(30)));
+        ++c.character_generation;
+        assert(cadence.Due(c,false,t+std::chrono::seconds(1)));
+    }
     std::string error;
     {
         using AlterEgo::InfusionMode;
