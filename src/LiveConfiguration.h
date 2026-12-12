@@ -101,38 +101,71 @@ struct Differences {
 };
 // Selection is a single independent fact; every body field belongs to
 // its semantic template, regardless of the row's activation status.
-struct BuildConflicts {
+template<class Body> struct TemplateConflicts {
     Differences selection;
-    std::array<Differences,GWL_MAX_TEMPLATES+1> bodies{};
-    void Reconcile(int tab,Differences next,bool active){
-        if(tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES))return;
-        if(active)selection.Reconcile({next.comparable&1u,next.contradictory&1u});
-        next.comparable&=~1u;next.contradictory&=~1u;
-        bodies[tab].Reconcile(next);
-    }
-    void Reconcile(const BuildConflicts& next){
-        selection.Reconcile(next.selection);
-        for(size_t tab=1;tab<bodies.size();++tab)bodies[tab].Reconcile(next.bodies[tab]);
-    }
-    uint32_t BodyMask(int tab)const{
-        return tab>0&&tab<=static_cast<int>(GWL_MAX_TEMPLATES)?bodies[tab].contradictory:0;
+    std::array<Body,GWL_MAX_TEMPLATES+1> bodies{};
+    static bool ValidTab(int tab){return tab>0&&tab<=static_cast<int>(GWL_MAX_TEMPLATES);}
+    const Body* BodyFor(int tab)const{return ValidTab(tab)?&bodies[tab]:nullptr;}
+    void Reconcile(int tab,const Body& body,const Differences& marker={}){
+        if(!ValidTab(tab))return;
+        selection.Reconcile(marker);bodies[tab].Reconcile(body);
     }
     bool Conflict()const{
         return selection.Conflict()||std::any_of(bodies.begin(),bodies.end(),[](const auto& d){return d.Conflict();});
     }
 };
-struct Conflicts {
-    BuildConflicts build;
-    Differences equipmentTab;
-    std::array<Differences,GWL_EQUIP_RELIC+1> equipment{};
-    void Reconcile(const Conflicts& next){
-        build.Reconcile(next.build);equipmentTab.Reconcile(next.equipmentTab);
-        for(size_t i=1;i<equipment.size();++i)equipment[i].Reconcile(next.equipment[i]);
+struct BuildConflicts : TemplateConflicts<Differences> {
+    void Reconcile(int tab,Differences next,bool active){
+        const Differences marker=active?Differences{next.comparable&1u,next.contradictory&1u}:Differences{};
+        next.comparable&=~1u;next.contradictory&=~1u;
+        TemplateConflicts::Reconcile(tab,next,marker);
+    }
+    uint32_t BodyMask(int tab)const{
+        const auto* body=BodyFor(tab);return body?body->contradictory:0;
+    }
+};
+// Slot bits: occupancy, base item, stat, upgrades, infusions. Dependency
+// retirement is distinct from field agreement, and requires an admitted
+// replacement or empty base at this exact semantic coordinate.
+struct EquipmentSlotDifferences : Differences {
+    uint32_t retired=0;
+    void Reconcile(const EquipmentSlotDifferences& next){
+        contradictory&=~next.retired;comparable&=~next.retired;
+        Differences::Reconcile(next);
+    }
+};
+struct EquipmentBodyConflicts {
+    std::array<EquipmentSlotDifferences,GWL_EQUIP_RELIC+1> slots{};
+    void Reconcile(const EquipmentBodyConflicts& next){
+        for(size_t i=1;i<slots.size();++i)slots[i].Reconcile(next.slots[i]);
     }
     bool Conflict()const{
-        return build.Conflict()||equipmentTab.Conflict()||
-            std::any_of(equipment.begin(),equipment.end(),[](const auto& d){return d.Conflict();});
+        return std::any_of(slots.begin(),slots.end(),[](const auto& d){return d.Conflict();});
     }
+    auto Mask()const{
+        std::array<uint32_t,GWL_EQUIP_RELIC+1> out{};
+        for(size_t i=1;i<slots.size();++i)out[i]=slots[i].contradictory;
+        return out;
+    }
+};
+struct EquipmentConflicts : TemplateConflicts<EquipmentBodyConflicts> {
+    auto BodyMask(int tab)const{
+        const auto* body=BodyFor(tab);
+        return body?body->Mask():EquipmentBodyConflicts{}.Mask();
+    }
+    bool BodyConflict(int tab)const{
+        const auto* body=BodyFor(tab);return body&&body->Conflict();
+    }
+};
+// One exact-template acquisition's observations, not a retained owner.
+struct EquipmentObservation {
+    Differences equipmentTab;
+    EquipmentBodyConflicts body;
+    bool Conflict()const{return equipmentTab.Conflict()||body.Conflict();}
+};
+struct Conflicts {
+    BuildConflicts build;
+    EquipmentConflicts equipment;
 };
 template<class Catalog>
 Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row,bool active=true){
@@ -257,20 +290,43 @@ std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentR
     if(rows.empty())return {};
     return ProjectEquipmentTab<Catalog>(rows,profession,GWL_CONFIGURATION_ACTIVE,static_cast<int>(rows.front().template_index)+1);
 }
-inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row,Conflicts& result,bool compareSelection=true){
+// Exact semantic rows are comparable regardless of selection. Preserve
+// the existing shared relic comparison only for the retrieved active
+// template, never borrow it for another template or a physical supplement.
+inline const EquipmentItem* ComparableEquipment(const Character& ch,const char* slot,int tab,bool active=false){
+    if(!slot)return nullptr;
+    const auto key=CanonicalComparisonSlot(slot);
+    const EquipmentItem* found=nullptr;
+    for(const auto& item:ch.equipment)if(item.tab==tab&&CanonicalComparisonSlot(item.slot)==key){
+        if(found)return nullptr;
+        found=&item;
+    }
+    if(!found&&active&&ch.active_equipment_tab==tab&&key=="Relic"){
+        for(const auto& item:ch.equipment)if(item.tab==0&&item.slot=="Relic"){
+            if(found)return nullptr;
+            found=&item;
+        }
+    }
+    return found&&!found->physical_supplement?found:nullptr;
+}
+inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row,EquipmentObservation& result,bool compareSelection=true){
     const auto slot=EquipmentSlot(row.slot);
     if(!slot)return;
     const int tab=static_cast<int>(row.template_index)+1;
     if(compareSelection&&ch.active_equipment_tab>0){
         result.equipmentTab.Compare(0,ch.active_equipment_tab!=tab);
-        if(ch.active_equipment_tab!=tab)return;
     }
-    const auto* item=FindComparisonEquipment(ch.equipment,slot,tab);
-    if(!item||!item->id||item->physical_supplement||(!compareSelection&&item->tab!=tab))return;
-    auto& diff=result.equipment[row.slot];
-    if(row.state==GWL_SLOT_EMPTY){diff.Compare(0,true);return;}
+    const auto* item=ComparableEquipment(ch,slot,tab,compareSelection);
+    if(!item||(!item->id&&!item->explicitly_empty))return;
+    auto& diff=result.body.slots[row.slot];
+    if(row.state==GWL_SLOT_EMPTY){
+        diff.Compare(0,item->id!=0);
+        // A known empty position compares its base as well as occupancy.
+        diff.Compare(1,item->id!=0);
+        return;
+    }
     if(row.state!=GWL_SLOT_OCCUPIED)return;
-    diff.Compare(0,false);
+    diff.Compare(0,item->explicitly_empty&&!item->id);
     if(Positive(row.item_id)){
         diff.Compare(1,row.item_id.value!=item->id);
         if(row.item_id.value!=item->id)return;
@@ -294,6 +350,6 @@ inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row
     if(item->infusions_observed)compare(4,row.infusions,item->infusions);
 }
 inline bool EquipmentChanged(const Character& ch,const GWL_EquipmentRow& row){
-    Conflicts result;EquipmentDifferences(ch,row,result);return result.Conflict();
+    EquipmentObservation result;EquipmentDifferences(ch,row,result);return result.Conflict();
 }
 }

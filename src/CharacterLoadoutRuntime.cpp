@@ -53,7 +53,7 @@ AlterEgo::BuildComparison CalculateWithEvidence(
         GearSlotDisplayName,ResolveGearInfusionCapacity},
         equipmentFallback?&equipmentFallback->value:nullptr);
     evidence.ApplyBuildCoverage(liveCharacter,live.tab,result);
-    if(equipmentConflict&&!useEquipment)result.InvalidateEquipment();
+    evidence.ApplyEquipmentCoverage(liveCharacter,equipmentTab,result);
     result.ClassifySources([&](const ComparisonRow& row){
         if(IsGearComparisonGroup(row.group))return equipmentFallback?equipmentFallback->Source(row):ComparisonSource::RetrievedApi;
         if(!useLive)return ComparisonSource::RetrievedApi;
@@ -147,10 +147,8 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     const bool currentEquipment=ApplicableEquipment(evidence,ch,et);
     // An inactive display receipt cannot resolve a contradiction about
     // active selection, even when the retrieved active index names that tab.
-    const bool activeBody=evidence.activeEquipment&&evidence.activeEquipment->active_equipment_tab==et&&
-        evidence.activeEquipment->profession==ch.profession;
-    const bool conflict=(observedBuild>0&&!selectedBuild)||(evidence.equipmentConflict&&!activeBody)||
-        (evidence.EquipmentConflictFor(et,ch.active_equipment_tab)&&!currentEquipment)||
+    const bool conflict=(observedBuild>0&&!selectedBuild)||
+        (!currentEquipment&&(evidence.EquipmentSelectionConflict()||evidence.EquipmentConflictFor(et,ch.active_equipment_tab)))||
         (!currentBuild&&(evidence.BuildSelectionConflict()||
             evidence.BuildConflictFor(selectedBuild?selectedBuild->tab:ch.active_build_tab,ch.active_build_tab)));
     const auto evidenceKey=evidence.ComparisonKey(ch,et,selectedBuild?selectedBuild->tab:observedBuild);

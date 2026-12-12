@@ -112,17 +112,19 @@ inline void ReconcileBuildReceipt(BuildConflicts& owner,Differences differences,
     RestrictBuildAgreement(differences,receipt,tab,active);
     owner.Reconcile(tab,differences,active);
 }
-inline void RestrictEquipmentAgreement(Conflicts& differences,const Receipt& receipt,int tab,bool selection){
-    if(selection&&!receipt.Selection(Kind::EquipmentSelection))
+inline void RestrictEquipmentAgreement(EquipmentObservation& differences,const Receipt& receipt,int tab,bool selection){
+    if(!selection)differences.equipmentTab={};
+    else if(receipt.Selection(Kind::EquipmentSelection)!=tab)
         differences.equipmentTab.comparable=differences.equipmentTab.contradictory;
     for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
-        auto& diff=differences.equipment[slot];
+        auto& diff=differences.body.slots[slot];
+        const auto* base=receipt.Find(Kind::Item,tab,static_cast<int>(slot));
         const auto admitted=[&](Kind kind){
             const auto* field=receipt.Find(kind,tab,static_cast<int>(slot));
-            return field&&!field->partial;
+            return base&&field&&!field->partial&&base->values[0]&&field->dependency==base->values[0];
         };
         uint32_t allowed=0;
-        if(admitted(Kind::Item))allowed|=3u;
+        if(base)allowed|=3u;
         if(admitted(Kind::Stat))allowed|=4u;
         if(admitted(Kind::Upgrades))allowed|=8u;
         if(admitted(Kind::Infusions))allowed|=16u;
@@ -132,15 +134,14 @@ inline void RestrictEquipmentAgreement(Conflicts& differences,const Receipt& rec
 // Capacity-qualified complete arrays can have unknown unused wire positions.
 // Only an admitted same-item array may settle such a comparison; a raw
 // protective contradiction is never discarded because admission failed.
-inline void CompareAdmittedComponents(const Character& retrieved,const Character* admitted,Conflicts& differences,bool active){
+inline void CompareAdmittedComponents(const Character& retrieved,const Character* admitted,EquipmentObservation& differences,bool active){
     if(!admitted)return;
     const int tab=admitted->active_equipment_tab;
-    if(active&&retrieved.active_equipment_tab>0&&retrieved.active_equipment_tab!=tab)return;
     for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
-        const auto* item=FindComparisonEquipment(admitted->equipment,EquipmentSlot(slot),tab);
-        const auto* old=FindComparisonEquipment(retrieved.equipment,EquipmentSlot(slot),tab);
-        if(!item||!old||!item->id||item->id!=old->id||old->physical_supplement||(!active&&old->tab!=tab))continue;
-        auto& diff=differences.equipment[slot];
+        const auto* item=ComparableEquipment(*admitted,EquipmentSlot(slot),tab);
+        const auto* old=ComparableEquipment(retrieved,EquipmentSlot(slot),tab,active);
+        if(!item||!old||!item->id||item->id!=old->id)continue;
+        auto& diff=differences.body.slots[slot];
         const auto compare=[&](unsigned field,bool known,bool oldKnown,const auto& ids,const auto& previous){
             if(known&&oldKnown&&!(diff.contradictory&(uint32_t{1}<<field)))
                 diff.Compare(field,!std::is_permutation(ids.begin(),ids.end(),previous.begin(),previous.end()));
@@ -148,6 +149,31 @@ inline void CompareAdmittedComponents(const Character& retrieved,const Character
         compare(3,item->upgrades_observed,old->upgrades_observed,item->upgrades,old->upgrades);
         compare(4,item->infusions_observed,old->infusions_observed,item->infusions,old->infusions);
     }
+}
+// Apply the same receipt gate for active and inactive observations. A
+// confirmed replacement makes old item-dependent facts inapplicable;
+// it does not prove any of the replacement's attributes equal.
+inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character& retrieved,
+    EquipmentObservation differences,const Receipt& receipt,int tab,bool active,const Character* admitted){
+    if(!EquipmentConflicts::ValidTab(tab))return;
+    RestrictEquipmentAgreement(differences,receipt,tab,active);
+    if(admitted&&admitted->active_equipment_tab==tab)
+        CompareAdmittedComponents(retrieved,admitted,differences,active);
+    for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+        const auto* base=receipt.Find(Kind::Item,tab,static_cast<int>(slot));
+        const auto* old=ComparableEquipment(retrieved,EquipmentSlot(slot),tab,active);
+        if(!base||!old||(!old->id&&!old->explicitly_empty))continue;
+        if(base->values[0]!=old->id){
+            auto& diff=differences.body.slots[slot];
+            // Explicitly establish the replacement's base contradiction
+            // before retiring dependencies, even for an empty position.
+            diff.Compare(0,(base->values[0]!=0)!=(old->id!=0));
+            diff.Compare(1,true);
+            diff.retired|=28u;
+            diff.comparable&=~28u;diff.contradictory&=~28u;
+        }
+    }
+    owner.Reconcile(tab,differences.body,differences.equipmentTab);
 }
 }
 }

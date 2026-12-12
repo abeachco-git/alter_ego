@@ -38,7 +38,6 @@ struct Owner {
     uint64_t buildSerial=0,equipmentSerial=0;
     int buildSelection=0,equipmentSelection=0;
     std::shared_ptr<const Character> activeEquipment,inactiveEquipment;
-    Configuration::Conflicts inactiveConflicts;
     int inactiveTab=0;
     ConfigurationDemand inactiveDemand;
     uint64_t managementRevision=0;
@@ -253,7 +252,7 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
     if(!bits)return {};
     state.configurationPending=true;
     state.configurationContext=expected;state.configurationRevision=revision;
-    if(!same){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveConflicts={};state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
+    if(!same){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
     return ConfigurationWork{expected,bits,revision,now,
         state.inactiveDemand.Issue(!manualTarget,expected,revision,now),
         state.inactiveBuildDemand.Issue(!manualTarget,expected,revision,now)};
@@ -282,7 +281,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         const auto fresh=CurrentGameplay();
         return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
     };
-    Configuration::Conflicts differences,inactiveDifferences;
+    Configuration::EquipmentObservation differences,inactiveDifferences;
     Configuration::Differences activeBuildDifferences,inactiveBuildDifferences;
     std::shared_ptr<const BuildTemplate> projected,projectedInactiveBuild;
     std::shared_ptr<const Character> projectedEquipment,projectedInactive;
@@ -401,16 +400,12 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         auto admitted=Configuration::Persistence::AdmittedEquipment(*projectedInactive,equipmentReceipt);
         projectedInactive=admitted?std::make_shared<const Character>(std::move(*admitted)):nullptr;
     }
-    Configuration::Persistence::RestrictEquipmentAgreement(differences,equipmentReceipt,activeTab,true);
-    Configuration::Persistence::RestrictEquipmentAgreement(inactiveDifferences,equipmentReceipt,inactiveTab,false);
-    Configuration::Persistence::CompareAdmittedComponents(*ch,projectedEquipment.get(),differences,true);
-    Configuration::Persistence::CompareAdmittedComponents(*ch,projectedInactive.get(),inactiveDifferences,false);
     if(version!=GW2API::GetCharacterDataRevision())return;
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto check=state.gameplay.Current(Clock::now());
     if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
-    if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveConflicts={};state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
-    state.configurationConflicts.Reconcile(differences);state.configurationVersion=version;
+    if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
+    state.configurationVersion=version;
     if(buildAttempted){
         Configuration::Persistence::ReconcileBuildReceipt(state.configurationConflicts.build,activeBuildDifferences,buildReceipt,activeBuildTab,true);
         state.activeBuild=std::move(projected);state.buildReceived=started;++state.buildSerial;
@@ -423,14 +418,14 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         }
     }
     if(equipmentAttempted){
+        Configuration::Persistence::ReconcileEquipmentReceipt(state.configurationConflicts.equipment,*ch,differences,equipmentReceipt,activeTab,true,projectedEquipment.get());
         state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=started;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
         // Active-only preflight does not acquire, refresh or erase a
         // separately demanded body. A completed obsolete demand cannot publish.
         if(state.inactiveDemand.Admits(work.equipmentDemand.tab,work.equipmentDemand.generation,expected,revision,Clock::now())){
-            if(state.inactiveTab!=inactiveTab)state.inactiveConflicts={};
             state.inactiveTab=inactiveTab;
-            state.inactiveConflicts.Reconcile(inactiveDifferences);
+            Configuration::Persistence::ReconcileEquipmentReceipt(state.configurationConflicts.equipment,*ch,inactiveDifferences,equipmentReceipt,inactiveTab,false,projectedInactive.get());
             state.inactiveEquipment=std::move(projectedInactive);
             state.inactiveReceived=started;
         }
@@ -467,8 +462,6 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
         state->configurationContext,state->managementRevision,state->configurationRevision,
         version,state->configurationVersion))return result;
     const auto& conflicts=state->configurationConflicts;
-    result.equipmentConflict=conflicts.equipmentTab.Conflict()||
-        std::any_of(conflicts.equipment.begin(),conflicts.equipment.end(),[](const auto& d){return d.Conflict();});
     result.profession=sample->address.binding.evidence.profession;
     const auto suspended=state->failures.Suspended();
     const bool freshBuild=!(suspended&GWL_CAP_BUILD)&&now>=state->buildReceived&&
@@ -486,7 +479,7 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     const bool demanded=state->inactiveTab>0&&state->inactiveTab==state->inactiveDemand.tab&&
         state->inactiveDemand.Matches(sample->wire,state->managementRevision,now);
     result.PublishEquipment(freshEquipment,freshInactive,demanded,state->equipmentSerial,state->equipmentSelection,
-        state->activeEquipment,state->inactiveTab,state->inactiveEquipment,state->inactiveConflicts.Conflict());
+        state->activeEquipment,state->inactiveTab,state->inactiveEquipment,conflicts.equipment);
     return result;
 }
 void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept{
@@ -498,11 +491,8 @@ void DemandInactiveEquipment(const std::string& account,const std::string& name,
         const auto credentials=NativeAccounts::SelectionRevision();
         if(!ConfigurationTargetMatches(sample,account,name,credentials.ready,credentials.credentials)||
            !state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return;
-        const bool sameIdentity=state->inactiveDemand.revision==state->managementRevision&&
-            gwl_contract::same_context(state->inactiveDemand.context,sample->wire);
         if(state->inactiveDemand.Renew(tab,sample->wire,state->managementRevision,now)){
             state->inactiveEquipment.reset();state->inactiveReceived={};
-            if(!sameIdentity||state->inactiveTab!=tab)state->inactiveConflicts={};
             state->inactiveTab=state->inactiveDemand.tab;
         }
     }}catch(...){}
@@ -544,7 +534,7 @@ BuildDemandFrame::~BuildDemandFrame(){
 }
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version){
     const auto evidence=CurrentConfiguration(account,name,version);
-    return evidence.buildConflicts.Conflict()||evidence.equipmentConflict;
+    return evidence.buildConflicts.Conflict()||evidence.equipmentConflicts.Conflict();
 }
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
     uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept{

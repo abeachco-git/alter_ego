@@ -32,8 +32,8 @@ bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
     uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
 struct ConfigurationEvidence {
-    bool equipmentConflict=false;
     Configuration::BuildConflicts buildConflicts;
+    Configuration::EquipmentConflicts equipmentConflicts;
     uint64_t buildSerial=0; // zero means no fresh positive receipt
     std::shared_ptr<const BuildTemplate> activeBuild,inactiveBuild;
     uint64_t inactiveBuildSerial=0;
@@ -45,7 +45,6 @@ struct ConfigurationEvidence {
     std::string profession;
     // Independently qualified, demand-scoped inactive display projection.
     std::shared_ptr<const Character> inactiveEquipment;
-    bool inactiveEquipmentConflict=false;
     int inactiveEquipmentTab=0;
     // Body and selection are separate receipts. Inactive display evidence
     // additionally belongs to the currently visible, unexpired demand.
@@ -89,14 +88,17 @@ struct ConfigurationEvidence {
     }
     void PublishEquipment(bool activeFresh,bool inactiveFresh,bool demanded,uint64_t serial,int selection,
         const std::shared_ptr<const Character>& active,int inactiveTab,
-        const std::shared_ptr<const Character>& inactive,bool inactiveConflict){
+        const std::shared_ptr<const Character>& inactive,const Configuration::EquipmentConflicts& conflicts){
+        equipmentConflicts=conflicts;
         if(activeFresh){
             activeEquipment=active;equipmentSelection=selection;
             if(selection>0||active)equipmentSerial=serial;
         }
         if(demanded&&inactiveTab>0){
-            inactiveEquipmentTab=inactiveTab;inactiveEquipmentConflict=inactiveConflict;
-            if(inactiveFresh&&inactive&&inactiveTab!=equipmentSelection){inactiveEquipment=inactive;equipmentSerial=serial;}
+            inactiveEquipmentTab=inactiveTab;
+            if(inactiveFresh&&inactive&&inactive->active_equipment_tab==inactiveTab&&inactiveTab!=equipmentSelection){
+                inactiveEquipment=inactive;equipmentSerial=serial;
+            }
         }
     }
     const Character* EquipmentFor(const Character& ch,int tab)const{
@@ -107,10 +109,15 @@ struct ConfigurationEvidence {
             return inactiveEquipment.get();
         return nullptr;
     }
+    bool EquipmentSelectionConflict()const{return equipmentConflicts.selection.Conflict();}
     bool EquipmentConflictFor(int tab,int retrievedActive=0)const{
-        const bool active=tab==retrievedActive||tab==equipmentSelection||
-            (activeEquipment&&activeEquipment->active_equipment_tab==tab);
-        return (active&&equipmentConflict)||(tab==inactiveEquipmentTab&&inactiveEquipmentConflict);
+        const bool selectionApplies=equipmentSelection>0?tab==equipmentSelection:
+            (tab==retrievedActive||retrievedActive<=0||(activeEquipment&&activeEquipment->active_equipment_tab==tab));
+        return equipmentConflicts.BodyConflict(tab)||(selectionApplies&&EquipmentSelectionConflict());
+    }
+    void ApplyEquipmentCoverage(const Character& ch,int tab,BuildComparison& result)const{
+        if(EquipmentFor(ch,tab))result.MarkPartialLiveEquipment();
+        else if(EquipmentConflictFor(tab,ch.active_equipment_tab))result.InvalidateEquipment();
     }
     int ObservedBuildTab(const Character& ch)const{
         return buildSerial&&profession==ch.profession?buildSelection:0;
@@ -127,6 +134,7 @@ struct ConfigurationEvidence {
         return std::make_tuple(buildSerial,equipmentSerial,ObservedBuildTab(ch),
             ObservedEquipmentTab(ch),bool(activeBuild),body!=nullptr,
             body!=nullptr&&body==inactiveEquipment.get(),BuildSelectionConflict(),
+            EquipmentSelectionConflict(),equipmentConflicts.BodyMask(tab),
             EquipmentConflictFor(tab,ch.active_equipment_tab),inactiveBuildSerial,build!=nullptr,
             build!=nullptr&&build==inactiveBuild.get(),BuildBodyConflictMask(buildTab),BuildConflictFor(buildTab,ch.active_build_tab));
     }
@@ -136,7 +144,7 @@ struct ConfigurationEvidence {
         inactiveBuild.reset();inactiveBuildSerial=0;inactiveBuildTab=0;
     }
     ConfigurationEvidence ActiveRecognition()const{
-        auto out=*this;out.inactiveEquipment.reset();out.ExcludeInactiveBuild();
+        auto out=*this;out.inactiveEquipment.reset();out.inactiveEquipmentTab=0;out.ExcludeInactiveBuild();
         return out; // retain all protective contradictions, not inactive positive evidence
     }
     template<class HasRetrievedBody>

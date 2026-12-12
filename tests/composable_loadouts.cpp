@@ -124,30 +124,30 @@ void CheckConfiguration(){
     gear.stat_id={GWL_VALUE_KNOWN,4};assert(EquipmentChanged(ch,gear));
     // Partial reads, including an accepted read of the other domain,
     // cannot clear an unresolved field contradiction.
-    Conflicts retained,first,next;
+    Conflicts retained;
+    const auto reconcileGear=[&]{
+        EquipmentObservation next;EquipmentDifferences(ch,gear,next);
+        retained.equipment.Reconcile(2,next.body,next.equipmentTab);
+    };
+    const auto anyConflict=[&]{return retained.build.Conflict()||retained.equipment.Conflict();};
     row.index=0;row.skills[4]={};row.skills[0]={GWL_VALUE_KNOWN,12};
-    first.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
-    EquipmentDifferences(ch,gear,first);
-    retained.Reconcile(first);assert(retained.build.Conflict()&&retained.equipment[GWL_EQUIP_HELM].Conflict());
+    retained.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
+    reconcileGear();assert(retained.build.Conflict()&&retained.equipment.BodyConflict(2));
     row.skills[0]={};
-    next.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
-    retained.Reconcile(next);assert(retained.build.Conflict()&&retained.equipment[GWL_EQUIP_HELM].Conflict());
-    row.skills[0]={GWL_VALUE_KNOWN,11};next={};
-    next.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
-    retained.Reconcile(next);assert(!retained.build.Conflict()&&retained.Conflict());
-    gear.stat_id={};next={};EquipmentDifferences(ch,gear,next);
-    retained.Reconcile(next);assert(retained.Conflict());
-    gear.stat_id={GWL_VALUE_KNOWN,3};next={};EquipmentDifferences(ch,gear,next);
-    retained.Reconcile(next);assert(!retained.Conflict());
+    retained.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
+    assert(retained.build.Conflict()&&retained.equipment.BodyConflict(2));
+    row.skills[0]={GWL_VALUE_KNOWN,11};
+    retained.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
+    assert(!retained.build.Conflict()&&anyConflict());
+    gear.stat_id={};reconcileGear();assert(anyConflict());
+    gear.stat_id={GWL_VALUE_KNOWN,3};reconcileGear();assert(!anyConflict());
     // Partial infusion evidence must not imply a removal, or clear a
     // previously observed excess. Complete known arrays can resolve it.
     item.infusions_observed=true;gear.infusions[1]={GWL_VALUE_KNOWN,42};
-    gear.infusions[2]=gear.infusions[1];next={};EquipmentDifferences(ch,gear,next);
-    retained.Reconcile(next);assert(retained.Conflict());
-    gear.infusions[2]={};next={};EquipmentDifferences(ch,gear,next);
-    retained.Reconcile(next);assert(retained.Conflict());
+    gear.infusions[2]=gear.infusions[1];reconcileGear();assert(anyConflict());
+    gear.infusions[2]={};reconcileGear();assert(anyConflict());
     gear.infusions[0]={GWL_VALUE_KNOWN,0};gear.infusions[2]={GWL_VALUE_KNOWN,0};
-    next={};EquipmentDifferences(ch,gear,next);retained.Reconcile(next);assert(!retained.Conflict());
+    reconcileGear();assert(!anyConflict());
     row={};row.active={GWL_VALUE_KNOWN,1};
     for(unsigned i=0;i<3;++i)row.traits[0][i]={GWL_VALUE_KNOWN,1u+i*3};
     row.skills[0]={GWL_VALUE_KNOWN,12};row.skills[4]={GWL_VALUE_KNOWN,12};
@@ -375,7 +375,7 @@ void CheckConfiguration(){
             out.PublishBuild(activeFresh,buildFresh,buildDemand.Matches(current->wire,revision,clock),
                 9,serial,activeMarker,activeFresh?buildTwo:nullptr,buildDemand.tab,displayBuild,conflicts);
             out.PublishEquipment(true,true,gearDemand.Matches(current->wire,revision,clock),
-                11,1,gearOne,gearDemand.tab,displayGear,false);
+                11,1,gearOne,gearDemand.tab,displayGear,{});
             return out;
         };
         const auto characters=[&](const AlterEgo::Character& owner,int tab,bool explicitTab){
@@ -559,25 +559,25 @@ void CheckConfiguration(){
     // Full capacity establishes a complete collection even if unused
     // wire positions are unknown. Receipt qualification is still necessary.
     {
-        Conflicts raw;
+        EquipmentObservation raw;
         gearApi.active_equipment_tab=2;
         EquipmentDifferences(gearApi,gear,raw);
-        assert(!(raw.equipment[GWL_EQUIP_HELM].comparable&(1u<<4)));
+        assert(!(raw.body.slots[GWL_EQUIP_HELM].comparable&(1u<<4)));
         auto complete=Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{gearFields});
         assert(complete);
         Persistence::CompareAdmittedComponents(gearApi,complete.operator->(),raw,true);
-        assert((raw.equipment[GWL_EQUIP_HELM].comparable&(1u<<4))&&!raw.equipment[GWL_EQUIP_HELM].Conflict());
-        Conflicts prior;prior.equipment[GWL_EQUIP_HELM].Compare(4,true);
-        prior.Reconcile(raw);assert(!prior.equipment[GWL_EQUIP_HELM].Conflict());
-        Conflicts rejected;
+        assert((raw.body.slots[GWL_EQUIP_HELM].comparable&(1u<<4))&&!raw.body.slots[GWL_EQUIP_HELM].Conflict());
+        EquipmentBodyConflicts prior;prior.slots[GWL_EQUIP_HELM].Compare(4,true);
+        prior.Reconcile(raw.body);assert(!prior.slots[GWL_EQUIP_HELM].Conflict());
+        EquipmentObservation rejected;
         Persistence::CompareAdmittedComponents(gearApi,admittedGear.operator->(),rejected,true);
-        assert(!(rejected.equipment[GWL_EQUIP_HELM].comparable&(1u<<4)));
+        assert(!(rejected.body.slots[GWL_EQUIP_HELM].comparable&(1u<<4)));
         auto changed=gearApi;changed.equipment.front().id=99;
         Persistence::CompareAdmittedComponents(changed,complete.operator->(),rejected,true);
-        assert(!(rejected.equipment[GWL_EQUIP_HELM].comparable&(1u<<4)));
+        assert(!(rejected.body.slots[GWL_EQUIP_HELM].comparable&(1u<<4)));
         auto different=gearApi;different.equipment.front().infusions={42,42};
         Persistence::CompareAdmittedComponents(different,complete.operator->(),rejected,true);
-        assert(rejected.equipment[GWL_EQUIP_HELM].Conflict());
+        assert(rejected.body.slots[GWL_EQUIP_HELM].Conflict());
     }
     const auto gearFallback=CC::Equipment(gearApi,*admittedGear,false);
     const auto* helmFallback=AlterEgo::FindComparisonEquipment(gearFallback.value.equipment,"Helm",2);
@@ -738,16 +738,19 @@ void CheckConfiguration(){
         using AlterEgo::Live::RuntimeHost::ConfigurationEvidence;
         const auto inactiveBody=std::make_shared<const AlterEgo::Character>(*admitted);
         ConfigurationEvidence evidence;evidence.profession="Necromancer";
-        evidence.PublishEquipment(false,true,true,10,0,{},2,inactiveBody,false);
+        EquipmentConflicts equipmentConflicts;
+        EquipmentBodyConflicts contradiction;contradiction.slots[GWL_EQUIP_HELM].Compare(1,true);
+        equipmentConflicts.Reconcile(2,contradiction);
+        evidence.PublishEquipment(false,true,true,10,0,{},2,inactiveBody,{});
         assert(evidence.EquipmentFor(*admitted,2)==inactiveBody.get()&&!evidence.ObservedEquipmentTab(*admitted)&&evidence.equipmentSerial==10);
         ConfigurationEvidence expired;expired.profession=evidence.profession;
-        expired.PublishEquipment(true,true,false,10,0,{},2,inactiveBody,true);
-        assert(!expired.EquipmentFor(*admitted,2)&&!expired.inactiveEquipmentConflict&&!expired.equipmentSerial);
+        expired.PublishEquipment(true,true,false,10,0,{},2,inactiveBody,equipmentConflicts);
+        assert(!expired.EquipmentFor(*admitted,2)&&expired.EquipmentConflictFor(2)&&!expired.equipmentSerial);
         ConfigurationEvidence stale;stale.profession=evidence.profession;
-        stale.PublishEquipment(false,false,true,10,0,{},2,inactiveBody,true);
+        stale.PublishEquipment(false,false,true,10,0,{},2,inactiveBody,equipmentConflicts);
         assert(!stale.EquipmentFor(*admitted,2)&&stale.EquipmentConflictFor(2));
         ConfigurationEvidence selectedOnly;selectedOnly.profession=evidence.profession;
-        selectedOnly.PublishEquipment(true,true,true,11,1,{},2,inactiveBody,false);
+        selectedOnly.PublishEquipment(true,true,true,11,1,{},2,inactiveBody,{});
         assert(selectedOnly.ObservedEquipmentTab(*admitted)==1&&selectedOnly.EquipmentFor(*admitted,2)==inactiveBody.get());
         const auto hasBody=[](const AlterEgo::Character& owner,int tab){return AlterEgo::CaptureSource::HasEquipment(owner,tab);};
         assert(selectedOnly.MissingSelectedEquipmentBody(*admitted,1,hasBody));
@@ -755,11 +758,10 @@ void CheckConfiguration(){
         assert(!selectedOnly.ActiveRecognition().EquipmentFor(*admitted,2));
         auto activeApi=*admitted;activeApi.active_equipment_tab=2;
         assert(!evidence.ActiveRecognition().EquipmentFor(activeApi,2));
-        stale.inactiveEquipmentConflict=true;
         assert(stale.ActiveRecognition().EquipmentConflictFor(2));
         ConfigurationEvidence activeOnly;activeOnly.profession=evidence.profession;
         auto activeBody=std::make_shared<const AlterEgo::Character>(*admittedZero);
-        activeOnly.PublishEquipment(true,false,true,12,1,activeBody,2,{},false);
+        activeOnly.PublishEquipment(true,false,true,12,1,activeBody,2,{},{});
         assert(activeOnly.EquipmentFor(*admittedZero,1)==activeBody.get()&&!activeOnly.EquipmentFor(*admittedZero,2));
         auto different=*admitted;different.profession="Warrior";assert(!evidence.EquipmentFor(different,2));
         using AlterEgo::Live::ConfigurationDemand;
@@ -803,7 +805,7 @@ void CheckConfiguration(){
                 if(!ConfigurationTargetMatches(current,account,name,ready,credentials))return out;
                 out.profession=target.profession;
                 out.PublishEquipment(true,true,visible.Matches(current->wire,1,clock),11,1,activeBody,
-                    visible.tab,body,false);
+                    visible.tab,body,{});
                 return out;
             };
             const auto frame=[&](const AlterEgo::Character& ch,int tab,bool explicitTab){
@@ -822,7 +824,7 @@ void CheckConfiguration(){
             auto received=frame(target,2,true);
             assert(received.EquipmentFor(target,2)==body.get()&&received.ComparisonKey(target,2)!=pendingKey);
             assert(!received.ActiveRecognition().EquipmentFor(target,2));
-            auto changed=received;changed.inactiveEquipmentConflict=true;
+            auto changed=received;changed.equipmentConflicts.Reconcile(2,contradiction);
             assert(changed.ComparisonKey(target,2)!=received.ComparisonKey(target,2));
             auto switched=frame(target,3,true);
             assert(visible.tab==3&&!visible.Admits(2,issued,context,1,clock)&&!switched.EquipmentFor(target,2));
@@ -848,18 +850,210 @@ void CheckConfiguration(){
             credentials=2;assert(!frame(target,2,true).EquipmentFor(target,2));
             assert(renewals==beforeOther&&reads>0);
         }
-        Conflicts agreement;agreement.equipmentTab.Compare(0,false);
-        agreement.equipment[GWL_EQUIP_HELM].Compare(0,false);
-        agreement.equipment[GWL_EQUIP_HELM].Compare(3,true);
+        EquipmentObservation agreement;agreement.equipmentTab.Compare(0,false);
+        agreement.body.slots[GWL_EQUIP_HELM].Compare(0,false);
+        agreement.body.slots[GWL_EQUIP_HELM].Compare(3,true);
         auto rejected=agreement;
         Persistence::RestrictEquipmentAgreement(rejected,Persistence::Receipt{},2,false);
-        assert(rejected.equipment[GWL_EQUIP_HELM].comparable==8&&rejected.equipment[GWL_EQUIP_HELM].Conflict());
+        assert(rejected.body.slots[GWL_EQUIP_HELM].comparable==8&&rejected.body.slots[GWL_EQUIP_HELM].Conflict());
         Persistence::RestrictEquipmentAgreement(agreement,Persistence::Receipt{fields},2,false);
-        assert(agreement.equipment[GWL_EQUIP_HELM].comparable==9&&agreement.equipment[GWL_EQUIP_HELM].Conflict());
+        assert(agreement.body.slots[GWL_EQUIP_HELM].comparable==9&&agreement.body.slots[GWL_EQUIP_HELM].Conflict());
         auto retrieved=oldHelm;retrieved.active_equipment_tab=1;retrieved.equipment.front().tab=2;
-        Conflicts inactiveDiff;
+        EquipmentObservation inactiveDiff;
         EquipmentDifferences(retrieved,inactive,inactiveDiff,false);
-        assert(!inactiveDiff.equipmentTab.Conflict()&&inactiveDiff.equipment[GWL_EQUIP_HELM].Conflict());
+        assert(!inactiveDiff.equipmentTab.Conflict()&&inactiveDiff.body.slots[GWL_EQUIP_HELM].Conflict());
+    }
+    // D2.2: exact template + position + field ownership. Exercise production
+    // wire comparison, receipt reconciliation, publication, recognition and
+    // the shared revision fence, not a parallel implementation.
+    {
+        using namespace AlterEgo::Live::RuntimeHost;
+        using namespace AlterEgo::Live;
+        using namespace std::chrono_literals;
+        AlterEgo::Character target;target.profession="Necromancer";target.active_equipment_tab=1;
+        target.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
+        for(int tab=1;tab<=3;++tab)for(const char* slot:{"Helm","Boots"}){
+            AlterEgo::EquipmentItem item;item.tab=tab;item.slot=slot;item.id=15;item.stat_id=3;
+            item.upgrades={43};item.upgrades_observed=true;item.infusions={42};item.infusions_observed=true;
+            target.equipment.push_back(item);
+        }
+        auto empty=target.equipment.front();empty.slot="Coat";empty.id=0;empty.explicitly_empty=true;
+        target.equipment.push_back(empty);
+        EquipmentConflicts owner;
+        const auto marker=[](int tab){return Persistence::EquipmentFields(tab,nullptr).front();};
+        const auto base=[](int tab,int pos,uint32_t id){return Persistence::Field{K::Item,tab,pos,0,id?1:0,{id}};};
+        const auto stat=[](int tab,int pos,uint32_t id,uint32_t value){return Persistence::Field{K::Stat,tab,pos,id,1,{value}};};
+        const auto wire=[](int tab,uint32_t slot,uint32_t id,bool active){
+            GWL_EquipmentRow row{};row.template_index=tab-1;row.slot=slot;row.active={GWL_VALUE_KNOWN,active?1u:0u};
+            if(id){row.state=GWL_SLOT_OCCUPIED;row.item_id={GWL_VALUE_KNOWN,id};}
+            return row;
+        };
+        const auto observe=[&](int tab,bool active,const GWL_EquipmentRow& row,const Persistence::Receipt& receipt){
+            EquipmentObservation diff;EquipmentDifferences(target,row,diff,active);
+            AlterEgo::Character projected;projected.profession=target.profession;projected.active_equipment_tab=tab;
+            auto body=Persistence::AdmittedEquipment(projected,receipt);
+            Persistence::ReconcileEquipmentReceipt(owner,target,diff,receipt,tab,active,body?&*body:nullptr);
+        };
+        const auto publish=[&](int active,bool demand=false,int inactive=0){
+            ConfigurationEvidence out;out.profession=target.profession;
+            out.PublishEquipment(true,false,demand,10,active,{},inactive,{},owner);
+            return out;
+        };
+        constexpr auto H=GWL_EQUIP_HELM,B=GWL_EQUIP_BOOTS;
+        auto mask=[&](int tab,int pos){return owner.BodyMask(tab)[pos];};
+        observe(2,true,wire(2,H,0,true),Persistence::Receipt{{marker(2)}});
+        observe(1,false,wire(1,H,16,false),Persistence::Receipt{{base(1,H,16)}});
+        assert(publish(2,true,1).EquipmentConflictFor(1,1)&&owner.selection.Conflict());
+        // Lead reproduction: activation/selection-only clears selection, not item.
+        observe(1,true,wire(1,H,0,true),Persistence::Receipt{{marker(1)}});
+        auto activated=publish(1);
+        assert(!activated.EquipmentSelectionConflict()&&activated.EquipmentConflictFor(1,1)&&mask(1,H)==2u);
+        assert(!activated.EquipmentConflictFor(2,1)&&!activated.EquipmentFor(target,1));
+        const auto initialKey=activated.ComparisonKey(target,1);
+        // A different template changes neither the selected mask nor the key.
+        auto unrelated=wire(3,B,15,false);unrelated.stat_id={GWL_VALUE_KNOWN,4};
+        observe(3,false,unrelated,Persistence::Receipt{{base(3,B,15),stat(3,B,15,4)}});
+        assert(mask(3,B)==4u&&publish(1).ComparisonKey(target,1)==initialKey);
+        unrelated.stat_id={GWL_VALUE_KNOWN,3};
+        observe(3,false,unrelated,Persistence::Receipt{{base(3,B,15),stat(3,B,15,3)}});
+        // A change of another position on the same tab invalidates the key
+        // even while selection, serial and aggregate conflict are unchanged.
+        auto keySlot=wire(1,B,15,false);keySlot.stat_id={GWL_VALUE_KNOWN,4};
+        observe(1,false,keySlot,Persistence::Receipt{{base(1,B,15),stat(1,B,15,4)}});
+        assert(publish(1).EquipmentConflictFor(1,1)&&publish(1).ComparisonKey(target,1)!=initialKey);
+        keySlot.stat_id={GWL_VALUE_KNOWN,3};
+        observe(1,false,keySlot,Persistence::Receipt{{base(1,B,15),stat(1,B,15,3)}});
+        assert(publish(1).ComparisonKey(target,1)==initialKey);
+        // Active to inactive, separate tab and slot conflicts.
+        auto other=wire(2,B,15,true);other.stat_id={GWL_VALUE_KNOWN,4};
+        observe(2,true,other,Persistence::Receipt{{marker(2),base(2,B,15),stat(2,B,15,4)}});
+        assert(mask(1,H)==2u&&mask(2,B)==4u&&!mask(2,H)&&!mask(3,H));
+        auto boots=wire(1,B,15,false);boots.stat_id={GWL_VALUE_KNOWN,4};
+        observe(1,false,boots,Persistence::Receipt{{base(1,B,15),stat(1,B,15,4)}});
+        assert(mask(1,B)==4u&&mask(1,H)==2u&&publish(2).EquipmentConflictFor(1,1));
+        observe(1,true,wire(1,H,0,true),Persistence::Receipt{{marker(1)}});
+        assert(!owner.selection.Conflict()&&mask(1,H)&&mask(1,B)&&mask(2,B));
+        // Resolve body independently of the selection conflict.
+        observe(2,true,wire(2,H,0,true),Persistence::Receipt{{marker(2)}});
+        observe(1,false,wire(1,H,15,false),Persistence::Receipt{{base(1,H,15)}});
+        assert(!mask(1,H)&&mask(1,B)&&owner.selection.Conflict());
+        // Dependent contradictions include duplicate multiplicity and excess.
+        auto changed=wire(1,H,15,false);changed.stat_id={GWL_VALUE_KNOWN,4};
+        changed.upgrades[0]={GWL_VALUE_KNOWN,43};changed.upgrades[1]={GWL_VALUE_KNOWN,43};
+        changed.infusions[0]={GWL_VALUE_KNOWN,42};changed.infusions[1]={GWL_VALUE_KNOWN,42};
+        const auto u=Persistence::Field{K::Upgrades,1,H,15,2,{43,43}};
+        const auto i=Persistence::Field{K::Infusions,1,H,15,2,{42,42},true};
+        observe(1,false,changed,Persistence::Receipt{{base(1,H,15),stat(1,H,15,4),u,i}});
+        assert(mask(1,H)==28u);
+        // A rejected replacement must not retire the old dependencies.
+        observe(1,false,wire(1,H,16,false),Persistence::Receipt{});
+        assert(mask(1,H)==30u);
+        auto agrees=wire(1,H,15,false);agrees.stat_id={GWL_VALUE_KNOWN,3};
+        agrees.upgrades[0]={GWL_VALUE_KNOWN,43};agrees.upgrades[1]={GWL_VALUE_KNOWN,0};
+        agrees.infusions[0]={GWL_VALUE_KNOWN,42};agrees.infusions[1]={GWL_VALUE_KNOWN,0};agrees.infusions[2]={GWL_VALUE_KNOWN,0};
+        observe(1,false,agrees,Persistence::Receipt{});
+        observe(1,false,agrees,Persistence::Receipt{{base(2,H,15),stat(2,H,15,3)}});
+        observe(1,false,agrees,Persistence::Receipt{{stat(1,H,15,3)}});
+        assert(mask(1,H)==30u);
+        observe(1,false,agrees,Persistence::Receipt{{base(1,H,15),stat(1,H,16,3)}});
+        assert(mask(1,H)==28u);
+        // Partial collections, even compatible subsets, cannot prove equality.
+        observe(1,false,agrees,Persistence::Receipt{{base(1,H,15),
+            Persistence::Field{K::Upgrades,1,H,15,1,{43},true},
+            Persistence::Field{K::Infusions,1,H,15,1,{42},true}}});
+        assert(mask(1,H)==28u);
+        observe(1,false,agrees,Persistence::Receipt{{base(1,H,15),stat(1,H,15,3)}});
+        assert(mask(1,H)==24u);
+        observe(1,false,agrees,Persistence::Receipt{{base(1,H,15),Persistence::Field{K::Upgrades,1,H,15,1,{43}}}});
+        assert(mask(1,H)==16u);
+        observe(1,false,agrees,Persistence::Receipt{{base(1,H,15),Persistence::Field{K::Infusions,1,H,15,1,{42}}}});
+        assert(!mask(1,H)&&mask(1,B)&&mask(2,B));
+        // Independently admitted replacement retires only its own dependencies.
+        observe(1,false,changed,Persistence::Receipt{{base(1,H,15),stat(1,H,15,4),u,i}});
+        observe(1,false,wire(1,H,16,false),Persistence::Receipt{{base(1,H,16)}});
+        assert(mask(1,H)==2u&&mask(1,B)==4u&&mask(2,B)==4u);
+        auto cleared=wire(1,H,0,false);cleared.state=GWL_SLOT_EMPTY;
+        observe(1,false,cleared,Persistence::Receipt{{base(1,H,0)}});
+        assert(mask(1,H)==3u);
+        auto coat=wire(1,GWL_EQUIP_COAT,15,false);
+        observe(1,false,coat,Persistence::Receipt{{base(1,GWL_EQUIP_COAT,15)}});
+        assert(mask(1,GWL_EQUIP_COAT)==3u);
+        coat.state=GWL_SLOT_EMPTY;coat.item_id={};
+        observe(1,false,coat,Persistence::Receipt{{base(1,GWL_EQUIP_COAT,0)}});
+        assert(!mask(1,GWL_EQUIP_COAT));
+        // Complete empty collections contradict known nonempty arrays; a
+        // complete empty receipt can resolve agreement with empty API arrays.
+        auto emptySockets=wire(3,H,15,false);
+        for(auto& value:emptySockets.upgrades)value={GWL_VALUE_KNOWN,0};
+        for(auto& value:emptySockets.infusions)value={GWL_VALUE_KNOWN,0};
+        observe(3,false,emptySockets,Persistence::Receipt{{base(3,H,15),
+            Persistence::Field{K::Upgrades,3,H,15,0,{}},Persistence::Field{K::Infusions,3,H,15,0,{}}}});
+        assert(mask(3,H)==24u);
+        auto oldEmpty=target;
+        for(auto& item:oldEmpty.equipment)if(item.tab==3&&item.slot=="Helm"){item.upgrades.clear();item.infusions.clear();}
+        EquipmentObservation emptyDiff;EquipmentDifferences(oldEmpty,emptySockets,emptyDiff,false);
+        assert((emptyDiff.body.slots[H].comparable&24u)==24u&&!emptyDiff.body.slots[H].Conflict());
+        EquipmentConflicts emptyOwner;
+        auto nonempty=wire(3,H,15,false);
+        nonempty.upgrades[0]={GWL_VALUE_KNOWN,43};nonempty.infusions[0]={GWL_VALUE_KNOWN,42};
+        EquipmentObservation nonemptyDiff;EquipmentDifferences(oldEmpty,nonempty,nonemptyDiff,false);
+        Persistence::ReconcileEquipmentReceipt(emptyOwner,oldEmpty,nonemptyDiff,Persistence::Receipt{},3,false,nullptr);
+        assert(emptyOwner.BodyMask(3)[H]==24u);
+        AlterEgo::Character emptyProjected;emptyProjected.profession=target.profession;emptyProjected.active_equipment_tab=3;
+        const Persistence::Receipt empties{{base(3,H,15),Persistence::Field{K::Upgrades,3,H,15,0,{}},
+            Persistence::Field{K::Infusions,3,H,15,0,{}}}};
+        const auto emptyAdmitted=Persistence::AdmittedEquipment(emptyProjected,empties);
+        Persistence::ReconcileEquipmentReceipt(emptyOwner,oldEmpty,emptyDiff,Persistence::Receipt{},3,false,nullptr);
+        assert(emptyOwner.BodyMask(3)[H]==24u);
+        Persistence::ReconcileEquipmentReceipt(emptyOwner,oldEmpty,emptyDiff,empties,3,false,&*emptyAdmitted);
+        assert(!emptyOwner.BodyConflict(3));
+        // The legacy shared relic is comparable only for its retrieved
+        // active template, never for another semantic template.
+        auto relic=target.equipment.front();relic.slot="Relic";relic.tab=0;target.equipment.push_back(relic);
+        EquipmentObservation shared,unshared;
+        EquipmentDifferences(target,wire(1,GWL_EQUIP_RELIC,16,true),shared,true);
+        EquipmentDifferences(target,wire(2,GWL_EQUIP_RELIC,16,true),unshared,true);
+        assert(shared.body.slots[GWL_EQUIP_RELIC].Conflict()&&!unshared.body.slots[GWL_EQUIP_RELIC].Conflict());
+        // Close/expire/reopen the actual demand without losing protection.
+        GWL_Context ctx{};ctx.size=sizeof(ctx);ctx.session_generation=1;ctx.account_generation=1;
+        ctx.character_generation=1;ctx.credential_generation=1;ctx.map_id=1;ctx.profession=1;ctx.character[0]='A';
+        ConfigurationDemand demand;const auto now=ConfigurationDemand::Clock::time_point{};
+        assert(demand.Renew(1,ctx,1,now));const auto generation=demand.generation;
+        assert(publish(2,demand.Matches(ctx,1,now),1).EquipmentConflictFor(1,1));
+        assert(!demand.Matches(ctx,1,now+3s)&&publish(2,false).EquipmentConflictFor(1,1));
+        assert(demand.Renew(2,ctx,1,now+3s)&&!demand.Admits(1,generation,ctx,1,now+3s));
+        assert(demand.Renew(1,ctx,1,now+3s)&&publish(2,true,1).EquipmentConflictFor(1,1));
+        assert(demand.Cancel()&&publish(2).EquipmentConflictFor(1,1));
+        // No inactive body is promoted into active recognition.
+        auto positive=std::make_shared<const AlterEgo::Character>(target);
+        ConfigurationEvidence visible;visible.profession=target.profession;
+        visible.PublishEquipment(false,true,true,10,0,{},1,positive,owner);
+        assert(visible.EquipmentFor(target,1)&&!visible.ActiveRecognition().EquipmentFor(target,1));
+        AlterEgo::BuildComparison partialCoverage;partialCoverage.SetCoverage(true,true);
+        visible.ApplyEquipmentCoverage(target,1,partialCoverage);
+        assert(partialCoverage.PartialLiveEquipment()&&!partialCoverage.EquipmentCovered());
+        AlterEgo::BuildComparison result;result.SetCoverage(true,true);
+        result.Add("Exact item IDs","Helm","15","15","15","15");
+        visible.ActiveRecognition().ApplyEquipmentCoverage(target,1,result);
+        assert(!result.EquipmentCovered()&&!AlterEgo::Recognize(result).Full());
+        assert(publish(1).ComparisonKey(target,1)!=initialKey);
+        // Same production publication fence as D3.1.
+        GameplayContext::Sample sample;sample.address.account="A";sample.address.name="Hero";
+        sample.address.credentialGeneration=1;sample.wire=ctx;
+        std::optional<GameplayContext::Sample> current=sample;
+        const auto qualified=[&](const std::string& account,const std::string& name,uint64_t credentials,uint64_t management,uint64_t api){
+            return ConfigurationEvidenceMatches(current,account,name,true,credentials,ctx,management,1,api,1)
+                ?publish(1):ConfigurationEvidence{};
+        };
+        assert(qualified("A","Hero",1,1,1).EquipmentConflictFor(1,1));
+        assert(!qualified("B","Hero",1,1,1).EquipmentConflictFor(1,1));
+        assert(!qualified("A","Other",1,1,1).EquipmentConflictFor(1,1));
+        assert(!qualified("A","Hero",2,1,1).EquipmentConflictFor(1,1));
+        assert(!qualified("A","Hero",1,2,1).EquipmentConflictFor(1,1));
+        assert(!qualified("A","Hero",1,1,2).EquipmentConflictFor(1,1));
+        ++current->wire.character_generation;
+        assert(!qualified("A","Hero",1,1,1).EquipmentConflictFor(1,1));
+        owner={};assert(!publish(1).EquipmentConflictFor(1,1));
     }
     // Active template selection must follow semantic tab identity, including
     // sparse/reordered cached tabs, but never redirect explicit selections.
