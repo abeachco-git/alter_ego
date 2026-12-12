@@ -32,6 +32,9 @@ struct Slot {
     // Retrieval-only source evidence; not rehydrated into the Inventory UI.
     Cache::PrivateObservations::EquipmentValues sourceDetails;
 };
+// Display-only observation, not a member of the canonical physical-stock
+// vector or ownership index. The runtime must still qualify its receipt.
+struct LiveItemEvidence {Slot slot;int64_t observedUs=0;};
 struct BagContainer {
     uint32_t position=0;
     std::optional<uint32_t> item,capacity;

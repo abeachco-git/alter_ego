@@ -165,6 +165,38 @@ inline std::vector<Retained> Read(Database::Connection& db,L::Domain domain,cons
     }
     return out;
 }
+// Project only positive item identities from the same private read
+// transaction. An older API snapshot never donates binding or instance
+// metadata to a different occupant. Current receipt checks are host-owned.
+inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInventory::LiveItemEvidence>& out){
+    auto q=db.Prepare(
+        "SELECT l.account,l.scope,l.character,l.kind,l.container,l.position,l.item_id,l.quantity,l.capacity,l.observed_us,"
+        "m.success,t.observed_us FROM private_live_storage_values l "
+        "LEFT JOIN native_inventory_scopes m ON m.account=l.account AND m.scope=l.scope AND m.character=l.character "
+        "LEFT JOIN native_inventory_slot_stamps t ON t.account=l.account AND t.scope=l.scope AND t.character=l.character "
+        "LEFT JOIN cache_character_bindings c ON c.account=l.account AND c.name=l.character "
+        "WHERE l.item_id>0 AND (l.scope<>'Bags' OR (c.local_id=l.binding_id AND c.binding_revision=l.binding_revision))");
+    while(q.Step()){
+        const auto stamp=q.Integer(9);
+        const auto api=ApiWatermark(q.IsNull(10)?0:q.Integer(10),q.IsNull(11)?std::nullopt:std::optional<int64_t>(q.Integer(11)));
+        if(stamp<=api)continue;
+        NativeInventory::Slot slot;
+        slot.account=q.Text(0);slot.scope=q.Text(1);slot.character=q.Text(2);
+        const Field f{static_cast<uint32_t>(q.Integer(3)),static_cast<uint32_t>(q.Integer(4)),static_cast<uint32_t>(q.Integer(5)),
+            static_cast<uint32_t>(q.Integer(6)),static_cast<uint32_t>(q.Integer(7)),static_cast<uint32_t>(q.Integer(8))};
+        const auto domain=slot.scope=="Bags"?L::Domain::Bags:slot.scope=="Bank"?L::Domain::Bank:L::Domain::Shared;
+        if(!Valid(domain,f))throw std::runtime_error("Invalid Live item evidence");
+        if(f.kind==GWL_BAG_POSITION){
+            NativeInventory::BagContainer bag;bag.position=f.position;bag.item=f.item;
+            if(f.capacity)bag.capacity=f.capacity;
+            slot=NativeInventory::EquippedBagSlot(slot.account,slot.character,bag);
+        }else{
+            slot.position=domain==L::Domain::Bags?std::to_string(f.container)+"/"+std::to_string(f.position):std::to_string(f.position);
+            slot.id=f.item;slot.count=f.quantity;
+        }
+        out.push_back({std::move(slot),stamp});
+    }
+}
 // Protective evidence is not current Live coverage. A newer verified
 // contradiction to retained API stock remains relevant until a newer API
 // snapshot or newer comparable Live observation resolves it. Never mix

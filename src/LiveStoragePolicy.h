@@ -168,6 +168,23 @@ struct Cadences {
         }
         return false;
     }
+    void Accepted(Domain domain,const GWL_Context& context,int64_t stamp){
+        switch(domain){
+        case Domain::Bags:bags.Accepted(context,stamp);break;
+        case Domain::Bank:bank.Accepted(context,stamp);break;
+        case Domain::Shared:shared.Accepted(context,stamp);break;
+        case Domain::Materials:materials.Accepted(context,stamp);break;
+        }
+    }
+    bool Current(Domain domain,const GWL_Context& context,int64_t stamp,Clock::time_point now)const{
+        switch(domain){
+        case Domain::Bags:return bags.Current(context,stamp,now);
+        case Domain::Bank:return bank.Current(context,stamp,now);
+        case Domain::Shared:return shared.Current(context,stamp,now);
+        case Domain::Materials:return materials.Current(context,stamp,now);
+        }
+        return false;
+    }
     bool Claim(Domain domain,const GWL_Context& context,bool manual,Clock::time_point now){
         switch(domain){
         case Domain::Bags:return bags.Claim(context,manual,now);

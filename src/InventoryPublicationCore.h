@@ -26,6 +26,7 @@ inline void FilterIdentityView(ReadModel& next,bool existingIndex=false){
     const auto rowCount=next.inventory.rows.size();
     filterRows(next.inventory.rows);
     filterRows(next.inventory.nonStock);
+    filterRows(next.inventory.liveItems);
     auto& bags=next.inventory.bags;
     bags.erase(std::remove_if(bags.begin(),bags.end(),[&](const auto& b){return !safe(b.account,b.character);}),bags.end());
     auto& states=next.inventory.states;

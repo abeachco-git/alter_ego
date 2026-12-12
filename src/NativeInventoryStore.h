@@ -34,6 +34,8 @@ struct Projection {
     std::map<std::string,std::set<std::string>> guildAccess;
     std::map<uint32_t,ItemFlags> flags;
     std::vector<Row> rows;
+    // Independently retained newer Live positions, never included in stock.
+    std::vector<LiveItemEvidence> liveItems;
     // Reported null slots (id == 0) and zero-count item observations. Never stock,
     // never indexed for ownership, and never a reason for public metadata demand.
     std::vector<Row> nonStock;

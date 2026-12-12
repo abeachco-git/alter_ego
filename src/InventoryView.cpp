@@ -803,7 +803,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     std::string subtitle;
     if(!itemRarity.empty()&&itemRarity!="Unknown")subtitle=itemRarity;
     if(!itemType.empty()&&itemType!="Unknown"){if(!subtitle.empty())subtitle+=" / ";subtitle+=CatalogEquipment::CategoryDisplayLabel(itemType);}
-    const auto quantity=std::string(observed?"Personal reported: ":"Personal: ")+UI::GroupDigits(std::to_string(total));
+    const auto liveLocations=InventorySource::CurrentLiveItemLocations(*v,group.id,selectedAccount);
+    const auto quantity=std::string(!liveLocations.empty()?"Personal (API): ":observed?"Personal reported: ":"Personal: ")+UI::GroupDigits(std::to_string(total));
     UI::CatalogBanner(name,subtitle,itemRarity,quantity,group.id,definition?definition->icon_url:std::string{},ImGui::GetStyleColorVec4(ImGuiCol_Text));
     static const std::map<CharacterOrder::Key,int64_t> noTargets;
     ImGui::PushID(static_cast<int>(group.id));ItemMenu(group.id,name,representative.chat,group.count>0?detail.loadTargets:noTargets);ImGui::PopID();
@@ -818,6 +819,15 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     if(groupQuantity!=groupCounts.end()&&groupQuantity->second!=total&&groupQuantity->second!=group.count)
         ImGui::TextDisabled("Selected group: %lld",static_cast<long long>(groupQuantity->second));
     InventoryLocations::Render(*v,detail,group.id,name,representative.chat,multi,guildEligible,professionForKey);
+    if(!liveLocations.empty()){
+        RenderSectionHeader("Live observations",UI::SectionGold);
+        for(const auto& slot:liveLocations){
+            auto label=LocationLabel(slot);
+            if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){label=Display(a)+" / "+label;break;}
+            ImGui::TextWrapped("%s x%s",label.c_str(),UI::GroupDigits(std::to_string(slot.count)).c_str());
+        }
+        ImGui::TextDisabled("Separate observations; not included in API totals.");
+    }
     auto flags=v->inventory.flags.find(group.id);
     constexpr unsigned detailParts=TooltipCore::ItemAll&~TooltipCore::ItemType;
     const bool bound=flags!=v->inventory.flags.end()&&(flags->second.accountBound||flags->second.soulbound||flags->second.bindOnUse);

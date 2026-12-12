@@ -184,6 +184,13 @@ int case_native_inventory(int,char**){
         assert(!R::LiveStorageDemand("Materials","Materials",true));
         assert(!R::LiveStorageDemand(R::StatisticsDemand,"Materials",false));
         assert(gate.Claim(L::Domain::Materials,c,false,tick));
+        gate.Accepted(L::Domain::Materials,c,21);
+        assert(gate.Current(L::Domain::Materials,c,21,tick+std::chrono::seconds(14)));
+        assert(!gate.Current(L::Domain::Materials,c,20,tick));
+        assert(!gate.Current(L::Domain::Bank,c,21,tick));
+        assert(!gate.Current(L::Domain::Materials,c,21,tick+std::chrono::seconds(15)));
+        auto switched=c;++switched.character_generation;
+        assert(!gate.Current(L::Domain::Materials,switched,21,tick));
         assert(!gate.Due(L::Domain::Materials,c,false,tick+std::chrono::seconds(14)));
         assert(gate.Due(L::Domain::Materials,c,false,tick+std::chrono::seconds(15)));
         const std::vector<GWL_MaterialRow> materialRows{{11,0,{GWL_VALUE_KNOWN,0,0}},

@@ -39,6 +39,22 @@ inline bool Capture(const std::string& root,const CharacterIdentity::Address& ad
         });
     }catch(...){return false;}
 }
+inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInventory::LiveItemEvidence>& out){
+    auto q=db.Prepare(
+        "SELECT l.account,l.item_id,l.quantity,l.observed_us,m.success,t.observed_us "
+        "FROM private_live_material_values l "
+        "LEFT JOIN native_inventory_scopes m ON m.account=l.account AND m.scope='Materials' AND m.character='' "
+        "LEFT JOIN native_inventory_slot_stamps t ON t.account=m.account AND t.scope=m.scope AND t.character=m.character");
+    while(q.Step()){
+        const auto stamp=q.Integer(3);
+        const auto api=S::ApiWatermark(q.IsNull(4)?0:q.Integer(4),q.IsNull(5)?std::nullopt:std::optional<int64_t>(q.Integer(5)));
+        if(stamp<=api)continue;
+        NativeInventory::Slot slot;slot.account=q.Text(0);slot.scope="Materials";
+        slot.id=static_cast<uint32_t>(q.Integer(1));slot.count=q.Integer(2);
+        slot.position=std::to_string(slot.id);
+        out.push_back({std::move(slot),stamp});
+    }
+}
 // The same private snapshot as canonical Inventory. A unique explicit
 // API material entry is comparable regardless of the source's array order.
 // Absent or duplicate API entries are not evidence of zero.

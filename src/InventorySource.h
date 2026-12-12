@@ -38,6 +38,9 @@ bool Busy();
 bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,
     const std::string& character={},std::optional<int64_t> observed={});
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row);
+// Selected-item display only: exact current receipt and newer than API.
+// Never supplies the ownership index, loose stock, or aggregate quantities.
+std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount);
 // Exact known currency evidence: fresh qualified Live row or API coverage.
 // An omitted or expired Live balance cannot borrow API completeness.
 bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row);

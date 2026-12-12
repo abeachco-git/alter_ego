@@ -2811,6 +2811,8 @@ int case_database_core(int, char**) {
         auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
         assert(projection.states.size()==1&&projection.states[0].liveConflict&&projection.states[0].status=="Ready");
         assert(projection.rows.size()==1&&projection.rows[0].slot.count==2);
+        assert(projection.liveItems.size()==1&&projection.liveItems[0].slot.id==11&&projection.liveItems[0].slot.count==5);
+        assert(projection.liveItems[0].slot.binding==AlterEgo::NativeInventory::Binding::Unknown&&projection.liveItems[0].observedUs==100000002);
         auto matching=occupied;matching.quantity=known(2);
         const auto agreement=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{matching},{11});assert(agreement);
         assert(LS::Capture(root,L::Domain::Bank,address,100000003,*agreement,[]{return true;}).Complete(1));
@@ -2833,7 +2835,8 @@ int case_database_core(int, char**) {
         db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000004");
         rows=LS::Read(db,L::Domain::Bank,address);
         assert(!rows[0].Eligible(100000004)&&rows[0].apiUs==100000004);
-        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(!projection.states[0].liveConflict&&projection.liveItems.empty());
         assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;}).fields.empty());
         db.Exec("DELETE FROM native_inventory_slot_stamps");
         assert(LS::ApiWatermark(db,L::Domain::Bank,address)==100999999);
@@ -2845,6 +2848,9 @@ int case_database_core(int, char**) {
         assert(LS::Capture(root,L::Domain::Shared,address,101000000,*shared,[]{return true;}).Complete(1));
         assert(LS::Read(db,L::Domain::Bags,address).size()==2);
         assert(LS::Read(db,L::Domain::Shared,address).size()==1);
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(projection.liveItems.size()==2&&projection.liveItems[0].slot.character=="Hero");
+        assert(AlterEgo::NativeInventory::EquippedBagObservation(projection.liveItems[1].slot));
         assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==1);
         S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Characters);
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_values WHERE scope='Bags'")==0);
@@ -2882,6 +2888,10 @@ int case_database_core(int, char**) {
         auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
         assert(projection.states.size()==1&&projection.states[0].liveConflict);
         assert(projection.rows.size()==1&&projection.rows[0].slot.count==2);
+        assert(projection.liveItems.size()==4); // retained bank plus three material IDs
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& r){
+            return r.slot.scope=="Materials"&&r.slot.id==11&&r.slot.count==0&&r.observedUs==100000002;
+        }));
         assert(!M::Capture(root,address,100000002,{{11,9}},current));
         assert(M::Capture(root,address,100000003,{{11,2}},current));
         assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);

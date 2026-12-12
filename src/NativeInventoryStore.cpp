@@ -387,6 +387,11 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     // enrichment. No Live row is inserted into the physical-stock projection.
     auto conflicts=Cache::LiveStorageStore::ReadConflicts(db);
     Cache::LiveMaterialsStore::AddConflicts(db,conflicts);
+    Cache::LiveStorageStore::AppendItemEvidence(db,out.liveItems);
+    Cache::LiveMaterialsStore::AppendItemEvidence(db,out.liveItems);
+    std::sort(out.liveItems.begin(),out.liveItems.end(),[](const auto& a,const auto& b){
+        return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
+    });
     auto q=db.Prepare("SELECT account,scope,character,status,attempted,success FROM native_inventory_scopes ORDER BY account,scope,character");
     while(q.Step())out.states.push_back({q.Text(0),q.Text(1),q.Text(2),q.Text(3),q.Integer(4),q.Integer(5),
         conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0});

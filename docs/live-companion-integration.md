@@ -688,3 +688,18 @@ unadmitted. Manual preflight and complete domain qualification remain open.
 No new schema or API coverage claim. Portable cases cover matching counters,
 unknown values, duplicate identities, wrong requirements, independent groups
 and epoch/receipt invalidation.
+
+### Selected-item Live observations (candidate)
+
+The canonical private projection now includes separately typed item locations
+whose timestamps exceed the independent API watermark. Current-session display
+requires the exact committed receipt and its unexpired domain cadence, current
+capability, selected account, permission and gameplay identity. Current partial
+observations appear in the existing selected-item detail, separately from API
+totals; an explicit material zero is preserved. Equipped bags reuse the existing
+semantic location helper. The physical-stock vector, ownership index, purchase
+eligibility and totals remain API-owned. No second inventory repository, schema
+change, extra worker, automatic suppression or production capability admission.
+This slice does not make items absent from the API browse index searchable.
+Regression cases cover receipt expiry, context mismatch, API precedence,
+separation from retained stock and material zeros.

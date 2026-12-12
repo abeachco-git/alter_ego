@@ -881,7 +881,12 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             if(values.empty())return false;
             const auto stillCurrent=[&]{return CurrentLiveContext(request->context);};
             return CommitIfCharacterCurrent(account,sample->address,[&]{
-                return Cache::LiveMaterialsStore::Capture(root,sample->address,observedUs,values,stillCurrent);
+                if(!Cache::LiveMaterialsStore::Capture(root,sample->address,observedUs,values,stillCurrent))return false;
+                if(stillCurrent()){
+                    std::lock_guard<std::mutex> lock(liveStorageMutex);
+                    liveStorageCadences.Accepted(domain,request->context,observedUs);
+                }
+                return true;
             });
         }
         const auto read=bags?LiveHost::ReadInventory:domain==LiveStorage::Domain::Bank?LiveHost::ReadBank:LiveHost::ReadSharedInventory;
@@ -897,7 +902,12 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
         const auto stillCurrent=[&]{return CurrentLiveContext(request->context);};
         return CommitIfCharacterCurrent(account,sample->address,[&]{
             const auto receipt=Cache::LiveStorageStore::Capture(root,domain,sample->address,observedUs,*qualified,stillCurrent);
-            return !receipt.fields.empty();
+            if(receipt.fields.empty())return false;
+            if(stillCurrent()){
+                std::lock_guard<std::mutex> lock(liveStorageMutex);
+                liveStorageCadences.Accepted(domain,request->context,receipt.stamp);
+            }
+            return true;
         });
     }catch(const Background::Cancelled&){throw;}
     catch(...){Background::Checkpoint();return false;}
@@ -2311,6 +2321,38 @@ bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std
     return it!=v.scopes.end()&&!it->second.liveConflict&&it->second.status=="Ready"&&ScopeFresh(account,scope,character,observed.value_or(it->second.success));
 }
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row){return Fresh(v,row);}
+std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount){
+    std::vector<NativeInventory::Slot> out;
+    if(!id||v.inventory.privateReadFailed)return out;
+    const auto& rows=v.inventory.liveItems;
+    const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
+    if(first==rows.end()||first->slot.id!=id)return out;
+    try{
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||sample->address.credentialGeneration!=v.credentialEpoch||
+           v.blockedCredentials.count(sample->address.account))return out;
+        const auto accounts=SelectedAccounts(v,selectedAccount);
+        const auto account=std::find_if(accounts.begin(),accounts.end(),[&](const auto& a){return a.id==sample->address.account;});
+        if(account==accounts.end())return out;
+        uint64_t permitted=0;
+        for(const auto domain:LiveStorage::Domains){
+            const auto bit=LiveStorage::Capability(domain);
+            if(ScopePermitted(*account,LiveStorage::Scope(domain))&&LiveHost::HasCapability(bit))permitted|=bit;
+        }
+        const auto now=std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(liveStorageMutex);
+        for(auto it=first;it!=rows.end()&&it->slot.id==id;++it){
+            const auto& slot=it->slot;
+            if(slot.account!=sample->address.account||(!slot.character.empty()&&slot.character!=sample->address.name))continue;
+            for(const auto domain:LiveStorage::Domains)
+                if(slot.scope==LiveStorage::Scope(domain)&&(permitted&LiveStorage::Capability(domain))&&
+                   liveStorageCadences.Current(domain,sample->wire,it->observedUs,now)){
+                    out.push_back(slot);break;
+                }
+        }
+    }catch(...){return {};}
+    return out;
+}
 bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row){
     if(v.inventory.privateReadFailed||v.blockedCredentials.count(row.account))return false;
     if(row.source!=WalletEvidence::Live)return IsStoredScopeUsable(v,row.account,"Wallet");
