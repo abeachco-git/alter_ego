@@ -116,6 +116,8 @@ struct Objective {
 struct Period {
     int32_t meta_progress_current=0,meta_progress_complete=0,meta_reward_astral=0;
     bool meta_reward_claimed=false;std::vector<Objective> objectives;
+    // Display-only: a verified empty response is distinct from missing data.
+    bool verifiedEmpty=false;
 };
 inline Period ParseVault(const Json& j,bool special){
     Period out;

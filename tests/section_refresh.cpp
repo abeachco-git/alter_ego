@@ -28,6 +28,11 @@ int case_section_refresh(int, char**) {
     namespace F=AlterEgo::RefreshEngine;
     {
         namespace V=AlterEgo::NativeProgress::LiveVault;
+        V::DemandEpoch demand;
+        const auto first=demand.Begin();assert(demand.Current(first)&&demand.Begin()==first);
+        demand.End();assert(!demand.Current(first));
+        const auto reopened=demand.Begin();assert(reopened!=first&&demand.Current(reopened)&&!demand.Current(first));
+        demand.End();demand.End();assert(!demand.Current(reopened));
         using AlterEgo::NativeProgress::Period;
         const auto known=[](uint32_t n){return GWL_U32{GWL_VALUE_KNOWN,n};};
         V::Fence f;f.account="A";f.generation=1;f.epochs={1797033600,1796628600,1807632000};f.eligible={true,true,true};

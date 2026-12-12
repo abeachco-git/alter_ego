@@ -179,7 +179,7 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
     char suffix[64], summary[96];
     snprintf(suffix, sizeof(suffix), "(%s)", resetLabel);
     if(period.objectives.empty())
-        snprintf(summary,sizeof(summary),"No current objective data");
+        snprintf(summary,sizeof(summary),"%s",period.verifiedEmpty?"No objectives":"No current objective data");
     else if(unknownReward)
         snprintf(summary,sizeof(summary),"%d/%zu claimed   %d/%d known AA (+ ?)",
                  claimedCount,period.objectives.size(),earnedAA,totalAA);
@@ -194,7 +194,7 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
                                   summary, fullyClaimed,seasonEnd))
         return;
     if (period.objectives.empty()) {
-        ImGui::TextDisabled("  No data");
+        ImGui::TextDisabled("%s",period.verifiedEmpty?"No objectives returned by API.":"No current objective data.");
         return;
     }
 

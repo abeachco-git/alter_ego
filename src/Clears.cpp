@@ -176,6 +176,7 @@ namespace LV=AlterEgo::NativeProgress::LiveVault;
 namespace LH=AlterEgo::Live::RuntimeHost;
 // Protected by the existing completion owner; never persisted as API data.
 static LV::Cadence g_LiveVaultCadence;
+static LV::DemandEpoch g_LiveVaultDemand;
 static bool g_LiveVaultPending=false;
 struct LiveVaultEvidence {
     LV::Fence fence;
@@ -358,11 +359,13 @@ static void PollLiveVault(){
         const auto sample=LH::CurrentGameplay();
         if(!sample)return;
         LV::Fence fence;
+        uint64_t demand=0;
         std::vector<GWL_VaultExpected> expected;
         {
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             fence=LiveVaultFenceLocked();
             if(fence.account!=sample->address.account)return;
+            demand=g_LiveVaultDemand.Begin();
             g_LiveVaultCadence.ObserveDemand(sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
             if(g_LiveVaultPending||g_VaultFetching.load()||
                std::none_of(fence.eligible.begin(),fence.eligible.end(),[](bool v){return v;})||
@@ -373,7 +376,7 @@ static void PollLiveVault(){
             g_LiveVaultPending=true;claimed=true;
         }
         const auto finish=[] {std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;};
-        AlterEgo::Background::Workers().Launch([sample=*sample,fence,expected=std::move(expected),finish]{
+        AlterEgo::Background::Workers().Launch([sample=*sample,fence,demand,expected=std::move(expected),finish]{
             const auto run=[&]{
                 AlterEgo::Background::Checkpoint();
                 if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
@@ -381,6 +384,10 @@ static void PollLiveVault(){
                 if(account.generation!=sample.address.credentialGeneration||!account.permissions.count("progression"))return;
                 const auto request=LH::NewGameplayRequest(sample);
                 if(!request)return;
+                {
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    if(!g_LiveVaultDemand.Current(demand)||!(fence==LiveVaultFenceLocked())||g_VaultFetching.load())return;
+                }
                 const auto stamp=AlterEgo::Cache::ObservationTime();
                 const auto result=LH::ReadVault(*request,expected,GWL_MAX_OBJECTIVES,[]()->std::optional<GWL_Context>{
                     const auto fresh=LH::CurrentGameplay();
@@ -393,7 +400,7 @@ static void PollLiveVault(){
                     const auto fresh=LH::CurrentGameplay();
                     if(!fresh||!gwl_contract::same_context(fresh->wire,request->context))return false;
                     std::lock_guard<std::mutex> lock(g_ClearsMutex);
-                    if(!(fence==LiveVaultFenceLocked())||g_VaultFetching.load())return false;
+                    if(!g_LiveVaultDemand.Current(demand)||!(fence==LiveVaultFenceLocked())||g_VaultFetching.load())return false;
                     g_LiveVaultEvidence={fence,request->context,stamp,std::move(progress)};
                     g_LiveVaultCadence.Accepted(request->context,stamp);
                     return true;
@@ -1297,8 +1304,10 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         const auto now=std::time(nullptr);
         const auto fence=LiveVaultFenceLocked(now);
         VaultPeriod* periods[]={&daily,&weekly,&special};
-        for(size_t i=0;i<3;++i)
+        for(size_t i=0;i<3;++i){
             if(!LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i))))*periods[i]={};
+            else periods[i]->verifiedEmpty=periods[i]->objectives.empty();
+        }
         if(liveSample&&liveSample->address.account==g_VaultCacheAccount&&
            g_LiveVaultEvidence.fence==fence&&
            gwl_contract::same_context(g_LiveVaultEvidence.context,liveSample->wire)&&
@@ -1550,6 +1559,8 @@ static void RenderClearsShared(bool showVault) {
 void EndVaultViewDemand() {
     std::lock_guard<std::mutex> lock(g_ClearsMutex);
     g_VaultRetryIntent.EndDemand();
+    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
+    // The in-flight worker alone releases its pending claim.
 }
 
 void RenderVault() { RenderClearsShared(true); }
@@ -1558,7 +1569,7 @@ void RenderClears() { RenderClearsShared(false); }
 void ResetClearsPublicEpochCache(){
     AlterEgo::ClearsPublicRuntime::Reset();
     std::lock_guard<std::mutex> lock(g_ClearsMutex);
-    g_LiveVaultEvidence={};g_LiveVaultCadence={};g_LiveVaultPending=false;
+    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};g_LiveVaultPending=false;
 }
 
 // Called globally on startup and whenever the selected account changes, not
@@ -1617,7 +1628,8 @@ void SyncCompletionAccountCaches(bool render) {
         g_LastWeeklyReset = {};
         g_ClearsStatusMsg.clear();
 
-        g_LiveVaultEvidence={};g_LiveVaultCadence={};
+        g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
+        g_VaultPermissionDenied=false;
         g_VaultFetching = false;
         g_VaultFetched = false;
         g_VaultInitialAttempted = false;

@@ -7,6 +7,15 @@
 
 namespace AlterEgo::NativeProgress::LiveVault {
 using Cadence=LiveDemand::Cadence<RefreshEngine::LiveReadScope::Vault>;
+// The visible owner retires queued work on departure, including close/reopen
+// before a cadence lease expires. All operations use the owner's mutex.
+struct DemandEpoch {
+    uint64_t generation=0;
+    bool active=false;
+    uint64_t Begin(){if(!active){++generation;active=true;}return generation;}
+    void End(){if(active){++generation;active=false;}}
+    bool Current(uint64_t token)const{return active&&token==generation;}
+};
 // The existing Vault owner defines the verified API period. A provider must
 // independently corroborate its current reset period before returning rows;
 // receipt time by itself is not proof of objective-period identity.
