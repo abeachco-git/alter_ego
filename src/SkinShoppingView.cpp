@@ -113,6 +113,7 @@ void RenderSkinShoppingList(SkinventoryViewState& state,const SkinventoryViewRun
     static uint64_t lastCredentialEpoch=0,lastPublic=0;
     static std::string lastShopAccount;
     static NativeInventory::LiveItemAdmission lastLiveStock;
+    static std::optional<int64_t> lastLiveWallet;
     const auto inventoryGen=AlterEgo::NativeAccounts::InventoryGeneration();
     const auto shopAccount=runtime.account();
     const auto clockNow=static_cast<int64_t>(std::time(nullptr));
@@ -120,7 +121,11 @@ void RenderSkinShoppingList(SkinventoryViewState& state,const SkinventoryViewRun
     const auto effectiveAccount=AlterEgo::NativeAccounts::EffectiveBrowsingAccount(shopAccount);
     const auto liveStock=shopAccount.empty()?NativeInventory::LiveItemAdmission{}:
         AlterEgo::NativeAccounts::InventorySource::CurrentLiveItemAdmission(*resourceView,effectiveAccount);
-    if(lastLiveStock!=liveStock){lastLiveStock=liveStock;state.shopListDirty=true;}
+    const auto liveWallet=shopAccount.empty()?std::optional<int64_t>{}:
+        AlterEgo::NativeAccounts::InventorySource::CurrentLiveWalletStamp(*resourceView,effectiveAccount);
+    if(lastLiveStock!=liveStock||lastLiveWallet!=liveWallet){
+        lastLiveStock=liveStock;lastLiveWallet=liveWallet;state.shopListDirty=true;
+    }
     const auto publicGeneration=AlterEgo::Cache::InventoryPublicGeneration();
     if(lastInventory!=inventoryGen||lastShopAccount!=shopAccount||lastCredentialEpoch!=resourceView->credentialEpoch||
        lastPublic!=publicGeneration||(nextExpiry&&clockNow>=nextExpiry)||clockNow<lastClock){

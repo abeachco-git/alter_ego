@@ -30,7 +30,7 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
 // a usable item or a shortage. No API observation is copied into a Live row.
 template<class ScopeFresh>
 StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::string& account,
-    const std::string& character,int64_t stat,const LiveStockSelection& live,ScopeFresh fresh){
+    const std::string& character,int64_t stat,const LiveStockSelection& live,ScopeFresh fresh,bool checkCoverage=true){
     using namespace NativeInventory;
     StockAssessment out;
     if(!id||account.empty()||v.inventory.privateReadFailed||v.blockedCredentials.count(account))return out;
@@ -48,12 +48,30 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
     const auto roster=v.inventory.rosters.find(account);
     const Slot* material=nullptr;
     bool duplicateMaterial=false,positivePosition=false,overflow=false;
-    if(active){
+    if(active||checkCoverage){
         const auto& rows=v.inventory.liveItems; // immutable publication sorts by item ID
         const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
         for(auto it=first;it!=rows.end()&&it->slot.id==id;++it){
             const auto& s=it->slot;
-            if(!ScopePermitted(*a,s.scope)||!live.admission.Matches(*it))continue;
+            if(s.account!=account||!ScopePermitted(*a,s.scope))continue;
+            const bool current=active&&live.admission.Matches(*it);
+            if(!current){
+                // A retained positive absent from the older API snapshot is
+                // not usable stock, but it cannot prove a shortage either.
+                if(checkCoverage&&s.count>0&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
+                   !completePosition(s.scope,s.character)){
+                    bool comparable=false;
+                    if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){
+                        const auto& old=v.inventory.rows[index].slot;
+                        if(old.account==s.account&&old.scope==s.scope&&old.character==s.character&&
+                           old.count==s.count&&(s.scope=="Materials"||old.position==s.position)){
+                            comparable=true;break;
+                        }
+                    }
+                    if(!comparable)positivePosition=true;
+                }
+                continue;
+            }
             if(s.scope=="Materials"&&s.character.empty()){
                 if(material)duplicateMaterial=true;
                 else material=&s;
@@ -72,7 +90,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
     const auto covered=[&](const std::string& scope,const std::string& name={}){
         return completePosition(scope,name)||scopeFresh(scope,name);
     };
-    out.complete=f.known&&!duplicateMaterial&&!positivePosition&&
+    out.complete=checkCoverage&&f.known&&!duplicateMaterial&&!positivePosition&&
         covered("Bank")&&covered("Shared inventory")&&
         (material||scopeFresh("Materials"))&&scopeFresh("Roster")&&roster!=v.inventory.rosters.end();
     if(out.complete)for(const auto& name:roster->second)if(!covered("Bags",name)){out.complete=false;break;}

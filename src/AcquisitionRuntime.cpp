@@ -854,7 +854,7 @@ PurchaseEvaluation::PurchaseEvaluation(std::string account,std::shared_ptr<const
 AcquisitionStock PurchaseEvaluation::Stock(uint32_t skin,const SkinCandidateMap& candidates)const{
     if(account_.empty()||view_->blockedCredentials.count(account_))return {};
     auto found=candidates.find(skin);if(found==candidates.end())return {};
-    return FindAcquisitionStock(found->second,[&](uint32_t id){return I::AssessLooseStock(*view_,id,account_,{},-1,liveStock_.get()).count;});
+    return FindAcquisitionStock(found->second,[&](uint32_t id){return I::AssessLooseStock(*view_,id,account_,{},-1,liveStock_.get(),false).count;});
 }
 AcquisitionStock SkinStock(uint32_t skin,const std::string& account,const SkinCandidateMap& candidates){
     return PurchaseEvaluation(account).Stock(skin,candidates);

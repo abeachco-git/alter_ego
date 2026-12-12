@@ -103,7 +103,13 @@ int case_native_inventory(int,char**){
         assert(assess(admission).count==2&&!assess(admission).complete);
         admission.completeRows.clear(); // partial does not establish an extent
         assert(assess(admission).count==5&&!assess(admission).complete);
+        // Even without a current receipt, an unmatched newer observation
+        // cannot establish a shortage against older API coverage.
         admission.account="other";
+        assert(assess(admission).count==5&&!assess(admission).complete);
+        model.inventory.liveItems[0].slot.count=3;
+        assert(assess(admission).count==5&&assess(admission).complete);
+        model.inventory.liveItems[0].slot.account="other";
         assert(assess(admission).count==5&&assess(admission).complete);
         model.inventory.privateReadFailed=true;
         assert(assess(admission).count==0&&!assess(admission).complete);

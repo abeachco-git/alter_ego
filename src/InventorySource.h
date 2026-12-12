@@ -45,6 +45,7 @@ NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,c
 std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount);
 // Exact known currency evidence: fresh qualified Live row or API coverage.
 // An omitted or expired Live balance cannot borrow API completeness.
+std::optional<int64_t> CurrentLiveWalletStamp(const ReadModel& v,const std::string& account);
 bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row);
 std::optional<int64_t> WalletBalance(const ReadModel& v,const std::string& account,uint32_t currency);
 const char* RetainedWarning(const ReadModel& v,const std::string& account,const std::string& scope,
@@ -62,7 +63,7 @@ struct LiveStockSelection {
 struct StockAssessment {int64_t count=0;bool complete=false;};
 LiveStockSelection CurrentLiveStockSelection(const ReadModel& v,const std::string& account);
 StockAssessment AssessLooseStock(const ReadModel& v,uint32_t id,const std::string& account,
-    const std::string& character={},int64_t stat=-1,const LiveStockSelection* current=nullptr);
+    const std::string& character={},int64_t stat=-1,const LiveStockSelection* current=nullptr,bool checkCoverage=true);
 int64_t LooseCount(const ReadModel& v,uint32_t id,const std::string& account,const std::string& character={},int64_t stat=-1);
 bool IsGuildFresh(const NativeInventory::GuildRow& g);
 RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,

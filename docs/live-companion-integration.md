@@ -790,3 +790,9 @@ storage receipt changes, including expiry without a database write. The
 rebuild uses the same immutable account view and receipt selection that
 triggered invalidation. Cached public material-to-skin candidates remain
 discovery-only; positive usable stock still requires the canonical assessment.
+
+A retained positive observation that is absent from comparable older API
+rows blocks a confirmed shortage even after current receipt expiry; it is
+not admitted as usable stock. Count-only skin ownership lookups skip roster
+coverage work. Shopping also invalidates cached currency affordability on
+wallet receipt changes/expiry, reusing the existing monotonic wallet clock.

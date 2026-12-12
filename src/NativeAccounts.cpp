@@ -1982,15 +1982,15 @@ InventorySource::LiveStockSelection InventorySource::CurrentLiveStockSelection(c
     return SelectLiveStock(v,std::move(admission));
 }
 InventorySource::StockAssessment InventorySource::AssessLooseStock(const ReadModel& v,uint32_t id,const std::string& account,
-    const std::string& character,int64_t stat,const LiveStockSelection* current){
+    const std::string& character,int64_t stat,const LiveStockSelection* current,bool checkCoverage){
     const auto owned=current?LiveStockSelection{}:CurrentLiveStockSelection(v,account);
     return EvaluateLooseStock(v,id,account,character,stat,current?*current:owned,
         [&](const std::string& scope,const std::string& name,std::optional<int64_t> stamp){
             return IsStoredScopeUsable(v,account,scope,name,stamp);
-        });
+        },checkCoverage);
 }
 int64_t InventorySource::LooseCount(const ReadModel& v,uint32_t id,const std::string& account,const std::string& character,int64_t stat){
-    return AssessLooseStock(v,id,account,character,stat).count;
+    return AssessLooseStock(v,id,account,character,stat,nullptr,false).count;
 }
 int64_t LooseCount(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
     return InventorySource::LooseCount(*Snapshot(),id,account,character,stat);
@@ -2372,16 +2372,23 @@ std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,u
         if(admission.Matches(*it))out.push_back(it->slot);
     return out;
 }
+std::optional<int64_t> CurrentLiveWalletStamp(const ReadModel& v,const std::string& account){
+    if(account.empty()||v.inventory.privateReadFailed||v.blockedCredentials.count(account))return {};
+    const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==account;});
+    if(a==v.accounts.end()||!ScopePermitted(*a,"Wallet"))return {};
+    try{
+        if(!LiveHost::HasCapability(GWL_CAP_WALLET))return {};
+        const auto current=LiveHost::CurrentGameplay();
+        if(!current||current->address.account!=account||!CurrentPublishedIdentity(v,current->address))return {};
+        std::lock_guard<std::mutex> lock(liveWalletMutex);
+        return liveWalletCadence.CurrentStamp(current->wire,std::chrono::steady_clock::now());
+    }catch(...){return {};}
+}
 bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row){
     if(v.inventory.privateReadFailed||v.blockedCredentials.count(row.account))return false;
     if(row.source!=WalletEvidence::Live)return IsStoredScopeUsable(v,row.account,"Wallet");
-    try{
-        const auto current=LiveHost::CurrentGameplay();
-        if(!LiveHost::HasCapability(GWL_CAP_WALLET)||!current||current->address.account!=row.account||
-           !CurrentPublishedIdentity(v,current->address))return false;
-        std::lock_guard<std::mutex> lock(liveWalletMutex);
-        return liveWalletCadence.Current(current->wire,row.observedUs,std::chrono::steady_clock::now());
-    }catch(...){return false;}
+    const auto stamp=CurrentLiveWalletStamp(v,row.account);
+    return stamp&&*stamp==row.observedUs;
 }
 std::optional<int64_t> WalletBalance(const ReadModel& v,const std::string& account,uint32_t currency){
     if(v.inventory.privateReadFailed||v.blockedCredentials.count(account))return {};
