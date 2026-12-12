@@ -853,3 +853,7 @@ Owner directive (2026-12-12): keep the last qualified account binding during cha
 ### Private material-storage admission
 
 Exact scoped mask 2175 permits the independently qualified material reader in addition to mask 2111. Historical matching authenticated masks remain supported; an unadvertised pointer or missing advertised pointer is rejected. Existing AE1C material projection, catalogue checks, timestamp arbitration, API fallback, independent failure handling and fifteen-second demand cadence are unchanged. A private Windows fixture mode `--qualified-material` verifies the authenticated binary, context-gated fail-closed reads outside gameplay and independent inventory admission. Production trust and actual in-game acceptance remain separate.
+
+### Private Ranger pet admission
+
+Exact scoped mask 3199 permits the Ranger pet reader in addition to mask 2175. Historical exact authenticated masks remain supported; an absent advertised pointer or unadvertised pointer remains invalid. Existing character-specific positive ownership recording, public catalogue validation, thirty-second visible-panel cadence, independent failure isolation and manual choices are unchanged. Equipped native positions do not establish ownership or semantic slot labels. Private Windows fixture mode `--qualified-pets` covers authenticated admission and standalone unavailable/ineligible results. Actual game acceptance and production publication remain separate.

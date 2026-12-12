@@ -108,8 +108,10 @@ inline constexpr std::uint64_t ScopedStorageMask=ScopedInitialMask|GWL_CAP_BANK|
 static_assert(ScopedStorageMask==2111);
 inline constexpr std::uint64_t ScopedMaterialMask=ScopedStorageMask|GWL_CAP_MATERIALS;
 static_assert(ScopedMaterialMask==2175);
+inline constexpr std::uint64_t ScopedPetMask=ScopedMaterialMask|GWL_CAP_RANGER_PETS;
+static_assert(ScopedPetMask==3199);
 inline constexpr bool ScopedAdmittedMask(std::uint64_t mask){
-    return mask==GWL_CAP_BENIGN_ECHO||mask==ScopedConfigurationMask||mask==ScopedInitialMask||mask==ScopedStorageMask||mask==ScopedMaterialMask;
+    return mask==GWL_CAP_BENIGN_ECHO||mask==ScopedConfigurationMask||mask==ScopedInitialMask||mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask;
 }
 struct Manifest {
     std::array<std::uint32_t,3> version{};
@@ -133,9 +135,10 @@ inline Manifest ParseManifest(std::string_view bytes){
         const auto initial="scoped-1-"+std::to_string(ScopedInitialMask);
         const auto storage="scoped-1-"+std::to_string(ScopedStorageMask);
         const auto material="scoped-1-"+std::to_string(ScopedMaterialMask);
-        Require(f[5]=="scoped-1-1"||f[5]==configuration||f[5]==initial||f[5]==storage||f[5]==material,"capability");
+        const auto pets="scoped-1-"+std::to_string(ScopedPetMask);
+        Require(f[5]=="scoped-1-1"||f[5]==configuration||f[5]==initial||f[5]==storage||f[5]==material||f[5]==pets,"capability");
         m.abiMinor=GWL_ABI_SCOPED_MINOR;
-        m.capabilities=f[5]==material?ScopedMaterialMask:f[5]==storage?ScopedStorageMask:f[5]==initial?ScopedInitialMask:f[5]==configuration?ScopedConfigurationMask:GWL_CAP_BENIGN_ECHO;
+        m.capabilities=f[5]==pets?ScopedPetMask:f[5]==material?ScopedMaterialMask:f[5]==storage?ScopedStorageMask:f[5]==initial?ScopedInitialMask:f[5]==configuration?ScopedConfigurationMask:GWL_CAP_BENIGN_ECHO;
     }
     Require(f[6]=="GW2Live.dll","filename");
     m.size=Number(f[7],MaxBinary);

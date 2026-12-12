@@ -390,6 +390,22 @@ void QualifyInterface(const Manifest& authenticated){
     v2.observation.read_materials=[](uint32_t,const GWL_Request*,GWL_Result*,GWL_MaterialRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
     ValidateInterfaceV1_2(v2,material);
     Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,storage);});
+    const auto petBytes=Replace(materialBytes,"scoped-1-2175","scoped-1-3199");
+    const auto pets=ParseManifest(petBytes);
+    assert(pets.abiMinor==GWL_ABI_SCOPED_MINOR&&pets.capabilities==ScopedPetMask);
+    for(auto petMask:{"scoped-1-3327","scoped-1-3135","scoped-1-03199"})
+        Reject("capability",[&]{ParseManifest(Replace(petBytes,"scoped-1-3199",petMask));});
+    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
+        petBytes,fixtures[1].signature,verify,Intent::Install);});
+    v2.observation.base.info.capabilities=ScopedPetMask;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,pets);});
+    v2.observation.read_pets=[](uint32_t,const GWL_Request*,GWL_Result*,GWL_PetRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
+    ValidateInterfaceV1_2(v2,pets);
+    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,material);});
+    v2.observation.base.info.capabilities=ScopedMaterialMask;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,material);});
+    v2.observation.read_pets=nullptr;
+    ValidateInterfaceV1_2(v2,material);
     v2.observation.base.info.capabilities=ScopedStorageMask;
     Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,storage);});
     v2.observation.read_materials=nullptr;
