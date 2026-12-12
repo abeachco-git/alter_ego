@@ -215,6 +215,7 @@ inline StatEquivalence CompareStatDefinitions(
     return StatEquivalence::NotVerified;
 }
 
+enum class ComparisonSource { RetrievedApi, PartialLive, ApiFallback };
 struct ComparisonRow {
     std::string group;
     std::string field;
@@ -226,6 +227,7 @@ struct ComparisonRow {
     uint8_t linkType=0; // optional presentation only, never participates in verdicts
     std::vector<uint32_t> savedLinks{},liveLinks{};
     uint32_t savedCompanion=0,liveCompanion=0; // presentation identity, never invocation skill ID
+    ComparisonSource source=ComparisonSource::RetrievedApi;
 };
 
 class BuildComparison {
@@ -286,6 +288,12 @@ public:
     size_t DifferenceCount() const { return differences; }
     size_t UnverifiedCount() const { return unverified; }
     const std::vector<ComparisonRow>& Rows() const { return rows; }
+    template<class Classify> void ClassifySources(Classify classify){
+        for(auto& row:rows)row.source=classify(row);
+    }
+    bool HasApiFallback()const{
+        return std::any_of(rows.begin(),rows.end(),[](const auto& row){return row.source==ComparisonSource::ApiFallback;});
+    }
 
 private:
     std::vector<ComparisonRow> rows;
@@ -410,7 +418,7 @@ inline TemplateMatchStatus ClassifyTemplateMatch(const BuildComparison& comparis
 struct RecognitionEvidence {
     size_t matches=0, differences=0, unverified=0;
     size_t buildMatches=0, buildDifferences=0;
-    bool buildCovered=false,equipmentCovered=false,aquaticPartial=false,partialLiveBuild=false,partialLiveEquipment=false;
+    bool buildCovered=false,equipmentCovered=false,aquaticPartial=false,partialLiveBuild=false,partialLiveEquipment=false,apiFallback=false;
     bool Full() const {return buildCovered&&equipmentCovered&&!aquaticPartial&&matches>0&&!differences&&!unverified;}
     bool Meaningful() const {return matches>0;}
     int Rank() const {
@@ -421,7 +429,7 @@ struct RecognitionEvidence {
 };
 inline RecognitionEvidence Recognize(const BuildComparison& comparison) {
     RecognitionEvidence r;
-    r.buildCovered=comparison.BuildCovered();r.equipmentCovered=comparison.EquipmentCovered();r.aquaticPartial=comparison.AquaticPartial();r.partialLiveBuild=comparison.PartialLiveBuild();r.partialLiveEquipment=comparison.PartialLiveEquipment();
+    r.buildCovered=comparison.BuildCovered();r.equipmentCovered=comparison.EquipmentCovered();r.aquaticPartial=comparison.AquaticPartial();r.partialLiveBuild=comparison.PartialLiveBuild();r.partialLiveEquipment=comparison.PartialLiveEquipment();r.apiFallback=comparison.HasApiFallback();
     for(const auto& row:comparison.Rows()){
         const bool build=!IsGearComparisonGroup(row.group);
         if(!row.verified)++r.unverified;

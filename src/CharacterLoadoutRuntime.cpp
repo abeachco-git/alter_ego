@@ -6,6 +6,7 @@
 #include "LibraryHost.h"
 #include "LibraryView.h"
 #include "ComparisonRuntime.h"
+#include "ConfigurationComparisonCore.h"
 #include <chrono>
 #include <optional>
 #include <utility>
@@ -37,12 +38,20 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     const AlterEgo::BuildTemplate& live, int equipmentTab, bool compareExactItems,
     const Live::RuntimeHost::ConfigurationEvidence& evidence) {
     const bool useLive=ApplicableBuild(evidence,liveCharacter,live);
-    auto result=AlterEgo::ComparisonRuntime::Calculate(saved,liveCharacter,useLive?*evidence.activeBuild:live,equipmentTab,compareExactItems,{
+    const bool useEquipment=ApplicableEquipment(evidence,liveCharacter,equipmentTab);
+    std::optional<ConfigurationComparison::BuildFallback> fallback;
+    if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.activeBuild,evidence.buildConflict);
+    auto result=AlterEgo::ComparisonRuntime::Calculate(saved,liveCharacter,fallback?fallback->value:live,equipmentTab,compareExactItems,{
         LiveCompanionSlots,RevenantTypedContext,CanonicalCompanionIdentity,
         [](bool legend,uint32_t id){return ResolveProfessionChoice(legend,id).name;},
         GearSlotDisplayName,ResolveGearInfusionCapacity},
-        ApplicableEquipment(evidence,liveCharacter,equipmentTab)?evidence.activeEquipment.get():nullptr);
+        useEquipment?evidence.activeEquipment.get():nullptr);
     if(useLive)result.MarkPartialLiveBuild();
+    result.ClassifySources([&](const ComparisonRow& row){
+        if(IsGearComparisonGroup(row.group))return useEquipment?ComparisonSource::PartialLive:ComparisonSource::RetrievedApi;
+        if(!useLive)return ComparisonSource::RetrievedApi;
+        return fallback&&fallback->IsApi(row)?ComparisonSource::ApiFallback:ComparisonSource::PartialLive;
+    });
     return result;
 }
 AlterEgo::BuildComparison CalculateSavedVsLiveComparison(
@@ -163,7 +172,9 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     else for(const auto& detail:health.details)cached.tooltip+="\n"+detail;
     if(!cached.matchedId.empty()&&cached.matchedId!=cached.id)
         if(const auto* match=FindCompatibleLoadout(ch,cached.matchedId))cached.tooltip+="\nMatched: "+match->name;
-    cached.tooltip+=health.evidence.partialLiveBuild?"\nBuild: partial Live":"\nBuild: retrieved API";
+    cached.tooltip+=health.evidence.partialLiveBuild?
+        (health.evidence.apiFallback?"\nBuild: partial Live + retrieved API fallback":"\nBuild: partial Live"):
+        "\nBuild: retrieved API";
     cached.tooltip+=health.evidence.partialLiveEquipment?"\nEquipment: partial Live":"\nEquipment: retrieved API";
     return cached;
 }

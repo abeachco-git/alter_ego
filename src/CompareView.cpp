@@ -227,7 +227,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const bool equipmentContradiction=!result.PartialLiveEquipment()&&
         evidence.equipmentConflict&&(view.state.equipmentTab==0||equipmentTab==character->active_equipment_tab);
     if(result.PartialLiveBuild()||result.PartialLiveEquipment())
-        ImGui::TextDisabled("Build: %s / equipment: %s",result.PartialLiveBuild()?"Live (partial)":"retrieved API",result.PartialLiveEquipment()?"Live (partial)":"retrieved API");
+        ImGui::TextDisabled("Build: %s / equipment: %s",result.PartialLiveBuild()?(result.HasApiFallback()?"Live + API fallback":"Live (partial)"):"retrieved API",result.PartialLiveEquipment()?"Live (partial)":"retrieved API");
     if(buildContradiction||equipmentContradiction)
         ImGui::TextColored(warningColor,"Active configuration changed; retrieved comparison is incomplete");
     const bool verifiedMatch=AlterEgo::Recognize(result).Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity&&
@@ -244,7 +244,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         ImGui::TextColored(warningColor, "| %zu unverified", unverified);
     }
     if (ImGui::IsItemHovered())
-        AlterEgo::UI::Hint((result.PartialLiveBuild()||result.PartialLiveEquipment())?"Partial Live observations are compared only where qualified. Unknown fields are not inferred.":"Compared against retrieved character data. Unverified fields lack sufficient evidence.");
+        AlterEgo::UI::Hint((result.PartialLiveBuild()||result.PartialLiveEquipment())?"Partial Live observations are compared only where qualified. Explicitly labeled fallback uses retrieved API fields; it does not prove a current Live value.":"Compared against retrieved character data. Unverified fields lack sufficient evidence.");
     int bulkExpansion=-1;
     if(!verifiedMatch){
         ImGui::TextDisabled("%zu matching / %zu different / %zu not fully checked",
@@ -505,6 +505,8 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                     const bool liveHandled=renderEntity(true);
                     if (!row->verified || !row->matches) ImGui::PopStyleColor();
                     if(!liveHandled)linkMenu(row->liveLinks,"##live_link_actions");
+                    if(row->source==ComparisonSource::ApiFallback)
+                        ImGui::TextDisabled("Retrieved API");
                 }
                 if (!displayed) {
                     ImGui::TableNextRow();

@@ -1,4 +1,5 @@
 #include "../src/LiveConfigurationPersistence.h"
+#include "../src/ConfigurationComparisonCore.h"
 #include "../src/PublicReferenceTypes.h"
 #include "../src/CharacterLoadoutExpectation.h"
 #include "../src/ComposableLoadouts.h"
@@ -150,6 +151,28 @@ void CheckConfiguration(){
     assert(admittedBuild&&admittedBuild->tab==1&&admittedBuild->terrestrial_skills.heal==12);
     assert(!admittedBuild->specializations[0].spec_id&&!healOnly.Selection(K::BuildSelection));
     assert(!Persistence::AdmittedBuild(*projected,Persistence::Receipt{{fields[0]}}));
+    // Compare only with an exact, previously retrieved tab. Live values
+    // win; unknown utility positions do not construct a mixed set.
+    namespace CC=AlterEgo::ConfigurationComparison;
+    AlterEgo::Character baseline;baseline.profession="Example";
+    baseline.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=1;
+    auto& api=baseline.build_tabs.emplace_back();api=*projected;
+    api.specializations[1].spec_id=8;api.terrestrial_skills.elite=55;
+    api.terrestrial_skills.utilities[0]=21;api.terrestrial_skills.utilities[1]=22;api.terrestrial_skills.utilities[2]=23;
+    api.aquatic_skills.heal=24;api.weapons={1};api.weapons_known=true;
+    auto fallback=CC::Build(baseline,*projected,false);
+    assert(fallback.Any()&&fallback.lines==2&&fallback.elite&&fallback.utilities&&fallback.aquatic&&fallback.weapons);
+    assert(fallback.value.terrestrial_skills.heal==12&&!fallback.heal&&fallback.value.terrestrial_skills.elite==55);
+    AlterEgo::ComparisonRow sourceRow;sourceRow.group="Traits";sourceRow.field="Line 2 Adept";
+    assert(fallback.IsApi(sourceRow));sourceRow.field="Line 1 Adept";assert(!fallback.IsApi(sourceRow));
+    auto partial=*projected;partial.terrestrial_skills.utilities[0]=31;
+    fallback=CC::Build(baseline,partial,false);
+    assert(!fallback.utilities&&fallback.value.terrestrial_skills.utilities[0]==31&&!fallback.value.terrestrial_skills.utilities[1]);
+    assert(!CC::Build(baseline,partial,true).Any());
+    auto incompatible=partial;incompatible.specializations[0].spec_id=99;
+    assert(!CC::Build(baseline,incompatible,false).Any());
+    auto wrongTab=partial;wrongTab.tab=2;assert(!CC::Build(baseline,wrongTab,false).Any());
+    baseline.build_tabs.push_back(api);assert(!CC::Build(baseline,partial,false).Any());
     row.active={};assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
     row={};row.active={GWL_VALUE_KNOWN,1};
     assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
