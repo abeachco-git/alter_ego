@@ -63,13 +63,17 @@ struct ConfigurationCatalog {
         else if(id==16){item.type="Back";item.details=nlohmann::json::object();}
         else if(id==17){item.type="Trinket";item.details={{"type","Ring"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object(),nlohmann::json::object(),nlohmann::json::object()})}};}
         else if(id==42){item.type="UpgradeComponent";item.details={{"kind","Infusion"}};}
-        else if(id==43){item.type="UpgradeComponent";item.details={{"kind","Rune"}};}
+        else if(id==43||id==74978){item.type="UpgradeComponent";item.details={{"kind","Rune"}};}
+        else if(id==103928){item.type="Weapon";item.details={{"type","Greatsword"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object(),nlohmann::json::object()})}};}
+        else if(id==79873){item.type="Armor";item.details={{"type","HelmAquatic"},{"weight_class","Light"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object()})}};}
+        else if(id==24618||id==24615){item.type="UpgradeComponent";item.details={{"kind","Sigil"}};}
+        else if(id==49433||id==49432){item.type="UpgradeComponent";item.details={{"kind","Infusion"}};}
         else return {};
         return item;
     }
     static std::string UpgradeKind(const AlterEgo::ItemInfo& item){return item.details.value("kind",std::string{});}
     static std::optional<AlterEgo::ItemStatInfo> GetItemStatInfo(uint32_t id){
-        if(id!=3)return {};
+        if(id!=3&&id!=161)return {};
         AlterEgo::ItemStatInfo info;info.id=id;return info;
     }
     static std::optional<AlterEgo::SkillInfo> GetSkillInfo(uint32_t id){
@@ -272,6 +276,36 @@ void CheckConfiguration(){
     ring.infusions[1]={GWL_VALUE_KNOWN,43}; // a Rune is not an infusion
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
     assert(equipment&&equipment->equipment.front().infusions.empty()&&!equipment->equipment.front().infusions_observed);
+    // Representative ordinary equipment with a fully populated two-handed
+    // weapon and aquatic armor. Reuse the same projection and receipt path.
+    {
+        const auto known=[](uint32_t id){return GWL_U32{GWL_VALUE_KNOWN,id};};
+        GWL_EquipmentRow weapon{};weapon.template_index=1;weapon.active=known(1);
+        weapon.slot=GWL_EQUIP_WEAPON_A_MAIN;weapon.state=GWL_SLOT_OCCUPIED;
+        weapon.item_id=known(103928);weapon.stat_id=known(161);
+        weapon.upgrades[0]=known(24618);weapon.upgrades[1]=known(24615);
+        weapon.infusions[0]=known(49433);weapon.infusions[1]=known(49433);
+        auto breather=weapon;breather.slot=GWL_EQUIP_HELM_AQUATIC;breather.item_id=known(79873);
+        breather.upgrades[0]={};breather.upgrades[1]=known(74978);
+        breather.infusions[0]=known(49432);breather.infusions[1]={};
+        auto ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon,breather},"Necromancer");
+        assert(ordinary&&ordinary->equipment.size()==2);
+        const auto& sword=ordinary->equipment[0];
+        const auto& helm=ordinary->equipment[1];
+        assert(sword.stat_id==161&&sword.upgrades_observed&&sword.infusions_observed);
+        assert(sword.infusions.size()==2&&sword.infusions[0]==49433&&sword.infusions[1]==49433);
+        assert(helm.stat_id==161&&helm.upgrades_observed&&helm.infusions_observed);
+        assert(helm.upgrades.size()==1&&helm.upgrades[0]==74978);
+        const auto fields=Persistence::EquipmentFields(2,&*ordinary);
+        for(const auto& field:fields)assert(AlterEgo::Cache::LiveConfigurationStore::Valid(field));
+        const auto admitted=Persistence::AdmittedEquipment(*ordinary,Persistence::Receipt{fields});
+        assert(admitted&&admitted->equipment.size()==2);
+        const auto* persisted=AlterEgo::FindComparisonEquipment(admitted->equipment,"WeaponA1",2);
+        assert(persisted&&persisted->infusions==sword.infusions&&persisted->infusions_observed);
+        weapon.infusions[1]={};
+        ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
+        assert(ordinary&&ordinary->equipment.front().infusions.size()==1&&!ordinary->equipment.front().infusions_observed);
+    }
     assert(!ProjectActiveEquipment<ConfigurationCatalog>({back,back},"Necromancer"));
     gear={};gear.slot=GWL_EQUIP_HELM;gear.active={GWL_VALUE_KNOWN,1};gear.state=GWL_SLOT_EMPTY;
     assert(!ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer"));
