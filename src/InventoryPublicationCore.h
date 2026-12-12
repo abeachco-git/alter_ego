@@ -4,6 +4,14 @@
 
 namespace AlterEgo::NativeAccounts::InventorySource {
 using NativeInventory::LocationLess;
+// Match the actual gameplay address against the same immutable publication
+// used by the consumer. A same-name replacement is not the same character.
+inline bool CurrentPublishedIdentity(const ReadModel& view,const CharacterIdentity::Address& address){
+    if(address.account.empty()||address.name.empty()||address.credentialGeneration!=view.credentialEpoch||
+       view.blockedCredentials.count(address.account))return false;
+    const auto account=view.bindings.find(address.account);
+    return account!=view.bindings.end()&&CharacterIdentity::AdmittedBinding(account->second,address.name,address.binding);
+}
 inline void ReindexView(ReadModel& next){
     next.index.clear();next.scopes.clear();
     for(size_t i=0;i<next.inventory.rows.size();++i)next.index[next.inventory.rows[i].slot.id].push_back(i);

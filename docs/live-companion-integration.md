@@ -703,3 +703,15 @@ change, extra worker, automatic suppression or production capability admission.
 This slice does not make items absent from the API browse index searchable.
 Regression cases cover receipt expiry, context mismatch, API precedence,
 separation from retained stock and material zeros.
+
+
+### Live storage and wallet publication identity fence (candidate)
+
+Visible demand and current Live storage/wallet presentation now require the
+exact gameplay binding in the same immutable account publication, using the
+existing AdmittedBinding helper. Same-name replacements, binding revision
+changes, blocked credentials and stale generations cannot qualify retained
+observations. A wallet receipt also requires the currently available wallet
+capability. No API success clock, stock total, cadence, schema or capability
+admission is changed. Added independent publication-identity regressions;
+exact-commit qualification remains required.

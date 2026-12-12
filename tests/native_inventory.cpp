@@ -49,6 +49,26 @@ using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
     {
+        namespace Source=AlterEgo::NativeAccounts::InventorySource;
+        Source::ReadModel published;
+        published.credentialEpoch=7;
+        CharacterIdentity::Address address{"account","Hero",{17,{},3},7};
+        published.bindings[address.account][address.name]=address.binding;
+        assert(Source::CurrentPublishedIdentity(published,address));
+        auto changed=address;++changed.binding.revision;
+        assert(!Source::CurrentPublishedIdentity(published,changed));
+        changed=address;++changed.binding.id;
+        assert(!Source::CurrentPublishedIdentity(published,changed));
+        changed=address;++changed.credentialGeneration;
+        assert(!Source::CurrentPublishedIdentity(published,changed));
+        changed=address;changed.account="other";
+        assert(!Source::CurrentPublishedIdentity(published,changed));
+        published.blockedCredentials.insert(address.account);
+        assert(!Source::CurrentPublishedIdentity(published,address));
+        published.blockedCredentials.clear();published.bindings.clear();
+        assert(!Source::CurrentPublishedIdentity(published,address));
+    }
+    {
         // Source decision and pacing are exercised independently of a game
         // process and use the exact production consumer helpers.
         GWL_Context c{};c.size=sizeof(c);c.map_id=1;c.profession=1;

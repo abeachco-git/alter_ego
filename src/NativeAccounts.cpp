@@ -62,6 +62,7 @@ using InventorySource::Now;
 using InventorySource::ScopePermitted;
 using InventorySource::Display;
 using InventorySource::SelectedAccounts;
+using InventorySource::CurrentPublishedIdentity;
 struct View : ReadModel {
     std::map<CharacterIdentity::Ref,std::set<std::string>> aliases;
     struct IdentitySummary {CharacterIdentity::Evidence evidence;std::string name;bool present;};
@@ -2134,8 +2135,7 @@ static bool PollLiveWallet(const View& v,const std::vector<Account>& accounts){
     try{
         if(!LiveHost::HasCapability(GWL_CAP_WALLET))return false;
         const auto sample=LiveHost::CurrentGameplay();
-        if(!sample||sample->address.credentialGeneration!=v.credentialEpoch||
-           v.blockedCredentials.count(sample->address.account))return false;
+        if(!sample||!CurrentPublishedIdentity(v,sample->address))return false;
         const auto a=std::find_if(accounts.begin(),accounts.end(),[&](const auto& row){return row.id==sample->address.account;});
         if(a==accounts.end())return false;
         {
@@ -2165,8 +2165,7 @@ static bool PollLiveStorage(const View& v,const std::vector<Account>& accounts,u
     if(!bits)return false;
     try{
         const auto sample=LiveHost::CurrentGameplay();
-        if(!sample||sample->address.credentialGeneration!=v.credentialEpoch||
-           v.blockedCredentials.count(sample->address.account))return false;
+        if(!sample||!CurrentPublishedIdentity(v,sample->address))return false;
         const auto a=std::find_if(accounts.begin(),accounts.end(),[&](const auto& row){return row.id==sample->address.account;});
         if(a==accounts.end())return false;
         uint64_t due=0;
@@ -2329,8 +2328,7 @@ std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,u
     if(first==rows.end()||first->slot.id!=id)return out;
     try{
         const auto sample=LiveHost::CurrentGameplay();
-        if(!sample||sample->address.credentialGeneration!=v.credentialEpoch||
-           v.blockedCredentials.count(sample->address.account))return out;
+        if(!sample||!CurrentPublishedIdentity(v,sample->address))return out;
         const auto accounts=SelectedAccounts(v,selectedAccount);
         const auto account=std::find_if(accounts.begin(),accounts.end(),[&](const auto& a){return a.id==sample->address.account;});
         if(account==accounts.end())return out;
@@ -2358,8 +2356,8 @@ bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row){
     if(row.source!=WalletEvidence::Live)return IsStoredScopeUsable(v,row.account,"Wallet");
     try{
         const auto current=LiveHost::CurrentGameplay();
-        if(!current||current->address.account!=row.account||
-           current->address.credentialGeneration!=v.credentialEpoch)return false;
+        if(!LiveHost::HasCapability(GWL_CAP_WALLET)||!current||current->address.account!=row.account||
+           !CurrentPublishedIdentity(v,current->address))return false;
         std::lock_guard<std::mutex> lock(liveWalletMutex);
         return liveWalletCadence.Current(current->wire,row.observedUs,std::chrono::steady_clock::now());
     }catch(...){return false;}
