@@ -129,14 +129,21 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
 // follows worker drain; management operations close the independent module
 // gate before unloading. Never hold the snapshot mutex across provider code.
 template<class Row,class Read>
-Observation<Row> ReadOnWorker(uint64_t capability,const CurrentContext& current,Read&& read){
+Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,const CurrentContext& current,Read&& read){
     if(!current||Background::Workers().Stopping())return {};
     auto* state=owner.Peek();if(!state)return {};
+    // No provider claim while character selection or loading prevents a
+    // fresh gameplay sample; the established account alone is insufficient.
+    const auto before=current();
+    if(!before||!gwl_contract::same_context(issued.context,*before))
+        return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
     Manager* manager=nullptr;
     uint64_t managementRevision=0;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+        if(!state->gameplay.Matches(issued.context,Clock::now()))
+            return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
         manager=state->manager.get();managementRevision=state->managementRevision;
         if(!manager||!(state->snapshot.capabilities&capability))return {};
         const auto admission=state->failures.Claim(capability,Clock::now());
@@ -155,6 +162,8 @@ Observation<Row> ReadOnWorker(uint64_t capability,const CurrentContext& current,
         std::lock_guard<std::mutex> lock(state->mutex);
         if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy||
            state->managementRevision!=managementRevision)return {};
+        if(!state->gameplay.Matches(issued.context,Clock::now()))
+            return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
         // Only admitted provider outcomes count. Host validation errors,
         // context transitions and contention do not poison the capability.
         const auto outcome=result.malformedReply?GWL_UNAVAILABLE:
@@ -403,7 +412,12 @@ void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,co
         if(auto* state=owner.Peek()){
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
+                const auto revision=NativeAccounts::SelectionRevision();
+                state->gameplay.ReconcileCredentials(revision.credentials);
                 if(state->failures.SharedSuspended())return;
+                if(!revision.ready||!address||revision.credentials!=address->credentialGeneration){
+                    state->gameplay.Invalidate();return;
+                }
                 state->gameplay.Observe(address,name,map,profession,race,specialization,Clock::now());
             }
             ScheduleConfiguration(*state);
@@ -483,6 +497,7 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         if(state->snapshot.busy||state->loadingCharacter||!state->manager)return GWL_BUSY;
+        if(!state->gameplay.Matches(approved.wire,Clock::now()))return GWL_CONTEXT_CHANGED;
         const auto admission=state->failures.Claim(GWL_CAP_FAST_LOAD,Clock::now());
         if(admission!=GWL_OK)return admission;
         state->loadingCharacter=true;
@@ -505,7 +520,11 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
     const auto status=state->manager->ManualLoad(*roster,*action,target.name,current);
     {
         std::lock_guard<std::mutex> lock(state->mutex);
-        state->failures.Finish(GWL_CAP_FAST_LOAD,status,Clock::now());
+        const auto now=Clock::now();
+        // A successful explicit submission may itself trigger a context
+        // transition. Preserve its receipt, but never count a stale failure.
+        state->failures.Finish(GWL_CAP_FAST_LOAD,
+            status==GWL_OK||state->gameplay.Matches(approved.wire,now)?status:GWL_CONTEXT_CHANGED,now);
         if(state->failures.SharedSuspended())state->gameplay.Invalidate();
     }
     return status;
@@ -513,7 +532,11 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
 Snapshot Status(){
     if(auto* state=owner.Peek()){
         std::lock_guard<std::mutex> lock(state->mutex);
+        const auto revision=NativeAccounts::SelectionRevision();
+        state->gameplay.ReconcileCredentials(revision.credentials);
         auto view=state->snapshot;
+        view.accountEstablished=state->gameplay.AccountEstablished(revision.credentials);
+        view.gameplayReady=revision.ready&&view.accountEstablished&&state->gameplay.Ready(Clock::now());
         view.sharedLayoutSuspended=state->failures.SharedSuspended();
         view.suspendedCapabilities=state->failures.Suspended()&view.capabilities;
         view.coolingCapabilities=state->failures.Cooling(Clock::now())&view.capabilities;
@@ -536,34 +559,34 @@ bool Submit(Action action,const std::optional<Identity>& approved) noexcept{
     return false;
 }
 Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_BuildRow>(GWL_CAP_BUILD,current,[&](Manager& manager){return manager.ReadBuild(issued,scope,capacity,current);});
+    return ReadOnWorker<GWL_BuildRow>(GWL_CAP_BUILD,issued,current,[&](Manager& manager){return manager.ReadBuild(issued,scope,capacity,current);});
 }
 Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_EquipmentRow>(GWL_CAP_EQUIPMENT,current,[&](Manager& manager){return manager.ReadEquipment(issued,scope,capacity,current);});
+    return ReadOnWorker<GWL_EquipmentRow>(GWL_CAP_EQUIPMENT,issued,current,[&](Manager& manager){return manager.ReadEquipment(issued,scope,capacity,current);});
 }
 Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_ItemRow>(GWL_CAP_INVENTORY,current,[&](Manager& manager){return manager.ReadInventory(issued,capacity,current);});
+    return ReadOnWorker<GWL_ItemRow>(GWL_CAP_INVENTORY,issued,current,[&](Manager& manager){return manager.ReadInventory(issued,capacity,current);});
 }
 Observation<GWL_ItemRow> ReadSharedInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_ItemRow>(GWL_CAP_SHARED_INVENTORY,current,[&](Manager& manager){return manager.ReadSharedInventory(issued,capacity,current);});
+    return ReadOnWorker<GWL_ItemRow>(GWL_CAP_SHARED_INVENTORY,issued,current,[&](Manager& manager){return manager.ReadSharedInventory(issued,capacity,current);});
 }
 Observation<GWL_ItemRow> ReadBank(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_ItemRow>(GWL_CAP_BANK,current,[&](Manager& manager){return manager.ReadBank(issued,capacity,current);});
+    return ReadOnWorker<GWL_ItemRow>(GWL_CAP_BANK,issued,current,[&](Manager& manager){return manager.ReadBank(issued,capacity,current);});
 }
 Observation<GWL_MaterialRow> ReadMaterials(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_MaterialRow>(GWL_CAP_MATERIALS,current,[&](Manager& manager){return manager.ReadMaterials(issued,capacity,current);});
+    return ReadOnWorker<GWL_MaterialRow>(GWL_CAP_MATERIALS,issued,current,[&](Manager& manager){return manager.ReadMaterials(issued,capacity,current);});
 }
 Observation<GWL_CollectionRow> ReadCollections(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_CollectionRow>(GWL_CAP_COLLECTIONS,current,[&](Manager& manager){return manager.ReadCollections(issued,capacity,current);});
+    return ReadOnWorker<GWL_CollectionRow>(GWL_CAP_COLLECTIONS,issued,current,[&](Manager& manager){return manager.ReadCollections(issued,capacity,current);});
 }
 Observation<GWL_WalletRow> ReadWallet(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_WalletRow>(GWL_CAP_WALLET,current,[&](Manager& manager){return manager.ReadWallet(issued,capacity,current);});
+    return ReadOnWorker<GWL_WalletRow>(GWL_CAP_WALLET,issued,current,[&](Manager& manager){return manager.ReadWallet(issued,capacity,current);});
 }
 Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_VaultRow>(GWL_CAP_VAULT,current,[&](Manager& manager){return manager.ReadVault(issued,capacity,current);});
+    return ReadOnWorker<GWL_VaultRow>(GWL_CAP_VAULT,issued,current,[&](Manager& manager){return manager.ReadVault(issued,capacity,current);});
 }
 Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_PetRow>(GWL_CAP_RANGER_PETS,current,[&](Manager& manager){return manager.ReadPets(issued,capacity,current);});
+    return ReadOnWorker<GWL_PetRow>(GWL_CAP_RANGER_PETS,issued,current,[&](Manager& manager){return manager.ReadPets(issued,capacity,current);});
 }
 void ShutdownAfterDrain() noexcept{
     auto* state=owner.Peek();if(!state)return;

@@ -360,6 +360,8 @@ void Render(const Context& view) {
             if(live.revoked)ImGui::TextWrapped("The active release is no longer authorized.");
             if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
             if(!live.message.empty())ImGui::TextWrapped("%s",live.message.c_str());
+            if(live.active&&live.enabled&&!live.sharedLayoutSuspended&&!live.gameplayReady)
+                ImGui::TextDisabled(live.accountEstablished?"Account previously verified; waiting for gameplay.":"Waiting for verified gameplay identity.");
             if(live.sharedLayoutSuspended)
                 ImGui::TextWrapped("Live gameplay capabilities suspended for this session (incompatible shared layout).");
             else if(live.suspendedCapabilities||live.coolingCapabilities){

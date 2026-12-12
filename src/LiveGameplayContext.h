@@ -19,11 +19,25 @@ public:
     };
 private:
     Sample sample_{};
+    // Historical account binding, not permission to acquire without gameplay.
+    std::string establishedAccount_;
+    uint64_t establishedCredentials_=0;
     bool valid_=false;
     uint64_t generation_=0,request_=0;
     bool exhausted_=false;
 public:
     void Invalidate(){valid_=false;sample_=Sample{};}
+    void ReconcileCredentials(uint64_t credentials){
+        if(establishedCredentials_&&establishedCredentials_!=credentials){
+            establishedAccount_.clear();establishedCredentials_=0;Invalidate();
+        }
+    }
+    bool AccountEstablished(uint64_t credentials)const{
+        return credentials&&establishedCredentials_==credentials&&!establishedAccount_.empty();
+    }
+    bool AccountMatches(const CharacterIdentity::Address& address)const{
+        return AccountEstablished(address.credentialGeneration)&&establishedAccount_==address.account;
+    }
     // The host owner serializes observation and sampling. Conservative
     // context changes invalidate all domains, including within-character
     // map/spec transitions and loss followed by recovery of the same name.
@@ -34,6 +48,7 @@ public:
            !CharacterIdentity::Text(name,GWL_NAME_BYTES-1)||!CharacterIdentity::Text(address->account)||
            address->binding.id<=0||address->binding.revision<=0||!address->credentialGeneration||
            !map||!profession){Invalidate();return false;}
+        ReconcileCredentials(address->credentialGeneration);
         if(valid_&&now<sample_.sampled){Invalidate();return false;}
         const bool unchanged=valid_&&now-sample_.sampled<=std::chrono::seconds(2)&&
             CharacterIdentity::SameAddress(sample_.address,*address)&&
@@ -54,6 +69,7 @@ public:
         next.wire.credential_generation=address->credentialGeneration;
         std::memcpy(next.wire.character,name.data(),name.size());
         if(!gwl_contract::context(next.wire)){Invalidate();return false;}
+        establishedAccount_=address->account;establishedCredentials_=address->credentialGeneration;
         sample_=std::move(next);valid_=true;return true;
     }
     // An identity event may invalidate immediately, but only the existing
@@ -63,9 +79,15 @@ public:
            sample_.wire.profession!=profession||sample_.wire.race!=race||
            sample_.specialization!=spec))Invalidate();
     }
+    bool Ready(Clock::time_point now)const{
+        return valid_&&now>=sample_.sampled&&now-sample_.sampled<=std::chrono::seconds(2);
+    }
     std::optional<Sample> Current(Clock::time_point now)const{
-        if(!valid_||now<sample_.sampled||now-sample_.sampled>std::chrono::seconds(2))return {};
+        if(!Ready(now))return {};
         return sample_;
+    }
+    bool Matches(const GWL_Context& expected,Clock::time_point now)const{
+        return Ready(now)&&gwl_contract::same_context(sample_.wire,expected);
     }
     std::optional<GWL_Request> Request(const Sample& expected,Clock::time_point now){
         const auto current=Current(now);

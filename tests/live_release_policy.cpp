@@ -99,9 +99,10 @@ void QualifyGameplayContext(){
     using namespace AlterEgo::CharacterIdentity;
     Address a{"account-a","Hero",{3,{"2026-01-01T00:00:00Z","Guardian","Human"},1},7};
     GameplayContext fence;
-    assert(!fence.Current(now));
+    assert(!fence.Current(now)&&!fence.AccountEstablished(7));
     assert(!fence.Observe({},"Hero",10,1,2,0,now));
     assert(fence.Observe(a,"Hero",10,1,2,0,now));
+    assert(fence.AccountMatches(a));
     const auto first=*fence.Current(now);
     const auto req=fence.Request(first,now);
     assert(req&&gwl_contract::request(*req)&&req->request_id==1);
@@ -128,6 +129,21 @@ void QualifyGameplayContext(){
     ++a.binding.revision;
     assert(fence.Observe(a,"Hero",10,1,2,3,now+std::chrono::seconds(7)));
     assert(!fence.Request(prior,now+std::chrono::seconds(7)));
+    const auto beforeSelection=*fence.Current(now+std::chrono::seconds(7));
+    fence.Invalidate();
+    const auto later=now+std::chrono::hours(3);
+    assert(fence.AccountMatches(a)&&!fence.Current(later)&&!fence.Matches(beforeSelection.wire,later));
+    assert(!fence.Request(beforeSelection,later));
+    assert(!fence.Observe({},"",0,0,0,0,later)&&fence.AccountMatches(a));
+    Address next=a;next.name="Another";next.binding.id=4;
+    assert(fence.Observe(next,next.name,10,1,2,0,later));
+    assert(fence.AccountMatches(a)&&fence.AccountMatches(next)&&!fence.Request(beforeSelection,later));
+    fence.Invalidate();
+    fence.ReconcileCredentials(9);
+    assert(!fence.AccountEstablished(8)&&!fence.AccountEstablished(9)&&!fence.Current(later));
+    next.account="account-b";next.credentialGeneration=9;
+    assert(fence.Observe(next,next.name,10,1,2,0,later));
+    assert(!fence.AccountMatches(a)&&fence.AccountMatches(next));
 }
 GWL_Status GWL_CALL ScopedBuildFixture(uint32_t token,const GWL_Request* q,GWL_ConfigurationScope scope,GWL_Result* out,GWL_BuildRow* rows,uint32_t cap){
     assert(token==1&&q&&out&&rows&&cap==2);
