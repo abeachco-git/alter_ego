@@ -90,6 +90,17 @@ inline bool SameTabs(Requirements required,int buildA,int equipmentA,int buildB,
 // the observed active tab has no matching retrieved row. Manual selection
 // remains explicit and is never silently redirected.
 namespace ComparisonSelection {
+// Canonical retrieved-only default, independent of any current Live overlay.
+// Keep the existing first-row fallback when neither API active marker exists.
+template<class Character>
+int RetrievedBuildIndex(const Character& ch){
+    for(int i=0;i<static_cast<int>(ch.build_tabs.size());++i)
+        if(ch.build_tabs[i].is_active)return i;
+    if(ch.active_build_tab>0)
+        for(int i=0;i<static_cast<int>(ch.build_tabs.size());++i)
+            if(ch.build_tabs[i].tab==ch.active_build_tab)return i;
+    return ch.build_tabs.empty()?-1:0;
+}
 template<class Character>
 int BuildIndex(const Character& ch,int manualIndex,int retrievedIndex,int observedTab){
     const auto valid=[&](int i){return i>=0&&i<static_cast<int>(ch.build_tabs.size());};

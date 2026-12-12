@@ -284,6 +284,19 @@ void CheckConfiguration(){
     assert(CC::DetailBuildIndex(selected,0,2)==0);
     assert(CC::DetailBuildIndex(selected,-1,3)==-1);
     assert(CC::DetailBuildIndex(selected,-1,0)==0);
+    // Retrieved capture and recognition resolve the same sparse active tab.
+    selected.build_tabs[0].is_active=false;
+    selected.active_build_tab=2;
+    assert(RetrievedBuildIndex(selected)==1);
+    assert(CC::DetailBuildIndex(selected,-1,0)==1);
+    assert(BuildIndex(selected,0,RetrievedBuildIndex(selected),0)==0);
+    assert(BuildIndex(selected,99,RetrievedBuildIndex(selected),0)==1);
+    assert(CC::DetailBuildIndex(selected,-1,4)==0);
+    selected.active_build_tab=9;
+    assert(RetrievedBuildIndex(selected)==0);
+    selected.build_tabs.clear();
+    assert(RetrievedBuildIndex(selected)==-1);
+    assert(BuildIndex(selected,0,RetrievedBuildIndex(selected),0)==-1);
     assert(CC::DetailEquipmentTab(0,1,4,4)==4&&CC::DetailEquipmentTab(2,1,4,4)==2);
     assert(CC::DetailEquipmentTab(8,1,4,4)==4);
 }

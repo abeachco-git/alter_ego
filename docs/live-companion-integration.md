@@ -516,3 +516,13 @@ Windows run 48891783200 (46040bcdb2a0b7669ea311e612a0a307890c4ff4) passed
 52/52 tests before this change. Artifact 16578056407 verified as x64 UCRT,
 10,269,184 bytes, DLL SHA-256
 9877317fb8a2bc620b1aa623fedafd2d078989189549cd85c1435a42b6108223.
+
+### Retrieved capture selection correction (candidate)
+
+The Library header Save and Share actions use the same locally resolved
+retrieved build and equipment selections; neither consumes partial Live
+bodies or changes the automatic detail selection. The retrieved active
+build default is shared with Characters and loadout recognition, including
+the semantic API active tab when row flags are absent. Sparse, explicit,
+out-of-range and absent selections are covered by portable regression cases.
+Consolidated qualification remains pending.

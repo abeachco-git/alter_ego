@@ -14,11 +14,7 @@
 namespace AlterEgo::CharacterLoadoutRuntime {
 using namespace AlterEgo::LibraryView;
 int GetActiveBuildIndex(const AlterEgo::Character& ch) {
-    for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
-        if (ch.build_tabs[i].is_active) return i;
-    for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
-        if (ch.build_tabs[i].tab == ch.active_build_tab) return i;
-    return ch.build_tabs.empty() ? -1 : 0;
+    return ComparisonSelection::RetrievedBuildIndex(ch);
 }
 int GetActiveEquipmentTab(const AlterEgo::Character& ch) {
     return ch.active_equipment_tab > 0 ? ch.active_equipment_tab : 1;

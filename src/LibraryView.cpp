@@ -502,9 +502,7 @@ static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& build,
 
 // Resolve the same live snapshot regardless of which UI entry point was used.
 int ActiveBuildIndex(const AlterEgo::Character& ch) {
-    for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
-        if (ch.build_tabs[i].is_active) return i;
-    return ch.build_tabs.empty() ? -1 : 0;
+    return ComparisonSelection::RetrievedBuildIndex(ch);
 }
 int ActiveEquipmentTab(const AlterEgo::Character& ch) {
     return ch.active_equipment_tab > 0 ? ch.active_equipment_tab : 1;
@@ -533,28 +531,23 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
     static int shareBuildIdx = -1;
     static std::optional<AlterEgo::Character> shareSource;
 
-    const bool hasBuilds = !ch.build_tabs.empty();
-    int buildIdx = characterDetail.buildTab;
-    if (hasBuilds && (buildIdx < 0 || buildIdx >= static_cast<int>(ch.build_tabs.size()))) {
-        buildIdx = 0;
-        for (int i = 0; i < static_cast<int>(ch.build_tabs.size()); ++i) {
-            if (ch.build_tabs[i].is_active) { buildIdx = i; break; }
-        }
-        // Header capture/export resolves a retrieved index locally. Do not
-        // turn automatic display selection into a manual vector position.
-    }
+    // Both actions use the same retrieved selection, never a partial Live
+    // projection, and do not mutate the automatic detail selection.
+    const int buildIdx = ComparisonSelection::BuildIndex(ch,characterDetail.buildTab,ActiveBuildIndex(ch),0);
+    const int equipTab = preferredEquipTab > 0 ? preferredEquipTab :
+        (characterDetail.equipmentTab > 0 ? characterDetail.equipmentTab : ActiveEquipmentTab(ch));
 
-    if (!hasBuilds) {
+    if (buildIdx<0) {
         if(!ch.equipment.empty()) {
             if(RenderActionButton("Save##live_save",ImVec2(buttonWidth,0)))
-                OpenSaveLiveBuildDialog(ch,AlterEgo::BuildTemplate{},preferredEquipTab,kSaveEntireEquipmentSet);
+                OpenSaveLiveBuildDialog(ch,AlterEgo::BuildTemplate{},equipTab,kSaveEntireEquipmentSet);
             if(ImGui::IsItemHovered())ImGui::SetTooltip("Save retrieved equipment to Library.");
         } else ImGui::TextDisabled("No retrieved build or equipment available.");
         return;
     }
 
     if (RenderActionButton("Save##live_save", ImVec2(buttonWidth, 0))) {
-        OpenSaveLiveBuildDialog(ch, ch.build_tabs[ActiveBuildIndex(ch)], preferredEquipTab);
+        OpenSaveLiveBuildDialog(ch, ch.build_tabs[buildIdx], equipTab);
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Save retrieved build + gear to Library...\n"
@@ -562,8 +555,6 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
 
     if (!stacked) ImGui::SameLine();
     if (RenderActionButton("Share##live_share", ImVec2(buttonWidth, 0))) {
-        const int equipTab = preferredEquipTab > 0 ? preferredEquipTab :
-            (characterDetail.equipmentTab > 0 ? characterDetail.equipmentTab : ActiveEquipmentTab(ch));
         shareSnapshot = MakeLiveShareSnapshot(ch, buildIdx, equipTab);
         shareSource=ch;
         shareBuildIdx = buildIdx;

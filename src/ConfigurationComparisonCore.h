@@ -8,12 +8,7 @@ namespace AlterEgo::ConfigurationComparison {
 // Preserve a manual retrieved vector index. Automatic selection uses the
 // exact semantic active marker, never a fabricated retrieved index.
 inline int DetailBuildIndex(const Character& ch,int manual,int observed){
-    int retrieved=-1;
-    for(int i=0;i<static_cast<int>(ch.build_tabs.size());++i)if(ch.build_tabs[i].is_active){
-        retrieved=i;break;
-    }
-    if(retrieved<0&&!ch.build_tabs.empty())retrieved=0;
-    return ComparisonSelection::BuildIndex(ch,manual,retrieved,observed);
+    return ComparisonSelection::BuildIndex(ch,manual,ComparisonSelection::RetrievedBuildIndex(ch),observed);
 }
 inline int DetailEquipmentTab(int manual,int retrieved,int observed,int maxTab){
     const int active=observed>0?observed:retrieved;
