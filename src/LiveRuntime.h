@@ -13,7 +13,7 @@ struct Snapshot {
     bool provisioned=false,busy=false,installed=false,active=false,restartRequired=false;
     bool updateAvailable=false,rollbackAvailable=false,offline=false,revoked=false;
     bool enabled=true;
-    uint64_t capabilities=0;
+    uint64_t capabilities=0,suspendedCapabilities=0,coolingCapabilities=0;
     std::optional<Identity> candidate,rollbackIdentity;
     std::string availableVersion,message;
 };

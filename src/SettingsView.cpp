@@ -360,6 +360,17 @@ void Render(const Context& view) {
             if(live.revoked)ImGui::TextWrapped("The active release is no longer authorized.");
             if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
             if(!live.message.empty())ImGui::TextWrapped("%s",live.message.c_str());
+            if(live.suspendedCapabilities||live.coolingCapabilities){
+                constexpr struct {uint64_t bit;const char* name;} domains[]={
+                    {GWL_CAP_BUILD,"Build"},{GWL_CAP_EQUIPMENT,"Equipment"},{GWL_CAP_INVENTORY,"Character inventory"},
+                    {GWL_CAP_SHARED_INVENTORY,"Shared inventory"},{GWL_CAP_BANK,"Bank"},{GWL_CAP_MATERIALS,"Materials"},
+                    {GWL_CAP_COLLECTIONS,"Collections"},{GWL_CAP_WALLET,"Wallet"},{GWL_CAP_VAULT,"Wizard's Vault"},
+                    {GWL_CAP_RANGER_PETS,"Ranger pets"},{GWL_CAP_FAST_LOAD,"Fast Load"}};
+                for(const auto& domain:domains){
+                    if(live.suspendedCapabilities&domain.bit)ImGui::TextWrapped("%s: suspended for this session (incompatible layout).",domain.name);
+                    else if(live.coolingCapabilities&domain.bit)ImGui::TextDisabled("%s: cooling down after failed requests.",domain.name);
+                }
+            }
             if(live.busy)ImGui::TextDisabled("Companion operation in progress...");
             else{
                 if(RenderActionButton("Check for updates"))Submit(Action::Check);

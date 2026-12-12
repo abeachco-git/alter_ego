@@ -4,6 +4,7 @@
 #include "../src/LiveReleaseCng.h"
 #include "../src/LiveStateStore.h"
 #include "../src/LiveInterface.h"
+#include "../src/LiveFailurePolicy.h"
 #include "../src/LiveGameplayContext.h"
 #include "../src/LiveStartupSchedule.h"
 #ifdef _WIN32
@@ -408,6 +409,42 @@ int case_live_release_policy(int,char**){
     const std::string binary="synthetic DLL bytes (not executable)\n";
     auto m1=admit(2);VerifyBinary(m1,binary);a.state=SelectInstalled(a.state,m1,Intent::Install);
     auto m2=admit(1);VerifyBinary(m2,binary);a.state=SelectInstalled(a.state,m2,Intent::Install);
+    {
+        using namespace std::chrono;
+        FailurePolicy failures;
+        const auto now=FailurePolicy::Clock::time_point{}+seconds(1);
+        const auto bank=GWL_CAP_BANK,inventory=GWL_CAP_INVENTORY;
+        const auto fail=[&](uint64_t bit,auto at,GWL_Status status){
+            assert(failures.Claim(bit,at)==GWL_OK);
+            assert(failures.Claim(bit,at)==GWL_BUSY);
+            failures.Finish(bit,status,at);
+        };
+        fail(bank,now,GWL_UNAVAILABLE);fail(bank,now+seconds(15),GWL_UNAVAILABLE);
+        fail(bank,now+seconds(30),GWL_UNAVAILABLE);
+        assert(failures.Admission(bank,now+seconds(59))==GWL_BUSY);
+        assert(failures.Cooling(now+seconds(59))==bank);
+        assert(failures.Available(bank|inventory,now+seconds(59))==inventory);
+        fail(inventory,now+seconds(59),GWL_PARTIAL);
+        fail(bank,now+seconds(60),GWL_UNAVAILABLE);
+        assert(failures.Admission(bank,now+seconds(119))==GWL_BUSY);
+        fail(bank,now+seconds(120),GWL_UNAVAILABLE);
+        assert(failures.Admission(bank,now+seconds(239))==GWL_BUSY);
+        fail(bank,now+seconds(240),GWL_UNAVAILABLE);
+        assert(failures.Admission(bank,now+seconds(539))==GWL_BUSY);
+        fail(bank,now+seconds(540),GWL_PARTIAL);
+        fail(bank,now+seconds(541),GWL_UNAVAILABLE);
+        assert(failures.Admission(bank,now+seconds(542))==GWL_OK);
+        fail(bank,now+seconds(542),GWL_CONTEXT_CHANGED);
+        fail(bank,now+seconds(543),GWL_BUSY);
+        fail(bank,now+seconds(544),GWL_INCOMPATIBLE_LAYOUT);
+        assert(failures.Suspended()==bank);
+        assert(failures.Admission(bank,now+hours(24))==GWL_INCOMPATIBLE_LAYOUT);
+        assert(failures.Available(bank|inventory,now+hours(24))==inventory);
+        fail(inventory,now+hours(24),GWL_PARTIAL);
+        assert(failures.Suspended()==bank);
+        FailurePolicy newSession;
+        assert(newSession.Available(bank|inventory,now)==(bank|inventory));
+    }
     QualifyInterface(m2);
     assert(a.state.highSequence==2&&a.state.selected==Identify(m2)&&a.state.previous==Identify(m1));
     Reject("downgrade",[&]{admit(2);});

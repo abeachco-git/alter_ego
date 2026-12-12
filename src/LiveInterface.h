@@ -87,6 +87,7 @@ template<class Row> struct Observation {
     GWL_Status status=GWL_UNAVAILABLE;
     GWL_Result result{};
     std::vector<Row> rows;
+    bool malformedReply=false; // provider returned success with invalid wire data
 };
 namespace Detail {
 inline bool ValidRows(const std::vector<GWL_RosterRow>& rows){
@@ -139,10 +140,10 @@ Observation<Row> InvokeReadStaged(Reader&& reader,uint32_t token,GWL_Request iss
     if(!gwl_contract::successful_read(status))
         return {ReadDisposition::ProviderStatus,status,{},{}};
     if(!gwl_contract::result(status,issued,*after,received,capacity,Maximum))
-        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{},true};
     staged.resize(received.count);
     if(!ValidRows(staged)||!validate(staged))
-        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{},true};
     return {ReadDisposition::Accepted,status,received,std::move(staged)};
 }
 template<class Row,uint32_t Maximum,class Current>
@@ -165,7 +166,13 @@ GWL_Status InvokeManualLoad(const GWL_ApiV1_1& api,uint32_t token,const GWL_Requ
        target==action.context.character)return GWL_INVALID_ARGUMENT;
     const auto observed=InvokeRead<GWL_RosterRow,GWL_MAX_ROSTER>(
         api.read_load_roster,token,roster,GWL_MAX_ROSTER,current);
-    if(observed.disposition!=ReadDisposition::Accepted||observed.status!=GWL_OK)return GWL_UNAVAILABLE;
+    if(observed.disposition!=ReadDisposition::Accepted||observed.status!=GWL_OK){
+        if(observed.disposition==ReadDisposition::ContextChanged)return GWL_CONTEXT_CHANGED;
+        if(observed.disposition==ReadDisposition::ProviderStatus&&
+           (observed.status==GWL_INCOMPATIBLE_LAYOUT||observed.status==GWL_BUSY||
+            observed.status==GWL_CONTEXT_CHANGED||observed.status==GWL_INELIGIBLE))return observed.status;
+        return GWL_UNAVAILABLE;
+    }
     GWL_LoadRequest issued{};
     issued.request=action;
     issued.roster_request_id=roster.request_id;
