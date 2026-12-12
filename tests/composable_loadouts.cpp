@@ -126,14 +126,14 @@ void CheckConfiguration(){
     // cannot clear an unresolved field contradiction.
     Conflicts retained,first,next;
     row.index=0;row.skills[4]={};row.skills[0]={GWL_VALUE_KNOWN,12};
-    first.build=BuildDifferences<ConfigurationCatalog>(ch,row);
+    first.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
     EquipmentDifferences(ch,gear,first);
     retained.Reconcile(first);assert(retained.build.Conflict()&&retained.equipment[GWL_EQUIP_HELM].Conflict());
     row.skills[0]={};
-    next.build=BuildDifferences<ConfigurationCatalog>(ch,row);
+    next.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
     retained.Reconcile(next);assert(retained.build.Conflict()&&retained.equipment[GWL_EQUIP_HELM].Conflict());
     row.skills[0]={GWL_VALUE_KNOWN,11};next={};
-    next.build=BuildDifferences<ConfigurationCatalog>(ch,row);
+    next.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
     retained.Reconcile(next);assert(!retained.build.Conflict()&&retained.Conflict());
     gear.stat_id={};next={};EquipmentDifferences(ch,gear,next);
     retained.Reconcile(next);assert(retained.Conflict());
@@ -204,6 +204,124 @@ void CheckConfiguration(){
     Differences agreements;agreements.Compare(0,false);agreements.Compare(1,false);agreements.Compare(13,false);agreements.Compare(14,true);
     Persistence::RestrictBuildAgreement(agreements,inactiveReceipt,1,false);
     assert(agreements.comparable==((1u<<13)|(1u<<14))&&agreements.contradictory==(1u<<14));
+    // D3-F1: one semantic body owner across activation transitions. Use
+    // actual wire comparisons, receipt admission, reconciliation and publication.
+    {
+        using namespace AlterEgo::Live::RuntimeHost;
+        auto target=ch;
+        target.active_build_tab=1;
+        target.build_tabs={*firstBody,*secondBody,*thirdBody};
+        for(auto& b:target.build_tabs)b.terrestrial_skills.heal=11;
+        target.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=1;
+        BuildConflicts owner;
+        const auto marker=[](int tab){return Persistence::BuildFields(tab,nullptr).front();};
+        const auto heal=[](int tab,uint32_t id){return Persistence::Field{K::Heal,tab,0,0,1,{id}};};
+        const auto observe=[&](int tab,bool active,uint32_t skill,const Persistence::Receipt& receipt){
+            GWL_BuildRow wire{};wire.index=tab-1;wire.active={GWL_VALUE_KNOWN,active?1u:0u};
+            if(skill)wire.skills[0]={GWL_VALUE_KNOWN,skill};
+            Persistence::ReconcileBuildReceipt(owner,BuildDifferences<ConfigurationCatalog>(target,wire,active),receipt,tab,active);
+        };
+        const auto publish=[&](int active,bool demanded=false,int inactive=0){
+            ConfigurationEvidence result;result.profession=target.profession;
+            result.PublishBuild(true,false,demanded,1,1,active,{},inactive,{},owner);
+            return result;
+        };
+        // API 1 active; Live 2 active; inspected 1 has different healing skill.
+        observe(2,true,0,Persistence::Receipt{{marker(2)}});
+        observe(1,false,12,Persistence::Receipt{{heal(1,12)}});
+        auto before=publish(2,true,1);
+        assert(before.BuildSelectionConflict()&&before.BuildBodyConflictMask(1)==(1u<<13));
+        assert(before.BuildConflictFor(1,1)&&!before.BuildBodyConflictMask(2)&&!before.BuildConflictFor(3,1));
+        // Exact lead reproduction: a selection-only receipt clears only selection.
+        observe(1,true,0,Persistence::Receipt{{marker(1)}});
+        auto activated=publish(1);
+        assert(!activated.BuildSelectionConflict()&&activated.BuildConflictFor(1,1));
+        assert(!activated.BuildFor(target,1)&&!activated.BuildConflictFor(2,1));
+        assert(activated.ActiveRecognition().BuildConflictFor(1,1));
+        const auto oldKey=activated.ComparisonKey(target,1,1);
+        // Switch back, observe a different contradiction on 2 and leave 1 alone.
+        observe(2,true,12,Persistence::Receipt{{marker(2),heal(2,12)}});
+        auto swapped=publish(2);
+        assert(swapped.BuildBodyConflictMask(1)==(1u<<13)&&swapped.BuildBodyConflictMask(2)==(1u<<13));
+        assert(swapped.BuildConflictFor(1,1)&&swapped.BuildConflictFor(2,1)&&!swapped.BuildConflictFor(3,1));
+        // Agreement on 2 resolves only 2, even while selection still differs.
+        observe(2,true,11,Persistence::Receipt{{heal(2,11)}});
+        auto bodyResolved=publish(2);
+        assert(bodyResolved.BuildSelectionConflict()&&!bodyResolved.BuildBodyConflictMask(2));
+        assert(bodyResolved.BuildConflictFor(2,1)&&bodyResolved.BuildBodyConflictMask(1));
+        // An inactive agreement cannot clear the active selection dispute.
+        observe(1,false,11,Persistence::Receipt{{heal(1,11)}});
+        assert(!publish(2).BuildBodyConflictMask(1)&&publish(2).BuildSelectionConflict());
+        // Active body contradiction survives active -> inactive -> active,
+        // including closed/expired demand and rejected/unavailable receipts.
+        observe(1,true,12,Persistence::Receipt{{marker(1),heal(1,12)}});
+        observe(2,true,0,Persistence::Receipt{{marker(2)}});
+        auto hidden=publish(2);
+        assert(hidden.BuildConflictFor(1,1)&&!hidden.BuildFor(target,1));
+        auto reopened=publish(2,true,1);
+        assert(reopened.BuildConflictFor(1,1)&&reopened.ActiveRecognition().BuildConflictFor(1,1));
+        observe(1,false,11,Persistence::Receipt{}); // failed/rejected matching observation
+        observe(1,false,11,Persistence::Receipt{{heal(2,11)}}); // wrong tab
+        observe(1,false,11,Persistence::Receipt{{Persistence::Field{K::Elite,1,0,0,1,{55}}}});
+        observe(1,false,0,Persistence::Receipt{});
+        assert(publish(2).BuildBodyConflictMask(1)==(1u<<13));
+        observe(1,true,0,Persistence::Receipt{{marker(1)}});
+        assert(publish(1).BuildConflictFor(1,1));
+        // Matching admitted field changes the cache key even with unchanged
+        // serial/selection/positive body state. Stale API no longer verifies
+        // while the unresolved contradiction is present.
+        AlterEgo::BuildComparison comparison;comparison.SetCoverage(true,true);
+        comparison.Add("Terrestrial skills","Heal","11","11","11","11");
+        publish(1).ActiveRecognition().ApplyBuildCoverage(target,1,comparison);
+        assert(!AlterEgo::Recognize(comparison).Full()&&!comparison.BuildCovered());
+        observe(1,true,11,Persistence::Receipt{{heal(1,11)}});
+        auto resolved=publish(1);
+        assert(!resolved.BuildConflictFor(1,1)&&!resolved.BuildSelectionConflict());
+        assert(resolved.ComparisonKey(target,1,1)!=oldKey);
+        // Different field coordinates, independent by semantic template.
+        Differences trait;trait.Compare(2,true);
+        Persistence::ReconcileBuildReceipt(owner,trait,Persistence::Receipt{},2,false);
+        observe(1,true,12,Persistence::Receipt{{heal(1,12)}});
+        const auto multiple=publish(1);
+        assert(multiple.BuildBodyConflictMask(1)==(1u<<13)&&multiple.BuildBodyConflictMask(2)==(1u<<2));
+        assert(!multiple.BuildConflictFor(3,1));
+        Differences agrees;agrees.Compare(2,false);
+        Persistence::ReconcileBuildReceipt(owner,agrees,Persistence::Receipt{{heal(2,11)}},2,false);
+        assert(publish(1).BuildBodyConflictMask(2)==(1u<<2));
+        const auto spec=Persistence::Field{K::Specialization,2,0,0,4,{7,1,4,7}};
+        Persistence::ReconcileBuildReceipt(owner,agrees,Persistence::Receipt{{spec}},2,false);
+        assert(!publish(1).BuildBodyConflictMask(2)&&publish(1).BuildBodyConflictMask(1));
+        // Actual publication gate rejects a retained owner outside its
+        // identity, gameplay, credential, management or API revision.
+        using namespace AlterEgo::Live;
+        GWL_Context ctx{};ctx.size=sizeof(ctx);ctx.session_generation=1;
+        ctx.account_generation=1;ctx.character_generation=1;ctx.credential_generation=1;
+        ctx.map_id=1;ctx.profession=1;ctx.character[0]='A';
+        GameplayContext::Sample sample;sample.address.account="A";sample.address.name="Hero";
+        sample.address.credentialGeneration=1;sample.wire=ctx;
+        std::optional<GameplayContext::Sample> current=sample;
+        const auto qualified=[&](const std::string& account,const std::string& name,bool ready,
+            uint64_t credentials,uint64_t management,uint64_t api){
+            return ConfigurationEvidenceMatches(current,account,name,ready,credentials,ctx,management,1,api,1)
+                ?publish(1):ConfigurationEvidence{};
+        };
+        assert(qualified("A","Hero",true,1,1,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Other",true,1,1,1).BuildConflictFor(1,1));
+        assert(!qualified("B","Hero",true,1,1,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Hero",false,1,1,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Hero",true,2,1,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Hero",true,1,2,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Hero",true,1,1,2).BuildConflictFor(1,1));
+        ++current->wire.character_generation;
+        assert(!qualified("A","Hero",true,1,1,1).BuildConflictFor(1,1));
+        current=sample;++current->wire.map_id;
+        assert(!qualified("A","Hero",true,1,1,1).BuildConflictFor(1,1));
+        current.reset();
+        assert(!qualified("A","Hero",true,1,1,1).BuildConflictFor(1,1));
+        // Owner reset follows the existing context/API revision boundary.
+        owner={};
+        assert(!publish(1).BuildConflictFor(1,1)&&!owner.Conflict());
+    }
     // Inactive body receipts have their own freshness, selection, demand,
     // and identity. Exercise the actual frame adapters and watcher claim.
     {
@@ -250,8 +368,12 @@ void CheckConfiguration(){
             ++reads;ConfigurationEvidence out;
             if(!ConfigurationTargetMatches(current,account,name,ready,credentials))return out;
             out.profession=target.profession;
+            BuildConflicts conflicts;
+            Differences observedConflict;
+            if(buildConflict)observedConflict.Compare(13,true);
+            conflicts.Reconcile(buildDemand.tab,observedConflict,false);
             out.PublishBuild(activeFresh,buildFresh,buildDemand.Matches(current->wire,revision,clock),
-                9,serial,activeMarker,activeFresh?buildTwo:nullptr,buildDemand.tab,displayBuild,buildConflict);
+                9,serial,activeMarker,activeFresh?buildTwo:nullptr,buildDemand.tab,displayBuild,conflicts);
             out.PublishEquipment(true,true,gearDemand.Matches(current->wire,revision,clock),
                 11,1,gearOne,gearDemand.tab,displayGear,false);
             return out;
@@ -293,7 +415,7 @@ void CheckConfiguration(){
         assert(mixed.elite&&mixed.value.terrestrial_skills.elite==55&&!mixed.value.is_active);
         assert(!AlterEgo::ConfigurationComparison::Build(target,*received.BuildFor(target,1),true).Any());
         buildConflict=true;auto contradicted=read("A","Hero",1);
-        assert(contradicted.BuildConflictFor(1,2)&&!contradicted.buildConflict);
+        assert(contradicted.BuildConflictFor(1,2)&&!contradicted.BuildSelectionConflict());
         assert(contradicted.ComparisonKey(target,1,1)!=received.ComparisonKey(target,1,1));
         buildFresh=false;auto stale=read("A","Hero",1);
         assert(!stale.BuildFor(target,1)&&stale.BuildConflictFor(1,2));

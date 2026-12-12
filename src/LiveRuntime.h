@@ -2,6 +2,7 @@
 #include "LiveInterface.h"
 #include "LiveGameplayContext.h"
 #include "CharacterBuildTypes.h"
+#include "LiveConfiguration.h"
 #include <functional>
 #include <memory>
 #include <chrono>
@@ -31,11 +32,11 @@ bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
     uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
 struct ConfigurationEvidence {
-    bool buildConflict=false,equipmentConflict=false;
+    bool equipmentConflict=false;
+    Configuration::BuildConflicts buildConflicts;
     uint64_t buildSerial=0; // zero means no fresh positive receipt
     std::shared_ptr<const BuildTemplate> activeBuild,inactiveBuild;
     uint64_t inactiveBuildSerial=0;
-    bool inactiveBuildConflict=false;
     int inactiveBuildTab=0;
     uint64_t equipmentSerial=0;
     std::shared_ptr<const Character> activeEquipment;
@@ -50,13 +51,15 @@ struct ConfigurationEvidence {
     // additionally belongs to the currently visible, unexpired demand.
     void PublishBuild(bool activeFresh,bool inactiveFresh,bool demanded,uint64_t activeSerial,uint64_t inactiveSerial,
         int selection,const std::shared_ptr<const BuildTemplate>& active,int inactiveTab,
-        const std::shared_ptr<const BuildTemplate>& inactive,bool inactiveConflict){
+        const std::shared_ptr<const BuildTemplate>& inactive,const Configuration::BuildConflicts& conflicts){
+        // Protective facts are identity/API scoped, not display-lease scoped.
+        buildConflicts=conflicts;
         if(activeFresh){
             activeBuild=active;buildSelection=selection;
             if(selection>0||active)buildSerial=activeSerial;
         }
         if(demanded&&inactiveTab>0&&inactiveTab!=buildSelection){
-            inactiveBuildTab=inactiveTab;inactiveBuildConflict=inactiveConflict;
+            inactiveBuildTab=inactiveTab;
             if(inactiveFresh&&inactive&&!inactive->is_active&&inactive->tab==inactiveTab){
                 inactiveBuild=inactive;inactiveBuildSerial=inactiveSerial;
             }
@@ -68,10 +71,21 @@ struct ConfigurationEvidence {
         if(inactiveBuild&&inactiveBuild->tab==tab&&inactiveBuild->profession==ch.profession)return inactiveBuild.get();
         return nullptr;
     }
+    bool BuildSelectionConflict()const{return buildConflicts.selection.Conflict();}
+    uint32_t BuildBodyConflictMask(int tab)const{return buildConflicts.BodyMask(tab);}
     bool BuildConflictFor(int tab,int retrievedActive=0)const{
-        const bool active=tab==buildSelection||(activeBuild&&activeBuild->tab==tab);
-        if(!active&&tab>0&&tab==inactiveBuildTab)return inactiveBuildConflict;
-        return (active||tab==retrievedActive||(!retrievedActive&&!buildSelection&&!activeBuild))&&buildConflict;
+        // A verified active marker can distinguish explicit inspection of
+        // another tab from an active-selection dispute. Without one, protect
+        // the retrieved active fallback (including an unknown active index).
+        const bool selectionApplies=buildSelection>0?tab==buildSelection:
+            (tab==retrievedActive||retrievedActive<=0||(activeBuild&&activeBuild->tab==tab));
+        return BuildBodyConflictMask(tab)||(selectionApplies&&BuildSelectionConflict());
+    }
+    // The production comparison and recognition paths share the same
+    // coverage rule, including selection-only and retired-display receipts.
+    void ApplyBuildCoverage(const Character& ch,int tab,BuildComparison& result)const{
+        if(BuildFor(ch,tab))result.MarkPartialLiveBuild();
+        else if(BuildConflictFor(tab,ch.active_build_tab))result.InvalidateBuild();
     }
     void PublishEquipment(bool activeFresh,bool inactiveFresh,bool demanded,uint64_t serial,int selection,
         const std::shared_ptr<const Character>& active,int inactiveTab,
@@ -112,18 +126,18 @@ struct ConfigurationEvidence {
         const auto* build=BuildFor(ch,buildTab);
         return std::make_tuple(buildSerial,equipmentSerial,ObservedBuildTab(ch),
             ObservedEquipmentTab(ch),bool(activeBuild),body!=nullptr,
-            body!=nullptr&&body==inactiveEquipment.get(),buildConflict,
+            body!=nullptr&&body==inactiveEquipment.get(),BuildSelectionConflict(),
             EquipmentConflictFor(tab,ch.active_equipment_tab),inactiveBuildSerial,build!=nullptr,
-            build!=nullptr&&build==inactiveBuild.get(),BuildConflictFor(buildTab,ch.active_build_tab));
+            build!=nullptr&&build==inactiveBuild.get(),BuildBodyConflictMask(buildTab),BuildConflictFor(buildTab,ch.active_build_tab));
     }
     // Explicit tab inspection may use an inactive body. Automatic active
     // recognition cannot treat it as evidence of the active template.
     void ExcludeInactiveBuild(){
-        inactiveBuild.reset();inactiveBuildSerial=0;inactiveBuildTab=0;inactiveBuildConflict=false;
+        inactiveBuild.reset();inactiveBuildSerial=0;inactiveBuildTab=0;
     }
     ConfigurationEvidence ActiveRecognition()const{
         auto out=*this;out.inactiveEquipment.reset();out.ExcludeInactiveBuild();
-        return out; // retain existing equipment protective contradictions
+        return out; // retain all protective contradictions, not inactive positive evidence
     }
     template<class HasRetrievedBody>
     bool MissingSelectedEquipmentBody(const Character& ch,int tab,HasRetrievedBody hasRetrievedBody)const{
@@ -152,6 +166,16 @@ inline bool ConfigurationTargetMatches(const std::optional<GameplayContext::Samp
     const std::string& account,const std::string& name,bool ready,uint64_t credentials){
     return sample&&ready&&credentials==sample->address.credentialGeneration&&
         sample->address.account==account&&sample->address.name==name;
+}
+// A protective conflict snapshot has the same identity, credentials,
+// management and API revision fence as positive configuration evidence.
+inline bool ConfigurationEvidenceMatches(const std::optional<GameplayContext::Sample>& sample,
+    const std::string& account,const std::string& name,bool ready,uint64_t credentials,
+    const GWL_Context& expected,uint64_t managementRevision,uint64_t configurationRevision,
+    uint64_t requestedVersion,uint64_t configurationVersion){
+    return managementRevision==configurationRevision&&requestedVersion==configurationVersion&&
+        ConfigurationTargetMatches(sample,account,name,ready,credentials)&&
+        gwl_contract::same_context(sample->wire,expected);
 }
 // Render-frame admission, deliberately outside ranking/comparison caches.
 // Only an explicit inactive inspection renews demand. The existing owner

@@ -52,8 +52,7 @@ AlterEgo::BuildComparison CalculateWithEvidence(
         [](bool legend,uint32_t id){return ResolveProfessionChoice(legend,id).name;},
         GearSlotDisplayName,ResolveGearInfusionCapacity},
         equipmentFallback?&equipmentFallback->value:nullptr);
-    if(useLive)result.MarkPartialLiveBuild();
-    if(buildConflict&&!useLive)result.InvalidateBuild();
+    evidence.ApplyBuildCoverage(liveCharacter,live.tab,result);
     if(equipmentConflict&&!useEquipment)result.InvalidateEquipment();
     result.ClassifySources([&](const ComparisonRow& row){
         if(IsGearComparisonGroup(row.group))return equipmentFallback?equipmentFallback->Source(row):ComparisonSource::RetrievedApi;
@@ -132,7 +131,7 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     static std::pair<std::string,std::string> key;
     static uint64_t charRevision=0,libraryRevision=0,assignmentRevision=0;
     static bool priorConflict=false;
-    static uint64_t priorBuildSerial=0,priorEquipmentSerial=0;
+    static decltype(Live::RuntimeHost::ConfigurationEvidence{}.ComparisonKey(ch,0)) priorEvidenceKey{};
     static int buildTab=-99,equipTab=-99;
     static std::chrono::steady_clock::time_point updated{};
     const auto currentKey=std::make_pair(ch.account_name,ch.name);
@@ -151,10 +150,13 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     const bool activeBody=evidence.activeEquipment&&evidence.activeEquipment->active_equipment_tab==et&&
         evidence.activeEquipment->profession==ch.profession;
     const bool conflict=(observedBuild>0&&!selectedBuild)||(evidence.equipmentConflict&&!activeBody)||
-        (evidence.EquipmentConflictFor(et,ch.active_equipment_tab)&&!currentEquipment)||(evidence.buildConflict&&!currentBuild);
-    if(priorConflict==conflict&&priorBuildSerial==evidence.buildSerial&&priorEquipmentSerial==evidence.equipmentSerial&&key==currentKey&&charRevision==cr&&libraryRevision==lr&&assignmentRevision==ar&&
+        (evidence.EquipmentConflictFor(et,ch.active_equipment_tab)&&!currentEquipment)||
+        (!currentBuild&&(evidence.BuildSelectionConflict()||
+            evidence.BuildConflictFor(selectedBuild?selectedBuild->tab:ch.active_build_tab,ch.active_build_tab)));
+    const auto evidenceKey=evidence.ComparisonKey(ch,et,selectedBuild?selectedBuild->tab:observedBuild);
+    if(priorConflict==conflict&&priorEvidenceKey==evidenceKey&&key==currentKey&&charRevision==cr&&libraryRevision==lr&&assignmentRevision==ar&&
         buildTab==bi&&equipTab==et&&now-updated<std::chrono::milliseconds(500))return cached;
-    priorConflict=conflict;priorBuildSerial=evidence.buildSerial;priorEquipmentSerial=evidence.equipmentSerial;key=currentKey;charRevision=cr;libraryRevision=lr;assignmentRevision=ar;
+    priorConflict=conflict;priorEvidenceKey=evidenceKey;key=currentKey;charRevision=cr;libraryRevision=lr;assignmentRevision=ar;
     buildTab=bi;equipTab=et;updated=now;cached={};
     using Mode=AlterEgo::CharacterLoadout::Mode;
     const auto choice=ExpectedLoadout(ch);

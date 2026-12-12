@@ -106,6 +106,12 @@ inline void RestrictBuildAgreement(Differences& differences,const Receipt& recei
     if(receipt.Find(Kind::Elite,tab))allowed|=1u<<17;
     differences.comparable&=allowed|differences.contradictory;
 }
+// The worker and regression fixtures share receipt-gated reconciliation.
+// Rejected fields can retain protective contradictions, never agreements.
+inline void ReconcileBuildReceipt(BuildConflicts& owner,Differences differences,const Receipt& receipt,int tab,bool active){
+    RestrictBuildAgreement(differences,receipt,tab,active);
+    owner.Reconcile(tab,differences,active);
+}
 inline void RestrictEquipmentAgreement(Conflicts& differences,const Receipt& receipt,int tab,bool selection){
     if(selection&&!receipt.Selection(Kind::EquipmentSelection))
         differences.equipmentTab.comparable=differences.equipmentTab.contradictory;

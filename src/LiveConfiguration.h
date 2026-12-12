@@ -99,8 +99,31 @@ struct Differences {
     }
     bool Conflict()const{return contradictory!=0;}
 };
+// Selection is a single independent fact; every body field belongs to
+// its semantic template, regardless of the row's activation status.
+struct BuildConflicts {
+    Differences selection;
+    std::array<Differences,GWL_MAX_TEMPLATES+1> bodies{};
+    void Reconcile(int tab,Differences next,bool active){
+        if(tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES))return;
+        if(active)selection.Reconcile({next.comparable&1u,next.contradictory&1u});
+        next.comparable&=~1u;next.contradictory&=~1u;
+        bodies[tab].Reconcile(next);
+    }
+    void Reconcile(const BuildConflicts& next){
+        selection.Reconcile(next.selection);
+        for(size_t tab=1;tab<bodies.size();++tab)bodies[tab].Reconcile(next.bodies[tab]);
+    }
+    uint32_t BodyMask(int tab)const{
+        return tab>0&&tab<=static_cast<int>(GWL_MAX_TEMPLATES)?bodies[tab].contradictory:0;
+    }
+    bool Conflict()const{
+        return selection.Conflict()||std::any_of(bodies.begin(),bodies.end(),[](const auto& d){return d.Conflict();});
+    }
+};
 struct Conflicts {
-    Differences build,equipmentTab;
+    BuildConflicts build;
+    Differences equipmentTab;
     std::array<Differences,GWL_EQUIP_RELIC+1> equipment{};
     void Reconcile(const Conflicts& next){
         build.Reconcile(next.build);equipmentTab.Reconcile(next.equipmentTab);
@@ -117,8 +140,8 @@ Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row,bool ac
     const int tab=static_cast<int>(row.index)+1;
     if(active&&ch.active_build_tab>0){
         result.Compare(0,ch.active_build_tab!=tab);
-        if(ch.active_build_tab!=tab)return result;
     }
+    // Selection disagreement does not prevent comparing an exact body.
     const int index=ComparisonSelection::BuildIndex(ch,-1,-1,tab);
     if(index>=0){
         const auto& build=ch.build_tabs[index];
