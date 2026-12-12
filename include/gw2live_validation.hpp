@@ -148,7 +148,10 @@ inline bool row(const GWL_CollectionRow& r) noexcept {return r.collection_id&&op
 inline bool row(const GWL_WalletRow& r) noexcept {return r.currency_id&&!r.reserved&&value(r.balance);}
 inline bool row(const GWL_VaultRow& r) noexcept {
     return r.group>=GWL_VAULT_DAILY&&r.group<=GWL_VAULT_SPECIAL&&r.objective_id&&
-        value(r.required)&&value(r.progress)&&flag(r.claimed);
+        value(r.required)&&value(r.progress)&&flag(r.claimed)&&value(r.period_end_unix_ms)&&
+        (r.period_end_unix_ms.state!=GWL_VALUE_KNOWN||
+         (r.period_end_unix_ms.value>0&&r.period_end_unix_ms.value<=UINT64_C(4294967295000)&&
+          r.period_end_unix_ms.value%1000==0));
 }
 inline bool row(const GWL_PetRow& r) noexcept {
     return (r.kind==GWL_PET_ROSTER||r.kind==GWL_PET_EQUIPPED)&&optional_id(r.pet_id)&&flag(r.unlocked);

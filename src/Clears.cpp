@@ -339,10 +339,12 @@ static LV::Fence LiveVaultFenceLocked(){
     const auto wall=std::chrono::system_clock::from_time_t(now);
     const auto end=std::chrono::system_clock::to_time_t(g_VaultSeasonEnd);
     f.epochs={ResetEpoch(CalcLastDailyReset(wall)),ResetEpoch(CalcLastWeeklyReset(wall)),end};
+    const VaultPeriod* periods[]={&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial};
     for(size_t i=0;i<3;++i){
         f.success[i]=g_VaultSectionSuccess[i];
         const auto minimum=i==2?g_VaultSpecialResetEpoch:f.epochs[i];
-        f.eligible[i]=!VaultRolloverPending(static_cast<uint8_t>(i))&&
+        f.eligible[i]=!g_VaultPermissionDenied&&!periods[i]->objectives.empty()&&LV::PeriodCurrent(f,i,now)&&
+            !VaultRolloverPending(static_cast<uint8_t>(i))&&
             (i<2?minimum>0&&now>=minimum+ClearsReset::kResetBufferSeconds:end>now)&&
             AlterEgo::SectionRefresh::VerifiedPeriod(f.success[i],now,minimum>0?minimum+ClearsReset::kResetBufferSeconds:0);
     }
@@ -381,7 +383,7 @@ static void PollLiveVault(){
                     return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
                 });
                 if(result.disposition!=AlterEgo::Live::ReadDisposition::Accepted)return;
-                auto progress=LV::Qualified(result.rows);
+                auto progress=LV::Qualified(result.rows,fence,std::time(nullptr));
                 if(progress.empty())return;
                 (void)AlterEgo::NativeAccounts::CommitIfCharacterCurrent(account,sample.address,[&]{
                     const auto fresh=LH::CurrentGameplay();
@@ -1296,7 +1298,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
                 liveProgress=LV::Overlay(*periods[i],static_cast<uint32_t>(i)+GWL_VAULT_DAILY,g_LiveVaultEvidence.progress)||liveProgress;
         }
     }
-    if(liveProgress)ImGui::TextDisabled("Objective progress includes Live observations; rewards and meta progress use retrieved API data.");
+    if(liveProgress)ImGui::TextDisabled("Objective progress and individual claims include Live observations; rewards and meta progress use retrieved API data.");
 
     AlterEgo::CompletionViews::RenderVaultPeriods(dailyResetStr,weeklyResetStr,daily,weekly,special,seasonEnd);
     ImGui::EndChild();

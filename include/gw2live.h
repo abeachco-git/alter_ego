@@ -156,6 +156,10 @@ typedef struct GWL_WalletRow { uint32_t currency_id, reserved; GWL_U64 balance; 
 typedef struct GWL_VaultRow {
     uint32_t group, objective_id;
     GWL_U32 required, progress, claimed;
+    /* Observed group end in UTC Unix milliseconds; unknown is not current.
+     * Host must reconcile the period and objective against verified API data.
+     * This pre-release Vault row was never advertised by the earlier ABI. */
+    GWL_U64 period_end_unix_ms;
 } GWL_VaultRow;
 #define GWL_PET_ROSTER 1u
 #define GWL_PET_EQUIPPED 2u

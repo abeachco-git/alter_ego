@@ -19,21 +19,56 @@ struct Fence {
             success==b.success&&epochs==b.epochs&&eligible==b.eligible;
     }
 };
-using Progress=std::map<std::pair<uint32_t,uint32_t>,std::pair<uint32_t,uint32_t>>;
-// Only complete comparable positive counters. Reward, claim and meta state
-// remain API-owned. Missing rows do not change the objective list.
-inline Progress Qualified(const std::vector<GWL_VaultRow>& rows){
+// Daily ends may use the inclusive final second; the API reset is the
+// following midnight. Weekly and special deadlines must match exactly.
+inline int64_t ExpectedEnd(const Fence& fence,size_t index){
+    if(index>=3)return 0;
+    constexpr int64_t maxSeconds=4294967295LL;
+    constexpr int64_t offsets[]{86400,604800,0};
+    const auto epoch=fence.epochs[index];
+    if(epoch<=0||epoch>maxSeconds-offsets[index])return 0;
+    return epoch+offsets[index];
+}
+inline bool PeriodCurrent(const Fence& fence,size_t index,int64_t now){
+    const auto end=ExpectedEnd(fence,index);
+    // Conservatively stop overlay at the inclusive daily end itself.
+    return end>0&&now>0&&now<end-(index==0?1:0);
+}
+inline bool MatchesPeriod(const Fence& fence,size_t index,const GWL_U64& native,int64_t now){
+    if(index>=3||!fence.eligible[index]||!PeriodCurrent(fence,index,now)||
+       !gwl_contract::value(native)||native.state!=GWL_VALUE_KNOWN||
+       !native.value||native.value%1000)return false;
+    const auto end=static_cast<uint64_t>(ExpectedEnd(fence,index))*1000ull;
+    return native.value==end||(index==0&&native.value==end-1000ull);
+}
+struct ProgressValue {uint32_t required{},current{};bool claimed{};};
+using Progress=std::map<std::pair<uint32_t,uint32_t>,ProgressValue>;
+// Only verified API periods may consume observations. No new objective
+// membership, group rewards, currency or persisted data is inferred.
+inline Progress Qualified(const std::vector<GWL_VaultRow>& rows,const Fence& fence,int64_t now){
     if(rows.size()>GWL_MAX_OBJECTIVES)return {};
     Progress out;
     std::set<std::pair<uint32_t,uint32_t>> seen;
+    std::array<bool,3> conflicting{};
+    std::array<uint64_t,3> observedEnds{};
     for(const auto& r:rows){
         const auto key=std::make_pair(r.group,r.objective_id);
         if(!gwl_contract::row(r)||!seen.insert(key).second)return {};
-        if(r.required.state!=GWL_VALUE_KNOWN||r.progress.state!=GWL_VALUE_KNOWN||
+        const auto index=static_cast<size_t>(r.group-GWL_VAULT_DAILY);
+        if(r.period_end_unix_ms.state==GWL_VALUE_KNOWN){
+            if(observedEnds[index]&&observedEnds[index]!=r.period_end_unix_ms.value)conflicting[index]=true;
+            observedEnds[index]=r.period_end_unix_ms.value;
+        }
+        if(!MatchesPeriod(fence,index,r.period_end_unix_ms,now)||
+           r.required.state!=GWL_VALUE_KNOWN||r.progress.state!=GWL_VALUE_KNOWN||
            !r.required.value||r.required.value>static_cast<uint32_t>((std::numeric_limits<int32_t>::max)())||
            r.progress.value>r.required.value||
            (r.claimed.state==GWL_VALUE_KNOWN&&r.claimed.value&&r.progress.value<r.required.value))continue;
-        out.emplace(key,std::make_pair(r.required.value,r.progress.value));
+        out.emplace(key,ProgressValue{r.required.value,r.progress.value,
+            r.claimed.state==GWL_VALUE_KNOWN&&r.claimed.value==1});
+    }
+    for(auto it=out.begin();it!=out.end();){
+        if(conflicting[it->first.first-GWL_VAULT_DAILY])it=out.erase(it);else ++it;
     }
     return out;
 }
@@ -45,9 +80,13 @@ inline bool Overlay(Period& period,uint32_t group,const Progress& progress){
         const auto it=progress.find({group,objective.id});
         if(it==progress.end()||counts[objective.id]!=1||objective.claimed||
            objective.progress_complete<=0||objective.progress_current<0||
-           it->second.first!=static_cast<uint32_t>(objective.progress_complete)||
-           it->second.second<=static_cast<uint32_t>(objective.progress_current))continue;
-        objective.progress_current=static_cast<int32_t>(it->second.second);changed=true;
+           it->second.required!=static_cast<uint32_t>(objective.progress_complete))continue;
+        if(it->second.current>static_cast<uint32_t>(objective.progress_current)){
+            objective.progress_current=static_cast<int32_t>(it->second.current);changed=true;
+        }
+        if(it->second.claimed&&it->second.current==it->second.required&&objective.isDone()){
+            objective.claimed=true;changed=true;
+        }
     }
     return changed;
 }
