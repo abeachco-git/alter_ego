@@ -57,7 +57,7 @@ inline GWL_Api NegotiateInterface(GWL_Discover discover,const Manifest& authenti
     return api;
 }
 inline void ValidateInterfaceV1_2(const GWL_ApiV1_2& api,const Manifest& authenticated){
-    Require(authenticated.abiMinor==GWL_ABI_SCOPED_MINOR&&authenticated.capabilities==GWL_CAP_BENIGN_ECHO,"interface_manifest");
+    Require(authenticated.abiMinor==GWL_ABI_SCOPED_MINOR&&ScopedAdmittedMask(authenticated.capabilities),"interface_manifest");
     ValidateInterfacePrefix(api.observation.base,authenticated,sizeof(api),
                             GWL_ABI_SCOPED_MINOR,authenticated.capabilities);
     Require(gwl_contract::capabilities(api,authenticated.capabilities),"interface_capabilities");
@@ -73,7 +73,7 @@ inline GWL_ApiV1_2 NegotiateManifestInterface(GWL_Discover discover,const Manife
         ValidateInterfaceV1_1(api.observation,authenticated);
         return api;
     }
-    Require(authenticated.abiMinor==GWL_ABI_SCOPED_MINOR&&authenticated.capabilities==GWL_CAP_BENIGN_ECHO,"interface_manifest");
+    Require(authenticated.abiMinor==GWL_ABI_SCOPED_MINOR&&ScopedAdmittedMask(authenticated.capabilities),"interface_manifest");
     const auto status=discover(GWL_ABI_MAJOR,authenticated.abiMinor,sizeof(api),&api.observation.base);
     Require(status==GWL_OK,"interface_discovery");
     ValidateInterfaceV1_2(api,authenticated);return api;

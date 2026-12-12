@@ -312,6 +312,20 @@ void QualifyInterface(const Manifest& authenticated){
         scopedBytes,fixtures[1].signature,verify,Intent::Install);});
     v2.read_scoped_build=ScopedBuildFixture;
     Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,scoped);});
+    const auto configBytes=Replace(scopedBytes,"scoped-1-1","scoped-1-7");
+    const auto config=ParseManifest(configBytes);
+    assert(config.abiMinor==GWL_ABI_SCOPED_MINOR&&config.capabilities==ScopedConfigurationMask);
+    Reject("capability",[&]{ParseManifest(Replace(configBytes,"scoped-1-7","scoped-1-15"));});
+    Reject("capability",[&]{ParseManifest(Replace(configBytes,"scoped-1-7","scoped-1-07"));});
+    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
+        configBytes,fixtures[1].signature,verify,Intent::Install);});
+    v2.observation.base.info.capabilities=ScopedConfigurationMask;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,config);});
+    v2.read_scoped_equipment=ScopedEquipmentFixture;
+    ValidateInterfaceV1_2(v2,config);
+    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,scoped);});
+    v2.observation.base.info.capabilities|=GWL_CAP_INVENTORY;
+    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,config);});
     const auto typed=ParseManifest(typedBytes);
     assert(typed.abiMinor==1&&typed.capabilities==GWL_CAP_BENIGN_ECHO);
     Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),

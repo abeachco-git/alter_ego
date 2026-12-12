@@ -57,10 +57,10 @@ std::string PolicyText(std::uint64_t revision,const std::string& releaseKey,std:
     return "schema=1\nproduct=GW2Live-policy\nrevision="+std::to_string(revision)+
         "\nepoch=1\nminimum_sequence=1\nkeys="+Hex(releaseKey)+"\nrevoked="+std::string(revoked)+"\n";
 }
-std::string ManifestText(std::uint64_t sequence,const std::string& key,std::string_view binary,std::string_view commit,unsigned minor=0){
-    Require(minor<=2,"fixture_abi");
+std::string ManifestText(std::uint64_t sequence,const std::string& key,std::string_view binary,std::string_view commit,unsigned minor=0,bool configuration=false){
+    Require(minor<=2&&(!configuration||minor==2),"fixture_abi");
     return std::string("schema=1\nproduct=GW2Live\nversion=0.1.0\nabi=1.")+std::to_string(minor)+
-        "\narchitecture=windows-x64\ncapability="+(minor==2?"scoped-1-1":minor==1?"typed-1-1":"benign-1")+"\nfilename=GW2Live.dll\nsize="+std::to_string(binary.size())+
+        "\narchitecture=windows-x64\ncapability="+(minor==2?(configuration?"scoped-1-7":"scoped-1-1"):minor==1?"typed-1-1":"benign-1")+"\nfilename=GW2Live.dll\nsize="+std::to_string(binary.size())+
         "\nsha256="+Digest(binary)+"\ncommit="+std::string(commit)+
         "\nepoch=1\nsequence="+std::to_string(sequence)+"\nkey="+Digest(key)+"\npolicy=1\n";
 }
@@ -126,15 +126,35 @@ void CrashAfterPromotion(const fs::path& root,const TrustFloor& trust){
 void Exercise(ModuleOwner& owner,bool synthetic){
     std::uint64_t result=0;
     assert(owner.EchoForQualification(123,result)==GWL_OK&&result==123);
-    // All currently authenticated ABI variants advertise benign echo only.
-    // A read must not call a provider or inspect gameplay context.
+    // Unadvertised reads must not inspect gameplay context. An authenticated
+    // configuration candidate must fail closed outside the game.
     auto forbidden=[]()->std::optional<GWL_Context>{assert(false&&"unadvertised read");return {};};
     GWL_Request request{};
-    assert(owner.Capabilities()==GWL_CAP_BENIGN_ECHO);
+    const auto mask=owner.Capabilities();
+    assert(ScopedAdmittedMask(mask));
     auto unavailable=owner.ReadWallet(request,2,forbidden);
     assert(unavailable.disposition==ReadDisposition::Unavailable&&unavailable.status==GWL_UNAVAILABLE);
-    assert(owner.ReadBuild(request,GWL_CONFIGURATION_ACTIVE,1,forbidden).disposition==ReadDisposition::Unavailable);
-    assert(owner.ReadEquipment(request,GWL_CONFIGURATION_ACTIVE,20,forbidden).disposition==ReadDisposition::Unavailable);
+    if(mask==ScopedConfigurationMask){
+        assert(!synthetic);
+        request.size=sizeof(request);request.request_id=1;request.context.size=sizeof(request.context);
+        request.context.map_id=1;request.context.session_generation=1;request.context.account_generation=2;
+        request.context.character_generation=3;request.context.credential_generation=4;
+        std::memcpy(request.context.character,"Fixture",8);
+        unsigned samples=0;
+        auto current=[&]()->std::optional<GWL_Context>{++samples;return request.context;};
+        for(auto scope:{GWL_CONFIGURATION_ACTIVE,GWL_CONFIGURATION_ALL}){
+            samples=0;auto build=owner.ReadBuild(request,scope,1,current);
+            assert(samples==2&&build.disposition==ReadDisposition::ProviderStatus&&build.status==GWL_UNAVAILABLE&&build.rows.empty());
+            samples=0;auto gear=owner.ReadEquipment(request,scope,20,current);
+            assert(samples==2&&gear.disposition==ReadDisposition::ProviderStatus&&gear.status==GWL_UNAVAILABLE&&gear.rows.empty());
+        }
+        auto changed=[&]()->std::optional<GWL_Context>{auto c=request.context;++c.character_generation;return c;};
+        assert(owner.ReadBuild(request,GWL_CONFIGURATION_ACTIVE,1,changed).disposition==ReadDisposition::ContextChanged);
+        assert(owner.ReadEquipment(request,GWL_CONFIGURATION_ACTIVE,20,changed).disposition==ReadDisposition::ContextChanged);
+    }else{
+        assert(owner.ReadBuild(request,GWL_CONFIGURATION_ACTIVE,1,forbidden).disposition==ReadDisposition::Unavailable);
+        assert(owner.ReadEquipment(request,GWL_CONFIGURATION_ACTIVE,20,forbidden).disposition==ReadDisposition::Unavailable);
+    }
     auto stopped=owner.Stop();
     // Preserve the stronger deterministic synthetic BUSY assertion.
     // Real benign Live may return OK immediately once callers have drained.
@@ -417,7 +437,7 @@ void NegativeMapping(const fs::path& root,const TrustFloor& trust,const SignedMe
     });
     std::cout<<"Actual mapping rejects incompatible identity, damaged binary/signature and missing file\n";
 }
-void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::string_view expectedDigest,unsigned minor=0){
+void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::string_view expectedDigest,unsigned minor=0,bool configuration=false){
     auto temp=fs::temp_directory_path();
     std::wstring longPath(32768,L'\0');
     const DWORD n=GetLongPathNameW(temp.c_str(),longPath.data(),static_cast<DWORD>(longPath.size()));
@@ -430,8 +450,8 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     Signer rootSigner,releaseSigner;const auto release=releaseSigner.Public();
     const auto policy=rootSigner.Sign(PolicyText(1,release,"-"));
     const TrustFloor trust{BootstrapFloor(1,1,Digest(policy.bytes)),rootSigner.Public(),VerifyCng};
-    const auto first=releaseSigner.Sign(ManifestText(1,release,binary,commit,minor));
-    const auto next=releaseSigner.Sign(ManifestText(2,release,binary,commit,minor));
+    const auto first=releaseSigner.Sign(ManifestText(1,release,binary,commit,minor,configuration));
+    const auto next=releaseSigner.Sign(ManifestText(2,release,binary,commit,minor,configuration));
     const auto revoked=rootSigner.Sign(PolicyText(2,release,"1"));
     WriteNew(root/L"bootstrap.txt",policy.bytes,MaxMetadata);WriteNew(root/L"bootstrap.sig",policy.signature,64);
     WriteNew(root/L"next.txt",next.bytes,MaxMetadata);WriteNew(root/L"next.sig",next.signature,64);
@@ -585,12 +605,14 @@ int wmain(int argc,wchar_t** argv){
             if(std::wstring_view(argv[1])==L"--crash")CrashAfterPromotion(fs::path(argv[2]),trust);
             else if(std::wstring_view(argv[1])==L"--overlap")Overlap(fs::path(argv[2]),trust,Number(NarrowAscii(argv[5])),kind==L"synthetic");
             else Child(fs::path(argv[2]),trust,Number(NarrowAscii(argv[5])),kind==L"synthetic");
-        }else if(argc==5&&(std::wstring_view(argv[1])==L"--qualified"||std::wstring_view(argv[1])==L"--qualified-typed"||std::wstring_view(argv[1])==L"--qualified-scoped")){
+        }else if(argc==5&&(std::wstring_view(argv[1])==L"--qualified"||std::wstring_view(argv[1])==L"--qualified-typed"||std::wstring_view(argv[1])==L"--qualified-scoped"||std::wstring_view(argv[1])==L"--qualified-configuration")){
             // Only for a separately authorized private execution using
             // independently pinned qualified binary bytes and commit.
             const auto commit=NarrowAscii(argv[3]),digest=NarrowAscii(argv[4]);
             Require(commit.size()==40&&digest.size()==64,"fixture_arguments");
-            Parent(fs::path(argv[2]),false,commit,digest,std::wstring_view(argv[1])==L"--qualified-scoped"?2u:std::wstring_view(argv[1])==L"--qualified-typed"?1u:0u);
+            const std::wstring_view mode=argv[1];
+            const bool configuration=mode==L"--qualified-configuration";
+            Parent(fs::path(argv[2]),false,commit,digest,(configuration||mode==L"--qualified-scoped")?2u:mode==L"--qualified-typed"?1u:0u,configuration);
         }else if(argc==3&&(std::wstring_view(argv[1])==L"--typed-fixture"||std::wstring_view(argv[1])==L"--scoped-fixture")){
             Parent(fs::path(argv[2]),true,std::string(40,'0'),{},std::wstring_view(argv[1])==L"--scoped-fixture"?2u:1u);
         }else{
