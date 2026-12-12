@@ -10,10 +10,11 @@ using Cache::LiveConfigurationStore::Receipt;
 // Only the existing catalog-qualified projections are encoded. The
 // validated scoped marker may qualify selection independently, but does
 // not establish the presence or completeness of any template body.
-inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build){
+inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build,bool includeSelection=true){
     if(tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES)||
-       (build&&(build->tab!=tab||!build->is_active)))return {};
-    std::vector<Field> out{{Kind::BuildSelection,0,0,0,1,{static_cast<uint32_t>(tab)}}};
+       (build&&(build->tab!=tab||(includeSelection&&!build->is_active))))return {};
+    std::vector<Field> out;
+    if(includeSelection)out.push_back({Kind::BuildSelection,0,0,0,1,{static_cast<uint32_t>(tab)}});
     if(!build)return out;
     for(int i=0;i<3;++i){
         const auto& s=build->specializations[i];
@@ -57,7 +58,7 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,boo
 // Project only receipt-qualified values. The original projection is not a
 // second source of truth, even when every submitted field wins arbitration.
 inline std::optional<BuildTemplate> AdmittedBuild(const BuildTemplate& build,const Receipt& receipt){
-    BuildTemplate out;out.tab=build.tab;out.profession=build.profession;out.is_active=true;
+    BuildTemplate out;out.tab=build.tab;out.profession=build.profession;out.is_active=build.is_active;
     bool known=false;
     for(int i=0;i<3;++i)if(const auto* field=receipt.Find(Kind::Specialization,build.tab,i)){
         auto& spec=out.specializations[i];spec.spec_id=field->values[0];
@@ -94,6 +95,17 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
 }
 // A failed or rejected field can preserve a positive contradiction but
 // cannot clear one. Admission of unrelated fields is immaterial.
+inline void RestrictBuildAgreement(Differences& differences,const Receipt& receipt,int tab,bool selection){
+    uint32_t allowed=0;
+    if(selection&&receipt.Selection(Kind::BuildSelection)==tab)allowed|=1u;
+    for(int i=0;i<3;++i)
+        if(receipt.Find(Kind::Specialization,tab,i))allowed|=15u<<(1+4*i);
+    if(receipt.Find(Kind::Heal,tab))allowed|=1u<<13;
+    for(int i=0;i<3;++i)
+        if(receipt.Find(Kind::Utility,tab,i))allowed|=1u<<(14+i);
+    if(receipt.Find(Kind::Elite,tab))allowed|=1u<<17;
+    differences.comparable&=allowed|differences.contradictory;
+}
 inline void RestrictEquipmentAgreement(Conflicts& differences,const Receipt& receipt,int tab,bool selection){
     if(selection&&!receipt.Selection(Kind::EquipmentSelection))
         differences.equipmentTab.comparable=differences.equipmentTab.contradictory;

@@ -46,9 +46,9 @@ uint32_t ResolveSkill(GWL_U32 id,unsigned position,const std::string& profession
         std::find(info->professions.begin(),info->professions.end(),profession)!=info->professions.end()?id.value:0;
 }
 template<class Catalog>
-std::optional<BuildTemplate> ProjectActiveBuild(const GWL_BuildRow& row,const std::string& profession){
-    if(!gwl_contract::scoped_build(GWL_CONFIGURATION_ACTIVE,&row,1)||profession.empty())return {};
-    BuildTemplate out;out.tab=static_cast<int>(row.index)+1;out.is_active=true;out.profession=profession;
+std::optional<BuildTemplate> ProjectQualifiedBuild(const GWL_BuildRow& row,const std::string& profession){
+    if(!gwl_contract::row(row)||row.active.state!=GWL_VALUE_KNOWN||profession.empty())return {};
+    BuildTemplate out;out.tab=static_cast<int>(row.index)+1;out.is_active=row.active.value!=0;out.profession=profession;
     bool known=false;
     for(unsigned line=0;line<3;++line){
         auto& spec=out.specializations[line];
@@ -67,6 +67,22 @@ std::optional<BuildTemplate> ProjectActiveBuild(const GWL_BuildRow& row,const st
     // Unknown fields stay unknown: no borrowed aquatic, companion or
     // proficiency evidence, no manufactured empty flags, no API clock.
     return known?std::optional<BuildTemplate>(std::move(out)):std::nullopt;
+}
+// Scope and semantic tab identity are checked before projecting a body.
+// A missing row or a row with no qualified positive fields stays unknown.
+template<class Catalog>
+std::optional<BuildTemplate> ProjectBuildTab(const std::vector<GWL_BuildRow>& rows,const std::string& profession,
+    GWL_ConfigurationScope scope,int tab){
+    if(tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES)||
+       !gwl_contract::scoped_build(scope,rows.data(),static_cast<uint32_t>(rows.size())))return {};
+    for(const auto& row:rows)if(static_cast<int>(row.index)+1==tab)
+        return ProjectQualifiedBuild<Catalog>(row,profession);
+    return {};
+}
+template<class Catalog>
+std::optional<BuildTemplate> ProjectActiveBuild(const GWL_BuildRow& row,const std::string& profession){
+    if(!gwl_contract::scoped_build(GWL_CONFIGURATION_ACTIVE,&row,1))return {};
+    return ProjectQualifiedBuild<Catalog>(row,profession);
 }
 // Each field is compared independently. Absence of comparison is not
 // evidence of agreement; a partial observation cannot erase a contradiction.
@@ -96,10 +112,10 @@ struct Conflicts {
     }
 };
 template<class Catalog>
-Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row){
+Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row,bool active=true){
     Differences result;
     const int tab=static_cast<int>(row.index)+1;
-    if(ch.active_build_tab>0){
+    if(active&&ch.active_build_tab>0){
         result.Compare(0,ch.active_build_tab!=tab);
         if(ch.active_build_tab!=tab)return result;
     }

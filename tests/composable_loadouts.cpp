@@ -170,6 +170,40 @@ void CheckConfiguration(){
     assert(admittedBuild&&admittedBuild->tab==1&&admittedBuild->terrestrial_skills.heal==12);
     assert(!admittedBuild->specializations[0].spec_id&&!healOnly.Selection(K::BuildSelection));
     assert(!Persistence::AdmittedBuild(*projected,Persistence::Receipt{{fields[0]}}));
+    // Scoped selection is semantic, not vector order. Inactive bodies
+    // can be admitted separately from the active selection marker.
+    auto activeSecond=row;activeSecond.index=1;
+    auto inactiveFirst=row;inactiveFirst.active={GWL_VALUE_KNOWN,0};
+    auto inactiveThird=inactiveFirst;inactiveThird.index=2;
+    const std::vector<GWL_BuildRow> allBuilds{inactiveThird,activeSecond,inactiveFirst};
+    const auto firstBody=ProjectBuildTab<ConfigurationCatalog>(allBuilds,ch.profession,GWL_CONFIGURATION_ALL,1);
+    const auto secondBody=ProjectBuildTab<ConfigurationCatalog>(allBuilds,ch.profession,GWL_CONFIGURATION_ALL,2);
+    const auto thirdBody=ProjectBuildTab<ConfigurationCatalog>(allBuilds,ch.profession,GWL_CONFIGURATION_ALL,3);
+    assert(firstBody&&!firstBody->is_active&&firstBody->tab==1);
+    assert(secondBody&&secondBody->is_active&&secondBody->tab==2);
+    assert(thirdBody&&!thirdBody->is_active&&thirdBody->tab==3);
+    assert(!ProjectBuildTab<ConfigurationCatalog>(allBuilds,ch.profession,GWL_CONFIGURATION_ALL,4));
+    assert(!ProjectBuildTab<ConfigurationCatalog>(allBuilds,ch.profession,GWL_CONFIGURATION_ACTIVE,1));
+    auto duplicateBuilds=allBuilds;duplicateBuilds.push_back(inactiveFirst);
+    assert(!ProjectBuildTab<ConfigurationCatalog>(duplicateBuilds,ch.profession,GWL_CONFIGURATION_ALL,1));
+    auto ambiguousBuilds=allBuilds;ambiguousBuilds.front().active={GWL_VALUE_KNOWN,1};
+    assert(!ProjectBuildTab<ConfigurationCatalog>(ambiguousBuilds,ch.profession,GWL_CONFIGURATION_ALL,1));
+    auto missingBody=allBuilds;missingBody.front()={};missingBody.front().index=2;missingBody.front().active={GWL_VALUE_KNOWN,0};
+    assert(!ProjectBuildTab<ConfigurationCatalog>(missingBody,ch.profession,GWL_CONFIGURATION_ALL,3));
+    assert(ProjectBuildTab<ConfigurationCatalog>(missingBody,ch.profession,GWL_CONFIGURATION_ALL,1));
+    assert(Persistence::BuildFields(1,&*firstBody).empty());
+    const auto inactiveFields=Persistence::BuildFields(1,&*firstBody,false);
+    assert(inactiveFields.size()==2&&inactiveFields[0].kind==K::Specialization&&inactiveFields[1].kind==K::Heal);
+    const Persistence::Receipt inactiveReceipt{{inactiveFields[1]}};
+    const auto admittedInactive=Persistence::AdmittedBuild(*firstBody,inactiveReceipt);
+    assert(admittedInactive&&!admittedInactive->is_active&&admittedInactive->tab==1&&admittedInactive->terrestrial_skills.heal==12);
+    assert(!inactiveReceipt.Selection(K::BuildSelection)&&!admittedInactive->specializations[0].spec_id);
+    auto differentSelection=ch;differentSelection.active_build_tab=2;
+    const auto inactiveDiff=BuildDifferences<ConfigurationCatalog>(differentSelection,inactiveFirst,false);
+    assert(!(inactiveDiff.comparable&1u)&&inactiveDiff.Conflict());
+    Differences agreements;agreements.Compare(0,false);agreements.Compare(1,false);agreements.Compare(13,false);agreements.Compare(14,true);
+    Persistence::RestrictBuildAgreement(agreements,inactiveReceipt,1,false);
+    assert(agreements.comparable==((1u<<13)|(1u<<14))&&agreements.contradictory==(1u<<14));
     // Compare only with an exact, previously retrieved tab. Live values
     // win; unknown utility positions do not construct a mixed set.
     namespace CC=AlterEgo::ConfigurationComparison;
