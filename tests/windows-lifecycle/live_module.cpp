@@ -57,10 +57,10 @@ std::string PolicyText(std::uint64_t revision,const std::string& releaseKey,std:
     return "schema=1\nproduct=GW2Live-policy\nrevision="+std::to_string(revision)+
         "\nepoch=1\nminimum_sequence=1\nkeys="+Hex(releaseKey)+"\nrevoked="+std::string(revoked)+"\n";
 }
-std::string ManifestText(std::uint64_t sequence,const std::string& key,std::string_view binary,std::string_view commit,unsigned minor=0,bool configuration=false,bool initial=false,bool storage=false,bool material=false,bool pets=false){
-    Require(minor<=2&&(!(configuration||initial||storage||material||pets)||minor==2)&&unsigned(configuration)+unsigned(initial)+unsigned(storage)+unsigned(material)+unsigned(pets)<=1,"fixture_abi");
+std::string ManifestText(std::uint64_t sequence,const std::string& key,std::string_view binary,std::string_view commit,unsigned minor=0,bool configuration=false,bool initial=false,bool storage=false,bool material=false,bool pets=false,bool wallet=false){
+    Require(minor<=2&&(!(configuration||initial||storage||material||pets||wallet)||minor==2)&&unsigned(configuration)+unsigned(initial)+unsigned(storage)+unsigned(material)+unsigned(pets)+unsigned(wallet)<=1,"fixture_abi");
     return std::string("schema=1\nproduct=GW2Live\nversion=0.1.0\nabi=1.")+std::to_string(minor)+
-        "\narchitecture=windows-x64\ncapability="+(minor==2?(pets?"scoped-1-3199":material?"scoped-1-2175":storage?"scoped-1-2111":initial?"scoped-1-2063":configuration?"scoped-1-7":"scoped-1-1"):minor==1?"typed-1-1":"benign-1")+"\nfilename=GW2Live.dll\nsize="+std::to_string(binary.size())+
+        "\narchitecture=windows-x64\ncapability="+(minor==2?(wallet?"scoped-1-3455":pets?"scoped-1-3199":material?"scoped-1-2175":storage?"scoped-1-2111":initial?"scoped-1-2063":configuration?"scoped-1-7":"scoped-1-1"):minor==1?"typed-1-1":"benign-1")+"\nfilename=GW2Live.dll\nsize="+std::to_string(binary.size())+
         "\nsha256="+Digest(binary)+"\ncommit="+std::string(commit)+
         "\nepoch=1\nsequence="+std::to_string(sequence)+"\nkey="+Digest(key)+"\npolicy=1\n";
 }
@@ -132,9 +132,11 @@ void Exercise(ModuleOwner& owner,bool synthetic){
     GWL_Request request{};
     const auto mask=owner.Capabilities();
     assert(ScopedAdmittedMask(mask));
-    auto unavailable=owner.ReadWallet(request,2,forbidden);
-    assert(unavailable.disposition==ReadDisposition::Unavailable&&unavailable.status==GWL_UNAVAILABLE);
-    if(mask==ScopedConfigurationMask||mask==ScopedInitialMask||mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask){
+    if(!(mask&GWL_CAP_WALLET)){
+        auto unavailable=owner.ReadWallet(request,2,forbidden);
+        assert(unavailable.disposition==ReadDisposition::Unavailable&&unavailable.status==GWL_UNAVAILABLE);
+    }
+    if(mask==ScopedConfigurationMask||mask==ScopedInitialMask||mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask||mask==ScopedWalletMask){
         assert(!synthetic);
         request.size=sizeof(request);request.request_id=1;request.context.size=sizeof(request.context);
         request.context.map_id=1;request.context.session_generation=1;request.context.account_generation=2;
@@ -148,10 +150,10 @@ void Exercise(ModuleOwner& owner,bool synthetic){
             samples=0;auto gear=owner.ReadEquipment(request,scope,20,current);
             assert(samples==2&&gear.disposition==ReadDisposition::ProviderStatus&&gear.status==GWL_UNAVAILABLE&&gear.rows.empty());
         }
-        if(mask==ScopedInitialMask||mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask){
+        if(mask==ScopedInitialMask||mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask||mask==ScopedWalletMask){
             samples=0;auto inventory=owner.ReadInventory(request,2,current);
             assert(samples==2&&inventory.disposition==ReadDisposition::ProviderStatus&&inventory.status==GWL_UNAVAILABLE&&inventory.rows.empty());
-            if(mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask){
+            if(mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask||mask==ScopedWalletMask){
                 samples=0;auto bank=owner.ReadBank(request,2,current);
                 assert(samples==2&&bank.disposition==ReadDisposition::ProviderStatus&&bank.status==GWL_UNAVAILABLE&&bank.rows.empty());
                 samples=0;auto shared=owner.ReadSharedInventory(request,2,current);
@@ -163,13 +165,13 @@ void Exercise(ModuleOwner& owner,bool synthetic){
                 assert(owner.ReadBank(request,2,forbidden).disposition==ReadDisposition::Unavailable);
                 assert(owner.ReadSharedInventory(request,2,forbidden).disposition==ReadDisposition::Unavailable);
             }
-            if(mask==ScopedMaterialMask||mask==ScopedPetMask){
+            if(mask==ScopedMaterialMask||mask==ScopedPetMask||mask==ScopedWalletMask){
                 samples=0;auto materials=owner.ReadMaterials(request,2,current);
                 assert(samples==2&&materials.disposition==ReadDisposition::ProviderStatus&&materials.status==GWL_UNAVAILABLE&&materials.rows.empty());
                 samples=0;inventory=owner.ReadInventory(request,2,current);
                 assert(samples==2&&inventory.disposition==ReadDisposition::ProviderStatus&&inventory.status==GWL_UNAVAILABLE);
             }else assert(owner.ReadMaterials(request,2,forbidden).disposition==ReadDisposition::Unavailable);
-            if(mask==ScopedPetMask){
+            if(mask==ScopedPetMask||mask==ScopedWalletMask){
                 request.context.profession=4;
                 samples=0;auto pets=owner.ReadPets(request,2,current);
                 assert(samples==2&&pets.disposition==ReadDisposition::ProviderStatus&&pets.status==GWL_UNAVAILABLE&&pets.rows.empty());
@@ -178,6 +180,12 @@ void Exercise(ModuleOwner& owner,bool synthetic){
                 assert(samples==2&&pets.disposition==ReadDisposition::ProviderStatus&&pets.status==GWL_INELIGIBLE&&pets.rows.empty());
                 request.context.profession=0;
             }else assert(owner.ReadPets(request,2,forbidden).disposition==ReadDisposition::Unavailable);
+            if(mask==ScopedWalletMask){
+                samples=0;auto walletRead=owner.ReadWallet(request,2,current);
+                assert(samples==2&&walletRead.disposition==ReadDisposition::ProviderStatus&&walletRead.status==GWL_UNAVAILABLE&&walletRead.rows.empty());
+                samples=0;inventory=owner.ReadInventory(request,2,current);
+                assert(samples==2&&inventory.disposition==ReadDisposition::ProviderStatus&&inventory.status==GWL_UNAVAILABLE);
+            }
             auto action=request;++action.request_id;
             // No valid roster exists in this standalone fixture; no native action can run.
             assert(owner.ManualLoad(request,action,"Another",current)==GWL_UNAVAILABLE);
@@ -479,7 +487,7 @@ void NegativeMapping(const fs::path& root,const TrustFloor& trust,const SignedMe
     });
     std::cout<<"Actual mapping rejects incompatible identity, damaged binary/signature and missing file\n";
 }
-void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::string_view expectedDigest,unsigned minor=0,bool configuration=false,bool initial=false,bool storage=false,bool material=false,bool pets=false){
+void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::string_view expectedDigest,unsigned minor=0,bool configuration=false,bool initial=false,bool storage=false,bool material=false,bool pets=false,bool wallet=false){
     auto temp=fs::temp_directory_path();
     std::wstring longPath(32768,L'\0');
     const DWORD n=GetLongPathNameW(temp.c_str(),longPath.data(),static_cast<DWORD>(longPath.size()));
@@ -492,8 +500,8 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     Signer rootSigner,releaseSigner;const auto release=releaseSigner.Public();
     const auto policy=rootSigner.Sign(PolicyText(1,release,"-"));
     const TrustFloor trust{BootstrapFloor(1,1,Digest(policy.bytes)),rootSigner.Public(),VerifyCng};
-    const auto first=releaseSigner.Sign(ManifestText(1,release,binary,commit,minor,configuration,initial,storage,material,pets));
-    const auto next=releaseSigner.Sign(ManifestText(2,release,binary,commit,minor,configuration,initial,storage,material,pets));
+    const auto first=releaseSigner.Sign(ManifestText(1,release,binary,commit,minor,configuration,initial,storage,material,pets,wallet));
+    const auto next=releaseSigner.Sign(ManifestText(2,release,binary,commit,minor,configuration,initial,storage,material,pets,wallet));
     const auto revoked=rootSigner.Sign(PolicyText(2,release,"1"));
     WriteNew(root/L"bootstrap.txt",policy.bytes,MaxMetadata);WriteNew(root/L"bootstrap.sig",policy.signature,64);
     WriteNew(root/L"next.txt",next.bytes,MaxMetadata);WriteNew(root/L"next.sig",next.signature,64);
@@ -647,7 +655,7 @@ int wmain(int argc,wchar_t** argv){
             if(std::wstring_view(argv[1])==L"--crash")CrashAfterPromotion(fs::path(argv[2]),trust);
             else if(std::wstring_view(argv[1])==L"--overlap")Overlap(fs::path(argv[2]),trust,Number(NarrowAscii(argv[5])),kind==L"synthetic");
             else Child(fs::path(argv[2]),trust,Number(NarrowAscii(argv[5])),kind==L"synthetic");
-        }else if(argc==5&&(std::wstring_view(argv[1])==L"--qualified"||std::wstring_view(argv[1])==L"--qualified-typed"||std::wstring_view(argv[1])==L"--qualified-scoped"||std::wstring_view(argv[1])==L"--qualified-configuration"||std::wstring_view(argv[1])==L"--qualified-initial"||std::wstring_view(argv[1])==L"--qualified-storage"||std::wstring_view(argv[1])==L"--qualified-material"||std::wstring_view(argv[1])==L"--qualified-pets")){
+        }else if(argc==5&&(std::wstring_view(argv[1])==L"--qualified"||std::wstring_view(argv[1])==L"--qualified-typed"||std::wstring_view(argv[1])==L"--qualified-scoped"||std::wstring_view(argv[1])==L"--qualified-configuration"||std::wstring_view(argv[1])==L"--qualified-initial"||std::wstring_view(argv[1])==L"--qualified-storage"||std::wstring_view(argv[1])==L"--qualified-material"||std::wstring_view(argv[1])==L"--qualified-pets"||std::wstring_view(argv[1])==L"--qualified-wallet")){
             // Only for a separately authorized private execution using
             // independently pinned qualified binary bytes and commit.
             const auto commit=NarrowAscii(argv[3]),digest=NarrowAscii(argv[4]);
@@ -658,7 +666,8 @@ int wmain(int argc,wchar_t** argv){
             const bool storage=mode==L"--qualified-storage";
             const bool material=mode==L"--qualified-material";
             const bool pets=mode==L"--qualified-pets";
-            Parent(fs::path(argv[2]),false,commit,digest,(pets||material||storage||initial||configuration||mode==L"--qualified-scoped")?2u:mode==L"--qualified-typed"?1u:0u,configuration,initial,storage,material,pets);
+            const bool wallet=mode==L"--qualified-wallet";
+            Parent(fs::path(argv[2]),false,commit,digest,(wallet||pets||material||storage||initial||configuration||mode==L"--qualified-scoped")?2u:mode==L"--qualified-typed"?1u:0u,configuration,initial,storage,material,pets,wallet);
         }else if(argc==3&&(std::wstring_view(argv[1])==L"--typed-fixture"||std::wstring_view(argv[1])==L"--scoped-fixture")){
             Parent(fs::path(argv[2]),true,std::string(40,'0'),{},std::wstring_view(argv[1])==L"--scoped-fixture"?2u:1u);
         }else{

@@ -402,6 +402,22 @@ void QualifyInterface(const Manifest& authenticated){
     v2.observation.read_pets=[](uint32_t,const GWL_Request*,GWL_Result*,GWL_PetRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
     ValidateInterfaceV1_2(v2,pets);
     Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,material);});
+    const auto walletBytes=Replace(petBytes,"scoped-1-3199","scoped-1-3455");
+    const auto walletManifest=ParseManifest(walletBytes);
+    assert(walletManifest.abiMinor==GWL_ABI_SCOPED_MINOR&&walletManifest.capabilities==ScopedWalletMask);
+    for(auto walletMask:{"scoped-1-3583","scoped-1-3391","scoped-1-03455"})
+        Reject("capability",[&]{ParseManifest(Replace(walletBytes,"scoped-1-3455",walletMask));});
+    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
+        walletBytes,fixtures[1].signature,verify,Intent::Install);});
+    v2.observation.base.info.capabilities=ScopedWalletMask;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,walletManifest);});
+    v2.observation.read_wallet=FixtureReadWallet;
+    ValidateInterfaceV1_2(v2,walletManifest);
+    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,pets);});
+    v2.observation.base.info.capabilities=ScopedPetMask;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,pets);});
+    v2.observation.read_wallet=nullptr;
+    ValidateInterfaceV1_2(v2,pets);
     v2.observation.base.info.capabilities=ScopedMaterialMask;
     Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,material);});
     v2.observation.read_pets=nullptr;

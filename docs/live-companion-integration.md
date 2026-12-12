@@ -857,3 +857,7 @@ Exact scoped mask 2175 permits the independently qualified material reader in ad
 ### Private Ranger pet admission
 
 Exact scoped mask 3199 permits the Ranger pet reader in addition to mask 2175. Historical exact authenticated masks remain supported; an absent advertised pointer or unadvertised pointer remains invalid. Existing character-specific positive ownership recording, public catalogue validation, thirty-second visible-panel cadence, independent failure isolation and manual choices are unchanged. Equipped native positions do not establish ownership or semantic slot labels. Private Windows fixture mode `--qualified-pets` covers authenticated admission and standalone unavailable/ineligible results. Actual game acceptance and production publication remain separate.
+
+### Private wallet admission
+
+Exact scoped mask 3455 admits wallet in addition to 3199. The host retains exact authenticated mask/pointer verification and existing demand-driven wallet acquisition, catalogue checks, independent failure state and API fallback. Positive balance observations are partial; missing balances never establish zero or completeness. Coin uses copper units. Private fixture mode `--qualified-wallet` tests authenticated admission, fail-closed standalone acquisition and independent inventory access. Production publication and in-game acceptance remain separate.
