@@ -177,31 +177,37 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
         // Full positive capacity or an explicitly known array establishes
         // coverage. Unknown positions never imply removal.
         const auto collect=[&](const auto& positions,const char* kind,auto& dest){
-            bool valid=true;
+            bool qualified=true,invalid=false;
             for(const auto id:positions)if(Positive(id)){
                 const auto component=Catalog::GetItemInfo(id.value);
-                if(!component||component->id!=id.value||component->verified_at<=0||Catalog::UpgradeKind(*component)!=kind){
-                    valid=false;continue;
-                }
+                if(!component||component->id!=id.value||component->verified_at<=0){qualified=false;continue;}
+                if(Catalog::UpgradeKind(*component)!=kind){invalid=true;continue;}
                 dest.push_back(id.value);
             }
-            if(!valid)dest.clear();
-            return valid;
+            // Missing metadata cannot complete the array, but independently
+            // qualified positive IDs remain useful. A known wrong-kind ID
+            // invalidates the collection rather than relabeling the socket.
+            if(invalid)dest.clear();
+            return qualified&&!invalid;
         };
         const auto upgradeCapacity=definition->type=="Armor"?1:GearEdit::SigilCapacity(slot,twoHanded);
-        if(upgradeCapacity>0&&collect(row.upgrades,definition->type=="Armor"?"Rune":"Sigil",item.upgrades)){
-            if(item.upgrades.size()>static_cast<size_t>(upgradeCapacity))item.upgrades.clear();
-            else item.upgrades_observed=item.upgrades.size()==static_cast<size_t>(upgradeCapacity)||
-                gwl_contract::all(row.upgrades,[](auto v){return v.state==GWL_VALUE_KNOWN;});
+        if(upgradeCapacity>0){
+            const bool qualified=collect(row.upgrades,definition->type=="Armor"?"Rune":"Sigil",item.upgrades);
+            const auto count=std::count_if(std::begin(row.upgrades),std::end(row.upgrades),Positive);
+            if(count>upgradeCapacity)item.upgrades.clear();
+            else item.upgrades_observed=qualified&&(item.upgrades.size()==static_cast<size_t>(upgradeCapacity)||
+                gwl_contract::all(row.upgrades,[](auto v){return v.state==GWL_VALUE_KNOWN;}));
         }
-        if(item.slot!="Amulet"&&collect(row.infusions,"Infusion",item.infusions)){
+        if(item.slot!="Amulet"){
+            const bool qualified=collect(row.infusions,"Infusion",item.infusions);
             const auto physical=GearEdit::InfusionCapacity(slot,twoHanded);
             const auto sockets=TooltipCore::DefinitionInfusionSlots(definition->details);
             const auto capacity=GearEdit::ResolveSocketCapacity(physical,sockets);
-            if(item.infusions.size()>static_cast<size_t>(capacity.limit))item.infusions.clear();
-            else item.infusions_observed=gwl_contract::all(row.infusions,[](auto v){return v.state==GWL_VALUE_KNOWN;})||
+            const auto count=std::count_if(std::begin(row.infusions),std::end(row.infusions),Positive);
+            if(count>capacity.limit)item.infusions.clear();
+            else item.infusions_observed=qualified&&(gwl_contract::all(row.infusions,[](auto v){return v.state==GWL_VALUE_KNOWN;})||
                 (capacity.verified&&sockets&&*sockets<=static_cast<size_t>(physical)&&
-                 capacity.limit>0&&item.infusions.size()==static_cast<size_t>(capacity.limit));
+                 capacity.limit>0&&item.infusions.size()==static_cast<size_t>(capacity.limit)));
         }
         out.equipment.push_back(std::move(item));
     }

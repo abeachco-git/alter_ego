@@ -189,7 +189,7 @@ AlterEgo::BuildComparison Calculate(
             if (!eq || !eq->id) {
                 const bool tabKnown=gearCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0 &&
                     (gearCharacter.equipment_tab_names.count(equipmentTab)||std::any_of(gearCharacter.equipment.begin(),gearCharacter.equipment.end(),[&](const auto& item){return item.tab==equipmentTab;}));
-                if(tabKnown)result.Add(group("Equipment"),slot,"present","missing","Equipped","Not equipped");
+                if((eq&&eq->explicitly_empty)||tabKnown)result.Add(group("Equipment"),slot,"present","missing","Equipped","Not equipped");
                 else result.AddUnverified(group("Equipment"),slot,"Equipped","Equipment not verified");
                 continue;
             }

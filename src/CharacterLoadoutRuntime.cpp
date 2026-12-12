@@ -34,16 +34,18 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     const Live::RuntimeHost::ConfigurationEvidence& evidence) {
     const bool useLive=ApplicableBuild(evidence,liveCharacter,live);
     const bool useEquipment=ApplicableEquipment(evidence,liveCharacter,equipmentTab);
+    const bool equipmentConflict=evidence.EquipmentConflictFor(equipmentTab,liveCharacter.active_equipment_tab);
     std::optional<ConfigurationComparison::BuildFallback> fallback;
     std::optional<ConfigurationComparison::EquipmentFallback> equipmentFallback;
     if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.activeBuild,evidence.buildConflict);
-    if(useEquipment)equipmentFallback=ConfigurationComparison::Equipment(liveCharacter,*evidence.EquipmentFor(liveCharacter,equipmentTab),evidence.EquipmentConflictFor(equipmentTab));
+    if(useEquipment)equipmentFallback=ConfigurationComparison::Equipment(liveCharacter,*evidence.EquipmentFor(liveCharacter,equipmentTab),equipmentConflict);
     auto result=AlterEgo::ComparisonRuntime::Calculate(saved,liveCharacter,fallback?fallback->value:live,equipmentTab,compareExactItems,{
         LiveCompanionSlots,RevenantTypedContext,CanonicalCompanionIdentity,
         [](bool legend,uint32_t id){return ResolveProfessionChoice(legend,id).name;},
         GearSlotDisplayName,ResolveGearInfusionCapacity},
         equipmentFallback?&equipmentFallback->value:nullptr);
     if(useLive)result.MarkPartialLiveBuild();
+    if(equipmentConflict&&!useEquipment)result.InvalidateEquipment();
     result.ClassifySources([&](const ComparisonRow& row){
         if(IsGearComparisonGroup(row.group))return equipmentFallback?equipmentFallback->Source(row):ComparisonSource::RetrievedApi;
         if(!useLive)return ComparisonSource::RetrievedApi;
@@ -134,7 +136,12 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     const auto* selectedBuild=ComparisonSelection::BuildSource(ch,bi,observedBuild,evidence.activeBuild.get());
     const bool currentBuild=selectedBuild&&ApplicableBuild(evidence,ch,*selectedBuild);
     const bool currentEquipment=ApplicableEquipment(evidence,ch,et);
-    const bool conflict=(observedBuild>0&&!selectedBuild)||(evidence.equipmentConflict&&!currentEquipment)||(evidence.buildConflict&&!currentBuild);
+    // An inactive display receipt cannot resolve a contradiction about
+    // active selection, even when the retrieved active index names that tab.
+    const bool activeBody=evidence.activeEquipment&&evidence.activeEquipment->active_equipment_tab==et&&
+        evidence.activeEquipment->profession==ch.profession;
+    const bool conflict=(observedBuild>0&&!selectedBuild)||(evidence.equipmentConflict&&!activeBody)||
+        (evidence.EquipmentConflictFor(et,ch.active_equipment_tab)&&!currentEquipment)||(evidence.buildConflict&&!currentBuild);
     if(priorConflict==conflict&&priorBuildSerial==evidence.buildSerial&&priorEquipmentSerial==evidence.equipmentSerial&&key==currentKey&&charRevision==cr&&libraryRevision==lr&&assignmentRevision==ar&&
         buildTab==bi&&equipTab==et&&now-updated<std::chrono::milliseconds(500))return cached;
     priorConflict=conflict;priorBuildSerial=evidence.buildSerial;priorEquipmentSerial=evidence.equipmentSerial;key=currentKey;charRevision=cr;libraryRevision=lr;assignmentRevision=ar;

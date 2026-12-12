@@ -109,6 +109,9 @@ enum EquipmentFallbackField : unsigned {Base=1,Stat=2,Upgrades=4,Infusions=8};
 struct EquipmentFallback {
     Character value;
     std::map<std::string,unsigned> api;
+    // The API collection is wholly borrowed, not unioned. A current partial
+    // positive corroborates only its subset, so direct rows remain mixed.
+    std::map<std::string,unsigned> corroborated;
     bool Any()const{return !api.empty();}
     bool Has(const std::string& slot,unsigned mask)const{
         const auto it=api.find(CanonicalComparisonSlot(slot));
@@ -147,8 +150,10 @@ struct EquipmentFallback {
             const bool direct=CanonicalComparisonSlot(row.field)==slot||field==label;
             const bool infusion=field==label+" infusions";
             const bool sigils=field==label+" sigils";
-            if(infusion&&(bits&(Base|Infusions)))return fallback;
-            if(sigils&&(bits&(Base|Upgrades)))return fallback;
+            const auto known=corroborated.find(slot);
+            const auto partialBits=known==corroborated.end()?0u:known->second;
+            if(infusion&&(bits&(Base|Infusions)))return (partialBits&Infusions)?mixed:fallback;
+            if(sigils&&(bits&(Base|Upgrades)))return (partialBits&Upgrades)?mixed:fallback;
             if(!direct)continue;
             if(row.group=="Equipment stats")return (bits&Stat)?fallback:(bits&Base)?fallback:partial;
             if(row.group=="Equipment"||row.group=="Exact item IDs"||row.group=="Weapon types")
@@ -165,6 +170,15 @@ inline bool ConfigurationSlot(const std::string& slot){
         [&](const char* s){return slot==s;});};
     return slot=="Relic"||in(EquipmentChoice::ArmorDisplaySlots)||in(EquipmentChoice::TrinketDisplaySlots)||
         in(EquipmentChoice::WeaponDisplaySlots)||in(EquipmentChoice::AquaticDisplaySlots);
+}
+// Multiset containment preserves duplicates. Agreement with a positive
+// subset is not proof of the rest of an older complete collection.
+inline bool CompatibleComponentSubset(const std::vector<uint32_t>& partial,const std::vector<uint32_t>& complete){
+    if(partial.size()>complete.size()||
+        std::any_of(complete.begin(),complete.end(),[](auto id){return !id;}))return false;
+    for(const auto id:partial)
+        if(!id||std::count(partial.begin(),partial.end(),id)>std::count(complete.begin(),complete.end(),id))return false;
+    return true;
 }
 inline EquipmentFallback Equipment(const Character& owner,const Character& current,bool contradicted){
     EquipmentFallback out;out.value=current;
@@ -195,12 +209,13 @@ inline EquipmentFallback Equipment(const Character& owner,const Character& curre
         }
         if(dst->explicitly_empty||dst->id!=src->id||dst->physical_supplement)continue;
         if(!dst->stat_id&&src->stat_id){dst->stat_id=src->stat_id;bits|=Stat;}
-        if(!dst->upgrades_observed&&dst->upgrades.empty()&&src->upgrades_observed){
-            dst->upgrades=src->upgrades;dst->upgrades_observed=true;bits|=Upgrades;
-        }
-        if(!dst->infusions_observed&&dst->infusions.empty()&&src->infusions_observed){
-            dst->infusions=src->infusions;dst->infusions_observed=true;bits|=Infusions;
-        }
+        const auto collection=[&](unsigned field,auto& values,bool& complete,const auto& older,bool olderComplete){
+            if(complete||!olderComplete||!CompatibleComponentSubset(values,older))return;
+            if(!values.empty())out.corroborated[slot]|=field;
+            values=older;complete=true;bits|=field;
+        };
+        collection(Upgrades,dst->upgrades,dst->upgrades_observed,src->upgrades,src->upgrades_observed);
+        collection(Infusions,dst->infusions,dst->infusions_observed,src->infusions,src->infusions_observed);
         if(bits)out.api.emplace(slot,bits);
     }
     return out;

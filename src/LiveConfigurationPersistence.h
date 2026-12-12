@@ -27,7 +27,7 @@ inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build){
     if(bar.elite)out.push_back({Kind::Elite,tab,0,0,1,{bar.elite}});
     return out;
 }
-inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,bool includeSelection=true){
+inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,bool includeSelection=true,bool includePartial=false){
     if(tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES)||
        (equipment&&equipment->active_equipment_tab!=tab))return {};
     std::vector<Field> out;
@@ -43,9 +43,9 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,boo
         if(!item.id)continue;
         if(item.stat_id)out.push_back({Kind::Stat,tab,position,item.id,1,{item.stat_id}});
         const auto sockets=[&](Kind kind,const std::vector<uint32_t>& ids,bool complete,size_t maximum){
-            if(!complete||ids.size()>maximum||
+            if((!complete&&(!includePartial||ids.empty()))||ids.size()>maximum||
                 std::any_of(ids.begin(),ids.end(),[](uint32_t id){return id==0;}))return;
-            Field field{kind,tab,position,item.id,static_cast<int>(ids.size()),{}};
+            Field field{kind,tab,position,item.id,static_cast<int>(ids.size()),{},!complete};
             std::copy(ids.begin(),ids.end(),field.values.begin());
             out.push_back(field);
         };
@@ -55,7 +55,7 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,boo
     return out;
 }
 // Project only receipt-qualified values. The original projection is not a
-// second source of truth after any submitted field loses arbitration.
+// second source of truth, even when every submitted field wins arbitration.
 inline std::optional<BuildTemplate> AdmittedBuild(const BuildTemplate& build,const Receipt& receipt){
     BuildTemplate out;out.tab=build.tab;out.profession=build.profession;out.is_active=true;
     bool known=false;
@@ -84,13 +84,32 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
         const auto sockets=[&](Kind kind,std::vector<uint32_t>& ids,bool& complete){
             const auto* f=receipt.Find(kind,tab,pos);
             if(!f||f->dependency!=item.id)return;
-            ids.assign(f->values.begin(),f->values.begin()+f->count);complete=true;
+            ids.assign(f->values.begin(),f->values.begin()+f->count);complete=!f->partial;
         };
         sockets(Kind::Upgrades,item.upgrades,item.upgrades_observed);
         sockets(Kind::Infusions,item.infusions,item.infusions_observed);
         out.equipment.push_back(std::move(item));
     }
     return out.equipment.empty()?std::nullopt:std::optional<Character>(std::move(out));
+}
+// A failed or rejected field can preserve a positive contradiction but
+// cannot clear one. Admission of unrelated fields is immaterial.
+inline void RestrictEquipmentAgreement(Conflicts& differences,const Receipt& receipt,int tab,bool selection){
+    if(selection&&!receipt.Selection(Kind::EquipmentSelection))
+        differences.equipmentTab.comparable=differences.equipmentTab.contradictory;
+    for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+        auto& diff=differences.equipment[slot];
+        const auto admitted=[&](Kind kind){
+            const auto* field=receipt.Find(kind,tab,static_cast<int>(slot));
+            return field&&!field->partial;
+        };
+        uint32_t allowed=0;
+        if(admitted(Kind::Item))allowed|=3u;
+        if(admitted(Kind::Stat))allowed|=4u;
+        if(admitted(Kind::Upgrades))allowed|=8u;
+        if(admitted(Kind::Infusions))allowed|=16u;
+        diff.comparable&=allowed|diff.contradictory;
+    }
 }
 }
 }

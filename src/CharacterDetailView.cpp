@@ -527,7 +527,11 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             }
             ImGui::BeginGroup();
             AlterEgo::UI::TooltipLine(display_name.c_str(),GetRarityColor(rarity));
-            if(partial)ImGui::TextDisabled("Partial configuration; appearance and instance details not verified.");
+            if(partial){
+                ImGui::TextDisabled("Partial configuration; appearance and instance details not verified.");
+                if(!eq->upgrades_observed&&!eq->upgrades.empty())ImGui::TextDisabled("Reported upgrades only; other sockets unknown.");
+                if(!eq->infusions_observed&&!eq->infusions.empty())ImGui::TextDisabled("Reported infusions only; other sockets unknown.");
+            }
 
             RenderEquipmentTooltipBody(item_info.get(),!eq->binding.empty(),[&]{
             if(eq->charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(eq->charges));
@@ -898,7 +902,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     std::optional<ConfigurationComparison::EquipmentFallback> projection;
     if(tab!=active)Live::RuntimeHost::DemandInactiveEquipment(ch.account_name,ch.name,tab);
     if(const auto* gear=evidence.EquipmentFor(ch,tab))
-        projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentConflictFor(tab));
+        projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentConflictFor(tab,ch.active_equipment_tab));
     const bool missingBody=observed>0&&tab==observed&&!projection&&!CaptureSource::HasEquipment(ch,tab);
     if(missingBody){
         projection.emplace();projection->value.profession=ch.profession;projection->value.active_equipment_tab=tab;
@@ -908,8 +912,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     if(projection){
         ImGui::TextDisabled(missingBody?"Active equipment body not reported":projection->Any()?"Live + retrieved API (partial)":"Live equipment (partial)");
         if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Appearance, instance details and complete capture require retrieved equipment.");
-    }else if((observed>0&&tab==observed&&evidence.equipmentConflict)||
-        (tab==evidence.inactiveEquipmentTab&&evidence.inactiveEquipmentConflict))
+    }else if(evidence.EquipmentConflictFor(tab,ch.active_equipment_tab))
         ImGui::TextDisabled("Retrieved equipment may not reflect the current configuration.");
 
     // Fashion menu: share the right-clicked tab's look as a wardrobe template chat link.

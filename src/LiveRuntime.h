@@ -42,6 +42,20 @@ struct ConfigurationEvidence {
     std::shared_ptr<const Character> inactiveEquipment;
     bool inactiveEquipmentConflict=false;
     int inactiveEquipmentTab=0;
+    // Body and selection are separate receipts. Inactive display evidence
+    // additionally belongs to the currently visible, unexpired demand.
+    void PublishEquipment(bool fresh,bool demanded,uint64_t serial,int selection,
+        const std::shared_ptr<const Character>& active,int inactiveTab,
+        const std::shared_ptr<const Character>& inactive,bool inactiveConflict){
+        if(fresh){
+            activeEquipment=active;equipmentSelection=selection;
+            if(selection>0||active)equipmentSerial=serial;
+        }
+        if(demanded&&inactiveTab>0){
+            inactiveEquipmentTab=inactiveTab;inactiveEquipmentConflict=inactiveConflict;
+            if(fresh&&inactive){inactiveEquipment=inactive;equipmentSerial=serial;}
+        }
+    }
     const Character* EquipmentFor(const Character& ch,int tab)const{
         if(profession!=ch.profession)return nullptr;
         if(activeEquipment&&activeEquipment->active_equipment_tab==tab&&activeEquipment->profession==ch.profession)
@@ -50,9 +64,10 @@ struct ConfigurationEvidence {
             return inactiveEquipment.get();
         return nullptr;
     }
-    bool EquipmentConflictFor(int tab)const{
-        if(tab==inactiveEquipmentTab)return inactiveEquipmentConflict;
-        return tab==equipmentSelection||(activeEquipment&&activeEquipment->active_equipment_tab==tab)?equipmentConflict:false;
+    bool EquipmentConflictFor(int tab,int retrievedActive=0)const{
+        const bool active=tab==retrievedActive||tab==equipmentSelection||
+            (activeEquipment&&activeEquipment->active_equipment_tab==tab);
+        return (active&&equipmentConflict)||(tab==inactiveEquipmentTab&&inactiveEquipmentConflict);
     }
     int ObservedBuildTab(const Character& ch)const{
         return buildSerial&&profession==ch.profession?buildSelection:0;

@@ -241,6 +241,7 @@ struct ComparisonRow {
     ComparisonSource source=ComparisonSource::RetrievedApi;
 };
 
+inline bool IsGearComparisonGroup(const std::string& group);
 class BuildComparison {
 public:
     void Add(const std::string& group, const std::string& field,
@@ -308,6 +309,15 @@ public:
                 if(!row.matches)--differences;
                 row.verified=false;row.matches=false;++unverified;
             }
+        }
+    }
+    // Retrieved values remain visible and correctly labeled, but a
+    // protective contradiction without a current body cannot verify gear.
+    void InvalidateEquipment(){
+        equipmentCoverage=false;
+        for(auto& row:rows)if(IsGearComparisonGroup(row.group)&&row.verified){
+            if(!row.matches)--differences;
+            row.verified=false;row.matches=false;++unverified;
         }
     }
     static bool IsApiFallback(ComparisonSource source){

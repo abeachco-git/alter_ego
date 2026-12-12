@@ -1,4 +1,5 @@
 #include "../src/LiveConfigurationPersistence.h"
+#include "../src/LiveRuntime.h"
 #include "../src/LivePetPolicy.h"
 #include "../src/ConfigurationComparisonCore.h"
 #include "../src/PublicReferenceTypes.h"
@@ -260,6 +261,12 @@ void CheckConfiguration(){
     assert(!sourceCheck.Rows()[1].verified&&!sourceCheck.Rows()[2].verified);
     assert(sourceCheck.DifferenceCount()==0&&sourceCheck.UnverifiedCount()==2);
     assert(AlterEgo::Recognize(sourceCheck).equipmentApiFallback&&!AlterEgo::Recognize(sourceCheck).buildApiFallback);
+    AlterEgo::BuildComparison protective;
+    protective.Add("Equipment stats","Helm","3","3","3","3");
+    protective.Add("Exact item IDs","Helm","15","16","15","16");
+    protective.SetCoverage(true,true);protective.InvalidateEquipment();
+    assert(!protective.EquipmentCovered()&&protective.DifferenceCount()==0&&protective.UnverifiedCount()==2);
+    assert(protective.Rows()[0].source==AlterEgo::ComparisonSource::RetrievedApi&&!AlterEgo::Recognize(protective).Full());
     gear.infusions[1]={};gear.upgrades[0]={};gear.stat_id={GWL_VALUE_KNOWN,99};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer");
     assert(equipment&&!equipment->equipment.front().stat_id&&!equipment->equipment.front().upgrades_observed&&!equipment->equipment.front().infusions_observed);
@@ -270,6 +277,24 @@ void CheckConfiguration(){
     assert(equipment&&equipment->equipment.front().infusions.size()==2&&!equipment->equipment.front().infusions_observed);
     const auto partialFields=Persistence::EquipmentFields(2,&*equipment);
     assert(partialFields.size()==3&&std::none_of(partialFields.begin(),partialFields.end(),[](const auto& field){return field.kind==K::Infusions;}));
+    const auto submittedPartial=Persistence::EquipmentFields(2,&*equipment,true,true);
+    assert(submittedPartial.size()==4&&submittedPartial.back().partial&&submittedPartial.back().count==2);
+    auto admittedPartial=Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{submittedPartial});
+    assert(admittedPartial&&admittedPartial->equipment[0].infusions==std::vector<uint32_t>({42,42})&&!admittedPartial->equipment[0].infusions_observed);
+    auto withoutSelection=submittedPartial;withoutSelection.erase(withoutSelection.begin());
+    auto independentPartial=Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{withoutSelection});
+    assert(independentPartial&&independentPartial->equipment[0].infusions==admittedPartial->equipment[0].infusions&&!independentPartial->equipment[0].infusions_observed);
+    assert(!Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{}));
+    auto partialApi=*equipment;partialApi.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
+    partialApi.equipment[0].infusions={42,42,42};partialApi.equipment[0].infusions_observed=true;
+    auto compatible=CC::Equipment(partialApi,*admittedPartial,false);
+    assert(compatible.Has("Ring1",CC::Infusions)&&compatible.value.equipment[0].infusions_observed&&compatible.value.equipment[0].infusions.size()==3);
+    AlterEgo::ComparisonRow infusionRow;infusionRow.group="Infusions";infusionRow.field="Ring1 infusions";
+    assert(compatible.Source(infusionRow)==AlterEgo::ComparisonSource::MixedApiLive);
+    partialApi.equipment[0].infusions={42,43,43};
+    auto contradictory=CC::Equipment(partialApi,*admittedPartial,false);
+    assert(!contradictory.Has("Ring1",CC::Infusions)&&contradictory.value.equipment[0].infusions.size()==2&&!contradictory.value.equipment[0].infusions_observed);
+    assert(!CC::Equipment(partialApi,*admittedPartial,true).Any());
     ring.infusions[1]={GWL_VALUE_KNOWN,42};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
     assert(equipment&&equipment->equipment.front().infusions.size()==3&&equipment->equipment.front().infusions_observed);
@@ -305,6 +330,22 @@ void CheckConfiguration(){
         weapon.infusions[1]={};
         ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
         assert(ordinary&&ordinary->equipment.front().infusions.size()==1&&!ordinary->equipment.front().infusions_observed);
+        weapon.upgrades[1]={};
+        ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
+        assert(ordinary&&ordinary->equipment[0].upgrades==std::vector<uint32_t>{24618}&&!ordinary->equipment[0].upgrades_observed);
+        auto submitted=Persistence::EquipmentFields(2,&*ordinary,true,true);
+        auto winner=Persistence::AdmittedEquipment(*ordinary,Persistence::Receipt{submitted});
+        assert(winner&&winner->equipment[0].upgrades==ordinary->equipment[0].upgrades&&!winner->equipment[0].upgrades_observed);
+        auto old=*ordinary;old.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
+        old.equipment[0].upgrades={24615,24618};old.equipment[0].upgrades_observed=true;
+        auto fallback=CC::Equipment(old,*winner,false);
+        assert(fallback.Has("WeaponA1",CC::Upgrades)&&fallback.value.equipment[0].upgrades==old.equipment[0].upgrades);
+        old.equipment[0].upgrades={24615,24615};
+        fallback=CC::Equipment(old,*winner,false);
+        assert(!fallback.Has("WeaponA1",CC::Upgrades)&&fallback.value.equipment[0].upgrades==std::vector<uint32_t>{24618});
+        weapon.upgrades[1]=known(999999);
+        ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
+        assert(ordinary&&ordinary->equipment[0].upgrades==std::vector<uint32_t>{24618}&&!ordinary->equipment[0].upgrades_observed);
     }
     assert(!ProjectActiveEquipment<ConfigurationCatalog>({back,back},"Necromancer"));
     gear={};gear.slot=GWL_EQUIP_HELM;gear.active={GWL_VALUE_KNOWN,1};gear.state=GWL_SLOT_EMPTY;
@@ -347,6 +388,33 @@ void CheckConfiguration(){
         assert(!ProjectEquipmentTab<ConfigurationCatalog>({active,inactive},"Necromancer",GWL_CONFIGURATION_ALL,3));
         auto admitted=Persistence::AdmittedEquipment(*selected,Persistence::Receipt{fields});
         assert(admitted&&admitted->equipment[0].explicitly_empty);
+        using AlterEgo::Live::RuntimeHost::ConfigurationEvidence;
+        const auto inactiveBody=std::make_shared<const AlterEgo::Character>(*admitted);
+        ConfigurationEvidence evidence;evidence.profession="Necromancer";
+        evidence.PublishEquipment(true,true,10,0,{},2,inactiveBody,false);
+        assert(evidence.EquipmentFor(*admitted,2)==inactiveBody.get()&&!evidence.ObservedEquipmentTab(*admitted)&&evidence.equipmentSerial==10);
+        ConfigurationEvidence expired;expired.profession=evidence.profession;
+        expired.PublishEquipment(true,false,10,0,{},2,inactiveBody,true);
+        assert(!expired.EquipmentFor(*admitted,2)&&!expired.inactiveEquipmentConflict&&!expired.equipmentSerial);
+        ConfigurationEvidence stale;stale.profession=evidence.profession;
+        stale.PublishEquipment(false,true,10,0,{},2,inactiveBody,true);
+        assert(!stale.EquipmentFor(*admitted,2)&&stale.EquipmentConflictFor(2));
+        ConfigurationEvidence selectedOnly;selectedOnly.profession=evidence.profession;
+        selectedOnly.PublishEquipment(true,true,11,1,{},2,inactiveBody,false);
+        assert(selectedOnly.ObservedEquipmentTab(*admitted)==1&&selectedOnly.EquipmentFor(*admitted,2)==inactiveBody.get());
+        ConfigurationEvidence activeOnly;activeOnly.profession=evidence.profession;
+        auto activeBody=std::make_shared<const AlterEgo::Character>(*admittedZero);
+        activeOnly.PublishEquipment(true,true,12,1,activeBody,2,{},false);
+        assert(activeOnly.EquipmentFor(*admittedZero,1)==activeBody.get()&&!activeOnly.EquipmentFor(*admittedZero,2));
+        auto different=*admitted;different.profession="Warrior";assert(!evidence.EquipmentFor(different,2));
+        Conflicts agreement;agreement.equipmentTab.Compare(0,false);
+        agreement.equipment[GWL_EQUIP_HELM].Compare(0,false);
+        agreement.equipment[GWL_EQUIP_HELM].Compare(3,true);
+        auto rejected=agreement;
+        Persistence::RestrictEquipmentAgreement(rejected,Persistence::Receipt{},2,false);
+        assert(rejected.equipment[GWL_EQUIP_HELM].comparable==8&&rejected.equipment[GWL_EQUIP_HELM].Conflict());
+        Persistence::RestrictEquipmentAgreement(agreement,Persistence::Receipt{fields},2,false);
+        assert(agreement.equipment[GWL_EQUIP_HELM].comparable==9&&agreement.equipment[GWL_EQUIP_HELM].Conflict());
         auto retrieved=oldHelm;retrieved.active_equipment_tab=1;retrieved.equipment.front().tab=2;
         Conflicts inactiveDiff;
         EquipmentDifferences(retrieved,inactive,inactiveDiff,false);

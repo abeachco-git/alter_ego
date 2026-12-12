@@ -20,6 +20,9 @@ struct Field {
     uint32_t dependency=0; // exact positive base item for dependent equipment facts
     int count=0;
     std::array<uint32_t,4> values{};
+    // Positive incomplete component evidence is receipt-only, never a
+    // durable collection or a replacement for a retained complete array.
+    bool partial=false;
 };
 struct Retained {
     Field field;
@@ -38,6 +41,7 @@ struct Retained {
 inline bool Build(Kind kind){return kind==Kind::BuildSelection||(kind>=Kind::Specialization&&kind<=Kind::Elite);}
 inline bool Valid(const Field& f){
     if(f.count<0||f.count>4||f.tab<0||f.tab>static_cast<int>(GWL_MAX_TEMPLATES))return false;
+    if(f.partial&&(f.count<=0||(f.kind!=Kind::Upgrades&&f.kind!=Kind::Infusions)))return false;
     for(int i=0;i<4;++i)if((f.values[i]!=0)!=(i<f.count))return false;
     switch(f.kind){
     case Kind::BuildSelection:case Kind::EquipmentSelection:
@@ -109,10 +113,15 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
             stale=prior.Integer(2)>=stamp;
         }
         prior.Reset();if(stale)continue;
-        key(put,f,2);put.Bind(3,a.binding.id);put.Bind(4,a.binding.revision);
-        put.Bind(8,f.dependency);put.Bind(9,stamp);put.Bind(10,f.count);
-        for(int i=0;i<4;++i)put.Bind(11+i,f.values[i]);
-        put.Execute();put.Reset();
+        // Partial positives cross the same API, prior-field, base and
+        // transaction fences but do not replace durable complete facts.
+        // Their admitted base advances the current receipt watermark.
+        if(!f.partial){
+            key(put,f,2);put.Bind(3,a.binding.id);put.Bind(4,a.binding.revision);
+            put.Bind(8,f.dependency);put.Bind(9,stamp);put.Bind(10,f.count);
+            for(int i=0;i<4;++i)put.Bind(11+i,f.values[i]);
+            put.Execute();put.Reset();
+        }
         winners.push_back(f);
     }
     if(admitted)*admitted=std::move(winners);

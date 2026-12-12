@@ -3067,6 +3067,25 @@ int case_database_core(int, char**) {
         assert(LC::CaptureFields(root,address,133,{item,emptyInfusions},[]{return true;}).fields.empty());
         for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Item)assert(v.field.count==0&&v.observedUs==134);
         auto invalidEmpty=emptyInfusions;invalidEmpty.dependency=0;assert(!LC::Valid(invalidEmpty));
+        // Partial positive receipt uses the same transaction and base/API
+        // arbitration, while the durable complete (empty) collection remains historical.
+        const LC::Field partialInfusions{LC::Kind::Infusions,1,GWL_EQUIP_HELM,51,1,{42},true};
+        assert(LC::Valid(partialInfusions));
+        auto invalidPartial=partialInfusions;invalidPartial.count=0;invalidPartial.values={};assert(!LC::Valid(invalidPartial));
+        int partialFences=0;
+        assert(LC::CaptureFields(root,address,135,{item,partialInfusions},[&]{return ++partialFences<3;}).fields.empty());
+        assert(LC::Read(db,address).size()==6);
+        {
+            DB::Transaction tx(db);std::vector<LC::Field> winners;
+            assert(LC::Store(db,address,135,{partialInfusions,item},&winners));
+            const LC::Receipt receipt{winners};
+            assert(receipt.Complete(2)&&receipt.Find(LC::Kind::Infusions,1,GWL_EQUIP_HELM)->partial);
+            for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Infusions)
+                assert(!v.field.partial&&v.field.count==0&&v.observedUs==133);
+            assert(LC::Store(db,address,135,{item,partialInfusions},&winners)&&winners.empty());
+            // Roll back this isolated test state to preserve subsequent
+            // historical-cache maintenance assertions.
+        }
         db.Exec("DELETE FROM private_observation_snapshots WHERE field='build_tabs'");
         J raw={{"name","Hero"},{"created",evidence->created},{"profession","Warrior"},{"race","Human"},
             {"title",0},{"guild",nullptr},{"flags",J::array()},{"recipes",{11,22}},{"backstory",{"2-1"}},

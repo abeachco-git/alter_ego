@@ -2,6 +2,10 @@
 
 Current checkpoint summary, not a development log. Read this file at assignment start; consult only task-relevant historical evidence. Replace superseded checkpoints rather than append a running narrative. Detailed reports and exact hashes are retained in [the immutable 2026-12-07 evidence ledger](https://github.com/abeachco-git/alter_ego/blob/b3cdb858d227bc9f39056bc55442652eb176235b/docs/development-status.md) and [earlier evidence](https://github.com/abeachco-git/alter_ego/blob/b29a710d41e261c2881688005fcdce04eebb90c2/docs/development-status.md). Use [roadmap](roadmap.md) for approved outstanding engineering, [live acceptance](live-acceptance.md) for host scenarios and [release checklist](release-checklist.md) for distribution gates.
 
+## GW2 Live D2 — equipment arbitration candidate (2026-12-12)
+
+D2 corrects independently admitted inactive equipment visibility and incomplete socket receipt publication, with per-field agreement protection and compatible whole-collection API fallback. See [host integration](live-companion-integration.md#d2--equipment-receipt-arbitration-implementation-candidate). Source and regression candidate only; exact Windows qualification, independent DLL verification and remaining D2 consumer/edge-case review are open. No release or main merge.
+
 ## GCC reload memory limitation — owner accepted (2026-12-11)
 
 Owner accepts the approximately 89 KiB per actual DLL reload memory-retention finding as a documented limitation and closes further investigation. See [public user guidance](../README.md#what-to-expect) and [technical disposition](p0-shutdown-qualification.md#accepted-gcc-reload-memory-limitation-2026-12-11). The estimate comes from a same-toolchain DLL lifecycle experiment, not an independent in-game Alter Ego measurement. No new roadmap item, runtime change, build, main merge or release is required. Unrelated lifecycle contracts and distribution gates remain unchanged.
