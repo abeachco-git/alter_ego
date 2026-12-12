@@ -193,7 +193,7 @@ inline EquipmentFallback Equipment(const Character& owner,const Character& curre
             out.value.equipment.push_back(std::move(item));
             dst=std::prev(out.value.equipment.end());bits|=Base;
         }
-        if(dst->id!=src->id||dst->physical_supplement)continue;
+        if(dst->explicitly_empty||dst->id!=src->id||dst->physical_supplement)continue;
         if(!dst->stat_id&&src->stat_id){dst->stat_id=src->stat_id;bits|=Stat;}
         if(!dst->upgrades_observed&&dst->upgrades.empty()&&src->upgrades_observed){
             dst->upgrades=src->upgrades;dst->upgrades_observed=true;bits|=Upgrades;

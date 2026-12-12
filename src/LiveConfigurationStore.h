@@ -37,7 +37,7 @@ struct Retained {
 };
 inline bool Build(Kind kind){return kind==Kind::BuildSelection||(kind>=Kind::Specialization&&kind<=Kind::Elite);}
 inline bool Valid(const Field& f){
-    if(f.count<1||f.count>4||f.tab<0||f.tab>static_cast<int>(GWL_MAX_TEMPLATES))return false;
+    if(f.count<0||f.count>4||f.tab<0||f.tab>static_cast<int>(GWL_MAX_TEMPLATES))return false;
     for(int i=0;i<4;++i)if((f.values[i]!=0)!=(i<f.count))return false;
     switch(f.kind){
     case Kind::BuildSelection:case Kind::EquipmentSelection:
@@ -47,8 +47,8 @@ inline bool Valid(const Field& f){
     case Kind::Utility:return f.tab>0&&f.position>=0&&f.position<3&&!f.dependency&&f.count==1;
     case Kind::Item:case Kind::Stat:case Kind::Upgrades:case Kind::Infusions:
         return f.tab>0&&f.position>=static_cast<int>(GWL_EQUIP_HELM_AQUATIC)&&f.position<=static_cast<int>(GWL_EQUIP_RELIC)&&
-            (f.kind==Kind::Item?(!f.dependency&&f.count==1):
-             f.dependency&&f.count<=(f.kind==Kind::Stat?1:f.kind==Kind::Upgrades?2:3));
+            (f.kind==Kind::Item?(!f.dependency&&f.count<=1):
+             f.dependency&&(f.kind==Kind::Stat?f.count==1:f.count<=(f.kind==Kind::Upgrades?2:3)));
     }
     return false;
 }

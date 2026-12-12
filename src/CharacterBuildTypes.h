@@ -39,6 +39,7 @@ namespace AlterEgo {
         std::map<std::string, int> attributes; // e.g. {"Power": 251, "Precision": 179}
         int64_t charges = -1; // absent/unknown, distinct from zero remaining
         bool physical_supplement=false; // fallback provenance, not an equipment-tab row
+        bool explicitly_empty=false; // receipt-qualified Live position, never inferred from omission
     };
 
 

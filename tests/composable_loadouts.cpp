@@ -308,7 +308,28 @@ void CheckConfiguration(){
     }
     assert(!ProjectActiveEquipment<ConfigurationCatalog>({back,back},"Necromancer"));
     gear={};gear.slot=GWL_EQUIP_HELM;gear.active={GWL_VALUE_KNOWN,1};gear.state=GWL_SLOT_EMPTY;
-    assert(!ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer"));
+    auto empty=ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer");
+    assert(empty&&empty->equipment.size()==1&&empty->equipment[0].explicitly_empty&&!empty->equipment[0].id);
+    auto emptyFields=Persistence::EquipmentFields(1,&*empty);
+    assert(emptyFields.size()==2&&emptyFields[1].kind==K::Item&&emptyFields[1].count==0);
+    assert(AlterEgo::Cache::LiveConfigurationStore::Valid(emptyFields[1]));
+    auto admittedEmpty=Persistence::AdmittedEquipment(*empty,Persistence::Receipt{emptyFields});
+    assert(admittedEmpty&&admittedEmpty->equipment[0].explicitly_empty);
+    assert(!Persistence::AdmittedEquipment(*empty,Persistence::Receipt{{emptyFields[0]}}));
+    auto oldHelm=gearApi;oldHelm.equipment.clear();auto previousHelm=apiHelm;previousHelm.tab=1;oldHelm.equipment.push_back(previousHelm);
+    auto emptyFallback=CC::Equipment(oldHelm,*admittedEmpty,false);
+    assert(emptyFallback.value.equipment.size()==1&&emptyFallback.value.equipment[0].explicitly_empty&&!emptyFallback.Any());
+    gear.state=GWL_SLOT_OCCUPIED;gear.item_id={GWL_VALUE_KNOWN,15};
+    for(auto& v:gear.infusions)v={GWL_VALUE_KNOWN,0};
+    for(auto& v:gear.upgrades)v={GWL_VALUE_KNOWN,0};
+    auto zero=ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer");
+    assert(zero&&zero->equipment[0].infusions_observed&&zero->equipment[0].infusions.empty()&&zero->equipment[0].upgrades_observed);
+    auto zeroFields=Persistence::EquipmentFields(1,&*zero);
+    assert(zeroFields.size()==4&&zeroFields[2].count==0&&zeroFields[3].count==0);
+    auto admittedZero=Persistence::AdmittedEquipment(*zero,Persistence::Receipt{zeroFields});
+    assert(admittedZero&&admittedZero->equipment[0].infusions_observed&&admittedZero->equipment[0].infusions.empty());
+    auto zeroFallback=CC::Equipment(oldHelm,*admittedZero,false);
+    assert(zeroFallback.value.equipment[0].infusions.empty()&&!zeroFallback.Has("Helm",CC::Infusions));
     // Active template selection must follow semantic tab identity, including
     // sparse/reordered cached tabs, but never redirect explicit selections.
     using namespace AlterEgo::ComparisonSelection;

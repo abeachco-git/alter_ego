@@ -144,10 +144,12 @@ std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentR
         profession.empty())return {};
     Character out;out.profession=profession;out.active_equipment_tab=static_cast<int>(rows.front().template_index)+1;
     for(const auto& row:rows){
-        // Current qualification is positive-only. An unavailable item
-        // identity or zero reference does not establish a missing item.
-        if(row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id))continue;
         const auto slot=EquipmentSlot(row.slot);if(!slot)continue;
+        if(row.state==GWL_SLOT_EMPTY){
+            EquipmentItem empty;empty.tab=out.active_equipment_tab;empty.slot=slot;empty.explicitly_empty=true;
+            out.equipment.push_back(std::move(empty));continue;
+        }
+        if(row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id))continue;
         const auto definition=Catalog::GetItemInfo(row.item_id.value);
         if(!definition||definition->id!=row.item_id.value||definition->verified_at<=0)continue;
         const auto weapon=definition->type=="Weapon"&&definition->details.is_object()&&
@@ -168,8 +170,8 @@ std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentR
             const auto stat=Catalog::GetItemStatInfo(row.stat_id.value);
             if(stat&&stat->id==row.stat_id.value)item.stat_id=row.stat_id.value;
         }
-        // A full positive socket set can establish coverage. Do not infer
-        // removal or emptiness from an omitted/unknown position.
+        // Full positive capacity or an explicitly known array establishes
+        // coverage. Unknown positions never imply removal.
         const auto collect=[&](const auto& positions,const char* kind,auto& dest){
             bool valid=true;
             for(const auto id:positions)if(Positive(id)){
@@ -185,15 +187,17 @@ std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentR
         const auto upgradeCapacity=definition->type=="Armor"?1:GearEdit::SigilCapacity(slot,twoHanded);
         if(upgradeCapacity>0&&collect(row.upgrades,definition->type=="Armor"?"Rune":"Sigil",item.upgrades)){
             if(item.upgrades.size()>static_cast<size_t>(upgradeCapacity))item.upgrades.clear();
-            else item.upgrades_observed=item.upgrades.size()==static_cast<size_t>(upgradeCapacity);
+            else item.upgrades_observed=item.upgrades.size()==static_cast<size_t>(upgradeCapacity)||
+                gwl_contract::all(row.upgrades,[](auto v){return v.state==GWL_VALUE_KNOWN;});
         }
         if(item.slot!="Amulet"&&collect(row.infusions,"Infusion",item.infusions)){
             const auto physical=GearEdit::InfusionCapacity(slot,twoHanded);
             const auto sockets=TooltipCore::DefinitionInfusionSlots(definition->details);
             const auto capacity=GearEdit::ResolveSocketCapacity(physical,sockets);
             if(item.infusions.size()>static_cast<size_t>(capacity.limit))item.infusions.clear();
-            else item.infusions_observed=capacity.verified&&sockets&&*sockets<=static_cast<size_t>(physical)&&
-                capacity.limit>0&&item.infusions.size()==static_cast<size_t>(capacity.limit);
+            else item.infusions_observed=gwl_contract::all(row.infusions,[](auto v){return v.state==GWL_VALUE_KNOWN;})||
+                (capacity.verified&&sockets&&*sockets<=static_cast<size_t>(physical)&&
+                 capacity.limit>0&&item.infusions.size()==static_cast<size_t>(capacity.limit));
         }
         out.equipment.push_back(std::move(item));
     }

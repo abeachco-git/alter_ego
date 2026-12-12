@@ -877,3 +877,7 @@ The exact pre-release Vault capability mask (3967) extends the existing authenti
 ### Missing objective definitions
 
 Owner confirmed objective 215 is not yet resolved by the public API and requested ID fallback rather than omission. The paired contract now accepts additional objective IDs only with an exact returned API anchor in the same eligible group and identical period; targets, progress and claim state must be known. Conflicting expected IDs and unanchored groups cannot be added. The existing public catalogue resolves title, track and reward at display time when present; otherwise display Objective ID with explicit API-unresolved label, progress and unknown reward. Unknown rewards are excluded from totals and marked as partial. Rows are transient display copies, not persisted account data, no new network demand, no fixed festival mapping. Exact paired qualification pending.
+
+### Explicit empty equipment receipts
+
+Private cache revision 8 preserves all previous configuration observations and permits count-zero item and component facts. Unknown values remain omitted; explicit empty active slots receive a distinct display marker and prevent stale API item fallback in that position. Complete known component arrays (including zero installed components) retain their exact dependency and receipt watermark. No API success clock or historical account snapshot is rewritten. Inactive fields, appearance, and provider-side empty socket qualification are independent. Exact qualification pending.

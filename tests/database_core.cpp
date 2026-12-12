@@ -3058,6 +3058,15 @@ int case_database_core(int, char**) {
         assert(LC::Read(db,address)[4].observedUs==100);
         const auto reordered=LC::CaptureFields(root,address,132,{stat,item},[]{return true;});
         assert(reordered.Complete(2)&&reordered.Find(LC::Kind::Stat,1,GWL_EQUIP_HELM));
+        // Explicit empty observations retain the existing timestamp and base-item fences.
+        const LC::Field emptyItem{LC::Kind::Item,1,GWL_EQUIP_HELM,0,0,{}};
+        const LC::Field emptyInfusions{LC::Kind::Infusions,1,GWL_EQUIP_HELM,51,0,{}};
+        assert(LC::Valid(emptyItem)&&LC::Valid(emptyInfusions));
+        assert(LC::CaptureFields(root,address,133,{item,emptyInfusions},[]{return true;}).Complete(2));
+        assert(LC::CaptureFields(root,address,134,{emptyItem},[]{return true;}).Complete(1));
+        assert(LC::CaptureFields(root,address,133,{item,emptyInfusions},[]{return true;}).fields.empty());
+        for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Item)assert(v.field.count==0&&v.observedUs==134);
+        auto invalidEmpty=emptyInfusions;invalidEmpty.dependency=0;assert(!LC::Valid(invalidEmpty));
         db.Exec("DELETE FROM private_observation_snapshots WHERE field='build_tabs'");
         J raw={{"name","Hero"},{"created",evidence->created},{"profession","Warrior"},{"race","Human"},
             {"title",0},{"guild",nullptr},{"flags",J::array()},{"recipes",{11,22}},{"backstory",{"2-1"}},

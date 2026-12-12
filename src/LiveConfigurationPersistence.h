@@ -33,15 +33,16 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment){
     std::vector<Field> out{{Kind::EquipmentSelection,0,0,0,1,{static_cast<uint32_t>(tab)}}};
     if(!equipment)return out;
     for(const auto& item:equipment->equipment){
-        if(!item.id||item.tab!=tab||item.physical_supplement)continue;
+        if((!item.id&&!item.explicitly_empty)||item.tab!=tab||item.physical_supplement)continue;
         int position=0;
         for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot)
             if(item.slot==EquipmentSlot(slot)){position=static_cast<int>(slot);break;}
         if(!position)continue;
-        out.push_back({Kind::Item,tab,position,0,1,{item.id}});
+        out.push_back({Kind::Item,tab,position,0,item.id?1:0,{item.id}});
+        if(!item.id)continue;
         if(item.stat_id)out.push_back({Kind::Stat,tab,position,item.id,1,{item.stat_id}});
         const auto sockets=[&](Kind kind,const std::vector<uint32_t>& ids,bool complete,size_t maximum){
-            if(!complete||ids.empty()||ids.size()>maximum||
+            if(!complete||ids.size()>maximum||
                 std::any_of(ids.begin(),ids.end(),[](uint32_t id){return id==0;}))return;
             Field field{kind,tab,position,item.id,static_cast<int>(ids.size()),{}};
             std::copy(ids.begin(),ids.end(),field.values.begin());
@@ -76,6 +77,7 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
         const auto* base=receipt.Find(Kind::Item,tab,pos);
         if(!base)continue;
         EquipmentItem item;item.id=base->values[0];item.slot=EquipmentSlot(slot);item.tab=tab;
+        if(!item.id){item.explicitly_empty=true;out.equipment.push_back(std::move(item));continue;}
         if(const auto* f=receipt.Find(Kind::Stat,tab,pos))
             if(f->dependency==item.id)item.stat_id=f->values[0];
         const auto sockets=[&](Kind kind,std::vector<uint32_t>& ids,bool& complete){

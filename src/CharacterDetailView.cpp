@@ -680,9 +680,9 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
                 projection->Has(slot,ConfigurationComparison::Stat|ConfigurationComparison::Upgrades|ConfigurationComparison::Infusions)?"Live + API":"Live";
         }
         text.Line(subtitle,IM_COL32(150,142,120,230));
-    }else text.Line(projection?name+" (not reported)":name,ImGui::GetColorU32(ImGuiCol_TextDisabled));
+    }else text.Line(projection?name+(eq&&eq->explicitly_empty?" (empty)":" (not reported)"):name,ImGui::GetColorU32(ImGuiCol_TextDisabled));
     ImGui::PushID(slot);
-    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot),actions,&text,projection!=nullptr);
+    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot),actions,&text,projection!=nullptr&&!(eq&&eq->explicitly_empty));
     ImGui::PopID();
 }
 
