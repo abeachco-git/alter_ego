@@ -112,8 +112,10 @@ inline constexpr std::uint64_t ScopedPetMask=ScopedMaterialMask|GWL_CAP_RANGER_P
 static_assert(ScopedPetMask==3199);
 inline constexpr std::uint64_t ScopedWalletMask=ScopedPetMask|GWL_CAP_WALLET;
 static_assert(ScopedWalletMask==3455);
+inline constexpr std::uint64_t ScopedVaultMask=ScopedWalletMask|GWL_CAP_VAULT;
+static_assert(ScopedVaultMask==3967);
 inline constexpr bool ScopedAdmittedMask(std::uint64_t mask){
-    return mask==GWL_CAP_BENIGN_ECHO||mask==ScopedConfigurationMask||mask==ScopedInitialMask||mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask||mask==ScopedWalletMask;
+    return mask==GWL_CAP_BENIGN_ECHO||mask==ScopedConfigurationMask||mask==ScopedInitialMask||mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask||mask==ScopedWalletMask||mask==ScopedVaultMask;
 }
 struct Manifest {
     std::array<std::uint32_t,3> version{};
@@ -139,9 +141,10 @@ inline Manifest ParseManifest(std::string_view bytes){
         const auto material="scoped-1-"+std::to_string(ScopedMaterialMask);
         const auto pets="scoped-1-"+std::to_string(ScopedPetMask);
         const auto wallet="scoped-1-"+std::to_string(ScopedWalletMask);
-        Require(f[5]=="scoped-1-1"||f[5]==configuration||f[5]==initial||f[5]==storage||f[5]==material||f[5]==pets||f[5]==wallet,"capability");
+        const auto vault="scoped-1-"+std::to_string(ScopedVaultMask);
+        Require(f[5]=="scoped-1-1"||f[5]==configuration||f[5]==initial||f[5]==storage||f[5]==material||f[5]==pets||f[5]==wallet||f[5]==vault,"capability");
         m.abiMinor=GWL_ABI_SCOPED_MINOR;
-        m.capabilities=f[5]==wallet?ScopedWalletMask:f[5]==pets?ScopedPetMask:f[5]==material?ScopedMaterialMask:f[5]==storage?ScopedStorageMask:f[5]==initial?ScopedInitialMask:f[5]==configuration?ScopedConfigurationMask:GWL_CAP_BENIGN_ECHO;
+        m.capabilities=f[5]==vault?ScopedVaultMask:f[5]==wallet?ScopedWalletMask:f[5]==pets?ScopedPetMask:f[5]==material?ScopedMaterialMask:f[5]==storage?ScopedStorageMask:f[5]==initial?ScopedInitialMask:f[5]==configuration?ScopedConfigurationMask:GWL_CAP_BENIGN_ECHO;
     }
     Require(f[6]=="GW2Live.dll","filename");
     m.size=Number(f[7],MaxBinary);
