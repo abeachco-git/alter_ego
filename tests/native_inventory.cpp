@@ -89,6 +89,21 @@ int case_native_inventory(int,char**){
         model.inventory.liveItems={live};
         LiveItemAdmission admission{"a","Hero",{{"Materials",100}}};
         assert(assess(admission).count==10&&assess(admission).complete);
+        auto selected=S::SelectLiveStock(model,admission);
+        assert(selected.Material(42)==&model.inventory.liveItems[0]);
+        assert(selected.Supersedes(material.slot)&&!selected.Supersedes(bank.slot));
+        auto otherMaterial=material.slot;otherMaterial.account="other";
+        assert(!selected.Supersedes(otherMaterial));
+        SellableQuantity sale;
+        for(const auto& row:model.inventory.rows)if(!selected.Supersedes(row.slot))
+            sale.Add(row.slot,model.inventory.flags.at(42),true,true);
+        sale.Add(selected.Material(42)->slot,model.inventory.flags.at(42),true,true);
+        assert(sale.count==10);
+        model.inventory.liveItems.push_back(live);
+        selected=S::SelectLiveStock(model,admission);
+        assert(!selected.Material(42)&&selected.Supersedes(material.slot));
+        assert(assess(admission).count==3&&!assess(admission).complete);
+        model.inventory.liveItems.pop_back();
         assert(assess(admission,123).count==0&&!assess(admission,123).complete);
         model.inventory.liveItems[0].slot.count=0;
         assert(assess(admission).count==3&&assess(admission).complete);
@@ -99,6 +114,7 @@ int case_native_inventory(int,char**){
         model.inventory.liveItems={empty};
         admission.receipts={{"Bank",100}};admission.completeRows={{"Bank",1}};
         assert(assess(admission).count==2&&assess(admission).complete);
+        assert(S::SelectLiveStock(model,admission).Supersedes(bank.slot));
         model.inventory.liveItems[0].slot.id=42;model.inventory.liveItems[0].slot.count=8;
         assert(assess(admission).count==2&&!assess(admission).complete);
         admission.completeRows.clear(); // partial does not establish an extent

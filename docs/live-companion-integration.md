@@ -796,3 +796,17 @@ rows blocks a confirmed shortage even after current receipt expiry; it is
 not admitted as usable stock. Count-only skin ownership lookups skip roster
 coverage work. Shopping also invalidates cached currency affordability on
 wallet receipt changes/expiry, reusing the existing monotonic wallet clock.
+
+
+### Transfer and sale qualification (candidate)
+
+The shared current stock selection indexes exact material quantities and
+complete positional scopes once per publication/receipt. Transfer filtering
+withholds superseded API rows; the existing unbound-instance requirement
+remains unchanged. Net sale estimates omit superseded API quantities and
+include independently qualified material quantities only under the existing
+public flags and material sellability rules. Matching estimates use the
+actual filtered Live pointers rather than reconstructing filter predicates.
+Duplicate material identities fail closed, including for the loose-stock
+consumer. No provider capability, cadence, schema or API request change.
+Exact CI pending.

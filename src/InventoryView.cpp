@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "NativeAccounts.h"
 #include "InventorySource.h"
+#include "InventoryPublicationCore.h"
 #include "StartupPersonalCore.h"
 #include "PublicCurrencyOwner.h"
 #include "InventoryPhysicalCore.h"
@@ -373,9 +374,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     if(lastVisit!=visit||prepared.liveAdmission!=liveAdmission||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
         binding,rarity,type,selectedCharacters,0,0,transfer,freshnessBucket,catalogLink,equipment)){
         // Source is held by the page owner for every borrowed row.
+        if(prepared.liveAdmission!=liveAdmission)
+            prepared.liveStock=InventorySource::SelectLiveStock(*v,liveAdmission);
         auto next=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
             tokens,0,0,transfer!=0,showResults,physical,allowed,
-            [&](const Row& row){return InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink,equipment,liveAdmission);
+            [&](const Row& row){return !prepared.liveStock.Supersedes(row.slot)&&InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink,equipment,liveAdmission);
         if(prepared.liveAdmission!=liveAdmission)prepared.layoutKey.clear();
         prepared.liveAdmission=liveAdmission;
         prevKey={showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectedCharacters,
@@ -914,7 +917,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             const auto f=v->inventory.flags.find(group.id);
             if(f!=v->inventory.flags.end()){
                 const auto add=[&](SellableQuantity& quantity,const Row& row){
-                    quantity.Add(row.slot,f->second,InventorySource::IsFresh(*v,row),allowed(row.slot.account));
+                    if(!prepared.liveStock.Supersedes(row.slot))
+                        quantity.Add(row.slot,f->second,InventorySource::IsFresh(*v,row),allowed(row.slot.account));
                 };
                 if(locations!=v->index.end())for(auto idx:locations->second)
                     add(all,v->inventory.rows[idx]);
@@ -922,6 +926,13 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 // projection; do not reimplement its predicates or use its
                 // unqualified total (which can include unsellable stock).
                 for(const auto* row:group.locations)add(matching,*row);
+                // Exact material quantity uses the established material
+                // sellability rules; no Live positional item grants binding.
+                if(const auto* material=prepared.liveStock.Material(group.id);material&&material->slot.count>0){
+                    all.Add(material->slot,f->second,true,allowed(material->slot.account));
+                    if(std::find(group.liveLocations.begin(),group.liveLocations.end(),material)!=group.liveLocations.end())
+                        matching.Add(material->slot,f->second,true,allowed(material->slot.account));
+                }
             }
             const auto renderEstimate=[&](const char* label,const SellableQuantity& quantity){
                 ImGui::BeginGroup();

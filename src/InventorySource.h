@@ -56,8 +56,19 @@ const char* RetainedWarning(const NativeInventory::GuildRow& g);
 struct LiveStockSelection {
     NativeInventory::LiveItemAdmission admission;
     std::set<std::pair<std::string,std::string>> fullScopes;
+    // References belong to the same immutable publication. A duplicate
+    // material ID invalidates that quantity but still supersedes older API.
+    std::map<uint32_t,const NativeInventory::LiveItemEvidence*> materials;
     bool Replaces(const std::string& scope,const std::string& character)const{
         return fullScopes.count({scope,character})!=0;
+    }
+    bool Supersedes(const NativeInventory::Slot& slot)const{
+        return !admission.account.empty()&&slot.account==admission.account&&
+            (Replaces(slot.scope,slot.character)||
+             (slot.scope=="Materials"&&slot.character.empty()&&materials.count(slot.id)));
+    }
+    const NativeInventory::LiveItemEvidence* Material(uint32_t id)const{
+        const auto it=materials.find(id);return it==materials.end()?nullptr:it->second;
     }
 };
 struct StockAssessment {int64_t count=0;bool complete=false;};

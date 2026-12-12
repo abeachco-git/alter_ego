@@ -171,6 +171,7 @@ struct InventoryPresentationState {
     std::shared_ptr<const NativeAccounts::InventorySource::ReadModel> source;
     InventorySearchKey prevKey;
     LiveItemAdmission liveAdmission;
+    NativeAccounts::InventorySource::LiveStockSelection liveStock;
     std::vector<InventorySearchGroup> groups;
     uint64_t projectionRevision=0,lastVisit=0;
     GroupTree tree;

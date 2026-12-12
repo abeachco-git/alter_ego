@@ -21,6 +21,14 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
         if(out.admission.CompleteScope(v.inventory.liveItems,out.admission.account,scope,name))
             out.fullScopes.emplace(scope,name);
     }
+    const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==out.admission.account;});
+    if(account!=v.accounts.end()&&ScopePermitted(*account,"Materials"))
+        for(const auto& row:v.inventory.liveItems){
+            const auto& s=row.slot;
+            if(s.scope!="Materials"||!s.character.empty()||!s.id||!out.admission.Matches(row))continue;
+            auto [it,inserted]=out.materials.emplace(s.id,&row);
+            if(!inserted)it->second=nullptr;
+        }
     return out;
 }
 // The same calculation serves loose-stock assistance and acquisition shortage
@@ -46,8 +54,10 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
         return ScopePermitted(*a,scope)&&fresh(scope,name,stamp);
     };
     const auto roster=v.inventory.rosters.find(account);
-    const Slot* material=nullptr;
-    bool duplicateMaterial=false,positivePosition=false,overflow=false;
+    const auto* materialEvidence=active?live.Material(id):nullptr;
+    const Slot* material=materialEvidence?&materialEvidence->slot:nullptr;
+    const bool duplicateMaterial=active&&live.materials.count(id)&&!material;
+    bool positivePosition=false,overflow=false;
     if(active||checkCoverage){
         const auto& rows=v.inventory.liveItems; // immutable publication sorts by item ID
         const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
@@ -72,10 +82,8 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
                 }
                 continue;
             }
-            if(s.scope=="Materials"&&s.character.empty()){
-                if(material)duplicateMaterial=true;
-                else material=&s;
-            }else if(s.count>0&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
+            if(s.scope=="Materials"&&s.character.empty())continue; // exact selection above
+            if(s.count>0&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
                 (s.scope=="Bank"||s.scope=="Shared inventory"||s.scope=="Bags")){
                 // Even a partial positive observation may be an unrepresented
                 // or differently bound item. Do not infer a confirmed shortage.
@@ -104,7 +112,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
         const auto& row=v.inventory.rows[index];const auto& s=row.slot;
         if(s.account!=account||EquippedBagObservation(s)||InstalledObservation(s)||
             (s.scope!="Bank"&&s.scope!="Shared inventory"&&s.scope!="Materials"&&s.scope!="Bags"))continue;
-        if(completePosition(s.scope,s.character)||(s.scope=="Materials"&&material))continue;
+        if(live.Supersedes(s))continue;
         if(UsableLoose(s,account,character,f,scopeFresh(s.scope,s.character,row.captured),stat))add(s.count);
         else out.complete=false;
     }
