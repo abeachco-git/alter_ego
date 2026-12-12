@@ -540,7 +540,8 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
         for (int i = 0; i < static_cast<int>(ch.build_tabs.size()); ++i) {
             if (ch.build_tabs[i].is_active) { buildIdx = i; break; }
         }
-        MarkNavigation();characterDetail.buildTab = buildIdx;
+        // Header capture/export resolves a retrieved index locally. Do not
+        // turn automatic display selection into a manual vector position.
     }
 
     if (!hasBuilds) {
@@ -556,7 +557,7 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
         OpenSaveLiveBuildDialog(ch, ch.build_tabs[ActiveBuildIndex(ch)], preferredEquipTab);
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Save Current Build + Gear to Library...\n"
+        ImGui::SetTooltip("Save retrieved build + gear to Library...\n"
             "Save a complete Loadout, equipment set, individual component, or Fashion.");
 
     if (!stacked) ImGui::SameLine();

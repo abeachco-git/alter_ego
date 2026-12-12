@@ -279,6 +279,13 @@ void CheckConfiguration(){
     current.profession="Warrior";assert(!BuildSource(selected,-1,3,&current));
     current.profession="Example";current.is_active=false;assert(!BuildSource(selected,-1,3,&current));
     assert(EquipmentTab(0,1,4)==4&&EquipmentTab(1,1,4)==1&&EquipmentTab(0,2,0)==2);
+    selected.build_tabs[0].tab=4;selected.build_tabs[0].is_active=true;
+    assert(CC::DetailBuildIndex(selected,-1,2)==1);
+    assert(CC::DetailBuildIndex(selected,0,2)==0);
+    assert(CC::DetailBuildIndex(selected,-1,3)==-1);
+    assert(CC::DetailBuildIndex(selected,-1,0)==0);
+    assert(CC::DetailEquipmentTab(0,1,4,4)==4&&CC::DetailEquipmentTab(2,1,4,4)==2);
+    assert(CC::DetailEquipmentTab(8,1,4,4)==4);
 }
 }
 

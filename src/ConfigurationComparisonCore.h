@@ -5,6 +5,20 @@
 #include <iterator>
 
 namespace AlterEgo::ConfigurationComparison {
+// Preserve a manual retrieved vector index. Automatic selection uses the
+// exact semantic active marker, never a fabricated retrieved index.
+inline int DetailBuildIndex(const Character& ch,int manual,int observed){
+    int retrieved=-1;
+    for(int i=0;i<static_cast<int>(ch.build_tabs.size());++i)if(ch.build_tabs[i].is_active){
+        retrieved=i;break;
+    }
+    if(retrieved<0&&!ch.build_tabs.empty())retrieved=0;
+    return ComparisonSelection::BuildIndex(ch,manual,retrieved,observed);
+}
+inline int DetailEquipmentTab(int manual,int retrieved,int observed,int maxTab){
+    const int active=observed>0?observed:retrieved;
+    return manual>0&&manual<=maxTab?manual:active>0&&active<=maxTab?active:1;
+}
 // A comparison-only overlay; neither durable source is changed. Unknown
 // Live fields may use an exact retrieved tab, but never use an API body
 // across an ambiguous tab or contradictory current configuration.

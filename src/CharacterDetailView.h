@@ -6,7 +6,7 @@ namespace AlterEgo::CharacterDetailView {
 // Render-thread selection only. Authoritative character acquisition and
 // persistence remain with the account and character runtime.
 struct State {
-    int equipmentTab=0,buildTab=0,fashionMenuTab=0,buildMenuTab=-1;
+    int equipmentTab=0,buildTab=-1,fashionMenuTab=0,buildMenuTab=-1;
     float equipmentScroll=0.f,buildScroll=0.f;
     std::string petSearch;
     int petFilter=0,petMode=0;
