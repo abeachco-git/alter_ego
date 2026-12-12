@@ -64,6 +64,7 @@ struct LiveStockSelection {
     }
     bool Supersedes(const NativeInventory::Slot& slot)const{
         return !admission.account.empty()&&slot.account==admission.account&&
+            !NativeInventory::InstalledObservation(slot)&&
             (Replaces(slot.scope,slot.character)||
              (slot.scope=="Materials"&&slot.character.empty()&&materials.count(slot.id)));
     }

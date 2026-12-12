@@ -825,3 +825,15 @@ Existing API rows and attempt/success timestamps are unchanged. Current
 positive receipt admission still requires the live gameplay fence and exact
 committed position coverage. No production activation, extra worker or
 polling change. Migration, database regression and benchmark gates pending.
+
+
+### Retained quantity presentation follow-up (candidate)
+
+Inventory list and detail labels explicitly identify superseded API
+quantities even where the current complete extent contains no positive
+observation for the selected item. Compare's location assistance does not
+label a superseded API row as usable stock. Selected-item Live observations
+use the exact receipt already captured for the page, rather than resampling
+mid-render. Installed observations remain independent retrieved evidence.
+Historical reported totals and API-only fields remain available. No native
+provider, action, refresh cadence or schema changes in this follow-up.

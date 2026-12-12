@@ -33,6 +33,18 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
         }
     return out;
 }
+// Shared immutable receipt lookup for item detail, including known zero
+// material quantities. Never resample context midway through a page render.
+inline std::vector<NativeInventory::Slot> CurrentItemLocations(const ReadModel& v,uint32_t id,
+    const NativeInventory::LiveItemAdmission& admission){
+    std::vector<NativeInventory::Slot> out;
+    if(!id||admission.receipts.empty())return out;
+    const auto& rows=v.inventory.liveItems;
+    const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
+    for(auto it=first;it!=rows.end()&&it->slot.id==id;++it)
+        if(admission.Matches(*it))out.push_back(it->slot);
+    return out;
+}
 // The same calculation serves loose-stock assistance and acquisition shortage
 // coverage. Never sum a current material observation with the API quantity
 // for that item. Complete positional coverage proves quantity/absence, not

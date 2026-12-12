@@ -91,6 +91,9 @@ int case_native_inventory(int,char**){
         assert(assess(admission).count==10&&assess(admission).complete);
         auto selected=S::SelectLiveStock(model,admission);
         assert(selected.Material(42)==&model.inventory.liveItems[0]);
+        const auto currentLocations=S::CurrentItemLocations(model,42,admission);
+        assert(currentLocations.size()==1&&currentLocations.front().count==7);
+        assert(S::CurrentItemLocations(model,42,{}).empty());
         assert(selected.Supersedes(material.slot)&&!selected.Supersedes(bank.slot));
         auto otherMaterial=material.slot;otherMaterial.account="other";
         assert(!selected.Supersedes(otherMaterial));
@@ -115,6 +118,8 @@ int case_native_inventory(int,char**){
         admission.receipts={{"Bank",100}};admission.completeRows={{"Bank",1}};
         assert(assess(admission).count==2&&assess(admission).complete);
         assert(S::SelectLiveStock(model,admission).Supersedes(bank.slot));
+        auto unrelated=bank.slot;unrelated.scope="Equipment";
+        assert(!S::SelectLiveStock(model,admission).Supersedes(unrelated));
         model.inventory.liveItems[0].slot.id=42;model.inventory.liveItems[0].slot.count=8;
         assert(assess(admission).count==2&&!assess(admission).complete);
         admission.completeRows.clear(); // partial does not establish an extent

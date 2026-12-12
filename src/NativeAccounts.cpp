@@ -2362,15 +2362,7 @@ NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,c
     }catch(...){return {};}
 }
 std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount){
-    std::vector<NativeInventory::Slot> out;
-    if(!id)return out;
-    const auto admission=CurrentLiveItemAdmission(v,selectedAccount);
-    if(admission.receipts.empty())return out;
-    const auto& rows=v.inventory.liveItems;
-    const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
-    for(auto it=first;it!=rows.end()&&it->slot.id==id;++it)
-        if(admission.Matches(*it))out.push_back(it->slot);
-    return out;
+    return CurrentItemLocations(v,id,CurrentLiveItemAdmission(v,selectedAccount));
 }
 std::optional<int64_t> CurrentLiveWalletStamp(const ReadModel& v,const std::string& account){
     if(account.empty()||v.inventory.privateReadFailed||v.blockedCredentials.count(account))return {};
