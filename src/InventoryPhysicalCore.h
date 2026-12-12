@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeInventoryStore.h"
 #include "InventoryGroupCore.h"
+#include <iterator>
 namespace AlterEgo::NativeInventory {
 // References into the immutable qualified projection, never additional stock.
 // nullptr denotes missing evidence; a Row with id==0 is a reported empty slot.
