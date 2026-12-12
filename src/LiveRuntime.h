@@ -137,6 +137,16 @@ bool ConfigurationConflict(const std::string& account,const std::string& name,ui
 void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept;
 // Zero retires a build demand when the visible selector returns to active.
 void DemandInactiveBuild(const std::string& account,const std::string& name,int tab) noexcept;
+// Frame-end retirement handles hidden, collapsed, navigated-away and missing
+// character paths, including a close/reopen shorter than the lease timeout.
+struct BuildDemandFrame {
+    explicit BuildDemandFrame(const bool& visible) noexcept;
+    BuildDemandFrame(const BuildDemandFrame&)=delete;
+    BuildDemandFrame& operator=(const BuildDemandFrame&)=delete;
+    ~BuildDemandFrame();
+private:
+    const bool& windowVisible;
+};
 // Both publication and visible demand use the same verified gameplay target.
 inline bool ConfigurationTargetMatches(const std::optional<GameplayContext::Sample>& sample,
     const std::string& account,const std::string& name,bool ready,uint64_t credentials){

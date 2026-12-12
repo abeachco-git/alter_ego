@@ -10,6 +10,7 @@
 #include "RuntimeLifetime.h"
 #include "NativeAccounts.h"
 #include "PublicCatalogCache.h"
+#include <array>
 #include <chrono>
 #include <mutex>
 #include <memory>
@@ -31,7 +32,7 @@ struct Owner {
     bool configurationPending=false;
     Configuration::Conflicts configurationConflicts;
     std::shared_ptr<const BuildTemplate> activeBuild,inactiveBuild;
-    Configuration::Differences inactiveBuildConflicts;
+    std::array<Configuration::Differences,GWL_MAX_TEMPLATES+1> inactiveBuildConflicts{};
     uint64_t inactiveBuildSerial=0;
     int inactiveBuildTab=0;
     ConfigurationDemand inactiveBuildDemand;
@@ -47,6 +48,8 @@ struct Owner {
     Clock::time_point prepareRetry{};
 };
 AlterEgo::Runtime::Slot<Owner> owner;
+// Render-thread bookkeeping only: no worker, polling, or additional cadence.
+thread_local bool buildDemandSeen=false,buildDemandPreviouslySeen=false;
 // This function is intentionally unprovisioned. A separate reviewed host
 // release must supply the independently pinned production root/floor and
 // approve the distribution channel. No local configuration or download can
@@ -291,9 +294,16 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
         buildAttempted=true;
         buildStamp=Cache::ObservationTime();
-        const auto scope=work.buildDemand.Scope();
+        // A queued claim may outlive the view. Preserve its active acquisition,
+        // but do not ask for inactive bodies if the issued interval has retired.
+        auto issued=work.buildDemand;
+        if(issued.tab){
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if(!state.inactiveBuildDemand.Admits(issued.tab,issued.generation,expected,revision,Clock::now()))issued={};
+        }
+        const auto scope=issued.Scope();
         const auto build=ReadBuild(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_TEMPLATES:1,current);
-        inactiveBuildTab=work.buildDemand.tab;
+        inactiveBuildTab=issued.tab;
         if(build.disposition==ReadDisposition::Accepted&&
            gwl_contract::scoped_build(scope,build.rows.data(),static_cast<uint32_t>(build.rows.size()))){
             const auto active=std::find_if(build.rows.begin(),build.rows.end(),[](const auto& row){return row.active.value!=0;});
@@ -408,9 +418,8 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         state.activeBuild=std::move(projected);state.buildReceived=started;++state.buildSerial;
         state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
         if(state.inactiveBuildDemand.Admits(work.buildDemand.tab,work.buildDemand.generation,expected,revision,Clock::now())){
-            if(state.inactiveBuildTab!=inactiveBuildTab)state.inactiveBuildConflicts={};
             state.inactiveBuildTab=inactiveBuildTab;
-            state.inactiveBuildConflicts.Reconcile(inactiveBuildDifferences);
+            if(inactiveBuildTab>0)state.inactiveBuildConflicts[inactiveBuildTab].Reconcile(inactiveBuildDifferences);
             state.inactiveBuild=std::move(projectedInactiveBuild);
             state.inactiveBuildReceived=started;++state.inactiveBuildSerial;
         }
@@ -472,7 +481,7 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     const bool demandedBuild=state->inactiveBuildTab>0&&state->inactiveBuildTab==state->inactiveBuildDemand.tab&&
         state->inactiveBuildDemand.Matches(sample->wire,state->managementRevision,now);
     result.PublishBuild(freshBuild,freshInactiveBuild,demandedBuild,state->buildSerial,state->inactiveBuildSerial,
-        state->buildSelection,state->activeBuild,state->inactiveBuildTab,state->inactiveBuild,state->inactiveBuildConflicts.Conflict());
+        state->buildSelection,state->activeBuild,state->inactiveBuildTab,state->inactiveBuild,demandedBuild&&state->inactiveBuildConflicts[state->inactiveBuildTab].Conflict());
     const bool freshEquipment=!(suspended&GWL_CAP_EQUIPMENT)&&now>=state->equipmentReceived&&
         now-state->equipmentReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds);
     const bool freshInactive=!(suspended&GWL_CAP_EQUIPMENT)&&now>=state->inactiveReceived&&
@@ -520,10 +529,24 @@ void DemandInactiveBuild(const std::string& account,const std::string& name,int 
             gwl_contract::same_context(state->inactiveBuildDemand.context,sample->wire);
         if(state->inactiveBuildDemand.Renew(tab,sample->wire,state->managementRevision,now)){
             state->inactiveBuild.reset();state->inactiveBuildReceived={};
-            if(!sameIdentity||state->inactiveBuildTab!=tab)state->inactiveBuildConflicts={};
+            if(!sameIdentity)state->inactiveBuildConflicts={};
             state->inactiveBuildTab=state->inactiveBuildDemand.tab;
         }
+        buildDemandSeen=state->inactiveBuildDemand.tab>0;
     }}catch(...){}
+}
+BuildDemandFrame::BuildDemandFrame(const bool& visible) noexcept:windowVisible(visible){buildDemandSeen=false;}
+BuildDemandFrame::~BuildDemandFrame(){
+    const bool visible=windowVisible&&buildDemandSeen;
+    if(!visible&&(buildDemandPreviouslySeen||buildDemandSeen)){
+        try{if(auto* state=owner.Peek()){
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if(state->inactiveBuildDemand.Cancel()){
+                state->inactiveBuild.reset();state->inactiveBuildReceived={};
+            }
+        }}catch(...){}
+    }
+    buildDemandPreviouslySeen=visible;
 }
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version){
     const auto evidence=CurrentConfiguration(account,name,version);

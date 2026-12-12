@@ -301,6 +301,14 @@ void CheckConfiguration(){
         buildFresh=true;buildConflict=false;
         characters(target,2,false);
         assert(!buildDemand.tab&&!buildDemand.Admits(1,firstIssue.generation,ctx,revision,clock));
+        // Compare can independently acquire a build without gear demand.
+        auto buildOnly=compare(target,1,true,1,false);
+        assert(buildDemand.tab==1&&!gearDemand.tab&&!buildOnly.BuildFor(target,1));
+        // Frame-end cancellation retires the interval even before lease expiry.
+        const auto closed=buildDemand.generation;
+        assert(buildDemand.Cancel()&&!buildDemand.Admits(1,closed,ctx,revision,clock));
+        assert(buildDemand.Renew(1,ctx,revision,clock)&&!buildDemand.Admits(1,closed,ctx,revision,clock));
+        assert(buildDemand.Cancel());
         // Compare establishes its own simultaneous demand with one shared
         // post-renewal read. Characters need not have inspected either tab.
         const int before=reads;
@@ -323,11 +331,16 @@ void CheckConfiguration(){
         assert(!buildDemand.Admits(3,old,ctx,revision,clock));
         displayBuild=buildOne;++serial;
         auto renewed=compare(target,1,true,3,true);
+        assert(renewed.BuildFor(target,1)==buildOne.get()&&renewed.EquipmentFor(target,3)==gearThree.get());
+        const auto renewedKey=renewed.ComparisonKey(target,3,1);
+        ++serial;
+        assert(compare(target,1,true,3,true).ComparisonKey(target,3,1)!=renewedKey);
         const auto beforeActive=gearDemand.generation;
         auto autoBuild=compare(target,2,false,3,true);
         assert(!autoBuild.BuildFor(target,1)&&autoBuild.EquipmentFor(target,3)==gearThree.get());
         assert(gearDemand.generation==beforeActive&&!buildDemand.tab);
         auto reopen=compare(target,1,true,3,true);
+        assert(!reopen.BuildFor(target,1));
         const auto opened=buildDemand.generation;
         clock+=2s;
         assert(!buildDemand.Admits(1,opened,ctx,revision,clock));
