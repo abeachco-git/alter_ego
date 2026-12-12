@@ -670,3 +670,21 @@ new worker, or production capability admission. Character resets preserve
 account-wide material evidence; Inventory maintenance clears it. Regression
 cases cover populated migration, large quantities, zero, stale and partial
 observations, rollback, explicit API reconciliation and selective reset.
+
+### Wizard's Vault conservative progress presentation (candidate)
+
+The existing visible Vault owner schedules an independently paced fifteen-second
+Live read through the managed worker group. Admission requires the current
+verified account, exact gameplay context and a verified API period. The receipt
+is bound to the API generation, section success times, reset epochs, season
+revision and current context; stale or rollover-pending sections are excluded.
+Only a uniquely matching objective ID, group and exact positive required count
+can increase a transient display counter. Unknown, decreasing, excessive or
+ambiguous values do not replace retrieved evidence. Claim/reward/meta state,
+reset detection, API persistence, footer and refresh decisions are untouched.
+The provider must independently corroborate current objective-period identity;
+wire receipt time alone cannot establish that. The private capability remains
+unadmitted. Manual preflight and complete domain qualification remain open.
+No new schema or API coverage claim. Portable cases cover matching counters,
+unknown values, duplicate identities, wrong requirements, independent groups
+and epoch/receipt invalidation.

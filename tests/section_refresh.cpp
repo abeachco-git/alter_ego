@@ -1,4 +1,5 @@
 #include "../src/SectionRefresh.h"
+#include "../src/LiveVaultPolicy.h"
 #include "../src/CharacterActivity.h"
 #include "../src/CharacterScopes.h"
 #include "../src/RefreshStatusCore.h"
@@ -25,6 +26,35 @@ int case_section_refresh(int, char**) {
     using namespace AlterEgo::SectionRefresh;
     const std::time_t now = 2000000;
     namespace F=AlterEgo::RefreshEngine;
+    {
+        namespace V=AlterEgo::NativeProgress::LiveVault;
+        using AlterEgo::NativeProgress::Period;
+        const auto known=[](uint32_t n){return GWL_U32{GWL_VALUE_KNOWN,n};};
+        GWL_VaultRow row{GWL_VAULT_DAILY,11,known(10),known(7),{}};
+        auto weekly=row;weekly.group=GWL_VAULT_WEEKLY;weekly.progress=known(9);
+        auto unknown=row;unknown.objective_id=12;unknown.progress={};
+        auto wrong=row;wrong.objective_id=13;wrong.progress=known(11);
+        auto claimed=row;claimed.objective_id=14;claimed.claimed=known(1);
+        const auto values=V::Qualified({row,weekly,unknown,wrong,claimed});
+        assert(values.size()==2&&V::Qualified({row,row}).empty());
+        Period period;period.meta_reward_astral=20;period.meta_progress_current=1;
+        AlterEgo::NativeProgress::Objective o;o.id=11;o.progress_complete=10;o.progress_current=2;
+        period.objectives.push_back(o);
+        auto missing=o;missing.id=12;period.objectives.push_back(missing);
+        assert(V::Overlay(period,GWL_VAULT_DAILY,values));
+        assert(period.objectives[0].progress_current==7&&!period.objectives[0].claimed&&period.objectives[1].progress_current==2);
+        assert(period.meta_progress_current==1&&!period.meta_reward_claimed);
+        assert(!V::Overlay(period,GWL_VAULT_DAILY,values));
+        assert(V::Overlay(period,GWL_VAULT_WEEKLY,values)&&period.objectives[0].progress_current==9);
+        period.objectives[0].progress_complete=20;
+        assert(!V::Overlay(period,GWL_VAULT_DAILY,values));
+        period.objectives[0]=o;period.objectives.push_back(o);
+        assert(!V::Overlay(period,GWL_VAULT_DAILY,values));
+        V::Fence f;f.account="A";f.generation=1;f.epochs={1,2,3};f.eligible={true,true,true};
+        auto other=f;assert(f==other);++other.epochs[0];assert(!(f==other));
+        other=f;++other.success[0];assert(!(f==other));
+        other=f;++other.seasonRevision;assert(!(f==other));
+    }
     {
         using S=F::LiveReadScope;
         using Clock=std::chrono::steady_clock;

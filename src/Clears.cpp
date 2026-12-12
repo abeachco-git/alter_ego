@@ -25,6 +25,9 @@
 #include <nlohmann/json.hpp>
 #include "GW2API.h"
 #include "NativeProgress.h"
+#include "LiveVaultPolicy.h"
+#include "LiveRuntime.h"
+#include "ObservationTime.h"
 #include "ArenaNetTransport.h"
 #include "HttpClient.h"
 #include "AddonShared.h"
@@ -168,6 +171,18 @@ static std::chrono::system_clock::time_point g_PublicVaultSeasonEnd{};
 static int64_t g_PublicVaultSeasonSuccess=0,g_PublicVaultSeasonAttempt=0;
 static bool g_PublicVaultSeasonPending=false;
 static uint64_t g_VaultSeasonRevision=0,g_VaultRequestSeasonRevision=0;
+namespace LV=AlterEgo::NativeProgress::LiveVault;
+namespace LH=AlterEgo::Live::RuntimeHost;
+// Protected by the existing completion owner; never persisted as API data.
+static LV::Cadence g_LiveVaultCadence;
+static bool g_LiveVaultPending=false;
+struct LiveVaultEvidence {
+    LV::Fence fence;
+    GWL_Context context{};
+    int64_t stamp=0;
+    LV::Progress progress;
+};
+static LiveVaultEvidence g_LiveVaultEvidence;
 
 // =========================================================================
 // Clears - Backend (reset calculations, fetch, API response)
@@ -314,6 +329,73 @@ static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_
         i==2?F::BrowseSeconds:F::ObjectiveSeconds(),F::Offset(g_VaultCacheAccount+"/vault/"+std::to_string(i)),
         readyAt,readyAt,complete,VaultRolloverPending(i)||retry.at!=0,retry.Remaining(tick),
         AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault),manual,i==2&&expired);
+}
+// Called only with g_ClearsMutex. Current epoch and API snapshot identity
+// fence a display-only receipt across resets, account switches and refresh.
+static LV::Fence LiveVaultFenceLocked(){
+    LV::Fence f;f.account=g_VaultCacheAccount;f.generation=g_VaultGeneration.load();
+    f.seasonRevision=g_VaultSeasonRevision;
+    const auto now=std::time(nullptr);
+    const auto wall=std::chrono::system_clock::from_time_t(now);
+    const auto end=std::chrono::system_clock::to_time_t(g_VaultSeasonEnd);
+    f.epochs={ResetEpoch(CalcLastDailyReset(wall)),ResetEpoch(CalcLastWeeklyReset(wall)),end};
+    for(size_t i=0;i<3;++i){
+        f.success[i]=g_VaultSectionSuccess[i];
+        const auto minimum=i==2?g_VaultSpecialResetEpoch:f.epochs[i];
+        f.eligible[i]=!VaultRolloverPending(static_cast<uint8_t>(i))&&
+            (i<2?minimum>0&&now>=minimum+ClearsReset::kResetBufferSeconds:end>now)&&
+            AlterEgo::SectionRefresh::VerifiedPeriod(f.success[i],now,minimum>0?minimum+ClearsReset::kResetBufferSeconds:0);
+    }
+    return f;
+}
+static void PollLiveVault(){
+    bool claimed=false;
+    try{
+        if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)||
+           !LH::HasCapability(GWL_CAP_VAULT))return;
+        const auto sample=LH::CurrentGameplay();
+        if(!sample)return;
+        LV::Fence fence;
+        {
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            fence=LiveVaultFenceLocked();
+            if(fence.account!=sample->address.account)return;
+            g_LiveVaultCadence.ObserveDemand(sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
+            if(g_LiveVaultPending||g_VaultFetching.load()||
+               std::none_of(fence.eligible.begin(),fence.eligible.end(),[](bool v){return v;})||
+               !g_LiveVaultCadence.Claim(sample->wire,false,std::chrono::steady_clock::now()))return;
+            g_LiveVaultPending=true;claimed=true;
+        }
+        const auto finish=[] {std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;};
+        AlterEgo::Background::Workers().Launch([sample=*sample,fence,finish]{
+            const auto run=[&]{
+                AlterEgo::Background::Checkpoint();
+                if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
+                const auto account=AlterEgo::NativeAccounts::FindLinked(sample.address.account);
+                if(account.generation!=sample.address.credentialGeneration||!account.permissions.count("progression"))return;
+                const auto request=LH::NewGameplayRequest(sample);
+                if(!request)return;
+                const auto stamp=AlterEgo::Cache::ObservationTime();
+                const auto result=LH::ReadVault(*request,GWL_MAX_OBJECTIVES,[]()->std::optional<GWL_Context>{
+                    const auto fresh=LH::CurrentGameplay();
+                    return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
+                });
+                if(result.disposition!=AlterEgo::Live::ReadDisposition::Accepted)return;
+                auto progress=LV::Qualified(result.rows);
+                if(progress.empty())return;
+                (void)AlterEgo::NativeAccounts::CommitIfCharacterCurrent(account,sample.address,[&]{
+                    const auto fresh=LH::CurrentGameplay();
+                    if(!fresh||!gwl_contract::same_context(fresh->wire,request->context))return false;
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    if(!(fence==LiveVaultFenceLocked())||g_VaultFetching.load())return false;
+                    g_LiveVaultEvidence={fence,request->context,stamp,std::move(progress)};
+                    g_LiveVaultCadence.Accepted(request->context,stamp);
+                    return true;
+                });
+            };
+            run();finish();
+        },finish);
+    }catch(...){if(claimed){std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;}}
 }
 static bool ClearSectionCompleteLocked(size_t i){
     return i==0?AlterEgo::SectionRefresh::ClearsDone(g_DailyFractals):
@@ -1190,6 +1272,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         }
     }
 
+    PollLiveVault();
     LoadClearUiSettings();
 
     if(!BeginCompletionResults("##VaultContentScroll")){
@@ -1199,10 +1282,21 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
 
     VaultPeriod daily,weekly,special;
     std::chrono::system_clock::time_point seasonEnd;
+    const auto liveSample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
+    bool liveProgress=false;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         daily=g_VaultDaily;weekly=g_VaultWeekly;special=g_VaultSpecial;seasonEnd=g_VaultSeasonEnd;
+        if(liveSample&&liveSample->address.account==g_VaultCacheAccount&&
+           g_LiveVaultEvidence.fence==LiveVaultFenceLocked()&&
+           gwl_contract::same_context(g_LiveVaultEvidence.context,liveSample->wire)&&
+           g_LiveVaultCadence.Current(liveSample->wire,g_LiveVaultEvidence.stamp,std::chrono::steady_clock::now())){
+            VaultPeriod* periods[]={&daily,&weekly,&special};
+            for(size_t i=0;i<3;++i)if(g_LiveVaultEvidence.fence.eligible[i])
+                liveProgress=LV::Overlay(*periods[i],static_cast<uint32_t>(i)+GWL_VAULT_DAILY,g_LiveVaultEvidence.progress)||liveProgress;
+        }
     }
+    if(liveProgress)ImGui::TextDisabled("Objective progress includes Live observations; rewards and meta progress use retrieved API data.");
 
     AlterEgo::CompletionViews::RenderVaultPeriods(dailyResetStr,weeklyResetStr,daily,weekly,special,seasonEnd);
     ImGui::EndChild();
@@ -1440,7 +1534,11 @@ void EndVaultViewDemand() {
 void RenderVault() { RenderClearsShared(true); }
 void RenderClears() { RenderClearsShared(false); }
 // Called only after workers have joined during addon shutdown.
-void ResetClearsPublicEpochCache(){AlterEgo::ClearsPublicRuntime::Reset();}
+void ResetClearsPublicEpochCache(){
+    AlterEgo::ClearsPublicRuntime::Reset();
+    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+    g_LiveVaultEvidence={};g_LiveVaultCadence={};g_LiveVaultPending=false;
+}
 
 // Called globally on startup and whenever the selected account changes, not
 // only while Vault/Clears is visible. Each selected account restores its own
@@ -1498,6 +1596,7 @@ void SyncCompletionAccountCaches(bool render) {
         g_LastWeeklyReset = {};
         g_ClearsStatusMsg.clear();
 
+        g_LiveVaultEvidence={};g_LiveVaultCadence={};
         g_VaultFetching = false;
         g_VaultFetched = false;
         g_VaultInitialAttempted = false;
