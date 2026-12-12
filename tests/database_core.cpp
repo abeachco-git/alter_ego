@@ -2805,22 +2805,34 @@ int case_database_core(int, char**) {
         assert(rows[0].Eligible(receipt.stamp)&&!rows[0].Eligible(0)&&!rows[0].Eligible(receipt.stamp+1));
         assert(db.Scalar("SELECT quantity FROM native_inventory_slots")==2);
         assert(db.Scalar("SELECT success FROM native_inventory_scopes")==100);
+        // The ordinary publication retains its API stock exactly once.
+        // Contradictions protect stock eligibility, not API activity status.
+        auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(projection.states.size()==1&&projection.states[0].liveConflict&&projection.states[0].status=="Ready");
+        assert(projection.rows.size()==1&&projection.rows[0].slot.count==2);
+        auto matching=occupied;matching.quantity=known(2);
+        const auto agreement=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{matching},{11});assert(agreement);
+        assert(LS::Capture(root,L::Domain::Bank,address,100000003,*agreement,[]{return true;}).Complete(1));
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(!projection.states[0].liveConflict); // omitted API position is not a contradiction
         auto change=occupied;change.quantity=known(7);
         const auto partial=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{change},{11});assert(partial);
-        receipt=LS::Capture(root,L::Domain::Bank,address,100000003,*partial,[]{return true;});
+        receipt=LS::Capture(root,L::Domain::Bank,address,100000004,*partial,[]{return true;});
         assert(receipt.Complete(1));rows=LS::Read(db,L::Domain::Bank,address);
         assert(rows[0].field.quantity==7&&rows[0].Eligible(receipt.stamp)&&!rows[1].Eligible(receipt.stamp));
         receipt=LS::Capture(root,L::Domain::Bank,address,100000002,*bank,[]{return true;});
         assert(receipt.fields.empty()&&LS::Read(db,L::Domain::Bank,address)[0].field.quantity==7);
         int fences=0;
-        assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[&]{return ++fences<3;}).fields.empty());
-        assert(LS::Read(db,L::Domain::Bank,address)[0].observedUs==100000003);
+        assert(LS::Capture(root,L::Domain::Bank,address,100000005,*bank,[&]{return ++fences<3;}).fields.empty());
+        assert(LS::Read(db,L::Domain::Bank,address)[0].observedUs==100000004);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
         auto wrong=address;wrong.binding.revision++;
         assert(LS::Read(db,L::Domain::Bank,wrong).empty());
         assert(LS::Capture(root,L::Domain::Bank,wrong,100000004,*bank,[]{return true;}).fields.empty());
         db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000004");
         rows=LS::Read(db,L::Domain::Bank,address);
-        assert(!rows[0].Eligible(100000003)&&rows[0].apiUs==100000004);
+        assert(!rows[0].Eligible(100000004)&&rows[0].apiUs==100000004);
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
         assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;}).fields.empty());
         db.Exec("DELETE FROM native_inventory_slot_stamps");
         assert(LS::ApiWatermark(db,L::Domain::Bank,address)==100999999);

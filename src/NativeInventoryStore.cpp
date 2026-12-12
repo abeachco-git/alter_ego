@@ -1,5 +1,6 @@
 #include "NativeInventoryStore.h"
 #include "PublicCatalogCache.h"
+#include "LiveStorageStore.h"
 
 namespace AlterEgo::NativeInventory {
 std::set<std::string> VerifiedGuildIds(const Projection& p,const std::set<std::string>& permittedAccounts) {
@@ -337,8 +338,12 @@ void RecordGuild(const std::string& root,const GuildRow& g,const GuildStock* sto
 Projection ReadPrivateProjection(Database::Connection& db) {
     Projection out;
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    // Compare in the same private snapshot as the API rows, before public
+    // enrichment. No Live row is inserted into the physical-stock projection.
+    const auto conflicts=Cache::LiveStorageStore::ReadConflicts(db);
     auto q=db.Prepare("SELECT account,scope,character,status,attempted,success FROM native_inventory_scopes ORDER BY account,scope,character");
-    while(q.Step())out.states.push_back({q.Text(0),q.Text(1),q.Text(2),q.Text(3),q.Integer(4),q.Integer(5)});
+    while(q.Step())out.states.push_back({q.Text(0),q.Text(1),q.Text(2),q.Text(3),q.Integer(4),q.Integer(5),
+        conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0});
     auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success,(SELECT v.number_value FROM native_inventory_source_values v WHERE v.account=s.account AND v.scope=s.scope AND v.character=s.character AND v.position=s.position AND v.key='category' AND v.kind='number' AND s.scope='Materials') FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
     while(r.Step()){
         Row row;auto& s=row.slot;s.account=r.Text(0);s.scope=r.Text(1);s.character=r.Text(2);s.position=r.Text(3);

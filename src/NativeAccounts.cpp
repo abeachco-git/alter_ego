@@ -750,6 +750,9 @@ RefreshStatus::Scope InspectStorageScope(const std::string& account,const std::s
         result.error=status;result.failed=true;
     }
     if(!result.error.empty())result.failed=true;
+    // A known storage contradiction invalidates API stock freshness without
+    // claiming a failed API attempt or changing the ordinary retry/cadence.
+    if(state&&state->liveConflict)result.fresh=false;
     return result;
 }
 bool ScopeDue(const View& v,const std::string& account,const std::string& scope,const std::string& character={}){
@@ -2134,7 +2137,7 @@ bool Busy(){return busy.load();}
 bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,
     const std::string& character,std::optional<int64_t> observed){
     const auto it=v.scopes.find({account,scope,character});
-    return it!=v.scopes.end()&&it->second.status=="Ready"&&ScopeFresh(account,scope,character,observed.value_or(it->second.success));
+    return it!=v.scopes.end()&&!it->second.liveConflict&&it->second.status=="Ready"&&ScopeFresh(account,scope,character,observed.value_or(it->second.success));
 }
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row){return Fresh(v,row);}
 bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row){
@@ -2164,7 +2167,10 @@ const char* RetainedWarning(const ReadModel& v,const std::string& account,const 
     const auto now=Now();
     if(a==v.accounts.end()||v.blockedCredentials.count(account))return RefreshStatus::AccessLabel(RefreshStatus::Access::Unverified);
     auto evidence=InspectStorageScope(account,scope,character,it==v.scopes.end()?nullptr:&it->second,ScopePermitted(*a,scope),now);
-    if(observed&&evidence.success>0&&evidence.success<=now){evidence.success=*observed;evidence.fresh=ScopeFresh(account,scope,character,*observed);}
+    const bool conflict=it!=v.scopes.end()&&it->second.liveConflict;
+    if(observed&&evidence.success>0&&evidence.success<=now){evidence.success=*observed;evidence.fresh=!conflict&&ScopeFresh(account,scope,character,*observed);}
+    if(conflict&&evidence.access==RefreshStatus::Access::Allowed&&!evidence.failed)
+        return "Storage changed since API retrieval";
     return RefreshStatus::RetainedWarning(evidence,now);
 }
 const char* RetainedWarning(const NativeInventory::GuildRow& g){

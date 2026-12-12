@@ -587,3 +587,18 @@ partial and empty observations, context-fenced rollback, identity checks and
 selective reset. The benchmark migration follows the same append-only DDL.
 Provider geometry and runtime publication remain outstanding; no capability
 activation, API suppression or stock changes are authorized by this slice.
+
+### Storage source arbitration — protective inventory projection (candidate)
+
+The canonical private Inventory read transaction now compares newer retained
+Live position evidence against comparable API slots and bag containers. Missing
+API coordinates, unqualified quantities and unknown capacities do not imply
+contradiction. An actual mismatch invalidates stock usability for that scope
+and produces a retained-data warning, not an API failure or success. No Live
+row is added to the physical stock index; partial transfers cannot be counted
+on both sources. A newer comparable agreeing Live observation or an equal/newer
+API watermark clears the contradiction. Historical negative evidence is not
+positive current Live coverage. Ordinary refresh cadence and retries remain
+unchanged, and the no-provider path retains its original API projections.
+Synthetic cases exercise the exact private publication, matching/mismatching
+positions, omission, and API precedence. No runtime capability activation.

@@ -60,17 +60,19 @@ inline std::optional<std::vector<Field>> Fields(L::Domain domain,const Character
     }
     return out;
 }
+inline int64_t ApiWatermark(int64_t success,std::optional<int64_t> exact){
+    if(exact)return *exact;
+    // Legacy observations lack exact request-start provenance. Use the
+    // conservative end of the completion second, not a fabricated exact time.
+    if(success<=0)return 0;
+    constexpr auto max=(std::numeric_limits<int64_t>::max)();
+    return success>(max-999999)/1000000?max:success*1000000+999999;
+}
 inline int64_t ApiWatermark(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a){
     auto q=db.Prepare("SELECT s.success,t.observed_us FROM native_inventory_scopes s LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) WHERE s.account=? AND s.scope=? AND s.character=?");
     q.Bind(1,a.account);q.Bind(2,std::string(L::Scope(domain)));q.Bind(3,Character(domain,a));
     if(!q.Step())return 0;
-    if(!q.IsNull(1))return q.Integer(1);
-    // Legacy observations lack exact request-start provenance. Use the
-    // conservative end of the completion second, not a fabricated exact time.
-    const auto success=q.Integer(0);
-    if(success<=0)return 0;
-    constexpr auto max=(std::numeric_limits<int64_t>::max)();
-    return success>(max-999999)/1000000?max:success*1000000+999999;
+    return ApiWatermark(q.Integer(0),q.IsNull(1)?std::nullopt:std::optional<int64_t>(q.Integer(1)));
 }
 struct Retained {
     Field field;
@@ -160,4 +162,42 @@ inline std::vector<Retained> Read(Database::Connection& db,L::Domain domain,cons
     }
     return out;
 }
+// Protective evidence is not current Live coverage. A newer verified
+// contradiction to retained API stock remains relevant until a newer API
+// snapshot or newer comparable Live observation resolves it. Never mix
+// incomplete positional counts with API counts, including installed sockets.
+using ConflictKey=std::tuple<std::string,std::string,std::string>;
+inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
+    std::set<ConflictKey> conflicts;
+    auto q=db.Prepare(
+        "SELECT l.account,l.scope,l.character,l.kind,l.item_id,l.quantity,l.capacity,l.observed_us,"
+        "m.success,t.observed_us,s.position,s.item_id,s.quantity,b.position,b.item_id,b.capacity "
+        "FROM private_live_storage_values l "
+        "JOIN native_inventory_scopes m ON m.account=l.account AND m.scope=l.scope AND m.character=l.character "
+        "LEFT JOIN native_inventory_slot_stamps t ON t.account=l.account AND t.scope=l.scope AND t.character=l.character "
+        "LEFT JOIN cache_character_bindings c ON c.account=l.account AND c.name=l.character "
+        "LEFT JOIN native_inventory_slots s ON l.kind=1 AND s.account=l.account AND s.scope=l.scope AND s.character=l.character "
+        "AND s.position=CASE WHEN l.scope='Bags' THEN CAST(l.container AS TEXT)||'/'||CAST(l.position AS TEXT) ELSE CAST(l.position AS TEXT) END "
+        "LEFT JOIN native_character_bags b ON l.kind=2 AND b.account=l.account AND b.character=l.character AND b.position=l.position "
+        "WHERE m.success>0 AND (l.scope<>'Bags' OR (c.local_id=l.binding_id AND c.binding_revision=l.binding_revision))");
+    while(q.Step()){
+        const auto api=ApiWatermark(q.Integer(8),q.IsNull(9)?std::nullopt:std::optional<int64_t>(q.Integer(9)));
+        if(q.Integer(7)<=api)continue;
+        const auto kind=q.Integer(3),item=q.Integer(4),quantity=q.Integer(5),capacity=q.Integer(6);
+        bool conflict=false;
+        if(kind==GWL_ITEM_POSITION&&!q.IsNull(10)){
+            // Missing API positions and zero-count named placeholders do not
+            // establish comparable occupancy. Explicit API null is empty.
+            const auto apiItem=q.IsNull(11)?0:q.Integer(11),apiQuantity=q.Integer(12);
+            if((apiItem==0&&apiQuantity==0)||(apiItem>0&&apiQuantity>0))
+                conflict=item!=apiItem||quantity!=apiQuantity;
+        }else if(kind==GWL_BAG_POSITION&&!q.IsNull(13)){
+            const auto apiItem=q.IsNull(14)?0:q.Integer(14);
+            conflict=item!=apiItem||(item>0&&capacity>0&&!q.IsNull(15)&&capacity!=q.Integer(15));
+        }
+        if(conflict)conflicts.emplace(q.Text(0),q.Text(1),q.Text(2));
+    }
+    return conflicts;
+}
+
 }
