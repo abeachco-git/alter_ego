@@ -1075,9 +1075,15 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     const auto membership=buildsVerified?PO::BuildMemberships(ch.build_tabs):PO::Memberships{};
     const auto ownership=PO::WithVerifiedMembership(
         address?NativeAccounts::CharacterPets(address->Reference()):PO::Collection{},membership);
-    const auto active=[&](uint32_t id){return PO::InTab(membership,id,ch.active_build_tab);};
-    const int viewedTab=state.buildTab>=0&&state.buildTab<static_cast<int>(ch.build_tabs.size())
-        ?ch.build_tabs[state.buildTab].tab:0;
+    // Membership is still retrieved API evidence, not a current summoned
+    // pet observation. Follow the active marker without claiming unreported
+    // pet choices, and preserve the automatic detail selection.
+    const auto configuration=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    const int observed=configuration.ObservedBuildTab(ch);
+    const int activeTab=configuration.buildConflict?0:observed>0?observed:ch.active_build_tab;
+    const auto active=[&](uint32_t id){return activeTab>0&&PO::InTab(membership,id,activeTab);};
+    const int viewedIndex=ConfigurationComparison::DetailBuildIndex(ch,state.buildTab,observed);
+    const int viewedTab=viewedIndex>=0?ch.build_tabs[viewedIndex].tab:observed;
     auto viewBuild=[&](int tab){
         if(address&&buildsVerified&&PO::TabIndex(ch.build_tabs,tab)>=0)
             requestView(address->Reference(),tab);
@@ -1146,7 +1152,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
             for(size_t i=0;i<found->second.size();){
                 const int tab=found->second[i].tab;
                 std::string label=tabName(tab);
-                if(tab==ch.active_build_tab)label+=" [Active build]";
+                if(tab==activeTab)label+=" [Active tab, retrieved]";
                 if(tab==viewedTab)label+=" [Viewed]";
                 label+=": ";
                 size_t end=i;
@@ -1188,7 +1194,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
         if(!ImGui::IsItemHovered())return;
         std::string body=PO::Label(evidence.State());
         if(evidence.observed&&evidence.manual==PO::Manual::Owned)body+=" (also observed)";
-        if(active(pet.id))body+=" | Selected in active build";
+        if(active(pet.id))body+=" | Recorded in active tab";
         if(const auto found=membership.find(pet.id);found!=membership.end()){
             for(const auto& m:found->second)body+="\n"+tabName(m.tab)+" - "+membershipText(m);
         }
@@ -1227,7 +1233,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
             const auto& pet=*visible[index];const auto evidence=PO::Get(ownership,pet.id);
             ImGui::PushID(static_cast<int>(pet.id));
             const auto choice=ResolveProfessionChoice(false,pet.id);
-            const auto tail=std::string(PO::Label(evidence.State()))+(active(pet.id)?" | Active build":"");
+            const auto tail=std::string(PO::Label(evidence.State()))+(active(pet.id)?" | Active tab (API)":"");
             const auto hit=UI::CatalogRow(index,selected==pet.id,choice.key,choice.icon,pet.name,"",tail,false,-1,
                 [&]{hover(pet,evidence);},iconSize,true);
             if(hit.clicked)selected=pet.id;
