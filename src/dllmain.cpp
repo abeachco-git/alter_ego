@@ -1009,14 +1009,14 @@ static void RenderCompareTab(uint64_t visit) {
         GameModeLabel,
         [](const AlterEgo::SavedBuild& saved,const AlterEgo::Character* ch){SavedLoadoutSelectorActions(saved,ch);},
         GetActiveBuildIndex,GetActiveEquipmentTab,GetRetrievedEquipmentTabCount,HasLiveSpecCacheMismatch,GetSpecNameForWarning,
-        AlterEgo::CharacterLoadoutRuntime::BestCharacterLoadout,
+        AlterEgo::CharacterLoadoutRuntime::RankComparisonCandidate,
         [](const AlterEgo::SavedBuild& saved,const AlterEgo::Character& character,const AlterEgo::BuildTemplate& live,int equipmentTab){
             DemandBuildReferenceMetadata(saved);
             DemandBuildReferenceMetadata(live);
             DemandSavedGearMetadata(saved);
             DemandVisibleEquipmentMetadata(character,equipmentTab,false);
         },
-        CalculateSavedVsLiveComparison,
+        AlterEgo::CharacterLoadoutRuntime::CalculateWithEvidence,
         [](const AlterEgo::SavedBuild& saved){
             if(saved.profession=="Ranger"||saved.profession=="Revenant"){
                 const bool legend=saved.profession=="Revenant";

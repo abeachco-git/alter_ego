@@ -29,6 +29,7 @@ struct Owner {
     Configuration::Conflicts configurationConflicts;
     std::shared_ptr<const BuildTemplate> activeBuild;
     uint64_t buildSerial=0,equipmentSerial=0;
+    int buildSelection=0,equipmentSelection=0;
     std::shared_ptr<const Character> activeEquipment;
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
@@ -209,7 +210,7 @@ void ScheduleConfiguration(Owner& state){
         if(!bits)return;
         state.configurationPending=true;state.configurationStart=now;
         state.configurationContext=expected;state.configurationRevision=revision;
-        if(!same){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();}
+        if(!same){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.buildSelection=state.equipmentSelection=0;}
     }
     const auto finish=[&state]{
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -228,7 +229,7 @@ void ScheduleConfiguration(Owner& state){
             const auto ch=std::find_if(characters->begin(),characters->end(),[&](const auto& row){
                 return row.name==address.name&&row.account_name==address.account;
             });
-            if(ch==characters->end())return;
+            if(ch==characters->end()||ch->profession!=address.binding.evidence.profession)return;
             const auto current=[]()->std::optional<GWL_Context>{
                 const auto fresh=CurrentGameplay();
                 return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
@@ -299,10 +300,16 @@ void ScheduleConfiguration(Owner& state){
             std::lock_guard<std::mutex> lock(state.mutex);
             const auto check=state.gameplay.Current(Clock::now());
             if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
-            if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();}
+            if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.buildSelection=state.equipmentSelection=0;}
             state.configurationConflicts.Reconcile(differences);state.configurationVersion=version;
-            if(buildAttempted){state.activeBuild=std::move(projected);state.buildReceived=state.configurationStart;++state.buildSerial;}
-            if(equipmentAttempted){state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=state.configurationStart;++state.equipmentSerial;}
+            if(buildAttempted){
+                state.activeBuild=std::move(projected);state.buildReceived=state.configurationStart;++state.buildSerial;
+                state.buildSelection=buildStored?static_cast<int>(buildFields.front().values[0]):0;
+            }
+            if(equipmentAttempted){
+                state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=state.configurationStart;++state.equipmentSerial;
+                state.equipmentSelection=equipmentStored?static_cast<int>(equipmentFields.front().values[0]):0;
+            }
         };
         run();finish();
     },finish);
@@ -323,13 +330,14 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     result.buildConflict=conflicts.build.Conflict();
     result.equipmentConflict=conflicts.equipmentTab.Conflict()||
         std::any_of(conflicts.equipment.begin(),conflicts.equipment.end(),[](const auto& d){return d.Conflict();});
-    if(state->activeBuild&&now>=state->buildReceived&&
+    result.profession=sample->address.binding.evidence.profession;
+    if(state->buildSelection>0&&now>=state->buildReceived&&
        now-state->buildReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds)){
-        result.activeBuild=state->activeBuild;result.buildSerial=state->buildSerial;
+        result.activeBuild=state->activeBuild;result.buildSerial=state->buildSerial;result.buildSelection=state->buildSelection;
     }
-    if(state->activeEquipment&&now>=state->equipmentReceived&&
+    if(state->equipmentSelection>0&&now>=state->equipmentReceived&&
        now-state->equipmentReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds)){
-        result.activeEquipment=state->activeEquipment;result.equipmentSerial=state->equipmentSerial;
+        result.activeEquipment=state->activeEquipment;result.equipmentSerial=state->equipmentSerial;result.equipmentSelection=state->equipmentSelection;
     }
     return result;
 }

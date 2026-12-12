@@ -34,11 +34,14 @@ struct ConfigurationEvidence {
     std::shared_ptr<const BuildTemplate> activeBuild;
     uint64_t equipmentSerial=0;
     std::shared_ptr<const Character> activeEquipment;
+    // Selection is independently qualified by a scoped active marker.
+    int buildSelection=0,equipmentSelection=0;
+    std::string profession;
     int ObservedBuildTab(const Character& ch)const{
-        return activeBuild&&activeBuild->profession==ch.profession?activeBuild->tab:0;
+        return buildSerial&&profession==ch.profession?buildSelection:0;
     }
     int ObservedEquipmentTab(const Character& ch)const{
-        return activeEquipment&&activeEquipment->profession==ch.profession?activeEquipment->active_equipment_tab:0;
+        return equipmentSerial&&profession==ch.profession?equipmentSelection:0;
     }
 };
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);

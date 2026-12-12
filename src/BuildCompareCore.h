@@ -104,6 +104,15 @@ int BuildIndex(const Character& ch,int manualIndex,int retrievedIndex,int observ
     }
     return valid(retrievedIndex)?retrievedIndex:-1;
 }
+// A qualified current body can stand alone for comparison when its
+// retrieved template is missing or ambiguous. Never fabricate a vector
+// index or offer that partial body as an export/capture source.
+template<class Character,class Build>
+const Build* BuildSource(const Character& ch,int index,int observedTab,const Build* current){
+    if(index>=0&&index<static_cast<int>(ch.build_tabs.size()))return &ch.build_tabs[index];
+    return observedTab>0&&current&&current->tab==observedTab&&current->is_active&&
+        current->profession==ch.profession?current:nullptr;
+}
 inline int EquipmentTab(int manualTab,int retrievedTab,int observedTab){
     return manualTab>0?manualTab:observedTab>0?observedTab:retrievedTab;
 }

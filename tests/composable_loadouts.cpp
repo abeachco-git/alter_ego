@@ -198,6 +198,13 @@ void CheckConfiguration(){
     assert(BuildIndex(selected,-1,0,3)==-1);
     assert(BuildIndex(selected,-1,0,0)==0);
     selected.build_tabs[0].tab=2;assert(BuildIndex(selected,-1,0,2)==-1);
+    selected.profession="Example";
+    AlterEgo::BuildTemplate current;current.tab=3;current.profession="Example";current.is_active=true;
+    assert(BuildSource(selected,1,3,&current)==&selected.build_tabs[1]);
+    assert(BuildSource(selected,-1,3,&current)==&current);
+    assert(!BuildSource(selected,-1,2,&current));
+    current.profession="Warrior";assert(!BuildSource(selected,-1,3,&current));
+    current.profession="Example";current.is_active=false;assert(!BuildSource(selected,-1,3,&current));
     assert(EquipmentTab(0,1,4)==4&&EquipmentTab(1,1,4)==1&&EquipmentTab(0,2,0)==2);
 }
 }
