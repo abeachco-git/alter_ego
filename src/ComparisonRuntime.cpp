@@ -282,7 +282,7 @@ AlterEgo::BuildComparison Calculate(
             const auto* liveItem = getEquipped(slot);
             if (liveItem && (!partialLiveEquipment||liveItem->upgrades_observed) && !liveItem->upgrades.empty() && liveItem->upgrades[0])
                 liveRunes["gear"][slot]["rune_id"] = liveItem->upgrades[0];
-            else if(liveItem&&liveItem->upgrades_observed&&liveItem->upgrades.empty())observedEmptyRunes.insert(slot);
+            else if(liveItem&&(liveItem->explicitly_empty||liveItem->upgrades_observed)&&liveItem->upgrades.empty())observedEmptyRunes.insert(slot);
         }
         if (runeRequired) {
             const auto expected = AlterEgo::Composable::Semantics::Runes(savedRunes);
@@ -337,7 +337,7 @@ AlterEgo::BuildComparison Calculate(
                     missingLiveSigilData = true;
                 continue;
             }
-            if(!equipped->upgrades_observed&&(partialLiveEquipment||equipped->upgrades.empty()))missingLiveSigilData=true;
+            if(!equipped->explicitly_empty&&!equipped->upgrades_observed&&(partialLiveEquipment||equipped->upgrades.empty()))missingLiveSigilData=true;
             if (!equipped->upgrades.empty() && equipped->upgrades[0])
                 liveSigils["gear"][slot]["sigil_id"] = equipped->upgrades[0];
             if (equipped->upgrades.size() > 1 && equipped->upgrades[1])
@@ -369,7 +369,7 @@ AlterEgo::BuildComparison Calculate(
             const auto& g=waterHelm->second;
             if(g.rune_id||!g.rune.empty()){
                 const auto* observed=getEquipped("HelmAquatic");
-                if(g.rune_id&&observed&&observed->upgrades_observed&&observed->upgrades.empty())
+                if(g.rune_id&&observed&&(observed->explicitly_empty||observed->upgrades_observed)&&observed->upgrades.empty())
                     addId("Aquatic","Breather rune",g.rune_id,0,itemName);
                 else if(!g.rune_id||!observed||(partialLiveEquipment&&!observed->upgrades_observed)||observed->upgrades.empty()||!observed->upgrades[0])
                     result.AddUnverified("Aquatic","Breather rune",g.rune_id?itemName(g.rune_id):g.rune,"Unverified");
@@ -407,7 +407,7 @@ AlterEgo::BuildComparison Calculate(
             expected=AlterEgo::CanonicalUtilitySequence(std::move(expected));
             observed=AlterEgo::CanonicalUtilitySequence(std::move(observed));
             const auto field=AlterEgo::CanonicalComparisonSlot(slot)+" sigils";
-            if((!g.sigil.empty()&&!g.sigil_id)||(!g.sigil2.empty()&&!g.sigil2_id)||!eq||(!eq->upgrades_observed&&(partialLiveEquipment||observed.empty())))
+            if((!g.sigil.empty()&&!g.sigil_id)||(!g.sigil2.empty()&&!g.sigil2_id)||!eq||(!eq->explicitly_empty&&!eq->upgrades_observed&&(partialLiveEquipment||observed.empty())))
                 result.AddUnverified("Aquatic",field,label(expected),label(observed));
             else result.AddVerdict("Aquatic",field,expected==observed?AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Different,label(expected),observed.empty()?"(empty)":label(observed));
             result.SetLastRowLinks(AlterEgo::LINK_ITEM,expected,observed);
@@ -434,7 +434,7 @@ AlterEgo::BuildComparison Calculate(
                 std::vector<AlterEgo::ObservedInfusion> installed;
                 for(auto id:eq->infusions)if(id)installed.push_back(GetObservedInfusion(id));
                 const auto capacity=context.resolveInfusionCapacity(slot,saved.profession,gear.weapon_type,eq->id,false);
-                const bool observedKnown=eq->infusions_observed||(!partialLiveEquipment&&(!installed.empty()||(capacity.verified&&capacity.limit==0)));
+                const bool observedKnown=eq->explicitly_empty||eq->infusions_observed||(!partialLiveEquipment&&(!installed.empty()||(capacity.verified&&capacity.limit==0)));
                 const auto verdict=AlterEgo::CompareInfusionRequirements(wanted,installed,observedKnown);
                 std::string expected,actual;
                 for(const auto& item:wanted){
@@ -464,8 +464,10 @@ AlterEgo::BuildComparison Calculate(
             else if (info && !saved.relic_name.empty())
                 result.Add("Relic", "Effect / item name", saved.relic_name, info->name,
                            saved.relic_name, info->name);
-            else if (saved.relic_id && id)
+            else if (saved.relic_id && (id||(eq&&eq->explicitly_empty)))
                 addId("Relic", "Item ID", saved.relic_id, id, itemName);
+            else if(eq&&eq->explicitly_empty)
+                result.Add("Relic","Effect / item",saved.relic_name,"",saved.relic_name,"(empty)");
             else result.AddUnverified("Relic","Effect / item",saved.relic_name.empty()?itemName(saved.relic_id):saved.relic_name,"Unavailable");
             result.SetLastRowLinks(AlterEgo::LINK_ITEM,{saved.relic_id,0,0},{id,0,0});
         }

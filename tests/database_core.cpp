@@ -3086,6 +3086,29 @@ int case_database_core(int, char**) {
             // Roll back this isolated test state to preserve subsequent
             // historical-cache maintenance assertions.
         }
+        // Exact endpoint body and newer API selection watermarks arbitrate
+        // independently, including equality. Roll back the fixture afterward.
+        {
+            DB::Transaction tx(db);
+            assert(P::StoreEquipment(db,address,true,138,P::ProjectEquipment(J::array(),true)));
+            assert(P::Store(db,"A","Hero",1,1,"character-summary",140,
+                {{"active_equipment_tab",{P::Scalar(J(1),"number")}}}));
+            const LC::Field gearSelection{LC::Kind::EquipmentSelection,0,0,0,1,{1}},
+                inactiveItem{LC::Kind::Item,2,GWL_EQUIP_HELM,0,1,{51}},
+                inactivePartial{LC::Kind::Infusions,2,GWL_EQUIP_HELM,51,1,{42},true},
+                inactiveEmpty{LC::Kind::Upgrades,2,GWL_EQUIP_HELM,51,0,{}};
+            std::vector<LC::Field> winners;
+            assert(LC::Store(db,address,139,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners));
+            LC::Receipt receipt{winners};
+            assert(receipt.fields.size()==3&&!receipt.Selection(LC::Kind::EquipmentSelection)&&
+                receipt.Find(LC::Kind::Item,2,GWL_EQUIP_HELM)&&receipt.Find(LC::Kind::Infusions,2,GWL_EQUIP_HELM)->partial);
+            assert(LC::Store(db,address,140,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners));
+            assert(winners.size()==3&&!LC::Receipt{winners}.Selection(LC::Kind::EquipmentSelection));
+            assert(P::StoreEquipment(db,address,true,141,P::ProjectEquipment(J::array(),true)));
+            assert(LC::Store(db,address,141,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners)&&winners.empty());
+            assert(LC::Store(db,address,142,{gearSelection,item,partialInfusions},&winners));
+            assert(winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::EquipmentSelection)==1);
+        }
         db.Exec("DELETE FROM private_observation_snapshots WHERE field='build_tabs'");
         J raw={{"name","Hero"},{"created",evidence->created},{"profession","Warrior"},{"race","Human"},
             {"title",0},{"guild",nullptr},{"flags",J::array()},{"recipes",{11,22}},{"backstory",{"2-1"}},

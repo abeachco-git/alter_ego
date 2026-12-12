@@ -26,7 +26,7 @@ struct Owner {
     GameplayContext gameplay;
     GWL_Context configurationContext{};
     RefreshEngine::ActiveConfigurationCadence configurationCadence;
-    Clock::time_point buildReceived{},equipmentReceived{};
+    Clock::time_point buildReceived{},equipmentReceived{},inactiveReceived{};
     uint64_t configurationRevision=0,configurationVersion=0;
     bool configurationPending=false;
     Configuration::Conflicts configurationConflicts;
@@ -35,10 +35,8 @@ struct Owner {
     int buildSelection=0,equipmentSelection=0;
     std::shared_ptr<const Character> activeEquipment,inactiveEquipment;
     Configuration::Conflicts inactiveConflicts;
-    int inactiveTab=0,inactiveDemandTab=0;
-    GWL_Context inactiveDemandContext{};
-    uint64_t inactiveDemandRevision=0;
-    Clock::time_point inactiveDemandAt{};
+    int inactiveTab=0;
+    ConfigurationDemand inactiveDemand;
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
     bool prepared=false,coreReady=false,initialCheckFinished=false,loadingCharacter=false;
@@ -227,6 +225,7 @@ struct ConfigurationWork {
     uint64_t bits=0,revision=0;
     Clock::time_point started{};
     int inactiveTab=0;
+    uint64_t demandGeneration=0;
 };
 std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t requested,
     const CharacterIdentity::Address* manualTarget=nullptr){
@@ -250,10 +249,9 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
     state.configurationPending=true;
     state.configurationContext=expected;state.configurationRevision=revision;
     if(!same){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveConflicts={};state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
-    const bool demand=!manualTarget&&state.inactiveDemandTab>0&&state.inactiveDemandRevision==revision&&
-        now>=state.inactiveDemandAt&&now-state.inactiveDemandAt<std::chrono::seconds(2)&&
-        gwl_contract::same_context(expected,state.inactiveDemandContext);
-    return ConfigurationWork{expected,bits,revision,now,demand?state.inactiveDemandTab:0};
+    const bool demand=!manualTarget&&state.inactiveDemand.Matches(expected,revision,now);
+    return ConfigurationWork{expected,bits,revision,now,demand?state.inactiveDemand.tab:0,
+        demand?state.inactiveDemand.generation:0};
 }
 void FinishConfiguration(Owner& state){
     std::lock_guard<std::mutex> lock(state.mutex);
@@ -372,6 +370,8 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     }
     Configuration::Persistence::RestrictEquipmentAgreement(differences,equipmentReceipt,activeTab,true);
     Configuration::Persistence::RestrictEquipmentAgreement(inactiveDifferences,equipmentReceipt,inactiveTab,false);
+    Configuration::Persistence::CompareAdmittedComponents(*ch,projectedEquipment.get(),differences,true);
+    Configuration::Persistence::CompareAdmittedComponents(*ch,projectedInactive.get(),inactiveDifferences,false);
     if(version!=GW2API::GetCharacterDataRevision())return;
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto check=state.gameplay.Current(Clock::now());
@@ -385,10 +385,15 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(equipmentAttempted){
         state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=started;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
-        if(state.inactiveTab!=inactiveTab)state.inactiveConflicts={};
-        state.inactiveTab=inactiveTab;
-        state.inactiveConflicts.Reconcile(inactiveDifferences);
-        state.inactiveEquipment=std::move(projectedInactive);
+        // Active-only preflight does not acquire, refresh or erase a
+        // separately demanded body. A completed obsolete demand cannot publish.
+        if(state.inactiveDemand.Admits(work.inactiveTab,work.demandGeneration,expected,revision,Clock::now())){
+            if(state.inactiveTab!=inactiveTab)state.inactiveConflicts={};
+            state.inactiveTab=inactiveTab;
+            state.inactiveConflicts.Reconcile(inactiveDifferences);
+            state.inactiveEquipment=std::move(projectedInactive);
+            state.inactiveReceived=started;
+        }
     }
 }
 void ScheduleConfiguration(Owner& state){
@@ -418,7 +423,9 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
        !state->snapshot.active||!state->snapshot.enabled)return result;
     const auto now=Clock::now();
     const auto sample=state->gameplay.Current(now);
-    if(!sample||sample->address.account!=account||sample->address.name!=name||
+    const auto credentials=NativeAccounts::SelectionRevision();
+    if(!sample||!credentials.ready||credentials.credentials!=sample->address.credentialGeneration||
+       sample->address.account!=account||sample->address.name!=name||
        !gwl_contract::same_context(sample->wire,state->configurationContext))return result;
     const auto& conflicts=state->configurationConflicts;
     result.buildConflict=conflicts.build.Conflict();
@@ -432,11 +439,11 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     }
     const bool freshEquipment=!(suspended&GWL_CAP_EQUIPMENT)&&now>=state->equipmentReceived&&
         now-state->equipmentReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds);
-    const bool demanded=state->inactiveTab>0&&state->inactiveTab==state->inactiveDemandTab&&
-        state->inactiveDemandRevision==state->managementRevision&&now>=state->inactiveDemandAt&&
-        now-state->inactiveDemandAt<std::chrono::seconds(2)&&
-        gwl_contract::same_context(sample->wire,state->inactiveDemandContext);
-    result.PublishEquipment(freshEquipment,demanded,state->equipmentSerial,state->equipmentSelection,
+    const bool freshInactive=!(suspended&GWL_CAP_EQUIPMENT)&&now>=state->inactiveReceived&&
+        now-state->inactiveReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds);
+    const bool demanded=state->inactiveTab>0&&state->inactiveTab==state->inactiveDemand.tab&&
+        state->inactiveDemand.Matches(sample->wire,state->managementRevision,now);
+    result.PublishEquipment(freshEquipment,freshInactive,demanded,state->equipmentSerial,state->equipmentSelection,
         state->activeEquipment,state->inactiveTab,state->inactiveEquipment,state->inactiveConflicts.Conflict());
     return result;
 }
@@ -446,10 +453,17 @@ void DemandInactiveEquipment(const std::string& account,const std::string& name,
         const auto now=Clock::now();
         std::lock_guard<std::mutex> lock(state->mutex);
         const auto sample=state->gameplay.Current(now);
-        if(!sample||sample->address.account!=account||sample->address.name!=name||
+        const auto credentials=NativeAccounts::SelectionRevision();
+        if(!sample||!credentials.ready||credentials.credentials!=sample->address.credentialGeneration||
+           sample->address.account!=account||sample->address.name!=name||
            !state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return;
-        state->inactiveDemandContext=sample->wire;state->inactiveDemandRevision=state->managementRevision;
-        state->inactiveDemandAt=now;state->inactiveDemandTab=tab;
+        const bool sameIdentity=state->inactiveDemand.revision==state->managementRevision&&
+            gwl_contract::same_context(state->inactiveDemand.context,sample->wire);
+        if(state->inactiveDemand.Renew(tab,sample->wire,state->managementRevision,now)){
+            state->inactiveEquipment.reset();state->inactiveReceived={};
+            if(!sameIdentity||state->inactiveTab!=tab)state->inactiveConflicts={};
+            state->inactiveTab=state->inactiveDemand.tab;
+        }
     }}catch(...){}
 }
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version){

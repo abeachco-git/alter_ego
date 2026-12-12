@@ -44,16 +44,16 @@ struct ConfigurationEvidence {
     int inactiveEquipmentTab=0;
     // Body and selection are separate receipts. Inactive display evidence
     // additionally belongs to the currently visible, unexpired demand.
-    void PublishEquipment(bool fresh,bool demanded,uint64_t serial,int selection,
+    void PublishEquipment(bool activeFresh,bool inactiveFresh,bool demanded,uint64_t serial,int selection,
         const std::shared_ptr<const Character>& active,int inactiveTab,
         const std::shared_ptr<const Character>& inactive,bool inactiveConflict){
-        if(fresh){
+        if(activeFresh){
             activeEquipment=active;equipmentSelection=selection;
             if(selection>0||active)equipmentSerial=serial;
         }
         if(demanded&&inactiveTab>0){
             inactiveEquipmentTab=inactiveTab;inactiveEquipmentConflict=inactiveConflict;
-            if(fresh&&inactive){inactiveEquipment=inactive;equipmentSerial=serial;}
+            if(inactiveFresh&&inactive&&inactiveTab!=equipmentSelection){inactiveEquipment=inactive;equipmentSerial=serial;}
         }
     }
     const Character* EquipmentFor(const Character& ch,int tab)const{

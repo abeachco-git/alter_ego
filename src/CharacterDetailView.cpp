@@ -857,7 +857,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Equipment items supply their own padding further down the pane.
 
     // Equipment tab selector
-    const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
     const int observed=evidence.ObservedEquipmentTab(ch);
     const int retrievedMax=EquipmentTabCore::Count(ch);
     const int maxTab=std::max(retrievedMax,observed);
@@ -900,7 +900,10 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     if (state.equipmentTab > 0 && state.equipmentTab <= maxTab)
         tab = state.equipmentTab;
     std::optional<ConfigurationComparison::EquipmentFallback> projection;
-    if(tab!=active)Live::RuntimeHost::DemandInactiveEquipment(ch.account_name,ch.name,tab);
+    if(tab!=active){
+        Live::RuntimeHost::DemandInactiveEquipment(ch.account_name,ch.name,tab);
+        evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    }
     if(const auto* gear=evidence.EquipmentFor(ch,tab))
         projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentConflictFor(tab,ch.active_equipment_tab));
     const bool missingBody=observed>0&&tab==observed&&!projection&&!CaptureSource::HasEquipment(ch,tab);

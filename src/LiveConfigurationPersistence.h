@@ -111,5 +111,25 @@ inline void RestrictEquipmentAgreement(Conflicts& differences,const Receipt& rec
         diff.comparable&=allowed|diff.contradictory;
     }
 }
+// Capacity-qualified complete arrays can have unknown unused wire positions.
+// Only an admitted same-item array may settle such a comparison; a raw
+// protective contradiction is never discarded because admission failed.
+inline void CompareAdmittedComponents(const Character& retrieved,const Character* admitted,Conflicts& differences,bool active){
+    if(!admitted)return;
+    const int tab=admitted->active_equipment_tab;
+    if(active&&retrieved.active_equipment_tab>0&&retrieved.active_equipment_tab!=tab)return;
+    for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+        const auto* item=FindComparisonEquipment(admitted->equipment,EquipmentSlot(slot),tab);
+        const auto* old=FindComparisonEquipment(retrieved.equipment,EquipmentSlot(slot),tab);
+        if(!item||!old||!item->id||item->id!=old->id||old->physical_supplement||(!active&&old->tab!=tab))continue;
+        auto& diff=differences.equipment[slot];
+        const auto compare=[&](unsigned field,bool known,bool oldKnown,const auto& ids,const auto& previous){
+            if(known&&oldKnown&&!(diff.contradictory&(uint32_t{1}<<field)))
+                diff.Compare(field,!std::is_permutation(ids.begin(),ids.end(),previous.begin(),previous.end()));
+        };
+        compare(3,item->upgrades_observed,old->upgrades_observed,item->upgrades,old->upgrades);
+        compare(4,item->infusions_observed,old->infusions_observed,item->infusions,old->infusions);
+    }
+}
 }
 }

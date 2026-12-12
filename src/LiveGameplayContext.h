@@ -6,6 +6,32 @@
 #include <cstring>
 
 namespace AlterEgo::Live {
+// A visible inactive-tab request is a continuous demand interval, not just
+// a tab number. A late completion from an earlier interval cannot revive
+// evidence after switching tabs or closing and reopening the view.
+struct ConfigurationDemand {
+    using Clock=std::chrono::steady_clock;
+    int tab=0;
+    uint64_t revision=0,generation=0;
+    GWL_Context context{};
+    Clock::time_point lastSeen{};
+    bool Matches(const GWL_Context& expected,uint64_t rev,Clock::time_point now)const{
+        return tab>0&&revision==rev&&now>=lastSeen&&now-lastSeen<std::chrono::seconds(2)&&
+            gwl_contract::same_context(expected,context);
+    }
+    bool Renew(int requested,const GWL_Context& expected,uint64_t rev,Clock::time_point now){
+        const bool changed=tab!=requested||!Matches(expected,rev,now);
+        if(changed){
+            if(generation==(std::numeric_limits<uint64_t>::max)()){tab=0;return true;}
+            ++generation;
+        }
+        tab=requested;revision=rev;context=expected;lastSeen=now;
+        return changed;
+    }
+    bool Admits(int requested,uint64_t issued,const GWL_Context& expected,uint64_t rev,Clock::time_point now)const{
+        return requested>0&&tab==requested&&generation==issued&&Matches(expected,rev,now);
+    }
+};
 // Only owned copies of the existing host gameplay observation. No native
 // pointers, credentials, or registry IDs are passed over the companion ABI.
 class GameplayContext {

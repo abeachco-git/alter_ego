@@ -55,9 +55,12 @@ AlterEgo::BuildComparison CalculateWithEvidence(
 }
 AlterEgo::BuildComparison CalculateSavedVsLiveComparison(
     const SavedBuild& saved,const Character& ch,const BuildTemplate& tab,int equipmentTab,bool compareExactItems){
-    const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
     const int active=evidence.ObservedEquipmentTab(ch)>0?evidence.ObservedEquipmentTab(ch):ch.active_equipment_tab;
-    if(equipmentTab!=active)Live::RuntimeHost::DemandInactiveEquipment(ch.account_name,ch.name,equipmentTab);
+    if(equipmentTab!=active){
+        Live::RuntimeHost::DemandInactiveEquipment(ch.account_name,ch.name,equipmentTab);
+        evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    }
     return CalculateWithEvidence(saved,ch,tab,equipmentTab,compareExactItems,evidence);
 }
 
