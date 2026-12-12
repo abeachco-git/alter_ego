@@ -53,6 +53,21 @@ inline bool LiveReadDue(LiveReadScope scope,const LiveReadDemand& d,
     if(!lastStart)return LiveBackgroundScope(scope)||d.needsObservation;
     return now>=*lastStart&&now-*lastStart>=std::chrono::seconds(interval);
 }
+// The host serializes one configuration job, but a narrow manual request
+// must not consume the other domain's background admission interval.
+struct ActiveConfigurationCadence {
+    using Clock=std::chrono::steady_clock;
+    std::optional<Clock::time_point> build,equipment;
+    struct Due {bool build=false,equipment=false;};
+    Due Claim(bool wantsBuild,bool wantsEquipment,bool manual,Clock::time_point now){
+        const LiveReadDemand demand{true,false,manual,false,false,true};
+        Due due{wantsBuild&&LiveReadDue(LiveReadScope::ActiveBuild,demand,build,now),
+            wantsEquipment&&LiveReadDue(LiveReadScope::ActiveEquipment,demand,equipment,now)};
+        if(due.build)build=now;
+        if(due.equipment)equipment=now;
+        return due;
+    }
+};
 // Domain-local field masks are derived only after identity, wire, semantic,
 // and freshness checks. Retained observations never qualify as current Live.
 // Reconciliation and API-only fields cannot be suppressed by a Live read.

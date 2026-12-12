@@ -53,6 +53,18 @@ int case_section_refresh(int, char**) {
         d.manual=true;assert(LiveReadDue(S::Inventory,d,sample,sample));
         d.pending=true;assert(!LiveReadDue(S::Inventory,d,sample,sample));
         d.pending=false;d.eligible=false;assert(!LiveReadDue(S::Inventory,d,{},sample));
+        F::ActiveConfigurationCadence configuration;
+        auto due=configuration.Claim(true,true,false,sample);
+        assert(due.build&&due.equipment);
+        due=configuration.Claim(true,false,true,sample+seconds(2));
+        assert(due.build&&!due.equipment);
+        due=configuration.Claim(true,true,false,sample+seconds(5));
+        assert(!due.build&&due.equipment);
+        due=configuration.Claim(true,true,false,sample+seconds(7));
+        assert(due.build&&!due.equipment);
+        configuration={}; // exact context change resets independent pacing
+        due=configuration.Claim(true,true,false,sample+seconds(7));
+        assert(due.build&&due.equipment);
         assert(LiveApiRemainder(15,3,0,true)==12);
         assert(LiveApiRemainder(15,15,0,true)==0);
         assert(LiveApiRemainder(15,15,4,true)==4);

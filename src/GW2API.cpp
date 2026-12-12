@@ -24,6 +24,7 @@
 #include "CharacterActivity.h"
 #include "NativeAccounts.h"
 #include "InventorySource.h"
+#include "LiveRuntime.h"
 #include "PetOwnership.h"
 #include "CharacterToolsCore.h"
 #include "RefreshProgress.h"
@@ -467,6 +468,24 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 receiptEnd.updated=!partial&&!deferred;return;
             }
             namespace BS=CharacterScopes;
+            // Before the combined or narrow API acquisition, attempt the
+            // eligible active target once through the existing Live owner.
+            // Full API endpoints still reconcile inactive and missing fields.
+            if(manual&&(demand&(BS::Builds|BS::Tabs))){
+                try{
+                    if(const auto sample=Live::RuntimeHost::CurrentGameplay()){
+                        const auto& address=sample->address;
+                        const auto admitted=std::find_if(targets.begin(),targets.end(),[&](const auto& target){
+                            return target.first.id==address.account&&target.second==address.name&&
+                                target.first.generation==address.credentialGeneration&&
+                                CharacterIdentity::AdmittedBinding(target.first.bindings,address.name,address.binding);
+                        });
+                        if(admitted!=targets.end())
+                            Live::RuntimeHost::RefreshConfigurationBeforeApi(address,(demand&BS::Builds)!=0,(demand&BS::Tabs)!=0);
+                    }
+                }catch(...){/* optional local acquisition cannot fail API refresh */}
+                Background::Checkpoint();
+            }
             // Complete automatic/manual refreshes share bounded same-account
             // summaries with the Inventory storage owner. Narrow manual
             // requests retain the existing endpoint granularity.

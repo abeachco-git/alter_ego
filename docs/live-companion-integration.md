@@ -537,3 +537,15 @@ ambiguous retrieved tabs while retaining independent active-tab contradictions.
 Regression cases exercise catalogue-positive but unqualified Revenant skills,
 ambiguous tab ordering and independent tab changes. Consolidated CI pending;
 no provider activation, schema, cadence or API admission change.
+
+### Manual configuration refresh preflight (candidate)
+
+The existing character refresh worker attempts only the requested active
+configuration domains for the exact already-admitted gameplay target before
+combined or narrow API configuration acquisition. It shares the background
+configuration claim and execution path; a pending job is not duplicated.
+Build and equipment attempt clocks are independent, so a narrow manual
+request cannot delay the other domain's five-second background check.
+Local absence or failure does not change API status. All-template API
+reconciliation remains necessary; no unsupported coverage is inferred.
+Consolidated qualification pending; no provider admission or schema change.

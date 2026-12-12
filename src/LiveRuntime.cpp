@@ -23,7 +23,8 @@ struct Owner {
     Snapshot snapshot;
     GameplayContext gameplay;
     GWL_Context configurationContext{};
-    Clock::time_point configurationStart{},buildReceived{},equipmentReceived{};
+    RefreshEngine::ActiveConfigurationCadence configurationCadence;
+    Clock::time_point buildReceived{},equipmentReceived{};
     uint64_t configurationRevision=0,configurationVersion=0;
     bool configurationPending=false;
     Configuration::Conflicts configurationConflicts;
@@ -187,143 +188,163 @@ struct EquipmentCatalog {
         catch(const std::exception&){return {};}
     }
 };
-void ScheduleConfiguration(Owner& state){
-    constexpr uint64_t mask=GWL_CAP_BUILD|GWL_CAP_EQUIPMENT;
-    using namespace RefreshEngine;
-    uint64_t bits=0,revision=0;
-    const auto now=Clock::now();
+struct ConfigurationWork {
     GWL_Context expected{};
-    {
-        std::lock_guard<std::mutex> lock(state.mutex);
-        bits=state.snapshot.capabilities&mask;
-        if(!bits||!state.snapshot.enabled||!state.snapshot.active||state.snapshot.busy||
-           state.loadingCharacter||state.configurationPending)return;
-        const auto sample=state.gameplay.Current(now);
-        if(!sample)return;
-        expected=sample->wire;revision=state.managementRevision;
-        const bool same=state.configurationRevision==revision&&
-            gwl_contract::same_context(expected,state.configurationContext);
-        const auto last=same?std::optional<Clock::time_point>(state.configurationStart):std::nullopt;
-        const LiveReadDemand demand{true,false,false,false,false,true};
-        if(!LiveReadDue(LiveReadScope::ActiveBuild,demand,last,now))bits&=~GWL_CAP_BUILD;
-        if(!LiveReadDue(LiveReadScope::ActiveEquipment,demand,last,now))bits&=~GWL_CAP_EQUIPMENT;
-        if(!bits)return;
-        state.configurationPending=true;state.configurationStart=now;
-        state.configurationContext=expected;state.configurationRevision=revision;
-        if(!same){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.buildSelection=state.equipmentSelection=0;}
-    }
-    const auto finish=[&state]{
-        std::lock_guard<std::mutex> lock(state.mutex);
-        state.configurationPending=false;
+    uint64_t bits=0,revision=0;
+    Clock::time_point started{};
+};
+std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t requested,
+    const CharacterIdentity::Address* manualTarget=nullptr){
+    if(Background::Workers().Stopping())return {};
+    const auto now=Clock::now();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto available=state.snapshot.capabilities&requested;
+    if(!available||!state.snapshot.enabled||!state.snapshot.active||state.snapshot.busy||
+       state.loadingCharacter||state.configurationPending)return {};
+    const auto sample=state.gameplay.Current(now);
+    if(!sample||(manualTarget&&!CharacterIdentity::SameAddress(sample->address,*manualTarget)))return {};
+    const auto expected=sample->wire;
+    const auto revision=state.managementRevision;
+    const bool same=state.configurationRevision==revision&&
+        gwl_contract::same_context(expected,state.configurationContext);
+    if(!same)state.configurationCadence={};
+    const auto due=state.configurationCadence.Claim((available&GWL_CAP_BUILD)!=0,
+        (available&GWL_CAP_EQUIPMENT)!=0,manualTarget!=nullptr,now);
+    const uint64_t bits=(due.build?GWL_CAP_BUILD:0)|(due.equipment?GWL_CAP_EQUIPMENT:0);
+    if(!bits)return {};
+    state.configurationPending=true;
+    state.configurationContext=expected;state.configurationRevision=revision;
+    if(!same){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.buildSelection=state.equipmentSelection=0;}
+    return ConfigurationWork{expected,bits,revision,now};
+}
+void FinishConfiguration(Owner& state){
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.configurationPending=false;
+}
+void RunConfiguration(Owner& state,const ConfigurationWork& work){
+    const auto& expected=work.expected;
+    const auto bits=work.bits,revision=work.revision;
+    const auto started=work.started;
+    const auto sample=CurrentGameplay();
+    if(!sample||!gwl_contract::same_context(expected,sample->wire))return;
+    const auto& address=sample->address;
+    const auto access=NativeAccounts::InspectCharacterAccess(address.account,address.name);
+    if(!access.linked||!access.verified||!access.characters||!access.builds||
+       access.generation!=address.credentialGeneration)return;
+    const auto version=GW2API::GetCharacterDataRevision();
+    const auto characters=GW2API::GetCharacters();
+    const auto ch=std::find_if(characters->begin(),characters->end(),[&](const auto& row){
+        return row.name==address.name&&row.account_name==address.account;
+    });
+    if(ch==characters->end()||ch->profession!=address.binding.evidence.profession)return;
+    const auto current=[]()->std::optional<GWL_Context>{
+        const auto fresh=CurrentGameplay();
+        return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
     };
-    Background::Workers().Launch([&state,expected,bits,revision,finish]{
-        const auto run=[&]{
-            const auto sample=CurrentGameplay();
-            if(!sample||!gwl_contract::same_context(expected,sample->wire))return;
-            const auto& address=sample->address;
-            const auto access=NativeAccounts::InspectCharacterAccess(address.account,address.name);
-            if(!access.linked||!access.verified||!access.characters||!access.builds||
-               access.generation!=address.credentialGeneration)return;
-            const auto version=GW2API::GetCharacterDataRevision();
-            const auto characters=GW2API::GetCharacters();
-            const auto ch=std::find_if(characters->begin(),characters->end(),[&](const auto& row){
-                return row.name==address.name&&row.account_name==address.account;
-            });
-            if(ch==characters->end()||ch->profession!=address.binding.evidence.profession)return;
-            const auto current=[]()->std::optional<GWL_Context>{
-                const auto fresh=CurrentGameplay();
-                return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
-            };
-            Configuration::Conflicts differences;
-            std::shared_ptr<const BuildTemplate> projected;
-            std::shared_ptr<const Character> projectedEquipment;
-            bool observed=false,buildAttempted=false,equipmentAttempted=false;
-            int64_t buildStamp=0,equipmentStamp=0;
-            std::vector<Cache::LiveConfigurationStore::Field> buildFields,equipmentFields;
-            if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
-                buildAttempted=true;
-                buildStamp=Cache::ObservationTime();
-                const auto build=ReadBuild(*request,GWL_CONFIGURATION_ACTIVE,1,current);
-                if(build.disposition==ReadDisposition::Accepted&&build.rows.size()==1){
-                    observed=true;
-                    differences.build=Configuration::BuildDifferences<GW2API>(*ch,build.rows.front());
-                    if(auto qualified=Configuration::ProjectActiveBuild<GW2API>(build.rows.front(),ch->profession))
-                        projected=std::make_shared<const BuildTemplate>(std::move(*qualified));
-                    buildFields=Configuration::Persistence::BuildFields(static_cast<int>(build.rows.front().index)+1,projected.get());
-                }
-            }
-            if(bits&GWL_CAP_EQUIPMENT)if(const auto request=NewGameplayRequest(*sample)){
-                equipmentAttempted=true;
-                equipmentStamp=Cache::ObservationTime();
-                const auto gear=ReadEquipment(*request,GWL_CONFIGURATION_ACTIVE,GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
-                if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
-                    observed=true;
-                    for(const auto& row:gear.rows)Configuration::EquipmentDifferences(*ch,row,differences);
-                    if(auto qualified=Configuration::ProjectActiveEquipment<EquipmentCatalog>(gear.rows,ch->profession))
-                        projectedEquipment=std::make_shared<const Character>(std::move(*qualified));
-                    equipmentFields=Configuration::Persistence::EquipmentFields(static_cast<int>(gear.rows.front().template_index)+1,projectedEquipment.get());
-                }
-            }
-            const auto latest=current();
-            if((!observed&&!buildAttempted&&!equipmentAttempted)||!latest||!gwl_contract::same_context(*latest,expected)||
-               version!=GW2API::GetCharacterDataRevision())return;
-            // Persist under the existing credential/identity gate, without
-            // holding the Live owner mutex across SQLite. Each domain uses
-            // its actual read-start watermark. A stale or rejected receipt
-            // cannot replace current API values.
-            Cache::LiveConfigurationStore::Receipt buildReceipt,equipmentReceipt;
-            if(!buildFields.empty()||!equipmentFields.empty()){
-                NativeAccounts::LinkedAccount linked;
-                linked.id=address.account;linked.generation=address.credentialGeneration;
-                const auto stillCurrent=[&]{
-                    if(version!=GW2API::GetCharacterDataRevision())return false;
-                    const auto fresh=current();
-                    return fresh&&gwl_contract::same_context(*fresh,expected);
-                };
-                NativeAccounts::CommitIfCharacterCurrent(linked,address,[&]{
-                    if(!buildFields.empty())buildReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,buildStamp,buildFields,stillCurrent);
-                    if(!equipmentFields.empty())equipmentReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,equipmentStamp,equipmentFields,stillCurrent);
-                    return !buildReceipt.fields.empty()||!equipmentReceipt.fields.empty();
-                });
-            }
-            // Do not let a failed cache admission erase an already known
-            // contradiction or promote API fallback to a verified match.
-            // Keep only protective contradiction signals from the failed
-            // receipt, never an apparent agreement or a fresh projection.
-            const auto protect=[](Configuration::Differences& d){d.comparable=d.contradictory;};
-            if(!buildReceipt.Complete(buildFields.size())){
-                if(projected){
-                    auto admitted=Configuration::Persistence::AdmittedBuild(*projected,buildReceipt);
-                    projected=admitted?std::make_shared<const BuildTemplate>(std::move(*admitted)):nullptr;
-                }
-                protect(differences.build);
-            }
-            if(!equipmentReceipt.Complete(equipmentFields.size())){
-                if(projectedEquipment){
-                    auto admitted=Configuration::Persistence::AdmittedEquipment(*projectedEquipment,equipmentReceipt);
-                    projectedEquipment=admitted?std::make_shared<const Character>(std::move(*admitted)):nullptr;
-                }
-                protect(differences.equipmentTab);
-                for(auto& d:differences.equipment)protect(d);
-            }
-            if(version!=GW2API::GetCharacterDataRevision())return;
-            std::lock_guard<std::mutex> lock(state.mutex);
-            const auto check=state.gameplay.Current(Clock::now());
-            if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
-            if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.buildSelection=state.equipmentSelection=0;}
-            state.configurationConflicts.Reconcile(differences);state.configurationVersion=version;
-            if(buildAttempted){
-                state.activeBuild=std::move(projected);state.buildReceived=state.configurationStart;++state.buildSerial;
-                state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
-            }
-            if(equipmentAttempted){
-                state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=state.configurationStart;++state.equipmentSerial;
-                state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
-            }
+    Configuration::Conflicts differences;
+    std::shared_ptr<const BuildTemplate> projected;
+    std::shared_ptr<const Character> projectedEquipment;
+    bool observed=false,buildAttempted=false,equipmentAttempted=false;
+    int64_t buildStamp=0,equipmentStamp=0;
+    std::vector<Cache::LiveConfigurationStore::Field> buildFields,equipmentFields;
+    if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
+        buildAttempted=true;
+        buildStamp=Cache::ObservationTime();
+        const auto build=ReadBuild(*request,GWL_CONFIGURATION_ACTIVE,1,current);
+        if(build.disposition==ReadDisposition::Accepted&&build.rows.size()==1){
+            observed=true;
+            differences.build=Configuration::BuildDifferences<GW2API>(*ch,build.rows.front());
+            if(auto qualified=Configuration::ProjectActiveBuild<GW2API>(build.rows.front(),ch->profession))
+                projected=std::make_shared<const BuildTemplate>(std::move(*qualified));
+            buildFields=Configuration::Persistence::BuildFields(static_cast<int>(build.rows.front().index)+1,projected.get());
+        }
+    }
+    if(bits&GWL_CAP_EQUIPMENT)if(const auto request=NewGameplayRequest(*sample)){
+        equipmentAttempted=true;
+        equipmentStamp=Cache::ObservationTime();
+        const auto gear=ReadEquipment(*request,GWL_CONFIGURATION_ACTIVE,GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
+        if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
+            observed=true;
+            for(const auto& row:gear.rows)Configuration::EquipmentDifferences(*ch,row,differences);
+            if(auto qualified=Configuration::ProjectActiveEquipment<EquipmentCatalog>(gear.rows,ch->profession))
+                projectedEquipment=std::make_shared<const Character>(std::move(*qualified));
+            equipmentFields=Configuration::Persistence::EquipmentFields(static_cast<int>(gear.rows.front().template_index)+1,projectedEquipment.get());
+        }
+    }
+    const auto latest=current();
+    if((!observed&&!buildAttempted&&!equipmentAttempted)||!latest||!gwl_contract::same_context(*latest,expected)||
+       version!=GW2API::GetCharacterDataRevision())return;
+    // Persist under the existing credential/identity gate, without
+    // holding the Live owner mutex across SQLite. Each domain uses
+    // its actual read-start watermark. A stale or rejected receipt
+    // cannot replace current API values.
+    Cache::LiveConfigurationStore::Receipt buildReceipt,equipmentReceipt;
+    if(!buildFields.empty()||!equipmentFields.empty()){
+        NativeAccounts::LinkedAccount linked;
+        linked.id=address.account;linked.generation=address.credentialGeneration;
+        const auto stillCurrent=[&]{
+            if(version!=GW2API::GetCharacterDataRevision())return false;
+            const auto fresh=current();
+            return fresh&&gwl_contract::same_context(*fresh,expected);
         };
-        run();finish();
+        NativeAccounts::CommitIfCharacterCurrent(linked,address,[&]{
+            if(!buildFields.empty())buildReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,buildStamp,buildFields,stillCurrent);
+            if(!equipmentFields.empty())equipmentReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,equipmentStamp,equipmentFields,stillCurrent);
+            return !buildReceipt.fields.empty()||!equipmentReceipt.fields.empty();
+        });
+    }
+    // Do not let a failed cache admission erase an already known
+    // contradiction or promote API fallback to a verified match.
+    // Keep only protective contradiction signals from the failed
+    // receipt, never an apparent agreement or a fresh projection.
+    const auto protect=[](Configuration::Differences& d){d.comparable=d.contradictory;};
+    if(!buildReceipt.Complete(buildFields.size())){
+        if(projected){
+            auto admitted=Configuration::Persistence::AdmittedBuild(*projected,buildReceipt);
+            projected=admitted?std::make_shared<const BuildTemplate>(std::move(*admitted)):nullptr;
+        }
+        protect(differences.build);
+    }
+    if(!equipmentReceipt.Complete(equipmentFields.size())){
+        if(projectedEquipment){
+            auto admitted=Configuration::Persistence::AdmittedEquipment(*projectedEquipment,equipmentReceipt);
+            projectedEquipment=admitted?std::make_shared<const Character>(std::move(*admitted)):nullptr;
+        }
+        protect(differences.equipmentTab);
+        for(auto& d:differences.equipment)protect(d);
+    }
+    if(version!=GW2API::GetCharacterDataRevision())return;
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto check=state.gameplay.Current(Clock::now());
+    if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
+    if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.buildSelection=state.equipmentSelection=0;}
+    state.configurationConflicts.Reconcile(differences);state.configurationVersion=version;
+    if(buildAttempted){
+        state.activeBuild=std::move(projected);state.buildReceived=started;++state.buildSerial;
+        state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
+    }
+    if(equipmentAttempted){
+        state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=started;++state.equipmentSerial;
+        state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
+    }
+}
+void ScheduleConfiguration(Owner& state){
+    const auto work=ClaimConfiguration(state,GWL_CAP_BUILD|GWL_CAP_EQUIPMENT);
+    if(!work)return;
+    const auto finish=[&state]{FinishConfiguration(state);};
+    Background::Workers().Launch([&state,work,finish]{
+        RunConfiguration(state,*work);finish();
     },finish);
 }
+}
+void RefreshConfigurationBeforeApi(const CharacterIdentity::Address& target,bool build,bool equipment) noexcept{
+    try{
+        auto* state=owner.Peek();if(!state)return;
+        const auto work=ClaimConfiguration(*state,(build?GWL_CAP_BUILD:0)|(equipment?GWL_CAP_EQUIPMENT:0),&target);
+        if(!work)return; // existing acquisition may already own the claim
+        try{RunConfiguration(*state,*work);}catch(...){/* API reconciliation remains independent */}
+        FinishConfiguration(*state);
+    }catch(...){}
 }
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version){
     ConfigurationEvidence result;

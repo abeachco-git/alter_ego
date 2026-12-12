@@ -48,6 +48,9 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);
 void InvalidateGameplay() noexcept;
 void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
+// Worker-only manual refresh preflight. Shares the background configuration
+// claim, never issues HTTP or consumes an unrequested domain's cadence.
+void RefreshConfigurationBeforeApi(const CharacterIdentity::Address& target,bool build,bool equipment) noexcept;
 // Worker-side owned context and request allocation, requalified against the
 // current registry before use. These do not establish domain freshness.
 std::optional<GameplayContext::Sample> CurrentGameplay();
