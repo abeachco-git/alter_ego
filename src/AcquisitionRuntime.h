@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include "RefreshStatusCore.h"
 #include "StartupCoordinator.h"
+namespace AlterEgo::NativeInventory {struct LiveItemAdmission;}
 namespace AlterEgo::NativeAccounts::InventorySource {struct ReadModel;struct LiveStockSelection;}
 namespace AlterEgo::Acquisition {
 struct Inspection {
@@ -43,6 +44,8 @@ class PurchaseEvaluation {
     std::map<ScopeIdentity,StockProgress> resources_;
 public:
     explicit PurchaseEvaluation(std::string account);
+    PurchaseEvaluation(std::string account,std::shared_ptr<const NativeAccounts::InventorySource::ReadModel> view,
+        const NativeInventory::LiveItemAdmission& admission);
     AcquisitionStock Stock(uint32_t skin,const SkinCandidateMap& candidates)const;
     PurchaseOffer Evaluate(const MethodEvidence&,uint32_t,PurchaseSource,bool fresh);
     bool NeedsWallet()const;

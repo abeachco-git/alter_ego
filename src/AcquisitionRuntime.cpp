@@ -6,6 +6,7 @@
 #include "WikiCacheSchema.h"
 #include "WikiAcquisition.h"
 #include "InventorySource.h"
+#include "InventoryPublicationCore.h"
 #include "NativeAccounts.h"
 #include "CacheDatabase.h"
 #include "OwnedSkins.h"
@@ -821,8 +822,12 @@ const SkinCandidateMap& SkinStockCandidates(){
         // for held items (including nontradeable materials/unlock items).
         // No metadata demand. Installed stock is rejected by LooseCount.
         const auto view=I::Read();
-        for(const auto& [id,indices]:view->index){
-            (void)indices;
+        std::set<uint32_t> held;
+        for(const auto& [id,indices]:view->index){(void)indices;held.insert(id);}
+        // Discovery only: actual usable stock still needs a current receipt.
+        for(const auto& row:view->inventory.liveItems)
+            if(row.slot.scope=="Materials"&&row.slot.id&&row.slot.count>0)held.insert(row.slot.id);
+        for(const auto id:held){
             const auto item=GW2API::GetItemInfo(id);if(!item||item->verified_at<=0)continue;
             const auto skins=AssociatedSkins(item->default_skin,item->type,item->details);
             if(skins.size()!=1)continue;
@@ -838,6 +843,13 @@ PurchaseEvaluation::PurchaseEvaluation(std::string account)
     // An explicit All Accounts selection is not a pooled resource balance.
     if(account.empty())account_.clear();
     liveStock_=std::make_shared<const I::LiveStockSelection>(I::CurrentLiveStockSelection(*view_,account_));
+}
+PurchaseEvaluation::PurchaseEvaluation(std::string account,std::shared_ptr<const I::ReadModel> view,
+    const NativeInventory::LiveItemAdmission& admission)
+    :account_(NativeAccounts::EffectiveBrowsingAccount(account)),view_(std::move(view)){
+    if(account.empty())account_.clear();
+    liveStock_=std::make_shared<const I::LiveStockSelection>(
+        account_==admission.account?I::SelectLiveStock(*view_,admission):I::LiveStockSelection{});
 }
 AcquisitionStock PurchaseEvaluation::Stock(uint32_t skin,const SkinCandidateMap& candidates)const{
     if(account_.empty()||view_->blockedCredentials.count(account_))return {};

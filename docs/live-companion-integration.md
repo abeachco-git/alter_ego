@@ -784,3 +784,9 @@ polling, signed capability or transfer/sale policy change. Historical API
 binding/stat metadata is never attached to a Live item. Positional quantities
 are not yet usable positive stock unless a future qualified contract provides
 sufficient instance evidence. Exact CI pending.
+
+Shopping's cached acquisition candidates also invalidate on exact current
+storage receipt changes, including expiry without a database write. The
+rebuild uses the same immutable account view and receipt selection that
+triggered invalidation. Cached public material-to-skin candidates remain
+discovery-only; positive usable stock still requires the canonical assessment.

@@ -112,10 +112,15 @@ void RenderSkinShoppingList(SkinventoryViewState& state,const SkinventoryViewRun
     static int64_t nextExpiry=0,lastClock=0;
     static uint64_t lastCredentialEpoch=0,lastPublic=0;
     static std::string lastShopAccount;
+    static NativeInventory::LiveItemAdmission lastLiveStock;
     const auto inventoryGen=AlterEgo::NativeAccounts::InventoryGeneration();
     const auto shopAccount=runtime.account();
     const auto clockNow=static_cast<int64_t>(std::time(nullptr));
     const auto resourceView=AlterEgo::NativeAccounts::InventorySource::Read();
+    const auto effectiveAccount=AlterEgo::NativeAccounts::EffectiveBrowsingAccount(shopAccount);
+    const auto liveStock=shopAccount.empty()?NativeInventory::LiveItemAdmission{}:
+        AlterEgo::NativeAccounts::InventorySource::CurrentLiveItemAdmission(*resourceView,effectiveAccount);
+    if(lastLiveStock!=liveStock){lastLiveStock=liveStock;state.shopListDirty=true;}
     const auto publicGeneration=AlterEgo::Cache::InventoryPublicGeneration();
     if(lastInventory!=inventoryGen||lastShopAccount!=shopAccount||lastCredentialEpoch!=resourceView->credentialEpoch||
        lastPublic!=publicGeneration||(nextExpiry&&clockNow>=nextExpiry)||clockNow<lastClock){
@@ -133,7 +138,7 @@ void RenderSkinShoppingList(SkinventoryViewState& state,const SkinventoryViewRun
         candidates.clear();resourceOptions.clear();state.shopMissingPrices=state.shopStalePrices=0;
         std::vector<uint32_t> priceIds;
         const auto& acquisitions=A::SkinStockCandidates();
-        A::PurchaseEvaluation evaluation(shopAccount);
+        A::PurchaseEvaluation evaluation(shopAccount,resourceView,liveStock);
         const auto now=clockNow;
         nextExpiry=0;
         const auto expiry=[&](int64_t stamp,int64_t interval){
