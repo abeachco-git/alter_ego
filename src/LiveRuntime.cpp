@@ -582,8 +582,8 @@ Observation<GWL_CollectionRow> ReadCollections(const GWL_Request& issued,uint32_
 Observation<GWL_WalletRow> ReadWallet(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
     return ReadOnWorker<GWL_WalletRow>(GWL_CAP_WALLET,issued,current,[&](Manager& manager){return manager.ReadWallet(issued,capacity,current);});
 }
-Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
-    return ReadOnWorker<GWL_VaultRow>(GWL_CAP_VAULT,issued,current,[&](Manager& manager){return manager.ReadVault(issued,capacity,current);});
+Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_VaultRow>(GWL_CAP_VAULT,issued,current,[&](Manager& manager){return manager.ReadVault(issued,expected,capacity,current);});
 }
 Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
     return ReadOnWorker<GWL_PetRow>(GWL_CAP_RANGER_PETS,issued,current,[&](Manager& manager){return manager.ReadPets(issued,capacity,current);});

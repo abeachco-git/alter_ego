@@ -56,6 +56,11 @@ int case_section_refresh(int, char**) {
         Period period;period.meta_reward_astral=20;period.meta_progress_current=1;
         AlterEgo::NativeProgress::Objective o;o.id=11;o.progress_complete=10;o.progress_current=2;
         period.objectives.push_back(o);
+        const auto expected=V::Expected(f,{&period,nullptr,nullptr});
+        assert(expected.size()==1&&expected[0].objective_id==11&&expected[0].required==10&&expected[0].reset_unix_ms==1797120000000ull);
+        assert(gwl_contract::vault_matches(row,expected[0]));
+        assert(!gwl_contract::vault_matches(weekly,expected[0]));
+        assert(V::Expected(locked,{&period,nullptr,nullptr}).empty());
         auto missing=o;missing.id=12;period.objectives.push_back(missing);
         assert(V::Overlay(period,GWL_VAULT_DAILY,values));
         assert(period.objectives[0].progress_current==7&&!period.objectives[0].claimed&&period.objectives[1].progress_current==2);

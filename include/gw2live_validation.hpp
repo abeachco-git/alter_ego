@@ -153,6 +153,27 @@ inline bool row(const GWL_VaultRow& r) noexcept {
          (r.period_end_unix_ms.value>0&&r.period_end_unix_ms.value<=UINT64_C(4294967295000)&&
           r.period_end_unix_ms.value%1000==0));
 }
+inline bool vault_expected(const GWL_VaultExpected* expected,uint32_t count) noexcept {
+    if(!expected||!count||count>GWL_MAX_OBJECTIVES)return false;
+    for(uint32_t i=0;i<count;++i){
+        const auto& e=expected[i];
+        if(e.group<GWL_VAULT_DAILY||e.group>GWL_VAULT_SPECIAL||!e.objective_id||!e.required||
+           e.required>1000000u||e.reserved||e.reset_unix_ms<=1000u||
+           e.reset_unix_ms>UINT64_C(4294967295000)||e.reset_unix_ms%1000)return false;
+        for(uint32_t j=0;j<i;++j)if(expected[j].group==e.group&&
+           (expected[j].objective_id==e.objective_id||expected[j].reset_unix_ms!=e.reset_unix_ms))return false;
+    }
+    return true;
+}
+inline bool vault_matches(const GWL_VaultRow& r,const GWL_VaultExpected& e) noexcept {
+    return row(r)&&r.group==e.group&&r.objective_id==e.objective_id&&
+        r.required.state==GWL_VALUE_KNOWN&&r.required.value==e.required&&
+        r.progress.state==GWL_VALUE_KNOWN&&r.progress.value<=e.required&&
+        !(r.claimed.state==GWL_VALUE_KNOWN&&r.claimed.value&&r.progress.value!=e.required)&&
+        r.period_end_unix_ms.state==GWL_VALUE_KNOWN&&
+        (r.period_end_unix_ms.value==e.reset_unix_ms||
+         (r.group==GWL_VAULT_DAILY&&e.reset_unix_ms>1000u&&r.period_end_unix_ms.value==e.reset_unix_ms-1000u));
+}
 inline bool row(const GWL_PetRow& r) noexcept {
     return (r.kind==GWL_PET_ROSTER||r.kind==GWL_PET_EQUIPPED)&&optional_id(r.pet_id)&&flag(r.unlocked);
 }

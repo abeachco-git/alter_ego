@@ -153,6 +153,23 @@ Observation<Row> InvokeRead(GWL_Status (GWL_CALL *reader)(uint32_t,const GWL_Req
     return InvokeReadStaged<Row,Maximum>(reader,token,issued,capacity,std::forward<Current>(current),
         [](const auto&){return true;});
 }
+template<class Current>
+Observation<GWL_VaultRow> InvokeVaultRead(GWL_ReadVault reader,uint32_t token,GWL_Request issued,
+    const std::vector<GWL_VaultExpected>& expected,uint32_t capacity,Current&& current){
+    if(!reader||!token)return {};
+    if(expected.empty()||expected.size()>GWL_MAX_OBJECTIVES||
+       !gwl_contract::vault_expected(expected.data(),static_cast<uint32_t>(expected.size())))
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
+    return InvokeReadStaged<GWL_VaultRow,GWL_MAX_OBJECTIVES>(
+        [reader,&expected](uint32_t session,const GWL_Request* q,GWL_Result* out,GWL_VaultRow* rows,uint32_t cap){
+            return reader(session,q,expected.data(),static_cast<uint32_t>(expected.size()),out,rows,cap);
+        },token,issued,capacity,std::forward<Current>(current),[&expected](const std::vector<GWL_VaultRow>& rows){
+            if(rows.empty()||rows.size()>expected.size())return false;
+            for(const auto& row:rows)if(std::none_of(expected.begin(),expected.end(),
+                [&](const auto& key){return gwl_contract::vault_matches(row,key);}))return false;
+            return true;
+        });
+}
 // The caller holds one module lease for both operations. The selected
 // identity exists only for this explicit action and never enters a cache.
 template<class Current>

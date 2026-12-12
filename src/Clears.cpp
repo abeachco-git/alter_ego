@@ -358,6 +358,7 @@ static void PollLiveVault(){
         const auto sample=LH::CurrentGameplay();
         if(!sample)return;
         LV::Fence fence;
+        std::vector<GWL_VaultExpected> expected;
         {
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             fence=LiveVaultFenceLocked();
@@ -366,10 +367,13 @@ static void PollLiveVault(){
             if(g_LiveVaultPending||g_VaultFetching.load()||
                std::none_of(fence.eligible.begin(),fence.eligible.end(),[](bool v){return v;})||
                !g_LiveVaultCadence.Claim(sample->wire,false,std::chrono::steady_clock::now()))return;
+            // Construct the objective list only for an admitted poll, not every frame.
+            expected=LV::Expected(fence,{&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial});
+            if(expected.empty())return;
             g_LiveVaultPending=true;claimed=true;
         }
         const auto finish=[] {std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;};
-        AlterEgo::Background::Workers().Launch([sample=*sample,fence,finish]{
+        AlterEgo::Background::Workers().Launch([sample=*sample,fence,expected=std::move(expected),finish]{
             const auto run=[&]{
                 AlterEgo::Background::Checkpoint();
                 if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
@@ -378,7 +382,7 @@ static void PollLiveVault(){
                 const auto request=LH::NewGameplayRequest(sample);
                 if(!request)return;
                 const auto stamp=AlterEgo::Cache::ObservationTime();
-                const auto result=LH::ReadVault(*request,GWL_MAX_OBJECTIVES,[]()->std::optional<GWL_Context>{
+                const auto result=LH::ReadVault(*request,expected,GWL_MAX_OBJECTIVES,[]()->std::optional<GWL_Context>{
                     const auto fresh=LH::CurrentGameplay();
                     return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
                 });

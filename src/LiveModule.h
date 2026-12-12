@@ -201,8 +201,10 @@ public:
     template<class Current> Observation<GWL_WalletRow> ReadWallet(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return Read<GWL_WalletRow,GWL_MAX_CURRENCIES>(&GWL_ApiV1_1::read_wallet,issued,capacity,std::forward<Current>(current));
     }
-    template<class Current> Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,uint32_t capacity,Current&& current){
-        return Read<GWL_VaultRow,GWL_MAX_OBJECTIVES>(&GWL_ApiV1_1::read_vault,issued,capacity,std::forward<Current>(current));
+    template<class Current> Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,uint32_t capacity,Current&& current){
+        Callbacks::Gate::Lease call(calls_);
+        if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
+        return Detail::InvokeVaultRead(api_.observation.read_vault,token_,issued,expected,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return Read<GWL_PetRow,GWL_MAX_PETS>(&GWL_ApiV1_1::read_pets,issued,capacity,std::forward<Current>(current));

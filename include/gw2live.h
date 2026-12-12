@@ -153,6 +153,12 @@ typedef struct GWL_WalletRow { uint32_t currency_id, reserved; GWL_U64 balance; 
 #define GWL_VAULT_DAILY 1u
 #define GWL_VAULT_WEEKLY 2u
 #define GWL_VAULT_SPECIAL 3u
+/* Verified host objective coordinates for a single current API period.
+ * The provider returns only matches; unmatched native IDs stay private. */
+typedef struct GWL_VaultExpected {
+    uint32_t group, objective_id, required, reserved;
+    uint64_t reset_unix_ms;
+} GWL_VaultExpected;
 typedef struct GWL_VaultRow {
     uint32_t group, objective_id;
     GWL_U32 required, progress, claimed;
@@ -190,7 +196,7 @@ typedef GWL_Status (GWL_CALL *GWL_ReadItems)(uint32_t,const GWL_Request*,GWL_Res
 typedef GWL_Status (GWL_CALL *GWL_ReadMaterials)(uint32_t,const GWL_Request*,GWL_Result*,GWL_MaterialRow*,uint32_t);
 typedef GWL_Status (GWL_CALL *GWL_ReadCollections)(uint32_t,const GWL_Request*,GWL_Result*,GWL_CollectionRow*,uint32_t);
 typedef GWL_Status (GWL_CALL *GWL_ReadWallet)(uint32_t,const GWL_Request*,GWL_Result*,GWL_WalletRow*,uint32_t);
-typedef GWL_Status (GWL_CALL *GWL_ReadVault)(uint32_t,const GWL_Request*,GWL_Result*,GWL_VaultRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadVault)(uint32_t,const GWL_Request*,const GWL_VaultExpected*,uint32_t,GWL_Result*,GWL_VaultRow*,uint32_t);
 typedef GWL_Status (GWL_CALL *GWL_ReadPets)(uint32_t,const GWL_Request*,GWL_Result*,GWL_PetRow*,uint32_t);
 typedef GWL_Status (GWL_CALL *GWL_ReadRoster)(uint32_t,const GWL_Request*,GWL_Result*,GWL_RosterRow*,uint32_t);
 typedef GWL_Status (GWL_CALL *GWL_FastLoad)(uint32_t,const GWL_LoadRequest*,GWL_LoadReceipt*);

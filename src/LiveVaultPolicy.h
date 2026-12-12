@@ -41,6 +41,22 @@ inline bool MatchesPeriod(const Fence& fence,size_t index,const GWL_U64& native,
     const auto end=static_cast<uint64_t>(ExpectedEnd(fence,index))*1000ull;
     return native.value==end||(index==0&&native.value==end-1000ull);
 }
+inline std::vector<GWL_VaultExpected> Expected(const Fence& fence,const std::array<const Period*,3>& periods){
+    std::vector<GWL_VaultExpected> out;
+    for(size_t i=0;i<periods.size();++i){
+        if(!fence.eligible[i]||!periods[i])continue;
+        const auto end=ExpectedEnd(fence,i);
+        if(!end)continue;
+        for(const auto& o:periods[i]->objectives){
+            if(!o.id||o.progress_complete<=0||o.progress_complete>1000000)continue;
+            out.push_back({static_cast<uint32_t>(i)+GWL_VAULT_DAILY,o.id,
+                static_cast<uint32_t>(o.progress_complete),0,static_cast<uint64_t>(end)*1000ull});
+            if(out.size()>GWL_MAX_OBJECTIVES)return {};
+        }
+    }
+    if(!gwl_contract::vault_expected(out.data(),static_cast<uint32_t>(out.size())))return {};
+    return out;
+}
 struct ProgressValue {uint32_t required{},current{};bool claimed{};};
 using Progress=std::map<std::pair<uint32_t,uint32_t>,ProgressValue>;
 // Only verified API periods may consume observations. No new objective
