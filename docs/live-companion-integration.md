@@ -746,3 +746,17 @@ cell from display. Incomplete coverage remains visible; complete-coverage
 stock arbitration and explicit empty-position presentation remain open.
 Tests cover exact positional overlay, unknown holes and expiry fallback.
 No schema, new worker, API request suppression or provider admission change.
+
+
+### Complete positional coverage receipt (candidate)
+
+A scope's complete-position qualification now survives the existing session
+receipt only when every submitted field wins the private transaction. The
+immutable publication must contain the exact receipt's position count and
+unique coordinates before complete presentation is admitted. Newer API
+watermarks, delayed publication, partial receipts and expired context cannot
+establish a complete extent. Physical storage displays the complete current
+positions instead of obsolete API geometry; partial replies retain the
+existing conservative overlay. Installed observations remain separate API
+evidence. No material completeness claim, stock usability change, API
+suppression, schema revision or new scheduling path. Exact CI pending.

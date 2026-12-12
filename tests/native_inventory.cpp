@@ -107,6 +107,24 @@ int case_native_inventory(int,char**){
         p.liveItems[0].slot.id=42;p.liveItems[0].slot.count=6;
         physical=PhysicalSections(p,{"a","","Bank"});
         assert(physical.size()==1&&physical[0].cells.size()==1&&!physical[0].LiveAt(0));
+        // Complete coverage is distinct from a partial receipt. Retained
+        // API geometry outside a complete current extent is not displayed.
+        Projection complete;
+        Row old=api;old.slot.position="5";complete.rows.push_back(old);
+        LiveItemEvidence slot;slot.slot=api.slot;slot.slot.position="0";slot.observedUs=100;
+        complete.liveItems.push_back(slot);
+        slot.slot.position="1";slot.slot.id=0;slot.slot.count=0;
+        complete.liveItems.push_back(slot);
+        auto whole=admission;whole.completeRows["Bank"]=2;
+        assert(whole.CompleteScope(complete.liveItems,"a","Bank",""));
+        auto wholeGrid=PhysicalSections(complete,{"a","","Bank"},false,false,whole);
+        assert(wholeGrid.size()==1&&wholeGrid[0].cells.size()==2&&wholeGrid[0].LiveAt(1));
+        assert(wholeGrid[0].ItemAt(1)==0);
+        complete.liveItems.pop_back();
+        assert(!whole.CompleteScope(complete.liveItems,"a","Bank",""));
+        wholeGrid=PhysicalSections(complete,{"a","","Bank"},false,false,whole);
+        assert(wholeGrid[0].cells.size()==6&&wholeGrid[0].ItemAt(5)==42);
+        assert(!whole.CompleteScope(complete.liveItems,"other","Bank",""));
         assert(run(admission,false,true).empty());
         assert(run(admission,false,false,1).size()==1);
         assert(p.rows.size()==1&&p.rows.front().slot.count==3);
@@ -125,6 +143,7 @@ int case_native_inventory(int,char**){
         gate.Accepted(c,42);
         assert(gate.Current(c,42,now+std::chrono::seconds(9)));
         assert(gate.CurrentStamp(c,now+std::chrono::seconds(9))==42);
+        assert(!gate.CurrentCompleteRows(c,now));
         assert(!gate.CurrentStamp(c,now+std::chrono::seconds(10)));
         assert(!gate.Current(c,42,now+std::chrono::seconds(10)));
         assert(!gate.Current(c,41,now));
@@ -231,11 +250,16 @@ int case_native_inventory(int,char**){
         L::Cadences gate;
         assert(gate.Claim(L::Domain::Bags,c,false,tick));
         assert(gate.Claim(L::Domain::Bank,c,false,tick));
+        gate.Accepted(L::Domain::Bank,c,77,2);
+        assert(gate.CurrentCompleteRows(L::Domain::Bank,c,tick)==2);
+        assert(!gate.CurrentCompleteRows(L::Domain::Bank,c,tick+std::chrono::seconds(15)));
         assert(gate.Claim(L::Domain::Shared,c,false,tick));
         assert(gate.Due(L::Domain::Bags,c,false,tick+std::chrono::seconds(10)));
         assert(!gate.Due(L::Domain::Bank,c,false,tick+std::chrono::seconds(10)));
         assert(gate.Due(L::Domain::Shared,c,false,tick+std::chrono::seconds(10)));
         assert(gate.Claim(L::Domain::Bank,c,true,tick+std::chrono::seconds(1)));
+        gate.Accepted(L::Domain::Bank,c,78);
+        assert(!gate.CurrentCompleteRows(L::Domain::Bank,c,tick+std::chrono::seconds(1)));
         assert(!gate.Due(L::Domain::Bank,c,false,tick+std::chrono::seconds(15)));
         ++c.character_generation;
         assert(gate.Due(L::Domain::Bank,c,false,tick+std::chrono::seconds(2)));

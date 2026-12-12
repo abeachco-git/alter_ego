@@ -33,6 +33,7 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         if(EquippedBagObservation(s))liveContainers.push_back(&row);
         else liveRows.push_back(&row);
     }
+    const bool complete=admission.CompleteScope(p.liveItems,path.account,path.storage,path.character);
     std::map<std::string,size_t> byKey;
     const auto section=[&](const std::string& key,const std::string& label,
                            std::optional<uint32_t> capacity=std::nullopt)->PhysicalSection&{
@@ -51,6 +52,7 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
             const auto& s=row.slot;
             if(s.account!=path.account||s.character!=path.character||s.scope!=path.storage)continue;
             if(InstalledObservation(s))installed.push_back(&row);
+            else if(complete)continue; // complete current positions supersede retained geometry
             else if(EquippedBagObservation(s))containers.push_back(&row);
             else rows.push_back(&row);
         }
@@ -67,7 +69,7 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         for(const auto& row:it->second.rows)rows.push_back(&row);
         for(const auto& row:it->second.nonStock)rows.push_back(&row);
     }else{append(p.rows);append(p.nonStock);}
-    if(path.storage=="Bags"){
+    if(path.storage=="Bags"&&!complete){
         for(const auto& bag:p.bags)if(bag.account==path.account&&bag.character==path.character){
             auto title="Bag "+std::to_string(bag.container.position+1);
             if(!bag.container.item)title+=" (not equipped)";

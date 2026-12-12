@@ -906,7 +906,9 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             if(receipt.fields.empty())return false;
             if(stillCurrent()){
                 std::lock_guard<std::mutex> lock(liveStorageMutex);
-                liveStorageCadences.Accepted(domain,request->context,receipt.stamp);
+                const auto submitted=qualified->values.slots.size()+qualified->values.containers.size();
+                const auto complete=qualified->completePositions&&receipt.Complete(submitted)?submitted:0;
+                liveStorageCadences.Accepted(domain,request->context,receipt.stamp,complete);
             }
             return true;
         });
@@ -2339,7 +2341,11 @@ NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,c
         for(const auto domain:LiveStorage::Domains){
             if(!(permitted&LiveStorage::Capability(domain)))continue;
             const auto stamp=liveStorageCadences.CurrentStamp(domain,sample->wire,now);
-            if(stamp)admission.receipts.emplace(LiveStorage::Scope(domain),*stamp);
+            if(stamp){
+                admission.receipts.emplace(LiveStorage::Scope(domain),*stamp);
+                const auto complete=liveStorageCadences.CurrentCompleteRows(domain,sample->wire,now);
+                if(complete)admission.completeRows.emplace(LiveStorage::Scope(domain),complete);
+            }
         }
         if(admission.receipts.empty())return {};
         admission.account=sample->address.account;admission.character=sample->address.name;

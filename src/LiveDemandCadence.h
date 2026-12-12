@@ -9,6 +9,7 @@ template<RefreshEngine::LiveReadScope Scope> class Cadence {
     GWL_Context attemptContext_{},receiptContext_{},demandContext_{};
     Clock::time_point started_{},receivedStart_{};
     int64_t receivedStamp_=0;
+    size_t completeRows_=0; // optional exact committed extent, not an API success clock
     bool attempted_=false,received_=false,newDemand_=false;
     std::optional<uint64_t> lastDemandFrame_;
 public:
@@ -34,15 +35,19 @@ public:
         if(gwl_contract::same_context(demandContext_,context))newDemand_=false;
         return true;
     }
-    void Accepted(const GWL_Context& context,int64_t stamp){
+    void Accepted(const GWL_Context& context,int64_t stamp,size_t completeRows=0){
         if(!attempted_||!gwl_contract::same_context(attemptContext_,context)||stamp<=0)return;
         receiptContext_=context;receivedStart_=started_;receivedStamp_=stamp;received_=true;
+        completeRows_=completeRows;
     }
     std::optional<int64_t> CurrentStamp(const GWL_Context& context,Clock::time_point now)const{
         if(received_&&receivedStamp_>0&&gwl_contract::same_context(receiptContext_,context)&&
             now>=receivedStart_&&now-receivedStart_<std::chrono::seconds(RefreshEngine::LiveReadSeconds(Scope)))
             return receivedStamp_;
         return {};
+    }
+    size_t CurrentCompleteRows(const GWL_Context& context,Clock::time_point now)const{
+        return CurrentStamp(context,now)?completeRows_:0;
     }
     bool Current(const GWL_Context& context,int64_t stamp,Clock::time_point now)const{
         const auto current=CurrentStamp(context,now);

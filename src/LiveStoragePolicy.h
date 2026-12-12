@@ -168,11 +168,11 @@ struct Cadences {
         }
         return false;
     }
-    void Accepted(Domain domain,const GWL_Context& context,int64_t stamp){
+    void Accepted(Domain domain,const GWL_Context& context,int64_t stamp,size_t completeRows=0){
         switch(domain){
-        case Domain::Bags:bags.Accepted(context,stamp);break;
-        case Domain::Bank:bank.Accepted(context,stamp);break;
-        case Domain::Shared:shared.Accepted(context,stamp);break;
+        case Domain::Bags:bags.Accepted(context,stamp,completeRows);break;
+        case Domain::Bank:bank.Accepted(context,stamp,completeRows);break;
+        case Domain::Shared:shared.Accepted(context,stamp,completeRows);break;
         case Domain::Materials:materials.Accepted(context,stamp);break;
         }
     }
@@ -184,6 +184,15 @@ struct Cadences {
         case Domain::Materials:return materials.CurrentStamp(context,now);
         }
         return {};
+    }
+    size_t CurrentCompleteRows(Domain domain,const GWL_Context& context,Clock::time_point now)const{
+        switch(domain){
+        case Domain::Bags:return bags.CurrentCompleteRows(context,now);
+        case Domain::Bank:return bank.CurrentCompleteRows(context,now);
+        case Domain::Shared:return shared.CurrentCompleteRows(context,now);
+        case Domain::Materials:return 0; // semantic catalogue coverage is a separate contract
+        }
+        return 0;
     }
     bool Current(Domain domain,const GWL_Context& context,int64_t stamp,Clock::time_point now)const{
         const auto current=CurrentStamp(domain,context,now);

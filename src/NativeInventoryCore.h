@@ -42,6 +42,7 @@ struct LiveItemEvidence {
 struct LiveItemAdmission {
     std::string account,character;
     std::map<std::string,int64_t> receipts;
+    std::map<std::string,size_t> completeRows{};
     bool Matches(const LiveItemEvidence& e)const{
         const auto& s=e.slot;
         const auto stamp=receipts.find(s.scope);
@@ -50,8 +51,28 @@ struct LiveItemAdmission {
             (s.character.empty()||s.character==character)&&stamp!=receipts.end()&&
             stamp->second>0&&e.observedUs==stamp->second;
     }
+    // Confirm that the immutable publication contains the exact current
+    // committed extent. A newer API watermark, delayed publication or
+    // missing position invalidates completeness rather than implying zero.
+    bool CompleteScope(const std::vector<LiveItemEvidence>& rows,const std::string& owner,
+        const std::string& scope,const std::string& name)const{
+        if(owner!=account||owner.empty()||
+           (scope=="Bags"?name.empty()||name!=character:!name.empty())||
+           (scope!="Bags"&&scope!="Bank"&&scope!="Shared inventory"))return false;
+        const auto expected=completeRows.find(scope);
+        if(expected==completeRows.end()||!expected->second)return false;
+        size_t found=0;
+        std::set<std::string> positions;
+        for(const auto& row:rows){
+            const auto& s=row.slot;
+            if(s.account!=owner||s.scope!=scope||s.character!=name||!Matches(row))continue;
+            if(s.position.empty()||!positions.insert(s.position).second)return false;
+            ++found;
+        }
+        return found==expected->second;
+    }
     bool operator==(const LiveItemAdmission& o)const{
-        return account==o.account&&character==o.character&&receipts==o.receipts;
+        return account==o.account&&character==o.character&&receipts==o.receipts&&completeRows==o.completeRows;
     }
     bool operator!=(const LiveItemAdmission& o)const{return !(*this==o);}
 };
