@@ -268,23 +268,45 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
     // receipt expiry/restart, not a positive Live observation. A subsequent
     // comparable Live position may resolve that coordinate.
     auto extents=db.Prepare(
-        "SELECT e.account,e.scope,e.character,e.observed_us,m.success,t.observed_us "
+        "SELECT e.account,e.scope,e.character,e.binding_id,e.binding_revision,e.observed_us,e.positions,m.success,t.observed_us "
         "FROM private_live_storage_coverage e "
         "JOIN native_inventory_scopes m USING(account,scope,character) "
         "LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) "
         "LEFT JOIN cache_character_bindings c ON c.account=e.account AND c.name=e.character "
-        "WHERE m.success>0 AND (e.scope<>'Bags' OR (c.local_id=e.binding_id AND c.binding_revision=e.binding_revision)) AND ("
-        "EXISTS(SELECT 1 FROM native_inventory_slots s WHERE s.account=e.account AND s.scope=e.scope AND s.character=e.character "
-        "AND s.item_id IS NOT NULL AND s.quantity>0 AND substr(s.position,1,1)<>'@' "
-        "AND NOT EXISTS(SELECT 1 FROM private_live_storage_values l WHERE l.account=e.account AND l.scope=e.scope AND l.character=e.character "
-        "AND l.binding_id=e.binding_id AND l.binding_revision=e.binding_revision AND l.kind=1 AND l.observed_us>=e.observed_us "
-        "AND s.position=CASE WHEN e.scope='Bags' THEN CAST(l.container AS TEXT)||'/'||CAST(l.position AS TEXT) ELSE CAST(l.position AS TEXT) END)) "
-        "OR (e.scope='Bags' AND EXISTS(SELECT 1 FROM native_character_bags b WHERE b.account=e.account AND b.character=e.character AND b.item_id IS NOT NULL "
-        "AND NOT EXISTS(SELECT 1 FROM private_live_storage_values l WHERE l.account=e.account AND l.scope=e.scope AND l.character=e.character "
-        "AND l.binding_id=e.binding_id AND l.binding_revision=e.binding_revision AND l.kind=2 AND l.position=b.position AND l.observed_us>=e.observed_us))))");
+        "WHERE m.success>0 AND (e.scope<>'Bags' OR (c.local_id=e.binding_id AND c.binding_revision=e.binding_revision))");
+    auto live=db.Prepare("SELECT kind,container,position FROM private_live_storage_values WHERE account=? AND scope=? AND character=? "
+        "AND binding_id=? AND binding_revision=? AND observed_us>=?");
+    auto slots=db.Prepare("SELECT position FROM native_inventory_slots WHERE account=? AND scope=? AND character=? "
+        "AND item_id IS NOT NULL AND quantity>0 AND substr(position,1,1)<>'@'");
+    auto bags=db.Prepare("SELECT position FROM native_character_bags WHERE account=? AND character=? AND item_id IS NOT NULL");
     while(extents.Step()){
-        const auto api=ApiWatermark(extents.Integer(4),extents.IsNull(5)?std::nullopt:std::optional<int64_t>(extents.Integer(5)));
-        if(extents.Integer(3)>api)conflicts.emplace(extents.Text(0),extents.Text(1),extents.Text(2));
+        const auto api=ApiWatermark(extents.Integer(7),extents.IsNull(8)?std::nullopt:std::optional<int64_t>(extents.Integer(8)));
+        if(extents.Integer(5)<=api)continue;
+        const auto account=extents.Text(0),scope=extents.Text(1),character=extents.Text(2);
+        if(conflicts.count({account,scope,character}))continue;
+        const auto bindScope=[&](Database::Statement& q){q.Bind(1,account);q.Bind(2,scope);q.Bind(3,character);};
+        // One bounded coordinate index per relevant extent, not a scan
+        // of all Live positions for every API position.
+        std::set<std::string> positions;
+        std::set<int64_t> containers;
+        bindScope(live);live.Bind(4,extents.Integer(3));live.Bind(5,extents.Integer(4));live.Bind(6,extents.Integer(5));
+        while(live.Step()){
+            if(live.Integer(0)==GWL_BAG_POSITION)containers.insert(live.Integer(2));
+            else positions.insert(scope=="Bags"?std::to_string(live.Integer(1))+"/"+std::to_string(live.Integer(2)):std::to_string(live.Integer(2)));
+        }
+        live.Reset();
+        bool missing=positions.size()+containers.size()<static_cast<size_t>(extents.Integer(6));
+        if(!missing){
+            bindScope(slots);
+            while(slots.Step())if(!positions.count(slots.Text(0))){missing=true;break;}
+            slots.Reset();
+        }
+        if(!missing&&scope=="Bags"){
+            bags.Bind(1,account);bags.Bind(2,character);
+            while(bags.Step())if(!containers.count(bags.Integer(0))){missing=true;break;}
+            bags.Reset();
+        }
+        if(missing)conflicts.emplace(account,scope,character);
     }
     return conflicts;
 }

@@ -15,14 +15,16 @@ inline bool CurrentPublishedIdentity(const ReadModel& view,const CharacterIdenti
 inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::LiveItemAdmission admission){
     LiveStockSelection out;
     if(v.inventory.privateReadFailed||admission.account.empty()||v.blockedCredentials.count(admission.account))return out;
+    const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==admission.account;});
+    if(account==v.accounts.end())return out;
     out.admission=std::move(admission);
     for(const auto* scope:{"Bank","Shared inventory","Bags"}){
+        if(!ScopePermitted(*account,scope))continue;
         const std::string name=std::string(scope)=="Bags"?out.admission.character:std::string{};
         if(out.admission.CompleteScope(v.inventory.liveItems,out.admission.account,scope,name))
             out.fullScopes.emplace(scope,name);
     }
-    const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==out.admission.account;});
-    if(account!=v.accounts.end()&&ScopePermitted(*account,"Materials"))
+    if(ScopePermitted(*account,"Materials"))
         for(const auto& row:v.inventory.liveItems){
             const auto& s=row.slot;
             if(s.scope!="Materials"||!s.character.empty()||!s.id||!out.admission.Matches(row))continue;

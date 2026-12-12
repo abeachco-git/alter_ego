@@ -2862,14 +2862,21 @@ int case_database_core(int, char**) {
         assert(LS::Capture(root,L::Domain::Bank,address,101000000,*extended,[]{return true;}).fields.empty());
         assert(LS::Read(db,L::Domain::Bank,address).size()==2);
         assert(LS::Capture(root,L::Domain::Bank,address,101000002,*extended,[]{return true;}).Complete(1));
+        // A newer omitted coordinate must not be pruned by an older
+        // complete reply even when every submitted field wins its write.
+        auto newer=LS::Capture(root,L::Domain::Bank,address,101000004,*extended,[]{return true;});
+        assert(newer.Complete(1)&&!newer.completePositions);
+        auto olderWhole=LS::Capture(root,L::Domain::Bank,address,101000003,*whole,[]{return true;});
+        assert(olderWhole.Complete(2)&&!olderWhole.completePositions);
+        assert(LS::Read(db,L::Domain::Bank,address).size()==3);
+        assert(db.Scalar("SELECT observed_us FROM private_live_storage_coverage WHERE scope='Bank'")==101000001);
         assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
-        receipt=LS::Capture(root,L::Domain::Bank,address,101000003,*whole,[]{return true;});
+        receipt=LS::Capture(root,L::Domain::Bank,address,101000005,*whole,[]{return true;});
         assert(receipt.Complete(2)&&receipt.completePositions);
         assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
-        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=101000004");
         // The fixture had deleted its API stamp earlier; restore exact
         // reconciliation without changing the retained API data.
-        db.Exec("INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',101000004) ON CONFLICT(account,scope,character) DO UPDATE SET observed_us=excluded.observed_us");
+        db.Exec("INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',101000006) ON CONFLICT(account,scope,character) DO UPDATE SET observed_us=excluded.observed_us");
         assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
         // Character-scoped and shared account observations remain independent.
         const GWL_ItemRow bagRow{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(1)};
