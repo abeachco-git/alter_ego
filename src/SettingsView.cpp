@@ -360,7 +360,9 @@ void Render(const Context& view) {
             if(live.revoked)ImGui::TextWrapped("The active release is no longer authorized.");
             if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
             if(!live.message.empty())ImGui::TextWrapped("%s",live.message.c_str());
-            if(live.suspendedCapabilities||live.coolingCapabilities){
+            if(live.sharedLayoutSuspended)
+                ImGui::TextWrapped("Live gameplay capabilities suspended for this session (incompatible shared layout).");
+            else if(live.suspendedCapabilities||live.coolingCapabilities){
                 constexpr struct {uint64_t bit;const char* name;} domains[]={
                     {GWL_CAP_BUILD,"Build"},{GWL_CAP_EQUIPMENT,"Equipment"},{GWL_CAP_INVENTORY,"Character inventory"},
                     {GWL_CAP_SHARED_INVENTORY,"Shared inventory"},{GWL_CAP_BANK,"Bank"},{GWL_CAP_MATERIALS,"Materials"},

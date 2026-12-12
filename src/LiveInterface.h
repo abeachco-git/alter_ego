@@ -169,7 +169,7 @@ GWL_Status InvokeManualLoad(const GWL_ApiV1_1& api,uint32_t token,const GWL_Requ
     if(observed.disposition!=ReadDisposition::Accepted||observed.status!=GWL_OK){
         if(observed.disposition==ReadDisposition::ContextChanged)return GWL_CONTEXT_CHANGED;
         if(observed.disposition==ReadDisposition::ProviderStatus&&
-           (observed.status==GWL_INCOMPATIBLE_LAYOUT||observed.status==GWL_BUSY||
+           (observed.status==GWL_INCOMPATIBLE_LAYOUT||observed.status==GWL_INCOMPATIBLE_SHARED_LAYOUT||observed.status==GWL_BUSY||
             observed.status==GWL_CONTEXT_CHANGED||observed.status==GWL_INELIGIBLE))return observed.status;
         return GWL_UNAVAILABLE;
     }
@@ -192,7 +192,7 @@ GWL_Status InvokeManualLoad(const GWL_ApiV1_1& api,uint32_t token,const GWL_Requ
     // A malformed acknowledgment cannot establish whether the action ran.
     // Never resubmit it, even when the provider reports a transient error.
     if(status==GWL_OK)return gwl_contract::receipt(issued,receipt)?GWL_OK:GWL_NOT_CONFIRMED;
-    if(status==GWL_PARTIAL||status>GWL_NOT_CONFIRMED)return GWL_NOT_CONFIRMED;
+    if(status==GWL_PARTIAL||status>GWL_INCOMPATIBLE_SHARED_LAYOUT)return GWL_NOT_CONFIRMED;
     return status;
 }
 // Only a separately negotiated scoped pointer may serve scoped demand.

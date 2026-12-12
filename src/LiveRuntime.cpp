@@ -162,6 +162,10 @@ Observation<Row> ReadOnWorker(uint64_t capability,const CurrentContext& current,
              result.disposition==ReadDisposition::ProviderStatus)?result.status:GWL_BUSY;
         state->failures.Finish(capability,outcome,Clock::now());
         finish.pending=false;
+        if(state->failures.SharedSuspended()){
+            state->gameplay.Invalidate();
+            return {ReadDisposition::ProviderStatus,GWL_INCOMPATIBLE_SHARED_LAYOUT,{},{}};
+        }
     }
     return result;
 }
@@ -366,7 +370,7 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     ConfigurationEvidence result;
     auto* state=owner.Peek();if(!state)return result;
     std::lock_guard<std::mutex> lock(state->mutex);
-    if(state->configurationVersion!=version||
+    if(state->failures.SharedSuspended()||state->configurationVersion!=version||
        state->managementRevision!=state->configurationRevision||state->snapshot.busy||
        !state->snapshot.active||!state->snapshot.enabled)return result;
     const auto now=Clock::now();
@@ -399,6 +403,7 @@ void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,co
         if(auto* state=owner.Peek()){
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
+                if(state->failures.SharedSuspended())return;
                 state->gameplay.Observe(address,name,map,profession,race,specialization,Clock::now());
             }
             ScheduleConfiguration(*state);
@@ -423,7 +428,7 @@ std::optional<GameplayContext::Sample> CurrentGameplay(){
     uint64_t managementRevision=0;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
-        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+        if(state->failures.SharedSuspended()||!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
         sample=state->gameplay.Current(Clock::now());managementRevision=state->managementRevision;
     }
     if(!sample)return {};
@@ -437,7 +442,7 @@ std::optional<GameplayContext::Sample> CurrentGameplay(){
     if(!current||!CharacterIdentity::SameAddress(*current,sample->address)||!NativeAccounts::Current(account))return {};
     std::lock_guard<std::mutex> lock(state->mutex);
     const auto latest=state->gameplay.Current(Clock::now());
-    if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy||
+    if(state->failures.SharedSuspended()||!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy||
        state->managementRevision!=managementRevision||!latest||
        !gwl_contract::same_context(latest->wire,sample->wire))return {};
     return latest;
@@ -468,6 +473,10 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
        target.name==approved.address.name)return GWL_INELIGIBLE;
     auto* state=owner.Peek();
     if(!state||!HasCapability(GWL_CAP_FAST_LOAD))return GWL_UNAVAILABLE;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(state->failures.SharedSuspended())return GWL_INCOMPATIBLE_SHARED_LAYOUT;
+    }
     const auto roster=NewGameplayRequest(approved);
     const auto action=NewGameplayRequest(approved);
     if(!roster||!action)return GWL_CONTEXT_CHANGED;
@@ -494,13 +503,18 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
         return sample->wire;
     };
     const auto status=state->manager->ManualLoad(*roster,*action,target.name,current);
-    {std::lock_guard<std::mutex> lock(state->mutex);state->failures.Finish(GWL_CAP_FAST_LOAD,status,Clock::now());}
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->failures.Finish(GWL_CAP_FAST_LOAD,status,Clock::now());
+        if(state->failures.SharedSuspended())state->gameplay.Invalidate();
+    }
     return status;
 }
 Snapshot Status(){
     if(auto* state=owner.Peek()){
         std::lock_guard<std::mutex> lock(state->mutex);
         auto view=state->snapshot;
+        view.sharedLayoutSuspended=state->failures.SharedSuspended();
         view.suspendedCapabilities=state->failures.Suspended()&view.capabilities;
         view.coolingCapabilities=state->failures.Cooling(Clock::now())&view.capabilities;
         return view;

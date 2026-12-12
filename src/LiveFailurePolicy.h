@@ -17,6 +17,7 @@ public:
     };
 private:
     std::array<Entry,12> entries_{};
+    bool sharedSuspended_=false;
     Entry* Find(uint64_t bit){
         for(unsigned i=1;i<entries_.size();++i)if(bit==(uint64_t{1}<<i))return &entries_[i];
         return nullptr;
@@ -29,6 +30,7 @@ public:
     GWL_Status Admission(uint64_t bit,Clock::time_point now)const{
         const auto* e=Find(bit);
         if(!e)return GWL_INVALID_ARGUMENT;
+        if(sharedSuspended_)return GWL_INCOMPATIBLE_SHARED_LAYOUT;
         if(e->suspended)return GWL_INCOMPATIBLE_LAYOUT;
         if(e->inFlight||now<e->retry)return GWL_BUSY;
         return GWL_OK;
@@ -41,12 +43,15 @@ public:
         }
         return result;
     }
+    bool SharedSuspended()const{return sharedSuspended_;}
     uint64_t Suspended()const{
+        if(sharedSuspended_)return GWL_CAP_KNOWN_V1_1&~GWL_CAP_BENIGN_ECHO;
         uint64_t bits=0;
         for(unsigned i=1;i<entries_.size();++i)if(entries_[i].suspended)bits|=uint64_t{1}<<i;
         return bits;
     }
     uint64_t Cooling(Clock::time_point now)const{
+        if(sharedSuspended_)return 0;
         uint64_t bits=0;
         for(unsigned i=1;i<entries_.size();++i)if(!entries_[i].suspended&&now<entries_[i].retry)bits|=uint64_t{1}<<i;
         return bits;
@@ -59,6 +64,8 @@ public:
     void Finish(uint64_t bit,GWL_Status status,Clock::time_point now){
         auto* e=Find(bit);if(!e||!e->inFlight)return;
         e->inFlight=false;
+        if(sharedSuspended_)return;
+        if(status==GWL_INCOMPATIBLE_SHARED_LAYOUT){sharedSuspended_=true;return;}
         if(status==GWL_OK||status==GWL_PARTIAL){e->consecutive=0;e->retry={};return;}
         if(status==GWL_INCOMPATIBLE_LAYOUT){e->suspended=true;e->retry={};return;}
         // Normal context transitions, contention, cancellation, host

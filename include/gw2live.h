@@ -65,6 +65,8 @@ typedef struct GWL_Api {
 #define GWL_CAPACITY 11u
 #define GWL_PARTIAL 12u
 #define GWL_NOT_CONFIRMED 13u
+/* ABI 1.2 only: independently established shared static layout failure. */
+#define GWL_INCOMPATIBLE_SHARED_LAYOUT 14u
 
 #define GWL_NAME_BYTES 128u
 #define GWL_MAX_TEMPLATES 16u

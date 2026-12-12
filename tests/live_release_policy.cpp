@@ -151,11 +151,12 @@ GWL_Status GWL_CALL ScopedEquipmentFixture(uint32_t token,const GWL_Request* q,G
 }
 namespace ManualFixture {
 unsigned submissions=0;
-enum class Failure { None, Partial, DuplicateName, DuplicateId, MissingActive, BadReceipt, Busy };
+enum class Failure { None, Partial, DuplicateName, DuplicateId, MissingActive, BadReceipt, Busy, SharedRoster, SharedSubmit };
 Failure failure=Failure::None;
 GWL_Status GWL_CALL Roster(uint32_t token,const GWL_Request* request,GWL_Result* result,
     GWL_RosterRow* rows,uint32_t capacity){
     assert(token==1&&capacity==GWL_MAX_ROSTER);
+    if(failure==Failure::SharedRoster)return GWL_INCOMPATIBLE_SHARED_LAYOUT;
     result->size=sizeof(*result);
     result->count=2;
     result->context=request->context;
@@ -172,6 +173,7 @@ GWL_Status GWL_CALL Submit(uint32_t token,const GWL_LoadRequest* request,GWL_Loa
     assert(token==1&&request->roster_request_id==1&&request->request.request_id==2);
     assert(request->selection_id==13&&std::strcmp(request->target,"Another")==0);
     if(failure==Failure::Busy)return GWL_BUSY;
+    if(failure==Failure::SharedSubmit)return GWL_INCOMPATIBLE_SHARED_LAYOUT;
     receipt->size=sizeof(*receipt);
     receipt->request_id=failure==Failure::BadReceipt?1:2;
     return GWL_OK;
@@ -208,6 +210,10 @@ void Check(GWL_Request roster){
     assert(issue("Another")==GWL_NOT_CONFIRMED&&submissions==2);
     failure=Failure::Busy;
     assert(issue("Another")==GWL_BUSY&&submissions==3);
+    failure=Failure::SharedRoster;
+    assert(issue("Another")==GWL_INCOMPATIBLE_SHARED_LAYOUT&&submissions==3);
+    failure=Failure::SharedSubmit;
+    assert(issue("Another")==GWL_INCOMPATIBLE_SHARED_LAYOUT&&submissions==4);
 }
 }
 void QualifyScopedObservation(GWL_Request q){
@@ -444,6 +450,17 @@ int case_live_release_policy(int,char**){
         assert(failures.Suspended()==bank);
         FailurePolicy newSession;
         assert(newSession.Available(bank|inventory,now)==(bank|inventory));
+        assert(newSession.Claim(bank,now)==GWL_OK);
+        assert(newSession.Claim(inventory,now)==GWL_OK);
+        newSession.Finish(bank,GWL_INCOMPATIBLE_SHARED_LAYOUT,now);
+        assert(newSession.SharedSuspended());
+        assert(newSession.Admission(GWL_CAP_FAST_LOAD,now)==GWL_INCOMPATIBLE_SHARED_LAYOUT);
+        assert(newSession.Available(bank|inventory|GWL_CAP_BUILD,now+hours(24))==0);
+        // An already in-flight success cannot reopen shared admission.
+        newSession.Finish(inventory,GWL_PARTIAL,now+seconds(1));
+        assert(newSession.SharedSuspended()&&newSession.Admission(inventory,now+hours(24))==GWL_INCOMPATIBLE_SHARED_LAYOUT);
+        assert(newSession.Cooling(now)==0);
+        assert((newSession.Suspended()&(bank|inventory|GWL_CAP_FAST_LOAD))==(bank|inventory|GWL_CAP_FAST_LOAD));
     }
     QualifyInterface(m2);
     assert(a.state.highSequence==2&&a.state.selected==Identify(m2)&&a.state.previous==Identify(m1));
