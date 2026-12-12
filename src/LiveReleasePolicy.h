@@ -103,8 +103,9 @@ inline Policy ParsePolicy(std::string_view bytes){
 }
 inline constexpr std::uint64_t TypedAdmittedMask=GWL_CAP_BENIGN_ECHO;
 inline constexpr std::uint64_t ScopedConfigurationMask=GWL_CAP_BENIGN_ECHO|GWL_CAP_BUILD|GWL_CAP_EQUIPMENT;
+inline constexpr std::uint64_t ScopedInitialMask=ScopedConfigurationMask|GWL_CAP_INVENTORY|GWL_CAP_FAST_LOAD;
 inline constexpr bool ScopedAdmittedMask(std::uint64_t mask){
-    return mask==GWL_CAP_BENIGN_ECHO||mask==ScopedConfigurationMask;
+    return mask==GWL_CAP_BENIGN_ECHO||mask==ScopedConfigurationMask||mask==ScopedInitialMask;
 }
 struct Manifest {
     std::array<std::uint32_t,3> version{};
@@ -125,9 +126,10 @@ inline Manifest ParseManifest(std::string_view bytes){
         m.abiMinor=GWL_ABI_OBSERVATION_MINOR;m.capabilities=TypedAdmittedMask;
     }else{
         const auto configuration="scoped-1-"+std::to_string(ScopedConfigurationMask);
-        Require(f[5]=="scoped-1-1"||f[5]==configuration,"capability");
+        const auto initial="scoped-1-"+std::to_string(ScopedInitialMask);
+        Require(f[5]=="scoped-1-1"||f[5]==configuration||f[5]==initial,"capability");
         m.abiMinor=GWL_ABI_SCOPED_MINOR;
-        m.capabilities=f[5]==configuration?ScopedConfigurationMask:GWL_CAP_BENIGN_ECHO;
+        m.capabilities=f[5]==initial?ScopedInitialMask:f[5]==configuration?ScopedConfigurationMask:GWL_CAP_BENIGN_ECHO;
     }
     Require(f[6]=="GW2Live.dll","filename");
     m.size=Number(f[7],MaxBinary);

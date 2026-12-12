@@ -326,6 +326,23 @@ void QualifyInterface(const Manifest& authenticated){
     Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,scoped);});
     v2.observation.base.info.capabilities|=GWL_CAP_INVENTORY;
     Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,config);});
+    const auto initialBytes=Replace(configBytes,"scoped-1-7","scoped-1-2063");
+    const auto initial=ParseManifest(initialBytes);
+    assert(initial.abiMinor==GWL_ABI_SCOPED_MINOR&&initial.capabilities==ScopedInitialMask);
+    Reject("capability",[&]{ParseManifest(Replace(initialBytes,"scoped-1-2063","scoped-1-2079"));});
+    Reject("capability",[&]{ParseManifest(Replace(initialBytes,"scoped-1-2063","scoped-1-15"));});
+    Reject("capability",[&]{ParseManifest(Replace(initialBytes,"scoped-1-2063","scoped-1-02063"));});
+    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
+        initialBytes,fixtures[1].signature,verify,Intent::Install);});
+    v2.observation.base.info.capabilities=ScopedInitialMask;
+    v2.observation.read_inventory=[](uint32_t,const GWL_Request*,GWL_Result*,GWL_ItemRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
+    v2.observation.read_load_roster=ManualFixture::Roster;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,initial);});
+    v2.observation.fast_load=ManualFixture::Submit;
+    ValidateInterfaceV1_2(v2,initial);
+    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,config);});
+    v2.observation.read_inventory=nullptr;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,initial);});
     const auto typed=ParseManifest(typedBytes);
     assert(typed.abiMinor==1&&typed.capabilities==GWL_CAP_BENIGN_ECHO);
     Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
