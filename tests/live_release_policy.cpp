@@ -348,6 +348,24 @@ void QualifyInterface(const Manifest& authenticated){
     v2.observation.fast_load=ManualFixture::Submit;
     ValidateInterfaceV1_2(v2,initial);
     Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,config);});
+    const auto storageBytes=Replace(initialBytes,"scoped-1-2063","scoped-1-2111");
+    const auto storage=ParseManifest(storageBytes);
+    assert(storage.abiMinor==GWL_ABI_SCOPED_MINOR&&storage.capabilities==ScopedStorageMask);
+    for(auto wrong:{"scoped-1-2175","scoped-1-2095","scoped-1-02111"})
+        Reject("capability",[&]{ParseManifest(Replace(storageBytes,"scoped-1-2111",wrong));});
+    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
+        storageBytes,fixtures[1].signature,verify,Intent::Install);});
+    v2.observation.base.info.capabilities=ScopedStorageMask;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,storage);});
+    v2.observation.read_bank=v2.observation.read_inventory;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,storage);});
+    v2.observation.read_shared_inventory=v2.observation.read_inventory;
+    ValidateInterfaceV1_2(v2,storage);
+    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,initial);});
+    v2.observation.read_bank=nullptr;
+    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,storage);});
+    v2.observation.read_shared_inventory=nullptr;
+    v2.observation.base.info.capabilities=ScopedInitialMask;
     v2.observation.read_inventory=nullptr;
     Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,initial);});
     const auto typed=ParseManifest(typedBytes);
