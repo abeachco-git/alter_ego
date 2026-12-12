@@ -715,3 +715,19 @@ observations. A wallet receipt also requires the currently available wallet
 capability. No API success clock, stock total, cadence, schema or capability
 admission is changed. Added independent publication-identity regressions;
 exact-commit qualification remains required.
+
+
+### Live-only Inventory search and grouped discovery (candidate)
+
+Current receipt selection is sampled once for the search cache, independently
+of wall-clock buckets. Expiry, capability loss, identity changes and new
+receipts invalidate filtered results. Local public catalogue enrichment
+includes Live-only IDs without new network demand. Flat and grouped views
+include current positive Live-only items in the existing search aggregate
+and identify their source. Live observations never contribute to API totals,
+loose stock, load targets, transferability or sale estimates; the detail
+panel retains separate exact observations and does not claim an API total
+when no API item row exists. Physical grid overlay and complete-coverage
+quantity arbitration remain open. No schema, cadence or production provider
+admission change. Regression tests cover current/expired receipts, Live-only
+search, mixed sources, zero, filters and protection of stock quantities.

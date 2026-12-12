@@ -176,14 +176,18 @@ struct Cadences {
         case Domain::Materials:materials.Accepted(context,stamp);break;
         }
     }
-    bool Current(Domain domain,const GWL_Context& context,int64_t stamp,Clock::time_point now)const{
+    std::optional<int64_t> CurrentStamp(Domain domain,const GWL_Context& context,Clock::time_point now)const{
         switch(domain){
-        case Domain::Bags:return bags.Current(context,stamp,now);
-        case Domain::Bank:return bank.Current(context,stamp,now);
-        case Domain::Shared:return shared.Current(context,stamp,now);
-        case Domain::Materials:return materials.Current(context,stamp,now);
+        case Domain::Bags:return bags.CurrentStamp(context,now);
+        case Domain::Bank:return bank.CurrentStamp(context,now);
+        case Domain::Shared:return shared.CurrentStamp(context,now);
+        case Domain::Materials:return materials.CurrentStamp(context,now);
         }
-        return false;
+        return {};
+    }
+    bool Current(Domain domain,const GWL_Context& context,int64_t stamp,Clock::time_point now)const{
+        const auto current=CurrentStamp(domain,context,now);
+        return current&&*current==stamp;
     }
     bool Claim(Domain domain,const GWL_Context& context,bool manual,Clock::time_point now){
         switch(domain){

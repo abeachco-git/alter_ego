@@ -166,6 +166,7 @@ using PhysicalMatchCache=RefreshStatus::SampleCache<PhysicalMatchKey,PhysicalMat
 struct InventoryPresentationState {
     std::shared_ptr<const NativeAccounts::InventorySource::ReadModel> source;
     InventorySearchKey prevKey;
+    LiveItemAdmission liveAdmission;
     std::vector<InventorySearchGroup> groups;
     uint64_t projectionRevision=0,lastVisit=0;
     GroupTree tree;

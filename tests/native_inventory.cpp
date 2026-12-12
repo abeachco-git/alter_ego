@@ -69,6 +69,34 @@ int case_native_inventory(int,char**){
         assert(!Source::CurrentPublishedIdentity(published,address));
     }
     {
+        Projection p;
+        Row api;api.slot.account="a";api.slot.scope="Bank";api.slot.id=42;api.slot.count=3;api.name="Example";
+        p.rows.push_back(api);
+        LiveItemEvidence live;live.slot=api.slot;live.slot.count=6;live.observedUs=100;live.name="Example";
+        p.liveItems.push_back(live);
+        live.slot.id=43;live.name="Live only";p.liveItems.push_back(live);
+        live.slot.id=44;live.observedUs=99;live.name="Retained";p.liveItems.push_back(live);
+        live.slot.id=45;live.observedUs=100;live.slot.count=0;p.liveItems.push_back(live);
+        live.slot.id=46;live.slot.count=1;live.slot.account="other";p.liveItems.push_back(live);
+        LiveItemAdmission admission{"a","Hero",{{"Bank",100}}};
+        const auto run=[&](const LiveItemAdmission& current,bool physical=false,bool transfer=false,int min=0,
+                           const std::vector<std::string>& words=std::vector<std::string>{}){
+            return SearchInventory(p,{},{},"",{},{},{},words,0,min,transfer,true,physical,
+                [](const std::string&){return true;},[](const Row&){return true;},
+                [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},current);
+        };
+        auto groups=run(admission);
+        assert(groups.size()==2&&groups[0].id==42&&groups[0].count==3&&groups[0].liveLocations.size()==1);
+        assert(groups[1].id==43&&groups[1].count==0&&groups[1].locations.empty()&&groups[1].liveLocations.size()==1);
+        groups=run(admission,false,false,0,{"live"});
+        assert(groups.size()==1&&groups.front().id==43);
+        assert(run({}).size()==1);
+        assert(run(admission,true).size()==1);
+        assert(run(admission,false,true).empty());
+        assert(run(admission,false,false,1).size()==1);
+        assert(p.rows.size()==1&&p.rows.front().slot.count==3);
+    }
+    {
         // Source decision and pacing are exercised independently of a game
         // process and use the exact production consumer helpers.
         GWL_Context c{};c.size=sizeof(c);c.map_id=1;c.profession=1;
@@ -81,6 +109,8 @@ int case_native_inventory(int,char**){
         assert(!gate.Claim(c,false,now+std::chrono::seconds(9)));
         gate.Accepted(c,42);
         assert(gate.Current(c,42,now+std::chrono::seconds(9)));
+        assert(gate.CurrentStamp(c,now+std::chrono::seconds(9))==42);
+        assert(!gate.CurrentStamp(c,now+std::chrono::seconds(10)));
         assert(!gate.Current(c,42,now+std::chrono::seconds(10)));
         assert(!gate.Current(c,41,now));
         assert(gate.Claim(c,true,now+std::chrono::seconds(1)));

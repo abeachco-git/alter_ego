@@ -34,7 +34,26 @@ struct Slot {
 };
 // Display-only observation, not a member of the canonical physical-stock
 // vector or ownership index. The runtime must still qualify its receipt.
-struct LiveItemEvidence {Slot slot;int64_t observedUs=0;};
+struct LiveItemEvidence {
+    Slot slot;int64_t observedUs=0;
+    // Public catalogue presentation only; never instance or stock metadata.
+    std::string name{},rarity{},type{},chat{},subtype{},armorWeight{};
+};
+struct LiveItemAdmission {
+    std::string account,character;
+    std::map<std::string,int64_t> receipts;
+    bool Matches(const LiveItemEvidence& e)const{
+        const auto& s=e.slot;
+        const auto stamp=receipts.find(s.scope);
+        return !account.empty()&&s.account==account&&s.id&&s.count>=0&&
+            (s.character.empty()||s.character==character)&&stamp!=receipts.end()&&
+            stamp->second>0&&e.observedUs==stamp->second;
+    }
+    bool operator==(const LiveItemAdmission& o)const{
+        return account==o.account&&character==o.character&&receipts==o.receipts;
+    }
+    bool operator!=(const LiveItemAdmission& o)const{return !(*this==o);}
+};
 struct BagContainer {
     uint32_t position=0;
     std::optional<uint32_t> item,capacity;

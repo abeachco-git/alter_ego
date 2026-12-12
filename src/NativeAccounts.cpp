@@ -2320,18 +2320,14 @@ bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std
     return it!=v.scopes.end()&&!it->second.liveConflict&&it->second.status=="Ready"&&ScopeFresh(account,scope,character,observed.value_or(it->second.success));
 }
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row){return Fresh(v,row);}
-std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount){
-    std::vector<NativeInventory::Slot> out;
-    if(!id||v.inventory.privateReadFailed)return out;
-    const auto& rows=v.inventory.liveItems;
-    const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
-    if(first==rows.end()||first->slot.id!=id)return out;
+NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount){
+    if(v.inventory.privateReadFailed||v.inventory.liveItems.empty())return {};
     try{
         const auto sample=LiveHost::CurrentGameplay();
-        if(!sample||!CurrentPublishedIdentity(v,sample->address))return out;
+        if(!sample||!CurrentPublishedIdentity(v,sample->address))return {};
         const auto accounts=SelectedAccounts(v,selectedAccount);
         const auto account=std::find_if(accounts.begin(),accounts.end(),[&](const auto& a){return a.id==sample->address.account;});
-        if(account==accounts.end())return out;
+        if(account==accounts.end())return {};
         uint64_t permitted=0;
         for(const auto domain:LiveStorage::Domains){
             const auto bit=LiveStorage::Capability(domain);
@@ -2339,16 +2335,26 @@ std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,u
         }
         const auto now=std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lock(liveStorageMutex);
-        for(auto it=first;it!=rows.end()&&it->slot.id==id;++it){
-            const auto& slot=it->slot;
-            if(slot.account!=sample->address.account||(!slot.character.empty()&&slot.character!=sample->address.name))continue;
-            for(const auto domain:LiveStorage::Domains)
-                if(slot.scope==LiveStorage::Scope(domain)&&(permitted&LiveStorage::Capability(domain))&&
-                   liveStorageCadences.Current(domain,sample->wire,it->observedUs,now)){
-                    out.push_back(slot);break;
-                }
+        LiveItemAdmission admission;
+        for(const auto domain:LiveStorage::Domains){
+            if(!(permitted&LiveStorage::Capability(domain)))continue;
+            const auto stamp=liveStorageCadences.CurrentStamp(domain,sample->wire,now);
+            if(stamp)admission.receipts.emplace(LiveStorage::Scope(domain),*stamp);
         }
+        if(admission.receipts.empty())return {};
+        admission.account=sample->address.account;admission.character=sample->address.name;
+        return admission;
     }catch(...){return {};}
+}
+std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount){
+    std::vector<NativeInventory::Slot> out;
+    if(!id)return out;
+    const auto admission=CurrentLiveItemAdmission(v,selectedAccount);
+    if(admission.receipts.empty())return out;
+    const auto& rows=v.inventory.liveItems;
+    const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
+    for(auto it=first;it!=rows.end()&&it->slot.id==id;++it)
+        if(admission.Matches(*it))out.push_back(it->slot);
     return out;
 }
 bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row){

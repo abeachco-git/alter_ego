@@ -35,7 +35,11 @@ struct InventorySearchKey {
     }
 };
 struct InventorySearchGroup{uint32_t id=0;int64_t count=0;std::string name;std::vector<const Row*> locations;bool currency=false;std::vector<const WalletRow*> balances;
-        int64_t shared=0;std::vector<const Row*> guildLocations;};
+        int64_t shared=0;std::vector<const Row*> guildLocations;
+        // Current observations may establish discoverability, never a total.
+        std::vector<const LiveItemEvidence*> liveLocations{};
+        std::string rarity{},type{},chat{};
+};
 inline bool InventoryNameLess(const InventorySearchGroup& a,const InventorySearchGroup& b){
     const auto an=Lower(a.name),bn=Lower(b.name);
     return an==bn?SearchIdentity{a.currency,a.id}<SearchIdentity{b.currency,b.id}:an<bn;
@@ -48,28 +52,32 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
     const std::set<std::string>& accessibleGuilds,const CharacterFilter& selectedCharacters,
     const std::string& scope,const std::set<std::string>& binding,const std::set<std::string>& rarity,
     const std::set<std::string>& type,const std::vector<std::string>& tokens,int freshness,int minQuantity,
-    bool transfer,bool showResults,bool physical,Allowed allowed,ItemFresh itemFresh,GuildFreshFn guildFresh,WalletFresh walletFresh,const Search::CatalogLink& link={},const CatalogEquipment::Filters& equipment={}){
+    bool transfer,bool showResults,bool physical,Allowed allowed,ItemFresh itemFresh,GuildFreshFn guildFresh,WalletFresh walletFresh,const Search::CatalogLink& link={},const CatalogEquipment::Filters& equipment={},const LiveItemAdmission& live={}){
     std::vector<InventorySearchGroup> groups;
     const auto facet=[](const auto& values,const std::string& value){return values.empty()||values.count(value)!=0;};
     const auto currencyName=InventoryCurrencyName;
     const bool guildEligible=GuildMatchesSelection(scope,selectedCharacters.restricted,transfer);
     const bool walletEligible=WalletMatchesSelection(scope,selectedCharacters.restricted,binding,rarity,type,transfer)&&equipment.Matches(type,"Currency");
         std::map<SearchIdentity,size_t> index;
-        const auto itemMatches=[&](const Row& row){
+        const auto itemMatches=[&](const auto& row){
             const auto& s=row.slot;
             return MatchesStorageView(scope,{},s.scope,s.character)&&facet(binding,BindingName(s.binding))&&
                 facet(rarity,row.rarity)&&equipment.Matches(type,row.type,row.subtype,row.armorWeight)&&link.Matches(LINK_ITEM,s.id)&&Match(row.name,s.id,tokens);
         };
         const auto freshnessMatches=[&](bool fresh){return (freshness!=1||fresh)&&(freshness!=2||!fresh);};
-        const auto addItem=[&](const Row& row,bool shared){
+        const auto itemGroup=[&](const auto& row)->InventorySearchGroup&{
             const SearchIdentity key{false,row.slot.id};
             auto [it,inserted]=index.emplace(key,groups.size());
             if(inserted){
                 InventorySearchGroup group;group.id=row.slot.id;
                 group.name=row.name.empty()?"Item #"+std::to_string(row.slot.id):row.name;
+                group.rarity=row.rarity;group.type=row.type;group.chat=row.chat;
                 groups.push_back(std::move(group));
             }
-            auto& group=groups[it->second];
+            return groups[it->second];
+        };
+        const auto addItem=[&](const Row& row,bool shared){
+            auto& group=itemGroup(row);
             (shared?group.shared:group.count)+=row.slot.count;
             (shared?group.guildLocations:group.locations).push_back(&row);
         };
@@ -87,6 +95,15 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
             if(g==projection.guilds.end()||(freshness!=0&&!freshnessMatches(guildFresh(g->second))))continue;
             for(const auto& row:g->second.rows)if(itemMatches(row))addItem(row,true);
         }
+        // Physical grids require a separate position/coverage reconciliation;
+        // do not expose a search hit there which cannot be rendered honestly.
+        if(showResults&&!physical&&!transfer&&minQuantity<=0&&freshness!=2&&!live.receipts.empty())
+            for(const auto& row:projection.liveItems){
+                const auto& s=row.slot;
+                if(s.count<=0||!live.Matches(row)||!allowed(s.account)||!itemMatches(row)||
+                    !selectedCharacters.Matches(s.account,s.character))continue;
+                itemGroup(row).liveLocations.push_back(&row);
+            }
         if(showResults&&walletEligible&&!link.active)for(const auto& w:projection.wallet){
             if(!allowed(w.account)||!WalletMatchesBalance(w.value,freshness!=0&&walletFresh(w),freshness,physical)||!Match(currencyName(w),w.id,tokens))continue;
             const SearchIdentity key{true,w.id};
@@ -98,7 +115,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
             if(g.count<minQuantity){g.count=0;g.locations.clear();g.balances.clear();}
             if(g.shared<minQuantity){g.shared=0;g.guildLocations.clear();}
         }
-        groups.erase(std::remove_if(groups.begin(),groups.end(),[](const InventorySearchGroup& g){return g.locations.empty()&&g.guildLocations.empty()&&g.balances.empty();}),groups.end());
+        groups.erase(std::remove_if(groups.begin(),groups.end(),[](const InventorySearchGroup& g){return g.locations.empty()&&g.guildLocations.empty()&&g.balances.empty()&&g.liveLocations.empty();}),groups.end());
         std::sort(groups.begin(),groups.end(),[&](const InventorySearchGroup& a,const InventorySearchGroup& b){return InventoryNameLess(a,b);});
     return groups;
 }

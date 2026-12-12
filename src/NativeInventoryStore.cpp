@@ -540,6 +540,9 @@ PublicProjection ReadPublicProjection(Database::Connection& db,const Projection&
         ids.insert(r.slot.infusions.begin(),r.slot.infusions.end());
     };
     for(const auto& r:privateRows.rows)collect(r);
+    // Live-only item definitions use the same local catalogue. Never create
+    // network item demand or ownership just to display a retained observation.
+    for(const auto& r:privateRows.liveItems)if(r.slot.id)ids.insert(r.slot.id);
     // Local-only metadata lookup for reported zero-count items. They never
     // participate in the separate network item-ID demand or ownership index.
     for(const auto& r:privateRows.nonStock)if(r.slot.id)ids.insert(r.slot.id);
@@ -610,7 +613,7 @@ void EnrichProjection(Projection& out,PublicProjection definitions) {
     out.collectionCompletion=std::move(definitions.collectionCompletion);
     out.collectionMembers.clear();
     if(definitions.invalidDetails)out.metadataError="Some cached item details are invalid";
-    auto apply=[&](Row& r){
+    auto apply=[&](auto& r){
         auto i=definitions.items.find(r.slot.id);
         if(i==definitions.items.end())return;
         r.name=i->second.name;r.rarity=i->second.rarity;r.type=i->second.type;r.chat=i->second.chat;
@@ -622,6 +625,7 @@ void EnrichProjection(Projection& out,PublicProjection definitions) {
         }
     };
     for(auto& r:out.rows)apply(r);
+    for(auto& r:out.liveItems)apply(r);
     for(auto& r:out.nonStock)apply(r);
     for(auto& [id,g]:out.guilds){for(auto& r:g.rows)apply(r);for(auto& r:g.nonStock)apply(r);}
     out.materialCategories=std::move(definitions.materialCategories);

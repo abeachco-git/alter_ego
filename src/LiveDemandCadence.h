@@ -38,10 +38,15 @@ public:
         if(!attempted_||!gwl_contract::same_context(attemptContext_,context)||stamp<=0)return;
         receiptContext_=context;receivedStart_=started_;receivedStamp_=stamp;received_=true;
     }
+    std::optional<int64_t> CurrentStamp(const GWL_Context& context,Clock::time_point now)const{
+        if(received_&&receivedStamp_>0&&gwl_contract::same_context(receiptContext_,context)&&
+            now>=receivedStart_&&now-receivedStart_<std::chrono::seconds(RefreshEngine::LiveReadSeconds(Scope)))
+            return receivedStamp_;
+        return {};
+    }
     bool Current(const GWL_Context& context,int64_t stamp,Clock::time_point now)const{
-        return received_&&stamp>0&&stamp==receivedStamp_&&
-            gwl_contract::same_context(receiptContext_,context)&&now>=receivedStart_&&
-            now-receivedStart_<std::chrono::seconds(RefreshEngine::LiveReadSeconds(Scope));
+        const auto current=CurrentStamp(context,now);
+        return current&&*current==stamp;
     }
 };
 }
