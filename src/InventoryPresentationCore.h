@@ -187,6 +187,7 @@ struct InventoryPresentationState {
     std::set<std::string> visibleExpansion;
     bool visibleForced=false;
     std::string layoutKey;
+    bool layoutLiveComplete=false;
     std::vector<PhysicalSection> layout;
     PhysicalMatchCache matches;
     SelectedItemCache selectedItem;

@@ -640,11 +640,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const bool liveObserved=!guild&&liveAdmission.account==path.account&&
             (path.character.empty()||path.character==liveAdmission.character)&&liveAdmission.receipts.count(path.storage);
         if(!observed&&!liveObserved){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
-        if(liveObserved){
-            const bool complete=liveAdmission.CompleteScope(v->inventory.liveItems,path.account,path.storage,path.character);
-            ImGui::TextDisabled("%s",complete?"Live positions (L); installed observations remain API.":
-                "Live cells (L); other cells are retained API or unknown.");
-        }
         const auto warning=guild?InventorySource::RetainedWarning(*guildRow):InventorySource::RetainedWarning(*v,path.account,path.storage,path.character);
         if(*warning)ImGui::TextDisabled("%s",warning);
         if(guild){ImGui::TextUnformatted("Shared coins:");ImGui::SameLine();RenderCoins(guildRow->coins);}
@@ -683,8 +678,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             const auto key=GroupBrowse::PathKey({nav.group,inventoryView.inventoryPreferences.combineBags?"1":"0",inventoryView.inventoryPreferences.combineBank?"1":"0"});
             if(layoutKey!=key){
                 layoutKey=key;
+                prepared.layoutLiveComplete=liveAdmission.CompleteScope(v->inventory.liveItems,path.account,path.storage,path.character);
                 layout=PhysicalSections(v->inventory,path,inventoryView.inventoryPreferences.combineBags,inventoryView.inventoryPreferences.combineBank,liveAdmission);
             }
+            if(liveObserved)ImGui::TextDisabled("%s",prepared.layoutLiveComplete?
+                "Live positions (L); installed observations remain API.":
+                "Live cells (L); other cells are retained API or unknown.");
             const float size=36.f,gap=3.f,pitch=UI::CatalogGridPitch(size,gap);
             const auto drawCell=[&](const Row* row,const LiveItemEvidence* live,size_t ordinal){
                 ImGui::PushID(static_cast<int>(ordinal));
