@@ -165,7 +165,7 @@ inline std::vector<Retained> Read(Database::Connection& db,L::Domain domain,cons
     }
     return out;
 }
-// Project only positive item identities from the same private read
+// Project qualified occupied and explicitly empty positions from the same private read
 // transaction. An older API snapshot never donates binding or instance
 // metadata to a different occupant. Current receipt checks are host-owned.
 inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInventory::LiveItemEvidence>& out){
@@ -175,7 +175,7 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
         "LEFT JOIN native_inventory_scopes m ON m.account=l.account AND m.scope=l.scope AND m.character=l.character "
         "LEFT JOIN native_inventory_slot_stamps t ON t.account=l.account AND t.scope=l.scope AND t.character=l.character "
         "LEFT JOIN cache_character_bindings c ON c.account=l.account AND c.name=l.character "
-        "WHERE l.item_id>0 AND (l.scope<>'Bags' OR (c.local_id=l.binding_id AND c.binding_revision=l.binding_revision))");
+        "WHERE (l.scope<>'Bags' OR (c.local_id=l.binding_id AND c.binding_revision=l.binding_revision))");
     while(q.Step()){
         const auto stamp=q.Integer(9);
         const auto api=ApiWatermark(q.IsNull(10)?0:q.Integer(10),q.IsNull(11)?std::nullopt:std::optional<int64_t>(q.Integer(11)));
@@ -186,7 +186,9 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
             static_cast<uint32_t>(q.Integer(6)),static_cast<uint32_t>(q.Integer(7)),static_cast<uint32_t>(q.Integer(8))};
         const auto domain=slot.scope=="Bags"?L::Domain::Bags:slot.scope=="Bank"?L::Domain::Bank:L::Domain::Shared;
         if(!Valid(domain,f))throw std::runtime_error("Invalid Live item evidence");
-        if(f.kind==GWL_BAG_POSITION){
+        if(f.kind==GWL_BAG_POSITION&&!f.item){
+            slot.position=std::string(NativeInventory::EquippedBagPrefix)+std::to_string(f.position);
+        }else if(f.kind==GWL_BAG_POSITION){
             NativeInventory::BagContainer bag;bag.position=f.position;bag.item=f.item;
             if(f.capacity)bag.capacity=f.capacity;
             slot=NativeInventory::EquippedBagSlot(slot.account,slot.character,bag);

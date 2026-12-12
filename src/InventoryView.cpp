@@ -684,10 +684,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             const float size=36.f,gap=3.f,pitch=UI::CatalogGridPitch(size,gap);
             const auto drawCell=[&](const Row* row,const LiveItemEvidence* live,size_t ordinal){
                 ImGui::PushID(static_cast<int>(ordinal));
-                if(!live&&(!row||!row->slot.id)){
+                if((live&&!live->slot.id)||(!live&&(!row||!row->slot.id))){
                     UI::CatalogTile("##slot",size,0,"",false,IM_COL32(0,0,0,125),IM_COL32(120,110,90,100));
-                    if(!row)UI::CatalogTileCount("?");
-                    if(ImGui::IsItemHovered())UI::Hint(row?"Empty slot (reported)":"Slot contents not reported");
+                    if(live)UI::CatalogTileCount("L");
+                    else if(!row)UI::CatalogTileCount("?");
+                    if(ImGui::IsItemHovered())UI::Hint(live?"Empty slot (Live)":row?"Empty slot (reported)":"Slot contents not reported");
                     ImGui::PopID();return;
                 }
                 const auto& slot=live?live->slot:row->slot;

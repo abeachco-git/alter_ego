@@ -83,8 +83,8 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         const auto bag=PositionIndex(std::string_view(s.position).substr(EquippedBagPrefix.size()));
         if(!bag)continue;
         auto& part=section(std::to_string(*bag),"Bag "+std::to_string(*bag+1));
-        part.label="Bag "+std::to_string(*bag+1)+" (Live container)";
-        part.capacity=s.bagCapacity;
+        part.label="Bag "+std::to_string(*bag+1)+(s.id?" (Live container)":" (Live: not equipped)");
+        part.capacity=s.id?s.bagCapacity:std::optional<uint32_t>(0);
     }
     // Numeric source order where reported, before categorization.
     std::stable_sort(rows.begin(),rows.end(),[](const Row* a,const Row* b){
@@ -126,7 +126,7 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
             section(type,type).cells.push_back(row);
         }else section("reported","Reported order").cells.push_back(row);
     }
-    // Current positive positional observations use their own coordinates.
+    // Current occupied or explicitly empty observations use their own coordinates.
     // Do not infer a complete extent from a highest occupied slot.
     const auto placeLive=[&](PhysicalSection& part,uint32_t ordinal,const LiveItemEvidence* row){
         if(ordinal>=MaxPhysicalSpan)return;

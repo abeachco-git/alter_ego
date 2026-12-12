@@ -100,6 +100,11 @@ int case_native_inventory(int,char**){
         assert(physical[0].cells[0]==&p.rows.front()&&physical[0].LiveAt(0)==&p.liveItems[0]);
         assert(!physical[0].cells[1]&&!physical[0].LiveAt(1));
         assert(physical[0].ItemAt(2)==43&&physical[0].LiveAt(2)==&p.liveItems[1]);
+        p.liveItems[0].slot.id=0;p.liveItems[0].slot.count=0;
+        physical=PhysicalSections(p,{"a","","Bank"},false,false,admission);
+        assert(physical[0].cells[0]==&p.rows.front()&&physical[0].LiveAt(0)&&physical[0].ItemAt(0)==0);
+        assert(!physical[0].LiveAt(1));
+        p.liveItems[0].slot.id=42;p.liveItems[0].slot.count=6;
         physical=PhysicalSections(p,{"a","","Bank"});
         assert(physical.size()==1&&physical[0].cells.size()==1&&!physical[0].LiveAt(0));
         assert(run(admission,false,true).empty());

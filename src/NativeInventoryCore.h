@@ -45,7 +45,8 @@ struct LiveItemAdmission {
     bool Matches(const LiveItemEvidence& e)const{
         const auto& s=e.slot;
         const auto stamp=receipts.find(s.scope);
-        return !account.empty()&&s.account==account&&s.id&&s.count>=0&&
+        const bool explicitEmpty=!s.id&&s.count==0&&(s.scope=="Bags"||s.scope=="Bank"||s.scope=="Shared inventory");
+        return !account.empty()&&s.account==account&&(s.id||explicitEmpty)&&s.count>=0&&
             (s.character.empty()||s.character==character)&&stamp!=receipts.end()&&
             stamp->second>0&&e.observedUs==stamp->second;
     }
