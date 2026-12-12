@@ -896,9 +896,9 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     if (state.equipmentTab > 0 && state.equipmentTab <= maxTab)
         tab = state.equipmentTab;
     std::optional<ConfigurationComparison::EquipmentFallback> projection;
-    if(evidence.activeEquipment&&evidence.activeEquipment->active_equipment_tab==tab&&
-        evidence.activeEquipment->profession==ch.profession)
-        projection=ConfigurationComparison::Equipment(ch,*evidence.activeEquipment,evidence.equipmentConflict);
+    if(tab!=active)Live::RuntimeHost::DemandInactiveEquipment(ch.account_name,ch.name,tab);
+    if(const auto* gear=evidence.EquipmentFor(ch,tab))
+        projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentConflictFor(tab));
     const bool missingBody=observed>0&&tab==observed&&!projection&&!CaptureSource::HasEquipment(ch,tab);
     if(missingBody){
         projection.emplace();projection->value.profession=ch.profession;projection->value.active_equipment_tab=tab;
@@ -908,7 +908,8 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     if(projection){
         ImGui::TextDisabled(missingBody?"Active equipment body not reported":projection->Any()?"Live + retrieved API (partial)":"Live equipment (partial)");
         if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Appearance, instance details and complete capture require retrieved equipment.");
-    }else if(observed>0&&tab==observed&&evidence.equipmentConflict)
+    }else if((observed>0&&tab==observed&&evidence.equipmentConflict)||
+        (tab==evidence.inactiveEquipmentTab&&evidence.inactiveEquipmentConflict))
         ImGui::TextDisabled("Retrieved equipment may not reflect the current configuration.");
 
     // Fashion menu: share the right-clicked tab's look as a wardrobe template chat link.

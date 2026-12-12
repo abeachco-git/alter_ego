@@ -139,11 +139,15 @@ inline const char* EquipmentSlot(uint32_t slot){
 // never copies API freshness or unknown instance attributes. It is not
 // admitted to the account cache or used as a complete equipment snapshot.
 template<class Catalog>
-std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentRow>& rows,const std::string& profession){
-    if(rows.size()>GWL_MAX_EQUIPMENT_ROWS||!gwl_contract::scoped_equipment(GWL_CONFIGURATION_ACTIVE,rows.data(),static_cast<uint32_t>(rows.size()))||
-        profession.empty())return {};
-    Character out;out.profession=profession;out.active_equipment_tab=static_cast<int>(rows.front().template_index)+1;
+std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>& rows,const std::string& profession,
+    GWL_ConfigurationScope scope,int tab){
+    if(rows.size()>GWL_MAX_EQUIPMENT_ROWS||!gwl_contract::scoped_equipment(scope,rows.data(),static_cast<uint32_t>(rows.size()))||
+        profession.empty()||tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES))return {};
+    // The gear-only projection is scoped to the requested display tab.
+    // Its tab field is not a selection observation; the wire marker is.
+    Character out;out.profession=profession;out.active_equipment_tab=tab;
     for(const auto& row:rows){
+        if(static_cast<int>(row.template_index)+1!=tab)continue;
         const auto slot=EquipmentSlot(row.slot);if(!slot)continue;
         if(row.state==GWL_SLOT_EMPTY){
             EquipmentItem empty;empty.tab=out.active_equipment_tab;empty.slot=slot;empty.explicitly_empty=true;
@@ -203,16 +207,21 @@ std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentR
     }
     return out.equipment.empty()?std::nullopt:std::optional<Character>(std::move(out));
 }
-inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row,Conflicts& result){
+template<class Catalog>
+std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentRow>& rows,const std::string& profession){
+    if(rows.empty())return {};
+    return ProjectEquipmentTab<Catalog>(rows,profession,GWL_CONFIGURATION_ACTIVE,static_cast<int>(rows.front().template_index)+1);
+}
+inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row,Conflicts& result,bool compareSelection=true){
     const auto slot=EquipmentSlot(row.slot);
     if(!slot)return;
     const int tab=static_cast<int>(row.template_index)+1;
-    if(ch.active_equipment_tab>0){
+    if(compareSelection&&ch.active_equipment_tab>0){
         result.equipmentTab.Compare(0,ch.active_equipment_tab!=tab);
         if(ch.active_equipment_tab!=tab)return;
     }
     const auto* item=FindComparisonEquipment(ch.equipment,slot,tab);
-    if(!item||!item->id||item->physical_supplement)return;
+    if(!item||!item->id||item->physical_supplement||(!compareSelection&&item->tab!=tab))return;
     auto& diff=result.equipment[row.slot];
     if(row.state==GWL_SLOT_EMPTY){diff.Compare(0,true);return;}
     if(row.state!=GWL_SLOT_OCCUPIED)return;

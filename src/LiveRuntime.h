@@ -38,6 +38,22 @@ struct ConfigurationEvidence {
     // Selection is independently qualified by a scoped active marker.
     int buildSelection=0,equipmentSelection=0;
     std::string profession;
+    // Independently qualified, demand-scoped inactive display projection.
+    std::shared_ptr<const Character> inactiveEquipment;
+    bool inactiveEquipmentConflict=false;
+    int inactiveEquipmentTab=0;
+    const Character* EquipmentFor(const Character& ch,int tab)const{
+        if(profession!=ch.profession)return nullptr;
+        if(activeEquipment&&activeEquipment->active_equipment_tab==tab&&activeEquipment->profession==ch.profession)
+            return activeEquipment.get();
+        if(inactiveEquipment&&inactiveEquipment->active_equipment_tab==tab&&inactiveEquipment->profession==ch.profession)
+            return inactiveEquipment.get();
+        return nullptr;
+    }
+    bool EquipmentConflictFor(int tab)const{
+        if(tab==inactiveEquipmentTab)return inactiveEquipmentConflict;
+        return tab==equipmentSelection||(activeEquipment&&activeEquipment->active_equipment_tab==tab)?equipmentConflict:false;
+    }
     int ObservedBuildTab(const Character& ch)const{
         return buildSerial&&profession==ch.profession?buildSelection:0;
     }
@@ -47,6 +63,8 @@ struct ConfigurationEvidence {
 };
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);
+// Record visible inactive-tab demand; the existing watcher owns acquisition.
+void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept;
 void InvalidateGameplay() noexcept;
 void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
 // Worker-only manual refresh preflight. Shares the background configuration

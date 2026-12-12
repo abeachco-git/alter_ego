@@ -70,7 +70,10 @@ inline int64_t ApiWatermark(Database::Connection& db,const CharacterIdentity::Ad
 // Per-field updates reject older/equal observations and preserve omissions.
 inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,int64_t stamp,const std::vector<Field>& fields,std::vector<Field>* admitted=nullptr){
     if(admitted)admitted->clear();
-    if(stamp<=0||fields.empty()||fields.size()>128||!Bound(db,a))return false;
+    // One active and one explicitly requested display tab: each position
+    // has at most base, stat and two component collections, plus selection.
+    constexpr std::size_t maximum=1+2*GWL_EQUIP_RELIC*4;
+    if(stamp<=0||fields.empty()||fields.size()>maximum||!Bound(db,a))return false;
     std::set<std::tuple<int,int,int>> keys;
     for(const auto& f:fields)
         if(!Valid(f)||!keys.emplace(static_cast<int>(f.kind),f.tab,f.position).second)return false;

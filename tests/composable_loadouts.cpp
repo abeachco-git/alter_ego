@@ -330,6 +330,28 @@ void CheckConfiguration(){
     assert(admittedZero&&admittedZero->equipment[0].infusions_observed&&admittedZero->equipment[0].infusions.empty());
     auto zeroFallback=CC::Equipment(oldHelm,*admittedZero,false);
     assert(zeroFallback.value.equipment[0].infusions.empty()&&!zeroFallback.Has("Helm",CC::Infusions));
+    // An all-template reply can be projected independently without
+    // turning an inactive view into an active selection observation.
+    {
+        auto active=gear;active.active={GWL_VALUE_KNOWN,1};active.template_index=0;
+        auto inactive=active;inactive.template_index=1;inactive.active.value=0;
+        inactive.state=GWL_SLOT_EMPTY;inactive.item_id={};inactive.stat_id={};
+        for(auto& v:inactive.upgrades)v={};
+        for(auto& v:inactive.infusions)v={};
+        auto selected=ProjectEquipmentTab<ConfigurationCatalog>({active,inactive},"Necromancer",GWL_CONFIGURATION_ALL,2);
+        assert(selected&&selected->active_equipment_tab==2&&selected->equipment.size()==1&&selected->equipment[0].explicitly_empty);
+        const auto fields=Persistence::EquipmentFields(2,&*selected,false);
+        assert(fields.size()==1&&fields[0].kind==K::Item&&fields[0].tab==2&&!fields[0].count);
+        assert(!Persistence::Receipt{fields}.Selection(K::EquipmentSelection));
+        assert(!ProjectActiveEquipment<ConfigurationCatalog>({active,inactive},"Necromancer"));
+        assert(!ProjectEquipmentTab<ConfigurationCatalog>({active,inactive},"Necromancer",GWL_CONFIGURATION_ALL,3));
+        auto admitted=Persistence::AdmittedEquipment(*selected,Persistence::Receipt{fields});
+        assert(admitted&&admitted->equipment[0].explicitly_empty);
+        auto retrieved=oldHelm;retrieved.active_equipment_tab=1;retrieved.equipment.front().tab=2;
+        Conflicts inactiveDiff;
+        EquipmentDifferences(retrieved,inactive,inactiveDiff,false);
+        assert(!inactiveDiff.equipmentTab.Conflict()&&inactiveDiff.equipment[GWL_EQUIP_HELM].Conflict());
+    }
     // Active template selection must follow semantic tab identity, including
     // sparse/reordered cached tabs, but never redirect explicit selections.
     using namespace AlterEgo::ComparisonSelection;

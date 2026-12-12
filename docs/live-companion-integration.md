@@ -881,3 +881,7 @@ Owner confirmed objective 215 is not yet resolved by the public API and requeste
 ### Explicit empty equipment receipts
 
 Private cache revision 8 preserves all previous configuration observations and permits count-zero item and component facts. Unknown values remain omitted; explicit empty active slots receive a distinct display marker and prevent stale API item fallback in that position. Complete known component arrays (including zero installed components) retain their exact dependency and receipt watermark. No API success clock or historical account snapshot is rewritten. Inactive fields, appearance, and provider-side empty socket qualification are independent. Exact qualification pending.
+
+### Demand-scoped inactive equipment
+
+The existing active configuration watcher remains active-only by default. Visible inactive equipment detail/comparison renews a short, identity- and management-revision-bound demand; the next existing equipment poll requests the all-template response instead of active-only. The active marker remains authoritative and only the selected inactive tab is projected and persisted alongside the active one. Each tab retains separate contradiction evidence; inactive receipts never write selection. No extra worker or polling cadence. Unknown fields retain exact-tab API fallback when compatible; inactive appearance and full capture remain API-owned. Exact CI pending.

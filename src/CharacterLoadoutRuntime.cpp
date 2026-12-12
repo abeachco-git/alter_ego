@@ -26,8 +26,7 @@ static bool ApplicableBuild(const Live::RuntimeHost::ConfigurationEvidence& evid
 }
 static bool ApplicableEquipment(const Live::RuntimeHost::ConfigurationEvidence& evidence,
         const Character& ch,int tab){
-    return evidence.activeEquipment&&evidence.activeEquipment->active_equipment_tab==tab&&
-        evidence.activeEquipment->profession==ch.profession;
+    return evidence.EquipmentFor(ch,tab)!=nullptr;
 }
 AlterEgo::BuildComparison CalculateWithEvidence(
     const AlterEgo::SavedBuild& saved, const AlterEgo::Character& liveCharacter,
@@ -38,7 +37,7 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     std::optional<ConfigurationComparison::BuildFallback> fallback;
     std::optional<ConfigurationComparison::EquipmentFallback> equipmentFallback;
     if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.activeBuild,evidence.buildConflict);
-    if(useEquipment)equipmentFallback=ConfigurationComparison::Equipment(liveCharacter,*evidence.activeEquipment,evidence.equipmentConflict);
+    if(useEquipment)equipmentFallback=ConfigurationComparison::Equipment(liveCharacter,*evidence.EquipmentFor(liveCharacter,equipmentTab),evidence.EquipmentConflictFor(equipmentTab));
     auto result=AlterEgo::ComparisonRuntime::Calculate(saved,liveCharacter,fallback?fallback->value:live,equipmentTab,compareExactItems,{
         LiveCompanionSlots,RevenantTypedContext,CanonicalCompanionIdentity,
         [](bool legend,uint32_t id){return ResolveProfessionChoice(legend,id).name;},
@@ -55,6 +54,8 @@ AlterEgo::BuildComparison CalculateWithEvidence(
 AlterEgo::BuildComparison CalculateSavedVsLiveComparison(
     const SavedBuild& saved,const Character& ch,const BuildTemplate& tab,int equipmentTab,bool compareExactItems){
     const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    const int active=evidence.ObservedEquipmentTab(ch)>0?evidence.ObservedEquipmentTab(ch):ch.active_equipment_tab;
+    if(equipmentTab!=active)Live::RuntimeHost::DemandInactiveEquipment(ch.account_name,ch.name,equipmentTab);
     return CalculateWithEvidence(saved,ch,tab,equipmentTab,compareExactItems,evidence);
 }
 

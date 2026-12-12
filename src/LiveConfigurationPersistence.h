@@ -27,10 +27,11 @@ inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build){
     if(bar.elite)out.push_back({Kind::Elite,tab,0,0,1,{bar.elite}});
     return out;
 }
-inline std::vector<Field> EquipmentFields(int tab,const Character* equipment){
+inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,bool includeSelection=true){
     if(tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES)||
        (equipment&&equipment->active_equipment_tab!=tab))return {};
-    std::vector<Field> out{{Kind::EquipmentSelection,0,0,0,1,{static_cast<uint32_t>(tab)}}};
+    std::vector<Field> out;
+    if(includeSelection)out.push_back({Kind::EquipmentSelection,0,0,0,1,{static_cast<uint32_t>(tab)}});
     if(!equipment)return out;
     for(const auto& item:equipment->equipment){
         if((!item.id&&!item.explicitly_empty)||item.tab!=tab||item.physical_supplement)continue;

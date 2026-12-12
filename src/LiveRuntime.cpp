@@ -33,7 +33,12 @@ struct Owner {
     std::shared_ptr<const BuildTemplate> activeBuild;
     uint64_t buildSerial=0,equipmentSerial=0;
     int buildSelection=0,equipmentSelection=0;
-    std::shared_ptr<const Character> activeEquipment;
+    std::shared_ptr<const Character> activeEquipment,inactiveEquipment;
+    Configuration::Conflicts inactiveConflicts;
+    int inactiveTab=0,inactiveDemandTab=0;
+    GWL_Context inactiveDemandContext{};
+    uint64_t inactiveDemandRevision=0;
+    Clock::time_point inactiveDemandAt{};
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
     bool prepared=false,coreReady=false,initialCheckFinished=false,loadingCharacter=false;
@@ -221,6 +226,7 @@ struct ConfigurationWork {
     GWL_Context expected{};
     uint64_t bits=0,revision=0;
     Clock::time_point started{};
+    int inactiveTab=0;
 };
 std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t requested,
     const CharacterIdentity::Address* manualTarget=nullptr){
@@ -243,8 +249,11 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
     if(!bits)return {};
     state.configurationPending=true;
     state.configurationContext=expected;state.configurationRevision=revision;
-    if(!same){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.buildSelection=state.equipmentSelection=0;}
-    return ConfigurationWork{expected,bits,revision,now};
+    if(!same){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveConflicts={};state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
+    const bool demand=!manualTarget&&state.inactiveDemandTab>0&&state.inactiveDemandRevision==revision&&
+        now>=state.inactiveDemandAt&&now-state.inactiveDemandAt<std::chrono::seconds(2)&&
+        gwl_contract::same_context(expected,state.inactiveDemandContext);
+    return ConfigurationWork{expected,bits,revision,now,demand?state.inactiveDemandTab:0};
 }
 void FinishConfiguration(Owner& state){
     std::lock_guard<std::mutex> lock(state.mutex);
@@ -270,9 +279,10 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         const auto fresh=CurrentGameplay();
         return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
     };
-    Configuration::Conflicts differences;
+    Configuration::Conflicts differences,inactiveDifferences;
     std::shared_ptr<const BuildTemplate> projected;
-    std::shared_ptr<const Character> projectedEquipment;
+    std::shared_ptr<const Character> projectedEquipment,projectedInactive;
+    int inactiveTab=0;
     bool observed=false,buildAttempted=false,equipmentAttempted=false;
     int64_t buildStamp=0,equipmentStamp=0;
     std::vector<Cache::LiveConfigurationStore::Field> buildFields,equipmentFields;
@@ -291,13 +301,30 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(bits&GWL_CAP_EQUIPMENT)if(const auto request=NewGameplayRequest(*sample)){
         equipmentAttempted=true;
         equipmentStamp=Cache::ObservationTime();
-        const auto gear=ReadEquipment(*request,GWL_CONFIGURATION_ACTIVE,GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
+        const auto scope=work.inactiveTab>0?GWL_CONFIGURATION_ALL:GWL_CONFIGURATION_ACTIVE;
+        const auto gear=ReadEquipment(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
+        inactiveTab=work.inactiveTab;
         if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
-            observed=true;
-            for(const auto& row:gear.rows)Configuration::EquipmentDifferences(*ch,row,differences);
-            if(auto qualified=Configuration::ProjectActiveEquipment<EquipmentCatalog>(gear.rows,ch->profession))
-                projectedEquipment=std::make_shared<const Character>(std::move(*qualified));
-            equipmentFields=Configuration::Persistence::EquipmentFields(static_cast<int>(gear.rows.front().template_index)+1,projectedEquipment.get());
+            const auto active=std::find_if(gear.rows.begin(),gear.rows.end(),[](const auto& row){return row.active.state==GWL_VALUE_KNOWN&&row.active.value;});
+            if(active!=gear.rows.end()){
+                observed=true;
+                const int tab=static_cast<int>(active->template_index)+1;
+                if(inactiveTab==tab)inactiveTab=0;
+                for(const auto& row:gear.rows){
+                    if(row.active.value)Configuration::EquipmentDifferences(*ch,row,differences);
+                    else if(inactiveTab>0&&static_cast<int>(row.template_index)+1==inactiveTab)
+                        Configuration::EquipmentDifferences(*ch,row,inactiveDifferences,false);
+                }
+                if(auto qualified=Configuration::ProjectEquipmentTab<EquipmentCatalog>(gear.rows,ch->profession,scope,tab))
+                    projectedEquipment=std::make_shared<const Character>(std::move(*qualified));
+                equipmentFields=Configuration::Persistence::EquipmentFields(tab,projectedEquipment.get());
+                if(inactiveTab>0){
+                    if(auto qualified=Configuration::ProjectEquipmentTab<EquipmentCatalog>(gear.rows,ch->profession,scope,inactiveTab))
+                        projectedInactive=std::make_shared<const Character>(std::move(*qualified));
+                    const auto fields=Configuration::Persistence::EquipmentFields(inactiveTab,projectedInactive.get(),false);
+                    equipmentFields.insert(equipmentFields.end(),fields.begin(),fields.end());
+                }
+            }
         }
     }
     const auto latest=current();
@@ -339,14 +366,19 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             auto admitted=Configuration::Persistence::AdmittedEquipment(*projectedEquipment,equipmentReceipt);
             projectedEquipment=admitted?std::make_shared<const Character>(std::move(*admitted)):nullptr;
         }
+        if(projectedInactive){
+            auto admitted=Configuration::Persistence::AdmittedEquipment(*projectedInactive,equipmentReceipt);
+            projectedInactive=admitted?std::make_shared<const Character>(std::move(*admitted)):nullptr;
+        }
         protect(differences.equipmentTab);
         for(auto& d:differences.equipment)protect(d);
+        for(auto& d:inactiveDifferences.equipment)protect(d);
     }
     if(version!=GW2API::GetCharacterDataRevision())return;
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto check=state.gameplay.Current(Clock::now());
     if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
-    if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.buildSelection=state.equipmentSelection=0;}
+    if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveConflicts={};state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
     state.configurationConflicts.Reconcile(differences);state.configurationVersion=version;
     if(buildAttempted){
         state.activeBuild=std::move(projected);state.buildReceived=started;++state.buildSerial;
@@ -355,6 +387,10 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(equipmentAttempted){
         state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=started;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
+        if(state.inactiveTab!=inactiveTab)state.inactiveConflicts={};
+        state.inactiveTab=inactiveTab;
+        state.inactiveConflicts.Reconcile(inactiveDifferences);
+        state.inactiveEquipment=std::move(projectedInactive);
     }
 }
 void ScheduleConfiguration(Owner& state){
@@ -399,8 +435,22 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     if(!(suspended&GWL_CAP_EQUIPMENT)&&(state->equipmentSelection>0||state->activeEquipment)&&now>=state->equipmentReceived&&
        now-state->equipmentReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds)){
         result.activeEquipment=state->activeEquipment;result.equipmentSerial=state->equipmentSerial;result.equipmentSelection=state->equipmentSelection;
+        result.inactiveEquipment=state->inactiveEquipment;result.inactiveEquipmentConflict=state->inactiveConflicts.Conflict();
+        result.inactiveEquipmentTab=state->inactiveTab;
     }
     return result;
+}
+void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept{
+    if(tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES))return;
+    try{if(auto* state=owner.Peek()){
+        const auto now=Clock::now();
+        std::lock_guard<std::mutex> lock(state->mutex);
+        const auto sample=state->gameplay.Current(now);
+        if(!sample||sample->address.account!=account||sample->address.name!=name||
+           !state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return;
+        state->inactiveDemandContext=sample->wire;state->inactiveDemandRevision=state->managementRevision;
+        state->inactiveDemandAt=now;state->inactiveDemandTab=tab;
+    }}catch(...){}
 }
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version){
     const auto evidence=CurrentConfiguration(account,name,version);
