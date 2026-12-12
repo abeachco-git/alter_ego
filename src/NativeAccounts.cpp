@@ -907,7 +907,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             if(stillCurrent()){
                 std::lock_guard<std::mutex> lock(liveStorageMutex);
                 const auto submitted=qualified->values.slots.size()+qualified->values.containers.size();
-                const auto complete=qualified->completePositions&&receipt.Complete(submitted)?submitted:0;
+                const auto complete=receipt.completePositions&&receipt.Complete(submitted)?submitted:0;
                 liveStorageCadences.Accepted(domain,request->context,receipt.stamp,complete);
             }
             return true;

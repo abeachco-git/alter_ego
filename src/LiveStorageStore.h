@@ -87,6 +87,7 @@ struct Retained {
 struct Receipt {
     int64_t stamp=0;
     std::vector<Field> fields;
+    bool completePositions=false; // independently qualified and committed as one extent
     // Completeness of submitted writes only; never scope completeness.
     bool Complete(size_t submitted)const{return stamp>0&&submitted>0&&fields.size()==submitted;}
 };
@@ -96,7 +97,7 @@ inline void ScopeKey(Database::Statement& q,L::Domain domain,const CharacterIden
 // Same account owner and caller-owned transaction; never touch the API
 // snapshot, its attempt/success clocks or the physical-stock index.
 inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a,
-    int64_t stamp,const std::vector<Field>& fields,Receipt* admitted=nullptr){
+    int64_t stamp,const std::vector<Field>& fields,Receipt* admitted=nullptr,bool completePositions=false){
     if(admitted)*admitted={};
     if(stamp<=0||fields.empty()||fields.size()>GWL_MAX_ITEMS||!Bound(db,domain,a))return false;
     std::set<std::tuple<uint32_t,uint32_t,uint32_t>> keys;
@@ -104,6 +105,22 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
     if(ApiWatermark(db,domain,a)>=stamp)return true; // API wins ties
     const bool bags=domain==L::Domain::Bags;
     const int64_t binding=bags?a.binding.id:0,revision=bags?a.binding.revision:0;
+    {
+        auto priorExtent=db.Prepare("SELECT binding_id,binding_revision,observed_us FROM private_live_storage_coverage WHERE account=? AND scope=? AND character=?");
+        ScopeKey(priorExtent,domain,a);
+        if(priorExtent.Step()){
+            if(priorExtent.Integer(0)!=binding||priorExtent.Integer(1)!=revision)return false;
+            // A stale reply must not resurrect a coordinate removed by a
+            // later independently complete extent.
+            if(priorExtent.Integer(2)>=stamp)return true;
+        }
+    }
+    if(completePositions){
+        auto newest=db.Prepare("SELECT coalesce(max(observed_us),0) FROM private_live_storage_values WHERE account=? AND scope=? AND character=?");
+        ScopeKey(newest,domain,a);
+        if(!newest.Step())return false;
+        if(newest.Integer(0)>=stamp)completePositions=false;
+    }
     auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us FROM private_live_storage_values WHERE account=? AND scope=? AND character=? AND kind=? AND container=? AND position=?");
     auto put=db.Prepare("INSERT INTO private_live_storage_values VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(account,scope,character,kind,container,position) DO UPDATE SET observed_us=excluded.observed_us,item_id=excluded.item_id,quantity=excluded.quantity,capacity=excluded.capacity");
@@ -122,6 +139,18 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
         key(put,f,2);put.Bind(4,binding);put.Bind(5,revision);
         put.Bind(9,stamp);put.Bind(10,f.item);put.Bind(11,f.quantity);put.Bind(12,f.capacity);
         put.Execute();put.Reset();result.fields.push_back(f);
+    }
+    if(completePositions&&result.Complete(fields.size())){
+        // The complete extent establishes removal of older out-of-extent
+        // evidence. No synthetic empty position is written. Preserve a
+        // separate negative-evidence watermark for future API reconciliation.
+        auto prune=db.Prepare("DELETE FROM private_live_storage_values WHERE account=? AND scope=? AND character=? AND observed_us<?");
+        ScopeKey(prune,domain,a);prune.Bind(4,stamp);prune.Execute();
+        auto mark=db.Prepare("INSERT INTO private_live_storage_coverage VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(account,scope,character) DO UPDATE SET binding_id=excluded.binding_id,binding_revision=excluded.binding_revision,observed_us=excluded.observed_us,positions=excluded.positions");
+        ScopeKey(mark,domain,a);mark.Bind(4,binding);mark.Bind(5,revision);mark.Bind(6,stamp);
+        mark.Bind(7,static_cast<int64_t>(fields.size()));mark.Execute();
+        result.completePositions=true;
     }
     // Even the union of historical positions must remain bounded. Reject
     // inconsistent geometry instead of growing storage without limit.
@@ -142,7 +171,7 @@ inline Receipt Capture(const std::string& root,L::Domain domain,const CharacterI
         std::filesystem::create_directories(path.parent_path());
         return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->Receipt{
             Database::Transaction tx(db);Receipt receipt;
-            if(!stillCurrent()||!Store(db,domain,a,stamp,*fields,&receipt)||!stillCurrent())return {};
+            if(!stillCurrent()||!Store(db,domain,a,stamp,*fields,&receipt,admission.completePositions)||!stillCurrent())return {};
             tx.Commit();return receipt;
         });
     }catch(...){return {};}
@@ -233,6 +262,29 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
             conflict=item!=apiItem||(item>0&&capacity>0&&!q.IsNull(15)&&capacity!=q.Integer(15));
         }
         if(conflict)conflicts.emplace(q.Text(0),q.Text(1),q.Text(2));
+    }
+    // A complete newer extent can also contradict an older occupied API
+    // coordinate that no longer exists. This is protective evidence after
+    // receipt expiry/restart, not a positive Live observation. A subsequent
+    // comparable Live position may resolve that coordinate.
+    auto extents=db.Prepare(
+        "SELECT e.account,e.scope,e.character,e.observed_us,m.success,t.observed_us "
+        "FROM private_live_storage_coverage e "
+        "JOIN native_inventory_scopes m USING(account,scope,character) "
+        "LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) "
+        "LEFT JOIN cache_character_bindings c ON c.account=e.account AND c.name=e.character "
+        "WHERE m.success>0 AND (e.scope<>'Bags' OR (c.local_id=e.binding_id AND c.binding_revision=e.binding_revision)) AND ("
+        "EXISTS(SELECT 1 FROM native_inventory_slots s WHERE s.account=e.account AND s.scope=e.scope AND s.character=e.character "
+        "AND s.item_id IS NOT NULL AND s.quantity>0 AND substr(s.position,1,1)<>'@' "
+        "AND NOT EXISTS(SELECT 1 FROM private_live_storage_values l WHERE l.account=e.account AND l.scope=e.scope AND l.character=e.character "
+        "AND l.binding_id=e.binding_id AND l.binding_revision=e.binding_revision AND l.kind=1 AND l.observed_us>=e.observed_us "
+        "AND s.position=CASE WHEN e.scope='Bags' THEN CAST(l.container AS TEXT)||'/'||CAST(l.position AS TEXT) ELSE CAST(l.position AS TEXT) END)) "
+        "OR (e.scope='Bags' AND EXISTS(SELECT 1 FROM native_character_bags b WHERE b.account=e.account AND b.character=e.character AND b.item_id IS NOT NULL "
+        "AND NOT EXISTS(SELECT 1 FROM private_live_storage_values l WHERE l.account=e.account AND l.scope=e.scope AND l.character=e.character "
+        "AND l.binding_id=e.binding_id AND l.binding_revision=e.binding_revision AND l.kind=2 AND l.position=b.position AND l.observed_us>=e.observed_us))))");
+    while(extents.Step()){
+        const auto api=ApiWatermark(extents.Integer(4),extents.IsNull(5)?std::nullopt:std::optional<int64_t>(extents.Integer(5)));
+        if(extents.Integer(3)>api)conflicts.emplace(extents.Text(0),extents.Text(1),extents.Text(2));
     }
     return conflicts;
 }

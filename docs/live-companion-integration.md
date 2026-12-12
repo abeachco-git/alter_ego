@@ -810,3 +810,18 @@ actual filtered Live pointers rather than reconstructing filter predicates.
 Duplicate material identities fail closed, including for the loose-stock
 consumer. No provider capability, cadence, schema or API request change.
 Exact CI pending.
+
+
+### Durable complete storage extent protection (candidate)
+
+Current receipt expiry previously risked making obsolete API positions
+eligible again if the complete newer extent omitted those coordinates rather
+than explicitly reporting an empty slot. AE1C revision 6 stores only the
+independently committed extent watermark and count, prunes older omitted
+Live rows transactionally, and preserves negative scope evidence across
+receipt expiry and restart. A later comparable observation or newer API
+watermark reconciles it; a stale reply cannot resurrect removed coordinates.
+Existing API rows and attempt/success timestamps are unchanged. Current
+positive receipt admission still requires the live gameplay fence and exact
+committed position coverage. No production activation, extra worker or
+polling change. Migration, database regression and benchmark gates pending.

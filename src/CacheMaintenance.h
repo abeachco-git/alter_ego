@@ -146,12 +146,12 @@ inline void InvalidateAccountDatabase(const fs::path& path,CacheOperation op){
     case CacheOperation::Characters:
         db.Exec("DELETE FROM character_rows; DELETE FROM character_snapshot;"
                 "DELETE FROM native_inventory_scopes WHERE scope IN ('Roster','Bags','Equipment'); DELETE FROM native_roster_state;"
-                "DELETE FROM private_live_storage_values WHERE scope='Bags'; DELETE FROM cache_character_identity_state; DELETE FROM private_observation_snapshots WHERE character<>'';"
+                "DELETE FROM private_live_storage_coverage WHERE scope='Bags'; DELETE FROM private_live_storage_values WHERE scope='Bags'; DELETE FROM cache_character_identity_state; DELETE FROM private_observation_snapshots WHERE character<>'';"
                 "DELETE FROM activity_scopes WHERE character<>'';");break;
     case CacheOperation::Inventory:
         // Retain the roster, account profile, independent character projections and public catalogs.
         db.Exec("DELETE FROM native_inventory_scopes WHERE scope NOT IN ('Roster','Account profile'); DELETE FROM native_wallet;"
-                "DELETE FROM private_live_material_values; DELETE FROM private_live_storage_values; DELETE FROM native_guild_access; DELETE FROM native_guilds;"
+                "DELETE FROM private_live_material_values; DELETE FROM private_live_storage_coverage; DELETE FROM private_live_storage_values; DELETE FROM native_guild_access; DELETE FROM native_guilds;"
                 "DELETE FROM activity_scopes WHERE scope IN ('Bags','Equipment','Bank','Shared inventory','Materials','Legendary Armory');"
                 "DELETE FROM private_observation_snapshots WHERE field IN ('equipment_physical','equipment_physical_summary','bags_discovery');");break;
     case CacheOperation::AccountProgress:

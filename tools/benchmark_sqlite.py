@@ -83,13 +83,18 @@ def migrate_private(db):
     materials = re.findall(r'R"SQL\((.*?)\)SQL"', revision5, re.S)
     if len(materials) != 1:
         raise RuntimeError("Unrecognized private materials revision")
+    revision6 = (ROOT / "src/AccountCacheRevision6.h").read_text(encoding="utf-8")
+    coverage = re.findall(r'R"SQL\((.*?)\)SQL"', revision6, re.S)
+    if len(coverage) != 1:
+        raise RuntimeError("Unrecognized private storage coverage revision")
     assert db.execute("PRAGMA user_version").fetchone() == (1,)
     assert db.execute("PRAGMA application_id").fetchone() == (rev1_constant("AccountCacheApplicationId"),)
     prior = db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall()
-    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(blocks) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
+    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(blocks) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
     assert db.execute("SELECT count(*) FROM private_live_configuration_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_storage_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_material_values").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM private_live_storage_coverage").fetchone() == (0,)
     assert db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall() == prior
     assert db.execute("SELECT count(*) FROM native_wallet_provenance WHERE source='api-legacy'").fetchone() == (len(prior),)
     assert db.execute("SELECT count(*) FROM native_wallet_api_observations").fetchone() == (2,)

@@ -70,8 +70,8 @@ inline std::optional<std::set<std::string>> AdoptCache(Database::Connection& db,
     auto affected=ChangedAddresses(prior,next);
     // Legacy or otherwise unbound cached character scopes are never assumed
     // to belong to a new identity. Preserve unrelated account-wide scopes.
-    auto cached=db.Prepare("SELECT name FROM character_rows WHERE account_name=? UNION SELECT character FROM native_inventory_scopes WHERE account=? AND scope IN ('Bags','Equipment') AND character<>'' UNION SELECT character FROM private_observation_snapshots WHERE account=? AND character<>'' UNION SELECT character FROM private_live_configuration_values WHERE account=? UNION SELECT character FROM private_live_storage_values WHERE account=? AND scope='Bags'");
-    cached.Bind(1,state.account);cached.Bind(2,state.account);cached.Bind(3,state.account);cached.Bind(4,state.account);cached.Bind(5,state.account);
+    auto cached=db.Prepare("SELECT name FROM character_rows WHERE account_name=? UNION SELECT character FROM native_inventory_scopes WHERE account=? AND scope IN ('Bags','Equipment') AND character<>'' UNION SELECT character FROM private_observation_snapshots WHERE account=? AND character<>'' UNION SELECT character FROM private_live_configuration_values WHERE account=? UNION SELECT character FROM private_live_storage_values WHERE account=? AND scope='Bags' UNION SELECT character FROM private_live_storage_coverage WHERE account=? AND scope='Bags'");
+    cached.Bind(1,state.account);cached.Bind(2,state.account);cached.Bind(3,state.account);cached.Bind(4,state.account);cached.Bind(5,state.account);cached.Bind(6,state.account);
     while(cached.Step()){
         const auto name=cached.Text(0);
         if(!next.count(name)||!prior.count(name))affected.insert(name);
@@ -81,7 +81,9 @@ inline std::optional<std::set<std::string>> AdoptCache(Database::Connection& db,
     auto observations=db.Prepare("DELETE FROM private_observation_snapshots WHERE account=? AND character=?");
     auto liveConfiguration=db.Prepare("DELETE FROM private_live_configuration_values WHERE account=? AND character=?");
     auto liveStorage=db.Prepare("DELETE FROM private_live_storage_values WHERE account=? AND scope='Bags' AND character=?");
+    auto liveCoverage=db.Prepare("DELETE FROM private_live_storage_coverage WHERE account=? AND scope='Bags' AND character=?");
     for(const auto& name:affected){
+        liveCoverage.Bind(1,state.account);liveCoverage.Bind(2,name);liveCoverage.Execute();liveCoverage.Reset();
         liveStorage.Bind(1,state.account);liveStorage.Bind(2,name);liveStorage.Execute();liveStorage.Reset();
         liveConfiguration.Bind(1,state.account);liveConfiguration.Bind(2,name);liveConfiguration.Execute();liveConfiguration.Reset();
         observations.Bind(1,state.account);observations.Bind(2,name);observations.Execute();observations.Reset();

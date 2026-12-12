@@ -2789,7 +2789,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',100000001);");
         }
         C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==5);
+        assert(db.Scalar("PRAGMA user_version")==Storage::Rev1::AccountCacheSchemaVersion);
         assert(db.Scalar("SELECT quantity FROM native_inventory_slots")==2);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
         const I::Address address{"A","Hero",{1,*evidence,1},1};
@@ -2845,11 +2845,39 @@ int case_database_core(int, char**) {
         assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;}).fields.empty());
         db.Exec("DELETE FROM native_inventory_slot_stamps");
         assert(LS::ApiWatermark(db,L::Domain::Bank,address)==100999999);
+        // A complete extent removes obsolete coordinates without
+        // manufacturing empty slots. Its durable protection survives receipt
+        // expiration and a stale replay; newer comparable evidence resolves it.
+        db.Exec("INSERT INTO native_inventory_slots VALUES('A','Bank','','2',11,2,1,'',-1,-1)");
+        auto beyond=matching;beyond.position=2;
+        const auto extended=L::Qualify(L::Domain::Bank,"A","",L::Extent{3,{},true},GWL_PARTIAL,{beyond},{11});assert(extended);
+        assert(LS::Capture(root,L::Domain::Bank,address,101000000,*extended,[]{return true;}).Complete(1));
+        const auto whole=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_OK,{matching,empty},{11});assert(whole&&whole->completePositions);
+        receipt=LS::Capture(root,L::Domain::Bank,address,101000001,*whole,[]{return true;});
+        assert(receipt.Complete(2)&&receipt.completePositions);
+        assert(LS::Read(db,L::Domain::Bank,address).size()==2);
+        assert(db.Scalar("SELECT positions FROM private_live_storage_coverage WHERE scope='Bank'")==2);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_slots WHERE scope='Bank'")==2);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        assert(LS::Capture(root,L::Domain::Bank,address,101000000,*extended,[]{return true;}).fields.empty());
+        assert(LS::Read(db,L::Domain::Bank,address).size()==2);
+        assert(LS::Capture(root,L::Domain::Bank,address,101000002,*extended,[]{return true;}).Complete(1));
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        receipt=LS::Capture(root,L::Domain::Bank,address,101000003,*whole,[]{return true;});
+        assert(receipt.Complete(2)&&receipt.completePositions);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=101000004");
+        // The fixture had deleted its API stamp earlier; restore exact
+        // reconciliation without changing the retained API data.
+        db.Exec("INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',101000004) ON CONFLICT(account,scope,character) DO UPDATE SET observed_us=excluded.observed_us");
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
         // Character-scoped and shared account observations remain independent.
         const GWL_ItemRow bagRow{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(1)};
         const auto bag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},GWL_OK,{occupied,bagRow},{11,99});assert(bag&&bag->completePositions);
         const auto shared=L::Qualify(L::Domain::Shared,"A","",L::Extent{2,{},true},GWL_PARTIAL,{empty},{11});assert(shared);
-        assert(LS::Capture(root,L::Domain::Bags,address,101000000,*bag,[]{return true;}).Complete(2));
+        receipt=LS::Capture(root,L::Domain::Bags,address,101000000,*bag,[]{return true;});
+        assert(receipt.Complete(2)&&receipt.completePositions);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage")==2);
         assert(LS::Capture(root,L::Domain::Shared,address,101000000,*shared,[]{return true;}).Complete(1));
         assert(LS::Read(db,L::Domain::Bags,address).size()==2);
         assert(LS::Read(db,L::Domain::Shared,address).size()==1);
@@ -2864,9 +2892,12 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==1);
         S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Characters);
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_values WHERE scope='Bags'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage WHERE scope='Bags'")==0);
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_values")==3);
         S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Inventory);
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_values")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage")==0);
         db.Verify();
     }
     {
@@ -2888,7 +2919,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO private_live_storage_values VALUES('A','Bank','',0,0,1,0,0,100000002,11,2,0);");
         }
         C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==5&&db.Scalar("SELECT count(*) FROM private_live_storage_values")==1);
+        assert(db.Scalar("PRAGMA user_version")==Storage::Rev1::AccountCacheSchemaVersion&&db.Scalar("SELECT count(*) FROM private_live_storage_values")==1);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
         const I::Address address{"A","Hero",{1,*evidence,1},1};
         const auto current=[] {return true;};
