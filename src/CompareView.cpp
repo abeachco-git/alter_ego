@@ -57,7 +57,7 @@ static void RenderUnavailableCompareTarget(const std::vector<const AlterEgo::Cha
 }
 static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const Context& view,uint64_t visit,
     const Character* character,uint64_t characterRevision,int displayedBuildTab,int equipmentTab,
-    const Live::RuntimeHost::ConfigurationEvidence& evidence) {
+    bool explicitBuild,bool explicitEquipment,const Live::RuntimeHost::ConfigurationEvidence& evidence) {
     // Use the frame's exact target, tabs and receipt for ranking and
     // detailed comparison. Navigation changes take effect next frame.
     const auto* selected=ComparisonSelection::BuildSource(*character,displayedBuildTab,evidence.ObservedBuildTab(*character),evidence.activeBuild.get());
@@ -104,7 +104,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         std::chrono::steady_clock::time_point updated{};
     };
     static ComparisonCache cache;
-    const auto evidenceKey=evidence.ComparisonKey(*character,equipmentTab);
+    const auto evidenceKey=evidence.ComparisonKey(*character,equipmentTab,live.tab);
     const uint64_t libraryRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
     const auto now = std::chrono::steady_clock::now();
     if (cache.evidenceKey!=evidenceKey||cache.visit!=visit || cache.savedBuildId != saved.id ||
@@ -212,24 +212,24 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const ImVec4 warningColor = AlterEgo::UI::WarningText;
     const ImVec4 differenceColor = AlterEgo::UI::DifferenceText;
     const int observedBuild=evidence.ObservedBuildTab(*character),observedEquipment=evidence.ObservedEquipmentTab(*character);
-    const bool buildIdentity=view.state.buildTab>=0||(observedBuild>0?live.tab==observedBuild:
+    const bool buildIdentity=explicitBuild||(observedBuild>0?live.tab==observedBuild:
         live.is_active||(character->active_build_tab>0&&live.tab==character->active_build_tab));
     const bool equipmentIdentity=equipmentTab>0&&
         (observedEquipment==equipmentTab||equipmentTab<=view.equipmentTabCount(*character))&&
-        (view.state.equipmentTab>0||(observedEquipment>0?observedEquipment==equipmentTab:character->active_equipment_tab==equipmentTab));
+        (explicitEquipment||(observedEquipment>0?observedEquipment==equipmentTab:character->active_equipment_tab==equipmentTab));
     // Selection-only receipts may use the retrieved body, but a known
     // contradiction still prevents a complete match.
     const bool buildContradiction=!result.PartialLiveBuild()&&
-        evidence.buildConflict&&(view.state.buildTab<0||live.tab==character->active_build_tab);
+        evidence.BuildConflictFor(live.tab,character->active_build_tab);
     const bool equipmentContradiction=!result.PartialLiveEquipment()&&
-        evidence.equipmentConflict&&(view.state.equipmentTab==0||equipmentTab==character->active_equipment_tab);
+        evidence.EquipmentConflictFor(equipmentTab,character->active_equipment_tab);
     const auto recognition=AlterEgo::Recognize(result);
     if(result.PartialLiveBuild()||result.PartialLiveEquipment())
         ImGui::TextDisabled("Build: %s / equipment: %s",
             result.PartialLiveBuild()?(recognition.buildApiFallback?"Live + API fallback":"Live (partial)"):"retrieved API",
             result.PartialLiveEquipment()?(recognition.equipmentApiFallback?"Live + API fallback":"Live (partial)"):"retrieved API");
     if(buildContradiction||equipmentContradiction)
-        ImGui::TextColored(warningColor,"Active configuration changed; retrieved comparison is incomplete");
+        ImGui::TextColored(warningColor,"Selected configuration changed; retrieved comparison is incomplete");
     const bool verifiedMatch=recognition.Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity&&
         !buildContradiction&&!equipmentContradiction;
     if (differences)
@@ -587,15 +587,18 @@ void Render(const Context& view,uint64_t visit) {
     // Demand belongs to the visible selector, not to a cache miss, saved
     // loadout availability or public metadata lookup. Both comparison paths
     // consume the same post-renewal snapshot and exact frame tab.
+    const bool explicitBuild=view.state.buildTab>=0,explicitEquipment=view.state.equipmentTab>0;
+    const int requestedBuild=explicitBuild?target->build_tabs[view.state.buildTab].tab:liveEvidence.ObservedBuildTab(*target);
     const int requestedEquip=ComparisonSelection::EquipmentTab(view.state.equipmentTab,
         activeTab>=1&&activeTab<=maxTab?activeTab:1,liveEvidence.ObservedEquipmentTab(*target));
-    if(currentTarget)liveEvidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(
-        *target,requestedEquip,view.state.equipmentTab>0,charRev,std::move(liveEvidence));
+    if(currentTarget)liveEvidence=Live::RuntimeHost::ResolveVisibleConfigurationEvidence(
+        *target,requestedBuild,explicitBuild,requestedEquip,explicitEquipment,charRev,std::move(liveEvidence));
     const int observedBuild=liveEvidence.ObservedBuildTab(*target),observedEquipment=liveEvidence.ObservedEquipmentTab(*target);
     const int currentBuild=ComparisonSelection::BuildIndex(*target,view.state.buildTab,view.activeBuildIndex(*target),observedBuild);
     const int currentEquip=ComparisonSelection::EquipmentTab(view.state.equipmentTab,
         activeTab>=1&&activeTab<=maxTab?activeTab:1,observedEquipment);
-    const auto evidenceKey=liveEvidence.ComparisonKey(*target,currentEquip);
+    const int semanticBuild=currentBuild>=0?target->build_tabs[currentBuild].tab:observedBuild;
+    const auto evidenceKey=liveEvidence.ComparisonKey(*target,currentEquip,semanticBuild);
     if (!view.state.manual &&
         (autoChar!=target->name||autoAccount!=target->account_name||autoRev!=charRev||autoLibraryRev!=libraryRev||autoEvidenceKey!=evidenceKey||
          autoBuildTab!=currentBuild||autoEquipTab!=currentEquip||now-autoUpdated>=std::chrono::milliseconds(500))) {
@@ -804,7 +807,7 @@ void Render(const Context& view,uint64_t visit) {
     }
     ImGui::Spacing();
     AlterEgo::UI::BeginChild("##CompareResultScroll", ImVec2(0, 0), false);
-    RenderSavedVsLiveComparison(*saved,view,visit,character,charRev,currentBuild,currentEquip,liveEvidence);
+    RenderSavedVsLiveComparison(*saved,view,visit,character,charRev,currentBuild,currentEquip,explicitBuild,explicitEquipment,liveEvidence);
     ImGui::EndChild();
 }
 

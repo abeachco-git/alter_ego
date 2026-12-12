@@ -21,8 +21,7 @@ int GetActiveEquipmentTab(const AlterEgo::Character& ch) {
 }
 static bool ApplicableBuild(const Live::RuntimeHost::ConfigurationEvidence& evidence,
         const Character& ch,const BuildTemplate& tab){
-    return evidence.activeBuild&&evidence.activeBuild->tab==tab.tab&&
-        evidence.activeBuild->profession==ch.profession;
+    return evidence.BuildFor(ch,tab.tab)!=nullptr;
 }
 static bool ApplicableEquipment(const Live::RuntimeHost::ConfigurationEvidence& evidence,
         const Character& ch,int tab){
@@ -35,9 +34,10 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     const bool useLive=ApplicableBuild(evidence,liveCharacter,live);
     const bool useEquipment=ApplicableEquipment(evidence,liveCharacter,equipmentTab);
     const bool equipmentConflict=evidence.EquipmentConflictFor(equipmentTab,liveCharacter.active_equipment_tab);
+    const bool buildConflict=evidence.BuildConflictFor(live.tab,liveCharacter.active_build_tab);
     std::optional<ConfigurationComparison::BuildFallback> fallback;
     std::optional<ConfigurationComparison::EquipmentFallback> equipmentFallback;
-    if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.activeBuild,evidence.buildConflict);
+    if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.BuildFor(liveCharacter,live.tab),buildConflict);
     if(useEquipment)equipmentFallback=ConfigurationComparison::Equipment(liveCharacter,*evidence.EquipmentFor(liveCharacter,equipmentTab),equipmentConflict);
     // A selection marker alone is not an equipment body. Do not infer
     // missing slots or use a shared relic from an unretrieved template.
@@ -53,6 +53,7 @@ AlterEgo::BuildComparison CalculateWithEvidence(
         GearSlotDisplayName,ResolveGearInfusionCapacity},
         equipmentFallback?&equipmentFallback->value:nullptr);
     if(useLive)result.MarkPartialLiveBuild();
+    if(buildConflict&&!useLive)result.InvalidateBuild();
     if(equipmentConflict&&!useEquipment)result.InvalidateEquipment();
     result.ClassifySources([&](const ComparisonRow& row){
         if(IsGearComparisonGroup(row.group))return equipmentFallback?equipmentFallback->Source(row):ComparisonSource::RetrievedApi;
@@ -64,7 +65,7 @@ AlterEgo::BuildComparison CalculateWithEvidence(
 AlterEgo::BuildComparison CalculateSavedVsLiveComparison(
     const SavedBuild& saved,const Character& ch,const BuildTemplate& tab,int equipmentTab,bool compareExactItems){
     const auto revision=GW2API::GetCharacterDataRevision();
-    const auto evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,equipmentTab,true,revision,
+    const auto evidence=Live::RuntimeHost::ResolveVisibleConfigurationEvidence(ch,tab.tab,true,equipmentTab,true,revision,
         Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,revision));
     return CalculateWithEvidence(saved,ch,tab,equipmentTab,compareExactItems,evidence);
 }
@@ -122,7 +123,8 @@ std::string RankComparisonCandidate(const Character& ch,int buildIndex,int equip
     return RankCharacterLoadouts(ch,buildIndex,equipTab,false,evidence).candidateId;
 }
 std::string BestCharacterLoadout(const Character& ch,int buildIndex,int equipTab){
-    const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    evidence.ExcludeInactiveBuild(); // no implicit inactive build demand outside visible inspection
     return RankComparisonCandidate(ch,buildIndex,equipTab,evidence);
 }
 const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Character& ch) {

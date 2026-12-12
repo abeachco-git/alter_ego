@@ -313,13 +313,15 @@ public:
     }
     // Retrieved values remain visible and correctly labeled, but a
     // protective contradiction without a current body cannot verify gear.
-    void InvalidateEquipment(){
-        equipmentCoverage=false;
-        for(auto& row:rows)if(IsGearComparisonGroup(row.group)&&row.verified){
+    void InvalidateConfigurationDomain(bool equipment){
+        if(equipment)equipmentCoverage=false;else buildCoverage=false;
+        for(auto& row:rows)if(IsGearComparisonGroup(row.group)==equipment&&row.verified){
             if(!row.matches)--differences;
             row.verified=false;row.matches=false;++unverified;
         }
     }
+    void InvalidateBuild(){InvalidateConfigurationDomain(false);}
+    void InvalidateEquipment(){InvalidateConfigurationDomain(true);}
     static bool IsApiFallback(ComparisonSource source){
         return source==ComparisonSource::ApiFallback||source==ComparisonSource::MixedApiLive;
     }

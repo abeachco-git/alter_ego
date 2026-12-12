@@ -1004,7 +1004,8 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     }
 }
 void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& actions) {
-    const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    const auto revision=GW2API::GetCharacterDataRevision();
+    auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,revision);
     const int observed=evidence.ObservedBuildTab(ch);
     const int retrievedCount=static_cast<int>(ch.build_tabs.size());
     const int autoIndex=ConfigurationComparison::DetailBuildIndex(ch,-1,observed);
@@ -1045,19 +1046,23 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
         }else ImGui::TextDisabled("No retrieved build for this tab.");
         ImGui::EndPopup();
     }
+    // Renew the exact visible build independently of equipment inspection.
+    // Capture and export above remain bound to the retrieved template.
+    const int requestedTab=selected>=0&&selected<retrievedCount?ch.build_tabs[selected].tab:observed;
+    evidence=Live::RuntimeHost::ResolveVisibleBuildEvidence(ch,requestedTab,state.buildTab>=0,revision,std::move(evidence));
     const auto* bt=ComparisonSelection::BuildSource(ch,selected<retrievedCount?selected:-1,observed,evidence.activeBuild.get());
     if(!bt){
         ImGui::TextDisabled("Active build body not reported.");
         return;
     }
     std::optional<ConfigurationComparison::BuildFallback> projection;
-    if(evidence.activeBuild&&evidence.activeBuild->tab==bt->tab&&evidence.activeBuild->profession==ch.profession){
-        projection=ConfigurationComparison::Build(ch,*evidence.activeBuild,evidence.buildConflict);
+    if(const auto* current=evidence.BuildFor(ch,bt->tab)){
+        projection=ConfigurationComparison::Build(ch,*current,evidence.BuildConflictFor(bt->tab,ch.active_build_tab));
         bt=&projection->value;
         ImGui::TextDisabled(projection->Any()?"Live + retrieved API (partial)":"Live build (partial)");
         if(ImGui::IsItemHovered())UI::Hint("Save and Share use retrieved build data. Partial observations are not exported as complete templates.");
-    }else if(observed>0&&bt->tab==observed&&evidence.buildConflict)
-        ImGui::TextDisabled("Retrieved build may not reflect the current configuration.");
+    }else if(evidence.BuildConflictFor(bt->tab,ch.active_build_tab))
+        ImGui::TextDisabled("Retrieved build may not reflect the selected configuration.");
     AlterEgo::GW2API::FetchSpecDetailsAsync({bt->specializations[0].spec_id,bt->specializations[1].spec_id,bt->specializations[2].spec_id});
     AlterEgo::GW2API::FetchProfessionInfoAsync(bt->profession);
     ImGui::Indent(4.0f);
