@@ -3436,7 +3436,16 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='pvp_summary'")==1);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs'")==1);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs'")>0);
-        assert(LC::Read(db,address).size()==5); // inventory maintenance is not a character configuration reset
+        // Inventory maintenance preserves all six configuration facts, including
+        // the new explicit empty position and its historical infusion receipt.
+        const auto retainedAfterMaintenance=LC::Read(db,address);
+        assert(retainedAfterMaintenance.size()==6);
+        assert(std::count_if(retainedAfterMaintenance.begin(),retainedAfterMaintenance.end(),[](const auto& v){
+            return v.field.kind==LC::Kind::Item&&v.field.count==0&&v.observedUs==134;
+        })==1);
+        assert(std::count_if(retainedAfterMaintenance.begin(),retainedAfterMaintenance.end(),[](const auto& v){
+            return v.field.kind==LC::Kind::Infusions&&v.field.count==0&&v.field.dependency==51&&v.observedUs==133;
+        })==1);
         assert(P::ReadAccountCollection(db,"A","account_recipes")->observedUs==204);
         assert(readProgress("A","finishers")->observedUs==304);
         assert(P::ReadDailyCrafting(db,"C")->resetEpoch==epoch+A::Day);
