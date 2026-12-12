@@ -932,8 +932,8 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
             // account. Keep the ordinary API reconciliation until complete
             // provider coverage and reconciliation are independently proven.
             const bool walletDemand=RefreshEngine::WalletDemand(onlyScope,includeWallet);
-            if(walletDemand&&(!accountBatch||accountPlan.count("Wallet"))&&(!automatic||ScopeDue(*previous,a.id,"Wallet")))
-                (void)TryLiveWallet(linked,!automatic);
+            if(!automatic&&walletDemand)
+                (void)TryLiveWallet(linked,true);
             // Manual acquisition is narrow and shares the visible-domain
             // claim. Opportunistic automatic API batching never creates new
             // Live storage demand outside the visible consumer.
@@ -2117,8 +2117,10 @@ static bool PollLiveWallet(const View& v,const std::vector<Account>& accounts){
         if(a==accounts.end())return false;
         {
             std::lock_guard<std::mutex> lock(liveWalletMutex);
+            liveWalletCadence.ObserveDemand(sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
             if(!liveWalletCadence.Due(sample->wire,false,std::chrono::steady_clock::now()))return false;
         }
+        if(busy.load())return false;
         LinkedAccount linked;linked.id=a->id;linked.generation=v.credentialEpoch;
         return Launch([linked,context=sample->wire]{
             if(TryLiveWallet(linked,false,context))
@@ -2150,12 +2152,13 @@ static bool PollLiveStorage(const View& v,const std::vector<Account>& accounts,u
             const auto now=std::chrono::steady_clock::now();
             for(const auto domain:LiveStorage::Domains){
                 const auto bit=LiveStorage::Capability(domain);
-                if((bits&bit)&&ScopePermitted(*a,LiveStorage::Scope(domain))&&
-                   (domain!=LiveStorage::Domain::Bags||characters.Accepts(sample->address))&&
-                   liveStorageCadences.Due(domain,sample->wire,false,now))due|=bit;
+                if(!(bits&bit)||!ScopePermitted(*a,LiveStorage::Scope(domain))||
+                   (domain==LiveStorage::Domain::Bags&&!characters.Accepts(sample->address)))continue;
+                liveStorageCadences.ObserveDemand(domain,sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
+                if(liveStorageCadences.Due(domain,sample->wire,false,now))due|=bit;
             }
         }
-        if(!due)return false;
+        if(!due||busy.load())return false;
         LinkedAccount linked;linked.id=a->id;linked.generation=v.credentialEpoch;linked.permissions=a->permissions;
         return Launch([linked,context=sample->wire,due,characters]{
             bool changed=false;
@@ -2168,22 +2171,25 @@ static bool PollLiveStorage(const View& v,const std::vector<Account>& accounts,u
 static void PollDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet=false,bool includeGuild=false,
     const std::string& liveScope={},const CharacterFilter& liveCharacters={}){
     PollPublicProjection();
-    if(!AutoRefreshPolicy::Enabled()||!Ready()||busy.load())return;
+    if(!AutoRefreshPolicy::Enabled()||!Ready())return;
     static auto last=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
     const bool apiDue=now-last>=std::chrono::seconds(5);
     const bool localWallet=RefreshEngine::WalletDemand(requested,includeWallet)&&
         AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Wallet)&&LiveHost::HasCapability(GWL_CAP_WALLET);
     const auto localStorage=LiveStorageDemandMask(liveScope.empty()?requested:liveScope,liveCharacters);
-    if(!apiDue&&!localWallet&&!localStorage)return; // preserve dormant/API-only render pacing
+    if(!localWallet&&!localStorage&&(!apiDue||busy.load()))return; // preserve dormant/API-only render pacing
     auto v=Snapshot();auto active=CharacterActivity::ActiveKey();
     auto selected=selectedAccount;
     const bool stats=requested==RefreshEngine::StatisticsDemand;
     if(!stats&&selected.empty()&&v->accounts.size()>1){selected=active.first;if(selected.empty())return;}
     const auto accounts=SelectedAccounts(*v,selected);
-    if(localStorage&&PollLiveStorage(*v,accounts,localStorage,liveCharacters))return;
-    if(localWallet&&PollLiveWallet(*v,accounts))return;
-    if(!apiDue)return;
+    // Record both actual demands even while the shared worker is busy.
+    // Launch remains single-flight; neither domain can manufacture edges
+    // for the other by occupying the worker or returning early.
+    const bool storageStarted=localStorage&&PollLiveStorage(*v,accounts,localStorage,liveCharacters);
+    const bool walletStarted=localWallet&&PollLiveWallet(*v,accounts);
+    if(storageStarted||walletStarted||busy.load()||!apiDue)return;
     for(const auto& a:accounts){
         if(v->blockedCredentials.count(a.id))continue;
         auto run=[&](const std::string& scope,const std::string& ch={}){
@@ -2234,14 +2240,16 @@ void PollItemDemand(const std::string& selectedAccount){PollDemand(selectedAccou
 void PollPetDemand(const CharacterIdentity::Address& address){
     try{
         if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters)||
-           !Ready()||busy.load()||address.binding.evidence.profession!="Ranger"||
+           !Ready()||address.binding.evidence.profession!="Ranger"||
            !LiveHost::HasCapability(GWL_CAP_RANGER_PETS))return;
         const auto sample=LiveHost::CurrentGameplay();
         if(!sample||!CharacterIdentity::SameAddress(address,sample->address))return;
         {
             std::lock_guard<std::mutex> lock(livePetsMutex);
+            livePetsCadence.ObserveDemand(sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
             if(!livePetsCadence.Due(sample->wire,false,std::chrono::steady_clock::now()))return;
         }
+        if(busy.load())return;
         LinkedAccount account;account.id=address.account;account.generation=address.credentialGeneration;
         (void)Launch([account,address,context=sample->wire]{
             Background::Checkpoint();

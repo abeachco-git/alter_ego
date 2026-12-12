@@ -66,6 +66,24 @@ int case_native_inventory(int,char**){
         ++c.character_generation;
         assert(gate.Claim(c,false,now+std::chrono::seconds(2)));
         assert(!gate.Current(c,42,now+std::chrono::seconds(2)));
+        // A demand gap is measured by render identity, not elapsed wall
+        // time. The new edge survives coalescing until actual admission.
+        LiveWallet::Cadence visible;
+        visible.ObserveDemand(c,100);
+        assert(visible.Claim(c,false,now));
+        visible.ObserveDemand(c,100);
+        visible.ObserveDemand(c,101);
+        assert(!visible.Due(c,false,now+std::chrono::seconds(1)));
+        visible.ObserveDemand(c,103);
+        assert(visible.Due(c,false,now+std::chrono::seconds(2)));
+        visible.ObserveDemand(c,104);
+        assert(visible.Due(c,false,now+std::chrono::seconds(3)));
+        assert(visible.Claim(c,false,now+std::chrono::seconds(3)));
+        visible.ObserveDemand(c,105);
+        assert(!visible.Due(c,false,now+std::chrono::seconds(4)));
+        // Repeated/slow continuous frames cannot invent a new edge.
+        visible.ObserveDemand(c,105);
+        assert(!visible.Due(c,false,now+std::chrono::seconds(5)));
         const std::vector<GWL_WalletRow> wire{{1,0,{GWL_VALUE_KNOWN,0,0}},
             {2,0,{GWL_VALUE_UNKNOWN,0,0}},{3,0,{GWL_VALUE_KNOWN,0,17}},
             {4,0,{GWL_VALUE_KNOWN,0,UINT64_MAX}}};

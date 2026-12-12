@@ -6,20 +6,33 @@ namespace AlterEgo::LiveDemand {
 // No domain values or threads. Owner serializes each independent cadence.
 template<RefreshEngine::LiveReadScope Scope> class Cadence {
     using Clock=std::chrono::steady_clock;
-    GWL_Context attemptContext_{},receiptContext_{};
+    GWL_Context attemptContext_{},receiptContext_{},demandContext_{};
     Clock::time_point started_{},receivedStart_{};
     int64_t receivedStamp_=0;
-    bool attempted_=false,received_=false;
+    bool attempted_=false,received_=false,newDemand_=false;
+    std::optional<uint64_t> lastDemandFrame_;
 public:
+    // Render frame identity, not wall-clock gaps: a low frame rate is
+    // continuous demand. Multiple consumers in one frame coalesce. A
+    // pending edge survives account-worker contention until a real claim.
+    void ObserveDemand(const GWL_Context& context,uint64_t frame){
+        if(!gwl_contract::context(context))return;
+        const bool same=lastDemandFrame_&&gwl_contract::same_context(demandContext_,context);
+        if(!same||frame<*lastDemandFrame_||frame-*lastDemandFrame_>1)newDemand_=true;
+        demandContext_=context;lastDemandFrame_=frame;
+    }
     bool Due(const GWL_Context& context,bool manual,Clock::time_point now)const{
         if(!gwl_contract::context(context))return false;
         const bool same=attempted_&&gwl_contract::same_context(attemptContext_,context);
+        const bool edge=newDemand_&&gwl_contract::same_context(demandContext_,context);
         return RefreshEngine::LiveReadDue(Scope,
-            {true,true,manual,false,false,true},same?std::optional<Clock::time_point>(started_):std::nullopt,now);
+            {true,true,manual,false,edge,true},same?std::optional<Clock::time_point>(started_):std::nullopt,now);
     }
     bool Claim(const GWL_Context& context,bool manual,Clock::time_point now){
         if(!Due(context,manual,now))return false;
-        attemptContext_=context;started_=now;attempted_=true;return true;
+        attemptContext_=context;started_=now;attempted_=true;
+        if(gwl_contract::same_context(demandContext_,context))newDemand_=false;
+        return true;
     }
     void Accepted(const GWL_Context& context,int64_t stamp){
         if(!attempted_||!gwl_contract::same_context(attemptContext_,context)||stamp<=0)return;

@@ -149,6 +149,13 @@ struct Cadences {
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Bank> bank;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::SharedInventory> shared;
     using Clock=std::chrono::steady_clock;
+    void ObserveDemand(Domain domain,const GWL_Context& context,uint64_t frame){
+        switch(domain){
+        case Domain::Bags:bags.ObserveDemand(context,frame);break;
+        case Domain::Bank:bank.ObserveDemand(context,frame);break;
+        case Domain::Shared:shared.ObserveDemand(context,frame);break;
+        }
+    }
     bool Due(Domain domain,const GWL_Context& context,bool manual,Clock::time_point now)const{
         switch(domain){
         case Domain::Bags:return bags.Due(context,manual,now);

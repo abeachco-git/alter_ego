@@ -641,3 +641,15 @@ new database revision, background loop, endpoint or API coverage claim.
 The signed provider capability remains unavailable in ordinary production.
 Portable qualification cases cover partial, unknown, negative, conflicting
 and malformed evidence, independent catalogue admission and the cadence.
+
+### Shared visible demand edge correction (candidate)
+
+Wallet, bags, bank, shared inventory and Ranger pets now observe render-frame
+identity independently of account-worker availability. A genuine gap in
+visible demand allows an immediate read on re-entry; repeated or adjacent
+frames coalesce even at low frame rates. A pending edge remains until the
+existing worker claims it. Manual requests share the same cadence; automatic
+API batching does not create independent wallet Live demand. Ordinary
+intervals, provider admission, API reconciliation and stock semantics are
+unchanged. Portable regression cases cover reopened, duplicate and continuous
+frames and pending edge retention. No new worker or database revision.
