@@ -37,6 +37,7 @@
 #include "../src/CacheDiagnostics.h"
 #include "../src/CacheMaintenance.h"
 #include "../src/CharacterCache.h"
+#include "../src/InfusionTotalsCore.h"
 #include "../src/PrivateObservations.h"
 #include "../src/LiveConfigurationStore.h"
 #include "../src/LiveConfiguration.h"
@@ -3958,6 +3959,12 @@ int case_database_core(int, char**) {
                 assert(item.infusions_observed==originals[i].infusions_observed);
                 const auto a=differences(originals[i]),b=differences(item);
                 assert(a.comparable==b.comparable&&a.contradictory==b.contradictory);
+                AlterEgo::BuildGearSlot captured;
+                AlterEgo::CaptureObservedInfusions(captured,item);
+                assert(captured.infusion_ids==item.infusions);
+                assert(captured.infusion_snapshot==item.infusions_observed);
+                assert(AlterEgo::HasSlotInfusionData(captured)==
+                    (item.infusions_observed||!item.infusions.empty()));
             }
         };
         assert(Cache::WriteCharacters(root,snapshot));

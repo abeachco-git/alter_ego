@@ -1,0 +1,31 @@
+# D10.1 — application-wide evidence integrity (open)
+
+## Initial implementation checkpoint
+
+Baseline host 8929938334d5be690edde9bd076e4cab3302bc88. Accepted D1–D9.1 coverage is not reopened. D10.2 concurrent commits are retained. No new acquisition, ABI, polling, production publication, or owner-operated game testing.
+
+### F1 — retrieved equipment socket evidence lost on cache restoration (high)
+
+API equipment parsing records `upgrades_observed` and `infusions_observed`, including empty arrays. The previous save codec serialized only nonempty lists; the typed row had no observation fields and restore defaulted both flags to false. The production EquipmentDifferences, CompareAdmittedComponents and ConfigurationComparisonCore collection-fallback checks therefore lose comparable evidence after restoration, even when positive IDs survive. The correction at [8989e07b](https://github.com/abeachco-git/alter_ego/commit/8989e07b931a876d3360ccb6364d2280e02493ec) adds two nullable flags in revision 13, preserves legacy unknown and ordered IDs, and extends the shared cache regression and SQLite benchmark migration. Windows [49065523337](https://github.com/abeachco-git/alter_ego/actions/runs/49065523337), lifecycle [49065523359](https://github.com/abeachco-git/alter_ego/actions/runs/49065523359) pending at checkpoint.
+
+### F2 — retrieved capture manufactures empty infusion snapshot (medium)
+
+Library Save and Share share CaptureRetrievedBuildSnapshot. It previously set infusion_snapshot=true for all equipment rows, independent of observed collection completeness. An absent infusion list then becomes an explicitly empty saved slot and contributes to slot-vs-total presence/conflict decisions. The candidate uses the shared infusion owner to retain reported IDs and set the completeness marker only for an observed collection. Existing positive ID representation remains unchanged; broader incomplete saved-component eligibility and exact-row consistency still require investigation. The native database regression exercises capture after full and incremental restoration using the production helper and presence predicate.
+
+## Coverage ledger — not acceptance
+
+| Domain | Initial disposition |
+|---|---|
+| Identity / binding / account changes | Remaining end-to-end audit |
+| Build / skills / specializations / traits | Existing build cache codec and explicit-empty migration inspected; fresh contradiction and downstream audit remains |
+| Revenant / Ranger / aquatic | Existing codec and fallback boundaries inspected; no expansion; remaining consumer audit |
+| Equipment occupancy / selected attributes | Comparison and receipt helpers inspected; broader audit remains |
+| Upgrades / infusions | F1 and F2 source corrections; exact CI pending |
+| Skins / dyes | Existing cache and appearance reconciliation inspected; broader export audit remains |
+| Character bags / shared / bank | Admission, typed storage and API parser inspected; complete projection and contradiction tests remain |
+| Materials / Wallet | Known-zero vs unknown admission inspected; full persistence and consumers remain |
+| Wizard's Vault | Period-qualified overlay inspected; full lifecycle/presentation audit remains |
+| Saved components / Loadouts / export | F2; exact-template row selection, component recognition and other export consumers remain |
+| Inventory list / groups / physical / Find / crafting / Have / sale | Remaining audit |
+
+No completed application-wide audit claim. No independently verified changed artifact or exact paired interoperability result at this checkpoint. Preserve prior accepted fallback and deferred acquisition limitations.

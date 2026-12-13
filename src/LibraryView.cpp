@@ -408,8 +408,7 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         AlterEgo::BuildGearSlot gs;
                         gs.slot = eq.slot;
                         gs.item_id = eq.id;
-                        gs.infusion_ids = eq.infusions;
-                        gs.infusion_snapshot = true;
+                        AlterEgo::CaptureObservedInfusions(gs,eq);
 
                         // Resolve stat name
                         gs.stat_id = eq.stat_id;

@@ -57,6 +57,13 @@ template<class HasSlot> std::vector<InfusionConfiguration> InfusionConfiguration
     if(wb)configs.push_back(C::WaterB);
     return configs;
 }
+// A retrieved list can carry positive observations without proving that
+// the remaining sockets are empty. Only explicit collection completeness
+// may manufacture the saved empty-list marker.
+template<class Slot,class Equipment> void CaptureObservedInfusions(Slot& dst,const Equipment& src){
+    dst.infusion_ids=src.infusions;
+    dst.infusion_snapshot=src.infusions_observed;
+}
 template<class Slot> bool HasSlotInfusionData(const Slot& s) {
     return s.infusion_snapshot || !s.infusion.empty() ||
         std::any_of(s.infusion_ids.begin(),s.infusion_ids.end(),[](auto id){return id!=0;}) ||
