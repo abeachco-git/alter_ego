@@ -331,7 +331,49 @@ void QualifyObservation(GWL_Request q){
     r=Detail::InvokeRead<GWL_WalletRow,GWL_MAX_CURRENCIES>(nullptr,1,q,2,current);
     assert(r.disposition==ReadDisposition::Unavailable&&r.rows.empty());
 }
+// Manifest-independent negotiation must retain the same capability policy.
+unsigned localProbeCalls=0;
+GWL_Status GWL_CALL LocalMalformedDiscover(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* out){
+    ++localProbeCalls;
+    if(minor==GWL_ABI_LOCATION_MINOR)return GWL_OK; // malformed zero prefix
+    return FixtureDiscover(major,minor,capacity,out);
+}
+GWL_Status GWL_CALL LocalErrorDiscover(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* out){
+    ++localProbeCalls;
+    if(minor==GWL_ABI_LOCATION_MINOR)return GWL_INVALID_ARGUMENT;
+    return FixtureDiscover(major,minor,capacity,out);
+}
+GWL_Status GWL_CALL LocalScopedDiscover(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* out){
+    if(minor!=GWL_ABI_SCOPED_MINOR)return GWL_INCOMPATIBLE_ABI;
+    if(capacity!=sizeof(GWL_ApiV1_2))return GWL_INVALID_ARGUMENT;
+    GWL_ApiV1_2 api{};
+    if(FixtureDiscover(major,GWL_ABI_MINOR,sizeof(GWL_Api),&api.observation.base)!=GWL_OK)return GWL_INVALID_ARGUMENT;
+    api.observation.base.size=sizeof(api);api.observation.base.abi_minor=minor;
+    std::memcpy(out,&api,sizeof(api));return GWL_OK;
+}
+GWL_Status GWL_CALL LocalUnknownMaskDiscover(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* out){
+    const auto status=LocalScopedDiscover(major,minor,capacity,out);
+    if(status==GWL_OK)out->info.capabilities|=UINT64_C(1)<<63;
+    return status;
+}
+void QualifyLocalNegotiation(){
+    const auto legacy=NegotiateCompatibleInterface(FixtureDiscover);
+    assert(legacy.appearance.scoped.observation.base.abi_minor==GWL_ABI_MINOR);
+    assert(!legacy.appearance.scoped.read_scoped_build&&!legacy.appearance.read_scoped_appearance&&!legacy.read_locations);
+    const auto scoped=NegotiateCompatibleInterface(LocalScopedDiscover);
+    assert(scoped.appearance.scoped.observation.base.abi_minor==GWL_ABI_SCOPED_MINOR);
+    Reject("interface_export",[]{NegotiateCompatibleInterface(nullptr);});
+    Reject("interface_discovery",[]{NegotiateCompatibleInterface(IncompatibleDiscover);});
+    localProbeCalls=0;
+    Reject("interface_abi",[]{NegotiateCompatibleInterface(LocalMalformedDiscover);});
+    assert(localProbeCalls==1);
+    localProbeCalls=0;
+    Reject("interface_discovery",[]{NegotiateCompatibleInterface(LocalErrorDiscover);});
+    assert(localProbeCalls==1);
+    Reject("interface_capabilities",[]{NegotiateCompatibleInterface(LocalUnknownMaskDiscover);});
+}
 void QualifyInterface(const Manifest& authenticated){
+    QualifyLocalNegotiation();
     auto api=NegotiateInterface(FixtureDiscover,authenticated);
     auto wrong=api;wrong.size-=1;
     Reject("interface_abi",[&]{ValidateInterface(wrong,authenticated);});

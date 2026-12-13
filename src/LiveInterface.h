@@ -1,7 +1,7 @@
 #pragma once
 // Consume the exact reviewed public ABI; no private implementation is copied.
-// Negotiation is permitted only AFTER authenticated Windows mapping and
-// within the caller's module-admission lease.
+// Negotiation is permitted only after controlled Windows mapping and within
+// the module-admission lease. Compatibility is not executable authenticity.
 #include "../include/gw2live.h"
 #include "../include/gw2live_validation.hpp"
 #include "LiveReleasePolicy.h"
@@ -28,19 +28,29 @@ static_assert(sizeof(GWL_ApiV1_2)==224&&sizeof(GWL_ApiV1_3)==232&&
 static_assert(sizeof(GWL_ApiV1_4)==240&&offsetof(GWL_ApiV1_4,read_locations)==232);
 static_assert(sizeof(GWL_EquipmentRow)==88&&sizeof(GWL_EquipmentAppearanceRow)==152&&
               offsetof(GWL_EquipmentAppearanceRow,dyes)==88);
-inline void ValidateInterfacePrefix(const GWL_Api& api,const Manifest& authenticated,
+inline void ValidateInterfacePrefix(const GWL_Api& api,
                                     std::uint32_t size,std::uint32_t minor,std::uint64_t capabilities){
     Require(api.size==size&&api.abi_major==GWL_ABI_MAJOR&&
         api.abi_minor==minor&&api.reserved==0,"interface_abi");
     Require(api.info.size==sizeof(GWL_Info)&&api.info.capabilities==capabilities&&
         std::all_of(std::begin(api.info.reserved),std::end(api.info.reserved),
                     [](std::uint8_t value){return value==0;}),"interface_info");
+    Require(api.info.commit[40]=='\0'&&LowerHex(std::string_view(api.info.commit,40),40),"interface_identity");
+    Require(api.initialize&&api.echo&&api.shutdown,"interface_functions");
+}
+// Separate the optional distribution provenance comparison from ABI admission.
+// The provider's self-reported build identity is not a trust anchor.
+inline void ValidateManifestIdentity(const GWL_Api& api,const Manifest& authenticated){
     Require(api.info.product_major==authenticated.version[0]&&
         api.info.product_minor==authenticated.version[1]&&
         api.info.product_patch==authenticated.version[2]&&
-        LowerHex(authenticated.commit,40)&&api.info.commit[40]=='\0'&&
+        LowerHex(authenticated.commit,40)&&
         std::memcmp(api.info.commit,authenticated.commit.data(),40)==0,"interface_identity");
-    Require(api.initialize&&api.echo&&api.shutdown,"interface_functions");
+}
+inline void ValidateInterfacePrefix(const GWL_Api& api,const Manifest& authenticated,
+                                    std::uint32_t size,std::uint32_t minor,std::uint64_t capabilities){
+    ValidateInterfacePrefix(api,size,minor,capabilities);
+    ValidateManifestIdentity(api,authenticated);
 }
 inline void ValidateInterface(const GWL_Api& api,const Manifest& authenticated){
     Require(authenticated.abiMinor==GWL_ABI_MINOR&&authenticated.capabilities==GWL_CAP_BENIGN_ECHO,"interface_manifest");
@@ -101,6 +111,54 @@ inline GWL_ApiV1_4 NegotiateLocationInterface(GWL_Discover discover,const Manife
     ValidateInterfacePrefix(api.appearance.scoped.observation.base,authenticated,sizeof(api),GWL_ABI_LOCATION_MINOR,authenticated.capabilities);
     Require(gwl_contract::capabilities(api,authenticated.capabilities),"interface_capabilities");
     return api;
+}
+// A manually supplied provider has no external manifest. Probe the highest
+// supported minor first, then older reviewed revisions ONLY on explicit ABI
+// incompatibility. A malformed success or any other failure is terminal.
+inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover){
+    Require(discover!=nullptr,"interface_export");
+    for(std::uint32_t minor=GWL_ABI_LOCATION_MINOR;;--minor){
+        GWL_ApiV1_4 api{};
+        auto& appearance=api.appearance;
+        auto& scoped=appearance.scoped;
+        auto& observation=scoped.observation;
+        auto& base=observation.base;
+        const std::uint32_t size=minor==GWL_ABI_LOCATION_MINOR?sizeof(api):
+            minor==GWL_ABI_APPEARANCE_MINOR?sizeof(appearance):
+            minor==GWL_ABI_SCOPED_MINOR?sizeof(scoped):
+            minor==GWL_ABI_OBSERVATION_MINOR?sizeof(observation):sizeof(base);
+        const auto status=discover(GWL_ABI_MAJOR,minor,size,&base);
+        if(status==GWL_INCOMPATIBLE_ABI){
+            Require(minor!=GWL_ABI_MINOR,"interface_discovery");
+            continue;
+        }
+        Require(status==GWL_OK,"interface_discovery");
+        const auto mask=base.info.capabilities;
+        ValidateInterfacePrefix(base,size,minor,mask);
+        bool valid=false;
+        switch(minor){
+        case GWL_ABI_LOCATION_MINOR:
+            valid=mask==LocationMask&&gwl_contract::capabilities(api,mask);break;
+        case GWL_ABI_APPEARANCE_MINOR:
+            valid=mask==AppearanceMask&&gwl_contract::capabilities(appearance,mask);break;
+        case GWL_ABI_SCOPED_MINOR:
+            valid=ScopedAdmittedMask(mask)&&gwl_contract::capabilities(scoped,mask);break;
+        case GWL_ABI_OBSERVATION_MINOR:
+            valid=mask==TypedAdmittedMask&&gwl_contract::capabilities(observation,mask);break;
+        case GWL_ABI_MINOR:
+            valid=mask==GWL_CAP_BENIGN_ECHO;break;
+        }
+        Require(valid,"interface_capabilities");
+        // Do not admit pointers beyond the negotiated structure, even if a
+        // nonconforming provider wrote beyond its advertised output capacity.
+        if(minor<GWL_ABI_LOCATION_MINOR)api.read_locations=nullptr;
+        if(minor<GWL_ABI_APPEARANCE_MINOR)appearance.read_scoped_appearance=nullptr;
+        if(minor<GWL_ABI_SCOPED_MINOR){scoped.read_scoped_build=nullptr;scoped.read_scoped_equipment=nullptr;}
+        if(minor<GWL_ABI_OBSERVATION_MINOR){
+            const auto prefix=base;observation={};observation.base=prefix;
+        }
+        return api;
+    }
 }
 // A wire-accepted response is not proof of domain completeness. The owning
 // broker must independently qualify public IDs, field coverage and identity
