@@ -614,6 +614,24 @@ int case_build_compare_core(int, char**) {
         merged=AlterEgo::ConfigurationComparison::Build(owner,current,false);
         assert(merged.value.specializations[0].traits[0]==11&&(merged.traits[0]&1u));
     }
+    {
+        using namespace AlterEgo::SkillEdit;
+        AlterEgo::SkillBar bar;
+        bar.empty_slots=31;
+        const auto empty=DisplayBar(bar,bar.empty_slots);
+        const auto unknown=DisplayBar(bar);
+        auto positive=empty;positive[0]=SlotDisplay(9);positive[2]=SlotDisplay(10);
+        const auto name=[](uint32_t id){return std::to_string(id);};
+        AlterEgo::BuildComparison same,different,reverse,unavailable;
+        assert(AlterEgo::AddSkillBarComparison(same,"Terrestrial skills",empty,empty,name));
+        assert(same.Rows().size()==3&&!same.UnverifiedCount()&&!same.DifferenceCount());
+        assert(AlterEgo::AddSkillBarComparison(different,"Terrestrial skills",positive,empty,name));
+        assert(different.DifferenceCount()==2&&!different.UnverifiedCount());
+        assert(AlterEgo::AddSkillBarComparison(reverse,"Terrestrial skills",empty,positive,name));
+        assert(reverse.DifferenceCount()==2&&!reverse.UnverifiedCount());
+        assert(AlterEgo::AddSkillBarComparison(unavailable,"Terrestrial skills",empty,unknown,name));
+        assert(unavailable.UnverifiedCount()==3&&!unavailable.DifferenceCount());
+    }
     AlterEgo::BuildComparison knownEmpty;
     knownEmpty.AddSkill("Terrestrial skills","Utilities","1,2,3","0,2,3","A,B,C","Empty,B,C",false,true);
     assert(knownEmpty.DifferenceCount()==1 && knownEmpty.UnverifiedCount()==0);

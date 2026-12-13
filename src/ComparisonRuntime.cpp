@@ -88,15 +88,19 @@ AlterEgo::BuildComparison Calculate(
         const auto& s = saved.specializations[i];
         const auto& l = live.specializations[i];
         std::string slot = "Line " + std::to_string(i + 1);
-        if(!s.spec_id||(!l.spec_id&&!l.explicitly_empty))result.AddUnverified("Specializations",slot,s.spec_id?specName(s.spec_id):"Unknown",l.spec_id?specName(l.spec_id):"Unknown");
+        if((!s.spec_id&&!s.explicitly_empty)||(!l.spec_id&&!l.explicitly_empty))
+            result.AddUnverified("Specializations",slot,s.spec_id||s.explicitly_empty?specName(s.spec_id):"Unknown",
+                l.spec_id||l.explicitly_empty?specName(l.spec_id):"Unknown");
         else addId("Specializations",slot,s.spec_id,l.spec_id,specName);
-        if (s.spec_id != l.spec_id || !s.spec_id) continue;
+        if(!s.spec_id||l.explicitly_empty||(l.spec_id&&s.spec_id!=l.spec_id))continue;
         const char* tiers[] = {"Adept", "Master", "Grandmaster"};
         for (int t = 0; t < 3; ++t) {
             uint32_t a = traitId(s.spec_id, t, s.traits[t]);
             uint32_t b = traitId(l.spec_id, t, l.traits[t]);
             const auto field=slot + " " + tiers[t];
-            if (!a || (!b&&!(l.traits[t]==0&&(l.empty_traits&(1u<<t))))) result.AddUnverified("Traits",field, a?traitName(a):"Unknown", b?traitName(b):"Unknown");
+            const bool aKnown=a||(s.traits[t]==0&&(s.empty_traits&(1u<<t)));
+            const bool bKnown=b||(l.traits[t]==0&&(l.empty_traits&(1u<<t)));
+            if(!aKnown||!bKnown)result.AddUnverified("Traits",field,aKnown?traitName(a):"Unknown",bKnown?traitName(b):"Unknown");
             else addId("Traits",field,a,b,traitName);
             result.SetLastRowLinks(AlterEgo::LINK_TRAIT,{a,0,0},{b,0,0});
         }
@@ -113,7 +117,7 @@ AlterEgo::BuildComparison Calculate(
         const auto first=SE::StanceBarKey(env,0);
         const auto slots=revenant&&saved.rev_stance_source.is_object()?
             SE::JsonPaletteDisplayBar(saved.rev_stance_source.value(first,nlohmann::json::object()),saved.rev_active_palettes,aquatic):
-            SE::WithPaletteBar(SE::DisplayBar(a),saved.rev_active_palettes,aquatic,false);
+            SE::WithPaletteBar(SE::DisplayBar(a,a.empty_slots),saved.rev_active_palettes,aquatic,false);
         const auto observed=AlterEgo::GW2API::ProjectLiveSkills(live,aquatic).slots;
         if(!revenant){
             AlterEgo::AddSkillBarComparison(result,aquatic?"Aquatic skills":"Terrestrial skills",slots,observed,skillName,!aquatic);
@@ -576,7 +580,9 @@ AlterEgo::BuildComparison Calculate(
     // Recognition coverage is separate from the directional comparison rows:
     // a partial requirement may match without proving a complete Loadout.
     bool completeBuild=liveCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]>0;
-    for(int i=0;i<3;++i)completeBuild=completeBuild&&saved.specializations[i].spec_id&&live.specializations[i].spec_id;
+    for(int i=0;i<3;++i)completeBuild=completeBuild&&
+        (saved.specializations[i].spec_id||saved.specializations[i].explicitly_empty)&&
+        (live.specializations[i].spec_id||live.specializations[i].explicitly_empty);
     std::set<std::string> recorded;
     for(const auto& [slot,g]:saved.gear)
         if(g.item_id||g.stat_id||!g.stat_name.empty()||!g.weapon_type.empty())

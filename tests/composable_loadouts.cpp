@@ -194,6 +194,48 @@ void CheckEngineerBuildTransitions(){
     setLine(0,101,3);auto restored=admit();assert(restored&&restored->specializations[0].spec_id==101);
     old=*restored;auto settled=admit();assert(settled&&!conflicts.Conflict());
     auto wrong=ProjectActiveBuild<EngineerBuildCatalog>(wire,"Warrior");assert(!wrong);
+    // Owner-directed zero semantics: the same coordinates transition from
+    // positive to observed empty and back, independently of other lines.
+    wire.specializations[0]=known(101);
+    wire.traits[0][1]=known(0);wire.traits[0][2]=known(0);
+    wire.specializations[1]=known(0);
+    for(auto& trait:wire.traits[1])trait=known(0);
+    wire.skills[0]=known(0);
+    auto removed=admit();
+    assert(removed&&removed->specializations[0].spec_id==101&&removed->specializations[0].empty_traits==6);
+    assert(removed->specializations[1].explicitly_empty&&removed->terrestrial_skills.empty_slots==1);
+    auto view=CC::Build(api,*removed,false,conflicts.BodyMask(3));
+    assert(!view.value.specializations[0].traits[1]&&!view.value.specializations[0].traits[2]&&
+        view.value.specializations[1].explicitly_empty&&!view.value.terrestrial_skills.heal);
+    assert(conflicts.BodyMask(3)&(1u<<3));
+    assert(conflicts.BodyMask(3)&(1u<<13));
+    // All traits observed empty, identity not qualified: never manufacture
+    // an empty line or borrow a stale retrieved specialization.
+    wire.specializations[0]={};
+    for(auto& trait:wire.traits[0])trait=known(0);
+    auto unknownIdentity=admit();
+    assert(unknownIdentity&&!unknownIdentity->specializations[0].spec_id&&
+        !unknownIdentity->specializations[0].explicitly_empty&&unknownIdentity->specializations[0].empty_traits==7);
+    view=CC::Build(api,*unknownIdentity,false);
+    assert(!view.value.specializations[0].spec_id&&view.value.specializations[0].empty_traits==7);
+    wire.specializations[0]=known(101);setLine(0,101,3);
+    wire.specializations[1]={};setLine(1,102,2);wire.skills[0]=known(202);
+    auto positiveAgain=admit();
+    assert(positiveAgain&&positiveAgain->specializations[0].spec_id==101&&
+        !positiveAgain->specializations[0].empty_traits&&positiveAgain->specializations[1].spec_id==102&&
+        positiveAgain->terrestrial_skills.heal==202&&!positiveAgain->terrestrial_skills.empty_slots);
+    // Empty active and inactive bodies are independently admissible.
+    for(bool active:{true,false}){
+        GWL_BuildRow empty{};empty.index=2;empty.active=known(active?1u:0u);
+        for(auto& spec:empty.specializations)spec=known(0);
+        for(auto& skill:empty.skills)skill=known(0);
+        auto body=ProjectQualifiedBuild<EngineerBuildCatalog>(empty,api.profession);
+        assert(body&&body->is_active==active&&body->terrestrial_skills.empty_slots==31);
+        const auto fields=Persistence::BuildFields(3,&*body,active);
+        const auto projected=Persistence::AdmittedBuild(*body,Persistence::Receipt{fields});
+        assert(projected&&projected->specializations[0].explicitly_empty&&projected->specializations[2].explicitly_empty&&
+            projected->terrestrial_skills.empty_slots==31);
+    }
 }
 void CheckConfiguration(){
     using namespace AlterEgo::Live::Configuration;
@@ -206,9 +248,9 @@ void CheckConfiguration(){
     for(unsigned i=0;i<3;++i)row.traits[0][i]={GWL_VALUE_KNOWN,1u+i*3};
     assert(ResolveLine<ConfigurationCatalog>(row,0,ch.profession)==7);
     assert(BuildChanged<ConfigurationCatalog>(ch,row));
-    // A known-zero declaration is structurally representable but not
-    // semantically admitted. It must not be converted into a positive line
-    // by otherwise valid trait IDs, or erase an established contradiction.
+    // A known-zero declaration with contradictory positive traits is
+    // invalid. It must not become a positive or an empty line, or erase
+    // an established contradiction.
     {
         auto wire=row;
         wire.active={GWL_VALUE_KNOWN,1};
@@ -241,7 +283,7 @@ void CheckConfiguration(){
         assert(ResolveLine<ConfigurationCatalog>(wire,0,ch.profession)==7);
     }
     // API explicit nulls are comparable to qualified positive Live fields;
-    // neither an unreported API field nor an unqualified Live zero is empty.
+    // an unreported field remains unknown; a valid Live zero is empty.
     {
         auto target=ch;auto wire=row;
         auto& old=target.build_tabs.front();

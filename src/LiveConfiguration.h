@@ -14,13 +14,14 @@ namespace AlterEgo::Live::Configuration {
 // Only positive contradictions invalidate recognition. A partial agreement
 // cannot prove a full match or advance API freshness.
 inline bool Positive(GWL_U32 id){return id.state==GWL_VALUE_KNOWN&&id.value!=0;}
+inline bool EmptySelection(GWL_U32 id){return id.state==GWL_VALUE_KNOWN&&id.value==0;}
 template<class Catalog>
 uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& profession){
     if(line>=3||profession.empty())return 0;
     const auto declared=row.specializations[line];
-    // A known zero is not a qualified empty selection. An unknown
-    // declaration needs at least one positive, tier-qualified trait.
-    if(declared.state==GWL_VALUE_KNOWN&&!declared.value)return 0;
+    // Empty is handled by ProjectLine; it cannot establish a positive
+    // identity even when contradictory positive traits are present.
+    if(EmptySelection(declared))return 0;
     bool hasTrait=false;
     for(auto id:row.traits[line])if(Positive(id)){
         if(id.value>static_cast<uint32_t>((std::numeric_limits<int>::max)()))return 0;
@@ -46,8 +47,29 @@ uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& pr
     }
     return resolved;
 }
-// Qualification is shared by comparison and projection. Only positive
-// catalog-qualified IDs enter the partial active template.
+// Keep identity, independently observed empty tiers, and unknowns
+// separate. An empty line cannot coexist with a positive trait.
+template<class Catalog>
+SpecLine ProjectLine(const GWL_BuildRow& row,unsigned line,const std::string& profession){
+    SpecLine out;
+    if(line>=3||profession.empty())return out;
+    const auto& traits=row.traits[line];
+    const bool positive=std::any_of(std::begin(traits),std::end(traits),Positive);
+    if(EmptySelection(row.specializations[line])){
+        if(!positive)out.explicitly_empty=true;
+        return out;
+    }
+    out.spec_id=ResolveLine<Catalog>(row,line,profession);
+    // Invalid or unqualified positive membership must not establish
+    // a line identity. The empty tier observations remain independent.
+    for(unsigned tier=0;tier<3;++tier){
+        if(out.spec_id&&Positive(traits[tier]))out.traits[tier]=static_cast<int>(traits[tier].value);
+        else if(EmptySelection(traits[tier]))out.empty_traits|=static_cast<uint8_t>(1u<<tier);
+    }
+    return out;
+}
+// Qualification is shared by comparison and projection. Positive IDs
+// require catalog qualification; known empty selections do not.
 template<class Catalog>
 uint32_t ResolveSkill(GWL_U32 id,unsigned position,const std::string& profession){
     // Stance-dependent skill semantics are not qualified by direct IDs.
@@ -59,24 +81,31 @@ uint32_t ResolveSkill(GWL_U32 id,unsigned position,const std::string& profession
         std::find(info->professions.begin(),info->professions.end(),profession)!=info->professions.end()?id.value:0;
 }
 template<class Catalog>
+std::optional<uint32_t> ResolveSkillSelection(GWL_U32 id,unsigned position,const std::string& profession){
+    if(position>=5||profession.empty()||profession=="Revenant")return {};
+    if(EmptySelection(id))return 0u;
+    const auto resolved=ResolveSkill<Catalog>(id,position,profession);
+    return resolved?std::optional<uint32_t>{resolved}:std::nullopt;
+}
+template<class Catalog>
 std::optional<BuildTemplate> ProjectQualifiedBuild(const GWL_BuildRow& row,const std::string& profession){
     if(!gwl_contract::row(row)||row.active.state!=GWL_VALUE_KNOWN||profession.empty())return {};
     BuildTemplate out;out.tab=static_cast<int>(row.index)+1;out.is_active=row.active.value!=0;out.profession=profession;
     bool known=false;
     for(unsigned line=0;line<3;++line){
         auto& spec=out.specializations[line];
-        spec.spec_id=ResolveLine<Catalog>(row,line,profession);
-        if(!spec.spec_id)continue;
-        known=true;
-        for(unsigned tier=0;tier<3;++tier)
-            if(Positive(row.traits[line][tier]))spec.traits[tier]=static_cast<int>(row.traits[line][tier].value);
+        spec=ProjectLine<Catalog>(row,line,profession);
+        known=known||spec.spec_id||spec.explicitly_empty||spec.empty_traits;
     }
     // Stance-dependent skill semantics require independently qualified
     // companion context. Do not substitute direct IDs for stance palettes.
     if(profession!="Revenant"){
         auto& bar=out.terrestrial_skills;
         uint32_t* slots[]={&bar.heal,&bar.utilities[0],&bar.utilities[1],&bar.utilities[2],&bar.elite};
-        for(unsigned i=0;i<5;++i){*slots[i]=ResolveSkill<Catalog>(row.skills[i],i,profession);known=known||*slots[i]!=0;}
+        for(unsigned i=0;i<5;++i)if(const auto id=ResolveSkillSelection<Catalog>(row.skills[i],i,profession)){
+            *slots[i]=*id;known=true;
+            if(!*id)bar.empty_slots|=static_cast<uint8_t>(1u<<i);
+        }
     }
     // Unknown fields stay unknown: no borrowed aquatic, companion or
     // proficiency evidence, no manufactured empty flags, no API clock.
@@ -238,23 +267,26 @@ Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row,bool ac
     if(index>=0){
         const auto& build=ch.build_tabs[index];
         for(unsigned line=0;line<3;++line){
-            const auto id=ResolveLine<Catalog>(row,line,ch.profession);
-            if(!id)continue;
+            const auto observed=ProjectLine<Catalog>(row,line,ch.profession);
             const auto& old=build.specializations[line];
             const unsigned base=1+4*line;
-            // A retrieved explicit null is evidence, unlike an unavailable
-            // field. A qualified positive observation can contradict it.
-            if(old.spec_id||old.explicitly_empty)result.Compare(base,old.spec_id!=id);
-            if(old.spec_id!=id)continue;
-            for(unsigned i=0;i<3;++i)
-                if(Positive(row.traits[line][i])&&(old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&(1u<<i)))))
-                    result.Compare(base+i+1,static_cast<uint32_t>(old.traits[i])!=row.traits[line][i].value);
+            if((observed.spec_id||observed.explicitly_empty)&&(old.spec_id||old.explicitly_empty))
+                result.Compare(base,old.spec_id!=observed.spec_id);
+            if(observed.explicitly_empty||(observed.spec_id&&old.spec_id!=observed.spec_id))continue;
+            // An observed empty tier is useful even when its specialization
+            // identity has not yet been translated to a public ID.
+            for(unsigned i=0;i<3;++i){
+                const auto bit=1u<<i;
+                if((observed.traits[i]>0||(observed.empty_traits&bit))&&
+                   (old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&bit))))
+                    result.Compare(base+i+1,old.traits[i]!=observed.traits[i]);
+            }
         }
         const auto& bar=build.terrestrial_skills;
         const uint32_t skills[]={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};
         for(unsigned i=0;i<5;++i){
-            const auto id=ResolveSkill<Catalog>(row.skills[i],i,ch.profession);
-            if(id&&(skills[i]||(bar.empty_slots&(1u<<i))))result.Compare(13+i,id!=skills[i]);
+            const auto id=ResolveSkillSelection<Catalog>(row.skills[i],i,ch.profession);
+            if(id&&(skills[i]||(bar.empty_slots&(1u<<i))))result.Compare(13+i,*id!=skills[i]);
         }
     }
     return result;

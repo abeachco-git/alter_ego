@@ -70,6 +70,12 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
         const uint32_t blocked=(protection>>base)&15u;
         if(blocked|| (dst.spec_id&&dst.spec_id!=src.spec_id)||
            (dst.explicitly_empty&&src.spec_id))specializationConflict=true;
+        // An empty tier without a qualified identity is still current
+        // evidence. Do not import an older specialization over that line.
+        if(!dst.spec_id&&!dst.explicitly_empty&&dst.empty_traits){
+            specializationConflict=true;
+            continue;
+        }
         if(!dst.spec_id&&!dst.explicitly_empty&&!blocked&&(src.spec_id||src.explicitly_empty)){
             dst=src;out.lines|=static_cast<uint8_t>(1u<<i);
             continue;

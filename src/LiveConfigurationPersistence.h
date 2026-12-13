@@ -20,15 +20,23 @@ inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build,bool in
     if(!build)return out;
     for(int i=0;i<3;++i){
         const auto& s=build->specializations[i];
-        if(s.spec_id&&std::all_of(std::begin(s.traits),std::end(s.traits),[](int v){return v>=0;})){
-            out.push_back({Kind::Specialization,tab,i,0,4,{s.spec_id,static_cast<uint32_t>(s.traits[0]),
-                static_cast<uint32_t>(s.traits[1]),static_cast<uint32_t>(s.traits[2])}});
+        if(s.explicitly_empty){
+            if(!s.spec_id&&!s.empty_traits&&std::all_of(std::begin(s.traits),std::end(s.traits),[](int v){return v==0;}))
+                out.push_back({Kind::Specialization,tab,i,0,0,{}});
+        }else if((s.spec_id||s.empty_traits)&&std::all_of(std::begin(s.traits),std::end(s.traits),[](int v){return v>=0;})){
+            Field field{Kind::Specialization,tab,i,0,4,{s.spec_id,static_cast<uint32_t>(s.traits[0]),
+                static_cast<uint32_t>(s.traits[1]),static_cast<uint32_t>(s.traits[2])}};
+            field.empty_traits=s.empty_traits;
+            if(Cache::LiveConfigurationStore::Valid(field))out.push_back(field);
         }
     }
     const auto& bar=build->terrestrial_skills;
-    if(bar.heal)out.push_back({Kind::Heal,tab,0,0,1,{bar.heal}});
-    for(int i=0;i<3;++i)if(bar.utilities[i])out.push_back({Kind::Utility,tab,i,0,1,{bar.utilities[i]}});
-    if(bar.elite)out.push_back({Kind::Elite,tab,0,0,1,{bar.elite}});
+    const auto skill=[&](Kind kind,int position,unsigned bit,uint32_t id){
+        if(id||(bar.empty_slots&(1u<<bit)))out.push_back({kind,tab,position,0,id?1:0,{id}});
+    };
+    skill(Kind::Heal,0,0,bar.heal);
+    for(int i=0;i<3;++i)skill(Kind::Utility,i,1+i,bar.utilities[i]);
+    skill(Kind::Elite,0,4,bar.elite);
     return out;
 }
 inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,bool includeSelection=true,bool includePartial=false){
@@ -75,13 +83,20 @@ inline std::optional<BuildTemplate> AdmittedBuild(const BuildTemplate& build,con
     bool known=false;
     for(int i=0;i<3;++i)if(const auto* field=receipt.Find(Kind::Specialization,build.tab,i)){
         auto& spec=out.specializations[i];spec.spec_id=field->values[0];
+        spec.explicitly_empty=field->count==0;spec.empty_traits=field->empty_traits;
         for(int j=0;j<3;++j)spec.traits[j]=static_cast<int>(field->values[j+1]);
         known=true;
     }
     auto& bar=out.terrestrial_skills;
-    if(const auto* f=receipt.Find(Kind::Heal,build.tab)){bar.heal=f->values[0];known=true;}
-    for(int i=0;i<3;++i)if(const auto* f=receipt.Find(Kind::Utility,build.tab,i)){bar.utilities[i]=f->values[0];known=true;}
-    if(const auto* f=receipt.Find(Kind::Elite,build.tab)){bar.elite=f->values[0];known=true;}
+    const auto skill=[&](Kind kind,int position,unsigned bit,uint32_t& id){
+        if(const auto* f=receipt.Find(kind,build.tab,position)){
+            id=f->values[0];known=true;
+            if(!f->count)bar.empty_slots|=static_cast<uint8_t>(1u<<bit);
+        }
+    };
+    skill(Kind::Heal,0,0,bar.heal);
+    for(int i=0;i<3;++i)skill(Kind::Utility,i,1+i,bar.utilities[i]);
+    skill(Kind::Elite,0,4,bar.elite);
     return known?std::optional<BuildTemplate>(std::move(out)):std::nullopt;
 }
 inline std::optional<Character> AdmittedEquipment(const Character& equipment,const Receipt& receipt){
@@ -125,12 +140,12 @@ inline void RestrictBuildAgreement(Differences& differences,const Receipt& recei
     if(selection&&receipt.Selection(Kind::BuildSelection)==tab)allowed|=1u;
     for(int i=0;i<3;++i)
         if(const auto* line=receipt.Find(Kind::Specialization,tab,i)){
-            if(line->values[0]){
+            if(line->values[0]||line->count==0){
                 const unsigned base=1+4*i;
                 allowed|=1u<<base;
-                // A different admitted specialization retires contradictions
-                // about traits of its former identity, not unrelated tiers.
-                if(differences.contradictory&(1u<<base)){
+                // A removed line or a different admitted specialization
+                // retires contradictions of its former dependent tiers.
+                if(line->count==0||(differences.contradictory&(1u<<base))){
                     const uint32_t retired=14u<<base;
                     differences.dependentRetired|=retired;
                     differences.comparable&=~retired;
@@ -138,7 +153,7 @@ inline void RestrictBuildAgreement(Differences& differences,const Receipt& recei
                 }
             }
             for(unsigned tier=0;tier<3;++tier)
-                if(line->values[tier+1])allowed|=1u<<(2+4*i+tier);
+                if(line->TraitKnown(tier))allowed|=1u<<(2+4*i+tier);
         }
     if(receipt.Find(Kind::Heal,tab))allowed|=1u<<13;
     for(int i=0;i<3;++i)
@@ -291,12 +306,12 @@ inline void RetainBuildProtection(BuildConflicts& owner,const Character& retriev
         if(f.kind==Kind::Specialization){
             const auto& old=build.specializations[f.position];
             const unsigned base=1+4*f.position;
-            if((old.spec_id||old.explicitly_empty)&&old.spec_id!=f.values[0]){
+            if((f.values[0]||f.count==0)&&(old.spec_id||old.explicitly_empty)&&old.spec_id!=f.values[0]){
                 diff.Compare(base,true);continue;
             }
-            if(old.spec_id!=f.values[0])continue;
+            if(f.count==0||(f.values[0]&&old.spec_id!=f.values[0]))continue;
             for(unsigned i=0;i<3;++i)
-                if(saved.traitUs[i]>saved.apiUs&&f.values[i+1]&&
+                if(saved.traitUs[i]>saved.apiUs&&f.TraitKnown(i)&&
                    (old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&(1u<<i))))&&
                    static_cast<uint32_t>(old.traits[i])!=f.values[i+1])
                     diff.Compare(base+i+1,true);

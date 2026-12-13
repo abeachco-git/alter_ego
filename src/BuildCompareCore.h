@@ -459,14 +459,16 @@ template<class Name> bool AddSkillBarComparison(BuildComparison& result,const ch
         const std::array<SkillEdit::DisplaySlot,5>& saved,
         const std::array<SkillEdit::DisplaySlot,5>& live,Name name,bool required=true,bool comparable=true){
     using namespace SkillEdit;
-    if(!required&&!HasSkillSelection(saved))return false;
+    if(!required&&!HasSkillSelection(saved)&&
+       std::none_of(saved.begin(),saved.end(),[](const auto& slot){return slot.evidence==SlotEvidence::Empty;}))return false;
+    const auto known=[](const auto& slot){return slot.id||slot.evidence==SlotEvidence::Empty;};
     const auto label=[&](const DisplaySlot& slot){
         return slot.id?std::string(name(slot.id)):std::string(MissingSlotLabel(slot.evidence));
     };
     const auto single=[&](size_t i){
         const auto& a=saved[i];const auto& b=live[i];
         result.AddSkill(group,SlotLabel(i),std::to_string(a.id),std::to_string(b.id),
-            label(a),label(b),comparable&&a.id&&b.id,comparable&&a.id&&b.evidence==SlotEvidence::Empty);
+            label(a),label(b),comparable&&a.id&&b.id,comparable&&known(a)&&known(b));
         result.SetLastRowLinks(LINK_SKILL,{a.id,0,0},{b.id,0,0});
     };
     single(0);
@@ -484,11 +486,10 @@ template<class Name> bool AddSkillBarComparison(BuildComparison& result,const ch
     };
     const auto a=utilityIds(saved),b=utilityIds(live);
     const bool savedComplete=CompleteUtilityIds(a),liveComplete=CompleteUtilityIds(b);
-    const bool liveKnown=std::all_of(live.begin()+1,live.begin()+4,[](const auto& slot){
-        return slot.id||slot.evidence==SlotEvidence::Empty;
-    });
+    const bool savedKnown=std::all_of(saved.begin()+1,saved.begin()+4,known);
+    const bool liveKnown=std::all_of(live.begin()+1,live.begin()+4,known);
     result.AddSkill(group,"Utilities",key(a),key(b),names(saved),names(live),
-        comparable&&savedComplete&&liveComplete,comparable&&savedComplete&&liveKnown);
+        comparable&&savedComplete&&liveComplete,comparable&&savedKnown&&liveKnown);
     result.SetLastRowLinks(LINK_SKILL,{a[0],a[1],a[2]},{b[0],b[1],b[2]});
     single(4);
     return true;

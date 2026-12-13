@@ -3555,7 +3555,40 @@ int case_database_core(int, char**) {
             read=LC::Read(db,address);
             saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
             assert(saved!=read.end()&&saved->field.values[2]==25&&saved->traitUs[1]==151&&!saved->Eligible(152));
-            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",152,P::ProjectBuildTabs(J::array())));
+            // A known zero replaces the positive tier rather than extending
+            // its lifetime. Same-coordinate omission still keeps the original
+            // timestamp for protection, never current display.
+            auto cleared=zeroFields.front();cleared.empty_traits=2;
+            assert(LC::Store(db,address,153,{cleared},&winners)&&winners.size()==1);
+            auto body=C::Persistence::AdmittedBuild(zero,LC::Receipt{winners});
+            assert(body&&body->specializations[0].empty_traits==2&&!body->specializations[0].traits[1]);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&!saved->field.values[2]&&saved->field.empty_traits==2&&saved->traitUs[1]==153);
+            build.specializations[0].spec_id=8;build.specializations[0].traits[1]=25;
+            C::BuildConflicts emptyProtection;
+            C::Persistence::RetainBuildProtection(emptyProtection,api,read);
+            assert(emptyProtection.BodyMask(2)==(1u<<3));
+            assert(LC::Store(db,address,154,zeroFields,&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.empty_traits==2&&saved->traitUs[1]==153);
+            assert(LC::Store(db,address,155,{sparse},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.values[2]==25&&!saved->field.empty_traits&&saved->traitUs[1]==155);
+            const LC::Field emptyLine{LC::Kind::Specialization,2,0,0,0,{}},emptyHeal{LC::Kind::Heal,2,0,0,0,{}};
+            assert(LC::Store(db,address,156,{emptyLine,emptyHeal},&winners)&&winners.size()==2);
+            body=C::Persistence::AdmittedBuild(zero,LC::Receipt{winners});
+            assert(body&&body->specializations[0].explicitly_empty&&body->terrestrial_skills.empty_slots==1);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.count==0&&!saved->field.values[0]&&!saved->traitUs[1]);
+            C::BuildConflicts lineProtection;
+            C::Persistence::RetainBuildProtection(lineProtection,api,read);
+            assert(lineProtection.BodyMask(2)&(1u<<1));
+            assert(LC::Store(db,address,157,{sparse,heal},&winners)&&winners.size()==2);
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",157,P::ProjectBuildTabs(J::array())));
             C::BuildConflicts retired;
             C::Persistence::RetainBuildProtection(retired,api,LC::Read(db,address));
             assert(!retired.BodyMask(2));
