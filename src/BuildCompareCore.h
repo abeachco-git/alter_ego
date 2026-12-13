@@ -310,7 +310,7 @@ inline StatEquivalence CompareStatDefinitions(
     return StatEquivalence::NotVerified;
 }
 
-enum class ComparisonSource { RetrievedApi, PartialLive, ApiFallback, MixedApiLive };
+enum class ComparisonSource { RetrievedApi, PartialLive, ApiFallback, MixedApiLive, CompatibleApiLive };
 struct ComparisonRow {
     std::string group;
     std::string field;
@@ -387,8 +387,10 @@ public:
     template<class Classify> void ClassifySources(Classify classify){
         for(auto& row:rows){
             row.source=classify(row);
-            // A combined historical/current aggregate cannot establish a
-            // current match or difference, even when all IDs are positive.
+            // An unsafe aggregate (missing base or a partial positive
+            // collection supplemented by old evidence) cannot establish a
+            // match or difference. A qualified whole-field fallback is a
+            // separate source; it never upgrades an unverified verdict.
             if(row.source==ComparisonSource::MixedApiLive&&row.verified){
                 if(!row.matches)--differences;
                 row.verified=false;row.matches=false;++unverified;
@@ -407,7 +409,8 @@ public:
     void InvalidateBuild(){InvalidateConfigurationDomain(false);}
     void InvalidateEquipment(){InvalidateConfigurationDomain(true);}
     static bool IsApiFallback(ComparisonSource source){
-        return source==ComparisonSource::ApiFallback||source==ComparisonSource::MixedApiLive;
+        return source==ComparisonSource::ApiFallback||source==ComparisonSource::MixedApiLive||
+            source==ComparisonSource::CompatibleApiLive;
     }
     bool HasApiFallback()const{
         return std::any_of(rows.begin(),rows.end(),[](const auto& row){return IsApiFallback(row.source);});

@@ -1032,6 +1032,31 @@ void CheckConfiguration(){
     assert(compatible.Has("Ring1",CC::Infusions)&&compatible.value.equipment[0].infusions_observed&&compatible.value.equipment[0].infusions.size()==3);
     AlterEgo::ComparisonRow infusionRow;infusionRow.group="Infusions";infusionRow.field="Ring1 infusions";
     assert(compatible.Source(infusionRow)==AlterEgo::ComparisonSource::MixedApiLive);
+    // The same base with no reported collection can borrow a complete
+    // retrieved field. The aggregate source classification must preserve
+    // already-established verdicts without promoting unknown rows.
+    auto wholeCurrent=*admittedPartial;
+    wholeCurrent.equipment[0].infusions.clear();
+    wholeCurrent.equipment[0].infusions_observed=false;
+    const auto wholeFallback=CC::Equipment(partialApi,wholeCurrent,false);
+    assert(wholeFallback.Has("Ring1",CC::Infusions)&&!wholeFallback.Has("Ring1",CC::Base));
+    assert(wholeFallback.value.equipment[0].infusions_observed&&
+        wholeFallback.value.equipment[0].infusions==std::vector<uint32_t>({42,42,42}));
+    AlterEgo::BuildComparison wholeAggregate;
+    wholeAggregate.Add("Infusion totals","Agony Resistance","1","1","1","1");
+    wholeAggregate.Add("Infusion totals","Power","1","2","1","2");
+    wholeAggregate.AddUnverified("Infusion totals","Precision","1","Unknown");
+    wholeAggregate.ClassifySources([&](const auto& row){return wholeFallback.Source(row);});
+    assert(wholeAggregate.Rows()[0].source==AlterEgo::ComparisonSource::CompatibleApiLive);
+    assert(wholeAggregate.Rows()[0].verified&&wholeAggregate.Rows()[0].matches);
+    assert(wholeAggregate.Rows()[1].verified&&!wholeAggregate.Rows()[1].matches);
+    assert(!wholeAggregate.Rows()[2].verified&&wholeAggregate.DifferenceCount()==1&&wholeAggregate.UnverifiedCount()==1);
+    assert(AlterEgo::Recognize(wholeAggregate).equipmentApiFallback);
+    AlterEgo::BuildComparison unsafeAggregate;
+    unsafeAggregate.Add("Infusion totals","Agony Resistance","1","1","1","1");
+    unsafeAggregate.ClassifySources([&](const auto& row){return compatible.Source(row);});
+    assert(unsafeAggregate.Rows()[0].source==AlterEgo::ComparisonSource::MixedApiLive);
+    assert(!unsafeAggregate.Rows()[0].verified&&unsafeAggregate.UnverifiedCount()==1);
     partialApi.equipment[0].infusions={42,43,43};
     auto contradictory=CC::Equipment(partialApi,*admittedPartial,false);
     assert(!contradictory.Has("Ring1",CC::Infusions)&&contradictory.value.equipment[0].infusions.size()==2&&!contradictory.value.equipment[0].infusions_observed);

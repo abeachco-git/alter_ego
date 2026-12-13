@@ -437,6 +437,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                     if(ImGui::IsItemHovered()){
                         if(row->source==ComparisonSource::ApiFallback)AlterEgo::UI::Hint("Source: retrieved API");
                         else if(row->source==ComparisonSource::MixedApiLive)AlterEgo::UI::Hint("Source: Live + API; insufficient current evidence");
+                        else if(row->source==ComparisonSource::CompatibleApiLive)AlterEgo::UI::Hint("Source: Live + compatible API fields");
                         else if(row->source==ComparisonSource::PartialLive)AlterEgo::UI::Hint("Source: Live");
                     }
                     auto renderEntity=[&](bool live){

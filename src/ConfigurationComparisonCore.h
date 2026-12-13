@@ -122,6 +122,21 @@ struct EquipmentFallback {
         for(const auto& [slot,bits]:api)if((bits&mask)&&filter(slot))return true;
         return false;
     }
+    // Exact-base, whole-field fallback passed the same slot identity and
+    // protection checks as direct comparisons. Do not promote aggregates
+    // that borrow a base item or supplement a partial positive collection.
+    template<class Filter> ComparisonSource AggregateSource(unsigned collection,Filter filter)const{
+        bool borrowed=false;
+        for(const auto& [slot,bits]:api){
+            if(!filter(slot)||!(bits&(Base|collection)))continue;
+            if(bits&Base)return ComparisonSource::MixedApiLive;
+            const auto known=corroborated.find(slot);
+            if(known!=corroborated.end()&&(known->second&collection))
+                return ComparisonSource::MixedApiLive;
+            borrowed=true;
+        }
+        return borrowed?ComparisonSource::CompatibleApiLive:ComparisonSource::PartialLive;
+    }
     ComparisonSource Source(const ComparisonRow& row)const{
         const auto partial=ComparisonSource::PartialLive;
         const auto fallback=ComparisonSource::ApiFallback;
@@ -134,17 +149,21 @@ struct EquipmentFallback {
             return std::any_of(std::begin(EquipmentChoice::WeaponDisplaySlots),std::end(EquipmentChoice::WeaponDisplaySlots),
                 [&](const char* slot){return s==slot;});
         };
-        // Aggregates are deliberately conservative: a fallback contributor
-        // means these totals are not a verified current configuration.
-        if(row.group=="Runes")return AnyOf(Base|Upgrades,armor)?mixed:partial;
-        if(row.group=="Sigils")return AnyOf(Base|Upgrades,landWeapon)?mixed:partial;
-        if(row.group=="Infusion totals")return AnyOf(Base|Infusions,[](const std::string& s){
+        // A wholly borrowed collection on an exact same-base position is
+        // distinct from a supplemented partial collection or borrowed base.
+        if(row.group=="Runes")return AggregateSource(Upgrades,armor);
+        if(row.group=="Sigils")return AggregateSource(Upgrades,landWeapon);
+        if(row.group=="Infusion totals")return AggregateSource(Infusions,[](const std::string& s){
             return !IsAquaticComparisonSlot(s);
-        })?mixed:partial;
+        });
         if(row.group=="Relic")return Has("Relic",Base)?fallback:partial;
         if(row.group=="Aquatic"&&row.field=="Underwater rune configuration")
-            return AnyOf(Base|Upgrades,[&](const std::string& s){return s=="HelmAquatic"||(armor(s)&&s!="Helm");})?mixed:partial;
-        if(row.group=="Aquatic"&&row.field=="Breather rune")return Has("HelmAquatic",Base|Upgrades)?fallback:partial;
+            return AggregateSource(Upgrades,[&](const std::string& s){return s=="HelmAquatic"||(armor(s)&&s!="Helm");});
+        if(row.group=="Aquatic"&&row.field=="Breather rune"){
+            const auto known=corroborated.find("HelmAquatic");
+            if(known!=corroborated.end()&&(known->second&Upgrades))return mixed;
+            return Has("HelmAquatic",Base|Upgrades)?fallback:partial;
+        }
         const auto field=EquipmentChoice::ComparisonDisplayField(row.field).label;
         for(const auto& [slot,bits]:api){
             const auto label=EquipmentChoice::ComparisonDisplayField(slot).label;
