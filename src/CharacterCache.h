@@ -243,6 +243,72 @@ inline void Store(Database::Connection& db,const Json& data,bool incremental=fal
     auto mark=db.Prepare("INSERT INTO character_snapshot VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET last_updated=excluded.last_updated");
     mark.Bind(1,incremental?std::max(stamp,oldStamp):stamp);mark.Execute();
 }
+// Legacy normalized API rows lost the collection-presence flags. The
+// independently retained exact API array can restore positive completeness
+// without reinterpreting arbitrary legacy or partial Live lists. Restrict
+// recovery to an exact current binding, verified tab observation second,
+// unambiguous source coordinate and identical ordered positive collection.
+// No clock, value, missing field or explicit false marker is changed.
+inline void RecoverRetrievedSocketEvidence(Database::Statement& q,Json& ch){
+    const auto stamp=ch.value("tabs_verified",int64_t(0));
+    const auto account=ch.value("account_name",std::string{});
+    const auto name=ch.value("name",std::string{});
+    if(stamp<=0||account.empty()||name.empty())return;
+    const auto candidate=[](const Json& row){
+        return !row.value("physical_supplement",false)&&row.value("tab",int64_t(0))>0&&
+            ((!row.contains("upgrades_observed")&&row.contains("upgrades")&&!row.at("upgrades").empty())||
+             (!row.contains("infusions_observed")&&row.contains("infusions")&&!row.at("infusions").empty()));
+    };
+    const auto& equipment=ch.at("equipment");
+    if(std::none_of(equipment.begin(),equipment.end(),candidate))return;
+    using Key=std::pair<int64_t,std::string>;
+    struct Collection {bool array=false,valid=true;std::vector<uint32_t> values;};
+    struct SourceRow {int64_t id=0;std::string slot;std::map<std::string,Collection> collections;};
+    std::map<std::pair<int64_t,int64_t>,SourceRow> source;
+    q.Bind(1,account);q.Bind(2,name);q.Bind(3,stamp);
+    while(q.Step()){
+        auto& row=source[{q.Integer(0),q.Integer(1)}];
+        const auto field=q.Text(2),kind=q.Text(4);const auto ordinal=q.Integer(3);
+        if(field=="id"){
+            if(ordinal==-1&&kind=="number"&&!q.IsNull(5)&&q.Integer(5)>0&&q.Integer(5)<=UINT32_MAX)
+                row.id=q.Integer(5);
+        }else if(field=="slot"){
+            if(ordinal==-1&&kind=="text")row.slot=q.Text(6);
+        }else{
+            auto& list=row.collections[field];
+            if(ordinal==-1)list.array=kind=="array";
+            else if(kind!="number"||q.IsNull(5)||q.Integer(5)<=0||q.Integer(5)>UINT32_MAX||
+                    ordinal!=static_cast<int64_t>(list.values.size()))list.valid=false;
+            else list.values.push_back(static_cast<uint32_t>(q.Integer(5)));
+        }
+    }
+    q.Reset();
+    std::map<Key,const SourceRow*> bySlot;
+    for(const auto& [coordinate,row]:source){
+        if(row.slot.empty())continue;
+        auto [it,inserted]=bySlot.emplace(Key{coordinate.first,row.slot},row.id?&row:nullptr);
+        if(!inserted)it->second=nullptr;
+    }
+    std::map<Key,size_t> cachedSlots;
+    for(const auto& row:ch.at("equipment"))
+        if(!row.value("physical_supplement",false))
+            ++cachedSlots[{row.value("tab",int64_t(0)),row.value("slot",std::string{})}];
+    for(auto& row:ch.at("equipment")){
+        if(row.value("physical_supplement",false))continue;
+        const Key key{row.value("tab",int64_t(0)),row.value("slot",std::string{})};
+        const auto it=bySlot.find(key);
+        if(key.first<=0||cachedSlots[key]!=1||it==bySlot.end()||!it->second||
+           row.value("id",int64_t(0))!=it->second->id)continue;
+        for(const auto* field:{"upgrades","infusions"}){
+            const auto flag=std::string(field)+"_observed";
+            if(row.contains(flag)||!row.contains(field))continue;
+            const auto list=it->second->collections.find(field);
+            if(list==it->second->collections.end()||!list->second.array||!list->second.valid||
+               list->second.values.empty())continue;
+            if(EquipmentSocketCodec::Values(row,field)==list->second.values)row[flag]=true;
+        }
+    }
+}
 inline std::optional<Json> Read(Database::Connection& db) {
     auto mark=db.Prepare("SELECT last_updated FROM character_snapshot WHERE singleton=1");
     if(!mark.Step())return std::nullopt;
@@ -252,6 +318,15 @@ inline std::optional<Json> Read(Database::Connection& db) {
     auto equipment=db.Prepare("SELECT ordinal,item_id,slot,skin,tab,stat_id,binding,bound_to,charges,physical_supplement,upgrades_observed,infusions_observed FROM character_equipment WHERE character_id=? ORDER BY ordinal");
     auto values=db.Prepare("SELECT kind,value FROM character_equipment_values WHERE character_id=? AND equipment_ordinal=? ORDER BY kind,ordinal");
     auto attrs=db.Prepare("SELECT attribute,value FROM character_equipment_attributes WHERE character_id=? AND equipment_ordinal=? ORDER BY attribute");
+    auto socketEvidence=db.Prepare(
+        "SELECT v.tab,v.row_ordinal,v.key,v.ordinal,v.kind,v.number_value,v.text_value "
+        "FROM private_observation_snapshots h JOIN cache_character_bindings b "
+        "ON b.account=h.account AND b.name=h.character AND b.local_id=h.binding_id AND b.binding_revision=h.binding_revision "
+        "JOIN private_equipment_values v ON v.account=h.account AND v.character=h.character AND v.field=h.field "
+        "WHERE h.account=? AND h.character=? AND h.field='equipment_tabs' "
+        "AND h.source='character-equipmenttabs' AND h.observed_us/1000000=? "
+        "AND v.tab>0 AND v.row_ordinal>=0 AND v.key IN ('id','slot','upgrades','infusions') "
+        "ORDER BY v.tab,v.row_ordinal,v.key,v.ordinal");
     auto tabnames=db.Prepare("SELECT tab,name FROM character_equipment_tab_names WHERE character_id=? ORDER BY tab");
     auto builds=db.Prepare("SELECT ordinal,tab,is_active,name,profession,spec0_id,spec0_trait0,spec0_trait1,spec0_trait2,spec1_id,spec1_trait0,spec1_trait1,spec1_trait2,spec2_id,spec2_trait0,spec2_trait1,spec2_trait2,bar0_heal,bar0_utility0,bar0_utility1,bar0_utility2,bar0_elite,bar1_heal,bar1_utility0,bar1_utility1,bar1_utility2,bar1_elite,pet0,pet1,pet2,pet3,legend0,legend1,legend2,legend3,weapons_known,empty_evidence FROM character_build_tabs WHERE character_id=? ORDER BY ordinal");
     auto weapons=db.Prepare("SELECT weapon_id FROM character_build_weapons WHERE character_id=? AND build_ordinal=? ORDER BY ordinal");
@@ -286,6 +361,7 @@ inline std::optional<Json> Read(Database::Connection& db) {
             ch["equipment"].push_back(std::move(eq));
         }
         equipment.Reset();
+        RecoverRetrievedSocketEvidence(socketEvidence,ch);
         tabnames.Bind(1,id);
         while(tabnames.Step())ch["equipment_tab_names"][std::to_string(tabnames.Integer(0))]=tabnames.Text(1);
         tabnames.Reset();

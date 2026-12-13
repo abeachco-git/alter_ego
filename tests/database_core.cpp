@@ -4375,6 +4375,56 @@ int case_database_core(int, char**) {
         ch["data_refreshed"]=103;
         assert(Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({ch})}},true));
         verify(*Cache::ReadCharacters(root));
+        // An independently retained, binding-qualified source observation
+        // can recover lost flags, unlike an arbitrary legacy positive list.
+        {
+            const auto recoveredRoot=(temp.dir/"character-socket-source-recovery").u8string();
+            J old={{"name","Hero"},{"account_name","A"},{"data_refreshed",100},{"tabs_verified",100},
+                {"equipment",J::array({
+                    J{{"id",42},{"slot","Helm"},{"tab",1},{"upgrades",J::array({7,8})},{"infusions",J::array({9})}},
+                    J{{"id",43},{"slot","Coat"},{"tab",1},{"upgrades",J::array({7})}},
+                    J{{"id",44},{"slot","Gloves"},{"tab",1},{"upgrades",J::array({8})},{"upgrades_observed",false}},
+                    J{{"id",45},{"slot","Boots"},{"tab",1}}})}};
+            assert(Cache::WriteCharacters(recoveredRoot,J{{"last_updated",100},{"characters",J::array({old})}}));
+            Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(recoveredRoot).AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1)");
+            const auto evidence=AlterEgo::CharacterIdentity::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+            const AlterEgo::CharacterIdentity::Address address{"A","Hero",{1,*evidence,1},1};
+            const J raw=J::array({J{{"tab",1},{"is_active",true},{"equipment",J::array({
+                J{{"id",42},{"slot","Helm"},{"upgrades",J::array({7,8})},{"infusions",J::array({9})}},
+                J{{"id",43},{"slot","Coat"},{"upgrades",J::array({6})}},
+                J{{"id",44},{"slot","Gloves"},{"upgrades",J::array({8})}},
+                J{{"id",45},{"slot","Boots"},{"upgrades",J::array()}}})}}});
+            const auto capture=[&](int64_t stamp,const J& payload){
+                DB::Transaction tx(db);
+                assert(Cache::PrivateObservations::StoreEquipment(db,address,true,stamp,
+                    Cache::PrivateObservations::ProjectEquipment(payload,true)));
+                tx.Commit();
+            };
+            capture(100000001,raw);
+            const auto readRows=[&](){
+                auto restored=Cache::CharacterRows::Read(db);assert(restored);
+                assert(restored->at("characters")[0].at("tabs_verified")==100);
+                return restored->at("characters")[0].at("equipment");
+            };
+            auto recovered=readRows();
+            assert(recovered[0].value("upgrades_observed",false)&&recovered[0].value("infusions_observed",false));
+            assert(!recovered[1].contains("upgrades_observed")); // different list
+            assert(recovered[2].contains("upgrades_observed")&&!recovered[2].at("upgrades_observed").get<bool>());
+            assert(!recovered[3].contains("upgrades_observed")); // no fabricated legacy empty
+            EquipmentItem item;Codec::Decode(recovered[0],item);
+            assert(AlterEgo::SocketEvidence::UpgradesComplete(item)&&AlterEgo::SocketEvidence::InfusionsComplete(item));
+            assert(db.Scalar("SELECT count(*) FROM character_equipment WHERE upgrades_observed=1 OR infusions_observed=1")==0);
+            auto duplicate=raw;
+            duplicate[0]["equipment"].push_back(raw[0]["equipment"][0]);
+            capture(100000002,duplicate);
+            assert(!readRows()[0].contains("upgrades_observed"));
+            capture(101000001,raw);
+            assert(!readRows()[0].contains("upgrades_observed")); // different observation second
+            db.Exec("UPDATE private_observation_snapshots SET observed_us=100000003,binding_revision=2 WHERE field='equipment_tabs'");
+            assert(!readRows()[0].contains("upgrades_observed")); // different binding
+        }
         // Historical positive IDs and absent arrays retain their evidence
         // without upgrading either to an observed complete collection.
         for(const int version:{9,10,11,12}){
