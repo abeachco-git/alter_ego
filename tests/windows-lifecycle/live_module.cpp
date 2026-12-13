@@ -2,6 +2,8 @@
 // test-process keys; no private key or production trust is persisted.
 #include "../../src/LiveManager.h"
 #include <map>
+#include <algorithm>
+#include <vector>
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -313,7 +315,10 @@ void ConcurrentProcesses(const fs::path& root,const TrustFloor& trust,const Sign
     }
     std::cout<<"Concurrent mapped versions, pending removal, process restart and protected cleanup passed\n";
 }
-struct Resources {DWORD handles=0,threads=0;SIZE_T privateBytes=0;};
+struct Resources {
+    DWORD handles=0,threads=0;SIZE_T privateBytes=0;
+    std::vector<DWORD> threadIds;
+};
 Resources SampleResources(){
     Resources sample;
     Require(GetProcessHandleCount(GetCurrentProcess(),&sample.handles)!=FALSE,"fixture_handle_count");
@@ -326,9 +331,20 @@ Resources SampleResources(){
     Require(bool(snapshot),"fixture_threads");
     THREADENTRY32 thread{};thread.dwSize=sizeof(thread);
     Require(Thread32First(snapshot.Get(),&thread)!=FALSE,"fixture_threads");
-    do{if(thread.th32OwnerProcessID==GetCurrentProcessId())++sample.threads;}while(Thread32Next(snapshot.Get(),&thread));
+    do{
+        if(thread.th32OwnerProcessID==GetCurrentProcessId()){
+            ++sample.threads;sample.threadIds.push_back(thread.th32ThreadID);
+        }
+    }while(Thread32Next(snapshot.Get(),&thread));
     Require(GetLastError()==ERROR_NO_MORE_FILES&&sample.threads>0,"fixture_threads");
+    std::sort(sample.threadIds.begin(),sample.threadIds.end());
     return sample;
+}
+void ReportResources(const char* phase,const Resources& sample){
+    std::cerr<<phase<<": handles="<<sample.handles<<" threads="<<sample.threads
+        <<" private_bytes="<<sample.privateBytes<<" thread_ids=";
+    for(const auto id:sample.threadIds)std::cerr<<id<<',';
+    std::cerr<<'\n'<<std::flush;
 }
 long long ElapsedUs(std::chrono::steady_clock::time_point began){
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-began).count();
@@ -399,6 +415,17 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
     }
     const auto elapsed=ElapsedUs(cyclesBegan);
     const auto after=SampleResources();
+    if(before.handles!=after.handles||before.threads!=after.threads){
+        // Preserve the first failing comparison. Subsequent observations are
+        // diagnostic only: no retries, waits, or changed acceptance threshold.
+        std::cerr<<"Resource mismatch: sequence="<<sequence<<" synthetic="<<synthetic
+            <<" cycles=10 elapsed_us="<<elapsed<<'\n'<<std::flush;
+        ReportResources("before",before);
+        ReportResources("after",after);
+        for(unsigned sample=0;sample<3;++sample){
+            ReportResources("immediate diagnostic",SampleResources());
+        }
+    }
     assert(before.handles==after.handles&&before.threads==after.threads);
     std::cout<<"Ten verified map/echo/unmap cycles: "<<elapsed<<" us; handles "<<before.handles<<" -> "<<after.handles
         <<"; threads "<<before.threads<<" -> "<<after.threads<<"; private bytes "<<before.privateBytes<<" -> "<<after.privateBytes<<'\n';
