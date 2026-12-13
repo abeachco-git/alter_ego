@@ -75,7 +75,9 @@ struct ConfigurationCatalog {
     }
     static std::optional<Skinventory::SkinInfo> GetSkinInfo(uint32_t id){
         Skinventory::SkinInfo info;info.id=id;
-        if(id==9001){info.type="Armor";info.subtype="Helm";info.weight_class="Light";}
+        if(id==9001){info.type="Armor";info.subtype="Helm";info.weight_class="Light";
+            info.dye_geometry.defaults=AlterEgo::DyeChannels::Layout{1,1,0,1};
+            info.dye_geometry.overrides.emplace("HumanMale",AlterEgo::DyeChannels::Layout{1,0,1,1});}
         else if(id==9002){info.type="Armor";info.subtype="Coat";info.weight_class="Light";}
         else if(id==9003){info.type="Armor";info.subtype="Helm";info.weight_class="Heavy";}
         else if(id==9004){info.type="Back";}
@@ -86,6 +88,8 @@ struct ConfigurationCatalog {
         else return {};
         return info;
     }
+    struct DyeColor{int id;};
+    static std::optional<DyeColor> GetDyeColor(int id){if(id==42||id==43)return DyeColor{id};return {};}
     static std::string UpgradeKind(const AlterEgo::ItemInfo& item){return item.details.value("kind",std::string{});}
     static std::optional<AlterEgo::ItemStatInfo> GetItemStatInfo(uint32_t id){
         if(id!=3&&id!=161)return {};
@@ -647,6 +651,22 @@ void CheckConfiguration(){
         assert(skin&&skin->dependency==15&&skin->values[0]==9001);
         auto admitted=Persistence::AdmittedEquipment(*appearance,receipt);
         assert(admitted&&admitted->equipment.front().skin==9001&&admitted->equipment.front().dyes.empty());
+        {
+            GWL_EquipmentAppearanceRow ext{};ext.equipment=wire;
+            for(size_t i=0;i<4;++i)ext.dyes[i].dye_id={GWL_VALUE_KNOWN,(i%2)?1u:42u};
+            AlterEgo::Character owner;owner.profession="Necromancer";owner.race="Human";owner.gender="Male";
+            auto projected=ProjectAppearanceTab<ConfigurationCatalog>({ext},owner,GWL_CONFIGURATION_ACTIVE,2);
+            assert(projected&&projected->equipment.front().dyes==std::vector<int>({42,-2,42,1}));
+            owner.gender="Female";
+            projected=ProjectAppearanceTab<ConfigurationCatalog>({ext},owner,GWL_CONFIGURATION_ACTIVE,2);
+            assert(projected&&projected->equipment.front().dyes==std::vector<int>({42,1,-1,1}));
+            owner.gender="";
+            projected=ProjectAppearanceTab<ConfigurationCatalog>({ext},owner,GWL_CONFIGURATION_ACTIVE,2);
+            assert(projected&&projected->equipment.front().dyes.empty());
+            owner.gender="Male";ext.dyes[0].dye_id.value=99999;
+            projected=ProjectAppearanceTab<ConfigurationCatalog>({ext},owner,GWL_CONFIGURATION_ACTIVE,2);
+            assert(projected&&projected->equipment.front().dyes==std::vector<int>({-1,-2,42,1}));
+        }
         auto retrieved=*admitted;retrieved.equipment.front().dyes={10,20,30,40};
         const auto effectiveSkin=[](const AlterEgo::EquipmentItem& item){return item.skin;};
         const auto noConflicts=EquipmentBodyConflicts{}.Mask();

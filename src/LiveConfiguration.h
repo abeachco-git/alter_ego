@@ -306,6 +306,48 @@ std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentR
     if(rows.empty())return {};
     return ProjectEquipmentTab<Catalog>(rows,profession,GWL_CONFIGURATION_ACTIVE,static_cast<int>(rows.front().template_index)+1);
 }
+// A coherent catalog layout qualifies the position; it never supplies a
+// selected color. Incomplete or contradictory optional evidence stays unknown.
+template<class Catalog>
+std::optional<Character> ProjectAppearanceTab(const std::vector<GWL_EquipmentAppearanceRow>& rows,
+    const Character& character,GWL_ConfigurationScope scope,int tab){
+    if(rows.size()>GWL_MAX_EQUIPMENT_ROWS||
+       !gwl_contract::scoped_appearance(scope,rows.data(),static_cast<uint32_t>(rows.size())))return {};
+    std::vector<GWL_EquipmentRow> base;
+    base.reserve(rows.size());
+    for(const auto& row:rows)base.push_back(row.equipment);
+    auto result=ProjectEquipmentTab<Catalog>(base,character.profession,scope,tab);
+    if(!result)return {};
+    for(auto& item:result->equipment){
+        if(!item.id||!item.skin)continue;
+        const auto it=std::find_if(rows.begin(),rows.end(),[&](const auto& row){
+            const auto& e=row.equipment;
+            const auto* slot=EquipmentSlot(e.slot);
+            return slot&&item.slot==slot&&static_cast<int>(e.template_index)+1==tab&&
+                e.item_id.value==item.id&&e.skin_id.value==item.skin;
+        });
+        if(it==rows.end()||gwl_contract::all(it->dyes,gwl_contract::unknown_dye))continue;
+        const auto skin=Catalog::GetSkinInfo(item.skin);
+        if(!skin||skin->id!=item.skin)continue;
+        const auto layout=skin->dye_geometry.For(character.race,character.gender);
+        std::vector<int> qualified(DyeChannels::PositionCount,DyeChannels::Unknown);
+        for(size_t i=0;i<qualified.size();++i){
+            const auto& wire=it->dyes[i];
+            if(layout[i]==0){
+                if(wire.applicability!=GWL_DYE_APPLICABLE&&wire.dye_id.value<=1)
+                    qualified[i]=DyeChannels::Inapplicable;
+            }else if(layout[i]==1&&wire.applicability!=GWL_DYE_INAPPLICABLE&&Positive(wire.dye_id)&&
+                     wire.dye_id.value<=static_cast<uint32_t>((std::numeric_limits<int>::max)())){
+                const auto id=static_cast<int>(wire.dye_id.value);
+                if(id==1)qualified[i]=id;
+                else if(const auto color=Catalog::GetDyeColor(id);color&&color->id==id)qualified[i]=id;
+            }
+        }
+        if(std::any_of(qualified.begin(),qualified.end(),[](int v){return v!=DyeChannels::Unknown;}))
+            item.dyes=std::move(qualified);
+    }
+    return result;
+}
 // Exact semantic rows are independent of collection ordering. A duplicate
 // is different from an absent slot; callers that encode data must fail closed.
 struct ExactEquipmentResolution {
