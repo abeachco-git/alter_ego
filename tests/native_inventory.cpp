@@ -2991,8 +2991,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(Cache::ReadCompletion(root,CompletionDataset::Vault,"account-b")->at("daily").at("fetched_at")==260);
     // An incomplete section must not gain a successful cache stamp by
     // manufacturing zero reward/progress fields. Genuine zeros survive.
-    auto missing=vaultPeriod(340,11);missing["objectives"][0].erase("acclaim");
-    assert(!Cache::WriteVaultPeriods(root,"account-a",Json{{"account","account-a"},{"weekly",missing}}));
+    auto missingVaultReward=vaultPeriod(340,11);missingVaultReward["objectives"][0].erase("acclaim");
+    assert(!Cache::WriteVaultPeriods(root,"account-a",Json{{"account","account-a"},{"weekly",missingVaultReward}}));
     auto duplicate=vaultPeriod(340,11);
     duplicate["objectives"].push_back(duplicate["objectives"][0]);
     assert(!Cache::WriteVaultPeriods(root,"account-a",Json{{"account","account-a"},{"weekly",duplicate}}));
