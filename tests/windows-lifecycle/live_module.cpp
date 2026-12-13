@@ -131,7 +131,9 @@ void Exercise(ModuleOwner& owner,bool synthetic){
     auto forbidden=[]()->std::optional<GWL_Context>{assert(false&&"unadvertised read");return {};};
     GWL_Request request{};
     const auto mask=owner.Capabilities();
-    assert(ScopedAdmittedMask(mask));
+    // The fixture exercises both authenticated scoped and appearance contracts.
+    // Do not broaden the ABI 1.2 production mask allowlist.
+    assert(ScopedAdmittedMask(mask)||mask==AppearanceMask);
     const std::vector<GWL_VaultExpected> expected{{GWL_VAULT_DAILY,133,1,0,1797120000000ull}};
     if(!(mask&GWL_CAP_VAULT)){
         auto unavailable=owner.ReadVault(request,expected,2,forbidden);
