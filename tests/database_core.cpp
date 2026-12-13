@@ -53,6 +53,7 @@
 #include "../src/CharacterIdentityStore.h"
 #include <cassert>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 
@@ -73,6 +74,64 @@ void Upgrade(DB::Connection& db, int version) {
 }
 
 int case_database_core(int, char**) {
+    {
+        // Production dependency index versus the former ordered scan.
+        // Full bounded dye coordinates, sorted as the durable query returns.
+        namespace LC=AlterEgo::Cache::LiveConfigurationStore;
+        using Index=AlterEgo::Live::Configuration::Persistence::DyeHistoryDependencies;
+        std::vector<LC::Retained> history;
+        for(int k=static_cast<int>(LC::Kind::Item);k<=static_cast<int>(LC::Kind::Dye4);++k){
+            const auto kind=static_cast<LC::Kind>(k);
+            if(kind!=LC::Kind::Item&&kind!=LC::Kind::Skin&&!LC::DyeKind(kind))continue;
+            for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
+                for(int pos=static_cast<int>(GWL_EQUIP_HELM_AQUATIC);pos<=static_cast<int>(GWL_EQUIP_SHOULDERS);++pos){
+                    LC::Field f{kind,tab,pos,51,1,{9002}};
+                    if(kind==LC::Kind::Item){f.dependency=0;f.values[0]=51;}
+                    else if(LC::DyeKind(kind)){f.count=3;f.values={9002,2,42,0};}
+                    assert(LC::Valid(f));history.push_back({f,200,100});
+                }
+        }
+        size_t comparisons=0;
+        const auto reference=[&](LC::Kind kind,const LC::Retained& dye){
+            const auto it=std::find_if(history.begin(),history.end(),[&](const auto& v){
+                ++comparisons;
+                return v.field.kind==kind&&v.field.tab==dye.field.tab&&v.field.position==dye.field.position&&
+                    LC::Valid(v.field)&&v.observedUs>=dye.observedUs;
+            });
+            return it==history.end()?static_cast<const LC::Retained*>(nullptr):&*it;
+        };
+        const auto start=std::chrono::steady_clock::now();
+        std::vector<const LC::Retained*> expected;
+        for(const auto& dye:history)if(LC::DyeKind(dye.field.kind)){
+            expected.push_back(reference(LC::Kind::Item,dye));
+            expected.push_back(reference(LC::Kind::Skin,dye));
+        }
+        const auto middle=std::chrono::steady_clock::now();
+        const Index index(history);
+        size_t n=0;
+        for(const auto& dye:history)if(LC::DyeKind(dye.field.kind)){
+            assert(index.Find(LC::Kind::Item,dye)==expected[n++]);
+            assert(index.Find(LC::Kind::Skin,dye)==expected[n++]);
+        }
+        const auto end=std::chrono::steady_clock::now();
+        assert(history.size()==768&&n==1024&&comparisons==131584);
+        std::printf("D10.2 dye dependency fixture: rows=%zu lookups=%zu old_row_comparisons=%zu old_us=%lld indexed_us=%lld\n",
+            history.size(),n,comparisons,
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(middle-start).count()),
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(end-middle).count()));
+        // Missing, malformed, older and duplicate coordinates must preserve
+        // the original ordered search and watermark, not pick a newer key.
+        auto dye=history.back();dye.observedUs=201;
+        assert(!index.Find(LC::Kind::Item,dye)&&!index.Find(LC::Kind::Skin,dye));
+        dye.field.position=0;assert(!index.Find(LC::Kind::Item,dye));
+        const LC::Retained validDye=history.back();
+        auto prior=history[127];prior.observedUs=199;
+        auto later=history[127];later.observedUs=201;
+        std::vector<LC::Retained> duplicates{prior,later,history[127]};
+        const Index exceptional(duplicates);
+        assert(exceptional.Find(LC::Kind::Item,validDye)==&duplicates[1]);
+        assert(!exceptional.Find(LC::Kind::Skin,validDye));
+    }
     {
         namespace R=AlterEgo::WikiRotations;
         namespace Q=AlterEgo::WikiAcquisition;

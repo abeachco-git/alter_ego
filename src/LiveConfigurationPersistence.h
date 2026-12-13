@@ -243,6 +243,40 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
     }
     owner.Reconcile(tab,differences.body,differences.equipmentTab);
 }
+// A receipt history is bounded by template and slot. The durable primary
+// key makes each base/skin coordinate unique. Retain the original first
+// matching semantics even for a noncanonical duplicate input.
+class DyeHistoryDependencies {
+    using Retained=Cache::LiveConfigurationStore::Retained;
+    struct Entry {const Retained* first=nullptr;bool duplicate=false;};
+    using Grid=std::array<std::array<Entry,GWL_EQUIP_SHOULDERS+1>,GWL_MAX_TEMPLATES+1>;
+    Grid bases_{},skins_{};
+    const std::vector<Retained>& history_;
+public:
+    explicit DyeHistoryDependencies(const std::vector<Retained>& history):history_(history){
+        using namespace Cache::LiveConfigurationStore;
+        for(const auto& saved:history){
+            const auto& f=saved.field;
+            if((f.kind!=Kind::Item&&f.kind!=Kind::Skin)||!DyePosition(f.position)||!Valid(f))continue;
+            auto& entry=(f.kind==Kind::Item?bases_:skins_)[f.tab][f.position];
+            if(entry.first)entry.duplicate=true;else entry.first=&saved;
+        }
+    }
+    const Retained* Find(Kind kind,const Retained& dye)const{
+        using namespace Cache::LiveConfigurationStore;
+        const auto& f=dye.field;
+        if((kind!=Kind::Item&&kind!=Kind::Skin)||!DyeKind(f.kind)||!Valid(f))return nullptr;
+        const auto& entry=(kind==Kind::Item?bases_:skins_)[f.tab][f.position];
+        if(!entry.duplicate)return entry.first&&entry.first->observedUs>=dye.observedUs?entry.first:nullptr;
+        // Exceptional noncanonical input: preserve the previous ordered
+        // search rather than allowing a different duplicate to win.
+        const auto it=std::find_if(history_.begin(),history_.end(),[&](const auto& v){
+            return v.field.kind==kind&&v.field.tab==f.tab&&v.field.position==f.position&&
+                Valid(v.field)&&v.observedUs>=dye.observedUs;
+        });
+        return it==history_.end()?nullptr:&*it;
+    }
+};
 // Rebuild protective exclusions from durable history after a cache reload
 // or unrelated API revision. Never use saved values as a current receipt.
 // Only newer-than-authoritative-API records with the same retained base,
@@ -251,17 +285,16 @@ template<class EffectiveSkin>
 void RetainDyeProtection(EquipmentConflicts& owner,const Character& retrieved,
     const std::vector<Cache::LiveConfigurationStore::Retained>& history,EffectiveSkin effectiveSkin){
     using namespace Cache::LiveConfigurationStore;
+    if(std::none_of(history.begin(),history.end(),[](const auto& saved){
+        return DyeKind(saved.field.kind)&&Valid(saved.field)&&saved.observedUs>saved.apiUs&&saved.observedUs>0;
+    }))return;
+    const DyeHistoryDependencies dependencies(history);
     for(const auto& saved:history){
         const auto& f=saved.field;
         if(!DyeKind(f.kind)||!Valid(f)||saved.observedUs<=saved.apiUs||saved.observedUs<=0)continue;
-        const auto dependency=[&](Kind kind){
-            return std::find_if(history.begin(),history.end(),[&](const auto& v){
-                return v.field.kind==kind&&v.field.tab==f.tab&&v.field.position==f.position&&
-                    Valid(v.field)&&v.observedUs>=saved.observedUs;
-            });
-        };
-        const auto base=dependency(Kind::Item),skin=dependency(Kind::Skin);
-        if(base==history.end()||skin==history.end()||base->field.values[0]!=f.dependency||
+        const auto* base=dependencies.Find(Kind::Item,saved);
+        const auto* skin=dependencies.Find(Kind::Skin,saved);
+        if(!base||!skin||base->field.values[0]!=f.dependency||
            skin->field.dependency!=f.dependency||skin->field.values[0]!=f.values[0])continue;
         const auto* old=ComparableEquipment(retrieved,EquipmentSlot(static_cast<uint32_t>(f.position)),f.tab);
         if(!old||old->id!=f.dependency)continue;
