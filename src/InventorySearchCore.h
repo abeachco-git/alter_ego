@@ -40,6 +40,24 @@ struct InventorySearchGroup{uint32_t id=0;int64_t count=0;std::string name;std::
         std::vector<const LiveItemEvidence*> liveLocations{};
         std::string rarity{},type{},chat{};
 };
+// A Live-only group has a zero numeric placeholder in the browse tree.
+// Keep that placeholder out of displayed quantities; API counts remain
+// separately labelled, never an exact combined API/Live total.
+template<class Match>
+bool HasLiveItemLocation(const InventorySearchGroup& group,Match match){
+    return std::any_of(group.liveLocations.begin(),group.liveLocations.end(),
+        [&](const auto* row){return match(row->slot);});
+}
+inline std::string InventoryItemQuantityLabel(int64_t count,int64_t shared,bool guildGroup,
+    bool hasLive,bool superseded){
+    if(guildGroup)return std::to_string(count)+" shared";
+    if(hasLive&&!count)return shared?std::to_string(shared)+" shared · Live":"Live";
+    std::string amount=std::to_string(count);
+    if(hasLive||superseded)amount+=" API";
+    if(shared)amount+=" + "+std::to_string(shared)+" shared";
+    if(hasLive)amount+=" · Live";
+    return amount;
+}
 inline bool InventoryNameLess(const InventorySearchGroup& a,const InventorySearchGroup& b){
     const auto an=Lower(a.name),bn=Lower(b.name);
     return an==bn?SearchIdentity{a.currency,a.id}<SearchIdentity{b.currency,b.id}:an<bn;

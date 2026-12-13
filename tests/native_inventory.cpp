@@ -165,6 +165,18 @@ int case_native_inventory(int,char**){
         assert(groups[1].id==43&&groups[1].count==0&&groups[1].locations.empty()&&groups[1].liveLocations.size()==1);
         assert(groups[2].id==45&&groups[2].count==0&&groups[2].liveLocations.size()==1);
         assert(!LiveQuantityKnown(groups[2].liveLocations.front()->slot));
+        const auto inBank=[](const Slot& s){return s.account=="a"&&s.scope=="Bank";};
+        const auto inShared=[](const Slot& s){return s.account=="a"&&s.scope=="Shared inventory";};
+        assert(HasLiveItemLocation(groups[0],inBank)&&!HasLiveItemLocation(groups[0],inShared));
+        assert(HasLiveItemLocation(groups[2],inBank));
+        assert(InventoryItemQuantityLabel(groups[2].count,0,false,true,false)=="Live");
+        assert(InventoryItemQuantityLabel(groups[1].count,0,false,true,false)=="Live");
+        assert(InventoryItemQuantityLabel(groups[0].count,0,false,true,false)=="3 API · Live");
+        assert(InventoryItemQuantityLabel(0,7,false,true,false)=="7 shared · Live");
+        assert(InventoryItemQuantityLabel(3,7,false,true,false)=="3 API + 7 shared · Live");
+        assert(InventoryItemQuantityLabel(0,0,false,false,false)=="0");
+        assert(InventoryItemQuantityLabel(7,0,true,false,false)=="7 shared");
+        assert(InventoryItemQuantityLabel(3,0,false,false,true)=="3 API");
         groups=run(admission,false,false,0,{"live"});
         assert(groups.size()==1&&groups.front().id==43);
         assert(run({}).size()==1);

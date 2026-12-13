@@ -560,22 +560,15 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const auto current=GW2API::GetItemInfo(group.id);
         ImGui::PushID(static_cast<int>(group.id));
         const bool guildGroup=grouped&&std::any_of(group.guildLocations.begin(),group.guildLocations.end(),[&](const Row* r){return GroupKey(GuildGroupPath(r->slot.account))==path;});
-        const bool hasLive=std::any_of(group.liveLocations.begin(),group.liveLocations.end(),[&](const auto* row){
-            const auto& s=row->slot;
+        const bool hasLive=HasLiveItemLocation(group,[&](const Slot& s){
             return !grouped||GroupKey(IdentityGroupPath(*v,s.account,s.character,s.scope))==path;
         });
-        auto amount=grouped?(std::to_string(count)+(guildGroup?" shared":"")):
-            (group.shared?std::to_string(count)+" + "+std::to_string(group.shared)+" shared":std::to_string(count));
         const bool superseded=std::any_of(group.locations.begin(),group.locations.end(),[&](const Row* row){
             const auto& s=row->slot;
             return prepared.liveStock.Supersedes(s)&&
                 (!grouped||GroupKey(IdentityGroupPath(*v,s.account,s.character,s.scope))==path);
         });
-        if(superseded)amount+=" API";
-        if(hasLive){
-            if(!count)amount=!grouped&&group.shared?std::to_string(group.shared)+" shared · Live":"Live";
-            else amount+=" · Live";
-        }
+        const auto amount=InventoryItemQuantityLabel(count,grouped?0:group.shared,guildGroup,hasLive,superseded);
         auto hit=UI::CatalogRow(rowIndex,on,group.id,current?current->icon_url:meta?meta->icon:"",name,group.rarity,amount,false,-1,[&]{if(!group.name.empty())UI::DetailTooltip(name.c_str(),meta?PlainItemDescription(meta->description).c_str():nullptr,GetSkinRarityColor(group.rarity));});
         select(hit.clicked);
         const bool popup=ImGui::IsPopupOpen("##inventory_item_actions")||ImGui::IsItemClicked(ImGuiMouseButton_Right);
@@ -849,7 +842,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const auto& s=v->inventory.rows[idx].slot;
         return allowed(s.account)&&prepared.liveStock.Supersedes(s);
     });
-    const auto quantity=!liveLocations.empty()&&locations==v->index.end()?std::string("Live observations; API total unavailable"):
+    const auto quantity=!liveLocations.empty()&&detail.locations.empty()?std::string("Live observations; API total unavailable"):
         std::string(superseded?"Personal (retained API): ":!liveLocations.empty()?"Personal (API): ":observed?"Personal reported: ":"Personal: ")+UI::GroupDigits(std::to_string(total));
     UI::CatalogBanner(name,subtitle,itemRarity,quantity,group.id,definition?definition->icon_url:std::string{},ImGui::GetStyleColorVec4(ImGuiCol_Text));
     static const std::map<CharacterOrder::Key,int64_t> noTargets;
@@ -859,12 +852,21 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(ImGui::IsItemHovered())UI::Hint("Socket IDs may represent shared template references or selected legendary effects. Installed observations are not verified physical ownership or loose stock.");
     }
     if(superseded)ImGui::TextDisabled("Some retrieved positions or quantities have newer Live evidence.");
-    if(total!=group.count)ImGui::TextDisabled(superseded?"Matching API quantity: %lld":"Matching personal quantity: %lld",static_cast<long long>(group.count));
+    if(total!=group.count&&(!group.locations.empty()||group.liveLocations.empty()))
+        ImGui::TextDisabled(superseded||!group.liveLocations.empty()?"Matching API quantity: %lld":"Matching personal quantity: %lld",static_cast<long long>(group.count));
     const auto sharedTotal=detail.sharedTotal;
     if(sharedTotal||group.shared)ImGui::Text("Shared guild quantity: %lld",static_cast<long long>(sharedTotal));
     if(sharedTotal!=group.shared)ImGui::TextDisabled("Matching shared quantity: %lld",static_cast<long long>(group.shared));
-    if(groupQuantity!=groupCounts.end()&&groupQuantity->second!=total&&groupQuantity->second!=group.count)
-        ImGui::TextDisabled("Selected group: %lld",static_cast<long long>(groupQuantity->second));
+    if(groupQuantity!=groupCounts.end()){
+        const bool hasLive=HasLiveItemLocation(group,[&](const Slot& s){
+            return GroupKey(IdentityGroupPath(*v,s.account,s.character,s.scope))==nav.group;
+        });
+        if(hasLive){
+            const auto amount=InventoryItemQuantityLabel(groupQuantity->second,0,false,true,false);
+            ImGui::TextDisabled("Selected group: %s",amount.c_str());
+        }else if(groupQuantity->second!=total&&groupQuantity->second!=group.count)
+            ImGui::TextDisabled("Selected group: %lld",static_cast<long long>(groupQuantity->second));
+    }
     InventoryLocations::Render(*v,detail,group.id,name,group.chat,multi,guildEligible,professionForKey);
     if(!liveLocations.empty()){
         RenderSectionHeader("Live observations",UI::SectionGold);
