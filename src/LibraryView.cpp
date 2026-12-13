@@ -401,7 +401,6 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                     if (!missingIds.empty())
                         AlterEgo::GW2API::FetchItemDetails(missingIds);
 
-                    std::string sharedRune;
                     for (const auto* row : *selected) {
                         const auto& eq=*row;
 
@@ -422,10 +421,8 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         }
 
                         // Determine if this is an armor or weapon slot for rune/sigil
-                        bool isArmor = (eq.slot == "Helm" || eq.slot == "Shoulders" ||
-                                        eq.slot == "Coat" || eq.slot == "Gloves" ||
-                                        eq.slot == "Leggings" || eq.slot == "Boots");
-                        bool isWeapon = (eq.slot.find("Weapon") == 0);
+                        const bool isArmor=CaptureSource::RuneCaptureSlot(eq.slot);
+                        const bool isWeapon=CaptureSource::WeaponCaptureSlot(eq.slot);
 
                         // Resolve upgrades (runes for armor, sigils for weapons)
                         for (size_t ui = 0; ui < eq.upgrades.size(); ui++) {
@@ -436,7 +433,6 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                             if (isArmor && ui == 0) {
                                 gs.rune = upName;
                                 gs.rune_id = eq.upgrades[ui];
-                                if (sharedRune.empty()) sharedRune = upName;
                             } else if (isWeapon && ui == 0) {
                                 gs.sigil = upName;
                                 gs.sigil_id = eq.upgrades[ui];
@@ -455,18 +451,9 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
 
                         sb.gear[eq.slot] = gs;
                     }
-                    sb.rune_name = sharedRune;
-                    // Store shared rune ID from first armor piece
-                    for (const auto* row : *selected) {
-                        const auto& eq2=*row;
-                        bool isArmor2 = (eq2.slot == "Helm" || eq2.slot == "Shoulders" ||
-                                         eq2.slot == "Coat" || eq2.slot == "Gloves" ||
-                                         eq2.slot == "Leggings" || eq2.slot == "Boots");
-                        if (isArmor2 && !eq2.upgrades.empty() && eq2.upgrades[0] != 0) {
-                            sb.rune_id = eq2.upgrades[0];
-                            break;
-                        }
-                    }
+                    const auto shared=CaptureSource::UniformArmorRune(sb.gear);
+                    sb.rune_id=shared.id;
+                    sb.rune_name=shared.name;
 
                     // Relics from /equipment can be shared (tab 0) even when
                     // displayed in a numbered tab. Keep the original item ID

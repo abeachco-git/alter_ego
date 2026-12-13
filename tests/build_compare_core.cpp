@@ -63,6 +63,32 @@ int case_build_compare_core(int, char**) {
         assert(!Qualified(ch,gear,0,1)&&!Qualified(ch,full,4,2));
     }
     {
+        using namespace AlterEgo::CaptureSource;
+        struct RuneSlot {uint32_t rune_id=0;std::string rune;};
+        std::map<std::string,RuneSlot> gear;
+        // One positive rune and five unknown/empty placements are not six
+        // copies of the first rune. The explicit per-slot ID is retained.
+        for(const auto* slot:LandArmorSlots)gear[slot]={};
+        gear["Coat"]={42,"Rune A"};
+        assert(!UniformArmorRune(gear).id&&gear.at("Coat").rune_id==42);
+        for(auto& [slot,row]:gear)row={42,"Rune A"};
+        gear["Helm"].rune.clear();
+        auto shared=UniformArmorRune(gear);
+        assert(shared.id==42&&shared.name=="Rune A");
+        gear["Boots"]={43,"Rune B"};
+        assert(!UniformArmorRune(gear).id);
+        gear["Boots"]={42,"Rune A"};
+        gear.erase("Gloves");
+        assert(!UniformArmorRune(gear).id);
+        gear["Gloves"]={42,"Conflicting name"};
+        shared=UniformArmorRune(gear);
+        assert(shared.id==42&&shared.name.empty());
+        gear["HelmAquatic"]={99,"Different underwater rune"};
+        assert(UniformArmorRune(gear).id==42);
+        assert(RuneCaptureSlot("Breather")&&RuneCaptureSlot("HelmAquatic")&&!RuneCaptureSlot("Relic"));
+        assert(WeaponCaptureSlot("AquaticA")&&WeaponCaptureSlot("WeaponAquaticB")&&!WeaponCaptureSlot("Breather"));
+    }
+    {
         using namespace AlterEgo::LoadoutAlert;
         assert(Next(false,false,Observation::Difference));
         assert(Next(true,true,Observation::Awaiting));

@@ -73,6 +73,36 @@ inline bool IsEquipmentInCapturedBuild(const std::string& slot,
 
 // The capture form and deferred launch share the same exact-source admission.
 namespace CaptureSource {
+inline constexpr std::array<const char*,6> LandArmorSlots{"Helm","Shoulders","Coat","Gloves","Leggings","Boots"};
+inline bool RuneCaptureSlot(const std::string& slot){
+    const auto canonical=CanonicalComparisonSlot(slot);
+    return canonical=="HelmAquatic"||
+        std::any_of(LandArmorSlots.begin(),LandArmorSlots.end(),[&](const char* value){return canonical==value;});
+}
+inline bool WeaponCaptureSlot(const std::string& slot){
+    return CanonicalComparisonSlot(slot).rfind("Weapon",0)==0;
+}
+struct SharedRuneEvidence {uint32_t id=0;std::string name;};
+// The legacy shared field is a default for all six armor pieces in
+// downstream readers. A first positive slot cannot establish that default.
+template<class Gear>
+SharedRuneEvidence UniformArmorRune(const Gear& gear){
+    SharedRuneEvidence result;
+    bool nameConflict=false;
+    for(const auto* slot:LandArmorSlots){
+        const auto it=gear.find(slot);
+        if(it==gear.end()||!it->second.rune_id)return {};
+        const auto& row=it->second;
+        if(result.id&&result.id!=row.rune_id)return {};
+        result.id=row.rune_id;
+        if(!row.rune.empty()){
+            if(result.name.empty())result.name=row.rune;
+            else if(result.name!=row.rune)nameConflict=true;
+        }
+    }
+    if(nameConflict)result.name.clear();
+    return result;
+}
 struct Requirements {bool build=false,equipment=false;};
 inline Requirements Required(int target,int componentKind){
     const bool fashion=target==3;
