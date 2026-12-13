@@ -598,9 +598,14 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             if (!eq->dyes.empty()) {
                 bool hasAny = false;
                 for (std::size_t di = 0; di < DyeChannels::PositionCount; ++di) {
-                    const auto id=DyeChannels::PositiveObserved(eq->dyes,di);
-                    if (!id) continue;
-                    const auto dye = AlterEgo::GW2API::GetDyeColor(id);
+                    const auto observed=DyeChannels::Observe(eq->dyes,di);
+                    if(observed.state==DyeChannels::State::Remover){
+                        if(!hasAny){appearance();hasAny=true;}
+                        ImGui::TextDisabled("Dye %d: Dye Remover",static_cast<int>(di+1));
+                        continue;
+                    }
+                    if(observed.state!=DyeChannels::State::Color)continue;
+                    const auto dye = AlterEgo::GW2API::GetDyeColor(observed.id);
                     if (dye) {
                         if (!hasAny) { appearance(); hasAny = true; }
                         // Pick material-specific RGB; default to cloth when no skin material info

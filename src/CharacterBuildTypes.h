@@ -29,7 +29,7 @@ namespace AlterEgo {
         // Live response explicitly contained the array, including empty.
         // Legacy cached defaults do not establish this provenance.
         bool upgrades_observed=false,infusions_observed=false;
-        std::vector<int> dyes;      // Dye color IDs (up to 4)
+        std::vector<int> dyes;      // Ordered: positive ID, 0 ambiguous/null, -1 unknown (up to 4)
         std::string binding;        // "Character" or "Account"
         std::string bound_to;       // Character name if character-bound
         bool binding_known = false;

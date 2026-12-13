@@ -78,6 +78,23 @@ int case_fashion_library(int, char**) {
         assert(DyeChannels::PositiveObserved(observed,4)==0);
         assert(DyeChannels::PositiveObserved({217},2)==0);
         assert(DyeChannels::PositiveObserved({-1},0)==0);
+        using DC=DyeChannels::State;
+        using J=nlohmann::json;
+        const auto parsed=DyeChannels::ParseRetrieved(J::array({217,nullptr,1,217}));
+        assert((parsed==std::vector<int>{217,0,1,217}));
+        assert(DyeChannels::Observe(parsed,0).state==DC::Color);
+        assert(DyeChannels::Observe(parsed,1).state==DC::Ambiguous);
+        assert(DyeChannels::Observe(parsed,2).state==DC::Remover);
+        assert(DyeChannels::Observe(parsed,3).id==217);
+        const auto malformed=DyeChannels::ParseRetrieved(J::array({217,"bad",UINT64_MAX,1}));
+        assert((malformed==std::vector<int>{217,-1,-1,1}));
+        assert(DyeChannels::Observe(malformed,1).state==DC::Unknown);
+        assert(DyeChannels::ParseRetrieved(J(malformed))==malformed);
+        assert(DyeChannels::ParseRetrieved(J(parsed))==parsed);
+        assert(DyeChannels::ParseRetrieved(J::array({1,2,3,4,5})).empty());
+        assert(DyeChannels::ParseRetrieved(J::object()).empty());
+        assert(DyeChannels::ParseRetrieved(J::array({1.5,-2,true,0}))==std::vector<int>({-1,-1,-1,0}));
+        assert(DyeChannels::Observe(DyeChannels::ParseRetrieved(J::array({217})),1).state==DC::Unknown);
         working=original;
         assert(E::SetSkin(working,head,204));
         assert(working.helm_dyes[0]==1&&working.helm_dyes[1]==217); // no invented channel evidence

@@ -18,6 +18,7 @@
 #include "PublicCatalog.h"
 #include "ProfessionMetadataCore.h"
 #include "CharacterCache.h"
+#include "DyeChannelCore.h"
 #include "PrivateObservations.h"
 #include "AutoRefreshPolicy.h"
 #include "RefreshEngine.h"
@@ -1065,10 +1066,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             for (const auto& inf : item_json["infusions"])
                 eq.infusions.push_back(inf.get<uint32_t>());
         }
-        if (item_json.contains("dyes") && item_json["dyes"].is_array()) {
-            for (const auto& d : item_json["dyes"])
-                eq.dyes.push_back(d.is_null() ? 0 : d.get<int>());
-        }
+        if(item_json.contains("dyes"))eq.dyes=DyeChannels::ParseRetrieved(item_json.at("dyes"));
 
         if (item_json.contains("tabs") && item_json["tabs"].is_array() && !item_json["tabs"].empty()) {
             eq.tab = item_json["tabs"][0].get<int>();
@@ -1532,10 +1530,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                                 for (const auto& inf : ej["infusions"])
                                     eq.infusions.push_back(inf.get<uint32_t>());
                             }
-                            if (ej.contains("dyes")) {
-                                for (const auto& d : ej["dyes"])
-                                    eq.dyes.push_back(d.get<int>());
-                            }
+                            if(ej.contains("dyes"))eq.dyes=DyeChannels::ParseRetrieved(ej.at("dyes"));
                             eq.stat_id = ej.value("stat_id", (uint32_t)0);
                             if (ej.contains("attributes") && ej["attributes"].is_object()) {
                                 for (auto it = ej["attributes"].begin(); it != ej["attributes"].end(); ++it) {
