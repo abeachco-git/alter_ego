@@ -33,7 +33,7 @@ AlterEgo::SkillEdit::SavedStanceBarState RenderSavedStancePosition(const nlohman
 ImVec2 MeasureSpecializationEditor(const AlterEgo::SpecLine* lines);
 void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string& profession,
         bool editable,const std::function<void(int,uint32_t)>& specEdit,const std::function<void(int,int,int)>& traitEdit,
-        bool stableEditorGeometry=false);
+        bool stableEditorGeometry=false,bool observedEvidence=false);
 void RenderSkillSectionHeader(bool aquatic);
 void RenderGearCatalogChoices(const std::string& family,const std::string& filter,
     uint32_t currentId,const std::string& currentName,bool cards,const std::function<void(uint32_t,const std::string&)>& choose);

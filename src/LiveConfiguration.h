@@ -98,6 +98,30 @@ std::optional<BuildTemplate> ProjectActiveBuild(const GWL_BuildRow& row,const st
     if(!gwl_contract::scoped_build(GWL_CONFIGURATION_ACTIVE,&row,1))return {};
     return ProjectQualifiedBuild<Catalog>(row,profession);
 }
+// Metadata demand must not depend on successful projection: missing
+// reference definitions can be exactly what prevents that projection.
+// Only bounded, structurally qualified and currently selected rows count.
+struct BuildMetadataDemand {
+    bool specializations=false;
+    std::vector<uint32_t> skills;
+};
+inline BuildMetadataDemand BuildMetadata(const std::vector<GWL_BuildRow>& rows,GWL_ConfigurationScope scope,
+    int activeTab,int inactiveTab){
+    BuildMetadataDemand out;
+    if(activeTab<=0||activeTab>static_cast<int>(GWL_MAX_TEMPLATES)||
+       rows.size()>GWL_MAX_TEMPLATES||!gwl_contract::scoped_build(scope,rows.data(),static_cast<uint32_t>(rows.size())))return out;
+    std::set<uint32_t> skills;
+    for(const auto& row:rows){
+        const int tab=static_cast<int>(row.index)+1;
+        if(row.active.value?tab!=activeTab:tab!=inactiveTab)continue;
+        for(unsigned line=0;line<3;++line){
+            out.specializations=out.specializations||Positive(row.specializations[line]);
+            for(auto trait:row.traits[line])out.specializations=out.specializations||Positive(trait);
+        }
+        for(auto skill:row.skills)if(Positive(skill))skills.insert(skill.value);
+    }
+    out.skills.assign(skills.begin(),skills.end());return out;
+}
 // Each field is compared independently. Absence of comparison is not
 // evidence of agreement; a partial observation cannot erase a contradiction.
 struct Differences {

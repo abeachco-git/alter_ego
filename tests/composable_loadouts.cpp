@@ -325,6 +325,20 @@ void CheckConfiguration(){
     assert(!ProjectBuildTab<ConfigurationCatalog>(duplicateBuilds,ch.profession,GWL_CONFIGURATION_ALL,1));
     auto ambiguousBuilds=allBuilds;ambiguousBuilds.front().active={GWL_VALUE_KNOWN,1};
     assert(!ProjectBuildTab<ConfigurationCatalog>(ambiguousBuilds,ch.profession,GWL_CONFIGURATION_ALL,1));
+    // Catalog demand follows actual scoped rows, including unresolved
+    // positive IDs which cannot yet enter the qualified display projection.
+    {
+        auto demandRows=allBuilds;
+        demandRows[0].skills[0]={GWL_VALUE_KNOWN,999};
+        demandRows[1].skills[0]={GWL_VALUE_KNOWN,111};
+        demandRows[2].skills[0]={GWL_VALUE_KNOWN,222};
+        const auto metadata=BuildMetadata(demandRows,GWL_CONFIGURATION_ALL,2,3);
+        assert(metadata.specializations&&(metadata.skills==std::vector<uint32_t>{12,111,999}));
+        const auto activeMetadata=BuildMetadata(demandRows,GWL_CONFIGURATION_ALL,2,0);
+        assert(activeMetadata.specializations&&(activeMetadata.skills==std::vector<uint32_t>{12,111}));
+        assert(!BuildMetadata(duplicateBuilds,GWL_CONFIGURATION_ALL,2,3).specializations);
+        assert(BuildMetadata(duplicateBuilds,GWL_CONFIGURATION_ALL,2,3).skills.empty());
+    }
     auto missingBody=allBuilds;missingBody.front()={};missingBody.front().index=2;missingBody.front().active={GWL_VALUE_KNOWN,0};
     assert(!ProjectBuildTab<ConfigurationCatalog>(missingBody,ch.profession,GWL_CONFIGURATION_ALL,3));
     assert(ProjectBuildTab<ConfigurationCatalog>(missingBody,ch.profession,GWL_CONFIGURATION_ALL,1));

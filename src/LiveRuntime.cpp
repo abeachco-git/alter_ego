@@ -351,6 +351,16 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             if(active!=build.rows.end()){
                 observed=true;
                 activeBuildTab=static_cast<int>(active->index)+1;
+                // Drive the established coalesced public reference owners
+                // before projection. Never require an already visible ID
+                // to request the definitions needed to qualify it.
+                const auto metadata=Configuration::BuildMetadata(build.rows,scope,activeBuildTab,inactiveBuildTab);
+                if(metadata.specializations){
+                    GW2API::FetchProfessionInfoAsync(ch->profession);
+                    const auto ids=GW2API::GetProfessionSpecIds(ch->profession);
+                    if(!ids.empty())GW2API::FetchSpecDetailsAsync(ids);
+                }
+                if(ch->profession!="Revenant"&&!metadata.skills.empty())GW2API::FetchSkillDetailsAsync(metadata.skills);
                 activeBuildDifferences=Configuration::BuildDifferences<GW2API>(*ch,*active);
                 if(auto qualified=Configuration::ProjectBuildTab<GW2API>(build.rows,ch->profession,scope,activeBuildTab))
                     projected=std::make_shared<const BuildTemplate>(std::move(*qualified));

@@ -390,7 +390,8 @@ ImVec2 MeasureSpecializationEditor(const AlterEgo::SpecLine* lines){
     return {width,height};
 }
 void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string& profession,
-        bool editable,const std::function<void(int,uint32_t)>& specEdit,const std::function<void(int,int,int)>& traitEdit,bool stableEditorGeometry){
+        bool editable,const std::function<void(int,uint32_t)>& specEdit,const std::function<void(int,int,int)>& traitEdit,
+        bool stableEditorGeometry,bool observedEvidence){
     std::array<uint32_t,3> ids{};
     for(int i=0;i<3;++i)ids[i]=lines[i].spec_id;
     auto picker=[&](int i){
@@ -420,6 +421,7 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
         const auto spec = lines[i];
         ImGui::PushID(i);
         if (spec.spec_id == 0) {
+            const char* emptyLabel=observedEvidence&&!spec.explicitly_empty?"(unavailable)":"(not selected)";
             if(editable){
                 if(RenderChipButton("+ Choose specialization",false))AlterEgo::UI::OpenContainedPopup("##spec_picker");
                 picker(i);
@@ -428,8 +430,8 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
                 const float w=std::min(ImGui::GetContentRegionAvail().x,AlterEgo::UI::CompactButtonWidth("+ Choose specialization"));
                 ImGui::Dummy(ImVec2(std::max(1.f,w),AlterEgo::UI::ActionButtonHeight()));
                 AlterEgo::UI::DrawBoundedRowLabel(ImGui::GetWindowDrawList(),pos,ImGui::GetItemRectMax(),
-                    ImGui::GetColorU32(ImGuiCol_TextDisabled),"(not selected)");
-            }else ImGui::TextDisabled("(not selected)");
+                    ImGui::GetColorU32(ImGuiCol_TextDisabled),emptyLabel);
+            }else ImGui::TextDisabled("%s",emptyLabel);
             ImGui::PopID();ImGui::Spacing();continue;
         }
 
@@ -655,6 +657,22 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
                     ImGui::EndPopup();
                 }
                 ImGui::PopID();
+            }
+        }
+        if(observedEvidence){
+            // No highlighted candidate does not distinguish an unrecorded
+            // trait from a recorded clear. Report only those missing tiers.
+            const char* names[]={"Adept","Master","Grandmaster"};
+            std::string status;
+            for(int tier=0;tier<3;++tier)if(!spec.traits[tier]){
+                if(!status.empty())status+="; ";
+                status+=names[tier];
+                status+=(spec.empty_traits&(1u<<tier))?": not selected":": unavailable";
+            }
+            if(!status.empty()){
+                ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("%s",status.c_str());
+                ImGui::PopStyleColor();
             }
         }
         picker(i);ImGui::PopID();ImGui::Spacing();
@@ -1037,7 +1055,7 @@ void RenderSkillEditorBar(
 }
 
 void RenderLiveSpecializations(const AlterEgo::BuildTemplate& bt){
-    RenderSpecializationGrid(bt.specializations,bt.profession,false,[](int,uint32_t){},[](int,int,int){});
+    RenderSpecializationGrid(bt.specializations,bt.profession,false,[](int,uint32_t){},[](int,int,int){},false,true);
 }
 void RenderLiveSkills(const AlterEgo::BuildTemplate& bt,bool aquatic){
     RenderSkillSectionHeader(aquatic);
