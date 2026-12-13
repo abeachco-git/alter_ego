@@ -3538,7 +3538,24 @@ int case_database_core(int, char**) {
             C::Persistence::RetainBuildProtection(changed,api,read);
             assert(changed.BodyMask(2)==(1u<<1));
             assert(LC::Store(db,address,150,{spec},&winners)&&winners.empty());
-            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",151,P::ProjectBuildTabs(J::array())));
+            // A qualified independent specialization identity fits the
+            // existing receipt even without positive traits. Omitted
+            // traits retain historical protection but never become fresh
+            // selected traits or explicit empty states in that receipt.
+            AlterEgo::BuildTemplate zero;
+            zero.tab=2;zero.profession=api.profession;zero.is_active=true;
+            zero.specializations[0].spec_id=8;
+            auto zeroFields=C::Persistence::BuildFields(2,&zero,false);
+            assert(zeroFields.size()==1&&LC::Valid(zeroFields.front()));
+            assert(LC::Store(db,address,152,zeroFields,&winners)&&winners.size()==1);
+            const auto zeroBody=C::Persistence::AdmittedBuild(zero,LC::Receipt{winners});
+            assert(zeroBody&&zeroBody->specializations[0].spec_id==8);
+            assert(!zeroBody->specializations[0].explicitly_empty&&!zeroBody->specializations[0].empty_traits);
+            for(auto trait:zeroBody->specializations[0].traits)assert(!trait);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.values[2]==25&&saved->traitUs[1]==151&&!saved->Eligible(152));
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",152,P::ProjectBuildTabs(J::array())));
             C::BuildConflicts retired;
             C::Persistence::RetainBuildProtection(retired,api,LC::Read(db,address));
             assert(!retired.BodyMask(2));

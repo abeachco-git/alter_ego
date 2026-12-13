@@ -77,7 +77,12 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
         if(!dst.spec_id||dst.spec_id!=src.spec_id||(blocked&1u))continue;
         for(unsigned j=0;j<3;++j){
             const auto bit=1u<<j;
-            if(dst.traits[j]>0&&src.traits[j]>0&&dst.traits[j]!=src.traits[j])specializationConflict=true;
+            // An explicitly unselected tier is comparable evidence, unlike
+            // an omitted zero. Do not splice dependent API fields across
+            // a known positive/empty contradiction in either direction.
+            const bool dstKnown=dst.traits[j]>0||(dst.traits[j]==0&&(dst.empty_traits&bit));
+            const bool srcKnown=src.traits[j]>0||(src.traits[j]==0&&(src.empty_traits&bit));
+            if(dstKnown&&srcKnown&&dst.traits[j]!=src.traits[j])specializationConflict=true;
             if((blocked&(2u<<j))||dst.traits[j]||(dst.empty_traits&bit))continue;
             if(src.traits[j]>0||(src.empty_traits&bit)){
                 dst.traits[j]=src.traits[j];dst.empty_traits|=src.empty_traits&bit;

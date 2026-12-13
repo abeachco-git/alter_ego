@@ -7,6 +7,7 @@
 #include "../src/EquipmentChoiceCore.h"
 #include "../src/GearEditCore.h"
 #include "../src/LoadoutAlertCore.h"
+#include "../src/ConfigurationComparisonCore.h"
 #include <cassert>
 #include <nlohmann/json.hpp>
 #include <vector>
@@ -571,6 +572,47 @@ int case_build_compare_core(int, char**) {
             return AlterEgo::IsGearComparisonGroup(row.group)?AlterEgo::ComparisonSource::CompatibleApiLive:AlterEgo::ComparisonSource::PartialLive;
         });
         assert(AlterEgo::Recognize(compatible).SavedRequirementsMatch()&&!AlterEgo::Recognize(compatible).Full());
+    }
+    {
+        // The overlay must distinguish a qualified empty from an unknown
+        // zero independently of a retained historical protection mask.
+        AlterEgo::Character owner;
+        owner.profession="Engineer";
+        owner.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=1;
+        AlterEgo::BuildTemplate api;
+        api.tab=3;api.profession=owner.profession;
+        api.specializations[0].spec_id=7;
+        api.specializations[0].traits[0]=11;
+        api.specializations[1].spec_id=8;
+        api.terrestrial_skills.heal=55;
+        owner.build_tabs.push_back(api);
+        auto current=api;
+        current.terrestrial_skills={};
+        current.specializations[1]={};
+        current.specializations[0].traits[0]=0;
+        current.specializations[0].empty_traits=1;
+        auto merged=AlterEgo::ConfigurationComparison::Build(owner,current,false);
+        assert(merged.value.specializations[0].spec_id==7);
+        assert(merged.value.specializations[0].empty_traits==1);
+        assert(!merged.value.specializations[0].traits[0]&&!merged.heal);
+        assert(merged.value.specializations[1].spec_id==8&&(merged.lines&2u));
+        // Reverse the contradiction: a positive current trait also
+        // prevents dependent fallback across a known retrieved empty.
+        owner.build_tabs[0].specializations[0].traits[0]=0;
+        owner.build_tabs[0].specializations[0].empty_traits=1;
+        current.specializations[0].traits[0]=11;
+        current.specializations[0].empty_traits=0;
+        merged=AlterEgo::ConfigurationComparison::Build(owner,current,false);
+        assert(merged.value.specializations[0].traits[0]==11&&!merged.heal);
+        // Unknown is not negative evidence. Existing exact-tab fallback
+        // remains available and is labeled as such.
+        owner.build_tabs[0].specializations[0].empty_traits=0;
+        merged=AlterEgo::ConfigurationComparison::Build(owner,current,false);
+        assert(merged.heal&&merged.value.terrestrial_skills.heal==55);
+        current.specializations[0].traits[0]=0;
+        owner.build_tabs[0].specializations[0].traits[0]=11;
+        merged=AlterEgo::ConfigurationComparison::Build(owner,current,false);
+        assert(merged.value.specializations[0].traits[0]==11&&(merged.traits[0]&1u));
     }
     AlterEgo::BuildComparison knownEmpty;
     knownEmpty.AddSkill("Terrestrial skills","Utilities","1,2,3","0,2,3","A,B,C","Empty,B,C",false,true);
