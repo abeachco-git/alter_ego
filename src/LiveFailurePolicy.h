@@ -16,14 +16,14 @@ public:
         bool suspended=false,inFlight=false;
     };
 private:
-    std::array<Entry,12> entries_{};
+    std::array<Entry,14> entries_{};
     bool sharedSuspended_=false;
     Entry* Find(uint64_t bit){
-        for(unsigned i=1;i<entries_.size();++i)if(bit==(uint64_t{1}<<i))return &entries_[i];
+        for(unsigned i=1;i<entries_.size();++i)if(bit!=GWL_CAP_EQUIPMENT_DYES&&bit==(uint64_t{1}<<i))return &entries_[i];
         return nullptr;
     }
     const Entry* Find(uint64_t bit)const{
-        for(unsigned i=1;i<entries_.size();++i)if(bit==(uint64_t{1}<<i))return &entries_[i];
+        for(unsigned i=1;i<entries_.size();++i)if(bit!=GWL_CAP_EQUIPMENT_DYES&&bit==(uint64_t{1}<<i))return &entries_[i];
         return nullptr;
     }
 public:
@@ -39,13 +39,13 @@ public:
         auto result=advertised;
         for(unsigned i=1;i<entries_.size();++i){
             const auto bit=uint64_t{1}<<i;
-            if(Admission(bit,now)!=GWL_OK)result&=~bit;
+            if(bit!=GWL_CAP_EQUIPMENT_DYES&&Admission(bit,now)!=GWL_OK)result&=~bit;
         }
         return result;
     }
     bool SharedSuspended()const{return sharedSuspended_;}
     uint64_t Suspended()const{
-        if(sharedSuspended_)return GWL_CAP_KNOWN_V1_1&~GWL_CAP_BENIGN_ECHO;
+        if(sharedSuspended_)return (GWL_CAP_KNOWN_V1_1|GWL_CAP_CHARACTER_LOCATION)&~GWL_CAP_BENIGN_ECHO;
         uint64_t bits=0;
         for(unsigned i=1;i<entries_.size();++i)if(entries_[i].suspended)bits|=uint64_t{1}<<i;
         return bits;

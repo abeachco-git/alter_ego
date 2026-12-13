@@ -128,7 +128,6 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "SettingsStore.h"
 #include "SessionPreferences.h"
 #include "RetrievalPreferences.h"
-#include "GameMemory.h"
 #include "FastLoadUIState.h"
 #include "NativeAccounts.h"
 #include "CharacterPreferenceStore.h"
@@ -1757,6 +1756,7 @@ bool RenderCharacterLoadMenu(const char* label,const std::string& character,cons
     const bool clicked=AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Open,reason.empty(),reason.c_str());
     if(clicked){
         if(g_FastLoadConfirmation.Pending()||!g_QueuedCharacterLoad.first.empty())return false;
+        AlterEgo::Live::RuntimeHost::CancelLocationDemand();
         const auto verified=AlterEgo::NativeAccounts::VerifiedAccountForCharacter(character);
         g_ApprovedLoad.reset();
         const auto active=AlterEgo::Live::RuntimeHost::CurrentGameplay();
@@ -1774,10 +1774,6 @@ bool RenderCharacterLoadMenu(const char* label,const std::string& character,cons
         }else g_QueuedCharacterLoad={character,verified};
     }
     return clicked;
-}
-// Temporary read-only tooltip sampling until the typed location interface lands.
-static void TickLegacyLocation(){
-    AlterEgo::GameMemory::Tick(g_CurrentCharName);
 }
 void ProcessCharacterLoad(){
     auto request=std::move(g_QueuedCharacterLoad);g_QueuedCharacterLoad={};
@@ -2211,7 +2207,7 @@ static void ObserveCharacterActivity(){
     if(nexus->IsGameplay&&!name.empty())AlterEgo::GW2API::SetCurrentAccountFromCharacter(name);
     const auto address=AlterEgo::NativeAccounts::ResolveObservedCharacter(name);
     if(nexus->IsGameplay&&identity)
-        AlterEgo::Live::RuntimeHost::ObserveGameplay(address,name,identity->MapID,identity->Profession,identity->Race,spec);
+        AlterEgo::Live::RuntimeHost::ObserveGameplay(address,name,identity->MapID,identity->Profession,identity->Race,spec,g_PendingLoad.Pending()||g_FastLoadConfirmation.Pending()||!g_QueuedCharacterLoad.first.empty());
     else AlterEgo::Live::RuntimeHost::InvalidateGameplay();
     if(g_PendingLoad.Pending()){
         const auto sample=AlterEgo::Live::RuntimeHost::CurrentGameplay();
@@ -2747,7 +2743,6 @@ void AddonRender() {
             g_MainTab = 0;pageFrame.Observe(0);
             if(pageFrame.entered)RosterOrder::InvalidateRoster();
             const std::string memoryAccount=AlterEgo::GW2API::GetCurrentAccountName();
-            TickLegacyLocation();
             AlterEgo::UI::BeginChild("##characters_page",
                 ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
 

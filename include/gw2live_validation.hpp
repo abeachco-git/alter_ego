@@ -46,6 +46,13 @@ inline bool capabilities(const GWL_ApiV1_3& a,uint64_t expected) noexcept {
     common.observation.base.info.capabilities=bits&~appearance;
     return capabilities(common,expected&~appearance);
 }
+inline bool capabilities(const GWL_ApiV1_4& a,uint64_t expected) noexcept {
+    const auto bits=a.appearance.scoped.observation.base.info.capabilities;
+    if(bits!=expected||!(bits&GWL_CAP_CHARACTER_LOCATION)||!a.read_locations)return false;
+    auto common=a.appearance;
+    common.scoped.observation.base.info.capabilities=bits&~GWL_CAP_CHARACTER_LOCATION;
+    return capabilities(common,expected&~GWL_CAP_CHARACTER_LOCATION);
+}
 inline bool configuration_scope(GWL_ConfigurationScope scope) noexcept {
     return scope==GWL_CONFIGURATION_ACTIVE||scope==GWL_CONFIGURATION_ALL;
 }
@@ -247,6 +254,25 @@ inline bool row(const GWL_PetRow& r) noexcept {
     return (r.kind==GWL_PET_ROSTER||r.kind==GWL_PET_EQUIPPED)&&optional_id(r.pet_id)&&flag(r.unlocked);
 }
 inline bool row(const GWL_RosterRow& r) noexcept {return r.selection_id&&name(r.character);}
+inline bool row(const GWL_LocationRow& r) noexcept {
+    return name(r.character)&&((r.state==GWL_LOCATION_KNOWN&&r.map_id>0)||
+        ((r.state==GWL_LOCATION_UNKNOWN||r.state==GWL_LOCATION_INVALID)&&!r.map_id));
+}
+// A known inactive map is admitted only in a roster whose active map
+// independently corroborates the host context. Names are unique.
+inline bool location_reply(const GWL_Context& expected,const GWL_LocationRow* rows,uint32_t count) noexcept {
+    if(!context(expected)||!rows||!count||count>GWL_MAX_ROSTER)return false;
+    const GWL_LocationRow* active=nullptr;
+    bool anyKnown=false;
+    for(uint32_t i=0;i<count;++i){
+        if(!row(rows[i]))return false;
+        for(uint32_t j=0;j<i;++j)
+            if(!std::strcmp(rows[i].character,rows[j].character))return false;
+        if(!std::strcmp(rows[i].character,expected.character))active=&rows[i];
+        anyKnown|=rows[i].state==GWL_LOCATION_KNOWN;
+    }
+    return active&&(!anyKnown||(active->state==GWL_LOCATION_KNOWN&&active->map_id==expected.map_id));
+}
 // Only validates the wire shape. Fresh roster membership, explicit host
 // confirmation and actual action preflight must still be enforced separately.
 inline bool load_request(const GWL_LoadRequest& r) noexcept {

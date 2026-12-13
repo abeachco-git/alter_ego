@@ -30,7 +30,10 @@ bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
 // The existing render-owned one-second gameplay sampler is the sole
 // publisher; identity events can only invalidate. No new polling is started.
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
-    uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
+    uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization,bool manualPending=false) noexcept;
+// Hover only renews a bounded read demand; no direct game access or I/O.
+std::string CharacterLocation(const std::string& account,const std::string& name);
+void CancelLocationDemand() noexcept;
 struct ConfigurationEvidence {
     Configuration::BuildConflicts buildConflicts;
     Configuration::EquipmentConflicts equipmentConflicts;

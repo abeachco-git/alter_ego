@@ -259,6 +259,24 @@ typedef struct GWL_ApiV1_3 {
     GWL_ApiV1_2 scoped;
     GWL_ReadScopedAppearance read_scoped_appearance;
 } GWL_ApiV1_3;
+/* ABI 1.4: separate read-only roster location, with no selection IDs.
+ * Missing rows, unknown map information, and rejected map observations
+ * are distinct. A known map is positive public map identity, not an
+ * instance identifier or permission to load a character. */
+#define GWL_ABI_LOCATION_MINOR 4u
+#define GWL_CAP_CHARACTER_LOCATION (UINT64_C(1)<<13)
+#define GWL_LOCATION_UNKNOWN 0u
+#define GWL_LOCATION_KNOWN 1u
+#define GWL_LOCATION_INVALID 2u
+typedef struct GWL_LocationRow {
+    char character[GWL_NAME_BYTES];
+    uint32_t state,map_id;
+} GWL_LocationRow;
+typedef GWL_Status (GWL_CALL *GWL_ReadLocations)(uint32_t,const GWL_Request*,GWL_Result*,GWL_LocationRow*,uint32_t);
+typedef struct GWL_ApiV1_4 {
+    GWL_ApiV1_3 appearance;
+    GWL_ReadLocations read_locations;
+} GWL_ApiV1_4;
 typedef GWL_Status (GWL_CALL *GWL_Discover)(uint32_t,uint32_t,uint32_t,GWL_Api*);
 GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* output);
 #ifdef __cplusplus

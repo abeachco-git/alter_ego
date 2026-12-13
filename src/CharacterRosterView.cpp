@@ -12,7 +12,7 @@
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "IconManager.h"
-#include "GameMemory.h"
+#include "LiveRuntime.h"
 #include "SkinSearchCore.h"
 #include "GW2API.h"
 #include "imgui_internal.h"
@@ -363,7 +363,7 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
 
         if (characterHovered && !ImGui::IsPopupOpen("##character_actions")) {
             // The sampled roster includes inactive same-account characters.
-            const std::string location=AlterEgo::GameMemory::Location(currentName,ch.name,memoryAccount,ch.account_name);
+            const std::string location=AlterEgo::Live::RuntimeHost::CharacterLocation(ch.account_name,ch.name);
             if (!location.empty()) AlterEgo::UI::Hint(("Location: "+location).c_str());
         }
 

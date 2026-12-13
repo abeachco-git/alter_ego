@@ -25,6 +25,7 @@ static_assert(offsetof(GWL_Info,capabilities)==16&&offsetof(GWL_Info,commit)==24
 
 static_assert(sizeof(GWL_ApiV1_2)==224&&sizeof(GWL_ApiV1_3)==232&&
               offsetof(GWL_ApiV1_3,read_scoped_appearance)==224);
+static_assert(sizeof(GWL_ApiV1_4)==240&&offsetof(GWL_ApiV1_4,read_locations)==232);
 static_assert(sizeof(GWL_EquipmentRow)==88&&sizeof(GWL_EquipmentAppearanceRow)==152&&
               offsetof(GWL_EquipmentAppearanceRow,dyes)==88);
 inline void ValidateInterfacePrefix(const GWL_Api& api,const Manifest& authenticated,
@@ -93,6 +94,14 @@ inline GWL_ApiV1_3 NegotiateAppearanceInterface(GWL_Discover discover,const Mani
     Require(gwl_contract::capabilities(api,authenticated.capabilities),"interface_capabilities");
     return api;
 }
+inline GWL_ApiV1_4 NegotiateLocationInterface(GWL_Discover discover,const Manifest& authenticated){
+    Require(discover&&authenticated.abiMinor==GWL_ABI_LOCATION_MINOR&&authenticated.capabilities==LocationMask,"interface_manifest");
+    GWL_ApiV1_4 api{};
+    Require(discover(GWL_ABI_MAJOR,authenticated.abiMinor,sizeof(api),&api.appearance.scoped.observation.base)==GWL_OK,"interface_discovery");
+    ValidateInterfacePrefix(api.appearance.scoped.observation.base,authenticated,sizeof(api),GWL_ABI_LOCATION_MINOR,authenticated.capabilities);
+    Require(gwl_contract::capabilities(api,authenticated.capabilities),"interface_capabilities");
+    return api;
+}
 // A wire-accepted response is not proof of domain completeness. The owning
 // broker must independently qualify public IDs, field coverage and identity
 // at publication. No provider-owned storage escapes this call.
@@ -112,6 +121,14 @@ inline bool ValidRows(const std::vector<GWL_RosterRow>& rows){
             if(prior->selection_id==it->selection_id||
                std::strcmp(prior->character,it->character)==0)return false;
         }
+    }
+    return true;
+}
+inline bool ValidRows(const std::vector<GWL_LocationRow>& rows){
+    for(auto it=rows.begin();it!=rows.end();++it){
+        if(!gwl_contract::row(*it))return false;
+        for(auto prior=rows.begin();prior!=it;++prior)
+            if(std::strcmp(prior->character,it->character)==0)return false;
     }
     return true;
 }
@@ -168,6 +185,15 @@ Observation<Row> InvokeRead(GWL_Status (GWL_CALL *reader)(uint32_t,const GWL_Req
     if(!reader)return {};
     return InvokeReadStaged<Row,Maximum>(reader,token,issued,capacity,std::forward<Current>(current),
         [](const auto&){return true;});
+}
+template<class Current>
+Observation<GWL_LocationRow> InvokeLocationRead(GWL_ReadLocations reader,uint32_t token,GWL_Request issued,uint32_t capacity,Current&& current){
+    if(!reader)return {};
+    auto result=InvokeReadStaged<GWL_LocationRow,GWL_MAX_ROSTER>(reader,token,issued,capacity,std::forward<Current>(current),
+        [&issued](const auto& rows){return gwl_contract::location_reply(issued.context,rows.data(),static_cast<uint32_t>(rows.size()));});
+    if(result.disposition==ReadDisposition::Accepted&&result.status!=GWL_PARTIAL)
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{},true};
+    return result;
 }
 template<class Current>
 Observation<GWL_VaultRow> InvokeVaultRead(GWL_ReadVault reader,uint32_t token,GWL_Request issued,

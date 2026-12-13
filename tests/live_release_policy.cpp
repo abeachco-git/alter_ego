@@ -473,6 +473,35 @@ void QualifyInterface(const Manifest& authenticated){
     v3.scoped.read_scoped_equipment=nullptr;
     assert(gwl_contract::capabilities(v3,AppearanceMask));
     Reject("interface_discovery",[&]{NegotiateAppearanceInterface(FixtureDiscover,appearance);});
+    const auto locationBytes=Replace(Replace(appearanceBytes,"abi=1.3","abi=1.4"),"appearance-1-8063","location-1-16255");
+    const auto location=ParseManifest(locationBytes);
+    assert(location.abiMinor==GWL_ABI_LOCATION_MINOR&&location.capabilities==LocationMask);
+    Reject("capability",[&]{ParseManifest(Replace(locationBytes,"location-1-16255","location-1-8063"));});
+    Reject("interface_discovery",[&]{NegotiateLocationInterface(FixtureDiscover,location);});
+    GWL_ApiV1_4 v4{};v4.appearance=v3;
+    v4.appearance.scoped.observation.base.info.capabilities=LocationMask;
+    assert(!gwl_contract::capabilities(v4,LocationMask));
+    v4.read_locations=[](uint32_t,const GWL_Request*,GWL_Result*,GWL_LocationRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
+    assert(gwl_contract::capabilities(v4,LocationMask));
+    assert(!gwl_contract::capabilities(v4,AppearanceMask));
+    {
+        GWL_Request q{};q.size=sizeof(q);q.request_id=1;q.context.size=sizeof(q.context);
+        q.context.map_id=42;q.context.session_generation=q.context.account_generation=q.context.character_generation=q.context.credential_generation=1;
+        std::memcpy(q.context.character,"Active",6);
+        unsigned calls=0;
+        auto current=[&]()->std::optional<GWL_Context>{++calls;return q.context;};
+        assert(Detail::InvokeLocationRead(nullptr,1,q,2,current).disposition==ReadDisposition::Unavailable&&calls==0);
+        auto good=[](uint32_t,const GWL_Request* request,GWL_Result* result,GWL_LocationRow* rows,uint32_t)->GWL_Status{
+            result->size=sizeof(*result);result->request_id=request->request_id;result->context=request->context;result->count=2;
+            rows[0]={};std::memcpy(rows[0].character,"Active",6);rows[0].state=GWL_LOCATION_KNOWN;rows[0].map_id=42;
+            rows[1]={};std::memcpy(rows[1].character,"Other",5);rows[1].state=GWL_LOCATION_KNOWN;rows[1].map_id=5;
+            return GWL_PARTIAL;
+        };
+        auto accepted=Detail::InvokeLocationRead(good,1,q,2,current);
+        assert(accepted.disposition==ReadDisposition::Accepted&&accepted.rows.size()==2&&calls==2);
+        auto changed=[&]()->std::optional<GWL_Context>{auto c=q.context;++c.character_generation;return c;};
+        assert(Detail::InvokeLocationRead(good,1,q,2,changed).disposition==ReadDisposition::ContextChanged);
+    }
     Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,walletManifest);});
     v2.observation.base.info.capabilities=ScopedWalletMask;
     Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,walletManifest);});
@@ -595,6 +624,9 @@ int case_live_release_policy(int,char**){
         assert(failures.Available(bank|inventory,now+hours(24))==inventory);
         fail(inventory,now+hours(24),GWL_PARTIAL);
         assert(failures.Suspended()==bank);
+        fail(GWL_CAP_CHARACTER_LOCATION,now,GWL_INCOMPATIBLE_LAYOUT);
+        assert(failures.Admission(GWL_CAP_FAST_LOAD,now)==GWL_OK);
+        assert(failures.Suspended()==(bank|GWL_CAP_CHARACTER_LOCATION));
         FailurePolicy newSession;
         assert(newSession.Available(bank|inventory,now)==(bank|inventory));
         assert(newSession.Claim(bank,now)==GWL_OK);

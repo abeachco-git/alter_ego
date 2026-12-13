@@ -7,6 +7,7 @@
 #include "../src/VaultAssistanceUI.h"
 #include "../src/EntityMenuCore.h"
 #include "../src/FastLoadUIState.h"
+#include "../src/LiveLocationDemand.h"
 #include "../src/StatisticsDashboardImGui.h"
 #include <cassert>
 int case_selector_context(int, char**) {
@@ -55,6 +56,33 @@ int case_selector_context(int, char**) {
         rebound=target;rebound.account="other";
         assert(!ApprovalMatches(approved,active,target,approved,active,rebound));
         assert(!ApprovalMatches(approved,active,active,approved,active,active));
+    }
+    {
+        using namespace AlterEgo::Live;
+        using AlterEgo::CharacterIdentity::Address;
+        const auto now=GameplayContext::Clock::time_point{}+std::chrono::seconds(1);
+        Address active{"account","Active",{1,{},1},7},target{"account","Other",{2,{},1},7};
+        GameplayContext gameplay;
+        assert(gameplay.Observe(active,"Active",42,1,1,0,now));
+        auto sample=*gameplay.Current(now);
+        LocationDemand demand;
+        demand.Renew(target,sample,1,now);
+        const auto issued=demand.Issue(sample,1,now);assert(issued);
+        GWL_LocationRow row{};std::memcpy(row.character,"Other",5);row.state=GWL_LOCATION_KNOWN;row.map_id=5;
+        demand.Publish(*issued,{row},now);assert(demand.Map(now)==5);
+        assert(!demand.Map(now+std::chrono::seconds(10)));
+        assert(!demand.Issue(sample,1,now+std::chrono::seconds(2)));
+        assert(!demand.Admits(*issued,sample,2,now));
+        demand.Cancel();demand.Renew(target,sample,1,now);
+        assert(!demand.Admits(*issued,sample,1,now));
+        demand.Publish(*issued,{row},now);assert(!demand.Map(now));
+        const auto current=demand.Issue(sample,1,now);assert(current);
+        row.state=GWL_LOCATION_UNKNOWN;row.map_id=0;
+        demand.Publish(*current,{row},now);assert(!demand.Map(now));
+        auto cross=target;cross.account="another";
+        demand.Renew(cross,sample,1,now);assert(!demand.Issue(sample,1,now));
+        cross=target;++cross.credentialGeneration;
+        demand.Renew(cross,sample,1,now);assert(!demand.Issue(sample,1,now));
     }
     Confirmation request;assert(!request.Pending());
     request.Begin({"Other","account"},"Active","account","scope");

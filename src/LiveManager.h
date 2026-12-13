@@ -174,6 +174,9 @@ public:
     template<class Current> Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,uint32_t capacity,Current&& current){
         return module_.ReadVault(issued,expected,capacity,std::forward<Current>(current));
     }
+    template<class Current> Observation<GWL_LocationRow> ReadLocations(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadLocations(issued,capacity,std::forward<Current>(current));
+    }
     template<class Current> Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return module_.ReadPets(issued,capacity,std::forward<Current>(current));
     }

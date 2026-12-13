@@ -15,6 +15,7 @@ class ModuleOwner {
     std::optional<Identity> identity_;
     GWL_ApiV1_2 api_{};
     GWL_ReadScopedAppearance appearance_=nullptr;
+    GWL_ReadLocations locations_=nullptr;
     std::uint32_t token_=0;
     Callbacks::Gate control_; // lifecycle owner only
     Callbacks::Gate calls_;   // admitted runtime callers
@@ -39,7 +40,7 @@ class ModuleOwner {
             WindowsFiles::SamePath(name,L"\\\\?\\"+expected.native());
     }
     void CloseControls(){
-        control_.Close();control_.Drain();api_={};appearance_=nullptr;token_=0;
+        control_.Close();control_.Drain();api_={};appearance_=nullptr;locations_=nullptr;token_=0;
     }
     bool UnmapClosed(){
         // Only before initialization or after cooperative shutdown.
@@ -93,7 +94,11 @@ public:
             {
                 Callbacks::Gate::Lease control(control_);
                 Require(bool(control),"interface_admission");
-                if(manifest.abiMinor==GWL_ABI_APPEARANCE_MINOR){
+                if(manifest.abiMinor==GWL_ABI_LOCATION_MINOR){
+                    const auto extended=NegotiateLocationInterface(discover,manifest);
+                    api_=extended.appearance.scoped;appearance_=extended.appearance.read_scoped_appearance;
+                    locations_=extended.read_locations;
+                }else if(manifest.abiMinor==GWL_ABI_APPEARANCE_MINOR){
                     const auto extended=NegotiateAppearanceInterface(discover,manifest);
                     api_=extended.scoped;appearance_=extended.read_scoped_appearance;
                 }else api_=NegotiateManifestInterface(discover,manifest);
@@ -104,7 +109,7 @@ public:
                     owned(api_.observation.read_shared_inventory)&&owned(api_.observation.read_bank)&&owned(api_.observation.read_materials)&&
                     owned(api_.observation.read_collections)&&owned(api_.observation.read_wallet)&&owned(api_.observation.read_vault)&&
                     owned(api_.observation.read_pets)&&owned(api_.observation.read_load_roster)&&owned(api_.observation.fast_load)&&
-                    owned(api_.read_scoped_build)&&owned(api_.read_scoped_equipment)&&owned(appearance_),"interface_functions");
+                    owned(api_.read_scoped_build)&&owned(api_.read_scoped_equipment)&&owned(appearance_)&&owned(locations_),"interface_functions");
                 initializationAttempted=true;
                 std::uint32_t token=0;
                 const auto status=api_.observation.base.initialize(&token);
@@ -220,6 +225,11 @@ public:
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
         return Detail::InvokeVaultRead(api_.observation.read_vault,token_,issued,expected,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_LocationRow> ReadLocations(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        Callbacks::Gate::Lease call(calls_);
+        if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
+        return Detail::InvokeLocationRead(locations_,token_,issued,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return Read<GWL_PetRow,GWL_MAX_PETS>(&GWL_ApiV1_1::read_pets,issued,capacity,std::forward<Current>(current));
