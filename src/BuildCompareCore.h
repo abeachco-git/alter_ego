@@ -11,6 +11,7 @@
 #include "AscendedStatNames.h"
 #include "SkillEditTypes.h"
 #include "ChatLink.h"
+#include "EquipmentSocketEvidence.h"
 
 // UI-independent comparison results. Keys are the canonical values (IDs etc.);
 // labels are resolved names and may differ when cache lookups are incomplete.

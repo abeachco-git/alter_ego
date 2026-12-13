@@ -1,3 +1,4 @@
+#include "../src/InfusionMatchCore.h"
 #include <set>
 #include "BoundedWait.h"
 #include "ScratchDirectory.h"
@@ -4108,7 +4109,7 @@ int case_database_core(int, char**) {
         empty.upgrades_observed=true;empty.infusions_observed=true;
         auto positive=empty;positive.upgrades={7,8};positive.infusions={9};
         auto unknown=empty;unknown.upgrades_observed=false;unknown.infusions_observed=false;
-        auto partial=positive;partial.upgrades_observed=false;
+        auto partial=positive;partial.upgrades_observed=false;partial.infusions_observed=false;
         const std::vector<EquipmentItem> originals={empty,positive,unknown,partial};
         J rows=J::array();
         for(const auto& item:originals){
@@ -4140,6 +4141,23 @@ int case_database_core(int, char**) {
                 assert(item.infusions_observed==originals[i].infusions_observed);
                 const auto a=differences(originals[i]),b=differences(item);
                 assert(a.comparable==b.comparable&&a.contradictory==b.contradictory);
+                // The comparison and recognition paths must not promote a
+                // legacy or partial positive array after a real cache round-trip.
+                std::vector<AlterEgo::ObservedInfusion> installed;
+                std::vector<AlterEgo::InfusionRequirement> same;
+                for(auto id:item.infusions){installed.push_back({id,{},false});same.push_back({id,{}});}
+                auto larger=same;larger.push_back({10,{}});
+                using V=AlterEgo::InfusionMatchVerdict;
+                const auto expected=item.infusions_observed?V::Matches:V::NotVerified;
+                assert(AlterEgo::CompareEquipmentInfusions(same,installed,item,false)==expected);
+                assert(AlterEgo::CompareEquipmentInfusions(larger,installed,item,false)==
+                    (item.infusions_observed?V::Different:V::NotVerified));
+                assert(AlterEgo::SocketEvidence::UpgradesComplete(item)==item.upgrades_observed);
+                AlterEgo::BuildComparison comparison;comparison.SetCoverage(true,true);
+                comparison.Add("Build","Known","a","a","a","a");
+                comparison.AddVerdict("Infusions","Slot",expected==V::Matches?
+                    AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Unverified,"expected","observed");
+                assert(AlterEgo::Recognize(comparison).Full()==item.infusions_observed);
                 AlterEgo::BuildGearSlot captured;
                 AlterEgo::CaptureObservedInfusions(captured,item);
                 assert(captured.infusion_ids==item.infusions);
@@ -4195,6 +4213,8 @@ int case_database_core(int, char**) {
             EquipmentItem item;Codec::Decode(old->at("characters")[0]["equipment"][0],item);
             assert(item.upgrades==std::vector<uint32_t>{7}&&item.infusions.empty());
             assert(!item.upgrades_observed&&!item.infusions_observed);
+            assert(!AlterEgo::SocketEvidence::UpgradesComplete(item));
+            assert(!AlterEgo::SocketEvidence::InfusionsComplete(item));
         }
     }
     {

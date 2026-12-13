@@ -54,5 +54,33 @@ int case_infusion_match_core(int, char**) {
         {{222, {"Power"}, true}}) == InfusionMatchVerdict::Matches);
     assert(AlterEgo::CompareInfusionRequirements({}, {},false)==AlterEgo::InfusionMatchVerdict::NotVerified);
     assert(AlterEgo::CompareInfusionRequirements({}, {},true)==AlterEgo::InfusionMatchVerdict::Matches);
+    struct Item {
+        bool explicitly_empty=false,upgrades_observed=false,infusions_observed=false;
+        std::vector<uint32_t> upgrades,infusions;
+    };
+    Item partial{false,false,false,{7},{9}};
+    const std::vector<InfusionRequirement> one={{9,{}}},two={{9,{}},{10,{}}};
+    const std::vector<ObservedInfusion> positive={{9,{},false}};
+    // Same typed evidence, independent of its Live or API/cache origin.
+    for(const auto& source:{partial,Item{partial}}){
+        assert(AlterEgo::CompareEquipmentInfusions(one,positive,source,false)==InfusionMatchVerdict::NotVerified);
+        assert(AlterEgo::CompareEquipmentInfusions(two,positive,source,false)==InfusionMatchVerdict::NotVerified);
+        assert(!AlterEgo::SocketEvidence::UpgradesComplete(source));
+        assert(!AlterEgo::SocketEvidence::InfusionsComplete(source,true)); // contradictory nonempty vs zero capacity
+    }
+    partial.infusions_observed=true;partial.upgrades_observed=true;
+    assert(AlterEgo::CompareEquipmentInfusions(one,positive,partial,false)==InfusionMatchVerdict::Matches);
+    assert(AlterEgo::CompareEquipmentInfusions(two,positive,partial,false)==InfusionMatchVerdict::Different);
+    assert(AlterEgo::SocketEvidence::UpgradesComplete(partial));
+    Item empty;
+    assert(AlterEgo::CompareEquipmentInfusions({}, {},empty,false)==InfusionMatchVerdict::NotVerified);
+    assert(AlterEgo::CompareEquipmentInfusions({}, {},empty,true)==InfusionMatchVerdict::Matches);
+    assert(AlterEgo::CompareEquipmentInfusions(one,{},empty,true)==InfusionMatchVerdict::Different);
+    empty.infusions_observed=true;empty.upgrades_observed=true;
+    assert(AlterEgo::CompareEquipmentInfusions({}, {},empty,false)==InfusionMatchVerdict::Matches);
+    assert(AlterEgo::SocketEvidence::UpgradesComplete(empty));
+    empty={};empty.explicitly_empty=true;
+    assert(AlterEgo::CompareEquipmentInfusions(one,{},empty,false)==InfusionMatchVerdict::Different);
+    assert(AlterEgo::SocketEvidence::UpgradesComplete(empty));
     return 0;
 }

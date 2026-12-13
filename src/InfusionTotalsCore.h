@@ -1,5 +1,6 @@
 #pragma once
 // Shared, UI-independent infusion totals and minimum-only comparisons.
+#include "EquipmentSocketEvidence.h"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -68,7 +69,7 @@ LiveInfusionInputs CollectLiveInfusionInputs(InfusionConfiguration config,bool v
         if(item.explicitly_empty)continue;
         if(!item.id){out.complete=false;continue;}
         for(auto id:item.infusions)if(id)out.ids.push_back(id);
-        if(!item.infusions_observed&&!noSockets(item))out.complete=false;
+        if(!SocketEvidence::InfusionsComplete(item,noSockets(item)))out.complete=false;
     }
     return out;
 }
