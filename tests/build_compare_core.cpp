@@ -1,3 +1,4 @@
+#include "../src/CharacterRosterView.h"
 #include "../src/SkillEditCore.h"
 #include "../src/BuildCompareCore.h"
 #include "../src/EquipmentCaptureCore.h"
@@ -502,6 +503,14 @@ int case_build_compare_core(int, char**) {
         scoped.MarkRequirementsEvaluated();
         const auto verified=AlterEgo::Recognize(scoped);
         assert(verified.SavedRequirementsMatch()&&!verified.Full());
+        const std::string rosterId="id",rosterName="Loadout",rosterTooltip="Requirements verified";
+        const std::vector<std::string> rosterWarnings;
+        const AlterEgo::CharacterRosterView::MatchPresentation presentation{
+            rosterId,rosterName,rosterTooltip,rosterWarnings,true,verified.Full(),verified.SavedRequirementsMatch()};
+        assert(presentation.show&&!presentation.full&&presentation.requirementsMatch);
+        const AlterEgo::CharacterRosterView::MatchPresentation incomplete{
+            rosterId,rosterName,rosterTooltip,rosterWarnings,true,false,false};
+        assert(incomplete.show&&!incomplete.full&&!incomplete.requirementsMatch);
         assert(AlterEgo::SummarizeHealth(scoped).warnings.empty());
         auto mixed=scoped;
         mixed.ClassifySources([](const auto& row){

@@ -2792,7 +2792,7 @@ void AddonRender() {
                      [](){g_DetailsFetched=false;},GetActiveBuildIndex,HasLiveSpecCacheMismatch,GetSpecNameForWarning,
                      [](const AlterEgo::Character& ch)->AlterEgo::CharacterRosterView::MatchPresentation {
                          const auto& m=GetLoggedInSavedBuildMatch(ch);
-                         return {m.id,m.name,m.tooltip,m.warnings,m.show,m.full};
+                         return {m.id,m.name,m.tooltip,m.warnings,m.show,m.full,m.evidence.SavedRequirementsMatch()};
                      },CharacterContextLoadout,RenderCharacterRosterBlankContext});
 
                 if(split.Divider("##charlist_splitter",g_CharListWidth))SaveSettings();

@@ -490,7 +490,7 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
             if(activeMatch){
                 const auto& match=*activeMatch;
                 if(match.show){
-                    const bool requirementsMatch=match.evidence.SavedRequirementsMatch();
+                    const bool requirementsMatch=match.requirementsMatch;
                     const auto color=(match.full||requirementsMatch)?ImVec4(.55f,.88f,.58f,1.f):
                         match.id.empty()?ImVec4(.65f,.65f,.65f,1.f):
                         AlterEgo::UI::WarningText;

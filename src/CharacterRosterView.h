@@ -21,6 +21,7 @@ struct MatchPresentation {
     const std::string& tooltip;
     const std::vector<std::string>& warnings;
     bool show,full;
+    bool requirementsMatch=false;
 };
 struct Actions {
     void (*select)(int);
