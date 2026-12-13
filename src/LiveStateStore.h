@@ -141,11 +141,11 @@ public:
     }
     ProcessSelection CaptureProcess(ProcessIdentity process){
         CheckProcess(process);
-        Database::Transaction tx(db_);const const auto snapshot=Read();
+        Database::Transaction tx(db_);const auto snapshot=Read();
         std::optional<Identity> selected;
         const bool enabled=snapshot.enabled;bool allowed=enabled,found=false;
         {
-            auto q=db_.Prepare("SELECT selected,activation_allowed,typeof(activation_allowed) FROM process_selection WHERE pid=? AND creation=?");
+            auto q=db_.Prepare("SELECT selected,activation_allowed,typeof(activation_allowed) FROM process_selection WHERE pid=? AND creation=? AND (selected IS NULL OR (typeof(selected)='text' AND length(selected)<=112))");
             BindProcess(q,process);found=q.Step();
             if(found){
                 selected=ReadIdentity(q,0);

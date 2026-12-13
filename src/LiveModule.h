@@ -1,9 +1,8 @@
 #pragma once
-// Owner-thread lifecycle for the authenticated optional benign companion.
+// Owner-thread lifecycle for the optional user-trusted companion.
 // No DllMain, networking, game access or automatic production activation.
 #ifdef _WIN32
 #include "LiveWindowsFiles.h"
-#include "LiveReleaseCng.h"
 #include "LiveInterface.h"
 #include "CallbackLifetime.h"
 #include <memory>
@@ -73,8 +72,7 @@ public:
         auto selection=store.CaptureProcess(WindowsFiles::CurrentProcess());
         if(!selection.enabled||!selection.activationAllowed||!selection.selected)return false;
         auto version=std::make_unique<WindowsFiles::VersionLease>(lock.Open(*selection.selected));
-        const auto manifest=version->Authenticate(store.Current(),VerifyCng,
-            Intent::ActivateProcessSelection,selection.selected);
+        version->Verify(*selection.selected);
         Require(!GetModuleHandleW(L"GW2Live.dll"),"module_already_mapped");
         const auto path=version->DllPath();
         // Protected ancestry and exact verified file handles remain alive
@@ -94,14 +92,10 @@ public:
             {
                 Callbacks::Gate::Lease control(control_);
                 Require(bool(control),"interface_admission");
-                if(manifest.abiMinor==GWL_ABI_LOCATION_MINOR){
-                    const auto extended=NegotiateLocationInterface(discover,manifest);
-                    api_=extended.appearance.scoped;appearance_=extended.appearance.read_scoped_appearance;
-                    locations_=extended.read_locations;
-                }else if(manifest.abiMinor==GWL_ABI_APPEARANCE_MINOR){
-                    const auto extended=NegotiateAppearanceInterface(discover,manifest);
-                    api_=extended.scoped;appearance_=extended.read_scoped_appearance;
-                }else api_=NegotiateManifestInterface(discover,manifest);
+                const auto extended=NegotiateCompatibleInterface(discover);
+                api_=extended.appearance.scoped;
+                appearance_=extended.appearance.read_scoped_appearance;
+                locations_=extended.read_locations;
                 Require(OwnsAddress(module_,api_.observation.base.initialize)&&OwnsAddress(module_,api_.observation.base.echo)&&
                     OwnsAddress(module_,api_.observation.base.shutdown),"interface_functions");
                 const auto owned=[&](auto pointer){return !pointer||OwnsAddress(module_,pointer);};
@@ -143,7 +137,7 @@ public:
         if(status!=GWL_OK){CloseControls();retained_=true;return StopResult::Retained;}
         return UnmapClosed()?StopResult::Stopped:StopResult::Retained;
     }
-    // Shared bounded cooperative retry for revocation and ordinary host
+    // Shared bounded cooperative retry for disable and ordinary host
     // shutdown. BUSY is never a license to force-unmap. The runtime gate
     // was closed and drained by Stop before any external shutdown attempt.
     StopResult StopCooperatively(){
@@ -153,24 +147,13 @@ public:
         }
         return StopResult::Busy;
     }
-    // Immediately after an authenticated policy change, close admission if
-    // eligibility is lost. Never activate a different version.
-    bool Revalidate(const AcceptedPolicy& accepted){
-        if(!running_||!module_||retained_||!identity_)return false;
-        try{
-            version_->Authenticate(accepted,VerifyCng,Intent::ActivateProcessSelection,identity_);
-            return true;
-        }catch(...){
-            StopCooperatively();return false;
-        }
-    }
     // Final host unload may abandon a BUSY/uncertain companion only after all
     // host calls return. No force-unmap or retained callable host pointers.
     void RetainUntilExit(){
         running_=false;calls_.Close();calls_.Drain();CloseControls();
         retained_=module_!=nullptr;
     }
-    // Snapshot of the authenticated interface, never the manifest alone.
+    // Snapshot of the negotiated and initialized interface.
     uint64_t Capabilities(){
         Callbacks::Gate::Lease call(calls_);
         return call?api_.observation.base.info.capabilities:0;

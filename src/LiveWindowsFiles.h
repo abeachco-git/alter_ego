@@ -1,6 +1,6 @@
 #pragma once
-// Windows-only filesystem boundary for the optional authenticated companion.
-// No trust provisioning or module loading. All operations run on an owner
+// Windows-only filesystem boundary for the optional trusted companion.
+// No network or module loading. All operations run on an owner
 // worker, under one cross-process installation lock. Local fixed NTFS only.
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -176,34 +176,23 @@ inline void WriteNew(const fs::path& path,std::string_view bytes,std::size_t lim
 }
 class VersionLease {
     DirectoryChain directory_;
-    ReadFileLease manifest_,signature_,binary_;
+    ReadFileLease binary_;
 public:
     explicit VersionLease(const fs::path& directory):directory_(directory),
-        manifest_(directory_.Path()/L"manifest.txt"),signature_(directory_.Path()/L"manifest.sig"),
         binary_(directory_.Path()/L"GW2Live.dll"){
         std::size_t count=0;
         for(const auto& item:fs::directory_iterator(directory_.Path())){
-            const auto name=item.path().filename();
-            Require(name==L"manifest.txt"||name==L"manifest.sig"||name==L"GW2Live.dll","version_contents");
+            Require(item.path().filename()==L"GW2Live.dll","version_contents");
             ++count;
         }
-        Require(count==3,"version_contents");
+        Require(count==1,"version_contents");
     }
-    SignedMetadata Metadata(){return {manifest_.Bytes(MaxMetadata),signature_.Bytes(64)};}
     std::string Binary(){return binary_.Bytes(MaxBinary);}
     fs::path DllPath()const{return directory_.Path()/L"GW2Live.dll";}
-    // Keep this entire object alive through the actual mapping operation.
-    // The module owner must separately retain the process lease after mapping.
-    Manifest Authenticate(const AcceptedPolicy& policy,VerifySignature verify,Intent intent,
-                          const std::optional<Identity>& selection={}){
-        auto pair=Metadata();
-        auto m=AuthenticateManifest(policy,pair.bytes,pair.signature,verify,intent,selection);
-        VerifyBinary(m,Binary());return m;
-    }
-    void Compare(const Manifest& m,const SignedMetadata& pair){
-        auto stored=Metadata();
-        Require(stored.bytes==pair.bytes&&stored.signature==pair.signature&&Digest(stored.bytes)==m.exactDigest,"version_metadata");
-        VerifyBinary(m,Binary());
+    // The same protected handles remain alive through mapping, and are
+    // retained by the module owner until cooperative shutdown.
+    void Verify(const Identity& id){
+        const auto bytes=Binary();VerifyBinary(id,bytes);ValidatePe(bytes);
     }
 };
 class InstallLock {
@@ -231,7 +220,7 @@ class InstallLock {
             Storage::CheckMaintenancePath(parent,relative);
             {
                 auto guard=OpenDirectory(dir);
-                for(const auto* name:{L"manifest.txt",L"manifest.sig",L"GW2Live.dll"}){
+                for(const auto* name:{L"GW2Live.dll"}){
                     const auto path=dir/name;
                     Storage::CheckMaintenancePath(parent,relative/name);
                     if(!Exists(path))continue;
@@ -245,50 +234,43 @@ class InstallLock {
 public:
     explicit InstallLock(const fs::path& storageRoot):root_(storageRoot),
         live_(Child(root_.Path(),L"live")),lock_(Acquire(live_.Path())),
-        versions_(Child(live_.Path(),L"versions")),staging_(Child(live_.Path(),L"staging")){}
+        versions_(Child(live_.Path(),L"installed")),staging_(Child(live_.Path(),L"install-staging")){}
+    const fs::path& CompanionPath()const{return live_.Path();}
+    // A manual inbox is never mapped directly, never searched recursively,
+    // and never deleted by the installer. Read it with the same protected
+    // handle used for bounded installed bytes.
+    std::optional<std::string> ManualBinary()const{
+        const auto path=live_.Path()/L"GW2Live.dll";
+        Storage::CheckMaintenancePath(live_.Path(),L"GW2Live.dll");
+        if(!Exists(path))return {};
+        ReadFileLease lease(path);return lease.Bytes(MaxBinary);
+    }
     fs::path StatePath()const{
-        for(const auto* name:{L"state",L"state-journal",L"state-wal",L"state-shm"}){
+        for(const auto* name:{L"installation.sqlite",L"installation.sqlite-journal",L"installation.sqlite-wal",L"installation.sqlite-shm"}){
             Storage::CheckMaintenancePath(live_.Path(),name);
             const auto p=live_.Path()/name;
             if(Exists(p)){
-                // Check identity without retaining a share-denying handle
-                // that would interfere with the SQLite transaction itself.
                 Handle h(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
                     nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
                 Require(bool(h),"state_path");CheckHandle(h.Get(),p,false);
             }
         }
-        return live_.Path()/L"state";
+        return live_.Path()/L"installation.sqlite";
     }
     bool CanInitialize()const{
-        if(Exists(StatePath()))return false;
-        // Absent state alongside version or staging evidence is not a fresh
-        // installation. Preserve evidence for explicitly authorized recovery.
-        LARGE_INTEGER bytes{};
-        Require(GetFileSizeEx(lock_.Get(),&bytes)!=FALSE,"installation_marker");
-        if(bytes.QuadPart!=0)return false;
-        for(const auto* name:{L"state-journal",L"state-wal",L"state-shm"})
+        if(Exists(StatePath())||Exists(live_.Path()/L"installation.initialized"))return false;
+        for(const auto* name:{L"installation.sqlite-journal",L"installation.sqlite-wal",L"installation.sqlite-shm"})
             if(Exists(live_.Path()/name))return false;
+        // Old private signed fixtures are deliberately inert. They remain
+        // under their old names; this owner never maps or removes them.
         return fs::is_empty(versions_.Path())&&fs::is_empty(staging_.Path());
     }
-    // Persist the fact of a successfully initialized ledger in the existing
-    // exclusive lock file. This is not a trust root, nor an alternate ledger.
-    // A missing DB after removal/cleanup must never reset high watermarks.
     void RecordInitialized(){
-        constexpr std::string_view marker="AEL1-initialized\n";
-        LARGE_INTEGER size{},start{};
-        Require(GetFileSizeEx(lock_.Get(),&size)!=FALSE,"installation_marker");
-        Require(SetFilePointerEx(lock_.Get(),start,nullptr,FILE_BEGIN)!=FALSE,"installation_marker");
-        if(size.QuadPart!=0){
-            Require(size.QuadPart==static_cast<LONGLONG>(marker.size()),"installation_marker");
-            std::string saved(marker.size(),'\0');DWORD read=0;
-            Require(ReadFile(lock_.Get(),saved.data(),static_cast<DWORD>(saved.size()),&read,nullptr)!=FALSE&&
-                read==saved.size()&&saved==marker,"installation_marker");
-            return;
-        }
-        DWORD written=0;
-        Require(WriteFile(lock_.Get(),marker.data(),static_cast<DWORD>(marker.size()),&written,nullptr)!=FALSE&&
-            written==marker.size()&&FlushFileBuffers(lock_.Get())!=FALSE,"installation_marker");
+        constexpr std::string_view marker="AEL2-initialized\n";
+        const auto path=live_.Path()/L"installation.initialized";
+        Storage::CheckMaintenancePath(live_.Path(),L"installation.initialized");
+        if(Exists(path)){ReadFileLease file(path);Require(file.Bytes(marker.size())==marker,"installation_marker");}
+        else WriteNew(path,marker,marker.size());
     }
     VersionLease Open(const Identity& id)const{
         const auto name=fs::u8path(VersionDirectory(id));
@@ -314,11 +296,7 @@ public:
                 const auto dir=versions_.Path()/name;
                 // Validate complete recognized content under read leases first.
                 {
-                    auto lease=Open(id);
-                    const auto pair=lease.Metadata();
-                    const auto m=ParseManifest(pair.bytes);
-                    Require(Identify(m)==id,"version_metadata");
-                    lease.Compare(m,pair);
+                    auto lease=Open(id);lease.Verify(id);
                 }
                 // Acquire a no-delete-sharing directory handle with DELETE
                 // access. Existing version leases prevent acquiring it.
@@ -331,15 +309,15 @@ public:
                 std::size_t count=0;
                 for(const auto& item:fs::directory_iterator(dir)){
                     const auto file=item.path().filename();
-                    Require(file==L"manifest.txt"||file==L"manifest.sig"||file==L"GW2Live.dll","version_contents");
-                    Require(++count<=3,"version_contents");
+                    Require(file==L"GW2Live.dll","version_contents");
+                    Require(++count<=1,"version_contents");
                     const auto path=dir/file;
                     Handle h(CreateFileW(path.c_str(),DELETE|FILE_READ_ATTRIBUTES,0,nullptr,
                         OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
                     Require(bool(h),"cleanup_busy");CheckHandle(h.Get(),path,false);
                     files.push_back(std::move(h));
                 }
-                Require(count==3,"version_contents");
+                Require(count==1,"version_contents");
                 FILE_DISPOSITION_INFO disposition{TRUE};
                 for(auto& file:files)
                     Require(SetFileInformationByHandle(file.Get(),FileDispositionInfo,&disposition,sizeof(disposition))!=FALSE,"cleanup_file");
@@ -353,12 +331,11 @@ public:
         }
         return removed;
     }
-    void Promote(const Manifest& m,const SignedMetadata& pair,std::string_view bytes){
-        Require(Digest(pair.bytes)==m.exactDigest&&pair.signature.size()==64,"version_metadata");
-        VerifyBinary(m,bytes);
-        const auto target=versions_.Path()/fs::u8path(VersionDirectory(Identify(m)));
+    void Promote(const Identity& id,std::string_view bytes){
+        VerifyBinary(id,bytes);ValidatePe(bytes);
+        const auto target=versions_.Path()/fs::u8path(VersionDirectory(id));
         if(Exists(target)){
-            auto existing=Open(Identify(m));existing.Compare(m,pair);return;
+            auto existing=Open(id);existing.Verify(id);return;
         }
         static std::atomic<std::uint64_t> serial{0};
         fs::path stage;
@@ -376,10 +353,8 @@ public:
         } cleanup{staging_.Path(),stage};
         {
             DirectoryChain guard(stage);
-            WriteNew(stage/L"manifest.txt",pair.bytes,MaxMetadata);
-            WriteNew(stage/L"manifest.sig",pair.signature,64);
             WriteNew(stage/L"GW2Live.dll",bytes,MaxBinary);
-            VersionLease staged(stage);staged.Compare(m,pair);
+            VersionLease staged(stage);staged.Verify(id);
         }
         // Same-volume directory promotion, never replace an existing version.
         // StateStore commits the selection only after this succeeds and the
@@ -387,7 +362,7 @@ public:
         // files; no claim of atomic multi-file power-loss durability.
         Require(MoveFileExW(stage.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH)!=FALSE,"stage_promote");
         cleanup.stage.clear();
-        auto promoted=Open(Identify(m));promoted.Compare(m,pair);
+        auto promoted=Open(id);promoted.Verify(id);
     }
 };
 inline std::optional<std::uint64_t> ProcessCreation(HANDLE process){
