@@ -33,6 +33,7 @@
 #include "LiveRuntime.h"
 #include "FashionModel.h"
 #include "BuildCompareCore.h"
+#include "EquipmentCaptureCore.h"
 #include "CharacterLoadoutExpectation.h"
 #include "ComposableSemantics.h"
 #include "NativeLibraryEditing.h"
@@ -407,7 +408,10 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         AlterEgo::BuildGearSlot gs;
                         gs.slot = eq.slot;
                         gs.item_id = eq.id;
-                        AlterEgo::CaptureObservedInfusions(gs,eq);
+                        // Only qualified requirements enter an exact saved
+                        // component. Unselected/partial positives remain in
+                        // the retrieved source and its inspection views.
+                        CaptureSource::CaptureExactInfusions(gs,eq,HasVerifiedNoInfusionSockets(eq));
 
                         // Resolve stat name
                         gs.stat_id = eq.stat_id;
@@ -425,7 +429,7 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         const bool isWeapon=CaptureSource::WeaponCaptureSlot(eq.slot);
 
                         // Resolve upgrades (runes for armor, sigils for weapons)
-                        for (size_t ui = 0; ui < eq.upgrades.size(); ui++) {
+                        for (size_t ui = 0; SocketEvidence::UpgradesComplete(eq)&&ui < eq.upgrades.size(); ui++) {
                             if (eq.upgrades[ui] == 0) continue;
                             const auto upInfo = AlterEgo::GW2API::GetItemInfo(eq.upgrades[ui]);
                             std::string upName = upInfo?upInfo->name:std::string();
@@ -482,7 +486,7 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
 // nothing has been selected). Equipment view additionally preselects its
 // currently displayed equipment set; the dialog can still change that choice.
 static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& build,
-    const AlterEgo::Character* liveCharacter = nullptr);
+    const AlterEgo::Character* liveCharacter = nullptr,const std::string& equipmentFailure={});
 
 // Resolve the same live snapshot regardless of which UI entry point was used.
 int ActiveBuildIndex(const AlterEgo::Character& ch) {
@@ -491,19 +495,23 @@ int ActiveBuildIndex(const AlterEgo::Character& ch) {
 int ActiveEquipmentTab(const AlterEgo::Character& ch) {
     return ch.active_equipment_tab > 0 ? ch.active_equipment_tab : 1;
 }
-AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int buildIndex, int equipmentTab) {
-    if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()||
-        !CaptureSource::EquipmentRows(ch,equipmentTab)) return {};
+AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int buildIndex, int equipmentTab,
+    std::string* equipmentFailure) {
+    const auto failure=CaptureSource::SocketCaptureFailure(ch,equipmentTab,
+        CaptureSource::ExactSocketKinds(),HasVerifiedNoInfusionSockets);
+    if(equipmentFailure)*equipmentFailure=failure;
+    if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()) return {};
     const auto& bt = ch.build_tabs[buildIndex];
     if(CaptureSource::FindBuild(ch,bt.tab)!=&bt)return {};
     const std::string link=ResolveLiveBuildLink(ch,bt,nullptr);
-    return CaptureRetrievedBuildSnapshot(ch, bt, equipmentTab, true,
+    return CaptureRetrievedBuildSnapshot(ch, bt, equipmentTab, failure.empty(),
         ch.name + " - " + (bt.name.empty() ? "Tab " + std::to_string(bt.tab) : bt.name),
         AlterEgo::GameMode::PvE, link);
 }
 // Header and row share the same immutable captured source and export contents.
 // Late palette availability can resolve the link without replacing the captured build.
-void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot, const AlterEgo::Character* source, int buildIndex){
+void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot, const AlterEgo::Character* source, int buildIndex,
+    const std::string& equipmentFailure){
     std::string failure="No retrieved build tab.";
     if(source&&buildIndex>=0&&buildIndex<static_cast<int>(source->build_tabs.size())){
         const auto& build=source->build_tabs[buildIndex];
@@ -514,13 +522,14 @@ void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot, const AlterEgo::Ch
         if(snapshot.chat_link.empty())snapshot.chat_link=ResolveLiveBuildLink(*source,build,&failure);
     }
     if(snapshot.chat_link.empty())RenderBuildLinkFailure(failure);
-    RenderBuildShareMenuItems(snapshot,source);
+    RenderBuildShareMenuItems(snapshot,source,equipmentFailure);
 }
 void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::CharacterDetailView::State& characterDetail, int preferredEquipTab, bool stacked, float buttonWidth) {
     // Keep a snapshot for the Share popup so it never accidentally uses a
     // similarly named entry from the saved library.
     static AlterEgo::SavedBuild shareSnapshot;
     static int shareBuildIdx = -1;
+    static std::string shareEquipmentFailure;
     static std::optional<AlterEgo::Character> shareSource;
 
     // Both actions use the same retrieved selection, never a partial Live
@@ -550,7 +559,7 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
         if(!CaptureSource::EquipmentRows(ch,equipTab)){
             if(APIDefs)APIDefs->GUI_SendAlert("Equipment rows are ambiguous. Refresh retrieved equipment before sharing.");
         }else{
-            shareSnapshot = MakeLiveShareSnapshot(ch, buildIdx, equipTab);
+            shareSnapshot = MakeLiveShareSnapshot(ch, buildIdx, equipTab,&shareEquipmentFailure);
             shareSource=ch;
             shareBuildIdx = buildIdx;
             ImGui::OpenPopup("##live_share_menu");
@@ -560,7 +569,7 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
         ImGui::SetTooltip("Share the selected character's retrieved build and equipment, not a saved build.");
 
     if (ImGui::BeginPopup("##live_share_menu")) {
-        RenderLiveShareMenuItems(shareSnapshot,shareSource?&*shareSource:nullptr,shareBuildIdx);
+        RenderLiveShareMenuItems(shareSnapshot,shareSource?&*shareSource:nullptr,shareBuildIdx,shareEquipmentFailure);
         ImGui::EndPopup();
     }
 }
@@ -726,7 +735,7 @@ static void SendBuildToRelay(const AlterEgo::SavedBuild& build) {
 // Both saved-library builds and retrieved character snapshots share the same
 // export actions. The caller owns the popup and supplies the exact build data.
 static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& sourceBuild,
-    const AlterEgo::Character* liveCharacter) {
+    const AlterEgo::Character* liveCharacter,const std::string& equipmentFailure) {
                 std::optional<AlterEgo::SavedBuild> recovered;
                 if(!liveCharacter&&sourceBuild.chat_link.empty()){
                     std::string failure;
@@ -750,7 +759,11 @@ static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& sourceBuild,
                     }
                 }
                 RenderBuildLinkCopy(build.chat_link,{},"Copy build-only chat link");
-                if (AlterEgo::UI::MenuAction("Copy entire build + equipment code",AlterEgo::UI::MenuIcon::Copy,!build.chat_link.empty())) {
+                if(!equipmentFailure.empty())
+                    UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
+                        equipmentFailure+" Refresh retrieved equipment before exporting exact requirements.");
+                if (AlterEgo::UI::MenuAction("Copy entire build + equipment code",AlterEgo::UI::MenuIcon::Copy,
+                    !build.chat_link.empty()&&equipmentFailure.empty())) {
                     std::string ae2 = ExportBuildToAE2(build);
                     if (!ae2.empty()) {
                         CopyToClipboard(ae2);
@@ -777,7 +790,8 @@ static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& sourceBuild,
                     }
                 }
                 if constexpr (AlterEgo::BuildRelay::Enabled) {
-                    if (!g_RelaySending && AlterEgo::UI::MenuAction("Share complete build via one-time code",AlterEgo::UI::MenuIcon::Share,!build.chat_link.empty())) {
+                    if (!g_RelaySending && AlterEgo::UI::MenuAction("Share complete build via one-time code",AlterEgo::UI::MenuIcon::Share,
+                        !build.chat_link.empty()&&equipmentFailure.empty())) {
                         if (build.chat_link.empty()) {
                             if (APIDefs) APIDefs->GUI_SendAlert("Cannot send: build has no chat link.");
                         } else {
@@ -1168,7 +1182,13 @@ static void RenderSaveToLibraryDialog() {
         SkillEdit::RetrievedBuildCaptureFailure(*captureBuild,captureBase,captureSkills):std::string{};
     const bool ambiguousGear=sourceChar&&needsEquipment&&!fashion&&
         !CaptureSource::EquipmentRows(*sourceChar,g_SaveLibEquipTab);
-    const bool ready=sourceChar&&!ambiguousGear&&captureFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
+    std::string socketFailure;
+    if(sourceChar&&needsEquipment&&!fashion&&!ambiguousGear){
+        const auto kindsToCapture=g_SaveLibTarget==0?CaptureSource::ExactSocketKinds():
+            entireSet?g_SaveLibSetKinds:std::set<std::string>{keys[g_SaveLibComponentKind]};
+        socketFailure=CaptureSource::SocketCaptureFailure(*sourceChar,g_SaveLibEquipTab,kindsToCapture,HasVerifiedNoInfusionSockets);
+    }
+    const bool ready=sourceChar&&!ambiguousGear&&captureFailure.empty()&&socketFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
         (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
         (g_SaveLibTarget!=0||g_SaveLibEquipmentMode!=2||!Composable::ComponentNameKey(g_SaveLibSetName).empty())&&
         (!(entireSet||(g_SaveLibTarget==0&&g_SaveLibEquipmentMode==2))||!g_SaveLibSetKinds.empty());
@@ -1176,6 +1196,8 @@ static void RenderSaveToLibraryDialog() {
     else if(needsBuild&&!currentBuild())ImGui::TextDisabled("Select a retrieved build tab.");
     else if(!captureFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),captureFailure+" Refresh retrieved build data or capture an independent component.");
     else if(ambiguousGear)ImGui::TextDisabled("Equipment rows are ambiguous. Refresh retrieved equipment.");
+    else if(!socketFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
+        socketFailure+" Refresh retrieved equipment or capture an independent component.");
     else if(needsEquipment&&!hasEquipment(g_SaveLibEquipTab))ImGui::TextDisabled("No retrieved equipment in this tab.");
     ImGui::Spacing();
     ImGui::Separator();

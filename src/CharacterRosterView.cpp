@@ -342,13 +342,14 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
                     static AlterEgo::SavedBuild contextSnapshot;
                     static std::optional<AlterEgo::Character> contextSource;
                     static int contextBuild=-1,contextEquip=0;
+                    static std::string contextEquipmentFailure;
                     if(ImGui::IsWindowAppearing()||!contextSource||
                         contextSource->account_name!=ch.account_name||contextSource->name!=ch.name||
                         contextBuild!=activeBuild||contextEquip!=activeEquip){
-                        contextSnapshot=MakeLiveShareSnapshot(ch,activeBuild,activeEquip);
+                        contextSnapshot=MakeLiveShareSnapshot(ch,activeBuild,activeEquip,&contextEquipmentFailure);
                         contextSource=ch;contextBuild=activeBuild;contextEquip=activeEquip;
                     }
-                    RenderLiveShareMenuItems(contextSnapshot,&*contextSource,contextBuild);
+                    RenderLiveShareMenuItems(contextSnapshot,&*contextSource,contextBuild,contextEquipmentFailure);
                     ImGui::EndMenu();
                 }
             }

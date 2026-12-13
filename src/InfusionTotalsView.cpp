@@ -58,20 +58,20 @@ static std::vector<uint32_t> GetSavedGearInfusions(const AlterEgo::SavedBuild& b
     }
     return ids;
 }
+bool HasVerifiedNoInfusionSockets(const AlterEgo::EquipmentItem& row){
+    if(!row.id)return false;
+    const auto item=AlterEgo::GW2API::GetItemInfo(row.id);
+    if(!item||item->id!=row.id||item->verified_at<=0)return false;
+    const auto slots=AlterEgo::TooltipCore::DefinitionInfusionSlots(item->details);
+    return slots&&*slots==0;
+}
 static AlterEgo::LiveInfusionInputs GetLiveGearInfusions(const AlterEgo::Character& ch,int tab,InfusionConfig config){
     const bool knownTab=tab>0&&(ch.active_equipment_tab==tab||ch.equipment_tab_names.count(tab)!=0||
         std::any_of(ch.equipment.begin(),ch.equipment.end(),[&](const auto& row){return row.tab==tab&&row.id&&!row.physical_supplement;}));
     const bool verified=knownTab&&ch.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0;
     return AlterEgo::CollectLiveInfusionInputs(config,verified,
         [&](const char* slot){return AlterEgo::ResolveComparisonEquipment(ch.equipment,slot,tab);},
-        [](const auto& row){
-            // Public item definition may prove that there are no sockets,
-            // never that an unknown socket is empty.
-            const auto item=AlterEgo::GW2API::GetItemInfo(row.id);
-            if(!item||item->verified_at<=0)return false;
-            const auto slots=AlterEgo::TooltipCore::DefinitionInfusionSlots(item->details);
-            return slots&&*slots==0&&row.infusions.empty();
-        });
+        HasVerifiedNoInfusionSockets);
 }
 static AlterEgo::InfusionSummary ComputeInfusionSummary(
     const std::vector<std::pair<uint32_t, int>>& items) {

@@ -23,6 +23,8 @@ std::vector<InfusionConfig> LiveInfusionConfigurations(const AlterEgo::Character
 AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b,InfusionConfig config);
 AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b);
 AlterEgo::InfusionSummary GetSavedInfusionSummary(const AlterEgo::SavedBuild& b);
+// Exact public definition only; absence of a definition/array is unknown.
+bool HasVerifiedNoInfusionSockets(const AlterEgo::EquipmentItem& item);
 AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab,InfusionConfig config);
 AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab);
 void RenderInfusionTotals(const AlterEgo::InfusionSummary& total,

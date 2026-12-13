@@ -1,4 +1,7 @@
 #include "../src/SkillEditCore.h"
+#include "../src/EquipmentCaptureCore.h"
+#include "../src/CharacterBuildTypes.h"
+#include "../src/InfusionMatchCore.h"
 #include "../src/ComponentBrowseCore.h"
 #include "ScratchDirectory.h"
 #include "../src/NativeLibraryPortable.h"
@@ -696,6 +699,49 @@ int case_native_library(int,char**) {
         assert(setsAdded==1&&setsSkipped==0);
         assert(merged.equipment_sets.size()==1);
         assert(C::Validate(merged,error));
+    }
+    // Persist an admitted exact capture using the actual component owner
+    // and native library repository, reopen it, then compare its requirements
+    // to partial and complete observations. Manual positive requirements
+    // without a snapshot marker keep their existing interpretation.
+    {
+        namespace Capture=AlterEgo::CaptureSource;
+        using V=AlterEgo::InfusionMatchVerdict;
+        AlterEgo::EquipmentItem source;source.id=42;source.slot="Ring1";source.tab=1;source.infusions={9};
+        AlterEgo::BuildGearSlot slot;
+        assert(!Capture::CaptureExactInfusions(slot,source,false));
+        assert(slot.infusion_ids.empty()&&!slot.infusion_snapshot&&source.infusions==std::vector<uint32_t>{9});
+        source.infusions_observed=true;
+        assert(Capture::CaptureExactInfusions(slot,source,false)&&slot.infusion_snapshot);
+        Json raw={{"gear",{{"Ring1",{{"item_id",source.id},{"infusion_ids",slot.infusion_ids},{"infusion_snapshot",slot.infusion_snapshot}}}}}};
+        Scratch sockets;
+        {
+            Native::Repository repo(sockets.db(),DB::Connection::OpenMode::Create);
+            const auto before=repo.Read();auto next=before;
+            assert(Native::PutEquipmentSet(next.loadouts,"socket-set","Socket set",raw,error,{},{"trinkets","infusions"}));
+            assert(repo.Commit(before,next)==1);
+        }
+        {
+            Native::Repository repo(sockets.db(),DB::Connection::OpenMode::Existing);
+            const auto read=repo.Read();
+            assert(Native::ExactEquipmentSets(read.loadouts,raw).size()==1);
+            const auto* set=C::FindEquipmentSet(read.loadouts,"socket-set");assert(set);
+            const auto* component=C::Find(read.loadouts,"infusions",set->refs.at("infusions"));assert(component);
+            const auto& saved=component->data.at("gear").at("Ring1");
+            assert(saved.at("infusion_snapshot")==true);
+            std::vector<AlterEgo::InfusionRequirement> wanted;
+            for(const auto& id:saved.at("infusion_ids"))wanted.push_back({id.get<uint32_t>(),{}});
+            assert(wanted.size()==1&&wanted[0].exactId==9);
+            const std::vector<AlterEgo::ObservedInfusion> observed={{9,{},false}};
+            assert(AlterEgo::CompareEquipmentInfusions(wanted,observed,source,false)==V::Matches);
+            source.infusions_observed=false;
+            assert(AlterEgo::CompareEquipmentInfusions(wanted,observed,source,false)==V::NotVerified);
+            wanted.push_back({10,{}});
+            assert(AlterEgo::CompareEquipmentInfusions(wanted,observed,source,false)==V::NotVerified);
+            auto manual=raw;manual["gear"]["Ring1"].erase("infusion_snapshot");
+            assert(C::InfusionPayloadPresence(manual).slots);
+            assert(Native::ExactEquipmentSets(read.loadouts,manual).empty());
+        }
     }
     assert(Native::ExactFingerprint(sigil.data)!=Native::ExactFingerprint(swapped.data));
     return 0;

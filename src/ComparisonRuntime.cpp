@@ -446,10 +446,7 @@ AlterEgo::BuildComparison Calculate(
                 }
                 std::vector<AlterEgo::ObservedInfusion> installed;
                 for(auto id:eq->infusions)if(id)installed.push_back(GetObservedInfusion(id));
-                const auto definition=AlterEgo::GW2API::GetItemInfo(eq->id);
-                const auto sockets=definition&&definition->id==eq->id&&definition->verified_at>0?
-                    AlterEgo::TooltipCore::DefinitionInfusionSlots(definition->details):std::optional<size_t>{};
-                const bool verifiedZero=sockets&&*sockets==0;
+                const bool verifiedZero=HasVerifiedNoInfusionSockets(*eq);
                 const bool observedKnown=SocketEvidence::InfusionsComplete(*eq,verifiedZero);
                 const auto verdict=AlterEgo::CompareEquipmentInfusions(wanted,installed,*eq,verifiedZero);
                 std::string expected,actual;

@@ -42,8 +42,9 @@ void RenderLiveBuildLinkCopy(const AlterEgo::Character& ch,const AlterEgo::Build
 int ActiveBuildIndex(const AlterEgo::Character& ch);
 int ActiveEquipmentTab(const AlterEgo::Character& ch);
 AlterEgo::SavedBuild MakeLiveShareSnapshot(
-    const AlterEgo::Character& ch, int buildIndex, int equipmentTab);
-void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot,const AlterEgo::Character* source,int buildIndex);
+    const AlterEgo::Character& ch, int buildIndex, int equipmentTab,std::string* equipmentFailure);
+void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot,const AlterEgo::Character* source,int buildIndex,
+    const std::string& equipmentFailure);
 void RenderLiveProfessionPairs(const AlterEgo::BuildTemplate& bt);
 const char* GameModeLabel(AlterEgo::GameMode m);
 void DemandBuildReferenceMetadata(const AlterEgo::BuildTemplate& build);

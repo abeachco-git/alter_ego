@@ -1,4 +1,5 @@
 #include "../src/InfusionMatchCore.h"
+#include "../src/EquipmentCaptureCore.h"
 #include <set>
 #include "BoundedWait.h"
 #include "ScratchDirectory.h"
@@ -4149,15 +4150,22 @@ int case_database_core(int, char**) {
                 auto larger=same;larger.push_back({10,{}});
                 using V=AlterEgo::InfusionMatchVerdict;
                 const auto expected=item.infusions_observed?V::Matches:V::NotVerified;
-                assert(AlterEgo::CompareEquipmentInfusions(same,installed,item,false)==expected);
+                const auto actual=AlterEgo::CompareEquipmentInfusions(same,installed,item,false);
+                assert(actual==expected);
                 assert(AlterEgo::CompareEquipmentInfusions(larger,installed,item,false)==
                     (item.infusions_observed?V::Different:V::NotVerified));
                 assert(AlterEgo::SocketEvidence::UpgradesComplete(item)==item.upgrades_observed);
                 AlterEgo::BuildComparison comparison;comparison.SetCoverage(true,true);
                 comparison.Add("Build","Known","a","a","a","a");
-                comparison.AddVerdict("Infusions","Slot",expected==V::Matches?
+                comparison.AddVerdict("Infusions","Slot",actual==V::Matches?
                     AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Unverified,"expected","observed");
                 assert(AlterEgo::Recognize(comparison).Full()==item.infusions_observed);
+                AlterEgo::Character source;source.active_equipment_tab=1;source.equipment={item};
+                const auto noSockets=[](const auto&){return false;};
+                using namespace AlterEgo::CaptureSource;
+                assert(SocketCaptureFailure(source,1,{"infusions"},noSockets).empty()==item.infusions_observed);
+                assert(SocketCaptureFailure(source,1,{"runes"},noSockets).empty()==item.upgrades_observed);
+                assert(SocketCaptureFailure(source,1,{"armor"},noSockets).empty());
                 AlterEgo::BuildGearSlot captured;
                 AlterEgo::CaptureObservedInfusions(captured,item);
                 assert(captured.infusion_ids==item.infusions);

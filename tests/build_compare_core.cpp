@@ -1,5 +1,8 @@
 #include "../src/SkillEditCore.h"
 #include "../src/BuildCompareCore.h"
+#include "../src/EquipmentCaptureCore.h"
+#include "../src/CharacterBuildTypes.h"
+#include "../src/ComposableSemantics.h"
 #include "../src/EquipmentChoiceCore.h"
 #include "../src/LoadoutAlertCore.h"
 #include <cassert>
@@ -95,6 +98,46 @@ int case_build_compare_core(int, char**) {
         assert(UniformArmorRune(gear).id==42);
         assert(RuneCaptureSlot("Breather")&&RuneCaptureSlot("HelmAquatic")&&!RuneCaptureSlot("Relic"));
         assert(WeaponCaptureSlot("AquaticA")&&WeaponCaptureSlot("WeaponAquaticB")&&!WeaponCaptureSlot("Breather"));
+    }
+    {
+        using namespace AlterEgo::CaptureSource;
+        using namespace AlterEgo::Composable::Semantics;
+        AlterEgo::Character ch;ch.active_equipment_tab=2;
+        AlterEgo::EquipmentItem ring;ring.id=42;ring.slot="Ring1";ring.tab=2;ring.infusions={9};
+        AlterEgo::EquipmentItem weapon;weapon.id=43;weapon.slot="WeaponA1";weapon.tab=2;weapon.upgrades={7};weapon.infusions_observed=true;
+        AlterEgo::EquipmentItem helm;helm.id=44;helm.slot="Helm";helm.tab=2;helm.upgrades={8};helm.infusions_observed=true;
+        ch.equipment={ring,weapon,helm};
+        const auto none=[](const auto&){return false;};
+        const auto failure=[&](const std::set<std::string>& kinds){return SocketCaptureFailure(ch,2,kinds,none);};
+        assert(!failure(ExactSocketKinds()).empty()&&!failure({"infusions"}).empty());
+        assert(!failure({"sigils"}).empty()&&!failure({"runes"}).empty());
+        assert(failure({"armor","weapons","trinkets"}).empty());
+        assert(ch.equipment[0].infusions==std::vector<uint32_t>{9});
+        // Complete positive and complete empty collections remain admissible.
+        ch.equipment[0].infusions_observed=true;
+        ch.equipment[1].upgrades_observed=true;
+        ch.equipment[2].upgrades_observed=true;
+        assert(failure(ExactSocketKinds()).empty());
+        ch.equipment[0].infusions.clear();ch.equipment[0].infusions_observed=false;
+        assert(!failure({"infusions"}).empty());
+        const auto zero=[](const auto& item){return item.id==42;};
+        assert(SocketCaptureFailure(ch,2,ExactSocketKinds(),zero).empty());
+        AlterEgo::BuildGearSlot zeroCapture;
+        assert(CaptureExactInfusions(zeroCapture,ch.equipment[0],true)&&zeroCapture.infusion_snapshot&&zeroCapture.infusion_ids.empty());
+        ch.equipment[0].infusions={9}; // contradictory positive is not verified absence
+        assert(!SocketCaptureFailure(ch,2,ExactSocketKinds(),zero).empty());
+        auto aquatic=weapon;aquatic.slot="AquaticA";aquatic.upgrades_observed=false;
+        ch.equipment.push_back(aquatic);
+        assert(!failure({"aquatic"}).empty()&&failure({"sigils"}).empty());
+        assert(SocketCaptureFailure(ch,3,{"infusions"},none).empty()); // no rows; source admission is independent
+        // The semantic counts retain positive preview information; exact
+        // recognition requires the same explicit collection coverage.
+        nlohmann::json rune={{"gear",nlohmann::json::object()}};
+        for(const char* slot:LandArmorSlots)rune["gear"][slot]["rune_id"]=8;
+        auto seenRunes=Runes(rune);
+        assert(seenRunes.known&&seenRunes.counts.at("id:8")==6);
+        seenRunes.known=AlterEgo::SocketEvidence::UpgradesComplete(aquatic);
+        assert(Compare(Runes(rune),seenRunes)==Verdict::Unverified&&seenRunes.counts.at("id:8")==6);
     }
     {
         using namespace AlterEgo::LoadoutAlert;
