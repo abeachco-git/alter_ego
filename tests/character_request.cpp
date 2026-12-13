@@ -133,6 +133,26 @@ int case_character_request(int,char**) {
         auto indexed=B::Index({"Nul Sul","Other"},J::array({other,first}));
         assert(indexed&&indexed->size()==2&&indexed->at("Nul Sul")==first);
         assert(B::Evidence(first));
+        using Check=B::IdentityCheck;
+        const auto expected=*B::Evidence(first);
+        assert(B::CheckIdentity(first,"Nul Sul",expected)==Check::Match);
+        assert(B::CheckIdentity(first,"Other",expected)==Check::Conflict);
+        auto replacement=first;replacement["created"]="2021-01-01T00:00:00Z";
+        assert(B::CheckIdentity(replacement,"Nul Sul",expected)==Check::Conflict);
+        auto incomplete=first;incomplete.erase("created");
+        assert(B::CheckIdentity(incomplete,"Nul Sul",expected)==Check::Missing);
+        assert(B::IdentityRepairAllowed(200,false,Check::Missing,false));
+        assert(B::IdentityRepairAllowed(0,true,Check::Missing,false));
+        assert(B::IdentityRepairAllowed(403,false,Check::Missing,false));
+        assert(B::IdentityRepairAllowed(501,false,Check::Missing,false));
+        for(auto status:{0,401,404,429,500,503})
+            assert(!B::IdentityRepairAllowed(status,false,Check::Missing,false));
+        assert(!B::IdentityRepairAllowed(200,false,Check::Conflict,false));
+        assert(!B::IdentityRepairAllowed(200,false,Check::Match,false));
+        assert(!B::IdentityRepairAllowed(200,false,Check::Missing,true));
+        auto repair=B::Index({"Nul Sul"},J::array({first}));
+        assert(repair&&B::CheckIdentity(repair->at("Nul Sul"),"Nul Sul",expected)==Check::Match);
+        assert(!B::Index({"Nul Sul"},J::array({first,first})));
         assert(B::Field(first,S::Core)&&B::Field(first,S::Builds)&&B::Field(first,S::Crafting));
         assert(!B::Field(first,S::Tabs)&&!B::Field(first,S::Physical));
         assert(!B::Evidence(other));

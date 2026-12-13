@@ -80,6 +80,24 @@ inline std::optional<CharacterIdentity::Evidence> Evidence(const Json& row){
         row.at("profession").get<std::string>(),row.at("race").get<std::string>()});}
     catch(...){return std::nullopt;}
 }
+// Identity acquisition alternatives must independently corroborate the
+// exact same name and durable fingerprint. A contradictory positive is
+// not an endpoint-availability problem and must never trigger repair.
+enum class IdentityCheck { Missing, Conflict, Match };
+inline IdentityCheck CheckIdentity(const Json& row,const std::string& name,
+    const CharacterIdentity::Evidence& expected){
+    try{
+        if(!row.is_object()||!row.contains("name")||!row.at("name").is_string())return IdentityCheck::Missing;
+        if(row.at("name").get<std::string>()!=name)return IdentityCheck::Conflict;
+        const auto evidence=Evidence(row);
+        if(!evidence)return IdentityCheck::Missing;
+        return *evidence==expected?IdentityCheck::Match:IdentityCheck::Conflict;
+    }catch(...){return IdentityCheck::Missing;}
+}
+inline bool IdentityRepairAllowed(int status,bool malformed,IdentityCheck check,bool neutral){
+    return !neutral&&check==IdentityCheck::Missing&&
+        (status==403||status==501||malformed||status==200);
+}
 inline bool SplitRequired(int status){return status==413||status==414;}
 inline bool NarrowFallback(int status){return status==403||status==404||status==501;}
 inline bool AcceptStatus(int status,bool bulk){return status==200||(bulk&&status==206);}

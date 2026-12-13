@@ -719,7 +719,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 };
                 bool identityVerified=!needsIdentity;
                 Skinventory::HttpDisposition identityDisposition{};
-                if(!(requested&S::Core)&&!NativeAccounts::VerifyCharacterAddress(a,*address,&identityDisposition)){
+                std::string identityFailure;
+                if(!(requested&S::Core)&&!NativeAccounts::VerifyCharacterAddress(a,*address,&identityDisposition,&identityFailure)){
                     if(Skinventory::NeutralHttpDisposition(identityDisposition)){
                         deferred=true;
                         NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
@@ -740,12 +741,12 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         for(auto scope:S::Ordered)if(requested&scope){
                             const auto stamp=CharacterActivity::Now();
                             const auto ticket=CharacterActivity::State().Begin(key,S::Name(scope),stamp);
-                            CharacterActivity::State().Failure(key,S::Name(scope),ticket,"Character identity not verified");
+                            CharacterActivity::State().Failure(key,S::Name(scope),ticket,identityFailure);
                         }
                         return true;
                     });
                     std::lock_guard<std::mutex> lock(s_mutex);
-                    s_character_work.Finish(key,0,CharacterActivity::Now(),"Character identity not verified");continue;
+                    s_character_work.Finish(key,0,CharacterActivity::Now(),identityFailure);continue;
                 }
                 for(auto scope:S::Ordered){
                     if(!(requested&scope))continue;

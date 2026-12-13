@@ -82,7 +82,8 @@ bool CommitIfCurrent(const LinkedAccount& account,const std::function<bool()>& c
 bool CommitIfCurrent(const std::vector<LinkedAccount>& accounts,const std::function<bool()>& commit);
 bool CommitIfCharacterCurrent(const LinkedAccount& account,const CharacterIdentity::Address& address,const std::function<bool()>& commit);
 std::optional<CharacterIdentity::Address> EnsureCharacterAddress(const LinkedAccount& account,const std::string& name);
-bool VerifyCharacterAddress(const LinkedAccount& account,const CharacterIdentity::Address& address,Skinventory::HttpDisposition* disposition=nullptr);
+bool VerifyCharacterAddress(const LinkedAccount& account,const CharacterIdentity::Address& address,
+    Skinventory::HttpDisposition* disposition=nullptr,std::string* failure=nullptr);
 void RecoverCharacterAddress(const LinkedAccount& account,const CharacterIdentity::Address& address);
 void PollObservedIdentity(const std::string& name,bool inventory=false);
 std::vector<CharacterIdentity::RenameNotice> TakeRenameNotices();

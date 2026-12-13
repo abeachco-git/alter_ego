@@ -1624,8 +1624,24 @@ void RecoverCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Add
         if(due)(void)FetchRoster(a,false,true);
     }catch(...){}
 }
-bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Address& address,Skinventory::HttpDisposition* disposition){
-    if(disposition)*disposition=Skinventory::HttpDisposition::Unspecified;
+bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Address& address,
+    Skinventory::HttpDisposition* disposition,std::string* failure){
+    using D=Skinventory::HttpDisposition;
+    using Check=CharacterBatch::IdentityCheck;
+    if(disposition)*disposition=D::Unspecified;
+    if(failure)*failure="Character identity not verified";
+    const auto fail=[&](const std::string& reason,D outcome){
+        if(failure)*failure=reason;
+        if(disposition)*disposition=outcome;
+        return false;
+    };
+    const auto describe=[&](const Result& r){
+        if(r.Neutral())return std::string("Request deferred");
+        if(r.timedOut)return std::string("Character identity request timed out");
+        if(r.malformed)return std::string("Character identity response decoding failed");
+        if(r.disposition==D::SetupFailure)return std::string("Character identity local transport setup failed");
+        return std::string("Character identity: ")+AccountTransport::Error(r.status);
+    };
     try{
         bool recent=false;
         if(!CommitIfCharacterCurrent(a,address,[&]{
@@ -1634,20 +1650,65 @@ bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Addr
                 it->second.binding==address.binding&&
                 std::chrono::steady_clock::now()-it->second.retrieved<std::chrono::seconds(30);
             return true;
-        }))return false;
+        }))return fail("Character roster changed",D::Cancelled);
         if(recent)return true;
-        const auto response=Request(a,"/v2/characters/"+Encode(address.name)+"/core",{"characters"},"Cache-Control: no-cache\r\n");
+        auto response=Request(a,"/v2/characters/"+Encode(address.name)+"/core",{"characters"},"Cache-Control: no-cache\r\n");
         if(disposition)*disposition=response.disposition;
-        if(response.status==404){RecoverCharacterAddress(a,address);return false;}
-        if(response.malformed)return RecordIdentityObservation(a,address,{},{},{});
-        if(!response)return false;
-        try{
-            if(!response.data.is_object()||response.data.at("name").get<std::string>()!=address.name)
-                return RecordIdentityObservation(a,address,{},{},{});
-            return RecordIdentityObservation(a,address,response.data.at("created").get<std::string>(),
-                response.data.at("profession").get<std::string>(),response.data.at("race").get<std::string>(),{},&response.data,response.observedUs);
-        }catch(...){return RecordIdentityObservation(a,address,{},{},{});}
-    }catch(...){return false;}
+        if(response.Neutral())return fail("Request deferred",response.disposition);
+        if(response.status==404){
+            RecoverCharacterAddress(a,address);
+            return fail("Character identity: HTTP 404",response.disposition);
+        }
+        const auto check=response?CharacterBatch::CheckIdentity(response.data,address.name,address.binding.evidence):Check::Missing;
+        const auto admit=[&](const Json& row,const Result& source,bool combined){
+            const auto evidence=CharacterBatch::Evidence(row);
+            if(!evidence)return false;
+            return RecordIdentityObservation(a,address,evidence->created,evidence->profession,evidence->race,
+                {},combined?nullptr:&row,source.observedUs,combined);
+        };
+        if(check==Check::Match)
+            return admit(response.data,response,false)||fail("Character roster changed",D::Cancelled);
+        if(check==Check::Conflict){
+            // Preserve the existing conflict fence, including a response for
+            // the wrong name. Only a matching name may supply its fingerprint.
+            const auto named=response.data.value("name",std::string{})==address.name;
+            const auto evidence=named?CharacterBatch::Evidence(response.data):std::nullopt;
+            if(evidence)(void)RecordIdentityObservation(a,address,evidence->created,evidence->profession,evidence->race);
+            else (void)RecordIdentityObservation(a,address,{},{},{});
+            return fail("Character identity evidence changed",response.disposition);
+        }
+        // A bounded alternate already used by roster discovery. Never retry
+        // rate limits, timeouts, cancellation, authentication or server errors.
+        // Both sources must satisfy the identical identity and commit gate.
+        if(a.permissions.count("characters")&&
+           CharacterBatch::IdentityRepairAllowed(response.status,response.malformed,check,response.Neutral())){
+            if(!CommitIfCharacterCurrent(a,address,[]{return true;}))
+                return fail("Character roster changed",D::Cancelled);
+            const auto alternate=Request(a,CharacterBatch::Path({address.name},Encode),{"characters"},
+                "Cache-Control: no-cache\r\n",true);
+            if(alternate.Neutral())return fail("Request deferred",alternate.disposition);
+            if(alternate){
+                const auto indexed=CharacterBatch::Index({address.name},alternate.data);
+                if(indexed&&indexed->count(address.name)){
+                    const auto& row=indexed->at(address.name);
+                    const auto alternativeCheck=CharacterBatch::CheckIdentity(row,address.name,address.binding.evidence);
+                    if(alternativeCheck==Check::Match)
+                        return admit(row,alternate,true)||fail("Character roster changed",D::Cancelled);
+                    if(alternativeCheck==Check::Conflict){
+                        const auto evidence=CharacterBatch::Evidence(row);
+                        if(evidence)(void)RecordIdentityObservation(a,address,evidence->created,evidence->profession,evidence->race);
+                        return fail("Character identity evidence changed",alternate.disposition);
+                    }
+                }
+            }
+            // An incomplete successful primary retains its original
+            // structural rejection when no independently valid repair exists.
+            if(response||response.malformed)(void)RecordIdentityObservation(a,address,{},{},{});
+            if(!alternate)return fail(describe(alternate),alternate.disposition);
+            return fail("Character identity response incomplete",alternate.disposition);
+        }
+        return fail(describe(response),response.disposition);
+    }catch(...){return fail("Character identity verification failed",D::Unspecified);}
 }
 Result Request(const LinkedAccount& a,const std::string& path,const std::vector<std::string>& permissions,const std::string& headers,bool allowPartial,const Skinventory::HttpClient::Cancellation& cancelled){
     using D=Skinventory::HttpDisposition;
@@ -1870,9 +1931,10 @@ static PhysicalEquipmentResult RequestCharacterStorage(const LinkedAccount& a,co
     if(!CommitIfCharacterCurrent(a,address,[&]{ticket=attempts.BeginScope(scope);return true;}))
         return {{0,{},"Character identity changed"},0,0};
     Skinventory::HttpDisposition identityDisposition{};
-    auto r=VerifyCharacterAddress(a,address,&identityDisposition)?
+    std::string identityFailure;
+    auto r=VerifyCharacterAddress(a,address,&identityDisposition,&identityFailure)?
         Request(a,"/v2/characters/"+Encode(character)+(bags?"/inventory":"/equipment?v=2024-04-01T00:00:00.000Z"),{"characters","inventories"}):
-        Result{0,{},Skinventory::NeutralHttpDisposition(identityDisposition)?"Request deferred":"Character identity not verified",false,0,identityDisposition};
+        Result{0,{},identityFailure,false,0,identityDisposition};
     return PublishCharacterStorage(a,address,scope,std::move(r),ticket,Now(),true);
 }
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& a,const CharacterIdentity::Address& address,bool manual){
