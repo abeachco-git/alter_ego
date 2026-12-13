@@ -36,7 +36,7 @@ struct Geometry {
         const auto it=overrides.find(race+gender);
         return it==overrides.end()?*defaults:it->second;
     }
-    bool operator==(const Geometry&)const=default;
+    bool operator==(const Geometry& other)const{return defaults==other.defaults&&overrides==other.overrides;}
 };
 inline nlohmann::json GeometryJson(const Geometry& g){
     if(!g.defaults)return nullptr;

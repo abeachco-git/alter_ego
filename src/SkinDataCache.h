@@ -145,7 +145,7 @@ inline std::map<uint32_t,DyeChannels::Geometry> ReadSkinGeometries(Database::Con
         "LEFT JOIN skin_dye_slots s ON s.skin_id=l.skin_id AND s.field=l.field AND s.variant=l.variant";
     if(id)sql+=" WHERE l.skin_id=?";
     sql+=" ORDER BY l.skin_id,l.field,l.variant,s.ordinal";
-    auto q=db.Prepare(sql);
+    auto q=db.Prepare(sql.c_str());
     if(id)q.Bind(1,*id);
     std::map<uint32_t,DyeChannels::Geometry> out;
     while(q.Step()){
