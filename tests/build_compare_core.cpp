@@ -4,6 +4,7 @@
 #include "../src/CharacterBuildTypes.h"
 #include "../src/ComposableSemantics.h"
 #include "../src/EquipmentChoiceCore.h"
+#include "../src/GearEditCore.h"
 #include "../src/LoadoutAlertCore.h"
 #include <cassert>
 #include <nlohmann/json.hpp>
@@ -307,6 +308,18 @@ int case_build_compare_core(int, char**) {
     assert(CompareStatDefinitions(1050, 0, "Assassin's", "",
         assassinStats, {}) == StatEquivalence::NotVerified);
 
+    {
+        AlterEgo::BuildGearSlot optional;
+        assert(!AlterEgo::GearEdit::HasComparisonGearRequirement(optional));
+        optional.infusion_ids={0};
+        assert(!AlterEgo::GearEdit::HasComparisonGearRequirement(optional));
+        optional.infusion_snapshot=true;
+        assert(AlterEgo::GearEdit::HasComparisonGearRequirement(optional));
+        optional={};optional.sigil_id=1;
+        assert(AlterEgo::GearEdit::HasComparisonGearRequirement(optional));
+        optional={};optional.weapon_type="Spear";
+        assert(AlterEgo::GearEdit::HasComparisonGearRequirement(optional));
+    }
     // Functional relic comparison does not infer a selected legendary
     // effect from the physical ID or an apparently matching display name.
     {

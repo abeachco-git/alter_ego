@@ -67,3 +67,5 @@ Package A qualified eight Rev 1 owners. Wiki is the sole approved ownership expa
 
 
 - D10.5.1 — Live receipt timing: source correction and deterministic regression coverage; exact host native/sanitizer/Windows/lifecycle and paired qualification, independent DLL retrieval and lead audit remain required.
+
+- D10.5.2 — equipment evidence and Loadout verification: conservative relic-effect comparison (source commit 6e5643abdcc2), typed two-handed offhand handling, canonical weapon family comparison and optional aquatic-placeholder correction. Combined-source requirement coverage, remaining socket and infusion comparison, UI cleanup, full qualification and artifact delivery remain open. Preserve concurrent D10.5.1 and D10.5.3.

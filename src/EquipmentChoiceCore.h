@@ -3,6 +3,7 @@
 // the standalone Weapons component editor.
 #include <string>
 #include <cstddef>
+#include <cstdint>
 #include <algorithm>
 namespace AlterEgo { namespace EquipmentChoice {
 inline const char* SlotDisplayName(const std::string& slot) {
@@ -149,6 +150,22 @@ template<class Item> bool ExactItemDefinitionMatchesSlot(const std::string& slot
         return it!=info.details.end()&&it->is_string()?it->template get<std::string>():std::string{};
     };
     return ExactItemMatchesSlot(slot,weapon,profession,info.type,field("type"),field("weight_class"));
+}
+// An absent opposite hand is inapplicable only for a qualified physical
+// two-handed main-hand definition. Unknown metadata is not zero capacity.
+template<class Item> bool VerifiedTwoHandedMainForOffhand(const std::string& offhand,
+    uint32_t mainId,const Item& definition){
+    const char* main=offhand=="WeaponA2"?"WeaponA1":offhand=="WeaponB2"?"WeaponB1":nullptr;
+    if(!main||!mainId||definition.id!=mainId||definition.verified_at<=0||
+        definition.type!="Weapon"||!definition.details.is_object())return false;
+    const auto type=definition.details.find("type");
+    if(type==definition.details.end()||!type->is_string())return false;
+    const auto canonical=CanonicalWeaponType(type->template get<std::string>());
+    for(const auto& physical:PhysicalWeaponTypes)
+        if(canonical==physical.name)
+            return physical.twoHanded&&WeaponTypeEligible(main,canonical,
+                physical.mainhand,physical.offhand,physical.twoHanded);
+    return false;
 }
 // A deliberate weapon type change invalidates the old exact physical item.
 // Aquatic weapons never remove a terrestrial offhand. A repeated selection

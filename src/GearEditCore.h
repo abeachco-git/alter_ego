@@ -28,6 +28,11 @@ template<class Slot> bool HasRecordedGear(const Slot& s) {
         std::any_of(s.infusion_ids.begin(),s.infusion_ids.end(),[](auto id){return id!=0;})||
         std::any_of(s.infusion_attributes.begin(),s.infusion_attributes.end(),[](const auto& a){return !a.empty();});
 }
+// Functional comparison ignores unconfigured placeholders, but an explicit
+// empty infusion snapshot is still a recorded requirement.
+template<class Slot> bool HasComparisonGearRequirement(const Slot& s){
+    return HasRecordedGear(s)||s.infusion_snapshot;
+}
 // Only an initially absent, still entirely empty inspection slot is provisional.
 // Explicit observations (even zero-filled vectors) and existing empty rows
 // are real recorded state and must survive child draft cancellation/apply.

@@ -7,6 +7,7 @@
 #include "InfusionTotalsView.h"
 #include "TooltipCore.h"
 #include "EquipmentChoiceCore.h"
+#include "GearEditCore.h"
 #include <functional>
 
 namespace AlterEgo::ComparisonRuntime {
@@ -183,9 +184,10 @@ AlterEgo::BuildComparison Calculate(
         for (const auto& entry : saved.gear) {
             const std::string& slot = entry.first;
             const auto& gs = entry.second;
+            const bool aquatic=AlterEgo::IsAquaticComparisonSlot(slot);
+            if(aquatic&&!GearEdit::HasComparisonGearRequirement(gs))continue;
             const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
             const auto* eq=resolution.item;
-            const bool aquatic=AlterEgo::IsAquaticComparisonSlot(slot);
             const auto group=[&](const char* land){return aquatic?"Aquatic":land;};
             if (!eq || !eq->id) {
                 const bool tabKnown=gearCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0 &&
@@ -253,7 +255,9 @@ AlterEgo::BuildComparison Calculate(
                     if (info && info->details.contains("type") &&
                         info->details["type"].is_string()) {
                         auto liveType = info->details["type"].get<std::string>();
-                        result.Add(group("Weapon types"), slot, gs.weapon_type, liveType,
+                        result.Add(group("Weapon types"), slot,
+                                   EquipmentChoice::CanonicalWeaponType(gs.weapon_type),
+                                   EquipmentChoice::CanonicalWeaponType(liveType),
                                    gs.weapon_type, liveType);
                     } else result.AddUnverified(group("Weapon types"),slot,gs.weapon_type,"Metadata unavailable");
                 }
@@ -340,6 +344,14 @@ AlterEgo::BuildComparison Calculate(
                 const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
                 const bool verifiedTab=gearCharacter.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]>0&&
                     (gearCharacter.active_equipment_tab==equipmentTab||gearCharacter.equipment_tab_names.count(equipmentTab));
+                const std::string offhand=slot;
+                const char* main=offhand=="WeaponA2"?"WeaponA1":offhand=="WeaponB2"?"WeaponB1":nullptr;
+                if(main&&!resolution.ambiguous&&!resolution.physicalOnly&&!savedSigils["gear"].contains(slot)){
+                    const auto* weapon=getEquipped(main);
+                    const auto definition=weapon&&weapon->id?GW2API::GetItemInfo(weapon->id):nullptr;
+                    if(definition&&EquipmentChoice::VerifiedTwoHandedMainForOffhand(offhand,weapon->id,*definition))
+                        continue;
+                }
                 if(!verifiedTab||partialLiveEquipment||savedSigils["gear"].contains(slot)||resolution.ambiguous||resolution.physicalOnly)
                     missingLiveSigilData = true;
                 continue;
@@ -563,7 +575,9 @@ AlterEgo::BuildComparison Calculate(
         if(resolution.ambiguous||resolution.physicalOnly||!recorded.count(slot))completeGear=false;
     }
     bool aquaticPartial=false;
-    if(std::any_of(saved.gear.begin(),saved.gear.end(),[](const auto& entry){return AlterEgo::IsAquaticComparisonSlot(entry.first);})){
+    if(std::any_of(saved.gear.begin(),saved.gear.end(),[](const auto& entry){
+        return AlterEgo::IsAquaticComparisonSlot(entry.first)&&GearEdit::HasComparisonGearRequirement(entry.second);
+    })){
         for(const auto& e:gearCharacter.equipment){
             const auto slot=AlterEgo::CanonicalComparisonSlot(e.slot);
             if(e.id&&e.tab==equipmentTab&&AlterEgo::IsAquaticComparisonSlot(slot)){

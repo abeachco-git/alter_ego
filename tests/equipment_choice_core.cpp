@@ -58,5 +58,23 @@ int case_equipment_choice_core(int, char**) {
     }
     assert(!ExactItemDefinitionMatchesSlot("WeaponB1","Speargun","Engineer",gun));
     assert(ExactItemDefinitionMatchesSlot("WeaponAquaticB","Speargun","Engineer",gun));
+    using AlterEgo::EquipmentChoice::VerifiedTwoHandedMainForOffhand;
+    struct Qualified {uint32_t id;int64_t verified_at;std::string type;nlohmann::json details;};
+    Qualified two{1,1,"Weapon",{{"type","Harpoon"}}};
+    assert(VerifiedTwoHandedMainForOffhand("WeaponB2",1,two));
+    assert(VerifiedTwoHandedMainForOffhand("WeaponA2",1,two));
+    assert(!VerifiedTwoHandedMainForOffhand("WeaponB1",1,two));
+    assert(!VerifiedTwoHandedMainForOffhand("WeaponAquaticA",1,two));
+    assert(!VerifiedTwoHandedMainForOffhand("WeaponB2",2,two));
+    two.verified_at=0;
+    assert(!VerifiedTwoHandedMainForOffhand("WeaponB2",1,two));
+    two.verified_at=1;two.details["type"]="Pistol";
+    assert(!VerifiedTwoHandedMainForOffhand("WeaponB2",1,two));
+    two.details["type"]="Trident";
+    assert(!VerifiedTwoHandedMainForOffhand("WeaponB2",1,two));
+    two.details["type"]="Spear";
+    assert(VerifiedTwoHandedMainForOffhand("WeaponB2",1,two));
+    two.details["type"]=17;
+    assert(!VerifiedTwoHandedMainForOffhand("WeaponB2",1,two));
     return 0;
 }
