@@ -7,26 +7,28 @@
 #include <memory>
 #include <chrono>
 #include <tuple>
+#include <variant>
 
 namespace AlterEgo::Live::RuntimeHost {
 // Host callbacks consume a bounded in-memory snapshot only.
-enum class Action { Check, Install, Remove, Rollback, Enable, Disable };
+enum class Action { Check, Install, ImportManual, OpenFolder, Remove, Rollback, Enable, Disable };
+using Approval=std::variant<std::monostate,ReleaseOffer,Identity>;
 struct Snapshot {
     bool provisioned=false,busy=false,installed=false,active=false,restartRequired=false;
-    bool updateAvailable=false,rollbackAvailable=false,offline=false,revoked=false;
-    bool enabled=true,sharedLayoutSuspended=false;
+    bool updateAvailable=false,rollbackAvailable=false,offline=false,manualSelected=false;
+    bool enabled=false,sharedLayoutSuspended=false;
     bool accountEstablished=false,gameplayReady=false;
     uint64_t capabilities=0,suspendedCapabilities=0,coolingCapabilities=0;
-    std::optional<Identity> candidate,rollbackIdentity;
+    std::optional<ReleaseOffer> candidate;
+    std::optional<Identity> rollbackIdentity;
     std::string availableVersion,message;
 };
-// No production trust is available in this build. Begin must not create
-// state, a worker, or a network request in that configuration.
+// Prepare local selection independently of remote discovery.
 void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept;
 void Tick() noexcept;
 Snapshot Status();
 bool HasCapability(uint64_t capability) noexcept;
-bool Submit(Action action,const std::optional<Identity>& approved={}) noexcept;
+bool Submit(Action action,const Approval& approved={}) noexcept;
 // The existing render-owned one-second gameplay sampler is the sole
 // publisher; identity events can only invalidate. No new polling is started.
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,

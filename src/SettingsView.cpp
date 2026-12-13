@@ -357,7 +357,7 @@ void Render(const Context& view) {
         }else{
             ImGui::TextUnformatted(live.active?"Active":live.installed?(live.enabled?"Installed":"Installed (disabled)"):"Not installed");
             if(live.restartRequired)ImGui::TextWrapped("Restart the game to apply the selected change.");
-            if(live.revoked)ImGui::TextWrapped("The active release is no longer authorized.");
+            if(live.manualSelected)ImGui::TextDisabled("Manually installed companion");
             if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
             if(!live.message.empty())ImGui::TextWrapped("%s",live.message.c_str());
             if(live.active&&live.enabled&&!live.sharedLayoutSuspended&&!live.gameplayReady)
@@ -380,17 +380,18 @@ void Render(const Context& view) {
                 if(RenderActionButton("Check for updates"))Submit(Action::Check);
                 if(live.updateAvailable&&live.candidate){
                     ImGui::Text("Available version: %s",live.availableVersion.c_str());
-                    if(RenderActionButton(live.installed?"Update":"Install"))Submit(Action::Install,live.candidate);
+                    if(RenderActionButton(live.manualSelected?"Replace with GitHub release":live.installed?"Update from GitHub":"Install from GitHub"))Submit(Action::Install,*live.candidate);
                 }
-                if(live.installed||!live.enabled){
-                    if(RenderActionButton(live.enabled?"Disable capabilities":"Enable on restart"))
-                        Submit(live.enabled?Action::Disable:Action::Enable);
-                }
+                if(RenderActionButton(live.enabled?"Disable Live":"Enable Live"))
+                    Submit(live.enabled?Action::Disable:Action::Enable);
+                if(RenderActionButton("Open companion folder"))Submit(Action::OpenFolder);
+                ImGui::TextWrapped("Manual installation: place a trusted GW2Live.dll in this folder, enable Live, select Install local DLL, then restart the game.");
+                if(live.enabled&&RenderActionButton("Install local DLL"))Submit(Action::ImportManual);
                 if(live.installed&&RenderActionButton("Remove on restart"))Submit(Action::Remove);
                 if(live.rollbackAvailable&&live.rollbackIdentity){
                     const auto& id=*live.rollbackIdentity;
-                    ImGui::Text("Rollback release: e%llu-s%llu",static_cast<unsigned long long>(id.epoch),static_cast<unsigned long long>(id.sequence));
-                    if(RenderActionButton("Rollback on restart"))Submit(Action::Rollback,live.rollbackIdentity);
+                    ImGui::Text("Previous %s DLL: %.12s",id.Manual()?"local":"GitHub",id.digest.c_str());
+                    if(RenderActionButton("Rollback on restart"))Submit(Action::Rollback,*live.rollbackIdentity);
                 }
             }
         }

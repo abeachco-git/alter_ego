@@ -17,6 +17,7 @@
 #include <chrono>
 #include <mutex>
 #include <memory>
+#include <shellapi.h>
 
 namespace AlterEgo::Live::RuntimeHost {
 namespace {
@@ -24,7 +25,7 @@ using Clock=std::chrono::steady_clock;
 struct Owner {
     std::mutex mutex;
     std::unique_ptr<Manager> manager;
-    std::string storageRoot; // immutable after provisioned startup
+    std::string storageRoot; // immutable after startup
     Snapshot snapshot;
     FailurePolicy failures; // lifetime of this game/addon session
     GameplayContext gameplay;
@@ -48,30 +49,24 @@ struct Owner {
     LocationMapNames mapNames;
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
-    bool prepared=false,coreReady=false,initialCheckFinished=false,loadingCharacter=false;
+    bool prepared=false,coreReady=false,initialCheckFinished=false,activationFinished=false,loadingCharacter=false;
     Clock::time_point prepareRetry{};
 };
 AlterEgo::Runtime::Slot<Owner> owner;
 // Render-thread bookkeeping only: no worker, polling, or additional cadence.
 thread_local ConfigurationFrameVisibility configurationVisibility;
 thread_local bool locationSeen=false;
-// This function is intentionally unprovisioned. A separate reviewed host
-// release must supply the independently pinned production root/floor and
-// approve the distribution channel. No local configuration or download can
-// enable trust; regression fixtures do not call this production factory.
-struct ProvisionedTrust {TrustFloor trust;SignedMetadata bootstrap;};
-std::optional<ProvisionedTrust> ProductionTrust(){return std::nullopt;}
-
 Snapshot FromManager(const ManagerStatus& status){
     Snapshot view;
     view.provisioned=true;view.installed=status.installed;view.active=status.active;view.enabled=status.enabled;
     view.restartRequired=status.restartRequired;view.updateAvailable=status.updateAvailable;
-    view.rollbackAvailable=status.rollbackAvailable;view.offline=status.offline;view.revoked=status.revoked;
+    view.rollbackAvailable=status.rollbackAvailable;view.offline=status.offline;
+    view.manualSelected=status.selected&&status.selected->Manual();
     view.rollbackIdentity=status.rollbackIdentity;
     view.candidate=status.candidate;view.availableVersion=status.availableVersion;view.message=status.message;
     return view;
 }
-enum class Work { Prepare,Check,Install,Remove,Rollback,Enable,Disable };
+enum class Work { Prepare,Activate,Check,Install,ImportManual,OpenFolder,Remove,Rollback,Enable,Disable };
 void Publish(Owner& state,Work work,bool failed,const std::string& message={}){
     auto view=FromManager(state.manager->Status());
     view.capabilities=view.active&&view.enabled?state.manager->Capabilities():0;
@@ -81,12 +76,14 @@ void Publish(Owner& state,Work work,bool failed,const std::string& message={}){
     if(work==Work::Prepare){
         state.prepared=!failed;
         if(failed)state.prepareRetry=Clock::now()+std::chrono::minutes(5);
+    }else if(work==Work::Activate){
+        state.activationFinished=true;
     }else if(work==Work::Check){
         state.initialCheckFinished=true;
         state.schedule->Complete(Clock::now(),!failed);
     }
 }
-bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,bool automatic){
+bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
     if(Background::Workers().Stopping())return false;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -95,19 +92,24 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
             if(state.prepared||Clock::now()<state.prepareRetry)return false;
         }else{
             if(!state.coreReady||!state.prepared)return false;
-            if(work==Work::Check){
+            if(work==Work::Activate){
+                if(state.activationFinished)return false;
+            }else if(work==Work::Check){
+                if(!state.activationFinished)return false;
                 if(automatic&&!state.schedule->Ready(Clock::now(),state.coreReady,state.prepared))return false;
-                // Manual check cannot bypass the initial startup fence.
                 if(!state.initialCheckFinished&&!state.schedule->InitialDelayElapsed(Clock::now(),state.coreReady,state.prepared))return false;
-            }else if(!state.initialCheckFinished)return false;
+            }
         }
-        if(work==Work::Install&&(!approved||!state.snapshot.candidate||
-            !(*approved==*state.snapshot.candidate)))return false;
+        const auto* offer=std::get_if<ReleaseOffer>(&approved);
+        const auto* identity=std::get_if<Identity>(&approved);
+        if(work==Work::Install&&(!offer||!state.snapshot.candidate||
+            *offer!=*state.snapshot.candidate))return false;
+        if(work==Work::ImportManual&&!state.snapshot.enabled)return false;
         if(work==Work::Remove&&!state.snapshot.installed)return false;
         if(work==Work::Enable&&state.snapshot.enabled)return false;
         if(work==Work::Disable&&!state.snapshot.enabled)return false;
-        if(work==Work::Rollback&&(!approved||!state.snapshot.rollbackIdentity||
-            !(*approved==*state.snapshot.rollbackIdentity)))return false;
+        if(work==Work::Rollback&&(!identity||!state.snapshot.rollbackIdentity||
+            *identity!=*state.snapshot.rollbackIdentity))return false;
         if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
         ++state.managementRevision;
         state.location.Cancel();
@@ -127,10 +129,17 @@ bool Schedule(Owner& state,Work work,const std::optional<Identity>& approved,boo
         try{
             switch(work){
             case Work::Prepare:state.manager->Prepare();break;
+            case Work::Activate:state.manager->Activate(cancel);break;
             case Work::Check:state.manager->Check(cancel);break;
-            case Work::Install:state.manager->Install(*approved,cancel);break;
+            case Work::Install:state.manager->Install(std::get<ReleaseOffer>(approved),cancel);break;
+            case Work::ImportManual:state.manager->ImportManual(cancel);break;
+            case Work::OpenFolder:{
+                const auto folder=state.manager->CompanionFolder();
+                Require(reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",folder.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32,"companion_folder_open");
+                break;
+            }
             case Work::Remove:state.manager->Remove();break;
-            case Work::Rollback:state.manager->Rollback(*approved);break;
+            case Work::Rollback:state.manager->Rollback(std::get<Identity>(approved));break;
             case Work::Enable:state.manager->SetEnabled(true);break;
             case Work::Disable:state.manager->SetEnabled(false);break;
             }
@@ -197,16 +206,14 @@ Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,cons
 }
 void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept{
     try{
-        auto trust=ProductionTrust();
-        if(!trust)return;
         auto& state=owner.Get();
         state.storageRoot=storageRoot;
         state.manager=std::make_unique<Manager>(std::filesystem::u8path(storageRoot),
-            std::move(trust->trust),std::move(trust->bootstrap),[](const std::string& url,const Manager::Cancel& cancel){
+            [](const std::string& url,const Manager::Cancel& cancel){
                 return Skinventory::HttpClient::GetLiveAsset(url,cancel);
             });
         state.snapshot.provisioned=true;
-        state.snapshot.message="Waiting for startup update check";
+        state.snapshot.message="Preparing local companion storage";
         state.schedule.emplace(launched);
         Schedule(state,Work::Prepare,{},false);
     }catch(...){LifecycleLog::Mark("Live companion preparation unavailable");}
@@ -214,13 +221,13 @@ void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point 
 void Tick() noexcept{
     try{
         if(auto* state=owner.Peek()){
-            bool prepared=false;
+            bool prepared=false,activated=false;
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
                 state->coreReady=true; // invoked only after core host activation
-                prepared=state->prepared;
+                prepared=state->prepared;activated=state->activationFinished;
             }
-            Schedule(*state,prepared?Work::Check:Work::Prepare,{},true);
+            Schedule(*state,!prepared?Work::Prepare:!activated?Work::Activate:Work::Check,{},true);
         }
     }catch(...){}
 }
@@ -902,14 +909,16 @@ Snapshot Status(){
         view.coolingCapabilities=state->failures.Cooling(Clock::now())&view.capabilities;
         return view;
     }
-    Snapshot view;view.message="Not available — publisher trust has not been provisioned.";return view;
+    Snapshot view;view.message="Companion storage unavailable.";return view;
 }
-bool Submit(Action action,const std::optional<Identity>& approved) noexcept{
+bool Submit(Action action,const Approval& approved) noexcept{
     try{
         auto* state=owner.Peek();if(!state)return false;
         switch(action){
         case Action::Check:return Schedule(*state,Work::Check,{},false);
         case Action::Install:return Schedule(*state,Work::Install,approved,false);
+        case Action::ImportManual:return Schedule(*state,Work::ImportManual,{},false);
+        case Action::OpenFolder:return Schedule(*state,Work::OpenFolder,{},false);
         case Action::Remove:return Schedule(*state,Work::Remove,{},false);
         case Action::Rollback:return Schedule(*state,Work::Rollback,approved,false);
         case Action::Enable:return Schedule(*state,Work::Enable,{},false);
