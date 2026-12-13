@@ -834,6 +834,7 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
             const auto current=LiveHost::CurrentGameplay();
             return current&&demanded()?std::optional<GWL_Context>(current->wire):std::nullopt;
         });
+        const auto received=std::chrono::steady_clock::now();
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;
         std::set<uint32_t> candidates;
         for(const auto& row:result.rows)if(row.balance.state==GWL_VALUE_KNOWN)candidates.insert(row.currency_id);
@@ -847,7 +848,7 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
             if(stillCurrent()){
                 std::lock_guard<std::mutex> lock(liveWalletMutex);
                 if(manual||liveWalletCadence.DemandCurrent(request->context,ticket))
-                    liveWalletCadence.Accepted(request->context,observedUs);
+                    liveWalletCadence.Accepted(request->context,observedUs,received);
             }
             return true;
         });
@@ -891,6 +892,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
         };
         if(domain==LiveStorage::Domain::Materials){
             const auto result=LiveHost::ReadMaterials(*request,GWL_MAX_ITEMS,current);
+            const auto received=std::chrono::steady_clock::now();
             if(result.disposition!=Live::ReadDisposition::Accepted)return false;
             std::set<uint32_t> candidates;
             for(const auto& row:result.rows)if(row.item_id)candidates.insert(row.item_id);
@@ -902,13 +904,14 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
                 if(stillCurrent()){
                     std::lock_guard<std::mutex> lock(liveStorageMutex);
                     if(manual||liveStorageCadences.DemandCurrent(domain,request->context,ticket))
-                        liveStorageCadences.Accepted(domain,request->context,observedUs);
+                        liveStorageCadences.Accepted(domain,request->context,observedUs,received);
                 }
                 return true;
             });
         }
         const auto read=bags?LiveHost::ReadInventory:domain==LiveStorage::Domain::Bank?LiveHost::ReadBank:LiveHost::ReadSharedInventory;
         const auto result=read(*request,GWL_MAX_ITEMS,current);
+        const auto received=std::chrono::steady_clock::now();
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;
         std::set<uint32_t> candidates;
         for(const auto& row:result.rows)
@@ -926,7 +929,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
                 const auto submitted=qualified->values.slots.size()+qualified->values.containers.size();
                 const auto complete=receipt.completePositions&&receipt.Complete(submitted)?submitted:0;
                 if(manual||liveStorageCadences.DemandCurrent(domain,request->context,ticket))
-                    liveStorageCadences.Accepted(domain,request->context,receipt.stamp,complete);
+                    liveStorageCadences.Accepted(domain,request->context,receipt.stamp,received,complete);
             }
             return true;
         });

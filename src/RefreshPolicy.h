@@ -35,6 +35,21 @@ inline constexpr int64_t LiveReadSeconds(LiveReadScope scope){
     }
     return 0;
 }
+// A receipt outlives the ordinary acquisition boundary by five seconds:
+// one second of gameplay sampling jitter plus four seconds of worker/read/
+// publication headroom. This is a hard age bound, not a pending-work lease.
+// Inactive configuration bodies share the active watcher, but their separate
+// demand generation still controls eligibility. Zero-cadence secondary
+// collections have no current-receipt policy.
+inline constexpr int64_t LiveObservationSeconds(LiveReadScope scope){
+    const auto interval=scope==LiveReadScope::InactiveBuild||scope==LiveReadScope::InactiveEquipment
+        ?LiveConfigurationSeconds:LiveReadSeconds(scope);
+    return interval?interval+5:0;
+}
+inline bool LiveObservationFresh(LiveReadScope scope,std::chrono::steady_clock::time_point received,
+    std::chrono::steady_clock::time_point now){
+    return now>=received&&now-received<std::chrono::seconds(LiveObservationSeconds(scope));
+}
 // The canonical domain owner supplies current identity/capability eligibility,
 // combined actual demand and a single claim across all consumers. Reset the
 // attempt sample on context change; a remembered tab is not actual demand.

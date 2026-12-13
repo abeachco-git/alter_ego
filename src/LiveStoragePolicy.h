@@ -185,12 +185,12 @@ struct Cadences {
         }
         return false;
     }
-    void Accepted(Domain domain,const GWL_Context& context,int64_t stamp,size_t completeRows=0){
+    void Accepted(Domain domain,const GWL_Context& context,int64_t stamp,Clock::time_point received,size_t completeRows=0){
         switch(domain){
-        case Domain::Bags:bags.Accepted(context,stamp,completeRows);break;
-        case Domain::Bank:bank.Accepted(context,stamp,completeRows);break;
-        case Domain::Shared:shared.Accepted(context,stamp,completeRows);break;
-        case Domain::Materials:materials.Accepted(context,stamp);break;
+        case Domain::Bags:bags.Accepted(context,stamp,received,completeRows);break;
+        case Domain::Bank:bank.Accepted(context,stamp,received,completeRows);break;
+        case Domain::Shared:shared.Accepted(context,stamp,received,completeRows);break;
+        case Domain::Materials:materials.Accepted(context,stamp,received);break;
         }
     }
     std::optional<int64_t> CurrentStamp(Domain domain,const GWL_Context& context,Clock::time_point now)const{

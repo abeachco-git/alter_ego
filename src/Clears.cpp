@@ -404,6 +404,7 @@ static void PollLiveVault(){
                     const auto fresh=LH::CurrentGameplay();
                     return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
                 });
+                const auto received=std::chrono::steady_clock::now();
                 if(result.disposition!=AlterEgo::Live::ReadDisposition::Accepted)return;
                 auto progress=LV::Qualified(result.rows,fence,std::time(nullptr));
                 if(progress.empty())return;
@@ -413,7 +414,7 @@ static void PollLiveVault(){
                     std::lock_guard<std::mutex> lock(g_ClearsMutex);
                     if(!g_LiveVaultDemand.Current(demand)||!(fence==LiveVaultFenceLocked())||g_VaultFetching.load())return false;
                     g_LiveVaultEvidence={fence,request->context,stamp,std::move(progress)};
-                    g_LiveVaultCadence.Accepted(request->context,stamp);
+                    g_LiveVaultCadence.Accepted(request->context,stamp,received);
                     return true;
                 });
             };

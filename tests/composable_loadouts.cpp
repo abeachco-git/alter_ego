@@ -1,5 +1,6 @@
 #include "../src/LiveConfigurationPersistence.h"
 #include "../src/LiveRuntime.h"
+#include "../src/RefreshPolicy.h"
 #include "../src/LivePetPolicy.h"
 #include "../src/ConfigurationComparisonCore.h"
 #include "../src/PublicReferenceTypes.h"
@@ -1435,6 +1436,61 @@ void CheckConfiguration(){
         ++current->wire.character_generation;
         assert(!qualified("A","Hero",1,1,1).EquipmentConflictFor(1,1));
         owner={};assert(!publish(1).EquipmentConflictFor(1,1));
+    }
+    {
+        // Exercise the same cadence, freshness and projection/recognition
+        // helpers as the host, with every simulated render frame accounted for.
+        namespace R=AlterEgo::RefreshEngine;
+        using namespace std::chrono;
+        using S=R::LiveReadScope;
+        using AlterEgo::Live::RuntimeHost::ConfigurationEvidence;
+        AlterEgo::Character ch;ch.profession="Engineer";ch.active_build_tab=ch.active_equipment_tab=1;
+        auto gear=std::make_shared<const AlterEgo::Character>(ch);
+        AlterEgo::BuildTemplate b;b.profession=ch.profession;b.tab=1;b.is_active=true;
+        auto build=std::make_shared<const AlterEgo::BuildTemplate>(b);
+        R::ActiveConfigurationCadence cadence;
+        const auto t=steady_clock::time_point{}+seconds(100);
+        auto received=t+milliseconds(80);
+        uint64_t serial=1;
+        assert(cadence.Claim(true,true,false,t).build);
+        const auto evidence=[&](steady_clock::time_point now,bool enabled=true,bool suspended=false){
+            ConfigurationEvidence result;result.profession=ch.profession;
+            if(!enabled)return result;
+            result.PublishBuild(!suspended&&R::LiveObservationFresh(S::ActiveBuild,received,now),false,false,
+                serial,0,1,build,0,{},{});
+            result.PublishEquipment(!suspended&&R::LiveObservationFresh(S::ActiveEquipment,received,now),false,false,
+                serial,1,gear,0,{},{});
+            return result;
+        };
+        const auto compare=[&](const ConfigurationEvidence& e){
+            AlterEgo::BuildComparison result;result.SetCoverage(true,true);
+            result.Add("Exact item IDs","Helm","15","15","15","15");
+            e.ApplyBuildCoverage(ch,1,result);e.ApplyEquipmentCoverage(ch,1,result);
+            return AlterEgo::SummarizeHealth(result);
+        };
+        const auto baseline=compare(evidence(received).ActiveRecognition());
+        assert(baseline.evidence.partialLiveBuild&&baseline.evidence.partialLiveEquipment);
+        auto next=t+milliseconds(5800);auto completion=next+milliseconds(80);
+        for(auto now=received;now<t+seconds(30);now+=milliseconds(10)){
+            if(now==next){const auto due=cadence.Claim(true,true,false,now);assert(due.build&&due.equipment);}
+            if(now==completion){received=now;++serial;next+=milliseconds(5800);completion=next+milliseconds(80);}
+            const auto e=evidence(now).ActiveRecognition();
+            assert(e.BuildFor(ch,1)&&e.EquipmentFor(ch,1));
+            const auto h=compare(e);
+            assert(h.evidence.partialLiveBuild&&h.evidence.partialLiveEquipment);
+            assert(h.evidence.Rank()==baseline.evidence.Rank()&&h.warnings==baseline.warnings&&h.details==baseline.details);
+        }
+        // Neither a late worker nor an acquisition failure extends age.
+        const auto expiry=received+seconds(10);
+        assert(!evidence(expiry).BuildFor(ch,1)&&!evidence(expiry).EquipmentFor(ch,1));
+        assert(!evidence(received,false).BuildFor(ch,1)&&!evidence(received,false).EquipmentFor(ch,1));
+        assert(!evidence(received,true,true).BuildFor(ch,1)&&!evidence(received,true,true).EquipmentFor(ch,1));
+        // A failed replacement clears positive bodies/markers; retaining the
+        // previous receipt's time cannot turn missing fields into evidence.
+        ConfigurationEvidence failed;failed.profession=ch.profession;
+        failed.PublishBuild(true,false,false,serial+1,0,0,{},0,{},{});
+        failed.PublishEquipment(true,false,false,serial+1,0,{},0,{},{});
+        assert(!failed.BuildFor(ch,1)&&!failed.EquipmentFor(ch,1)&&!failed.buildSerial&&!failed.equipmentSerial);
     }
     // Active template selection must follow semantic tab identity, including
     // sparse/reordered cached tabs, but never redirect explicit selections.

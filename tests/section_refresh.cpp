@@ -296,6 +296,32 @@ int case_section_refresh(int, char**) {
         assert(LiveApiRemainder(15,15,4,true)==4);
         assert(LiveApiRemainder(15,15,0,false)==15);
         assert(LiveApiRemainder(1,0,8,true)==1);
+        // The active watcher retains its five-second claims. Independently
+        // age each positive receipt from its read completion, not its claim.
+        configuration={};
+        auto receipt=sample+milliseconds(80);
+        assert(configuration.Claim(true,true,false,sample).build);
+        for(int i=1;i<=5;++i){
+            const auto next=sample+milliseconds(5800*i);
+            assert(F::LiveObservationFresh(S::ActiveBuild,receipt,next));
+            assert(F::LiveObservationFresh(S::ActiveEquipment,receipt,next+milliseconds(80)));
+            assert(configuration.Claim(true,true,false,next).equipment);
+            receipt=next+milliseconds(80);
+        }
+        for(auto scope:{S::ActiveBuild,S::ActiveEquipment,S::InactiveBuild,S::InactiveEquipment}){
+            assert(F::LiveObservationSeconds(scope)==10);
+            assert(F::LiveObservationFresh(scope,receipt,receipt+seconds(5)));
+            assert(F::LiveObservationFresh(scope,receipt,receipt+milliseconds(9999)));
+            assert(!F::LiveObservationFresh(scope,receipt,receipt+seconds(10)));
+            assert(!F::LiveObservationFresh(scope,receipt,receipt-milliseconds(1)));
+        }
+        for(auto scope:{S::Inventory,S::SharedInventory,S::Wallet,S::Bank,S::Materials,S::Vault,S::PetCollection}){
+            const auto interval=LiveReadSeconds(scope);
+            assert(F::LiveObservationSeconds(scope)==interval+5);
+            assert(F::LiveObservationFresh(scope,receipt,receipt+seconds(interval)));
+            assert(!F::LiveObservationFresh(scope,receipt,receipt+seconds(interval+5)));
+        }
+        assert(!F::LiveObservationFresh(S::SecondaryCollections,receipt,receipt));
     }
     {
         using C=AlterEgo::LiveDemand::Cadence<F::LiveReadScope::Wallet>;
@@ -307,7 +333,7 @@ int case_section_refresh(int, char**) {
         C wallet;
         const auto old=wallet.ObserveDemand(ctx,10);
         assert(old&&wallet.DemandCurrent(ctx,old)&&wallet.Claim(ctx,false,t));
-        wallet.Accepted(ctx,123);
+        wallet.Accepted(ctx,123,t);
         assert(wallet.ObserveDemand(ctx,10)==old);
         assert(wallet.ObserveDemand(ctx,11)==old);
         wallet.RetireUnseen(11);
@@ -324,6 +350,22 @@ int case_section_refresh(int, char**) {
         assert(replacement!=next&&!wallet.DemandCurrent(ctx,next));
         wallet.RetireUnseen(14);
         assert(wallet.Claim(changed,true,t+seconds(2))); // explicit manual path
+        assert(!wallet.CurrentStamp(changed,t+seconds(2)));
+        wallet.Accepted(changed,124,t+seconds(2)+milliseconds(80));
+        const auto refresh=t+seconds(12)+milliseconds(700);
+        assert(wallet.Claim(changed,false,refresh));
+        assert(wallet.Current(changed,124,refresh+milliseconds(80)));
+        // A failed attempt does not restamp retained storage. A pending worker
+        // cannot extend its receipt past the original hard age limit.
+        assert(wallet.Current(changed,124,t+seconds(17)));
+        assert(!wallet.CurrentStamp(changed,t+seconds(17)+milliseconds(80)));
+        assert(!wallet.CurrentStamp(ctx,refresh));
+        // A delayed publication uses the original successful read completion.
+        wallet.Accepted(changed,125,refresh+milliseconds(80));
+        assert(wallet.Current(changed,125,refresh+seconds(15)));
+        assert(!wallet.CurrentStamp(changed,refresh+seconds(15)+milliseconds(80)));
+        wallet.Accepted(changed,126,refresh-milliseconds(1)); // invalid read clock
+        assert(wallet.Current(changed,125,refresh+seconds(1)));
     }
     {
         // The actual render-frame and queued-dispatch policies are independent

@@ -271,7 +271,6 @@ struct EquipmentCatalog {
 struct ConfigurationWork {
     GWL_Context expected{};
     uint64_t bits=0,revision=0;
-    Clock::time_point started{};
     ConfigurationDemand::Issued equipmentDemand,buildDemand;
 };
 std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t requested,
@@ -296,7 +295,7 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
     state.configurationPending=true;
     state.configurationContext=expected;state.configurationRevision=revision;
     if(!same){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
-    return ConfigurationWork{expected,bits,revision,now,
+    return ConfigurationWork{expected,bits,revision,
         state.inactiveDemand.Issue(!manualTarget,expected,revision,now),
         state.inactiveBuildDemand.Issue(!manualTarget,expected,revision,now)};
 }
@@ -307,7 +306,6 @@ void FinishConfiguration(Owner& state){
 void RunConfiguration(Owner& state,const ConfigurationWork& work){
     const auto& expected=work.expected;
     const auto bits=work.bits,revision=work.revision;
-    const auto started=work.started;
     const auto sample=CurrentGameplay();
     if(!sample||!gwl_contract::same_context(expected,sample->wire))return;
     const auto& address=sample->address;
@@ -331,6 +329,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     int activeTab=0,inactiveTab=0,activeBuildTab=0,inactiveBuildTab=0;
     bool observed=false,buildAttempted=false,equipmentAttempted=false;
     int64_t buildStamp=0,equipmentStamp=0;
+    Clock::time_point buildReceived{},equipmentReceived{};
     std::vector<Cache::LiveConfigurationStore::Field> buildFields,equipmentFields;
     if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
         buildAttempted=true;
@@ -344,6 +343,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         }
         const auto scope=issued.Scope();
         const auto build=ReadBuild(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_TEMPLATES:1,current);
+        buildReceived=Clock::now(); // read completion, not queue admission or later database publication
         inactiveBuildTab=issued.tab;
         if(build.disposition==ReadDisposition::Accepted&&
            gwl_contract::scoped_build(scope,build.rows.data(),static_cast<uint32_t>(build.rows.size()))){
@@ -381,6 +381,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         }
         const auto scope=issued.Scope();
         const auto gear=ReadAppearance(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
+        equipmentReceived=Clock::now();
         inactiveTab=issued.tab;
         if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
             const auto active=std::find_if(gear.rows.begin(),gear.rows.end(),[](const auto& row){return row.equipment.active.state==GWL_VALUE_KNOWN&&row.equipment.active.value;});
@@ -488,18 +489,18 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     state.configurationVersion=version;
     if(buildAttempted){
         state.configurationConflicts.build.Reconcile(activeBuildTab,activeBuildDifferences,true);
-        state.activeBuild=std::move(projected);state.buildReceived=started;++state.buildSerial;
+        state.activeBuild=std::move(projected);state.buildReceived=buildReceived;++state.buildSerial;
         state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
         if(state.inactiveBuildDemand.Admits(work.buildDemand.tab,work.buildDemand.generation,expected,revision,Clock::now())){
             state.inactiveBuildTab=inactiveBuildTab;
             state.configurationConflicts.build.Reconcile(inactiveBuildTab,inactiveBuildDifferences,false);
             state.inactiveBuild=std::move(projectedInactiveBuild);
-            state.inactiveBuildReceived=started;++state.inactiveBuildSerial;
+            state.inactiveBuildReceived=buildReceived;++state.inactiveBuildSerial;
         }
     }
     if(equipmentAttempted){
         state.configurationConflicts.equipment.Reconcile(activeTab,differences.body,differences.equipmentTab);
-        state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=started;++state.equipmentSerial;
+        state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=equipmentReceived;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
         // Active-only preflight does not acquire, refresh or erase a
         // separately demanded body. A completed obsolete demand cannot publish.
@@ -507,7 +508,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             state.inactiveTab=inactiveTab;
             state.configurationConflicts.equipment.Reconcile(inactiveTab,inactiveDifferences.body,inactiveDifferences.equipmentTab);
             state.inactiveEquipment=std::move(projectedInactive);
-            state.inactiveReceived=started;
+            state.inactiveReceived=equipmentReceived;
         }
     }
     for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
@@ -691,18 +692,18 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     const auto& conflicts=state->configurationConflicts;
     result.profession=sample->address.binding.evidence.profession;
     const auto suspended=state->failures.Suspended();
-    const bool freshBuild=!(suspended&GWL_CAP_BUILD)&&now>=state->buildReceived&&
-        now-state->buildReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds);
-    const bool freshInactiveBuild=!(suspended&GWL_CAP_BUILD)&&now>=state->inactiveBuildReceived&&
-        now-state->inactiveBuildReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds);
+    const bool freshBuild=!(suspended&GWL_CAP_BUILD)&&
+        RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::ActiveBuild,state->buildReceived,now);
+    const bool freshInactiveBuild=!(suspended&GWL_CAP_BUILD)&&
+        RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::InactiveBuild,state->inactiveBuildReceived,now);
     const bool demandedBuild=state->inactiveBuildTab>0&&state->inactiveBuildTab==state->inactiveBuildDemand.tab&&
         state->inactiveBuildDemand.Matches(sample->wire,state->managementRevision,now);
     result.PublishBuild(freshBuild,freshInactiveBuild,demandedBuild,state->buildSerial,state->inactiveBuildSerial,
         state->buildSelection,state->activeBuild,state->inactiveBuildTab,state->inactiveBuild,conflicts.build);
-    const bool freshEquipment=!(suspended&GWL_CAP_EQUIPMENT)&&now>=state->equipmentReceived&&
-        now-state->equipmentReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds);
-    const bool freshInactive=!(suspended&GWL_CAP_EQUIPMENT)&&now>=state->inactiveReceived&&
-        now-state->inactiveReceived<std::chrono::seconds(RefreshEngine::LiveConfigurationSeconds);
+    const bool freshEquipment=!(suspended&GWL_CAP_EQUIPMENT)&&
+        RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::ActiveEquipment,state->equipmentReceived,now);
+    const bool freshInactive=!(suspended&GWL_CAP_EQUIPMENT)&&
+        RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::InactiveEquipment,state->inactiveReceived,now);
     const bool demanded=state->inactiveTab>0&&state->inactiveTab==state->inactiveDemand.tab&&
         state->inactiveDemand.Matches(sample->wire,state->managementRevision,now);
     result.PublishEquipment(freshEquipment,freshInactive,demanded,state->equipmentSerial,state->equipmentSelection,

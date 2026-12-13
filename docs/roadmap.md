@@ -65,3 +65,5 @@ Package A qualified eight Rev 1 owners. Wiki is the sole approved ownership expa
 
 - [ ] Additional aquatic, stance-specific and template-specific companion fields require independently qualified evidence and coordinated compatible contract support; existing API fallback remains authoritative for unsupported fields.
 
+
+- D10.5.1 — Live receipt timing: source correction and deterministic regression coverage; exact host native/sanitizer/Windows/lifecycle and paired qualification, independent DLL retrieval and lead audit remain required.
