@@ -6,6 +6,8 @@
 #include "CharacterEquipmentCacheCodec.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
+#include <limits>
+#include <set>
 
 namespace AlterEgo::Cache {
 namespace CharacterRows {
@@ -132,6 +134,30 @@ inline int64_t Int(const Json& j) {
     if(!j.is_number_integer())throw std::runtime_error("Invalid character integer");
     return j.get<int64_t>();
 }
+// Verified Builds must carry the same semantic tab identity as the
+// authenticated endpoint. Historical unstamped records may remain partial.
+inline bool ValidVerifiedBuildTabs(const Json& ch){
+    const auto tabId=[](const Json& row,const char* key)->int64_t{
+        if(!row.contains(key))return 0;
+        const auto& v=row.at(key);
+        if(!v.is_number_integer()||v<=0||v>(std::numeric_limits<int>::max)())return 0;
+        return v.get<int64_t>();
+    };
+    const auto selected=tabId(ch,"active_build_tab");
+    if(!selected||!ch.contains("build_tabs")||!ch.at("build_tabs").is_array())return false;
+    std::set<int64_t> seen;
+    int64_t active=0;
+    for(const auto& row:ch.at("build_tabs")){
+        if(!row.is_object())return false;
+        const auto id=tabId(row,"tab");
+        if(!id||!seen.insert(id).second||!row.contains("is_active")||!row.at("is_active").is_boolean())return false;
+        if(row.at("is_active").get<bool>()){
+            if(active)return false;
+            active=id;
+        }
+    }
+    return active==selected;
+}
 inline void Store(Database::Connection& db,const Json& data,bool incremental=false) {
     if(!data.is_object()||!data.contains("characters"))throw std::runtime_error("Invalid character snapshot");
     const auto stamp=Int(data.at("last_updated"));
@@ -173,6 +199,8 @@ inline void Store(Database::Connection& db,const Json& data,bool incremental=fal
         } else ++id;
         for(const char* key:{"core_verified","builds_verified","tabs_verified","physical_verified","crafting_verified"})
             if(!ch.contains(key)||ch.at(key).is_null())ch[key]=0;
+        if(Int(ch.at("builds_verified"))>0&&!ValidVerifiedBuildTabs(ch))
+            throw std::runtime_error("Invalid verified build tab identity");
         character.Bind(1,id);BindFields(character,2,ch,kCharacter);character.Execute();character.Reset();
         int64_t n=0;
         for(const auto& row:Array(ch,"crafting")) {
@@ -254,7 +282,9 @@ inline std::optional<Json> Read(Database::Connection& db) {
         tabnames.Reset();
         ch["build_tabs"]=Json::array();
         builds.Bind(1,id);
+        bool validBuildFlags=true;
         while(builds.Step()) {
+            if(builds.IsNull(2)||builds.Integer(2)<0||builds.Integer(2)>1)validBuildFlags=false;
             auto bt=ReadFields(builds,1,kBuild);
             (void)BuildCodec::EmptyMask(bt);
             if(bt.value("weapons_known",false))bt["weapons"]=Json::array();
@@ -265,6 +295,13 @@ inline std::optional<Json> Read(Database::Connection& db) {
             ch["build_tabs"].push_back(std::move(bt));
         }
         builds.Reset();
+        if(ch.value("builds_verified",int64_t(0))>0&&(!validBuildFlags||!ValidVerifiedBuildTabs(ch))){
+            // Do not publish ambiguous verified bodies or their clock.
+            // Core identity, equipment and other scopes remain independent.
+            ch.erase("builds_verified");
+            ch["active_build_tab"]=0;
+            ch["build_tabs"]=Json::array();
+        }
         out["characters"].push_back(std::move(ch));
     }
     return out;

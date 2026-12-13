@@ -27,6 +27,14 @@ int case_build_compare_core(int, char**) {
         assert(Qualified(ch,build,4,99)&&Qualified(ch,set,0,2)&&Qualified(ch,gear,99,2));
         assert(!Qualified(ch,set,0,0)&&!Qualified(ch,set,0,3));
         assert(SameTabs(build,4,2,4,9)&&SameTabs(set,1,2,4,2)&&!SameTabs(full,4,2,4,9));
+        auto duplicateBuild=ch;
+        duplicateBuild.build_tabs.push_back({4});
+        assert(!FindBuild(duplicateBuild,4)&&FindBuild(duplicateBuild,1));
+        assert(!Qualified(duplicateBuild,full,4,2));
+        assert(AlterEgo::ComparisonSelection::BuildIndex(duplicateBuild,1,0,0)==-1);
+        assert(AlterEgo::ComparisonSelection::BuildIndex(duplicateBuild,-1,1,0)==-1);
+        assert(AlterEgo::ComparisonSelection::BuildIndex(duplicateBuild,-1,0,4)==-1);
+        assert(AlterEgo::ComparisonSelection::BuildIndex(duplicateBuild,0,1,0)==0);
         // A named tab with a shared relic is real; an arbitrary missing tab
         // cannot be resurrected by that relic or a physical supplement.
         ch.equipment_tab_names[5]="Other";

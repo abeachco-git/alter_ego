@@ -4039,6 +4039,36 @@ int case_database_core(int, char**) {
         missing["build_tabs"][0]["empty_evidence"]=Codec::SkillBit(0,0);
         assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({missing})}}));
         assert(Cache::ReadCharacters(root)==read);
+        // Verified build tab identity must survive the cache boundary.
+        auto verified=ch;
+        verified["data_refreshed"]=102;verified["builds_verified"]=102;verified["active_build_tab"]=1;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({verified})}},true));
+        const auto good=Cache::ReadCharacters(root);assert(good);
+        auto duplicate=verified;duplicate["build_tabs"][1]["tab"]=1;
+        auto twoActive=verified;twoActive["build_tabs"][1]["is_active"]=true;
+        auto wrongActive=verified;wrongActive["active_build_tab"]=2;
+        auto invalidTab=verified;invalidTab["build_tabs"][1]["tab"]=INT64_C(4294967297);
+        for(auto invalid:{duplicate,twoActive,wrongActive,invalidTab}){
+            invalid["data_refreshed"]=103;invalid["builds_verified"]=103;
+            assert(!Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({invalid})}},true));
+            assert(Cache::ReadCharacters(root)==good);
+        }
+        {
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("UPDATE character_build_tabs SET tab=1 WHERE ordinal=1;");
+            const auto projected=Cache::CharacterRows::Read(db);
+            assert(projected&&projected->at("characters")[0]["build_tabs"].empty());
+            assert(!projected->at("characters")[0].contains("builds_verified"));
+            assert(projected->at("characters")[0]["active_build_tab"]==0);
+            assert(projected->at("characters")[0]["equipment"]==verified["equipment"]);
+            assert(db.Scalar("SELECT count(*) FROM character_build_tabs")==10);
+            db.Exec("UPDATE character_build_tabs SET tab=2,is_active=2 WHERE ordinal=1;");
+            const auto badFlag=Cache::CharacterRows::Read(db);
+            assert(badFlag&&badFlag->at("characters")[0]["build_tabs"].empty());
+        }
+        verified["data_refreshed"]=104;verified["builds_verified"]=104;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",104},{"characters",J::array({verified})}},true));
+        assert(Cache::ReadCharacters(root)->at("characters")[0]["build_tabs"].size()==10);
         // Actual predecessor migration retains legacy zero as unknown.
         const auto legacyRoot=(temp.dir/"character-build-evidence-v10").u8string();
         const auto legacyPath=AlterEgo::Storage::Paths(legacyRoot).AccountCache();

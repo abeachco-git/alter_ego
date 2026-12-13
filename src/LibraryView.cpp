@@ -495,6 +495,7 @@ AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int bu
     if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()||
         !CaptureSource::EquipmentRows(ch,equipmentTab)) return {};
     const auto& bt = ch.build_tabs[buildIndex];
+    if(CaptureSource::FindBuild(ch,bt.tab)!=&bt)return {};
     const std::string link=ResolveLiveBuildLink(ch,bt,nullptr);
     return CaptureRetrievedBuildSnapshot(ch, bt, equipmentTab, true,
         ch.name + " - " + (bt.name.empty() ? "Tab " + std::to_string(bt.tab) : bt.name),
@@ -504,8 +505,14 @@ AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int bu
 // Late palette availability can resolve the link without replacing the captured build.
 void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot, const AlterEgo::Character* source, int buildIndex){
     std::string failure="No retrieved build tab.";
-    if(snapshot.chat_link.empty()&&source&&buildIndex>=0&&buildIndex<static_cast<int>(source->build_tabs.size()))
-        snapshot.chat_link=ResolveLiveBuildLink(*source,source->build_tabs[buildIndex],&failure);
+    if(source&&buildIndex>=0&&buildIndex<static_cast<int>(source->build_tabs.size())){
+        const auto& build=source->build_tabs[buildIndex];
+        if(CaptureSource::FindBuild(*source,build.tab)!=&build){
+            ImGui::TextDisabled("Retrieved build tab identity is ambiguous. Refresh before sharing.");
+            return;
+        }
+        if(snapshot.chat_link.empty())snapshot.chat_link=ResolveLiveBuildLink(*source,build,&failure);
+    }
     if(snapshot.chat_link.empty())RenderBuildLinkFailure(failure);
     RenderBuildShareMenuItems(snapshot,source);
 }

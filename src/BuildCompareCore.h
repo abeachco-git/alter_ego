@@ -112,8 +112,12 @@ inline Requirements Required(int target,int componentKind){
 template<class Character>
 auto FindBuild(const Character& source,int tab)->decltype(&source.build_tabs.front()){
     if(tab<=0)return nullptr;
-    for(const auto& build:source.build_tabs)if(build.tab==tab)return &build;
-    return nullptr;
+    decltype(&source.build_tabs.front()) found=nullptr;
+    for(const auto& build:source.build_tabs)if(build.tab==tab){
+        if(found)return nullptr;
+        found=&build;
+    }
+    return found;
 }
 template<class Character>
 bool HasEquipment(const Character& source,int tab){
@@ -179,8 +183,9 @@ int RetrievedBuildIndex(const Character& ch){
 }
 template<class Character>
 int BuildIndex(const Character& ch,int manualIndex,int retrievedIndex,int observedTab){
-    const auto valid=[&](int i){return i>=0&&i<static_cast<int>(ch.build_tabs.size());};
-    if(valid(manualIndex))return manualIndex;
+    const auto inRange=[&](int i){return i>=0&&i<static_cast<int>(ch.build_tabs.size());};
+    const auto valid=[&](int i){return inRange(i)&&CaptureSource::FindBuild(ch,ch.build_tabs[i].tab)==&ch.build_tabs[i];};
+    if(inRange(manualIndex))return valid(manualIndex)?manualIndex:-1;
     if(observedTab>0){
         int found=-1;
         for(size_t i=0;i<ch.build_tabs.size();++i)if(ch.build_tabs[i].tab==observedTab){
