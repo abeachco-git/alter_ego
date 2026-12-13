@@ -473,15 +473,22 @@ AlterEgo::BuildComparison Calculate(
             const auto* eq = getEquipped("Relic");
             uint32_t id = eq ? eq->id : 0;
             const auto info = AlterEgo::GW2API::GetItemInfo(id);
-            if (saved.relic_id&&id==saved.relic_id) addId("Relic","Item ID",saved.relic_id,id,itemName);
-            else if (info && !saved.relic_name.empty())
-                result.Add("Relic", "Effect / item name", saved.relic_name, info->name,
-                           saved.relic_name, info->name);
-            else if (saved.relic_id && (id||(eq&&eq->explicitly_empty)))
-                addId("Relic", "Item ID", saved.relic_id, id, itemName);
-            else if(eq&&eq->explicitly_empty)
-                result.Add("Relic","Effect / item",saved.relic_name,"",saved.relic_name,"(empty)");
-            else result.AddUnverified("Relic","Effect / item",saved.relic_name.empty()?itemName(saved.relic_id):saved.relic_name,"Unavailable");
+            const auto savedInfo = saved.relic_id==id?info:AlterEgo::GW2API::GetItemInfo(saved.relic_id);
+            const auto kind=[](uint32_t itemId,const auto& definition){
+                if(!itemId||!definition||definition->id!=itemId||definition->verified_at<=0||
+                    definition->type!="Relic"||definition->rarity.empty())return RelicEffectIdentity::Unknown;
+                return definition->rarity=="Legendary"?RelicEffectIdentity::Configurable:RelicEffectIdentity::Fixed;
+            };
+            const auto expectedKind=kind(saved.relic_id,savedInfo),observedKind=kind(id,info);
+            const auto expectedName=saved.relic_name.empty()?itemName(saved.relic_id):saved.relic_name;
+            const auto observedName=info?info->name:std::string{};
+            const bool empty=eq&&eq->explicitly_empty;
+            const auto verdict=CompareRelicRequirement(saved.relic_id,saved.relic_name,expectedKind,
+                id,observedName,observedKind,empty);
+            const auto display=observedKind==RelicEffectIdentity::Configurable?"Selected effect unknown":
+                expectedKind==RelicEffectIdentity::Configurable&&!empty?"Saved effect unknown":
+                empty?"(empty)":!id?"Unavailable":observedKind==RelicEffectIdentity::Unknown?"Metadata unavailable":itemName(id);
+            result.AddVerdict("Relic","Effect",verdict,expectedName,display);
             result.SetLastRowLinks(AlterEgo::LINK_ITEM,{saved.relic_id,0,0},{id,0,0});
         }
     }

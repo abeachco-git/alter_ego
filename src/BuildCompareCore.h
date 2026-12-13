@@ -418,6 +418,23 @@ private:
     bool buildCoverage=false, equipmentCoverage=false, aquaticPartial=false,partialLiveBuild=false,partialLiveEquipment=false;
 };
 
+// Item identity is not effect identity for configurable relics. Only fixed
+// relic definitions can establish a functional effect from the item alone.
+enum class RelicEffectIdentity { Unknown, Fixed, Configurable };
+inline BuildComparison::Verdict CompareRelicRequirement(
+    uint32_t savedId,const std::string& savedName,RelicEffectIdentity savedKind,
+    uint32_t observedId,const std::string& observedName,RelicEffectIdentity observedKind,
+    bool explicitlyEmpty) {
+    using V=BuildComparison::Verdict;
+    if(!observedId)return explicitlyEmpty?V::Different:V::Unverified;
+    if(observedKind!=RelicEffectIdentity::Fixed||
+        (savedId&&savedKind!=RelicEffectIdentity::Fixed)||
+        (!savedId&&savedName=="Legendary Relic"))return V::Unverified;
+    if(savedId&&savedId==observedId)return V::Match;
+    if(!savedName.empty()&&!observedName.empty())return savedName==observedName?V::Match:V::Different;
+    return savedId?V::Different:V::Unverified;
+}
+
 // Compare, Character health and recognition use identical slot evidence.
 template<class Name> bool AddSkillBarComparison(BuildComparison& result,const char* group,
         const std::array<SkillEdit::DisplaySlot,5>& saved,

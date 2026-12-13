@@ -307,6 +307,24 @@ int case_build_compare_core(int, char**) {
     assert(CompareStatDefinitions(1050, 0, "Assassin's", "",
         assassinStats, {}) == StatEquivalence::NotVerified);
 
+    // Functional relic comparison does not infer a selected legendary
+    // effect from the physical ID or an apparently matching display name.
+    {
+        using K=AlterEgo::RelicEffectIdentity;
+        using V=AlterEgo::BuildComparison::Verdict;
+        using AlterEgo::CompareRelicRequirement;
+        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,1,"Fractal",K::Fixed,false)==V::Match);
+        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,2,"Other",K::Fixed,false)==V::Different);
+        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,2,"Fractal",K::Fixed,false)==V::Match);
+        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,3,"Fractal",K::Configurable,false)==V::Unverified);
+        assert(CompareRelicRequirement(3,"Fractal",K::Configurable,3,"Fractal",K::Configurable,false)==V::Unverified);
+        assert(CompareRelicRequirement(3,"Fractal",K::Configurable,1,"Fractal",K::Fixed,false)==V::Unverified);
+        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,1,"Fractal",K::Unknown,false)==V::Unverified);
+        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,0,"",K::Unknown,false)==V::Unverified);
+        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,0,"",K::Unknown,true)==V::Different);
+        assert(CompareRelicRequirement(0,"Legendary Relic",K::Unknown,1,"Fractal",K::Fixed,false)==V::Unverified);
+        assert(CompareRelicRequirement(0,"Fractal",K::Unknown,1,"Fractal",K::Fixed,false)==V::Match);
+    }
     // Regressions: a shared relic is visible in every equipment tab and must
     // be captured there; ordinary gear and gathering tools must not leak in.
     using AlterEgo::IsEquipmentInCapturedBuild;
