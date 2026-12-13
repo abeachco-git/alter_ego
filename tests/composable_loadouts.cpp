@@ -575,6 +575,57 @@ void CheckConfiguration(){
         const auto effectiveSkin=[](const AlterEgo::EquipmentItem& item){return item.skin;};
         const auto noConflicts=EquipmentBodyConflicts{}.Mask();
         assert(RetrievedWardrobeCompatible(retrieved,2,&*admitted,noConflicts,effectiveSkin));
+        {
+            // Lead reproductions: tab-zero must never be encoded in place
+            // of the exact row or resurrect an explicitly empty position.
+            auto source=retrieved;
+            auto& exact=source.equipment.front();exact.id=123;exact.skin=800;
+            exact.dyes={10,20,30,40};
+            auto zero=exact;zero.tab=0;zero.skin=700;zero.dyes={50,60,70,80};
+            auto other=exact;other.tab=1;other.skin=701;other.dyes={51,61,71,81};
+            source.equipment.insert(source.equipment.begin(),zero);
+            source.equipment.push_back(other);
+            auto current=*admitted;
+            current.equipment.front().id=123;current.equipment.front().skin=800;
+            const auto project=[&](const AlterEgo::Character& owner,const AlterEgo::Character* live,int tab=2){
+                return ProjectRetrievedWardrobe(owner,tab,live,noConflicts,effectiveSkin);
+            };
+            auto look=project(source,&current);
+            assert(look&&look->helm_skin==800&&look->helm_dyes[0]==10&&look->helm_dyes[3]==40);
+            const auto expected=AlterEgo::ChatLink::EncodeWardrobe(*look);
+            AlterEgo::DecodedWardrobeLink decoded{};
+            assert(AlterEgo::ChatLink::DecodeWardrobe(expected,decoded)&&decoded.helm_skin==800&&decoded.helm_dyes[2]==30);
+            std::reverse(source.equipment.begin(),source.equipment.end());
+            look=project(source,&current);
+            assert(look&&AlterEgo::ChatLink::EncodeWardrobe(*look)==expected);
+            auto first=project(source,nullptr,1);
+            assert(first&&first->helm_skin==701&&first->helm_dyes[0]==51);
+            current.equipment.front().skin=700;
+            assert(!project(source,&current));
+            current.equipment.front().skin=0;
+            look=project(source,&current);
+            assert(look&&AlterEgo::ChatLink::EncodeWardrobe(*look)==expected);
+            current.equipment.front().id=0;current.equipment.front().explicitly_empty=true;
+            assert(!project(source,&current)); // retrieved exact occupied contradicts empty
+            source.equipment.erase(std::remove_if(source.equipment.begin(),source.equipment.end(),
+                [](const auto& item){return item.tab==2;}),source.equipment.end());
+            look=project(source,&current);
+            assert(look&&!look->helm_skin&&look->helm_dyes[0]==1&&!(look->visibility_flags&0x0020));
+            auto supplement=other;supplement.tab=2;supplement.physical_supplement=true;
+            source.equipment.push_back(supplement);
+            look=project(source,&current);
+            assert(look&&!look->helm_skin);
+            auto exactAgain=other;exactAgain.tab=2;exactAgain.skin=800;exactAgain.dyes={10,20,30,40};
+            source.equipment.push_back(exactAgain);
+            current.equipment.front().id=123;current.equipment.front().explicitly_empty=false;current.equipment.front().skin=800;
+            look=project(source,&current);
+            assert(look&&AlterEgo::ChatLink::EncodeWardrobe(*look)==expected);
+            source.equipment.push_back(exactAgain);
+            assert(!project(source,&current)&&!project(source,nullptr));
+            source.equipment.pop_back();
+            current.equipment.push_back(current.equipment.front());
+            assert(!project(source,&current));
+        }
         retrieved.equipment.front().skin=9002;
         assert(!RetrievedWardrobeCompatible(retrieved,2,&*admitted,noConflicts,effectiveSkin));
         auto retained=noConflicts;retained[GWL_EQUIP_HELM]=32;

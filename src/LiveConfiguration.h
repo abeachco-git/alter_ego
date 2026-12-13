@@ -299,47 +299,105 @@ std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentR
     if(rows.empty())return {};
     return ProjectEquipmentTab<Catalog>(rows,profession,GWL_CONFIGURATION_ACTIVE,static_cast<int>(rows.front().template_index)+1);
 }
-// Exact semantic rows are comparable regardless of selection. Preserve
-// the existing shared relic comparison only for the retrieved active
-// template, never borrow it for another template or a physical supplement.
+// Exact semantic rows are independent of collection ordering. A duplicate
+// is different from an absent slot; callers that encode data must fail closed.
+struct ExactEquipmentResolution {
+    const EquipmentItem* item=nullptr;
+    bool ambiguous=false;
+};
+inline ExactEquipmentResolution ResolveExactEquipment(const Character& ch,const char* slot,int tab,
+    bool excludePhysical=false){
+    if(!slot)return {};
+    const auto key=CanonicalComparisonSlot(slot);
+    ExactEquipmentResolution out;
+    for(const auto& item:ch.equipment){
+        if(item.tab!=tab||CanonicalComparisonSlot(item.slot)!=key||
+           (excludePhysical&&item.physical_supplement))continue;
+        if(out.item)return {nullptr,true};
+        out.item=&item;
+    }
+    if(out.item&&out.item->physical_supplement)out.item=nullptr;
+    return out;
+}
+// Preserve the existing shared relic comparison only for the retrieved
+// active template. No shared relic belongs in a wardrobe export.
 inline const EquipmentItem* ComparableEquipment(const Character& ch,const char* slot,int tab,bool active=false){
     if(!slot)return nullptr;
+    const auto exact=ResolveExactEquipment(ch,slot,tab);
+    if(exact.ambiguous)return nullptr;
+    if(exact.item)return exact.item;
     const auto key=CanonicalComparisonSlot(slot);
-    const EquipmentItem* found=nullptr;
-    for(const auto& item:ch.equipment)if(item.tab==tab&&CanonicalComparisonSlot(item.slot)==key){
-        if(found)return nullptr;
-        found=&item;
-    }
-    if(!found&&active&&ch.active_equipment_tab==tab&&key=="Relic"){
+    if(active&&ch.active_equipment_tab==tab&&key=="Relic"){
+        // A physical exact row must not fall back to the shared relic.
+        for(const auto& item:ch.equipment)if(item.tab==tab&&CanonicalComparisonSlot(item.slot)==key)return nullptr;
+        const EquipmentItem* found=nullptr;
         for(const auto& item:ch.equipment)if(item.tab==0&&item.slot=="Relic"){
             if(found)return nullptr;
             found=&item;
         }
+        return found&&!found->physical_supplement?found:nullptr;
     }
-    return found&&!found->physical_supplement?found:nullptr;
+    return nullptr;
 }
-// Wardrobe links cannot represent an unknown dye independently of removal.
- // Retain the retrieved-only export source; a contradictory current base or
- // skin blocks export rather than silently mixing old dyes and new skins.
+// Build the retrieved-only wardrobe from the exact rows used for the
+// compatibility decision. Tab-zero rows and physical supplements are not
+// semantic wardrobe positions. Unknown Live dyes cannot be encoded as removal.
+template<class EffectiveSkin>
+std::optional<DecodedWardrobeLink> ProjectRetrievedWardrobe(const Character& retrieved,int tab,const Character* current,
+    const std::array<uint32_t,GWL_EQUIP_RELIC+1>& conflicts,EffectiveSkin effectiveSkin){
+    if(tab<=0||(current&&current->active_equipment_tab!=tab))return {};
+    DecodedWardrobeLink w{};
+    struct Position {
+        uint32_t slot;
+        uint16_t DecodedWardrobeLink::*skin;
+        uint16_t (DecodedWardrobeLink::*dyes)[4];
+        uint16_t visibility;
+    };
+    constexpr Position positions[]={
+        {GWL_EQUIP_BACK,&DecodedWardrobeLink::backpack_skin,&DecodedWardrobeLink::backpack_dyes,0x0002},
+        {GWL_EQUIP_COAT,&DecodedWardrobeLink::chest_skin,&DecodedWardrobeLink::chest_dyes,0},
+        {GWL_EQUIP_BOOTS,&DecodedWardrobeLink::boots_skin,&DecodedWardrobeLink::boots_dyes,0},
+        {GWL_EQUIP_GLOVES,&DecodedWardrobeLink::gloves_skin,&DecodedWardrobeLink::gloves_dyes,0x0010},
+        {GWL_EQUIP_HELM,&DecodedWardrobeLink::helm_skin,&DecodedWardrobeLink::helm_dyes,0x0020},
+        {GWL_EQUIP_LEGGINGS,&DecodedWardrobeLink::leggings_skin,&DecodedWardrobeLink::leggings_dyes,0},
+        {GWL_EQUIP_SHOULDERS,&DecodedWardrobeLink::shoulders_skin,&DecodedWardrobeLink::shoulders_dyes,0x0080},
+        {GWL_EQUIP_WEAPON_A_MAIN,&DecodedWardrobeLink::weapon_a_main,nullptr,0x0800},
+        {GWL_EQUIP_WEAPON_A_OFF,&DecodedWardrobeLink::weapon_a_off,nullptr,0x1000},
+        {GWL_EQUIP_WEAPON_B_MAIN,&DecodedWardrobeLink::weapon_b_main,nullptr,0x2000},
+        {GWL_EQUIP_WEAPON_B_OFF,&DecodedWardrobeLink::weapon_b_off,nullptr,0x4000}
+    };
+    w.visibility_flags=0x0004|0x0008|0x0040;
+    for(auto& dye:w.outfit_dyes)dye=1;
+    for(const auto& position:positions){
+        if(conflicts[position.slot]&35u)return {}; // occupancy, base, skin
+        const auto slot=EquipmentSlot(position.slot);
+        const auto old=ResolveExactEquipment(retrieved,slot,tab,true);
+        const auto now=current?ResolveExactEquipment(*current,slot,tab,true):ExactEquipmentResolution{};
+        if(old.ambiguous||now.ambiguous)return {};
+        const auto* row=old.item&&old.item->id&&!old.item->explicitly_empty?old.item:nullptr;
+        const auto skin=row?effectiveSkin(*row):0u;
+        if(now.item){
+            if(now.item->explicitly_empty){if(row)return {};}
+            else if(now.item->id&&(!row||row->id!=now.item->id||
+                (now.item->skin&&now.item->skin!=skin)))return {};
+        }
+        if(skin&&skin<=65535u){
+            w.*position.skin=static_cast<uint16_t>(skin);
+            w.visibility_flags|=position.visibility;
+        }
+        // Preserve the existing retrieved wardrobe wire convention for empty
+        // channels. Never encode historical dyes without their resolved skin.
+        if(position.dyes)for(std::size_t i=0;i<4;++i){
+            const auto dye=row&&(w.*position.skin)&&i<row->dyes.size()?row->dyes[i]:0;
+            (w.*position.dyes)[i]=dye>0&&dye<=65535?static_cast<uint16_t>(dye):1;
+        }
+    }
+    return w;
+}
 template<class EffectiveSkin>
 bool RetrievedWardrobeCompatible(const Character& retrieved,int tab,const Character* current,
     const std::array<uint32_t,GWL_EQUIP_RELIC+1>& conflicts,EffectiveSkin effectiveSkin){
-    if(tab<=0||(current&&current->active_equipment_tab!=tab))return false;
-    constexpr uint32_t positions[]={GWL_EQUIP_BACK,GWL_EQUIP_COAT,GWL_EQUIP_BOOTS,GWL_EQUIP_GLOVES,
-        GWL_EQUIP_HELM,GWL_EQUIP_LEGGINGS,GWL_EQUIP_SHOULDERS,GWL_EQUIP_WEAPON_A_MAIN,
-        GWL_EQUIP_WEAPON_A_OFF,GWL_EQUIP_WEAPON_B_MAIN,GWL_EQUIP_WEAPON_B_OFF};
-    for(auto position:positions){
-        if(conflicts[position]&35u)return false; // occupancy, base, skin
-        if(!current)continue;
-        const auto* now=ComparableEquipment(*current,EquipmentSlot(position),tab);
-        if(!now)continue;
-        const auto* old=ComparableEquipment(retrieved,EquipmentSlot(position),tab);
-        if(now->explicitly_empty){if(old&&old->id)return false;continue;}
-        if(!now->id)continue;
-        if(!old||old->id!=now->id)return false;
-        if(now->skin&&now->skin!=effectiveSkin(*old))return false;
-    }
-    return true;
+    return ProjectRetrievedWardrobe(retrieved,tab,current,conflicts,effectiveSkin).has_value();
 }
 inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row,EquipmentObservation& result,bool compareSelection=true){
     const auto slot=EquipmentSlot(row.slot);

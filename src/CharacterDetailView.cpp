@@ -705,60 +705,9 @@ std::string BuildWardrobeLink(const AlterEgo::Character& ch, int tab) {
         return ii?ii->default_skin:0;
     };
     const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
-    if(!Live::Configuration::RetrievedWardrobeCompatible(ch,tab,evidence.EquipmentFor(ch,tab),
-        evidence.equipmentConflicts.BodyMask(tab),effectiveSkin))return {};
-    const auto skinOf=[&](const EquipmentItem* eq)->uint16_t{
-        if(!eq)return 0;
-        const auto id=effectiveSkin(*eq);
-        return id<=65535u?static_cast<uint16_t>(id):0;
-    };
-    // Per the wiki spec: unused/empty dye channels are 1 (Dye Remover), not 0.
-    auto dyesOf = [](const EquipmentItem* eq, uint16_t out[4]) {
-        for (int i = 0; i < 4; i++)
-            out[i] = (eq && i < (int)eq->dyes.size() && eq->dyes[i] > 0)
-                         ? (uint16_t)eq->dyes[i] : 1;
-    };
-
-    DecodedWardrobeLink w{};
-
-    const EquipmentItem* helm      = FindEquipment(ch, "Helm", tab);
-    const EquipmentItem* shoulders = FindEquipment(ch, "Shoulders", tab);
-    const EquipmentItem* chest     = FindEquipment(ch, "Coat", tab);
-    const EquipmentItem* gloves    = FindEquipment(ch, "Gloves", tab);
-    const EquipmentItem* leggings  = FindEquipment(ch, "Leggings", tab);
-    const EquipmentItem* boots     = FindEquipment(ch, "Boots", tab);
-    const EquipmentItem* backpack  = FindEquipment(ch, "Backpack", tab);
-
-    w.helm_skin      = skinOf(helm);      dyesOf(helm, w.helm_dyes);
-    w.shoulders_skin = skinOf(shoulders); dyesOf(shoulders, w.shoulders_dyes);
-    w.chest_skin     = skinOf(chest);     dyesOf(chest, w.chest_dyes);
-    w.gloves_skin    = skinOf(gloves);    dyesOf(gloves, w.gloves_dyes);
-    w.leggings_skin  = skinOf(leggings);  dyesOf(leggings, w.leggings_dyes);
-    w.boots_skin     = skinOf(boots);     dyesOf(boots, w.boots_dyes);
-    w.backpack_skin  = skinOf(backpack);  dyesOf(backpack, w.backpack_dyes);
-
-    // Unused slots (outfit, underwater) get Dye Remover in their dye channels.
-    for (int i = 0; i < 4; i++) w.outfit_dyes[i] = 1;
-
-    w.weapon_a_main = skinOf(FindEquipment(ch, "WeaponA1", tab));
-    w.weapon_a_off  = skinOf(FindEquipment(ch, "WeaponA2", tab));
-    w.weapon_b_main = skinOf(FindEquipment(ch, "WeaponB1", tab));
-    w.weapon_b_off  = skinOf(FindEquipment(ch, "WeaponB2", tab));
-
-    // Visibility bit flags: which slots the template shows. Chest/shoes/leggings
-    // are always set; other slots are flagged only when populated.
-    uint16_t vis = 0x0004 | 0x0008 | 0x0040;
-    if (w.backpack_skin)  vis |= 0x0002;
-    if (w.gloves_skin)    vis |= 0x0010;
-    if (w.helm_skin)      vis |= 0x0020;
-    if (w.shoulders_skin) vis |= 0x0080;
-    if (w.weapon_a_main)  vis |= 0x0800;
-    if (w.weapon_a_off)   vis |= 0x1000;
-    if (w.weapon_b_main)  vis |= 0x2000;
-    if (w.weapon_b_off)   vis |= 0x4000;
-    w.visibility_flags = vis;
-
-    return ChatLink::EncodeWardrobe(w);
+    const auto wardrobe=Live::Configuration::ProjectRetrievedWardrobe(ch,tab,evidence.EquipmentFor(ch,tab),
+        evidence.equipmentConflicts.BodyMask(tab),effectiveSkin);
+    return wardrobe?ChatLink::EncodeWardrobe(*wardrobe):std::string{};
 }
 static void RenderLiveComponentSaveMenu(const AlterEgo::Character& ch, int tab,
                                         int kind, const char* label,const Actions& actions) {
