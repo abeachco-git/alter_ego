@@ -1,65 +1,16 @@
 # Character identity, Fast Load and comparison
 
-Read for character integration, qualified identity, expected Loadout, batching, and completion encounter evidence. Preserve existing memory-integration scope.
+Read for character integration, qualified identity, expected Loadout, batching, and completion encounter evidence. Preserve the authenticated Live capability boundary.
 
 ### Native character loading and location
 
-`GameMemory.h` owns bounded, copied game-roster snapshots and the explicitly
-user-initiated character switch. The standalone diagnostic tab was removed
-after a successful live roster and off-main-thread switch test. This is an
-undocumented, version-sensitive integration, not a supported Nexus contract.
-The switch is gated to the inspected structural layout, matching signatures,
-complete switch and request function fingerprints, valid context/gameplay and
-fresh roster. The November 17 and November 24, 2026 executables match these
-checks despite different PE timestamps; timestamps alone are not a gate.
-The December 7 executable (owner-supplied December 8) has a separate
-inspected switch layout in `GameMemoryCore.h`. Offline comparison with the
-November executable confirmed one roster pattern, five agreeing thread
-patterns, two agreeing switch call sites, the relocated singleton getter,
-a unique corresponding context table with matching switch/view slots,
-and unchanged normalized instruction sequences across all three complete
-switch/request bodies (83, 262 and 230 bytes). Exact fingerprints are
-retained separately for each build. Old binary SHA-256
-`67ebca2776db344d0ca3ea30f94f2c2f8ad3d202a9a52b1a24b56183bc12221e`;
-new binary SHA-256
-`ce326023a42c172009cb4dc824593f2a80a435f5a1e9dd39f777ab67d5446815`.
-The December 9 executable has the same image extent as December 7, but
-its inspected switch entry and getter moved by 64 bytes. All three complete
-switch/request bodies have different exact fingerprints: 20 of 575 bytes
-changed, confined to relative call/jump operands in the disassembly comparison.
-SHA-256: `c2500d0a240919869c3735a18c733d877f3f2146266b1ca377a116be997b2c6b`.
-The three original files each retain one roster, five agreeing thread, and two
-agreeing switch signature matches. Select a unique inspected layout by extent,
-recognized getter/slot and complete code fingerprints, not by extent alone;
-cache only that immutable profile. The same complete live checks are required
-at preflight. Unknown/ambiguous evidence still rejects switching; roster reads
-remain independent. This removes the same-extent profile collision, not the
-need to qualify changed code. No relative operands are ignored. A future
-relocation-tolerant design needs independent qualification of call destinations
-and other dependencies before any admission change.
-This is offline evidence only; Windows build and live roster/location and
-explicit switch verification for the December 9 executable remain required.
-Unrecognized layouts or changed function bodies fail closed. A request remains pending until the
-target identity is observed or a 60-second gameplay timeout expires. No
-automatic retry, game patch or thread injection. Memory metadata is validated
-for plausible ranges and unique names, never required to equal stale API
-metadata. The current live roster and any known account conflict govern
-eligibility. Map IDs are resolved from public API data in owned worker batches
-with session caching; only the row tooltip presents location. Neither map
-lookup nor hover performs synchronous HTTP or SQL. On an unsupported game
-build, loading fails closed; roster location availability is independent.
-The Nexus Fast Load preference controls UI admission only (Disabled, Enabled,
-Enabled with confirmation); missing settings preserve Enabled. Characters,
-Inventory, Compare and Statistics use the same existing page-visible Tick and deferred
-Process handlers. Confirmation is scoped to the active identity, verified
-account and browsing account; cancellation never submits a native request.
-Disabled hides load actions but intentionally retains native roster sampling and
-location retrieval. Native signatures, scanning cadence, structural validation,
-thread ownership, switch invocation and pending-outcome handling are protected:
-no refactor or lifecycle change without specific approval. Future character
-context menus must follow the [Fast Load action policy](ui-character.md#fast-load-actions)
-and reuse the existing admission and deferred handlers; a new page that needs
-additional native integration requires separate review.
+Alter Ego consumes these optional capabilities exclusively through the authenticated, typed GW2 Live interface. The former independent host game-memory reader and switch implementation were retired in D10.3; historical evidence remains in the Git history. No direct-memory fallback is available, including in ordinary unprovisioned builds.
+
+All manual loading entry points share the existing UI admission, explicit approval, deferred dispatch and pending confirmation. The approved active gameplay context and exact verified target address must still match at dispatch. Disabled hides loading actions; Enabled and Enabled with confirmation retain their existing preferences. Missing, disabled, untrusted, incompatible or temporarily unavailable Live prevents submission. No automatic retry or install/enable/download is triggered. A pending operation distinguishes submission from a stable observed target identity and expires without retry.
+
+The read-only ABI 1.4 location capability is independent of load authority. A character row hover renews a same-account, current-binding demand; the existing gameplay watcher admits bounded owned-worker reads, at most one attempt per five seconds, with a ten-second positive receipt lifetime and frame-end retirement. No provider call, HTTP or SQL runs in the tooltip. An omitted, invalid or unknown location produces no positive location. Inactive locations require qualified independent roster evidence and are never substituted from the active map. Public map names reuse cached geography and bounded API metadata lookup, with numeric Map ID fallback. Older providers may still support loading but cannot supply the location tooltip. An in-flight location acquisition can cause an explicit manual request to return BUSY before submission; no automatic retry. Loading or management transition cancels location demand. These constraints preserve the existing build/equipment watchers and supported Nexus/MumbleLink integrations.
+
+Engineering qualification is recorded in the [Live integration ledger](live-companion-integration.md). Owner-operated game verification, production trust and publication remain Package E. All character context menus follow the [Fast Load action policy](ui-character.md#fast-load-actions).
 
 ## Character identity reconciliation
 
@@ -67,7 +18,7 @@ Account registry Rev 1 contains typed character identity state, stable account-l
 
 The shared roster owner commits durable evidence before adopting its cache projection. The private owner atomically invalidates affected character scopes and adopts the raw roster, preserving unrelated characters and account-wide data. Startup replays unfinished adoption before exposing data; matching historical core fields retain their original stamps, while unbound dependent scopes must be retrieved again. Failed adoption hides affected data until recovery. The account credential gate serializes publication, binding validation and cache invalidation. Physical-response coalescing includes the exact binding. Activity scopes are fenced independently of gameplay history. The shared read-only resolver exposes current addresses and stable account-qualified local references from the immutable account projection. Activity ledger v2 stages changed names by stable local ID and corroborating evidence, preserves detached histories across ambiguity/unlinking, clears scope coverage on binding changes, and verifies an observed address against the adopted activity binding under the activity mutex. Historical login timestamps are distinct from live session timing. Legacy v1 character rows and name-only imports are retained as unresolved history, not attributed by current name. Portable evidence-qualified login history and stable preference migration are described below. Expected Loadout choices are stored transactionally in accounts.db Rev 1 against the stable account/local identity; Automatic is the absence of a choice. The immutable preference projection is separate from the library and character cache. Old settings choices are staged without assigning by name; contextual recovery requires an explicit user action. Selective portable backups export evidence-qualified choices and pending records in character_loadouts.json, not local IDs or account credentials. On restoration unique evidence may adopt an unassigned identity; ambiguity and existing conflicting choices remain pending. A consumed staging record prevents stale files from resurrecting a choice.
 
-Live reconciliation is not startup-dependent: a conflicting core or missing address can request fresh roster evidence; any visible main addon tab can discover an unknown observed gameplay name with Characters auto-refresh enabled (Inventory Items also allows Bags/Equipment opt-in), using three bounded attempts (initial when eligible, after two minutes, after ten more minutes; a changed observation respects a 30-second minimum separation from the previous attempt). A verified 404 isolates the obsolete address and can request recovery with a two-minute per-account cooldown. Ordinary Inventory-related roster demand retains its 24-hour eligibility. The explicit Refresh Character List action scopes full roster verification to the selected account or all eligible linked accounts and reports its own result independently of character-data requests. Opening the character refresh picker uses only the current immutable roster/binding projection; it does not request roster or character data, and roster completion never opens the picker. Automatic opt-in is respected, and hidden gameplay observation stays network-free. Existing activity intervals, propagation, scope retry and staggering remain in force. A matching core response already obtained during reconciliation may populate the new name immediately; dependent scopes use normal refresh. Native Fast Load keeps its raw roster and existing switching logic. Durable user preferences and verified historical associations use the stable identity and evidence rules below; legacy name-only archives never establish ownership.
+Live reconciliation is not startup-dependent: a conflicting core or missing address can request fresh roster evidence; any visible main addon tab can discover an unknown observed gameplay name with Characters auto-refresh enabled (Inventory Items also allows Bags/Equipment opt-in), using three bounded attempts (initial when eligible, after two minutes, after ten more minutes; a changed observation respects a 30-second minimum separation from the previous attempt). A verified 404 isolates the obsolete address and can request recovery with a two-minute per-account cooldown. Ordinary Inventory-related roster demand retains its 24-hour eligibility. The explicit Refresh Character List action scopes full roster verification to the selected account or all eligible linked accounts and reports its own result independently of character-data requests. Opening the character refresh picker uses only the current immutable roster/binding projection; it does not request roster or character data, and roster completion never opens the picker. Automatic opt-in is respected, and hidden gameplay observation stays network-free. Existing activity intervals, propagation, scope retry and staggering remain in force. A matching core response already obtained during reconciliation may populate the new name immediately; dependent scopes use normal refresh. Manual Fast Load uses the separately qualified Live roster and explicit action contract. Durable user preferences and verified historical associations use the stable identity and evidence rules below; legacy name-only archives never establish ownership.
 
 ## Character Loadout expectation and comparison evidence
 
@@ -83,7 +34,7 @@ Portable login history v2 contains only account, last-known name, historical log
 
 Custom character order is account-local stable-ID rank data in accounts.db Rev 1, projected immutably to the canonical comparator shared by all character lists. A drag commits only verified current addresses for the represented account; temporarily absent identities retain their slots. Old name-only custom order is retained as bounded legacy staging in the character-sort preference group rather than silently applied. Portable char_sort backups carry evidence-qualified ranks and pending records, omit local IDs and adopt only unique verified identities; conflicting existing ranks are retained rather than overwritten.
 
-Inventory character filters store stable references and evidence, not name strings. The current immutable binding projection translates those selections into exact account/name addresses for local aggregate, status, and explicit manual refresh; an unresolved nonempty filter never broadens to All. Explicit filtered refresh checks the admitted address again before retrieval. Group expansion/selection uses account, stable local ID and corroborating evidence plus storage; shared scopes retain their existing keys. A missing selected identity group is not automatically replaced by another owner's group. Native Fast Load execution, raw roster, and demand intervals are unchanged. Old name-only expansion keys do not attach to a current character; local-ID expansion keys are installation-local presentation state.
+Inventory character filters store stable references and evidence, not name strings. The current immutable binding projection translates those selections into exact account/name addresses for local aggregate, status, and explicit manual refresh; an unresolved nonempty filter never broadens to All. Explicit filtered refresh checks the admitted address again before retrieval. Group expansion/selection uses account, stable local ID and corroborating evidence plus storage; shared scopes retain their existing keys. A missing selected identity group is not automatically replaced by another owner's group. The Live manual-load contract and existing acquisition demand intervals are independent of inventory selection. Old name-only expansion keys do not attach to a current character; local-ID expansion keys are installation-local presentation state.
 
 Live identity discovery uses the existing bounded, opt-in visible-demand gate on any visible main page. Successful cache adoption produces coalesced rename notices on the render thread; no Nexus callback occurs under a lock. Portraits are ordinary user-managed cosmetic files named by the current displayed character name (PNG/JPG/JPEG), independent of account or identity evidence. Filename components are validated for Windows path safety without transforming valid names. Texture/path/missing caches use the same name; users manage renames and shared-name portraits themselves. Prior identity-qualified files remain untouched and are not automatically migrated. This cosmetic policy does not affect account data, stable character identity or native Fast Load.
 
