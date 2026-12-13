@@ -71,6 +71,27 @@ inline std::string RetrievedSkillLinkFailure(const RetrievedSkillProjection& pro
     }
     return {};
 }
+// The existing saved base and skill components serialize zero-valued
+// coordinates without an independent presence bit. Block capture of an
+// incomplete owning component, rather than clearing an unrecorded slot.
+// Raw positive Revenant role evidence remains capturable and is resolved
+// by the existing captured-palette owner; only link regeneration is strict.
+template<class Build> std::string RetrievedBuildCaptureFailure(const Build& build,bool base,bool skills){
+    if(base){
+        const auto failure=RetrievedSpecializationLinkFailure(build);
+        if(!failure.empty())return failure;
+    }
+    if(skills)for(bool aquatic:{false,true}){
+        const auto& bar=aquatic?build.aquatic_skills:build.terrestrial_skills;
+        RetrievedSkillProjection projection;projection.slots=DisplayBar(bar,bar.empty_slots);
+        const auto failure=RetrievedSkillLinkFailure(projection,aquatic);
+        if(!failure.empty())return failure;
+    }
+    return {};
+}
+inline bool RetrievedCompanionsComplete(const CompanionProjection& slots){
+    return slots.recorded==15u&&!slots.unresolved;
+}
 template<class Bar> void ApplyRetrievedSkillProjection(Bar& bar,const RetrievedSkillProjection& projection){
     bar.heal=projection.slots[0].id;
     for(size_t i=0;i<3;++i)bar.utilities[i]=projection.slots[i+1].id;

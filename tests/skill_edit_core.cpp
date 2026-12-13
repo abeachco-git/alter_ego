@@ -465,6 +465,7 @@ int case_skill_edit_core(int,char**) {
         struct RetrievedBuild {
             struct Line{uint32_t spec_id=0;int traits[3]={};bool explicitly_empty=false;uint8_t empty_traits=0;};
             Line specializations[3];
+            RetrievedBar terrestrial_skills{},aquatic_skills{};
         } build;
         assert(!RetrievedSpecializationLinkFailure(build).empty());
         for(auto& line:build.specializations)line.explicitly_empty=true;
@@ -473,6 +474,25 @@ int case_skill_edit_core(int,char**) {
         assert(!RetrievedSpecializationLinkFailure(build).empty());
         build.specializations[0].empty_traits=2;
         assert(RetrievedSpecializationLinkFailure(build).empty());
+        build.terrestrial_skills={77043,{76805,77291,77243},76968,0};
+        // An omitted water bar blocks Skills/Stances capture but not a
+        // qualified independent base, pet or equipment capture.
+        assert(RetrievedBuildCaptureFailure(build,true,false).empty());
+        assert(RetrievedBuildCaptureFailure(build,false,false).empty());
+        assert(RetrievedBuildCaptureFailure(build,false,true).find("Aquatic Heal")!=std::string::npos);
+        build.aquatic_skills={0,{0,0,0},0,31};
+        assert(RetrievedBuildCaptureFailure(build,true,true).empty());
+        build.specializations[0].empty_traits=0;
+        assert(!RetrievedBuildCaptureFailure(build,true,false).empty());
+        assert(RetrievedBuildCaptureFailure(build,false,true).empty());
+        CompanionProjection companions{};
+        assert(!RetrievedCompanionsComplete(companions));
+        companions.recorded=3;
+        assert(!RetrievedCompanionsComplete(companions));
+        companions.recorded=15;
+        assert(RetrievedCompanionsComplete(companions));
+        companions.unresolved=4;
+        assert(!RetrievedCompanionsComplete(companions));
     }
     TestBar land{1,{2,3,4},5},water{6,{7,8,9},10};
     assert(SetSlot(land,2,4));

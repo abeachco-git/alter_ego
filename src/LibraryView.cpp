@@ -191,7 +191,7 @@ static std::string EncodeBuildTabChatLinkChecked(const AlterEgo::BuildTemplate& 
     if(bt.profession=="Ranger"||bt.profession=="Revenant"){
         const bool legend=bt.profession=="Revenant";
         const auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(LiveCompanionPayload(bt,legend),legend?255u:UINT32_MAX);
-        if(!AlterEgo::SkillEdit::CompanionPairsRepresentable(slots)){
+        if(!AlterEgo::SkillEdit::RetrievedCompanionsComplete(slots)){
             if(failure)*failure=legend?"Legend selection is incomplete or unresolved.":"Pet selection is incomplete or unresolved.";
             return {};
         }
@@ -1162,12 +1162,21 @@ static void RenderSaveToLibraryDialog() {
         if(APIDefs&&idx>=0)APIDefs->GUI_SendAlert("Loadout saved to library!");
         return idx>=0;
     };
-    const bool ready=sourceChar&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
+    // The selected capture owner determines which fixed-layout fields
+    // must be representable; an unrelated missing aquatic skill must not
+    // block a Base Build, Pets, equipment set or Fashion capture.
+    const auto* captureBuild=needsBuild?currentBuild():nullptr;
+    const bool captureBase=g_SaveLibTarget==0||g_SaveLibComponentKind==0;
+    const bool captureSkills=g_SaveLibTarget==0||g_SaveLibComponentKind==1||g_SaveLibComponentKind==11;
+    const auto captureFailure=captureBuild?
+        SkillEdit::RetrievedBuildCaptureFailure(*captureBuild,captureBase,captureSkills):std::string{};
+    const bool ready=sourceChar&&captureFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
         (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
         (g_SaveLibTarget!=0||g_SaveLibEquipmentMode!=2||!Composable::ComponentNameKey(g_SaveLibSetName).empty())&&
         (!(entireSet||(g_SaveLibTarget==0&&g_SaveLibEquipmentMode==2))||!g_SaveLibSetKinds.empty());
     if(!sourceChar)UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Character source changed or is unavailable. Cancel and reopen capture.");
     else if(needsBuild&&!currentBuild())ImGui::TextDisabled("Select a retrieved build tab.");
+    else if(!captureFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),captureFailure+" Refresh retrieved build data or capture an independent component.");
     else if(needsEquipment&&!hasEquipment(g_SaveLibEquipTab))ImGui::TextDisabled("No retrieved equipment in this tab.");
     ImGui::Spacing();
     ImGui::Separator();
