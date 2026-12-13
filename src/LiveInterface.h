@@ -41,9 +41,10 @@ inline void ValidateInterfacePrefix(const GWL_Api& api,
 // Both installation sources negotiate the exported interface. Probe the highest
 // supported minor first, then older reviewed revisions ONLY on explicit ABI
 // incompatibility. A malformed success or any other failure is terminal.
-inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover){
+inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_LOCATION_MINOR){
+    Require(maxMinor<=GWL_ABI_LOCATION_MINOR,"interface_abi");
     Require(discover!=nullptr,"interface_export");
-    for(std::uint32_t minor=GWL_ABI_LOCATION_MINOR;;--minor){
+    for(std::uint32_t minor=maxMinor;;--minor){
         GWL_ApiV1_4 api{};
         auto& appearance=api.appearance;
         auto& scoped=appearance.scoped;

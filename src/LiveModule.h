@@ -19,6 +19,9 @@ class ModuleOwner {
     Callbacks::Gate control_; // lifecycle owner only
     Callbacks::Gate calls_;   // admitted runtime callers
     bool retained_=false,running_=false;
+#ifdef AE_LIVE_MODULE_QUALIFICATION
+    uint32_t maxMinor_;
+#endif
 
     template<class Pointer>
     static bool OwnsAddress(HMODULE module,Pointer pointer){
@@ -58,7 +61,11 @@ class ModuleOwner {
     }
 public:
     enum class StopResult { Stopped, Busy, Retained };
+#ifdef AE_LIVE_MODULE_QUALIFICATION
+    explicit ModuleOwner(uint32_t maxMinor=GWL_ABI_LOCATION_MINOR):maxMinor_(maxMinor){}
+#else
     ModuleOwner()=default;
+#endif
     ModuleOwner(const ModuleOwner&)=delete;
     ModuleOwner& operator=(const ModuleOwner&)=delete;
     // Never implicitly call external code or FreeLibrary from destruction.
@@ -92,7 +99,11 @@ public:
             {
                 Callbacks::Gate::Lease control(control_);
                 Require(bool(control),"interface_admission");
-                const auto extended=NegotiateCompatibleInterface(discover);
+                const auto extended=NegotiateCompatibleInterface(discover
+#ifdef AE_LIVE_MODULE_QUALIFICATION
+                    ,maxMinor_
+#endif
+                );
                 api_=extended.appearance.scoped;
                 appearance_=extended.appearance.read_scoped_appearance;
                 locations_=extended.read_locations;
@@ -218,6 +229,9 @@ public:
         return Read<GWL_PetRow,GWL_MAX_PETS>(&GWL_ApiV1_1::read_pets,issued,capacity,std::forward<Current>(current));
     }
 #ifdef AE_LIVE_MODULE_QUALIFICATION
+    GWL_Api InterfaceForQualification(){
+        Callbacks::Gate::Lease call(calls_);return call?api_.observation.base:GWL_Api{};
+    }
     GWL_Status EchoForQualification(std::uint64_t value,std::uint64_t& output){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return GWL_STOPPING;
