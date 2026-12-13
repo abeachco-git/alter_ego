@@ -34,10 +34,10 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     const bool useLive=ApplicableBuild(evidence,liveCharacter,live);
     const bool useEquipment=ApplicableEquipment(evidence,liveCharacter,equipmentTab);
     const bool equipmentSelectionConflict=evidence.EquipmentSelectionConflictFor(equipmentTab,liveCharacter.active_equipment_tab);
-    const bool buildConflict=evidence.BuildConflictFor(live.tab,liveCharacter.active_build_tab);
     std::optional<ConfigurationComparison::BuildFallback> fallback;
     std::optional<ConfigurationComparison::EquipmentFallback> equipmentFallback;
-    if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.BuildFor(liveCharacter,live.tab),buildConflict);
+    if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.BuildFor(liveCharacter,live.tab),
+        evidence.BuildSelectionConflictFor(live.tab,liveCharacter.active_build_tab),evidence.BuildBodyConflictMask(live.tab));
     if(useEquipment)equipmentFallback=ConfigurationComparison::Equipment(liveCharacter,*evidence.EquipmentFor(liveCharacter,equipmentTab),
         equipmentSelectionConflict,evidence.equipmentConflicts.BodyMask(equipmentTab));
     // A selection marker alone is not an equipment body. Do not infer

@@ -78,13 +78,16 @@ struct ConfigurationEvidence {
     }
     bool BuildSelectionConflict()const{return buildConflicts.selection.Conflict();}
     uint32_t BuildBodyConflictMask(int tab)const{return buildConflicts.BodyMask(tab);}
-    bool BuildConflictFor(int tab,int retrievedActive=0)const{
+    bool BuildSelectionConflictFor(int tab,int retrievedActive=0)const{
         // A verified active marker can distinguish explicit inspection of
         // another tab from an active-selection dispute. Without one, protect
         // the retrieved active fallback (including an unknown active index).
         const bool selectionApplies=buildSelection>0?tab==buildSelection:
             (tab==retrievedActive||retrievedActive<=0||(activeBuild&&activeBuild->tab==tab));
-        return BuildBodyConflictMask(tab)||(selectionApplies&&BuildSelectionConflict());
+        return selectionApplies&&BuildSelectionConflict();
+    }
+    bool BuildConflictFor(int tab,int retrievedActive=0)const{
+        return BuildBodyConflictMask(tab)||BuildSelectionConflictFor(tab,retrievedActive);
     }
     // The production comparison and recognition paths share the same
     // coverage rule, including selection-only and retired-display receipts.

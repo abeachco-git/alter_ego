@@ -1025,12 +1025,21 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
     }
     std::optional<ConfigurationComparison::BuildFallback> projection;
     if(const auto* current=evidence.BuildFor(ch,bt->tab)){
-        projection=ConfigurationComparison::Build(ch,*current,evidence.BuildConflictFor(bt->tab,ch.active_build_tab));
+        projection=ConfigurationComparison::Build(ch,*current,evidence.BuildSelectionConflictFor(bt->tab,ch.active_build_tab),
+            evidence.BuildBodyConflictMask(bt->tab));
         bt=&projection->value;
         ImGui::TextDisabled(projection->Any()?"Build: Live + API":"Build: Live");
         if(ImGui::IsItemHovered())UI::Hint("Save and Share use retrieved build data. Partial observations are not exported as complete templates.");
-    }else if(evidence.BuildConflictFor(bt->tab,ch.active_build_tab))
+    }else if(evidence.BuildConflictFor(bt->tab,ch.active_build_tab)){
+        // A contradictory retrieved body is not an empty current build.
+        // Keep only independently compatible retrieved fields, explicitly
+        // as fallback; a selection-only receipt still provides no body.
+        BuildTemplate unknown;unknown.tab=bt->tab;unknown.profession=ch.profession;
+        projection=ConfigurationComparison::Build(ch,unknown,evidence.BuildSelectionConflictFor(bt->tab,ch.active_build_tab),
+            evidence.BuildBodyConflictMask(bt->tab));
+        bt=&projection->value;
         ImGui::TextDisabled("Retrieved build may not reflect the selected configuration.");
+    }
     AlterEgo::GW2API::FetchSpecDetailsAsync({bt->specializations[0].spec_id,bt->specializations[1].spec_id,bt->specializations[2].spec_id});
     AlterEgo::GW2API::FetchProfessionInfoAsync(bt->profession);
     ImGui::Indent(4.0f);

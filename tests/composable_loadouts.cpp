@@ -677,7 +677,17 @@ void CheckConfiguration(){
     assert(!fallback.utilities&&fallback.value.terrestrial_skills.utilities[0]==31&&!fallback.value.terrestrial_skills.utilities[1]);
     assert(!CC::Build(baseline,partial,true).Any());
     auto incompatible=partial;incompatible.specializations[0].spec_id=99;
-    assert(!CC::Build(baseline,incompatible,false).Any());
+    auto isolated=CC::Build(baseline,incompatible,false);
+    assert(isolated.lines==2&&!isolated.elite&&!isolated.utilities&&!isolated.aquatic);
+    assert(isolated.value.specializations[0].spec_id==99);
+    auto tierMissing=*projected;tierMissing.specializations[0].traits[1]=0;
+    auto tierFallback=CC::Build(baseline,tierMissing,false);
+    assert(tierFallback.traits[0]==2u);
+    sourceRow.field="Line 1 Master";assert(tierFallback.IsApi(sourceRow));
+    auto protectedTier=CC::Build(baseline,tierMissing,false,1u<<3);
+    assert(!protectedTier.traits[0]&&protectedTier.lines==2&&!protectedTier.elite);
+    auto protectedSkill=CC::Build(baseline,*projected,false,1u<<17);
+    assert(!protectedSkill.elite&&protectedSkill.lines==2&&protectedSkill.utilities&&protectedSkill.aquatic);
     auto wrongTab=partial;wrongTab.tab=2;assert(!CC::Build(baseline,wrongTab,false).Any());
     baseline.build_tabs.push_back(api);assert(!CC::Build(baseline,partial,false).Any());
     row.active={};assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
