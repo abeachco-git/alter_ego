@@ -133,6 +133,14 @@ int case_build_compare_core(int, char**) {
         ch.equipment.push_back(aquatic);
         assert(!failure({"aquatic"}).empty()&&failure({"sigils"}).empty());
         assert(SocketCaptureFailure(ch,3,{"infusions"},none).empty()); // no rows; source admission is independent
+        // Ambiguous gear is an equipment export failure, not a failure
+        // of the independently selected retrieved build source.
+        AlterEgo::BuildTemplate build;build.tab=2;build.profession="Warrior";
+        ch.build_tabs={build};
+        ch.equipment.push_back(weapon);
+        assert(SocketCaptureFailure(ch,2,ExactSocketKinds(),none)=="Equipment rows are ambiguous.");
+        assert(FindBuild(ch,2)==&ch.build_tabs.front());
+        ch.equipment.pop_back();
         // The semantic counts retain positive preview information; exact
         // recognition requires the same explicit collection coverage.
         nlohmann::json rune={{"gear",nlohmann::json::object()}};

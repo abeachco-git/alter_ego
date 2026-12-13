@@ -556,14 +556,12 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
 
     if (!stacked) ImGui::SameLine();
     if (RenderActionButton("Share##live_share", ImVec2(buttonWidth, 0))) {
-        if(!CaptureSource::EquipmentRows(ch,equipTab)){
-            if(APIDefs)APIDefs->GUI_SendAlert("Equipment rows are ambiguous. Refresh retrieved equipment before sharing.");
-        }else{
-            shareSnapshot = MakeLiveShareSnapshot(ch, buildIdx, equipTab,&shareEquipmentFailure);
-            shareSource=ch;
-            shareBuildIdx = buildIdx;
-            ImGui::OpenPopup("##live_share_menu");
-        }
+        // Both entry points use the same snapshot gate. Equipment failure
+        // disables equipment exports, not the independent build chat link.
+        shareSnapshot = MakeLiveShareSnapshot(ch, buildIdx, equipTab,&shareEquipmentFailure);
+        shareSource=ch;
+        shareBuildIdx = buildIdx;
+        ImGui::OpenPopup("##live_share_menu");
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Share the selected character's retrieved build and equipment, not a saved build.");

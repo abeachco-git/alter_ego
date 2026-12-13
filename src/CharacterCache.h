@@ -244,11 +244,12 @@ inline void Store(Database::Connection& db,const Json& data,bool incremental=fal
     mark.Bind(1,incremental?std::max(stamp,oldStamp):stamp);mark.Execute();
 }
 // Legacy normalized API rows lost the collection-presence flags. The
-// independently retained exact API array can restore positive completeness
+// independently retained exact API array can restore collection completeness
 // without reinterpreting arbitrary legacy or partial Live lists. Restrict
 // recovery to an exact current binding, verified tab observation second,
-// unambiguous source coordinate and identical ordered positive collection.
-// No clock, value, missing field or explicit false marker is changed.
+// unambiguous source coordinate and identical ordered collection (including
+// an explicit source empty array). Omission never proves emptiness.
+// No clock, value or explicit false marker is changed.
 inline void RecoverRetrievedSocketEvidence(Database::Statement& q,Json& ch){
     const auto stamp=ch.value("tabs_verified",int64_t(0));
     const auto account=ch.value("account_name",std::string{});
@@ -256,8 +257,7 @@ inline void RecoverRetrievedSocketEvidence(Database::Statement& q,Json& ch){
     if(stamp<=0||account.empty()||name.empty())return;
     const auto candidate=[](const Json& row){
         return !row.value("physical_supplement",false)&&row.value("tab",int64_t(0))>0&&
-            ((!row.contains("upgrades_observed")&&row.contains("upgrades")&&!row.at("upgrades").empty())||
-             (!row.contains("infusions_observed")&&row.contains("infusions")&&!row.at("infusions").empty()));
+            (!row.contains("upgrades_observed")||!row.contains("infusions_observed"));
     };
     const auto& equipment=ch.at("equipment");
     if(std::none_of(equipment.begin(),equipment.end(),candidate))return;
@@ -301,11 +301,15 @@ inline void RecoverRetrievedSocketEvidence(Database::Statement& q,Json& ch){
            row.value("id",int64_t(0))!=it->second->id)continue;
         for(const auto* field:{"upgrades","infusions"}){
             const auto flag=std::string(field)+"_observed";
-            if(row.contains(flag)||!row.contains(field))continue;
+            if(row.contains(flag))continue;
             const auto list=it->second->collections.find(field);
-            if(list==it->second->collections.end()||!list->second.array||!list->second.valid||
-               list->second.values.empty())continue;
-            if(EquipmentSocketCodec::Values(row,field)==list->second.values)row[flag]=true;
+            if(list==it->second->collections.end()||!list->second.array||!list->second.valid)continue;
+            // A legacy codec omitted empty vectors. An independently
+            // observed empty array proves absence; a missing raw field does not.
+            // Check before the reader strips malformed persisted lists.
+            try{
+                if(EquipmentSocketCodec::Values(row,field)==list->second.values)row[flag]=true;
+            }catch(const std::runtime_error&){}
         }
     }
 }
@@ -350,6 +354,13 @@ inline std::optional<Json> Read(Database::Connection& db) {
             attrs.Bind(1,id);attrs.Bind(2,equipment.Integer(0));
             while(attrs.Step())eq["attributes"][attrs.Text(0)]=attrs.Integer(1);
             attrs.Reset();
+            ch["equipment"].push_back(std::move(eq));
+        }
+        equipment.Reset();
+        // Corroborate against the original cached vectors, before isolating
+        // corrupt collections; otherwise a discarded value could appear empty.
+        RecoverRetrievedSocketEvidence(socketEvidence,ch);
+        for(auto& eq:ch["equipment"]){
             // An invalid socket collection does not disprove the item or
             // the other collection. Never publish its fabricated ID/zero.
             for(const auto* kind:{"upgrades","infusions"}){
@@ -358,10 +369,7 @@ inline std::optional<Json> Read(Database::Connection& db) {
                     eq.erase(kind);eq.erase(std::string(kind)+"_observed");
                 }
             }
-            ch["equipment"].push_back(std::move(eq));
         }
-        equipment.Reset();
-        RecoverRetrievedSocketEvidence(socketEvidence,ch);
         tabnames.Bind(1,id);
         while(tabnames.Step())ch["equipment_tab_names"][std::to_string(tabnames.Integer(0))]=tabnames.Text(1);
         tabnames.Reset();

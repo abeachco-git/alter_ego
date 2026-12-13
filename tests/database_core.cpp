@@ -4384,7 +4384,9 @@ int case_database_core(int, char**) {
                     J{{"id",42},{"slot","Helm"},{"tab",1},{"upgrades",J::array({7,8})},{"infusions",J::array({9})}},
                     J{{"id",43},{"slot","Coat"},{"tab",1},{"upgrades",J::array({7})}},
                     J{{"id",44},{"slot","Gloves"},{"tab",1},{"upgrades",J::array({8})},{"upgrades_observed",false}},
-                    J{{"id",45},{"slot","Boots"},{"tab",1}}})}};
+                    J{{"id",45},{"slot","Boots"},{"tab",1}},
+                    J{{"id",46},{"slot","Ring1"},{"tab",1},{"infusions",J::array({9})}},
+                    J{{"id",47},{"slot","Ring2"},{"tab",1}}})}};
             assert(Cache::WriteCharacters(recoveredRoot,J{{"last_updated",100},{"characters",J::array({old})}}));
             Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(recoveredRoot).AccountCache().u8string(),DB::Connection::OpenMode::Existing);
             db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
@@ -4395,7 +4397,9 @@ int case_database_core(int, char**) {
                 J{{"id",42},{"slot","Helm"},{"upgrades",J::array({7,8})},{"infusions",J::array({9})}},
                 J{{"id",43},{"slot","Coat"},{"upgrades",J::array({6})}},
                 J{{"id",44},{"slot","Gloves"},{"upgrades",J::array({8})}},
-                J{{"id",45},{"slot","Boots"},{"upgrades",J::array()}}})}}});
+                J{{"id",45},{"slot","Boots"},{"upgrades",J::array()}},
+                J{{"id",46},{"slot","Ring1"},{"infusions",J::array()}},
+                J{{"id",47},{"slot","Ring2"},{"infusions",nullptr}}})}}});
             const auto capture=[&](int64_t stamp,const J& payload){
                 DB::Transaction tx(db);
                 assert(Cache::PrivateObservations::StoreEquipment(db,address,true,stamp,
@@ -4412,7 +4416,18 @@ int case_database_core(int, char**) {
             assert(recovered[0].value("upgrades_observed",false)&&recovered[0].value("infusions_observed",false));
             assert(!recovered[1].contains("upgrades_observed")); // different list
             assert(recovered[2].contains("upgrades_observed")&&!recovered[2].at("upgrades_observed").get<bool>());
-            assert(!recovered[3].contains("upgrades_observed")); // no fabricated legacy empty
+            assert(recovered[3].value("upgrades_observed",false)&&!recovered[3].contains("upgrades")); // explicit source empty
+            assert(!recovered[3].contains("infusions_observed")); // omitted source field is not evidence
+            assert(!recovered[4].contains("infusions_observed")); // mismatched positive list
+            assert(!recovered[5].contains("infusions_observed")); // explicit null is not an array
+            EquipmentItem emptyRecovered;Codec::Decode(recovered[3],emptyRecovered);
+            assert(AlterEgo::SocketEvidence::UpgradesComplete(emptyRecovered)&&emptyRecovered.upgrades.empty());
+            // A malformed cached vector must not be erased before empty-source
+            // corroboration; the invalid projection retains no marker.
+            db.Exec("UPDATE character_equipment_values SET value=4294967303 WHERE equipment_ordinal=4 AND kind='infusions'");
+            auto corrupt=readRows();
+            assert(!corrupt[4].contains("infusions")&&!corrupt[4].contains("infusions_observed"));
+            db.Exec("UPDATE character_equipment_values SET value=9 WHERE equipment_ordinal=4 AND kind='infusions'");
             EquipmentItem item;Codec::Decode(recovered[0],item);
             assert(AlterEgo::SocketEvidence::UpgradesComplete(item)&&AlterEgo::SocketEvidence::InfusionsComplete(item));
             assert(db.Scalar("SELECT count(*) FROM character_equipment WHERE upgrades_observed=1 OR infusions_observed=1")==0);
