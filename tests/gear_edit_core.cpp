@@ -284,6 +284,9 @@ int case_gear_edit_core(int, char**) {
     // Spear/Harpoon now share a valid terrestrial family; keep the
     // aquatic-only rejection check and test a real transition separately.
     assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","Trident",true)&&weapons==original);
+    assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","Speargun",true)&&weapons==original);
+    assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","UnknownWeapon",true)&&weapons==original);
+    assert(!ApplyComponentWeaponChange(weapons,"WeaponA2","Harpoon",true)&&weapons==original);
     auto spearDraft=weapons;
     assert(ApplyComponentWeaponChange(spearDraft,"WeaponA1","Harpoon",true));
     assert(!spearDraft["WeaponA1"].contains("item_id")&&
@@ -293,6 +296,7 @@ int case_gear_edit_core(int, char**) {
     assert(ApplyComponentWeaponChange(weapons,"WeaponA1","Greatsword",true));
     assert(!weapons["WeaponA1"].contains("item_id")&&weapons["WeaponA1"]["future"]==99&&!weapons.contains("WeaponA2"));
     assert(!ApplyComponentWeaponChange(weapons,"WeaponAquaticA","Spear",true));
+    assert(weapons["WeaponAquaticA"]["item_id"]==77);
     assert(ApplyComponentWeaponChange(weapons,"WeaponAquaticA","Trident",true)&&weapons.contains("WeaponA1"));
     Build parent;
     assert(!HasRecordedAquaticGear(parent.gear));

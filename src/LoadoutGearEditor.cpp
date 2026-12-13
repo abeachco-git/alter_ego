@@ -71,9 +71,12 @@ static bool GearCanPaste(const AlterEgo::SavedBuild& b,const std::string& slot,c
     if (c.data.weapon_type.empty()) return false;
     const auto weapons = AlterEgo::GW2API::GetProfessionWeapons(b.profession);
     if (!weapons) return false;
-    const auto it = weapons->find(c.data.weapon_type);
-    return it != weapons->end() && AlterEgo::EquipmentChoice::WeaponTypeEligible(
-        slot,it->first,it->second.mainhand,it->second.offhand,it->second.two_handed);
+    using namespace AlterEgo::EquipmentChoice;
+    const auto family=CanonicalWeaponType(c.data.weapon_type);
+    return std::any_of(weapons->begin(),weapons->end(),[&](const auto& entry){
+        return CanonicalWeaponType(entry.first)==family&&WeaponTypeEligible(
+            slot,entry.first,entry.second.mainhand,entry.second.offhand,entry.second.two_handed);
+    });
 }
 static void ExpandSharedRune(AlterEgo::SavedBuild& b) {
     if (!b.rune_id && b.rune_name.empty()) return;

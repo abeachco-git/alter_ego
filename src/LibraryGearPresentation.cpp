@@ -453,7 +453,7 @@ void RenderWeaponTypeChoices(const std::string& profession,const std::string& sl
         using Map=std::remove_const_t<typename decltype(weapons)::element_type>;
         auto physical=std::make_shared<Map>();
         for(const auto& type:AlterEgo::EquipmentChoice::PhysicalWeaponTypes){
-            auto& wd=(*physical)[type.name];wd.mainhand=type.mainhand;wd.offhand=type.offhand;wd.two_handed=type.twoHanded;
+            auto& wd=(*physical)[EquipmentChoice::CanonicalWeaponType(type.name)];wd.mainhand=type.mainhand;wd.offhand=type.offhand;wd.two_handed=type.twoHanded;
         }
         weapons=physical;
     }
@@ -461,6 +461,7 @@ void RenderWeaponTypeChoices(const std::string& profession,const std::string& sl
     const auto searchWords=AlterEgo::Search::Words(filter);
     struct Choice {std::string name,description;const AlterEgo::ProfessionWeaponData* data;};
     std::vector<Choice> rows;
+    std::set<std::string> families;
     for(const auto& [name,wd]:*weapons){
         if(!AlterEgo::EquipmentChoice::WeaponTypeEligible(slot,name,wd.mainhand,wd.offhand,wd.two_handed))continue;
         std::string desc=wd.two_handed?"Two-Handed":wd.mainhand&&wd.offhand?"Main / Off Hand":wd.mainhand?"Main Hand":"Off Hand";
@@ -470,6 +471,7 @@ void RenderWeaponTypeChoices(const std::string& profession,const std::string& sl
         }
         const auto label=WeaponDisplayName(name);
         if(!AlterEgo::Search::MatchesFields(searchWords,{label,name,desc}))continue;
+        if(!families.insert(EquipmentChoice::CanonicalWeaponType(name)).second)continue;
         rows.push_back({name,std::move(desc),&wd});
     }
     const auto draw=[&]{
@@ -477,7 +479,7 @@ void RenderWeaponTypeChoices(const std::string& profession,const std::string& sl
         const auto& name=row.name;const auto& desc=row.description;const auto& wd=*row.data;
         const auto label=WeaponDisplayName(name);
         ImGui::PushID(name.c_str());
-        const bool selected=current==name;
+        const bool selected=EquipmentChoice::CanonicalWeaponType(current)==EquipmentChoice::CanonicalWeaponType(name);
         const bool clicked=cards?AlterEgo::UI::CatalogCard("##weapon_option",label,desc.c_str(),selected):
             AlterEgo::UI::CatalogOption(label,desc.c_str(),selected);
         NameOptionContext(label);

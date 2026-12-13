@@ -124,7 +124,7 @@ constexpr Rule rules[]={
     S(24287, Water, 0, 0, 0, 905, true),
 };
 std::string Canonical(const std::string& name){
-    return name=="Harpoon"?"Spear":EquipmentChoice::CanonicalWeaponType(name);
+    return EquipmentChoice::CanonicalWeaponType(name);
 }
 bool Relevant(const Rule& r,const Context& c){
     if(c.profession!=r.profession)return false;

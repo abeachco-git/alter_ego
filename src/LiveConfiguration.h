@@ -291,11 +291,8 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
             !EquipmentChoice::ExactItemDefinitionMatchesSlot(slot,weapon,profession,*definition))continue;
         bool twoHanded=false;
         if(!weapon.empty()){
-            const auto physical=std::find_if(std::begin(EquipmentChoice::PhysicalWeaponTypes),std::end(EquipmentChoice::PhysicalWeaponTypes),
-                [&](const auto& t){return t.name==EquipmentChoice::CanonicalWeaponType(weapon);});
-            if(physical==std::end(EquipmentChoice::PhysicalWeaponTypes)||
-               !EquipmentChoice::WeaponTypeEligible(slot,weapon,physical->mainhand,physical->offhand,physical->twoHanded))continue;
-            twoHanded=physical->twoHanded;
+            // ExactItemDefinitionMatchesSlot already qualified the family.
+            twoHanded=EquipmentChoice::FindPhysicalWeaponType(weapon)->twoHanded;
         }
         EquipmentItem item;item.tab=out.active_equipment_tab;item.slot=slot;item.id=row.item_id.value;
         // A public catalog entry must match both the exact slot and the
@@ -304,7 +301,7 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
         if(Positive(row.skin_id)&&(definition->type=="Armor"||definition->type=="Back"||definition->type=="Weapon")){
             const auto skin=Catalog::GetSkinInfo(row.skin_id.value);
             if(skin&&skin->id==row.skin_id.value&&skin->type==definition->type&&
-                EquipmentChoice::ExactItemMatchesSlot(slot,weapon,profession,skin->type,skin->subtype,skin->weight_class))
+                EquipmentChoice::ExactSkinMatchesSlot(slot,weapon,profession,skin->type,skin->subtype,skin->weight_class))
                 item.skin=row.skin_id.value;
         }
         if(Positive(row.stat_id)){

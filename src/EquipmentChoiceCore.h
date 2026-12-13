@@ -67,12 +67,11 @@ inline bool WeaponEligible(const std::string& slot, bool mainhand,
     // Aquatic and future slot classes may have different restrictions.
     return true;
 }
+inline bool IsSpearWeaponType(const std::string& type){return type=="Harpoon"||type=="Spear";}
+inline bool IsAquaticOnlyWeaponType(const std::string& type){return type=="Speargun"||type=="Trident";}
 inline bool WeaponEnvironmentAllowed(const std::string& slot,const std::string& type){
-    if(type.empty())return true;
-    // Spears share one physical family across terrestrial and aquatic slots.
-    if(type=="Harpoon"||type=="Spear")return true;
-    const bool waterOnly=type=="Speargun"||type=="Trident";
-    return IsAquaticWeaponSlot(slot)==waterOnly;
+    if(type.empty()||IsSpearWeaponType(type))return true;
+    return IsAquaticWeaponSlot(slot)==IsAquaticOnlyWeaponType(type);
 }
 inline bool WeaponTypeEligible(const std::string& slot,const std::string& type,
     bool mainhand,bool offhand,bool twoHanded) {
@@ -102,16 +101,23 @@ inline constexpr PhysicalWeaponType PhysicalWeaponTypes[]={
     {"Staff",false,false,true},{"Sword",true,true,false},{"Torch",false,true,false},
     {"Trident",false,false,true},{"Warhorn",false,true,false}
 };
-inline bool KnownPhysicalWeaponType(const std::string& type){
-    for(const auto& entry:PhysicalWeaponTypes)if(type==entry.name)return true;
-    return type=="LongBow"||type=="ShortBow";
-}
 // Exact equipment identity is not a representative icon or a stat intent.
 inline std::string CanonicalWeaponType(std::string type){
     if(type=="LongBow")return "Longbow";
     if(type=="ShortBow")return "Shortbow";
-    if(type=="Harpoon")return "Spear";
+    if(IsSpearWeaponType(type))return "Spear";
     return type;
+}
+inline const PhysicalWeaponType* FindPhysicalWeaponType(const std::string& type){
+    const auto canonical=CanonicalWeaponType(type);
+    for(const auto& entry:PhysicalWeaponTypes)if(canonical==entry.name)return &entry;
+    return nullptr;
+}
+inline bool KnownPhysicalWeaponType(const std::string& type){return FindPhysicalWeaponType(type)!=nullptr;}
+inline bool PhysicalWeaponAllowed(const std::string& slot,const std::string& type){
+    const bool weaponSlot=slot=="WeaponA1"||slot=="WeaponA2"||slot=="WeaponB1"||slot=="WeaponB2"||IsAquaticWeaponSlot(slot);
+    const auto* physical=FindPhysicalWeaponType(type);
+    return weaponSlot&&physical&&WeaponTypeEligible(slot,type,physical->mainhand,physical->offhand,physical->twoHanded);
 }
 inline std::string ArmorWeight(const std::string& profession){
     if(profession=="Warrior"||profession=="Guardian"||profession=="Revenant")return "Heavy";
@@ -132,13 +138,17 @@ inline bool ExactItemMatchesSlot(const std::string& slot,const std::string& weap
     }
     if(slot=="WeaponA1"||slot=="WeaponA2"||slot=="WeaponB1"||slot=="WeaponB2"||IsAquaticWeaponSlot(slot)){
         if(type!="Weapon"||weapon.empty()||CanonicalWeaponType(weapon)!=CanonicalWeaponType(subtype))return false;
-        const auto canonical=CanonicalWeaponType(weapon);
-        for(const auto& physical:PhysicalWeaponTypes)
-            if(canonical==physical.name)
-                return WeaponTypeEligible(slot,canonical,physical.mainhand,physical.offhand,physical.twoHanded);
-        return false;
+        return PhysicalWeaponAllowed(slot,weapon);
     }
     return false;
+}
+// A universal clothing skin can be applied to armor of any weight.
+// Its cosmetic eligibility must not relax exact physical item admission.
+inline bool ExactSkinMatchesSlot(const std::string& slot,const std::string& weapon,
+    const std::string& profession,const std::string& type,const std::string& subtype,const std::string& weight){
+    if(type=="Armor"&&weight=="Clothing")
+        return ExactItemMatchesSlot(slot,weapon,profession,type,subtype,ArmorWeight(profession));
+    return ExactItemMatchesSlot(slot,weapon,profession,type,subtype,weight);
 }
 // The cache picker and final application check share the identical
 // typed metadata predicate. A name match never authorizes a slot.
@@ -176,12 +186,15 @@ struct WeaponChange {
     std::string displacedOffhand;
 };
 inline WeaponChange PlanWeaponChange(const std::string& slot,const std::string& current,
-    const std::string& next,bool twoHanded) {
+    const std::string& next,bool /*twoHanded*/) {
     WeaponChange plan;
+    const auto* physical=FindPhysicalWeaponType(next);
+    if(!next.empty()&&!PhysicalWeaponAllowed(slot,next))return plan;
     if(CanonicalWeaponType(current)==CanonicalWeaponType(next))return plan;
     plan.changed=true;
     if(next.empty())return plan;
     if(IsAquaticWeaponSlot(slot))return plan;
+    const bool twoHanded=physical->twoHanded;
     plan.trimToOne=!twoHanded;
     if(twoHanded&&slot=="WeaponA1")plan.displacedOffhand="WeaponA2";
     if(twoHanded&&slot=="WeaponB1")plan.displacedOffhand="WeaponB2";

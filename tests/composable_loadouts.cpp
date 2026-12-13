@@ -93,6 +93,8 @@ struct ConfigurationCatalog {
         else if(id==9006){info.type="Armor";info.subtype="HelmAquatic";info.weight_class="Light";}
         else if(id==9007){info.type="Weapon";info.subtype="Sword";}
         else if(id==9008){info.type="Armor";info.subtype="Helm";info.weight_class="Light";}
+        else if(id==9009){info.type="Armor";info.subtype="Helm";info.weight_class="Clothing";}
+        else if(id==9010){info.type="Weapon";info.subtype="Spear";}
         else return {};
         return info;
     }
@@ -1158,6 +1160,13 @@ void CheckConfiguration(){
             return Persistence::AdmittedEquipment(*projected,Persistence::Receipt{fields});
         };
         auto initial=admit(spear);assert(initial&&initial->equipment.size()==4);
+        auto cosmetic=spear;cosmetic.skin_id=known(9010);
+        auto transmuted=admit(cosmetic);
+        assert(transmuted&&AlterEgo::FindComparisonEquipment(transmuted->equipment,"WeaponB1",2)->skin==9010);
+        auto helmet=make(GWL_EQUIP_HELM,15);helmet.skin_id=known(9009);
+        auto clothing=ProjectActiveEquipment<ConfigurationCatalog>({helmet},"Necromancer");
+        assert(clothing&&clothing->equipment.front().skin==9009);
+        assert(!ProjectActiveEquipment<ConfigurationCatalog>({helmet},"Engineer"));
         auto old=*initial;old.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
         auto removed=admit(make(GWL_EQUIP_WEAPON_B_MAIN,0));assert(removed);
         auto removal=CC::Equipment(old,*removed,false);

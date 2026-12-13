@@ -1,4 +1,5 @@
 #include "../src/EquipmentChoiceCore.h"
+#include "../src/AE2WeaponType.h"
 #include <cassert>
 #include <nlohmann/json.hpp>
 int case_equipment_choice_core(int, char**) {
@@ -30,6 +31,16 @@ int case_equipment_choice_core(int, char**) {
     assert(land.changed&&!land.trimToOne&&land.displacedOffhand=="WeaponA2");
     const auto water=PlanWeaponChange("WeaponAquaticA","Trident","Harpoon",false);
     assert(water.changed&&!water.trimToOne&&water.displacedOffhand.empty());
+    assert(!PlanWeaponChange("WeaponB2","Sword","Harpoon",true).changed);
+    assert(!PlanWeaponChange("WeaponB1","Sword","Unknown",true).changed);
+    assert(!PlanWeaponChange("WeaponB1","Sword","Trident",true).changed);
+    assert(PlanWeaponChange("WeaponB1","Sword","Harpoon",false).displacedOffhand=="WeaponB2");
+    using AlterEgo::AE2::WeaponTypeToId;
+    using AlterEgo::AE2::WeaponTypeFromId;
+    assert(WeaponTypeToId("Harpoon")==265&&WeaponTypeToId("Spear")==265);
+    assert(std::string(WeaponTypeFromId(WeaponTypeToId("Harpoon")))=="Spear");
+    assert(WeaponTypeToId("LongBow")==35&&WeaponTypeToId("ShortBow")==107);
+    assert(!WeaponTypeToId("Speargun")&&!WeaponTypeToId("Trident")&&!WeaponTypeToId("Unknown"));
     const auto single=PlanWeaponChange("WeaponB1","Greatsword","Sword",false);
     assert(single.changed&&single.trimToOne&&single.displacedOffhand.empty());
     // The exact item picker and final selection use this same typed
@@ -45,6 +56,11 @@ int case_equipment_choice_core(int, char**) {
     assert(!ExactItemDefinitionMatchesSlot("Helm","","Necromancer",heavy));
     assert(!ExactItemDefinitionMatchesSlot("Helm","","Necromancer",malformed));
     assert(!ExactItemDefinitionMatchesSlot("Shoulders","","Necromancer",light));
+    using AlterEgo::EquipmentChoice::ExactSkinMatchesSlot;
+    using AlterEgo::EquipmentChoice::ExactItemMatchesSlot;
+    assert(ExactSkinMatchesSlot("Helm","","Engineer","Armor","Helm","Clothing"));
+    assert(!ExactSkinMatchesSlot("Coat","","Engineer","Armor","Helm","Clothing"));
+    assert(!ExactItemMatchesSlot("Helm","","Engineer","Armor","Helm","Clothing"));
     assert(ExactItemDefinitionMatchesSlot("WeaponAquaticA","Trident","Necromancer",aqua));
     assert(!ExactItemDefinitionMatchesSlot("WeaponA1","Trident","Necromancer",aqua));
     assert(!ExactItemDefinitionMatchesSlot("WeaponAquaticA","Sword","Necromancer",sword));
