@@ -22,7 +22,7 @@ struct Snapshot {
     uint64_t capabilities=0,suspendedCapabilities=0,coolingCapabilities=0;
     std::optional<ReleaseOffer> candidate;
     std::optional<Identity> rollbackIdentity;
-    std::string availableVersion,message;
+    std::string availableVersion,message,activationFailure;
 };
 // Prepare local selection independently of remote discovery.
 void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept;

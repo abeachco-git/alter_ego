@@ -12,7 +12,7 @@ struct ManagerStatus {
     bool updateAvailable=false,offline=false,enabled=false,activationAllowed=false;
     std::optional<Identity> selected,process,rollbackIdentity;
     std::optional<ReleaseOffer> candidate;
-    std::string availableVersion,message;
+    std::string availableVersion,message,activationFailure;
 };
 class Manager {
 public:
@@ -139,11 +139,18 @@ public:
     void Activate(const Cancel& cancel){
         Require(processCaptured_,"process_selection_unavailable");Checkpoint(cancel);
         if(activationAttempted_)return;
-        WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());Observe(store);
         activationAttempted_=true;
-        if(!status_.enabled||!status_.activationAllowed)return;
-        status_.active=module_.Start(lock,store);
-        if(status_.active)status_.message="Companion active";
+        try{
+            WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());Observe(store);
+            if(!status_.enabled||!status_.activationAllowed)return;
+            status_.active=module_.Start(lock,store);
+            if(status_.active)status_.message="Companion active";
+        }catch(const std::exception& e){
+            // Activation is a process-session outcome, not an update-check
+            // message. Keep it until restart even when selection changes.
+            status_.active=false;status_.activationFailure=e.what();
+            throw;
+        }
     }
     std::filesystem::path CompanionFolder(){
         WindowsFiles::InstallLock lock(root_);return lock.CompanionPath();

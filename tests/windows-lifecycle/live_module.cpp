@@ -393,14 +393,44 @@ void NegativeMapping(const fs::path& root,std::string_view binary){
     Require(fs::create_directory(root),"fixture_root");
     auto exercise=[&](const char* name,const char* reason,auto damage){
         const auto dir=root/name;Require(fs::create_directory(dir),"fixture_root");
-        InstallLock lock(dir);StateStore store(lock.StatePath(),true);lock.RecordInitialized();store.SetEnabled(true);
         const auto id=FixtureIdentity(1,binary);
-        store.Select(id,binary,Intent::Install,[&](const Identity& selected){lock.Promote(selected,binary);});
-        const auto installed=dir/"live"/"installed"/fs::u8path(VersionDirectory(id));
-        damage(installed);
-        ModuleOwner owner;Reject(reason,[&]{owner.Start(lock,store);});
-        assert(!GetModuleHandleW(L"GW2Live.dll")&&owner.Stop()==ModuleOwner::StopResult::Stopped);
-        assert(store.Current().selected==id);
+        {
+            InstallLock lock(dir);StateStore store(lock.StatePath(),true);lock.RecordInitialized();store.SetEnabled(true);
+            store.Select(id,binary,Intent::Install,[&](const Identity& selected){lock.Promote(selected,binary);});
+            const auto installed=dir/"live"/"installed"/fs::u8path(VersionDirectory(id));
+            damage(installed);
+            ModuleOwner owner;Reject(reason,[&]{owner.Start(lock,store);});
+            assert(!GetModuleHandleW(L"GW2Live.dll")&&owner.Stop()==ModuleOwner::StopResult::Stopped);
+            assert(store.Current().selected==id);
+        }
+        bool offline=false;
+        const auto fetch=[&](const std::string& url,const Manager::Cancel&){
+            Skinventory::HttpResponse response;
+            if(offline){response.networkUnavailable=true;return response;}
+            response.status_code=200;
+            if(url==Distribution::LatestApi){
+                response.body=nlohmann::json{{"id",10},{"tag_name","v1"},{"draft",false},{"prerelease",false},
+                    {"assets",nlohmann::json::array({
+                        {{"name","GW2Live.dll"},{"id",20},{"size",binary.size()},{"state","uploaded"}},
+                        {{"name","GW2Live.dll.sha256"},{"id",21},{"size",ChecksumBytes},{"state","uploaded"}}
+                    })}}.dump();
+            }else{
+                assert(url==Distribution::Url("v1","GW2Live.dll.sha256"));
+                response.body=Digest(binary)+"  GW2Live.dll\n";
+            }
+            return response;
+        };
+        const Manager::Cancel running=[] {return false;};
+        Manager manager(dir,fetch);manager.Prepare();
+        Reject(reason,[&]{manager.Activate(running);});
+        assert(manager.Status().activationFailure==reason&&!manager.Status().active);
+        manager.Check(running);
+        assert(manager.Status().activationFailure==reason&&manager.Status().updateAvailable&&!manager.Status().active);
+        offline=true;
+        Reject("distribution_unavailable",[&]{manager.Check(running);});
+        assert(manager.Status().activationFailure==reason&&manager.Status().offline&&!manager.Status().active);
+        assert(manager.Status().selected==id);
+        manager.Shutdown();
     };
     exercise("tampered-binary","binary_digest",[&](const fs::path& installed){
         auto damaged=std::string(binary);damaged.back()^=1;

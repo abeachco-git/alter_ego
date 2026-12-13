@@ -67,6 +67,7 @@ Snapshot FromManager(const ManagerStatus& status){
     view.manualSelected=status.selected&&status.selected->Manual();
     view.rollbackIdentity=status.rollbackIdentity;
     view.candidate=status.candidate;view.availableVersion=status.availableVersion;view.message=status.message;
+    view.activationFailure=status.activationFailure;
     return view;
 }
 enum class Work { Prepare,Activate,Check,Install,ImportManual,OpenFolder,Remove,Rollback,Enable,Disable };

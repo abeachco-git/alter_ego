@@ -13,9 +13,11 @@ int case_live_distribution(int,char**){
     assert(Limit(LatestApi)==MaxMetadata&&Limit(checksum)==ChecksumBytes&&Limit(dll)==MaxBinary);
     assert(Redirect(dll,cdn)&&Redirect(checksum,cdn));
     assert(!Redirect(LatestApi,cdn)&&!Redirect(dll,checksum)&&!Redirect(cdn,dll)&&!Redirect(cdn,cdn));
-    for(auto tag:{"..",".","a/b","%2e","a?x","a#x","security-policy","binary-channel"}){
+    for(auto tag:{"..",".","a/b","%2e","a?x","a#x"}){
         assert(!Limit(base+"download/"+tag+"/GW2Live.dll"));
     }
+    assert(Limit(Url("security-policy","GW2Live.dll"))==MaxBinary);
+    assert(Limit(Url("binary-channel","GW2Live.dll"))==MaxBinary);
     assert(!Limit(base+"latest/download/GW2Live.dll"));
     assert(!Limit(base+"download/v1.2.3/manifest.txt"));
     assert(!Limit("https://github.com.evil.invalid/abeachco-git/live-releases/releases/download/v1.2.3/GW2Live.dll"));

@@ -11,7 +11,6 @@ inline constexpr std::string_view AssetOrigin="https://release-assets.githubuser
 inline bool Starts(std::string_view s,std::string_view prefix){return s.substr(0,prefix.size())==prefix;}
 inline bool SafeTag(std::string_view tag){
     return !tag.empty()&&tag.size()<=64&&tag!="."&&tag!=".."&&
-        tag!="security-policy"&&tag!="binary-channel"&&
         std::all_of(tag.begin(),tag.end(),[](char c){
             return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-';
         });

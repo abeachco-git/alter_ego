@@ -359,7 +359,9 @@ void Render(const Context& view) {
             if(live.restartRequired)ImGui::TextWrapped("Restart the game to apply the selected change.");
             if(live.manualSelected)ImGui::TextDisabled("Manually installed companion");
             if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
-            if(!live.message.empty())ImGui::TextWrapped("%s",live.message.c_str());
+            if(live.enabled&&!live.activationFailure.empty())
+                ImGui::TextWrapped("Activation failed this game session: %s",live.activationFailure.c_str());
+            if(!live.message.empty()&&live.message!=live.activationFailure)ImGui::TextWrapped("%s",live.message.c_str());
             if(live.active&&live.enabled&&!live.sharedLayoutSuspended&&!live.gameplayReady)
                 ImGui::TextDisabled(live.accountEstablished?"Account previously verified; waiting for gameplay.":"Waiting for verified gameplay identity.");
             if(live.sharedLayoutSuspended)
