@@ -142,7 +142,17 @@ int case_native_inventory(int,char**){
         assert(S::SelectLiveStock(model,admission).Supersedes(bank.slot));
         auto unrelated=bank.slot;unrelated.scope="Equipment";
         assert(!S::SelectLiveStock(model,admission).Supersedes(unrelated));
-        model.inventory.liveItems[0].slot.id=42;model.inventory.liveItems[0].slot.count=8;
+        model.inventory.liveItems[0].slot.id=42;model.inventory.liveItems[0].slot.count=3;
+        assert(assess(admission).count==5&&assess(admission).complete);
+        const auto exact=S::SelectLiveStock(model,admission);
+        assert(!exact.Supersedes(bank.slot));
+        SellableQuantity unchangedSale;
+        unchangedSale.Add(bank.slot,model.inventory.flags.at(42),true,!exact.Supersedes(bank.slot));
+        assert(unchangedSale.count==3);
+        const auto expired=S::EvaluateLooseStock(model,42,"a","Hero",-1,exact,
+            [](const std::string& scope,const std::string&,std::optional<int64_t>){return scope!="Bank";});
+        assert(expired.count==2&&!expired.complete);
+        model.inventory.liveItems[0].slot.count=8;
         assert(assess(admission).count==2&&!assess(admission).complete);
         admission.completeRows.clear(); // partial does not establish an extent
         assert(assess(admission).count==5&&!assess(admission).complete);
@@ -179,6 +189,20 @@ int case_native_inventory(int,char**){
         assert(disputed.count==2&&!disputed.complete);
         model.scopes.at({"a","Bank",""}).liveConflict=false;
         assert(S::StoredScopeReady(model,"a","Bank",""));
+        model.scopes.at({"a","Bank",""}).liveConflict=true;
+        model.scopes.at({"a","Bank",""}).liveConflictScoped=true;
+        model.inventory.positionConflicts.emplace("a","Bank","",43);
+        assert(S::StoredScopeReady(model,"a","Bank","")&&!S::HasStorageConflict(model,bank.slot));
+        auto affected=bank.slot;affected.id=43;
+        assert(S::HasStorageConflict(model,affected));
+        const auto unaffected=S::EvaluateLooseStock(model,42,"a","Hero",-1,S::SelectLiveStock(model,{}),stockFresh);
+        assert(unaffected.count==5&&unaffected.complete);
+        model.inventory.positionConflicts.emplace("a","Bank","",42);
+        const auto affectedStock=S::EvaluateLooseStock(model,42,"a","Hero",-1,S::SelectLiveStock(model,{}),stockFresh);
+        assert(affectedStock.count==2&&!affectedStock.complete);
+        model.inventory.positionConflicts.clear();
+        model.scopes.at({"a","Bank",""}).liveConflict=false;
+        model.scopes.at({"a","Bank",""}).liveConflictScoped=false;
         model.inventory.materialConflicts.emplace("a",42);
         assert(S::HasStorageConflict(model,material.slot)&&!S::HasStorageConflict(model,bank.slot));
         assert(S::StoredScopeReady(model,"a","Materials",""));

@@ -295,11 +295,28 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
 // snapshot or newer comparable Live observation resolves it. Never mix
 // incomplete positional counts with API counts, including installed sockets.
 using ConflictKey=std::tuple<std::string,std::string,std::string>;
-inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
+using ItemConflictKey=std::tuple<std::string,std::string,std::string,uint32_t>;
+inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
+    std::set<ItemConflictKey>* items=nullptr,std::set<ConflictKey>* structural=nullptr){
     std::set<ConflictKey> conflicts;
+    std::set<std::tuple<std::string,std::string,int64_t>> affectedBags;
+    std::set<std::tuple<std::string,std::string,std::string,std::string>> affectedParents;
+    const auto markItem=[&](const ConflictKey& key,int64_t id){
+        conflicts.insert(key);
+        if(items&&id>0&&id<=UINT32_MAX)
+            items->emplace(std::get<0>(key),std::get<1>(key),std::get<2>(key),static_cast<uint32_t>(id));
+    };
+    const auto markBag=[&](const ConflictKey& key,int64_t position){
+        conflicts.insert(key);
+        affectedBags.emplace(std::get<0>(key),std::get<2>(key),position);
+    };
+    const auto markStructural=[&](const ConflictKey& key){
+        conflicts.insert(key);
+        if(structural)structural->insert(key);
+    };
     auto q=db.Prepare(
         "SELECT l.account,l.scope,l.character,l.kind,l.item_id,l.quantity,l.capacity,l.observed_us,"
-        "m.success,t.observed_us,s.position,s.item_id,s.quantity,b.position,b.item_id,b.capacity,e.quantity,e.observed_us "
+        "m.success,t.observed_us,s.position,s.item_id,s.quantity,b.position,b.item_id,b.capacity,e.quantity,e.observed_us,l.position "
         "FROM private_live_storage_values l "
         "JOIN native_inventory_scopes m ON m.account=l.account AND m.scope=l.scope AND m.character=l.character "
         "LEFT JOIN native_inventory_slot_stamps t ON t.account=l.account AND t.scope=l.scope AND t.character=l.character "
@@ -331,7 +348,13 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
             const auto apiItem=q.IsNull(14)?0:q.Integer(14);
             conflict=item!=apiItem||(item>0&&capacity>0&&!q.IsNull(15)&&capacity!=q.Integer(15));
         }
-        if(conflict)conflicts.emplace(q.Text(0),q.Text(1),q.Text(2));
+        if(conflict){
+            const ConflictKey key{q.Text(0),q.Text(1),q.Text(2)};
+            markItem(key,item);
+            markItem(key,kind==GWL_ITEM_POSITION?q.Integer(11):q.Integer(14));
+            if(kind==GWL_BAG_POSITION)markBag(key,q.Integer(18));
+            else if(!q.IsNull(10))affectedParents.emplace(q.Text(0),q.Text(1),q.Text(2),q.Text(10));
+        }
     }
     // A complete newer extent can also contradict an older occupied API
     // coordinate that no longer exists. This is protective evidence after
@@ -346,14 +369,14 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
         "WHERE m.success>0 AND (e.scope<>'Bags' OR (c.local_id=e.binding_id AND c.binding_revision=e.binding_revision))");
     auto live=db.Prepare("SELECT kind,container,position FROM private_live_storage_values WHERE account=? AND scope=? AND character=? "
         "AND binding_id=? AND binding_revision=? AND observed_us>=?");
-    auto slots=db.Prepare("SELECT position FROM native_inventory_slots WHERE account=? AND scope=? AND character=? "
+    auto slots=db.Prepare("SELECT position,item_id FROM native_inventory_slots WHERE account=? AND scope=? AND character=? "
         "AND item_id IS NOT NULL AND quantity>0 AND substr(position,1,1)<>'@'");
-    auto bags=db.Prepare("SELECT position FROM native_character_bags WHERE account=? AND character=? AND item_id IS NOT NULL");
+    auto bags=db.Prepare("SELECT position,item_id FROM native_character_bags WHERE account=? AND character=? AND item_id IS NOT NULL");
     while(extents.Step()){
         const auto api=ApiWatermark(extents.Integer(7),extents.IsNull(8)?std::nullopt:std::optional<int64_t>(extents.Integer(8)));
         if(extents.Integer(5)<=api)continue;
         const auto account=extents.Text(0),scope=extents.Text(1),character=extents.Text(2);
-        if(conflicts.count({account,scope,character}))continue;
+        const ConflictKey key{account,scope,character};
         const auto bindScope=[&](Database::Statement& q){q.Bind(1,account);q.Bind(2,scope);q.Bind(3,character);};
         // One bounded coordinate index per relevant extent, not a scan
         // of all Live positions for every API position.
@@ -365,18 +388,47 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
             else positions.insert(scope=="Bags"?std::to_string(live.Integer(1))+"/"+std::to_string(live.Integer(2)):std::to_string(live.Integer(2)));
         }
         live.Reset();
-        bool missing=positions.size()+containers.size()<static_cast<size_t>(extents.Integer(6));
-        if(!missing){
-            bindScope(slots);
-            while(slots.Step())if(!positions.count(slots.Text(0))){missing=true;break;}
-            slots.Reset();
+        // A broken retained extent is structural. A valid smaller extent
+        // only contradicts the formerly occupied coordinates it removes.
+        if(positions.size()+containers.size()<static_cast<size_t>(extents.Integer(6))){
+            markStructural(key);continue;
         }
-        if(!missing&&scope=="Bags"){
+        bindScope(slots);
+        while(slots.Step())if(!positions.count(slots.Text(0))){
+            markItem(key,slots.Integer(1));affectedParents.emplace(account,scope,character,slots.Text(0));
+        }
+        slots.Reset();
+        if(scope=="Bags"){
             bags.Bind(1,account);bags.Bind(2,character);
-            while(bags.Step())if(!containers.count(bags.Integer(0))){missing=true;break;}
+            while(bags.Step())if(!containers.count(bags.Integer(0))){
+                markItem(key,bags.Integer(1));markBag(key,bags.Integer(0));
+            }
             bags.Reset();
         }
-        if(missing)conflicts.emplace(account,scope,character);
+    }
+    // Installed sockets depend on the API occupant of their coordinate.
+    if(items&&!affectedParents.empty()){
+        auto sockets=db.Prepare("SELECT item_id FROM native_inventory_slots WHERE account=? AND scope=? AND character=? "
+            "AND item_id IS NOT NULL AND quantity>0 AND position LIKE ?");
+        for(const auto& [account,scope,character,position]:affectedParents){
+            const ConflictKey key{account,scope,character};
+            sockets.Bind(1,account);sockets.Bind(2,scope);sockets.Bind(3,character);sockets.Bind(4,"@installed/%/"+position);
+            while(sockets.Step())markItem(key,sockets.Integer(0));
+            sockets.Reset();
+        }
+    }
+    // A changed bag parent invalidates its dependent API coordinates, not
+    // unrelated bags. Include installed observations as retained evidence.
+    if(items&&!affectedBags.empty()){
+        auto contents=db.Prepare("SELECT item_id FROM native_inventory_slots WHERE account=? AND scope='Bags' AND character=? "
+            "AND item_id IS NOT NULL AND quantity>0 AND (position LIKE ? OR position LIKE ?)");
+        for(const auto& [account,character,position]:affectedBags){
+            const ConflictKey key{account,"Bags",character};
+            const auto prefix=std::to_string(position)+"/%";
+            contents.Bind(1,account);contents.Bind(2,character);contents.Bind(3,prefix);contents.Bind(4,"@installed/%/"+prefix);
+            while(contents.Step())markItem(key,contents.Integer(0));
+            contents.Reset();
+        }
     }
     return conflicts;
 }

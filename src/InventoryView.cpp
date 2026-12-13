@@ -150,7 +150,7 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         std::string label=LocationLabel(s);
         if(v->accounts.size()>1)label=Display(*a)+" / "+label;
         std::string status;
-        const auto warning=InventorySource::RetainedWarning(*v,s.account,s.scope,s.character,r.captured);
+        const auto warning=InventorySource::RetainedWarning(*v,s.account,s.scope,s.character,r.captured,s.id);
         if(liveStock.Supersedes(s))status="Retained API; superseded by Live";
         else if(*warning)status=warning;
         else if(InventorySource::HasStorageConflict(*v,s))status="Storage changed since API retrieval";

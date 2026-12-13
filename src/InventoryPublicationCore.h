@@ -24,6 +24,15 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
         if(out.admission.CompleteScope(v.inventory.liveItems,out.admission.account,scope,name))
             out.fullScopes.emplace(scope,name);
     }
+    // Exact current coordinate agreement preserves the separately
+    // retrieved API binding/quantity; it does not grant binding to Live.
+    for(const auto& row:v.inventory.liveItems){
+        const auto& s=row.slot;
+        if(!NativeInventory::LivePositionScope(s)||!s.id||s.count<=0||
+           !ScopePermitted(*account,s.scope)||!out.admission.Matches(row))continue;
+        auto [it,inserted]=out.positions.emplace(std::make_tuple(s.scope,s.character,s.position),&row);
+        if(!inserted)it->second=nullptr;
+    }
     if(ScopePermitted(*account,"Materials"))
         for(const auto& row:v.inventory.liveItems){
             const auto& s=row.slot;
@@ -66,7 +75,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
     };
     const auto scopeFresh=[&](const std::string& scope,const std::string& name={},std::optional<int64_t> stamp={}){
         return ScopePermitted(*a,scope)&&
-            (scope!="Materials"||!v.inventory.materialConflicts.count({account,id}))&&fresh(scope,name,stamp);
+            !HasStorageConflict(v,account,scope,name,id)&&fresh(scope,name,stamp);
     };
     const auto roster=v.inventory.rosters.find(account);
     const auto* materialEvidence=active?live.Material(id):nullptr;
@@ -100,9 +109,19 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
             if(s.scope=="Materials"&&s.character.empty())continue; // exact selection above
             if(LiveDisplayItem(s)&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
                 (s.scope=="Bank"||s.scope=="Shared inventory"||s.scope=="Bags")){
-                // Even a partial positive observation may be an unrepresented
-                // or differently bound item. Do not infer a confirmed shortage.
-                positivePosition=true;
+                // Exact agreement can retain the independently fresh API
+                // observation. No instance metadata is attributed to Live.
+                // New, changed or unqualified positions remain conservative.
+                bool comparable=false;
+                if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){
+                    const auto& row=v.inventory.rows[index];const auto& old=row.slot;
+                    if(old.account==s.account&&old.scope==s.scope&&old.character==s.character&&
+                       old.position==s.position&&old.count==s.count&&old.count>0&&
+                       scopeFresh(old.scope,old.character,row.captured)){
+                        comparable=true;break;
+                    }
+                }
+                if(!comparable)positivePosition=true;
             }
         }
     }
@@ -157,6 +176,10 @@ inline void FilterIdentityView(ReadModel& next,bool existingIndex=false){
     filterRows(next.inventory.rows);
     filterRows(next.inventory.nonStock);
     filterRows(next.inventory.liveItems);
+    for(auto it=next.inventory.positionConflicts.begin();it!=next.inventory.positionConflicts.end();)
+        if(std::get<1>(*it)=="Bags"&&!safe(std::get<0>(*it),std::get<2>(*it)))
+            it=next.inventory.positionConflicts.erase(it);
+        else ++it;
     auto& bags=next.inventory.bags;
     bags.erase(std::remove_if(bags.begin(),bags.end(),[&](const auto& b){return !safe(b.account,b.character);}),bags.end());
     auto& states=next.inventory.states;

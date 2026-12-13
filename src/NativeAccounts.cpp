@@ -2464,13 +2464,18 @@ std::optional<int64_t> WalletBalance(const ReadModel& v,const std::string& accou
         row!=v.inventory.wallet.end()&&row->source==WalletEvidence::Live&&IsWalletFresh(v,*row));
 }
 const char* RetainedWarning(const ReadModel& v,const std::string& account,const std::string& scope,
-    const std::string& character,std::optional<int64_t> observed){
+    const std::string& character,std::optional<int64_t> observed,uint32_t item){
     const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const Account& row){return row.id==account;});
     const auto it=v.scopes.find({account,scope,character});
     const auto now=Now();
     if(a==v.accounts.end()||v.blockedCredentials.count(account))return RefreshStatus::AccessLabel(RefreshStatus::Access::Unverified);
-    auto evidence=InspectStorageScope(account,scope,character,it==v.scopes.end()?nullptr:&it->second,ScopePermitted(*a,scope),now);
-    const bool conflict=it!=v.scopes.end()&&it->second.liveConflict;
+    const bool conflict=item?HasStorageConflict(v,account,scope,character,item):it!=v.scopes.end()&&it->second.liveConflict;
+    const ScopeState* state=it==v.scopes.end()?nullptr:&it->second;
+    std::optional<ScopeState> selected;
+    if(state&&state->liveConflict!=conflict){
+        selected=*state;selected->liveConflict=conflict;state=&*selected;
+    }
+    auto evidence=InspectStorageScope(account,scope,character,state,ScopePermitted(*a,scope),now);
     if(observed&&evidence.success>0&&evidence.success<=now){evidence.success=*observed;evidence.fresh=!conflict&&ScopeFresh(account,scope,character,*observed);}
     if(conflict&&evidence.access==RefreshStatus::Access::Allowed&&!evidence.failed)
         return "Storage changed since API retrieval";

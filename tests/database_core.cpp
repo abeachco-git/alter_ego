@@ -2914,7 +2914,18 @@ int case_database_core(int, char**) {
         // Contradictions protect stock eligibility, not API activity status.
         auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
         assert(projection.states.size()==1&&projection.states[0].liveConflict&&projection.states[0].status=="Ready");
+        assert(projection.states[0].liveConflictScoped&&projection.positionConflicts.count({"A","Bank","",11})==1);
         assert(projection.rows.size()==1&&projection.rows[0].slot.count==2);
+        // A partial observation of another coordinate cannot invalidate
+        // an independently qualified API row outside that observation.
+        db.Exec("INSERT INTO native_inventory_slots VALUES('A','Bank','','2',44,3,1,'',-1,-1)");
+        db.Exec("INSERT INTO native_inventory_slots VALUES('A','Bank','','@installed/0-0/0',777,1,1,'',-1,-1)");
+        const auto scoped=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(scoped.states[0].liveConflictScoped&&scoped.positionConflicts.count({"A","Bank","",11})==1);
+        assert(scoped.positionConflicts.count({"A","Bank","",44})==0&&scoped.rows.size()==3);
+        assert(scoped.positionConflicts.count({"A","Bank","",777})==1);
+        db.Exec("DELETE FROM native_inventory_slots WHERE account='A' AND scope='Bank' AND position='@installed/0-0/0'");
+        db.Exec("DELETE FROM native_inventory_slots WHERE account='A' AND scope='Bank' AND position='2'");
         assert(projection.liveItems.size()==2);
         const auto& emptyEvidence=projection.liveItems[0];
         assert(emptyEvidence.slot.scope=="Bank"&&emptyEvidence.slot.position=="1"&&

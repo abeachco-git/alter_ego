@@ -33,10 +33,15 @@ struct Progress {
 std::shared_ptr<const ReadModel> Read();
 Progress ReadProgress(uint64_t epoch);
 bool Busy();
+inline bool HasStorageConflict(const ReadModel& v,const std::string& account,const std::string& scope,
+    const std::string& character,uint32_t id){
+    if(scope=="Materials"&&character.empty())return v.inventory.materialConflicts.count({account,id})!=0;
+    const auto it=v.scopes.find({account,scope,character});
+    return (it!=v.scopes.end()&&it->second.liveConflict&&!it->second.liveConflictScoped)||
+        v.inventory.positionConflicts.count({account,scope,character,id})!=0;
+}
 inline bool HasStorageConflict(const ReadModel& v,const NativeInventory::Slot& s){
-    if(s.scope=="Materials"&&s.character.empty())return v.inventory.materialConflicts.count({s.account,s.id})!=0;
-    const auto it=v.scopes.find({s.account,s.scope,s.character});
-    return it!=v.scopes.end()&&it->second.liveConflict;
+    return HasStorageConflict(v,s.account,s.scope,s.character,s.id);
 }
 inline bool ScopePermitted(const Account& a,const std::string& scope){
     return RefreshEngine::InventoryPermitted(a.permissions,scope);
@@ -44,7 +49,7 @@ inline bool ScopePermitted(const Account& a,const std::string& scope){
 inline bool StoredScopeReady(const ReadModel& v,const std::string& account,const std::string& scope,const std::string& character){
     const auto it=v.scopes.find({account,scope,character});
     if(v.inventory.privateReadFailed||v.blockedCredentials.count(account)||
-        it==v.scopes.end()||it->second.liveConflict||it->second.status!="Ready")return false;
+        it==v.scopes.end()||(it->second.liveConflict&&!it->second.liveConflictScoped)||it->second.status!="Ready")return false;
     // Retained rows and scope clocks survive a credential change. Current
     // access must still authorize every verified stock consumer.
     const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==account;});
@@ -66,7 +71,7 @@ std::optional<int64_t> CurrentLiveWalletStamp(const ReadModel& v,const std::stri
 bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row);
 std::optional<int64_t> WalletBalance(const ReadModel& v,const std::string& account,uint32_t currency);
 const char* RetainedWarning(const ReadModel& v,const std::string& account,const std::string& scope,
-    const std::string& character={},std::optional<int64_t> observed={});
+    const std::string& character={},std::optional<int64_t> observed={},uint32_t item=0);
 const char* RetainedWarning(const NativeInventory::GuildRow& g);
 // One evaluation owns a current receipt selection from its immutable source.
 // A complete position extent may supersede API quantity, not grant binding.
@@ -77,13 +82,19 @@ struct LiveStockSelection {
     // material ID invalidates only the Live quantity; it cannot supersede
     // independently qualified API evidence.
     std::map<uint32_t,const NativeInventory::LiveItemEvidence*> materials;
+    std::map<std::tuple<std::string,std::string,std::string>,const NativeInventory::LiveItemEvidence*> positions;
+    bool Agrees(const NativeInventory::Slot& slot)const{
+        const auto it=positions.find({slot.scope,slot.character,slot.position});
+        return slot.account==admission.account&&slot.count>0&&it!=positions.end()&&it->second&&
+            it->second->slot.id==slot.id&&it->second->slot.count==slot.count;
+    }
     bool Replaces(const std::string& scope,const std::string& character)const{
         return fullScopes.count({scope,character})!=0;
     }
     bool Supersedes(const NativeInventory::Slot& slot)const{
         return !admission.account.empty()&&slot.account==admission.account&&
             !NativeInventory::InstalledObservation(slot)&&
-            (Replaces(slot.scope,slot.character)||
+            ((Replaces(slot.scope,slot.character)&&!Agrees(slot))||
              (slot.scope=="Materials"&&slot.character.empty()&&Material(slot.id)!=nullptr));
     }
     const NativeInventory::LiveItemEvidence* Material(uint32_t id)const{

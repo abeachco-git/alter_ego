@@ -17,6 +17,9 @@ struct ScopeState {std::string account,scope,character,status;int64_t attempted=
     // Read projection only: newer independently verified storage evidence
     // contradicts retained API stock. Not an API attempt or failure.
     bool liveConflict=false;
+    // Aggregate warning remains, but item-scoped contradictions are not
+    // a structural scope failure and cannot fence unrelated API stock.
+    bool liveConflictScoped=false;
 };
 struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;};
 struct BagRow {std::string account,character;BagContainer container;int64_t captured=0;};
@@ -61,6 +64,7 @@ struct Projection {
     // Newer comparable material contradictions are item-scoped, not an API
     // scope failure. Other material balances remain independently usable.
     std::set<std::pair<std::string,uint32_t>> materialConflicts;
+    std::set<std::tuple<std::string,std::string,std::string,uint32_t>> positionConflicts;
     bool NeedsLocalProjection(uint64_t generation)const{
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }

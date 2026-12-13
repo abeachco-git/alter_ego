@@ -27,3 +27,14 @@ Current NativeInventoryStore.cpp RecordLiveWallet replaces the native_wallet val
 The wider application audit remains open. No completion or independent paired qualification is asserted.
 
 Wallet source candidate includes explicit prior-schema migration, transactional retention, positive/zero/omitted API evidence, receipt expiry, display/search/physical selection, failed API eligibility and cross-account fixtures. Exact CI, paired and independently verified DLL still required. No provider changes or new API requests.
+
+
+### Positional storage reconciliation — source candidate
+
+The shared stock arbitration introduced in c382c9a9525201d31f792d29bd64209a38ee62d3 and cd1a8cb9f8a4c8678b612fa4add4d76d8dc01e48 suppresses all API positions when a current Live extent is complete, even exact same-coordinate item/count matches. This discards independently qualified binding evidence and reduces Have and sale quantities despite agreement. Durable positional contradiction also formerly fenced the entire scope when only one coordinate changed. Preserve independently fresh API rows on exact agreement without granting Live binding, refreshing API clocks or double counting. Keep protective contradictions for affected old/new item IDs in their account/scope/character; include installed dependents and affected bag contents. A structurally broken retained extent remains scope-wide protection. Unqualified/new positives do not establish usable stock or definite shortage; a genuinely complete extent can prove absence. No schema or provider change. Production policy and SQLite fixtures exercise exact agreement, expiry, changed/empty positions, unrelated item isolation and installed dependency. Exact CI and in-game qualification pending.
+
+### Additional contract triage
+
+Compared the pre-Live baseline with current production storage and transport paths. Bank, bags, Armory and wallet parsing retain the previously qualified validation rather than requiring new API qualification; shared HTTP release-asset handling is isolated from ordinary ArenaNet requests. Vault cache validation reuses the existing API parser. Other D10 changes (including explicit empty builds, equipment/socket evidence, cache freshness and shared public-definition consumers) require individual source and production-consumer review; do not treat history inventory as completed audit. No seed generation or new network acquisition authorized.
+
+Wallet source commit cfb282b301a38350a8157f552841d8e7d869c991: lifecycle #209 and dependency and both seed verification jobs passed; Windows #1797 (49177274738) was in progress at this checkpoint. No artifact or paired acceptance claimed.

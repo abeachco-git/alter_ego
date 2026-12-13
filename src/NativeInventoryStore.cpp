@@ -406,7 +406,8 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     // Compare in the same private snapshot as the API rows, before public
     // enrichment. No Live row is inserted into the physical-stock projection.
-    auto conflicts=Cache::LiveStorageStore::ReadConflicts(db);
+    std::set<Cache::LiveStorageStore::ConflictKey> structuralConflicts;
+    auto conflicts=Cache::LiveStorageStore::ReadConflicts(db,&out.positionConflicts,&structuralConflicts);
     Cache::LiveMaterialsStore::AddConflicts(db,out.materialConflicts);
     Cache::LiveStorageStore::AppendItemEvidence(db,out.liveItems);
     Cache::LiveMaterialsStore::AppendItemEvidence(db,out.liveItems);
@@ -424,7 +425,8 @@ Projection ReadPrivateProjection(Database::Connection& db) {
             status=="Validation failed: duplicate material ID"||status=="Validation failed: unidentified material row"))
             status="Ready";
         out.states.push_back({q.Text(0),q.Text(1),q.Text(2),status,q.Integer(4),q.Integer(5),
-            conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0});
+            conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0,
+            conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0&&structuralConflicts.count({q.Text(0),q.Text(1),q.Text(2)})==0});
     }
     auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success,(SELECT v.number_value FROM native_inventory_source_values v WHERE v.account=s.account AND v.scope=s.scope AND v.character=s.character AND v.position=s.position AND v.key='category' AND v.kind='number' AND s.scope='Materials') FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
     while(r.Step()){
