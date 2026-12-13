@@ -64,3 +64,5 @@ Package A qualified eight Rev 1 owners. Wiki is the sole approved ownership expa
 ### GW2 Live D6 remaining qualification
 
 - [ ] Final exact host, artifact and paired qualification for [D6 host safeguards](live-companion-integration.md#d6--build-evidence-and-retrieved-capture-integrity). Additional aquatic, stance-specific and template-specific companion fields require independently qualified evidence and coordinated compatible contract support; existing API fallback remains authoritative for unsupported fields.
+
+- [ ] D6.1 explicit-empty build evidence cache round-trip: implementation committed; exact combined host qualification and independent artifact verification pending. See [D6.1 integration ledger](live-companion-integration.md#d61--retrieved-build-evidence-round-trip).
