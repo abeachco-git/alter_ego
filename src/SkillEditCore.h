@@ -44,6 +44,33 @@ template<class Bar,class Resolve> RetrievedSkillProjection ProjectRetrievedSkill
     }
     return result;
 }
+// The fixed native packet cannot distinguish an omitted selection from
+// a recorded empty position. Only retrieved-source regeneration needs
+// this guard; original wire packets and authored saved builds retain their
+// existing independent semantics.
+template<class Build> std::string RetrievedSpecializationLinkFailure(const Build& build){
+    for(size_t i=0;i<3;++i){
+        const auto& line=build.specializations[i];
+        const auto label="Specialization line "+std::to_string(i+1);
+        if(!line.spec_id){
+            if(!line.explicitly_empty)return label+" is not recorded.";
+            continue;
+        }
+        for(size_t tier=0;tier<3;++tier)
+            if(!line.traits[tier]&&!(line.empty_traits&(1u<<tier)))
+                return label+", trait "+std::to_string(tier+1)+" is not recorded.";
+    }
+    return {};
+}
+inline std::string RetrievedSkillLinkFailure(const RetrievedSkillProjection& projection,bool aquatic){
+    for(size_t i=0;i<projection.slots.size();++i){
+        const auto evidence=projection.slots[i].evidence;
+        if(evidence==SlotEvidence::Unrecorded||evidence==SlotEvidence::Unresolved)
+            return std::string(aquatic?"Aquatic ":"Terrestrial ")+SlotLabel(i)+
+                (evidence==SlotEvidence::Unrecorded?" selection is not recorded.":" selection is unresolved.");
+    }
+    return {};
+}
 template<class Bar> void ApplyRetrievedSkillProjection(Bar& bar,const RetrievedSkillProjection& projection){
     bar.heal=projection.slots[0].id;
     for(size_t i=0;i<3;++i)bar.utilities[i]=projection.slots[i+1].id;

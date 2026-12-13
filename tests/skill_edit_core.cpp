@@ -452,6 +452,27 @@ int case_skill_edit_core(int,char**) {
         auto invalid=ProjectRetrievedSkillBar(api,true,2,0,resolve);
         assert(invalid.slots[1].evidence==SlotEvidence::Unresolved&&invalid.slots[2].id==999);
         assert(ProjectRetrievedSkillBar(api,false,2,0,resolve).slots[0].id==77043);
+        // Retrieved native export may encode explicit emptiness, not
+        // unrecorded or unresolved fields. Land/water evidence is separate.
+        RetrievedBar sparse{1,{2,0,4},5,0};
+        const auto land=ProjectRetrievedSkillBar(sparse,false,0,0,resolve);
+        assert(RetrievedSkillLinkFailure(land,false).find("Terrestrial Utility 2")!=std::string::npos);
+        sparse.empty_slots=4;
+        assert(RetrievedSkillLinkFailure(ProjectRetrievedSkillBar(sparse,false,0,0,resolve),false).empty());
+        assert(RetrievedSkillLinkFailure(waterProjection,true).find("Aquatic Heal")!=std::string::npos);
+        assert(RetrievedSkillLinkFailure(assassin,false).empty());
+        assert(!RetrievedSkillLinkFailure(unavailable,false).empty());
+        struct RetrievedBuild {
+            struct Line{uint32_t spec_id=0;int traits[3]={};bool explicitly_empty=false;uint8_t empty_traits=0;};
+            Line specializations[3];
+        } build;
+        assert(!RetrievedSpecializationLinkFailure(build).empty());
+        for(auto& line:build.specializations)line.explicitly_empty=true;
+        assert(RetrievedSpecializationLinkFailure(build).empty());
+        build.specializations[0]={34,{11,0,13},false,0};
+        assert(!RetrievedSpecializationLinkFailure(build).empty());
+        build.specializations[0].empty_traits=2;
+        assert(RetrievedSpecializationLinkFailure(build).empty());
     }
     TestBar land{1,{2,3,4},5},water{6,{7,8,9},10};
     assert(SetSlot(land,2,4));

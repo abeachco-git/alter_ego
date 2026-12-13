@@ -196,15 +196,14 @@ static std::string EncodeBuildTabChatLinkChecked(const AlterEgo::BuildTemplate& 
             return {};
         }
     }
+    const auto specializationFailure=AlterEgo::SkillEdit::RetrievedSpecializationLinkFailure(bt);
+    if(!specializationFailure.empty()){if(failure)*failure=specializationFailure;return {};}
     const auto catalog=AlterEgo::PublicCatalog::Get();
     auto projected=bt;
     for(int env=0;env<2;++env){
         const auto skills=AlterEgo::GW2API::ProjectLiveSkills(bt,env!=0);
-        for(size_t i=0;i<skills.slots.size();++i)
-            if(skills.slots[i].evidence==AlterEgo::SkillEdit::SlotEvidence::Unresolved){
-                if(failure)*failure=std::string(env?"Aquatic ":"Terrestrial ")+AlterEgo::SkillEdit::SlotLabel(i)+" selection is unresolved.";
-                return {};
-            }
+        const auto skillFailure=AlterEgo::SkillEdit::RetrievedSkillLinkFailure(skills,env!=0);
+        if(!skillFailure.empty()){if(failure)*failure=skillFailure;return {};}
         AlterEgo::SkillEdit::ApplyRetrievedSkillProjection(env?projected.aquatic_skills:projected.terrestrial_skills,skills);
     }
     const auto link=AlterEgo::ProjectDerivedBuildLink(projected,
