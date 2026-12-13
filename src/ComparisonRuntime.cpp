@@ -183,13 +183,14 @@ AlterEgo::BuildComparison Calculate(
         for (const auto& entry : saved.gear) {
             const std::string& slot = entry.first;
             const auto& gs = entry.second;
-            const auto* eq = getEquipped(slot);
+            const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
+            const auto* eq=resolution.item;
             const bool aquatic=AlterEgo::IsAquaticComparisonSlot(slot);
             const auto group=[&](const char* land){return aquatic?"Aquatic":land;};
             if (!eq || !eq->id) {
                 const bool tabKnown=gearCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0 &&
                     (gearCharacter.equipment_tab_names.count(equipmentTab)||std::any_of(gearCharacter.equipment.begin(),gearCharacter.equipment.end(),[&](const auto& item){return item.tab==equipmentTab;}));
-                if((eq&&eq->explicitly_empty)||tabKnown)result.Add(group("Equipment"),slot,"present","missing","Equipped","Not equipped");
+                if(!resolution.ambiguous&&!resolution.physicalOnly&&((eq&&eq->explicitly_empty)||tabKnown))result.Add(group("Equipment"),slot,"present","missing","Equipped","Not equipped");
                 else result.AddUnverified(group("Equipment"),slot,"Equipped","Equipment not verified");
                 continue;
             }
@@ -333,7 +334,8 @@ AlterEgo::BuildComparison Calculate(
             if (!equipped) {
                 // Missing live equipment is not evidence that a saved sigil
                 // requirement was satisfied (or even definitely differs).
-                if (partialLiveEquipment||savedSigils["gear"].contains(slot))
+                const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
+                if(partialLiveEquipment||savedSigils["gear"].contains(slot)||resolution.ambiguous||resolution.physicalOnly)
                     missingLiveSigilData = true;
                 continue;
             }
@@ -497,7 +499,10 @@ AlterEgo::BuildComparison Calculate(
         const auto liveTotals=GetLiveInfusionSummary(gearCharacter,equipmentTab,config);
         bool observedComplete=gearCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0;
         for(const auto& eq:gearCharacter.equipment){
-            if(!eq.id||eq.tab!=equipmentTab||!AlterEgo::InfusionSlotInConfiguration(eq.slot,config)||eq.infusions_observed||!eq.infusions.empty())continue;
+            if(!eq.id||eq.tab!=equipmentTab||!AlterEgo::InfusionSlotInConfiguration(eq.slot,config))continue;
+            const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,eq.slot,equipmentTab);
+            if(resolution.ambiguous||resolution.physicalOnly){observedComplete=false;continue;}
+            if(eq.infusions_observed||!eq.infusions.empty())continue;
             const auto capacity=context.resolveInfusionCapacity(eq.slot,liveCharacter.profession,"",eq.id,false);
             if(!capacity.verified||capacity.limit>0)observedComplete=false;
         }
@@ -544,13 +549,17 @@ AlterEgo::BuildComparison Calculate(
         const auto slot=AlterEgo::CanonicalComparisonSlot(e.slot);
         if(!e.id||!AlterEgo::IsEquipmentInCapturedBuild(slot,e.tab,equipmentTab)||AlterEgo::IsAquaticComparisonSlot(slot))continue;
         hasLand=true;
-        if(!recorded.count(slot))completeGear=false;
+        const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
+        if(resolution.ambiguous||resolution.physicalOnly||!recorded.count(slot))completeGear=false;
     }
     bool aquaticPartial=false;
     if(std::any_of(saved.gear.begin(),saved.gear.end(),[](const auto& entry){return AlterEgo::IsAquaticComparisonSlot(entry.first);})){
         for(const auto& e:gearCharacter.equipment){
             const auto slot=AlterEgo::CanonicalComparisonSlot(e.slot);
-            if(e.id&&e.tab==equipmentTab&&AlterEgo::IsAquaticComparisonSlot(slot)&&!recorded.count(slot))aquaticPartial=true;
+            if(e.id&&e.tab==equipmentTab&&AlterEgo::IsAquaticComparisonSlot(slot)){
+                const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
+                if(resolution.ambiguous||resolution.physicalOnly||!recorded.count(slot))aquaticPartial=true;
+            }
         }
     }
     result.SetCoverage(completeBuild,completeGear&&hasLand&&!recorded.empty(),aquaticPartial);

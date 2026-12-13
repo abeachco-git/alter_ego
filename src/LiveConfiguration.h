@@ -378,16 +378,8 @@ struct ExactEquipmentResolution {
 inline ExactEquipmentResolution ResolveExactEquipment(const Character& ch,const char* slot,int tab,
     bool excludePhysical=false){
     if(!slot)return {};
-    const auto key=CanonicalComparisonSlot(slot);
-    ExactEquipmentResolution out;
-    for(const auto& item:ch.equipment){
-        if(item.tab!=tab||CanonicalComparisonSlot(item.slot)!=key||
-           (excludePhysical&&item.physical_supplement))continue;
-        if(out.item)return {nullptr,true};
-        out.item=&item;
-    }
-    if(out.item&&out.item->physical_supplement)out.item=nullptr;
-    return out;
+    const auto result=ResolveExactEquipmentRow(ch.equipment,slot,tab,excludePhysical);
+    return {result.item,result.ambiguous};
 }
 // Preserve the existing shared relic comparison only for the retrieved
 // active template. No shared relic belongs in a wardrobe export.

@@ -33,6 +33,25 @@ int case_build_compare_core(int, char**) {
         assert(Qualified(ch,gear,0,5)&&!Qualified(ch,gear,0,6));
         ch.equipment_tab_names.erase(5);
         assert(!Qualified(ch,gear,0,5));
+        auto exact=ch;
+        exact.equipment.push_back({201,"Relic",2});
+        exact.equipment.push_back({202,"Coat",2,true});
+        const auto verify=[&]{
+            const auto rows=EquipmentRows(exact,2);
+            assert(rows&&rows->size()==2);
+            const auto* relic=AlterEgo::FindComparisonEquipment(exact.equipment,"Relic",2);
+            assert(relic&&relic->id==201);
+            assert(std::count(rows->begin(),rows->end(),relic)==1);
+            assert(std::none_of(rows->begin(),rows->end(),[](const auto* item){return item->id==101||item->id==202;}));
+        };
+        verify();std::reverse(exact.equipment.begin(),exact.equipment.end());verify();
+        exact.equipment.push_back({203,"Relic",2});
+        assert(!EquipmentRows(exact,2));
+        assert(AlterEgo::ResolveComparisonEquipment(exact.equipment,"Relic",2).ambiguous);
+        exact.equipment.pop_back();
+        exact.equipment.push_back({301,"AquaticA",2});
+        exact.equipment.push_back({302,"WeaponAquaticA",2});
+        assert(!EquipmentRows(exact,2));
         bool draftRetained=true;
         const auto deferred=[&]{return Qualified(ch,full,4,2);};
         assert(deferred());
@@ -358,10 +377,16 @@ int case_build_compare_core(int, char**) {
     AlterEgo::BuildComparison aquaticPartial;aquaticPartial.SetCoverage(true,true,true);
     aquaticPartial.Add("Aquatic","Breather rune","1","1","A","A");
     assert(!AlterEgo::Recognize(aquaticPartial).Full());
-    struct Equipment{std::string slot;int tab;};
+    struct Equipment{std::string slot;int tab;bool physical_supplement=false;};
     std::vector<Equipment> slots={{"Helm",0},{"Relic",0},{"AquaticA",2},{"WeaponAquaticA",1}};
     assert(!AlterEgo::FindComparisonEquipment(slots,"Helm",2));
     assert(AlterEgo::FindComparisonEquipment(slots,"Relic",2)==&slots[1]);
     assert(AlterEgo::FindComparisonEquipment(slots,"WeaponAquaticA",2)==&slots[2]);
+    slots.push_back({"WeaponAquaticA",2});
+    assert(AlterEgo::ResolveComparisonEquipment(slots,"AquaticA",2).ambiguous);
+    assert(!AlterEgo::FindComparisonEquipment(slots,"WeaponAquaticA",2));
+    slots.push_back({"Relic",2,true});
+    assert(AlterEgo::ResolveComparisonEquipment(slots,"Relic",2).physicalOnly);
+    assert(!AlterEgo::FindComparisonEquipment(slots,"Relic",2));
     return 0;
 }

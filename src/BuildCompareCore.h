@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <array>
 #include <set>
+#include <optional>
 #include "AscendedStatNames.h"
 #include "SkillEditTypes.h"
 #include "ChatLink.h"
@@ -27,13 +28,35 @@ inline std::string CanonicalComparisonSlot(const std::string& slot) {
     if(slot=="Breather")return "HelmAquatic";
     return slot;
 }
-// Exact tab first; only relic is a shared equipment requirement. Alias lookup
-// is read-only and never rewrites stored physical identity.
-template<class Items> inline const typename Items::value_type* FindComparisonEquipment(const Items& items,const std::string& slot,int tab){
+// Exact semantic identity is independent of row order.
+template<class Item> struct EquipmentRowResolution {
+    const Item* item=nullptr;
+    bool ambiguous=false;
+    bool physicalOnly=false;
+};
+template<class Items> auto ResolveExactEquipmentRow(const Items& items,const std::string& slot,int tab,
+    bool excludePhysical=false)->EquipmentRowResolution<typename Items::value_type>{
     const auto key=CanonicalComparisonSlot(slot);
-    for(const auto& eq:items)if(CanonicalComparisonSlot(eq.slot)==key&&eq.tab==tab)return &eq;
-    if(key=="Relic")for(const auto& eq:items)if(eq.slot=="Relic"&&eq.tab==0)return &eq;
-    return nullptr;
+    EquipmentRowResolution<typename Items::value_type> result;
+    for(const auto& eq:items){
+        if(eq.tab!=tab||CanonicalComparisonSlot(eq.slot)!=key||(excludePhysical&&eq.physical_supplement))continue;
+        if(result.item)return {nullptr,true,false};
+        result.item=&eq;
+    }
+    if(result.item&&result.item->physical_supplement){result.item=nullptr;result.physicalOnly=true;}
+    return result;
+}
+// Exact tab first; only relic has shared fallback. Ambiguous or physical-only
+// exact rows must not fall through to a different item.
+template<class Items> auto ResolveComparisonEquipment(const Items& items,const std::string& slot,int tab,
+    bool excludePhysical=false)->EquipmentRowResolution<typename Items::value_type>{
+    if(tab<=0)return {};
+    const auto exact=ResolveExactEquipmentRow(items,slot,tab,excludePhysical);
+    if(exact.item||exact.ambiguous||exact.physicalOnly||CanonicalComparisonSlot(slot)!="Relic")return exact;
+    return ResolveExactEquipmentRow(items,slot,0,excludePhysical);
+}
+template<class Items> inline const typename Items::value_type* FindComparisonEquipment(const Items& items,const std::string& slot,int tab){
+    return ResolveComparisonEquipment(items,slot,tab).item;
 }
 inline bool IsAquaticComparisonSlot(const std::string& slot) {
     const auto key=CanonicalComparisonSlot(slot);
@@ -75,6 +98,29 @@ bool HasEquipment(const Character& source,int tab){
         shared=true;
     }
     return tabKnown&&shared;
+}
+// One resolved row list for every capture pass. Shared relics require a
+// retrieved tab, and physical supplements are not semantic capture rows.
+template<class Character>
+auto EquipmentRows(const Character& source,int tab)
+    ->std::optional<std::vector<decltype(&source.equipment.front())>>{
+    if(tab<=0)return std::nullopt;
+    std::vector<decltype(&source.equipment.front())> out;
+    std::set<std::string> seen;
+    const bool tabKnown=source.active_equipment_tab==tab||source.equipment_tab_names.count(tab)!=0||
+        std::any_of(source.equipment.begin(),source.equipment.end(),[&](const auto& row){
+            return row.tab==tab&&row.id&&!row.physical_supplement;
+        });
+    for(const auto& row:source.equipment){
+        if(row.physical_supplement||!IsEquipmentInCapturedBuild(row.slot,row.tab,tab)||
+           (row.tab==0&&!tabKnown))continue;
+        const auto slot=CanonicalComparisonSlot(row.slot);
+        if(!seen.insert(slot).second)continue;
+        const auto resolution=ResolveComparisonEquipment(source.equipment,slot,tab,true);
+        if(resolution.ambiguous)return std::nullopt;
+        if(resolution.item&&resolution.item->id)out.push_back(resolution.item);
+    }
+    return out;
 }
 template<class Character>
 bool Qualified(const Character& source,Requirements required,int buildTab,int equipmentTab){

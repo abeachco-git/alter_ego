@@ -385,11 +385,12 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
             if (includeGear) {
                 const auto* ch = capturedChar;
                 if (ch) {
+                    const auto selected=CaptureSource::EquipmentRows(*ch,equipTab);
+                    if(!selected)return sb;
                     // Pre-fetch any item details not yet cached (weapons, upgrades)
                     std::vector<uint32_t> missingIds;
-                    for (const auto& eq : ch->equipment) {
-                        if (!AlterEgo::IsEquipmentInCapturedBuild(
-                                eq.slot, eq.tab, equipTab)) continue;
+                    for (const auto* row : *selected) {
+                        const auto& eq=*row;
                         if (eq.id != 0 && !AlterEgo::GW2API::GetItemInfo(eq.id))
                             missingIds.push_back(eq.id);
                         for (auto uid : eq.upgrades) {
@@ -401,9 +402,8 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         AlterEgo::GW2API::FetchItemDetails(missingIds);
 
                     std::string sharedRune;
-                    for (const auto& eq : ch->equipment) {
-                        if (!AlterEgo::IsEquipmentInCapturedBuild(
-                                eq.slot, eq.tab, equipTab)) continue;
+                    for (const auto* row : *selected) {
+                        const auto& eq=*row;
 
                         AlterEgo::BuildGearSlot gs;
                         gs.slot = eq.slot;
@@ -457,8 +457,8 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                     }
                     sb.rune_name = sharedRune;
                     // Store shared rune ID from first armor piece
-                    for (const auto& eq2 : ch->equipment) {
-                        if (eq2.tab != equipTab) continue;
+                    for (const auto* row : *selected) {
+                        const auto& eq2=*row;
                         bool isArmor2 = (eq2.slot == "Helm" || eq2.slot == "Shoulders" ||
                                          eq2.slot == "Coat" || eq2.slot == "Gloves" ||
                                          eq2.slot == "Leggings" || eq2.slot == "Boots");
@@ -471,11 +471,9 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                     // Relics from /equipment can be shared (tab 0) even when
                     // displayed in a numbered tab. Keep the original item ID
                     // if public item details have not loaded yet.
-                    for (const auto& eq : ch->equipment) {
-                        if (eq.slot == "Relic" &&
-                            AlterEgo::IsEquipmentInCapturedBuild(
-                                eq.slot, eq.tab, equipTab) &&
-                            eq.id != 0) {
+                    for (const auto* row : *selected) {
+                        const auto& eq=*row;
+                        if (eq.slot == "Relic") {
                             const auto relicInfo = AlterEgo::GW2API::GetItemInfo(eq.id);
                             if (relicInfo) {
                                 sb.relic_name = relicInfo->name;
@@ -507,7 +505,8 @@ int ActiveEquipmentTab(const AlterEgo::Character& ch) {
     return ch.active_equipment_tab > 0 ? ch.active_equipment_tab : 1;
 }
 AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int buildIndex, int equipmentTab) {
-    if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()) return {};
+    if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()||
+        !CaptureSource::EquipmentRows(ch,equipmentTab)) return {};
     const auto& bt = ch.build_tabs[buildIndex];
     const std::string link=ResolveLiveBuildLink(ch,bt,nullptr);
     return CaptureRetrievedBuildSnapshot(ch, bt, equipmentTab, true,
@@ -554,10 +553,14 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
 
     if (!stacked) ImGui::SameLine();
     if (RenderActionButton("Share##live_share", ImVec2(buttonWidth, 0))) {
-        shareSnapshot = MakeLiveShareSnapshot(ch, buildIdx, equipTab);
-        shareSource=ch;
-        shareBuildIdx = buildIdx;
-        ImGui::OpenPopup("##live_share_menu");
+        if(!CaptureSource::EquipmentRows(ch,equipTab)){
+            if(APIDefs)APIDefs->GUI_SendAlert("Equipment rows are ambiguous. Refresh retrieved equipment before sharing.");
+        }else{
+            shareSnapshot = MakeLiveShareSnapshot(ch, buildIdx, equipTab);
+            shareSource=ch;
+            shareBuildIdx = buildIdx;
+            ImGui::OpenPopup("##live_share_menu");
+        }
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Share the selected character's retrieved build and equipment, not a saved build.");
@@ -1169,13 +1172,16 @@ static void RenderSaveToLibraryDialog() {
     const bool captureSkills=g_SaveLibTarget==0||g_SaveLibComponentKind==1||g_SaveLibComponentKind==11;
     const auto captureFailure=captureBuild?
         SkillEdit::RetrievedBuildCaptureFailure(*captureBuild,captureBase,captureSkills):std::string{};
-    const bool ready=sourceChar&&captureFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
+    const bool ambiguousGear=sourceChar&&needsEquipment&&!fashion&&
+        !CaptureSource::EquipmentRows(*sourceChar,g_SaveLibEquipTab);
+    const bool ready=sourceChar&&!ambiguousGear&&captureFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
         (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
         (g_SaveLibTarget!=0||g_SaveLibEquipmentMode!=2||!Composable::ComponentNameKey(g_SaveLibSetName).empty())&&
         (!(entireSet||(g_SaveLibTarget==0&&g_SaveLibEquipmentMode==2))||!g_SaveLibSetKinds.empty());
     if(!sourceChar)UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Character source changed or is unavailable. Cancel and reopen capture.");
     else if(needsBuild&&!currentBuild())ImGui::TextDisabled("Select a retrieved build tab.");
     else if(!captureFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),captureFailure+" Refresh retrieved build data or capture an independent component.");
+    else if(ambiguousGear)ImGui::TextDisabled("Equipment rows are ambiguous. Refresh retrieved equipment.");
     else if(needsEquipment&&!hasEquipment(g_SaveLibEquipTab))ImGui::TextDisabled("No retrieved equipment in this tab.");
     ImGui::Spacing();
     ImGui::Separator();
