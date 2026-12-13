@@ -226,8 +226,8 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const auto recognition=AlterEgo::Recognize(result);
     if(result.PartialLiveBuild()||result.PartialLiveEquipment())
         ImGui::TextDisabled("Build: %s / equipment: %s",
-            result.PartialLiveBuild()?(recognition.buildApiFallback?"Live + API fallback":"Live (partial)"):"retrieved API",
-            result.PartialLiveEquipment()?(recognition.equipmentApiFallback?"Live + API fallback":"Live (partial)"):"retrieved API");
+            result.PartialLiveBuild()?(recognition.buildApiFallback?"Live + API":"Live"):"API",
+            result.PartialLiveEquipment()?(recognition.equipmentApiFallback?"Live + API":"Live"):"API");
     if(buildContradiction||equipmentContradiction)
         ImGui::TextColored(warningColor,"Selected configuration changed; retrieved comparison is incomplete");
     const bool verifiedMatch=recognition.Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity&&
@@ -434,6 +434,11 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                         ImGui::TextWrapped("%s", field.c_str());
                     else
                         ImGui::TextWrapped("%s / %s", row->group.c_str(),field.c_str());
+                    if(ImGui::IsItemHovered()){
+                        if(row->source==ComparisonSource::ApiFallback)AlterEgo::UI::Hint("Source: retrieved API");
+                        else if(row->source==ComparisonSource::MixedApiLive)AlterEgo::UI::Hint("Source: Live + API; insufficient current evidence");
+                        else if(row->source==ComparisonSource::PartialLive)AlterEgo::UI::Hint("Source: Live");
+                    }
                     auto renderEntity=[&](bool live){
                         const auto& label=live?row->current:row->saved;
                         const auto& ids=live?row->liveLinks:row->savedLinks;
@@ -505,10 +510,6 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                     const bool liveHandled=renderEntity(true);
                     if (!row->verified || !row->matches) ImGui::PopStyleColor();
                     if(!liveHandled)linkMenu(row->liveLinks,"##live_link_actions");
-                    if(row->source==ComparisonSource::ApiFallback)
-                        ImGui::TextDisabled("Retrieved API");
-                    else if(row->source==ComparisonSource::MixedApiLive)
-                        ImGui::TextDisabled("Live + API (not verified)");
                 }
                 if (!displayed) {
                     ImGui::TableNextRow();

@@ -12,6 +12,8 @@
 #include "SkillEditTypes.h"
 #include "ChatLink.h"
 #include "EquipmentSocketEvidence.h"
+#include "EquipmentChoiceCore.h"
+#include <map>
 
 // UI-independent comparison results. Keys are the canonical values (IDs etc.);
 // labels are resolved names and may differ when cache lookups are incomplete.
@@ -611,11 +613,19 @@ struct ConfigurationHealth {
 };
 inline ConfigurationHealth SummarizeHealth(const BuildComparison& comparison) {
     ConfigurationHealth h;h.evidence=Recognize(comparison);
-    std::set<std::string> build,gear,unknown;bool totals=false;
+    std::set<std::string> build,gear;
+    std::map<std::string,std::set<std::string>> unknown;
+    bool totals=false,unknownBuild=false,unknownGear=false;
     for(const auto& row:comparison.Rows()){
         if(row.verified&&row.matches)continue;
         const auto label=HealthCategory(row);
-        if(!row.verified){unknown.insert(label);continue;}
+        if(!row.verified){
+            const auto field=EquipmentChoice::ComparisonDisplayField(row.field).label;
+            if(!field.empty()&&field!=label)unknown[label].insert(field);
+            else unknown[label];
+            if(IsGearComparisonGroup(row.group))unknownGear=true;else unknownBuild=true;
+            continue;
+        }
         if(label=="Infusion totals"){totals=true;continue;}
         (IsGearComparisonGroup(row.group)?gear:build).insert(label);
     }
@@ -626,11 +636,18 @@ inline ConfigurationHealth SummarizeHealth(const BuildComparison& comparison) {
     };
     append(build,"Build");append(gear,"Equipment");
     if(totals){h.warnings.push_back("Check Infusions");h.details.push_back("Check aggregate infusion totals");}
-    for(const auto& part:unknown)h.details.push_back("Unverified: "+part);
-    if(!h.evidence.buildCovered)h.details.push_back("Build coverage incomplete");
-    if(!h.evidence.equipmentCovered)h.details.push_back("Equipment coverage incomplete");
-    if(h.evidence.aquaticPartial)h.details.push_back("Aquatic coverage partial");
-    if(h.evidence.unverified||!h.evidence.buildCovered||!h.evidence.equipmentCovered||h.evidence.aquaticPartial)
+    for(const auto& [category,fields]:unknown){
+        std::string detail="Unverified: "+category;
+        bool first=true;
+        for(const auto& field:fields){detail+=first?" — ":", ";detail+=field;first=false;}
+        h.details.push_back(std::move(detail));
+    }
+    if(!h.evidence.buildCovered&&!unknownBuild)h.details.push_back("Build details not fully available or recorded");
+    if(!h.evidence.equipmentCovered&&!unknownGear)h.details.push_back("Equipment details not fully available or recorded");
+    if(h.evidence.aquaticPartial&&!unknown.count("Aquatic"))h.details.push_back("Aquatic requirements not fully checked");
+    const bool empty=comparison.Rows().empty();
+    if(empty)h.details.push_back("No comparable requirements");
+    if(empty||h.evidence.unverified||!h.evidence.buildCovered||!h.evidence.equipmentCovered||h.evidence.aquaticPartial)
         h.warnings.push_back("Not verified");
     return h;
 }

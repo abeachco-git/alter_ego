@@ -448,8 +448,17 @@ static void RenderEquipmentContextActions(const AlterEgo::Character& ch,const Al
         }
     });
 }
+static std::string EquippedDisplayName(const char* fallback,const EquipmentItem& eq,
+    const auto& info,const auto& skin){
+    // A physical configurable relic definition or skin name is not
+    // qualified evidence of the selected effect.
+    if(eq.slot=="Relic"&&info&&info->rarity=="Legendary")return "Legendary Relic";
+    if(skin)return skin->name;
+    if(info)return info->name;
+    return fallback;
+}
 static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::EquipmentItem* eq, const char* slotName,
-        const Actions& actions,const AlterEgo::UI::EquipmentText* row=nullptr,bool partial=false) {
+        const Actions& actions,const AlterEgo::UI::EquipmentText* row=nullptr,bool partial=false,const char* source=nullptr) {
     ImGui::PushID(slotName);
 
     if (!eq || eq->id == 0) {
@@ -476,19 +485,17 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
         // Use offset ID for skin icons to avoid cache collision with item icons
         uint32_t display_id;
         std::string icon_url;
-        std::string display_name = slotName;
+        const auto display_name=EquippedDisplayName(slotName,*eq,item_info,skin_info);
         std::string rarity = "Basic";
 
         if (skin_info) {
             display_id = AlterEgo::ArtworkRequest::SkinKey(eq->skin);
             icon_url = skin_info->icon_url;
-            display_name = skin_info->name;
             rarity = skin_info->rarity;
         } else {
             display_id = eq->id;
             if (item_info) {
                 icon_url = item_info->icon_url;
-                display_name = item_info->name;
                 rarity = item_info->rarity;
             }
         }
@@ -528,8 +535,8 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             }
             ImGui::BeginGroup();
             AlterEgo::UI::TooltipLine(display_name.c_str(),GetRarityColor(rarity));
+            if(source)ImGui::TextDisabled("Source: %s",source);
             if(partial){
-                ImGui::TextDisabled("Partial configuration; appearance and instance details not verified.");
                 if(!eq->upgrades_observed&&!eq->upgrades.empty())ImGui::TextDisabled("Reported upgrades only; other sockets unknown.");
                 if(!eq->infusions_observed&&!eq->infusions.empty())ImGui::TextDisabled("Reported infusions only; other sockets unknown.");
             }
@@ -668,15 +675,7 @@ static void ResolveEquipDisplay(const AlterEgo::EquipmentItem* eq, const char* s
     const auto info = AlterEgo::GW2API::GetItemInfo(eq->id);
     const auto skin = eq->skin ? AlterEgo::GW2API::GetSkinInfo(eq->skin) : nullptr;
     if (info) outRarity = info->rarity;
-    if (std::string(slot) == "Relic" && info && info->rarity == "Legendary") {
-        outName = "Legendary Relic";
-    } else if (skin) {
-        outName = skin->name;
-    } else if (info) {
-        outName = info->name;
-    } else {
-        outName = SlotDisplayName(slot);
-    }
+    outName=EquippedDisplayName(SlotDisplayName(slot),*eq,info,skin);
 }
 // Live data keeps its own icon, tooltip and instance-specific actions, but
 // shares geometry and text wrapping with saved equipment.
@@ -689,16 +688,13 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
     AlterEgo::UI::EquipmentText text(pos,ICON_SIZE,width);
     if(eq&&eq->id){
         text.Line(name,ImGui::ColorConvertFloat4ToU32(GetRarityColor(rarity)));
-        auto subtitle=BuildEquipSubtitle(eq);
-        if(projection){
-            if(!subtitle.empty())subtitle+=" | ";
-            subtitle+=projection->Has(slot,ConfigurationComparison::Base)?"API":
-                projection->Has(slot,ConfigurationComparison::Stat|ConfigurationComparison::Upgrades|ConfigurationComparison::Infusions|ConfigurationComparison::Skin)?"Live + API":"Live";
-        }
-        text.Line(subtitle,IM_COL32(150,142,120,230));
+        text.Line(BuildEquipSubtitle(eq),IM_COL32(150,142,120,230));
     }else text.Line(projection?name+(eq&&eq->explicitly_empty?" (empty)":" (not reported)"):name,ImGui::GetColorU32(ImGuiCol_TextDisabled));
     ImGui::PushID(slot);
-    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot),actions,&text,projection!=nullptr&&!(eq&&eq->explicitly_empty));
+    const char* source=projection&&eq&&eq->id?
+        (projection->Has(slot,ConfigurationComparison::Base)?"API":
+            projection->Has(slot,ConfigurationComparison::Stat|ConfigurationComparison::Upgrades|ConfigurationComparison::Infusions|ConfigurationComparison::Skin)?"Live + API":"Live"):nullptr;
+    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot),actions,&text,projection!=nullptr&&!(eq&&eq->explicitly_empty),source);
     ImGui::PopID();
 }
 
@@ -880,7 +876,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     const auto& display=projection?projection->value:ch;
     DemandVisibleEquipmentMetadata(display,tab,false);
     if(projection){
-        ImGui::TextDisabled(missingBody?"Active equipment body not reported":projection->Any()?"Live + retrieved API (partial)":"Live equipment (partial)");
+        ImGui::TextDisabled(missingBody?"Active equipment body not reported":projection->Any()?"Equipment: Live + API":"Equipment: Live");
         if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Skin and ordered dye observations may be reported by Live. Unavailable channels are not assumed removed. Wardrobe export requires compatible exact-template appearance.");
     }else if(evidence.EquipmentConflictFor(tab,ch.active_equipment_tab))
         ImGui::TextDisabled("Retrieved equipment may not reflect the current configuration.");
@@ -1031,7 +1027,7 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
     if(const auto* current=evidence.BuildFor(ch,bt->tab)){
         projection=ConfigurationComparison::Build(ch,*current,evidence.BuildConflictFor(bt->tab,ch.active_build_tab));
         bt=&projection->value;
-        ImGui::TextDisabled(projection->Any()?"Live + retrieved API (partial)":"Live build (partial)");
+        ImGui::TextDisabled(projection->Any()?"Build: Live + API":"Build: Live");
         if(ImGui::IsItemHovered())UI::Hint("Save and Share use retrieved build data. Partial observations are not exported as complete templates.");
     }else if(evidence.BuildConflictFor(bt->tab,ch.active_build_tab))
         ImGui::TextDisabled("Retrieved build may not reflect the selected configuration.");

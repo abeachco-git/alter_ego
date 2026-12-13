@@ -189,12 +189,12 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     else for(const auto& detail:health.details)cached.tooltip+="\n"+detail;
     if(!cached.matchedId.empty()&&cached.matchedId!=cached.id)
         if(const auto* match=FindCompatibleLoadout(ch,cached.matchedId))cached.tooltip+="\nMatched: "+match->name;
-    cached.tooltip+=health.evidence.partialLiveBuild?
-        (health.evidence.buildApiFallback?"\nBuild: partial Live + retrieved API fallback":"\nBuild: partial Live"):
-        "\nBuild: retrieved API";
-    cached.tooltip+=health.evidence.partialLiveEquipment?
-        (health.evidence.equipmentApiFallback?"\nEquipment: partial Live + retrieved API fallback":"\nEquipment: partial Live"):
-        "\nEquipment: retrieved API";
+    const std::string buildSource=health.evidence.partialLiveBuild?
+        (health.evidence.buildApiFallback?"Live + API":"Live"):"API";
+    const std::string equipmentSource=health.evidence.partialLiveEquipment?
+        (health.evidence.equipmentApiFallback?"Live + API":"Live"):"API";
+    cached.tooltip+=buildSource==equipmentSource?"\nSource: "+buildSource:
+        "\nBuild: "+buildSource+"; equipment: "+equipmentSource;
     return cached;
 }
 } // namespace AlterEgo::CharacterLoadoutRuntime

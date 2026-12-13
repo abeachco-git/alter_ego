@@ -471,6 +471,20 @@ int case_build_compare_core(int, char**) {
     armor.Add("Equipment stats","Helm","1","2","A","B");
     armor.Add("Equipment stats","Coat","1","2","A","B");
     assert((AlterEgo::SummarizeHealth(armor).warnings==std::vector<std::string>{"Check Armor"}));
+    AlterEgo::BuildComparison specificUnknown;
+    specificUnknown.SetCoverage(true,false);
+    specificUnknown.AddUnverified("Infusions","Ring1 infusions","Required","Unavailable");
+    specificUnknown.AddUnverified("Infusions","Ring1 infusions","Required","Unavailable");
+    specificUnknown.AddUnverified("Infusions","Ring2 infusions","Required","Unavailable");
+    const auto specificHealth=AlterEgo::SummarizeHealth(specificUnknown);
+    assert((specificHealth.warnings==std::vector<std::string>{"Not verified"}));
+    assert((specificHealth.details==std::vector<std::string>{
+        "Unverified: Infusions — Ring 1 infusions, Ring 2 infusions"}));
+    assert(!specificHealth.evidence.Full());
+    AlterEgo::BuildComparison noRows;
+    noRows.SetCoverage(true,true);
+    assert((AlterEgo::SummarizeHealth(noRows).warnings==std::vector<std::string>{"Not verified"}));
+    assert(!AlterEgo::Recognize(noRows).Full());
     AlterEgo::BuildComparison exact;
     exact.SetCoverage(true,true);
     exact.Add("Traits","Line 3","1","1","A","A");
