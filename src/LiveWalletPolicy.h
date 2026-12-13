@@ -20,12 +20,16 @@ inline std::vector<CurrencyBalance> Qualified(const std::vector<GWL_WalletRow>& 
     }
     return out;
 }
+inline bool ApiEvidence(const WalletRow& row){
+    return row.observedUs>0&&(row.source==WalletEvidence::Api||row.source==WalletEvidence::LegacyApi);
+}
 // Missing Live observations never become zero. A known Live row may be
-// used without an API scope clock, but retained Live rows cannot borrow it.
+// used without an API scope clock, but retained Live or unprovenanced rows
+// cannot borrow it.
 inline std::optional<int64_t> SelectBalance(const WalletRow* row,bool apiUsable,bool liveCurrent){
     if(row&&row->source==WalletEvidence::Live)
-        return liveCurrent?std::optional<int64_t>(row->value):std::nullopt;
-    if(!apiUsable)return {};
+        return liveCurrent&&row->observedUs>0?std::optional<int64_t>(row->value):std::nullopt;
+    if(!apiUsable||(row&&!ApiEvidence(*row)))return {};
     return row?row->value:0;
 }
 }

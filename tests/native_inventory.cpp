@@ -162,6 +162,27 @@ int case_native_inventory(int,char**){
         assert(disputed.count==2&&!disputed.complete);
         model.scopes.at({"a","Bank",""}).liveConflict=false;
         assert(S::StoredScopeReady(model,"a","Bank",""));
+        // Credential permissions are current authority; do not use a recent
+        // cache status to authorize transfer or an instant-sale estimate.
+        model.accounts.front().permissions.erase("inventories");
+        assert(!S::StoredScopeReady(model,"a","Bank",""));
+        assert(!S::StoredScopeReady(model,"a","Materials",""));
+        assert(S::StoredScopeReady(model,"a","Roster",""));
+        const auto allowed=[](const std::string&){return true;};
+        const auto itemFresh=[&](const Row& row){const auto& s=row.slot;return S::StoredScopeReady(model,s.account,s.scope,s.character);};
+        const auto transfer=[&]{
+            return SearchInventory(model.inventory,{},{},"Bank",{},{},{},{},0,0,true,true,false,
+                allowed,itemFresh,[](const GuildRow&){return true;},[](const WalletRow&){return true;});
+        };
+        assert(transfer().empty());
+        SellableQuantity deniedSale;
+        deniedSale.Add(bank.slot,model.inventory.flags.at(42),itemFresh(bank),true);
+        assert(deniedSale.count==0);
+        model.accounts.front().permissions.insert("inventories");
+        assert(transfer().size()==1);
+        SellableQuantity permittedSale;
+        permittedSale.Add(bank.slot,model.inventory.flags.at(42),itemFresh(bank),true);
+        assert(permittedSale.count==3);
         model.blockedCredentials.insert("a");
         assert(!S::StoredScopeReady(model,"a","Bank",""));
     }
@@ -302,13 +323,21 @@ int case_native_inventory(int,char**){
         assert(qualified.size()==1&&qualified.front().id==1&&qualified.front().value==0);
         auto duplicate=wire;duplicate.push_back(wire.front());
         assert(LiveWallet::Qualified(duplicate,{1}).empty());
-        WalletRow balance;balance.value=0;balance.source=WalletEvidence::Live;
+        WalletRow balance;balance.value=0;balance.source=WalletEvidence::Live;balance.observedUs=100;
         assert(LiveWallet::SelectBalance(&balance,false,true)==0);
         assert(!LiveWallet::SelectBalance(&balance,true,false));
         assert(!LiveWallet::SelectBalance(nullptr,false,true));
         assert(LiveWallet::SelectBalance(nullptr,true,false)==0);
         balance.source=WalletEvidence::Api;balance.value=7;
         assert(LiveWallet::SelectBalance(&balance,true,false)==7);
+        balance.source=WalletEvidence::LegacyApi;
+        assert(LiveWallet::SelectBalance(&balance,true,false)==7);
+        balance.source=WalletEvidence::Unknown;
+        assert(!LiveWallet::ApiEvidence(balance)&&!LiveWallet::SelectBalance(&balance,true,false));
+        balance.source=WalletEvidence::Api;balance.observedUs=0;
+        assert(!LiveWallet::ApiEvidence(balance)&&!LiveWallet::SelectBalance(&balance,true,false));
+        balance.source=WalletEvidence::Live;
+        assert(!LiveWallet::SelectBalance(&balance,true,true));
     }
     {
         namespace L=LiveStorage;

@@ -2418,7 +2418,7 @@ std::optional<int64_t> CurrentLiveWalletStamp(const ReadModel& v,const std::stri
 }
 bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row){
     if(v.inventory.privateReadFailed||v.blockedCredentials.count(row.account))return false;
-    if(row.source!=WalletEvidence::Live)return IsStoredScopeUsable(v,row.account,"Wallet");
+    if(row.source!=WalletEvidence::Live)return LiveWallet::ApiEvidence(row)&&IsStoredScopeUsable(v,row.account,"Wallet");
     const auto stamp=CurrentLiveWalletStamp(v,row.account);
     return stamp&&*stamp==row.observedUs;
 }

@@ -37,10 +37,17 @@ inline bool HasStorageConflict(const ReadModel& v,const NativeInventory::Slot& s
     const auto it=v.scopes.find({s.account,s.scope,s.character});
     return it!=v.scopes.end()&&it->second.liveConflict;
 }
+inline bool ScopePermitted(const Account& a,const std::string& scope){
+    return RefreshEngine::InventoryPermitted(a.permissions,scope);
+}
 inline bool StoredScopeReady(const ReadModel& v,const std::string& account,const std::string& scope,const std::string& character){
     const auto it=v.scopes.find({account,scope,character});
-    return !v.inventory.privateReadFailed&&!v.blockedCredentials.count(account)&&
-        it!=v.scopes.end()&&!it->second.liveConflict&&it->second.status=="Ready";
+    if(v.inventory.privateReadFailed||v.blockedCredentials.count(account)||
+        it==v.scopes.end()||it->second.liveConflict||it->second.status!="Ready")return false;
+    // Retained rows and scope clocks survive a credential change. Current
+    // access must still authorize every verified stock consumer.
+    const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==account;});
+    return a!=v.accounts.end()&&ScopePermitted(*a,scope);
 }
 // Stock eligibility intentionally excludes failed observations; it is not
 // the same as retained-data freshness or presence.
@@ -102,9 +109,6 @@ void ObserveVisibleLiveDemand(const std::string& selectedAccount,const std::stri
 void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,
     const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild,RefreshStatus::Receipt receipt={});
 inline int64_t Now(){return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
-inline bool ScopePermitted(const Account& a,const std::string& scope){
-    return RefreshEngine::InventoryPermitted(a.permissions,scope);
-}
 inline std::string Display(const Account& a){return a.label.empty()?a.name:a.label;}
 inline std::vector<Account> SelectedAccounts(const ReadModel& v,const std::string& account){
     std::vector<Account> out;
