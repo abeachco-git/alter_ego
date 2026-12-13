@@ -318,6 +318,29 @@ inline const EquipmentItem* ComparableEquipment(const Character& ch,const char* 
     }
     return found&&!found->physical_supplement?found:nullptr;
 }
+// Wardrobe links cannot represent an unknown dye independently of removal.
+ // Retain the retrieved-only export source; a contradictory current base or
+ // skin blocks export rather than silently mixing old dyes and new skins.
+template<class EffectiveSkin>
+bool RetrievedWardrobeCompatible(const Character& retrieved,int tab,const Character* current,
+    const std::array<uint32_t,GWL_EQUIP_RELIC+1>& conflicts,EffectiveSkin effectiveSkin){
+    if(tab<=0||(current&&current->active_equipment_tab!=tab))return false;
+    constexpr uint32_t positions[]={GWL_EQUIP_BACK,GWL_EQUIP_COAT,GWL_EQUIP_BOOTS,GWL_EQUIP_GLOVES,
+        GWL_EQUIP_HELM,GWL_EQUIP_LEGGINGS,GWL_EQUIP_SHOULDERS,GWL_EQUIP_WEAPON_A_MAIN,
+        GWL_EQUIP_WEAPON_A_OFF,GWL_EQUIP_WEAPON_B_MAIN,GWL_EQUIP_WEAPON_B_OFF};
+    for(auto position:positions){
+        if(conflicts[position]&35u)return false; // occupancy, base, skin
+        if(!current)continue;
+        const auto* now=ComparableEquipment(*current,EquipmentSlot(position),tab);
+        if(!now)continue;
+        const auto* old=ComparableEquipment(retrieved,EquipmentSlot(position),tab);
+        if(now->explicitly_empty){if(old&&old->id)return false;continue;}
+        if(!now->id)continue;
+        if(!old||old->id!=now->id)return false;
+        if(now->skin&&now->skin!=effectiveSkin(*old))return false;
+    }
+    return true;
+}
 inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row,EquipmentObservation& result,bool compareSelection=true){
     const auto slot=EquipmentSlot(row.slot);
     if(!slot)return;

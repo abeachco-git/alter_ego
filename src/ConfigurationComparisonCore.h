@@ -105,7 +105,7 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
 // These bits describe values copied for comparison, not live instance
 // identity. Exact same slot/tab/base ID is necessary but does not prove
 // that a legendary or duplicate item is the same configured instance.
-enum EquipmentFallbackField : unsigned {Base=1,Stat=2,Upgrades=4,Infusions=8};
+enum EquipmentFallbackField : unsigned {Base=1,Stat=2,Upgrades=4,Infusions=8,Skin=16};
 struct EquipmentFallback {
     Character value;
     std::map<std::string,unsigned> api;
@@ -209,6 +209,9 @@ inline EquipmentFallback Equipment(const Character& owner,const Character& curre
         }
         if(dst->explicitly_empty||dst->id!=src->id||dst->physical_supplement)continue;
         if(!dst->stat_id&&src->stat_id){dst->stat_id=src->stat_id;bits|=Stat;}
+        // Retrieved appearance is explicitly fallback, never a current dye
+        // claim. Do not transfer old dyes onto an observed skin.
+        if(!dst->skin&&src->skin){dst->skin=src->skin;bits|=Skin;}
         const auto collection=[&](unsigned field,auto& values,bool& complete,const auto& older,bool olderComplete){
             if(complete||!olderComplete||!CompatibleComponentSubset(values,older))return;
             if(!values.empty())out.corroborated[slot]|=field;

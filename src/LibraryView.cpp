@@ -30,6 +30,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "GW2API.h"
+#include "LiveRuntime.h"
 #include "FashionModel.h"
 #include "BuildCompareCore.h"
 #include "CharacterLoadoutExpectation.h"
@@ -769,8 +770,10 @@ static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& sourceBuild,
                     if (AlterEgo::UI::MenuAction("Copy active fashion chat link",AlterEgo::UI::MenuIcon::Link)) {
                         // "Active Fashion" is always the active in-game tab,
                         // independent of the equipment tab being viewed.
-                        const int tab = liveCharacter->active_equipment_tab > 0
-                            ? liveCharacter->active_equipment_tab : 1;
+                        const auto evidence=Live::RuntimeHost::CurrentConfiguration(liveCharacter->account_name,
+                            liveCharacter->name,GW2API::GetCharacterDataRevision());
+                        const int observed=evidence.ObservedEquipmentTab(*liveCharacter);
+                        const int tab=observed>0?observed:liveCharacter->active_equipment_tab>0?liveCharacter->active_equipment_tab:1;
                         const std::string link = BuildWardrobeLink(*liveCharacter, tab);
                         if (!link.empty()) {
                             CopyToClipboard(link);
@@ -1177,7 +1180,7 @@ static void RenderSaveToLibraryDialog() {
     if(saveClicked&&ready&&fashion) {
         g_SaveLibFashionError.clear();
         if(!FashionController().CaptureLiveFashion(*sourceChar,g_SaveLibEquipTab,g_SaveLibName,g_SaveLibPendingFashion))
-            g_SaveLibFashionError="No loaded equipment skins for that tab. Refresh character data and try again.";
+            g_SaveLibFashionError="No compatible retrieved appearance for that tab. Refresh character data and try again.";
         else if(FashionController().FindExact(g_SaveLibPendingFashion.wardrobe_link)>=0)
             ImGui::OpenPopup("Existing Fashion##save_library");
         else if(FashionController().SaveNewFashion(g_SaveLibPendingFashion))g_SaveLibDialogOpen=false;

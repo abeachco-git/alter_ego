@@ -579,7 +579,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             // Appearance is a separate lightweight section, only when present.
             bool appearanceHeading=false;
             const auto appearance=[&]{if(!appearanceHeading){ImGui::Separator();AlterEgo::UI::TooltipLine("Appearance",AlterEgo::UI::TooltipBody);appearanceHeading=true;}};
-            if (skin_info && item_info && skin_info->name != item_info->name) {
+            if (skin_info && item_info && item_info->default_skin && eq->skin != item_info->default_skin) {
                 appearance();
                 ImGui::Spacing();
                 ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Transmuted");
@@ -681,7 +681,7 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
         if(projection){
             if(!subtitle.empty())subtitle+=" | ";
             subtitle+=projection->Has(slot,ConfigurationComparison::Base)?"API":
-                projection->Has(slot,ConfigurationComparison::Stat|ConfigurationComparison::Upgrades|ConfigurationComparison::Infusions)?"Live + API":"Live";
+                projection->Has(slot,ConfigurationComparison::Stat|ConfigurationComparison::Upgrades|ConfigurationComparison::Infusions|ConfigurationComparison::Skin)?"Live + API":"Live";
         }
         text.Line(subtitle,IM_COL32(150,142,120,230));
     }else text.Line(projection?name+(eq&&eq->explicitly_empty?" (empty)":" (not reported)"):name,ImGui::GetColorU32(ImGuiCol_TextDisabled));
@@ -699,12 +699,18 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
 std::string BuildWardrobeLink(const AlterEgo::Character& ch, int tab) {
     using namespace AlterEgo;
 
-    auto skinOf = [](const EquipmentItem* eq) -> uint16_t {
-        if (!eq) return 0;
-        if (eq->skin) return (uint16_t)eq->skin;
-        const auto ii = GW2API::GetItemInfo(eq->id);
-        if (ii && ii->default_skin) return (uint16_t)ii->default_skin;
-        return 0;
+    const auto effectiveSkin=[](const EquipmentItem& eq)->uint32_t{
+        if(eq.skin)return eq.skin;
+        const auto ii=GW2API::GetItemInfo(eq.id);
+        return ii?ii->default_skin:0;
+    };
+    const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    if(!Live::Configuration::RetrievedWardrobeCompatible(ch,tab,evidence.EquipmentFor(ch,tab),
+        evidence.equipmentConflicts.BodyMask(tab),effectiveSkin))return {};
+    const auto skinOf=[&](const EquipmentItem* eq)->uint16_t{
+        if(!eq)return 0;
+        const auto id=effectiveSkin(*eq);
+        return id<=65535u?static_cast<uint16_t>(id):0;
     };
     // Per the wiki spec: unused/empty dye channels are 1 (Dye Remover), not 0.
     auto dyesOf = [](const EquipmentItem* eq, uint16_t out[4]) {
@@ -769,11 +775,12 @@ static void RenderLiveComponentSaveMenu(const AlterEgo::Character& ch, int tab,
 
 // Explicit visible equipment demand, not an inventory-wide background sweep.
 void DemandVisibleEquipmentMetadata(const AlterEgo::Character& ch,int tab,bool tools){
-    std::vector<uint32_t> ids,stats;
+    std::vector<uint32_t> ids,stats,skins;
     for(const auto& eq:ch.equipment){
         const bool utility=AlterEgo::CharacterTools::Utility(eq.slot);
         if(utility!=tools||(eq.tab!=0&&eq.tab!=tab))continue;
         if(eq.id)ids.push_back(eq.id);
+        if(eq.skin)skins.push_back(eq.skin);
         const auto item=AlterEgo::GW2API::GetItemInfo(eq.id);
         const auto stat=eq.stat_id?eq.stat_id:item?AlterEgo::TooltipCore::FixedStatId(item->details):0;
         if(stat)stats.push_back(stat);
@@ -782,6 +789,7 @@ void DemandVisibleEquipmentMetadata(const AlterEgo::Character& ch,int tab,bool t
     }
     if(!ids.empty())AlterEgo::GW2API::FetchItemDetailsAsync(ids);
     if(!stats.empty())AlterEgo::GW2API::FetchItemStatDetailsAsync(stats);
+    if(!skins.empty())AlterEgo::GW2API::FetchSkinDetailsAsync(skins);
 }
 // Character-wide utility items use the existing equipment icon, tooltip and
 // context menu; no template selector or save-to-loadout action.
@@ -913,7 +921,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     DemandVisibleEquipmentMetadata(display,tab,false);
     if(projection){
         ImGui::TextDisabled(missingBody?"Active equipment body not reported":projection->Any()?"Live + retrieved API (partial)":"Live equipment (partial)");
-        if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Appearance, instance details and complete capture require retrieved equipment.");
+        if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Skins may be reported by Live or retrieved API. Dye and other instance details require retrieved equipment; conflicting appearance prevents wardrobe export.");
     }else if(evidence.EquipmentConflictFor(tab,ch.active_equipment_tab))
         ImGui::TextDisabled("Retrieved equipment may not reflect the current configuration.");
 
@@ -944,12 +952,14 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
                 CopyToClipboard(link);
                 if (APIDefs) APIDefs->GUI_SendAlert("Wardrobe code copied to clipboard! Paste in GW2 chat.");
             } else if (APIDefs) {
-                APIDefs->GUI_SendAlert("Could not build a wardrobe code for this tab.");
+                APIDefs->GUI_SendAlert("Wardrobe code unavailable; refresh retrieved equipment to resolve appearance changes.");
             }
         }
         // Pie UI performs the optional native Wardrobe Template action.
         if (AlterEgo::UI::NativePreviewMenuAction(actions.canPreview())) {
-            actions.preview(BuildWardrobeLink(ch, fTab));
+            const auto link=BuildWardrobeLink(ch,fTab);
+            if(!link.empty())actions.preview(link);
+            else if(APIDefs)APIDefs->GUI_SendAlert("Wardrobe preview unavailable; refresh retrieved equipment.");
         }
         }
         ImGui::EndPopup();
