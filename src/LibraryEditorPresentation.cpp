@@ -415,13 +415,29 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
         if(hovered)RenderSpecializationTooltip(name,color,fallback,editable);
     };
     const float iconSz = TRAIT_ICON_SIZE;
-
+    const auto missingTraits=[&](const AlterEgo::SpecLine& spec,bool includeUnknown){
+        if(!observedEvidence)return;
+        const char* names[]={"Adept","Master","Grandmaster"};
+        std::string status;
+        for(int tier=0;tier<3;++tier)if(!spec.traits[tier]){
+            const bool empty=(spec.empty_traits&(1u<<tier))!=0;
+            if(!empty&&!includeUnknown)continue;
+            if(!status.empty())status+="; ";
+            status+=names[tier];status+=empty?": not selected":": unavailable";
+        }
+        if(!status.empty()){
+            ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s",status.c_str());
+            ImGui::PopStyleColor();
+        }
+    };
 
     for (int i = 0; i < 3; i++) {
         const auto spec = lines[i];
         ImGui::PushID(i);
         if (spec.spec_id == 0) {
-            const char* emptyLabel=observedEvidence&&!spec.explicitly_empty?"(unavailable)":"(not selected)";
+            const char* emptyLabel=observedEvidence&&!spec.explicitly_empty?
+                (spec.empty_traits?"(specialization identity unavailable)":"(unavailable)"):"(not selected)";
             if(editable){
                 if(RenderChipButton("+ Choose specialization",false))AlterEgo::UI::OpenContainedPopup("##spec_picker");
                 picker(i);
@@ -432,6 +448,7 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
                 AlterEgo::UI::DrawBoundedRowLabel(ImGui::GetWindowDrawList(),pos,ImGui::GetItemRectMax(),
                     ImGui::GetColorU32(ImGuiCol_TextDisabled),emptyLabel);
             }else ImGui::TextDisabled("%s",emptyLabel);
+            if(!spec.explicitly_empty)missingTraits(spec,false);
             ImGui::PopID();ImGui::Spacing();continue;
         }
 
@@ -659,22 +676,9 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
                 ImGui::PopID();
             }
         }
-        if(observedEvidence){
-            // No highlighted candidate does not distinguish an unrecorded
-            // trait from a recorded clear. Report only those missing tiers.
-            const char* names[]={"Adept","Master","Grandmaster"};
-            std::string status;
-            for(int tier=0;tier<3;++tier)if(!spec.traits[tier]){
-                if(!status.empty())status+="; ";
-                status+=names[tier];
-                status+=(spec.empty_traits&(1u<<tier))?": not selected":": unavailable";
-            }
-            if(!status.empty()){
-                ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-                ImGui::TextWrapped("%s",status.c_str());
-                ImGui::PopStyleColor();
-            }
-        }
+        // The same labels distinguish observed empty and unavailable
+        // tiers, including when only the specialization identity is missing.
+        missingTraits(spec,true);
         picker(i);ImGui::PopID();ImGui::Spacing();
     }
 

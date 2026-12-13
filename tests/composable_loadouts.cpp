@@ -148,6 +148,11 @@ void CheckEngineerBuildTransitions(){
     using namespace AlterEgo::Live::Configuration;
     namespace CC=AlterEgo::ConfigurationComparison;
     using Kind=AlterEgo::Cache::LiveConfigurationStore::Kind;
+    using J=nlohmann::json;
+    assert(AlterEgo::ObservedEmptyBuildValue(J(nullptr)));
+    assert(AlterEgo::ObservedEmptyBuildValue(J(0))&&AlterEgo::ObservedEmptyBuildValue(J(0u)));
+    for(const auto& invalid:{J(false),J("0"),J(0.0),J(-1),J::object(),J::array(),J(1)})
+        assert(!AlterEgo::ObservedEmptyBuildValue(invalid));
     AlterEgo::Character api;api.profession="Engineer";api.active_build_tab=3;
     api.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=1;
     auto& old=api.build_tabs.emplace_back();old.tab=3;old.is_active=true;old.profession=api.profession;

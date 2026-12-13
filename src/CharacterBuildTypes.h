@@ -64,10 +64,16 @@ namespace AlterEgo {
     };
 
     // Weapon skills for a profession+weapon combination
+    // A present numeric zero or null in a validated build selection field
+    // is explicit absence; missing and invalid JSON values are not zeroes.
+    inline bool ObservedEmptyBuildValue(const nlohmann::json& value){
+        return value.is_null()||(value.is_number_integer()&&value==0);
+    }
+
     // A build template specialization line
     struct SpecLine {
         uint32_t spec_id = 0;       // /v2/specializations ID
-        int traits[3] = {0, 0, 0};  // API major trait IDs; zero=none, saved imports may retain negative wire choices
+        int traits[3] = {0, 0, 0};  // API major trait IDs; zero qualified by empty_traits; negative saved wire choices
         bool explicitly_empty=false;
         uint8_t empty_traits=0;
     };

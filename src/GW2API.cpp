@@ -1104,12 +1104,24 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 for (const auto& spec : build["specializations"]) {
                     if (idx >= 3) break;
                     if (spec.is_null()) { bt.specializations[idx].explicitly_empty=true;idx++;continue; }
+                    if(!spec.is_object()){++idx;continue;}
+                    // A present zero/null ID is distinct from a missing or
+                    // invalid ID. Contradictory positive traits invalidate
+                    // the empty-line interpretation.
+                    const auto id=spec.find("id");
+                    if(id!=spec.end()&&ObservedEmptyBuildValue(*id)){
+                        const auto traits=spec.find("traits");
+                        if(traits==spec.end()||(traits->is_array()&&
+                            std::all_of(traits->begin(),traits->end(),ObservedEmptyBuildValue)))
+                            bt.specializations[idx].explicitly_empty=true;
+                        ++idx;continue;
+                    }
                     bt.specializations[idx].spec_id = SafeUint(spec, "id");
                     if (spec.contains("traits") && spec["traits"].is_array()) {
                         int ti = 0;
                         for (const auto& t : spec["traits"]) {
                             if (ti >= 3) break;
-                            if(t.is_null())bt.specializations[idx].empty_traits|=uint8_t(1u<<ti);
+                            if(ObservedEmptyBuildValue(t))bt.specializations[idx].empty_traits|=uint8_t(1u<<ti);
                             bt.specializations[idx].traits[ti] = t.is_null() ? 0 : t.get<int>();
                             ti++;
                         }
@@ -1122,18 +1134,18 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 SkillBar sb;
                 if (skills_json.is_null()) return sb;
                 sb.heal = SafeUint(skills_json, "heal");
-                if(skills_json.contains("heal")&&skills_json["heal"].is_null())sb.empty_slots|=1;
+                if(skills_json.contains("heal")&&ObservedEmptyBuildValue(skills_json["heal"]))sb.empty_slots|=1;
                 if (skills_json.contains("utilities") && skills_json["utilities"].is_array()) {
                     int i = 0;
                     for (const auto& u : skills_json["utilities"]) {
                         if (i >= 3) break;
-                        if(u.is_null())sb.empty_slots|=uint8_t(2u<<i);
+                        if(ObservedEmptyBuildValue(u))sb.empty_slots|=uint8_t(2u<<i);
                         sb.utilities[i] = u.is_null() ? 0 : u.get<uint32_t>();
                         i++;
                     }
                 }
                 sb.elite = SafeUint(skills_json, "elite");
-                if(skills_json.contains("elite")&&skills_json["elite"].is_null())sb.empty_slots|=16;
+                if(skills_json.contains("elite")&&ObservedEmptyBuildValue(skills_json["elite"]))sb.empty_slots|=16;
                 return sb;
             };
 

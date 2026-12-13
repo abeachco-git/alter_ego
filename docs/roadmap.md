@@ -75,3 +75,5 @@ Package A qualified eight Rev 1 owners. Wiki is the sole approved ownership expa
 - D10.5.5 — storage refresh failure, diagnostic categorization and quantity integrity: first source checkpoint separates response/validation/persistence errors and identifies failed datasets in hover. Actual owner failure cause, broader movement and stock audit, busy/publication resilience, exact qualification and DLL delivery remain open. Preserve D10.5.6 concurrency and existing demand cadence.
 
 - D10.5.6 owner empty-value directive: provider known-zero build projection and host explicit-empty admission, revision 15 migration, same-coordinate contradiction/fallback and comparison corrections. Positive native specialization tokens still need public identity qualification. Exact integrated native, sanitizer, Windows, lifecycle, paired and artifact verification remain open. Preserve concurrent D10.5.5.
+
+  - Explicit empty trait tiers remain visible even when independent specialization identity is missing; retrieved numeric-zero skill/trait selections retain existing empty flags, malformed/omitted fields remain unknown. Exact source qualification still required.

@@ -92,9 +92,11 @@ AlterEgo::BuildComparison Calculate(
             result.AddUnverified("Specializations",slot,s.spec_id||s.explicitly_empty?specName(s.spec_id):"Unknown",
                 l.spec_id||l.explicitly_empty?specName(l.spec_id):"Unknown");
         else addId("Specializations",slot,s.spec_id,l.spec_id,specName);
-        if(!s.spec_id||l.explicitly_empty||(l.spec_id&&s.spec_id!=l.spec_id))continue;
+        if(!s.spec_id||l.explicitly_empty||(l.spec_id&&s.spec_id!=l.spec_id)||
+           (!l.spec_id&&!l.empty_traits))continue;
         const char* tiers[] = {"Adept", "Master", "Grandmaster"};
         for (int t = 0; t < 3; ++t) {
+            if(!l.spec_id&&!(l.empty_traits&(1u<<t)))continue;
             uint32_t a = traitId(s.spec_id, t, s.traits[t]);
             uint32_t b = traitId(l.spec_id, t, l.traits[t]);
             const auto field=slot + " " + tiers[t];
