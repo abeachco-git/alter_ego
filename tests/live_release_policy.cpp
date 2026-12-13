@@ -1,7 +1,3 @@
-// Independent synthetic P-256 fixtures; private keys discarded at generation.
-// Portable tests exercise policy/state using an exact fixture oracle, while the
-// actual Windows suite uses CNG to verify the same independent signatures.
-#include "../src/LiveReleaseCng.h"
 #include "../src/LiveStateStore.h"
 #include "../src/LiveInterface.h"
 #include "../src/LiveFailurePolicy.h"
@@ -16,38 +12,6 @@
 #include <iostream>
 using namespace AlterEgo::Live;
 namespace {
-const std::string root=DecodeHex("f176a584f56082bb1b41866182f0ce8290a3a8d0e8d649bbd52f859ca81814b5b806e4989bc76617ebbe66de60491fcdd218b62310a8e65a0b2add01861fa1dd",128);
-const std::string signerHex="bd097bf3694fa2e334057a6b3c2690b6624955d3642d4696ebf91c4298a7875e3807533289126c19b7adfec1b6a477ad16f52ba62dcda38ee7a25311b6248589";
-const std::string signer=DecodeHex(signerHex,128);
-const std::string policy="schema=1\nproduct=GW2Live-policy\nrevision=1\nepoch=1\nminimum_sequence=1\nkeys="+signerHex+"\nrevoked=-\n";
-const std::string manifest="schema=1\nproduct=GW2Live\nversion=0.1.0\nabi=1.0\narchitecture=windows-x64\ncapability=benign-1\nfilename=GW2Live.dll\nsize=37\nsha256=069711acf1a4fab5ccc8b90c5387be67aaddfa6b69393c165f2fc24b0d4432ea\ncommit=0000000000000000000000000000000000000000\nepoch=1\nsequence=2\nkey=0e63a8f49e6f0f2fb8a436c4935c35441d45d034a1968a6044793a55576bf28c\npolicy=1\n";
-std::string Replace(std::string s,std::string_view from,std::string_view to){
-    const auto pos=s.find(from);assert(pos!=std::string::npos);s.replace(pos,from.size(),to);return s;
-}
-const std::string old=Replace(manifest,"sequence=2","sequence=1");
-const std::string conflict=Replace(manifest,"version=0.1.0","version=0.1.1");
-const std::string revoked=Replace(Replace(policy,"revision=1","revision=2"),"revoked=-","revoked=2");
-const std::string epoch=Replace(Replace(policy,"revision=1","revision=3"),"epoch=1","epoch=2");
-const std::string recovered=Replace(Replace(Replace(manifest,"epoch=1","epoch=2"),"sequence=2","sequence=1"),"policy=1","policy=3");
-struct Fixture {const std::string* key;const std::string* bytes;std::string signature;};
-const Fixture fixtures[]={
-    {&root,&policy,DecodeHex("f590a08d31c39f1597fa57ef5d51ab326744799afa5a77fb38ec2eb689a0ea1f6042c6f6e1866e1654ea3e79a77484d07334e30eea19b83c389a306c4f65f0fa",128)},
-    {&signer,&manifest,DecodeHex("f5c0ef836bc0e83fc7ecdec8bdc2a0193d4fd1b8ca003ed0b4851972e386adeec055dce6d2c490ab8999ce53c2b85d5bd098cfa313c63bad65d64c998b92bb50",128)},
-    {&signer,&old,DecodeHex("fab88f8f34f022e83999403f4d4f04d2eac65f85ae78ce67d01502ba994cc0c27649f9888c4ec3f4f10addc21f942704e71a103626553a7d273972c873a9414c",128)},
-    {&signer,&conflict,DecodeHex("a843bea425d1c0176d72b040b9e37e6e29542be314503e42ee5d3e13c70e60267bbfa9cd7b0c3f2ebdeefb59baef354d073a1072d9e89c06095903c62ea5b1cc",128)},
-    {&root,&revoked,DecodeHex("c25d63af98dc8ecbeda60874dc755c0493a996ddd16fcda856fe88a36828106b6b422525e4ba863cc483eb6c88e6654355c13255e243add333a7f79d06b2fc46",128)},
-    {&root,&epoch,DecodeHex("eaab8dd91dc7ce9adf5e9a964056bd40a284fb000ee9422badfd7d853016771e82612795b3a58ec7a3998c06e12b94ac830953e1c1a4ad2208ba3df19a281c87",128)},
-    {&signer,&recovered,DecodeHex("d3fe45ff5ba68674f5c2568c76775c94817e3ade12a576ff2e9b14e233c52fff367b235923998ce3ac699b1c5f7b1385ae8830d9c770013144ff9768a0cea3d7",128)}
-};
-#ifdef _WIN32
-constexpr VerifySignature verify=VerifyCng;
-#else
-bool FixtureOracle(std::string_view key,std::string_view bytes,std::string_view signature){
-    for(const auto& f:fixtures)if(key==*f.key&&bytes==*f.bytes&&signature==f.signature)return true;
-    return false;
-}
-constexpr VerifySignature verify=FixtureOracle;
-#endif
 template<class F>void Reject(const char* expected,F f){
     try{f();}catch(const std::runtime_error& e){assert(std::string_view(e.what())==expected);return;}
     assert(false&&"unexpected acceptance");
@@ -372,141 +336,96 @@ void QualifyLocalNegotiation(){
     assert(localProbeCalls==1);
     Reject("interface_capabilities",[]{NegotiateCompatibleInterface(LocalUnknownMaskDiscover);});
 }
-void QualifyInterface(const Manifest& authenticated){
+// Exercise the same prefix and capability validation primitives used by negotiation.
+void ValidateScoped(const GWL_ApiV1_2& api,uint64_t mask){
+    ValidateInterfacePrefix(api.observation.base,sizeof(api),GWL_ABI_SCOPED_MINOR,mask);
+    Require(ScopedAdmittedMask(mask)&&gwl_contract::capabilities(api,mask),"interface_capabilities");
+}
+void ValidateTyped(const GWL_ApiV1_1& api,uint64_t mask){
+    ValidateInterfacePrefix(api.base,sizeof(api),GWL_ABI_OBSERVATION_MINOR,mask);
+    Require(mask==TypedAdmittedMask&&gwl_contract::capabilities(api,mask),"interface_capabilities");
+}
+void QualifyInterface(){
     QualifyLocalNegotiation();
-    auto api=NegotiateInterface(FixtureDiscover,authenticated);
+    auto api=NegotiateCompatibleInterface(FixtureDiscover).appearance.scoped.observation.base;
     auto wrong=api;wrong.size-=1;
-    Reject("interface_abi",[&]{ValidateInterface(wrong,authenticated);});
+    Reject("interface_abi",[&]{ValidateInterfacePrefix(wrong,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);});
     wrong=api;wrong.abi_minor+=1;
-    Reject("interface_abi",[&]{ValidateInterface(wrong,authenticated);});
+    Reject("interface_abi",[&]{ValidateInterfacePrefix(wrong,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);});
     wrong=api;wrong.reserved=1;
-    Reject("interface_abi",[&]{ValidateInterface(wrong,authenticated);});
+    Reject("interface_abi",[&]{ValidateInterfacePrefix(wrong,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);});
     wrong=api;wrong.info.capabilities|=UINT64_C(2);
-    Reject("interface_info",[&]{ValidateInterface(wrong,authenticated);});
+    Reject("interface_info",[&]{ValidateInterfacePrefix(wrong,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);});
     wrong=api;wrong.info.reserved[6]=1;
-    Reject("interface_info",[&]{ValidateInterface(wrong,authenticated);});
-    wrong=api;wrong.info.product_patch=1;
-    Reject("interface_identity",[&]{ValidateInterface(wrong,authenticated);});
+    Reject("interface_info",[&]{ValidateInterfacePrefix(wrong,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);});
     wrong=api;wrong.info.commit[40]='0';
-    Reject("interface_identity",[&]{ValidateInterface(wrong,authenticated);});
-    wrong=api;wrong.info.commit[0]='1';
-    Reject("interface_identity",[&]{ValidateInterface(wrong,authenticated);});
+    Reject("interface_identity",[&]{ValidateInterfacePrefix(wrong,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);});
+    wrong=api;wrong.info.commit[0]='G';
+    Reject("interface_identity",[&]{ValidateInterfacePrefix(wrong,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);});
     wrong=api;wrong.echo=nullptr;
-    Reject("interface_functions",[&]{ValidateInterface(wrong,authenticated);});
-    Reject("interface_export",[&]{NegotiateInterface(nullptr,authenticated);});
-    Reject("interface_discovery",[&]{NegotiateInterface(IncompatibleDiscover,authenticated);});
+    Reject("interface_functions",[&]{ValidateInterfacePrefix(wrong,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);});
     GWL_ApiV1_1 extended{};extended.base=api;
     extended.base.size=sizeof(extended);extended.base.abi_minor=GWL_ABI_OBSERVATION_MINOR;
-    const auto typedBytes=Replace(Replace(manifest,"abi=1.0","abi=1.1"),"benign-1","typed-1-1");
-    const auto scopedBytes=Replace(Replace(typedBytes,"abi=1.1","abi=1.2"),"typed-1-1","scoped-1-1");
-    const auto scoped=ParseManifest(scopedBytes);
-    assert(scoped.abiMinor==GWL_ABI_SCOPED_MINOR&&scoped.capabilities==GWL_CAP_BENIGN_ECHO);
-    Reject("capability",[&]{ParseManifest(Replace(scopedBytes,"scoped-1-1","scoped-1-3"));});
-    Reject("capability",[&]{ParseManifest(Replace(scopedBytes,"scoped-1-1","scoped-1-01"));});
-    Reject("capability",[&]{ParseManifest(Replace(scopedBytes,"scoped-1-1","typed-1-1"));});
-    Reject("capability",[&]{ParseManifest(Replace(typedBytes,"typed-1-1","scoped-1-1"));});
+
+    const auto scoped=GWL_CAP_BENIGN_ECHO;
     GWL_ApiV1_2 v2{};v2.observation.base=api;
     v2.observation.base.size=sizeof(v2);v2.observation.base.abi_minor=GWL_ABI_SCOPED_MINOR;
-    ValidateInterfaceV1_2(v2,scoped);
-    Reject("interface_discovery",[&]{NegotiateManifestInterface(FixtureDiscover,scoped);});
-    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
-        scopedBytes,fixtures[1].signature,verify,Intent::Install);});
+    ValidateScoped(v2,scoped);
     v2.read_scoped_build=ScopedBuildFixture;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,scoped);});
-    const auto configBytes=Replace(scopedBytes,"scoped-1-1","scoped-1-7");
-    const auto config=ParseManifest(configBytes);
-    assert(config.abiMinor==GWL_ABI_SCOPED_MINOR&&config.capabilities==ScopedConfigurationMask);
-    Reject("capability",[&]{ParseManifest(Replace(configBytes,"scoped-1-7","scoped-1-15"));});
-    Reject("capability",[&]{ParseManifest(Replace(configBytes,"scoped-1-7","scoped-1-07"));});
-    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
-        configBytes,fixtures[1].signature,verify,Intent::Install);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,scoped);});
+
+    const auto config=ScopedConfigurationMask;
     v2.observation.base.info.capabilities=ScopedConfigurationMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,config);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,config);});
     v2.read_scoped_equipment=ScopedEquipmentFixture;
-    ValidateInterfaceV1_2(v2,config);
-    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,scoped);});
+    ValidateScoped(v2,config);
+    Reject("interface_info",[&]{ValidateScoped(v2,scoped);});
     v2.observation.base.info.capabilities|=GWL_CAP_INVENTORY;
-    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,config);});
-    const auto initialBytes=Replace(configBytes,"scoped-1-7","scoped-1-2063");
-    const auto initial=ParseManifest(initialBytes);
-    assert(initial.abiMinor==GWL_ABI_SCOPED_MINOR&&initial.capabilities==ScopedInitialMask);
-    Reject("capability",[&]{ParseManifest(Replace(initialBytes,"scoped-1-2063","scoped-1-2079"));});
-    Reject("capability",[&]{ParseManifest(Replace(initialBytes,"scoped-1-2063","scoped-1-15"));});
-    Reject("capability",[&]{ParseManifest(Replace(initialBytes,"scoped-1-2063","scoped-1-02063"));});
-    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
-        initialBytes,fixtures[1].signature,verify,Intent::Install);});
+    Reject("interface_info",[&]{ValidateScoped(v2,config);});
+
+    const auto initial=ScopedInitialMask;
     v2.observation.base.info.capabilities=ScopedInitialMask;
     v2.observation.read_inventory=[](uint32_t,const GWL_Request*,GWL_Result*,GWL_ItemRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
     v2.observation.read_load_roster=ManualFixture::Roster;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,initial);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,initial);});
     v2.observation.fast_load=ManualFixture::Submit;
-    ValidateInterfaceV1_2(v2,initial);
-    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,config);});
-    const auto storageBytes=Replace(initialBytes,"scoped-1-2063","scoped-1-2111");
-    const auto storage=ParseManifest(storageBytes);
-    assert(storage.abiMinor==GWL_ABI_SCOPED_MINOR&&storage.capabilities==ScopedStorageMask);
-    for(auto invalidMask:{"scoped-1-2239","scoped-1-2095","scoped-1-02111"})
-        Reject("capability",[&]{ParseManifest(Replace(storageBytes,"scoped-1-2111",invalidMask));});
-    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
-        storageBytes,fixtures[1].signature,verify,Intent::Install);});
+    ValidateScoped(v2,initial);
+    Reject("interface_info",[&]{ValidateScoped(v2,config);});
+
+    const auto storage=ScopedStorageMask;
     v2.observation.base.info.capabilities=ScopedStorageMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,storage);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,storage);});
     v2.observation.read_bank=v2.observation.read_inventory;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,storage);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,storage);});
     v2.observation.read_shared_inventory=v2.observation.read_inventory;
-    ValidateInterfaceV1_2(v2,storage);
-    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,initial);});
-    const auto materialBytes=Replace(storageBytes,"scoped-1-2111","scoped-1-2175");
-    const auto material=ParseManifest(materialBytes);
-    assert(material.abiMinor==GWL_ABI_SCOPED_MINOR&&material.capabilities==ScopedMaterialMask);
-    for(auto materialMask:{"scoped-1-2303","scoped-1-2159","scoped-1-02175"})
-        Reject("capability",[&]{ParseManifest(Replace(materialBytes,"scoped-1-2175",materialMask));});
-    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
-        materialBytes,fixtures[1].signature,verify,Intent::Install);});
+    ValidateScoped(v2,storage);
+    Reject("interface_info",[&]{ValidateScoped(v2,initial);});
+
+    const auto material=ScopedMaterialMask;
     v2.observation.base.info.capabilities=ScopedMaterialMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,material);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,material);});
     v2.observation.read_materials=[](uint32_t,const GWL_Request*,GWL_Result*,GWL_MaterialRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
-    ValidateInterfaceV1_2(v2,material);
-    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,storage);});
-    const auto petBytes=Replace(materialBytes,"scoped-1-2175","scoped-1-3199");
-    const auto pets=ParseManifest(petBytes);
-    assert(pets.abiMinor==GWL_ABI_SCOPED_MINOR&&pets.capabilities==ScopedPetMask);
-    for(auto petMask:{"scoped-1-3327","scoped-1-3135","scoped-1-03199"})
-        Reject("capability",[&]{ParseManifest(Replace(petBytes,"scoped-1-3199",petMask));});
-    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
-        petBytes,fixtures[1].signature,verify,Intent::Install);});
+    ValidateScoped(v2,material);
+    Reject("interface_info",[&]{ValidateScoped(v2,storage);});
+
+    const auto pets=ScopedPetMask;
     v2.observation.base.info.capabilities=ScopedPetMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,pets);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,pets);});
     v2.observation.read_pets=[](uint32_t,const GWL_Request*,GWL_Result*,GWL_PetRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
-    ValidateInterfaceV1_2(v2,pets);
-    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,material);});
-    const auto walletBytes=Replace(petBytes,"scoped-1-3199","scoped-1-3455");
-    const auto walletManifest=ParseManifest(walletBytes);
-    assert(walletManifest.abiMinor==GWL_ABI_SCOPED_MINOR&&walletManifest.capabilities==ScopedWalletMask);
-    for(auto walletMask:{"scoped-1-3583","scoped-1-3391","scoped-1-03455"})
-        Reject("capability",[&]{ParseManifest(Replace(walletBytes,"scoped-1-3455",walletMask));});
-    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
-        walletBytes,fixtures[1].signature,verify,Intent::Install);});
+    ValidateScoped(v2,pets);
+    Reject("interface_info",[&]{ValidateScoped(v2,material);});
+
+    const auto walletManifest=ScopedWalletMask;
     v2.observation.base.info.capabilities=ScopedWalletMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,walletManifest);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,walletManifest);});
     v2.observation.read_wallet=FixtureReadWallet;
-    ValidateInterfaceV1_2(v2,walletManifest);
-    const auto vaultBytes=Replace(walletBytes,"scoped-1-3455","scoped-1-3967");
-    const auto vaultManifest=ParseManifest(vaultBytes);
-    assert(vaultManifest.abiMinor==GWL_ABI_SCOPED_MINOR&&vaultManifest.capabilities==ScopedVaultMask);
-    for(auto mask:{"scoped-1-4095","scoped-1-3711","scoped-1-03967"})
-        Reject("capability",[&]{ParseManifest(Replace(vaultBytes,"scoped-1-3967",mask));});
-    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
-        vaultBytes,fixtures[1].signature,verify,Intent::Install);});
+    ValidateScoped(v2,walletManifest);
+
+    const auto vaultManifest=ScopedVaultMask;
     v2.observation.base.info.capabilities=ScopedVaultMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,vaultManifest);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,vaultManifest);});
     v2.observation.read_vault=[](uint32_t,const GWL_Request*,const GWL_VaultExpected*,uint32_t,GWL_Result*,GWL_VaultRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
-    ValidateInterfaceV1_2(v2,vaultManifest);
-    const auto appearanceBytes=Replace(Replace(vaultBytes,"abi=1.2","abi=1.3"),"scoped-1-3967","appearance-1-8063");
-    const auto appearance=ParseManifest(appearanceBytes);
-    assert(appearance.abiMinor==GWL_ABI_APPEARANCE_MINOR&&appearance.capabilities==AppearanceMask);
-    for(auto mask:{"appearance-1-3967","appearance-1-8191","appearance-1-08063","scoped-1-8063"})
-        Reject("capability",[&]{ParseManifest(Replace(appearanceBytes,"appearance-1-8063",mask));});
+    ValidateScoped(v2,vaultManifest);
     GWL_ApiV1_3 v3{};v3.scoped=v2;
     v3.scoped.observation.base.size=sizeof(v3);v3.scoped.observation.base.abi_minor=GWL_ABI_APPEARANCE_MINOR;
     v3.scoped.observation.base.info.capabilities=AppearanceMask;
@@ -514,12 +433,6 @@ void QualifyInterface(const Manifest& authenticated){
     assert(!gwl_contract::capabilities(v3,AppearanceMask));
     v3.scoped.read_scoped_equipment=nullptr;
     assert(gwl_contract::capabilities(v3,AppearanceMask));
-    Reject("interface_discovery",[&]{NegotiateAppearanceInterface(FixtureDiscover,appearance);});
-    const auto locationBytes=Replace(Replace(appearanceBytes,"abi=1.3","abi=1.4"),"appearance-1-8063","location-1-16255");
-    const auto location=ParseManifest(locationBytes);
-    assert(location.abiMinor==GWL_ABI_LOCATION_MINOR&&location.capabilities==LocationMask);
-    Reject("capability",[&]{ParseManifest(Replace(locationBytes,"location-1-16255","location-1-8063"));});
-    Reject("interface_discovery",[&]{NegotiateLocationInterface(FixtureDiscover,location);});
     GWL_ApiV1_4 v4{};v4.appearance=v3;
     v4.appearance.scoped.observation.base.info.capabilities=LocationMask;
     assert(!gwl_contract::capabilities(v4,LocationMask));
@@ -544,49 +457,41 @@ void QualifyInterface(const Manifest& authenticated){
         auto changed=[&]()->std::optional<GWL_Context>{auto c=q.context;++c.character_generation;return c;};
         assert(Detail::InvokeLocationRead(good,1,q,2,changed).disposition==ReadDisposition::ContextChanged);
     }
-    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,walletManifest);});
+    Reject("interface_info",[&]{ValidateScoped(v2,walletManifest);});
     v2.observation.base.info.capabilities=ScopedWalletMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,walletManifest);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,walletManifest);});
     v2.observation.read_vault=nullptr;
-    ValidateInterfaceV1_2(v2,walletManifest);
-    Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,pets);});
+    ValidateScoped(v2,walletManifest);
+    Reject("interface_info",[&]{ValidateScoped(v2,pets);});
     v2.observation.base.info.capabilities=ScopedPetMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,pets);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,pets);});
     v2.observation.read_wallet=nullptr;
-    ValidateInterfaceV1_2(v2,pets);
+    ValidateScoped(v2,pets);
     v2.observation.base.info.capabilities=ScopedMaterialMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,material);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,material);});
     v2.observation.read_pets=nullptr;
-    ValidateInterfaceV1_2(v2,material);
+    ValidateScoped(v2,material);
     v2.observation.base.info.capabilities=ScopedStorageMask;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,storage);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,storage);});
     v2.observation.read_materials=nullptr;
-    ValidateInterfaceV1_2(v2,storage);
+    ValidateScoped(v2,storage);
     v2.observation.read_bank=nullptr;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,storage);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,storage);});
     v2.observation.read_shared_inventory=nullptr;
     v2.observation.base.info.capabilities=ScopedInitialMask;
     v2.observation.read_inventory=nullptr;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,initial);});
-    const auto typed=ParseManifest(typedBytes);
-    assert(typed.abiMinor==1&&typed.capabilities==GWL_CAP_BENIGN_ECHO);
-    Reject("signature",[&]{AuthenticateManifest(AcceptPolicy(BootstrapFloor(1,1,Digest(policy)),policy,fixtures[0].signature,root,verify),
-        typedBytes,fixtures[1].signature,verify,Intent::Install);});
-    Reject("capability",[&]{ParseManifest(Replace(typedBytes,"typed-1-1","typed-1-3"));});
-    Reject("capability",[&]{ParseManifest(Replace(typedBytes,"typed-1-1","typed-1-01"));});
-    Reject("capability",[&]{ParseManifest(Replace(typedBytes,"typed-1-1","benign-1"));});
-    Reject("capability",[&]{ParseManifest(Replace(manifest,"benign-1","typed-1-1"));});
-    ValidateInterfaceV1_1(extended,typed);
-    Reject("interface_manifest",[&]{ValidateInterfaceV1_1(extended,authenticated);});
-    Reject("interface_abi",[&]{ValidateInterface(extended.base,authenticated);});
-    Reject("interface_discovery",[&]{NegotiateManifestInterface(FixtureDiscover,typed);});
+    Reject("interface_capabilities",[&]{ValidateScoped(v2,initial);});
+
+    const auto typed=TypedAdmittedMask;
+    ValidateTyped(extended,typed);
+    Reject("interface_abi",[&]{ValidateInterfacePrefix(extended.base,sizeof(GWL_Api),GWL_ABI_MINOR,GWL_CAP_BENIGN_ECHO);});
     extended.read_wallet=FixtureReadWallet;
-    Reject("interface_capabilities",[&]{ValidateInterfaceV1_1(extended,typed);});
+    Reject("interface_capabilities",[&]{ValidateTyped(extended,typed);});
     extended.base.info.capabilities|=GWL_CAP_WALLET;
-    Reject("interface_info",[&]{ValidateInterfaceV1_1(extended,typed);});
+    Reject("interface_info",[&]{ValidateTyped(extended,typed);});
     extended.read_wallet=nullptr;
     extended.base.info.capabilities=GWL_CAP_BENIGN_ECHO;
-    ValidateInterfaceV1_1(extended,typed);
+    ValidateTyped(extended,typed);
     // Reject stale identity and malformed result extent before adoption.
     GWL_Request q{};q.size=sizeof(q);q.request_id=1;q.context.size=sizeof(q.context);
     q.context.map_id=1;q.context.session_generation=1;q.context.account_generation=2;
@@ -625,14 +530,6 @@ int case_live_release_policy(int,char**){
         StartupSchedule reloaded(launch+hours(48));
         assert(reloaded.Ready(launch+hours(48)+seconds(20),true,true));
     }
-    const auto floor=BootstrapFloor(1,1,"3f75673e5d4fc1c281831ac9133c198fff524d822d959d45d7d9deb88a3059a5");
-    auto a=AcceptPolicy(floor,policy,fixtures[0].signature,root,verify);
-    auto admit=[&](unsigned i,Intent intent=Intent::Install){
-        return AuthenticateManifest(a,*fixtures[i].bytes,fixtures[i].signature,verify,intent);
-    };
-    const std::string binary="synthetic DLL bytes (not executable)\n";
-    auto m1=admit(2);VerifyBinary(m1,binary);a.state=SelectInstalled(a.state,m1,Intent::Install);
-    auto m2=admit(1);VerifyBinary(m2,binary);a.state=SelectInstalled(a.state,m2,Intent::Install);
     {
         using namespace std::chrono;
         FailurePolicy failures;
@@ -683,54 +580,31 @@ int case_live_release_policy(int,char**){
         assert(newSession.Cooling(now)==0);
         assert((newSession.Suspended()&(bank|inventory|GWL_CAP_FAST_LOAD))==(bank|inventory|GWL_CAP_FAST_LOAD));
     }
-    QualifyInterface(m2);
-    assert(a.state.highSequence==2&&a.state.selected==Identify(m2)&&a.state.previous==Identify(m1));
-    Reject("downgrade",[&]{admit(2);});
-    Reject("selection",[&]{admit(2,Intent::ActivateSelected);});
-    Reject("rollback",[&]{admit(1,Intent::ExplicitRollback);});
-    Reject("sequence_conflict",[&]{admit(3);});
-    auto roll=admit(2,Intent::ExplicitRollback);
-    a.state=SelectInstalled(a.state,roll,Intent::ExplicitRollback);
-    assert(a.state.highSequence==2&&a.state.highDigest==m2.exactDigest&&a.state.selected==Identify(m1));
-    admit(2,Intent::ActivateSelected);
-    Reject("downgrade",[&]{admit(2);});
-    AuthenticateManifest(a,manifest,fixtures[1].signature,verify,Intent::ActivateProcessSelection,Identify(m2));
-    Reject("process_selection",[&]{AuthenticateManifest(a,manifest,fixtures[1].signature,verify,Intent::ActivateProcessSelection,Identify(m1));});
-    auto removed=RemoveSelection(a.state);assert(removed.highSequence==2&&removed.highDigest==m2.exactDigest&&!removed.selected&&!removed.previous);
-    Reject("binary_size",[&]{VerifyBinary(m2,"short");});
-    Reject("binary_digest",[&]{VerifyBinary(m2,std::string(binary.size(),'x'));});
-    Reject("signature",[&]{AuthenticateManifest(a,manifest,fixtures[2].signature,verify,Intent::Install);});
-    Reject("signature",[&]{AuthenticateManifest(a,conflict,fixtures[1].signature,verify,Intent::Install);});
-    Reject("unknown_key",[&]{AuthenticateManifest(a,Replace(manifest,m2.key,std::string(64,'0')),fixtures[1].signature,verify,Intent::Install);});
-    Reject("policy_signature",[&]{AcceptPolicy(floor,policy,fixtures[0].signature,signer,verify);});
-    Reject("policy_signature",[&]{AcceptPolicy(floor,policy,fixtures[1].signature,root,verify);});
-    Reject("policy_conflict",[&]{AcceptPolicy(BootstrapFloor(1,1,std::string(64,'0')),policy,fixtures[0].signature,root,verify);});
-    Reject("metadata_size",[&]{ParseManifest(std::string(MaxMetadata+1,'x'));});
-    Reject("encoding",[&]{ParseManifest(Replace(manifest,"\n","\r\n"));});
-    Reject("encoding",[&]{ParseManifest(manifest.substr(0,manifest.size()-1));});
-    Reject("fields",[&]{ParseManifest(manifest+"extra=1\n");});
-    Reject("fields",[&]{ParseManifest(Replace(manifest,"abi=","ABI="));});
-    Reject("abi",[&]{ParseManifest(Replace(manifest,"abi=1.0","abi=2.0"));});
-    Reject("architecture",[&]{ParseManifest(Replace(manifest,"windows-x64","windows-x86"));});
-    Reject("capability",[&]{ParseManifest(Replace(manifest,"benign-1","unknown"));});
-    Reject("schema",[&]{ParseManifest(Replace(manifest,"schema=1","schema=2"));});
-    Reject("integer",[&]{ParseManifest(Replace(manifest,"sequence=2","sequence=02"));});
-    Reject("integer",[&]{ParseManifest(Replace(manifest,"sequence=2","sequence=9223372036854775808"));});
-    Reject("integer",[&]{ParseManifest(Replace(manifest,"size=37","size=8388609"));});
-    Reject("keys",[&]{ParsePolicy(Replace(policy,signerHex,signerHex+","+signerHex));});
-    Reject("revoked",[&]{ParsePolicy(Replace(policy,"revoked=-","revoked=2,1"));});
-    assert(ParsePolicy(Replace(policy,"keys="+signerHex,"keys=-")).keys.empty());
-    auto r=AcceptPolicy(a.state,revoked,fixtures[4].signature,root,verify);
-    Reject("revoked_release",[&]{AuthenticateManifest(r,manifest,fixtures[1].signature,verify,Intent::ExplicitRollback);});
-    Reject("policy_replay",[&]{AcceptPolicy(r.state,policy,fixtures[0].signature,root,verify);});
-    auto e=AcceptPolicy(r.state,epoch,fixtures[5].signature,root,verify);
-    assert(e.state.epoch==2&&e.state.revision==3&&e.state.highSequence==0&&!e.state.selected&&!e.state.previous);
-    Reject("release_epoch",[&]{AuthenticateManifest(e,manifest,fixtures[1].signature,verify,Intent::Install);});
-    auto m=AuthenticateManifest(e,recovered,fixtures[6].signature,verify,Intent::Install);
-    VerifyBinary(m,binary);e.state=SelectInstalled(e.state,m,Intent::Install);
-    assert(e.state.highSequence==1&&e.state.epoch==2);
-    // Real SQLite commits, independent process identities, interrupted
-    // promotion and reopening with signed policy. No executable is loaded.
+    QualifyInterface();
+    // Minimal non-executed PE fixture with bounded headers and one section.
+    std::string binary(1024,'\0');
+    auto put=[&](size_t offset,uint32_t value,unsigned count){
+        for(unsigned k=0;k<count;++k)binary[offset+k]=static_cast<char>((value>>(8*k))&255);
+    };
+    put(0,0x5a4d,2);put(60,64,4);put(64,0x4550,4);
+    put(68,0x8664,2);put(70,1,2);put(84,240,2);put(86,0x2000,2);
+    put(88,0x20b,2);put(88+56,8192,4);put(88+60,512,4);put(88+108,16,4);
+    put(328+8,512,4);put(328+12,4096,4);put(328+16,512,4);put(328+20,512,4);
+    ValidatePe(binary);
+    auto bad=binary;bad[68]=0;Reject("binary_architecture",[&]{ValidatePe(bad);});
+    Reject("binary_pe",[&]{ValidatePe(binary.substr(0,600));});
+    const Identity first{0,0,Digest(binary)};
+    const Identity second{2,3,Digest(binary)};
+    VerifyBinary(first,binary);
+    Reject("binary_size",[&]{VerifyBinary(first,"");});
+    Reject("binary_digest",[&]{VerifyBinary(first,"bad");});
+    assert(ParseVersionDirectory(VersionDirectory(first))==first);
+    assert(ParseVersionDirectory(VersionDirectory(second))==second);
+    auto state=SelectInstalled({},first,Intent::Install);
+    state=SelectInstalled(state,second,Intent::Install);
+    assert(state.selected==second&&state.previous==first);
+    Reject("rollback_changed",[&]{SelectInstalled(state,second,Intent::ExplicitRollback);});
+    assert(SelectInstalled(state,first,Intent::ExplicitRollback).selected==first);
     namespace fs=std::filesystem;
     const auto temp=fs::temp_directory_path();
 #ifdef _WIN32
@@ -753,88 +627,57 @@ int case_live_release_policy(int,char**){
     assert(!dir.empty());
     struct Cleanup {fs::path dir;~Cleanup(){std::error_code ec;fs::remove_all(dir,ec);}} cleanup{dir};
     const auto path=dir/"state";
-    const TrustFloor trust{floor,root,verify};
-    const SignedMetadata initial{policy,fixtures[0].signature};
-    const SignedMetadata first{old,fixtures[2].signature};
-    const SignedMetadata second{manifest,fixtures[1].signature};
     const ProcessIdentity p1{17,100},p2{18,101},p3{17,102};
-    const auto noOp=[](const Manifest&){};
+    const auto noOp=[](const Identity&){};
     {
-        StateStore store(path,trust,initial);
+        StateStore store(path,true);
+        assert(!store.Current().enabled);
         assert(!store.CaptureProcess(p1).selected);
+        store.SetEnabled(true);
         store.Select(first,binary,Intent::Install,noOp);
-        assert(!store.CaptureProcess(p1).selected);
-        assert(store.CaptureProcess(p2).selected==Identify(m1));
-        Reject("interrupted",[&]{store.Select(second,binary,Intent::Install,[](const Manifest&){throw std::runtime_error("interrupted");});});
-        assert(store.Current().state.selected==Identify(m1));
+        assert(!store.CaptureProcess(p1).selected&&!store.CaptureProcess(p1).activationAllowed);
+        assert(store.CaptureProcess(p2).selected==first);
+        Reject("interrupted",[&]{store.Select(second,binary,Intent::Install,[](const Identity&){throw std::runtime_error("interrupted");});});
+        assert(store.Current().selected==first);
         store.Select(second,binary,Intent::Install,noOp);
-        assert(store.CaptureProcess(p2).selected==Identify(m1));
-        assert(store.CaptureProcess(p3).selected==Identify(m2));
+        assert(store.CaptureProcess(p2).selected==first);
+        assert(store.CaptureProcess(p3).selected==second);
         assert(store.ProtectedVersions().size()==2);
     }
-    // Reconstruct the exact previous schema from this controlled fixture.
-    // Opening it must migrate in place without changing trust/selection.
     {
-        AlterEgo::Database::Connection legacy(path.u8string(),AlterEgo::Database::Connection::OpenMode::Existing);
-        AlterEgo::Database::Transaction tx(legacy);
-        legacy.Exec("ALTER TABLE trust_state DROP COLUMN enabled");
-        legacy.Exec("ALTER TABLE process_selection DROP COLUMN activation_allowed");
-        legacy.Exec("PRAGMA user_version=1");legacy.Verify();tx.Commit();
-    }
-    {
-        StateStore store(path,trust);
-        assert(store.Current().state.highSequence==2);
+        StateStore store(path);
         const auto before=store.CaptureProcess(p2);
-        assert(before.enabled&&before.activationAllowed&&before.selected==Identify(m1));
+        assert(before.enabled&&before.activationAllowed&&before.selected==first);
         store.SetEnabled(false);
         const auto after=store.CaptureProcess(p2);
         assert(!after.enabled&&!after.activationAllowed&&after.selected==before.selected);
-        assert(store.Current().state.selected==Identify(m2)&&store.ProtectedVersions().size()==2);
+        assert(store.Current().selected==second&&store.ProtectedVersions().size()==2);
     }
     {
-        StateStore store(path,trust);
-        assert(store.Current().state.highSequence==2);
+        StateStore store(path);
         assert(!store.CaptureProcess(p2).enabled&&!store.CaptureProcess(p2).activationAllowed);
         const ProcessIdentity disabledProcess{19,103},newProcess{19,104};
         const auto disabled=store.CaptureProcess(disabledProcess);
-        assert(!disabled.enabled&&!disabled.activationAllowed&&disabled.selected==Identify(m2));
+        assert(!disabled.enabled&&!disabled.activationAllowed&&disabled.selected==second);
         store.SetEnabled(true);
         assert(store.CaptureProcess(p2).enabled&&!store.CaptureProcess(p2).activationAllowed);
         assert(!store.CaptureProcess(disabledProcess).activationAllowed);
         const auto fresh=store.CaptureProcess(newProcess);
-        assert(fresh.enabled&&fresh.activationAllowed&&fresh.selected==Identify(m2));
+        assert(fresh.enabled&&fresh.activationAllowed&&fresh.selected==second);
         store.ForgetExitedProcess(disabledProcess);store.ForgetExitedProcess(newProcess);
         assert(!store.CaptureProcess(p1).selected);
-        assert(store.CaptureProcess(p2).selected==Identify(m1));
-        assert(store.CaptureProcess(p3).selected==Identify(m2));
-        Reject("downgrade",[&]{store.Select(first,binary,Intent::Install,noOp);});
+        assert(store.CaptureProcess(p2).selected==first);
+        assert(store.CaptureProcess(p3).selected==second);
         store.Select(first,binary,Intent::ExplicitRollback,noOp);
-        assert(store.Current().state.highSequence==2);
+        assert(store.Current().selected==first&&store.Current().previous==second);
         store.Remove();
-        assert(store.Current().state.highSequence==2&&!store.Current().state.selected);
-        assert(store.ProtectedVersions().size()==2);
-        store.UpdatePolicy({revoked,fixtures[4].signature});
-        Reject("revoked_release",[&]{store.Select(second,binary,Intent::Install,noOp);});
-        store.UpdatePolicy({epoch,fixtures[5].signature});
-        assert(store.Current().state.epoch==2&&store.Current().state.highSequence==0);
-        assert(store.ProtectedVersions().size()==2); // retain older live leases
+        assert(!store.Current().selected&&store.ProtectedVersions().size()==2);
         assert(store.PruneExitedProcesses([&](ProcessIdentity process){return process.pid==p2.pid&&process.creation==p2.creation;})==1);
         assert(store.ProtectedVersions().size()==1);
         assert(store.PruneExitedProcesses([](ProcessIdentity){return false;})==0);
-        assert(store.ProtectedVersions().size()==1);
         store.ForgetExitedProcess(p3);
         assert(store.ProtectedVersions().empty());
     }
-    {
-        StateStore store(path,trust);
-        assert(store.Current().state.epoch==2&&store.Current().state.revision==3);
-        Reject("policy_replay",[&]{store.UpdatePolicy(initial);});
-        Reject("release_epoch",[&]{store.Select(second,binary,Intent::Install,noOp);});
-        store.Select({recovered,fixtures[6].signature},binary,Intent::Install,noOp);
-        assert(store.Current().state.selected==Identify(m));
-        assert(!store.CaptureProcess(p1).selected); // original process remains absent
-    }
-    assert(VersionDirectory(Identify(m2))=="e1-s2-"+m2.exactDigest);
 #ifdef _WIN32
     {
         using namespace AlterEgo::Live::WindowsFiles;
@@ -847,7 +690,7 @@ int case_live_release_policy(int,char**){
         std::cerr<<"Windows filesystem fixture: lock acquired\n";
         assert(lock.CanInitialize());
         Reject("installation_busy",[&]{InstallLock duplicate(fileRoot);});
-        StateStore store(lock.StatePath(),trust,initial);
+        StateStore store(lock.StatePath(),true);lock.RecordInitialized();
         std::cerr<<"Windows filesystem fixture: ledger initialized\n";
         const auto process=CurrentProcess();
         assert(process.pid==GetCurrentProcessId()&&process.creation!=0);
@@ -860,16 +703,15 @@ int case_live_release_policy(int,char**){
         assert(PruneExitedProcesses(store)==1);
         assert(PruneExitedProcesses(store)==0);
         std::cerr<<"Windows filesystem fixture: first promotion\n";
-        store.Select(first,binary,Intent::Install,[&](const Manifest& candidate){lock.Promote(candidate,first,binary);});
+        store.Select(first,binary,Intent::Install,[&](const Identity& candidate){lock.Promote(candidate,binary);});
         assert(!lock.CanInitialize());
         assert(!store.CaptureProcess(process).selected);
-        assert(store.CaptureProcess(recycled).selected==Identify(m1));
+        assert(store.CaptureProcess(recycled).selected==first);
         assert(PruneExitedProcesses(store)==1);
         assert(!store.CaptureProcess(process).selected);
         {
-            auto leased=lock.Open(Identify(m1));
-            auto admitted=leased.Authenticate(store.Current(),verify,Intent::ActivateSelected);
-            assert(Identify(admitted)==Identify(m1));
+            auto leased=lock.Open(first);
+            leased.Verify(first);
             // The held file denies writes, deletion and renaming.
             HANDLE write=CreateFileW(leased.DllPath().c_str(),GENERIC_WRITE,FILE_SHARE_READ,
                 nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -877,32 +719,26 @@ int case_live_release_policy(int,char**){
             assert(!DeleteFileW(leased.DllPath().c_str()));
             assert(!MoveFileExW(leased.DllPath().c_str(),(fileRoot/"renamed.dll").c_str(),0));
         }
-        store.Select(second,binary,Intent::Install,[&](const Manifest& candidate){lock.Promote(candidate,second,binary);});
+        store.Select(second,binary,Intent::Install,[&](const Identity& candidate){lock.Promote(candidate,binary);});
         // Reuse a verified directory after an interrupted selection, never
         // overwrite an immutable version.
-        lock.Promote(m2,second,binary);
-        auto dll=lock.Open(Identify(m2)).DllPath();
+        lock.Promote(second,binary);
+        auto dll=lock.Open(second).DllPath();
         const auto hard=fileRoot/"hardlink.dll";
         assert(CreateHardLinkW(hard.c_str(),dll.c_str(),nullptr));
-        Reject("file_identity",[&]{lock.Open(Identify(m2));});
+        Reject("file_identity",[&]{lock.Open(second);});
         assert(DeleteFileW(hard.c_str()));
         auto extra=dll.parent_path()/"unexpected.txt";
         WriteNew(extra,"x",1);
-        Reject("version_contents",[&]{lock.Open(Identify(m2));});
+        Reject("version_contents",[&]{lock.Open(second);});
         assert(DeleteFileW(extra.c_str()));
-        store.Select(first,binary,Intent::ExplicitRollback,[&](const Manifest& candidate){
-            auto oldVersion=lock.Open(Identify(candidate));oldVersion.Compare(candidate,first);
+        store.Select(first,binary,Intent::ExplicitRollback,[&](const Identity& candidate){
+            auto oldVersion=lock.Open(candidate);oldVersion.Verify(candidate);
         });
-        assert(store.Current().state.selected==Identify(m1)&&store.Current().state.highSequence==2);
+        assert(store.Current().selected==first);
     }
 #endif
-    std::cout<<"Live release policy/state passed ("
-#ifdef _WIN32
-        <<"native CNG"
-#else
-        <<"portable fixture oracle; not cryptographic verification"
-#endif
-        <<")\n";
+    std::cout<<"Live integrity, interface and state passed\n";
     return 0;
 }
 #ifdef AE_LIVE_STANDALONE
