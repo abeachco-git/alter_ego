@@ -41,6 +41,15 @@ int case_section_refresh(int, char**) {
         demand.End();assert(!demand.Current(first));
         const auto reopened=demand.Begin();assert(reopened!=first&&demand.Current(reopened)&&!demand.Current(first));
         demand.End();demand.End();assert(!demand.Current(reopened));
+        GWL_Context ctx{};ctx.size=sizeof(ctx);ctx.map_id=1;ctx.character[0]='A';
+        ctx.session_generation=ctx.account_generation=ctx.character_generation=ctx.credential_generation=1;
+        assert(gwl_contract::context(ctx));
+        demand.RequestManual(ctx);assert(demand.Manual(ctx));assert(demand.Manual(ctx));
+        demand.ConsumeManual();assert(!demand.Manual(ctx));
+        demand.RequestManual(ctx);auto other=ctx;++other.character_generation;
+        assert(!demand.Manual(other)&&!demand.Manual(ctx));
+        demand.RequestManual(ctx);demand.End();assert(!demand.Manual(ctx));
+        demand.RequestManual(GWL_Context{});assert(!demand.Manual(ctx));
         using AlterEgo::NativeProgress::Period;
         const auto known=[](uint32_t n){return GWL_U32{GWL_VALUE_KNOWN,n};};
         V::Fence f;f.account="A";f.generation=1;f.epochs={1797033600,1796628600,1807632000};f.eligible={true,true,true};

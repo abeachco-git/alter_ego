@@ -357,32 +357,40 @@ static LV::Fence LiveVaultFenceLocked(std::time_t now=std::time(nullptr)){
 static void PollLiveVault(){
     bool claimed=false;
     try{
-        if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)||
-           !LH::HasCapability(GWL_CAP_VAULT))return;
-        const auto sample=LH::CurrentGameplay();
-        if(!sample)return;
+        const auto sample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
+        if(!sample){
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            g_LiveVaultDemand.ConsumeManual();
+            return;
+        }
         LV::Fence fence;
         uint64_t demand=0;
+        bool manual=false;
         std::vector<GWL_VaultExpected> expected;
         {
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             fence=LiveVaultFenceLocked();
-            if(fence.account!=sample->address.account)return;
+            if(fence.account!=sample->address.account){g_LiveVaultDemand.ConsumeManual();return;}
+            manual=g_LiveVaultDemand.Manual(sample->wire);
+            if(!manual&&!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
             demand=g_LiveVaultDemand.Begin();
             g_LiveVaultCadence.ObserveDemand(sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
-            if(g_LiveVaultPending||g_VaultFetching.load()||
-               std::none_of(fence.eligible.begin(),fence.eligible.end(),[](bool v){return v;})||
-               !g_LiveVaultCadence.Claim(sample->wire,false,std::chrono::steady_clock::now()))return;
+            if(g_LiveVaultPending||g_VaultFetching.load())return;
+            if(std::none_of(fence.eligible.begin(),fence.eligible.end(),[](bool v){return v;})){
+                g_LiveVaultDemand.ConsumeManual();return;
+            }
+            if(!g_LiveVaultCadence.Claim(sample->wire,manual,std::chrono::steady_clock::now()))return;
             // Construct the objective list only for an admitted poll, not every frame.
             expected=LV::Expected(fence,{&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial});
+            g_LiveVaultDemand.ConsumeManual();
             if(expected.empty())return;
             g_LiveVaultPending=true;claimed=true;
         }
         const auto finish=[] {std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;};
-        AlterEgo::Background::Workers().Launch([sample=*sample,fence,demand,expected=std::move(expected),finish]{
+        AlterEgo::Background::Workers().Launch([sample=*sample,fence,demand,manual,expected=std::move(expected),finish]{
             const auto run=[&]{
                 AlterEgo::Background::Checkpoint();
-                if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
+                if(!manual&&!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
                 const auto account=AlterEgo::NativeAccounts::FindLinked(sample.address.account);
                 if(account.generation!=sample.address.credentialGeneration||!account.permissions.count("progression"))return;
                 const auto request=LH::NewGameplayRequest(sample);
@@ -1724,6 +1732,13 @@ void RenderVaultStatusRow() {
     if(U::Row("vault",coverage,"Vault",state,{},pending,nullptr,
         !pending&&waitingForRollover?"Awaiting sync":!pending&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
+        // Manual refresh may request one Live observation after API reconciliation.
+        const auto sample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
+        if(sample){
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            if(sample->address.account==g_VaultCacheAccount)
+                g_LiveVaultDemand.RequestManual(sample->wire);
+        }
         AlterEgo::WikiConsumers::RefreshVault(AlterEgo::GW2API::GetDataDirectory(),true);
         FetchVaultData();
     }

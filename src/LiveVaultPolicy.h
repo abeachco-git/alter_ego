@@ -12,9 +12,19 @@ using Cadence=LiveDemand::Cadence<RefreshEngine::LiveReadScope::Vault>;
 struct DemandEpoch {
     uint64_t generation=0;
     bool active=false;
+    std::optional<GWL_Context> manualContext;
     uint64_t Begin(){if(!active){++generation;active=true;}return generation;}
-    void End(){if(active){++generation;active=false;}}
+    void End(){if(active){++generation;active=false;}manualContext.reset();}
     bool Current(uint64_t token)const{return active&&token==generation;}
+    void RequestManual(const GWL_Context& context){
+        if(!gwl_contract::context(context))return;
+        Begin();manualContext=context;
+    }
+    bool Manual(const GWL_Context& context){
+        if(manualContext&&!gwl_contract::same_context(*manualContext,context))manualContext.reset();
+        return active&&manualContext.has_value();
+    }
+    void ConsumeManual(){manualContext.reset();}
 };
 // Authentication failure is account-wide; endpoint authorization is scoped.
 // A failed request is not evidence of game entitlement. Only a subsequent
