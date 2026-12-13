@@ -147,6 +147,23 @@ int case_native_inventory(int,char**){
         assert(assess(admission).count==5&&assess(admission).complete);
         model.inventory.privateReadFailed=true;
         assert(assess(admission).count==0&&!assess(admission).complete);
+        model.inventory.privateReadFailed=false;
+        model.inventory.states={{"a","Bank","","Ready",100,100,true},
+            {"a","Materials","","Ready",100,100,false},
+            {"a","Shared inventory","","Ready",100,100,false},
+            {"a","Roster","","Ready",100,100,false},
+            {"a","Bags","Hero","Ready",100,100,false}};
+        S::ReindexView(model);
+        assert(S::HasStorageConflict(model,bank.slot));
+        const auto stockFresh=[&](const std::string& scope,const std::string& name,std::optional<int64_t>){
+            return S::StoredScopeReady(model,"a",scope,name);
+        };
+        const auto disputed=S::EvaluateLooseStock(model,42,"a","Hero",-1,S::SelectLiveStock(model,{}),stockFresh);
+        assert(disputed.count==2&&!disputed.complete);
+        model.scopes.at({"a","Bank",""}).liveConflict=false;
+        assert(S::StoredScopeReady(model,"a","Bank",""));
+        model.blockedCredentials.insert("a");
+        assert(!S::StoredScopeReady(model,"a","Bank",""));
     }
     {
         Projection p;
@@ -299,6 +316,10 @@ int case_native_inventory(int,char**){
         GWL_ItemRow first{GWL_ITEM_POSITION,0,0,GWL_SLOT_OCCUPIED,known(11),known(5),{}};
         GWL_ItemRow empty{GWL_ITEM_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
         L::Extent flat{2,{},true};
+        auto occupiedZero=first;occupiedZero.quantity=known(0);
+        assert(!gwl_contract::row(occupiedZero));
+        assert(!L::QualifyReply(L::Domain::Bank,"account","",GWL_PARTIAL,{occupiedZero},{11},{}));
+        assert(!L::QualifyReply(L::Domain::Shared,"account","",GWL_PARTIAL,{occupiedZero},{11},{}));
         auto admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{first,empty},{11});
         assert(admitted&&admitted->completePositions&&admitted->values.slots.size()==2);
         assert(admitted->values.slots.front().id==11&&admitted->values.slots.front().count==5);
@@ -325,6 +346,7 @@ int case_native_inventory(int,char**){
         L::Extent bagLayout{0,{2u,0u},true};
         GWL_ItemRow bag{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(2)};
         GWL_ItemRow absentBag{GWL_BAG_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
+        assert(!L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{bag,occupiedZero},{11,99},{99}));
         admitted=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{empty,absentBag,first,bag},{11,99});
         assert(admitted&&admitted->completePositions&&admitted->values.containers.size()==2);
         assert(admitted->values.containers[0].capacity==2&&!admitted->values.containers[1].item);

@@ -3043,6 +3043,32 @@ int case_database_core(int, char**) {
             LS::Receipt rejected;assert(!LS::Store(db,domain,wrong,100000022,{field(11,10)},&rejected));
             assert(conflict(db));
             save(100000022,{field(11,10)});assert(!conflict(db));
+            // A move carries occupancy on each coordinate independently.
+            save(100000023,{field(0,0),elsewhere});assert(conflict(db));
+            auto positions=LS::Read(db,domain,address);
+            assert(positions.size()==2&&positions[0].field.item==0&&positions[1].field.item==11&&positions[1].field.quantity==9);
+            elsewhere.item=0;elsewhere.quantity=0;
+            save(100000024,{field(11,10),elsewhere});assert(!conflict(db));
+        }
+        // A parent retirement must also retire the protective child row.
+        {
+            const auto domain=L::Domain::Bags;
+            const LS::Field parent{GWL_BAG_POSITION,0,0,99,0,2};
+            const LS::Field child{GWL_ITEM_POSITION,0,0,11,4,0};
+            const LS::Field unknown{GWL_ITEM_POSITION,0,0,11,0,0};
+            const LS::Field otherBag{GWL_BAG_POSITION,0,1,98,0,2};
+            const LS::Field otherChild{GWL_ITEM_POSITION,1,0,11,9,0};
+            const auto save=[&](int64_t stamp,const std::vector<LS::Field>& fields){
+                DB::Transaction tx(db);assert(LS::Store(db,domain,address,stamp,fields));tx.Commit();
+            };
+            save(100000025,{parent,child,otherBag,otherChild});
+            save(100000026,{parent,unknown});
+            assert(db.Scalar("SELECT count(*) FROM private_live_storage_quantity_evidence WHERE scope='Bags' AND container=0")==1);
+            assert(db.Scalar("SELECT quantity FROM private_live_storage_values WHERE scope='Bags' AND kind=1 AND container=1 AND position=0")==9);
+            auto replacement=parent;replacement.item=97;
+            save(100000027,{replacement});
+            assert(db.Scalar("SELECT count(*) FROM private_live_storage_quantity_evidence WHERE scope='Bags' AND container=0")==0);
+            assert(db.Scalar("SELECT quantity FROM private_live_storage_values WHERE scope='Bags' AND kind=1 AND container=1 AND position=0")==9);
         }
         db.Verify();
     }
@@ -3080,9 +3106,11 @@ int case_database_core(int, char**) {
             return r.slot.scope=="Materials"&&r.slot.id==11&&r.slot.count==0&&r.observedUs==100000002;
         }));
         assert(!M::Capture(root,address,100000002,{{11,9}},current));
-        assert(M::Capture(root,address,100000003,{{11,2}},current));
+        assert(M::Capture(root,address,100000003,{{11,2},{13,0}},current));
+        assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==0);
         assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
-        assert(M::Capture(root,address,100000004,{{12,1}},current));
+        assert(M::Capture(root,address,100000004,{{12,1},{13,9}},current));
+        assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==9);
         assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
         int fences=0;
         assert(!M::Capture(root,address,100000005,{{12,0}},[&]{return ++fences<3;}));
