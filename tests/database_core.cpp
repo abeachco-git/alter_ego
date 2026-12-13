@@ -3203,6 +3203,67 @@ int case_database_core(int, char**) {
         db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1)");
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
         I::Address address{"A","Hero",{1,*evidence,1},1};
+        // D10.2: measure actual receipt preparation and durable capture
+        // in a separate synthetic cache, without timing-based acceptance.
+        {
+            namespace LC=AlterEgo::Cache::LiveConfigurationStore;
+            namespace C=AlterEgo::Live::Configuration;
+            const auto perfRoot=(temp.dir/"d10-2-configuration-performance").u8string();
+            const AlterEgo::Storage::Paths perfPaths(perfRoot);
+            std::filesystem::create_directories(perfPaths.CacheDirectory());
+            {
+                AlterEgo::Cache::AccountCacheConnection fixture(perfPaths.AccountCache().u8string(),DB::Connection::OpenMode::Create);
+                fixture.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1)");
+            }
+            using Clock=std::chrono::steady_clock;
+            const auto us=[](auto begin,auto end){
+                return std::chrono::duration<double,std::micro>(end-begin).count();
+            };
+            const auto median=[](std::vector<double> values){
+                std::sort(values.begin(),values.end());return values[values.size()/2];
+            };
+            AlterEgo::Character retrieved;retrieved.active_equipment_tab=1;
+            std::vector<LC::Field> fields{{LC::Kind::EquipmentSelection,0,0,0,1,{1}}};
+            for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab){
+                for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+                    const int pos=static_cast<int>(slot);
+                    AlterEgo::EquipmentItem row;row.tab=tab;row.slot=C::EquipmentSlot(slot);row.id=51;row.stat_id=61;
+                    if(LC::SkinPosition(pos))row.skin=9002;
+                    if(LC::DyePosition(pos))row.dyes={42,43,44,45};
+                    if(tab<=2){
+                        fields.push_back({LC::Kind::Item,tab,pos,0,1,{51}});
+                        fields.push_back({LC::Kind::Stat,tab,pos,51,1,{61}});
+                        if(row.skin)fields.push_back({LC::Kind::Skin,tab,pos,51,1,{9002}});
+                        for(size_t i=0;i<row.dyes.size();++i)
+                            fields.push_back({LC::DyeAt(i),tab,pos,51,3,{9002,2,static_cast<uint32_t>(row.dyes[i])}});
+                    }
+                    retrieved.equipment.push_back(std::move(row));
+                }
+            }
+            std::vector<double> capture,prepare,merge,combined;
+            for(int trial=1;trial<=32;++trial){
+                std::vector<LC::Retained> history;
+                auto began=Clock::now();
+                const auto receipt=LC::CaptureFields(perfRoot,address,trial,fields,[]{return true;},&history);
+                const auto captured=Clock::now();
+                assert(receipt.Complete(fields.size())&&history.size()==fields.size());
+                const auto body=C::Persistence::AdmittedEquipment(retrieved,receipt);assert(body);
+                C::EquipmentObservation raw;
+                C::EquipmentConflicts oldPlacement,newPlacement;
+                const auto one=Clock::now();
+                C::Persistence::ReconcileEquipmentReceipt(oldPlacement,retrieved,raw,receipt,1,true,&*body);
+                const auto two=Clock::now();
+                const auto delta=C::Persistence::PrepareEquipmentReceipt(retrieved,raw,receipt,1,true,&*body);
+                const auto three=Clock::now();
+                newPlacement.Reconcile(1,delta.body,delta.equipmentTab);
+                const auto four=Clock::now();
+                assert(oldPlacement.BodyMask(1)==newPlacement.BodyMask(1));
+                capture.push_back(us(began,captured));combined.push_back(us(one,two));
+                prepare.push_back(us(two,three));merge.push_back(us(three,four));
+            }
+            std::printf("d10_2_configuration: rows=%zu fields=%zu samples=%zu capture_history_median_us=%.3f old_locked_work_median_us=%.3f prepare_median_us=%.3f merge_median_us=%.3f\n",
+                retrieved.equipment.size(),fields.size(),capture.size(),median(capture),median(combined),median(prepare),median(merge));
+        }
         // Retained Live observations use the existing owner, exact binding,
         // independently timestamped typed fields and no API clock writes.
         namespace LC=AlterEgo::Cache::LiveConfigurationStore;

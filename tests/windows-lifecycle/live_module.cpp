@@ -317,10 +317,15 @@ void ConcurrentProcesses(const fs::path& root,const TrustFloor& trust,const Sign
 }
 struct Resources {
     DWORD handles=0,threads=0;SIZE_T privateBytes=0;
+    unsigned ownedHandles=0,algorithms=0,keys=0,closeFailures=0;
     std::vector<DWORD> threadIds;
 };
 Resources SampleResources(){
     Resources sample;
+    sample.ownedHandles=Handle::FixtureLive();
+    sample.algorithms=CngQualification::algorithms.load();
+    sample.keys=CngQualification::keys.load();
+    sample.closeFailures=Handle::FixtureCloseFailures()+CngQualification::closeFailures.load();
     Require(GetProcessHandleCount(GetCurrentProcess(),&sample.handles)!=FALSE,"fixture_handle_count");
     PROCESS_MEMORY_COUNTERS_EX counters{};
     counters.cb=sizeof(counters);
@@ -342,7 +347,9 @@ Resources SampleResources(){
 }
 void ReportResources(const char* phase,const Resources& sample){
     std::cerr<<phase<<": handles="<<sample.handles<<" threads="<<sample.threads
-        <<" private_bytes="<<sample.privateBytes<<" thread_ids=";
+        <<" private_bytes="<<sample.privateBytes<<" owned_handles="<<sample.ownedHandles
+        <<" cng_algorithms="<<sample.algorithms<<" cng_keys="<<sample.keys
+        <<" close_failures="<<sample.closeFailures<<" thread_ids=";
     for(const auto id:sample.threadIds)std::cerr<<id<<',';
     std::cerr<<'\n'<<std::flush;
 }
@@ -415,7 +422,10 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
     }
     const auto elapsed=ElapsedUs(cyclesBegan);
     const auto after=SampleResources();
-    if(before.handles!=after.handles||before.threads!=after.threads){
+    const bool ownedBalanced=before.ownedHandles==0&&after.ownedHandles==0&&
+        before.algorithms==0&&after.algorithms==0&&before.keys==0&&after.keys==0&&
+        before.closeFailures==0&&after.closeFailures==0;
+    if(before.handles!=after.handles||before.threads!=after.threads||!ownedBalanced){
         // Preserve the first failing comparison. Subsequent observations are
         // diagnostic only: no retries, waits, or changed acceptance threshold.
         std::cerr<<"Resource mismatch: sequence="<<sequence<<" synthetic="<<synthetic
@@ -427,6 +437,10 @@ void Child(const fs::path& root,const TrustFloor& trust,std::uint64_t sequence,b
         }
     }
     assert(before.handles==after.handles&&before.threads==after.threads);
+    assert(ownedBalanced);
+    std::cout<<"Owned resource balance: Win32 "<<before.ownedHandles<<" -> "<<after.ownedHandles
+        <<"; CNG algorithms "<<before.algorithms<<" -> "<<after.algorithms
+        <<"; CNG keys "<<before.keys<<" -> "<<after.keys<<"; close failures "<<after.closeFailures<<'\n';
     std::cout<<"Ten verified map/echo/unmap cycles: "<<elapsed<<" us; handles "<<before.handles<<" -> "<<after.handles
         <<"; threads "<<before.threads<<" -> "<<after.threads<<"; private bytes "<<before.privateBytes<<" -> "<<after.privateBytes<<'\n';
     if(sequence==1){

@@ -21,9 +21,27 @@ namespace AlterEgo::Live::WindowsFiles {
 namespace fs=std::filesystem;
 class Handle {
     HANDLE h_=INVALID_HANDLE_VALUE;
+#ifdef AE_LIVE_MODULE_QUALIFICATION
+    static inline std::atomic<unsigned> fixtureLive_{0},fixtureCloseFailures_{0};
+#endif
 public:
-    explicit Handle(HANDLE h=INVALID_HANDLE_VALUE):h_(h){}
-    ~Handle(){if(h_!=INVALID_HANDLE_VALUE)CloseHandle(h_);}
+    explicit Handle(HANDLE h=INVALID_HANDLE_VALUE):h_(h){
+#ifdef AE_LIVE_MODULE_QUALIFICATION
+        if(h_!=INVALID_HANDLE_VALUE)++fixtureLive_;
+#endif
+    }
+    ~Handle(){
+        if(h_==INVALID_HANDLE_VALUE)return;
+#ifdef AE_LIVE_MODULE_QUALIFICATION
+        if(CloseHandle(h_))--fixtureLive_;else ++fixtureCloseFailures_;
+#else
+        CloseHandle(h_);
+#endif
+    }
+#ifdef AE_LIVE_MODULE_QUALIFICATION
+    static unsigned FixtureLive(){return fixtureLive_.load();}
+    static unsigned FixtureCloseFailures(){return fixtureCloseFailures_.load();}
+#endif
     Handle(const Handle&)=delete;
     Handle& operator=(const Handle&)=delete;
     Handle(Handle&& b)noexcept:h_(std::exchange(b.h_,INVALID_HANDLE_VALUE)){}
