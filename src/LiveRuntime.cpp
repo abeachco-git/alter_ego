@@ -410,9 +410,13 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                 if(!metadata.skins.empty())GW2API::FetchSkinDetailsAsync(metadata.skins);
                 for(const auto& appearance:gear.rows){
                     const auto& row=appearance.equipment;
-                    if(row.active.value)Configuration::EquipmentDifferences(*ch,row,differences);
-                    else if(inactiveTab>0&&static_cast<int>(row.template_index)+1==inactiveTab)
-                        Configuration::EquipmentDifferences(*ch,row,inactiveDifferences,false);
+                    const bool isActive=row.active.value!=0;
+                    if(!isActive&&(inactiveTab<=0||static_cast<int>(row.template_index)+1!=inactiveTab))continue;
+                    auto& observation=isActive?differences:inactiveDifferences;
+                    Configuration::EquipmentDifferences(*ch,row,observation,isActive);
+                    Configuration::ProtectChangedEquipmentSkin(*ch,row,observation,isActive,[](const EquipmentItem& item){
+                        return Configuration::EffectiveRetrievedSkin(item,EquipmentCatalog::GetItemInfo);
+                    });
                 }
                 if(auto qualified=Configuration::ProjectAppearanceTab<EquipmentCatalog>(gear.rows,*ch,scope,tab))
                     projectedEquipment=std::make_shared<const Character>(std::move(*qualified));

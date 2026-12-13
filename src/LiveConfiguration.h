@@ -583,6 +583,20 @@ inline void EquipmentDifferences(const Character& ch,const GWL_EquipmentRow& row
     if(item->upgrades_observed)compare(3,row.upgrades,item->upgrades);
     if(item->infusions_observed)compare(4,row.infusions,item->infusions);
 }
+// A positive changed appearance identity protects against older retrieved
+// appearance even while catalog enrichment is pending. It is not itself
+// an admitted skin: only the qualified receipt may publish or settle it.
+template<class EffectiveSkin>
+void ProtectChangedEquipmentSkin(const Character& retrieved,const GWL_EquipmentRow& row,
+    EquipmentObservation& observation,bool active,EffectiveSkin effectiveSkin){
+    const bool cosmetic=(row.slot>=GWL_EQUIP_HELM_AQUATIC&&row.slot<=GWL_EQUIP_SHOULDERS)||
+        (row.slot>=GWL_EQUIP_WEAPON_A_MAIN&&row.slot<=GWL_EQUIP_WEAPON_AQUATIC_B);
+    if(!cosmetic||row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id)||!Positive(row.skin_id))return;
+    const auto* old=ComparableEquipment(retrieved,EquipmentSlot(row.slot),static_cast<int>(row.template_index)+1,active);
+    if(!old||old->id!=row.item_id.value)return;
+    const auto oldSkin=effectiveSkin(*old);
+    if(oldSkin&&oldSkin!=row.skin_id.value)observation.body.slots[row.slot].Compare(5,true);
+}
 inline bool EquipmentChanged(const Character& ch,const GWL_EquipmentRow& row){
     EquipmentObservation result;EquipmentDifferences(ch,row,result);return result.Conflict();
 }

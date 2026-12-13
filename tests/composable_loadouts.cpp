@@ -73,6 +73,19 @@ struct ConfigurationCatalog {
         else if(id==108468||id==73580){item.type="Weapon";item.details={{"type","Harpoon"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object(),nlohmann::json::object()})}};}
         else if(id==100001||id==100002){item.type="Weapon";item.details={{"type","Pistol"}};}
         else if(id==100003){item.type="Weapon";item.details={{"type","Speargun"}};}
+        // Synthetic catalog definitions for the full equipment-position matrix.
+        else if(id>=100010&&id<=100013){
+            const char* slots[]={"Boots","Gloves","Leggings","Shoulders"};
+            item.type="Armor";item.details={{"type",slots[id-100010]},{"weight_class","Light"}};
+        }
+        else if(id==100014||id==100015){
+            item.type="Trinket";item.details={{"type",id==100014?"Accessory":"Amulet"}};
+        }
+        else if(id==100016){item.type="Relic";item.rarity="Legendary";item.details=nlohmann::json::object();}
+        else if(id==100017){item.type="Relic";item.rarity="Exotic";item.details=nlohmann::json::object();}
+        else if(id==100018){item.type="Armor";item.details={{"type","Helm"},{"weight_class","Light"}};item.verified_at=0;}
+        else if(id==100019){item.type="Armor";item.details={{"type",17},{"weight_class","Light"}};}
+        else if(id==100020){item.type="Armor";item.details={{"type","Helm"},{"weight_class","Light"}};item.id=15;}
         else if(id==79873){item.type="Armor";item.details={{"type","HelmAquatic"},{"weight_class","Light"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object()})}};}
         else if(id==24618||id==24615){item.type="UpgradeComponent";item.details={{"kind","Sigil"}};}
         else if(id==49433||id==49432){item.type="UpgradeComponent";item.details={{"kind","Infusion"}};}
@@ -1170,6 +1183,100 @@ void CheckConfiguration(){
         weapon.upgrades[1]=known(999999);
         ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
         assert(ordinary&&ordinary->equipment[0].upgrades==std::vector<uint32_t>{24618}&&!ordinary->equipment[0].upgrades_observed);
+    }
+    // D10.5.3: every public semantic equipment coordinate must support
+    // occupied/empty/unavailable transitions and exact receipt isolation.
+    {
+        const auto known=[](uint32_t id){return GWL_U32{GWL_VALUE_KNOWN,id};};
+        const std::array<uint32_t,GWL_EQUIP_RELIC+1> ids={
+            0,79873,16,123,100010,100011,15,100012,100013,100014,100014,17,17,100015,
+            100001,100002,100001,100002,108468,100003,100016};
+        std::vector<GWL_EquipmentRow> rows;
+        for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+            GWL_EquipmentRow row{};row.slot=slot;row.template_index=1;row.active=known(1);
+            row.state=GWL_SLOT_OCCUPIED;row.item_id=known(ids[slot]);
+            if(slot!=GWL_EQUIP_RELIC)row.stat_id=known(161);
+            if(slot==GWL_EQUIP_HELM)row.skin_id=known(9001);
+            if(slot==GWL_EQUIP_BACK)row.skin_id=known(9004);
+            if(slot<=GWL_EQUIP_SHOULDERS&&slot!=GWL_EQUIP_BACK)row.upgrades[0]=known(43);
+            if(slot>=GWL_EQUIP_WEAPON_A_MAIN&&slot<=GWL_EQUIP_WEAPON_AQUATIC_B)row.upgrades[0]=known(24618);
+            if(slot!=GWL_EQUIP_AMULET&&slot!=GWL_EQUIP_RELIC)row.infusions[0]=known(42);
+            rows.push_back(row);
+        }
+        const auto admit=[&](const auto& input,GWL_ConfigurationScope scope=GWL_CONFIGURATION_ACTIVE,int tab=2,bool active=true){
+            const auto projection=ProjectEquipmentTab<ConfigurationCatalog>(input,"Necromancer",scope,tab);
+            assert(projection);
+            auto fields=Persistence::EquipmentFields(tab,&*projection,active,true);
+            for(const auto& field:fields)assert(AlterEgo::Cache::LiveConfigurationStore::Valid(field));
+            return Persistence::AdmittedEquipment(*projection,Persistence::Receipt{fields});
+        };
+        const auto at=[](const AlterEgo::Character& ch,uint32_t slot,int tab=2){
+            return AlterEgo::FindComparisonEquipment(ch.equipment,EquipmentSlot(slot),tab);
+        };
+        const auto initial=admit(rows);assert(initial&&initial->equipment.size()==GWL_EQUIP_RELIC);
+        auto api=*initial;api.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
+        for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+            const auto* item=at(api,slot);assert(item&&item->id==ids[slot]&&!item->explicitly_empty);
+            // A known omitted optional definition must not drop base identity.
+            auto unavailable=rows;auto& partial=unavailable[slot-1];partial.stat_id=known(999999);
+            partial.skin_id=known(999999);
+            auto partialBody=admit(unavailable);assert(partialBody&&at(*partialBody,slot)->id==ids[slot]);
+            assert(!at(*partialBody,slot)->stat_id&&!at(*partialBody,slot)->skin);
+            // Explicit removal wins over stale positives. Unknown is not removal.
+            auto cleared=rows;auto& empty=cleared[slot-1];empty={};empty.slot=slot;
+            empty.template_index=1;empty.active=known(1);empty.state=GWL_SLOT_EMPTY;
+            auto removed=admit(cleared);assert(removed&&at(*removed,slot)->explicitly_empty);
+            EquipmentObservation delta;EquipmentDifferences(api,empty,delta);
+            EquipmentConflicts conflicts;
+            auto receipt=Persistence::Receipt{Persistence::EquipmentFields(2,&*removed,true,true)};
+            Persistence::ReconcileEquipmentReceipt(conflicts,api,delta,receipt,2,true,&*removed);
+            assert((conflicts.BodyMask(2)[slot]&3u)==3u);
+            auto unknown=cleared;unknown[slot-1].state=GWL_SLOT_UNKNOWN;
+            auto unknownBody=admit(unknown);
+            assert(unknownBody&&!at(*unknownBody,slot));
+            auto blocked=CC::Equipment(api,*unknownBody,false,conflicts.BodyMask(2));
+            assert(!at(blocked.value,slot)&&!blocked.Has(EquipmentSlot(slot),CC::Base));
+            auto returned=admit(rows);
+            delta={};EquipmentDifferences(api,rows[slot-1],delta);
+            receipt={Persistence::EquipmentFields(2,&*returned,true,true)};
+            Persistence::ReconcileEquipmentReceipt(conflicts,api,delta,receipt,2,true,&*returned);
+            assert(!(conflicts.BodyMask(2)[slot]&3u));
+            assert(at(*returned,slot)->id==ids[slot]&&!at(*returned,slot)->explicitly_empty);
+        }
+        auto all=rows;
+        for(auto row:rows){row.template_index=2;row.active=known(0);
+            if(row.slot==GWL_EQUIP_RELIC)row.item_id=known(100017);
+            all.push_back(row);}
+        auto inactive=admit(all,GWL_CONFIGURATION_ALL,3,false);
+        assert(inactive&&inactive->equipment.size()==GWL_EQUIP_RELIC);
+        assert(at(*inactive,GWL_EQUIP_RELIC,3)->id==100017&&!at(*inactive,GWL_EQUIP_RELIC,2));
+        // Same definition in both ring/accessory positions is not ambiguity.
+        assert(at(*inactive,GWL_EQUIP_RING_1,3)->id==at(*inactive,GWL_EQUIP_RING_2,3)->id);
+        auto duplicate=all;duplicate.push_back(all.front());
+        assert(!ProjectEquipmentTab<ConfigurationCatalog>(duplicate,"Necromancer",GWL_CONFIGURATION_ALL,2));
+        for(auto invalid:{100018u,100019u,100020u,999999u,17u}){
+            auto wrong=rows;wrong[GWL_EQUIP_HELM-1].item_id=known(invalid);
+            auto body=admit(wrong);
+            assert(body&&!at(*body,GWL_EQUIP_HELM)&&body->equipment.size()==GWL_EQUIP_RELIC-1);
+        }
+        // New skin identity remains protected until metadata and a matching
+        // receipt arrive; the underlying item and unrelated slots stay Live.
+        auto changed=rows;auto& helm=changed[GWL_EQUIP_HELM-1];helm.skin_id=known(999999);
+        auto body=admit(changed);EquipmentObservation delta;
+        EquipmentDifferences(api,helm,delta);
+        ProtectChangedEquipmentSkin(api,helm,delta,true,ExplicitRetrievedSkin);
+        EquipmentConflicts conflicts;
+        auto receipt=Persistence::Receipt{Persistence::EquipmentFields(2,&*body,true,true)};
+        Persistence::ReconcileEquipmentReceipt(conflicts,api,delta,receipt,2,true,&*body);
+        assert(conflicts.BodyMask(2)[GWL_EQUIP_HELM]&32u);
+        const auto overlay=CC::Equipment(api,*body,false,conflicts.BodyMask(2));
+        assert(at(overlay.value,GWL_EQUIP_HELM)->id==15&&!at(overlay.value,GWL_EQUIP_HELM)->skin);
+        assert(!overlay.Has("Helm",CC::Skin)&&at(overlay.value,GWL_EQUIP_BACK)->skin==9004);
+        helm.skin_id=known(9001);body=admit(changed);delta={};
+        EquipmentDifferences(api,helm,delta);ProtectChangedEquipmentSkin(api,helm,delta,true,ExplicitRetrievedSkin);
+        receipt={Persistence::EquipmentFields(2,&*body,true,true)};
+        Persistence::ReconcileEquipmentReceipt(conflicts,api,delta,receipt,2,true,&*body);
+        assert(!(conflicts.BodyMask(2)[GWL_EQUIP_HELM]&32u));
     }
     // D10.5.3: a terrestrial spear with the public Harpoon subtype.
     // Exercise the actual projection, receipt and retrieved overlay path.
