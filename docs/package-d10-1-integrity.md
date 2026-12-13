@@ -29,3 +29,7 @@ Library Save and Share share CaptureRetrievedBuildSnapshot. It previously set in
 | Inventory list / groups / physical / Find / crafting / Have / sale | Remaining audit |
 
 No completed application-wide audit claim. No independently verified changed artifact or exact paired interoperability result at this checkpoint. Preserve prior accepted fallback and deferred acquisition limitations.
+
+## Qualification checkpoint
+
+Initial F1 Windows run 49065523337 passed 52/52 native regressions and reached the SQLite benchmark, which stopped at its outdated revision-12 guard. The lifecycle run 49065523359 and auxiliary workflows passed. F2 commit 19ec6cc0702b95e4558989eb5adce326b587ec6f was followed by benchmark-only correction 1ca71be63d55309d129ec8e7f8770289e9e3865e (recognize revision 13, retaining the strict schema extraction check). Final candidate [Windows run 49065928522](https://github.com/abeachco-git/alter_ego/actions/runs/49065928522) pending; no final qualification claim. Revision 13 is a forward-only cache migration: older host versions refuse the newer cache schema rather than reinterpret it. Broader capture review must examine the separate exact/shared relic resolution and duplicate-row behavior before closure.
