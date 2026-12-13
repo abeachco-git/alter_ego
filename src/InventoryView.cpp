@@ -1023,7 +1023,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     };
     // Live coverage and hover-only group rows use the same immutable scope
     // projection. No diagnostic text or group aggregation on ordinary frames.
-    const auto inspect=[&](R::DisplayRows* summaries=nullptr){
+    const auto inspect=[&](R::DisplayRows* summaries=nullptr,R::DisplayRows* failures=nullptr){
         R::Aggregate aggregate;
         std::map<std::string,R::Aggregate> summary;
         const auto mark=[&](const Account& a,const std::string& dataset,const std::string& ch={}){
@@ -1036,6 +1036,11 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
             aggregate.Add(inspected,now);
             if(summaries)summary[dataset].Add(inspected,now);
+            if(failures&&inspected.failed&&failures->size()<12){
+                auto row=R::ScopeActivityRow(dataset,inspected,now);
+                if(inspected.success>0&&inspected.success<=now)row.value+="; prior data retained";
+                failures->push_back(std::move(row));
+            }
             return inspected;
         };
         std::map<std::string,R::Scope> guilds;
@@ -1084,6 +1089,11 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             }
             aggregate.Add(inspected,now);
             if(summaries)summary["Guild bank"].Add(inspected,now);
+            if(failures&&inspected.failed&&failures->size()<12){
+                auto row=R::ScopeActivityRow("Guild bank",inspected,now);
+                if(inspected.success>0&&inspected.success<=now)row.value+="; prior data retained";
+                failures->push_back(std::move(row));
+            }
         }
         if(summaries)for(const auto& [name,group]:summary)summaries->push_back(R::GroupRow(name,group,now));
         return aggregate;
@@ -1101,8 +1111,14 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         rows.insert(rows.end(),detail.freshness.begin(),detail.freshness.end());return rows;};
     const auto activityProvider=[&]{
         auto rows=R::ActivityRows(aggregate,now,kind==R::Kind::Ready);
-        if(operationBusy&&!aggregate.working&&!aggregate.queued)
-            rows.push_back({"Storage operation","No matching active scope"});
+        R::DisplayRows failures;inspect(nullptr,&failures);
+        rows.insert(rows.end(),failures.begin(),failures.end());
+        if(aggregate.failed>failures.size())
+            rows.push_back({"Additional failures",std::to_string(aggregate.failed-failures.size()),R::Tone::Warning});
+        if(operationBusy&&active)
+            rows.push_back({"Storage operation",std::get<1>(*active)});
+        else if(operationBusy&&!aggregate.working&&!aggregate.queued)
+            rows.push_back({"Storage operation","Background storage or account work"});
         if(!v->inventory.privateReadFailed&&v->inventory.metadataError.empty()&&
            v->inventory.NeedsLocalProjection(Cache::InventoryPublicGeneration()))
             rows.push_back({"Local metadata","Reconciliation pending; no API request"});

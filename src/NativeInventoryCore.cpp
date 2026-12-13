@@ -16,8 +16,19 @@ Slot ParseSlot(const Json& row,const std::string& account,const std::string& sco
                      const std::string& character,const std::string& position,bool reportsBinding) {
     if(!row.is_object()||account.empty()||position.empty())throw std::runtime_error("Invalid inventory slot");
     Slot s; s.account=account;s.scope=scope;s.character=character;s.position=position;
-    s.id=ItemId(row.at("id"));
-    s.count=Cache::PrivateObservations::Number(row.at("count"));
+    if(scope=="Materials"){
+        namespace Source=Cache::PrivateObservations;
+        if(!row.contains("id"))throw std::runtime_error("Invalid material item ID");
+        try{s.id=static_cast<uint32_t>(Source::Id(row.at("id")));}
+        catch(const std::runtime_error&){throw std::runtime_error("Invalid material item ID");}
+        if(!s.id)throw std::runtime_error("Invalid material item ID");
+        if(!row.contains("count"))throw std::runtime_error("Invalid material quantity");
+        try{s.count=Source::Number(row.at("count"));}
+        catch(const std::runtime_error&){throw std::runtime_error("Invalid material quantity");}
+    }else{
+        s.id=ItemId(row.at("id"));
+        s.count=Cache::PrivateObservations::Number(row.at("count"));
+    }
     s.binding=ParseBinding(row,reportsBinding);
     s.boundTo=row.value("bound_to",std::string{});
     if(row.contains("stats")&&!row.at("stats").is_null())s.stat=ItemId(row.at("stats").at("id"));
@@ -40,7 +51,13 @@ Slot ParseSlot(const Json& row,const std::string& account,const std::string& sco
         Source::EquipmentList(s.sourceDetails,0,0,row,"upgrades");
         Source::EquipmentList(s.sourceDetails,0,0,row,"infusions");
     }
-    if(scope=="Materials")Cache::PrivateObservations::EquipmentField(s.sourceDetails,0,0,row,"category","id");
+    if(scope=="Materials"){
+        // Category is presentation metadata, not semantic balance identity.
+        // Preserve valid zero/null/category observations; malformed optional
+        // category evidence cannot invalidate a known item and quantity.
+        try{Cache::PrivateObservations::EquipmentField(s.sourceDetails,0,0,row,"category","id");}
+        catch(const std::runtime_error&){}
+    }
     return s;
 }
 

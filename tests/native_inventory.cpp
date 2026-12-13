@@ -2464,6 +2464,27 @@ INSERT INTO character_identity_pending VALUES('A',1);
         namespace S=AlterEgo::NativeAccounts::InventorySource;
         TestSupport::ScratchDirectory fixture("ae-material-semantic");
         const auto r=fixture.dir.string();
+        using Stage=AccountTransport::StorageStage;
+        assert(AccountTransport::StorageFailure(Stage::Retrieval,"HTTP 503")=="HTTP 503");
+        assert(AccountTransport::StorageFailure(Stage::Retrieval,"HTTP private payload")=="Response retrieval or decoding failed");
+        assert(AccountTransport::StorageFailure(Stage::Persistence,"private database path")=="Storage write failed; retry refresh");
+        assert(AccountTransport::StorageFailure(Stage::Validation,"Duplicate material ID")=="Validation failed: duplicate material ID");
+        assert(AccountTransport::StorageFailure(Stage::Validation,"private payload")=="Validation failed: invalid or incomplete storage data");
+        assert(AccountTransport::StorageFailure(Stage::Publication,"private payload")=="Inventory publication failed; retry refresh");
+        for(const auto* bad:{R"([{"id":0,"count":0}])",R"([{"id":-1,"count":0}])",R"([{"count":0}])"}){
+            bool invalid=false;
+            try{ParseArray(Json::parse(bad),"A","Materials",{},{},false);}
+            catch(const std::exception& e){invalid=AccountTransport::StorageFailure(Stage::Validation,e.what())=="Validation failed: invalid material item ID";}
+            assert(invalid);
+        }
+        for(const auto* bad:{R"([{"id":42,"count":-1}])",R"([{"id":42,"count":0.0}])",R"([{"id":42}])"}){
+            bool invalid=false;
+            try{ParseArray(Json::parse(bad),"A","Materials",{},{},false);}
+            catch(const std::exception& e){invalid=AccountTransport::StorageFailure(Stage::Validation,e.what())=="Validation failed: invalid material quantity";}
+            assert(invalid);
+        }
+        auto optionalCategory=ParseArray(Json::parse(R"([{"id":42,"count":0,"category":"unknown"}])"),"A","Materials",{},{},false);
+        assert(optionalCategory.size()==1&&optionalCategory[0].count==0&&optionalCategory[0].sourceDetails.empty());
         auto good=ParseArray(Json::parse(R"([{"id":42,"count":3},{"id":43,"count":0}])"),"A","Materials",{},{},false);
         assert(Record(r,{"A","Materials","","Ready",100,100},&good));
         // Neither equal nor differing duplicate quantities are valid, even
@@ -2516,6 +2537,26 @@ INSERT INTO character_identity_pending VALUES('A',1);
         const auto recovered=ReadPrivate(r);
         assert(recovered.states[0].status=="Ready"&&recovered.states[0].success==102);
         assert(recovered.rows.size()==1&&recovered.rows[0].slot.count==3);
+        // Realistic complete synthetic material response: many observed zeros.
+        Json bulk=Json::array();
+        for(uint32_t id=1000;id<2500;++id)bulk.push_back(Json{{"id",id},{"count",0},{"category",5}});
+        const auto retrieve=[&](int64_t stamp,int64_t quantity){
+            bulk[0]["count"]=quantity;
+            const auto decoded=AccountTransport::Decode({200,bulk.dump(),true,Skinventory::HttpDisposition::Attempted});
+            auto rows=ParseArray(decoded,"B","Materials",{},{},false);
+            assert(rows.size()==1500);
+            assert(Record(r,{"B","Materials","","Ready",stamp,stamp},&rows));
+            auto projection=ReadPrivate(r);
+            const auto inB=[](const Row& row){return row.slot.account=="B";};
+            assert(std::count_if(projection.rows.begin(),projection.rows.end(),inB)==(quantity>0?1:0));
+            assert(std::count_if(projection.nonStock.begin(),projection.nonStock.end(),inB)==(quantity>0?1499:1500));
+        };
+        retrieve(103,7);retrieve(104,0);
+        assert(Record(r,{"B","Materials","",AccountTransport::StorageFailure(Stage::Validation,"Duplicate material ID"),105,0}));
+        const auto retained=ReadPrivate(r);
+        const auto b=std::find_if(retained.states.begin(),retained.states.end(),[](const auto& s){return s.account=="B";});
+        assert(b!=retained.states.end()&&b->success==104&&b->status=="Validation failed: duplicate material ID");
+        retrieve(106,7);
     }
     auto material=ParseArray(Json::parse(R"([{"id":10,"count":1}])"),"account-a","Materials",{}, {},false);
     assert(material[0].binding==Binding::Unknown);

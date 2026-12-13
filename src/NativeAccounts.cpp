@@ -1038,6 +1038,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         throw;
                     }
                 };
+                auto stage=AccountTransport::StorageStage::Retrieval;
                 try{
                     if(characterScope){
                         auto physical=bags?RequestCharacterBags(linked,*address,!automatic):RequestPhysicalEquipment(linked,*address,!automatic);
@@ -1062,14 +1063,18 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         }else ticket=attempts.BeginScope(name);
                     }
                     const auto observedUs=Cache::ObservationTime();
-                    auto j=fetchAccount(path);std::vector<Slot> slots;std::optional<DeliveryCoins> deliveryCoins;
+                    auto j=fetchAccount(path);
+                    stage=AccountTransport::StorageStage::Validation;
+                    std::vector<Slot> slots;std::optional<DeliveryCoins> deliveryCoins;
                     if(name==RefreshEngine::AccountProfile){
                         const auto profile=Cache::PrivateObservations::Account(a.id,j);
                         if(!profile.count("age")||!profile.count("created"))throw std::runtime_error("Incomplete account profile");
                         Background::Checkpoint();state.success=observedUs/1000000;
+                        stage=AccountTransport::StorageStage::Persistence;
                         scopeCommit([&]{
                             if(!Record(root,state,nullptr,nullptr,nullptr,0,nullptr,nullptr,observedUs,&profile))throw Background::Cancelled{};
                         });
+                        stage=AccountTransport::StorageStage::Publication;
                         statisticsCommitted=true;EndScope(state);publishProgress();return;
                     }
                     if(name=="Legendary Armory")slots=ParseArmory(j,a.id);
@@ -1079,10 +1084,12 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     }
                     else slots=ParseArray(j,a.id,name,character,{},name!="Materials");
                     Background::Checkpoint();state.success=Now();
+                    stage=AccountTransport::StorageStage::Persistence;
                     scopeCommit([&]{
                         if(!Record(root,state,&slots,nullptr,nullptr,0,nullptr,deliveryCoins?&*deliveryCoins:nullptr,observedUs))throw Background::Cancelled{};
                         if(ActivityScope(name))CharacterActivity::Success({a.id,character},name,ticket,state.success);
                     });
+                    stage=AccountTransport::StorageStage::Publication;
                     if(RefreshEngine::StatisticsAccountScope(name))statisticsCommitted=true;
                     CollectItemIds(ids,slots);
                 }catch(const DeferredRequest&){
@@ -1093,9 +1100,11 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     throw;
                 }catch(const std::exception& e){
                     Background::Checkpoint();
-                    const std::string what=e.what();
-                    state.status=what.rfind("HTTP ",0)==0||what=="Invalid key or missing permission"||what=="Transport failed or cancelled"||what=="Local transport setup failed"||what=="Rate limited; retry later"||what=="Character identity not verified"?what:"Invalid or incomplete response";
-                    if(characterScope)throw;
+                    // Publication failure must not mark a successfully committed
+                    // snapshot as rejected; the publication owner retains its view.
+                    if(characterScope||stage==AccountTransport::StorageStage::Publication)throw;
+                    state.status=AccountTransport::StorageFailure(stage,e.what());
+                    state.success=0;
                     scopeCommit([&]{
                         if(!Record(root,state))throw Background::Cancelled{};
                         if(ticket.serial){
