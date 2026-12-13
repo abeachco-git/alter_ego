@@ -3714,6 +3714,90 @@ int case_database_core(int, char**) {
     }
     {
         namespace Cache=AlterEgo::Cache;
+        namespace Codec=Cache::BuildCodec;
+        namespace SE=AlterEgo::SkillEdit;
+        using J=Codec::Json;
+        using AlterEgo::BuildTemplate;
+        const auto root=(temp.dir/"character-build-evidence").u8string();
+        const AlterEgo::Storage::Paths paths(root);
+        BuildTemplate full;full.tab=1;full.is_active=true;full.name="Full";full.profession="Necromancer";
+        for(auto& spec:full.specializations){spec.spec_id=7;spec.traits[0]=1;spec.traits[1]=4;spec.traits[2]=7;}
+        full.terrestrial_skills={11,{12,13,14},15,0};full.aquatic_skills={21,{22,23,24},25,0};
+        auto line=full;line.tab=2;line.is_active=false;line.specializations[1]={};line.specializations[1].explicitly_empty=true;
+        auto trait=full;trait.tab=3;trait.is_active=false;trait.specializations[1].traits[1]=0;trait.specializations[1].empty_traits=2;
+        auto skill=full;skill.tab=4;skill.is_active=false;skill.terrestrial_skills.utilities[1]=0;skill.terrestrial_skills.empty_slots=4;
+        auto water=full;water.tab=5;water.is_active=false;water.aquatic_skills={};water.aquatic_skills.empty_slots=31;
+        auto mixed=skill;mixed.tab=6;mixed.aquatic_skills.heal=0; // unknown water heal, known empty land utility
+        auto ranger=full;ranger.tab=7;ranger.is_active=false;ranger.profession="Ranger";ranger.pets_known=true;
+        ranger.pets.terrestrial[0]=7;ranger.weapons_known=true;ranger.weapons={1,2};
+        auto rev=full;rev.tab=8;rev.is_active=false;rev.profession="Revenant";rev.legends_known=true;
+        rev.legends.terrestrial[0]="Legend2";rev.legends_empty_slots=2;rev.legends.aquatic[1]="LegendFuture";
+        auto allEmpty=line;allEmpty.tab=9;for(auto& spec:allEmpty.specializations){spec={};spec.explicitly_empty=true;}
+        const std::vector<BuildTemplate> originals={full,line,trait,skill,water,mixed,ranger,rev,allEmpty};
+        J tabs=J::array();for(const auto& bt:originals)tabs.push_back(Codec::Encode(bt));
+        // Historical numerical zeros are not explicit empty flags.
+        auto legacy=Codec::Encode(water);legacy.erase("empty_evidence");legacy["tab"]=10;tabs.push_back(legacy);
+        J ch={{"name","Hero"},{"account_name","A"},{"data_refreshed",100},{"build_tabs",tabs},
+            {"equipment",J::array({{{"id",42},{"slot","Helm"},{"tab",1},{"infusions",{7,8}}}})}};
+        J snapshot={{"last_updated",100},{"characters",J::array({ch})}};
+        const auto resolve=[](uint16_t,uint32_t,int,int){return 0u;};
+        const auto linkReady=[&](const BuildTemplate& bt){
+            return SE::RetrievedSpecializationLinkFailure(bt).empty()&&
+                SE::RetrievedSkillLinkFailure(SE::ProjectRetrievedSkillBar(bt.terrestrial_skills,false,0,0,resolve),false).empty()&&
+                SE::RetrievedSkillLinkFailure(SE::ProjectRetrievedSkillBar(bt.aquatic_skills,false,0,1,resolve),true).empty();
+        };
+        for(size_t i=0;i<5;++i){assert(SE::RetrievedBuildCaptureFailure(originals[i],true,true).empty());assert(linkReady(originals[i]));}
+        assert(Cache::WriteCharacters(root,snapshot));
+        auto verify=[&](const J& stored){
+            const auto& restored=stored.at("characters").at(0).at("build_tabs");
+            assert(restored.size()==10);
+            for(size_t i=0;i<originals.size();++i){
+                const auto bt=Codec::Decode(restored[i]);
+                assert(Codec::Encode(bt)==Codec::Encode(originals[i]));
+                assert(SE::RetrievedBuildCaptureFailure(bt,true,true)==SE::RetrievedBuildCaptureFailure(originals[i],true,true));
+                assert(linkReady(bt)==linkReady(originals[i]));
+            }
+            const auto a=Codec::Decode(restored[3]),w=Codec::Decode(restored[4]),m=Codec::Decode(restored[5]);
+            assert(a.terrestrial_skills.empty_slots==4&&!a.aquatic_skills.empty_slots);
+            assert(!w.terrestrial_skills.empty_slots&&w.aquatic_skills.empty_slots==31);
+            assert(m.terrestrial_skills.empty_slots==4&&!m.aquatic_skills.empty_slots);
+            assert(!SE::RetrievedBuildCaptureFailure(m,true,true).empty());
+            const auto old=Codec::Decode(restored[9]);assert(!old.aquatic_skills.empty_slots&&!linkReady(old));
+            const auto pet=Codec::Decode(restored[6]);assert(pet.pets_known&&pet.pets.terrestrial[0]==7&&!pet.pets.aquatic[0]&&!pet.legends_known);
+            const auto legend=Codec::Decode(restored[7]);assert(legend.legends_known&&legend.legends_empty_slots==2&&!legend.pets_known);
+            assert(stored.at("characters")[0]["equipment"]==ch["equipment"]);
+        };
+        auto read=Cache::ReadCharacters(root);assert(read);verify(*read);
+        ch["data_refreshed"]=101;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",101},{"characters",J::array({ch})}},true));
+        read=Cache::ReadCharacters(root);assert(read);verify(*read);
+        // Invalid evidence must fail atomically, not overwrite good history.
+        for(const J& badMask:{J(-1),J(1u<<22),J(true),J(Codec::LineBit(0)),J(Codec::SkillBit(0,0))}){
+            auto bad=ch;bad["data_refreshed"]=102;bad["build_tabs"][0]["empty_evidence"]=badMask;
+            assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({bad})}},true));
+            assert(Cache::ReadCharacters(root)==read);
+        }
+        auto missing=ch;missing["data_refreshed"]=102;missing["build_tabs"][0]["skills"].erase("heal");
+        missing["build_tabs"][0]["empty_evidence"]=Codec::SkillBit(0,0);
+        assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({missing})}}));
+        assert(Cache::ReadCharacters(root)==read);
+        // Actual predecessor migration retains legacy zero as unknown.
+        const auto legacyRoot=(temp.dir/"character-build-evidence-v10").u8string();
+        const auto legacyPath=AlterEgo::Storage::Paths(legacyRoot).AccountCache();
+        std::filesystem::create_directories(legacyPath.parent_path());
+        {
+            DB::Connection db(legacyPath.u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,AlterEgo::Storage::Rev1::AccountCacheApplicationId,10,Cache::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO character_snapshot VALUES(1,10);INSERT INTO character_rows(character_id,account_name,name) VALUES(1,'A','Old');"
+                "INSERT INTO character_build_tabs(character_id,ordinal,tab,spec0_id,bar0_heal) VALUES(1,0,1,0,0)");
+        }
+        auto historical=Cache::ReadCharacters(legacyRoot);assert(historical);
+        const auto old=Codec::Decode(historical->at("characters")[0]["build_tabs"][0]);
+        assert(!old.specializations[0].explicitly_empty&&!old.terrestrial_skills.empty_slots);
+        assert(!linkReady(old));
+    }
+    {
+        namespace Cache=AlterEgo::Cache;
         using J=Cache::CharacterRows::Json;
         const auto root=(temp.dir/"characters").u8string();
         const AlterEgo::Storage::Paths paths(root);

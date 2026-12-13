@@ -1442,46 +1442,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 }
 
                 json bt_arr = json::array();
-                for (const auto& bt : ch.build_tabs) {
-                    json bj;
-                    bj["tab"] = bt.tab;
-                    bj["is_active"] = bt.is_active;
-                    bj["name"] = bt.name;
-                    bj["profession"] = bt.profession;
-
-                    json specs = json::array();
-                    for (int i = 0; i < 3; i++) {
-                        json sj;
-                        sj["id"] = bt.specializations[i].spec_id;
-                        sj["traits"] = {bt.specializations[i].traits[0],
-                                        bt.specializations[i].traits[1],
-                                        bt.specializations[i].traits[2]};
-                        specs.push_back(sj);
-                    }
-                    bj["specializations"] = specs;
-
-                    auto skillBarToJson = [](const SkillBar& sb) -> json {
-                        json sj;
-                        sj["heal"] = sb.heal;
-                        sj["utilities"] = {sb.utilities[0], sb.utilities[1], sb.utilities[2]};
-                        sj["elite"] = sb.elite;
-                        return sj;
-                    };
-                    bj["skills"] = skillBarToJson(bt.terrestrial_skills);
-                    bj["aquatic_skills"] = skillBarToJson(bt.aquatic_skills);
-                    if(bt.pets_known)bj["pets"]={bt.pets.terrestrial[0],bt.pets.terrestrial[1],bt.pets.aquatic[0],bt.pets.aquatic[1]};
-                    if(bt.legends_known){
-                        auto values=json::array();
-                        for(int i=0;i<4;++i){
-                            const auto& id=i<2?bt.legends.terrestrial[i]:bt.legends.aquatic[i-2];
-                            values.push_back(SkillEdit::EncodeCachedLegendSlot(id,(bt.legends_empty_slots&(1u<<i))!=0));
-                        }
-                        bj["legends"]=std::move(values);
-                    }
-                    if(bt.weapons_known||!bt.weapons.empty())bj["weapons"]=bt.weapons;
-
-                    bt_arr.push_back(bj);
-                }
+                for (const auto& bt : ch.build_tabs) bt_arr.push_back(Cache::BuildCodec::Encode(bt));
                 cj["build_tabs"] = bt_arr;
 
                 if (!ch.account_name.empty()) {
@@ -1586,71 +1547,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     }
 
                     if (cj.contains("build_tabs") && cj["build_tabs"].is_array()) {
-                        for (const auto& bj : cj["build_tabs"]) {
-                            BuildTemplate bt;
-                            bt.tab = bj.value("tab", 0);
-                            bt.is_active = bj.value("is_active", false);
-                            bt.name = bj.value("name", "");
-                            bt.profession = bj.value("profession", "");
-
-                            if (bj.contains("specializations") && bj["specializations"].is_array()) {
-                                int idx = 0;
-                                for (const auto& sj : bj["specializations"]) {
-                                    if (idx >= 3) break;
-                                    bt.specializations[idx].spec_id = sj.value("id", (uint32_t)0);
-                                    if (sj.contains("traits") && sj["traits"].is_array()) {
-                                        int ti = 0;
-                                        for (const auto& t : sj["traits"]) {
-                                            if (ti >= 3) break;
-                                            bt.specializations[idx].traits[ti] = t.get<int>();
-                                            ti++;
-                                        }
-                                    }
-                                    idx++;
-                                }
-                            }
-
-                            auto parseSkillBarJson = [](const json& sj) -> SkillBar {
-                                SkillBar sb;
-                                sb.heal = sj.value("heal", (uint32_t)0);
-                                if (sj.contains("utilities") && sj["utilities"].is_array()) {
-                                    int i = 0;
-                                    for (const auto& u : sj["utilities"]) {
-                                        if (i >= 3) break;
-                                        sb.utilities[i] = u.get<uint32_t>();
-                                        i++;
-                                    }
-                                }
-                                sb.elite = sj.value("elite", (uint32_t)0);
-                                return sb;
-                            };
-
-                            if (bj.contains("skills"))
-                                bt.terrestrial_skills = parseSkillBarJson(bj["skills"]);
-                            if (bj.contains("aquatic_skills"))
-                                bt.aquatic_skills = parseSkillBarJson(bj["aquatic_skills"]);
-
-                            if(bj.contains("pets")&&bj["pets"].is_array()) {
-                                bt.pets_known=true;
-                                for(size_t i=0;i<4&&i<bj["pets"].size();++i){
-                                    const auto slot=SkillEdit::JsonDisplaySlot(bj["pets"][i]);
-                                    if(i<2)bt.pets.terrestrial[i]=slot.id;else bt.pets.aquatic[i-2]=slot.id;
-                                }
-                            }
-                            if(bj.contains("legends")&&bj["legends"].is_array()) {
-                                bt.legends_known=true;
-                                for(size_t i=0;i<4&&i<bj["legends"].size();++i){
-                                    const auto slot=SkillEdit::ReadRetrievedLegendSlot(bj["legends"][i],true);
-                                    auto& id=i<2?bt.legends.terrestrial[i]:bt.legends.aquatic[i-2];
-                                    id=slot.identifier;
-                                    if(slot.explicitlyEmpty)bt.legends_empty_slots|=static_cast<uint8_t>(1u<<i);
-                                }
-                            }
-                            if(bj.contains("weapons")&&bj["weapons"].is_array()) {
-                                bt.weapons_known=true;bt.weapons=bj["weapons"].get<std::vector<uint32_t>>();
-                            }
-                            ch.build_tabs.push_back(bt);
-                        }
+                        for (const auto& bj : cj["build_tabs"])
+                            ch.build_tabs.push_back(Cache::BuildCodec::Decode(bj));
                     }
 
                     ch.account_name = cj.value("account_name", "");

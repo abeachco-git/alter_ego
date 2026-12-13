@@ -2,6 +2,7 @@
 // Typed character cache. JSON is the runtime codec, never a database payload.
 #include "CacheDatabase.h"
 #include "CharacterRequest.h"
+#include "CharacterBuildCacheCodec.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 
@@ -75,7 +76,8 @@ inline constexpr Field kBuild[] = {
     {"/legends/1", FieldType::Text},
     {"/legends/2", FieldType::Text},
     {"/legends/3", FieldType::Text},
-    {"/weapons_known", FieldType::Boolean}
+    {"/weapons_known", FieldType::Boolean},
+    {"/empty_evidence", FieldType::Integer}
 };
 inline constexpr Field kCrafting[] = {
     {"/discipline",FieldType::Text},{"/rating",FieldType::Integer},{"/active",FieldType::Boolean}
@@ -149,7 +151,7 @@ inline void Store(Database::Connection& db,const Json& data,bool incremental=fal
     auto values=db.Prepare("INSERT INTO character_equipment_values VALUES(?,?,?,?,?)");
     auto attrs=db.Prepare("INSERT INTO character_equipment_attributes VALUES(?,?,?,?)");
     auto tabnames=db.Prepare("INSERT INTO character_equipment_tab_names VALUES(?,?,?)");
-    auto bt=db.Prepare("INSERT INTO character_build_tabs(character_id,ordinal,tab,is_active,name,profession,spec0_id,spec0_trait0,spec0_trait1,spec0_trait2,spec1_id,spec1_trait0,spec1_trait1,spec1_trait2,spec2_id,spec2_trait0,spec2_trait1,spec2_trait2,bar0_heal,bar0_utility0,bar0_utility1,bar0_utility2,bar0_elite,bar1_heal,bar1_utility0,bar1_utility1,bar1_utility2,bar1_elite,pet0,pet1,pet2,pet3,legend0,legend1,legend2,legend3,weapons_known) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    auto bt=db.Prepare("INSERT INTO character_build_tabs(character_id,ordinal,tab,is_active,name,profession,spec0_id,spec0_trait0,spec0_trait1,spec0_trait2,spec1_id,spec1_trait0,spec1_trait1,spec1_trait2,spec2_id,spec2_trait0,spec2_trait1,spec2_trait2,bar0_heal,bar0_utility0,bar0_utility1,bar0_utility2,bar0_elite,bar1_heal,bar1_utility0,bar1_utility1,bar1_utility2,bar1_elite,pet0,pet1,pet2,pet3,legend0,legend1,legend2,legend3,weapons_known,empty_evidence) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     auto weapons=db.Prepare("INSERT INTO character_build_weapons VALUES(?,?,?,?)");
     int64_t id=0;
     for(auto ch:Array(data,"characters")) {
@@ -196,6 +198,7 @@ inline void Store(Database::Connection& db,const Json& data,bool incremental=fal
         }
         n=0;
         for(auto row:Array(ch,"build_tabs")) {
+            (void)BuildCodec::EmptyMask(row);
             if(row.contains("weapons"))row["weapons_known"]=true;
             bt.Bind(1,id);bt.Bind(2,n);BindFields(bt,3,row,kBuild);bt.Execute();bt.Reset();
             int64_t ordinal=0;
@@ -218,7 +221,7 @@ inline std::optional<Json> Read(Database::Connection& db) {
     auto values=db.Prepare("SELECT kind,value FROM character_equipment_values WHERE character_id=? AND equipment_ordinal=? ORDER BY kind,ordinal");
     auto attrs=db.Prepare("SELECT attribute,value FROM character_equipment_attributes WHERE character_id=? AND equipment_ordinal=? ORDER BY attribute");
     auto tabnames=db.Prepare("SELECT tab,name FROM character_equipment_tab_names WHERE character_id=? ORDER BY tab");
-    auto builds=db.Prepare("SELECT ordinal,tab,is_active,name,profession,spec0_id,spec0_trait0,spec0_trait1,spec0_trait2,spec1_id,spec1_trait0,spec1_trait1,spec1_trait2,spec2_id,spec2_trait0,spec2_trait1,spec2_trait2,bar0_heal,bar0_utility0,bar0_utility1,bar0_utility2,bar0_elite,bar1_heal,bar1_utility0,bar1_utility1,bar1_utility2,bar1_elite,pet0,pet1,pet2,pet3,legend0,legend1,legend2,legend3,weapons_known FROM character_build_tabs WHERE character_id=? ORDER BY ordinal");
+    auto builds=db.Prepare("SELECT ordinal,tab,is_active,name,profession,spec0_id,spec0_trait0,spec0_trait1,spec0_trait2,spec1_id,spec1_trait0,spec1_trait1,spec1_trait2,spec2_id,spec2_trait0,spec2_trait1,spec2_trait2,bar0_heal,bar0_utility0,bar0_utility1,bar0_utility2,bar0_elite,bar1_heal,bar1_utility0,bar1_utility1,bar1_utility2,bar1_elite,pet0,pet1,pet2,pet3,legend0,legend1,legend2,legend3,weapons_known,empty_evidence FROM character_build_tabs WHERE character_id=? ORDER BY ordinal");
     auto weapons=db.Prepare("SELECT weapon_id FROM character_build_weapons WHERE character_id=? AND build_ordinal=? ORDER BY ordinal");
     while(chars.Step()) {
         const auto id=chars.Integer(0);
@@ -250,6 +253,7 @@ inline std::optional<Json> Read(Database::Connection& db) {
         builds.Bind(1,id);
         while(builds.Step()) {
             auto bt=ReadFields(builds,1,kBuild);
+            (void)BuildCodec::EmptyMask(bt);
             if(bt.value("weapons_known",false))bt["weapons"]=Json::array();
             bt.erase("weapons_known");
             weapons.Bind(1,id);weapons.Bind(2,builds.Integer(0));
