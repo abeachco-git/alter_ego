@@ -13,7 +13,7 @@ struct ProcessIdentity {
 struct ProcessSelection {
     ProcessIdentity process;
     std::optional<Identity> selected;
-    bool enabled=true,activationAllowed=true;
+    bool enabled=false,activationAllowed=false;
 };
 inline std::string VersionDirectory(const Identity& id){
     ValidateIdentity(id);
@@ -195,9 +195,13 @@ public:
             if(id&&std::find(result.begin(),result.end(),*id)==result.end())result.push_back(*id);
         };
         append(snapshot.selected);append(snapshot.previous);
-        auto q=db_.Prepare("SELECT selected FROM process_selection");
+        auto q=db_.Prepare("SELECT selected,typeof(selected),length(selected) FROM process_selection");
         std::size_t count=0;
-        while(q.Step()){Require(++count<=1024,"process_capacity");append(ReadIdentity(q,0));}
+        while(q.Step()){
+            Require(++count<=1024,"process_capacity");
+            Require(q.IsNull(0)||(q.Text(1)=="text"&&q.Integer(2)>=71&&q.Integer(2)<=112),"state_identity");
+            append(ReadIdentity(q,0));
+        }
         tx.Commit();return result;
     }
 };

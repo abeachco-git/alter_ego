@@ -14,6 +14,7 @@
 #include "Geography.h"
 #include "LiveLocationDemand.h"
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <memory>
@@ -51,6 +52,8 @@ struct Owner {
     std::optional<StartupSchedule> schedule;
     bool prepared=false,coreReady=false,initialCheckFinished=false,activationFinished=false,loadingCharacter=false;
     Clock::time_point prepareRetry{};
+    std::atomic<bool> cancelCheck{false};
+    std::optional<bool> pendingEnabled;
 };
 AlterEgo::Runtime::Slot<Owner> owner;
 // Render-thread bookkeeping only: no worker, polling, or additional cadence.
@@ -67,7 +70,7 @@ Snapshot FromManager(const ManagerStatus& status){
     return view;
 }
 enum class Work { Prepare,Activate,Check,Install,ImportManual,OpenFolder,Remove,Rollback,Enable,Disable };
-void Publish(Owner& state,Work work,bool failed,const std::string& message={}){
+std::optional<bool> Publish(Owner& state,Work work,bool failed,const std::string& message={}){
     auto view=FromManager(state.manager->Status());
     view.capabilities=view.active&&view.enabled?state.manager->Capabilities():0;
     if(!message.empty())view.message=message;
@@ -81,13 +84,26 @@ void Publish(Owner& state,Work work,bool failed,const std::string& message={}){
     }else if(work==Work::Check){
         state.initialCheckFinished=true;
         state.schedule->Complete(Clock::now(),!failed);
+        if(state.pendingEnabled){
+            const auto pending=state.pendingEnabled;state.pendingEnabled.reset();
+            state.snapshot.busy=true;
+            return pending;
+        }
     }
+    return {};
 }
 bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
     if(Background::Workers().Stopping())return false;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
-        if(state.snapshot.busy||state.loadingCharacter||!state.manager)return false;
+        if(state.snapshot.busy){
+            if(state.snapshot.checking&&!state.snapshot.togglePending&&(work==Work::Enable||work==Work::Disable)){
+                state.pendingEnabled=work==Work::Enable;state.snapshot.togglePending=true;
+                state.cancelCheck.store(true);return true;
+            }
+            return false;
+        }
+        if(state.loadingCharacter||!state.manager)return false;
         if(work==Work::Prepare){
             if(state.prepared||Clock::now()<state.prepareRetry)return false;
         }else{
@@ -115,17 +131,26 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
         state.location.Cancel();
         state.gameplay.Invalidate();
         state.snapshot.busy=true;
+        state.snapshot.checking=work==Work::Check;state.cancelCheck.store(false);
     }
     auto failure=[&state,work]{
         std::lock_guard<std::mutex> lock(state.mutex);
-        state.snapshot.busy=false;
+        state.snapshot.busy=false;state.snapshot.checking=false;state.snapshot.togglePending=false;state.pendingEnabled.reset();
         state.snapshot.message="Companion operation unavailable";
         if(work==Work::Prepare)state.prepareRetry=Clock::now()+std::chrono::minutes(5);
         else if(work==Work::Check)state.schedule->Complete(Clock::now(),false);
     };
     return Background::Workers().Launch([&state,work,approved]{
-        const Manager::Cancel cancel=[] {return Background::Workers().Stopping();};
-        if(cancel())throw Background::Cancelled{};
+        const Manager::Cancel cancel=[&state,work] {return Background::Workers().Stopping()||(work==Work::Check&&state.cancelCheck.load());};
+        if(Background::Workers().Stopping())throw Background::Cancelled{};
+        auto finish=[&](bool failed,const std::string& message={}){
+            auto pending=Publish(state,work,failed,message);
+            if(pending&&!Background::Workers().Stopping()){
+                const auto toggle=*pending?Work::Enable:Work::Disable;
+                try{state.manager->SetEnabled(*pending);Publish(state,toggle,false);}
+                catch(const std::exception& e){Publish(state,toggle,true,e.what());}
+            }
+        };
         try{
             switch(work){
             case Work::Prepare:state.manager->Prepare();break;
@@ -143,10 +168,10 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
             case Work::Enable:state.manager->SetEnabled(true);break;
             case Work::Disable:state.manager->SetEnabled(false);break;
             }
-            Publish(state,work,false);
+            finish(false);
         }catch(const std::exception& e){
             LifecycleLog::Mark("Live companion operation failed; ordinary addon unaffected");
-            Publish(state,work,true,e.what());
+            finish(true,e.what());
         }
     },failure);
 }

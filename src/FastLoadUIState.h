@@ -70,7 +70,7 @@ inline bool ApprovalMatches(const GWL_Context& approvedContext,const CharacterId
 }
 inline const char* ProviderUnavailableReason(bool provisioned,bool enabled,bool active,bool busy,
     uint64_t capabilities,uint64_t suspended,uint64_t cooling){
-    if(!provisioned)return "GW2 Live publisher trust is not provisioned.";
+    if(!provisioned)return "GW2 Live companion storage is unavailable.";
     if(!enabled)return "GW2 Live is disabled.";
     if(busy)return "GW2 Live is busy.";
     if(!active||!(capabilities&GWL_CAP_FAST_LOAD))return "GW2 Live character loading unavailable.";

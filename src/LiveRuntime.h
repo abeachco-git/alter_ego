@@ -15,6 +15,7 @@ enum class Action { Check, Install, ImportManual, OpenFolder, Remove, Rollback, 
 using Approval=std::variant<std::monostate,ReleaseOffer,Identity>;
 struct Snapshot {
     bool provisioned=false,busy=false,installed=false,active=false,restartRequired=false;
+    bool checking=false,togglePending=false;
     bool updateAvailable=false,rollbackAvailable=false,offline=false,manualSelected=false;
     bool enabled=false,sharedLayoutSuspended=false;
     bool accountEstablished=false,gameplayReady=false;

@@ -375,7 +375,11 @@ void Render(const Context& view) {
                     else if(live.coolingCapabilities&domain.bit)ImGui::TextDisabled("%s: cooling down after failed requests.",domain.name);
                 }
             }
-            if(live.busy)ImGui::TextDisabled("Companion operation in progress...");
+            if(live.busy){
+                ImGui::TextDisabled("Companion operation in progress...");
+                if(live.checking&&!live.togglePending&&RenderActionButton(live.enabled?"Disable Live (cancel check)":"Enable Live (cancel check)"))
+                    Submit(live.enabled?Action::Disable:Action::Enable);
+            }
             else{
                 if(RenderActionButton("Check for updates"))Submit(Action::Check);
                 if(live.updateAvailable&&live.candidate){
