@@ -1731,14 +1731,25 @@ std::string CharacterLoadUnavailable(const std::string& character,const std::str
     if(active.empty()||target.empty()||active!=target||(!account.empty()&&account!=target))
         return "Character ownership is unknown or belongs to another linked account.";
     if(g_PendingLoad.Pending())return "Character load already pending.";
-    if(Live::RuntimeHost::Status().provisioned){
-        if(!Live::RuntimeHost::HasCapability(GWL_CAP_FAST_LOAD))return "GW2 Live character loading unavailable.";
-        const auto sample=Live::RuntimeHost::CurrentGameplay();
-        if(!sample||sample->address.name!=g_CurrentCharName||sample->address.account!=target||
-           !NativeAccounts::ResolveObservedCharacter(character))return "Live character identity unavailable.";
-        return {};
-    }
-    return GameMemory::LoadUnavailableReason(g_CurrentCharName,character,GW2API::GetCurrentAccountName(),target);
+    if(!FastLoadActionsEnabled())return "Character loading is disabled.";
+    const auto live=Live::RuntimeHost::Status();
+    const auto* reason=FastLoadUI::ProviderUnavailableReason(live.provisioned,live.enabled,live.active,live.busy,
+        live.capabilities,live.suspendedCapabilities,live.coolingCapabilities);
+    if(*reason)return reason;
+    const auto sample=Live::RuntimeHost::CurrentGameplay();
+    const auto address=NativeAccounts::ResolveObservedCharacter(character);
+    if(!sample||!address||sample->address.name!=g_CurrentCharName||sample->address.account!=target||
+       address->account!=target||address->credentialGeneration!=sample->address.credentialGeneration)
+        return "Live character identity unavailable.";
+    return {};
+}
+static bool ApprovedLoadCurrent(const CompanionLoad& approved){
+    using namespace AlterEgo;
+    if(!CharacterLoadUnavailable(approved.target.name,approved.target.account).empty())return false;
+    const auto active=Live::RuntimeHost::CurrentGameplay();
+    const auto target=NativeAccounts::ResolveObservedCharacter(approved.target.name);
+    return active&&target&&FastLoadUI::ApprovalMatches(approved.active.wire,approved.active.address,approved.target,
+        active->wire,active->address,*target);
 }
 bool RenderCharacterLoadMenu(const char* label,const std::string& character,const std::string& account){
     if(!FastLoadActionsEnabled())return false;
@@ -1748,13 +1759,14 @@ bool RenderCharacterLoadMenu(const char* label,const std::string& character,cons
         if(g_FastLoadConfirmation.Pending()||!g_QueuedCharacterLoad.first.empty())return false;
         const auto verified=AlterEgo::NativeAccounts::VerifiedAccountForCharacter(character);
         g_ApprovedLoad.reset();
-        if(AlterEgo::Live::RuntimeHost::Status().provisioned){
-            const auto active=AlterEgo::Live::RuntimeHost::CurrentGameplay();
-            const auto target=AlterEgo::NativeAccounts::ResolveObservedCharacter(character);
-            if(!active||!target||active->address.name!=g_CurrentCharName||
-               active->address.account!=verified||target->account!=verified)return false;
-            g_ApprovedLoad=CompanionLoad{*active,*target};
-        }
+        const auto active=AlterEgo::Live::RuntimeHost::CurrentGameplay();
+        const auto target=AlterEgo::NativeAccounts::ResolveObservedCharacter(character);
+        if(!active||!target||active->address.name!=g_CurrentCharName||
+           active->address.account!=verified||target->account!=verified||
+           target->credentialGeneration!=active->address.credentialGeneration)return false;
+        const CompanionLoad approved{*active,*target};
+        if(!ApprovedLoadCurrent(approved))return false;
+        g_ApprovedLoad=approved;
         if(g_FastLoadMode==AlterEgo::FastLoadUI::Mode::Confirm){
             if(!g_FastLoadConfirmation.Pending())
                 g_FastLoadConfirmation.Begin({character,verified},g_CurrentCharName,
@@ -1763,9 +1775,9 @@ bool RenderCharacterLoadMenu(const char* label,const std::string& character,cons
     }
     return clicked;
 }
-static void TickCharacterLoad(){
-    const auto notice=AlterEgo::GameMemory::Tick(g_CurrentCharName);
-    if(!notice.empty()&&APIDefs)APIDefs->GUI_SendAlert(notice.c_str());
+// Temporary read-only tooltip sampling until the typed location interface lands.
+static void TickLegacyLocation(){
+    AlterEgo::GameMemory::Tick(g_CurrentCharName);
 }
 void ProcessCharacterLoad(){
     auto request=std::move(g_QueuedCharacterLoad);g_QueuedCharacterLoad={};
@@ -1773,17 +1785,17 @@ void ProcessCharacterLoad(){
     auto approved=std::move(g_ApprovedLoad);
     g_ApprovedLoad.reset();
     auto reason=CharacterLoadUnavailable(request.first,request.second);
-    if(reason.empty()&&(approved||AlterEgo::Live::RuntimeHost::Status().provisioned)){
-        reason="Character load unavailable.";
-        if(approved&&FastLoadActionsEnabled()&&approved->target.name==request.first&&
-           approved->target.account==request.second){
+    if(reason.empty()){
+        reason="Character load cancelled: gameplay context changed.";
+        if(approved&&approved->target.name==request.first&&approved->target.account==request.second&&
+           ApprovedLoadCurrent(*approved)){
             const auto issued=std::chrono::steady_clock::now();
             const auto status=AlterEgo::Live::RuntimeHost::ManualLoad(approved->active,approved->target);
             if(status==GWL_OK||status==GWL_NOT_CONFIRMED)
                 g_PendingLoad.Begin(std::move(approved->target),issued);
             reason=AlterEgo::FastLoadUI::SubmissionMessage(status,request.first);
         }
-    }else if(reason.empty())reason=AlterEgo::GameMemory::Load(g_CurrentCharName,request.first,AlterEgo::GW2API::GetCurrentAccountName(),request.second);
+    }
     if(APIDefs)APIDefs->GUI_SendAlert(reason.c_str());
 }
 // Stable root-window modal after the page and its popup have unwound.
@@ -1792,8 +1804,9 @@ static void RenderFastLoadConfirmation(){
     constexpr const char* popup="Load Character?##fast_load_confirm";
     auto& request=g_FastLoadConfirmation;
     const auto currentAccount=GW2API::GetCurrentAccountName();
-    if(!request.Matches(g_FastLoadMode,g_CurrentCharName,currentAccount,g_SelectedAccountFilter)||
-       LibraryDraftOpen()||CaptureOpen())request.Clear();
+    if(request.Pending()&&(!request.Matches(g_FastLoadMode,g_CurrentCharName,currentAccount,g_SelectedAccountFilter)||
+       LibraryDraftOpen()||CaptureOpen()||!g_ApprovedLoad||!ApprovedLoadCurrent(*g_ApprovedLoad)))
+        CancelFastLoadUI();
     if(request.needsOpen){ImGui::OpenPopup(popup);request.needsOpen=false;}
     bool submit=false;
     if(UI::BeginConfirmationModal(popup,"Load")){
@@ -1802,14 +1815,14 @@ static void RenderFastLoadConfirmation(){
             ImGui::TextWrapped("Switch to %s?",request.target.first.c_str());
             const auto reason=CharacterLoadUnavailable(request.target.first,request.target.second);
             const auto action=UI::ConfirmCancel("fast_load",reason.empty(),"Load",reason.c_str());
-            if(action==UI::EditAction::Cancel||UI::EditorEscape()){request.Clear();ImGui::CloseCurrentPopup();}
+            if(action==UI::EditAction::Cancel||UI::EditorEscape()){CancelFastLoadUI();ImGui::CloseCurrentPopup();}
             else if(action==UI::EditAction::Save&&reason.empty()){
                 g_QueuedCharacterLoad=request.target;
                 request.Clear();submit=true;ImGui::CloseCurrentPopup();
             }
         }
         ImGui::EndPopup();
-    }else if(request.Pending())request.Clear();
+    }else if(request.Pending())CancelFastLoadUI();
     if(submit)ProcessCharacterLoad();
 }
 
@@ -2734,7 +2747,7 @@ void AddonRender() {
             g_MainTab = 0;pageFrame.Observe(0);
             if(pageFrame.entered)RosterOrder::InvalidateRoster();
             const std::string memoryAccount=AlterEgo::GW2API::GetCurrentAccountName();
-            TickCharacterLoad();
+            TickLegacyLocation();
             AlterEgo::UI::BeginChild("##characters_page",
                 ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
 
@@ -2907,7 +2920,6 @@ void AddonRender() {
         }
         if (ImGui::BeginTabItem("Compare", nullptr, compareTabFlags)) {
             g_MainTab = 5;pageFrame.Observe(5); // Do not renumber existing session tab IDs.
-            TickCharacterLoad();
             AlterEgo::UI::BeginChild("##compare_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
             RenderCompareTab(mainPageVisit.Generation());
             ImGui::EndChild();
@@ -2932,7 +2944,6 @@ void AddonRender() {
         if(inventoryVisible){
             g_MainTab=7;pageFrame.Observe(7);
             AlterEgo::UI::BeginChild("##inventory_page",ImVec2(0,-AlterEgo::RefreshUI::RowHeight()),false);
-            TickCharacterLoad();
             AlterEgo::NativeAccounts::RenderInventory(g_SelectedAccountFilter,SaveSettings,g_InventoryListWidth,mainPageVisit.Generation());
             ImGui::EndChild();
             AlterEgo::NativeAccounts::RenderInventoryStatusRow(g_SelectedAccountFilter);
@@ -3024,7 +3035,6 @@ void AddonRender() {
 
         if(ImGui::BeginTabItem("Statistics",nullptr,NavigationTabFlags(g_NavigationView,StatisticsPage))){
             g_MainTab=StatisticsPage;pageFrame.Observe(StatisticsPage);
-            TickCharacterLoad();
             AlterEgo::StatisticsPageRuntime::Render(mainPageVisit.Generation(),g_SelectedAccountFilter,g_AutoRefreshOnSpecialization,g_RosterNotice,RenderStatisticsRosterContext,g_CompactCharList);ImGui::EndTabItem();
             ProcessCharacterLoad();
         }

@@ -28,6 +28,34 @@ int case_selector_context(int, char**) {
     assert(SubmissionMessage(99,"Other")=="Character load unavailable.");
     assert(ParseMode("")==Mode::Enabled&&ParseMode("invalid")==Mode::Enabled);
     for(auto mode:{Mode::Disabled,Mode::Enabled,Mode::Confirm})assert(ParseMode(ModeName(mode))==mode);
+    assert(*ProviderUnavailableReason(false,true,true,false,GWL_CAP_FAST_LOAD,0,0));
+    assert(*ProviderUnavailableReason(true,false,true,false,GWL_CAP_FAST_LOAD,0,0));
+    assert(*ProviderUnavailableReason(true,true,false,false,GWL_CAP_FAST_LOAD,0,0));
+    assert(*ProviderUnavailableReason(true,true,true,true,GWL_CAP_FAST_LOAD,0,0));
+    assert(*ProviderUnavailableReason(true,true,true,false,0,0,0));
+    assert(*ProviderUnavailableReason(true,true,true,false,GWL_CAP_FAST_LOAD,GWL_CAP_FAST_LOAD,0));
+    assert(*ProviderUnavailableReason(true,true,true,false,GWL_CAP_FAST_LOAD,0,GWL_CAP_FAST_LOAD));
+    assert(!*ProviderUnavailableReason(true,true,true,false,GWL_CAP_FAST_LOAD,0,0));
+    {
+        using AlterEgo::CharacterIdentity::Address;
+        Address active{"account","Active",{1,{},1},7},target{"account","Other",{2,{},1},7};
+        GWL_Context approved{};approved.size=sizeof(approved);approved.map_id=1;
+        approved.session_generation=approved.account_generation=approved.character_generation=1;
+        approved.credential_generation=7;
+        std::memcpy(approved.character,"Active",6);
+        assert(ApprovalMatches(approved,active,target,approved,active,target));
+        auto changed=approved;++changed.session_generation;
+        assert(!ApprovalMatches(approved,active,target,changed,active,target));
+        changed=approved;++changed.map_id;
+        assert(!ApprovalMatches(approved,active,target,changed,active,target));
+        auto rebound=target;++rebound.binding.revision;
+        assert(!ApprovalMatches(approved,active,target,approved,active,rebound));
+        rebound=target;++rebound.credentialGeneration;
+        assert(!ApprovalMatches(approved,active,target,approved,active,rebound));
+        rebound=target;rebound.account="other";
+        assert(!ApprovalMatches(approved,active,target,approved,active,rebound));
+        assert(!ApprovalMatches(approved,active,active,approved,active,active));
+    }
     Confirmation request;assert(!request.Pending());
     request.Begin({"Other","account"},"Active","account","scope");
     assert(request.Pending()&&request.needsOpen);

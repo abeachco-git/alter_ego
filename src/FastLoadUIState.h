@@ -1,6 +1,6 @@
 #pragma once
 #include "CharacterIdentityRuntime.h"
-#include "../include/gw2live.h"
+#include "../include/gw2live_validation.hpp"
 #include <chrono>
 #include <optional>
 #include <string>
@@ -56,6 +56,27 @@ inline std::string SubmissionMessage(GWL_Status status,const std::string& target
         return "GW2 Live rejected the character load request.";
     default:return "Character load unavailable.";
     }
+}
+// The explicit click approves the exact gameplay context and target binding.
+inline bool ApprovalMatches(const GWL_Context& approvedContext,const CharacterIdentity::Address& approvedActive,
+    const CharacterIdentity::Address& approvedTarget,const GWL_Context& currentContext,
+    const CharacterIdentity::Address& currentActive,const CharacterIdentity::Address& currentTarget){
+    return gwl_contract::same_context(approvedContext,currentContext)&&
+        CharacterIdentity::SameAddress(approvedActive,currentActive)&&
+        CharacterIdentity::SameAddress(approvedTarget,currentTarget)&&
+        currentActive.account==currentTarget.account&&
+        currentActive.credentialGeneration==currentTarget.credentialGeneration&&
+        currentActive.name!=currentTarget.name;
+}
+inline const char* ProviderUnavailableReason(bool provisioned,bool enabled,bool active,bool busy,
+    uint64_t capabilities,uint64_t suspended,uint64_t cooling){
+    if(!provisioned)return "GW2 Live publisher trust is not provisioned.";
+    if(!enabled)return "GW2 Live is disabled.";
+    if(busy)return "GW2 Live is busy.";
+    if(!active||!(capabilities&GWL_CAP_FAST_LOAD))return "GW2 Live character loading unavailable.";
+    if(suspended&GWL_CAP_FAST_LOAD)return "GW2 Live character loading is incompatible with this game state.";
+    if(cooling&GWL_CAP_FAST_LOAD)return "GW2 Live character loading is temporarily unavailable.";
+    return "";
 }
 enum class Mode { Disabled, Enabled, Confirm };
 inline const char* ModeName(Mode mode){
