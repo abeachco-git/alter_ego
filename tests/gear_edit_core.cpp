@@ -281,7 +281,15 @@ int case_gear_edit_core(int, char**) {
                       {"WeaponAquaticA",{{"weapon_type","Harpoon"},{"item_id",77}}}};
     const auto original=weapons;
     assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","Sword",false)&&weapons==original);
-    assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","Harpoon",true)&&weapons==original);
+    // Spear/Harpoon now share a valid terrestrial family; keep the
+    // aquatic-only rejection check and test a real transition separately.
+    assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","Trident",true)&&weapons==original);
+    auto spearDraft=weapons;
+    assert(ApplyComponentWeaponChange(spearDraft,"WeaponA1","Harpoon",true));
+    assert(!spearDraft["WeaponA1"].contains("item_id")&&
+        spearDraft["WeaponA1"]["weapon_type"]=="Harpoon"&&!spearDraft.contains("WeaponA2"));
+    const auto beforeAlias=spearDraft;
+    assert(!ApplyComponentWeaponChange(spearDraft,"WeaponA1","Spear",true)&&spearDraft==beforeAlias);
     assert(ApplyComponentWeaponChange(weapons,"WeaponA1","Greatsword",true));
     assert(!weapons["WeaponA1"].contains("item_id")&&weapons["WeaponA1"]["future"]==99&&!weapons.contains("WeaponA2"));
     assert(!ApplyComponentWeaponChange(weapons,"WeaponAquaticA","Spear",true));
