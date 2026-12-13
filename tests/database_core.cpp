@@ -3000,7 +3000,7 @@ int case_database_core(int, char**) {
                 if(commit)tx.Commit();
                 return receipt;
             };
-            const auto conflict=[&](Database::Connection& conn){
+            const auto conflict=[&](DB::Connection& conn){
                 return LS::ReadConflicts(conn).count({address.account,scope,character})!=0;
             };
             const auto api=[&](int64_t stamp,int64_t n){
