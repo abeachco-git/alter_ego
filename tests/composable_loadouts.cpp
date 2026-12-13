@@ -123,8 +123,81 @@ struct ConfigurationCatalog {
         skill.professions={"Example","Revenant"};return skill;
     }
 };
+// Synthetic, disjoint trait catalogs model the Engineer tab-3 reproduction
+// without embedding private observations or depending on network metadata.
+struct EngineerBuildCatalog {
+    static inline bool metadataAvailable=true;
+    static std::vector<uint32_t> GetProfessionSpecIds(const std::string& profession){
+        return profession=="Engineer"?std::vector<uint32_t>{101,102,103}:std::vector<uint32_t>{};
+    }
+    static std::optional<AlterEgo::SpecializationInfo> GetSpecInfo(uint32_t id){
+        if(!metadataAvailable||id<101||id>103)return {};
+        AlterEgo::SpecializationInfo spec;spec.id=id;spec.verified_at=1;
+        spec.profession="Engineer";spec.elite=id==103;
+        for(unsigned i=1;i<=9;++i)spec.major_traits.push_back(id*100+i);
+        return spec;
+    }
+    static std::optional<AlterEgo::SkillInfo> GetSkillInfo(uint32_t id){
+        if(id<201||id>206)return {};
+        AlterEgo::SkillInfo skill;skill.id=id;skill.verified_at=1;skill.professions={"Engineer"};
+        skill.type=id<=202?"Heal":id==206?"Elite":"Utility";
+        return skill;
+    }
+};
+void CheckEngineerBuildTransitions(){
+    using namespace AlterEgo::Live::Configuration;
+    namespace CC=AlterEgo::ConfigurationComparison;
+    using Kind=AlterEgo::Cache::LiveConfigurationStore::Kind;
+    AlterEgo::Character api;api.profession="Engineer";api.active_build_tab=3;
+    api.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=1;
+    auto& old=api.build_tabs.emplace_back();old.tab=3;old.is_active=true;old.profession=api.profession;
+    for(auto& line:old.specializations)line.explicitly_empty=true;
+    old.terrestrial_skills.empty_slots=31;
+    GWL_BuildRow wire{};wire.index=2;wire.active={GWL_VALUE_KNOWN,1};
+    const auto known=[](uint32_t id){return GWL_U32{GWL_VALUE_KNOWN,id};};
+    const auto setLine=[&](unsigned line,uint32_t id,unsigned count){
+        for(unsigned i=0;i<3;++i)wire.traits[line][i]=i<count?known(id*100+1+3*i):GWL_U32{};
+    };
+    BuildConflicts conflicts;
+    const auto admit=[&](){
+        auto body=ProjectActiveBuild<EngineerBuildCatalog>(wire,api.profession);
+        const auto fields=Persistence::BuildFields(3,body?&*body:nullptr);
+        for(const auto& field:fields)assert(AlterEgo::Cache::LiveConfigurationStore::Valid(field));
+        const Persistence::Receipt receipt{fields};assert(receipt.Selection(Kind::BuildSelection)==3);
+        Persistence::ReconcileBuildReceipt(conflicts,BuildDifferences<EngineerBuildCatalog>(api,wire),receipt,3,true);
+        return body?Persistence::AdmittedBuild(*body,receipt):std::optional<AlterEgo::BuildTemplate>{};
+    };
+    assert(!admit()); // selection-only, not a body or an assertion of emptiness
+    setLine(0,101,3);wire.skills[0]=known(201);
+    for(unsigned cycle=0;cycle<3;++cycle){
+        const auto body=admit();assert(body&&body->tab==3&&body->specializations[0].spec_id==101);
+        const auto view=CC::Build(api,*body,false,conflicts.BodyMask(3));
+        assert(view.value.specializations[0].spec_id==101&&view.value.specializations[0].traits[2]==10107);
+        assert(view.value.specializations[1].explicitly_empty&&view.value.specializations[2].explicitly_empty);
+        assert(!body->specializations[1].explicitly_empty&&!body->specializations[2].explicitly_empty);
+    }
+    setLine(0,101,1);wire.skills[0]=known(202);
+    auto sparse=admit();assert(sparse&&sparse->specializations[0].spec_id==101&&
+        !sparse->specializations[0].traits[1]&&sparse->terrestrial_skills.heal==202);
+    setLine(1,102,2);auto two=admit();assert(two&&two->specializations[1].spec_id==102);
+    setLine(2,103,3);auto three=admit();assert(three&&three->specializations[2].spec_id==103);
+    setLine(0,103,3);auto invalidElite=admit();
+    assert(invalidElite&&!invalidElite->specializations[0].spec_id&&invalidElite->specializations[2].spec_id==103);
+    setLine(0,101,0);wire.specializations[0]=known(101);
+    auto identityOnly=admit();assert(identityOnly&&identityOnly->specializations[0].spec_id==101&&
+        !identityOnly->specializations[0].traits[0]);
+    EngineerBuildCatalog::metadataAvailable=false;
+    auto delayed=admit();assert(delayed&&delayed->terrestrial_skills.heal==202&&!delayed->specializations[0].spec_id);
+    const auto demand=BuildMetadata({wire},GWL_CONFIGURATION_ACTIVE,3,0);
+    assert(demand.specializations&&demand.skills==std::vector<uint32_t>{202});
+    EngineerBuildCatalog::metadataAvailable=true;
+    setLine(0,101,3);auto restored=admit();assert(restored&&restored->specializations[0].spec_id==101);
+    old=*restored;auto settled=admit();assert(settled&&!conflicts.Conflict());
+    auto wrong=ProjectActiveBuild<EngineerBuildCatalog>(wire,"Warrior");assert(!wrong);
+}
 void CheckConfiguration(){
     using namespace AlterEgo::Live::Configuration;
+    CheckEngineerBuildTransitions();
     AlterEgo::Character ch;ch.profession="Example";ch.active_build_tab=1;ch.active_equipment_tab=2;
     auto& build=ch.build_tabs.emplace_back();build.tab=1;
     build.specializations[0].spec_id=7;build.specializations[0].traits[0]=2;
