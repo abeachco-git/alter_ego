@@ -2970,6 +2970,85 @@ int case_database_core(int, char**) {
     {
         namespace C=AlterEgo::Cache;
         namespace I=AlterEgo::CharacterIdentity;
+        namespace L=AlterEgo::NativeInventory::LiveStorage;
+        namespace LS=C::LiveStorageStore;
+        namespace S=AlterEgo::Storage;
+        const auto root=(temp.dir/"private-live-quantity-conflicts").u8string();
+        const S::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
+        // Populate revision 9 before migrating; historical known counts
+        // remain exactly as originally observed.
+        {
+            DB::Connection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,9,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1);"
+                "INSERT INTO native_inventory_scopes VALUES('A','Bank','','Ready',100,100),('A','Shared inventory','','Ready',100,100),('A','Bags','Hero','Ready',100,100);"
+                "INSERT INTO native_inventory_slots VALUES('A','Bank','','0',11,10,1,'',-1,-1),('A','Shared inventory','','0',11,10,1,'',-1,-1),('A','Bags','Hero','0/0',11,10,1,'',-1,-1);"
+                "INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',100000001),('A','Shared inventory','',100000001),('A','Bags','Hero',100000001);"
+                "INSERT INTO private_live_storage_values VALUES('A','Bank','',0,0,1,0,0,100000002,11,4,0);");
+        }
+        C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        for(auto domain:{L::Domain::Bank,L::Domain::Shared,L::Domain::Bags}){
+            const auto scope=std::string(L::Scope(domain)),character=domain==L::Domain::Bags?std::string("Hero"):std::string{};
+            const auto position=character.empty()?"0":"0/0";
+            const auto field=[](uint32_t id,uint32_t n){return LS::Field{GWL_ITEM_POSITION,0,0,id,n,0};};
+            const auto save=[&](int64_t stamp,std::vector<LS::Field> fields,bool commit=true){
+                DB::Transaction tx(db);LS::Receipt receipt;
+                assert(LS::Store(db,domain,address,stamp,fields,&receipt));
+                if(commit)tx.Commit();
+                return receipt;
+            };
+            const auto conflict=[&](Database::Connection& conn){
+                return LS::ReadConflicts(conn).count({address.account,scope,character})!=0;
+            };
+            const auto api=[&](int64_t stamp,int64_t n){
+                auto q=db.Prepare("UPDATE native_inventory_slots SET quantity=? WHERE account='A' AND scope=? AND character=? AND position=?");
+                q.Bind(1,n);q.Bind(2,scope);q.Bind(3,character);q.Bind(4,std::string(position));q.Execute();
+                auto t=db.Prepare("UPDATE native_inventory_slot_stamps SET observed_us=? WHERE account='A' AND scope=? AND character=?");
+                t.Bind(1,stamp);t.Bind(2,scope);t.Bind(3,character);t.Execute();
+            };
+            save(100000003,{field(11,4)});assert(conflict(db));
+            save(100000004,{field(11,0)});assert(conflict(db));
+            assert(LS::Read(db,domain,address)[0].field.quantity==0);
+            {
+                C::AccountCacheConnection reopened(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+                assert(conflict(reopened));
+                auto p=AlterEgo::NativeInventory::ReadPrivateProjection(reopened);
+                assert(std::any_of(p.liveItems.begin(),p.liveItems.end(),[&](const auto& row){
+                    return row.slot.scope==scope&&row.slot.character==character&&row.slot.id==11&&row.slot.count==0;
+                }));
+            }
+            assert(save(100000003,{field(11,10)}).fields.empty());
+            assert(save(100000004,{field(11,10)}).fields.empty());assert(conflict(db));
+            save(100000005,{field(11,10)},false);assert(conflict(db));
+            save(100000005,{field(11,10)});assert(!conflict(db));
+            save(100000006,{field(11,4)});save(100000008,{field(11,0)});assert(conflict(db));
+            api(100000007,4);assert(!conflict(db)); // quantity watermark, not latest unknown
+            api(100000009,10);assert(!conflict(db));
+            save(100000010,{field(11,4)});save(100000011,{field(11,0)});assert(conflict(db));
+            api(100000012,10);assert(!conflict(db));
+            save(100000013,{field(0,0)});assert(conflict(db));
+            save(100000014,{field(11,0)});assert(conflict(db)); // replacement not quantity agreement
+            save(100000015,{field(11,10)});assert(!conflict(db));
+            save(100000016,{field(12,6)});assert(conflict(db));
+            save(100000017,{field(11,0)});assert(conflict(db)); // no cross-occupant donation
+            save(100000018,{field(11,10)});assert(!conflict(db));
+            save(100000019,{field(11,4)});
+            auto elsewhere=field(11,9);elsewhere.position=1;
+            save(100000020,{elsewhere});assert(conflict(db)); // omission, independent coordinate
+            save(100000021,{field(11,0)});assert(conflict(db));
+            auto wrong=address;++wrong.binding.revision;
+            LS::Receipt rejected;assert(!LS::Store(db,domain,wrong,100000022,{field(11,10)},&rejected));
+            assert(conflict(db));
+            save(100000022,{field(11,10)});assert(!conflict(db));
+        }
+        db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
         namespace M=C::LiveMaterialsStore;
         namespace S=AlterEgo::Storage;
         const auto root=(temp.dir/"private-live-materials").u8string();

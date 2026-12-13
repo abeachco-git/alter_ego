@@ -105,7 +105,8 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
     if(std::any_of(fields.begin(),fields.end(),[](const Field& f){
         return f.kind==GWL_ITEM_POSITION&&f.item&&!f.quantity;
     }))completePositions=false;
-    if(ApiWatermark(db,domain,a)>=stamp)return true; // API wins ties
+    const auto apiStamp=ApiWatermark(db,domain,a);
+    if(apiStamp>=stamp)return true; // API wins ties
     const bool bags=domain==L::Domain::Bags;
     const int64_t binding=bags?a.binding.id:0,revision=bags?a.binding.revision:0;
     {
@@ -124,7 +125,7 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
         if(!newest.Step())return false;
         if(newest.Integer(0)>=stamp)completePositions=false;
     }
-    auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us,item_id FROM private_live_storage_values WHERE account=? AND scope=? AND character=? AND kind=? AND container=? AND position=?");
+    auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us,item_id,quantity FROM private_live_storage_values WHERE account=? AND scope=? AND character=? AND kind=? AND container=? AND position=?");
     auto parent=db.Prepare("SELECT binding_id,binding_revision,observed_us,item_id,capacity FROM private_live_storage_values "
         "WHERE account=? AND scope=? AND character=? AND kind=2 AND container=0 AND position=?");
     auto pruneChildren=db.Prepare("DELETE FROM private_live_storage_values WHERE account=? AND scope=? AND character=? "
@@ -134,6 +135,9 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
     const auto key=[&](Database::Statement& q,const Field& f,int offset){
         ScopeKey(q,domain,a);q.Bind(4+offset,f.kind);q.Bind(5+offset,f.container);q.Bind(6+offset,f.position);
     };
+    auto forgetQuantity=db.Prepare("DELETE FROM private_live_storage_quantity_evidence WHERE account=? AND scope=? AND character=? AND kind=? AND container=? AND position=?");
+    auto rememberQuantity=db.Prepare("INSERT INTO private_live_storage_quantity_evidence VALUES(?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(account,scope,character,kind,container,position) DO UPDATE SET item_id=excluded.item_id,quantity=excluded.quantity,observed_us=excluded.observed_us");
     Receipt result;result.stamp=stamp;
     const auto persist=[&](const Field& f){
         // The parent bag is an independent dependency. A stale child
@@ -153,10 +157,12 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
         }
         key(prior,f,0);
         bool stale=false,changedBag=false;
+        int64_t priorStamp=0,priorItem=0,priorQuantity=0;
         if(prior.Step()){
             if(prior.Integer(0)!=binding||prior.Integer(1)!=revision)return false;
-            stale=prior.Integer(2)>=stamp;
-            changedBag=f.kind==GWL_BAG_POSITION&&prior.Integer(3)!=f.item;
+            priorStamp=prior.Integer(2);priorItem=prior.Integer(3);priorQuantity=prior.Integer(4);
+            stale=priorStamp>=stamp;
+            changedBag=f.kind==GWL_BAG_POSITION&&priorItem!=f.item;
         }
         prior.Reset();if(stale)return true;
         if(f.kind==GWL_BAG_POSITION){
@@ -174,7 +180,23 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
         }
         key(put,f,2);put.Bind(4,binding);put.Bind(5,revision);
         put.Bind(9,stamp);put.Bind(10,f.item);put.Bind(11,f.quantity);put.Bind(12,f.capacity);
-        put.Execute();put.Reset();result.fields.push_back(f);return true;
+        put.Execute();put.Reset();
+        if(f.kind==GWL_ITEM_POSITION){
+            // Known quantity and explicit empty/replacement retire the
+            // old dependency. Same-occupant unknown preserves only the
+            // last comparable quantity, never a displayable count.
+            if(f.quantity||!f.item||priorItem!=f.item){
+                key(forgetQuantity,f,0);forgetQuantity.Execute();forgetQuantity.Reset();
+            }
+            if(f.item&&!f.quantity&&priorStamp>apiStamp&&
+               (priorItem!=f.item||priorQuantity>0)){
+                key(rememberQuantity,f,0);rememberQuantity.Bind(7,f.item);
+                if(priorItem==f.item)rememberQuantity.Bind(8,priorQuantity);
+                else rememberQuantity.BindNull(8); // old occupant cannot donate a quantity
+                rememberQuantity.Bind(9,priorStamp);rememberQuantity.Execute();rememberQuantity.Reset();
+            }
+        }
+        result.fields.push_back(f);return true;
     };
     // Parent changes and same-reply children form one transaction.
     // Process parents first, independent of wire/field order.
@@ -277,7 +299,7 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
     std::set<ConflictKey> conflicts;
     auto q=db.Prepare(
         "SELECT l.account,l.scope,l.character,l.kind,l.item_id,l.quantity,l.capacity,l.observed_us,"
-        "m.success,t.observed_us,s.position,s.item_id,s.quantity,b.position,b.item_id,b.capacity "
+        "m.success,t.observed_us,s.position,s.item_id,s.quantity,b.position,b.item_id,b.capacity,e.quantity,e.observed_us "
         "FROM private_live_storage_values l "
         "JOIN native_inventory_scopes m ON m.account=l.account AND m.scope=l.scope AND m.character=l.character "
         "LEFT JOIN native_inventory_slot_stamps t ON t.account=l.account AND t.scope=l.scope AND t.character=l.character "
@@ -285,6 +307,8 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
         "LEFT JOIN native_inventory_slots s ON l.kind=1 AND s.account=l.account AND s.scope=l.scope AND s.character=l.character "
         "AND s.position=CASE WHEN l.scope='Bags' THEN CAST(l.container AS TEXT)||'/'||CAST(l.position AS TEXT) ELSE CAST(l.position AS TEXT) END "
         "LEFT JOIN native_character_bags b ON l.kind=2 AND b.account=l.account AND b.character=l.character AND b.position=l.position "
+        "LEFT JOIN private_live_storage_quantity_evidence e ON e.account=l.account AND e.scope=l.scope AND e.character=l.character "
+        "AND e.kind=l.kind AND e.container=l.container AND e.position=l.position AND e.item_id=l.item_id AND e.observed_us<l.observed_us "
         "WHERE m.success>0 AND (l.scope<>'Bags' OR (c.local_id=l.binding_id AND c.binding_revision=l.binding_revision))");
     while(q.Step()){
         const auto api=ApiWatermark(q.Integer(8),q.IsNull(9)?std::nullopt:std::optional<int64_t>(q.Integer(9)));
@@ -295,8 +319,14 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db){
             // Missing API positions and zero-count named placeholders do not
             // establish comparable occupancy. Explicit API null is empty.
             const auto apiItem=q.IsNull(11)?0:q.Integer(11),apiQuantity=q.Integer(12);
-            if((apiItem==0&&apiQuantity==0)||(apiItem>0&&apiQuantity>0))
+            if((apiItem==0&&apiQuantity==0)||(apiItem>0&&apiQuantity>0)){
                 conflict=item!=apiItem||(quantity>0&&quantity!=apiQuantity);
+                // Only protective evidence newer than the API watermark
+                // survives. A current unknown cannot resolve it. NULL means
+                // a new occupant with no comparable quantity after a change.
+                if(!conflict&&item>0&&!quantity&&!q.IsNull(17)&&q.Integer(17)>api)
+                    conflict=q.IsNull(16)||q.Integer(16)!=apiQuantity;
+            }
         }else if(kind==GWL_BAG_POSITION&&!q.IsNull(13)){
             const auto apiItem=q.IsNull(14)?0:q.Integer(14);
             conflict=item!=apiItem||(item>0&&capacity>0&&!q.IsNull(15)&&capacity!=q.Integer(15));
