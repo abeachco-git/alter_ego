@@ -64,6 +64,21 @@ inline Geometry ParseGeometry(const nlohmann::json& j){
     }
     return g;
 }
+// Missing skin on a retrieved API row is its default convention; malformed
+// or null skin evidence is unavailable. The nullable cache column stores
+// unknown separately from the existing numeric zero/default convention.
+inline std::optional<uint32_t> RetrievedSkin(const nlohmann::json& row,bool missingIsDefault){
+    const auto it=row.find("skin");
+    if(it==row.end())return missingIsDefault?std::optional<uint32_t>(0):std::nullopt;
+    if(it->is_number_unsigned()){
+        const auto n=it->get<uint64_t>();
+        if(n<=UINT32_MAX)return static_cast<uint32_t>(n);
+    }else if(it->is_number_integer()){
+        const auto n=it->get<int64_t>();
+        if(n>=0&&n<=UINT32_MAX)return static_cast<uint32_t>(n);
+    }
+    return {};
+}
 enum class State { Unknown, Ambiguous, Inapplicable, Remover, Color };
 struct Observation {
     State state=State::Unknown;

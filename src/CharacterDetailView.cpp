@@ -712,9 +712,7 @@ std::string BuildWardrobeLink(const AlterEgo::Character& ch, int tab) {
     using namespace AlterEgo;
 
     const auto effectiveSkin=[](const EquipmentItem& eq)->uint32_t{
-        if(eq.skin)return eq.skin;
-        const auto ii=GW2API::GetItemInfo(eq.id);
-        return ii?ii->default_skin:0;
+        return Live::Configuration::EffectiveRetrievedSkin(eq,[](uint32_t id){return GW2API::GetItemInfo(id);});
     };
     const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
     const auto wardrobe=Live::Configuration::ProjectRetrievedWardrobe(ch,tab,evidence.EquipmentFor(ch,tab),

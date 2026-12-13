@@ -370,7 +370,13 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     // its actual read-start watermark. A stale or rejected receipt
     // cannot replace current API values.
     Cache::LiveConfigurationStore::Receipt buildReceipt,equipmentReceipt;
-    if(!buildFields.empty()||!equipmentFields.empty()){
+    std::vector<Cache::LiveConfigurationStore::Retained> appearanceHistory;
+    // Recover protective historical evidence on the existing configuration
+    // worker, including a version change with no fresh equipment body.
+    bool recoverAppearance=equipmentAttempted;
+    {std::lock_guard<std::mutex> lock(state.mutex);
+        recoverAppearance=recoverAppearance||state.configurationVersion!=version;}
+    if(!buildFields.empty()||!equipmentFields.empty()||recoverAppearance){
         NativeAccounts::LinkedAccount linked;
         linked.id=address.account;linked.generation=address.credentialGeneration;
         const auto stillCurrent=[&]{
@@ -380,8 +386,8 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         };
         NativeAccounts::CommitIfCharacterCurrent(linked,address,[&]{
             if(!buildFields.empty())buildReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,buildStamp,buildFields,stillCurrent);
-            if(!equipmentFields.empty())equipmentReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,equipmentStamp,equipmentFields,stillCurrent);
-            return !buildReceipt.fields.empty()||!equipmentReceipt.fields.empty();
+            if(recoverAppearance)equipmentReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,equipmentStamp,equipmentFields,stillCurrent,&appearanceHistory);
+            return !buildReceipt.fields.empty()||!equipmentReceipt.fields.empty()||!appearanceHistory.empty();
         });
     }
     // Do not let a failed cache admission erase an already known
@@ -405,6 +411,9 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         projectedInactive=admitted?std::make_shared<const Character>(std::move(*admitted)):nullptr;
     }
     if(version!=GW2API::GetCharacterDataRevision())return;
+    const auto effectiveSkin=[](const EquipmentItem& item){
+        return Configuration::EffectiveRetrievedSkin(item,EquipmentCatalog::GetItemInfo);
+    };
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto check=state.gameplay.Current(Clock::now());
     if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
@@ -422,18 +431,19 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         }
     }
     if(equipmentAttempted){
-        Configuration::Persistence::ReconcileEquipmentReceipt(state.configurationConflicts.equipment,*ch,differences,equipmentReceipt,activeTab,true,projectedEquipment.get());
+        Configuration::Persistence::ReconcileEquipmentReceipt(state.configurationConflicts.equipment,*ch,differences,equipmentReceipt,activeTab,true,projectedEquipment.get(),effectiveSkin);
         state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=started;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
         // Active-only preflight does not acquire, refresh or erase a
         // separately demanded body. A completed obsolete demand cannot publish.
         if(state.inactiveDemand.Admits(work.equipmentDemand.tab,work.equipmentDemand.generation,expected,revision,Clock::now())){
             state.inactiveTab=inactiveTab;
-            Configuration::Persistence::ReconcileEquipmentReceipt(state.configurationConflicts.equipment,*ch,inactiveDifferences,equipmentReceipt,inactiveTab,false,projectedInactive.get());
+            Configuration::Persistence::ReconcileEquipmentReceipt(state.configurationConflicts.equipment,*ch,inactiveDifferences,equipmentReceipt,inactiveTab,false,projectedInactive.get(),effectiveSkin);
             state.inactiveEquipment=std::move(projectedInactive);
             state.inactiveReceived=started;
         }
     }
+    Configuration::Persistence::RetainDyeProtection(state.configurationConflicts.equipment,*ch,appearanceHistory,effectiveSkin);
 }
 void ScheduleConfiguration(Owner& state){
     const auto work=ClaimConfiguration(state,GWL_CAP_BUILD|GWL_CAP_EQUIPMENT);

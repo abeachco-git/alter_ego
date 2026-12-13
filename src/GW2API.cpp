@@ -1047,7 +1047,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         EquipmentItem eq;
         eq.id = SafeUint(item_json, "id");
         eq.slot = SafeStr(item_json, "slot");
-        eq.skin = SafeUint(item_json, "skin");
+        const auto skin=DyeChannels::RetrievedSkin(item_json,true);
+        eq.skin=skin.value_or(0);eq.skin_unavailable=!skin;
         eq.binding = SafeStr(item_json, "binding");
         eq.bound_to = SafeStr(item_json, "bound_to");
         eq.binding_known = item_json.contains("binding");
@@ -1412,7 +1413,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     json ej;
                     ej["id"] = eq.id;
                     ej["slot"] = eq.slot;
-                    ej["skin"] = eq.skin;
+                    if(eq.skin_unavailable)ej["skin"]=nullptr;
+                    else ej["skin"]=eq.skin;
                     ej["tab"] = eq.tab;
                     if(eq.binding_known||!eq.binding.empty())ej["binding"]=eq.binding;
                     if(eq.bound_to_known||!eq.bound_to.empty())ej["bound_to"]=eq.bound_to;
@@ -1514,7 +1516,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                             EquipmentItem eq;
                             eq.id = ej.value("id", (uint32_t)0);
                             eq.slot = ej.value("slot", "");
-                            eq.skin = ej.value("skin", (uint32_t)0);
+                            const auto skin=DyeChannels::RetrievedSkin(ej,false);
+                            eq.skin=skin.value_or(0);eq.skin_unavailable=!skin;
                             eq.tab = ej.value("tab", 0);
                             eq.binding_known=ej.contains("binding");
                             eq.bound_to_known=ej.contains("bound_to");

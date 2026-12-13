@@ -175,9 +175,11 @@ struct Receipt {
         return f?static_cast<int>(f->values[0]):0;
     }
 };
+inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdentity::Address& a);
 inline Receipt CaptureFields(const std::string& root,const CharacterIdentity::Address& a,int64_t stamp,
-    const std::vector<Field>& fields,const std::function<bool()>& stillCurrent){
-    if(root.empty()||fields.empty()||!stillCurrent||!stillCurrent())return {};
+    const std::vector<Field>& fields,const std::function<bool()>& stillCurrent,std::vector<Retained>* history=nullptr){
+    if(history)history->clear();
+    if(root.empty()||(!history&&fields.empty())||!stillCurrent||!stillCurrent())return {};
     try{
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
@@ -185,8 +187,11 @@ inline Receipt CaptureFields(const std::string& root,const CharacterIdentity::Ad
         return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->Receipt{
             Database::Transaction tx(db);
             Receipt receipt;
-            if(!stillCurrent()||!Store(db,a,stamp,fields,&receipt.fields)||!stillCurrent())return {};
+            if(!stillCurrent()||(!fields.empty()&&!Store(db,a,stamp,fields,&receipt.fields))||!stillCurrent())return {};
+            auto saved=history?Read(db,a):std::vector<Retained>{};
+            if(history&&!stillCurrent())return {};
             tx.Commit();
+            if(history)*history=std::move(saved);
             return receipt;
         });
     }catch(...){return {};}

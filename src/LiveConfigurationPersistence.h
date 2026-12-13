@@ -165,7 +165,18 @@ inline void RestrictEquipmentAgreement(EquipmentObservation& differences,const R
 // Capacity-qualified complete arrays can have unknown unused wire positions.
 // Only an admitted same-item array may settle such a comparison; a raw
 // protective contradiction is never discarded because admission failed.
-inline void CompareAdmittedComponents(const Character& retrieved,const Character* admitted,EquipmentObservation& differences,bool active){
+// A qualified channel protects against any non-equivalent retrieved
+// fallback, including absence/ambiguous null. This is an export-safety
+// exclusion, not a claim that unknown API data is a different color.
+inline void CompareDyeFallback(EquipmentSlotDifferences& diff,size_t i,DyeChannels::Observation live,
+    DyeChannels::Observation api){
+    if(live.id)diff.Compare(6+static_cast<unsigned>(i),live.id!=api.id);
+    else if(live.state==DyeChannels::State::Inapplicable)
+        diff.Compare(6+static_cast<unsigned>(i),api.state==DyeChannels::State::Color);
+}
+template<class EffectiveSkin=decltype(&ExplicitRetrievedSkin)>
+inline void CompareAdmittedComponents(const Character& retrieved,const Character* admitted,EquipmentObservation& differences,bool active,
+    EffectiveSkin effectiveSkin=ExplicitRetrievedSkin){
     if(!admitted)return;
     const int tab=admitted->active_equipment_tab;
     for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
@@ -179,29 +190,34 @@ inline void CompareAdmittedComponents(const Character& retrieved,const Character
         };
         compare(3,item->upgrades_observed,old->upgrades_observed,item->upgrades,old->upgrades);
         compare(4,item->infusions_observed,old->infusions_observed,item->infusions,old->infusions);
-        // Only admitted catalog-qualified positive appearances may compare.
-        // Missing/zero skin metadata is not an observed default or agreement.
-        if(item->skin&&old->skin){
-            diff.Compare(5,item->skin!=old->skin);
-            if(item->skin==old->skin)
-                for(size_t i=0;i<DyeChannels::PositionCount;++i){
-                    const auto live=DyeChannels::Observe(item->dyes,i),api=DyeChannels::Observe(old->dyes,i);
-                    if(live.id&&api.id)diff.Compare(6+static_cast<unsigned>(i),live.id!=api.id);
-                    else if(live.state==DyeChannels::State::Inapplicable&&api.state==DyeChannels::State::Color)
-                        diff.Compare(6+static_cast<unsigned>(i),true);
-                }
+        // Resolve retrieved identity only; a zero Live skin is unavailable.
+        const auto oldSkin=effectiveSkin(*old);
+        if(item->skin&&oldSkin)diff.Compare(5,item->skin!=oldSkin);
+        if(item->skin&&item->skin==oldSkin){
+            for(size_t i=0;i<DyeChannels::PositionCount;++i)
+                CompareDyeFallback(diff,i,DyeChannels::Observe(item->dyes,i),DyeChannels::Observe(old->dyes,i));
+        }else if(item->skin&&!oldSkin&&!item->dyes.empty()){
+            // No verified retrieved appearance identity: an observed dye
+            // cannot establish a compatible fallback on an unknown skin.
+            for(size_t i=0;i<DyeChannels::PositionCount;++i){
+                const auto live=DyeChannels::Observe(item->dyes,i);
+                if(live.id||live.state==DyeChannels::State::Inapplicable)
+                    diff.Compare(6+static_cast<unsigned>(i),true);
+            }
         }
     }
 }
 // Apply the same receipt gate for active and inactive observations. A
 // confirmed replacement makes old item-dependent facts inapplicable;
 // it does not prove any of the replacement's attributes equal.
+template<class EffectiveSkin=decltype(&ExplicitRetrievedSkin)>
 inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character& retrieved,
-    EquipmentObservation differences,const Receipt& receipt,int tab,bool active,const Character* admitted){
+    EquipmentObservation differences,const Receipt& receipt,int tab,bool active,const Character* admitted,
+    EffectiveSkin effectiveSkin=ExplicitRetrievedSkin){
     if(!EquipmentConflicts::ValidTab(tab))return;
     RestrictEquipmentAgreement(differences,receipt,tab,active);
     if(admitted&&admitted->active_equipment_tab==tab)
-        CompareAdmittedComponents(retrieved,admitted,differences,active);
+        CompareAdmittedComponents(retrieved,admitted,differences,active,effectiveSkin);
     for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
         const auto* base=receipt.Find(Kind::Item,tab,static_cast<int>(slot));
         const auto* old=ComparableEquipment(retrieved,EquipmentSlot(slot),tab,active);
@@ -215,12 +231,50 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
             diff.retired|=1020u;
             diff.comparable&=~1020u;diff.contradictory&=~1020u;
         }else if(const auto* skin=receipt.Find(Kind::Skin,tab,static_cast<int>(slot));
-                 skin&&skin->dependency==base->values[0]&&old->skin&&skin->values[0]!=old->skin){
+                 skin&&skin->dependency==base->values[0]&&effectiveSkin(*old)&&skin->values[0]!=effectiveSkin(*old)){
             auto& diff=differences.body.slots[slot];diff.retired|=960u;
             diff.comparable&=~960u;diff.contradictory&=~960u;
         }
     }
     owner.Reconcile(tab,differences.body,differences.equipmentTab);
+}
+// Rebuild protective exclusions from durable history after a cache reload
+// or unrelated API revision. Never use saved values as a current receipt.
+// Only newer-than-authoritative-API records with the same retained base,
+// skin and exact retrieved template/slot can protect that fallback.
+template<class EffectiveSkin>
+void RetainDyeProtection(EquipmentConflicts& owner,const Character& retrieved,
+    const std::vector<Cache::LiveConfigurationStore::Retained>& history,EffectiveSkin effectiveSkin){
+    using namespace Cache::LiveConfigurationStore;
+    for(const auto& saved:history){
+        const auto& f=saved.field;
+        if(!DyeKind(f.kind)||!Valid(f)||saved.observedUs<=saved.apiUs||saved.observedUs<=0)continue;
+        const auto dependency=[&](Kind kind){
+            return std::find_if(history.begin(),history.end(),[&](const auto& v){
+                return v.field.kind==kind&&v.field.tab==f.tab&&v.field.position==f.position&&
+                    Valid(v.field)&&v.observedUs>=saved.observedUs;
+            });
+        };
+        const auto base=dependency(Kind::Item),skin=dependency(Kind::Skin);
+        if(base==history.end()||skin==history.end()||base->field.values[0]!=f.dependency||
+           skin->field.dependency!=f.dependency||skin->field.values[0]!=f.values[0])continue;
+        const auto* old=ComparableEquipment(retrieved,EquipmentSlot(static_cast<uint32_t>(f.position)),f.tab);
+        if(!old||old->id!=f.dependency)continue;
+        const auto oldSkin=effectiveSkin(*old);
+        EquipmentBodyConflicts protection;
+        auto& diff=protection.slots[f.position];
+        const auto channel=static_cast<size_t>(static_cast<int>(f.kind)-static_cast<int>(Kind::Dye1));
+        if(oldSkin==f.values[0]){
+            const auto live=f.count==2?DyeChannels::Observation{DyeChannels::State::Inapplicable,0}:
+                DyeChannels::Observation{f.values[2]==1?DyeChannels::State::Remover:DyeChannels::State::Color,
+                    static_cast<int>(f.values[2])};
+            CompareDyeFallback(diff,channel,live,DyeChannels::Observe(old->dyes,channel));
+        }else if(oldSkin)diff.Compare(5,true);
+        else diff.Compare(6+static_cast<unsigned>(channel),true);
+        // History may retain protection, never establish an agreement.
+        diff.comparable=diff.contradictory;
+        if(diff.Conflict())owner.Reconcile(f.tab,protection);
+    }
 }
 }
 }

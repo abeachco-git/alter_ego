@@ -388,6 +388,19 @@ inline const EquipmentItem* ComparableEquipment(const Character& ch,const char* 
     }
     return nullptr;
 }
+// Resolve only a retrieved semantic equipment row. A missing Live skin
+// is unavailable, never a default. Verified exact public item metadata
+// establishes the effective identity without rewriting the explicit skin.
+template<class Lookup>
+uint32_t EffectiveRetrievedSkin(const EquipmentItem& item,Lookup lookup){
+    if(!item.id||item.explicitly_empty||item.physical_supplement||item.skin_unavailable)return 0;
+    if(item.skin)return item.skin;
+    const auto info=lookup(item.id);
+    return info&&info->id==item.id&&info->verified_at>0?info->default_skin:0u;
+}
+inline uint32_t ExplicitRetrievedSkin(const EquipmentItem& item){
+    return item.skin_unavailable?0u:item.skin;
+}
 // Build the exact-template wardrobe from retrieved rows and compatible
 // receipt-qualified appearance used for the compatibility decision. Tab-zero rows and physical supplements are not
 // semantic wardrobe positions. Unknown Live dyes cannot be encoded as removal.
@@ -430,6 +443,7 @@ std::optional<DecodedWardrobeLink> ProjectRetrievedWardrobe(const Character& ret
             else if(now.item->id&&(!row||row->id!=now.item->id||
                 (now.item->skin&&now.item->skin!=skin)))return {};
         }
+        if(now.item&&!now.item->dyes.empty()&&(!now.item->skin||!skin||skin>65535u))return {};
         if(skin&&skin<=65535u){
             w.*position.skin=static_cast<uint16_t>(skin);
             w.visibility_flags|=position.visibility;
@@ -438,8 +452,9 @@ std::optional<DecodedWardrobeLink> ProjectRetrievedWardrobe(const Character& ret
         // channels. Never encode historical dyes without their resolved skin.
         if(position.dyes)for(std::size_t i=0;i<DyeChannels::PositionCount;++i){
             const auto dye=row&&(w.*position.skin)?DyeChannels::PositiveObserved(row->dyes,i):0;
-            // Current qualified channels may replace the exact retrieved
-            // row, but a retained contradiction cannot be filled by API.
+            // Only current qualified channels override a protected fallback.
+            // With no current channel the retained bit also protects against
+            // ambiguous/null or absent API values becoming wire default 1.
             if(now.item&&now.item->skin==skin&&skin&&!now.item->dyes.empty()){
                 const auto observed=DyeChannels::Observe(now.item->dyes,i);
                 if(observed.state==DyeChannels::State::Inapplicable){(w.*position.dyes)[i]=1;continue;}
