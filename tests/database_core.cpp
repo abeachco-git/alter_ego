@@ -39,6 +39,7 @@
 #include "../src/CharacterCache.h"
 #include "../src/PrivateObservations.h"
 #include "../src/LiveConfigurationStore.h"
+#include "../src/LiveConfiguration.h"
 #include "../src/LiveStorageStore.h"
 #include "../src/LiveMaterialsStore.h"
 #include "../src/PrivateAccountAcquisition.h"
@@ -3774,7 +3775,40 @@ int case_database_core(int, char**) {
                 SE::RetrievedSkillLinkFailure(SE::ProjectRetrievedSkillBar(bt.terrestrial_skills,false,0,0,resolve),false).empty()&&
                 SE::RetrievedSkillLinkFailure(SE::ProjectRetrievedSkillBar(bt.aquatic_skills,false,0,1,resolve),true).empty();
         };
-        for(size_t i=0;i<5;++i){assert(SE::RetrievedBuildCaptureFailure(originals[i],true,true).empty());assert(linkReady(originals[i]));}
+        // Production contradiction and native-link helpers use the restored
+        // fields, not a parallel fixture interpretation.
+        struct Catalog {
+            struct Spec {uint32_t id=7;int verified_at=1;std::string profession="Necromancer";bool elite=false;std::vector<uint32_t> major_traits={1,2,3,4,5,6,7,8,9};};
+            struct Skill {uint32_t id=13;int verified_at=1;std::string type="Utility";std::vector<std::string> professions={"Necromancer"};};
+            static std::vector<uint32_t> GetProfessionSpecIds(const std::string&){return {7};}
+            static std::optional<Spec> GetSpecInfo(uint32_t id){return id==7?std::optional<Spec>(Spec{}):std::nullopt;}
+            static std::optional<Skill> GetSkillInfo(uint32_t id){return id==13?std::optional<Skill>(Skill{}):std::nullopt;}
+        };
+        const auto differences=[](const BuildTemplate& bt){
+            AlterEgo::Character owner;owner.profession=bt.profession;owner.active_build_tab=1;owner.build_tabs={bt};
+            GWL_BuildRow row{};row.index=static_cast<uint32_t>(bt.tab-1);row.active={GWL_VALUE_KNOWN,bt.is_active?1u:0u};
+            for(unsigned tier=0;tier<3;++tier)row.traits[1][tier]={GWL_VALUE_KNOWN,1u+3u*tier};
+            row.skills[2]={GWL_VALUE_KNOWN,13};
+            return AlterEgo::Live::Configuration::BuildDifferences<Catalog>(owner,row,bt.is_active);
+        };
+        const auto link=[&](const BuildTemplate& bt){
+            if(!linkReady(bt))return std::string{};
+            const std::vector<uint32_t> traits={1,2,3,4,5,6,7,8,9};
+            const auto packet=AlterEgo::ProjectDerivedBuildLink(bt,
+                [&](uint32_t spec,int tier,int id){return SE::BuildTraitChoice(tier,id,spec==7?&traits:nullptr);},
+                [](uint32_t id,int,int,const AlterEgo::DecodedBuildLink&)->std::optional<uint32_t>{return id;},
+                [](int)->std::optional<uint32_t>{return 0u;});
+            return packet?AlterEgo::ChatLink::EncodeBuild(*packet):std::string{};
+        };
+        for(size_t i=0;i<5;++i){
+            assert(SE::RetrievedBuildCaptureFailure(originals[i],true,true).empty());
+            assert(linkReady(originals[i])&&!link(originals[i]).empty());
+        }
+        assert(!differences(full).Conflict());
+        assert(differences(line).contradictory==(1u<<5));
+        assert(differences(trait).contradictory==(1u<<7));
+        assert(differences(skill).contradictory==(1u<<15));
+        assert(!differences(water).Conflict());
         assert(Cache::WriteCharacters(root,snapshot));
         auto verify=[&](const J& stored){
             const auto& restored=stored.at("characters").at(0).at("build_tabs");
@@ -3784,6 +3818,11 @@ int case_database_core(int, char**) {
                 assert(Codec::Encode(bt)==Codec::Encode(originals[i]));
                 assert(SE::RetrievedBuildCaptureFailure(bt,true,true)==SE::RetrievedBuildCaptureFailure(originals[i],true,true));
                 assert(linkReady(bt)==linkReady(originals[i]));
+                if(i<6||i==8){
+                    const auto before=differences(originals[i]),after=differences(bt);
+                    assert(before.comparable==after.comparable&&before.contradictory==after.contradictory);
+                    assert(link(bt)==link(originals[i]));
+                }
             }
             const auto a=Codec::Decode(restored[3]),w=Codec::Decode(restored[4]),m=Codec::Decode(restored[5]);
             assert(a.terrestrial_skills.empty_slots==4&&!a.aquatic_skills.empty_slots);
@@ -3800,7 +3839,7 @@ int case_database_core(int, char**) {
         assert(Cache::WriteCharacters(root,J{{"last_updated",101},{"characters",J::array({ch})}},true));
         read=Cache::ReadCharacters(root);assert(read);verify(*read);
         // Invalid evidence must fail atomically, not overwrite good history.
-        for(const J& badMask:{J(-1),J(1u<<22),J(true),J(Codec::LineBit(0)),J(Codec::SkillBit(0,0))}){
+        for(const J& badMask:{J(-1),J(1u<<22),J(UINT64_MAX),J(true),J(nullptr),J(Codec::LineBit(0)),J(Codec::SkillBit(0,0))}){
             auto bad=ch;bad["data_refreshed"]=102;bad["build_tabs"][0]["empty_evidence"]=badMask;
             assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({bad})}},true));
             assert(Cache::ReadCharacters(root)==read);

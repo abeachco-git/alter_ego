@@ -28,7 +28,9 @@ inline std::string SkillPath(unsigned env,unsigned slot){
 inline uint32_t EmptyMask(const Json& row){
     const auto* value=At(row,"/empty_evidence");
     if(!value)return 0; // legacy records deliberately remain unknown
-    if(!value->is_number_integer()||*value<0||*value>AllEmptyBits)
+    if(!value->is_number_integer()||
+        (value->is_number_unsigned()?value->get<uint64_t>()>AllEmptyBits:
+            value->get<int64_t>()<0||value->get<int64_t>()>AllEmptyBits))
         throw std::runtime_error("Invalid build empty evidence mask");
     const auto mask=value->get<uint32_t>();
     const auto requireZero=[&](const std::string& path){
