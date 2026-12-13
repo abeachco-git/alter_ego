@@ -66,6 +66,18 @@ int case_fashion_library(int, char**) {
         assert(!working.helm_skin&&!working.helm_dyes[0]&&!working.helm_dyes[2]);
         assert(working.chest_skin==original.chest_skin&&working.outfit_id==original.outfit_id);
         assert(E::Channel(-1,{},0)==-1&&E::Channel(0,{},0)==0);
+        // Count two with a hole still permits the third position. Retrieved
+        // character-specific positives are separate from default applicability.
+        assert(E::Channel(2,{"metal","","cloth"},2)==1);
+        assert(E::Channel(2,{"metal","","cloth"},1)==0);
+        const std::vector<int> observed{217,0,217,42,999};
+        assert(DyeChannels::PositiveObserved(observed,0)==217);
+        assert(DyeChannels::PositiveObserved(observed,1)==0);
+        assert(DyeChannels::PositiveObserved(observed,2)==217);
+        assert(DyeChannels::PositiveObserved(observed,3)==42);
+        assert(DyeChannels::PositiveObserved(observed,4)==0);
+        assert(DyeChannels::PositiveObserved({217},2)==0);
+        assert(DyeChannels::PositiveObserved({-1},0)==0);
         working=original;
         assert(E::SetSkin(working,head,204));
         assert(working.helm_dyes[0]==1&&working.helm_dyes[1]==217); // no invented channel evidence

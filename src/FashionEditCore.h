@@ -1,6 +1,7 @@
 #pragma once
 #include "CatalogLinkSearch.h"
 #include "EquipmentChoiceCore.h"
+#include "DyeChannelCore.h"
 #include <optional>
 #include <string>
 #include <vector>
@@ -50,14 +51,7 @@ inline bool Compatible(const Slot& slot,const std::string& type,const std::strin
     }
     return type=="Back"||type=="Outfit";
 }
-// -1 unknown, 0 known absent, 1 supported. Counts alone do not prove positions.
-inline int Channel(int count,const std::vector<std::string>& materials,int position){
-    if(position<0||position>=4)return 0;
-    if(position<(int)materials.size())return materials[position].empty()?0:1;
-    if(count<0)return -1;
-    if(!materials.empty()||count==0)return 0;
-    return -1;
-}
+using DyeChannels::Channel;
 inline bool SetSkin(W& w,const Slot& slot,uint32_t id,int count=-1,
     const std::vector<std::string>& materials={}){
     if(id&&!WireId(id))return false;

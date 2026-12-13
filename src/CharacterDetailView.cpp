@@ -21,6 +21,7 @@
 #include "TooltipCore.h"
 #include "IconManager.h"
 #include "EquipmentLayout.h"
+#include "DyeChannelCore.h"
 #include "EquipmentTabCore.h"
 #include "CharacterToolsCore.h"
 #include "InfusionTotalsView.h"
@@ -592,28 +593,28 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 appearance();ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Skin Locked");
             }
 
-            // Dyes (limit to skin's actual dye channel count, use material-specific RGB)
+            // Ordered retrieved dye observations can contain holes or differ
+            // from the default skin layout. A channel count is not an index.
             if (!eq->dyes.empty()) {
-                int maxDyes = (int)eq->dyes.size();
-                if (skin_info && skin_info->dye_slot_count >= 0) {
-                    maxDyes = std::min(maxDyes, skin_info->dye_slot_count);
-                }
                 bool hasAny = false;
-                for (int di = 0; di < maxDyes; di++) {
-                    if (eq->dyes[di] == 0) continue;
-                    const auto dye = AlterEgo::GW2API::GetDyeColor(eq->dyes[di]);
+                for (std::size_t di = 0; di < DyeChannels::PositionCount; ++di) {
+                    const auto id=DyeChannels::PositiveObserved(eq->dyes,di);
+                    if (!id) continue;
+                    const auto dye = AlterEgo::GW2API::GetDyeColor(id);
                     if (dye) {
                         if (!hasAny) { appearance(); hasAny = true; }
                         // Pick material-specific RGB; default to cloth when no skin material info
                         int cr = dye->cloth_r, cg = dye->cloth_g, cb = dye->cloth_b;
-                        if (skin_info && di < (int)skin_info->dye_slot_materials.size()) {
+                        if (skin_info && di < skin_info->dye_slot_materials.size()) {
                             const auto& mat = skin_info->dye_slot_materials[di];
                             if (mat == "leather") { cr = dye->leather_r; cg = dye->leather_g; cb = dye->leather_b; }
                             else if (mat == "metal") { cr = dye->metal_r; cg = dye->metal_g; cb = dye->metal_b; }
                         }
                         ImVec4 dyeCol((float)cr / 255.0f, (float)cg / 255.0f,
                                       (float)cb / 255.0f, 1.0f);
+                        ImGui::PushID(static_cast<int>(di));
                         ImGui::ColorButton("##dye", dyeCol, 0, ImVec2(12, 12));
+                        ImGui::PopID();
                         ImGui::SameLine();
                         ImGui::Text("%s", dye->name.c_str());
                     }

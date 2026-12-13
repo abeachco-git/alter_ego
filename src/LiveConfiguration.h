@@ -6,6 +6,7 @@
 #include "EquipmentChoiceCore.h"
 #include "GearEditCore.h"
 #include "TooltipCore.h"
+#include "DyeChannelCore.h"
 #include <limits>
 
 namespace AlterEgo::Live::Configuration {
@@ -393,8 +394,8 @@ std::optional<DecodedWardrobeLink> ProjectRetrievedWardrobe(const Character& ret
         }
         // Preserve the existing retrieved wardrobe wire convention for empty
         // channels. Never encode historical dyes without their resolved skin.
-        if(position.dyes)for(std::size_t i=0;i<4;++i){
-            const auto dye=row&&(w.*position.skin)&&i<row->dyes.size()?row->dyes[i]:0;
+        if(position.dyes)for(std::size_t i=0;i<DyeChannels::PositionCount;++i){
+            const auto dye=row&&(w.*position.skin)?DyeChannels::PositiveObserved(row->dyes,i):0;
             (w.*position.dyes)[i]=dye>0&&dye<=65535?static_cast<uint16_t>(dye):1;
         }
     }
