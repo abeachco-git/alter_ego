@@ -632,7 +632,7 @@ static void RefreshVaultSeason(bool manual){
             if(previous!=tp)++g_VaultSeasonRevision;
             if(previous!=std::chrono::system_clock::time_point{}&&previous<=std::chrono::system_clock::now()&&previous!=tp){
                 if(!g_VaultSpecialRolloverPending){g_VaultPriorSpecial=g_VaultSpecial;g_VaultSpecialResetEpoch=ResetEpoch(previous);}
-                g_VaultSpecialRolloverPending=true;g_VaultSectionRetry[2].Reset();
+                g_VaultSpecialRolloverPending=true;g_VaultSectionRetry[2].ResetVaultPeriod(NowMs());
                 g_VaultSpecial={};g_VaultSectionSuccess[2]=0;
                 UpdateVaultFreshness();
             }
@@ -694,7 +694,7 @@ static void FetchVaultData(bool skipClaimedSections) {
         const bool expired=seasonEnd>0&&now>=seasonEnd;
         if(expired&&!g_VaultSpecialRolloverPending){
             g_VaultPriorSpecial=g_VaultSpecial;g_VaultSpecialResetEpoch=seasonEnd;
-            g_VaultSpecialRolloverPending=true;g_VaultSectionRetry[2].Reset();
+            g_VaultSpecialRolloverPending=true;g_VaultSectionRetry[2].ResetVaultPeriod(NowMs());
             g_VaultSpecial={};g_VaultSectionSuccess[2]=0;++g_VaultSeasonRevision;UpdateVaultFreshness();
         }
         const auto tick=NowMs();
@@ -744,16 +744,14 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
             if(std::all_of(std::begin(g_VaultTerminal),std::end(g_VaultTerminal),[](bool x){return x;}))g_VaultFetching=false;
             return;
         }
+        // One wall snapshot after acquiring the owner locks; never resample
+        // for rollover age or the committed observation timestamp.
         const auto wall=std::chrono::system_clock::now();
-        if(type<2&&g_VaultRequestEpochs[type]!=ResetEpoch(type==0?CalcLastDailyReset(wall):CalcLastWeeklyReset(wall))){
-            status=0;error="Reset changed during request";
-        }
-        if(type==2&&(g_VaultRequestSeasonRevision!=g_VaultSeasonRevision||
-            (g_VaultSeasonEnd!=std::chrono::system_clock::time_point{}&&wall>=g_VaultSeasonEnd))){
-            // Season changed while this batch was in flight. Reject only its
-            // Special response; daily and weekly remain independent.
-            status=0;error="Season changed during request";
-        }
+        const auto admission=ClearsReset::AdmitVaultResponse(type,status,ResetEpoch(wall),
+            g_VaultRequestEpochs,{ResetEpoch(CalcLastDailyReset(wall)),ResetEpoch(CalcLastWeeklyReset(wall))},
+            g_VaultRequestSeasonRevision,g_VaultSeasonRevision,ResetEpoch(g_VaultSeasonEnd),g_VaultSpecialResetEpoch);
+        status=admission.status;
+        if(admission.periodError)error=admission.periodError;
         if(status==429&&++g_VaultRetryAttempts[type]<=3){
             g_VaultRetryNeeded[type]=true;
             g_VaultRetryAtMs=std::max(g_VaultRetryAtMs,NowMs()+5000LL);
@@ -761,19 +759,16 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
             return;
         }
         g_VaultTerminal[type]=true;g_VaultRetryNeeded[type]=false;
-        const auto now=std::time(nullptr);
-        const auto reset=type==0?ResetEpoch(CalcLastDailyReset(std::chrono::system_clock::now())):
-                         type==1?ResetEpoch(CalcLastWeeklyReset(std::chrono::system_clock::now())):g_VaultSpecialResetEpoch;
         const auto& prior=type==0?g_VaultPriorDaily:type==1?g_VaultPriorWeekly:g_VaultPriorSpecial;
-        const bool held=status==200&&VaultRolloverPending(type)&&
-            ClearsReset::HoldVault(prior,period,now-reset,g_VaultSectionRetry[type].failures,type==2);
-        if(status==200&&!held){
+        const bool held=admission.Successful()&&VaultRolloverPending(type)&&
+            ClearsReset::HoldVault(prior,period,admission.Elapsed(),g_VaultSectionRetry[type].failures,type==2);
+        if(admission.Successful()&&!held){
             if(type==0){g_VaultDaily=std::move(period);g_VaultDailyRolloverPending=false;g_VaultPriorDaily={};}
             else if(type==1){g_VaultWeekly=std::move(period);g_VaultWeeklyRolloverPending=false;g_VaultPriorWeekly={};}
             else {g_VaultSpecial=std::move(period);g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;}
             g_VaultSectionRetry[type].Reset();
             g_VaultApiAccess.Verified(type);
-            g_VaultSectionSuccess[type]=std::time(nullptr);
+            g_VaultSectionSuccess[type]=static_cast<std::time_t>(admission.now);
             
             g_VaultResponsesOK[type]=true;UpdateVaultFreshness();save=true;
         }else{
@@ -781,8 +776,7 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
             g_VaultApiAccess.Failed(type,status);
             const std::string why=held?"Rollover unverified: API returned unchanged prior period":
                 !error.empty()?error:status>0?"HTTP "+std::to_string(status):"Refresh failed";
-            g_VaultSectionRetry[type].Fail(NowMs(),why);
-            if(status==401||status==403)g_VaultSectionRetry[type].at=NowMs()+900000;
+            g_VaultSectionRetry[type].FailVault(NowMs(),admission,why);
             g_VaultStatusMessage=std::string(VaultSectionName(type))+": "+why;
         }
         int terminal=0;for(bool done:g_VaultTerminal)if(done)++terminal;
@@ -1470,7 +1464,7 @@ static void RenderClearsShared(bool showVault) {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if (!g_VaultDailyRolloverPending) {
             g_VaultPriorDaily = g_VaultDaily;
-            g_VaultSectionRetry[0].Reset();
+            g_VaultSectionRetry[0].ResetVaultPeriod(NowMs());
         }
         ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
         g_VaultDailyRolloverPending = true;
@@ -1487,7 +1481,7 @@ static void RenderClearsShared(bool showVault) {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if (!g_VaultWeeklyRolloverPending) {
             g_VaultPriorWeekly = g_VaultWeekly;
-            g_VaultSectionRetry[1].Reset();
+            g_VaultSectionRetry[1].ResetVaultPeriod(NowMs());
         }
         ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
         g_VaultWeeklyRolloverPending = true;

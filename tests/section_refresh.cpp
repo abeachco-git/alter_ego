@@ -1,4 +1,5 @@
 #include "../src/SectionRefresh.h"
+#include "../src/ClearsReset.h"
 #include "../src/LiveVaultPolicy.h"
 #include "../src/CharacterActivity.h"
 #include "../src/CharacterScopes.h"
@@ -36,6 +37,83 @@ int case_section_refresh(int, char**) {
         access.Verified(1);assert(!access.Denied(1));
         access.Failed(2,401);assert(access.Denied(0)&&access.Denied(1)&&access.Denied(2));
         access.Verified(2);assert(access.Denied(0)&&access.Denied(1)&&!access.Denied(2));
+        // D7.1: test the exact production response admission and retry path.
+        // Daily 00:00 UTC; weekly Monday 07:30 UTC; separate Special revision.
+        constexpr int64_t dailyEnd=1797120000,weeklyEnd=1797233400,seasonEnd=1807632000;
+        const std::array<int64_t,2> requested{dailyEnd-86400,weeklyEnd-604800};
+        const std::array<int64_t,2> nextDaily{dailyEnd,requested[1]};
+        const std::array<int64_t,2> nextWeekly{weeklyEnd-weeklyEnd%86400,weeklyEnd};
+        const auto before=ClearsReset::AdmitVaultResponse(0,200,dailyEnd-1,requested,requested,1,1,seasonEnd,0);
+        assert(before.Successful()&&before.now==dailyEnd-1&&before.reset==requested[0]&&before.Elapsed()==86399);
+        assert(!VerifiedPeriod(before.now,dailyEnd,dailyEnd));
+        const auto crossed=ClearsReset::AdmitVaultResponse(0,200,dailyEnd,requested,nextDaily,1,1,seasonEnd,0);
+        assert(!crossed.Successful()&&crossed.status==0&&crossed.periodError&&crossed.now==dailyEnd&&crossed.Elapsed()==0);
+        assert(ClearsReset::AdmitVaultResponse(1,200,dailyEnd,requested,nextDaily,1,1,seasonEnd,0).Successful());
+        assert(ClearsReset::AdmitVaultResponse(2,200,dailyEnd,requested,nextDaily,1,1,seasonEnd,0).Successful());
+        const std::array<int64_t,2> requestedWeekly{nextWeekly[0],requested[1]};
+        const auto beforeWeekly=ClearsReset::AdmitVaultResponse(1,200,weeklyEnd-1,requestedWeekly,requestedWeekly,1,1,seasonEnd,0);
+        assert(beforeWeekly.Successful()&&beforeWeekly.now==weeklyEnd-1&&beforeWeekly.Elapsed()==604799);
+        assert(!VerifiedPeriod(beforeWeekly.now,weeklyEnd,weeklyEnd));
+        assert(!ClearsReset::AdmitVaultResponse(1,200,weeklyEnd,requestedWeekly,nextWeekly,1,1,seasonEnd,0).Successful());
+        assert(ClearsReset::AdmitVaultResponse(0,200,weeklyEnd,requestedWeekly,nextWeekly,1,1,seasonEnd,0).Successful());
+        assert(ClearsReset::AdmitVaultResponse(2,200,weeklyEnd,requestedWeekly,nextWeekly,1,1,seasonEnd,0).Successful());
+        const auto beforeSpecial=ClearsReset::AdmitVaultResponse(2,200,seasonEnd-1,requested,requested,1,1,seasonEnd,0);
+        assert(beforeSpecial.Successful()&&beforeSpecial.now==seasonEnd-1);
+        assert(!ClearsReset::AdmitVaultResponse(2,200,seasonEnd,requested,requested,1,1,seasonEnd,0).Successful());
+        assert(!ClearsReset::AdmitVaultResponse(2,200,dailyEnd,requested,nextDaily,1,2,seasonEnd,0).Successful());
+        assert(ClearsReset::AdmitVaultResponse(0,200,dailyEnd,nextDaily,nextDaily,1,2,seasonEnd,0).Successful());
+        // The existing request admission grace is independent of response
+        // period matching; at reset and +59s it still forbids dispatch.
+        for(int64_t epoch:{dailyEnd,weeklyEnd,seasonEnd})for(int64_t elapsed:{0,59,60}){
+            const auto stamp=epoch+elapsed;
+            const auto scope=Inspect(0,stamp,900,0,epoch+60,epoch+60,false,false,0,true,true);
+            assert(scope.eligibility.due==(elapsed==60));
+            assert(ClearsReset::GracePassed(epoch,stamp)==(elapsed==60));
+        }
+        const auto graceEnd=ClearsReset::AdmitVaultResponse(0,200,dailyEnd+60,nextDaily,nextDaily,1,1,seasonEnd,0);
+        assert(graceEnd.Successful()&&graceEnd.now==dailyEnd+60&&graceEnd.Elapsed()==60);
+        // Crossed periods must not hide current-credential authorization
+        // evidence. A 403 is section-local; a 401 denies all three.
+        for(uint8_t section=0;section<3;++section){
+            const int64_t stamp=section==0?dailyEnd:section==1?weeklyEnd:seasonEnd;
+            const auto epochs=section==0?nextDaily:section==1?nextWeekly:requested;
+            for(int status:{401,403}){
+                const auto admission=ClearsReset::AdmitVaultResponse(section,status,stamp,requested,epochs,1,1,seasonEnd,0);
+                assert(admission.AuthorizationFailure()&&!admission.Successful()&&admission.status==status&&!admission.periodError);
+                V::ApiAccess observedAccess;
+                observedAccess.Failed(section,admission.status);
+                for(size_t i=0;i<3;++i)assert(observedAccess.Denied(i)==(status==401||i==section));
+                ClearsReset::RetryState retry;
+                retry.FailVault(1000,admission,"HTTP authorization");
+                assert(retry.at==901000&&!retry.Ready(900999)&&retry.Remaining(1000)==900);
+                retry.ResetVaultPeriod(2000);
+                assert(retry.at==901000&&retry.vaultAuthorization&&retry.failures==0);
+                retry.ResetVaultPeriod(901000);assert(retry.at==0&&!retry.vaultAuthorization);
+                const auto otherSection=(section+1)%3;
+                observedAccess.Verified(otherSection);
+                assert(observedAccess.Denied(section)&&!observedAccess.Denied(otherSection));
+            }
+            const auto obsolete=ClearsReset::AdmitVaultResponse(section,200,stamp,requested,epochs,1,1,seasonEnd,0);
+            assert(obsolete.status==0&&obsolete.periodError);
+            const auto limited=ClearsReset::AdmitVaultResponse(section,429,stamp,requested,epochs,1,1,seasonEnd,0);
+            assert(limited.status==0&&!limited.AuthorizationFailure());
+            ClearsReset::RetryState ordinary;
+            ordinary.FailVault(1000,obsolete,"Obsolete period");assert(ordinary.at==31000);
+            ordinary.ResetVaultPeriod(2000);assert(ordinary.at==0);
+        }
+        for(int status:{401,403}){
+            const auto revision=ClearsReset::AdmitVaultResponse(2,status,dailyEnd,requested,nextDaily,1,2,seasonEnd,0);
+            assert(revision.AuthorizationFailure()&&revision.status==status&&!revision.periodError);
+        }
+        // Rollover confirmation also consumes the captured admission age,
+        // never a second clock reading crossing the propagation threshold.
+        AlterEgo::NativeProgress::Period resetShaped;
+        AlterEgo::NativeProgress::Objective zero;zero.id=1;zero.progress_complete=1;
+        resetShaped.objectives.push_back(zero);
+        const auto holdAt=ClearsReset::AdmitVaultResponse(0,200,dailyEnd+899,nextDaily,nextDaily,1,1,seasonEnd,0);
+        const auto admitAt=ClearsReset::AdmitVaultResponse(0,200,dailyEnd+900,nextDaily,nextDaily,1,1,seasonEnd,0);
+        assert(holdAt.Successful()&&ClearsReset::HoldVault(resetShaped,resetShaped,holdAt.Elapsed(),3));
+        assert(admitAt.Successful()&&!ClearsReset::HoldVault(resetShaped,resetShaped,admitAt.Elapsed(),3));
         V::DemandEpoch demand;
         const auto first=demand.Begin();assert(demand.Current(first)&&demand.Begin()==first);
         demand.End();assert(!demand.Current(first));
