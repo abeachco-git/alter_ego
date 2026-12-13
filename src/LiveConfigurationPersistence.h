@@ -7,6 +7,8 @@ namespace Persistence {
 using Cache::LiveConfigurationStore::Field;
 using Cache::LiveConfigurationStore::Kind;
 using Cache::LiveConfigurationStore::Receipt;
+using Cache::LiveConfigurationStore::DyeAt;
+using Cache::LiveConfigurationStore::DyePosition;
 // Only the existing catalog-qualified projections are encoded. The
 // validated scoped marker may qualify selection independently, but does
 // not establish the presence or completeness of any template body.
@@ -44,6 +46,15 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,boo
         if(!item.id)continue;
         if(item.stat_id)out.push_back({Kind::Stat,tab,position,item.id,1,{item.stat_id}});
         if(item.skin&&Cache::LiveConfigurationStore::SkinPosition(position))out.push_back({Kind::Skin,tab,position,item.id,1,{item.skin}});
+        if(item.skin&&DyePosition(position)&&item.dyes.size()==DyeChannels::PositionCount){
+            for(size_t i=0;i<item.dyes.size();++i){
+                const int id=item.dyes[i];
+                if(id==DyeChannels::Inapplicable)
+                    out.push_back({DyeAt(i),tab,position,item.id,2,{item.skin,1}});
+                else if(id>0)
+                    out.push_back({DyeAt(i),tab,position,item.id,3,{item.skin,2,static_cast<uint32_t>(id)}});
+            }
+        }
         const auto sockets=[&](Kind kind,const std::vector<uint32_t>& ids,bool complete,size_t maximum){
             if((!complete&&(!includePartial||ids.empty()))||ids.size()>maximum||
                 std::any_of(ids.begin(),ids.end(),[](uint32_t id){return id==0;}))return;
@@ -85,6 +96,16 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
             if(f->dependency==item.id)item.stat_id=f->values[0];
         if(const auto* f=receipt.Find(Kind::Skin,tab,pos))
             if(f->dependency==item.id)item.skin=f->values[0];
+        if(item.skin&&DyePosition(pos)){
+            std::vector<int> channels(DyeChannels::PositionCount,DyeChannels::Unknown);
+            for(size_t i=0;i<channels.size();++i){
+                const auto* f=receipt.Find(DyeAt(i),tab,pos);
+                if(f&&Cache::LiveConfigurationStore::Valid(*f)&&f->dependency==item.id&&f->values[0]==item.skin)
+                    channels[i]=f->count==2?DyeChannels::Inapplicable:static_cast<int>(f->values[2]);
+            }
+            if(std::any_of(channels.begin(),channels.end(),[](int id){return id!=DyeChannels::Unknown;}))
+                item.dyes=std::move(channels);
+        }
         const auto sockets=[&](Kind kind,std::vector<uint32_t>& ids,bool& complete){
             const auto* f=receipt.Find(kind,tab,pos);
             if(!f||f->dependency!=item.id)return;
@@ -131,7 +152,13 @@ inline void RestrictEquipmentAgreement(EquipmentObservation& differences,const R
         if(admitted(Kind::Stat))allowed|=4u;
         if(admitted(Kind::Upgrades))allowed|=8u;
         if(admitted(Kind::Infusions))allowed|=16u;
-        if(admitted(Kind::Skin))allowed|=32u;
+        if(admitted(Kind::Skin)){
+            allowed|=32u;
+            const auto* skin=receipt.Find(Kind::Skin,tab,static_cast<int>(slot));
+            for(size_t i=0;i<DyeChannels::PositionCount;++i)
+                if(admitted(DyeAt(i))&&receipt.Find(DyeAt(i),tab,static_cast<int>(slot))->values[0]==skin->values[0])
+                    allowed|=1u<<(6+i);
+        }
         diff.comparable&=allowed|diff.contradictory;
     }
 }
@@ -154,7 +181,16 @@ inline void CompareAdmittedComponents(const Character& retrieved,const Character
         compare(4,item->infusions_observed,old->infusions_observed,item->infusions,old->infusions);
         // Only admitted catalog-qualified positive appearances may compare.
         // Missing/zero skin metadata is not an observed default or agreement.
-        if(item->skin&&old->skin)diff.Compare(5,item->skin!=old->skin);
+        if(item->skin&&old->skin){
+            diff.Compare(5,item->skin!=old->skin);
+            if(item->skin==old->skin)
+                for(size_t i=0;i<DyeChannels::PositionCount;++i){
+                    const auto live=DyeChannels::Observe(item->dyes,i),api=DyeChannels::Observe(old->dyes,i);
+                    if(live.id&&api.id)diff.Compare(6+static_cast<unsigned>(i),live.id!=api.id);
+                    else if(live.state==DyeChannels::State::Inapplicable&&api.state==DyeChannels::State::Color)
+                        diff.Compare(6+static_cast<unsigned>(i),true);
+                }
+        }
     }
 }
 // Apply the same receipt gate for active and inactive observations. A
@@ -176,8 +212,12 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
             // before retiring dependencies, even for an empty position.
             diff.Compare(0,(base->values[0]!=0)!=(old->id!=0));
             diff.Compare(1,true);
-            diff.retired|=60u;
-            diff.comparable&=~60u;diff.contradictory&=~60u;
+            diff.retired|=1020u;
+            diff.comparable&=~1020u;diff.contradictory&=~1020u;
+        }else if(const auto* skin=receipt.Find(Kind::Skin,tab,static_cast<int>(slot));
+                 skin&&skin->dependency==base->values[0]&&old->skin&&skin->values[0]!=old->skin){
+            auto& diff=differences.body.slots[slot];diff.retired|=960u;
+            diff.comparable&=~960u;diff.contradictory&=~960u;
         }
     }
     owner.Reconcile(tab,differences.body,differences.equipmentTab);

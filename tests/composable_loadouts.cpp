@@ -657,6 +657,13 @@ void CheckConfiguration(){
             AlterEgo::Character owner;owner.profession="Necromancer";owner.race="Human";owner.gender="Male";
             auto projected=ProjectAppearanceTab<ConfigurationCatalog>({ext},owner,GWL_CONFIGURATION_ACTIVE,2);
             assert(projected&&projected->equipment.front().dyes==std::vector<int>({42,-2,42,1}));
+            const auto dyeFields=Persistence::EquipmentFields(2,&*projected,true);
+            const auto dyeBody=Persistence::AdmittedEquipment(*projected,Persistence::Receipt{dyeFields});
+            assert(dyeBody&&dyeBody->equipment.front().dyes==projected->equipment.front().dyes);
+            auto noSkin=dyeFields;
+            noSkin.erase(std::remove_if(noSkin.begin(),noSkin.end(),[](const auto& f){return f.kind==K::Skin;}),noSkin.end());
+            const auto rejectedDyes=Persistence::AdmittedEquipment(*projected,Persistence::Receipt{noSkin});
+            assert(rejectedDyes&&rejectedDyes->equipment.front().dyes.empty());
             owner.gender="Female";
             projected=ProjectAppearanceTab<ConfigurationCatalog>({ext},owner,GWL_CONFIGURATION_ACTIVE,2);
             assert(projected&&projected->equipment.front().dyes==std::vector<int>({42,1,-1,1}));

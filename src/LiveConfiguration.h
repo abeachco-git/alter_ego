@@ -438,6 +438,15 @@ std::optional<DecodedWardrobeLink> ProjectRetrievedWardrobe(const Character& ret
         // channels. Never encode historical dyes without their resolved skin.
         if(position.dyes)for(std::size_t i=0;i<DyeChannels::PositionCount;++i){
             const auto dye=row&&(w.*position.skin)?DyeChannels::PositiveObserved(row->dyes,i):0;
+            // Current qualified channels may replace the exact retrieved
+            // row, but a retained contradiction cannot be filled by API.
+            if(now.item&&now.item->skin==skin&&skin&&!now.item->dyes.empty()){
+                const auto observed=DyeChannels::Observe(now.item->dyes,i);
+                if(observed.state==DyeChannels::State::Inapplicable){(w.*position.dyes)[i]=1;continue;}
+                if(observed.id>0&&observed.id<=65535){(w.*position.dyes)[i]=static_cast<uint16_t>(observed.id);continue;}
+                if(observed.id>65535||!dye)return {};
+            }
+            if(conflicts[position.slot]&(1u<<(6+i)))return {};
             (w.*position.dyes)[i]=dye>0&&dye<=65535?static_cast<uint16_t>(dye):1;
         }
     }

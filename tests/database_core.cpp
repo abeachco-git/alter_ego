@@ -2151,6 +2151,12 @@ int case_database_core(int, char**) {
             auto extras=Cache::ReadSkinExtras(db,681);
             assert(extras.at("description")==""&&extras.at("default_dyes")==armor.at("default_dyes")&&extras.at("dye_overrides")==armor.at("dye_overrides"));
             assert(Cache::ReadSkinExtras(db,5353).at("damage_type")=="Physical");
+            const auto geometry=Cache::ReadSkinGeometries(db,681,[]{}).at(681);
+            assert(geometry.For("Human","Male")==AlterEgo::DyeChannels::Layout({1,1,0,0}));
+            assert(geometry.For("Asura","Male")==AlterEgo::DyeChannels::Layout({0,1,-1,-1}));
+            assert(geometry.For("Human","Female")==AlterEgo::DyeChannels::UnknownLayout);
+            assert(geometry.For("","")==AlterEgo::DyeChannels::UnknownLayout);
+            assert(AlterEgo::DyeChannels::ParseGeometry(AlterEgo::DyeChannels::GeometryJson(geometry))==geometry);
             auto narrow=armor;narrow.erase("default_dyes");narrow.erase("dye_overrides");narrow["description"]="new";
             Cache::SkinRequestStamps newerStamp{{681,300}},olderStamp{{681,200}};
             assert(Cache::WriteSkins(coldRoot,P::Fashion,J::array({narrow}),&newerStamp));
@@ -3256,6 +3262,23 @@ int case_database_core(int, char**) {
             assert(P::StoreEquipment(db,address,true,137,P::ProjectEquipment(J::array(),true)));
             assert(LC::Store(db,address,137,{item,changed},&winners)&&winners.empty());
             assert(LC::Store(db,address,138,{item,changed},&winners)&&winners.size()==2);
+            const LC::Field dye{LC::Kind::Dye1,1,GWL_EQUIP_HELM,51,3,{9002,2,42}},
+                absent{LC::Kind::Dye2,1,GWL_EQUIP_HELM,51,2,{9002,1}},
+                remover{LC::Kind::Dye4,1,GWL_EQUIP_HELM,51,3,{9002,2,1}};
+            assert(!LC::Store(db,address,139,{dye,item},&winners));
+            assert(!LC::Store(db,address,139,{dye,item,skin},&winners));
+            assert(LC::Store(db,address,139,{dye,absent,remover,changed,item},&winners)&&winners.size()==5);
+            assert(LC::Store(db,address,138,{dye,item,changed},&winners)&&winners.empty());
+            bool dyeFound=false;
+            for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Dye1){
+                dyeFound=true;assert(v.Eligible(139,51,9002)&&!v.Eligible(139,51,9001)&&!v.Eligible(139,51));
+            }
+            assert(dyeFound);
+            assert(LC::Store(db,address,140,{item,skin},&winners)&&winners.size()==2);
+            assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 12 AND 15")==0);
+            assert(LC::Store(db,address,141,{item,changed,dye},&winners)&&winners.size()==3);
+            assert(LC::Store(db,address,142,{emptyItem},&winners)&&winners.size()==1);
+            assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 12 AND 15")==0);
             // Rolled back to preserve subsequent historical fixture counts.
         }
         // Exact endpoint body and newer API selection watermarks arbitrate
