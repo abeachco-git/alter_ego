@@ -172,6 +172,20 @@ GWL_Status GWL_CALL ScopedEquipmentFixture(uint32_t token,const GWL_Request* q,G
     }
     return GWL_PARTIAL;
 }
+GWL_Status GWL_CALL AppearanceFixture(uint32_t token,const GWL_Request* q,GWL_ConfigurationScope scope,GWL_Result* out,GWL_EquipmentAppearanceRow* rows,uint32_t cap){
+    assert(token==1&&q&&out&&rows&&cap==2&&scope==GWL_CONFIGURATION_ACTIVE);
+    out->size=sizeof(*out);out->request_id=q->request_id;out->context=q->context;out->count=1;
+    auto& row=rows[0];row.equipment.template_index=2;row.equipment.active={GWL_VALUE_KNOWN,1};
+    row.equipment.slot=GWL_EQUIP_COAT;row.equipment.state=GWL_SLOT_OCCUPIED;
+    row.equipment.item_id={GWL_VALUE_KNOWN,100};row.equipment.skin_id={GWL_VALUE_KNOWN,200};
+    row.dyes[0].dye_id={GWL_VALUE_KNOWN,42};row.dyes[1].dye_id={GWL_VALUE_KNOWN,1};
+    row.dyes[2].dye_id={GWL_VALUE_KNOWN,42};row.dyes[3].applicability=GWL_DYE_INAPPLICABLE;
+    if(q->request_id==2)row.equipment.skin_id={};
+    if(q->request_id==3)row.dyes[3].dye_id={GWL_VALUE_KNOWN,1};
+    if(q->request_id==4){out->count=2;rows[1]=row;}
+    if(q->request_id==5)row.dyes[1].dye_id.value=0;
+    return GWL_PARTIAL;
+}
 namespace ManualFixture {
 unsigned submissions=0;
 enum class Failure { None, Partial, DuplicateName, DuplicateId, MissingActive, BadReceipt, Busy, SharedRoster, SharedSubmit };
@@ -273,6 +287,11 @@ void QualifyScopedObservation(GWL_Request q){
     assert(legacy.rows[0].skin_id.state==GWL_VALUE_UNKNOWN&&appearance.rows[0].skin_id.state==GWL_VALUE_KNOWN&&appearance.rows[0].skin_id.value==200);
     q.request_id=5;
     assert(gear().disposition==ReadDisposition::InvalidPayload); // skin on an unknown position
+    auto dyeRead=[&]{return Detail::InvokeScopedRead<GWL_EquipmentAppearanceRow,GWL_MAX_EQUIPMENT_ROWS>(
+        AppearanceFixture,1,q,GWL_CONFIGURATION_ACTIVE,2,current);};
+    q.request_id=1;const auto colors=dyeRead();
+    assert(colors.disposition==ReadDisposition::Accepted&&colors.rows.size()==1&&colors.rows[0].dyes[1].dye_id.value==1);
+    for(auto id:{2u,3u,4u,5u}){q.request_id=id;assert(dyeRead().disposition==ReadDisposition::InvalidPayload);}
     unsigned samples=0;
     auto changing=[&]()->std::optional<GWL_Context>{auto c=q.context;if(++samples==2)++c.character_generation;return c;};
     q.request_id=1;
@@ -441,6 +460,19 @@ void QualifyInterface(const Manifest& authenticated){
     Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,vaultManifest);});
     v2.observation.read_vault=[](uint32_t,const GWL_Request*,const GWL_VaultExpected*,uint32_t,GWL_Result*,GWL_VaultRow*,uint32_t)->GWL_Status{return GWL_UNAVAILABLE;};
     ValidateInterfaceV1_2(v2,vaultManifest);
+    const auto appearanceBytes=Replace(Replace(vaultBytes,"abi=1.2","abi=1.3"),"scoped-1-3967","appearance-1-8063");
+    const auto appearance=ParseManifest(appearanceBytes);
+    assert(appearance.abiMinor==GWL_ABI_APPEARANCE_MINOR&&appearance.capabilities==AppearanceMask);
+    for(auto mask:{"appearance-1-3967","appearance-1-8191","appearance-1-08063","scoped-1-8063"})
+        Reject("capability",[&]{ParseManifest(Replace(appearanceBytes,"appearance-1-8063",mask));});
+    GWL_ApiV1_3 v3{};v3.scoped=v2;
+    v3.scoped.observation.base.size=sizeof(v3);v3.scoped.observation.base.abi_minor=GWL_ABI_APPEARANCE_MINOR;
+    v3.scoped.observation.base.info.capabilities=AppearanceMask;
+    v3.read_scoped_appearance=AppearanceFixture;
+    assert(!gwl_contract::capabilities(v3,AppearanceMask));
+    v3.scoped.read_scoped_equipment=nullptr;
+    assert(gwl_contract::capabilities(v3,AppearanceMask));
+    Reject("interface_discovery",[&]{NegotiateAppearanceInterface(FixtureDiscover,appearance);});
     Reject("interface_info",[&]{ValidateInterfaceV1_2(v2,walletManifest);});
     v2.observation.base.info.capabilities=ScopedWalletMask;
     Reject("interface_capabilities",[&]{ValidateInterfaceV1_2(v2,walletManifest);});
