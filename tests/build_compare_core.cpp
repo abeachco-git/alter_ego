@@ -521,6 +521,39 @@ int case_build_compare_core(int, char**) {
             rosterId,rosterName,rosterTooltip,rosterWarnings,true,false,false};
         assert(incomplete.show&&!incomplete.full&&!incomplete.requirementsMatch);
         assert(AlterEgo::SummarizeHealth(scoped).warnings.empty());
+        // A resolved saved build must not acquire a generic build warning
+        // just because equipment is unresolved or contradicted.
+        const std::string genericBuild="Build details not fully available or recorded";
+        const auto hasGenericBuild=[&](const auto& c){
+            const auto health=AlterEgo::SummarizeHealth(c);
+            return std::find(health.details.begin(),health.details.end(),genericBuild)!=health.details.end();
+        };
+        auto relicUnknown=scoped;
+        relicUnknown.AddUnverified("Relic","Relic","Required","Unavailable");
+        assert(!hasGenericBuild(relicUnknown));
+        assert(!AlterEgo::SummarizeHealth(relicUnknown).warnings.empty());
+        assert(!AlterEgo::Recognize(relicUnknown).SavedRequirementsMatch());
+        auto gearInvalidated=scoped;
+        gearInvalidated.InvalidateEquipment();
+        assert(gearInvalidated.RequirementsDomainEvaluated(false));
+        assert(!gearInvalidated.RequirementsDomainEvaluated(true));
+        assert(!gearInvalidated.RequirementsEvaluated());
+        assert(!hasGenericBuild(gearInvalidated));
+        auto traitUnknown=scoped;
+        traitUnknown.AddUnverified("Traits","Line 1 Master","Required","Unknown");
+        const auto traitHealth=AlterEgo::SummarizeHealth(traitUnknown);
+        assert(std::find(traitHealth.details.begin(),traitHealth.details.end(),
+            "Unverified: Traits — Line 1 Master")!=traitHealth.details.end());
+        assert(!traitHealth.warnings.empty());
+        auto buildInvalidated=scoped;
+        buildInvalidated.InvalidateBuild();
+        assert(!buildInvalidated.RequirementsDomainEvaluated(false));
+        assert(!AlterEgo::Recognize(buildInvalidated).SavedRequirementsMatch());
+        assert(!AlterEgo::SummarizeHealth(buildInvalidated).warnings.empty());
+        AlterEgo::BuildComparison unevaluatedBuild;
+        unevaluatedBuild.SetCoverage(false,true);
+        unevaluatedBuild.Add("Equipment stats","Coat","2","2","B","B");
+        assert(hasGenericBuild(unevaluatedBuild));
         auto mixed=scoped;
         mixed.ClassifySources([](const auto& row){
             return AlterEgo::IsGearComparisonGroup(row.group)?AlterEgo::ComparisonSource::MixedApiLive:AlterEgo::ComparisonSource::PartialLive;

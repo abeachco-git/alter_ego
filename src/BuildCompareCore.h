@@ -377,6 +377,11 @@ public:
     // Acquisition coverage is retained independently of the recorded requirement verdicts.
     void MarkRequirementsEvaluated(){requirementsEvaluated=true;}
     bool RequirementsEvaluated()const{return requirementsEvaluated&&!requirementsInvalidated;}
+    // A contradiction in one domain must not make the other domain's
+    // already evaluated saved requirements appear unevaluated.
+    bool RequirementsDomainEvaluated(bool equipment)const{
+        return requirementsEvaluated&&!(requirementsInvalidated&(equipment?2u:1u));
+    }
     void MarkPartialLiveBuild(){partialLiveBuild=true;buildCoverage=false;}
     bool PartialLiveBuild() const {return partialLiveBuild;}
     void MarkPartialLiveEquipment(){partialLiveEquipment=true;equipmentCoverage=false;}
@@ -403,7 +408,7 @@ public:
     // Retrieved values remain visible and correctly labeled, but a
     // protective contradiction without a current body cannot verify gear.
     void InvalidateConfigurationDomain(bool equipment){
-        requirementsInvalidated=true;
+        requirementsInvalidated|=equipment?2u:1u;
         if(equipment)equipmentCoverage=false;else buildCoverage=false;
         for(auto& row:rows)if(IsGearComparisonGroup(row.group)==equipment&&row.verified){
             if(!row.matches)--differences;
@@ -425,7 +430,8 @@ private:
     size_t differences = 0;
     size_t unverified = 0;
     bool buildCoverage=false, equipmentCoverage=false, aquaticPartial=false,partialLiveBuild=false,partialLiveEquipment=false;
-    bool requirementsEvaluated=false,requirementsInvalidated=false;
+    bool requirementsEvaluated=false;
+    unsigned requirementsInvalidated=0;
 };
 
 // Item identity is not effect identity for configurable relics. A resolved
@@ -662,12 +668,16 @@ inline ConfigurationHealth SummarizeHealth(const BuildComparison& comparison) {
         if(!h.evidence.Full())h.details.push_back("Saved requirements verified; complete configuration coverage not established");
         return h;
     }
-    if(!h.evidence.buildCovered&&!unknownBuild)h.details.push_back("Build details not fully available or recorded");
+    // Partial acquisition is not itself an unresolved saved build
+    // requirement. Specific unverified rows and actual domain invalidation
+    // still produce warnings; equipment failures cannot invalidate this scope.
+    const bool unresolvedBuildCoverage=!h.evidence.buildCovered&&!comparison.RequirementsDomainEvaluated(false);
+    if(unresolvedBuildCoverage&&!unknownBuild)h.details.push_back("Build details not fully available or recorded");
     if(!h.evidence.equipmentCovered&&!unknownGear)h.details.push_back("Equipment details not fully available or recorded");
     if(h.evidence.aquaticPartial&&!unknown.count("Aquatic"))h.details.push_back("Aquatic requirements not fully checked");
     const bool empty=comparison.Rows().empty();
     if(empty)h.details.push_back("No comparable requirements");
-    if(empty||h.evidence.unverified||!h.evidence.buildCovered||!h.evidence.equipmentCovered||h.evidence.aquaticPartial)
+    if(empty||h.evidence.unverified||unresolvedBuildCoverage||!h.evidence.equipmentCovered||h.evidence.aquaticPartial)
         h.warnings.push_back("Not verified");
     return h;
 }
