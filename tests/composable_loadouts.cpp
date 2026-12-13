@@ -274,6 +274,39 @@ void CheckConfiguration(){
     assert(admittedBuild&&admittedBuild->tab==1&&admittedBuild->terrestrial_skills.heal==12);
     assert(!admittedBuild->specializations[0].spec_id&&!healOnly.Selection(K::BuildSelection));
     assert(!Persistence::AdmittedBuild(*projected,Persistence::Receipt{{fields[0]}}));
+    // D10.5.4: independently qualified line identity and sparse tier
+    // observations survive receipt arbitration without inventing empties.
+    {
+        auto target=ch;target.active_build_tab=3;target.build_tabs.front().tab=3;
+        auto& prior=target.build_tabs.front();prior.profession=target.profession;
+        prior.specializations[0]={};prior.specializations[0].explicitly_empty=true;
+        prior.specializations[1].explicitly_empty=true;prior.specializations[2].explicitly_empty=true;
+        GWL_BuildRow wire{};wire.index=2;wire.active={GWL_VALUE_KNOWN,1};
+        wire.traits[0][1]={GWL_VALUE_KNOWN,4};
+        auto body=ProjectActiveBuild<ConfigurationCatalog>(wire,target.profession);
+        assert(body&&body->tab==3&&body->specializations[0].spec_id==7);
+        assert(body->specializations[0].traits[1]==4&&!body->specializations[0].traits[0]&&
+            !body->specializations[0].empty_traits&&!body->specializations[1].explicitly_empty);
+        const auto submitted=Persistence::BuildFields(3,&*body);
+        assert(submitted.size()==2&&submitted[1].partial&&AlterEgo::Cache::LiveConfigurationStore::Valid(submitted[1]));
+        const Persistence::Receipt receipt{submitted};
+        auto admitted=Persistence::AdmittedBuild(*body,receipt);
+        assert(admitted&&admitted->specializations[0].spec_id==7&&admitted->specializations[0].traits[1]==4);
+        BuildConflicts owner;
+        auto diff=BuildDifferences<ConfigurationCatalog>(target,wire);
+        Persistence::ReconcileBuildReceipt(owner,diff,receipt,3,true);
+        assert(owner.BodyMask(3)==(1u<<1));
+        const auto visible=AlterEgo::ConfigurationComparison::Build(target,*admitted,owner.BodyMask(3)!=0);
+        assert(visible.value.specializations[0].spec_id==7&&visible.value.specializations[0].traits[1]==4);
+        prior.specializations[0].explicitly_empty=false;prior.specializations[0].spec_id=7;
+        prior.specializations[0].traits[0]=2;prior.specializations[0].traits[1]=4;
+        diff=BuildDifferences<ConfigurationCatalog>(target,wire);
+        assert(!(diff.comparable&(1u<<2))&&(diff.comparable&(1u<<3)));
+        wire.specializations[0]={GWL_VALUE_KNOWN,7};wire.traits[0][1]={};
+        body=ProjectActiveBuild<ConfigurationCatalog>(wire,target.profession);
+        assert(body&&body->specializations[0].spec_id==7&&!body->specializations[0].traits[1]);
+        wire.specializations[0]={};assert(!ProjectActiveBuild<ConfigurationCatalog>(wire,target.profession));
+    }
     // Scoped selection is semantic, not vector order. Inactive bodies
     // can be admitted separately from the active selection marker.
     auto activeSecond=row;activeSecond.index=1;

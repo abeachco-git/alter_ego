@@ -20,9 +20,11 @@ inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build,bool in
     if(!build)return out;
     for(int i=0;i<3;++i){
         const auto& s=build->specializations[i];
-        if(s.spec_id&&std::all_of(std::begin(s.traits),std::end(s.traits),[](int v){return v>0;}))
+        if(s.spec_id&&std::all_of(std::begin(s.traits),std::end(s.traits),[](int v){return v>=0;})){
+            const bool partial=std::any_of(std::begin(s.traits),std::end(s.traits),[](int v){return v==0;});
             out.push_back({Kind::Specialization,tab,i,0,4,{s.spec_id,static_cast<uint32_t>(s.traits[0]),
-                static_cast<uint32_t>(s.traits[1]),static_cast<uint32_t>(s.traits[2])}});
+                static_cast<uint32_t>(s.traits[1]),static_cast<uint32_t>(s.traits[2])},partial});
+        }
     }
     const auto& bar=build->terrestrial_skills;
     if(bar.heal)out.push_back({Kind::Heal,tab,0,0,1,{bar.heal}});
@@ -123,7 +125,11 @@ inline void RestrictBuildAgreement(Differences& differences,const Receipt& recei
     uint32_t allowed=0;
     if(selection&&receipt.Selection(Kind::BuildSelection)==tab)allowed|=1u;
     for(int i=0;i<3;++i)
-        if(receipt.Find(Kind::Specialization,tab,i))allowed|=15u<<(1+4*i);
+        if(const auto* line=receipt.Find(Kind::Specialization,tab,i)){
+            if(line->values[0])allowed|=1u<<(1+4*i);
+            for(unsigned tier=0;tier<3;++tier)
+                if(line->values[tier+1])allowed|=1u<<(2+4*i+tier);
+        }
     if(receipt.Find(Kind::Heal,tab))allowed|=1u<<13;
     for(int i=0;i<3;++i)
         if(receipt.Find(Kind::Utility,tab,i))allowed|=1u<<(14+i);

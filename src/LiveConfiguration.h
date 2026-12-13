@@ -17,26 +17,34 @@ inline bool Positive(GWL_U32 id){return id.state==GWL_VALUE_KNOWN&&id.value!=0;}
 template<class Catalog>
 uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& profession){
     if(line>=3||profession.empty())return 0;
-    for(auto id:row.traits[line])if(!Positive(id)||id.value>static_cast<uint32_t>((std::numeric_limits<int>::max)()))return 0;
+    const auto declared=row.specializations[line];
+    // A known zero is not a qualified empty selection. An unknown
+    // declaration needs at least one positive, tier-qualified trait.
+    if(declared.state==GWL_VALUE_KNOWN&&!declared.value)return 0;
+    bool hasTrait=false;
+    for(auto id:row.traits[line])if(Positive(id)){
+        if(id.value>static_cast<uint32_t>((std::numeric_limits<int>::max)()))return 0;
+        hasTrait=true;
+    }
+    if(!Positive(declared)&&!hasTrait)return 0;
     uint32_t resolved=0;
     for(auto id:Catalog::GetProfessionSpecIds(profession)){
         const auto spec=Catalog::GetSpecInfo(id);
         if(!spec||spec->verified_at<=0||spec->id!=id||spec->profession!=profession||
-           spec->major_traits.size()!=9||(spec->elite&&line!=2))continue;
+           spec->major_traits.size()!=9||(spec->elite&&line!=2)||
+           (Positive(declared)&&declared.value!=id))continue;
         bool valid=true;
         for(unsigned tier=0;tier<3;++tier){
+            const auto trait=row.traits[line][tier];
+            if(!Positive(trait))continue;
             const auto first=spec->major_traits.begin()+3*tier;
-            if(std::find(first,first+3,row.traits[line][tier].value)==first+3)valid=false;
+            if(std::find(first,first+3,trait.value)==first+3)valid=false;
         }
         if(!valid)continue;
         if(resolved&&resolved!=id)return 0;
         resolved=id;
     }
-    const auto declared=row.specializations[line];
-    // Unknown permits trait-based inference. A declared known zero is not
-    // an unknown specialization, nor is its native empty meaning qualified.
-    // Do not synthesize a positive line from contradictory evidence.
-    return declared.state==GWL_VALUE_KNOWN&&declared.value!=resolved?0:resolved;
+    return resolved;
 }
 // Qualification is shared by comparison and projection. Only positive
 // catalog-qualified IDs enter the partial active template.
@@ -60,7 +68,8 @@ std::optional<BuildTemplate> ProjectQualifiedBuild(const GWL_BuildRow& row,const
         spec.spec_id=ResolveLine<Catalog>(row,line,profession);
         if(!spec.spec_id)continue;
         known=true;
-        for(unsigned tier=0;tier<3;++tier)spec.traits[tier]=static_cast<int>(row.traits[line][tier].value);
+        for(unsigned tier=0;tier<3;++tier)
+            if(Positive(row.traits[line][tier]))spec.traits[tier]=static_cast<int>(row.traits[line][tier].value);
     }
     // Stance-dependent skill semantics require independently qualified
     // companion context. Do not substitute direct IDs for stance palettes.
@@ -214,7 +223,7 @@ Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row,bool ac
             if(old.spec_id||old.explicitly_empty)result.Compare(base,old.spec_id!=id);
             if(old.spec_id!=id)continue;
             for(unsigned i=0;i<3;++i)
-                if(old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&(1u<<i))))
+                if(Positive(row.traits[line][i])&&(old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&(1u<<i)))))
                     result.Compare(base+i+1,static_cast<uint32_t>(old.traits[i])!=row.traits[line][i].value);
         }
         const auto& bar=build.terrestrial_skills;

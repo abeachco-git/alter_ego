@@ -24,8 +24,8 @@ struct Field {
     uint32_t dependency=0; // exact positive base item for dependent equipment facts
     int count=0;
     std::array<uint32_t,4> values{};
-    // Positive incomplete component evidence is receipt-only, never a
-    // durable collection or a replacement for a retained complete array.
+    // Positive incomplete component or specialization evidence is receipt-only,
+    // never a durable complete array or a replacement for one.
     bool partial=false;
 };
 struct Retained {
@@ -50,6 +50,13 @@ inline constexpr bool SkinPosition(int pos){
 }
 inline bool Valid(const Field& f){
     if(f.count<0||f.count>4||f.tab<0||f.tab>static_cast<int>(GWL_MAX_TEMPLATES))return false;
+    // A partial specialization preserves tier coordinates in its receipt;
+    // zero holes mean unavailable, not explicitly empty. Do not write this
+    // sparse representation to the existing complete-only durable schema.
+    if(f.kind==Kind::Specialization&&f.partial)
+        return f.tab>0&&f.position>=0&&f.position<3&&!f.dependency&&f.count==4&&f.values[0]&&
+            std::any_of(f.values.begin()+1,f.values.end(),[](uint32_t v){return v==0;})&&
+            std::all_of(f.values.begin()+1,f.values.end(),[](uint32_t v){return v<=2147483647u;});
     if(f.partial&&(f.count<=0||(f.kind!=Kind::Upgrades&&f.kind!=Kind::Infusions)))return false;
     for(int i=0;i<4;++i)if((f.values[i]!=0)!=(i<f.count))return false;
     switch(f.kind){
