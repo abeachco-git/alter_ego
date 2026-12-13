@@ -296,3 +296,7 @@ Alter Ego is an unofficial fan project and is not affiliated with or endorsed by
 ## Comparison report
 
 [Original vs. Forked — December 4, 2026 (PDF)](docs/alter-ego-comparison-2026-12-04.pdf)
+
+## Optional GW2 Live companion
+
+In Alter Ego settings, expand GW2 Live and choose **Open companion folder**. Place a trusted compatible Windows x64 `GW2Live.dll` in that folder, enable Live, select **Install local DLL**, then restart the game. For a replacement, repeat with the new DLL. Managed GitHub updates require explicit approval and never silently replace a manual selection. No independent signing setup is required. Local installation works offline. Only install code you trust; ordinary API fallback remains available. See [the companion contract](docs/live-companion-distribution.md).

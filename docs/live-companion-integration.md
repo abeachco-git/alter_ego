@@ -1,5 +1,7 @@
 # GW2 Live host integration — Package C (engineering accepted), Package D (open)
 
+**Current distribution contract:** [D10.4.1 host distribution](live-companion-distribution.md). Earlier signing, publisher provisioning, signed policy and manifest descriptions in this ledger are historical; accepted gameplay and lifecycle evidence remains applicable.
+
 Reference: reviewed Live release contract at 66939e848af4d50dfaa48f062262ab212148478f.
 Package C established benign host integration. Package D is authorized for capability integration and residual corrections; Package E owns production provisioning and publication.
 
