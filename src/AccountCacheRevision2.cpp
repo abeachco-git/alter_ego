@@ -9,6 +9,7 @@
 #include "AccountCacheRevision9.h"
 #include "AccountCacheRevision10.h"
 #include "AccountCacheRevision11.h"
+#include "AccountCacheRevision12.h"
 
 namespace AlterEgo::Cache {
 namespace {
@@ -68,6 +69,10 @@ void CanonicalAccountV11(Database::Connection& db,int version){
     CanonicalAccountV10(db,version);
     CharacterBuildEvidenceSchema(db);
 }
+void CanonicalAccountV12(Database::Connection& db,int version){
+    CanonicalAccountV11(db,version);
+    LiveConfigurationDyeSchema(db);
+}
 }
 void VerifyAccountCacheLayout(Database::Connection& db){
     const auto version=db.Scalar("PRAGMA user_version");
@@ -81,7 +86,8 @@ void VerifyAccountCacheLayout(Database::Connection& db){
     else if(version==8)Database::VerifyLayout<CanonicalAccountV8>(db);
     else if(version==9)Database::VerifyLayout<CanonicalAccountV9>(db);
     else if(version==10)Database::VerifyLayout<CanonicalAccountV10>(db);
-    else if(version==Storage::Rev1::AccountCacheSchemaVersion)Database::VerifyLayout<CanonicalAccountV11>(db);
+    else if(version==11)Database::VerifyLayout<CanonicalAccountV11>(db);
+    else if(version==Storage::Rev1::AccountCacheSchemaVersion)Database::VerifyLayout<CanonicalAccountV12>(db);
     else throw Database::Error(SQLITE_SCHEMA,"Unsupported private cache revision");
 }
 void UpgradeAccountCacheSchema(Database::Connection& db,int version){
@@ -155,6 +161,12 @@ WHERE w.currency_id BETWEEN 1 AND 4294967295;
         Database::VerifyLayout<CanonicalAccountV10>(db);
         CharacterBuildEvidenceSchema(db);
         Database::VerifyLayout<CanonicalAccountV11>(db);
+        return;
+    }
+    if(version==12){
+        Database::VerifyLayout<CanonicalAccountV11>(db);
+        LiveConfigurationDyeSchema(db);
+        Database::VerifyLayout<CanonicalAccountV12>(db);
         return;
     }
     throw Database::Error(SQLITE_ERROR,"Unknown private cache revision");
