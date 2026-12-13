@@ -42,7 +42,10 @@ int case_fashion_library(int, char**) {
         assert(E::Compatible(head,"Armor","Helm","Clothing","Heavy"));
         assert(!E::Compatible(E::Slots[9],"Weapon","Greatsword","","Unknown"));
         assert(E::Compatible(E::Slots[13],"Weapon","Harpoon","","Unknown"));
-        assert(!E::Compatible(E::Slots[8],"Weapon","Harpoon","","Unknown"));
+        assert(E::Compatible(E::Slots[8],"Weapon","Harpoon","","Unknown"));
+        assert(E::Compatible(E::Slots[8],"Weapon","Harpoon","","Unknown","Spear"));
+        assert(!E::Compatible(E::Slots[9],"Weapon","Harpoon","","Unknown"));
+        assert(!E::Compatible(E::Slots[8],"Weapon","Speargun","","Unknown"));
         assert(E::Compatible(E::Slots[8],"Weapon","LongBow","","Unknown","Longbow"));
         assert(!E::Compatible(E::Slots[8],"Weapon","Axe","","Unknown","Longbow"));
         assert(E::LinkIdentity(ChatLink::EncodeSkin(202),LINK_SKIN)==202);

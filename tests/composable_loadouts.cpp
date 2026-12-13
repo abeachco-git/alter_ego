@@ -1112,6 +1112,19 @@ void CheckConfiguration(){
         auto spear=make(GWL_EQUIP_WEAPON_B_MAIN,108468);
         auto vacant=make(GWL_EQUIP_WEAPON_B_OFF,0);
         spear.stat_id=known(161);spear.upgrades[0]=known(24618);
+        {
+            GWL_EquipmentAppearanceRow raw{};raw.equipment=spear;
+            raw.equipment.skin_id=known(999998);
+            auto other=raw;other.equipment.template_index=2;other.equipment.active=known(0);
+            other.equipment.item_id=known(999999);
+            auto empty=raw;empty.equipment=vacant;
+            auto metadata=EquipmentMetadata({raw,other,empty},GWL_CONFIGURATION_ALL,2,0);
+            assert(metadata.items==std::vector<uint32_t>({24618,108468}));
+            assert(metadata.stats==std::vector<uint32_t>{161}&&metadata.skins==std::vector<uint32_t>{999998});
+            metadata=EquipmentMetadata({raw,other,empty},GWL_CONFIGURATION_ALL,2,3);
+            assert(metadata.items==std::vector<uint32_t>({24618,108468,999999}));
+            assert(EquipmentMetadata({raw,raw},GWL_CONFIGURATION_ACTIVE,2,0).items.empty());
+        }
         const auto admit=[&](const GWL_EquipmentRow& b){
             auto projected=ProjectActiveEquipment<ConfigurationCatalog>({main,off,b,vacant},"Engineer");
             assert(projected&&projected->equipment.size()==4);

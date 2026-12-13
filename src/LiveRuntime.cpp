@@ -390,6 +390,14 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                 const int tab=static_cast<int>(active->equipment.template_index)+1;
                 activeTab=tab;
                 if(inactiveTab==tab)inactiveTab=0;
+                // Missing public definitions can otherwise prevent the row
+                // from ever becoming visible enough to request its metadata.
+                // Existing coalesced public owners handle all requests; the
+                // next ordinary configuration poll re-evaluates the row.
+                const auto metadata=Configuration::EquipmentMetadata(gear.rows,scope,tab,inactiveTab);
+                GW2API::FetchMissingItemDetailsAsync(metadata.items);
+                if(!metadata.stats.empty())GW2API::FetchItemStatDetailsAsync(metadata.stats);
+                if(!metadata.skins.empty())GW2API::FetchSkinDetailsAsync(metadata.skins);
                 for(const auto& appearance:gear.rows){
                     const auto& row=appearance.equipment;
                     if(row.active.value)Configuration::EquipmentDifferences(*ch,row,differences);

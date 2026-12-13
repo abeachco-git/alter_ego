@@ -8,6 +8,7 @@
 #include "TooltipCore.h"
 #include "DyeChannelCore.h"
 #include <limits>
+#include <set>
 
 namespace AlterEgo::Live::Configuration {
 // Only positive contradictions invalidate recognition. A partial agreement
@@ -234,6 +235,33 @@ inline const char* EquipmentSlot(uint32_t slot){
         "Accessory1","Accessory2","Ring1","Ring2","Amulet","WeaponA1","WeaponA2","WeaponB1","WeaponB2",
         "WeaponAquaticA","WeaponAquaticB","Relic"};
     return slot&&slot<std::size(slots)?slots[slot]:nullptr;
+}
+// Only structurally valid, selected-template observations may generate
+// bounded public metadata demand. Do not wait for a projected item to
+// exist: a missing definition is precisely what prevents that projection.
+struct EquipmentMetadataDemand {
+    std::vector<uint32_t> items,stats,skins;
+};
+inline EquipmentMetadataDemand EquipmentMetadata(const std::vector<GWL_EquipmentAppearanceRow>& rows,
+    GWL_ConfigurationScope scope,int activeTab,int inactiveTab){
+    EquipmentMetadataDemand out;
+    if(activeTab<=0||activeTab>static_cast<int>(GWL_MAX_TEMPLATES)||
+       rows.size()>GWL_MAX_EQUIPMENT_ROWS||
+       !gwl_contract::scoped_appearance(scope,rows.data(),static_cast<uint32_t>(rows.size())))return out;
+    std::set<uint32_t> items,stats,skins;
+    const auto add=[](auto& dest,GWL_U32 id){if(Positive(id))dest.insert(id.value);};
+    for(const auto& appearance:rows){
+        const auto& row=appearance.equipment;
+        const int tab=static_cast<int>(row.template_index)+1;
+        if((tab!=activeTab&&tab!=inactiveTab)||row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id))continue;
+        add(items,row.item_id);add(stats,row.stat_id);add(skins,row.skin_id);
+        for(auto id:row.upgrades)add(items,id);
+        for(auto id:row.infusions)add(items,id);
+    }
+    out.items.assign(items.begin(),items.end());
+    out.stats.assign(stats.begin(),stats.end());
+    out.skins.assign(skins.begin(),skins.end());
+    return out;
 }
 // A transient gear-only Character projection uses the existing value model,
 // never copies API freshness or unknown instance attributes. It is not

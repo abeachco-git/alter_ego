@@ -38,7 +38,10 @@ int case_gear_edit_core(int, char**) {
         assert(!ExactItemMatchesSlot("Ring2","","","Trinket","Accessory",""));
         assert(ExactItemMatchesSlot("Backpack","","","Back","",""));
         assert(ExactItemMatchesSlot("WeaponA1","Longbow","","Weapon","LongBow",""));
-        assert(!ExactItemMatchesSlot("WeaponA1","Harpoon","","Weapon","Harpoon",""));
+        assert(ExactItemMatchesSlot("WeaponA1","Harpoon","","Weapon","Harpoon",""));
+        assert(ExactItemMatchesSlot("WeaponA1","Spear","","Weapon","Harpoon",""));
+        assert(!ExactItemMatchesSlot("WeaponA2","Harpoon","","Weapon","Harpoon",""));
+        assert(!ExactItemMatchesSlot("WeaponA1","Speargun","","Weapon","Speargun",""));
         assert(ExactItemMatchesSlot("WeaponAquaticA","Harpoon","","Weapon","Harpoon",""));
         assert(!ExactItemMatchesSlot("WeaponAquaticA","Harpoon","","Weapon","Trident",""));
         assert(!ExactItemMatchesSlot("WeaponA1","","","Weapon","Sword",""));
@@ -46,7 +49,10 @@ int case_gear_edit_core(int, char**) {
             const bool land=WeaponEnvironmentAllowed("WeaponA1",type.name);
             assert(WeaponTypeEligible("WeaponA1",type.name,type.mainhand,type.offhand,type.twoHanded)==(land&&(type.mainhand||type.twoHanded)));
             assert(WeaponTypeEligible("WeaponA2",type.name,type.mainhand,type.offhand,type.twoHanded)==(land&&type.offhand));
-            assert(WeaponTypeEligible("WeaponAquaticA",type.name,type.mainhand,type.offhand,type.twoHanded)==!land);
+            const std::string family=type.name;
+            const bool shared=family=="Harpoon"||family=="Spear";
+            assert(land==(shared||(family!="Speargun"&&family!="Trident")));
+            assert(WeaponTypeEligible("WeaponAquaticA",type.name,type.mainhand,type.offhand,type.twoHanded)==(shared||!land));
         }
     }
     Slot src, dst;
