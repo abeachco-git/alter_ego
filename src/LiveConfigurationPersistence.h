@@ -43,6 +43,7 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,boo
         out.push_back({Kind::Item,tab,position,0,item.id?1:0,{item.id}});
         if(!item.id)continue;
         if(item.stat_id)out.push_back({Kind::Stat,tab,position,item.id,1,{item.stat_id}});
+        if(item.skin&&Cache::LiveConfigurationStore::SkinPosition(position))out.push_back({Kind::Skin,tab,position,item.id,1,{item.skin}});
         const auto sockets=[&](Kind kind,const std::vector<uint32_t>& ids,bool complete,size_t maximum){
             if((!complete&&(!includePartial||ids.empty()))||ids.size()>maximum||
                 std::any_of(ids.begin(),ids.end(),[](uint32_t id){return id==0;}))return;
@@ -82,6 +83,8 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
         if(!item.id){item.explicitly_empty=true;out.equipment.push_back(std::move(item));continue;}
         if(const auto* f=receipt.Find(Kind::Stat,tab,pos))
             if(f->dependency==item.id)item.stat_id=f->values[0];
+        if(const auto* f=receipt.Find(Kind::Skin,tab,pos))
+            if(f->dependency==item.id)item.skin=f->values[0];
         const auto sockets=[&](Kind kind,std::vector<uint32_t>& ids,bool& complete){
             const auto* f=receipt.Find(kind,tab,pos);
             if(!f||f->dependency!=item.id)return;
@@ -128,6 +131,7 @@ inline void RestrictEquipmentAgreement(EquipmentObservation& differences,const R
         if(admitted(Kind::Stat))allowed|=4u;
         if(admitted(Kind::Upgrades))allowed|=8u;
         if(admitted(Kind::Infusions))allowed|=16u;
+        if(admitted(Kind::Skin))allowed|=32u;
         diff.comparable&=allowed|diff.contradictory;
     }
 }
@@ -148,6 +152,9 @@ inline void CompareAdmittedComponents(const Character& retrieved,const Character
         };
         compare(3,item->upgrades_observed,old->upgrades_observed,item->upgrades,old->upgrades);
         compare(4,item->infusions_observed,old->infusions_observed,item->infusions,old->infusions);
+        // Only admitted catalog-qualified positive appearances may compare.
+        // Missing/zero skin metadata is not an observed default or agreement.
+        if(item->skin&&old->skin)diff.Compare(5,item->skin!=old->skin);
     }
 }
 // Apply the same receipt gate for active and inactive observations. A
@@ -169,8 +176,8 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
             // before retiring dependencies, even for an empty position.
             diff.Compare(0,(base->values[0]!=0)!=(old->id!=0));
             diff.Compare(1,true);
-            diff.retired|=28u;
-            diff.comparable&=~28u;diff.contradictory&=~28u;
+            diff.retired|=60u;
+            diff.comparable&=~60u;diff.contradictory&=~60u;
         }
     }
     owner.Reconcile(tab,differences.body,differences.equipmentTab);

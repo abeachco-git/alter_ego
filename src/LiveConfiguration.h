@@ -124,7 +124,7 @@ struct BuildConflicts : TemplateConflicts<Differences> {
         const auto* body=BodyFor(tab);return body?body->contradictory:0;
     }
 };
-// Slot bits: occupancy, base item, stat, upgrades, infusions. Dependency
+// Slot bits: occupancy, base item, stat, upgrades, infusions, skin. Dependency
 // retirement is distinct from field agreement, and requires an admitted
 // replacement or empty base at this exact semantic coordinate.
 struct EquipmentSlotDifferences : Differences {
@@ -242,6 +242,15 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
             twoHanded=physical->twoHanded;
         }
         EquipmentItem item;item.tab=out.active_equipment_tab;item.slot=slot;item.id=row.item_id.value;
+        // A public catalog entry must match both the exact slot and the
+        // base item's physical type. Ownership and default skin are not
+        // evidence of applied appearance.
+        if(Positive(row.skin_id)&&(definition->type=="Armor"||definition->type=="Back"||definition->type=="Weapon")){
+            const auto skin=Catalog::GetSkinInfo(row.skin_id.value);
+            if(skin&&skin->id==row.skin_id.value&&skin->type==definition->type&&
+                EquipmentChoice::ExactItemMatchesSlot(slot,weapon,profession,skin->type,skin->subtype,skin->weight_class))
+                item.skin=row.skin_id.value;
+        }
         if(Positive(row.stat_id)){
             const auto stat=Catalog::GetItemStatInfo(row.stat_id.value);
             if(stat&&stat->id==row.stat_id.value)item.stat_id=row.stat_id.value;

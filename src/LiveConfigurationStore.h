@@ -11,7 +11,7 @@
 namespace AlterEgo::Cache::LiveConfigurationStore {
 // Stable typed storage coordinates. These values are cache schema, not an
 // extensible provider ABI or arbitrary memory addresses.
-enum class Kind:int {BuildSelection=1,EquipmentSelection,Specialization,Heal,Utility,Elite,Item,Stat,Upgrades,Infusions};
+enum class Kind:int {BuildSelection=1,EquipmentSelection,Specialization,Heal,Utility,Elite,Item,Stat,Upgrades,Infusions,Skin};
 static_assert(GWL_MAX_TEMPLATES==16&&GWL_EQUIP_HELM_AQUATIC==1&&GWL_EQUIP_RELIC==20,
     "A changed configuration bound needs an explicit cache revision review");
 struct Field {
@@ -39,6 +39,10 @@ struct Retained {
     }
 };
 inline bool Build(Kind kind){return kind==Kind::BuildSelection||(kind>=Kind::Specialization&&kind<=Kind::Elite);}
+inline constexpr bool SkinPosition(int pos){
+    return (pos>=static_cast<int>(GWL_EQUIP_HELM_AQUATIC)&&pos<=static_cast<int>(GWL_EQUIP_SHOULDERS))||
+        (pos>=static_cast<int>(GWL_EQUIP_WEAPON_A_MAIN)&&pos<=static_cast<int>(GWL_EQUIP_WEAPON_AQUATIC_B));
+}
 inline bool Valid(const Field& f){
     if(f.count<0||f.count>4||f.tab<0||f.tab>static_cast<int>(GWL_MAX_TEMPLATES))return false;
     if(f.partial&&(f.count<=0||(f.kind!=Kind::Upgrades&&f.kind!=Kind::Infusions)))return false;
@@ -49,6 +53,7 @@ inline bool Valid(const Field& f){
     case Kind::Specialization:return f.tab>0&&f.position>=0&&f.position<3&&!f.dependency&&f.count==4;
     case Kind::Heal:case Kind::Elite:return f.tab>0&&f.position==0&&!f.dependency&&f.count==1;
     case Kind::Utility:return f.tab>0&&f.position>=0&&f.position<3&&!f.dependency&&f.count==1;
+    case Kind::Skin:return f.tab>0&&SkinPosition(f.position)&&f.dependency&&f.count==1;
     case Kind::Item:case Kind::Stat:case Kind::Upgrades:case Kind::Infusions:
         return f.tab>0&&f.position>=static_cast<int>(GWL_EQUIP_HELM_AQUATIC)&&f.position<=static_cast<int>(GWL_EQUIP_RELIC)&&
             (f.kind==Kind::Item?(!f.dependency&&f.count<=1):
@@ -75,8 +80,8 @@ inline int64_t ApiWatermark(Database::Connection& db,const CharacterIdentity::Ad
 inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,int64_t stamp,const std::vector<Field>& fields,std::vector<Field>* admitted=nullptr){
     if(admitted)admitted->clear();
     // One active and one explicitly requested display tab: each position
-    // has at most base, stat and two component collections, plus selection.
-    constexpr std::size_t maximum=1+2*GWL_EQUIP_RELIC*4;
+    // has at most base, stat, skin and two component collections, plus selection.
+    constexpr std::size_t maximum=1+2*GWL_EQUIP_RELIC*5;
     if(stamp<=0||fields.empty()||fields.size()>maximum||!Bound(db,a))return false;
     std::set<std::tuple<int,int,int>> keys;
     for(const auto& f:fields)

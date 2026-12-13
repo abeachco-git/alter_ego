@@ -3086,6 +3086,29 @@ int case_database_core(int, char**) {
             // Roll back this isolated test state to preserve subsequent
             // historical-cache maintenance assertions.
         }
+        // Skin uses the existing exact-base and API watermark transaction.
+        {
+            DB::Transaction tx(db);
+            const LC::Field skin{LC::Kind::Skin,1,GWL_EQUIP_HELM,51,1,{9001}};
+            std::vector<LC::Field> winners;
+            assert(LC::Valid(skin)&&!LC::Store(db,address,136,{skin},&winners));
+            auto invalid=skin;invalid.position=GWL_EQUIP_RING_1;
+            assert(!LC::Valid(invalid));
+            invalid=skin;invalid.count=0;invalid.values={};assert(!LC::Valid(invalid));
+            assert(LC::Store(db,address,136,{skin,item},&winners)&&winners.size()==2);
+            assert(LC::Receipt{winners}.Find(LC::Kind::Skin,1,GWL_EQUIP_HELM));
+            bool found=false;
+            for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Skin){
+                found=true;assert(v.field.values[0]==9001&&v.Eligible(136,51)&&!v.Eligible(136,52));
+            }
+            assert(found);
+            auto changed=skin;changed.values[0]=9002;
+            assert(LC::Store(db,address,136,{item,changed},&winners)&&winners.empty());
+            assert(P::StoreEquipment(db,address,true,137,P::ProjectEquipment(J::array(),true)));
+            assert(LC::Store(db,address,137,{item,changed},&winners)&&winners.empty());
+            assert(LC::Store(db,address,138,{item,changed},&winners)&&winners.size()==2);
+            // Rolled back to preserve subsequent historical fixture counts.
+        }
         // Exact endpoint body and newer API selection watermarks arbitrate
         // independently, including equality. Roll back the fixture afterward.
         {

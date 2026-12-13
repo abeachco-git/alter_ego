@@ -3,6 +3,7 @@
 #include "../src/LivePetPolicy.h"
 #include "../src/ConfigurationComparisonCore.h"
 #include "../src/PublicReferenceTypes.h"
+#include "../src/SkinCache.h"
 #include "../src/CharacterLoadoutExpectation.h"
 #include "../src/ComposableLoadouts.h"
 #include "../src/BuildCompareCore.h"
@@ -71,6 +72,16 @@ struct ConfigurationCatalog {
         else if(id==49433||id==49432){item.type="UpgradeComponent";item.details={{"kind","Infusion"}};}
         else return {};
         return item;
+    }
+    static std::optional<Skinventory::SkinInfo> GetSkinInfo(uint32_t id){
+        Skinventory::SkinInfo info;info.id=id;
+        if(id==9001){info.type="Armor";info.subtype="Helm";info.weight_class="Light";}
+        else if(id==9002){info.type="Armor";info.subtype="Coat";info.weight_class="Light";}
+        else if(id==9003){info.type="Armor";info.subtype="Helm";info.weight_class="Heavy";}
+        else if(id==9004){info.type="Back";}
+        else if(id==9005){info.type="Weapon";info.subtype="Greatsword";}
+        else return {};
+        return info;
     }
     static std::string UpgradeKind(const AlterEgo::ItemInfo& item){return item.details.value("kind",std::string{});}
     static std::optional<AlterEgo::ItemStatInfo> GetItemStatInfo(uint32_t id){
@@ -546,6 +557,41 @@ void CheckConfiguration(){
     const auto* acceptedHelm=AlterEgo::FindComparisonEquipment(admittedGear->equipment,"Helm",2);
     assert(acceptedHelm&&acceptedHelm->id==15&&!acceptedHelm->stat_id&&acceptedHelm->upgrades_observed&&!acceptedHelm->infusions_observed);
     assert(!Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{{gearFields[2]}}));
+    {
+        // Positive, catalog-qualified skin receipt with exact base/position.
+        auto wire=gear;wire.skin_id={GWL_VALUE_KNOWN,9001};
+        auto appearance=ProjectActiveEquipment<ConfigurationCatalog>({wire},"Necromancer");
+        assert(appearance&&appearance->equipment.front().skin==9001);
+        const auto fields=Persistence::EquipmentFields(2,&*appearance);
+        Persistence::Receipt receipt{fields};
+        const auto* skin=receipt.Find(K::Skin,2,GWL_EQUIP_HELM);
+        assert(skin&&skin->dependency==15&&skin->values[0]==9001);
+        auto admitted=Persistence::AdmittedEquipment(*appearance,receipt);
+        assert(admitted&&admitted->equipment.front().skin==9001&&admitted->equipment.front().dyes.empty());
+        auto old=*admitted;old.equipment.front().skin=9006;
+        EquipmentConflicts owner;EquipmentObservation observation;
+        Persistence::ReconcileEquipmentReceipt(owner,old,observation,receipt,2,true,&*admitted);
+        assert(owner.BodyMask(2)[GWL_EQUIP_HELM]&32u);
+        old.equipment.front().skin=9001;
+        Persistence::Receipt baseOnly{{*receipt.Find(K::Item,2,GWL_EQUIP_HELM)}};
+        auto base=Persistence::AdmittedEquipment(*appearance,baseOnly);
+        assert(base&&!base->equipment.front().skin);
+        Persistence::ReconcileEquipmentReceipt(owner,old,observation,baseOnly,2,true,&*base);
+        assert(owner.BodyMask(2)[GWL_EQUIP_HELM]&32u);
+        Persistence::ReconcileEquipmentReceipt(owner,old,observation,receipt,2,true,&*admitted);
+        assert(!(owner.BodyMask(2)[GWL_EQUIP_HELM]&32u));
+        for(auto id:{9002u,9003u,9004u,9005u,9999u}){
+            wire.skin_id.value=id;
+            auto rejected=ProjectActiveEquipment<ConfigurationCatalog>({wire},"Necromancer");
+            assert(rejected&&!rejected->equipment.front().skin);
+        }
+        auto wireBack=back;wireBack.skin_id={GWL_VALUE_KNOWN,9004};
+        auto backSkin=ProjectActiveEquipment<ConfigurationCatalog>({wireBack},"Necromancer");
+        assert(backSkin&&backSkin->equipment.front().skin==9004);
+        auto mismatched=*skin;mismatched.dependency=99;
+        auto rejected=Persistence::AdmittedEquipment(*appearance,Persistence::Receipt{{*receipt.Find(K::Item,2,GWL_EQUIP_HELM),mismatched}});
+        assert(rejected&&!rejected->equipment.front().skin);
+    }
     // Positive same-tab fallback; never borrow an incompatible socket
     // array or dependent fields belonging to a replacement base item.
     AlterEgo::Character gearApi;gearApi.profession="Necromancer";

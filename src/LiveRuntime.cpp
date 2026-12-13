@@ -1,5 +1,6 @@
 #include "LiveRuntime.h"
 #include "GW2API.h"
+#include "SkinCache.h"
 #include "LiveConfigurationPersistence.h"
 #include "ObservationTime.h"
 #include "LiveStartupSchedule.h"
@@ -220,6 +221,7 @@ namespace {
 struct EquipmentCatalog {
     static auto GetItemInfo(uint32_t id){return GW2API::GetItemInfo(id);}
     static auto GetItemStatInfo(uint32_t id){return GW2API::GetItemStatInfo(id);}
+    static auto GetSkinInfo(uint32_t id){return Skinventory::SkinCache::GetSkin(id);}
     static std::string UpgradeKind(const ItemInfo& info){
         try{return PublicCatalog::Kind(nlohmann::json{{"type",info.type},{"details",info.details}});}
         catch(const std::exception&){return {};}
