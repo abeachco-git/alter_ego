@@ -530,7 +530,7 @@ AlterEgo::BuildComparison Calculate(
         const bool specified=std::any_of(saved.gear.begin(),saved.gear.end(),[](const auto& entry){
             const auto& slot=entry.first;const auto& gear=entry.second;
             return (slot=="WeaponA1"||slot=="WeaponA2"||slot=="WeaponB1"||slot=="WeaponB2")&&
-                (gear.item_id||!gear.weapon_type.empty());
+                GearEdit::HasComparisonGearRequirement(gear);
         });
         auto configs=specified?SavedInfusionConfigurations(saved):available;
         configs.erase(std::remove_if(configs.begin(),configs.end(),[](auto c){
@@ -539,7 +539,8 @@ AlterEgo::BuildComparison Calculate(
         for(auto config:configs){
         const auto liveTotals=GetLiveInfusionSummary(gearCharacter,equipmentTab,config);
         const bool observedComplete=liveTotals.observationsComplete;
-        const std::string prefix=configs.size()>1?std::string(AlterEgo::InfusionConfigurationLabel(config))+" / ":"";
+        // Keep the semantic set coordinate even for a single configured set.
+        const std::string prefix=std::string(AlterEgo::InfusionConfigurationLabel(config))+" / ";
         if (!requiredTotals.complete || !liveTotals.complete ||
             gearCharacter.equipment.empty()||std::find(available.begin(),available.end(),config)==available.end()) {
             result.AddUnverified("Infusion totals", prefix+"Totals", "Unknown", "Metadata unavailable");

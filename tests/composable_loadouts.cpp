@@ -1085,6 +1085,16 @@ void CheckConfiguration(){
         assert(sets.Rows()[0].verified&&sets.Rows()[0].source==AlterEgo::ComparisonSource::PartialLive);
         assert(!sets.Rows()[1].verified&&sets.Rows()[1].source==AlterEgo::ComparisonSource::MixedApiLive);
         assert(sets.UnverifiedCount()==1);
+        AlterEgo::BuildComparison totals;
+        totals.Add("Infusion totals","Terrestrial Set I / Agony Resistance","1","1","1","1");
+        totals.Add("Infusion totals","Terrestrial Set II / Agony Resistance","1","1","1","1");
+        sources.api["WeaponB1"]=CC::Base|CC::Infusions;
+        totals.ClassifySources([&](const auto& row){return sources.Source(row);});
+        assert(totals.Rows()[0].verified&&totals.Rows()[0].source==AlterEgo::ComparisonSource::PartialLive);
+        assert(!totals.Rows()[1].verified&&totals.Rows()[1].source==AlterEgo::ComparisonSource::MixedApiLive);
+        sources.api["Ring1"]=CC::Infusions;
+        assert(sources.Source(totals.Rows()[0])==AlterEgo::ComparisonSource::CompatibleApiLive);
+        assert(sources.Source(totals.Rows()[1])==AlterEgo::ComparisonSource::MixedApiLive);
     }
     AlterEgo::BuildComparison protective;
     protective.Add("Equipment stats","Helm","3","3","3","3");

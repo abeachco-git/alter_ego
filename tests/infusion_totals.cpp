@@ -91,6 +91,26 @@ int case_infusion_totals(int, char**) {
     assert(!CollectLiveInfusionInputs(C::LandA,true,[&](const char* slot){
         return std::string(slot)=="Ring1"?Resolution{nullptr,true,false}:resolve(slot);
     },noSockets).complete);
+    // Explicit rows, including explicit emptiness and qualified zero sockets,
+    // prove the selected configuration without manufacturing a full-tab stamp.
+    std::map<std::string,Item> explicitRows;
+    for(const auto* slot:{"Helm","Shoulders","Coat","Gloves","Leggings","Boots",
+        "Backpack","Accessory1","Accessory2","Ring1","Ring2","WeaponA1","WeaponA2"})
+        explicitRows[slot]={0,true,false,{}};
+    explicitRows["Ring1"]={42,false,true,{7}};
+    explicitRows["WeaponA1"]={99,false,false,{}};
+    const auto exact=[&](const char* slot)->Resolution{
+        auto it=explicitRows.find(slot);
+        return it==explicitRows.end()?Resolution{}:Resolution{&it->second};
+    };
+    observed=CollectLiveInfusionInputs(C::LandA,false,exact,noSockets);
+    assert(observed.complete&&observed.ids==std::vector<uint32_t>{7});
+    explicitRows.erase("WeaponA2");
+    assert(!CollectLiveInfusionInputs(C::LandA,false,exact,noSockets).complete);
+    explicitRows["WeaponA2"]={0,true,false,{}};
+    explicitRows["Ring1"].infusions_observed=false;
+    observed=CollectLiveInfusionInputs(C::LandA,false,exact,noSockets);
+    assert(!observed.complete&&observed.ids==std::vector<uint32_t>{7});
     InfusionSummary partial{true,true,9,{},false};
     assert(!SetNumericInfusionTotals(b,partial));
     assert(!MinimumInfusionSummary(live,partial).observationsComplete);

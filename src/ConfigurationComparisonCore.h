@@ -2,6 +2,7 @@
 #include "CharacterBuildTypes.h"
 #include "BuildCompareCore.h"
 #include "EquipmentChoiceCore.h"
+#include "InfusionTotalsCore.h"
 #include "LiveConfiguration.h"
 #include <iterator>
 
@@ -177,9 +178,16 @@ struct EquipmentFallback {
                     });
             return AggregateSource(Upgrades,landWeapon);
         }
-        if(row.group=="Infusion totals")return AggregateSource(Infusions,[](const std::string& s){
-            return !IsAquaticComparisonSlot(s);
-        });
+        if(row.group=="Infusion totals"){
+            for(auto config:{InfusionConfiguration::LandA,InfusionConfiguration::LandB}){
+                const std::string prefix=std::string(InfusionConfigurationLabel(config))+" / ";
+                if(row.field.rfind(prefix,0)==0)return AggregateSource(Infusions,[&](const auto& slot){
+                    return InfusionSlotInConfiguration(slot,config);
+                });
+            }
+            // Older diagnostic callers without a set coordinate remain conservative.
+            return AggregateSource(Infusions,[](const std::string& s){return !IsAquaticComparisonSlot(s);});
+        }
         if(row.group=="Relic")return Has("Relic",Base)?fallback:partial;
         if(row.group=="Aquatic"&&row.field=="Underwater rune configuration")
             return AggregateSource(Upgrades,[&](const std::string& s){return s=="HelmAquatic"||(armor(s)&&s!="Helm");});

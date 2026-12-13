@@ -57,14 +57,16 @@ struct LiveInfusionInputs {
 template<class Resolve,class NoSockets>
 LiveInfusionInputs CollectLiveInfusionInputs(InfusionConfiguration config,bool verifiedTab,
                                              Resolve resolve,NoSockets noSockets){
-    LiveInfusionInputs out;out.complete=verifiedTab;
+    // A complete set of exact row observations is sufficient even if the
+    // source has no full-tab scope stamp. Missing rows still require that stamp.
+    LiveInfusionInputs out;out.complete=true;
     for(const char* slot:{"Helm","Shoulders","Coat","Gloves","Leggings","Boots",
         "Backpack","Accessory1","Accessory2","Ring1","Ring2","WeaponA1","WeaponA2",
         "WeaponB1","WeaponB2","HelmAquatic","WeaponAquaticA","WeaponAquaticB"}){
         if(!InfusionSlotInConfiguration(slot,config))continue;
         const auto row=resolve(slot);
         if(row.ambiguous||row.physicalOnly){out.complete=false;continue;}
-        if(!row.item)continue; // omitted slots only count as empty for a verified tab
+        if(!row.item){if(!verifiedTab)out.complete=false;continue;}
         const auto& item=*row.item;
         if(item.explicitly_empty)continue;
         if(!item.id){out.complete=false;continue;}

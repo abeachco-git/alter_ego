@@ -7,6 +7,7 @@
 #include "GW2API.h"
 #include "BuildCompareCore.h"
 #include "InfusionMatchCore.h"
+#include "GearEditCore.h"
 #include "TooltipCore.h"
 #include <algorithm>
 #include <array>
@@ -28,8 +29,7 @@ const char* InfusionAttributeLabel(const std::string& attribute) {
 std::vector<InfusionConfig> SavedInfusionConfigurations(const AlterEgo::SavedBuild& b) {
     return AlterEgo::InfusionConfigurations([&](const char* slot){
         const auto it=b.gear.find(slot);
-        return it!=b.gear.end()&&(it->second.item_id||!it->second.weapon_type.empty()||
-            AlterEgo::HasSlotInfusionData(it->second));
+        return it!=b.gear.end()&&AlterEgo::GearEdit::HasComparisonGearRequirement(it->second);
     });
 }
 std::vector<InfusionConfig> LiveInfusionConfigurations(const AlterEgo::Character& ch,int tab) {
