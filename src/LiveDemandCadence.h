@@ -3,14 +3,31 @@
 #include "../include/gw2live_validation.hpp"
 
 namespace AlterEgo::LiveDemand {
+// Immutable receipt metadata can travel with the rows it admits. It is
+// still subject to the original monotonic age and exact gameplay context.
+struct Receipt {
+    using Clock=std::chrono::steady_clock;
+    RefreshEngine::LiveReadScope scope=RefreshEngine::LiveReadScope::Inventory;
+    GWL_Context context{};
+    Clock::time_point received{};
+    int64_t stamp=0;
+    size_t completeRows=0;
+    std::optional<int64_t> CurrentStamp(const GWL_Context& current,Clock::time_point now)const{
+        if(stamp>0&&gwl_contract::same_context(context,current)&&
+            RefreshEngine::LiveObservationFresh(scope,received,now))return stamp;
+        return {};
+    }
+    size_t CurrentCompleteRows(const GWL_Context& current,Clock::time_point now)const{
+        return CurrentStamp(current,now)?completeRows:0;
+    }
+};
 // No domain values or threads. Owner serializes each independent cadence.
 template<RefreshEngine::LiveReadScope Scope> class Cadence {
     using Clock=std::chrono::steady_clock;
-    GWL_Context attemptContext_{},receiptContext_{},demandContext_{};
-    Clock::time_point started_{},receivedAt_{};
-    int64_t receivedStamp_=0;
-    size_t completeRows_=0; // optional exact committed extent, not an API success clock
-    bool attempted_=false,received_=false,newDemand_=false;
+    GWL_Context attemptContext_{},demandContext_{};
+    Clock::time_point started_{};
+    Receipt receipt_{Scope};
+    bool attempted_=false,newDemand_=false;
     std::optional<uint64_t> lastDemandFrame_;
     uint64_t demandGeneration_=0;
 public:
@@ -53,17 +70,14 @@ public:
     }
     void Accepted(const GWL_Context& context,int64_t stamp,Clock::time_point received,size_t completeRows=0){
         if(!attempted_||!gwl_contract::same_context(attemptContext_,context)||stamp<=0||received<started_)return;
-        receiptContext_=context;receivedAt_=received;receivedStamp_=stamp;received_=true;
-        completeRows_=completeRows;
+        receipt_={Scope,context,received,stamp,completeRows};
     }
+    Receipt PublishedReceipt()const{return receipt_;}
     std::optional<int64_t> CurrentStamp(const GWL_Context& context,Clock::time_point now)const{
-        if(received_&&receivedStamp_>0&&gwl_contract::same_context(receiptContext_,context)&&
-            RefreshEngine::LiveObservationFresh(Scope,receivedAt_,now))
-            return receivedStamp_;
-        return {};
+        return receipt_.CurrentStamp(context,now);
     }
     size_t CurrentCompleteRows(const GWL_Context& context,Clock::time_point now)const{
-        return CurrentStamp(context,now)?completeRows_:0;
+        return receipt_.CurrentCompleteRows(context,now);
     }
     bool Current(const GWL_Context& context,int64_t stamp,Clock::time_point now)const{
         const auto current=CurrentStamp(context,now);

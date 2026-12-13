@@ -69,6 +69,60 @@ int case_native_inventory(int,char**){
         assert(!Source::CurrentPublishedIdentity(published,address));
     }
     {
+        // Reproduce accepted receipt ahead of immutable row publication.
+        // The old code samples stamp 101 while the panel still has row 100.
+        namespace S=AlterEgo::NativeAccounts::InventorySource;
+        namespace L=AlterEgo::NativeInventory::LiveStorage;
+        using namespace std::chrono;
+        S::ReadModel old;
+        CharacterIdentity::Address address{"a","Hero",{17,{},3},old.credentialEpoch};
+        old.bindings["a"]["Hero"]=address.binding;
+        old.accounts.push_back({"a","A","",{"account","characters","inventories","wallet"}});
+        GWL_Context c{};c.size=sizeof(c);c.map_id=1;c.profession=1;
+        c.session_generation=c.account_generation=c.character_generation=c.credential_generation=1;
+        std::memcpy(c.character,"Hero",4);
+        const auto t=steady_clock::time_point{}+seconds(20);
+        L::Cadences gate;
+        assert(gate.Claim(L::Domain::Bags,c,false,t));
+        gate.Accepted(L::Domain::Bags,c,100,t,1);
+        LiveItemEvidence row;row.slot.account="a";row.slot.character="Hero";
+        row.slot.scope="Bags";row.slot.position="0/0";row.slot.id=42;row.slot.count=1;row.observedUs=100;
+        old.inventory.liveItems={row};
+        old.liveStorageReceipts=gate.Receipts();
+        LiveWallet::Cadence wallet;
+        assert(wallet.Claim(c,false,t));wallet.Accepted(c,200,t);
+        old.liveWalletReceipt=wallet.PublishedReceipt();
+        const auto read=[&](const S::ReadModel& v,const GWL_Context& context,steady_clock::time_point now,uint64_t caps=GWL_CAP_INVENTORY){
+            return S::CurrentItemLocations(v,42,S::PublishedItemAdmission(v,address,context,caps,now));
+        };
+        assert(read(old,c,t).size()==1);
+        const auto nextTime=t+seconds(10);
+        assert(gate.Claim(L::Domain::Bags,c,false,nextTime));
+        gate.Accepted(L::Domain::Bags,c,101,nextTime,1);
+        assert(wallet.Claim(c,false,nextTime));wallet.Accepted(c,201,nextTime);
+        assert(gate.CurrentStamp(L::Domain::Bags,c,nextTime)==101);
+        // The preceding view retains its matching receipt, not the new
+        // stamp. A real replacement takes effect with the new publication.
+        assert(read(old,c,nextTime).size()==1);
+        assert(old.liveWalletReceipt.CurrentStamp(c,nextTime)==200);
+        auto next=old;
+        next.inventory.liveItems[0].observedUs=101;
+        next.inventory.liveItems[0].slot.count=2;
+        next.liveStorageReceipts=gate.Receipts();
+        next.liveWalletReceipt=wallet.PublishedReceipt();
+        const auto updated=read(next,c,nextTime);
+        assert(updated.size()==1&&updated.front().count==2);
+        assert(next.liveWalletReceipt.CurrentStamp(c,nextTime)==201);
+        assert(read(old,c,t+seconds(15)).empty()); // hard age bound unchanged
+        assert(read(next,c,t+seconds(15)).size()==1);
+        assert(read(next,c,nextTime,0).empty()); // disabled or unauthorized capability
+        auto switched=c;++switched.character_generation;
+        assert(read(next,switched,nextTime).empty());
+        next.blockedCredentials.insert("a");assert(read(next,c,nextTime).empty());
+        next.blockedCredentials.clear();next.inventory.privateReadFailed=true;
+        assert(read(next,c,nextTime).empty());
+    }
+    {
         namespace S=AlterEgo::NativeAccounts::InventorySource;
         S::ReadModel model;
         model.accounts.push_back({"a","A","",{"account","characters","inventories"}});

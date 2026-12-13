@@ -381,6 +381,11 @@ void CommitPublication(PublicationCandidate& candidate,Projection inventory,cons
     next->inventory=std::move(inventory);
     QualifyRosters(*next);
     FilterIdentityView(*next);
+    // The account worker and credential/publication gates serialize row
+    // commits. Pair receipt metadata with this generation before exchange.
+    // Renderers of the preceding generation keep its own still-fresh receipt.
+    {std::lock_guard<std::mutex> lock(liveStorageMutex);next->liveStorageReceipts=liveStorageCadences.Receipts();}
+    {std::lock_guard<std::mutex> lock(liveWalletMutex);next->liveWalletReceipt=liveWalletCadence.PublishedReceipt();}
     std::shared_ptr<const View> retired;
     {
         std::lock_guard<std::mutex> lock(viewMutex);
@@ -2416,21 +2421,7 @@ NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,c
             const auto bit=LiveStorage::Capability(domain);
             if(ScopePermitted(*account,LiveStorage::Scope(domain))&&LiveHost::HasCapability(bit))permitted|=bit;
         }
-        const auto now=std::chrono::steady_clock::now();
-        std::lock_guard<std::mutex> lock(liveStorageMutex);
-        LiveItemAdmission admission;
-        for(const auto domain:LiveStorage::Domains){
-            if(!(permitted&LiveStorage::Capability(domain)))continue;
-            const auto stamp=liveStorageCadences.CurrentStamp(domain,sample->wire,now);
-            if(stamp){
-                admission.receipts.emplace(LiveStorage::Scope(domain),*stamp);
-                const auto complete=liveStorageCadences.CurrentCompleteRows(domain,sample->wire,now);
-                if(complete)admission.completeRows.emplace(LiveStorage::Scope(domain),complete);
-            }
-        }
-        if(admission.receipts.empty())return {};
-        admission.account=sample->address.account;admission.character=sample->address.name;
-        return admission;
+        return PublishedItemAdmission(v,sample->address,sample->wire,permitted,std::chrono::steady_clock::now());
     }catch(...){return {};}
 }
 std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount){
@@ -2444,8 +2435,7 @@ std::optional<int64_t> CurrentLiveWalletStamp(const ReadModel& v,const std::stri
         if(!LiveHost::HasCapability(GWL_CAP_WALLET))return {};
         const auto current=LiveHost::CurrentGameplay();
         if(!current||current->address.account!=account||!CurrentPublishedIdentity(v,current->address))return {};
-        std::lock_guard<std::mutex> lock(liveWalletMutex);
-        return liveWalletCadence.CurrentStamp(current->wire,std::chrono::steady_clock::now());
+        return v.liveWalletReceipt.CurrentStamp(current->wire,std::chrono::steady_clock::now());
     }catch(...){return {};}
 }
 bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row){

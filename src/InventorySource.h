@@ -1,5 +1,6 @@
 #pragma once
 #include "NativeInventoryStore.h"
+#include "LiveStoragePolicy.h"
 #include "InventoryGroupCore.h"
 #include "RefreshStatusCore.h"
 #include "RefreshEngine.h"
@@ -21,6 +22,10 @@ struct ReadModel {
     std::map<std::string,CharacterIdentity::Bindings> bindings;
     std::map<uint32_t,std::vector<size_t>> index;
     std::map<ScopeKey,NativeInventory::ScopeState> scopes;
+    // Matching process-local receipt metadata, copied at the same immutable
+    // publication boundary as the committed rows. Never persisted.
+    NativeInventory::LiveStorage::PublishedReceipts liveStorageReceipts{};
+    LiveDemand::Receipt liveWalletReceipt{};
 };
 struct Progress {
     std::map<ScopeKey,NativeInventory::ScopeState> scopes;

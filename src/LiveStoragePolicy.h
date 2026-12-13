@@ -148,12 +148,16 @@ inline constexpr uint64_t Capability(Domain domain){
     return domain==Domain::Bags?GWL_CAP_INVENTORY:domain==Domain::Bank?GWL_CAP_BANK:
         domain==Domain::Shared?GWL_CAP_SHARED_INVENTORY:domain==Domain::Materials?GWL_CAP_MATERIALS:0;
 }
+using PublishedReceipts=std::array<LiveDemand::Receipt,4>;
 struct Cadences {
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Inventory> bags;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Bank> bank;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::SharedInventory> shared;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Materials> materials;
     using Clock=std::chrono::steady_clock;
+    PublishedReceipts Receipts()const{
+        return {bags.PublishedReceipt(),bank.PublishedReceipt(),shared.PublishedReceipt(),materials.PublishedReceipt()};
+    }
     uint64_t ObserveDemand(Domain domain,const GWL_Context& context,uint64_t frame){
         switch(domain){
         case Domain::Bags:return bags.ObserveDemand(context,frame);

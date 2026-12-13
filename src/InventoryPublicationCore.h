@@ -12,6 +12,28 @@ inline bool CurrentPublishedIdentity(const ReadModel& view,const CharacterIdenti
     const auto account=view.bindings.find(address.account);
     return account!=view.bindings.end()&&CharacterIdentity::AdmittedBinding(account->second,address.name,address.binding);
 }
+// No mutable cadence sampling here: a newer accepted observation may
+// still be waiting for its matching row publication.
+inline NativeInventory::LiveItemAdmission PublishedItemAdmission(const ReadModel& v,
+    const CharacterIdentity::Address& address,const GWL_Context& context,uint64_t permitted,
+    std::chrono::steady_clock::time_point now){
+    using namespace NativeInventory;
+    if(v.inventory.privateReadFailed||v.inventory.liveItems.empty()||
+       !CurrentPublishedIdentity(v,address))return {};
+    LiveItemAdmission admission;
+    for(const auto domain:LiveStorage::Domains){
+        if(!(permitted&LiveStorage::Capability(domain)))continue;
+        const auto& receipt=v.liveStorageReceipts[static_cast<size_t>(domain)];
+        if(const auto stamp=receipt.CurrentStamp(context,now)){
+            admission.receipts.emplace(LiveStorage::Scope(domain),*stamp);
+            const auto complete=receipt.CurrentCompleteRows(context,now);
+            if(complete)admission.completeRows.emplace(LiveStorage::Scope(domain),complete);
+        }
+    }
+    if(admission.receipts.empty())return {};
+    admission.account=address.account;admission.character=address.name;
+    return admission;
+}
 inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::LiveItemAdmission admission){
     LiveStockSelection out;
     if(v.inventory.privateReadFailed||admission.account.empty()||v.blockedCredentials.count(admission.account))return out;
