@@ -33,6 +33,15 @@ struct Progress {
 std::shared_ptr<const ReadModel> Read();
 Progress ReadProgress(uint64_t epoch);
 bool Busy();
+inline bool HasStorageConflict(const ReadModel& v,const NativeInventory::Slot& s){
+    const auto it=v.scopes.find({s.account,s.scope,s.character});
+    return it!=v.scopes.end()&&it->second.liveConflict;
+}
+inline bool StoredScopeReady(const ReadModel& v,const std::string& account,const std::string& scope,const std::string& character){
+    const auto it=v.scopes.find({account,scope,character});
+    return !v.inventory.privateReadFailed&&!v.blockedCredentials.count(account)&&
+        it!=v.scopes.end()&&!it->second.liveConflict&&it->second.status=="Ready";
+}
 // Stock eligibility intentionally excludes failed observations; it is not
 // the same as retained-data freshness or presence.
 bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,

@@ -254,6 +254,7 @@ struct SellableQuantity {
     std::optional<int64_t> count{0};
     void Add(const Slot& slot,const ItemFlags& flags,bool fresh,bool accountAllowed){
         if(!count||!accountAllowed||!PotentiallySellable(slot,flags,fresh))return;
+        if(slot.scope=="Materials"&&slot.id&&slot.count==0)return; // known semantic zero, not positional unknown
         if(slot.count<=0||slot.count>std::numeric_limits<int64_t>::max()-*count){
             count.reset();return;
         }

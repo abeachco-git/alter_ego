@@ -110,6 +110,11 @@ int case_native_inventory(int,char**){
         assert(assess(admission,123).count==0&&!assess(admission,123).complete);
         model.inventory.liveItems[0].slot.count=0;
         assert(assess(admission).count==3&&assess(admission).complete);
+        selected=S::SelectLiveStock(model,admission);
+        SellableQuantity zeroSale;
+        zeroSale.Add(bank.slot,model.inventory.flags.at(42),true,true);
+        zeroSale.Add(selected.Material(42)->slot,model.inventory.flags.at(42),true,true);
+        assert(zeroSale.count==3);
         model.inventory.liveItems[0].observedUs=99;
         assert(assess(admission).count==5);
         LiveItemEvidence empty;empty.slot=bank.slot;empty.slot.id=0;empty.slot.count=0;
@@ -177,6 +182,21 @@ int case_native_inventory(int,char**){
         assert(InventoryItemQuantityLabel(0,0,false,false,false)=="0");
         assert(InventoryItemQuantityLabel(7,0,true,false,false)=="7 shared");
         assert(InventoryItemQuantityLabel(3,0,false,false,true)=="3 API");
+        // A current material zero is evidence alongside retained API
+        // stock, or on its own in Physical, not an occupied stack.
+        LiveItemEvidence zero;zero.slot=api.slot;zero.slot.scope="Materials";zero.slot.count=0;
+        zero.observedUs=100;zero.name="Example";p.liveItems.push_back(zero);
+        auto materialAdmission=admission;materialAdmission.receipts["Materials"]=100;
+        auto zeroGroups=run(materialAdmission);
+        assert(zeroGroups[0].id==42&&zeroGroups[0].count==3&&zeroGroups[0].liveLocations.size()==2);
+        zero.slot.id=47;zero.name="Empty material";p.liveItems.push_back(zero);
+        auto physicalGroups=run(materialAdmission,true);
+        assert(std::any_of(physicalGroups.begin(),physicalGroups.end(),[](const auto& g){
+            return g.id==47&&g.count==0&&g.liveLocations.size()==1&&g.liveLocations[0]->slot.count==0;
+        }));
+        auto listGroups=run(materialAdmission);
+        assert(std::none_of(listGroups.begin(),listGroups.end(),[](const auto& g){return g.id==47;}));
+        p.liveItems.pop_back();p.liveItems.pop_back();
         groups=run(admission,false,false,0,{"live"});
         assert(groups.size()==1&&groups.front().id==43);
         assert(run({}).size()==1);
@@ -2628,13 +2648,17 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(balances.size()==7&&balances.at({"A",1}).value==0&&balances.at({"A",1}).source==WalletEvidence::Live);
         assert(balances.at({"A",2}).value==9&&balances.at({"A",2}).source==WalletEvidence::Api);
         assert(balances.at({"B",1}).value==50);
+        assert(RecordLiveWallet(r,"A",101000002,{{1,7}}));
+        assert(snapshot().at({"A",1}).value==7);
+        assert(RecordLiveWallet(r,"A",101000003,{{1,0}}));
+        assert(snapshot().at({"A",1}).value==0);
         const std::vector<CurrencyBalance> olderApi{{1,77},{2,21}};
         RecordWallet(r,{"A","Wallet","","Ready",100,102},&olderApi,100500000);
         balances=snapshot();
         assert(balances.at({"A",1}).value==0&&balances.at({"A",4}).value==8);
         assert(balances.at({"A",2}).value==21&&balances.count({"A",3})==0);
         RecordWallet(r,{"A","Wallet","","Failed",103,0});
-        balances=snapshot();assert(balances.at({"A",1}).observedUs==101000001);
+        balances=snapshot();assert(balances.at({"A",1}).observedUs==101000003);
         const auto path=AlterEgo::Storage::Paths(r).AccountCache().u8string();
         {
             Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);

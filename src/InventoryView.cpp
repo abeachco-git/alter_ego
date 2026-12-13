@@ -136,9 +136,12 @@ void ResetInventoryPresentation(){inventoryPresentation.Reset();locationOrderMem
 void RevealItem(uint32_t id){inventoryView.revealItem=id;}
 void RenderItemAvailability(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
     auto v=InventorySource::Read();if(account.empty()){ImGui::TextDisabled("Target account not verified");return;}
-    const auto it=v->index.find(id);if(it==v->index.end()){ImGui::TextDisabled("No cached locations (not proof of absence)");return;}
     const auto f=v->inventory.flags.count(id)?v->inventory.flags.at(id):ItemFlags{};
     const auto liveStock=InventorySource::CurrentLiveStockSelection(*v,account);
+    const auto current=InventorySource::CurrentItemLocations(*v,id,liveStock.admission);
+    if(v->index.find(id)==v->index.end()&&current.empty()){
+        ImGui::TextDisabled("No cached locations (not proof of absence)");return;
+    }
     for(auto i:CachedOrderedLocationRows(v,id,CharacterPresentationOrderRevision())){
         const auto& r=v->inventory.rows[i];const auto& s=r.slot;
         const auto a=std::find_if(v->accounts.begin(),v->accounts.end(),[&](const Account& a){return a.id==s.account;});
@@ -168,6 +171,11 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
             ImGui::PopID();
         }
     }
+    for(const auto& slot:current){
+        const auto label=LocationLabel(slot);
+        if(LiveQuantityKnown(slot))ImGui::TextWrapped("%s x%s - Live observation",label.c_str(),UI::GroupDigits(std::to_string(slot.count)).c_str());
+        else ImGui::TextWrapped("%s - Live observation",label.c_str());
+    }
 }
 InventoryPreferences GetInventoryPreferences(){return inventoryView.inventoryPreferences;}
 void SetInventoryPreferences(const InventoryPreferences& value){
@@ -189,13 +197,15 @@ void SetInventoryExpandedGroups(const std::set<std::string>& value){
 }
 std::string RevealAccount(uint32_t id,const std::string& selectedAccount){
     auto v=InventorySource::Read();if(v->accounts.size()<2||selectedAccount.empty())return selectedAccount;
-    auto it=v->index.find(id);if(it==v->index.end())return selectedAccount;
+    auto it=v->index.find(id);
     bool selectedHas=false,otherHas=false;
-    for(auto n:it->second){
-        const auto& owner=v->inventory.rows[n].slot.account;
+    const auto mark=[&](const std::string& owner){
         if(owner==selectedAccount)selectedHas=true;
         else if(std::any_of(v->accounts.begin(),v->accounts.end(),[&](const Account& a){return a.id==owner;}))otherHas=true;
-    }
+    };
+    if(it!=v->index.end())for(auto n:it->second)mark(v->inventory.rows[n].slot.account);
+    for(const auto& slot:InventorySource::CurrentLiveItemLocations(*v,id,{}))
+        if(LiveDisplayItem(slot))mark(slot.account);
     return !selectedHas&&otherHas?std::string{}:selectedAccount;
 }
 // This read-only loading-state panel uses the same search field and location
@@ -565,7 +575,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         });
         const bool superseded=std::any_of(group.locations.begin(),group.locations.end(),[&](const Row* row){
             const auto& s=row->slot;
-            return prepared.liveStock.Supersedes(s)&&
+            return (prepared.liveStock.Supersedes(s)||InventorySource::HasStorageConflict(*v,s))&&
                 (!grouped||GroupKey(IdentityGroupPath(*v,s.account,s.character,s.scope))==path);
         });
         const auto amount=InventoryItemQuantityLabel(count,grouped?0:group.shared,guildGroup,hasLive,superseded);
@@ -641,8 +651,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         RenderSectionHeader(guild?GuildLabel(*guildRow).c_str():StorageGroupLabel(path.storage).c_str(),UI::SectionGold);
         const auto state=v->scopes.find({path.account,path.storage,path.character});
         const bool observed=guild?guildRow->success>0:state!=v->scopes.end()&&state->second.success>0;
-        const bool liveObserved=!guild&&liveAdmission.account==path.account&&
-            (path.character.empty()||path.character==liveAdmission.character)&&liveAdmission.receipts.count(path.storage);
+        const auto walletStamp=path.storage=="Wallet"?InventorySource::CurrentLiveWalletStamp(*v,path.account):std::nullopt;
+        const bool liveObserved=!guild&&(walletStamp.has_value()||
+            (liveAdmission.account==path.account&&
+             (path.character.empty()||path.character==liveAdmission.character)&&liveAdmission.receipts.count(path.storage)));
         if(!observed&&!liveObserved){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
         const auto warning=guild?InventorySource::RetainedWarning(*guildRow):InventorySource::RetainedWarning(*v,path.account,path.storage,path.character);
         if(*warning)ImGui::TextDisabled("%s",warning);
@@ -673,6 +685,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 ItemMenu(w.id,currencyName(w),{}, {},true);
                 ImGui::SameLine(0,4.f);ImGui::AlignTextToFramePadding();
                 if(w.id==1)RenderCoins(w.value);else ImGui::TextUnformatted(balance.c_str());
+                if(w.source==WalletEvidence::Live&&ImGui::IsItemHovered())
+                    UI::Hint(walletStamp&&*walletStamp==w.observedUs?"Live balance":"Retained Live balance; current value unverified");
                 ImGui::PopID();
             });
             if(visible.empty())ImGui::TextDisabled("No matching reported currencies.");
@@ -787,7 +801,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(prepared.selectedCurrency!=group.id||prepared.currencyAccount!=selectedAccount){
             prepared.currencyRows.clear();prepared.currencyTotal=0;
             for(const auto& balance:v->inventory.wallet)
-                if(balance.id==group.id&&allowed(balance.account)&&balance.value>0){
+                if(balance.id==group.id&&allowed(balance.account)&&balance.value>=0){
                     prepared.currencyRows.push_back(&balance);prepared.currencyTotal+=balance.value;
                 }
             prepared.selectedCurrency=group.id;prepared.currencyAccount=selectedAccount;
@@ -840,7 +854,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto liveLocations=InventorySource::CurrentItemLocations(*v,group.id,liveAdmission);
     const bool superseded=locations!=v->index.end()&&std::any_of(locations->second.begin(),locations->second.end(),[&](size_t idx){
         const auto& s=v->inventory.rows[idx].slot;
-        return allowed(s.account)&&prepared.liveStock.Supersedes(s);
+        return allowed(s.account)&&(prepared.liveStock.Supersedes(s)||InventorySource::HasStorageConflict(*v,s));
     });
     const auto quantity=!liveLocations.empty()&&detail.locations.empty()?std::string("Live observations; API total unavailable"):
         std::string(superseded?"Personal (retained API): ":!liveLocations.empty()?"Personal (API): ":observed?"Personal reported: ":"Personal: ")+UI::GroupDigits(std::to_string(total));
@@ -851,7 +865,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         ImGui::TextDisabled("Includes %lld installed observations",static_cast<long long>(observed));
         if(ImGui::IsItemHovered())UI::Hint("Socket IDs may represent shared template references or selected legendary effects. Installed observations are not verified physical ownership or loose stock.");
     }
-    if(superseded)ImGui::TextDisabled("Some retrieved positions or quantities have newer Live evidence.");
+    if(superseded)ImGui::TextDisabled("Some retrieved stock is superseded or disputed by newer Live evidence.");
     if(total!=group.count&&(!group.locations.empty()||group.liveLocations.empty()))
         ImGui::TextDisabled(superseded||!group.liveLocations.empty()?"Matching API quantity: %lld":"Matching personal quantity: %lld",static_cast<long long>(group.count));
     const auto sharedTotal=detail.sharedTotal;

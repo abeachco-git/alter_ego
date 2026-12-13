@@ -2328,7 +2328,7 @@ bool Busy(){return busy.load();}
 bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,
     const std::string& character,std::optional<int64_t> observed){
     const auto it=v.scopes.find({account,scope,character});
-    return it!=v.scopes.end()&&!it->second.liveConflict&&it->second.status=="Ready"&&ScopeFresh(account,scope,character,observed.value_or(it->second.success));
+    return StoredScopeReady(v,account,scope,character)&&ScopeFresh(account,scope,character,observed.value_or(it->second.success));
 }
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row){return Fresh(v,row);}
 NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount){

@@ -118,7 +118,12 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         if(showResults&&!transfer&&minQuantity<=0&&freshness!=2&&!live.receipts.empty())
             for(const auto& row:projection.liveItems){
                 const auto& s=row.slot;
-                if(!LiveDisplayItem(s)||!live.Matches(row)||!allowed(s.account)||!itemMatches(row)||
+                // Explicit semantic material zero remains inspectable in the
+                // physical view or alongside an existing retrieved item.
+                // Do not enumerate all zero balances as held items in List.
+                const bool materialZero=s.scope=="Materials"&&s.id&&s.count==0&&
+                    (physical||index.count(SearchIdentity{false,s.id}));
+                if((!LiveDisplayItem(s)&&!materialZero)||!live.Matches(row)||!allowed(s.account)||!itemMatches(row)||
                     !selectedCharacters.Matches(s.account,s.character))continue;
                 itemGroup(row).liveLocations.push_back(&row);
             }
