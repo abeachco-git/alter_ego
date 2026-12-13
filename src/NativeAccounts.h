@@ -51,6 +51,9 @@ bool Ready();
 std::optional<CharacterIdentity::Address> ResolveCharacterAddress(const std::string& account,const std::string& name);
 std::optional<CharacterIdentity::Address> ResolveCharacterAddress(const CharacterIdentity::Ref& ref);
 std::optional<CharacterIdentity::Address> ResolveObservedCharacter(const std::string& name);
+// One immutable, bounded roster projection using the same unique-name
+// authority as ResolveObservedCharacter. No acquisition or durable writes.
+CharacterIdentity::Bindings ObservedCharacterBindings(const CharacterIdentity::Address& active,std::size_t maximum);
 // Evidence-only references are portable; resolution requires uniqueness
 // across the retained registry, not merely across currently visible rows.
 std::optional<CharacterIdentity::Address> ResolveCharacterEvidence(const std::string& account,const CharacterIdentity::Evidence& evidence);

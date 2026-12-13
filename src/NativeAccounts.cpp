@@ -1320,6 +1320,25 @@ std::optional<CharacterIdentity::Address> ResolveObservedCharacter(const std::st
     if(b==it->second.end())return std::nullopt;
     return CharacterIdentity::Address{account,name,b->second,v->credentialEpoch};
 }
+CharacterIdentity::Bindings ObservedCharacterBindings(const CharacterIdentity::Address& active,std::size_t maximum){
+    const auto revision=SelectionRevision();
+    const auto v=Snapshot();
+    const auto epoch=revision.credentials;
+    if(!revision.ready||!epoch||v->credentialEpoch!=epoch||active.credentialGeneration!=epoch||
+       Active(*v,active.name)!=active.account)return {};
+    const auto roster=v->inventory.rosters.find(active.account);
+    const auto bindings=v->bindings.find(active.account);
+    if(roster==v->inventory.rosters.end()||bindings==v->bindings.end()||
+       roster->second.size()>maximum||!CharacterIdentity::AdmittedBinding(bindings->second,active.name,active.binding))return {};
+    CharacterIdentity::Bindings result;
+    for(const auto& name:roster->second){
+        const auto binding=bindings->second.find(name);
+        if(binding!=bindings->second.end()&&Active(*v,name)==active.account)
+            result.emplace(name,binding->second);
+    }
+    if(!(SelectionRevision()==revision))return {};
+    return result;
+}
 std::optional<CharacterIdentity::Address> ResolveCharacterEvidence(const std::string& account,const CharacterIdentity::Evidence& evidence){
     const auto v=Snapshot();const View::IdentitySummary* match=nullptr;CharacterIdentity::Id id=0;
     for(const auto& [ref,r]:v->identityRecords)if(ref.account==account&&r.evidence==evidence){

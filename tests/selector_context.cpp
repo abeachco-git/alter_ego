@@ -59,30 +59,106 @@ int case_selector_context(int, char**) {
     }
     {
         using namespace AlterEgo::Live;
-        using AlterEgo::CharacterIdentity::Address;
-        const auto now=GameplayContext::Clock::time_point{}+std::chrono::seconds(1);
-        Address active{"account","Active",{1,{},1},7},target{"account","Other",{2,{},1},7};
+        using namespace AlterEgo::CharacterIdentity;
+        using namespace std::chrono;
+        const auto now=GameplayContext::Clock::time_point{}+seconds(1);
+        Address active{"account","Active",{1,{},1},7},other{"account","Other",{2,{},1},7},
+            third{"account","Third",{3,{},1},7},unknown{"account","Unknown",{4,{},1},7},
+            absent{"account","Absent",{5,{},1},7},invalid{"account","Invalid",{6,{},1},7};
+        const Bindings bindings{{active.name,active.binding},{other.name,other.binding},{third.name,third.binding},
+            {unknown.name,unknown.binding},{absent.name,absent.binding},{invalid.name,invalid.binding}};
         GameplayContext gameplay;
         assert(gameplay.Observe(active,"Active",42,1,1,0,now));
-        auto sample=*gameplay.Current(now);
+        const auto sample=*gameplay.Current(now);
+        auto row=[](const Address& a,uint32_t state,uint32_t map){
+            GWL_LocationRow out{};std::memcpy(out.character,a.name.data(),a.name.size());out.state=state;out.map_id=map;return out;
+        };
+        const std::vector<GWL_LocationRow> rows{row(active,GWL_LOCATION_KNOWN,42),row(other,GWL_LOCATION_KNOWN,5),
+            row(third,GWL_LOCATION_KNOWN,8),row(unknown,GWL_LOCATION_UNKNOWN,0),row(invalid,GWL_LOCATION_INVALID,0)};
         LocationDemand demand;
-        demand.Renew(target,sample,1,now);
+        demand.Renew(other,sample,1,now);
         const auto issued=demand.Issue(sample,1,now);assert(issued);
-        GWL_LocationRow row{};std::memcpy(row.character,"Other",5);row.state=GWL_LOCATION_KNOWN;row.map_id=5;
-        demand.Publish(*issued,{row},now);assert(demand.Map(now)==5);
-        assert(!demand.Map(now+std::chrono::seconds(10)));
-        assert(!demand.Issue(sample,1,now+std::chrono::seconds(2)));
-        assert(!demand.Admits(*issued,sample,2,now));
-        demand.Cancel();demand.Renew(target,sample,1,now);
-        assert(!demand.Admits(*issued,sample,1,now));
-        demand.Publish(*issued,{row},now);assert(!demand.Map(now));
-        const auto current=demand.Issue(sample,1,now);assert(current);
-        row.state=GWL_LOCATION_UNKNOWN;row.map_id=0;
-        demand.Publish(*current,{row},now);assert(!demand.Map(now));
-        auto cross=target;cross.account="another";
-        demand.Renew(cross,sample,1,now);assert(!demand.Issue(sample,1,now));
-        cross=target;++cross.credentialGeneration;
-        demand.Renew(cross,sample,1,now);assert(!demand.Issue(sample,1,now));
+        // Cursor movement during acquisition doesn't supersede an account-wide reply.
+        demand.Renew(active,sample,1,now+milliseconds(50));
+        assert(demand.Admits(*issued,sample,1,now+milliseconds(50)));
+        assert(demand.Publish(*issued,sample,1,rows,bindings,bindings,now+milliseconds(50)));
+        assert(!demand.Admits(*issued,sample,1,now+milliseconds(50)));
+        for(const auto& [target,map]:std::vector<std::pair<Address,uint32_t>>{{other,5},{active,42},{third,8},{other,5},{active,42}}){
+            const auto t=now+milliseconds(100);
+            demand.Renew(target,sample,1,t);
+            assert(demand.Map(target,sample,1,t)==map);
+            assert(!demand.Issue(sample,1,t)); // no extra provider acquisition
+        }
+        assert(demand.KnownMaps(sample,1,now+milliseconds(100))==std::set<uint32_t>({5,8,42}));
+        const auto unknownRow=demand.Lookup(unknown,sample,1,now+milliseconds(100));
+        const auto invalidRow=demand.Lookup(invalid,sample,1,now+milliseconds(100));
+        assert(unknownRow&&unknownRow->state==GWL_LOCATION_UNKNOWN);
+        assert(invalidRow&&invalidRow->state==GWL_LOCATION_INVALID);
+        assert(!demand.Lookup(absent,sample,1,now+milliseconds(100)));
+        assert(!demand.Map(unknown,sample,1,now+milliseconds(100))&&!demand.Map(invalid,sample,1,now+milliseconds(100)));
+        auto cross=other;cross.account="another";
+        assert(!demand.Lookup(cross,sample,1,now+milliseconds(100)));
+        cross=other;++cross.credentialGeneration;assert(!demand.Lookup(cross,sample,1,now+milliseconds(100)));
+        auto rebound=other;++rebound.binding.revision;assert(!demand.Lookup(rebound,sample,1,now+milliseconds(100)));
+        auto renamed=other;renamed.name="Renamed";assert(!demand.Lookup(renamed,sample,1,now+milliseconds(100)));
+        auto changed=sample;++changed.wire.session_generation;assert(!demand.Lookup(other,changed,1,now+milliseconds(100)));
+        changed=sample;++changed.address.credentialGeneration;++changed.wire.credential_generation;
+        assert(!demand.Lookup(other,changed,1,now+milliseconds(100)));
+        changed=sample;changed.address.account="another";assert(!demand.Lookup(other,changed,1,now+milliseconds(100)));
+        assert(!demand.Lookup(other,sample,2,now+milliseconds(100)));
+        // Frame retirement stops acquisition but a quick re-entry reuses data.
+        demand.Retire();
+        assert(!demand.Issue(sample,1,now+seconds(1)));
+        assert(demand.KnownMaps(sample,1,now+seconds(1)).empty());
+        demand.Renew(other,sample,1,now+seconds(1));
+        assert(demand.Map(other,sample,1,now+seconds(1))==5);
+        assert(!demand.Issue(sample,1,now+seconds(1)));
+        assert(!demand.Lookup(other,sample,1,now+seconds(10)+milliseconds(50)));
+        // Expired hover lease and closed window reject delayed completions.
+        demand.Renew(other,sample,1,now+seconds(5));
+        auto next=demand.Issue(sample,1,now+seconds(5));assert(next);
+        assert(!demand.Admits(*next,sample,1,now+seconds(7)));
+        demand.Retire();demand.Renew(third,sample,1,now+seconds(6));
+        assert(!demand.Publish(*next,sample,1,rows,bindings,bindings,now+seconds(6)));
+        assert(demand.Map(third,sample,1,now+seconds(6))==8);
+        demand.Renew(third,sample,1,now+seconds(10));
+        auto latest=demand.Issue(sample,1,now+seconds(10));assert(latest);
+        Bindings current=bindings;current[other.name]=rebound.binding;current.erase(third.name);
+        assert(demand.Publish(*latest,sample,1,rows,bindings,current,now+seconds(10)));
+        assert(!demand.Lookup(other,sample,1,now+seconds(10)));
+        assert(!demand.Lookup(rebound,sample,1,now+seconds(10)));
+        assert(!demand.Lookup(third,sample,1,now+seconds(10)));
+        assert(demand.Map(active,sample,1,now+seconds(10))==42);
+        assert(!demand.Publish(*next,sample,1,rows,bindings,bindings,now+seconds(10)));
+        // Manual action, management/disable and unload use hard cancellation;
+        // no delayed response can restore data even on re-entering the view.
+        demand.Renew(active,sample,1,now+seconds(15));
+        auto pending=demand.Issue(sample,1,now+seconds(15));assert(pending);
+        demand.Cancel();demand.Renew(active,sample,1,now+seconds(15));
+        assert(!demand.Lookup(active,sample,1,now+seconds(15)));
+        assert(!demand.Publish(*pending,sample,1,rows,bindings,bindings,now+seconds(15)));
+        assert(!demand.Issue(sample,1,now+seconds(15)));
+        demand.Cancel();demand.Renew(active,sample,2,now+seconds(20));
+        auto newer=demand.Issue(sample,2,now+seconds(20));assert(newer);
+        assert(!demand.Publish(*pending,sample,2,rows,bindings,bindings,now+seconds(20)));
+        assert(demand.Publish(*newer,sample,2,rows,bindings,bindings,now+seconds(20)));
+        demand.Reconcile(changed,2,now+seconds(20));
+        assert(!demand.Lookup(active,sample,2,now+seconds(20)));
+        // Batched names can arrive independently of any further roster read.
+        LocationMapNames names;
+        assert(names.Label(5)=="Map 5"&&names.Label(42)=="Map 42");
+        const auto claimed=names.Claim({5,8,42,0},now);
+        assert(claimed==std::set<uint32_t>({5,8,42}));
+        assert(names.Claim({5,42},now+seconds(1)).empty());
+        names.Publish(claimed,{{5,"Other map"},{42,"Active map"},{99,"Unrequested"}});
+        assert(names.Label(5)=="Other map"&&names.Label(42)=="Active map"&&names.Label(99)=="Map 99");
+        assert(names.Label(8)=="Map 8");
+        assert(names.Claim({5,8,42},now+minutes(4)).empty());
+        const auto retry=names.Claim({5,8,42},now+minutes(5));assert(retry==std::set<uint32_t>({8}));
+        names.Publish(retry,{{8,"Third map"}});assert(names.Label(8)=="Third map");
+        assert(names.Claim({11},now)==std::set<uint32_t>({11}));
+        names.ReleaseUnstarted(11);
+        assert(names.Claim({11},now+seconds(1))==std::set<uint32_t>({11}));
     }
     Confirmation request;assert(!request.Pending());
     request.Begin({"Other","account"},"Active","account","scope");

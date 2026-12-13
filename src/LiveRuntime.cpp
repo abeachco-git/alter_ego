@@ -44,10 +44,8 @@ struct Owner {
     int inactiveTab=0;
     ConfigurationDemand inactiveDemand;
     LocationDemand location;
-    Clock::time_point locationNextAttempt{};
     bool locationPending=false,locationAcquiring=false,manualPending=false;
-    std::map<uint32_t,std::string> mapNames;
-    std::map<uint32_t,Clock::time_point> mapRetry;
+    LocationMapNames mapNames;
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
     bool prepared=false,coreReady=false,initialCheckFinished=false,loadingCharacter=false;
@@ -483,107 +481,147 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         if(historicalProtection.BodyProtected(tab))
             state.configurationConflicts.equipment.bodies[tab].RetainProtection(*historicalProtection.BodyFor(tab));
 }
-// Public geography resolution runs on the same owned worker, after the
-// companion lease has returned. Numeric fallback is available immediately.
-void ResolveMapName(Owner& state,uint32_t id){
-    if(!id)return;
-    {
-        std::lock_guard<std::mutex> lock(state.mutex);
-        const auto now=Clock::now();
-        if(state.mapNames.count(id)||state.mapRetry[id]>now)return;
-        state.mapRetry[id]=now+std::chrono::minutes(5);
-        if(state.mapRetry.size()>1024)state.mapRetry.erase(state.mapRetry.begin());
+// Public geography metadata runs on the existing owned location job, after
+// the companion lease returns. A batch is independent of roster acquisition.
+void RetireUndemandedMapNames(Owner& state,std::set<uint32_t>& ids){
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto now=Clock::now();
+    const auto sample=state.gameplay.Current(now);
+    const auto wanted=sample&&state.snapshot.active&&state.snapshot.enabled&&!state.snapshot.busy&&
+        !state.manualPending&&!state.loadingCharacter?
+        state.location.KnownMaps(*sample,state.managementRevision,now):std::set<uint32_t>{};
+    for(auto it=ids.begin();it!=ids.end();){
+        if(!wanted.count(*it)){state.mapNames.ReleaseUnstarted(*it);it=ids.erase(it);}
+        else ++it;
     }
-    std::string name;
+}
+void ResolveMapNames(Owner& state,std::set<uint32_t> ids){
+    RetireUndemandedMapNames(state,ids);
+    if(ids.empty())return;
+    std::map<uint32_t,std::string> names;
     try{
         const auto path=Storage::Paths(state.storageRoot).PublicCache();
         if(!state.storageRoot.empty()&&std::filesystem::exists(path)){
             std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
             Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](auto& db){
-                const auto facts=Geography::Read(db,Geography::Scope{"map",id,0});
-                for(const auto& entry:facts)
-                    if(entry.fact.kind=="map"&&entry.fact.map==id&&entry.fact.name&&!entry.fact.name->empty())
-                        name=*entry.fact.name;
+                for(auto id:ids){
+                    const auto facts=Geography::Read(db,Geography::Scope{"map",id,0});
+                    for(const auto& entry:facts)
+                        if(entry.fact.kind=="map"&&entry.fact.map==id&&entry.fact.name&&
+                           !entry.fact.name->empty()&&entry.fact.name->size()<=1024)
+                            names[id]=*entry.fact.name;
+                }
             });
         }
     }catch(...){}
-    if(name.empty()){
-        Background::Checkpoint();
-        const auto response=Skinventory::HttpClient::GetEx("https://api.guildwars2.com/v2/maps?lang=en&ids="+std::to_string(id));
-        if(response.status_code==200||response.status_code==206){
-            const auto rows=nlohmann::json::parse(response.body,nullptr,false);
-            if(rows.is_array()&&rows.size()==1){
-                const auto& row=rows.front();
-                if(row.is_object()&&row.contains("id")&&row["id"].is_number_unsigned()&&
-                   row["id"].get<uint64_t>()==id&&row.contains("name")&&row["name"].is_string())
-                    name=row["name"].get<std::string>();
+    // Publish local names before any network wait; public metadata never
+    // publishes or extends a character-location receipt.
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.mapNames.Publish(ids,names);
+    }
+    std::set<uint32_t> missing;
+    for(auto id:ids)if(!names.count(id))missing.insert(id);
+    RetireUndemandedMapNames(state,missing);
+    if(missing.empty())return;
+    Background::Checkpoint();
+    for(auto it=missing.begin();it!=missing.end();){
+        std::string query;
+        std::set<int64_t> batch;
+        while(it!=missing.end()&&batch.size()<RefreshEngine::PublicBulkIdLimit){
+            if(!query.empty())query+=",";
+            query+=std::to_string(*it);batch.insert(*it++);
+        }
+        const auto response=Skinventory::HttpClient::GetEx("https://api.guildwars2.com/v2/maps?lang=en&ids="+query);
+        if(response.status_code!=200&&response.status_code!=206)continue;
+        const auto rows=nlohmann::json::parse(response.body,nullptr,false);
+        if(!rows.is_array()||rows.size()>batch.size())continue;
+        const auto normalized=PublicSource::Normalize("map",&batch,rows,[](const nlohmann::json& row){
+            return *Geography::NumericIndex(nlohmann::json::array({row})).begin();
+        },[](const nlohmann::json& row){return row;});
+        std::map<uint32_t,std::string> acquired;
+        for(const auto& row:normalized.rows){
+            if(row.contains("name")&&row["name"].is_string()){
+                const auto id=row.at("id").get<uint32_t>();
+                if(batch.count(id))acquired.emplace(id,row["name"].get<std::string>());
             }
         }
-    }
-    Background::Checkpoint();
-    if(!name.empty()&&name.size()<=1024){
+        Background::Checkpoint();
         std::lock_guard<std::mutex> lock(state.mutex);
-        if(state.mapNames.size()>=1024)state.mapNames.erase(state.mapNames.begin());
-        state.mapNames[id]=std::move(name);
+        state.mapNames.Publish(ids,acquired);
     }
 }
 void ScheduleLocation(Owner& state){
     const auto now=Clock::now();
     std::optional<LocationDemand::Issued> work;
+    std::set<uint32_t> metadata;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         if(state.locationPending||state.configurationPending||state.loadingCharacter||state.manualPending||
            state.snapshot.busy||!state.snapshot.active||!state.snapshot.enabled||
-           !(state.snapshot.capabilities&GWL_CAP_CHARACTER_LOCATION)||
-           state.failures.Admission(GWL_CAP_CHARACTER_LOCATION,now)!=GWL_OK||now<state.locationNextAttempt)return;
+           !(state.snapshot.capabilities&GWL_CAP_CHARACTER_LOCATION))return;
         const auto sample=state.gameplay.Current(now);
         if(!sample)return;
-        work=state.location.Issue(*sample,state.managementRevision,now);
-        if(!work)return;
-        state.locationPending=true;state.locationNextAttempt=now+std::chrono::seconds(5);
+        const auto admission=state.failures.Admission(GWL_CAP_CHARACTER_LOCATION,now);
+        if(admission==GWL_INCOMPATIBLE_LAYOUT||admission==GWL_INCOMPATIBLE_SHARED_LAYOUT)return;
+        if(admission==GWL_OK)work=state.location.Issue(*sample,state.managementRevision,now);
+        // Cached maps may need metadata even when the five-second provider
+        // cadence does not admit another roster read.
+        if(!work)metadata=state.mapNames.Claim(state.location.KnownMaps(*sample,state.managementRevision,now),now);
+        if(!work&&metadata.empty())return;
+        state.locationPending=true;
     }
     const auto finish=[&state]{
         std::lock_guard<std::mutex> lock(state.mutex);
         state.locationAcquiring=false;state.locationPending=false;
     };
-    Background::Workers().Launch([&state,work,finish]{
-        const auto current=[&]()->std::optional<GWL_Context>{
+    Background::Workers().Launch([&state,work,metadata=std::move(metadata),finish]() mutable{
+        if(work){
+            const auto current=[&]()->std::optional<GWL_Context>{
+                const auto sample=CurrentGameplay();
+                if(!sample)return {};
+                std::lock_guard<std::mutex> lock(state.mutex);
+                if(state.manualPending||state.loadingCharacter||
+                   !state.location.Admits(*work,*sample,state.managementRevision,Clock::now()))return {};
+                return sample->wire;
+            };
             const auto sample=CurrentGameplay();
-            const auto target=NativeAccounts::ResolveObservedCharacter(work->target.name);
-            if(!sample||!target||!CharacterIdentity::SameAddress(*target,work->target))return {};
-            std::lock_guard<std::mutex> lock(state.mutex);
-            if(state.manualPending||state.loadingCharacter||
-               !state.location.Admits(*work,*sample,state.managementRevision,Clock::now()))return {};
-            return sample->wire;
-        };
-        const auto sample=CurrentGameplay();
-        const auto issued=sample&&current()?NewGameplayRequest(*sample):std::nullopt;
-        if(!issued){finish();return;}
-        bool admitted=false;
-        {
-            std::lock_guard<std::mutex> lock(state.mutex);
-            if(!state.manualPending&&!state.loadingCharacter&&!state.configurationPending&&
-               state.location.Admits(*work,*sample,state.managementRevision,Clock::now())){
-                state.locationAcquiring=true;admitted=true;
+            const auto issued=sample&&current()?NewGameplayRequest(*sample):std::nullopt;
+            if(!issued){finish();return;}
+            const auto bindings=NativeAccounts::ObservedCharacterBindings(sample->address,GWL_MAX_ROSTER);
+            if(!CharacterIdentity::AdmittedBinding(bindings,sample->address.name,sample->address.binding)){
+                finish();return;
+            }
+            bool admitted=false;
+            {
+                std::lock_guard<std::mutex> lock(state.mutex);
+                if(!state.manualPending&&!state.loadingCharacter&&!state.configurationPending&&
+                   state.location.Admits(*work,*sample,state.managementRevision,Clock::now())){
+                    state.locationAcquiring=true;admitted=true;
+                }
+            }
+            if(!admitted){finish();return;}
+            const auto result=ReadOnWorker<GWL_LocationRow>(GWL_CAP_CHARACTER_LOCATION,*issued,current,
+                [&](Manager& manager){return manager.ReadLocations(*issued,GWL_MAX_ROSTER,current);});
+            const auto bindingRevision=NativeAccounts::SelectionRevision();
+            const auto currentBindings=NativeAccounts::ObservedCharacterBindings(sample->address,GWL_MAX_ROSTER);
+            {
+                std::lock_guard<std::mutex> lock(state.mutex);
+                state.locationAcquiring=false;
+                const auto observed=Clock::now();
+                const auto latest=state.gameplay.Current(observed);
+                const auto revision=NativeAccounts::SelectionRevision();
+                if(latest&&revision==bindingRevision&&revision.ready&&revision.credentials==latest->address.credentialGeneration&&
+                   !state.manualPending&&!state.loadingCharacter&&!state.snapshot.busy&&state.snapshot.enabled&&state.snapshot.active&&
+                   !state.failures.SharedSuspended()&&state.location.Admits(*work,*latest,state.managementRevision,observed)){
+                    state.location.Publish(*work,*latest,state.managementRevision,
+                        result.disposition==ReadDisposition::Accepted?result.rows:std::vector<GWL_LocationRow>{},
+                        bindings,currentBindings,observed);
+                    metadata=state.mapNames.Claim(state.location.KnownMaps(*latest,state.managementRevision,observed),observed);
+                }
             }
         }
-        if(!admitted){finish();return;}
-        const auto result=ReadOnWorker<GWL_LocationRow>(GWL_CAP_CHARACTER_LOCATION,*issued,current,
-            [&](Manager& manager){return manager.ReadLocations(*issued,GWL_MAX_ROSTER,current);});
-        const auto target=NativeAccounts::ResolveObservedCharacter(work->target.name);
-        uint32_t map=0;
-        {
-            std::lock_guard<std::mutex> lock(state.mutex);
-            state.locationAcquiring=false;
-            const auto latest=state.gameplay.Current(Clock::now());
-            if(latest&&target&&CharacterIdentity::SameAddress(*target,work->target)&&!state.manualPending&&
-               !state.loadingCharacter&&!state.snapshot.busy&&state.snapshot.enabled&&state.snapshot.active&&
-               !state.failures.SharedSuspended()&&state.location.Admits(*work,*latest,state.managementRevision,Clock::now())){
-                state.location.Publish(*work,result.disposition==ReadDisposition::Accepted?result.rows:std::vector<GWL_LocationRow>{},Clock::now());
-                map=state.location.Map(Clock::now());
-            }
-        }
-        if(map)ResolveMapName(state,map);
+        if(!metadata.empty())ResolveMapNames(state,metadata);
         finish();
     },finish);
 }
@@ -679,7 +717,9 @@ void DemandInactiveBuild(const std::string& account,const std::string& name,int 
 ConfigurationDemandFrame::ConfigurationDemandFrame(const bool& visible) noexcept:windowVisible(visible){configurationVisibility.Begin();locationSeen=false;}
 ConfigurationDemandFrame::~ConfigurationDemandFrame(){
     const auto retire=configurationVisibility.End(windowVisible);
-    if(!windowVisible||!locationSeen)CancelLocationDemand();
+    if(!windowVisible||!locationSeen){
+        try{if(auto* state=owner.Peek()){std::lock_guard<std::mutex> lock(state->mutex);state->location.Retire();}}catch(...){}
+    }
     if(retire.build||retire.equipment){
         try{if(auto* state=owner.Peek()){
             std::lock_guard<std::mutex> lock(state->mutex);
@@ -701,6 +741,7 @@ void CancelLocationDemand() noexcept{
 }
 std::string CharacterLocation(const std::string& account,const std::string& name){
     auto* state=owner.Peek();if(!state||!HasCapability(GWL_CAP_CHARACTER_LOCATION))return {};
+    const auto bindingRevision=NativeAccounts::SelectionRevision();
     const auto sample=CurrentGameplay();
     const auto target=NativeAccounts::ResolveObservedCharacter(name);
     if(!sample||!target||target->account!=account||target->account!=sample->address.account||
@@ -710,12 +751,11 @@ std::string CharacterLocation(const std::string& account,const std::string& name
     if(state->manualPending||state->loadingCharacter||state->failures.Admission(GWL_CAP_CHARACTER_LOCATION,now)==GWL_INCOMPATIBLE_LAYOUT||state->snapshot.busy||!state->snapshot.active||
        !state->snapshot.enabled||!(state->snapshot.capabilities&GWL_CAP_CHARACTER_LOCATION)||
        !state->gameplay.Matches(sample->wire,now))return {};
+    const auto registry=NativeAccounts::SelectionRevision();
+    if(!(registry==bindingRevision)||!registry.ready||registry.credentials!=target->credentialGeneration)return {};
     state->location.Renew(*target,*sample,state->managementRevision,now);
     locationSeen=true;
-    const auto map=state->location.Map(now);
-    if(!map)return {};
-    const auto it=state->mapNames.find(map);
-    return it==state->mapNames.end()?"Map "+std::to_string(map):it->second;
+    return state->mapNames.Label(state->location.Map(*target,*sample,state->managementRevision,now));
 }
 void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,const std::string& name,
     uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization,bool manualPending) noexcept{
@@ -727,11 +767,15 @@ void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,co
                 state->manualPending=manualPending;
                 if(manualPending)state->location.Cancel();
                 state->gameplay.ReconcileCredentials(revision.credentials);
-                if(state->failures.SharedSuspended())return;
+                if(state->failures.SharedSuspended()){state->location.Cancel();return;}
                 if(!revision.ready||!address||revision.credentials!=address->credentialGeneration){
-                    state->gameplay.Invalidate();return;
+                    state->gameplay.Invalidate();state->location.Cancel();return;
                 }
-                state->gameplay.Observe(address,name,map,profession,race,specialization,Clock::now());
+                const auto now=Clock::now();
+                state->gameplay.Observe(address,name,map,profession,race,specialization,now);
+                const auto sample=state->gameplay.Current(now);
+                if(sample)state->location.Reconcile(*sample,state->managementRevision,now);
+                else state->location.Cancel();
             }
             ScheduleConfiguration(*state);
             ScheduleLocation(*state);
@@ -747,6 +791,7 @@ void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t pro
     try{if(auto* state=owner.Peek()){
         std::lock_guard<std::mutex> lock(state->mutex);
         state->gameplay.InvalidateChanged(name,map,profession,race,specialization);
+        if(!state->gameplay.Ready(Clock::now()))state->location.Cancel();
     }}catch(...){}
 }
 std::optional<GameplayContext::Sample> CurrentGameplay(){
@@ -908,6 +953,7 @@ Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,con
 }
 void ShutdownAfterDrain() noexcept{
     auto* state=owner.Peek();if(!state)return;
+    {std::lock_guard<std::mutex> lock(state->mutex);state->location.Cancel();}
     try{if(state->manager)state->manager->Shutdown();}
     catch(...){LifecycleLog::Mark("Live companion retained until process exit");}
     owner.Release();
