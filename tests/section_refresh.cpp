@@ -1,6 +1,7 @@
 #include "../src/SectionRefresh.h"
 #include "../src/ClearsReset.h"
 #include "../src/LiveVaultPolicy.h"
+#include "../src/LiveGameplayContext.h"
 #include "../src/CharacterActivity.h"
 #include "../src/CharacterScopes.h"
 #include "../src/RefreshStatusCore.h"
@@ -294,6 +295,50 @@ int case_section_refresh(int, char**) {
         assert(LiveApiRemainder(15,15,4,true)==4);
         assert(LiveApiRemainder(15,15,0,false)==15);
         assert(LiveApiRemainder(1,0,8,true)==1);
+    }
+    {
+        // The actual render-frame and queued-dispatch policies are independent
+        // of wall-clock expiry and do not retire the background watchers.
+        using namespace AlterEgo::Live;
+        using namespace std::chrono;
+        ConfigurationFrameVisibility frame;
+        ConfigurationDemand builds,gear;
+        const auto t=ConfigurationDemand::Clock::time_point{}+seconds(100);
+        GWL_Context ctx{};ctx.size=sizeof(ctx);ctx.map_id=1;ctx.profession=1;
+        ctx.session_generation=ctx.account_generation=ctx.character_generation=ctx.credential_generation=1;
+        std::memcpy(ctx.character,"Fixture",8);
+        frame.Begin();
+        assert(builds.Renew(2,ctx,1,t)&&gear.Renew(3,ctx,1,t));
+        frame.buildSeen=frame.equipmentSeen=true;
+        auto retired=frame.End(true);
+        assert(!retired.build&&!retired.equipment);
+        const auto oldGear=gear.Issue(true,ctx,1,t),oldBuild=builds.Issue(true,ctx,1,t);
+        assert(gear.Revalidate(oldGear,ctx,1,t).Scope()==GWL_CONFIGURATION_ALL);
+        frame.Begin();frame.buildSeen=true;
+        retired=frame.End(true);
+        assert(!retired.build&&retired.equipment&&gear.Cancel());
+        assert(gear.Revalidate(oldGear,ctx,1,t).Scope()==GWL_CONFIGURATION_ACTIVE);
+        assert(builds.Revalidate(oldBuild,ctx,1,t).Scope()==GWL_CONFIGURATION_ALL);
+        // Reopening the same tab inside the old two-second lease cannot admit
+        // work issued for the retired interval.
+        frame.Begin();frame.equipmentSeen=true;
+        assert(gear.Renew(3,ctx,1,t+milliseconds(1)));
+        const auto newGear=gear.Issue(true,ctx,1,t+milliseconds(1));
+        assert(newGear.generation!=oldGear.generation);
+        assert(gear.Revalidate(oldGear,ctx,1,t+milliseconds(1)).tab==0);
+        assert(gear.Revalidate(newGear,ctx,1,t+milliseconds(1)).tab==3);
+        retired=frame.End(false);
+        assert(retired.build&&retired.equipment);
+        assert(builds.Cancel()&&gear.Cancel());
+        frame.Begin();retired=frame.End(false);
+        assert(!retired.build&&!retired.equipment);
+        gear.Renew(3,ctx,1,t);
+        const auto issued=gear.Issue(true,ctx,1,t);
+        auto changed=ctx;++changed.character_generation;
+        assert(gear.Revalidate(issued,changed,1,t).tab==0);
+        assert(gear.Revalidate(issued,ctx,2,t).tab==0);
+        assert(gear.Revalidate(issued,ctx,1,t+seconds(2)).tab==0);
+        assert(gear.Issue(false,ctx,1,t).Scope()==GWL_CONFIGURATION_ACTIVE);
     }
     assert(F::ObjectiveMinutes()==15);
     F::SetObjectiveMinutes(20);assert(F::ObjectiveSeconds()==1200);

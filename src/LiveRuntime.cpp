@@ -48,7 +48,7 @@ struct Owner {
 };
 AlterEgo::Runtime::Slot<Owner> owner;
 // Render-thread bookkeeping only: no worker, polling, or additional cadence.
-thread_local bool buildDemandSeen=false,buildDemandPreviouslySeen=false;
+thread_local ConfigurationFrameVisibility configurationVisibility;
 // This function is intentionally unprovisioned. A separate reviewed host
 // release must supply the independently pinned production root/floor and
 // approve the distribution channel. No local configuration or download can
@@ -300,7 +300,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         auto issued=work.buildDemand;
         if(issued.tab){
             std::lock_guard<std::mutex> lock(state.mutex);
-            if(!state.inactiveBuildDemand.Admits(issued.tab,issued.generation,expected,revision,Clock::now()))issued={};
+            issued=state.inactiveBuildDemand.Revalidate(issued,expected,revision,Clock::now());
         }
         const auto scope=issued.Scope();
         const auto build=ReadBuild(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_TEMPLATES:1,current);
@@ -334,9 +334,14 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(bits&GWL_CAP_EQUIPMENT)if(const auto request=NewGameplayRequest(*sample)){
         equipmentAttempted=true;
         equipmentStamp=Cache::ObservationTime();
-        const auto scope=work.equipmentDemand.Scope();
+        auto issued=work.equipmentDemand;
+        if(issued.tab){
+            std::lock_guard<std::mutex> lock(state.mutex);
+            issued=state.inactiveDemand.Revalidate(issued,expected,revision,Clock::now());
+        }
+        const auto scope=issued.Scope();
         const auto gear=ReadAppearance(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
-        inactiveTab=work.equipmentDemand.tab;
+        inactiveTab=issued.tab;
         if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
             const auto active=std::find_if(gear.rows.begin(),gear.rows.end(),[](const auto& row){return row.equipment.active.state==GWL_VALUE_KNOWN&&row.equipment.active.value;});
             if(active!=gear.rows.end()){
@@ -522,6 +527,7 @@ void DemandInactiveEquipment(const std::string& account,const std::string& name,
             state->inactiveEquipment.reset();state->inactiveReceived={};
             state->inactiveTab=state->inactiveDemand.tab;
         }
+        configurationVisibility.equipmentSeen=state->inactiveDemand.tab>0;
     }}catch(...){}
 }
 void DemandInactiveBuild(const std::string& account,const std::string& name,int tab) noexcept{
@@ -543,21 +549,23 @@ void DemandInactiveBuild(const std::string& account,const std::string& name,int 
             state->inactiveBuild.reset();state->inactiveBuildReceived={};
             state->inactiveBuildTab=state->inactiveBuildDemand.tab;
         }
-        buildDemandSeen=state->inactiveBuildDemand.tab>0;
+        configurationVisibility.buildSeen=state->inactiveBuildDemand.tab>0;
     }}catch(...){}
 }
-BuildDemandFrame::BuildDemandFrame(const bool& visible) noexcept:windowVisible(visible){buildDemandSeen=false;}
-BuildDemandFrame::~BuildDemandFrame(){
-    const bool visible=windowVisible&&buildDemandSeen;
-    if(!visible&&(buildDemandPreviouslySeen||buildDemandSeen)){
+ConfigurationDemandFrame::ConfigurationDemandFrame(const bool& visible) noexcept:windowVisible(visible){configurationVisibility.Begin();}
+ConfigurationDemandFrame::~ConfigurationDemandFrame(){
+    const auto retire=configurationVisibility.End(windowVisible);
+    if(retire.build||retire.equipment){
         try{if(auto* state=owner.Peek()){
             std::lock_guard<std::mutex> lock(state->mutex);
-            if(state->inactiveBuildDemand.Cancel()){
+            if(retire.build&&state->inactiveBuildDemand.Cancel()){
                 state->inactiveBuild.reset();state->inactiveBuildReceived={};
+            }
+            if(retire.equipment&&state->inactiveDemand.Cancel()){
+                state->inactiveEquipment.reset();state->inactiveReceived={};
             }
         }}catch(...){}
     }
-    buildDemandPreviouslySeen=visible;
 }
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version){
     const auto evidence=CurrentConfiguration(account,name,version);

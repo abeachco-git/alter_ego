@@ -2600,7 +2600,7 @@ void AddonRender() {
     AlterEgo::RuntimeFrame::AcquisitionFrame acquisitionFrame{wikiState};
     AlterEgo::RuntimeFrame::AchievementDemandFrameEnd achievementDemandFrameEnd{achievementsAvailable,g_AchBrowserRendered,g_Achievements};
     AlterEgo::RuntimeFrame::VaultDemandFrame vaultDemand;
-    AlterEgo::Live::RuntimeHost::BuildDemandFrame buildDemandFrame{g_WindowVisible};
+    AlterEgo::Live::RuntimeHost::ConfigurationDemandFrame configurationDemandFrame{g_WindowVisible};
     const bool inventoryShortcut=g_InventoryShortcutRequested.exchange(false);
     const auto toggles=g_UiToggles.Take();
     if(toggles&1){

@@ -1,6 +1,6 @@
 # Package D10.2 — lifecycle evidence checkpoint
 
-Status: open; diagnostic correction only. No runtime ownership, scheduling, ABI, distribution or Fast Load change.
+Status: open; diagnostic and inactive-equipment demand corrections. No ABI, distribution or Fast Load change.
 
 ## Recovered failure
 
@@ -16,3 +16,9 @@ The test now records the first mismatched pair, sequence, synthetic flag, elapse
 - Lifecycle ownership, real caller demand/cadence, bounded queues and render-path audit, measured appearance/persistence overhead and Fast Load host readiness remain open.
 - Preserve five-second active build/equipment watchers, on-demand policies, existing compatibility, D10.1 changes and legacy Fast Load.
 - Runtime changes require applicable native, sanitizer, performance, Windows GCC, lifecycle, exact paired interoperability and independently verified artifacts. No owner-operated game acceptance, signing, publication or Package E.
+
+## Inactive equipment demand lifecycle
+
+Production trace: `dllmain.cpp` constructs the frame guard before main-window early returns and calls the existing background watcher independently of visible tabs. Character Equipment and Compare renew inactive equipment via `ResolveVisibleEquipmentEvidence` and `ResolveVisibleConfigurationEvidence` respectively. Unlike build demand, equipment had no frame-end retirement and its queued worker used the original demand scope without checking retirement. Closing/reopening within the two-second lease could reuse an obsolete interval; queued work could still request all templates after it retired.
+
+Share the build frame-end policy across independent build/equipment domains and requalify both queued requests at dispatch. If inactive demand has retired, the already claimed active watcher continues with ACTIVE scope, not ALL. Keep final generation checks, retained contradiction ownership, ABI 1.3 appearance adaptation and five-second cadence unchanged. Extend the existing native section-refresh regression with independent retirement, hidden window, immediate close/reopen, context and revision changes, expiry and active-only dispatch. Actual in-game render timing remains deferred; exact CI pending.

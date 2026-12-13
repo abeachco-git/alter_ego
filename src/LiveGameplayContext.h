@@ -45,6 +45,23 @@ struct ConfigurationDemand {
     bool Admits(int requested,uint64_t issued,const GWL_Context& expected,uint64_t rev,Clock::time_point now)const{
         return requested>0&&tab==requested&&generation==issued&&Matches(expected,rev,now);
     }
+    // Requalify a queued inactive request at dispatch, not only publication.
+    Issued Revalidate(Issued issued,const GWL_Context& expected,uint64_t rev,Clock::time_point now)const{
+        return Admits(issued.tab,issued.generation,expected,rev,now)?issued:Issued{};
+    }
+};
+// One render frame may have multiple consumers. Only a transition away from
+// a previously observed domain retires its interval; keep the domains separate.
+struct ConfigurationFrameVisibility {
+    bool buildSeen=false,equipmentSeen=false,buildVisible=false,equipmentVisible=false;
+    void Begin(){buildSeen=equipmentSeen=false;}
+    struct Retirement {bool build=false,equipment=false;};
+    Retirement End(bool windowVisible){
+        const bool build=windowVisible&&buildSeen,equipment=windowVisible&&equipmentSeen;
+        const Retirement retire{!build&&(buildVisible||buildSeen),!equipment&&(equipmentVisible||equipmentSeen)};
+        buildVisible=build;equipmentVisible=equipment;
+        return retire;
+    }
 };
 // Only owned copies of the existing host gameplay observation. No native
 // pointers, credentials, or registry IDs are passed over the companion ABI.

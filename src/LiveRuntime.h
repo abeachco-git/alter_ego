@@ -161,11 +161,11 @@ void DemandInactiveEquipment(const std::string& account,const std::string& name,
 void DemandInactiveBuild(const std::string& account,const std::string& name,int tab) noexcept;
 // Frame-end retirement handles hidden, collapsed, navigated-away and missing
 // character paths, including a close/reopen shorter than the lease timeout.
-struct BuildDemandFrame {
-    explicit BuildDemandFrame(const bool& visible) noexcept;
-    BuildDemandFrame(const BuildDemandFrame&)=delete;
-    BuildDemandFrame& operator=(const BuildDemandFrame&)=delete;
-    ~BuildDemandFrame();
+struct ConfigurationDemandFrame {
+    explicit ConfigurationDemandFrame(const bool& visible) noexcept;
+    ConfigurationDemandFrame(const ConfigurationDemandFrame&)=delete;
+    ConfigurationDemandFrame& operator=(const ConfigurationDemandFrame&)=delete;
+    ~ConfigurationDemandFrame();
 private:
     const bool& windowVisible;
 };
