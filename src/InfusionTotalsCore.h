@@ -14,6 +14,9 @@ struct InfusionSummary {
     bool complete = true; // False if public metadata is unavailable.
     int agonyResistance = 0;
     std::map<std::string, int> stats;
+    // Metadata completeness and observed socket coverage are independent.
+    // A partial positive total is a lower bound, not a complete inventory.
+    bool observationsComplete = true;
 };
 // The existing typed fields encode the two modes without a schema rewrite.
  // A mixed legacy projection must be resolved explicitly, never silently
@@ -45,6 +48,29 @@ inline bool InfusionSlotInConfiguration(const std::string& slot,InfusionConfigur
     if(slot=="WeaponAquaticB"||slot=="AquaticB")return c==InfusionConfiguration::WaterB;
     return slot=="Shoulders"||slot=="Coat"||slot=="Gloves"||slot=="Leggings"||slot=="Boots"||
         slot=="Backpack"||slot=="Accessory1"||slot=="Accessory2"||slot=="Ring1"||slot=="Ring2";
+}
+struct LiveInfusionInputs {
+    std::vector<uint32_t> ids;
+    bool complete=false;
+};
+template<class Resolve,class NoSockets>
+LiveInfusionInputs CollectLiveInfusionInputs(InfusionConfiguration config,bool verifiedTab,
+                                             Resolve resolve,NoSockets noSockets){
+    LiveInfusionInputs out;out.complete=verifiedTab;
+    for(const char* slot:{"Helm","Shoulders","Coat","Gloves","Leggings","Boots",
+        "Backpack","Accessory1","Accessory2","Ring1","Ring2","WeaponA1","WeaponA2",
+        "WeaponB1","WeaponB2","HelmAquatic","WeaponAquaticA","WeaponAquaticB"}){
+        if(!InfusionSlotInConfiguration(slot,config))continue;
+        const auto row=resolve(slot);
+        if(row.ambiguous||row.physicalOnly){out.complete=false;continue;}
+        if(!row.item)continue; // omitted slots only count as empty for a verified tab
+        const auto& item=*row.item;
+        if(item.explicitly_empty)continue;
+        if(!item.id){out.complete=false;continue;}
+        for(auto id:item.infusions)if(id)out.ids.push_back(id);
+        if(!item.infusions_observed&&!noSockets(item))out.complete=false;
+    }
+    return out;
 }
 template<class HasSlot> std::vector<InfusionConfiguration> InfusionConfigurations(HasSlot has) {
     using C=InfusionConfiguration;
@@ -88,7 +114,7 @@ template<class Build> void ForgetSlotInfusions(Build& b) {
     }
 }
 template<class Build> bool SetNumericInfusionTotals(Build& b,const InfusionSummary& total) {
-    if(!total.complete)return false;
+    if(!total.complete||!total.observationsComplete)return false;
     ForgetSlotInfusions(b);ForgetAggregateInfusions(b);
     b.infusion_summary_present=true;b.infusion_ar_total=total.agonyResistance;
     b.infusion_stat_totals=total.stats;return true;
@@ -183,6 +209,7 @@ inline void AccumulateInfusionSummary(InfusionSummary& total,const InfusionSumma
 inline InfusionSummary MinimumInfusionSummary(InfusionSummary a,const InfusionSummary& b){
     a.present=a.present||b.present;
     a.complete=a.complete&&b.complete;
+    a.observationsComplete=a.observationsComplete&&b.observationsComplete;
     a.agonyResistance=std::min(a.agonyResistance,b.agonyResistance);
     for(auto it=a.stats.begin();it!=a.stats.end();){
         const auto other=b.stats.find(it->first);
@@ -199,7 +226,8 @@ struct InfusionShortfall {
 inline std::vector<InfusionShortfall> CompareInfusionTotals(
     const InfusionSummary& saved, const InfusionSummary& live) {
     std::vector<InfusionShortfall> issues;
-    if (!saved.present || !saved.complete || !live.complete)
+    if (!saved.present || !saved.complete || !live.complete ||
+        !saved.observationsComplete || !live.observationsComplete)
         return issues; // Unknown is not a confirmed shortage.
     const int ar = AgonyRequirement(saved.agonyResistance);
     if (ar > live.agonyResistance)

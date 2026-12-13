@@ -7,6 +7,7 @@
 #include "GW2API.h"
 #include "BuildCompareCore.h"
 #include "InfusionMatchCore.h"
+#include "TooltipCore.h"
 #include <algorithm>
 #include <array>
 #include <string_view>
@@ -57,20 +58,20 @@ static std::vector<uint32_t> GetSavedGearInfusions(const AlterEgo::SavedBuild& b
     }
     return ids;
 }
-static std::vector<uint32_t> GetLiveGearInfusions(const AlterEgo::Character& ch, int tab,InfusionConfig config) {
-    std::vector<uint32_t> ids;
-    static const char* slots[] = {
-        "Helm", "Shoulders", "Coat", "Gloves", "Leggings", "Boots",
-        "Backpack", "Accessory1", "Accessory2", "Ring1", "Ring2",
-        "WeaponA1", "WeaponA2", "WeaponB1", "WeaponB2",
-        "HelmAquatic","WeaponAquaticA","WeaponAquaticB"
-    };
-    for (const char* slot : slots) {
-        if(!AlterEgo::InfusionSlotInConfiguration(slot,config))continue;
-        const auto* gear=AlterEgo::FindComparisonEquipment(ch.equipment,slot,tab);
-        if (gear) for (uint32_t id : gear->infusions) if (id) ids.push_back(id);
-    }
-    return ids;
+static AlterEgo::LiveInfusionInputs GetLiveGearInfusions(const AlterEgo::Character& ch,int tab,InfusionConfig config){
+    const bool knownTab=tab>0&&(ch.active_equipment_tab==tab||ch.equipment_tab_names.count(tab)!=0||
+        std::any_of(ch.equipment.begin(),ch.equipment.end(),[&](const auto& row){return row.tab==tab&&row.id&&!row.physical_supplement;}));
+    const bool verified=knownTab&&ch.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0;
+    return AlterEgo::CollectLiveInfusionInputs(config,verified,
+        [&](const char* slot){return AlterEgo::ResolveComparisonEquipment(ch.equipment,slot,tab);},
+        [](const auto& row){
+            // Public item definition may prove that there are no sockets,
+            // never that an unknown socket is empty.
+            const auto item=AlterEgo::GW2API::GetItemInfo(row.id);
+            if(!item||item->verified_at<=0)return false;
+            const auto slots=AlterEgo::TooltipCore::DefinitionInfusionSlots(item->details);
+            return slots&&*slots==0&&row.infusions.empty();
+        });
 }
 static AlterEgo::InfusionSummary ComputeInfusionSummary(
     const std::vector<std::pair<uint32_t, int>>& items) {
@@ -153,7 +154,11 @@ AlterEgo::InfusionSummary GetSavedInfusionSummary(const AlterEgo::SavedBuild& b)
     return ComputeSavedSlotInfusions(b);
 }
 AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab,InfusionConfig config) {
-    return ComputeInfusionsFromIds(GetLiveGearInfusions(ch,tab,config));
+    const auto observed=GetLiveGearInfusions(ch,tab,config);
+    auto total=ComputeInfusionsFromIds(observed.ids);
+    total.observationsComplete=observed.complete;
+    total.present=total.present||observed.complete;
+    return total;
 }
 AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab) {
     return GetLiveInfusionSummary(ch,tab,LiveInfusionConfigurations(ch,tab).front());
@@ -173,8 +178,10 @@ void RenderInfusionTotals(const AlterEgo::InfusionSummary& total,
     if (headerAction) headerAction();
     if (!total.complete)
         ImGui::TextDisabled("Totals are partial: missing item metadata or flexible stat requirements.");
+    if(!total.observationsComplete)
+        ImGui::TextDisabled("Socket observations incomplete; shown amounts are minimums.");
     if (!total.present && !edit)
-        ImGui::TextDisabled("No infusion totals specified");
+        ImGui::TextDisabled(total.observationsComplete?"No infusion totals specified":"Infusion amounts unavailable");
     // Saved aggregate targets use the same native frame-height rows in
     // View and Edit, including absent attributes (not a required amount).
     // Do not manufacture values from incomplete evidence or change live totals.

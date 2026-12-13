@@ -64,6 +64,38 @@ int case_infusion_totals(int, char**) {
         return slot=="WeaponB1"||slot=="WeaponAquaticB";
     });
     assert((configurations==std::vector<C>{C::LandB,C::WaterB}));
+    // The shared production collector preserves positive lower bounds,
+    // distinguishes explicit zero from unavailable, and rejects ambiguity.
+    struct Item {uint32_t id=0;bool explicitly_empty=false,infusions_observed=false;
+        std::vector<uint32_t> infusions;};
+    struct Resolution {const Item* item=nullptr;bool ambiguous=false,physicalOnly=false;};
+    std::map<std::string,Item> equipment{{"Ring1",{42,false,false,{7}}}};
+    const auto resolve=[&](const char* slot)->Resolution{
+        const auto it=equipment.find(slot);
+        return it==equipment.end()?Resolution{}:Resolution{&it->second};
+    };
+    const auto noSockets=[](const Item& item){return item.id==99;};
+    auto observed=CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets);
+    assert(!observed.complete&&observed.ids==std::vector<uint32_t>{7});
+    equipment["Ring1"].infusions_observed=true;
+    observed=CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets);
+    assert(observed.complete&&observed.ids==std::vector<uint32_t>{7});
+    assert(!CollectLiveInfusionInputs(C::LandA,false,resolve,noSockets).complete);
+    equipment["Ring1"]={42,false,false,{}};
+    assert(!CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets).complete);
+    equipment["Ring1"].explicitly_empty=true;
+    observed=CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets);
+    assert(observed.complete&&observed.ids.empty());
+    equipment["Ring1"]={99,false,false,{}};
+    assert(CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets).complete);
+    assert(!CollectLiveInfusionInputs(C::LandA,true,[&](const char* slot){
+        return std::string(slot)=="Ring1"?Resolution{nullptr,true,false}:resolve(slot);
+    },noSockets).complete);
+    InfusionSummary partial{true,true,9,{},false};
+    assert(!SetNumericInfusionTotals(b,partial));
+    assert(!MinimumInfusionSummary(live,partial).observationsComplete);
+    saved.complete=true;saved.agonyResistance=150;
+    assert(CompareInfusionTotals(saved,partial).empty());
     Build onlyEnrichment;
     onlyEnrichment.gear["Amulet"].infusion_ids={100};
     onlyEnrichment.infusion_summary_present=true;

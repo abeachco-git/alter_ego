@@ -497,15 +497,7 @@ AlterEgo::BuildComparison Calculate(
         }),configs.end());
         for(auto config:configs){
         const auto liveTotals=GetLiveInfusionSummary(gearCharacter,equipmentTab,config);
-        bool observedComplete=gearCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0;
-        for(const auto& eq:gearCharacter.equipment){
-            if(!eq.id||eq.tab!=equipmentTab||!AlterEgo::InfusionSlotInConfiguration(eq.slot,config))continue;
-            const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,eq.slot,equipmentTab);
-            if(resolution.ambiguous||resolution.physicalOnly){observedComplete=false;continue;}
-            if(eq.infusions_observed||!eq.infusions.empty())continue;
-            const auto capacity=context.resolveInfusionCapacity(eq.slot,liveCharacter.profession,"",eq.id,false);
-            if(!capacity.verified||capacity.limit>0)observedComplete=false;
-        }
+        const bool observedComplete=liveTotals.observationsComplete;
         const std::string prefix=configs.size()>1?std::string(AlterEgo::InfusionConfigurationLabel(config))+" / ":"";
         if (!requiredTotals.complete || !liveTotals.complete ||
             gearCharacter.equipment.empty()||std::find(available.begin(),available.end(),config)==available.end()) {
