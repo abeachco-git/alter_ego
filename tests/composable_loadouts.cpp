@@ -70,6 +70,9 @@ struct ConfigurationCatalog {
         else if(id==42){item.type="UpgradeComponent";item.details={{"kind","Infusion"}};}
         else if(id==43||id==74978){item.type="UpgradeComponent";item.details={{"kind","Rune"}};}
         else if(id==103928){item.type="Weapon";item.details={{"type","Greatsword"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object(),nlohmann::json::object()})}};}
+        else if(id==108468||id==73580){item.type="Weapon";item.details={{"type","Harpoon"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object(),nlohmann::json::object()})}};}
+        else if(id==100001||id==100002){item.type="Weapon";item.details={{"type","Pistol"}};}
+        else if(id==100003){item.type="Weapon";item.details={{"type","Speargun"}};}
         else if(id==79873){item.type="Armor";item.details={{"type","HelmAquatic"},{"weight_class","Light"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object()})}};}
         else if(id==24618||id==24615){item.type="UpgradeComponent";item.details={{"kind","Sigil"}};}
         else if(id==49433||id==49432){item.type="UpgradeComponent";item.details={{"kind","Infusion"}};}
@@ -1075,6 +1078,53 @@ void CheckConfiguration(){
         weapon.upgrades[1]=known(999999);
         ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
         assert(ordinary&&ordinary->equipment[0].upgrades==std::vector<uint32_t>{24618}&&!ordinary->equipment[0].upgrades_observed);
+    }
+    // D10.5.3: a terrestrial spear with the public Harpoon subtype.
+    // Exercise the actual projection, receipt and retrieved overlay path.
+    {
+        const auto known=[](uint32_t id){return GWL_U32{GWL_VALUE_KNOWN,id};};
+        const auto make=[&](uint32_t slot,uint32_t id){
+            GWL_EquipmentRow row{};row.template_index=1;row.active=known(1);
+            row.slot=slot;row.state=id?GWL_SLOT_OCCUPIED:GWL_SLOT_EMPTY;
+            if(id)row.item_id=known(id);
+            return row;
+        };
+        auto main=make(GWL_EQUIP_WEAPON_A_MAIN,100001);
+        auto off=make(GWL_EQUIP_WEAPON_A_OFF,100002);
+        auto spear=make(GWL_EQUIP_WEAPON_B_MAIN,108468);
+        auto vacant=make(GWL_EQUIP_WEAPON_B_OFF,0);
+        spear.stat_id=known(161);spear.upgrades[0]=known(24618);
+        const auto admit=[&](const GWL_EquipmentRow& b){
+            auto projected=ProjectActiveEquipment<ConfigurationCatalog>({main,off,b,vacant},"Engineer");
+            assert(projected&&projected->equipment.size()==4);
+            auto fields=Persistence::EquipmentFields(2,&*projected,true,true);
+            for(const auto& field:fields)assert(AlterEgo::Cache::LiveConfigurationStore::Valid(field));
+            return Persistence::AdmittedEquipment(*projected,Persistence::Receipt{fields});
+        };
+        auto initial=admit(spear);assert(initial&&initial->equipment.size()==4);
+        auto old=*initial;old.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
+        auto removed=admit(make(GWL_EQUIP_WEAPON_B_MAIN,0));assert(removed);
+        auto removal=CC::Equipment(old,*removed,false);
+        const auto* empty=AlterEgo::FindComparisonEquipment(removal.value.equipment,"WeaponB1",2);
+        assert(empty&&empty->explicitly_empty&&!empty->id&&!removal.Has("WeaponB1",CC::Base));
+        auto reequipped=admit(spear);assert(reequipped);
+        auto stale=*removed;stale.scope_stamps=old.scope_stamps;
+        for(const auto* api:{&old,&stale}){
+            auto current=CC::Equipment(*api,*reequipped,false);
+            const auto* item=AlterEgo::FindComparisonEquipment(current.value.equipment,"WeaponB1",2);
+            assert(item&&item->id==108468&&!item->explicitly_empty&&item->stat_id==161);
+            assert(item->upgrades==std::vector<uint32_t>{24618}&&!current.Has("WeaponB1",CC::Base));
+        }
+        spear.item_id=known(73580);
+        auto replacement=admit(spear);assert(replacement);
+        const auto* replaced=AlterEgo::FindComparisonEquipment(replacement->equipment,"WeaponB1",2);
+        assert(replaced&&replaced->id==73580);
+        auto water=spear;water.slot=GWL_EQUIP_WEAPON_AQUATIC_A;
+        assert(ProjectActiveEquipment<ConfigurationCatalog>({water},"Engineer"));
+        spear.item_id=known(100003);
+        assert(!ProjectActiveEquipment<ConfigurationCatalog>({spear},"Engineer"));
+        spear.item_id=known(108468);spear.slot=GWL_EQUIP_WEAPON_B_OFF;
+        assert(!ProjectActiveEquipment<ConfigurationCatalog>({spear},"Engineer"));
     }
     assert(!ProjectActiveEquipment<ConfigurationCatalog>({back,back},"Necromancer"));
     gear={};gear.slot=GWL_EQUIP_HELM;gear.active={GWL_VALUE_KNOWN,1};gear.state=GWL_SLOT_EMPTY;

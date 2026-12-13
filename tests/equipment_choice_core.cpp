@@ -15,9 +15,17 @@ int case_equipment_choice_core(int, char**) {
     assert(!WeaponTypeEligible("WeaponAquaticB","Sword",true,true,false));
     assert(!WeaponTypeEligible("WeaponA1","Trident",false,false,true));
     assert(WeaponTypeEligible("WeaponA1","Spear",false,false,true));
+    for(const auto* spear:{"Harpoon","Spear"}){
+        assert(WeaponTypeEligible("WeaponB1",spear,false,false,true));
+        assert(WeaponTypeEligible("WeaponAquaticB",spear,false,false,true));
+        assert(!WeaponTypeEligible("WeaponB2",spear,false,false,true));
+    }
+    assert(!WeaponTypeEligible("WeaponB1","Speargun",false,false,true));
+    assert(WeaponTypeEligible("WeaponAquaticB","Speargun",false,false,true));
     assert(WeaponEligible("FutureSlot", false, false, false));
     using AlterEgo::EquipmentChoice::PlanWeaponChange;
     assert(!PlanWeaponChange("WeaponA1","Spear","Spear",true).changed);
+    assert(!PlanWeaponChange("WeaponB1","Harpoon","Spear",true).changed);
     const auto land=PlanWeaponChange("WeaponA1","Sword","Spear",true);
     assert(land.changed&&!land.trimToOne&&land.displacedOffhand=="WeaponA2");
     const auto water=PlanWeaponChange("WeaponAquaticA","Trident","Harpoon",false);
@@ -40,5 +48,15 @@ int case_equipment_choice_core(int, char**) {
     assert(ExactItemDefinitionMatchesSlot("WeaponAquaticA","Trident","Necromancer",aqua));
     assert(!ExactItemDefinitionMatchesSlot("WeaponA1","Trident","Necromancer",aqua));
     assert(!ExactItemDefinitionMatchesSlot("WeaponAquaticA","Sword","Necromancer",sword));
+    const Definition spear{"Weapon",{{"type","Harpoon"}}};
+    const Definition gun{"Weapon",{{"type","Speargun"}}};
+    for(const auto* alias:{"Harpoon","Spear"}){
+        assert(ExactItemDefinitionMatchesSlot("WeaponB1",alias,"Engineer",spear));
+        assert(ExactItemDefinitionMatchesSlot("WeaponAquaticB",alias,"Engineer",spear));
+        assert(!ExactItemDefinitionMatchesSlot("WeaponB2",alias,"Engineer",spear));
+        assert(!ExactItemDefinitionMatchesSlot("WeaponB1",alias,"Engineer",gun));
+    }
+    assert(!ExactItemDefinitionMatchesSlot("WeaponB1","Speargun","Engineer",gun));
+    assert(ExactItemDefinitionMatchesSlot("WeaponAquaticB","Speargun","Engineer",gun));
     return 0;
 }

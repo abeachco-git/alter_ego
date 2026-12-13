@@ -68,7 +68,9 @@ inline bool WeaponEligible(const std::string& slot, bool mainhand,
 }
 inline bool WeaponEnvironmentAllowed(const std::string& slot,const std::string& type){
     if(type.empty())return true;
-    const bool waterOnly=type=="Harpoon"||type=="Speargun"||type=="Trident";
+    // Spears share one physical family across terrestrial and aquatic slots.
+    if(type=="Harpoon"||type=="Spear")return true;
+    const bool waterOnly=type=="Speargun"||type=="Trident";
     return IsAquaticWeaponSlot(slot)==waterOnly;
 }
 inline bool WeaponTypeEligible(const std::string& slot,const std::string& type,
@@ -107,6 +109,7 @@ inline bool KnownPhysicalWeaponType(const std::string& type){
 inline std::string CanonicalWeaponType(std::string type){
     if(type=="LongBow")return "Longbow";
     if(type=="ShortBow")return "Shortbow";
+    if(type=="Harpoon")return "Spear";
     return type;
 }
 inline std::string ArmorWeight(const std::string& profession){
@@ -126,9 +129,14 @@ inline bool ExactItemMatchesSlot(const std::string& slot,const std::string& weap
         const auto expected=ArmorWeight(profession);
         return type=="Armor"&&subtype==slot&&(expected.empty()||weight==expected);
     }
-    if(slot=="WeaponA1"||slot=="WeaponA2"||slot=="WeaponB1"||slot=="WeaponB2"||IsAquaticWeaponSlot(slot))
-        return type=="Weapon"&&!weapon.empty()&&KnownPhysicalWeaponType(weapon)&&
-            WeaponEnvironmentAllowed(slot,weapon)&&CanonicalWeaponType(weapon)==CanonicalWeaponType(subtype);
+    if(slot=="WeaponA1"||slot=="WeaponA2"||slot=="WeaponB1"||slot=="WeaponB2"||IsAquaticWeaponSlot(slot)){
+        if(type!="Weapon"||weapon.empty()||CanonicalWeaponType(weapon)!=CanonicalWeaponType(subtype))return false;
+        const auto canonical=CanonicalWeaponType(weapon);
+        for(const auto& physical:PhysicalWeaponTypes)
+            if(canonical==physical.name)
+                return WeaponTypeEligible(slot,canonical,physical.mainhand,physical.offhand,physical.twoHanded);
+        return false;
+    }
     return false;
 }
 // The cache picker and final application check share the identical
