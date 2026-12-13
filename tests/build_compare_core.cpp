@@ -492,6 +492,35 @@ int case_build_compare_core(int, char**) {
     assert(AlterEgo::PreferRecognition(AlterEgo::Recognize(exact),AlterEgo::Recognize(armor)));
     exact.AddUnverified("Aquatic","Breather rune","A","Unknown");
     assert(!AlterEgo::Recognize(exact).Full());
+    {
+        AlterEgo::BuildComparison scoped;
+        scoped.SetCoverage(true,true);
+        scoped.MarkPartialLiveBuild();scoped.MarkPartialLiveEquipment();
+        scoped.Add("Traits","Line 1","1","1","A","A");
+        scoped.Add("Equipment stats","Coat","2","2","B","B");
+        assert(!AlterEgo::Recognize(scoped).SavedRequirementsMatch());
+        scoped.MarkRequirementsEvaluated();
+        const auto verified=AlterEgo::Recognize(scoped);
+        assert(verified.SavedRequirementsMatch()&&!verified.Full());
+        assert(AlterEgo::SummarizeHealth(scoped).warnings.empty());
+        auto mixed=scoped;
+        mixed.ClassifySources([](const auto& row){
+            return AlterEgo::IsGearComparisonGroup(row.group)?AlterEgo::ComparisonSource::MixedApiLive:AlterEgo::ComparisonSource::PartialLive;
+        });
+        assert(!AlterEgo::Recognize(mixed).SavedRequirementsMatch());
+        assert(!AlterEgo::SummarizeHealth(mixed).warnings.empty());
+        auto conflict=scoped;conflict.InvalidateEquipment();
+        assert(!AlterEgo::Recognize(conflict).SavedRequirementsMatch());
+        auto difference=scoped;difference.Add("Sigils","Terrestrial Set II","1","2","A","B");
+        assert(!AlterEgo::Recognize(difference).SavedRequirementsMatch());
+        AlterEgo::BuildComparison empty;empty.MarkRequirementsEvaluated();
+        assert(!AlterEgo::Recognize(empty).SavedRequirementsMatch());
+        auto compatible=scoped;
+        compatible.ClassifySources([](const auto& row){
+            return AlterEgo::IsGearComparisonGroup(row.group)?AlterEgo::ComparisonSource::CompatibleApiLive:AlterEgo::ComparisonSource::PartialLive;
+        });
+        assert(AlterEgo::Recognize(compatible).SavedRequirementsMatch()&&!AlterEgo::Recognize(compatible).Full());
+    }
     AlterEgo::BuildComparison knownEmpty;
     knownEmpty.AddSkill("Terrestrial skills","Utilities","1,2,3","0,2,3","A,B,C","Empty,B,C",false,true);
     assert(knownEmpty.DifferenceCount()==1 && knownEmpty.UnverifiedCount()==0);

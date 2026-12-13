@@ -247,6 +247,13 @@ AlterEgo::BuildComparison Calculate(
             }
             if (compareExactItems && gs.item_id)
                 addId(group("Exact item IDs"), slot, gs.item_id, eq->id, itemName);
+            else if(gs.item_id&&!savedStat&&gs.stat_name.empty()&&gs.weapon_type.empty()&&
+                !(slot=="Relic"&&(saved.relic_id||!saved.relic_name.empty()))){
+                // A physical item alone does not establish functional attributes.
+                // Do not silently omit a saved item whose required metadata is unknown.
+                result.AddUnverified(group("Equipment"),slot,itemName(gs.item_id),
+                    "Functional attributes not established");
+            }
             // Rune and sigil placement is preserved in gear, but their
             // functional comparison is aggregated by type and weapon set.
             if (slot.rfind("Weapon", 0) == 0 || AlterEgo::EquipmentChoice::IsAquaticWeaponSlot(slot)) {
@@ -592,6 +599,7 @@ AlterEgo::BuildComparison Calculate(
     }
     result.SetCoverage(completeBuild,completeGear&&hasLand&&!recorded.empty(),aquaticPartial);
     if(partialLiveEquipment)result.MarkPartialLiveEquipment();
+    result.MarkRequirementsEvaluated();
     return result;
 }
 

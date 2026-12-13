@@ -374,6 +374,9 @@ public:
         rows.back().linkType=type;rows.back().savedLinks=std::move(saved);rows.back().liveLinks=std::move(live);
     }
     void SetCoverage(bool build,bool equipment,bool partialAquatic=false) { buildCoverage=build; equipmentCoverage=equipment; aquaticPartial=partialAquatic; }
+    // Acquisition coverage is retained independently of the recorded requirement verdicts.
+    void MarkRequirementsEvaluated(){requirementsEvaluated=true;}
+    bool RequirementsEvaluated()const{return requirementsEvaluated&&!requirementsInvalidated;}
     void MarkPartialLiveBuild(){partialLiveBuild=true;buildCoverage=false;}
     bool PartialLiveBuild() const {return partialLiveBuild;}
     void MarkPartialLiveEquipment(){partialLiveEquipment=true;equipmentCoverage=false;}
@@ -400,6 +403,7 @@ public:
     // Retrieved values remain visible and correctly labeled, but a
     // protective contradiction without a current body cannot verify gear.
     void InvalidateConfigurationDomain(bool equipment){
+        requirementsInvalidated=true;
         if(equipment)equipmentCoverage=false;else buildCoverage=false;
         for(auto& row:rows)if(IsGearComparisonGroup(row.group)==equipment&&row.verified){
             if(!row.matches)--differences;
@@ -421,6 +425,7 @@ private:
     size_t differences = 0;
     size_t unverified = 0;
     bool buildCoverage=false, equipmentCoverage=false, aquaticPartial=false,partialLiveBuild=false,partialLiveEquipment=false;
+    bool requirementsEvaluated=false,requirementsInvalidated=false;
 };
 
 // Item identity is not effect identity for configurable relics. Only fixed
@@ -558,17 +563,22 @@ struct RecognitionEvidence {
     size_t buildMatches=0, buildDifferences=0;
     bool buildCovered=false,equipmentCovered=false,aquaticPartial=false,partialLiveBuild=false,partialLiveEquipment=false,apiFallback=false;
     bool buildApiFallback=false,equipmentApiFallback=false;
+    bool requirementsEvaluated=false;
     bool Full() const {return buildCovered&&equipmentCovered&&!aquaticPartial&&matches>0&&!differences&&!unverified;}
+    // A directional match of saved requirements is not a complete character snapshot.
+    bool SavedRequirementsMatch()const{return requirementsEvaluated&&matches>0&&!differences&&!unverified;}
     bool Meaningful() const {return matches>0;}
     int Rank() const {
         if(Full())return 0;
-        if(!Meaningful())return 3;
-        return differences?2:1;
+        if(!Meaningful())return 4;
+        if(SavedRequirementsMatch())return 1;
+        return differences?3:2;
     }
 };
 inline RecognitionEvidence Recognize(const BuildComparison& comparison) {
     RecognitionEvidence r;
     r.buildCovered=comparison.BuildCovered();r.equipmentCovered=comparison.EquipmentCovered();r.aquaticPartial=comparison.AquaticPartial();r.partialLiveBuild=comparison.PartialLiveBuild();r.partialLiveEquipment=comparison.PartialLiveEquipment();r.apiFallback=comparison.HasApiFallback();
+    r.requirementsEvaluated=comparison.RequirementsEvaluated();
     for(const auto& row:comparison.Rows()){
         const bool build=!IsGearComparisonGroup(row.group);
         if(BuildComparison::IsApiFallback(row.source)){
@@ -644,6 +654,10 @@ inline ConfigurationHealth SummarizeHealth(const BuildComparison& comparison) {
         bool first=true;
         for(const auto& field:fields){detail+=first?" — ":", ";detail+=field;first=false;}
         h.details.push_back(std::move(detail));
+    }
+    if(h.evidence.SavedRequirementsMatch()){
+        if(!h.evidence.Full())h.details.push_back("Saved requirements verified; complete configuration coverage not established");
+        return h;
     }
     if(!h.evidence.buildCovered&&!unknownBuild)h.details.push_back("Build details not fully available or recorded");
     if(!h.evidence.equipmentCovered&&!unknownGear)h.details.push_back("Equipment details not fully available or recorded");

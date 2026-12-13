@@ -232,11 +232,15 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         ImGui::TextColored(warningColor,"Selected configuration changed; retrieved comparison is incomplete");
     const bool verifiedMatch=recognition.Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity&&
         !buildContradiction&&!equipmentContradiction;
+    const bool verifiedRequirements=recognition.SavedRequirementsMatch()&&buildIdentity&&equipmentIdentity&&
+        !buildContradiction&&!equipmentContradiction;
     if (differences)
         ImGui::TextColored(differenceColor, "%zu field difference%s",
             differences, differences == 1 ? "" : "s");
     else if (verifiedMatch)
         ImGui::TextColored(AlterEgo::UI::SuccessText,"Verified complete match");
+    else if(verifiedRequirements)
+        ImGui::TextColored(AlterEgo::UI::SuccessText,"Saved requirements verified");
     else
         ImGui::TextColored(warningColor,"No verified differences - comparison incomplete");
     if (unverified) {
