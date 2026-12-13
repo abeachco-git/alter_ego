@@ -2,6 +2,7 @@
 // Retrieved character cache codec. The numeric columns keep their historical
 // meaning; only a separate, bounded mask proves an explicitly empty field.
 #include "CharacterBuildTypes.h"
+#include "CharacterCacheNumbers.h"
 #include "SkillEditCore.h"
 #include <stdexcept>
 
@@ -17,7 +18,10 @@ inline const Json* At(const Json& row,const std::string& path){
 }
 template<class T> T Value(const Json& row,const std::string& path,T fallback={}){
     const auto* value=At(row,path);
-    return value&&!value->is_null()?value->get<T>():fallback;
+    if(!value||value->is_null())return fallback;
+    if constexpr(std::is_integral_v<T>&&!std::is_same_v<T,bool>)
+        return CharacterCacheNumbers::Integer<T>(*value);
+    else return value->get<T>();
 }
 inline std::string LinePath(unsigned line){return "/specializations/"+std::to_string(line);}
 inline std::string TraitPath(unsigned line,unsigned tier){return LinePath(line)+"/traits/"+std::to_string(tier);}
@@ -124,7 +128,7 @@ inline BuildTemplate Decode(const Json& bj){
         }
     }
     if(bj.contains("weapons")&&bj["weapons"].is_array()){
-        bt.weapons_known=true;bt.weapons=bj["weapons"].get<std::vector<uint32_t>>();
+        bt.weapons_known=true;bt.weapons=CharacterCacheNumbers::Ids(bj["weapons"]);
     }
     return bt;
 }

@@ -4066,6 +4066,19 @@ int case_database_core(int, char**) {
             const auto badFlag=Cache::CharacterRows::Read(db);
             assert(badFlag&&badFlag->at("characters")[0]["build_tabs"].empty());
         }
+        {
+            auto overflow=verified;
+            overflow["data_refreshed"]=103;overflow["builds_verified"]=103;
+            overflow["build_tabs"][0]["skills"]["heal"]=INT64_C(4294967307);
+            assert(!Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({overflow})}},true));
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("UPDATE character_build_tabs SET is_active=0 WHERE ordinal=1;");
+            db.Exec("UPDATE character_build_tabs SET bar0_heal=4294967307 WHERE ordinal=0;");
+            const auto projected=Cache::CharacterRows::Read(db);
+            assert(projected&&projected->at("characters")[0]["build_tabs"].empty());
+            assert(!projected->at("characters")[0].contains("builds_verified"));
+            assert(projected->at("characters")[0]["equipment"]==verified["equipment"]);
+        }
         verified["data_refreshed"]=104;verified["builds_verified"]=104;
         assert(Cache::WriteCharacters(root,J{{"last_updated",104},{"characters",J::array({verified})}},true));
         assert(Cache::ReadCharacters(root)->at("characters")[0]["build_tabs"].size()==10);
@@ -4143,6 +4156,28 @@ int case_database_core(int, char**) {
         auto invalid=ch;invalid["data_refreshed"]=102;invalid["equipment"][0]["upgrades_observed"]=2;
         assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({invalid})}},true));
         assert(Cache::ReadCharacters(root)==read);
+        // Overflow, negative and fractional socket IDs cannot become
+        // different valid IDs through narrowing. Reject at write; isolate
+        // malformed persisted collection while retaining other evidence.
+        for(const J& bad:{J(INT64_C(4294967303)),J(-1),J(7.5)}){
+            auto malformed=ch;malformed["data_refreshed"]=102;
+            malformed["equipment"][1]["upgrades"]=J::array({bad});
+            assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({malformed})}},true));
+            assert(Cache::ReadCharacters(root)==read);
+        }
+        {
+            Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(root).AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("UPDATE character_equipment_values SET value=4294967303 WHERE equipment_ordinal=1 AND kind='upgrades' AND ordinal=0;");
+            const auto projected=Cache::CharacterRows::Read(db);
+            assert(projected);
+            const auto& row=projected->at("characters")[0]["equipment"][1];
+            assert(row.at("id")==42&&!row.contains("upgrades")&&!row.contains("upgrades_observed"));
+            assert(row.at("infusions")==J::array({9})&&row.at("infusions_observed")==true);
+            assert(db.Scalar("SELECT value FROM character_equipment_values WHERE equipment_ordinal=1 AND kind='upgrades' AND ordinal=0")==INT64_C(4294967303));
+        }
+        ch["data_refreshed"]=103;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({ch})}},true));
+        verify(*Cache::ReadCharacters(root));
         // Historical positive IDs and absent arrays retain their evidence
         // without upgrading either to an observed complete collection.
         for(const int version:{9,10,11,12}){

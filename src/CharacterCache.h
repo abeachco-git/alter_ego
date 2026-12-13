@@ -131,8 +131,7 @@ inline Json Object(const Json& row,const char* key) {
     return *it;
 }
 inline int64_t Int(const Json& j) {
-    if(!j.is_number_integer())throw std::runtime_error("Invalid character integer");
-    return j.get<int64_t>();
+    return CharacterCacheNumbers::Integer<int64_t>(j);
 }
 // Verified Builds must carry the same semantic tab identity as the
 // authenticated endpoint. Historical unstamped records may remain partial.
@@ -208,6 +207,8 @@ inline void Store(Database::Connection& db,const Json& data,bool incremental=fal
         }
         n=0;
         for(const auto& row:Array(ch,"equipment")) {
+            (void)EquipmentSocketCodec::Values(row,"upgrades");
+            (void)EquipmentSocketCodec::Values(row,"infusions");
             eq.Bind(1,id);eq.Bind(2,n);BindFields(eq,3,row,kEquipment);eq.Execute();eq.Reset();
             for(const char* kind:{"upgrades","infusions","dyes"}) {
                 int64_t ordinal=0;
@@ -229,7 +230,7 @@ inline void Store(Database::Connection& db,const Json& data,bool incremental=fal
         }
         n=0;
         for(auto row:Array(ch,"build_tabs")) {
-            (void)BuildCodec::EmptyMask(row);
+            (void)BuildCodec::Decode(row);
             if(row.contains("weapons"))row["weapons_known"]=true;
             bt.Bind(1,id);bt.Bind(2,n);BindFields(bt,3,row,kBuild);bt.Execute();bt.Reset();
             int64_t ordinal=0;
@@ -274,6 +275,14 @@ inline std::optional<Json> Read(Database::Connection& db) {
             attrs.Bind(1,id);attrs.Bind(2,equipment.Integer(0));
             while(attrs.Step())eq["attributes"][attrs.Text(0)]=attrs.Integer(1);
             attrs.Reset();
+            // An invalid socket collection does not disprove the item or
+            // the other collection. Never publish its fabricated ID/zero.
+            for(const auto* kind:{"upgrades","infusions"}){
+                try{(void)EquipmentSocketCodec::Values(eq,kind);}
+                catch(const std::runtime_error&){
+                    eq.erase(kind);eq.erase(std::string(kind)+"_observed");
+                }
+            }
             ch["equipment"].push_back(std::move(eq));
         }
         equipment.Reset();
@@ -282,20 +291,21 @@ inline std::optional<Json> Read(Database::Connection& db) {
         tabnames.Reset();
         ch["build_tabs"]=Json::array();
         builds.Bind(1,id);
-        bool validBuildFlags=true;
+        bool validBuildFlags=true,validBuildNumbers=true;
         while(builds.Step()) {
             if(builds.IsNull(2)||builds.Integer(2)<0||builds.Integer(2)>1)validBuildFlags=false;
             auto bt=ReadFields(builds,1,kBuild);
-            (void)BuildCodec::EmptyMask(bt);
             if(bt.value("weapons_known",false))bt["weapons"]=Json::array();
             bt.erase("weapons_known");
             weapons.Bind(1,id);weapons.Bind(2,builds.Integer(0));
             while(weapons.Step())bt["weapons"].push_back(weapons.Integer(0));
             weapons.Reset();
+            try{(void)BuildCodec::Decode(bt);}
+            catch(const std::exception&){validBuildNumbers=false;}
             ch["build_tabs"].push_back(std::move(bt));
         }
         builds.Reset();
-        if(ch.value("builds_verified",int64_t(0))>0&&(!validBuildFlags||!ValidVerifiedBuildTabs(ch))){
+        if(!validBuildNumbers||(ch.value("builds_verified",int64_t(0))>0&&(!validBuildFlags||!ValidVerifiedBuildTabs(ch)))){
             // Do not publish ambiguous verified bodies or their clock.
             // Core identity, equipment and other scopes remain independent.
             ch.erase("builds_verified");
