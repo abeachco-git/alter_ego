@@ -14,6 +14,7 @@ class ModuleOwner {
     std::unique_ptr<WindowsFiles::VersionLease> version_;
     std::optional<Identity> identity_;
     GWL_ApiV1_2 api_{};
+    GWL_ReadScopedAppearance appearance_=nullptr;
     std::uint32_t token_=0;
     Callbacks::Gate control_; // lifecycle owner only
     Callbacks::Gate calls_;   // admitted runtime callers
@@ -38,7 +39,7 @@ class ModuleOwner {
             WindowsFiles::SamePath(name,L"\\\\?\\"+expected.native());
     }
     void CloseControls(){
-        control_.Close();control_.Drain();api_={};token_=0;
+        control_.Close();control_.Drain();api_={};appearance_=nullptr;token_=0;
     }
     bool UnmapClosed(){
         // Only before initialization or after cooperative shutdown.
@@ -92,7 +93,10 @@ public:
             {
                 Callbacks::Gate::Lease control(control_);
                 Require(bool(control),"interface_admission");
-                api_=NegotiateManifestInterface(discover,manifest);
+                if(manifest.abiMinor==GWL_ABI_APPEARANCE_MINOR){
+                    const auto extended=NegotiateAppearanceInterface(discover,manifest);
+                    api_=extended.scoped;appearance_=extended.read_scoped_appearance;
+                }else api_=NegotiateManifestInterface(discover,manifest);
                 Require(OwnsAddress(module_,api_.observation.base.initialize)&&OwnsAddress(module_,api_.observation.base.echo)&&
                     OwnsAddress(module_,api_.observation.base.shutdown),"interface_functions");
                 const auto owned=[&](auto pointer){return !pointer||OwnsAddress(module_,pointer);};
@@ -100,7 +104,7 @@ public:
                     owned(api_.observation.read_shared_inventory)&&owned(api_.observation.read_bank)&&owned(api_.observation.read_materials)&&
                     owned(api_.observation.read_collections)&&owned(api_.observation.read_wallet)&&owned(api_.observation.read_vault)&&
                     owned(api_.observation.read_pets)&&owned(api_.observation.read_load_roster)&&owned(api_.observation.fast_load)&&
-                    owned(api_.read_scoped_build)&&owned(api_.read_scoped_equipment),"interface_functions");
+                    owned(api_.read_scoped_build)&&owned(api_.read_scoped_equipment)&&owned(appearance_),"interface_functions");
                 initializationAttempted=true;
                 std::uint32_t token=0;
                 const auto status=api_.observation.base.initialize(&token);
@@ -182,6 +186,17 @@ public:
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
         return Detail::InvokeScopedRead<GWL_EquipmentRow,GWL_MAX_EQUIPMENT_ROWS>(api_.read_scoped_equipment,token_,issued,scope,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_EquipmentAppearanceRow> ReadAppearance(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+        Callbacks::Gate::Lease call(calls_);
+        if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
+        if(appearance_)return Detail::InvokeScopedRead<GWL_EquipmentAppearanceRow,GWL_MAX_EQUIPMENT_ROWS>(
+            appearance_,token_,issued,scope,capacity,std::forward<Current>(current));
+        const auto legacy=Detail::InvokeScopedRead<GWL_EquipmentRow,GWL_MAX_EQUIPMENT_ROWS>(
+            api_.read_scoped_equipment,token_,issued,scope,capacity,std::forward<Current>(current));
+        Observation<GWL_EquipmentAppearanceRow> out{legacy.disposition,legacy.status,legacy.result,{},legacy.malformedReply};
+        for(const auto& row:legacy.rows)out.rows.push_back({row,{}});
+        return out;
     }
     template<class Current> Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return Read<GWL_ItemRow,GWL_MAX_ITEMS>(&GWL_ApiV1_1::read_inventory,issued,capacity,std::forward<Current>(current));

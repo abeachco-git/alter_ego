@@ -150,6 +150,9 @@ public:
     template<class Current> Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         return module_.ReadEquipment(issued,scope,capacity,std::forward<Current>(current));
     }
+    template<class Current> Observation<GWL_EquipmentAppearanceRow> ReadAppearance(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+        return module_.ReadAppearance(issued,scope,capacity,std::forward<Current>(current));
+    }
     template<class Current> Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return module_.ReadInventory(issued,capacity,std::forward<Current>(current));
     }

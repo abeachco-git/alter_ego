@@ -335,25 +335,26 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         equipmentAttempted=true;
         equipmentStamp=Cache::ObservationTime();
         const auto scope=work.equipmentDemand.Scope();
-        const auto gear=ReadEquipment(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
+        const auto gear=ReadAppearance(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
         inactiveTab=work.equipmentDemand.tab;
         if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
-            const auto active=std::find_if(gear.rows.begin(),gear.rows.end(),[](const auto& row){return row.active.state==GWL_VALUE_KNOWN&&row.active.value;});
+            const auto active=std::find_if(gear.rows.begin(),gear.rows.end(),[](const auto& row){return row.equipment.active.state==GWL_VALUE_KNOWN&&row.equipment.active.value;});
             if(active!=gear.rows.end()){
                 observed=true;
-                const int tab=static_cast<int>(active->template_index)+1;
+                const int tab=static_cast<int>(active->equipment.template_index)+1;
                 activeTab=tab;
                 if(inactiveTab==tab)inactiveTab=0;
-                for(const auto& row:gear.rows){
+                for(const auto& appearance:gear.rows){
+                    const auto& row=appearance.equipment;
                     if(row.active.value)Configuration::EquipmentDifferences(*ch,row,differences);
                     else if(inactiveTab>0&&static_cast<int>(row.template_index)+1==inactiveTab)
                         Configuration::EquipmentDifferences(*ch,row,inactiveDifferences,false);
                 }
-                if(auto qualified=Configuration::ProjectEquipmentTab<EquipmentCatalog>(gear.rows,ch->profession,scope,tab))
+                if(auto qualified=Configuration::ProjectAppearanceTab<EquipmentCatalog>(gear.rows,*ch,scope,tab))
                     projectedEquipment=std::make_shared<const Character>(std::move(*qualified));
                 equipmentFields=Configuration::Persistence::EquipmentFields(tab,projectedEquipment.get(),true,true);
                 if(inactiveTab>0){
-                    if(auto qualified=Configuration::ProjectEquipmentTab<EquipmentCatalog>(gear.rows,ch->profession,scope,inactiveTab))
+                    if(auto qualified=Configuration::ProjectAppearanceTab<EquipmentCatalog>(gear.rows,*ch,scope,inactiveTab))
                         projectedInactive=std::make_shared<const Character>(std::move(*qualified));
                     const auto fields=Configuration::Persistence::EquipmentFields(inactiveTab,projectedInactive.get(),false,true);
                     equipmentFields.insert(equipmentFields.end(),fields.begin(),fields.end());
@@ -696,6 +697,9 @@ Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationS
 }
 Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
     return ReadOnWorker<GWL_EquipmentRow>(GWL_CAP_EQUIPMENT,issued,current,[&](Manager& manager){return manager.ReadEquipment(issued,scope,capacity,current);});
+}
+Observation<GWL_EquipmentAppearanceRow> ReadAppearance(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_EquipmentAppearanceRow>(GWL_CAP_EQUIPMENT,issued,current,[&](Manager& manager){return manager.ReadAppearance(issued,scope,capacity,current);});
 }
 Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
     return ReadOnWorker<GWL_ItemRow>(GWL_CAP_INVENTORY,issued,current,[&](Manager& manager){return manager.ReadInventory(issued,capacity,current);});

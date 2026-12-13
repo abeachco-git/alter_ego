@@ -114,6 +114,8 @@ inline constexpr std::uint64_t ScopedWalletMask=ScopedPetMask|GWL_CAP_WALLET;
 static_assert(ScopedWalletMask==3455);
 inline constexpr std::uint64_t ScopedVaultMask=ScopedWalletMask|GWL_CAP_VAULT;
 static_assert(ScopedVaultMask==3967);
+inline constexpr uint64_t AppearanceMask=ScopedVaultMask|GWL_CAP_EQUIPMENT_DYES;
+static_assert(AppearanceMask==8063);
 inline constexpr bool ScopedAdmittedMask(std::uint64_t mask){
     return mask==GWL_CAP_BENIGN_ECHO||mask==ScopedConfigurationMask||mask==ScopedInitialMask||mask==ScopedStorageMask||mask==ScopedMaterialMask||mask==ScopedPetMask||mask==ScopedWalletMask||mask==ScopedVaultMask;
 }
@@ -129,11 +131,14 @@ inline Manifest ParseManifest(std::string_view bytes){
                                "filename","size","sha256","commit","epoch","sequence","key","policy"});
     Require(f[0]=="1","schema");Require(f[1]=="GW2Live","product");
     Manifest m;m.version=Version(f[2]);
-    Require(f[3]=="1.0"||f[3]=="1.1"||f[3]=="1.2","abi");Require(f[4]=="windows-x64","architecture");
+    Require(f[3]=="1.0"||f[3]=="1.1"||f[3]=="1.2"||f[3]=="1.3","abi");Require(f[4]=="windows-x64","architecture");
     if(f[3]=="1.0")Require(f[5]=="benign-1","capability");
     else if(f[3]=="1.1"){
         Require(f[5]=="typed-1-"+std::to_string(TypedAdmittedMask),"capability");
         m.abiMinor=GWL_ABI_OBSERVATION_MINOR;m.capabilities=TypedAdmittedMask;
+    }else if(f[3]=="1.3"){
+        Require(f[5]=="appearance-1-"+std::to_string(AppearanceMask),"capability");
+        m.abiMinor=GWL_ABI_APPEARANCE_MINOR;m.capabilities=AppearanceMask;
     }else{
         const auto configuration="scoped-1-"+std::to_string(ScopedConfigurationMask);
         const auto initial="scoped-1-"+std::to_string(ScopedInitialMask);

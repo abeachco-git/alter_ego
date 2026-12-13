@@ -82,6 +82,17 @@ inline GWL_ApiV1_2 NegotiateManifestInterface(GWL_Discover discover,const Manife
     Require(status==GWL_OK,"interface_discovery");
     ValidateInterfaceV1_2(api,authenticated);return api;
 }
+inline GWL_ApiV1_3 NegotiateAppearanceInterface(GWL_Discover discover,const Manifest& authenticated){
+    Require(discover&&authenticated.abiMinor==GWL_ABI_APPEARANCE_MINOR&&
+        authenticated.capabilities==AppearanceMask,"interface_manifest");
+    GWL_ApiV1_3 api{};
+    Require(discover(GWL_ABI_MAJOR,authenticated.abiMinor,sizeof(api),&api.scoped.observation.base)==GWL_OK,
+        "interface_discovery");
+    ValidateInterfacePrefix(api.scoped.observation.base,authenticated,sizeof(api),
+        GWL_ABI_APPEARANCE_MINOR,authenticated.capabilities);
+    Require(gwl_contract::capabilities(api,authenticated.capabilities),"interface_capabilities");
+    return api;
+}
 // A wire-accepted response is not proof of domain completeness. The owning
 // broker must independently qualify public IDs, field coverage and identity
 // at publication. No provider-owned storage escapes this call.
