@@ -4,6 +4,7 @@
 #include <string>
 #include <cstddef>
 #include <cstdint>
+#include <array>
 #include <algorithm>
 namespace AlterEgo { namespace EquipmentChoice {
 inline const char* SlotDisplayName(const std::string& slot) {
@@ -89,6 +90,18 @@ inline unsigned ComponentSections(const std::string& kind){
     if(kind=="aquatic")return AquaticSection;
     if(kind=="relic")return RelicSection;
     return 0;
+}
+// Exact terrestrial set membership is shared by comparison and provenance.
+inline std::array<const char*,2> TerrestrialWeaponSetSlots(unsigned set){
+    return set==0?std::array<const char*,2>{"WeaponA1","WeaponA2"}:
+        std::array<const char*,2>{"WeaponB1","WeaponB2"};
+}
+inline const char* TerrestrialWeaponSetLabel(unsigned set){
+    return set==0?"Terrestrial Set I":"Terrestrial Set II";
+}
+inline bool InTerrestrialWeaponSet(const std::string& slot,unsigned set){
+    const auto slots=TerrestrialWeaponSetSlots(set);
+    return std::any_of(slots.begin(),slots.end(),[&](const char* s){return slot==s;});
 }
 // Physical weapon families are independent of profession eligibility.
 struct PhysicalWeaponType {const char* name;bool mainhand,offhand,twoHanded;};

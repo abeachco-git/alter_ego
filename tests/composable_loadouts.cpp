@@ -1064,6 +1064,18 @@ void CheckConfiguration(){
     assert(!sourceCheck.Rows()[1].verified&&!sourceCheck.Rows()[2].verified);
     assert(sourceCheck.DifferenceCount()==0&&sourceCheck.UnverifiedCount()==2);
     assert(AlterEgo::Recognize(sourceCheck).equipmentApiFallback&&!AlterEgo::Recognize(sourceCheck).buildApiFallback);
+    // One terrestrial set must not inherit the other set's fallback.
+    {
+        CC::EquipmentFallback sources;
+        sources.api["WeaponB1"]=CC::Base|CC::Upgrades;
+        AlterEgo::BuildComparison sets;
+        sets.Add("Sigils","Terrestrial Set I","1","1","1","1");
+        sets.Add("Sigils","Terrestrial Set II","2","2","2","2");
+        sets.ClassifySources([&](const auto& row){return sources.Source(row);});
+        assert(sets.Rows()[0].verified&&sets.Rows()[0].source==AlterEgo::ComparisonSource::PartialLive);
+        assert(!sets.Rows()[1].verified&&sets.Rows()[1].source==AlterEgo::ComparisonSource::MixedApiLive);
+        assert(sets.UnverifiedCount()==1);
+    }
     AlterEgo::BuildComparison protective;
     protective.Add("Equipment stats","Helm","3","3","3","3");
     protective.Add("Exact item IDs","Helm","15","16","15","16");

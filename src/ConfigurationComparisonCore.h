@@ -152,7 +152,14 @@ struct EquipmentFallback {
         // A wholly borrowed collection on an exact same-base position is
         // distinct from a supplemented partial collection or borrowed base.
         if(row.group=="Runes")return AggregateSource(Upgrades,armor);
-        if(row.group=="Sigils")return AggregateSource(Upgrades,landWeapon);
+        if(row.group=="Sigils"){
+            for(const unsigned set:{0u,1u})
+                if(row.field==EquipmentChoice::TerrestrialWeaponSetLabel(set))
+                    return AggregateSource(Upgrades,[&](const auto& slot){
+                        return EquipmentChoice::InTerrestrialWeaponSet(slot,set);
+                    });
+            return AggregateSource(Upgrades,landWeapon);
+        }
         if(row.group=="Infusion totals")return AggregateSource(Infusions,[](const std::string& s){
             return !IsAquaticComparisonSlot(s);
         });

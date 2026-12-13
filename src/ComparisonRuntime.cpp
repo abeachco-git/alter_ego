@@ -177,7 +177,7 @@ AlterEgo::BuildComparison Calculate(
         else result.Add("Build","Weapon proficiency IDs",weaponList(saved.weapons),weaponList(live.weapons),weaponList(saved.weapons),weaponList(live.weapons));
     }
 
-    if (!saved.gear.empty() || !saved.infusion_totals.empty() || saved.relic_id || !saved.relic_name.empty()) {
+    if (!saved.gear.empty() || !saved.infusion_totals.empty() || saved.relic_id || !saved.relic_name.empty() || saved.rune_id || !saved.rune_name.empty()) {
         auto getEquipped = [&](const std::string& slot) -> const AlterEgo::EquipmentItem* {
             return AlterEgo::FindComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
         };
@@ -185,7 +185,7 @@ AlterEgo::BuildComparison Calculate(
             const std::string& slot = entry.first;
             const auto& gs = entry.second;
             const bool aquatic=AlterEgo::IsAquaticComparisonSlot(slot);
-            if(aquatic&&!GearEdit::HasComparisonGearRequirement(gs))continue;
+            if(!GearEdit::HasComparisonGearRequirement(gs))continue;
             const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
             const auto* eq=resolution.item;
             const auto group=[&](const char* land){return aquatic?"Aquatic":land;};
@@ -266,6 +266,8 @@ AlterEgo::BuildComparison Calculate(
         // Aggregate runes across the six armor slots. Per-slot rune placement
         // is a physical detail; identical effects/counts are equivalent.
         nlohmann::json savedRunes = {{"gear", nlohmann::json::object()}};
+        if(saved.rune_id)savedRunes["rune_id"]=saved.rune_id;
+        if(!saved.rune_name.empty())savedRunes["rune_name"]=saved.rune_name;
         nlohmann::json liveRunes = {{"gear", nlohmann::json::object()}};
         const char* armorSlots[] = {
             "Helm","Shoulders","Coat","Gloves","Leggings","Boots"
@@ -315,70 +317,72 @@ AlterEgo::BuildComparison Calculate(
         // Sigils are interchangeable between hands in a weapon set, but
         // weapon sets A and B remain distinct. Preserve item positions for
         // inspection and original game-facing export.
-        nlohmann::json savedSigils = {{"gear", nlohmann::json::object()}};
-        nlohmann::json liveSigils = {{"gear", nlohmann::json::object()}};
-        const char* weaponSlots[] = {"WeaponA1","WeaponA2","WeaponB1","WeaponB2"};
-        std::set<std::string> comparedSets;
-        bool unknownSigilIdentity = false;
-        bool missingLiveSigilData = false;
-        for (const char* slot : weaponSlots) {
-            auto savedItem = saved.gear.find(slot);
-            if (savedItem == saved.gear.end()) continue;
-            const auto& gear = savedItem->second;
-            if (gear.sigil_id || gear.sigil2_id || !gear.sigil.empty() || !gear.sigil2.empty()) {
-                comparedSets.insert(AlterEgo::Composable::Semantics::WeaponSet(slot));
-                if (!gear.sigil.empty() && !gear.sigil_id) unknownSigilIdentity = true;
-                if (!gear.sigil2.empty() && !gear.sigil2_id) unknownSigilIdentity = true;
-                if (gear.sigil_id) savedSigils["gear"][slot]["sigil_id"] = gear.sigil_id;
-                else if (!gear.sigil.empty()) savedSigils["gear"][slot]["sigil"] = gear.sigil;
-                if (gear.sigil2_id) savedSigils["gear"][slot]["sigil2_id"] = gear.sigil2_id;
-                else if (!gear.sigil2.empty()) savedSigils["gear"][slot]["sigil2"] = gear.sigil2;
-            }
-        }
-        for (const char* slot : weaponSlots) {
-            if (!comparedSets.count(AlterEgo::Composable::Semantics::WeaponSet(slot))) continue;
-            const auto* equipped = getEquipped(slot);
-            if (!equipped) {
-                // Missing live equipment is not evidence that a saved sigil
-                // requirement was satisfied (or even definitely differs).
-                const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
-                const bool verifiedTab=gearCharacter.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]>0&&
-                    (gearCharacter.active_equipment_tab==equipmentTab||gearCharacter.equipment_tab_names.count(equipmentTab));
-                const std::string offhand=slot;
-                const char* main=offhand=="WeaponA2"?"WeaponA1":offhand=="WeaponB2"?"WeaponB1":nullptr;
-                if(main&&!resolution.ambiguous&&!resolution.physicalOnly&&!savedSigils["gear"].contains(slot)){
-                    const auto* weapon=getEquipped(main);
-                    const auto definition=weapon&&weapon->id?GW2API::GetItemInfo(weapon->id):nullptr;
-                    if(definition&&EquipmentChoice::VerifiedTwoHandedMainForOffhand(offhand,weapon->id,*definition))
-                        continue;
+        for(const unsigned set:{0u,1u}){
+            nlohmann::json savedSigils = {{"gear", nlohmann::json::object()}};
+            nlohmann::json liveSigils = {{"gear", nlohmann::json::object()}};
+            const auto weaponSlots=EquipmentChoice::TerrestrialWeaponSetSlots(set);
+            bool required=false;
+            bool unknownSigilIdentity = false;
+            bool missingLiveSigilData = false;
+            for (const char* slot : weaponSlots) {
+                auto savedItem = saved.gear.find(slot);
+                if (savedItem == saved.gear.end()) continue;
+                const auto& gear = savedItem->second;
+                if (gear.sigil_id || gear.sigil2_id || !gear.sigil.empty() || !gear.sigil2.empty()) {
+                    required=true;
+                    if (!gear.sigil.empty() && !gear.sigil_id) unknownSigilIdentity = true;
+                    if (!gear.sigil2.empty() && !gear.sigil2_id) unknownSigilIdentity = true;
+                    if (gear.sigil_id) savedSigils["gear"][slot]["sigil_id"] = gear.sigil_id;
+                    else if (!gear.sigil.empty()) savedSigils["gear"][slot]["sigil"] = gear.sigil;
+                    if (gear.sigil2_id) savedSigils["gear"][slot]["sigil2_id"] = gear.sigil2_id;
+                    else if (!gear.sigil2.empty()) savedSigils["gear"][slot]["sigil2"] = gear.sigil2;
                 }
-                if(!verifiedTab||partialLiveEquipment||savedSigils["gear"].contains(slot)||resolution.ambiguous||resolution.physicalOnly)
-                    missingLiveSigilData = true;
-                continue;
             }
-            if(!SocketEvidence::UpgradesComplete(*equipped))missingLiveSigilData=true;
-            if (!equipped->upgrades.empty() && equipped->upgrades[0])
-                liveSigils["gear"][slot]["sigil_id"] = equipped->upgrades[0];
-            if (equipped->upgrades.size() > 1 && equipped->upgrades[1])
-                liveSigils["gear"][slot]["sigil2_id"] = equipped->upgrades[1];
-        }
-        if (!comparedSets.empty()) {
-            const auto expected = AlterEgo::Composable::Semantics::Sigils(savedSigils);
-            const auto observed = AlterEgo::Composable::Semantics::Sigils(liveSigils,!missingLiveSigilData);
-            auto label = [](const AlterEgo::Composable::Semantics::Summary& summary) {
-                std::string str;
-                for (const auto& [id, count] : summary.counts) {
-                    if (!str.empty()) str += ", ";
-                    str += std::to_string(count) + " x " + id;
+            for (const char* slot : weaponSlots) {
+                if (!required) break;
+                const auto* equipped = getEquipped(slot);
+                if (!equipped) {
+                    // Missing live equipment is not evidence that a saved sigil
+                    // requirement was satisfied (or even definitely differs).
+                    const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
+                    const bool verifiedTab=gearCharacter.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]>0&&
+                        (gearCharacter.active_equipment_tab==equipmentTab||gearCharacter.equipment_tab_names.count(equipmentTab));
+                    const std::string offhand=slot;
+                    const char* main=offhand=="WeaponA2"?"WeaponA1":offhand=="WeaponB2"?"WeaponB1":nullptr;
+                    if(main&&!resolution.ambiguous&&!resolution.physicalOnly&&!savedSigils["gear"].contains(slot)){
+                        const auto* weapon=getEquipped(main);
+                        const auto definition=weapon&&weapon->id?GW2API::GetItemInfo(weapon->id):nullptr;
+                        if(definition&&EquipmentChoice::VerifiedTwoHandedMainForOffhand(offhand,weapon->id,*definition))
+                            continue;
+                    }
+                    if(!verifiedTab||partialLiveEquipment||savedSigils["gear"].contains(slot)||resolution.ambiguous||resolution.physicalOnly)
+                        missingLiveSigilData = true;
+                    continue;
                 }
-                return str.empty() ? std::string("(none)") : str;
-            };
-            const auto verdict = AlterEgo::Composable::Semantics::Compare(expected, observed);
-            if (unknownSigilIdentity || missingLiveSigilData ||
-                verdict == AlterEgo::Composable::Semantics::Verdict::Unverified)
-                result.AddUnverified("Sigils", "By weapon set", label(expected), label(observed));
-            else result.AddVerdict("Sigils","By weapon set",verdict==AlterEgo::Composable::Semantics::Verdict::Match?AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Different,label(expected),label(observed));
-            result.SetLastRowLinks(AlterEgo::LINK_ITEM,gearLinks(savedSigils,{"sigil_id","sigil2_id"}),gearLinks(liveSigils,{"sigil_id","sigil2_id"}));
+                if(!SocketEvidence::UpgradesComplete(*equipped))missingLiveSigilData=true;
+                if (!equipped->upgrades.empty() && equipped->upgrades[0])
+                    liveSigils["gear"][slot]["sigil_id"] = equipped->upgrades[0];
+                if (equipped->upgrades.size() > 1 && equipped->upgrades[1])
+                    liveSigils["gear"][slot]["sigil2_id"] = equipped->upgrades[1];
+            }
+            if (required) {
+                const auto expected = AlterEgo::Composable::Semantics::Sigils(savedSigils);
+                const auto observed = AlterEgo::Composable::Semantics::Sigils(liveSigils,!missingLiveSigilData);
+                auto label = [](const AlterEgo::Composable::Semantics::Summary& summary) {
+                    std::string str;
+                    for (const auto& [id, count] : summary.counts) {
+                        if (!str.empty()) str += ", ";
+                        str += std::to_string(count) + " x " + id;
+                    }
+                    return str.empty() ? std::string("(none)") : str;
+                };
+                const auto verdict = AlterEgo::Composable::Semantics::Compare(expected, observed);
+                if (unknownSigilIdentity || missingLiveSigilData ||
+                    verdict == AlterEgo::Composable::Semantics::Verdict::Unverified)
+                    result.AddUnverified("Sigils", EquipmentChoice::TerrestrialWeaponSetLabel(set), label(expected), label(observed));
+                else result.AddVerdict("Sigils",EquipmentChoice::TerrestrialWeaponSetLabel(set),verdict==AlterEgo::Composable::Semantics::Verdict::Match?AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Different,label(expected),label(observed));
+                result.SetLastRowLinks(AlterEgo::LINK_ITEM,gearLinks(savedSigils,{"sigil_id","sigil2_id"}),gearLinks(liveSigils,{"sigil_id","sigil2_id"}));
+            }
         }
 
         // Aquatic runes use five shared armor pieces plus the breather.
