@@ -1,5 +1,6 @@
 #pragma once
 #include "ReferenceMetadataCache.h"
+#include "DyeChannelCore.h"
 #include <chrono>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -134,6 +135,37 @@ inline SkinJson ReadSkinExtras(Database::Connection& db,uint32_t id){
     }
     return out;
 }
+// Layout geometry is admitted only from one coherent verified metadata snapshot.
+template<class Checkpoint>
+inline std::map<uint32_t,DyeChannels::Geometry> ReadSkinGeometries(Database::Connection& db,
+    std::optional<uint32_t> id,Checkpoint checkpoint){
+    std::string sql="SELECT l.skin_id,l.field,l.variant,s.ordinal,s.usable FROM skin_dye_layouts l "
+        "JOIN skin_extra_snapshots d ON d.skin_id=l.skin_id AND d.field='default_dyes' "
+        "JOIN skin_extra_snapshots o ON o.skin_id=l.skin_id AND o.field='dye_overrides' AND o.observed_at=d.observed_at "
+        "LEFT JOIN skin_dye_slots s ON s.skin_id=l.skin_id AND s.field=l.field AND s.variant=l.variant";
+    if(id)sql+=" WHERE l.skin_id=?";
+    sql+=" ORDER BY l.skin_id,l.field,l.variant,s.ordinal";
+    auto q=db.Prepare(sql);
+    if(id)q.Bind(1,*id);
+    std::map<uint32_t,DyeChannels::Geometry> out;
+    while(q.Step()){
+        checkpoint();
+        auto& g=out[static_cast<uint32_t>(q.Integer(0))];
+        DyeChannels::Layout* layout=nullptr;
+        if(q.Text(1)=="default_dyes"){
+            if(!g.defaults)g.defaults=DyeChannels::UnknownLayout;
+            layout=&*g.defaults;
+        }else if(q.Text(1)=="dye_overrides"){
+            layout=&g.overrides.try_emplace(q.Text(2),DyeChannels::UnknownLayout).first->second;
+        }
+        if(!layout||q.IsNull(3))continue;
+        const auto pos=q.Integer(3),usable=q.Integer(4);
+        if(pos<0||pos>=static_cast<int64_t>(DyeChannels::PositionCount)||(usable!=0&&usable!=1))
+            throw std::runtime_error("Invalid stored skin geometry");
+        (*layout)[static_cast<size_t>(pos)]=static_cast<int>(usable);
+    }
+    return out;
+}
 // Return canonical values, including fields owned by the other projection.
 inline SkinJson CommittedSkin(Database::Connection& db,uint32_t id){
     auto q=db.Prepare("SELECT name,type,subtype,weight_class,rarity,icon,dye_slot_count,catalog,fashion FROM skins WHERE id=?");
@@ -149,6 +181,9 @@ inline SkinJson CommittedSkin(Database::Connection& db,uint32_t id){
     if(row.at("catalog").get<bool>()){
         children("SELECT value FROM skin_flags WHERE skin_id=? ORDER BY ordinal","flags");
         children("SELECT value FROM skin_restrictions WHERE skin_id=? ORDER BY ordinal","restrictions");
+        const auto geometries=ReadSkinGeometries(db,id,[]{});
+        const auto g=geometries.find(id);
+        if(g!=geometries.end()&&g->second.defaults)row["dye_geometry"]=DyeChannels::GeometryJson(g->second);
     }
     if(row.contains("dye_slot_count"))
         children("SELECT value FROM skin_dye_materials WHERE skin_id=? ORDER BY ordinal","dye_slot_materials");
@@ -281,6 +316,7 @@ struct StoredSkin {
     std::string name,type,subtype,weightClass,rarity,icon;
     std::optional<int64_t> dyeSlotCount;
     std::vector<std::string> flags,restrictions,dyeMaterials;
+    DyeChannels::Geometry dyeGeometry;
 };
 template<class Checkpoint>
 inline std::optional<std::vector<StoredSkin>> ReadStoredSkins(Database::Connection& db,SkinProjection projection,Checkpoint checkpoint) {
@@ -314,6 +350,8 @@ inline std::optional<std::vector<StoredSkin>> ReadStoredSkins(Database::Connecti
     if(catalog) {
         children("SELECT skin_id,value FROM skin_flags ORDER BY skin_id,ordinal",&StoredSkin::flags);
         children("SELECT skin_id,value FROM skin_restrictions ORDER BY skin_id,ordinal",&StoredSkin::restrictions);
+        auto geometries=ReadSkinGeometries(db,std::nullopt,checkpoint);
+        for(auto& [id,g]:geometries){const auto it=indexes.find(id);if(it!=indexes.end())out.at(it->second).dyeGeometry=std::move(g); }
     } else children("SELECT skin_id,value FROM skin_dye_materials ORDER BY skin_id,ordinal",&StoredSkin::dyeMaterials);
     checkpoint();return out;
 }

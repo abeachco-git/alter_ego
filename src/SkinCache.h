@@ -8,6 +8,7 @@
 #include <optional>
 #include <cstdint>
 #include <nlohmann/json.hpp>
+#include "DyeChannelCore.h"
 
 namespace AlterEgo::PublicCatalog {class DatasetAttempt;}
 namespace Skinventory {
@@ -24,6 +25,7 @@ namespace Skinventory {
         std::string icon_url;
         std::vector<std::string> flags;
         std::vector<std::string> restrictions;
+        AlterEgo::DyeChannels::Geometry dye_geometry;
     };
 
     enum class CacheStatus {

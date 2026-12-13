@@ -1,5 +1,8 @@
 #pragma once
 #include <cstddef>
+#include <array>
+#include <map>
+#include <optional>
 #include <cstdint>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -19,13 +22,57 @@ inline int Channel(int count,const std::vector<std::string>& materials,int posit
 // Retrieved equipment supplies ordered observations for the actual item.
 // Default skin metadata (including a count) is not evidence that a
 // character-specific observed position is absent. Never compact holes.
-enum class State { Unknown, Ambiguous, Remover, Color };
+inline constexpr int Unknown=-1, Inapplicable=-2;
+using Layout=std::array<int,PositionCount>;
+inline constexpr Layout UnknownLayout{-1,-1,-1,-1};
+struct Geometry {
+    std::optional<Layout> defaults;
+    std::map<std::string,Layout> overrides;
+    Layout For(const std::string& race,const std::string& gender)const{
+        if(!defaults)return UnknownLayout;
+        if(overrides.empty())return *defaults;
+        if((race!="Asura"&&race!="Charr"&&race!="Human"&&race!="Norn"&&race!="Sylvari")||
+            (gender!="Male"&&gender!="Female"))return UnknownLayout;
+        const auto it=overrides.find(race+gender);
+        return it==overrides.end()?*defaults:it->second;
+    }
+    bool operator==(const Geometry&)const=default;
+};
+inline nlohmann::json GeometryJson(const Geometry& g){
+    if(!g.defaults)return nullptr;
+    return nlohmann::json{{"default",*g.defaults},{"overrides",g.overrides}};
+}
+inline Geometry ParseGeometry(const nlohmann::json& j){
+    Geometry g;
+    if(!j.is_object()||!j.contains("default")||!j.contains("overrides"))return g;
+    const auto layout=[](const nlohmann::json& v)->std::optional<Layout>{
+        if(!v.is_array()||v.size()!=PositionCount)return {};
+        Layout a{};
+        for(size_t i=0;i<a.size();++i){
+            if(!v[i].is_number_integer()||v[i]<-1||v[i]>1)return {};
+            a[i]=v[i].get<int>();
+        }
+        return a;
+    };
+    g.defaults=layout(j.at("default"));
+    const auto& overrides=j.at("overrides");
+    if(!g.defaults||!overrides.is_object()||overrides.size()>32)return {};
+    for(const auto& [key,v]:overrides.items()){
+        const auto a=layout(v);
+        if(key.empty()||key.size()>64||!a)return {};
+        g.overrides.emplace(key,*a);
+    }
+    return g;
+}
+enum class State { Unknown, Ambiguous, Inapplicable, Remover, Color };
 struct Observation {
     State state=State::Unknown;
     int id=0;
 };
 inline Observation Observe(const std::vector<int>& dyes,std::size_t position){
-    if(position>=PositionCount||position>=dyes.size()||dyes[position]<0)return {};
+    if(position>=PositionCount||position>=dyes.size())return {};
+    if(dyes[position]==Inapplicable)return {State::Inapplicable,0};
+    if(dyes[position]<0)return {};
     const auto id=dyes[position];
     if(id==0)return {State::Ambiguous,0}; // retrieved null or legacy zero
     if(id==1)return {State::Remover,1}; // public dye identity, not applicability

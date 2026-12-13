@@ -79,6 +79,7 @@ namespace Skinventory {
             info.icon_url=row.value("icon",std::string{});
             info.flags=row.value("flags",std::vector<std::string>{});
             info.restrictions=row.value("restrictions",std::vector<std::string>{});
+            if(row.contains("dye_geometry"))info.dye_geometry=AlterEgo::DyeChannels::ParseGeometry(row.at("dye_geometry"));
             staged[info.id]=std::move(info);
         }
         if(staged.empty())return;

@@ -28,6 +28,7 @@ std::optional<Catalog> ReadCatalog(AlterEgo::Database::Connection& db,Checkpoint
         skin.subtype=std::move(r.subtype);skin.weight_class=std::move(r.weightClass);
         skin.rarity=std::move(r.rarity);skin.icon_url=std::move(r.icon);
         skin.flags=std::move(r.flags);skin.restrictions=std::move(r.restrictions);
+        skin.dye_geometry=std::move(r.dyeGeometry);
         out[skin.id]=std::move(skin);
     }
     checkpoint();tx.Commit();return out;
