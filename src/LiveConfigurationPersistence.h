@@ -21,9 +21,8 @@ inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build,bool in
     for(int i=0;i<3;++i){
         const auto& s=build->specializations[i];
         if(s.spec_id&&std::all_of(std::begin(s.traits),std::end(s.traits),[](int v){return v>=0;})){
-            const bool partial=std::any_of(std::begin(s.traits),std::end(s.traits),[](int v){return v==0;});
             out.push_back({Kind::Specialization,tab,i,0,4,{s.spec_id,static_cast<uint32_t>(s.traits[0]),
-                static_cast<uint32_t>(s.traits[1]),static_cast<uint32_t>(s.traits[2])},partial});
+                static_cast<uint32_t>(s.traits[1]),static_cast<uint32_t>(s.traits[2])}});
         }
     }
     const auto& bar=build->terrestrial_skills;
@@ -126,7 +125,18 @@ inline void RestrictBuildAgreement(Differences& differences,const Receipt& recei
     if(selection&&receipt.Selection(Kind::BuildSelection)==tab)allowed|=1u;
     for(int i=0;i<3;++i)
         if(const auto* line=receipt.Find(Kind::Specialization,tab,i)){
-            if(line->values[0])allowed|=1u<<(1+4*i);
+            if(line->values[0]){
+                const unsigned base=1+4*i;
+                allowed|=1u<<base;
+                // A different admitted specialization retires contradictions
+                // about traits of its former identity, not unrelated tiers.
+                if(differences.contradictory&(1u<<base)){
+                    const uint32_t retired=14u<<base;
+                    differences.dependentRetired|=retired;
+                    differences.comparable&=~retired;
+                    differences.contradictory&=~retired;
+                }
+            }
             for(unsigned tier=0;tier<3;++tier)
                 if(line->values[tier+1])allowed|=1u<<(2+4*i+tier);
         }
@@ -258,6 +268,45 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
     EffectiveSkin effectiveSkin=ExplicitRetrievedSkin){
     const auto prepared=PrepareEquipmentReceipt(retrieved,std::move(differences),receipt,tab,active,admitted,effectiveSkin);
     owner.Reconcile(tab,prepared.body,prepared.equipmentTab);
+}
+// Durable build history only protects a retrieved field against an
+// observation newer than its authoritative API watermark. It cannot
+// establish a fresh marker, trait, body or skill.
+inline void RetainBuildProtection(BuildConflicts& owner,const Character& retrieved,
+    const std::vector<Cache::LiveConfigurationStore::Retained>& history){
+    using namespace Cache::LiveConfigurationStore;
+    for(const auto& saved:history){
+        const auto& f=saved.field;
+        if(!Build(f.kind)||!Valid(f)||saved.observedUs<=saved.apiUs||saved.observedUs<=0)continue;
+        if(f.kind==Kind::BuildSelection){
+            if(retrieved.active_build_tab>0&&static_cast<uint32_t>(retrieved.active_build_tab)!=f.values[0])
+                owner.selection.Compare(0,true);
+            continue;
+        }
+        const int index=ComparisonSelection::BuildIndex(retrieved,-1,-1,f.tab);
+        if(index<0)continue;
+        const auto& build=retrieved.build_tabs[index];
+        if(build.profession!=retrieved.profession)continue;
+        auto& diff=owner.bodies[f.tab];
+        if(f.kind==Kind::Specialization){
+            const auto& old=build.specializations[f.position];
+            const unsigned base=1+4*f.position;
+            if((old.spec_id||old.explicitly_empty)&&old.spec_id!=f.values[0]){
+                diff.Compare(base,true);continue;
+            }
+            if(old.spec_id!=f.values[0])continue;
+            for(unsigned i=0;i<3;++i)
+                if(saved.traitUs[i]>saved.apiUs&&f.values[i+1]&&
+                   (old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&(1u<<i))))&&
+                   static_cast<uint32_t>(old.traits[i])!=f.values[i+1])
+                    diff.Compare(base+i+1,true);
+        }else{
+            const auto& bar=build.terrestrial_skills;
+            const uint32_t skills[]={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};
+            const unsigned i=f.kind==Kind::Heal?0:f.kind==Kind::Elite?4:1+f.position;
+            if((skills[i]||(bar.empty_slots&(1u<<i)))&&skills[i]!=f.values[0])diff.Compare(13+i,true);
+        }
+    }
 }
 // A retained admitted base newer than the authoritative retrieved body
 // may protect an exact slot after a revision change or reload. It must

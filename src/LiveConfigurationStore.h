@@ -24,8 +24,9 @@ struct Field {
     uint32_t dependency=0; // exact positive base item for dependent equipment facts
     int count=0;
     std::array<uint32_t,4> values{};
-    // Positive incomplete component or specialization evidence is receipt-only,
-    // never a durable complete array or a replacement for one.
+    // Positive incomplete equipment collections are receipt-only, never
+    // a durable complete array or a replacement for one. Specialization
+    // identity and independently positive traits have durable coordinates.
     bool partial=false;
 };
 struct Retained {
@@ -34,10 +35,13 @@ struct Retained {
     // Historical evidence only. No session or freshness can be inferred
     // from the durable timestamp, even if the row is newer than API.
     int64_t apiUs=0;
+    std::array<int64_t,3> traitUs{}; // independent evidence ages, never refreshed by omission
     // The caller must supply a context-qualified *current* receipt, not the
     // saved timestamp. A historical or superseded field cannot masquerade
     // as current. Dependent values also require the current base identity.
     bool Eligible(int64_t currentReceipt,uint32_t currentBase=0,uint32_t currentSkin=0)const{
+        if(field.kind==Kind::Specialization)
+            for(unsigned i=0;i<3;++i)if(field.values[i+1]&&traitUs[i]!=currentReceipt)return false;
         return currentReceipt>0&&observedUs==currentReceipt&&observedUs>apiUs&&
             (!field.dependency||field.dependency==currentBase)&&
             (!DyeKind(field.kind)||(currentSkin&&field.values[0]==currentSkin));
@@ -50,13 +54,10 @@ inline constexpr bool SkinPosition(int pos){
 }
 inline bool Valid(const Field& f){
     if(f.count<0||f.count>4||f.tab<0||f.tab>static_cast<int>(GWL_MAX_TEMPLATES))return false;
-    // A partial specialization preserves tier coordinates in its receipt;
-    // zero holes mean unavailable, not explicitly empty. Do not write this
-    // sparse representation to the existing complete-only durable schema.
-    if(f.kind==Kind::Specialization&&f.partial)
-        return f.tab>0&&f.position>=0&&f.position<3&&!f.dependency&&f.count==4&&f.values[0]&&
-            std::any_of(f.values.begin()+1,f.values.end(),[](uint32_t v){return v==0;})&&
-            std::all_of(f.values.begin()+1,f.values.end(),[](uint32_t v){return v<=2147483647u;});
+    // Sparse specialization records preserve tier positions. A zero tier
+    // means unavailable, never explicitly empty.
+    if(f.kind==Kind::Specialization)
+        return !f.partial&&f.tab>0&&f.position>=0&&f.position<3&&!f.dependency&&f.count==4&&f.values[0];
     if(f.partial&&(f.count<=0||(f.kind!=Kind::Upgrades&&f.kind!=Kind::Infusions)))return false;
     for(int i=0;i<4;++i)if((f.values[i]!=0)!=(i<f.count))return false;
     switch(f.kind){
@@ -117,8 +118,17 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
     const auto builds=ApiWatermark(db,a,Kind::Specialization),equipment=ApiWatermark(db,a,Kind::Item);
     const auto activeBuild=ApiWatermark(db,a,Kind::BuildSelection),activeEquipment=ApiWatermark(db,a,Kind::EquipmentSelection);
     auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us FROM private_live_configuration_values WHERE account=? AND character=? AND kind=? AND tab=? AND position=?");
-    auto put=db.Prepare("INSERT INTO private_live_configuration_values VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT(account,character,kind,tab,position) DO UPDATE SET dependency=excluded.dependency,observed_us=excluded.observed_us,value_count=excluded.value_count,value1=excluded.value1,value2=excluded.value2,value3=excluded.value3,value4=excluded.value4");
+    // A sparse line only replaces observed coordinates. Preserve old tier
+    // evidence and its original timestamp for protection when the identity
+    // is unchanged; retire all old tiers on an admitted identity change.
+    auto put=db.Prepare("INSERT INTO private_live_configuration_values VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(account,character,kind,tab,position) DO UPDATE SET dependency=excluded.dependency,observed_us=excluded.observed_us,value_count=excluded.value_count,value1=excluded.value1,"
+        "value2=CASE WHEN excluded.kind=3 AND value1=excluded.value1 AND excluded.value2=0 THEN value2 ELSE excluded.value2 END,"
+        "value3=CASE WHEN excluded.kind=3 AND value1=excluded.value1 AND excluded.value3=0 THEN value3 ELSE excluded.value3 END,"
+        "value4=CASE WHEN excluded.kind=3 AND value1=excluded.value1 AND excluded.value4=0 THEN value4 ELSE excluded.value4 END,"
+        "trait1_us=CASE WHEN excluded.kind=3 AND value1=excluded.value1 AND excluded.value2=0 THEN trait1_us ELSE excluded.trait1_us END,"
+        "trait2_us=CASE WHEN excluded.kind=3 AND value1=excluded.value1 AND excluded.value3=0 THEN trait2_us ELSE excluded.trait2_us END,"
+        "trait3_us=CASE WHEN excluded.kind=3 AND value1=excluded.value1 AND excluded.value4=0 THEN trait3_us ELSE excluded.trait3_us END");
     const auto key=[&](auto& q,const Field& f,int offset){
         q.Bind(1,a.account);q.Bind(2,a.name);q.Bind(3+offset,static_cast<int>(f.kind));q.Bind(4+offset,f.tab);q.Bind(5+offset,f.position);
     };
@@ -148,6 +158,7 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
             key(put,f,2);put.Bind(3,a.binding.id);put.Bind(4,a.binding.revision);
             put.Bind(8,f.dependency);put.Bind(9,stamp);put.Bind(10,f.count);
             for(int i=0;i<4;++i)put.Bind(11+i,f.values[i]);
+            for(int i=0;i<3;++i)put.Bind(15+i,f.kind==Kind::Specialization&&f.values[i+1]?stamp:int64_t{0});
             put.Execute();put.Reset();
         }
         winners.push_back(f);
@@ -214,7 +225,7 @@ inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdenti
     if(!Bound(db,a))return {};
     const auto builds=ApiWatermark(db,a,Kind::Specialization),equipment=ApiWatermark(db,a,Kind::Item);
     const auto activeBuild=ApiWatermark(db,a,Kind::BuildSelection),activeEquipment=ApiWatermark(db,a,Kind::EquipmentSelection);
-    auto q=db.Prepare("SELECT kind,tab,position,dependency,value_count,value1,value2,value3,value4,observed_us "
+    auto q=db.Prepare("SELECT kind,tab,position,dependency,value_count,value1,value2,value3,value4,observed_us,trait1_us,trait2_us,trait3_us "
         "FROM private_live_configuration_values WHERE account=? AND character=? AND binding_id=? AND binding_revision=? ORDER BY kind,tab,position");
     q.Bind(1,a.account);q.Bind(2,a.name);q.Bind(3,a.binding.id);q.Bind(4,a.binding.revision);
     std::vector<Retained> out;
@@ -225,7 +236,13 @@ inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdenti
         const auto stamp=q.Integer(9);
         if(!Valid(f)||stamp<=0||out.size()>=GWL_MAX_TEMPLATES*256)throw std::runtime_error("Invalid retained configuration field");
         const auto api=f.kind==Kind::BuildSelection?activeBuild:f.kind==Kind::EquipmentSelection?activeEquipment:Build(f.kind)?builds:equipment;
-        out.push_back({f,stamp,api});
+        std::array<int64_t,3> tiers{};
+        for(int i=0;i<3;++i){
+            tiers[i]=q.Integer(10+i);
+            if(tiers[i]<0||tiers[i]>stamp||(tiers[i]>0)!=(f.kind==Kind::Specialization&&f.values[i+1]>0))
+                throw std::runtime_error("Invalid retained trait observation");
+        }
+        out.push_back({f,stamp,api,tiers});
     }
     return out;
 }

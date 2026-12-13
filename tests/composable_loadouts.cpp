@@ -301,7 +301,7 @@ void CheckConfiguration(){
         assert(body->specializations[0].traits[1]==4&&!body->specializations[0].traits[0]&&
             !body->specializations[0].empty_traits&&!body->specializations[1].explicitly_empty);
         const auto submitted=Persistence::BuildFields(3,&*body);
-        assert(submitted.size()==2&&submitted[1].partial&&AlterEgo::Cache::LiveConfigurationStore::Valid(submitted[1]));
+        assert(submitted.size()==2&&!submitted[1].partial&&AlterEgo::Cache::LiveConfigurationStore::Valid(submitted[1]));
         const Persistence::Receipt receipt{submitted};
         auto admitted=Persistence::AdmittedBuild(*body,receipt);
         assert(admitted&&admitted->specializations[0].spec_id==7&&admitted->specializations[0].traits[1]==4);

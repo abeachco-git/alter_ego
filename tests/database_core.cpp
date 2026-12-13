@@ -3509,6 +3509,40 @@ int case_database_core(int, char**) {
             assert(LC::Store(db,address,142,{gearSelection,item,partialInfusions},&winners));
             assert(winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::EquipmentSelection)==1);
         }
+        // Sparse specialization persistence retains each known trait's
+        // original age. A new identity cannot inherit old dependent traits.
+        {
+            namespace C=AlterEgo::Live::Configuration;
+            DB::Transaction tx(db);
+            std::vector<LC::Field> winners;
+            auto sparse=spec;sparse.values={7,0,24,0};
+            assert(LC::Store(db,address,150,{sparse},&winners)&&winners.size()==1);
+            assert(winners[0].values==sparse.values); // no historical value in current receipt
+            auto read=LC::Read(db,address);
+            auto saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.values[1]==11&&saved->field.values[2]==24&&saved->field.values[3]==33);
+            assert(saved->traitUs[0]==100&&saved->traitUs[1]==150&&saved->traitUs[2]==100&&!saved->Eligible(150));
+            AlterEgo::Character api;api.profession="Warrior";api.active_build_tab=2;
+            auto& build=api.build_tabs.emplace_back();build.tab=2;build.profession=api.profession;
+            build.specializations[0].spec_id=7;build.specializations[0].traits[0]=99;
+            build.specializations[0].traits[1]=22;build.specializations[0].traits[2]=99;
+            C::BuildConflicts history;
+            C::Persistence::RetainBuildProtection(history,api,read);
+            assert(history.BodyMask(2)==(1u<<3)); // old tiers predate API watermark
+            sparse.values={8,0,25,0};
+            assert(LC::Store(db,address,151,{sparse},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.values==sparse.values&&saved->traitUs[0]==0&&saved->traitUs[1]==151&&saved->traitUs[2]==0);
+            C::BuildConflicts changed;
+            C::Persistence::RetainBuildProtection(changed,api,read);
+            assert(changed.BodyMask(2)==(1u<<1));
+            assert(LC::Store(db,address,150,{spec},&winners)&&winners.empty());
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",151,P::ProjectBuildTabs(J::array())));
+            C::BuildConflicts retired;
+            C::Persistence::RetainBuildProtection(retired,api,LC::Read(db,address));
+            assert(!retired.BodyMask(2));
+        }
         // Isolate inactive-build receipts from the earlier equipment fixture:
         // selection and bodies arbitrate independently, equality favors API,
         // and an aborted transaction cannot expose any staged winners.

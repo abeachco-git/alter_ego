@@ -125,15 +125,15 @@ inline BuildMetadataDemand BuildMetadata(const std::vector<GWL_BuildRow>& rows,G
 // Each field is compared independently. Absence of comparison is not
 // evidence of agreement; a partial observation cannot erase a contradiction.
 struct Differences {
-    uint32_t comparable=0,contradictory=0;
+    uint32_t comparable=0,contradictory=0,dependentRetired=0;
     void Compare(unsigned field,bool different){
         const uint32_t bit=uint32_t{1}<<field;
         comparable|=bit;
         if(different)contradictory|=bit;else contradictory&=~bit;
     }
     void Reconcile(const Differences& next){
-        contradictory=(contradictory&~next.comparable)|next.contradictory;
-        comparable|=next.comparable;
+        contradictory=(contradictory&~(next.comparable|next.dependentRetired))|next.contradictory;
+        comparable=(comparable&~next.dependentRetired)|next.comparable;
     }
     bool Conflict()const{return contradictory!=0;}
 };

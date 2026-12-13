@@ -438,13 +438,13 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     // its actual read-start watermark. A stale or rejected receipt
     // cannot replace current API values.
     Cache::LiveConfigurationStore::Receipt buildReceipt,equipmentReceipt;
-    std::vector<Cache::LiveConfigurationStore::Retained> appearanceHistory;
-    // Recover protective historical evidence on the existing configuration
-    // worker, including a version change with no fresh equipment body.
-    bool recoverAppearance=equipmentAttempted;
+    std::vector<Cache::LiveConfigurationStore::Retained> configurationHistory;
+    // Read protective history after the last applicable domain commit,
+    // even when the attempted read has no fresh body.
+    bool recoverHistory=buildAttempted||equipmentAttempted;
     {std::lock_guard<std::mutex> lock(state.mutex);
-        recoverAppearance=recoverAppearance||state.configurationVersion!=version;}
-    if(!buildFields.empty()||!equipmentFields.empty()||recoverAppearance){
+        recoverHistory=recoverHistory||state.configurationVersion!=version;}
+    if(!buildFields.empty()||!equipmentFields.empty()||recoverHistory){
         NativeAccounts::LinkedAccount linked;
         linked.id=address.account;linked.generation=address.credentialGeneration;
         const auto stillCurrent=[&]{
@@ -453,9 +453,12 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             return fresh&&gwl_contract::same_context(*fresh,expected);
         };
         NativeAccounts::CommitIfCharacterCurrent(linked,address,[&]{
-            if(!buildFields.empty())buildReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,buildStamp,buildFields,stillCurrent);
-            if(recoverAppearance)equipmentReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,equipmentStamp,equipmentFields,stillCurrent,&appearanceHistory);
-            return !buildReceipt.fields.empty()||!equipmentReceipt.fields.empty()||!appearanceHistory.empty();
+            if(buildAttempted||!buildFields.empty())
+                buildReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,buildStamp,buildFields,stillCurrent,
+                    equipmentAttempted?nullptr:&configurationHistory);
+            if(equipmentAttempted||(!buildAttempted&&recoverHistory))
+                equipmentReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,equipmentStamp,equipmentFields,stillCurrent,&configurationHistory);
+            return !buildReceipt.fields.empty()||!equipmentReceipt.fields.empty()||!configurationHistory.empty();
         });
     }
     // Do not let a failed cache admission erase an already known
@@ -482,7 +485,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     // Catalog resolution and historical reconstruction happen outside
     // the publication mutex. Only immutable resolved identities enter it.
     std::map<const EquipmentItem*,uint32_t> resolvedSkins;
-    if(equipmentAttempted||!appearanceHistory.empty())
+    if(equipmentAttempted||!configurationHistory.empty())
         for(const auto& item:ch->equipment)
             if(item.tab>0&&!item.physical_supplement)
                 resolvedSkins.emplace(&item,Configuration::EffectiveRetrievedSkin(item,EquipmentCatalog::GetItemInfo));
@@ -490,9 +493,11 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         const auto it=resolvedSkins.find(&item);
         return it==resolvedSkins.end()?0u:it->second;
     };
+    Configuration::BuildConflicts historicalBuildProtection;
+    Configuration::Persistence::RetainBuildProtection(historicalBuildProtection,*ch,configurationHistory);
     Configuration::EquipmentConflicts historicalProtection;
-    Configuration::Persistence::RetainEquipmentBaseProtection(historicalProtection,*ch,appearanceHistory);
-    Configuration::Persistence::RetainDyeProtection(historicalProtection,*ch,appearanceHistory,effectiveSkin);
+    Configuration::Persistence::RetainEquipmentBaseProtection(historicalProtection,*ch,configurationHistory);
+    Configuration::Persistence::RetainDyeProtection(historicalProtection,*ch,configurationHistory,effectiveSkin);
     // Prepare independent receipt deltas against the immutable retrieved
     // generation before taking the publication mutex. The final merge alone
     // may touch the retained owner, after context/revision/demand checks.
@@ -510,6 +515,11 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
     if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
     state.configurationVersion=version;
+    // History only adds protection. Current receipt agreements and
+    // dependency retirement below can settle the exact observed fields.
+    state.configurationConflicts.build.selection.Reconcile(historicalBuildProtection.selection);
+    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
+        state.configurationConflicts.build.bodies[tab].Reconcile(historicalBuildProtection.bodies[tab]);
     if(buildAttempted){
         state.configurationConflicts.build.Reconcile(activeBuildTab,activeBuildDifferences,true);
         state.activeBuild=std::move(projected);state.buildReceived=buildReceived;++state.buildSerial;
