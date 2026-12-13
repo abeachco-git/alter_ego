@@ -137,6 +137,30 @@ int case_section_refresh(int, char**) {
         assert(V::Overlay(period,GWL_VAULT_DAILY,claimValues));
         assert(period.objectives[0].claimed&&period.objectives[0].progress_current==10);
         assert(!period.meta_reward_claimed&&period.meta_progress_current==1);
+        // Controlled Daily claim: a completed unclaimed objective does not
+        // advance the group counter; a qualified positive claim does.
+        auto dailyCounter=period;
+        dailyCounter.meta_progress_current=0;dailyCounter.meta_progress_complete=4;
+        dailyCounter.objectives[0].claimed=false;
+        assert(!DailyClaimProgressLowerBound(dailyCounter));
+        assert(V::Overlay(dailyCounter,GWL_VAULT_DAILY,claimValues));
+        assert(DailyClaimProgressLowerBound(dailyCounter)==1);
+        assert(dailyCounter.meta_progress_current==0&&!dailyCounter.meta_reward_claimed);
+        assert(VaultChest(dailyCounter)==VaultChestState::Incomplete);
+        auto extraClaim=dailyCounter.objectives[0];extraClaim.id=99;extraClaim.liveOnly=true;
+        dailyCounter.objectives.push_back(extraClaim);
+        assert(DailyClaimProgressLowerBound(dailyCounter)==1);
+        dailyCounter.objectives.push_back(dailyCounter.objectives[0]);
+        assert(!DailyClaimProgressLowerBound(dailyCounter));
+        dailyCounter.objectives.pop_back();
+        dailyCounter.meta_progress_complete=1;
+        assert(DailyClaimProgressLowerBound(dailyCounter)==1);
+        assert(VaultChest(dailyCounter)==VaultChestState::Incomplete);
+        dailyCounter.meta_progress_current=1;
+        assert(!DailyClaimProgressLowerBound(dailyCounter));
+        dailyCounter.meta_progress_current=0;dailyCounter.meta_reward_claimed=true;
+        assert(!DailyClaimProgressLowerBound(dailyCounter));
+        assert(VaultChest(dailyCounter)==VaultChestState::Claimed);
         assert(!V::Overlay(period,GWL_VAULT_DAILY,values));
         period.objectives[0]=o;
         period.objectives[0].progress_complete=20;

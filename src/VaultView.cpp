@@ -201,7 +201,15 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
     ImGui::Indent(4.0f);
     if(sectionIndex<2){
         using State=SectionRefresh::VaultChestState;
-        switch(SectionRefresh::VaultChest(period)){
+        // Daily has an independently observed individual-claim counter.
+        // Do not turn a derived lower bound into a group reward claim.
+        const auto lowerBound=sectionIndex==0?SectionRefresh::DailyClaimProgressLowerBound(period):std::nullopt;
+        if(lowerBound){
+            ImGui::TextDisabled("Completion chest: at least %d/%d claimed (API: %d/%d)",
+                *lowerBound,period.meta_progress_complete,period.meta_progress_current,period.meta_progress_complete);
+            if(*lowerBound>=period.meta_progress_complete)
+                ImGui::TextDisabled("Threshold reached; group claim status awaiting API");
+        }else switch(SectionRefresh::VaultChest(period)){
             case State::Claimed: ImGui::TextDisabled("Completion chest (API): claimed");break;
             case State::Available: ImGui::TextColored(ImVec4(1.f,.85f,.45f,1.f),"Completion chest (API): available to claim");break;
             case State::Incomplete: ImGui::TextDisabled("Completion chest (API): %d/%d",period.meta_progress_current,period.meta_progress_complete);break;
