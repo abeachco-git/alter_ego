@@ -3917,6 +3917,78 @@ int case_database_core(int, char**) {
     }
     {
         namespace Cache=AlterEgo::Cache;
+        namespace Codec=Cache::EquipmentSocketCodec;
+        namespace LC=AlterEgo::Live::Configuration;
+        using J=Cache::CharacterRows::Json;
+        using AlterEgo::EquipmentItem;
+        const auto root=(temp.dir/"character-socket-evidence").u8string();
+        EquipmentItem empty;empty.id=42;empty.slot="Helm";empty.tab=1;
+        empty.upgrades_observed=true;empty.infusions_observed=true;
+        auto positive=empty;positive.upgrades={7,8};positive.infusions={9};
+        auto unknown=empty;unknown.upgrades_observed=false;unknown.infusions_observed=false;
+        auto partial=positive;partial.upgrades_observed=false;
+        const std::vector<EquipmentItem> originals={empty,positive,unknown,partial};
+        J rows=J::array();
+        for(const auto& item:originals){
+            J row={{"id",item.id},{"slot",item.slot},{"tab",item.tab}};
+            Codec::Encode(row,item);rows.push_back(row);
+        }
+        J ch={{"name","Hero"},{"account_name","A"},{"data_refreshed",100},{"equipment",rows}};
+        J snapshot={{"last_updated",100},{"characters",J::array({ch})}};
+        const auto differences=[](const EquipmentItem& item){
+            AlterEgo::Character owner;owner.active_equipment_tab=1;owner.equipment={item};
+            GWL_EquipmentRow row{};row.slot=GWL_EQUIP_HELM;row.state=GWL_SLOT_OCCUPIED;
+            row.item_id={GWL_VALUE_KNOWN,42};row.upgrades[0]={GWL_VALUE_KNOWN,7};
+            row.infusions[0]={GWL_VALUE_KNOWN,9};
+            LC::EquipmentObservation diff;LC::EquipmentDifferences(owner,row,diff);
+            return diff.body.slots[GWL_EQUIP_HELM];
+        };
+        assert((differences(empty).contradictory&24u)==24u);
+        assert((differences(unknown).comparable&24u)==0);
+        const auto verify=[&](const J& stored){
+            const auto& restored=stored.at("characters").at(0).at("equipment");
+            assert(restored==rows);
+            for(size_t i=0;i<originals.size();++i){
+                auto item=originals[i];
+                item.upgrades.clear();item.infusions.clear();
+                item.upgrades_observed=false;item.infusions_observed=false;
+                Codec::Decode(restored[i],item);
+                assert(item.upgrades==originals[i].upgrades&&item.infusions==originals[i].infusions);
+                assert(item.upgrades_observed==originals[i].upgrades_observed);
+                assert(item.infusions_observed==originals[i].infusions_observed);
+                const auto a=differences(originals[i]),b=differences(item);
+                assert(a.comparable==b.comparable&&a.contradictory==b.contradictory);
+            }
+        };
+        assert(Cache::WriteCharacters(root,snapshot));
+        auto read=Cache::ReadCharacters(root);assert(read);verify(*read);
+        ch["data_refreshed"]=101;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",101},{"characters",J::array({ch})}},true));
+        read=Cache::ReadCharacters(root);assert(read);verify(*read);
+        auto invalid=ch;invalid["data_refreshed"]=102;invalid["equipment"][0]["upgrades_observed"]=2;
+        assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({invalid})}},true));
+        assert(Cache::ReadCharacters(root)==read);
+        // Historical positive IDs and absent arrays retain their evidence
+        // without upgrading either to an observed complete collection.
+        for(const int version:{9,10,11,12}){
+            const auto legacyRoot=(temp.dir/("character-socket-evidence-v"+std::to_string(version))).u8string();
+            const auto path=AlterEgo::Storage::Paths(legacyRoot).AccountCache();
+            std::filesystem::create_directories(path.parent_path());
+            {
+                DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+                DB::Migrate(db,AlterEgo::Storage::Rev1::AccountCacheApplicationId,version,Cache::UpgradeAccountCacheSchema);
+                db.Exec("INSERT INTO character_snapshot VALUES(1,10);INSERT INTO character_rows(character_id,account_name,name) VALUES(1,'A','Old');"
+                    "INSERT INTO character_equipment(character_id,ordinal,item_id,slot,tab) VALUES(1,0,42,'Helm',1);"
+                    "INSERT INTO character_equipment_values VALUES(1,0,'upgrades',0,7)");
+            }
+            auto old=Cache::ReadCharacters(legacyRoot);assert(old);
+            EquipmentItem item;Codec::Decode(old->at("characters")[0]["equipment"][0],item);
+            assert(item.upgrades==std::vector<uint32_t>{7}&&item.infusions.empty());
+            assert(!item.upgrades_observed&&!item.infusions_observed);
+        }
+    }
+    {
+        namespace Cache=AlterEgo::Cache;
         using J=Cache::CharacterRows::Json;
         const auto root=(temp.dir/"characters").u8string();
         const AlterEgo::Storage::Paths paths(root);

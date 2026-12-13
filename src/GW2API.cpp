@@ -1420,8 +1420,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     if(eq.bound_to_known||!eq.bound_to.empty())ej["bound_to"]=eq.bound_to;
                     if(eq.charges>=0)ej["charges"]=eq.charges;
                     ej["physical_supplement"]=eq.physical_supplement;
-                    if (!eq.upgrades.empty()) ej["upgrades"] = eq.upgrades;
-                    if (!eq.infusions.empty()) ej["infusions"] = eq.infusions;
+                    Cache::EquipmentSocketCodec::Encode(ej,eq);
                     if (!eq.dyes.empty()) ej["dyes"] = eq.dyes;
                     if (eq.stat_id != 0) ej["stat_id"] = eq.stat_id;
                     if (!eq.attributes.empty()) {
@@ -1525,14 +1524,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                             eq.bound_to=ej.value("bound_to",std::string());
                             eq.charges=ej.value("charges",int64_t(-1));
                             eq.physical_supplement=ej.value("physical_supplement",false);
-                            if (ej.contains("upgrades")) {
-                                for (const auto& u : ej["upgrades"])
-                                    eq.upgrades.push_back(u.get<uint32_t>());
-                            }
-                            if (ej.contains("infusions")) {
-                                for (const auto& inf : ej["infusions"])
-                                    eq.infusions.push_back(inf.get<uint32_t>());
-                            }
+                            Cache::EquipmentSocketCodec::Decode(ej,eq);
                             if(ej.contains("dyes"))eq.dyes=DyeChannels::ParseRetrieved(ej.at("dyes"));
                             eq.stat_id = ej.value("stat_id", (uint32_t)0);
                             if (ej.contains("attributes") && ej["attributes"].is_object()) {
