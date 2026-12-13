@@ -62,6 +62,10 @@ std::vector<Slot> ParseArray(const Json& j,const std::string& account,const std:
     std::set<uint32_t> materialIds;
     for(const auto& row:j){const auto pos=prefix+std::to_string(i++);
         if(row.is_null()){
+            // A semantic material balance has no positional empty marker.
+            // Skipping an unidentified row would turn incomplete stock
+            // evidence into a successful complete material snapshot.
+            if(scope=="Materials")throw std::runtime_error("Unidentified material balance");
             if(PositionalSource(scope)){
                 Slot empty;empty.account=account;empty.scope=scope;empty.character=character;empty.position=pos;
                 out.push_back(std::move(empty)); // ID zero is an in-memory null marker, never an item ID.

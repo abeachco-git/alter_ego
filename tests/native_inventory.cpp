@@ -2472,6 +2472,14 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(rejected);
             assert(ParseArray(Json::parse(json),"A","Bank").size()==2);
         }
+        // Null is an explicit empty physical slot, not a material balance.
+        const auto nullRow=Json::parse(R"([{"id":42,"count":3},null])");
+        bool nullRejected=false;
+        try{ParseArray(nullRow,"A","Materials",{},{},false);}
+        catch(const std::exception&){nullRejected=true;}
+        assert(nullRejected);
+        const auto bankWithEmpty=ParseArray(nullRow,"A","Bank");
+        assert(bankWithEmpty.size()==2&&bankWithEmpty[0].id==42&&bankWithEmpty[1].id==0);
         auto duplicate=good;duplicate.push_back(good.front());duplicate.back().position="2";
         bool rejected=false;
         try{Record(r,{"A","Materials","","Ready",101,101},&duplicate);}
