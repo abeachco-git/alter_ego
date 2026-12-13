@@ -80,6 +80,9 @@ struct ConfigurationCatalog {
         else if(id==9003){info.type="Armor";info.subtype="Helm";info.weight_class="Heavy";}
         else if(id==9004){info.type="Back";}
         else if(id==9005){info.type="Weapon";info.subtype="Greatsword";}
+        else if(id==9006){info.type="Armor";info.subtype="HelmAquatic";info.weight_class="Light";}
+        else if(id==9007){info.type="Weapon";info.subtype="Sword";}
+        else if(id==9008){info.type="Armor";info.subtype="Helm";info.weight_class="Light";}
         else return {};
         return info;
     }
@@ -603,6 +606,16 @@ void CheckConfiguration(){
         auto wireBack=back;wireBack.skin_id={GWL_VALUE_KNOWN,9004};
         auto backSkin=ProjectActiveEquipment<ConfigurationCatalog>({wireBack},"Necromancer");
         assert(backSkin&&backSkin->equipment.front().skin==9004);
+        auto activeWire=gear;activeWire.skin_id={GWL_VALUE_KNOWN,9001};
+        auto inactiveWire=activeWire;inactiveWire.template_index=0;inactiveWire.active.value=0;inactiveWire.skin_id.value=9008;
+        auto inactiveProjection=ProjectEquipmentTab<ConfigurationCatalog>({activeWire,inactiveWire},"Necromancer",GWL_CONFIGURATION_ALL,1);
+        assert(inactiveProjection&&inactiveProjection->equipment.front().skin==9008);
+        const auto inactiveFields=Persistence::EquipmentFields(1,&*inactiveProjection,false);
+        auto bothFields=fields;bothFields.insert(bothFields.end(),inactiveFields.begin(),inactiveFields.end());
+        Persistence::Receipt both{bothFields};
+        auto activeBody=Persistence::AdmittedEquipment(*appearance,both);
+        auto inactiveBody=Persistence::AdmittedEquipment(*inactiveProjection,both);
+        assert(activeBody&&inactiveBody&&activeBody->equipment.front().skin==9001&&inactiveBody->equipment.front().skin==9008);
         auto mismatched=*skin;mismatched.dependency=99;
         auto rejected=Persistence::AdmittedEquipment(*appearance,Persistence::Receipt{{*receipt.Find(K::Item,2,GWL_EQUIP_HELM),mismatched}});
         assert(rejected&&!rejected->equipment.front().skin);
@@ -735,6 +748,15 @@ void CheckConfiguration(){
         assert(admitted&&admitted->equipment.size()==2);
         const auto* persisted=AlterEgo::FindComparisonEquipment(admitted->equipment,"WeaponA1",2);
         assert(persisted&&persisted->infusions==sword.infusions&&persisted->infusions_observed);
+        // Both wire generations must preserve the original base and socket data.
+        weapon.skin_id=known(9005);breather.skin_id=known(9006);
+        auto withSkins=ProjectActiveEquipment<ConfigurationCatalog>({weapon,breather},"Necromancer");
+        assert(withSkins&&withSkins->equipment[0].skin==9005&&withSkins->equipment[1].skin==9006);
+        assert(withSkins->equipment[0].infusions==sword.infusions&&withSkins->equipment[1].upgrades==helm.upgrades);
+        weapon.skin_id=known(9007); // wrong physical weapon family
+        auto wrongSkin=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
+        assert(wrongSkin&&!wrongSkin->equipment.front().skin&&wrongSkin->equipment.front().infusions==sword.infusions);
+        weapon.skin_id={};breather.skin_id={};
         weapon.infusions[1]={};
         ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
         assert(ordinary&&ordinary->equipment.front().infusions.size()==1&&!ordinary->equipment.front().infusions_observed);

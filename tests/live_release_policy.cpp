@@ -163,6 +163,13 @@ GWL_Status GWL_CALL ScopedEquipmentFixture(uint32_t token,const GWL_Request* q,G
     rows[0].template_index=2;rows[0].active={GWL_VALUE_KNOWN,1};rows[0].slot=GWL_EQUIP_COAT;
     rows[1]=rows[0];rows[1].slot=GWL_EQUIP_BOOTS;
     if(q->request_id==2)rows[1].template_index=3;
+    if(q->request_id>=3){
+        rows[0].state=GWL_SLOT_OCCUPIED;rows[0].item_id={GWL_VALUE_KNOWN,100};
+        rows[0].stat_id={GWL_VALUE_KNOWN,10};
+        // Old and new peers share this optional wire field.
+        if(q->request_id==4)rows[0].skin_id={GWL_VALUE_KNOWN,200};
+        if(q->request_id==5)rows[1].skin_id={GWL_VALUE_KNOWN,201};
+    }
     return GWL_PARTIAL;
 }
 namespace ManualFixture {
@@ -256,6 +263,16 @@ void QualifyScopedObservation(GWL_Request q){
     assert(gear().disposition==ReadDisposition::Accepted);
     q.request_id=2;
     assert(gear().disposition==ReadDisposition::InvalidPayload);
+    q.request_id=3;
+    const auto legacy=gear();
+    q.request_id=4;
+    const auto appearance=gear();
+    assert(legacy.disposition==ReadDisposition::Accepted&&appearance.disposition==ReadDisposition::Accepted);
+    assert(legacy.rows.size()==2&&appearance.rows.size()==2);
+    assert(legacy.rows[0].item_id.value==appearance.rows[0].item_id.value&&legacy.rows[0].stat_id.value==appearance.rows[0].stat_id.value);
+    assert(legacy.rows[0].skin_id.state==GWL_VALUE_UNKNOWN&&appearance.rows[0].skin_id.state==GWL_VALUE_KNOWN&&appearance.rows[0].skin_id.value==200);
+    q.request_id=5;
+    assert(gear().disposition==ReadDisposition::InvalidPayload); // skin on an unknown position
     unsigned samples=0;
     auto changing=[&]()->std::optional<GWL_Context>{auto c=q.context;if(++samples==2)++c.character_generation;return c;};
     q.request_id=1;
