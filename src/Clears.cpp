@@ -1138,26 +1138,10 @@ void LoadVaultCache() {
         AlterEgo::Cache::CompletionDataset::Vault,account);
     if(!snapshot)return;
 
-    auto deserializePeriod = [](const nlohmann::json& j) -> VaultPeriod {
-        VaultPeriod p;
-        p.meta_progress_current  = j.value("meta_progress_current", 0);
-        p.meta_progress_complete = j.value("meta_progress_complete", 0);
-        p.meta_reward_astral     = j.value("meta_reward_astral", 0);
-        p.meta_reward_claimed    = j.value("meta_reward_claimed", false);
-        if (j.contains("objectives") && j["objectives"].is_array()) {
-            for (const auto& oj : j["objectives"]) {
-                VaultObjective o;
-                o.id                = oj.value("id", 0u);
-                o.title             = oj.value("title", "");
-                o.track             = oj.value("track", "");
-                o.acclaim           = oj.value("acclaim", 0);
-                o.progress_current  = oj.value("progress_current", 0);
-                o.progress_complete = oj.value("progress_complete", 0);
-                o.claimed           = oj.value("claimed", false);
-                p.objectives.push_back(std::move(o));
-            }
-        }
-        return p;
+    // The cache reader validates each period independently. Restore with
+    // the same typed decoder as the authenticated API response.
+    const auto deserializePeriod=[](const nlohmann::json& j,bool special=false){
+        return AlterEgo::NativeProgress::ParseVault(j,special);
     };
 
     try {
@@ -1200,7 +1184,7 @@ void LoadVaultCache() {
             }
             if (!dailyStale  && j.contains("daily"))   g_VaultDaily   = deserializePeriod(j["daily"]);
             if (!weeklyStale && j.contains("weekly"))  g_VaultWeekly  = deserializePeriod(j["weekly"]);
-            if (j.contains("special"))                 g_VaultSpecial = deserializePeriod(j["special"]);
+            if (j.contains("special"))                 g_VaultSpecial = deserializePeriod(j["special"],true);
             int64_t seasonEndEpoch = j.value("season_end", (int64_t)0);
             if (seasonEndEpoch > 0)
                 g_VaultSeasonEnd = std::chrono::system_clock::from_time_t((time_t)seasonEndEpoch);

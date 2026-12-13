@@ -2959,7 +2959,12 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(Match("Valkyrie Krait Star",12345,"12345 valk"));
     assert(Match("Version 12345",99,"12345"));
     using AlterEgo::Cache::CompletionDataset;
-    const auto vaultPeriod=[](int64_t stamp,int id){return Json{{"fetched_at",stamp},{"objectives",Json::array({Json{{"id",id},{"title","Objective"},{"claimed",false}}})}};};
+    const auto vaultPeriod=[](int64_t stamp,int id){
+        return Json{{"fetched_at",stamp},{"meta_progress_current",0},{"meta_progress_complete",1},
+            {"meta_reward_astral",0},{"meta_reward_claimed",false},
+            {"objectives",Json::array({Json{{"id",id},{"title","Objective"},{"track","PvE"},
+                {"acclaim",0},{"progress_current",0},{"progress_complete",1},{"claimed",false}}})}};
+    };
     assert(Cache::WriteVaultPeriods(root,"account-a",Json{{"account","account-a"},{"daily",vaultPeriod(100,1)},{"weekly",vaultPeriod(100,2)}}));
     assert(Cache::WriteVaultPeriods(root,"account-a",Json{{"account","account-a"},{"daily",vaultPeriod(200,3)}}));
     auto snap=Cache::ReadCompletion(root,CompletionDataset::Vault,"account-a");
@@ -2984,6 +2989,30 @@ INSERT INTO character_identity_pending VALUES('A',1);
     snap=Cache::ReadCompletion(root,CompletionDataset::Vault,"account-a");
     assert(snap&&snap->at("special").at("fetched_at")==330&&snap->at("weekly").at("fetched_at")==100);
     assert(Cache::ReadCompletion(root,CompletionDataset::Vault,"account-b")->at("daily").at("fetched_at")==260);
+    // An incomplete section must not gain a successful cache stamp by
+    // manufacturing zero reward/progress fields. Genuine zeros survive.
+    auto missing=vaultPeriod(340,11);missing["objectives"][0].erase("acclaim");
+    assert(!Cache::WriteVaultPeriods(root,"account-a",Json{{"account","account-a"},{"weekly",missing}}));
+    auto duplicate=vaultPeriod(340,11);
+    duplicate["objectives"].push_back(duplicate["objectives"][0]);
+    assert(!Cache::WriteVaultPeriods(root,"account-a",Json{{"account","account-a"},{"weekly",duplicate}}));
+    snap=Cache::ReadCompletion(root,CompletionDataset::Vault,"account-a");
+    assert(snap&&snap->at("weekly").at("fetched_at")==100);
+    const auto decoded=NativeProgress::ParseVault(snap->at("daily"),false);
+    assert(decoded.objectives[0].acclaim==0&&decoded.objectives[0].progress_current==0);
+    {
+        Cache::AccountCacheConnection db(Storage::Paths(root).AccountCache().u8string(),Database::Connection::OpenMode::Existing);
+        db.Exec("UPDATE vault_objectives SET claimed=2 WHERE account='account-a' AND section='weekly';");
+        auto retained=Cache::CompletionRows::Read(db,CompletionDataset::Vault,"account-a");
+        assert(retained&&retained->contains("daily")&&retained->contains("special")&&!retained->contains("weekly"));
+        db.Exec("UPDATE vault_objectives SET claimed=0,acclaim=4294967296 WHERE account='account-a' AND section='weekly';");
+        retained=Cache::CompletionRows::Read(db,CompletionDataset::Vault,"account-a");
+        assert(retained&&!retained->contains("weekly")&&retained->contains("daily"));
+        assert(db.Scalar("SELECT acclaim FROM vault_objectives WHERE account='account-a' AND section='weekly'")==INT64_C(4294967296));
+    }
+    assert(Cache::WriteVaultPeriods(root,"account-a",Json{{"account","account-a"},{"weekly",vaultPeriod(350,12)}}));
+    snap=Cache::ReadCompletion(root,CompletionDataset::Vault,"account-a");
+    assert(snap&&snap->at("weekly").at("fetched_at")==350&&snap->at("daily").at("fetched_at")==200);
     std::filesystem::remove_all(root);{
         using namespace AlterEgo::NativeInventory;
         Slot slot;slot.account="a";slot.scope="Materials";slot.binding=Binding::Unknown;
