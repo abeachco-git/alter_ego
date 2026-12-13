@@ -870,7 +870,8 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,tab,state.equipmentTab>0,
         GW2API::GetCharacterDataRevision(),std::move(evidence));
     if(const auto* gear=evidence.EquipmentFor(ch,tab))
-        projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentConflictFor(tab,ch.active_equipment_tab));
+        projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentSelectionConflictFor(tab,ch.active_equipment_tab),
+            evidence.equipmentConflicts.BodyMask(tab));
     const bool missingBody=evidence.MissingSelectedEquipmentBody(ch,tab,
         [](const Character& owner,int selected){return CaptureSource::HasEquipment(owner,selected);});
     if(missingBody){

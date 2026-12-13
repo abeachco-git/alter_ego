@@ -2,6 +2,7 @@
 #include "CharacterBuildTypes.h"
 #include "BuildCompareCore.h"
 #include "EquipmentChoiceCore.h"
+#include "LiveConfiguration.h"
 #include <iterator>
 
 namespace AlterEgo::ConfigurationComparison {
@@ -180,7 +181,10 @@ inline bool CompatibleComponentSubset(const std::vector<uint32_t>& partial,const
         if(!id||std::count(partial.begin(),partial.end(),id)>std::count(complete.begin(),complete.end(),id))return false;
     return true;
 }
-inline EquipmentFallback Equipment(const Character& owner,const Character& current,bool contradicted){
+// Selection uncertainty remains a whole-body barrier. A retained field
+// contradiction protects only the dependent coordinate of an exact body.
+inline EquipmentFallback Equipment(const Character& owner,const Character& current,bool contradicted,
+    const std::array<uint32_t,GWL_EQUIP_RELIC+1>& protection={}){
     EquipmentFallback out;out.value=current;
     const int tab=current.active_equipment_tab;
     if(contradicted||tab<=0||current.profession!=owner.profession||
@@ -194,31 +198,57 @@ inline EquipmentFallback Equipment(const Character& owner,const Character& curre
         if(item.tab!=tab||item.physical_supplement||!ConfigurationSlot(slot))continue;
         if(!api.emplace(slot,&item).second)ambiguous.insert(slot);
     }
+    const auto mask=[&](const std::string& slot){
+        for(uint32_t position=1;position<=GWL_EQUIP_RELIC;++position)
+            if(slot==Live::Configuration::EquipmentSlot(position))return protection[position];
+        return uint32_t{0};
+    };
+    // Do not assemble a stale opposite hand when the observed weapon set
+    // has changed. Compare the original Live body, not the growing overlay.
+    const auto pairChanged=[&](const std::string& slot){
+        std::string other;
+        if(slot=="WeaponA1")other="WeaponA2";
+        else if(slot=="WeaponA2")other="WeaponA1";
+        else if(slot=="WeaponB1")other="WeaponB2";
+        else if(slot=="WeaponB2")other="WeaponB1";
+        else return false;
+        if((mask(other)&3u)||ambiguous.count(other))return true;
+        const auto live=ResolveExactEquipmentRow(current.equipment,other,tab);
+        if(live.ambiguous||live.physicalOnly)return true;
+        if(!live.item)return false;
+        const auto old=api.find(other);
+        if(old==api.end())return live.item->id!=0;
+        return live.item->id!=old->second->id;
+    };
     // Missing rows remain unknown unless there is a positive API row;
     // no missing slot or implicit empty socket is inferred from a scope.
     for(const auto& [slot,src]:api){
-        if(ambiguous.count(slot)||!src->id)continue;
+        const auto blocked=mask(slot);
+        if(ambiguous.count(slot)||!src->id||src->explicitly_empty||(blocked&3u))continue;
+        const auto exact=ResolveExactEquipmentRow(current.equipment,slot,tab);
+        if(exact.ambiguous||exact.physicalOnly)continue;
         auto dst=std::find_if(out.value.equipment.begin(),out.value.equipment.end(),[&](const auto& item){
             return item.tab==tab&&CanonicalComparisonSlot(item.slot)==slot;
         });
         unsigned bits=0;
         if(dst==out.value.equipment.end()){
+            if(blocked||pairChanged(slot))continue;
             EquipmentItem item;item.tab=tab;item.slot=slot;item.id=src->id;
             out.value.equipment.push_back(std::move(item));
             dst=std::prev(out.value.equipment.end());bits|=Base;
         }
         if(dst->explicitly_empty||dst->id!=src->id||dst->physical_supplement)continue;
-        if(!dst->stat_id&&src->stat_id){dst->stat_id=src->stat_id;bits|=Stat;}
+        if(!(blocked&4u)&&!dst->stat_id&&src->stat_id){dst->stat_id=src->stat_id;bits|=Stat;}
         // Retrieved appearance is explicitly fallback, never a current dye
         // claim. Do not transfer old dyes onto an observed skin.
-        if(!dst->skin&&src->skin){dst->skin=src->skin;bits|=Skin;}
+        if(!(blocked&~31u)&&!dst->skin&&src->skin&&!src->skin_unavailable){dst->skin=src->skin;bits|=Skin;}
         const auto collection=[&](unsigned field,auto& values,bool& complete,const auto& older,bool olderComplete){
             if(complete||!olderComplete||!CompatibleComponentSubset(values,older))return;
             if(!values.empty())out.corroborated[slot]|=field;
             values=older;complete=true;bits|=field;
         };
-        collection(Upgrades,dst->upgrades,dst->upgrades_observed,src->upgrades,src->upgrades_observed);
-        collection(Infusions,dst->infusions,dst->infusions_observed,src->infusions,src->infusions_observed);
+        if(!(blocked&8u))collection(Upgrades,dst->upgrades,dst->upgrades_observed,src->upgrades,src->upgrades_observed);
+        if(!(blocked&16u))collection(Infusions,dst->infusions,dst->infusions_observed,src->infusions,src->infusions_observed);
         if(bits)out.api.emplace(slot,bits);
     }
     return out;

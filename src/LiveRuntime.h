@@ -116,10 +116,13 @@ struct ConfigurationEvidence {
         return nullptr;
     }
     bool EquipmentSelectionConflict()const{return equipmentConflicts.selection.Conflict();}
-    bool EquipmentConflictFor(int tab,int retrievedActive=0)const{
+    bool EquipmentSelectionConflictFor(int tab,int retrievedActive=0)const{
         const bool selectionApplies=equipmentSelection>0?tab==equipmentSelection:
             (tab==retrievedActive||retrievedActive<=0||(activeEquipment&&activeEquipment->active_equipment_tab==tab));
-        return equipmentConflicts.BodyConflict(tab)||(selectionApplies&&EquipmentSelectionConflict());
+        return selectionApplies&&EquipmentSelectionConflict();
+    }
+    bool EquipmentConflictFor(int tab,int retrievedActive=0)const{
+        return equipmentConflicts.BodyConflict(tab)||EquipmentSelectionConflictFor(tab,retrievedActive);
     }
     void ApplyEquipmentCoverage(const Character& ch,int tab,BuildComparison& result)const{
         if(EquipmentFor(ch,tab))result.MarkPartialLiveEquipment();

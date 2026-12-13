@@ -962,6 +962,24 @@ void CheckConfiguration(){
     assert(gearFallback.Has("Boots",CC::Base)&&!gearFallback.Has("Coat",CC::Base));
     assert(!gearFallback.value.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]);
     assert(!CC::Equipment(gearApi,*admittedGear,true).Any());
+    // Local protection does not suppress compatible unrelated slots.
+    {
+        EquipmentBodyConflicts local;
+        local.slots[GWL_EQUIP_HELM].Compare(2,true);
+        auto overlay=CC::Equipment(gearApi,*admittedGear,false,local.Mask());
+        assert(!overlay.Has("Helm",CC::Stat)&&overlay.Has("Helm",CC::Infusions)&&overlay.Has("Boots",CC::Base));
+        local.slots[GWL_EQUIP_HELM].Compare(1,true);
+        overlay=CC::Equipment(gearApi,*admittedGear,false,local.Mask());
+        assert(!overlay.Has("Helm",CC::Base|CC::Stat|CC::Upgrades|CC::Infusions|CC::Skin)&&overlay.Has("Boots",CC::Base));
+        auto missing=*admittedGear;missing.equipment.clear();
+        overlay=CC::Equipment(gearApi,missing,false,local.Mask());
+        assert(!overlay.Has("Helm",CC::Base)&&overlay.Has("Boots",CC::Base));
+        local.slots[GWL_EQUIP_HELM].Compare(1,false);
+        local.slots[GWL_EQUIP_HELM].Compare(2,false);
+        overlay=CC::Equipment(gearApi,missing,false,local.Mask());
+        assert(overlay.Has("Helm",CC::Base)&&overlay.Has("Boots",CC::Base));
+        assert(!CC::Equipment(gearApi,missing,true,local.Mask()).Any());
+    }
     auto replacement=*admittedGear;
     const auto replacementHelm=[&]()->AlterEgo::EquipmentItem&{
         return *std::find_if(replacement.equipment.begin(),replacement.equipment.end(),[](const auto& item){return item.slot=="Helm";});
@@ -1107,6 +1125,19 @@ void CheckConfiguration(){
         auto removal=CC::Equipment(old,*removed,false);
         const auto* empty=AlterEgo::FindComparisonEquipment(removal.value.equipment,"WeaponB1",2);
         assert(empty&&empty->explicitly_empty&&!empty->id&&!removal.Has("WeaponB1",CC::Base));
+        // An unavailable replacement must not revive a removed item; a
+        // contradictory weapon pair must not borrow an old opposite hand.
+        EquipmentBodyConflicts local;
+        local.slots[GWL_EQUIP_WEAPON_B_MAIN].Compare(1,true);
+        auto missing=*removed;
+        missing.equipment.erase(std::remove_if(missing.equipment.begin(),missing.equipment.end(),[](const auto& item){
+            return item.slot=="WeaponB1"||item.slot=="WeaponB2";
+        }),missing.equipment.end());
+        auto oldPair=old;
+        auto* b2=std::find_if(oldPair.equipment.begin(),oldPair.equipment.end(),[](const auto& item){return item.slot=="WeaponB2";}).operator->();
+        b2->id=100002;b2->explicitly_empty=false;
+        auto protectedOverlay=CC::Equipment(oldPair,missing,false,local.Mask());
+        assert(!protectedOverlay.Has("WeaponB1",CC::Base)&&!protectedOverlay.Has("WeaponB2",CC::Base));
         auto reequipped=admit(spear);assert(reequipped);
         auto stale=*removed;stale.scope_stamps=old.scope_stamps;
         for(const auto* api:{&old,&stale}){
