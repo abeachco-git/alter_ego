@@ -76,13 +76,9 @@ std::vector<Slot> ParseArray(const Json& j,const std::string& account,const std:
                                   bool reportsBinding) {
     if(!j.is_array()||j.size()>UINT32_MAX||account.empty())throw std::runtime_error("Invalid inventory array");
     std::vector<Slot> out;size_t i=0;
-    std::set<uint32_t> materialIds;
     for(const auto& row:j){const auto pos=prefix+std::to_string(i++);
         if(row.is_null()){
-            // A semantic material balance has no positional empty marker.
-            // Skipping an unidentified row would turn incomplete stock
-            // evidence into a successful complete material snapshot.
-            if(scope=="Materials")throw std::runtime_error("Unidentified material balance");
+            // Non-positional API arrays historically skip null entries.
             if(PositionalSource(scope)){
                 Slot empty;empty.account=account;empty.scope=scope;empty.character=character;empty.position=pos;
                 out.push_back(std::move(empty)); // ID zero is an in-memory null marker, never an item ID.
@@ -90,10 +86,7 @@ std::vector<Slot> ParseArray(const Json& j,const std::string& account,const std:
             continue;
         }
         auto s=ParseSlot(row,account,scope,character,pos,reportsBinding);
-        // Materials are semantic item balances, not separate physical stacks.
-        // Zero is an observed balance and participates in uniqueness.
-        if(scope=="Materials"&&!materialIds.insert(s.id).second)
-            throw std::runtime_error("Duplicate material ID");
+        // Retain repeated ArenaNet material IDs at their reported positions.
         if(s.count)AppendStorageSockets(out,s);
         if(s.count||PositionalSource(scope)||scope=="Materials"||scope=="Legendary Armory")
             out.push_back(std::move(s));

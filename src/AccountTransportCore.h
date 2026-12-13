@@ -21,8 +21,6 @@ inline std::string StorageFailure(StorageStage stage,const std::string& detail){
         if(detail=="JSON payload exceeds size limit or is empty")return "Response decoding failed: empty or oversized response";
         return "Response retrieval or decoding failed";
     }
-    if(detail=="Unidentified material balance")return "Validation failed: unidentified material row";
-    if(detail=="Duplicate material ID")return "Validation failed: duplicate material ID";
     if(detail=="Invalid material item ID")return "Validation failed: invalid material item ID";
     if(detail=="Invalid material quantity")return "Validation failed: invalid material quantity";
     if(detail=="Invalid inventory array")return "Validation failed: invalid storage array";

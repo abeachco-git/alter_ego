@@ -71,12 +71,6 @@ bool Record(const std::string& root,const ScopeState& state,const std::vector<Sl
         if(bags&&(!rows||state.scope!="Bags"))throw std::runtime_error("Bag scope mismatch");
         if(rows){
             if(state.status!="Ready")throw std::runtime_error("Cannot publish incomplete inventory");
-            if(state.scope=="Materials"){
-                std::set<uint32_t> ids;
-                for(const auto& s:*rows)
-                    if(!s.id||!ids.insert(s.id).second)
-                        throw std::runtime_error("Invalid or duplicate material ID");
-            }
             if(slotStamp>0){
                 auto stamp=db.Prepare("INSERT INTO native_inventory_slot_stamps VALUES(?,?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET observed_us=excluded.observed_us");
                 stamp.Bind(1,state.account);stamp.Bind(2,state.scope);stamp.Bind(3,state.character);stamp.Bind(4,slotStamp);stamp.Execute();
@@ -398,18 +392,16 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     std::sort(out.liveItems.begin(),out.liveItems.end(),[](const auto& a,const auto& b){
         return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
     });
-    // Legacy snapshots may predate semantic uniqueness validation. Do not
-    // add ambiguous balances or treat the affected API scope as verified.
-    // Keep raw evidence and its timestamps intact for a later retrieval.
-    std::map<std::string,std::set<uint32_t>> ambiguousMaterials;
-    auto duplicates=db.Prepare("SELECT account,item_id FROM native_inventory_slots WHERE scope='Materials' "
-        "GROUP BY account,item_id HAVING count(*)>1 OR item_id IS NULL");
-    while(duplicates.Step())ambiguousMaterials[duplicates.Text(0)].insert(static_cast<uint32_t>(duplicates.Integer(1)));
     auto q=db.Prepare("SELECT account,scope,character,status,attempted,success FROM native_inventory_scopes ORDER BY account,scope,character");
     while(q.Step()){
         auto status=q.Text(3);
-        if(status=="Ready"&&q.Text(1)=="Materials"&&ambiguousMaterials.count(q.Text(0)))
-            status="Ambiguous cached material balances";
+        // The superseded material validator rejected valid API shapes before
+        // replacement. Recover the prior successful snapshot, without changing
+        // its observation clock or granting readiness to a never-observed scope.
+        if(q.Text(1)=="Materials"&&q.Integer(5)>0&&
+           (status=="Duplicate material ID"||status=="Unidentified material balance"||
+            status=="Validation failed: duplicate material ID"||status=="Validation failed: unidentified material row"))
+            status="Ready";
         out.states.push_back({q.Text(0),q.Text(1),q.Text(2),status,q.Integer(4),q.Integer(5),
             conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0});
     }
@@ -431,13 +423,6 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         auto& s=out.rows[it->second].slot;
         (sockets.Integer(4)?s.infusions:s.upgrades).push_back(static_cast<uint32_t>(sockets.Integer(5)));
     }
-    const auto ambiguousMaterial=[&](const Row& row){
-        const auto& s=row.slot;
-        const auto invalid=ambiguousMaterials.find(s.account);
-        return s.scope=="Materials"&&invalid!=ambiguousMaterials.end()&&invalid->second.count(s.id)!=0;
-    };
-    out.rows.erase(std::remove_if(out.rows.begin(),out.rows.end(),ambiguousMaterial),out.rows.end());
-    out.nonStock.erase(std::remove_if(out.nonStock.begin(),out.nonStock.end(),ambiguousMaterial),out.nonStock.end());
     auto bags=db.Prepare("SELECT b.account,b.character,b.position,b.item_id,b.capacity,m.success FROM native_character_bags b JOIN native_inventory_scopes m USING(account,scope,character) ORDER BY b.account,b.character,b.position");
     while(bags.Step()){
         BagRow row;row.account=bags.Text(0);row.character=bags.Text(1);

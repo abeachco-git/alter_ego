@@ -13,6 +13,8 @@
 - Respect thread affinity, lock ordering, cancellation, callback ownership and unload lifetimes. Keep I/O off ordinary render paths. Treat external inputs as untrusted; preserve exact identities, source evidence and prior valid data. Never invent missing data or silently overwrite incompatible databases.
 - Extend existing regression coverage for affected and equivalent consumers. Existing tests represent established contracts; do not redefine them without owner approval, weaken assertions, bypass verification or suppress unknown security findings to pass a build.
 
+- Previously qualified ArenaNet source contracts must not be tightened, reinterpreted or replaced as a side effect of supplementary-source integration. Any proposed behavioral change requires demonstrated source evidence, regression coverage and explicit authorization when it alters an accepted contract.
+
 ## Scope and authorization
 
 - Discussion and suggestions are not implementation approval. Complete approved work autonomously; do not repeatedly seek approval for routine engineering decisions.

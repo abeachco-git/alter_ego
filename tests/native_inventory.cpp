@@ -2468,7 +2468,6 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(AccountTransport::StorageFailure(Stage::Retrieval,"HTTP 503")=="HTTP 503");
         assert(AccountTransport::StorageFailure(Stage::Retrieval,"HTTP private payload")=="Response retrieval or decoding failed");
         assert(AccountTransport::StorageFailure(Stage::Persistence,"private database path")=="Storage write failed; retry refresh");
-        assert(AccountTransport::StorageFailure(Stage::Validation,"Duplicate material ID")=="Validation failed: duplicate material ID");
         assert(AccountTransport::StorageFailure(Stage::Validation,"private payload")=="Validation failed: invalid or incomplete storage data");
         assert(AccountTransport::StorageFailure(Stage::Publication,"private payload")=="Inventory publication failed; retry refresh");
         for(const auto* bad:{R"([{"id":0,"count":0}])",R"([{"id":-1,"count":0}])",R"([{"count":0}])"}){
@@ -2487,55 +2486,36 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(optionalCategory.size()==1&&optionalCategory[0].count==0&&optionalCategory[0].sourceDetails.empty());
         auto good=ParseArray(Json::parse(R"([{"id":42,"count":3},{"id":43,"count":0}])"),"A","Materials",{},{},false);
         assert(Record(r,{"A","Materials","","Ready",100,100},&good));
-        // Neither equal nor differing duplicate quantities are valid, even
-        // when one is an explicit zero. Physical stacks remain independent.
-        for(const auto* json:{R"([{"id":42,"count":3},{"id":42,"count":3}])",
-                              R"([{"id":42,"count":0},{"id":42,"count":3}])"}){
-            bool rejected=false;
-            try{ParseArray(Json::parse(json),"A","Materials",{},{},false);}
-            catch(const std::exception&){rejected=true;}
-            assert(rejected);
-            assert(ParseArray(Json::parse(json),"A","Bank").size()==2);
-        }
-        // Null is an explicit empty physical slot, not a material balance.
-        const auto nullRow=Json::parse(R"([{"id":42,"count":3},null])");
-        bool nullRejected=false;
-        try{ParseArray(nullRow,"A","Materials",{},{},false);}
-        catch(const std::exception&){nullRejected=true;}
-        assert(nullRejected);
-        const auto bankWithEmpty=ParseArray(nullRow,"A","Bank");
-        assert(bankWithEmpty.size()==2&&bankWithEmpty[0].id==42&&bankWithEmpty[1].id==0);
-        auto duplicate=good;duplicate.push_back(good.front());duplicate.back().position="2";
-        bool rejected=false;
-        try{Record(r,{"A","Materials","","Ready",101,101},&duplicate);}
-        catch(const std::exception&){rejected=true;}
-        assert(rejected);
-        auto prior=ReadPrivate(r);
-        assert(prior.states.size()==1&&prior.states[0].success==100&&prior.states[0].status=="Ready");
-        assert(prior.rows.size()==1&&prior.rows[0].slot.count==3&&prior.nonStock.size()==1);
-        // Exercise the actual legacy cache read, without fabricating an
-        // API attempt or modifying the underlying conflicting quantities.
+        // Recover the pre-D10 API contract: repeated rows retain their
+        // distinct source positions, quantities, and optional categories.
+        auto repeated=ParseArray(Json::parse(R"([{"id":42,"count":3,"category":5},{"id":42,"count":2,"category":6},null,{"id":42,"count":0,"category":7},{"id":43,"count":0}])"),"A","Materials",{},{},false);
+        assert(repeated.size()==4&&repeated[0].position=="0"&&repeated[1].position=="1"&&repeated[2].position=="3"&&repeated[2].count==0);
+        assert(Record(r,{"A","Materials","","Ready",101,101},&repeated));
         {
-            Cache::AccountCacheConnection db(Storage::Paths(r).AccountCache().u8string(),Database::Connection::OpenMode::Existing);
-            db.Exec("INSERT INTO native_inventory_slots VALUES('A','Materials','','2',42,0,0,'',-1,-1);");
-            auto legacy=ReadPrivateProjection(db);
-            assert(legacy.states.size()==1&&legacy.states[0].status=="Ambiguous cached material balances");
-            assert(legacy.states[0].success==100&&legacy.states[0].attempted==100&&!legacy.states[0].liveConflict);
-            assert(legacy.rows.empty()&&legacy.nonStock.size()==1&&legacy.nonStock[0].slot.id==43);
-            assert(db.Scalar("SELECT count(*) FROM native_inventory_slots WHERE item_id=42")==2);
-            S::ReadModel view;view.inventory=std::move(legacy);
+            auto restored=ReadPrivate(r);
+            assert(restored.states.size()==1&&restored.states[0].status=="Ready"&&restored.states[0].success==101);
+            assert(restored.rows.size()==2&&restored.nonStock.size()==2);
+            assert(restored.rows[0].materialCategory==5&&restored.rows[1].materialCategory==6);
+            S::ReadModel view;view.inventory=std::move(restored);
             view.accounts.push_back({"A","A","",{"account","inventories","characters"}});
             view.inventory.flags[42]=ItemFlags{true,false,false,false};
             S::ReindexView(view);
+            assert(S::StoredScopeReady(view,"A","Materials",""));
             const auto stock=S::EvaluateLooseStock(view,42,"A","",-1,S::SelectLiveStock(view,{}),
                 [&](const std::string& scope,const std::string& name,std::optional<int64_t>){
                     return S::StoredScopeReady(view,"A",scope,name);
                 });
-            assert(stock.count==0&&!stock.complete);
+            assert(stock.count==5);
         }
-        assert(Record(r,{"A","Materials","","Ready",102,102},&good));
+        // Existing rows remain available even if the previous binary
+        // rejected a later valid payload; never advance its success clock.
+        assert(Record(r,{"A","Materials","","Validation failed: duplicate material ID",102,0}));
+        auto retainedMaterial=ReadPrivate(r);
+        assert(retainedMaterial.states[0].status=="Ready"&&retainedMaterial.states[0].success==101&&retainedMaterial.states[0].attempted==102);
+        assert(retainedMaterial.rows.size()==2&&retainedMaterial.nonStock.size()==2);
+        assert(Record(r,{"A","Materials","","Ready",103,103},&good));
         const auto recovered=ReadPrivate(r);
-        assert(recovered.states[0].status=="Ready"&&recovered.states[0].success==102);
+        assert(recovered.states[0].status=="Ready"&&recovered.states[0].success==103);
         assert(recovered.rows.size()==1&&recovered.rows[0].slot.count==3);
         // Realistic complete synthetic material response: many observed zeros.
         Json bulk=Json::array();
@@ -2552,10 +2532,10 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(std::count_if(projection.nonStock.begin(),projection.nonStock.end(),inB)==(quantity>0?1499:1500));
         };
         retrieve(103,7);retrieve(104,0);
-        assert(Record(r,{"B","Materials","",AccountTransport::StorageFailure(Stage::Validation,"Duplicate material ID"),105,0}));
+        assert(Record(r,{"B","Materials","",AccountTransport::StorageFailure(Stage::Validation,"Invalid material quantity"),105,0}));
         const auto retained=ReadPrivate(r);
         const auto b=std::find_if(retained.states.begin(),retained.states.end(),[](const auto& s){return s.account=="B";});
-        assert(b!=retained.states.end()&&b->success==104&&b->status=="Validation failed: duplicate material ID");
+        assert(b!=retained.states.end()&&b->success==104&&b->status=="Validation failed: invalid material quantity");
         retrieve(106,7);
     }
     auto material=ParseArray(Json::parse(R"([{"id":10,"count":1}])"),"account-a","Materials",{}, {},false);

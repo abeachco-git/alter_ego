@@ -2,6 +2,8 @@
 
 ## Initial implementation checkpoint
 
+**2026-12-13 correction:** F4 and the F12 null-material rejection are superseded. See the ArenaNet contract recovery ledger; the historical qualification below does not establish correctness of these restrictions.
+
 Baseline host 8929938334d5be690edde9bd076e4cab3302bc88. Accepted D1–D9.1 coverage is not reopened. D10.2 concurrent commits are retained. No new acquisition, ABI, polling, production publication, or owner-operated game testing.
 
 ### F1 — retrieved equipment socket evidence lost on cache restoration (high)
@@ -40,9 +42,11 @@ The capture gear map used the last row while its relic component used the first 
 
 F1/F2 candidate 1ca71be63d55309d129ec8e7f8770289e9e3865e passed Windows run 49065928522; lifecycle 49065842035 passed on runtime-identical 19ec6cc. F3 qualification and binary verification remain pending.
 
-### F4 — duplicate API material balances counted as physical stacks (high)
+### F4 — superseded: incorrect API material uniqueness requirement
 
-The account material endpoint is item-keyed semantic quantity evidence, unlike positional bank/bag stacks. ParseArray and the durable writer previously accepted multiple rows for one material ID, including zero/positive contradictions. The canonical projection then added positive duplicates as stock and could authorize incorrect Have/sale estimates. Wallet and Armory already reject semantic duplicate IDs. Material parsing and the transactional writer now reject duplicate IDs, including explicit zero. Legacy ambiguous material IDs are excluded from the canonical projection (raw SQLite evidence remains intact), and affected API material coverage is marked unverified without inventing an attempt, receipt or Live contradiction. A later valid API snapshot restores normal coverage. Tests exercise parsing, rollback, actual legacy SQLite reads, stock and recovery; repeated physical stack IDs remain permitted.
+**Superseded by the owner-directed ArenaNet contract recovery:** this premise was incorrect. ArenaNet legitimately returns repeated IDs; the earlier positional row retention and stock aggregation must be preserved. The following records the historical implementation, not an accepted contract.
+
+The former implementation assumed the account material endpoint was item-keyed semantic quantity evidence, unlike positional bank/bag stacks. ParseArray and the durable writer previously accepted multiple rows for one material ID, including zero/positive contradictions. The canonical projection then added positive duplicates as stock and could authorize incorrect Have/sale estimates. Wallet and Armory already reject semantic duplicate IDs. Material parsing and the transactional writer now reject duplicate IDs, including explicit zero. Legacy ambiguous material IDs are excluded from the canonical projection (raw SQLite evidence remains intact), and affected API material coverage is marked unverified without inventing an attempt, receipt or Live contradiction. A later valid API snapshot restores normal coverage. Tests exercise parsing, rollback, actual legacy SQLite reads, stock and recovery; repeated physical stack IDs remain permitted.
 
 F3 Windows run [49067895856](https://github.com/abeachco-git/alter_ego/actions/runs/49067895856) and lifecycle run [49067895830](https://github.com/abeachco-git/alter_ego/actions/runs/49067895830) passed. F4 qualification pending.
 
