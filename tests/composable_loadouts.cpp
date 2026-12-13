@@ -106,6 +106,48 @@ void CheckConfiguration(){
     for(unsigned i=0;i<3;++i)row.traits[0][i]={GWL_VALUE_KNOWN,1u+i*3};
     assert(ResolveLine<ConfigurationCatalog>(row,0,ch.profession)==7);
     assert(BuildChanged<ConfigurationCatalog>(ch,row));
+    // API explicit nulls are comparable to qualified positive Live fields;
+    // neither an unreported API field nor an unqualified Live zero is empty.
+    {
+        auto target=ch;auto wire=row;
+        auto& old=target.build_tabs.front();
+        old.profession=target.profession;
+        target.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=1;
+        wire.active={GWL_VALUE_KNOWN,1};
+        wire.skills[0]={GWL_VALUE_KNOWN,12};
+        old.specializations[0]={};old.specializations[0].explicitly_empty=true;
+        old.terrestrial_skills.heal=0;old.terrestrial_skills.empty_slots=1;
+        const auto nulls=BuildDifferences<ConfigurationCatalog>(target,wire);
+        assert(nulls.contradictory==((1u<<1)|(1u<<13)));
+        assert((nulls.comparable&nulls.contradictory)==nulls.contradictory);
+        // Unknown remains incomparable even when other template fields exist.
+        old.specializations[0].explicitly_empty=false;old.terrestrial_skills.empty_slots=0;
+        assert(!BuildDifferences<ConfigurationCatalog>(target,wire).Conflict());
+        old.specializations[0].spec_id=7;old.specializations[0].empty_traits=7;
+        const auto emptyTraits=BuildDifferences<ConfigurationCatalog>(target,wire);
+        assert(emptyTraits.contradictory==(7u<<2));
+        old.specializations[0].empty_traits=0;
+        assert(!BuildDifferences<ConfigurationCatalog>(target,wire).Conflict());
+        // Same semantic body rules for a demanded inactive template.
+        old.terrestrial_skills.empty_slots=1;old.is_active=false;
+        wire.active.value=0;
+        auto inactive=BuildDifferences<ConfigurationCatalog>(target,wire,false);
+        assert(inactive.comparable==(1u<<1|1u<<13)&&inactive.contradictory==(1u<<13));
+        BuildConflicts owner;
+        Persistence::ReconcileBuildReceipt(owner,inactive,{},1,false);
+        assert(owner.BodyMask(1)==(1u<<13)&&!owner.selection.Conflict());
+        wire.skills[0]={GWL_VALUE_KNOWN,0};
+        const auto unavailable=BuildDifferences<ConfigurationCatalog>(target,wire,false);
+        Persistence::ReconcileBuildReceipt(owner,unavailable,{},1,false);
+        assert(owner.BodyMask(1)==(1u<<13));
+        // Retrieved supplemental evidence cannot be borrowed across that
+        // contradiction, even if only aquatic data would have filled a gap.
+        old.aquatic_skills.heal=99;wire.skills[0]={GWL_VALUE_KNOWN,12};
+        const auto partial=ProjectQualifiedBuild<ConfigurationCatalog>(wire,target.profession);
+        assert(partial&&partial->terrestrial_skills.heal==12&&!partial->aquatic_skills.heal);
+        assert(AlterEgo::ConfigurationComparison::Build(target,*partial,false).aquatic);
+        assert(!AlterEgo::ConfigurationComparison::Build(target,*partial,owner.Conflict()).Any());
+    }
     row.traits[0][2].value=4;
     assert(!BuildChanged<ConfigurationCatalog>(ch,row));
     row.skills[0]={GWL_VALUE_KNOWN,12};

@@ -183,16 +183,19 @@ Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row,bool ac
             if(!id)continue;
             const auto& old=build.specializations[line];
             const unsigned base=1+4*line;
-            if(old.spec_id)result.Compare(base,old.spec_id!=id);
+            // A retrieved explicit null is evidence, unlike an unavailable
+            // field. A qualified positive observation can contradict it.
+            if(old.spec_id||old.explicitly_empty)result.Compare(base,old.spec_id!=id);
             if(old.spec_id!=id)continue;
             for(unsigned i=0;i<3;++i)
-                if(old.traits[i]>0)result.Compare(base+i+1,static_cast<uint32_t>(old.traits[i])!=row.traits[line][i].value);
+                if(old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&(1u<<i))))
+                    result.Compare(base+i+1,static_cast<uint32_t>(old.traits[i])!=row.traits[line][i].value);
         }
         const auto& bar=build.terrestrial_skills;
         const uint32_t skills[]={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};
         for(unsigned i=0;i<5;++i){
             const auto id=ResolveSkill<Catalog>(row.skills[i],i,ch.profession);
-            if(id&&skills[i])result.Compare(13+i,id!=skills[i]);
+            if(id&&(skills[i]||(bar.empty_slots&(1u<<i))))result.Compare(13+i,id!=skills[i]);
         }
     }
     return result;
