@@ -278,7 +278,7 @@ void RetainDyeProtection(EquipmentConflicts& owner,const Character& retrieved,
         else diff.BlockFallback(6+static_cast<unsigned>(channel));
         // History may retain protection, never establish an agreement.
         diff.comparable=diff.contradictory|diff.fallbackBlocked;
-        if(diff.comparable)owner.Reconcile(f.tab,protection);
+        if(diff.comparable)owner.bodies[f.tab].RetainProtection(protection);
     }
 }
 }

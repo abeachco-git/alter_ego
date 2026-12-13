@@ -456,7 +456,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     }
     for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
         if(historicalProtection.BodyProtected(tab))
-            state.configurationConflicts.equipment.Reconcile(tab,*historicalProtection.BodyFor(tab));
+            state.configurationConflicts.equipment.bodies[tab].RetainProtection(*historicalProtection.BodyFor(tab));
 }
 void ScheduleConfiguration(Owner& state){
     const auto work=ClaimConfiguration(state,GWL_CAP_BUILD|GWL_CAP_EQUIPMENT);

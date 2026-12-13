@@ -152,6 +152,14 @@ struct EquipmentBodyConflicts {
     void Reconcile(const EquipmentBodyConflicts& next){
         for(size_t i=1;i<slots.size();++i)slots[i].Reconcile(next.slots[i]);
     }
+    // Historical evidence only adds protection, never an agreement.
+    void RetainProtection(const EquipmentBodyConflicts& history){
+        for(size_t i=1;i<slots.size();++i){
+            slots[i].contradictory|=history.slots[i].contradictory;
+            slots[i].fallbackBlocked|=history.slots[i].fallbackBlocked;
+            slots[i].comparable|=history.slots[i].contradictory|history.slots[i].fallbackBlocked;
+        }
+    }
     bool Conflict()const{
         return std::any_of(slots.begin(),slots.end(),[](const auto& d){return d.Conflict();});
     }
