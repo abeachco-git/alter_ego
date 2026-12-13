@@ -1163,6 +1163,69 @@ void CheckConfiguration(){
         auto replacement=admit(spear);assert(replacement);
         const auto* replaced=AlterEgo::FindComparisonEquipment(replacement->equipment,"WeaponB1",2);
         assert(replaced&&replaced->id==73580);
+        // Actual receipt reconciliation of both hands, including a
+        // replacement that displaces the old offhand and one that doesn't.
+        {
+            EquipmentConflicts conflicts;
+            const auto observe=[&](const AlterEgo::Character& api,const std::vector<GWL_EquipmentRow>& rows,int tab,bool active){
+                auto projected=ProjectEquipmentTab<ConfigurationCatalog>(rows,"Engineer",active?GWL_CONFIGURATION_ACTIVE:GWL_CONFIGURATION_ALL,tab);
+                assert(projected);
+                auto fields=Persistence::EquipmentFields(tab,&*projected,active,true);
+                auto current=Persistence::AdmittedEquipment(*projected,Persistence::Receipt{fields});
+                assert(current);
+                EquipmentObservation raw;
+                for(const auto& row:rows)if(static_cast<int>(row.template_index)+1==tab)
+                    EquipmentDifferences(api,row,raw,active);
+                Persistence::ReconcileEquipmentReceipt(conflicts,api,raw,Persistence::Receipt{fields},tab,active,&*current);
+                return CC::Equipment(api,*current,false,conflicts.BodyMask(tab));
+            };
+            auto one=make(GWL_EQUIP_WEAPON_B_MAIN,100001);
+            auto two=make(GWL_EQUIP_WEAPON_B_OFF,100002);
+            auto dual=observe(old,{main,off,one,two},2,true);
+            const auto at=[](const auto& value,const char* slot,int tab=2){
+                return AlterEgo::FindComparisonEquipment(value.equipment,slot,tab);
+            };
+            assert(at(dual.value,"WeaponB1")->id==100001&&at(dual.value,"WeaponB2")->id==100002);
+            auto dualApi=dual.value;dualApi.scope_stamps=old.scope_stamps;
+            one.item_id=known(100002);
+            auto changedMain=observe(dualApi,{main,off,one,two},2,true);
+            assert(at(changedMain.value,"WeaponB1")->id==100002&&at(changedMain.value,"WeaponB2")->id==100002);
+            auto twoHand=observe(dualApi,{main,off,spear,vacant},2,true);
+            assert(at(twoHand.value,"WeaponB1")->id==73580&&at(twoHand.value,"WeaponB2")->explicitly_empty);
+            auto noOffhand=observe(dualApi,{main,off,spear},2,true);
+            assert(!at(noOffhand.value,"WeaponB2")&&!noOffhand.Has("WeaponB2",CC::Base));
+            auto bothEmpty=observe(dualApi,{main,off,make(GWL_EQUIP_WEAPON_B_MAIN,0),vacant},2,true);
+            assert(at(bothEmpty.value,"WeaponB1")->explicitly_empty&&at(bothEmpty.value,"WeaponB2")->explicitly_empty);
+            auto returned=observe(old,{main,off,make(GWL_EQUIP_WEAPON_B_MAIN,108468),vacant},2,true);
+            assert(at(returned.value,"WeaponB1")->id==108468&&!(conflicts.BodyMask(2)[GWL_EQUIP_WEAPON_B_MAIN]&3u));
+            // A same-definition replacement can expose a different stat or
+            // partial socket set. IDs alone don't establish instance identity.
+            auto same=spear;same.item_id=known(108468);same.stat_id=known(3);
+            same.upgrades[0]=known(24615);same.upgrades[1]=known(999999);
+            auto instance=observe(old,{main,off,same,vacant},2,true);
+            assert(at(instance.value,"WeaponB1")->stat_id==3);
+            assert(at(instance.value,"WeaponB1")->upgrades==std::vector<uint32_t>{24615});
+            assert(!at(instance.value,"WeaponB1")->upgrades_observed&&!instance.Has("WeaponB1",CC::Upgrades));
+            auto unknown=make(GWL_EQUIP_WEAPON_B_MAIN,999999);
+            auto unresolved=observe(old,{main,off,unknown,vacant},2,true);
+            assert(!at(unresolved.value,"WeaponB1")&&!unresolved.Has("WeaponB1",CC::Base));
+            // Identical base definitions across two templates remain
+            // independent: no cross-template stat or socket inference.
+            auto other=same;other.template_index=2;other.active=known(0);other.stat_id=known(161);
+            other.upgrades[0]=known(24618);other.upgrades[1]={};
+            auto api=old;auto priorOther=*at(old,"WeaponB1");priorOther.tab=3;priorOther.stat_id=161;
+            api.equipment.push_back(priorOther);
+            auto inactive=observe(api,{same,other},3,false);
+            assert(at(inactive.value,"WeaponB1",3)->stat_id==161);
+            assert(!at(inactive.value,"WeaponB1",2));
+            other.active=known(1);same.active=known(0);
+            auto switched=observe(api,{other},3,true);
+            assert(at(switched.value,"WeaponB1",3)->id==108468&&!at(switched.value,"WeaponB1",2));
+            other.item_id=known(73580);
+            auto switchedReplacement=observe(api,{other},3,true);
+            assert(at(switchedReplacement.value,"WeaponB1",3)->id==73580);
+            assert(conflicts.BodyMask(3)[GWL_EQUIP_WEAPON_B_MAIN]&2u);
+        }
         auto water=spear;water.slot=GWL_EQUIP_WEAPON_AQUATIC_A;
         assert(ProjectActiveEquipment<ConfigurationCatalog>({water},"Engineer"));
         spear.item_id=known(100003);

@@ -3347,6 +3347,41 @@ int case_database_core(int, char**) {
         assert(LC::CaptureFields(root,address,133,{item,emptyInfusions},[]{return true;}).fields.empty());
         for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Item)assert(v.field.count==0&&v.observedUs==134);
         auto invalidEmpty=emptyInfusions;invalidEmpty.dependency=0;assert(!LC::Valid(invalidEmpty));
+        // D10.5.3: replay a persisted removal, stale positive and re-equip
+        // through the actual database owner. History supplies protection,
+        // never an occupied/empty display or current dependent values.
+        {
+            namespace C=AlterEgo::Live::Configuration;
+            DB::Transaction tx(db);
+            AlterEgo::Character api;api.profession="Necromancer";api.active_equipment_tab=1;
+            AlterEgo::EquipmentItem old;old.tab=1;old.slot="Helm";old.id=51;old.stat_id=61;
+            api.equipment.push_back(old);
+            C::EquipmentConflicts recovered;
+            C::Persistence::RetainEquipmentBaseProtection(recovered,api,LC::Read(db,address));
+            assert(recovered.BodyMask(1)[GWL_EQUIP_HELM]==3u);
+            std::vector<LC::Field> winners;
+            assert(LC::Store(db,address,133,{item,stat},&winners)&&winners.empty());
+            assert(LC::Store(db,address,135,{item},&winners)&&winners.size()==1);
+            const LC::Receipt current{winners};
+            auto body=C::Persistence::AdmittedEquipment(api,current);
+            assert(body&&body->equipment.size()==1&&body->equipment.front().id==51);
+            assert(!body->equipment.front().stat_id&&!body->equipment.front().infusions_observed);
+            C::Persistence::ReconcileEquipmentReceipt(recovered,api,{},current,1,true,&*body);
+            assert(!recovered.BodyProtected(1));
+            C::EquipmentConflicts reloaded;
+            C::Persistence::RetainEquipmentBaseProtection(reloaded,api,LC::Read(db,address));
+            assert(!reloaded.BodyProtected(1));
+            auto staleEmpty=api;staleEmpty.equipment.front().id=0;
+            staleEmpty.equipment.front().explicitly_empty=true;
+            C::Persistence::RetainEquipmentBaseProtection(reloaded,staleEmpty,LC::Read(db,address));
+            assert(reloaded.BodyMask(1)[GWL_EQUIP_HELM]==3u);
+            assert(P::StoreEquipment(db,address,true,136,P::ProjectEquipment(J::array(),true)));
+            C::EquipmentConflicts apiWon;
+            C::Persistence::RetainEquipmentBaseProtection(apiWon,staleEmpty,LC::Read(db,address));
+            assert(!apiWon.BodyProtected(1));
+            // Roll back so existing independent historical assertions retain
+            // their original fixture state.
+        }
         // Partial positive receipt uses the same transaction and base/API
         // arbitration, while the durable complete (empty) collection remains historical.
         const LC::Field partialInfusions{LC::Kind::Infusions,1,GWL_EQUIP_HELM,51,1,{42},true};

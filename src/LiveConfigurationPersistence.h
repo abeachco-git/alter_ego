@@ -227,17 +227,18 @@ inline EquipmentObservation PrepareEquipmentReceipt(const Character& retrieved,
         const auto* base=receipt.Find(Kind::Item,tab,static_cast<int>(slot));
         const auto* old=ComparableEquipment(retrieved,EquipmentSlot(slot),tab,active);
         if(!base||!old||(!old->id&&!old->explicitly_empty))continue;
+        auto& diff=differences.body.slots[slot];
+        // A committed exact-slot base is itself sufficient to settle
+        // occupancy and identity against a known retrieved base. This
+        // also clears a retained empty contradiction when the item returns.
+        diff.Compare(0,(base->values[0]!=0)!=(old->id!=0));
+        diff.Compare(1,base->values[0]!=old->id);
         if(base->values[0]!=old->id){
-            auto& diff=differences.body.slots[slot];
-            // Explicitly establish the replacement's base contradiction
-            // before retiring dependencies, even for an empty position.
-            diff.Compare(0,(base->values[0]!=0)!=(old->id!=0));
-            diff.Compare(1,true);
             diff.retired|=1020u;
             diff.comparable&=~1020u;diff.contradictory&=~1020u;diff.fallbackBlocked&=~1020u;
         }else if(const auto* skin=receipt.Find(Kind::Skin,tab,static_cast<int>(slot));
                  skin&&skin->dependency==base->values[0]&&effectiveSkin(*old)&&skin->values[0]!=effectiveSkin(*old)){
-            auto& diff=differences.body.slots[slot];diff.retired|=960u;
+            diff.retired|=960u;
             diff.comparable&=~960u;diff.contradictory&=~960u;diff.fallbackBlocked&=~960u;
         }
     }
@@ -251,6 +252,26 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
     EffectiveSkin effectiveSkin=ExplicitRetrievedSkin){
     const auto prepared=PrepareEquipmentReceipt(retrieved,std::move(differences),receipt,tab,active,admitted,effectiveSkin);
     owner.Reconcile(tab,prepared.body,prepared.equipmentTab);
+}
+// A retained admitted base newer than the authoritative retrieved body
+// may protect an exact slot after a revision change or reload. It must
+// never be published as a fresh occupied or empty observation. In
+// particular, an explicit empty protects against stale positive fallback
+// even when the next accepted partial body omits that slot.
+inline void RetainEquipmentBaseProtection(EquipmentConflicts& owner,const Character& retrieved,
+    const std::vector<Cache::LiveConfigurationStore::Retained>& history){
+    using namespace Cache::LiveConfigurationStore;
+    for(const auto& saved:history){
+        const auto& f=saved.field;
+        if(f.kind!=Kind::Item||!Valid(f)||saved.observedUs<=0||saved.observedUs<=saved.apiUs)continue;
+        const auto* old=ComparableEquipment(retrieved,EquipmentSlot(static_cast<uint32_t>(f.position)),f.tab);
+        if(!old||(!old->id&&!old->explicitly_empty)||old->id==f.values[0])continue;
+        EquipmentBodyConflicts protection;
+        auto& diff=protection.slots[f.position];
+        if((f.values[0]!=0)!=(old->id!=0))diff.Compare(0,true);
+        diff.Compare(1,true);
+        owner.bodies[f.tab].RetainProtection(protection);
+    }
 }
 // A receipt history is bounded by template and slot. The durable primary
 // key makes each base/skin coordinate unique. Retain the original first

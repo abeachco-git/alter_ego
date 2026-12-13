@@ -477,6 +477,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         return it==resolvedSkins.end()?0u:it->second;
     };
     Configuration::EquipmentConflicts historicalProtection;
+    Configuration::Persistence::RetainEquipmentBaseProtection(historicalProtection,*ch,appearanceHistory);
     Configuration::Persistence::RetainDyeProtection(historicalProtection,*ch,appearanceHistory,effectiveSkin);
     // Prepare independent receipt deltas against the immutable retrieved
     // generation before taking the publication mutex. The final merge alone
