@@ -80,8 +80,8 @@ struct ConfigurationCatalog {
         if(id==9001){info.type="Armor";info.subtype="Helm";info.weight_class="Light";
             info.dye_geometry.defaults=AlterEgo::DyeChannels::Layout{1,1,0,1};
             info.dye_geometry.overrides.emplace("HumanMale",AlterEgo::DyeChannels::Layout{1,0,1,1});}
-        else if(id==800||id==801){info.type="Armor";info.subtype="Coat";info.weight_class="Light";
-            info.dye_geometry.defaults=AlterEgo::DyeChannels::Layout{1,1,1,1};}
+        else if(id==800||id==801||id==802){info.type="Armor";info.subtype="Coat";info.weight_class="Light";
+            info.dye_geometry.defaults=AlterEgo::DyeChannels::Layout{id==802?0:1,1,1,1};}
         else if(id==9002){info.type="Armor";info.subtype="Coat";info.weight_class="Light";}
         else if(id==9003){info.type="Armor";info.subtype="Helm";info.weight_class="Heavy";}
         else if(id==9004){info.type="Back";}
@@ -886,6 +886,7 @@ void CheckConfiguration(){
             auto live=read(retrieved,conflicts,2,true,{42,20,30,40});
             assert(exportLook(retrieved,conflicts,2,live)->chest_dyes[0]==42);
             assert(conflicts.BodyMask(2)[coat]&first);
+            assert(!conflicts.BodyConflict(2)&&conflicts.BodyProtected(2)); // absent API is not a positive contradiction
             live=read(retrieved,conflicts,2,true,{});
             assert(!exportLook(retrieved,conflicts,2,live));
             live=read(retrieved,conflicts,2,true,{43,20,30,40});
@@ -897,15 +898,14 @@ void CheckConfiguration(){
         }
         // Genuinely inapplicable channel has an independently admitted
         // position, and may encode its wire default without guessing.
-        auto retrieved=makeOwner(800,{0,20,30,40});
-        Character projected=retrieved;projected.equipment.resize(1);
-        projected.equipment.front().dyes={DC::Inapplicable,20,30,40};
-        Persistence::Receipt receipt{Persistence::EquipmentFields(2,&projected)};
-        auto live=Persistence::AdmittedEquipment(projected,receipt);
+        auto retrieved=makeOwner(802,{0,20,30,40});
         EquipmentConflicts conflicts;
-        Persistence::ReconcileEquipmentReceipt(conflicts,retrieved,{},receipt,2,true,&*live,effective);
+        auto live=read(retrieved,conflicts,2,true,{0,20,30,40},802);
+        assert(live&&live->equipment.front().dyes[0]==DC::Inapplicable);
         assert(exportLook(retrieved,conflicts,2,live)->chest_dyes[0]==1);
         assert(!conflicts.BodyMask(2)[coat]);
+        auto unavailable=read(retrieved,conflicts,2,true,{},802);
+        assert(exportLook(retrieved,conflicts,2,unavailable)->chest_dyes[0]==1);
         auto unknownSkin=retrieved;unknownSkin.equipment.front().skin=0;
         unknownSkin.equipment.front().skin_unavailable=true;
         assert(!effective(unknownSkin.equipment.front()));
@@ -915,8 +915,8 @@ void CheckConfiguration(){
         assert(!EffectiveRetrievedSkin(defaultRow,[](uint32_t id){
             ItemInfo info;info.id=id;info.default_skin=800;return std::optional<ItemInfo>(info);
         }));
-        assert(DC::RetrievedSkin(Json::object(),true)==0u&&!DC::RetrievedSkin(Json::object(),false));
-        assert(!DC::RetrievedSkin(Json{{"skin",nullptr}},true)&&!DC::RetrievedSkin(Json{{"skin",-1}},true));
+        assert(DC::RetrievedSkin(nlohmann::json::object(),true)==0u&&!DC::RetrievedSkin(nlohmann::json::object(),false));
+        assert(!DC::RetrievedSkin(nlohmann::json{{"skin",nullptr}},true)&&!DC::RetrievedSkin(nlohmann::json{{"skin",-1}},true));
     }
     // Positive same-tab fallback; never borrow an incompatible socket
     // array or dependent fields belonging to a replacement base item.

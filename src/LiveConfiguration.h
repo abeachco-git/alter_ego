@@ -133,8 +133,17 @@ struct BuildConflicts : TemplateConflicts<Differences> {
 // replacement or empty base at this exact semantic coordinate.
 struct EquipmentSlotDifferences : Differences {
     uint32_t retired=0;
+    // Unknown retrieved appearance can be unsafe to encode without
+    // being a positive equipment contradiction. Keep that protection
+    // separate from recognition and unrelated component fallback.
+    uint32_t fallbackBlocked=0;
+    void BlockFallback(unsigned field){
+        const auto bit=uint32_t{1}<<field;
+        comparable|=bit;fallbackBlocked|=bit;
+    }
     void Reconcile(const EquipmentSlotDifferences& next){
         contradictory&=~next.retired;comparable&=~next.retired;
+        fallbackBlocked=(fallbackBlocked&~(next.retired|next.comparable))|next.fallbackBlocked;
         Differences::Reconcile(next);
     }
 };
@@ -148,7 +157,7 @@ struct EquipmentBodyConflicts {
     }
     auto Mask()const{
         std::array<uint32_t,GWL_EQUIP_RELIC+1> out{};
-        for(size_t i=1;i<slots.size();++i)out[i]=slots[i].contradictory;
+        for(size_t i=1;i<slots.size();++i)out[i]=slots[i].contradictory|slots[i].fallbackBlocked;
         return out;
     }
 };
@@ -159,6 +168,10 @@ struct EquipmentConflicts : TemplateConflicts<EquipmentBodyConflicts> {
     }
     bool BodyConflict(int tab)const{
         const auto* body=BodyFor(tab);return body&&body->Conflict();
+    }
+    bool BodyProtected(int tab)const{
+        const auto mask=BodyMask(tab);
+        return std::any_of(mask.begin(),mask.end(),[](uint32_t v){return v!=0;});
     }
 };
 // One exact-template acquisition's observations, not a retained owner.

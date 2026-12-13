@@ -159,7 +159,7 @@ inline void RestrictEquipmentAgreement(EquipmentObservation& differences,const R
                 if(admitted(DyeAt(i))&&receipt.Find(DyeAt(i),tab,static_cast<int>(slot))->values[0]==skin->values[0])
                     allowed|=1u<<(6+i);
         }
-        diff.comparable&=allowed|diff.contradictory;
+        diff.comparable&=allowed|diff.contradictory|diff.fallbackBlocked;
     }
 }
 // Capacity-qualified complete arrays can have unknown unused wire positions.
@@ -170,9 +170,12 @@ inline void RestrictEquipmentAgreement(EquipmentObservation& differences,const R
 // exclusion, not a claim that unknown API data is a different color.
 inline void CompareDyeFallback(EquipmentSlotDifferences& diff,size_t i,DyeChannels::Observation live,
     DyeChannels::Observation api){
-    if(live.id)diff.Compare(6+static_cast<unsigned>(i),live.id!=api.id);
-    else if(live.state==DyeChannels::State::Inapplicable)
-        diff.Compare(6+static_cast<unsigned>(i),api.state==DyeChannels::State::Color);
+    const auto field=6+static_cast<unsigned>(i);
+    if(live.id){
+        if(api.id)diff.Compare(field,live.id!=api.id);
+        else diff.BlockFallback(field);
+    }else if(live.state==DyeChannels::State::Inapplicable)
+        diff.Compare(field,api.state==DyeChannels::State::Color);
 }
 template<class EffectiveSkin=decltype(&ExplicitRetrievedSkin)>
 inline void CompareAdmittedComponents(const Character& retrieved,const Character* admitted,EquipmentObservation& differences,bool active,
@@ -202,7 +205,7 @@ inline void CompareAdmittedComponents(const Character& retrieved,const Character
             for(size_t i=0;i<DyeChannels::PositionCount;++i){
                 const auto live=DyeChannels::Observe(item->dyes,i);
                 if(live.id||live.state==DyeChannels::State::Inapplicable)
-                    diff.Compare(6+static_cast<unsigned>(i),true);
+                    diff.BlockFallback(6+static_cast<unsigned>(i));
             }
         }
     }
@@ -231,11 +234,11 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
             diff.Compare(0,(base->values[0]!=0)!=(old->id!=0));
             diff.Compare(1,true);
             diff.retired|=1020u;
-            diff.comparable&=~1020u;diff.contradictory&=~1020u;
+            diff.comparable&=~1020u;diff.contradictory&=~1020u;diff.fallbackBlocked&=~1020u;
         }else if(const auto* skin=receipt.Find(Kind::Skin,tab,static_cast<int>(slot));
                  skin&&skin->dependency==base->values[0]&&effectiveSkin(*old)&&skin->values[0]!=effectiveSkin(*old)){
             auto& diff=differences.body.slots[slot];diff.retired|=960u;
-            diff.comparable&=~960u;diff.contradictory&=~960u;
+            diff.comparable&=~960u;diff.contradictory&=~960u;diff.fallbackBlocked&=~960u;
         }
     }
     owner.Reconcile(tab,differences.body,differences.equipmentTab);
@@ -272,10 +275,10 @@ void RetainDyeProtection(EquipmentConflicts& owner,const Character& retrieved,
                     static_cast<int>(f.values[2])};
             CompareDyeFallback(diff,channel,live,DyeChannels::Observe(old->dyes,channel));
         }else if(oldSkin)diff.Compare(5,true);
-        else diff.Compare(6+static_cast<unsigned>(channel),true);
+        else diff.BlockFallback(6+static_cast<unsigned>(channel));
         // History may retain protection, never establish an agreement.
-        diff.comparable=diff.contradictory;
-        if(diff.Conflict())owner.Reconcile(f.tab,protection);
+        diff.comparable=diff.contradictory|diff.fallbackBlocked;
+        if(diff.comparable)owner.Reconcile(f.tab,protection);
     }
 }
 }

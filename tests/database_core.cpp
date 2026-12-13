@@ -3300,7 +3300,7 @@ int case_database_core(int, char**) {
             assert(P::StoreEquipment(db,address,true,141,P::ProjectEquipment(J::array(),true)));
             C::EquipmentConflicts authoritative;
             C::Persistence::RetainDyeProtection(authoritative,retrieved,LC::Read(db,address),effective);
-            assert(!authoritative.BodyConflict(1));
+            assert(!authoritative.BodyProtected(1));
             assert(C::ProjectRetrievedWardrobe(retrieved,1,nullptr,authoritative.BodyMask(1),effective));
             assert(LC::Store(db,address,142,{item,skin},&winners)&&winners.size()==2);
             assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 12 AND 15")==0);
@@ -3974,6 +3974,16 @@ int case_database_core(int, char**) {
         assert(Cache::ReadCharacters(root)->at("characters")[0]["build_tabs"][0]["legends"]==updated["characters"][0]["build_tabs"][0]["legends"]);
         assert(Cache::ReadCharacters(root)->at("characters")[0]["equipment"][0]["infusions"]==J::array({99}));
         Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+        // Round-trip null/zero through the actual typed cache schema.
+        {
+            DB::Transaction tx(db);
+            auto skinEvidence=ch;skinEvidence["data_refreshed"]=102;
+            skinEvidence["equipment"][0]["skin"]=nullptr;skinEvidence["equipment"][1]["skin"]=0;
+            Cache::CharacterRows::Store(db,J{{"last_updated",102},{"characters",J::array({skinEvidence})}},true);
+            const auto restored=Cache::CharacterRows::Read(db).at("characters")[0].at("equipment");
+            assert(!AlterEgo::DyeChannels::RetrievedSkin(restored[0],false));
+            assert(AlterEgo::DyeChannels::RetrievedSkin(restored[1],false)==0u);
+        }
         assert(db.Scalar("SELECT count(*) FROM character_rows")==3);
         const auto beforeIncrement=Cache::ReadCharacters(root);
         auto one=ch;one["data_refreshed"]=102;one["equipment"][0]["infusions"]={77};

@@ -188,7 +188,10 @@ inline Receipt CaptureFields(const std::string& root,const CharacterIdentity::Ad
             Database::Transaction tx(db);
             Receipt receipt;
             if(!stillCurrent()||(!fields.empty()&&!Store(db,a,stamp,fields,&receipt.fields))||!stillCurrent())return {};
-            auto saved=history?Read(db,a):std::vector<Retained>{};
+            std::vector<Retained> saved;
+            // History is optional protection, not a prerequisite for
+            // committing independently valid current equipment fields.
+            if(history)try{saved=Read(db,a);}catch(...){}
             if(history&&!stillCurrent())return {};
             tx.Commit();
             if(history)*history=std::move(saved);
