@@ -124,25 +124,62 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
         if(!newest.Step())return false;
         if(newest.Integer(0)>=stamp)completePositions=false;
     }
-    auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us FROM private_live_storage_values WHERE account=? AND scope=? AND character=? AND kind=? AND container=? AND position=?");
+    auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us,item_id FROM private_live_storage_values WHERE account=? AND scope=? AND character=? AND kind=? AND container=? AND position=?");
+    auto parent=db.Prepare("SELECT binding_id,binding_revision,observed_us,item_id,capacity FROM private_live_storage_values "
+        "WHERE account=? AND scope=? AND character=? AND kind=2 AND container=0 AND position=?");
+    auto pruneChildren=db.Prepare("DELETE FROM private_live_storage_values WHERE account=? AND scope=? AND character=? "
+        "AND kind=1 AND container=? AND observed_us<? AND (? OR position>=?) AND binding_id=? AND binding_revision=?");
     auto put=db.Prepare("INSERT INTO private_live_storage_values VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(account,scope,character,kind,container,position) DO UPDATE SET observed_us=excluded.observed_us,item_id=excluded.item_id,quantity=excluded.quantity,capacity=excluded.capacity");
     const auto key=[&](Database::Statement& q,const Field& f,int offset){
         ScopeKey(q,domain,a);q.Bind(4+offset,f.kind);q.Bind(5+offset,f.container);q.Bind(6+offset,f.position);
     };
     Receipt result;result.stamp=stamp;
-    for(const auto& f:fields){
+    const auto persist=[&](const Field& f){
+        // The parent bag is an independent dependency. A stale child
+        // must not reappear after newer container evidence retired it.
+        if(bags&&f.kind==GWL_ITEM_POSITION){
+            ScopeKey(parent,domain,a);parent.Bind(4,f.container);
+            bool staleParent=false,invalidCoordinate=false;
+            if(parent.Step()){
+                if(parent.Integer(0)!=binding||parent.Integer(1)!=revision)return false;
+                staleParent=parent.Integer(2)>stamp;
+                invalidCoordinate=parent.Integer(2)==stamp&&
+                    (!parent.Integer(3)||(parent.Integer(4)>0&&f.position>=parent.Integer(4)));
+            }
+            parent.Reset();
+            if(invalidCoordinate)return false;
+            if(staleParent)return true;
+        }
         key(prior,f,0);
-        bool stale=false;
+        bool stale=false,changedBag=false;
         if(prior.Step()){
             if(prior.Integer(0)!=binding||prior.Integer(1)!=revision)return false;
             stale=prior.Integer(2)>=stamp;
+            changedBag=f.kind==GWL_BAG_POSITION&&prior.Integer(3)!=f.item;
         }
-        prior.Reset();if(stale)continue;
+        prior.Reset();if(stale)return true;
+        if(f.kind==GWL_BAG_POSITION){
+            // Replacement/explicit empty invalidates old dependent
+            // observations; a known capacity can retire out-of-extent
+            // coordinates. Neither proves the old items were destroyed.
+            // Omitted children of an unchanged bag remain historical.
+            const bool replaced=changedBag||!f.item;
+            if(replaced||f.capacity){
+                ScopeKey(pruneChildren,domain,a);pruneChildren.Bind(4,f.position);
+                pruneChildren.Bind(5,stamp);pruneChildren.Bind(6,replaced?1:0);
+                pruneChildren.Bind(7,f.capacity);pruneChildren.Bind(8,binding);pruneChildren.Bind(9,revision);
+                pruneChildren.Execute();pruneChildren.Reset();
+            }
+        }
         key(put,f,2);put.Bind(4,binding);put.Bind(5,revision);
         put.Bind(9,stamp);put.Bind(10,f.item);put.Bind(11,f.quantity);put.Bind(12,f.capacity);
-        put.Execute();put.Reset();result.fields.push_back(f);
-    }
+        put.Execute();put.Reset();result.fields.push_back(f);return true;
+    };
+    // Parent changes and same-reply children form one transaction.
+    // Process parents first, independent of wire/field order.
+    for(const auto& f:fields)if(f.kind==GWL_BAG_POSITION&&!persist(f))return false;
+    for(const auto& f:fields)if(f.kind==GWL_ITEM_POSITION&&!persist(f))return false;
     if(completePositions&&result.Complete(fields.size())){
         // The complete extent establishes removal of older out-of-extent
         // evidence. No synthetic empty position is written. Preserve a

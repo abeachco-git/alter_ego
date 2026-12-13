@@ -2916,6 +2916,47 @@ int case_database_core(int, char**) {
         assert(AlterEgo::NativeInventory::EquippedBagObservation(projection.liveItems[2].slot)&&
             projection.liveItems[2].slot.character=="Hero"&&projection.liveItems[2].slot.id==99);
         assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==1);
+        // Parent replacement retires incomparable historical child
+        // evidence, not the API snapshot or an inferred empty slot.
+        auto replacement=bagRow;replacement.item_id=known(98);replacement.bag_capacity=known(2);
+        auto nextItem=occupied;nextItem.position=1;nextItem.item_id=known(12);nextItem.quantity={};
+        const auto newBag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{2u},true},
+            GWL_PARTIAL,{nextItem,replacement},{12,98});assert(newBag);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000002,*newBag,[]{return true;}).Complete(2));
+        auto children=LS::Read(db,L::Domain::Bags,address);
+        assert(children.size()==2&&children[0].field.position==1&&children[0].field.item==12&&
+            children[0].field.quantity==0&&children[1].field.item==98);
+        const auto lateChild=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},
+            GWL_PARTIAL,{occupied},{11});assert(lateChild);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000001,*lateChild,[]{return true;}).fields.empty());
+        assert(LS::Read(db,L::Domain::Bags,address).size()==2);
+        // A missing position is not an empty one: the same parent
+        // observed without children preserves older child evidence.
+        const auto sameBag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{2u},true},
+            GWL_PARTIAL,{replacement},{98});assert(sameBag);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000003,*sameBag,[]{return true;}).Complete(1));
+        children=LS::Read(db,L::Domain::Bags,address);
+        assert(children.size()==2&&children[0].observedUs==101000002);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000004,*lateChild,[]{return true;}).Complete(1));
+        // Independently smaller capacity removes only coordinates
+        // beyond the new extent; same-item in-range evidence survives.
+        replacement.bag_capacity=known(1);
+        const auto smaller=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},
+            GWL_PARTIAL,{replacement},{98});assert(smaller);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000005,*smaller,[]{return true;}).Complete(1));
+        children=LS::Read(db,L::Domain::Bags,address);
+        assert(children.size()==2&&children[0].field.position==0&&children[0].field.item==11);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000004,*newBag,[]{return true;}).fields.empty());
+        const GWL_ItemRow emptyBag{GWL_BAG_POSITION,0,0,GWL_SLOT_EMPTY,{},{},{}};
+        const auto removed=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{0u},true},
+            GWL_PARTIAL,{emptyBag},{});assert(removed);
+        int bagFences=0;
+        assert(LS::Capture(root,L::Domain::Bags,address,101000006,*removed,[&]{return ++bagFences<3;}).fields.empty());
+        assert(LS::Read(db,L::Domain::Bags,address).size()==2);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000006,*removed,[]{return true;}).Complete(1));
+        children=LS::Read(db,L::Domain::Bags,address);
+        assert(children.size()==1&&children[0].field.kind==GWL_BAG_POSITION&&!children[0].field.item);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000005,*lateChild,[]{return true;}).fields.empty());
         S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Characters);
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_values WHERE scope='Bags'")==0);
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage")==1);
