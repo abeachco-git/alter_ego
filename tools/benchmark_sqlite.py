@@ -69,7 +69,7 @@ def migrate_private(db):
     version = rev1_constant("AccountCacheSchemaVersion")
     source = (ROOT / "src/AccountCacheRevision2.cpp").read_text(encoding="utf-8")
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    if version != 8 or len(blocks) != 2:
+    if version != 9 or len(blocks) != 2:
         raise RuntimeError("Unrecognized private cache migration")
     revision3 = (ROOT / "src/AccountCacheRevision3.h").read_text(encoding="utf-8")
     extra = re.findall(r'R"SQL\((.*?)\)SQL"', revision3, re.S)
@@ -95,10 +95,14 @@ def migrate_private(db):
     empty_configuration = re.findall(r'R"SQL\((.*?)\)SQL"', revision8, re.S)
     if len(empty_configuration) != 1:
         raise RuntimeError("Unrecognized private empty configuration revision")
+    revision9 = (ROOT / "src/AccountCacheRevision9.h").read_text(encoding="utf-8")
+    skin_configuration = re.findall(r'R"SQL\((.*?)\)SQL"', revision9, re.S)
+    if len(skin_configuration) != 1:
+        raise RuntimeError("Unrecognized private skin configuration revision")
     assert db.execute("PRAGMA user_version").fetchone() == (1,)
     assert db.execute("PRAGMA application_id").fetchone() == (rev1_constant("AccountCacheApplicationId"),)
     prior = db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall()
-    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(blocks) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
+    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(blocks) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
     assert db.execute("SELECT count(*) FROM private_live_configuration_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_storage_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_material_values").fetchone() == (0,)
