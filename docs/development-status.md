@@ -320,3 +320,7 @@ The independent lead accepted the principal D5 appearance integration and reques
 ## GW2 Live D8 — source checkpoint, qualification open (2026-12-12)
 
 Host source `babff29cb92c39ed65ffb947f6a576c79a8e908e` distinguishes Live-only observations from API totals; `0e0a8065672d524ef0e45bcdd288052d1d6ae29f` fences retained bag contents by qualified parent identity/extent and rejects older child resurrection. Production-used deterministic fixtures added. [Exact Windows #1715](https://github.com/abeachco-git/alter_ego/actions/runs/49052517039) and [lifecycle #136](https://github.com/abeachco-git/alter_ego/actions/runs/49052517117) not yet verified at checkpoint; actual DLL delivery and exact paired qualification open. No interface, schema, scheduling, API acquisition or stock-owner change. See [integration ledger](live-companion-integration.md#d8--inventory-and-storage-source-checkpoint). No acceptance or publication claim.
+
+## GW2 Live D6 — build capture and comparison source checkpoint
+
+Host `40d185afb4c86169107c0a2ecfe00605a4263669` retains explicit-null conflicts and rejects unrecorded fixed-layout retrieved export/capture coordinates. See [integration ledger](live-companion-integration.md#d6--build-evidence-and-retrieved-capture-integrity). [Windows #1717](https://github.com/abeachco-git/alter_ego/actions/runs/49052705284) and exact DLL/paired qualification pending at this checkpoint. Existing typed coverage and cadence unchanged; no unsupported data promoted.
