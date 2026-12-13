@@ -423,7 +423,7 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     const auto binary=ReadFixture(source);ValidatePe(binary);
     if(!synthetic)Require(Digest(binary)==expectedDigest,"qualified_binary_digest");
     const Expected expected{minor,minor==4?LocationMask:minor==3?AppearanceMask:minor==2?
-        (vault?ScopedVaultMask:wallet?ScopedWalletMask:pets?ScopedPetMask:material?ScopedMaterialMask:storage?ScopedStorageMask:initial?ScopedInitialMask:configuration?ScopedConfigurationMask:GWL_CAP_BENIGN_ECHO):GWL_CAP_BENIGN_ECHO,std::string(commit)};
+        (vault?ScopedVaultMask:wallet?ScopedWalletMask:pets?ScopedPetMask:material?ScopedMaterialMask:storage?ScopedStorageMask:initial?ScopedInitialMask:configuration?ScopedConfigurationMask:std::uint64_t(GWL_CAP_BENIGN_ECHO)):std::uint64_t(GWL_CAP_BENIGN_ECHO),std::string(commit)};
     const auto first=FixtureIdentity(1,binary),next=FixtureIdentity(2,binary);
     WriteNew(root/"fixture.bin",binary,MaxBinary);
     WriteNew(root/"expected.json",nlohmann::json{{"minor",expected.minor},{"mask",expected.mask},{"commit",expected.commit}}.dump(),MaxMetadata);

@@ -46,6 +46,7 @@ inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover,std::uint3
     Require(discover!=nullptr,"interface_export");
     for(std::uint32_t minor=maxMinor;;--minor){
         GWL_ApiV1_4 api{};
+        std::memset(&api,0,sizeof(api));
         auto& appearance=api.appearance;
         auto& scoped=appearance.scoped;
         auto& observation=scoped.observation;
@@ -76,14 +77,9 @@ inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover,std::uint3
             valid=mask==GWL_CAP_BENIGN_ECHO;break;
         }
         Require(valid,"interface_capabilities");
-        // Do not admit pointers beyond the negotiated structure, even if a
-        // nonconforming provider wrote beyond its advertised output capacity.
-        if(minor<GWL_ABI_LOCATION_MINOR)api.read_locations=nullptr;
-        if(minor<GWL_ABI_APPEARANCE_MINOR)appearance.read_scoped_appearance=nullptr;
-        if(minor<GWL_ABI_SCOPED_MINOR){scoped.read_scoped_build=nullptr;scoped.read_scoped_equipment=nullptr;}
-        if(minor<GWL_ABI_OBSERVATION_MINOR){
-            const auto prefix=base;observation={};observation.base=prefix;
-        }
+        // Reject a provider that populated bytes outside the negotiated extent.
+        const auto* raw=reinterpret_cast<const unsigned char*>(&api);
+        Require(std::all_of(raw+size,raw+sizeof(api),[](unsigned char c){return c==0;}),"interface_extent");
         return api;
     }
 }

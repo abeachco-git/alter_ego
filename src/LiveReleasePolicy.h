@@ -117,11 +117,11 @@ inline void ValidatePe(std::string_view bytes){
     const auto image=u32(header+56),headers=u32(header+60),directories=u32(header+108);
     const std::size_t sections=header+optional;
     Require(directories<=(optional-112)/8&&within(sections,count*40)&&
-        headers>=sections+count*40&&headers<=bytes.size()&&image>=headers,"binary_pe");
+        headers>=sections+count*40&&headers<=bytes.size()&&image>=headers&&image<=256u*1024u*1024u,"binary_pe");
     for(std::uint32_t i=0;i<count;++i){
         const auto p=sections+std::size_t(i)*40;
         const auto virtualSize=u32(p+8),address=u32(p+12),rawSize=u32(p+16),raw=u32(p+20);
-        Require(address<=image&&virtualSize<=image-address,"binary_pe");
+        Require(address<=image&&std::max(virtualSize,rawSize)<=image-address,"binary_pe");
         if(rawSize)Require(raw>=headers&&within(raw,rawSize),"binary_pe");
     }
 }
