@@ -115,7 +115,9 @@ int case_composable_gear_presentation(int, char**) {
     lines=ItemDefinitionLines("Weapon","Exotic","Unclassified description.",Json::object(),ItemDescription,ItemContext::ConfiguredEquipment);
     assert(contains("Unclassified description."));
     lines=ItemDefinitionLines("Relic","Legendary","Misleading effect",details,ItemEffects|ItemDescription,ItemContext::InstalledUpgrade);
-    assert(lines.size()==1&&!contains("Misleading effect")&&!contains("Buff"));
+    assert(lines.size()==1&&contains("Selected relic effect unavailable.")&&!contains("Misleading effect")&&!contains("Buff"));
+    lines=ItemDefinitionLines("Relic","Legendary","Physical definition effect",details,ItemEffects|ItemDescription,ItemContext::InstalledUpgrade,true);
+    assert(lines.empty());
     lines=ItemDefinitionLines("Weapon","Exotic","Description",details,ItemCombat);
     assert(lines.size()==2&&!contains("Fixed definition attributes"));
     lines=ItemDefinitionLines("Relic","Legendary","Misleading effect",details,ItemEffects|ItemDescription);

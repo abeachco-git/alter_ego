@@ -450,9 +450,8 @@ static void RenderEquipmentContextActions(const AlterEgo::Character& ch,const Al
 }
 static std::string EquippedDisplayName(const char* fallback,const EquipmentItem& eq,
     const auto& info,const auto& skin){
-    // A physical configurable relic definition or skin name is not
-    // qualified evidence of the selected effect.
-    if(eq.slot=="Relic"&&info&&info->rarity=="Legendary")return "Legendary Relic";
+    if(eq.slot=="Relic")return EquipmentChoice::ResolvedRelicName(
+        info?info->name:std::string{},skin?skin->name:std::string{},info&&info->rarity=="Legendary");
     if(skin)return skin->name;
     if(info)return info->name;
     return fallback;
@@ -639,7 +638,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 }
             }
 
-            },true);
+            },true,eq->slot=="Relic"&&EquipmentChoice::SpecificRelicName(display_name));
             ImGui::EndGroup();
             ImGui::EndTooltip();
         }

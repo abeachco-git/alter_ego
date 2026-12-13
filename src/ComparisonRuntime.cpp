@@ -504,13 +504,18 @@ AlterEgo::BuildComparison Calculate(
             };
             const auto expectedKind=kind(saved.relic_id,savedInfo),observedKind=kind(id,info);
             const auto expectedName=saved.relic_name.empty()?itemName(saved.relic_id):saved.relic_name;
-            const auto observedName=info?info->name:std::string{};
+            const auto skin=eq&&eq->skin?GW2API::GetSkinInfo(eq->skin):nullptr;
+            const auto observedName=id?EquipmentChoice::ResolvedRelicName(
+                info?info->name:std::string{},skin?skin->name:std::string{},observedKind==RelicEffectIdentity::Configurable):std::string{};
             const bool empty=eq&&eq->explicitly_empty;
-            const auto verdict=CompareRelicRequirement(saved.relic_id,saved.relic_name,expectedKind,
+            const auto expectedEffectName=!saved.relic_name.empty()?saved.relic_name:
+                savedInfo?savedInfo->name:std::string{};
+            const auto verdict=CompareRelicRequirement(saved.relic_id,expectedEffectName,expectedKind,
                 id,observedName,observedKind,empty);
-            const auto display=observedKind==RelicEffectIdentity::Configurable?"Selected effect unknown":
-                expectedKind==RelicEffectIdentity::Configurable&&!empty?"Saved effect unknown":
-                empty?"(empty)":!id?"Unavailable":observedKind==RelicEffectIdentity::Unknown?"Metadata unavailable":itemName(id);
+            const auto display=empty?std::string("(empty)"):!id?std::string("Unavailable"):
+                EquipmentChoice::SpecificRelicName(observedName)?observedName:
+                observedKind==RelicEffectIdentity::Configurable?std::string("Legendary Relic (effect unavailable)"):
+                std::string("Metadata unavailable");
             result.AddVerdict("Relic","Effect",verdict,expectedName,display);
             result.SetLastRowLinks(AlterEgo::LINK_ITEM,{saved.relic_id,0,0},{id,0,0});
         }

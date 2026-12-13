@@ -21,6 +21,15 @@ inline const char* SlotDisplayName(const std::string& slot) {
     if (slot == "Ring2") return "Ring 2";
     return slot.c_str();
 }
+// Keep the existing resolved name separate from the physical item identity.
+inline bool SpecificRelicName(const std::string& name){
+    return !name.empty()&&name!="Legendary Relic"&&name!="Relic";
+}
+inline std::string ResolvedRelicName(const std::string& itemName,const std::string& resolvedName,bool legendary){
+    if(SpecificRelicName(resolvedName))return resolvedName;
+    if(SpecificRelicName(itemName))return itemName;
+    return legendary?"Legendary Relic":!itemName.empty()?itemName:!resolvedName.empty()?resolvedName:"Relic";
+}
 // Canonical display order, also consumed by EquipmentLayout. Stored slot
 // keys and eligibility remain independent of presentation.
 inline constexpr const char* ArmorDisplaySlots[]={"Helm","Shoulders","Coat","Gloves","Leggings","Boots"};

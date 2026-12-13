@@ -111,12 +111,12 @@ template<class Json> std::vector<std::string> CalculatedStatLines(const Json& de
 }
 template<class Json> std::vector<ItemDefinitionLine> ItemDefinitionLines(
     const std::string& type,const std::string& rarity,const std::string& description,
-    const Json& details,unsigned parts=ItemAll,ItemContext context=ItemContext::Standalone){
+    const Json& details,unsigned parts=ItemAll,ItemContext context=ItemContext::Standalone,bool resolvedRelicEffect=false){
     const bool installed=context==ItemContext::InstalledUpgrade;
     const bool configured=context==ItemContext::ConfiguredEquipment;
     const auto text=configured?ConfiguredEquipmentDescription(description):
         installed?InstalledUpgradeDescription(description):description;
-    auto out=DefinitionLines(type,rarity,text,details,parts,!installed);
+    auto out=DefinitionLines(type,rarity,text,details,parts,!installed,resolvedRelicEffect);
     if(!installed&&!configured)return out;
     // Filter identified nonfunctional sentences from structured effects too:
     // some cosmetic infusions expose them through infix_upgrade.buff.

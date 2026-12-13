@@ -16,7 +16,7 @@ inline const char* WeaponTypeLabel(const std::string& name){
 }
 template<class Json> std::vector<ItemDefinitionLine> DefinitionLines(
     const std::string& type,const std::string& rarity,const std::string& description,
-    const Json& details,unsigned parts=ItemAll,bool showFixedHeading=true){
+    const Json& details,unsigned parts=ItemAll,bool showFixedHeading=true,bool resolvedRelicEffect=false){
     std::vector<ItemDefinitionLine> out;
     auto add=[&](unsigned part,std::string line){
         if(!(parts&part)||line.empty())return;
@@ -85,8 +85,9 @@ template<class Json> std::vector<ItemDefinitionLine> DefinitionLines(
             }
         }
     }
-    if(legendaryRelic)add(ItemDescription,"The API does not expose which relic effect this legendary relic is emulating.");
-    else add(ItemDescription,description);
+    if(legendaryRelic){
+        if(!resolvedRelicEffect)add(ItemDescription,"Selected relic effect unavailable.");
+    }else add(ItemDescription,description);
     return out;
 }
 }

@@ -428,8 +428,8 @@ private:
     bool requirementsEvaluated=false,requirementsInvalidated=false;
 };
 
-// Item identity is not effect identity for configurable relics. Only fixed
-// relic definitions can establish a functional effect from the item alone.
+// Item identity is not effect identity for configurable relics. A resolved
+// specific name is usable independently of the physical legendary ID.
 enum class RelicEffectIdentity { Unknown, Fixed, Configurable };
 inline BuildComparison::Verdict CompareRelicRequirement(
     uint32_t savedId,const std::string& savedName,RelicEffectIdentity savedKind,
@@ -437,9 +437,12 @@ inline BuildComparison::Verdict CompareRelicRequirement(
     bool explicitlyEmpty) {
     using V=BuildComparison::Verdict;
     if(!observedId)return explicitlyEmpty?V::Different:V::Unverified;
-    if(observedKind!=RelicEffectIdentity::Fixed||
-        (savedId&&savedKind!=RelicEffectIdentity::Fixed)||
-        (!savedId&&savedName=="Legendary Relic"))return V::Unverified;
+    if(observedKind==RelicEffectIdentity::Unknown||(savedId&&savedKind==RelicEffectIdentity::Unknown))return V::Unverified;
+    if(savedKind==RelicEffectIdentity::Configurable||observedKind==RelicEffectIdentity::Configurable){
+        if(!EquipmentChoice::SpecificRelicName(savedName)||!EquipmentChoice::SpecificRelicName(observedName))return V::Unverified;
+        return savedName==observedName?V::Match:V::Different;
+    }
+    if(!savedId&&!EquipmentChoice::SpecificRelicName(savedName))return V::Unverified;
     if(savedId&&savedId==observedId)return V::Match;
     if(!savedName.empty()&&!observedName.empty())return savedName==observedName?V::Match:V::Different;
     return savedId?V::Different:V::Unverified;

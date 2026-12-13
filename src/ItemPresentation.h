@@ -18,7 +18,7 @@ void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::Upgra
 AlterEgo::TooltipCore::UpgradeKind CachedUpgradeKind(uint32_t id);
 void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const AlterEgo::ItemInfo* equipment);
 void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
-    const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras,bool groupedSockets=false);
+    const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras,bool groupedSockets=false,bool resolvedRelicEffect=false);
 void RenderSkillTooltip(const AlterEgo::SkillInfo& skill,const char* role=nullptr);
 void RenderTraitTooltip(const AlterEgo::TraitInfo& trait);
 

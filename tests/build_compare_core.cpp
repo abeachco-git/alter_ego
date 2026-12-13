@@ -330,14 +330,23 @@ int case_build_compare_core(int, char**) {
         assert(CompareRelicRequirement(1,"Fractal",K::Fixed,1,"Fractal",K::Fixed,false)==V::Match);
         assert(CompareRelicRequirement(1,"Fractal",K::Fixed,2,"Other",K::Fixed,false)==V::Different);
         assert(CompareRelicRequirement(1,"Fractal",K::Fixed,2,"Fractal",K::Fixed,false)==V::Match);
-        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,3,"Fractal",K::Configurable,false)==V::Unverified);
-        assert(CompareRelicRequirement(3,"Fractal",K::Configurable,3,"Fractal",K::Configurable,false)==V::Unverified);
-        assert(CompareRelicRequirement(3,"Fractal",K::Configurable,1,"Fractal",K::Fixed,false)==V::Unverified);
+        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,3,"Fractal",K::Configurable,false)==V::Match);
+        assert(CompareRelicRequirement(3,"Fractal",K::Configurable,3,"Fractal",K::Configurable,false)==V::Match);
+        assert(CompareRelicRequirement(3,"Fractal",K::Configurable,1,"Fractal",K::Fixed,false)==V::Match);
         assert(CompareRelicRequirement(1,"Fractal",K::Fixed,1,"Fractal",K::Unknown,false)==V::Unverified);
         assert(CompareRelicRequirement(1,"Fractal",K::Fixed,0,"",K::Unknown,false)==V::Unverified);
         assert(CompareRelicRequirement(1,"Fractal",K::Fixed,0,"",K::Unknown,true)==V::Different);
         assert(CompareRelicRequirement(0,"Legendary Relic",K::Unknown,1,"Fractal",K::Fixed,false)==V::Unverified);
         assert(CompareRelicRequirement(0,"Fractal",K::Unknown,1,"Fractal",K::Fixed,false)==V::Match);
+        assert(CompareRelicRequirement(3,"Legendary Relic",K::Configurable,3,"Legendary Relic",K::Configurable,false)==V::Unverified);
+        assert(CompareRelicRequirement(3,"Fractal",K::Configurable,3,"Other",K::Configurable,false)==V::Different);
+        assert(CompareRelicRequirement(1,"Fractal",K::Fixed,3,"",K::Configurable,false)==V::Unverified);
+        using AlterEgo::EquipmentChoice::ResolvedRelicName;
+        assert(ResolvedRelicName("Legendary Relic","Relic of the Fractal",true)=="Relic of the Fractal");
+        assert(ResolvedRelicName("Relic of the Fractal","",true)=="Relic of the Fractal");
+        assert(ResolvedRelicName("Legendary Relic","",true)=="Legendary Relic");
+        assert(ResolvedRelicName("","",true)=="Legendary Relic");
+        assert(ResolvedRelicName("Relic of the Fractal","Legendary Relic",true)=="Relic of the Fractal");
     }
     // Regressions: a shared relic is visible in every equipment tab and must
     // be captured there; ordinary gear and gathering tools must not leak in.

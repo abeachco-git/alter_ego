@@ -136,9 +136,9 @@ void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std:
     ImGui::EndTooltip();
 }
 static std::vector<AlterEgo::TooltipCore::ItemDefinitionLine> DefinitionPresentationLines(const AlterEgo::ItemInfo& info,
-    unsigned parts,AlterEgo::TooltipCore::ItemContext context,bool omitZeroLevel){
+    unsigned parts,AlterEgo::TooltipCore::ItemContext context,bool omitZeroLevel,bool resolvedRelicEffect=false){
     using namespace AlterEgo::TooltipCore;
-    auto lines=ItemDefinitionLines(info.type,info.rarity,info.description,info.details,parts,context);
+    auto lines=ItemDefinitionLines(info.type,info.rarity,info.description,info.details,parts,context,resolvedRelicEffect);
     if(parts&ItemAcquisition){
         auto extra=ItemAcquisitionLines(info.optional_metadata,omitZeroLevel);
         lines.insert(lines.end(),extra.begin(),extra.end());
@@ -150,10 +150,10 @@ bool HasItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool
     return std::any_of(lines.begin(),lines.end(),[](const auto& line){return !PlainItemDescription(line.text).empty();});
 }
 static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,
-    AlterEgo::TooltipCore::ItemContext context,bool groupedSockets=false,bool omitZeroLevel=false){
+    AlterEgo::TooltipCore::ItemContext context,bool groupedSockets=false,bool omitZeroLevel=false,bool resolvedRelicEffect=false){
     using namespace AlterEgo;
     using namespace TooltipCore;
-    for(const auto& line:DefinitionPresentationLines(info,parts,context,omitZeroLevel)){
+    for(const auto& line:DefinitionPresentationLines(info,parts,context,omitZeroLevel,resolvedRelicEffect)){
         if(groupedSockets&&line.part==ItemUtility&&line.text.rfind("Definition infusion slots:",0)==0)continue;
         const auto text=PlainItemDescription(line.text);
         if(text.empty())continue;
@@ -321,7 +321,7 @@ void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const Alte
 }
 // Shared equipment body; adapters supply only their own verified facts.
 void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
-    const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras,bool groupedSockets){
+    const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras,bool groupedSockets,bool resolvedRelicEffect){
     using namespace AlterEgo::TooltipCore;
     if(info){
         AlterEgo::UI::TooltipLine(info->rarity.c_str(),GetRarityColor(info->rarity));
@@ -334,7 +334,7 @@ void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
         ImGui::Spacing();
         const auto context=info->type=="UpgradeComponent"||info->type=="Relic"?
             ItemContext::InstalledUpgrade:ItemContext::ConfiguredEquipment;
-        RenderItemDefinitionDetailsForContext(*info,ItemEffects|ItemDescription|ItemUtility,true,context,groupedSockets);
+        RenderItemDefinitionDetailsForContext(*info,ItemEffects|ItemDescription|ItemUtility,true,context,groupedSockets,false,resolvedRelicEffect);
     }
     extras();
     if(info)RenderItemPriceFooter(*info,true,bound);
