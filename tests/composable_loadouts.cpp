@@ -62,6 +62,8 @@ struct ConfigurationCatalog {
     static std::optional<AlterEgo::ItemInfo> GetItemInfo(uint32_t id){
         AlterEgo::ItemInfo item;item.id=id;item.verified_at=1;
         if(id==15){item.type="Armor";item.details={{"type","Helm"},{"weight_class","Light"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object()})}};}
+        else if(id==123||id==124){item.type="Armor";item.default_skin=800;
+            item.details={{"type","Coat"},{"weight_class","Light"}};}
         else if(id==16){item.type="Back";item.details=nlohmann::json::object();}
         else if(id==17){item.type="Trinket";item.details={{"type","Ring"},{"infusion_slots",nlohmann::json::array({nlohmann::json::object(),nlohmann::json::object(),nlohmann::json::object()})}};}
         else if(id==42){item.type="UpgradeComponent";item.details={{"kind","Infusion"}};}
@@ -78,6 +80,8 @@ struct ConfigurationCatalog {
         if(id==9001){info.type="Armor";info.subtype="Helm";info.weight_class="Light";
             info.dye_geometry.defaults=AlterEgo::DyeChannels::Layout{1,1,0,1};
             info.dye_geometry.overrides.emplace("HumanMale",AlterEgo::DyeChannels::Layout{1,0,1,1});}
+        else if(id==800||id==801){info.type="Armor";info.subtype="Coat";info.weight_class="Light";
+            info.dye_geometry.defaults=AlterEgo::DyeChannels::Layout{1,1,1,1};}
         else if(id==9002){info.type="Armor";info.subtype="Coat";info.weight_class="Light";}
         else if(id==9003){info.type="Armor";info.subtype="Helm";info.weight_class="Heavy";}
         else if(id==9004){info.type="Back";}
@@ -89,7 +93,7 @@ struct ConfigurationCatalog {
         return info;
     }
     struct DyeColor{int id;};
-    static std::optional<DyeColor> GetDyeColor(int id){if(id==42||id==43)return DyeColor{id};return {};}
+    static std::optional<DyeColor> GetDyeColor(int id){if(id==10||id==20||id==30||id==40||id==42||id==43)return DyeColor{id};return {};}
     static std::string UpgradeKind(const AlterEgo::ItemInfo& item){return item.details.value("kind",std::string{});}
     static std::optional<AlterEgo::ItemStatInfo> GetItemStatInfo(uint32_t id){
         if(id!=3&&id!=161)return {};
@@ -780,6 +784,139 @@ void CheckConfiguration(){
         auto mismatched=*skin;mismatched.dependency=99;
         auto rejected=Persistence::AdmittedEquipment(*appearance,Persistence::Receipt{{*receipt.Find(K::Item,2,GWL_EQUIP_HELM),mismatched}});
         assert(rejected&&!rejected->equipment.front().skin);
+    }
+    // D9.1: exercise the same qualified projection, receipt reconciliation,
+    // exact-template wardrobe encoder and decoder used by the host.
+    {
+        using namespace AlterEgo;
+        namespace DC=AlterEgo::DyeChannels;
+        constexpr uint32_t coat=GWL_EQUIP_COAT,first=1u<<6,second=1u<<7,third=1u<<8;
+        const auto effective=[](const EquipmentItem& row){
+            return EffectiveRetrievedSkin(row,ConfigurationCatalog::GetItemInfo);
+        };
+        const auto makeOwner=[](uint32_t skin,std::vector<int> dyes){
+            Character ch;ch.profession="Necromancer";ch.race="Human";ch.gender="Male";ch.active_equipment_tab=2;
+            EquipmentItem item;item.id=123;item.tab=2;item.slot="Coat";item.skin=skin;item.dyes=std::move(dyes);
+            ch.equipment.push_back(item);item.tab=1;ch.equipment.push_back(item);
+            return ch;
+        };
+        const auto read=[&](const Character& retrieved,EquipmentConflicts& conflicts,int tab,bool active,
+                            const std::vector<int>& dyes,uint32_t skin=800,uint32_t base=123,bool reject=false){
+            GWL_EquipmentAppearanceRow row{};auto& e=row.equipment;
+            e.template_index=static_cast<uint32_t>(tab-1);e.slot=coat;e.active={GWL_VALUE_KNOWN,1};
+            if(base){
+                e.state=GWL_SLOT_OCCUPIED;e.item_id={GWL_VALUE_KNOWN,base};
+                if(skin)e.skin_id={GWL_VALUE_KNOWN,skin};
+                for(size_t i=0;i<dyes.size();++i){
+                    if(dyes[i]>0)row.dyes[i].dye_id={GWL_VALUE_KNOWN,static_cast<uint32_t>(dyes[i])};
+                }
+            }else e.state=GWL_SLOT_EMPTY;
+            // Single active row is structurally valid; inactive admission
+            // uses all-scope with a separate active marker.
+            std::vector<GWL_EquipmentAppearanceRow> rows{row};
+            auto scope=GWL_CONFIGURATION_ACTIVE;
+            if(!active){
+                rows[0].equipment.active.value=0;
+                auto marker=row;marker.equipment.template_index=static_cast<uint32_t>(retrieved.active_equipment_tab-1);
+                marker.equipment.active.value=1;rows.push_back(marker);scope=GWL_CONFIGURATION_ALL;
+            }
+            auto projected=ProjectAppearanceTab<ConfigurationCatalog>(rows,retrieved,scope,tab);
+            assert(projected);
+            Persistence::Receipt receipt{reject?std::vector<Persistence::Field>{}:Persistence::EquipmentFields(tab,&*projected,active,true)};
+            auto admitted=Persistence::AdmittedEquipment(*projected,receipt);
+            EquipmentObservation difference;EquipmentDifferences(retrieved,rows[0].equipment,difference,active);
+            Persistence::ReconcileEquipmentReceipt(conflicts,retrieved,difference,receipt,tab,active,admitted?&*admitted:nullptr,effective);
+            return admitted;
+        };
+        const auto exportLook=[&](const Character& owner,const EquipmentConflicts& conflicts,
+                                  int tab,const std::optional<Character>& admitted){
+            auto result=ProjectRetrievedWardrobe(owner,tab,admitted?&*admitted:nullptr,conflicts.BodyMask(tab),effective);
+            if(result){
+                DecodedWardrobeLink decoded{};
+                assert(ChatLink::DecodeWardrobe(ChatLink::EncodeWardrobe(*result),decoded));
+                assert(decoded.chest_skin==result->chest_skin);
+                for(size_t i=0;i<4;++i)assert(decoded.chest_dyes[i]==result->chest_dyes[i]);
+            }
+            return result;
+        };
+        for(auto explicitSkin:{0u,800u}){
+            auto retrieved=makeOwner(explicitSkin,{10,20,30,40});
+            EquipmentConflicts conflicts;
+            auto live=read(retrieved,conflicts,2,true,{42,20,30,40});
+            auto look=exportLook(retrieved,conflicts,2,live);
+            assert(look&&look->chest_skin==800&&look->chest_dyes[0]==42);
+            assert(conflicts.BodyMask(2)[coat]==first);
+            live=read(retrieved,conflicts,2,true,{});
+            assert(live&&live->equipment.front().dyes.empty()&&!exportLook(retrieved,conflicts,2,live));
+            assert(!exportLook(retrieved,conflicts,2,{})); // expiry never resurrects 10
+            assert(exportLook(retrieved,conflicts,1,{})->chest_dyes[0]==10);
+            live=read(retrieved,conflicts,1,false,{10,42,42,40});
+            assert(conflicts.BodyMask(1)[coat]==(second|third)&&conflicts.BodyMask(2)[coat]==first);
+            assert(exportLook(retrieved,conflicts,1,live)->chest_dyes[2]==42);
+            live=read(retrieved,conflicts,2,true,{10,20,30,40},800,123,true);
+            assert(!live&&conflicts.BodyMask(2)[coat]==first);
+            live=read(retrieved,conflicts,2,true,{10});
+            assert(conflicts.BodyMask(2)[coat]==0&&exportLook(retrieved,conflicts,2,live)->chest_dyes[0]==10);
+            live=read(retrieved,conflicts,2,true,{43,20,30,40});
+            assert(exportLook(retrieved,conflicts,2,live)->chest_dyes[0]==43);
+            live=read(retrieved,conflicts,2,true,{});
+            assert(!exportLook(retrieved,conflicts,2,live));
+            live=read(retrieved,conflicts,2,true,{1});
+            assert(exportLook(retrieved,conflicts,2,live)->chest_dyes[0]==1);
+            live=read(retrieved,conflicts,2,true,{});
+            assert(!exportLook(retrieved,conflicts,2,live));
+            live=read(retrieved,conflicts,2,true,{},801);
+            assert(conflicts.BodyMask(2)[coat]==32u&&!exportLook(retrieved,conflicts,2,live));
+            live=read(retrieved,conflicts,2,true,{},800);
+            assert(conflicts.BodyMask(2)[coat]==0);
+            live=read(retrieved,conflicts,2,true,{42});
+            live=read(retrieved,conflicts,2,true,{},800,124);
+            assert((conflicts.BodyMask(2)[coat]&960u)==0&&!exportLook(retrieved,conflicts,2,live));
+            live=read(retrieved,conflicts,2,true,{},0,0);
+            assert((conflicts.BodyMask(2)[coat]&960u)==0&&!exportLook(retrieved,conflicts,2,live));
+        }
+        for(auto explicitSkin:{0u,800u})for(bool missing:{false,true}){
+            auto retrieved=makeOwner(explicitSkin,missing?std::vector<int>{}:std::vector<int>{0,20,30,40});
+            EquipmentConflicts conflicts;
+            // The retrieved-only/legacy convention is unchanged until
+            // a qualified applicable observation establishes protection.
+            assert(exportLook(retrieved,conflicts,2,{})->chest_dyes[0]==1);
+            auto legacy=read(retrieved,conflicts,2,true,{});
+            assert(exportLook(retrieved,conflicts,2,legacy)->chest_dyes[0]==1);
+            auto live=read(retrieved,conflicts,2,true,{42,20,30,40});
+            assert(exportLook(retrieved,conflicts,2,live)->chest_dyes[0]==42);
+            assert(conflicts.BodyMask(2)[coat]&first);
+            live=read(retrieved,conflicts,2,true,{});
+            assert(!exportLook(retrieved,conflicts,2,live));
+            live=read(retrieved,conflicts,2,true,{43,20,30,40});
+            assert(exportLook(retrieved,conflicts,2,live)->chest_dyes[0]==43);
+            live=read(retrieved,conflicts,2,true,{1,20,30,40});
+            assert(exportLook(retrieved,conflicts,2,live)->chest_dyes[0]==1);
+            live=read(retrieved,conflicts,2,true,{});
+            assert(!exportLook(retrieved,conflicts,2,live));
+        }
+        // Genuinely inapplicable channel has an independently admitted
+        // position, and may encode its wire default without guessing.
+        auto retrieved=makeOwner(800,{0,20,30,40});
+        Character projected=retrieved;projected.equipment.resize(1);
+        projected.equipment.front().dyes={DC::Inapplicable,20,30,40};
+        Persistence::Receipt receipt{Persistence::EquipmentFields(2,&projected)};
+        auto live=Persistence::AdmittedEquipment(projected,receipt);
+        EquipmentConflicts conflicts;
+        Persistence::ReconcileEquipmentReceipt(conflicts,retrieved,{},receipt,2,true,&*live,effective);
+        assert(exportLook(retrieved,conflicts,2,live)->chest_dyes[0]==1);
+        assert(!conflicts.BodyMask(2)[coat]);
+        auto unknownSkin=retrieved;unknownSkin.equipment.front().skin=0;
+        unknownSkin.equipment.front().skin_unavailable=true;
+        assert(!effective(unknownSkin.equipment.front()));
+        assert(!exportLook(unknownSkin,conflicts,2,live));
+        auto defaultRow=retrieved.equipment.front();defaultRow.skin=0;
+        assert(effective(defaultRow)==800);
+        assert(!EffectiveRetrievedSkin(defaultRow,[](uint32_t id){
+            ItemInfo info;info.id=id;info.default_skin=800;return std::optional<ItemInfo>(info);
+        }));
+        assert(DC::RetrievedSkin(Json::object(),true)==0u&&!DC::RetrievedSkin(Json::object(),false));
+        assert(!DC::RetrievedSkin(Json{{"skin",nullptr}},true)&&!DC::RetrievedSkin(Json{{"skin",-1}},true));
     }
     // Positive same-tab fallback; never borrow an incompatible socket
     // array or dependent fields belonging to a replacement base item.

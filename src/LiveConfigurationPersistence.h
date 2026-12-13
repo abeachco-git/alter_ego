@@ -218,6 +218,8 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
     RestrictEquipmentAgreement(differences,receipt,tab,active);
     if(admitted&&admitted->active_equipment_tab==tab)
         CompareAdmittedComponents(retrieved,admitted,differences,active,effectiveSkin);
+    // An agreement must still have a winning receipt at this coordinate.
+    RestrictEquipmentAgreement(differences,receipt,tab,active);
     for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
         const auto* base=receipt.Find(Kind::Item,tab,static_cast<int>(slot));
         const auto* old=ComparableEquipment(retrieved,EquipmentSlot(slot),tab,active);

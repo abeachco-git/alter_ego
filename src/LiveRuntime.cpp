@@ -411,9 +411,20 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         projectedInactive=admitted?std::make_shared<const Character>(std::move(*admitted)):nullptr;
     }
     if(version!=GW2API::GetCharacterDataRevision())return;
-    const auto effectiveSkin=[](const EquipmentItem& item){
-        return Configuration::EffectiveRetrievedSkin(item,EquipmentCatalog::GetItemInfo);
+    // Catalog resolution and historical reconstruction happen outside
+    // the publication mutex. Only immutable resolved identities enter it.
+    std::map<const EquipmentItem*,uint32_t> resolvedSkins;
+    if(equipmentAttempted||!appearanceHistory.empty())
+        for(const auto& item:ch->equipment)
+            if(item.tab>0&&!item.physical_supplement)
+                resolvedSkins.emplace(&item,Configuration::EffectiveRetrievedSkin(item,EquipmentCatalog::GetItemInfo));
+    const auto effectiveSkin=[&](const EquipmentItem& item){
+        const auto it=resolvedSkins.find(&item);
+        return it==resolvedSkins.end()?0u:it->second;
     };
+    Configuration::EquipmentConflicts historicalProtection;
+    Configuration::Persistence::RetainDyeProtection(historicalProtection,*ch,appearanceHistory,effectiveSkin);
+    if(version!=GW2API::GetCharacterDataRevision())return;
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto check=state.gameplay.Current(Clock::now());
     if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
@@ -443,7 +454,9 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             state.inactiveReceived=started;
         }
     }
-    Configuration::Persistence::RetainDyeProtection(state.configurationConflicts.equipment,*ch,appearanceHistory,effectiveSkin);
+    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
+        if(historicalProtection.BodyConflict(tab))
+            state.configurationConflicts.equipment.Reconcile(tab,*historicalProtection.BodyFor(tab));
 }
 void ScheduleConfiguration(Owner& state){
     const auto work=ClaimConfiguration(state,GWL_CAP_BUILD|GWL_CAP_EQUIPMENT);

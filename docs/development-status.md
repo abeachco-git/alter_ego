@@ -345,3 +345,7 @@ D6.1 verification progress: exact final `d037bc4` passed native offline regressi
 ## Package D acceptance baseline and D9 opening (2026-12-12)
 
 D1, D2.2, D3.1, D4.8, D5.1, D6.1, D7.1 and D8.1 are independently accepted per the D9 assignment. This supersedes older pending-audit status. Host runtime `d037bc4e54a319986f6dbe697e42f45aed209a57`, [Windows #1723](https://github.com/abeachco-git/alter_ego/actions/runs/49053831716), and previously qualified paired interoperability remain the accepted baseline; account cache revision 11. Retain prior intermittent lifecycle failure evidence for the separate follow-up. D9 is open: additional ordered appearance and build evidence remains conditional on qualified typed observations and exact ownership. Preserve existing retrieved API fallback and do not infer missing values. This is documentation only; no new runtime delivery, game acceptance, publication or main merge.
+
+## GW2 Live D9.1 — targeted dye reconciliation candidate
+
+D9 architecture accepted by independent lead; D9-F1 effective default-skin contradiction and D9-F2 ambiguous/missing dye fallback corrected in host candidate. See [integration ledger](live-companion-integration.md#d91--effective-skin-and-dye-fallback-protection). Existing revision 12, qualified provider and ABI unchanged. Final exact host and paired qualification and artifact verification pending; no publication or game acceptance.

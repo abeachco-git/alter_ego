@@ -40,6 +40,7 @@
 #include "../src/PrivateObservations.h"
 #include "../src/LiveConfigurationStore.h"
 #include "../src/LiveConfiguration.h"
+#include "../src/LiveConfigurationPersistence.h"
 #include "../src/LiveStorageStore.h"
 #include "../src/LiveMaterialsStore.h"
 #include "../src/PrivateAccountAcquisition.h"
@@ -3274,10 +3275,37 @@ int case_database_core(int, char**) {
                 dyeFound=true;assert(v.Eligible(139,51,9002)&&!v.Eligible(139,51,9001)&&!v.Eligible(139,51));
             }
             assert(dyeFound);
-            assert(LC::Store(db,address,140,{item,skin},&winners)&&winners.size()==2);
+            // D9.1: reconstruct protective exclusions from the actual
+            // durable rows after an unknown read, without a fresh dye receipt.
+            namespace C=AlterEgo::Live::Configuration;
+            AlterEgo::Character retrieved;retrieved.active_equipment_tab=1;
+            AlterEgo::EquipmentItem gear;gear.id=51;gear.tab=1;gear.slot="Helm";gear.skin=0;gear.dyes={0,0,30,40};
+            retrieved.equipment.push_back(gear);
+            const auto effective=[](const AlterEgo::EquipmentItem& row){
+                return C::EffectiveRetrievedSkin(row,[](uint32_t id){
+                    AlterEgo::ItemInfo info;info.id=id;info.default_skin=9002;info.verified_at=1;
+                    return std::optional<AlterEgo::ItemInfo>(info);
+                });
+            };
+            assert(LC::Store(db,address,140,{item,changed},&winners)&&winners.size()==2);
+            const LC::Receipt unknownReceipt{winners};
+            const auto body=C::Persistence::AdmittedEquipment(retrieved,unknownReceipt);
+            assert(body&&body->equipment.front().dyes.empty());
+            C::EquipmentConflicts restored;
+            C::Persistence::RetainDyeProtection(restored,retrieved,LC::Read(db,address),effective);
+            assert(restored.BodyMask(1)[GWL_EQUIP_HELM]==((1u<<6)|(1u<<9)));
+            assert(!C::ProjectRetrievedWardrobe(retrieved,1,&*body,restored.BodyMask(1),effective));
+            assert(!C::ProjectRetrievedWardrobe(retrieved,1,nullptr,restored.BodyMask(1),effective));
+            assert(LC::Store(db,address,139,{item,changed,dye},&winners)&&winners.empty());
+            assert(P::StoreEquipment(db,address,true,141,P::ProjectEquipment(J::array(),true)));
+            C::EquipmentConflicts authoritative;
+            C::Persistence::RetainDyeProtection(authoritative,retrieved,LC::Read(db,address),effective);
+            assert(!authoritative.BodyConflict(1));
+            assert(C::ProjectRetrievedWardrobe(retrieved,1,nullptr,authoritative.BodyMask(1),effective));
+            assert(LC::Store(db,address,142,{item,skin},&winners)&&winners.size()==2);
             assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 12 AND 15")==0);
-            assert(LC::Store(db,address,141,{item,changed,dye},&winners)&&winners.size()==3);
-            assert(LC::Store(db,address,142,{emptyItem},&winners)&&winners.size()==1);
+            assert(LC::Store(db,address,143,{item,changed,dye},&winners)&&winners.size()==3);
+            assert(LC::Store(db,address,144,{emptyItem},&winners)&&winners.size()==1);
             assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 12 AND 15")==0);
             // Rolled back to preserve subsequent historical fixture counts.
         }
