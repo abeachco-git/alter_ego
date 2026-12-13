@@ -46,8 +46,8 @@ int case_section_refresh(int, char**) {
         assert(gwl_contract::context(ctx));
         demand.RequestManual(ctx);assert(demand.Manual(ctx));assert(demand.Manual(ctx));
         demand.ConsumeManual();assert(!demand.Manual(ctx));
-        demand.RequestManual(ctx);auto other=ctx;++other.character_generation;
-        assert(!demand.Manual(other)&&!demand.Manual(ctx));
+        demand.RequestManual(ctx);auto changedContext=ctx;++changedContext.character_generation;
+        assert(!demand.Manual(changedContext)&&!demand.Manual(ctx));
         demand.RequestManual(ctx);demand.End();assert(!demand.Manual(ctx));
         demand.RequestManual(GWL_Context{});assert(!demand.Manual(ctx));
         using AlterEgo::NativeProgress::Period;
