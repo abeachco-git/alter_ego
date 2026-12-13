@@ -208,15 +208,23 @@ void RecordWallet(const std::string& root,const ScopeState& state,const std::vec
         auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,'Wallet','',?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET attempted=excluded.attempted,status=excluded.status,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_inventory_scopes.success END");
         mark.Bind(1,state.account);mark.Bind(2,state.status);mark.Bind(3,state.attempted);mark.Bind(4,state.success);mark.Execute();
         if(rows){
-            // Replace the API-covered scope except strictly newer Live values.
-            // Omission does not invent zero. API wins equal timestamps.
+            // Replace the API-covered scope except strictly newer Live winners.
+            // Preserve the independently retrieved API observation for every
+            // retained winner, including an explicit omission. API wins ties.
             auto del=db.Prepare("DELETE FROM native_wallet WHERE account=? AND NOT EXISTS(SELECT 1 FROM native_wallet_provenance p WHERE p.account=native_wallet.account AND p.currency_id=native_wallet.currency_id AND p.source='live' AND p.observed_us>?)");
             del.Bind(1,state.account);del.Bind(2,observedUs);del.Execute();
+            auto clearFallback=db.Prepare("DELETE FROM native_wallet_api_fallback WHERE account=?");
+            clearFallback.Bind(1,state.account);clearFallback.Execute();
+            auto absent=db.Prepare("INSERT INTO native_wallet_api_fallback(account,currency_id,value,source,observed_us) "
+                "SELECT account,currency_id,NULL,?,? FROM native_wallet WHERE account=?");
+            absent.Bind(1,std::string(exact?"api":"api-legacy"));absent.Bind(2,observedUs);absent.Bind(3,state.account);absent.Execute();
+            auto fallback=db.Prepare("UPDATE native_wallet_api_fallback SET value=? WHERE account=? AND currency_id=?");
             auto put=db.Prepare("INSERT INTO native_wallet VALUES(?,?,?) ON CONFLICT(account,currency_id) DO NOTHING");
             auto provenance=db.Prepare("INSERT INTO native_wallet_provenance VALUES(?,?,?,?) ON CONFLICT(account,currency_id) DO NOTHING");
             for(const auto& r:*rows){
                 put.Bind(1,state.account);put.Bind(2,r.id);put.Bind(3,r.value);put.Execute();put.Reset();
                 provenance.Bind(1,state.account);provenance.Bind(2,r.id);provenance.Bind(3,std::string(exact?"api":"api-legacy"));provenance.Bind(4,observedUs);provenance.Execute();provenance.Reset();
+                fallback.Bind(1,r.value);fallback.Bind(2,state.account);fallback.Bind(3,r.id);fallback.Execute();fallback.Reset();
             }
             auto stamp=db.Prepare("INSERT INTO native_wallet_api_observations(account,observed_us) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET observed_us=excluded.observed_us");
             stamp.Bind(1,state.account);stamp.Bind(2,observedUs);stamp.Execute();
@@ -231,15 +239,28 @@ bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
         Database::Transaction tx(db);
-        if(WalletApiStamp(db,account)>=observedUs)return false;
-        auto prior=db.Prepare("SELECT observed_us FROM native_wallet_provenance WHERE account=? AND currency_id=?");
+        const auto apiStamp=WalletApiStamp(db,account);
+        if(apiStamp>=observedUs)return false;
+        auto prior=db.Prepare("SELECT COALESCE(p.observed_us,0) FROM native_wallet w LEFT JOIN native_wallet_provenance p USING(account,currency_id) WHERE w.account=? AND w.currency_id=?");
+        auto retain=db.Prepare("INSERT INTO native_wallet_api_fallback SELECT w.account,w.currency_id,w.value,p.source,p.observed_us "
+            "FROM native_wallet w JOIN native_wallet_provenance p USING(account,currency_id) "
+            "WHERE w.account=? AND w.currency_id=? AND p.source IN ('api','api-legacy') AND p.observed_us=? "
+            "ON CONFLICT(account,currency_id) DO NOTHING");
+        auto absent=db.Prepare("INSERT INTO native_wallet_api_fallback VALUES(?,?,NULL,'api',?) ON CONFLICT(account,currency_id) DO NOTHING");
         auto put=db.Prepare("INSERT INTO native_wallet VALUES(?,?,?) ON CONFLICT(account,currency_id) DO UPDATE SET value=excluded.value");
         auto provenance=db.Prepare("INSERT INTO native_wallet_provenance VALUES(?,?,'live',?) ON CONFLICT(account,currency_id) DO UPDATE SET source='live',observed_us=excluded.observed_us");
         bool changed=false;
         for(const auto& r:qualified){
-            prior.Bind(1,account);prior.Bind(2,r.id);const bool stale=prior.Step()&&prior.Integer(0)>=observedUs;prior.Reset();
+            prior.Bind(1,account);prior.Bind(2,r.id);const bool existed=prior.Step();
+            const bool stale=existed&&prior.Integer(0)>=observedUs;prior.Reset();
             if(stale)continue;
+            // Save a qualified API winner before replacing it. An existing
+            // migrated Live winner without fallback does not prove omission.
+            retain.Bind(1,account);retain.Bind(2,r.id);retain.Bind(3,apiStamp);retain.Execute();retain.Reset();
             put.Bind(1,account);put.Bind(2,r.id);put.Bind(3,r.value);put.Execute();put.Reset();
+            if(!existed&&apiStamp>0){
+                absent.Bind(1,account);absent.Bind(2,r.id);absent.Bind(3,apiStamp);absent.Execute();absent.Reset();
+            }
             provenance.Bind(1,account);provenance.Bind(2,r.id);provenance.Bind(3,observedUs);provenance.Execute();provenance.Reset();
             changed=true;
         }
@@ -505,12 +526,19 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         }else for(const auto& member:data->members)if(member.text&&member.number)
             put("progression/"+*member.text,*member.number);
     }
-    auto wallet=db.Prepare("SELECT w.account,w.currency_id,w.value,coalesce(p.source,''),coalesce(p.observed_us,0) FROM native_wallet w LEFT JOIN native_wallet_provenance p USING(account,currency_id) ORDER BY w.currency_id,w.account");
+    auto wallet=db.Prepare("SELECT w.account,w.currency_id,w.value,coalesce(p.source,''),coalesce(p.observed_us,0),f.value,f.source,f.observed_us "
+        "FROM native_wallet w LEFT JOIN native_wallet_provenance p USING(account,currency_id) "
+        "LEFT JOIN native_wallet_api_observations a USING(account) "
+        "LEFT JOIN native_wallet_api_fallback f ON f.account=w.account AND f.currency_id=w.currency_id "
+        "AND p.source='live' AND f.observed_us=a.observed_us AND f.observed_us<p.observed_us ORDER BY w.currency_id,w.account");
     while(wallet.Step()){
         const auto source=wallet.Text(3);
         const auto kind=source=="live"?WalletEvidence::Live:source=="api"?WalletEvidence::Api:
             source=="api-legacy"?WalletEvidence::LegacyApi:WalletEvidence::Unknown;
-        out.wallet.push_back({wallet.Text(0),"","",static_cast<uint32_t>(wallet.Integer(1)),wallet.Integer(2),0,"",false,kind,wallet.Integer(4)});
+        WalletRow row{wallet.Text(0),"","",static_cast<uint32_t>(wallet.Integer(1)),wallet.Integer(2),0,"",false,kind,wallet.Integer(4)};
+        if(!wallet.IsNull(7))row.apiFallback=WalletApiFallback{wallet.IsNull(5)?std::nullopt:std::optional<int64_t>(wallet.Integer(5)),
+            wallet.Integer(7),wallet.Text(6)=="api"?WalletEvidence::Api:WalletEvidence::LegacyApi};
+        out.wallet.push_back(std::move(row));
     }
     auto access=db.Prepare("SELECT account,guild_id FROM native_guild_access");while(access.Step())out.guildAccess[access.Text(0)].insert(access.Text(1));
     auto guilds=db.Prepare("SELECT guild_id,name,tag,status,attempted,success FROM native_guilds");while(guilds.Step()){GuildRow g;g.id=guilds.Text(0);g.name=guilds.Text(1);g.tag=guilds.Text(2);g.status=guilds.Text(3);g.attempted=guilds.Integer(4);g.success=guilds.Integer(5);out.guilds.emplace(g.id,std::move(g));}

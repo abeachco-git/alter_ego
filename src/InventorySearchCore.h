@@ -70,7 +70,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
     const std::set<std::string>& accessibleGuilds,const CharacterFilter& selectedCharacters,
     const std::string& scope,const std::set<std::string>& binding,const std::set<std::string>& rarity,
     const std::set<std::string>& type,const std::vector<std::string>& tokens,int freshness,int minQuantity,
-    bool transfer,bool showResults,bool physical,Allowed allowed,ItemFresh itemFresh,GuildFreshFn guildFresh,WalletFresh walletFresh,const Search::CatalogLink& link={},const CatalogEquipment::Filters& equipment={},const LiveItemAdmission& live={}){
+    bool transfer,bool showResults,bool physical,Allowed allowed,ItemFresh itemFresh,GuildFreshFn guildFresh,WalletFresh walletFresh,const Search::CatalogLink& link={},const CatalogEquipment::Filters& equipment={},const LiveItemAdmission& live={},const std::vector<WalletRow>* walletRows=nullptr){
     std::vector<InventorySearchGroup> groups;
     const auto facet=[](const auto& values,const std::string& value){return values.empty()||values.count(value)!=0;};
     const auto currencyName=InventoryCurrencyName;
@@ -127,7 +127,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
                     !selectedCharacters.Matches(s.account,s.character))continue;
                 itemGroup(row).liveLocations.push_back(&row);
             }
-        if(showResults&&walletEligible&&!link.active)for(const auto& w:projection.wallet){
+        if(showResults&&walletEligible&&!link.active)for(const auto& w:walletRows?*walletRows:projection.wallet){
             if(!allowed(w.account)||!WalletMatchesBalance(w.value,freshness!=0&&walletFresh(w),freshness,physical)||!Match(currencyName(w),w.id,tokens))continue;
             const SearchIdentity key{true,w.id};
             auto it=index.find(key);

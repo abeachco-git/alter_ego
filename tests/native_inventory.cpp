@@ -353,6 +353,20 @@ int case_native_inventory(int,char**){
         WalletRow balance;balance.value=0;balance.source=WalletEvidence::Live;balance.observedUs=100;
         assert(LiveWallet::SelectBalance(&balance,false,true)==0);
         assert(!LiveWallet::SelectBalance(&balance,true,false));
+        balance.apiFallback=WalletApiFallback{50,99,WalletEvidence::Api};
+        assert(LiveWallet::SelectBalance(&balance,true,false)==50);
+        assert(LiveWallet::SelectBalance(&balance,true,true)==0);
+        assert(!LiveWallet::SelectBalance(&balance,false,false));
+        auto restored=LiveWallet::DisplayRow(balance,false);
+        assert(restored&&restored->value==50&&restored->source==WalletEvidence::Api&&restored->observedUs==99);
+        assert(LiveWallet::DisplayRow(balance,true)->value==0);
+        balance.apiFallback->value=0;
+        assert(LiveWallet::SelectBalance(&balance,true,false)==0);
+        assert(LiveWallet::DisplayRow(balance,false)->value==0);
+        balance.apiFallback->value.reset();
+        assert(LiveWallet::SelectBalance(&balance,true,false)==0); // established complete API absence
+        assert(!LiveWallet::DisplayRow(balance,false)); // not a reported zero row
+        balance.apiFallback.reset();
         assert(!LiveWallet::SelectBalance(nullptr,false,true));
         assert(LiveWallet::SelectBalance(nullptr,true,false)==0);
         balance.source=WalletEvidence::Api;balance.value=7;
@@ -2806,17 +2820,36 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(balances.size()==7&&balances.at({"A",1}).value==0&&balances.at({"A",1}).source==WalletEvidence::Live);
         assert(balances.at({"A",2}).value==9&&balances.at({"A",2}).source==WalletEvidence::Api);
         assert(balances.at({"B",1}).value==50);
+        assert(LiveWallet::SelectBalance(&balances.at({"A",1}),true,false)==50);
+        assert(LiveWallet::SelectBalance(&balances.at({"A",4}),true,false)==0);
+        assert(!LiveWallet::DisplayRow(balances.at({"A",4}),false));
+        assert(!balances.at({"B",1}).apiFallback);
         assert(RecordLiveWallet(r,"A",101000002,{{1,7}}));
         assert(snapshot().at({"A",1}).value==7);
         assert(RecordLiveWallet(r,"A",101000003,{{1,0}}));
         assert(snapshot().at({"A",1}).value==0);
+        assert(LiveWallet::SelectBalance(&snapshot().at({"A",1}),true,false)==50);
         const std::vector<CurrencyBalance> olderApi{{1,77},{2,21}};
         RecordWallet(r,{"A","Wallet","","Ready",100,102},&olderApi,100500000);
         balances=snapshot();
         assert(balances.at({"A",1}).value==0&&balances.at({"A",4}).value==8);
         assert(balances.at({"A",2}).value==21&&balances.count({"A",3})==0);
+        assert(LiveWallet::SelectBalance(&balances.at({"A",1}),true,false)==77);
+        assert(balances.at({"A",1}).apiFallback->observedUs==100500000);
+        assert(!LiveWallet::DisplayRow(balances.at({"A",4}),false));
+        // The same immutable effective rows drive List/Groups and Physical.
+        Projection p=Read(r);std::vector<WalletRow> selectedRows;
+        for(const auto& winner:p.wallet)if(auto row=LiveWallet::DisplayRow(winner,false))selectedRows.push_back(*row);
+        const auto groups=SearchInventory(p,{},{},"Wallet",{},{},{},{},0,0,false,true,true,
+            [](const std::string& a){return a=="A";},[](const Row&){return true;},
+            [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},{},&selectedRows);
+        assert(groups.size()==2);
+        const auto physical=PreparePhysicalMatches(p,groups,{"A","","Wallet"},false,&selectedRows);
+        assert(physical.wallet.size()==2&&physical.wallet[0]->value==77&&physical.wallet[1]->value==21);
         RecordWallet(r,{"A","Wallet","","Failed",103,0});
         balances=snapshot();assert(balances.at({"A",1}).observedUs==101000003);
+        assert(!LiveWallet::SelectBalance(&balances.at({"A",1}),false,false));
+        assert(LiveWallet::DisplayRow(balances.at({"A",1}),false)->value==77);
         const auto path=AlterEgo::Storage::Paths(r).AccountCache().u8string();
         {
             Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
@@ -2827,11 +2860,12 @@ INSERT INTO character_identity_pending VALUES('A',1);
         const std::vector<CurrencyBalance> newerApi{{1,19}};
         RecordWallet(r,{"A","Wallet","","Ready",104,105},&newerApi,104000000);
         balances=snapshot();
-        assert(balances.at({"A",1}).value==19&&balances.at({"A",1}).source==WalletEvidence::Api);
+        assert(balances.at({"A",1}).value==19&&balances.at({"A",1}).source==WalletEvidence::Api&&!balances.at({"A",1}).apiFallback);
         assert(balances.count({"A",2})==0&&balances.count({"A",4})==0);
         assert(!RecordLiveWallet(r,"A",103999999,{{4,6}}));
         assert(RecordLiveWallet(r,"C",105000000,{{1,0}}));
         balances=snapshot();assert(balances.at({"C",1}).value==0&&balances.at({"C",1}).source==WalletEvidence::Live);
+        assert(!LiveWallet::SelectBalance(&balances.at({"C",1}),true,false));
         {
             Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
             assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE account='C' AND scope='Wallet'")==0);

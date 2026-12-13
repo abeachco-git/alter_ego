@@ -1,5 +1,6 @@
 #pragma once
 #include "InventorySource.h"
+#include "LiveWalletPolicy.h"
 #include <algorithm>
 
 // Compact retained-observation view. The raw private projection remains
@@ -88,8 +89,13 @@ StartupPersonalSnapshot CaptureStartupPersonal(const InventorySource::ReadModel&
         out.observations.push_back({slot.account,LocationLabel(slot),evidence->second.warning,
             slot.id,slot.count,row.captured,false});
     }
-    for(const auto& row:v.inventory.wallet){
+    for(const auto& winner:v.inventory.wallet){
         checkpoint();
+        // Startup has no current Live receipt. Never label a Live winner
+        // with an unrelated API retrieval age or reconstruct a lost value.
+        const auto selected=LiveWallet::DisplayRow(winner,false);
+        if(!selected||selected->source==WalletEvidence::Live)continue;
+        const auto& row=*selected;
         const auto evidence=qualified.find({row.account,"Wallet",{}});
         if(evidence==qualified.end()||!row.id||row.value<0)continue;
         out.observations.push_back({row.account,"Wallet",evidence->second.warning,

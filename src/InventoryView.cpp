@@ -378,20 +378,46 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     }
     // Cache the filtered aggregate: rebuild only on a new projection or changed controls.
     using Group=InventorySearchGroup;
-    const auto walletFresh=[&](const WalletRow& w){return InventorySource::IsWalletFresh(*v,w);};
+    // Sample once per account. Receipt expiry is itself a presentation
+    // change, even when the immutable private snapshot has not changed.
+    std::map<std::string,int64_t> walletReceipts;
+    std::set<std::string> walletAccounts;
+    for(const auto& w:v->inventory.wallet)
+        if(w.source==WalletEvidence::Live&&allowed(w.account))walletAccounts.insert(w.account);
+    for(const auto& account:walletAccounts)
+        if(auto stamp=InventorySource::CurrentLiveWalletStamp(*v,account))walletReceipts.emplace(account,*stamp);
+    const bool walletChanged=!prepared.walletRowsInitialized||prepared.walletReceipts!=walletReceipts;
+    if(walletChanged){
+        prepared.walletReceipts=std::move(walletReceipts);
+        prepared.walletRows.clear();
+        prepared.walletRows.reserve(v->inventory.wallet.size());
+        for(const auto& w:v->inventory.wallet){
+            const auto stamp=prepared.walletReceipts.find(w.account);
+            const bool current=w.source==WalletEvidence::Live&&stamp!=prepared.walletReceipts.end()&&stamp->second==w.observedUs;
+            if(auto row=LiveWallet::DisplayRow(w,current))prepared.walletRows.push_back(std::move(*row));
+        }
+        prepared.walletRowsInitialized=true;
+        prepared.selectedCurrency=0;
+        prepared.currencyRows.clear();
+    }
+    const auto walletFresh=[&](const WalletRow& w){
+        if(w.source!=WalletEvidence::Live)return InventorySource::IsWalletFresh(*v,w);
+        const auto stamp=prepared.walletReceipts.find(w.account);
+        return stamp!=prepared.walletReceipts.end()&&stamp->second==w.observedUs;
+    };
     const auto currencyName=InventoryCurrencyName;
     const auto quantityText=[](uint32_t id,bool currency,int64_t count){if(currency&&id==1)return std::to_string(count/10000)+"g "+std::to_string(count/100%100)+"s "+std::to_string(count%100)+"c";return std::to_string(count);};
     auto& prevKey=prepared.prevKey;auto& groups=prepared.groups;
     auto& projectionRevision=prepared.projectionRevision;auto& lastVisit=prepared.lastVisit;
     const int64_t freshnessBucket=transfer?Now()/10:0;
-    if(lastVisit!=visit||prepared.liveAdmission!=liveAdmission||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
+    if(walletChanged||lastVisit!=visit||prepared.liveAdmission!=liveAdmission||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
         binding,rarity,type,selectedCharacters,0,0,transfer,freshnessBucket,catalogLink,equipment)){
         // Source is held by the page owner for every borrowed row.
         if(prepared.liveAdmission!=liveAdmission)
             prepared.liveStock=InventorySource::SelectLiveStock(*v,liveAdmission);
         auto next=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
             tokens,0,0,transfer!=0,showResults,physical,allowed,
-            [&](const Row& row){return !prepared.liveStock.Supersedes(row.slot)&&InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink,equipment,liveAdmission);
+            [&](const Row& row){return !prepared.liveStock.Supersedes(row.slot)&&InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink,equipment,liveAdmission,&prepared.walletRows);
         if(prepared.liveAdmission!=liveAdmission)prepared.layoutKey.clear();
         prepared.liveAdmission=liveAdmission;
         prevKey={showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectedCharacters,
@@ -652,7 +678,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         RenderSectionHeader(guild?GuildLabel(*guildRow).c_str():StorageGroupLabel(path.storage).c_str(),UI::SectionGold);
         const auto state=v->scopes.find({path.account,path.storage,path.character});
         const bool observed=guild?guildRow->success>0:state!=v->scopes.end()&&state->second.success>0;
-        const auto walletStamp=path.storage=="Wallet"?InventorySource::CurrentLiveWalletStamp(*v,path.account):std::nullopt;
+        const auto walletReceipt=prepared.walletReceipts.find(path.account);
+        const auto walletStamp=path.storage=="Wallet"&&walletReceipt!=prepared.walletReceipts.end()?std::optional<int64_t>(walletReceipt->second):std::nullopt;
         const bool liveObserved=!guild&&(walletStamp.has_value()||
             (liveAdmission.account==path.account&&
              (path.character.empty()||path.character==liveAdmission.character)&&liveAdmission.receipts.count(path.storage)));
@@ -664,7 +691,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         // physical slots remain present, including nonmatching items.
         const auto& destination=prepared.matches.Get(
             {projectionRevision,nav.group,inventoryView.inventoryPreferences.walletAlphabetical},[&]{
-                return PreparePhysicalMatches(v->inventory,groups,path,inventoryView.inventoryPreferences.walletAlphabetical);
+                return PreparePhysicalMatches(v->inventory,groups,path,inventoryView.inventoryPreferences.walletAlphabetical,&prepared.walletRows);
             });
         const auto& matches=destination.items;
         const bool filtering=catalogLink.active||!tokens.empty()||!binding.empty()||!rarity.empty()||!type.empty()||equipment.Active()||transfer;
@@ -801,7 +828,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         ImGui::TextDisabled("Currency ID: %u",group.id);
         if(prepared.selectedCurrency!=group.id||prepared.currencyAccount!=selectedAccount){
             prepared.currencyRows.clear();prepared.currencyTotal=0;
-            for(const auto& balance:v->inventory.wallet)
+            for(const auto& balance:prepared.walletRows)
                 if(balance.id==group.id&&allowed(balance.account)&&balance.value>=0){
                     prepared.currencyRows.push_back(&balance);prepared.currencyTotal+=balance.value;
                 }
@@ -821,7 +848,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             ImGui::TextUnformatted(label.c_str());ImGui::SameLine();
             if(group.id==1)RenderCoins(balance.value);else ImGui::Text("%lld",static_cast<long long>(balance.value));
             if(balance.source==WalletEvidence::Live)
-                ImGui::TextDisabled("%s",InventorySource::IsWalletFresh(*v,balance)?"Live":"Live (retained)");
+                ImGui::TextDisabled("%s",walletFresh(balance)?"Live":"Live (retained)");
             else{
                 const auto warning=InventorySource::RetainedWarning(*v,balance.account,"Wallet");
                 if(*warning)ImGui::TextDisabled("%s",warning);

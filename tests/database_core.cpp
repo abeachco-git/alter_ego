@@ -1616,6 +1616,7 @@ int case_database_core(int, char**) {
             assert(db.Scalar("PRAGMA user_version")==Storage::Rev1::AccountCacheSchemaVersion);
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==2);
             assert(db.Scalar("SELECT count(*) FROM native_wallet_provenance WHERE source='api-legacy' AND observed_us=100999999")==2);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet_api_fallback")==0);
             assert(db.Scalar("SELECT observed_us FROM native_wallet_api_observations WHERE account='A'")==100999999);
             assert(db.Scalar("SELECT success FROM native_inventory_scopes WHERE account='A'")==100);
             assert(db.Scalar("SELECT last_updated FROM character_snapshot")==99);
@@ -1634,6 +1635,37 @@ int case_database_core(int, char**) {
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==2);
             db.Verify();
         }
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace S=AlterEgo::Storage;
+        namespace N=AlterEgo::NativeInventory;
+        const auto root=(temp.dir/"private-wallet-v15-migration").u8string();
+        const auto path=S::Paths(root).AccountCache();
+        std::filesystem::create_directories(path.parent_path());
+        {
+            DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,15,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO native_inventory_scopes VALUES('A','Wallet','','Ready',100,100);"
+                    "INSERT INTO native_wallet VALUES('A',1,0),('A',2,7);"
+                    "INSERT INTO native_wallet_api_observations(account,observed_us) VALUES('A',100000001);"
+                    "INSERT INTO native_wallet_provenance VALUES('A',1,'live',101000001),('A',2,'api',100000001);");
+        }
+        const auto read=[&]{
+            C::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
+            auto p=N::ReadPrivateProjection(db);db.Verify();return p.wallet;
+        };
+        auto balances=read();
+        assert(balances.size()==2&&balances[0].source==N::WalletEvidence::Live&&!balances[0].apiFallback);
+        assert(balances[1].source==N::WalletEvidence::Api&&balances[1].value==7);
+        assert(N::RecordLiveWallet(root,"A",101000002,{{1,5},{2,0}}));
+        balances=read();
+        assert(!balances[0].apiFallback&&balances[1].apiFallback&&balances[1].apiFallback->value==7);
+        const std::vector<N::CurrencyBalance> api{{1,12},{2,0}};
+        N::RecordWallet(root,{"A","Wallet","","Ready",101,101},&api,101000000);
+        balances=read();
+        assert(balances[0].value==5&&balances[0].apiFallback&&balances[0].apiFallback->value==12);
+        assert(balances[1].value==0&&balances[1].apiFallback&&balances[1].apiFallback->value==0);
     }
     {
         namespace Cache = AlterEgo::Cache;
@@ -2786,6 +2818,7 @@ int case_database_core(int, char**) {
             assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Account profile'")==1);
             assert(db.Scalar("SELECT count(*) FROM native_rosters")==1);
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet_api_fallback")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_access")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_sections")==0);
             assert(db.Scalar("SELECT count(*) FROM activity_scopes")==1);

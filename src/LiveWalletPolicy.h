@@ -23,12 +23,30 @@ inline std::vector<CurrencyBalance> Qualified(const std::vector<GWL_WalletRow>& 
 inline bool ApiEvidence(const WalletRow& row){
     return row.observedUs>0&&(row.source==WalletEvidence::Api||row.source==WalletEvidence::LegacyApi);
 }
-// Missing Live observations never become zero. A known Live row may be
-// used without an API scope clock, but retained Live or unprovenanced rows
-// cannot borrow it.
+// A displaced API observation is independently stamped; the Live winner
+// cannot borrow API coverage, and a missing legacy fallback is not zero.
+inline bool HasApiFallback(const WalletRow& row){
+    return row.source==WalletEvidence::Live&&row.apiFallback&&row.apiFallback->observedUs>0&&
+        row.apiFallback->observedUs<row.observedUs&&
+        (row.apiFallback->source==WalletEvidence::Api||row.apiFallback->source==WalletEvidence::LegacyApi);
+}
+// Display the exact API row when Live is no longer current. An omitted API
+// currency has no reported display row; retained Live-only data is labelled.
+inline std::optional<WalletRow> DisplayRow(const WalletRow& row,bool liveCurrent){
+    if(liveCurrent||!HasApiFallback(row))return row;
+    const auto& f=*row.apiFallback;
+    if(!f.value)return {};
+    auto result=row;result.value=*f.value;result.source=f.source;result.observedUs=f.observedUs;result.apiFallback.reset();
+    return result;
+}
+// Missing Live observations never become zero. Verified API omission retains
+// the established affordability policy; lost or unqualified evidence does not.
 inline std::optional<int64_t> SelectBalance(const WalletRow* row,bool apiUsable,bool liveCurrent){
-    if(row&&row->source==WalletEvidence::Live)
-        return liveCurrent&&row->observedUs>0?std::optional<int64_t>(row->value):std::nullopt;
+    if(row&&row->source==WalletEvidence::Live){
+        if(liveCurrent&&row->observedUs>0)return row->value;
+        if(apiUsable&&HasApiFallback(*row))return row->apiFallback->value.value_or(0);
+        return {};
+    }
     if(!apiUsable||(row&&!ApiEvidence(*row)))return {};
     return row?row->value:0;
 }

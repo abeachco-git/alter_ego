@@ -4,6 +4,7 @@
 #include "AcquisitionGraph.h"
 #include "RefreshStatusCore.h"
 #include "InventorySource.h"
+#include "LiveWalletPolicy.h"
 #include "CharacterOrderCore.h"
 #include <string_view>
 
@@ -136,7 +137,8 @@ struct PhysicalMatchProjection {
     std::vector<const WalletRow*> wallet;
 };
 inline PhysicalMatchProjection PreparePhysicalMatches(const Projection& source,
-    const std::vector<InventorySearchGroup>& groups,const GroupPath& path,bool alphabetical){
+    const std::vector<InventorySearchGroup>& groups,const GroupPath& path,bool alphabetical,
+    const std::vector<WalletRow>* walletRows=nullptr){
     PhysicalMatchProjection out;
     const bool guild=path.storage=="Guild bank";
     const bool wallet=path.storage=="Wallet";
@@ -159,7 +161,7 @@ inline PhysicalMatchProjection PreparePhysicalMatches(const Projection& source,
         }
     }
     if(wallet){
-        for(const auto& row:source.wallet)if(balances.count(&row))out.wallet.push_back(&row);
+        for(const auto& row:walletRows?*walletRows:source.wallet)if(balances.count(&row))out.wallet.push_back(&row);
         if(alphabetical)std::stable_sort(out.wallet.begin(),out.wallet.end(),
             [](const auto* a,const auto* b){return CurrencyAlphabeticalLess(*a,*b);});
     }
@@ -172,6 +174,11 @@ struct InventoryPresentationState {
     InventorySearchKey prevKey;
     LiveItemAdmission liveAdmission;
     NativeAccounts::InventorySource::LiveStockSelection liveStock;
+    // One effective row per currency, borrowed by all dependent views.
+    // Rebuilt on source or receipt changes, never by copying item storage.
+    std::map<std::string,int64_t> walletReceipts;
+    std::vector<WalletRow> walletRows;
+    bool walletRowsInitialized=false;
     std::vector<InventorySearchGroup> groups;
     uint64_t projectionRevision=0,lastVisit=0;
     GroupTree tree;

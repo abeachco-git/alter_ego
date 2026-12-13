@@ -359,9 +359,9 @@ new character action or automatic retry is authorized.
 
 ## Package D — wallet persistence (candidate)
 
-The existing wallet domain now has one canonical value per account/currency
-with winning source and observation age, and an independent API snapshot
-watermark. API request-start observations use the same timestamp helper
+The initial wallet implementation retained one winning value per account/currency
+with source and observation age, and an independent API snapshot watermark.
+This historical winner-only retention is superseded by revision 16 below. API request-start observations use the same timestamp helper
 as account storage. Known qualified Live values (including zero) merge
 independently; unknown/omitted values never delete prior data. Older snapshots
 cannot overwrite newer accepted values. Partial Live writes never mark API
@@ -1049,3 +1049,5 @@ F1 correction engineering-complete and ready for independent lead audit. Existin
 Owner-approved GitHub distribution and explicit manual trust replace the proposed independent publisher infrastructure in the forthcoming reconciled installer. This checkpoint separates ABI prefix validation from distribution provenance comparison and introduces a manifest-independent negotiation path: highest supported minor first; only explicit incompatible-ABI status permits a lower-minor probe; malformed successes and other errors are terminal. Retains the reviewed capability masks and pointer-shape checks. Compatibility does not authenticate executable bytes. The existing signed activation adapter is unchanged until the common installation path is reconciled. Portable regressions cover legacy and scoped negotiation, unsupported ABI, malformed success, non-ABI errors and unknown masks. Managed release discovery remains pending agreement on the D10.4.2 contract; no publication or provider changes.
 
 **ArenaNet contract recovery (2026-12-13):** material API records may repeat the same item ID at distinct source positions. Current Live balances cannot supersede such rows without separately qualified correspondence; retain both API records and show Live evidence independently of category. A newer uniquely comparable contradiction fences the affected account/item only, preserving unrelated API stock, transfer and sale eligibility. A malformed duplicate Live selection cannot suppress API fallback. See [recovery ledger](arenanet-contract-recovery.md). Exact integrated qualification pending.
+
+**ArenaNet wallet source recovery (2026-12-13):** the original winner-only persistence (90ff8ed1231b56b2ad4288c5596844ef9ee2d84a) lost valid API balances on Live overwrite or a complete API refresh while a newer Live balance won. Revision 16 retains the displaced independent API observation transactionally, including explicit zero and confirmed omission. Current receipt selection and existing API freshness/permissions remain authoritative; after Live expiry, disablement or identity change, all wallet presentations and affordability use the independently preserved API evidence when qualified. Existing migrated lost values remain unrecoverable until API retrieval, not fabricated zero. No acquisition, cadence, ABI or provider changes. Exact qualification pending.

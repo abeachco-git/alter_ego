@@ -22,8 +22,12 @@ struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::
 struct BagRow {std::string account,character;BagContainer container;int64_t captured=0;};
 struct ItemPresentation {std::string icon,description;Json details=Json::object();bool complete=false;};
 enum class WalletEvidence {Unknown,Api,LegacyApi,Live};
+// Independently retrieved API evidence displaced by a newer Live winner.
+// A present observation with no value is an omitted currency, not numeric zero.
+struct WalletApiFallback {std::optional<int64_t> value;int64_t observedUs=0;WalletEvidence source=WalletEvidence::Unknown;};
 struct WalletRow {std::string account,name,description;uint32_t id=0;int64_t value=0;int order=0;std::string icon;bool iconKnown=false;
-    WalletEvidence source=WalletEvidence::Unknown;int64_t observedUs=0;};
+    WalletEvidence source=WalletEvidence::Unknown;int64_t observedUs=0;
+    std::optional<WalletApiFallback> apiFallback{};};
 struct GuildRow {std::string id,name,tag,status;int64_t attempted=0,success=0,coins=0;std::vector<Row> rows,nonStock;std::vector<GuildSection> sections;};
 struct MaterialCategoryPresentation {std::string name;std::optional<int64_t> order;std::map<uint32_t,size_t> itemOrder;};
 struct AccountFact {int64_t observedUs=0;std::optional<int64_t> number;std::optional<std::string> text;};
