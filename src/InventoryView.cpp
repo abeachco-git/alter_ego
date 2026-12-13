@@ -153,6 +153,7 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         const auto warning=InventorySource::RetainedWarning(*v,s.account,s.scope,s.character,r.captured);
         if(liveStock.Supersedes(s))status="Retained API; superseded by Live";
         else if(*warning)status=warning;
+        else if(InventorySource::HasStorageConflict(*v,s))status="Storage changed since API retrieval";
         else if(!InventorySource::IsFresh(*v,r))status="Stock eligibility unverified";
         else if(UsableLoose(s,account,character,f,true,stat))status="In loose stock";
         else if(EquippedBagObservation(s))status="Equipped bag / verify reuse";

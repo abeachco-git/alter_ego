@@ -44,6 +44,9 @@ struct LiveItemEvidence {
     Slot slot;int64_t observedUs=0;
     // Public catalogue presentation only; never instance or stock metadata.
     std::string name{},rarity{},type{},chat{},subtype{},armorWeight{};
+    // A semantic Live balance cannot replace multiple reported API material
+    // coordinates unless their relationship is independently qualified.
+    bool materialComparable=true;
 };
 struct LiveItemAdmission {
     std::string account,character;

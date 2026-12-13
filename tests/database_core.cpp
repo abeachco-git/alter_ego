@@ -3170,7 +3170,8 @@ int case_database_core(int, char**) {
         assert(M::Capture(root,address,100000002,{{11,0},{12,0},{13,INT64_C(4294967296)}},current));
         assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==INT64_C(4294967296));
         auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
-        assert(projection.states.size()==1&&projection.states[0].liveConflict);
+        assert(projection.states.size()==1&&!projection.states[0].liveConflict);
+        assert(projection.materialConflicts.size()==1&&projection.materialConflicts.count({"A",11}));
         assert(projection.rows.size()==1&&projection.rows[0].slot.count==2);
         assert(projection.liveItems.size()==4); // retained bank plus three material IDs
         assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& r){
@@ -3179,15 +3180,22 @@ int case_database_core(int, char**) {
         assert(!M::Capture(root,address,100000002,{{11,9}},current));
         assert(M::Capture(root,address,100000003,{{11,2},{13,0}},current));
         assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==0);
-        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
-        assert(M::Capture(root,address,100000004,{{12,1},{13,9}},current));
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).materialConflicts.empty());
+        // Repeated ArenaNet entries are valid distinct reported coordinates.
+        db.Exec("INSERT INTO native_inventory_slots VALUES('A','Materials','','10',11,3,0,'',-1,-1);");
+        assert(M::Capture(root,address,100000004,{{11,1},{12,1},{13,9}},current));
         assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==9);
-        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(!projection.states[0].liveConflict&&projection.materialConflicts.size()==1&&projection.materialConflicts.count({"A",12}));
+        assert(projection.rows.size()==2);
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& r){
+            return r.slot.scope=="Materials"&&r.slot.id==11&&!r.materialComparable;
+        }));
         int fences=0;
         assert(!M::Capture(root,address,100000005,{{12,0}},[&]{return ++fences<3;}));
         assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=12")==1);
         db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000004");
-        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).materialConflicts.empty());
         S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Characters);
         assert(db.Scalar("SELECT count(*) FROM private_live_material_values")==3);
         S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Inventory);

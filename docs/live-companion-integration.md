@@ -666,8 +666,8 @@ The public material catalogue and verified item definitions independently
 qualify candidate IDs. AE1C revision 5 adds a distinct semantic-key table,
 preserving the exact revision-4 positional layout. API request watermarks win
 ties; unknown or omitted rows do not become zero, and newer contradictions
-with unique comparable API entries withhold retained stock usability without
-altering API success or failure. No additional stock, coverage suppression,
+with unique comparable API entries withhold only the corresponding material's retained stock usability without
+altering API success or failure or unrelated material eligibility. No additional stock, coverage suppression,
 new worker, or production capability admission. Character resets preserve
 account-wide material evidence; Inventory maintenance clears it. Regression
 cases cover populated migration, large quantities, zero, stale and partial
@@ -809,7 +809,7 @@ remains unchanged. Net sale estimates omit superseded API quantities and
 include independently qualified material quantities only under the existing
 public flags and material sellability rules. Matching estimates use the
 actual filtered Live pointers rather than reconstructing filter predicates.
-Duplicate material identities fail closed, including for the loose-stock
+Unqualified duplicate Live identities fail closed for Live replacement only; qualified API rows remain usable. Repeated ArenaNet rows retain their categories and cannot be replaced by a single incomparable Live value. This applies to the loose-stock
 consumer. No provider capability, cadence, schema or API request change.
 Exact CI pending.
 
@@ -1047,3 +1047,5 @@ F1 correction engineering-complete and ready for independent lead audit. Existin
 ### D10.4.1 — manifest-independent ABI admission checkpoint
 
 Owner-approved GitHub distribution and explicit manual trust replace the proposed independent publisher infrastructure in the forthcoming reconciled installer. This checkpoint separates ABI prefix validation from distribution provenance comparison and introduces a manifest-independent negotiation path: highest supported minor first; only explicit incompatible-ABI status permits a lower-minor probe; malformed successes and other errors are terminal. Retains the reviewed capability masks and pointer-shape checks. Compatibility does not authenticate executable bytes. The existing signed activation adapter is unchanged until the common installation path is reconciled. Portable regressions cover legacy and scoped negotiation, unsupported ABI, malformed success, non-ABI errors and unknown masks. Managed release discovery remains pending agreement on the D10.4.2 contract; no publication or provider changes.
+
+**ArenaNet contract recovery (2026-12-13):** material API records may repeat the same item ID at distinct source positions. Current Live balances cannot supersede such rows without separately qualified correspondence; retain both API records and show Live evidence independently of category. A newer uniquely comparable contradiction fences the affected account/item only, preserving unrelated API stock, transfer and sale eligibility. A malformed duplicate Live selection cannot suppress API fallback. See [recovery ledger](arenanet-contract-recovery.md). Exact integrated qualification pending.

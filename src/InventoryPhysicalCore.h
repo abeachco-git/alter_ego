@@ -183,12 +183,12 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
             return oa&&ob&&*oa<*ob;
         });
     }
-    // Material identity is semantic, not a source-array offset. Overlay a
-    // matching item in the same grid, or add a Live-only cell without
-    // fabricating a category. Perform this after API material ordering.
+    // Live material identity is semantic, not an API array offset. Overlay
+    // only a uniquely comparable API row. Repeated API coordinates retain
+    // their categories; show the Live balance separately without guessing.
     if(path.storage=="Materials")for(const auto* row:liveRows){
         bool placed=false;
-        for(auto& part:sections){
+        if(row->materialComparable)for(auto& part:sections){
             const auto found=std::find_if(part.cells.begin(),part.cells.end(),[&](const auto* api){
                 return api&&api->slot.id==row->slot.id;
             });

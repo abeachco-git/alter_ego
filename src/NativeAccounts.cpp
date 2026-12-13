@@ -798,7 +798,8 @@ std::set<std::string> AccountStoragePlan(const View& v,const Account& a,const st
 bool GuildFresh(const GuildRow& g){return g.status=="Ready"&&ScopeFresh(g.id,"Guild bank",{},g.success);}
 bool Fresh(const ReadModel& v,const Row& row){
     const auto& s=row.slot;
-    return InventorySource::IsStoredScopeUsable(v,s.account,s.scope,s.character,row.captured);
+    return !InventorySource::HasStorageConflict(v,s)&&
+        InventorySource::IsStoredScopeUsable(v,s.account,s.scope,s.character,row.captured);
 }
 namespace LiveHost=AlterEgo::Live::RuntimeHost;
 bool CurrentLiveContext(const GWL_Context& expected){

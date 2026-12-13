@@ -54,6 +54,9 @@ struct Projection {
     CollectionCompletion::AccountResults collectionCompletion;
     // Exact private ownership for local Fashion selectors; no new acquisition.
     std::map<std::string,std::map<std::string,CollectionCompletion::Identities>> appearanceUnlocks;
+    // Newer comparable material contradictions are item-scoped, not an API
+    // scope failure. Other material balances remain independently usable.
+    std::set<std::pair<std::string,uint32_t>> materialConflicts;
     bool NeedsLocalProjection(uint64_t generation)const{
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }

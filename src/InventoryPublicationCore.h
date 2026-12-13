@@ -27,7 +27,7 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
     if(ScopePermitted(*account,"Materials"))
         for(const auto& row:v.inventory.liveItems){
             const auto& s=row.slot;
-            if(s.scope!="Materials"||!s.character.empty()||!s.id||!out.admission.Matches(row))continue;
+            if(s.scope!="Materials"||!s.character.empty()||!s.id||!row.materialComparable||!out.admission.Matches(row))continue;
             auto [it,inserted]=out.materials.emplace(s.id,&row);
             if(!inserted)it->second=nullptr;
         }
@@ -65,19 +65,20 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
         return active&&ScopePermitted(*a,scope)&&live.Replaces(scope,name);
     };
     const auto scopeFresh=[&](const std::string& scope,const std::string& name={},std::optional<int64_t> stamp={}){
-        return ScopePermitted(*a,scope)&&fresh(scope,name,stamp);
+        return ScopePermitted(*a,scope)&&
+            (scope!="Materials"||!v.inventory.materialConflicts.count({account,id}))&&fresh(scope,name,stamp);
     };
     const auto roster=v.inventory.rosters.find(account);
     const auto* materialEvidence=active?live.Material(id):nullptr;
     const Slot* material=materialEvidence?&materialEvidence->slot:nullptr;
-    const bool duplicateMaterial=active&&live.materials.count(id)&&!material;
     bool positivePosition=false,overflow=false;
     if(active||checkCoverage){
         const auto& rows=v.inventory.liveItems; // immutable publication sorts by item ID
         const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
         for(auto it=first;it!=rows.end()&&it->slot.id==id;++it){
             const auto& s=it->slot;
-            if(s.account!=account||!ScopePermitted(*a,s.scope))continue;
+            if(s.account!=account||!ScopePermitted(*a,s.scope)||
+               (s.scope=="Materials"&&!it->materialComparable))continue;
             const bool current=active&&live.admission.Matches(*it);
             if(!current){
                 // A retained positive absent from the older API snapshot is
@@ -112,11 +113,11 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
     const auto covered=[&](const std::string& scope,const std::string& name={}){
         return completePosition(scope,name)||scopeFresh(scope,name);
     };
-    out.complete=checkCoverage&&f.known&&!duplicateMaterial&&!positivePosition&&
+    out.complete=checkCoverage&&f.known&&!positivePosition&&
         covered("Bank")&&covered("Shared inventory")&&
         (material||scopeFresh("Materials"))&&scopeFresh("Roster")&&roster!=v.inventory.rosters.end();
     if(out.complete)for(const auto& name:roster->second)if(!covered("Bags",name)){out.complete=false;break;}
-    if(material&&!duplicateMaterial){
+    if(material){
         if(material->count>0){
             if(UsableLoose(*material,account,character,f,true,stat))add(material->count);
             else out.complete=false;

@@ -104,9 +104,26 @@ int case_native_inventory(int,char**){
         assert(sale.count==10);
         model.inventory.liveItems.push_back(live);
         selected=S::SelectLiveStock(model,admission);
-        assert(!selected.Material(42)&&selected.Supersedes(material.slot));
-        assert(assess(admission).count==3&&!assess(admission).complete);
+        assert(!selected.Material(42)&&!selected.Supersedes(material.slot));
+        assert(assess(admission).count==5&&assess(admission).complete);
         model.inventory.liveItems.pop_back();
+        // A Live semantic quantity cannot supersede two independently
+        // retained API material positions without qualified correspondence.
+        Row secondMaterial=material;secondMaterial.slot.position="1";secondMaterial.slot.count=4;
+        model.inventory.rows.push_back(secondMaterial);S::ReindexView(model);
+        model.inventory.liveItems[0].materialComparable=false;
+        selected=S::SelectLiveStock(model,admission);
+        assert(!selected.Material(42)&&!selected.Supersedes(material.slot));
+        assert(assess(admission).count==9&&assess(admission).complete);
+        auto grid=PhysicalSections(model.inventory,{"a","","Materials"},false,false,admission);
+        size_t apiCells=0,separateLive=0;
+        for(const auto& section:grid)for(size_t i=0;i<section.cells.size();++i){
+            if(section.cells[i]){++apiCells;assert(!section.LiveAt(i));}
+            else if(section.LiveAt(i))++separateLive;
+        }
+        assert(apiCells==2&&separateLive==1);
+        model.inventory.rows.pop_back();S::ReindexView(model);
+        model.inventory.liveItems[0].materialComparable=true;
         assert(assess(admission,123).count==0&&!assess(admission,123).complete);
         model.inventory.liveItems[0].slot.count=0;
         assert(assess(admission).count==3&&assess(admission).complete);
@@ -162,6 +179,14 @@ int case_native_inventory(int,char**){
         assert(disputed.count==2&&!disputed.complete);
         model.scopes.at({"a","Bank",""}).liveConflict=false;
         assert(S::StoredScopeReady(model,"a","Bank",""));
+        model.inventory.materialConflicts.emplace("a",42);
+        assert(S::HasStorageConflict(model,material.slot)&&!S::HasStorageConflict(model,bank.slot));
+        assert(S::StoredScopeReady(model,"a","Materials",""));
+        auto otherId=material.slot;otherId.id=43;
+        assert(!S::HasStorageConflict(model,otherId));
+        const auto scopedDispute=S::EvaluateLooseStock(model,42,"a","Hero",-1,S::SelectLiveStock(model,{}),stockFresh);
+        assert(scopedDispute.count==3&&!scopedDispute.complete);
+        model.inventory.materialConflicts.clear();
         // Credential permissions are current authority; do not use a recent
         // cache status to authorize transfer or an instant-sale estimate.
         model.accounts.front().permissions.erase("inventories");

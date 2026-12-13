@@ -34,6 +34,7 @@ std::shared_ptr<const ReadModel> Read();
 Progress ReadProgress(uint64_t epoch);
 bool Busy();
 inline bool HasStorageConflict(const ReadModel& v,const NativeInventory::Slot& s){
+    if(s.scope=="Materials"&&s.character.empty())return v.inventory.materialConflicts.count({s.account,s.id})!=0;
     const auto it=v.scopes.find({s.account,s.scope,s.character});
     return it!=v.scopes.end()&&it->second.liveConflict;
 }
@@ -73,7 +74,8 @@ struct LiveStockSelection {
     NativeInventory::LiveItemAdmission admission;
     std::set<std::pair<std::string,std::string>> fullScopes;
     // References belong to the same immutable publication. A duplicate
-    // material ID invalidates that quantity but still supersedes older API.
+    // material ID invalidates only the Live quantity; it cannot supersede
+    // independently qualified API evidence.
     std::map<uint32_t,const NativeInventory::LiveItemEvidence*> materials;
     bool Replaces(const std::string& scope,const std::string& character)const{
         return fullScopes.count({scope,character})!=0;
@@ -82,7 +84,7 @@ struct LiveStockSelection {
         return !admission.account.empty()&&slot.account==admission.account&&
             !NativeInventory::InstalledObservation(slot)&&
             (Replaces(slot.scope,slot.character)||
-             (slot.scope=="Materials"&&slot.character.empty()&&materials.count(slot.id)));
+             (slot.scope=="Materials"&&slot.character.empty()&&Material(slot.id)!=nullptr));
     }
     const NativeInventory::LiveItemEvidence* Material(uint32_t id)const{
         const auto it=materials.find(id);return it==materials.end()?nullptr:it->second;
