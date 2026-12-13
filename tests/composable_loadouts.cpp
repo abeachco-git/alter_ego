@@ -106,6 +106,40 @@ void CheckConfiguration(){
     for(unsigned i=0;i<3;++i)row.traits[0][i]={GWL_VALUE_KNOWN,1u+i*3};
     assert(ResolveLine<ConfigurationCatalog>(row,0,ch.profession)==7);
     assert(BuildChanged<ConfigurationCatalog>(ch,row));
+    // A known-zero declaration is structurally representable but not
+    // semantically admitted. It must not be converted into a positive line
+    // by otherwise valid trait IDs, or erase an established contradiction.
+    {
+        auto wire=row;
+        wire.active={GWL_VALUE_KNOWN,1};
+        wire.skills[0]={GWL_VALUE_KNOWN,12};
+        wire.specializations[0]={GWL_VALUE_KNOWN,7};
+        assert(ResolveLine<ConfigurationCatalog>(wire,0,ch.profession)==7);
+        wire.specializations[0].value=8;
+        assert(!ResolveLine<ConfigurationCatalog>(wire,0,ch.profession));
+        wire.specializations[0].value=0;
+        assert(gwl_contract::row(wire));
+        assert(!ResolveLine<ConfigurationCatalog>(wire,0,ch.profession));
+        for(bool active:{true,false}){
+            wire.active.value=active?1u:0u;
+            const auto projectedZero=ProjectQualifiedBuild<ConfigurationCatalog>(wire,ch.profession);
+            assert(projectedZero&&projectedZero->is_active==active&&projectedZero->terrestrial_skills.heal==12);
+            assert(!projectedZero->specializations[0].spec_id&&!projectedZero->specializations[0].explicitly_empty);
+            const auto fields=Persistence::BuildFields(1,&*projectedZero,active);
+            using Kind=AlterEgo::Cache::LiveConfigurationStore::Kind;
+            for(const auto& field:fields)assert(field.kind!=Kind::Specialization);
+            const auto diff=BuildDifferences<ConfigurationCatalog>(ch,wire,active);
+            assert(!(diff.comparable&(15u<<1))&&diff.contradictory==(1u<<13));
+            auto qualified=wire;qualified.specializations[0]={};
+            BuildConflicts owner;
+            owner.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,qualified,active),active);
+            assert(owner.BodyMask(1)&(1u<<2));
+            Persistence::ReconcileBuildReceipt(owner,diff,{},1,active);
+            assert(owner.BodyMask(1)&(1u<<2));
+        }
+        wire.specializations[0]={};
+        assert(ResolveLine<ConfigurationCatalog>(wire,0,ch.profession)==7);
+    }
     // API explicit nulls are comparable to qualified positive Live fields;
     // neither an unreported API field nor an unqualified Live zero is empty.
     {

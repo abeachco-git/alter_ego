@@ -31,7 +31,10 @@ uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& pr
         resolved=id;
     }
     const auto declared=row.specializations[line];
-    return Positive(declared)&&declared.value!=resolved?0:resolved;
+    // Unknown permits trait-based inference. A declared known zero is not
+    // an unknown specialization, nor is its native empty meaning qualified.
+    // Do not synthesize a positive line from contradictory evidence.
+    return declared.state==GWL_VALUE_KNOWN&&declared.value!=resolved?0:resolved;
 }
 // Qualification is shared by comparison and projection. Only positive
 // catalog-qualified IDs enter the partial active template.
