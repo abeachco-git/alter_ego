@@ -3352,6 +3352,24 @@ int case_database_core(int, char**) {
             const LC::Receipt unknownReceipt{winners};
             const auto body=C::Persistence::AdmittedEquipment(retrieved,unknownReceipt);
             assert(body&&body->equipment.front().dyes.empty());
+            // The worker prepares the receipt delta independently of its
+            // retained owner. Unknown dyes must not settle old protection,
+            // but an admitted replacement must retire old dependencies.
+            C::EquipmentObservation raw;
+            raw.body.slots[GWL_EQUIP_HELM].Compare(6,false);
+            C::EquipmentConflicts initial;
+            initial.bodies[1].slots[GWL_EQUIP_HELM].Compare(6,true);
+            auto prepared=C::Persistence::PrepareEquipmentReceipt(retrieved,raw,unknownReceipt,1,true,&*body,effective);
+            auto split=initial;split.Reconcile(1,prepared.body,prepared.equipmentTab);
+            auto combined=initial;
+            C::Persistence::ReconcileEquipmentReceipt(combined,retrieved,raw,unknownReceipt,1,true,&*body,effective);
+            assert(split.BodyMask(1)==combined.BodyMask(1));
+            assert(split.BodyMask(1)[GWL_EQUIP_HELM]&(1u<<6));
+            const LC::Receipt replacement{{emptyItem}};
+            prepared=C::Persistence::PrepareEquipmentReceipt(retrieved,raw,replacement,1,true,nullptr,effective);
+            split.Reconcile(1,prepared.body,prepared.equipmentTab);
+            assert(!(split.BodyMask(1)[GWL_EQUIP_HELM]&(1u<<6)));
+            assert(split.BodyMask(1)[GWL_EQUIP_HELM]&(1u<<1));
             C::EquipmentConflicts restored;
             C::Persistence::RetainDyeProtection(restored,retrieved,LC::Read(db,address),effective);
             assert(restored.BodyMask(1)[GWL_EQUIP_HELM]==((1u<<6)|(1u<<9)));

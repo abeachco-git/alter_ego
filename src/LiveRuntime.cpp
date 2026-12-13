@@ -429,6 +429,17 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     };
     Configuration::EquipmentConflicts historicalProtection;
     Configuration::Persistence::RetainDyeProtection(historicalProtection,*ch,appearanceHistory,effectiveSkin);
+    // Prepare independent receipt deltas against the immutable retrieved
+    // generation before taking the publication mutex. The final merge alone
+    // may touch the retained owner, after context/revision/demand checks.
+    if(buildAttempted){
+        Configuration::Persistence::RestrictBuildAgreement(activeBuildDifferences,buildReceipt,activeBuildTab,true);
+        Configuration::Persistence::RestrictBuildAgreement(inactiveBuildDifferences,buildReceipt,inactiveBuildTab,false);
+    }
+    if(equipmentAttempted){
+        differences=Configuration::Persistence::PrepareEquipmentReceipt(*ch,differences,equipmentReceipt,activeTab,true,projectedEquipment.get(),effectiveSkin);
+        inactiveDifferences=Configuration::Persistence::PrepareEquipmentReceipt(*ch,inactiveDifferences,equipmentReceipt,inactiveTab,false,projectedInactive.get(),effectiveSkin);
+    }
     if(version!=GW2API::GetCharacterDataRevision())return;
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto check=state.gameplay.Current(Clock::now());
@@ -436,25 +447,25 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
     state.configurationVersion=version;
     if(buildAttempted){
-        Configuration::Persistence::ReconcileBuildReceipt(state.configurationConflicts.build,activeBuildDifferences,buildReceipt,activeBuildTab,true);
+        state.configurationConflicts.build.Reconcile(activeBuildTab,activeBuildDifferences,true);
         state.activeBuild=std::move(projected);state.buildReceived=started;++state.buildSerial;
         state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
         if(state.inactiveBuildDemand.Admits(work.buildDemand.tab,work.buildDemand.generation,expected,revision,Clock::now())){
             state.inactiveBuildTab=inactiveBuildTab;
-            Configuration::Persistence::ReconcileBuildReceipt(state.configurationConflicts.build,inactiveBuildDifferences,buildReceipt,inactiveBuildTab,false);
+            state.configurationConflicts.build.Reconcile(inactiveBuildTab,inactiveBuildDifferences,false);
             state.inactiveBuild=std::move(projectedInactiveBuild);
             state.inactiveBuildReceived=started;++state.inactiveBuildSerial;
         }
     }
     if(equipmentAttempted){
-        Configuration::Persistence::ReconcileEquipmentReceipt(state.configurationConflicts.equipment,*ch,differences,equipmentReceipt,activeTab,true,projectedEquipment.get(),effectiveSkin);
+        state.configurationConflicts.equipment.Reconcile(activeTab,differences.body,differences.equipmentTab);
         state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=started;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
         // Active-only preflight does not acquire, refresh or erase a
         // separately demanded body. A completed obsolete demand cannot publish.
         if(state.inactiveDemand.Admits(work.equipmentDemand.tab,work.equipmentDemand.generation,expected,revision,Clock::now())){
             state.inactiveTab=inactiveTab;
-            Configuration::Persistence::ReconcileEquipmentReceipt(state.configurationConflicts.equipment,*ch,inactiveDifferences,equipmentReceipt,inactiveTab,false,projectedInactive.get(),effectiveSkin);
+            state.configurationConflicts.equipment.Reconcile(inactiveTab,inactiveDifferences.body,inactiveDifferences.equipmentTab);
             state.inactiveEquipment=std::move(projectedInactive);
             state.inactiveReceived=started;
         }

@@ -214,10 +214,10 @@ inline void CompareAdmittedComponents(const Character& retrieved,const Character
 // confirmed replacement makes old item-dependent facts inapplicable;
 // it does not prove any of the replacement's attributes equal.
 template<class EffectiveSkin=decltype(&ExplicitRetrievedSkin)>
-inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character& retrieved,
+inline EquipmentObservation PrepareEquipmentReceipt(const Character& retrieved,
     EquipmentObservation differences,const Receipt& receipt,int tab,bool active,const Character* admitted,
     EffectiveSkin effectiveSkin=ExplicitRetrievedSkin){
-    if(!EquipmentConflicts::ValidTab(tab))return;
+    if(!EquipmentConflicts::ValidTab(tab))return {};
     RestrictEquipmentAgreement(differences,receipt,tab,active);
     if(admitted&&admitted->active_equipment_tab==tab)
         CompareAdmittedComponents(retrieved,admitted,differences,active,effectiveSkin);
@@ -241,7 +241,16 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
             diff.comparable&=~960u;diff.contradictory&=~960u;diff.fallbackBlocked&=~960u;
         }
     }
-    owner.Reconcile(tab,differences.body,differences.equipmentTab);
+    return differences;
+}
+// Compatibility helper for existing callers and regression fixtures. The
+// runtime prepares the immutable receipt delta before taking its reader lock.
+template<class EffectiveSkin=decltype(&ExplicitRetrievedSkin)>
+inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character& retrieved,
+    EquipmentObservation differences,const Receipt& receipt,int tab,bool active,const Character* admitted,
+    EffectiveSkin effectiveSkin=ExplicitRetrievedSkin){
+    const auto prepared=PrepareEquipmentReceipt(retrieved,std::move(differences),receipt,tab,active,admitted,effectiveSkin);
+    owner.Reconcile(tab,prepared.body,prepared.equipmentTab);
 }
 // A receipt history is bounded by template and slot. The durable primary
 // key makes each base/skin coordinate unique. Retain the original first
