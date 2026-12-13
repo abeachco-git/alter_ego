@@ -59,6 +59,7 @@ std::vector<Slot> ParseArray(const Json& j,const std::string& account,const std:
                                   bool reportsBinding) {
     if(!j.is_array()||j.size()>UINT32_MAX||account.empty())throw std::runtime_error("Invalid inventory array");
     std::vector<Slot> out;size_t i=0;
+    std::set<uint32_t> materialIds;
     for(const auto& row:j){const auto pos=prefix+std::to_string(i++);
         if(row.is_null()){
             if(PositionalSource(scope)){
@@ -68,6 +69,10 @@ std::vector<Slot> ParseArray(const Json& j,const std::string& account,const std:
             continue;
         }
         auto s=ParseSlot(row,account,scope,character,pos,reportsBinding);
+        // Materials are semantic item balances, not separate physical stacks.
+        // Zero is an observed balance and participates in uniqueness.
+        if(scope=="Materials"&&!materialIds.insert(s.id).second)
+            throw std::runtime_error("Duplicate material ID");
         if(s.count)AppendStorageSockets(out,s);
         if(s.count||PositionalSource(scope)||scope=="Materials"||scope=="Legendary Armory")
             out.push_back(std::move(s));

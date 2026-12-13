@@ -2427,6 +2427,55 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values")==0);
     }
     std::filesystem::remove_all(root+"-zero");
+    {
+        namespace S=AlterEgo::NativeAccounts::InventorySource;
+        TestSupport::ScratchDirectory fixture("ae-material-semantic");
+        const auto r=fixture.dir.string();
+        auto good=ParseArray(Json::parse(R"([{"id":42,"count":3},{"id":43,"count":0}])"),"A","Materials",{},{},false);
+        assert(Record(r,{"A","Materials","","Ready",100,100},&good));
+        // Neither equal nor differing duplicate quantities are valid, even
+        // when one is an explicit zero. Physical stacks remain independent.
+        for(const auto* json:{R"([{"id":42,"count":3},{"id":42,"count":3}])",
+                              R"([{"id":42,"count":0},{"id":42,"count":3}])"}){
+            bool rejected=false;
+            try{ParseArray(Json::parse(json),"A","Materials",{},{},false);}
+            catch(const std::exception&){rejected=true;}
+            assert(rejected);
+            assert(ParseArray(Json::parse(json),"A","Bank").size()==2);
+        }
+        auto duplicate=good;duplicate.push_back(good.front());duplicate.back().position="2";
+        bool rejected=false;
+        try{Record(r,{"A","Materials","","Ready",101,101},&duplicate);}
+        catch(const std::exception&){rejected=true;}
+        assert(rejected);
+        auto prior=ReadPrivate(r);
+        assert(prior.states.size()==1&&prior.states[0].success==100&&prior.states[0].status=="Ready");
+        assert(prior.rows.size()==1&&prior.rows[0].slot.count==3&&prior.nonStock.size()==1);
+        // Exercise the actual legacy cache read, without fabricating an
+        // API attempt or modifying the underlying conflicting quantities.
+        {
+            Cache::AccountCacheConnection db(Storage::Paths(r).AccountCache().u8string(),Database::Connection::OpenMode::Existing);
+            db.Exec("INSERT INTO native_inventory_slots VALUES('A','Materials','','2',42,0,0,'',-1,-1);");
+            auto legacy=ReadPrivateProjection(db);
+            assert(legacy.states.size()==1&&legacy.states[0].status=="Ambiguous cached material balances");
+            assert(legacy.states[0].success==100&&legacy.states[0].attempted==100&&!legacy.states[0].liveConflict);
+            assert(legacy.rows.empty()&&legacy.nonStock.size()==1&&legacy.nonStock[0].slot.id==43);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_slots WHERE item_id=42")==2);
+            S::ReadModel view;view.inventory=std::move(legacy);
+            view.accounts.push_back({"A","A","",{"account","inventories","characters"}});
+            view.inventory.flags[42]=ItemFlags{true,false,false,false};
+            S::ReindexView(view);
+            const auto stock=S::EvaluateLooseStock(view,42,"A","",-1,S::SelectLiveStock(view,{}),
+                [&](const std::string& scope,const std::string& name,std::optional<int64_t>){
+                    return S::StoredScopeReady(view,"A",scope,name);
+                });
+            assert(stock.count==0&&!stock.complete);
+        }
+        assert(Record(r,{"A","Materials","","Ready",102,102},&good));
+        const auto recovered=ReadPrivate(r);
+        assert(recovered.states[0].status=="Ready"&&recovered.states[0].success==102);
+        assert(recovered.rows.size()==1&&recovered.rows[0].slot.count==3);
+    }
     auto material=ParseArray(Json::parse(R"([{"id":10,"count":1}])"),"account-a","Materials",{}, {},false);
     assert(material[0].binding==Binding::Unknown);
     {
