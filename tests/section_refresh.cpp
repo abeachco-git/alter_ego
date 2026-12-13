@@ -2,6 +2,7 @@
 #include "../src/ClearsReset.h"
 #include "../src/LiveVaultPolicy.h"
 #include "../src/LiveGameplayContext.h"
+#include "../src/LiveDemandCadence.h"
 #include "../src/CharacterActivity.h"
 #include "../src/CharacterScopes.h"
 #include "../src/RefreshStatusCore.h"
@@ -295,6 +296,34 @@ int case_section_refresh(int, char**) {
         assert(LiveApiRemainder(15,15,4,true)==4);
         assert(LiveApiRemainder(15,15,0,false)==15);
         assert(LiveApiRemainder(1,0,8,true)==1);
+    }
+    {
+        using C=AlterEgo::LiveDemand::Cadence<F::LiveReadScope::Wallet>;
+        using namespace std::chrono;
+        const auto t=steady_clock::time_point{}+seconds(100);
+        GWL_Context ctx{};ctx.size=sizeof(ctx);ctx.map_id=1;ctx.profession=1;
+        ctx.session_generation=ctx.account_generation=ctx.character_generation=ctx.credential_generation=1;
+        std::memcpy(ctx.character,"Fixture",8);
+        C wallet;
+        const auto old=wallet.ObserveDemand(ctx,10);
+        assert(old&&wallet.DemandCurrent(ctx,old)&&wallet.Claim(ctx,false,t));
+        wallet.Accepted(ctx,123);
+        assert(wallet.ObserveDemand(ctx,10)==old);
+        assert(wallet.ObserveDemand(ctx,11)==old);
+        wallet.RetireUnseen(11);
+        assert(wallet.DemandCurrent(ctx,old)&&!wallet.Due(ctx,false,t+seconds(1)));
+        wallet.RetireUnseen(12);
+        assert(!wallet.DemandCurrent(ctx,old));
+        // Retirement cancels work, not an already committed valid receipt.
+        assert(wallet.Current(ctx,123,t+seconds(1)));
+        const auto next=wallet.ObserveDemand(ctx,13);
+        assert(next&&next!=old&&!wallet.DemandCurrent(ctx,old));
+        assert(wallet.DemandCurrent(ctx,next)&&wallet.Due(ctx,false,t+seconds(1)));
+        auto changed=ctx;++changed.character_generation;
+        const auto replacement=wallet.ObserveDemand(changed,13);
+        assert(replacement!=next&&!wallet.DemandCurrent(ctx,next));
+        wallet.RetireUnseen(14);
+        assert(wallet.Claim(changed,true,t+seconds(2))); // explicit manual path
     }
     {
         // The actual render-frame and queued-dispatch policies are independent

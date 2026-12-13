@@ -12,15 +12,31 @@ template<RefreshEngine::LiveReadScope Scope> class Cadence {
     size_t completeRows_=0; // optional exact committed extent, not an API success clock
     bool attempted_=false,received_=false,newDemand_=false;
     std::optional<uint64_t> lastDemandFrame_;
+    uint64_t demandGeneration_=0;
 public:
     // Render frame identity, not wall-clock gaps: a low frame rate is
     // continuous demand. Multiple consumers in one frame coalesce. A
     // pending edge survives account-worker contention until a real claim.
-    void ObserveDemand(const GWL_Context& context,uint64_t frame){
-        if(!gwl_contract::context(context))return;
+    uint64_t ObserveDemand(const GWL_Context& context,uint64_t frame){
+        if(!gwl_contract::context(context))return 0;
         const bool same=lastDemandFrame_&&gwl_contract::same_context(demandContext_,context);
-        if(!same||frame<*lastDemandFrame_||frame-*lastDemandFrame_>1)newDemand_=true;
+        if(!same||frame<*lastDemandFrame_||frame-*lastDemandFrame_>1){
+            if(demandGeneration_==UINT64_MAX){lastDemandFrame_.reset();newDemand_=false;return 0;}
+            ++demandGeneration_;newDemand_=true;
+        }
         demandContext_=context;lastDemandFrame_=frame;
+        return demandGeneration_;
+    }
+    // Called by the visible owner after all consumers have rendered. An
+    // unobserved frame ends the lease even if the next view opens immediately.
+    void RetireUnseen(uint64_t frame){
+        if(lastDemandFrame_&&*lastDemandFrame_!=frame){
+            lastDemandFrame_.reset();newDemand_=false;
+        }
+    }
+    bool DemandCurrent(const GWL_Context& context,uint64_t ticket)const{
+        return ticket&&lastDemandFrame_&&ticket==demandGeneration_&&
+            gwl_contract::same_context(demandContext_,context);
     }
     bool Due(const GWL_Context& context,bool manual,Clock::time_point now)const{
         if(!gwl_contract::context(context))return false;

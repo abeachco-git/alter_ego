@@ -154,13 +154,27 @@ struct Cadences {
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::SharedInventory> shared;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Materials> materials;
     using Clock=std::chrono::steady_clock;
-    void ObserveDemand(Domain domain,const GWL_Context& context,uint64_t frame){
+    uint64_t ObserveDemand(Domain domain,const GWL_Context& context,uint64_t frame){
         switch(domain){
-        case Domain::Bags:bags.ObserveDemand(context,frame);break;
-        case Domain::Bank:bank.ObserveDemand(context,frame);break;
-        case Domain::Shared:shared.ObserveDemand(context,frame);break;
-        case Domain::Materials:materials.ObserveDemand(context,frame);break;
+        case Domain::Bags:return bags.ObserveDemand(context,frame);
+        case Domain::Bank:return bank.ObserveDemand(context,frame);
+        case Domain::Shared:return shared.ObserveDemand(context,frame);
+        case Domain::Materials:return materials.ObserveDemand(context,frame);
         }
+        return 0;
+    }
+    bool DemandCurrent(Domain domain,const GWL_Context& context,uint64_t ticket)const{
+        switch(domain){
+        case Domain::Bags:return bags.DemandCurrent(context,ticket);
+        case Domain::Bank:return bank.DemandCurrent(context,ticket);
+        case Domain::Shared:return shared.DemandCurrent(context,ticket);
+        case Domain::Materials:return materials.DemandCurrent(context,ticket);
+        }
+        return false;
+    }
+    void RetireUnseen(uint64_t frame){
+        bags.RetireUnseen(frame);bank.RetireUnseen(frame);
+        shared.RetireUnseen(frame);materials.RetireUnseen(frame);
     }
     bool Due(Domain domain,const GWL_Context& context,bool manual,Clock::time_point now)const{
         switch(domain){

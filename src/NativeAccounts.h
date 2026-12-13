@@ -66,6 +66,8 @@ bool SetCharacterPetOwnership(const CharacterIdentity::Address& address,uint32_t
 bool RecordCommittedPets(const CharacterIdentity::Address& address,const std::set<uint32_t>& pets,const std::function<bool()>& stillCurrent={});
 // Called only by the visible Ranger Pets panel for its exact selected character.
 void PollPetDemand(const CharacterIdentity::Address& address);
+// Retire local read demand at the end of the actual rendered frame.
+struct LiveDemandFrame {~LiveDemandFrame();};
 bool StagePetOwnership(const PetOwnership::PortablePets& records);
 bool StageLoadoutPreferences(const CharacterLoadout::PortableChoices& records);
 CharacterLoadout::PortableChoices RecoverableLoadoutPreferences(const CharacterIdentity::Address& address);

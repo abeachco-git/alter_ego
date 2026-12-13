@@ -391,6 +391,8 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
          },ProfessionCharacterEntryReserve(compact,true)});
     else g_StatisticsPage.mosaic.Leave();
     ImGui::EndChild();
+    // Footer status is sampled, but the Live demand lease follows actual frames.
+    if(statisticsVisible)I::ObserveVisibleLiveDemand(selectedAccount,RefreshEngine::StatisticsDemand);
     const bool collectionVisible=statisticsVisible&&g_StatisticsLayout.Visible(11)&&g_StatisticsLayout.Expanded(11);
     auto& collectionVisit=g_StatisticsPage.collectionVisit;
     auto& collectionRun=g_StatisticsPage.collectionRun;
@@ -460,7 +462,7 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
         });
         if(automatic.size()>20)automatic.resize(20);
         GW2API::RequestCharacterActivityRefreshAddresses(automatic,S::Statistics);
-    }else if(newSample&&!busy&&!collectionVisit.manual&&
+    }else if(statisticsVisible&&newSample&&!busy&&!collectionVisit.manual&&
         (!collectionVisible||collectionVisit.requested||!AutoRefreshPolicy::Enabled())){
         // Full character summaries already provide bags. The existing storage
         // owner may repair independently due bag observations or account scopes.
