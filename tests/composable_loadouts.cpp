@@ -703,6 +703,13 @@ void CheckConfiguration(){
             assert(look&&AlterEgo::ChatLink::EncodeWardrobe(*look)==expected);
             auto first=project(source,nullptr,1);
             assert(first&&first->helm_skin==701&&first->helm_dyes[0]==51);
+            current.equipment.front().dyes={42,-2,42,1};
+            look=project(source,&current);
+            assert(look&&look->helm_dyes[0]==42&&look->helm_dyes[1]==1&&look->helm_dyes[2]==42&&look->helm_dyes[3]==1);
+            current.equipment.front().dyes={42,-1,42,1};
+            auto blocked=noConflicts;blocked[GWL_EQUIP_HELM]=1u<<7;
+            assert(!ProjectRetrievedWardrobe(source,2,&current,blocked,effectiveSkin));
+            current.equipment.front().dyes.clear();
             current.equipment.front().skin=700;
             assert(!project(source,&current));
             current.equipment.front().skin=0;

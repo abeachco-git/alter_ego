@@ -604,6 +604,12 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                         ImGui::TextDisabled("Dye %d: Dye Remover",static_cast<int>(di+1));
                         continue;
                     }
+                    if(observed.state==DyeChannels::State::Inapplicable||observed.state==DyeChannels::State::Unknown){
+                        if(!hasAny){appearance();hasAny=true;}
+                        ImGui::TextDisabled("Dye %d: %s",static_cast<int>(di+1),
+                            observed.state==DyeChannels::State::Inapplicable?"Not applicable":"Not reported");
+                        continue;
+                    }
                     if(observed.state!=DyeChannels::State::Color)continue;
                     const auto dye = AlterEgo::GW2API::GetDyeColor(observed.id);
                     if (dye) {
@@ -621,7 +627,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                         ImGui::ColorButton("##dye", dyeCol, 0, ImVec2(12, 12));
                         ImGui::PopID();
                         ImGui::SameLine();
-                        ImGui::Text("%s", dye->name.c_str());
+                        ImGui::Text("Dye %d: %s",static_cast<int>(di+1),dye->name.c_str());
                     }
                 }
             }
@@ -876,7 +882,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     DemandVisibleEquipmentMetadata(display,tab,false);
     if(projection){
         ImGui::TextDisabled(missingBody?"Active equipment body not reported":projection->Any()?"Live + retrieved API (partial)":"Live equipment (partial)");
-        if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Skins may be reported by Live or retrieved API. Dye and other instance details require retrieved equipment; conflicting appearance prevents wardrobe export.");
+        if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Skin and ordered dye observations may be reported by Live. Unavailable channels are not assumed removed. Wardrobe export requires compatible exact-template appearance.");
     }else if(evidence.EquipmentConflictFor(tab,ch.active_equipment_tab))
         ImGui::TextDisabled("Retrieved equipment may not reflect the current configuration.");
 

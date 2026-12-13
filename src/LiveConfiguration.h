@@ -388,8 +388,8 @@ inline const EquipmentItem* ComparableEquipment(const Character& ch,const char* 
     }
     return nullptr;
 }
-// Build the retrieved-only wardrobe from the exact rows used for the
-// compatibility decision. Tab-zero rows and physical supplements are not
+// Build the exact-template wardrobe from retrieved rows and compatible
+// receipt-qualified appearance used for the compatibility decision. Tab-zero rows and physical supplements are not
 // semantic wardrobe positions. Unknown Live dyes cannot be encoded as removal.
 template<class EffectiveSkin>
 std::optional<DecodedWardrobeLink> ProjectRetrievedWardrobe(const Character& retrieved,int tab,const Character* current,
@@ -444,7 +444,7 @@ std::optional<DecodedWardrobeLink> ProjectRetrievedWardrobe(const Character& ret
                 const auto observed=DyeChannels::Observe(now.item->dyes,i);
                 if(observed.state==DyeChannels::State::Inapplicable){(w.*position.dyes)[i]=1;continue;}
                 if(observed.id>0&&observed.id<=65535){(w.*position.dyes)[i]=static_cast<uint16_t>(observed.id);continue;}
-                if(observed.id>65535||!dye)return {};
+                if(observed.id>65535||!dye||dye>65535)return {};
             }
             if(conflicts[position.slot]&(1u<<(6+i)))return {};
             (w.*position.dyes)[i]=dye>0&&dye<=65535?static_cast<uint16_t>(dye):1;
