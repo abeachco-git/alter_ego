@@ -36,6 +36,16 @@ inline bool capabilities(const GWL_ApiV1_2& a,uint64_t expected) noexcept {
     common.base.info.capabilities=bits&~configuration;
     return capabilities(common,expected&~configuration);
 }
+// Staged 1.3 validation; old ABI masks still reject the new bit.
+inline bool capabilities(const GWL_ApiV1_3& a,uint64_t expected) noexcept {
+    constexpr uint64_t appearance=GWL_CAP_EQUIPMENT|GWL_CAP_EQUIPMENT_DYES;
+    const auto bits=a.scoped.observation.base.info.capabilities;
+    if(bits!=expected||(bits&appearance)!=appearance||
+       a.scoped.read_scoped_equipment||!a.read_scoped_appearance)return false;
+    auto common=a.scoped;
+    common.observation.base.info.capabilities=bits&~appearance;
+    return capabilities(common,expected&~appearance);
+}
 inline bool configuration_scope(GWL_ConfigurationScope scope) noexcept {
     return scope==GWL_CONFIGURATION_ACTIVE||scope==GWL_CONFIGURATION_ALL;
 }
@@ -98,6 +108,25 @@ inline bool row(const GWL_EquipmentRow& r) noexcept {
         all(r.upgrades,optional_id)&&all(r.infusions,optional_id)&&
         (r.item_id.state!=GWL_VALUE_KNOWN||r.item_id.value!=0);
 }
+inline bool dye_channel(const GWL_DyeChannel& d) noexcept {
+    if(d.reserved||d.applicability>GWL_DYE_INAPPLICABLE||!value(d.dye_id))return false;
+    if(d.applicability==GWL_DYE_INAPPLICABLE)return no_value(d.dye_id);
+    return d.dye_id.state==GWL_VALUE_UNKNOWN||d.dye_id.value>0;
+}
+inline bool unknown_dye(const GWL_DyeChannel& d) noexcept {
+    return d.applicability==GWL_DYE_APPLICABILITY_UNKNOWN&&no_value(d.dye_id)&&!d.reserved;
+}
+inline bool row(const GWL_EquipmentAppearanceRow& r) noexcept {
+    const auto& e=r.equipment;
+    if(!row(e)||!all(r.dyes,dye_channel))return false;
+    if(all(r.dyes,unknown_dye))return true;
+    // Optional dye evidence must be bound to a known occupied base item and
+    // applied skin on a dye-capable equipment category. This is not proof
+    // of skin-specific geometry or a valid catalog identity.
+    return e.state==GWL_SLOT_OCCUPIED&&e.slot>=GWL_EQUIP_HELM_AQUATIC&&
+        e.slot<=GWL_EQUIP_SHOULDERS&&e.item_id.state==GWL_VALUE_KNOWN&&
+        e.item_id.value&&e.skin_id.state==GWL_VALUE_KNOWN&&e.skin_id.value;
+}
 // Scope validation is independent of semantic completeness. An active
 // response cannot contain another template, or an ambiguous active marker.
 inline bool scoped_build(GWL_ConfigurationScope scope,const GWL_BuildRow* rows,uint32_t count) noexcept {
@@ -113,13 +142,15 @@ inline bool scoped_build(GWL_ConfigurationScope scope,const GWL_BuildRow* rows,u
     }
     return active==1;
 }
-inline bool scoped_equipment(GWL_ConfigurationScope scope,const GWL_EquipmentRow* rows,uint32_t count) noexcept {
+template<class Row,class Equipment>
+inline bool scoped_equipment_impl(GWL_ConfigurationScope scope,const Row* rows,uint32_t count,Equipment equipment) noexcept {
     if(!configuration_scope(scope)||!rows||!count||count>GWL_MAX_EQUIPMENT_ROWS)return false;
     uint32_t seen[GWL_MAX_TEMPLATES]{},selected=GWL_MAX_TEMPLATES;
     uint32_t knownInactive=0;
     for(uint32_t i=0;i<count;++i){
-        const auto& r=rows[i];
-        if(!row(r)||r.active.state!=GWL_VALUE_KNOWN)return false;
+        if(!row(rows[i]))return false;
+        const auto& r=equipment(rows[i]);
+        if(r.active.state!=GWL_VALUE_KNOWN)return false;
         const uint32_t bit=uint32_t{1}<<(r.slot-1);
         if(seen[r.template_index]&bit)return false;
         seen[r.template_index]|=bit;
@@ -133,6 +164,12 @@ inline bool scoped_equipment(GWL_ConfigurationScope scope,const GWL_EquipmentRow
         }
     }
     return selected!=GWL_MAX_TEMPLATES;
+}
+inline bool scoped_equipment(GWL_ConfigurationScope scope,const GWL_EquipmentRow* rows,uint32_t count) noexcept {
+    return scoped_equipment_impl(scope,rows,count,[](const auto& r)->const GWL_EquipmentRow&{return r;});
+}
+inline bool scoped_appearance(GWL_ConfigurationScope scope,const GWL_EquipmentAppearanceRow* rows,uint32_t count) noexcept {
+    return scoped_equipment_impl(scope,rows,count,[](const auto& r)->const GWL_EquipmentRow&{return r.equipment;});
 }
 inline bool row(const GWL_ItemRow& r) noexcept {
     if((r.kind!=GWL_ITEM_POSITION&&r.kind!=GWL_BAG_POSITION)||!slot(r.state))return false;

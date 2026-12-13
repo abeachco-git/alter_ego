@@ -23,6 +23,10 @@ static_assert(offsetof(GWL_Api,info)==16&&offsetof(GWL_Api,initialize)==88&&
 static_assert(offsetof(GWL_Info,capabilities)==16&&offsetof(GWL_Info,commit)==24&&
               offsetof(GWL_Info,reserved)==65);
 
+static_assert(sizeof(GWL_ApiV1_2)==224&&sizeof(GWL_ApiV1_3)==232&&
+              offsetof(GWL_ApiV1_3,read_scoped_appearance)==224);
+static_assert(sizeof(GWL_EquipmentRow)==88&&sizeof(GWL_EquipmentAppearanceRow)==152&&
+              offsetof(GWL_EquipmentAppearanceRow,dyes)==88);
 inline void ValidateInterfacePrefix(const GWL_Api& api,const Manifest& authenticated,
                                     std::uint32_t size,std::uint32_t minor,std::uint64_t capabilities){
     Require(api.size==size&&api.abi_major==GWL_ABI_MAJOR&&
@@ -102,6 +106,7 @@ inline bool ValidRows(const std::vector<GWL_RosterRow>& rows){
 }
 inline auto RowKey(const GWL_BuildRow& r){return std::make_tuple(r.index,0u,0u);}
 inline auto RowKey(const GWL_EquipmentRow& r){return std::make_tuple(r.template_index,r.slot,0u);}
+inline auto RowKey(const GWL_EquipmentAppearanceRow& r){return RowKey(r.equipment);}
 inline auto RowKey(const GWL_ItemRow& r){return std::make_tuple(r.kind,r.container,r.position);}
 inline auto RowKey(const GWL_MaterialRow& r){return std::make_tuple(r.item_id,0u,0u);}
 inline auto RowKey(const GWL_CollectionRow& r){return std::make_tuple(r.collection_id,r.position,0u);}
@@ -215,7 +220,8 @@ GWL_Status InvokeManualLoad(const GWL_ApiV1_1& api,uint32_t token,const GWL_Requ
 template<class Row,uint32_t Maximum,class Current>
 Observation<Row> InvokeScopedRead(GWL_Status (GWL_CALL *reader)(uint32_t,const GWL_Request*,GWL_ConfigurationScope,GWL_Result*,Row*,uint32_t),
     uint32_t token,GWL_Request issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
-    static_assert(std::is_same_v<Row,GWL_BuildRow>||std::is_same_v<Row,GWL_EquipmentRow>);
+    static_assert(std::is_same_v<Row,GWL_BuildRow>||std::is_same_v<Row,GWL_EquipmentRow>||
+        std::is_same_v<Row,GWL_EquipmentAppearanceRow>);
     if(!reader||!token)return {};
     if(!gwl_contract::configuration_scope(scope))
         return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
@@ -227,7 +233,9 @@ Observation<Row> InvokeScopedRead(GWL_Status (GWL_CALL *reader)(uint32_t,const G
             const auto count=static_cast<uint32_t>(rows.size());
             if constexpr(std::is_same_v<Row,GWL_BuildRow>)
                 return gwl_contract::scoped_build(scope,rows.data(),count);
-            else return gwl_contract::scoped_equipment(scope,rows.data(),count);
+            else if constexpr(std::is_same_v<Row,GWL_EquipmentRow>)
+                return gwl_contract::scoped_equipment(scope,rows.data(),count);
+            else return gwl_contract::scoped_appearance(scope,rows.data(),count);
         });
 }
 } // namespace Detail

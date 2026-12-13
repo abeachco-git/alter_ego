@@ -229,6 +229,36 @@ typedef struct GWL_ApiV1_2 {
     GWL_ReadScopedBuild read_scoped_build;
     GWL_ReadScopedEquipment read_scoped_equipment;
 } GWL_ApiV1_2;
+/* Staged ABI 1.3 appearance extension. The 1.2 equipment row and table
+ * are unchanged. In 1.3, equipment has exactly one scoped read operation:
+ * the extended row below replaces read_scoped_equipment. Discovery and
+ * manifest admission remain disabled until end-to-end qualification.
+ * Applicability is independent of observed dye identity. ID 1 denotes
+ * the public Dye Remover identity, NOT proof of a usable channel. A
+ * known applicable channel with ID 1 is explicitly default/unset.
+ * Unavailable observations use UNKNOWN and zero, not a known zero ID.
+ * Independently established inapplicable channels carry no dye ID.
+ * The four positions are ordered; duplicates and gaps are meaningful. */
+#define GWL_ABI_APPEARANCE_MINOR 3u
+#define GWL_CAP_EQUIPMENT_DYES (UINT64_C(1)<<12)
+#define GWL_DYE_CHANNELS 4u
+#define GWL_DYE_APPLICABILITY_UNKNOWN 0u
+#define GWL_DYE_APPLICABLE 1u
+#define GWL_DYE_INAPPLICABLE 2u
+#define GWL_DYE_REMOVER_ID 1u
+typedef struct GWL_DyeChannel {
+    GWL_U32 dye_id;
+    uint32_t applicability, reserved;
+} GWL_DyeChannel;
+typedef struct GWL_EquipmentAppearanceRow {
+    GWL_EquipmentRow equipment;
+    GWL_DyeChannel dyes[GWL_DYE_CHANNELS];
+} GWL_EquipmentAppearanceRow;
+typedef GWL_Status (GWL_CALL *GWL_ReadScopedAppearance)(uint32_t,const GWL_Request*,GWL_ConfigurationScope,GWL_Result*,GWL_EquipmentAppearanceRow*,uint32_t);
+typedef struct GWL_ApiV1_3 {
+    GWL_ApiV1_2 scoped;
+    GWL_ReadScopedAppearance read_scoped_appearance;
+} GWL_ApiV1_3;
 typedef GWL_Status (GWL_CALL *GWL_Discover)(uint32_t,uint32_t,uint32_t,GWL_Api*);
 GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* output);
 #ifdef __cplusplus
