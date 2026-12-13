@@ -1,5 +1,6 @@
 #pragma once
 #include "CharacterIdentityRuntime.h"
+#include "../include/gw2live.h"
 #include <chrono>
 #include <optional>
 #include <string>
@@ -38,6 +39,24 @@ public:
         return message;
     }
 };
+// Present the already returned provider outcome; never infer a second
+// action, change routing, or treat an ambiguous receipt as a success.
+inline std::string SubmissionMessage(GWL_Status status,const std::string& target){
+    switch(status){
+    case GWL_OK:return "Loading "+target+"...";
+    case GWL_NOT_CONFIRMED:return "Waiting for character load confirmation.";
+    case GWL_BUSY:return "GW2 Live is busy; character load not confirmed.";
+    case GWL_CONTEXT_CHANGED:case GWL_STALE_SESSION:return "Character load cancelled: gameplay context changed.";
+    case GWL_STOPPING:return "Character load unavailable: GW2 Live is stopping.";
+    case GWL_INELIGIBLE:return "Character load unavailable for the selected character or gameplay state.";
+    case GWL_INCOMPATIBLE_LAYOUT:case GWL_INCOMPATIBLE_SHARED_LAYOUT:
+        return "Character load unavailable: GW2 Live is incompatible with this game state.";
+    case GWL_INCOMPATIBLE_ABI:return "Character load unavailable: incompatible GW2 Live interface.";
+    case GWL_INVALID_ARGUMENT:case GWL_CAPACITY:case GWL_EXHAUSTED:
+        return "GW2 Live rejected the character load request.";
+    default:return "Character load unavailable.";
+    }
+}
 enum class Mode { Disabled, Enabled, Confirm };
 inline const char* ModeName(Mode mode){
     switch(mode){

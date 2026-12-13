@@ -12,6 +12,20 @@
 int case_selector_context(int, char**) {
     using namespace AlterEgo::UI;
     using namespace AlterEgo::FastLoadUI;
+    assert(SubmissionMessage(GWL_OK,"Other")=="Loading Other...");
+    assert(SubmissionMessage(GWL_NOT_CONFIRMED,"Other")=="Waiting for character load confirmation.");
+    assert(SubmissionMessage(GWL_BUSY,"Other").find("busy")!=std::string::npos);
+    assert(SubmissionMessage(GWL_CONTEXT_CHANGED,"Other").find("context changed")!=std::string::npos);
+    assert(SubmissionMessage(GWL_STALE_SESSION,"Other")==SubmissionMessage(GWL_CONTEXT_CHANGED,"Other"));
+    assert(SubmissionMessage(GWL_STOPPING,"Other").find("stopping")!=std::string::npos);
+    assert(SubmissionMessage(GWL_INELIGIBLE,"Other").find("selected character")!=std::string::npos);
+    assert(SubmissionMessage(GWL_INCOMPATIBLE_LAYOUT,"Other").find("incompatible")!=std::string::npos);
+    assert(SubmissionMessage(GWL_INCOMPATIBLE_SHARED_LAYOUT,"Other")==SubmissionMessage(GWL_INCOMPATIBLE_LAYOUT,"Other"));
+    assert(SubmissionMessage(GWL_INCOMPATIBLE_ABI,"Other").find("interface")!=std::string::npos);
+    for(auto status:{GWL_INVALID_ARGUMENT,GWL_CAPACITY,GWL_EXHAUSTED})
+        assert(SubmissionMessage(status,"Other").find("rejected")!=std::string::npos);
+    assert(SubmissionMessage(GWL_UNAVAILABLE,"Other")=="Character load unavailable.");
+    assert(SubmissionMessage(99,"Other")=="Character load unavailable.");
     assert(ParseMode("")==Mode::Enabled&&ParseMode("invalid")==Mode::Enabled);
     for(auto mode:{Mode::Disabled,Mode::Enabled,Mode::Confirm})assert(ParseMode(ModeName(mode))==mode);
     Confirmation request;assert(!request.Pending());

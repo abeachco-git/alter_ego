@@ -1779,10 +1779,9 @@ void ProcessCharacterLoad(){
            approved->target.account==request.second){
             const auto issued=std::chrono::steady_clock::now();
             const auto status=AlterEgo::Live::RuntimeHost::ManualLoad(approved->active,approved->target);
-            if(status==GWL_OK||status==GWL_NOT_CONFIRMED){
+            if(status==GWL_OK||status==GWL_NOT_CONFIRMED)
                 g_PendingLoad.Begin(std::move(approved->target),issued);
-                reason=status==GWL_OK?"Loading "+request.first+"...":"Waiting for character load confirmation.";
-            }
+            reason=AlterEgo::FastLoadUI::SubmissionMessage(status,request.first);
         }
     }else if(reason.empty())reason=AlterEgo::GameMemory::Load(g_CurrentCharName,request.first,AlterEgo::GW2API::GetCurrentAccountName(),request.second);
     if(APIDefs)APIDefs->GUI_SendAlert(reason.c_str());
