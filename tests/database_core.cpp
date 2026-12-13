@@ -41,6 +41,7 @@
 #include "../src/LiveConfigurationStore.h"
 #include "../src/LiveConfiguration.h"
 #include "../src/LiveConfigurationPersistence.h"
+#include "../src/PublicReferenceTypes.h"
 #include "../src/LiveStorageStore.h"
 #include "../src/LiveMaterialsStore.h"
 #include "../src/PrivateAccountAcquisition.h"
@@ -3980,7 +3981,9 @@ int case_database_core(int, char**) {
             auto skinEvidence=ch;skinEvidence["data_refreshed"]=102;
             skinEvidence["equipment"][0]["skin"]=nullptr;skinEvidence["equipment"][1]["skin"]=0;
             Cache::CharacterRows::Store(db,J{{"last_updated",102},{"characters",J::array({skinEvidence})}},true);
-            const auto restored=Cache::CharacterRows::Read(db).at("characters")[0].at("equipment");
+            const auto restoredCache=Cache::CharacterRows::Read(db);
+            assert(restoredCache);
+            const auto restored=restoredCache->at("characters")[0].at("equipment");
             assert(!AlterEgo::DyeChannels::RetrievedSkin(restored[0],false));
             assert(AlterEgo::DyeChannels::RetrievedSkin(restored[1],false)==0u);
         }
