@@ -53,6 +53,22 @@ inline bool capabilities(const GWL_ApiV1_4& a,uint64_t expected) noexcept {
     common.scoped.observation.base.info.capabilities=bits&~GWL_CAP_CHARACTER_LOCATION;
     return capabilities(common,expected&~GWL_CAP_CHARACTER_LOCATION);
 }
+inline bool capabilities(const GWL_ApiV1_5& a,uint64_t expected) noexcept {
+    const auto bits=a.location.appearance.scoped.observation.base.info.capabilities;
+    if(bits!=expected)return false;
+    const auto agrees=[bits](uint64_t extension,uint64_t base,bool present){
+        return bool(bits&extension)==present&&(!present||(bits&base)==base);
+    };
+    if(!agrees(GWL_CAP_EXTENDED_BUILD,GWL_CAP_BUILD,a.read_extended_build!=nullptr)||
+       !agrees(GWL_CAP_RANGER_OWNERSHIP,GWL_CAP_RANGER_PETS,a.read_extended_pets!=nullptr)||
+       !agrees(GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS,GWL_CAP_EQUIPMENT|GWL_CAP_EQUIPMENT_DYES,a.read_extended_equipment!=nullptr)||
+       !agrees(GWL_CAP_INVENTORY_BINDING,GWL_CAP_INVENTORY,a.read_bound_inventory!=nullptr)||
+       !agrees(GWL_CAP_SHARED_BINDING,GWL_CAP_SHARED_INVENTORY,a.read_bound_shared_inventory!=nullptr)||
+       !agrees(GWL_CAP_BANK_BINDING,GWL_CAP_BANK,a.read_bound_bank!=nullptr))return false;
+    auto common=a.location;
+    common.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_EXTENDED_FIELDS;
+    return capabilities(common,expected&~GWL_CAP_EXTENDED_FIELDS);
+}
 inline bool configuration_scope(GWL_ConfigurationScope scope) noexcept {
     return scope==GWL_CONFIGURATION_ACTIVE||scope==GWL_CONFIGURATION_ALL;
 }
@@ -149,6 +165,8 @@ inline bool scoped_build(GWL_ConfigurationScope scope,const GWL_BuildRow* rows,u
     }
     return active==1;
 }
+// The shared scope validator also admits the later extended equipment row.
+inline bool row(const GWL_ExtendedEquipmentRow& r) noexcept;
 template<class Row,class Equipment>
 inline bool scoped_equipment_impl(GWL_ConfigurationScope scope,const Row* rows,uint32_t count,Equipment equipment) noexcept {
     if(!configuration_scope(scope)||!rows||!count||count>GWL_MAX_EQUIPMENT_ROWS)return false;
@@ -252,6 +270,120 @@ inline bool vault_reply(const GWL_VaultExpected* expected,uint32_t expectedCount
 }
 inline bool row(const GWL_PetRow& r) noexcept {
     return (r.kind==GWL_PET_ROSTER||r.kind==GWL_PET_EQUIPPED)&&optional_id(r.pet_id)&&flag(r.unlocked);
+}
+// Extended fields are independently optional; a missing child is not a
+// malformed parent. Wire-shape validation does not qualify public IDs.
+inline bool selection_group(uint32_t applicability,uint32_t reserved) noexcept {
+    return !reserved&&applicability<=GWL_INAPPLICABLE;
+}
+template<std::size_t N>
+inline bool selection_group(uint32_t applicability,uint32_t reserved,const GWL_U32 (&ids)[N]) noexcept {
+    return selection_group(applicability,reserved)&&
+        (applicability==GWL_APPLICABLE?all(ids,optional_id):all(ids,no_value));
+}
+inline bool empty_legend(const GWL_LegendSelection& l) noexcept {
+    return no_value(l.legend_id)&&no_value(l.active)&&all(l.skills,no_value);
+}
+inline bool legend_pair(const GWL_LegendPair& p,bool activeTemplate) noexcept {
+    if(!selection_group(p.applicability,p.reserved))return false;
+    if(p.applicability!=GWL_APPLICABLE)return all(p.legends,empty_legend);
+    unsigned active=0;
+    for(const auto& l:p.legends){
+        if(!optional_id(l.legend_id)||l.legend_id.value>255||!flag(l.active)||!all(l.skills,optional_id))return false;
+        if((!activeTemplate||!l.legend_id.value)&&!no_value(l.active))return false;
+        if(!l.legend_id.value&&!all(l.skills,no_value))return false;
+        active+=l.active.value;
+    }
+    return active<=1;
+}
+inline bool row(const GWL_ExtendedBuildRow& r) noexcept {
+    return row(r.build)&&selection_group(r.aquatic.applicability,r.aquatic.reserved,r.aquatic.skills)&&
+        selection_group(r.ranger.applicability,r.ranger.reserved,r.ranger.pets)&&
+        legend_pair(r.terrestrial_legends,r.build.active.value==1)&&
+        legend_pair(r.aquatic_legends,r.build.active.value==1);
+}
+inline bool extended_build_fields(const GWL_ExtendedBuildRow& r,uint64_t capabilities) noexcept {
+    return row(r)&&
+        ((capabilities&GWL_CAP_AQUATIC_SKILLS)||r.aquatic.applicability==GWL_APPLICABILITY_UNKNOWN)&&
+        ((capabilities&GWL_CAP_RANGER_SELECTIONS)||r.ranger.applicability==GWL_APPLICABILITY_UNKNOWN)&&
+        ((capabilities&GWL_CAP_REVENANT_LEGENDS)||
+          (r.terrestrial_legends.applicability==GWL_APPLICABILITY_UNKNOWN&&r.aquatic_legends.applicability==GWL_APPLICABILITY_UNKNOWN));
+}
+inline bool scoped_extended_build(GWL_ConfigurationScope scope,const GWL_ExtendedBuildRow* rows,uint32_t count,uint64_t capabilities) noexcept {
+    if(!rows||!count||count>GWL_MAX_TEMPLATES)return false;
+    GWL_BuildRow prefix[GWL_MAX_TEMPLATES]{};
+    for(uint32_t i=0;i<count;++i){
+        if(!extended_build_fields(rows[i],capabilities))return false;
+        prefix[i]=rows[i].build;
+    }
+    return scoped_build(scope,prefix,count);
+}
+inline bool empty_name(const char (&v)[GWL_NAME_BYTES]) noexcept {
+    return all(v,[](char c){return c==0;});
+}
+inline bool unknown_binding(const GWL_ItemBinding& b) noexcept {
+    return no_value(b.account_bound)&&no_value(b.character_bound)&&no_value(b.acquire_policy)&&
+        no_value(b.use_policy)&&b.owner_state==GWL_OWNER_UNKNOWN&&!b.reserved&&empty_name(b.bound_character);
+}
+inline bool item_binding(const GWL_ItemBinding& b) noexcept {
+    if(!flag(b.account_bound)||!flag(b.character_bound)||!value(b.acquire_policy)||!value(b.use_policy)||
+       b.acquire_policy.value>GWL_BIND_POLICY_CHARACTER||b.use_policy.value>GWL_BIND_POLICY_CHARACTER||
+       b.reserved||b.owner_state>GWL_OWNER_INAPPLICABLE)return false;
+    if(b.owner_state==GWL_OWNER_KNOWN)
+        return b.character_bound.state==GWL_VALUE_KNOWN&&b.character_bound.value==1&&name(b.bound_character);
+    if(!empty_name(b.bound_character))return false;
+    if(b.character_bound.state==GWL_VALUE_KNOWN&&b.character_bound.value==0)
+        return b.owner_state==GWL_OWNER_INAPPLICABLE;
+    return b.owner_state==GWL_OWNER_UNKNOWN;
+}
+inline bool binding_for_item(uint32_t state,const GWL_U32& id,const GWL_ItemBinding& b) noexcept {
+    return state==GWL_SLOT_OCCUPIED&&id.state==GWL_VALUE_KNOWN&&id.value?
+        item_binding(b):unknown_binding(b);
+}
+inline bool unknown_sockets(const GWL_EquipmentSockets& s) noexcept {
+    const auto unknown=[](uint32_t a){return a==GWL_APPLICABILITY_UNKNOWN;};
+    return !s.reserved&&all(s.upgrades,unknown)&&all(s.infusions,unknown);
+}
+inline bool socket_applicability(uint32_t a,const GWL_U32& id) noexcept {
+    return a<=GWL_INAPPLICABLE&&(a!=GWL_INAPPLICABLE||!id.value);
+}
+inline bool row(const GWL_ExtendedEquipmentRow& r) noexcept {
+    const auto& e=r.appearance.equipment;
+    if(!row(r.appearance)||!binding_for_item(e.state,e.item_id,r.binding)||r.sockets.reserved)return false;
+    if(e.state!=GWL_SLOT_OCCUPIED||e.item_id.state!=GWL_VALUE_KNOWN||!e.item_id.value)
+        return unknown_sockets(r.sockets);
+    for(std::size_t i=0;i<2;++i)if(!socket_applicability(r.sockets.upgrades[i],e.upgrades[i]))return false;
+    for(std::size_t i=0;i<3;++i)if(!socket_applicability(r.sockets.infusions[i],e.infusions[i]))return false;
+    return true;
+}
+inline bool extended_equipment_fields(const GWL_ExtendedEquipmentRow& r,uint64_t capabilities) noexcept {
+    return row(r)&&((capabilities&GWL_CAP_EQUIPMENT_BINDING)||unknown_binding(r.binding))&&
+        ((capabilities&GWL_CAP_EQUIPMENT_SOCKETS)||unknown_sockets(r.sockets));
+}
+inline bool row(const GWL_BoundItemRow& r) noexcept {
+    return row(r.item)&&binding_for_item(r.item.state,r.item.item_id,r.binding);
+}
+inline bool scoped_extended_equipment(GWL_ConfigurationScope scope,const GWL_ExtendedEquipmentRow* rows,uint32_t count,uint64_t capabilities) noexcept {
+    if(!rows||!count||count>GWL_MAX_EQUIPMENT_ROWS)return false;
+    for(uint32_t i=0;i<count;++i)if(!extended_equipment_fields(rows[i],capabilities))return false;
+    return scoped_equipment_impl(scope,rows,count,[](const auto& r)->const GWL_EquipmentRow&{return r.appearance.equipment;});
+}
+inline bool extended_pet_row(const GWL_PetRow& r) noexcept {
+    if(!row(r))return false;
+    if(r.kind==GWL_PET_ROSTER)return r.position==0&&r.pet_id.state==GWL_VALUE_KNOWN&&r.pet_id.value>0;
+    return r.position<4&&no_value(r.unlocked);
+}
+inline bool extended_pets(const GWL_PetRow* rows,uint32_t count) noexcept {
+    if(count>GWL_MAX_PETS||(!rows&&count))return false;
+    for(uint32_t i=0;i<count;++i){
+        const auto& r=rows[i];
+        if(!extended_pet_row(r))return false;
+        for(uint32_t j=0;j<i;++j){
+            const auto& prev=rows[j];
+            if(r.kind==prev.kind&&(r.kind==GWL_PET_ROSTER?r.pet_id.value==prev.pet_id.value:r.position==prev.position))return false;
+        }
+    }
+    return true;
 }
 inline bool row(const GWL_RosterRow& r) noexcept {return r.selection_id&&name(r.character);}
 inline bool row(const GWL_LocationRow& r) noexcept {

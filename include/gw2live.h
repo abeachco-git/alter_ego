@@ -277,6 +277,101 @@ typedef struct GWL_ApiV1_4 {
     GWL_ApiV1_3 appearance;
     GWL_ReadLocations read_locations;
 } GWL_ApiV1_4;
+/* Staged ABI 1.5: extended configured selections and item-instance evidence.
+ * All older table and row layouts remain unchanged. New bits independently
+ * qualify field families/domains. A host uses the extended operation instead
+ * of the corresponding prefix operation for a demand, never both.
+ * Unimplemented extensions are not advertised. */
+#define GWL_ABI_EXTENDED_MINOR 5u
+#define GWL_CAP_AQUATIC_SKILLS       (UINT64_C(1)<<14)
+#define GWL_CAP_RANGER_SELECTIONS    (UINT64_C(1)<<15)
+#define GWL_CAP_RANGER_OWNERSHIP     (UINT64_C(1)<<16)
+#define GWL_CAP_REVENANT_LEGENDS     (UINT64_C(1)<<17)
+#define GWL_CAP_EQUIPMENT_BINDING    (UINT64_C(1)<<18)
+#define GWL_CAP_INVENTORY_BINDING    (UINT64_C(1)<<19)
+#define GWL_CAP_SHARED_BINDING       (UINT64_C(1)<<20)
+#define GWL_CAP_BANK_BINDING         (UINT64_C(1)<<21)
+#define GWL_CAP_EQUIPMENT_SOCKETS    (UINT64_C(1)<<22)
+#define GWL_CAP_EXTENDED_BUILD (GWL_CAP_AQUATIC_SKILLS|GWL_CAP_RANGER_SELECTIONS|GWL_CAP_REVENANT_LEGENDS)
+#define GWL_CAP_EXTENDED_FIELDS (GWL_CAP_EXTENDED_BUILD|GWL_CAP_RANGER_OWNERSHIP|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_INVENTORY_BINDING|GWL_CAP_SHARED_BINDING|GWL_CAP_BANK_BINDING|GWL_CAP_EQUIPMENT_SOCKETS)
+#define GWL_APPLICABILITY_UNKNOWN 0u
+#define GWL_APPLICABLE 1u
+#define GWL_INAPPLICABLE 2u
+/* Each ID is UNKNOWN, known zero (explicitly unselected), or known positive
+ * public identity. Applicable groups may have missing individual fields.
+ * Unknown/inapplicable groups contain only unknown IDs. */
+typedef struct GWL_AquaticSkills {
+    uint32_t applicability, reserved;
+    GWL_U32 skills[5]; /* heal, three ordered utilities, elite */
+} GWL_AquaticSkills;
+typedef struct GWL_RangerSelections {
+    uint32_t applicability, reserved;
+    GWL_U32 pets[4]; /* terrestrial 1/2, aquatic 1/2 */
+} GWL_RangerSelections;
+typedef struct GWL_LegendSelection {
+    GWL_U32 legend_id; /* public build-link legend code, never native token */
+    GWL_U32 active; /* independent activation evidence, not inferred from order */
+    GWL_U32 skills[5]; /* associated heal, ordered utilities, elite, if qualified */
+} GWL_LegendSelection;
+typedef struct GWL_LegendPair {
+    uint32_t applicability, reserved;
+    GWL_LegendSelection legends[2]; /* observed pair order, not immutable identity */
+} GWL_LegendPair;
+typedef struct GWL_ExtendedBuildRow {
+    GWL_BuildRow build;
+    GWL_AquaticSkills aquatic;
+    GWL_RangerSelections ranger;
+    GWL_LegendPair terrestrial_legends, aquatic_legends;
+} GWL_ExtendedBuildRow;
+/* Current binding predicates are independent instance observations. Policy
+ * values are independent definition observations. Known policy zero is NONE.
+ * A known character-bound instance can have an unavailable owner. A known
+ * non-character-bound instance has an inapplicable owner, not an empty name. */
+#define GWL_BIND_POLICY_NONE 0u
+#define GWL_BIND_POLICY_ACCOUNT 1u
+#define GWL_BIND_POLICY_CHARACTER 2u
+#define GWL_OWNER_UNKNOWN 0u
+#define GWL_OWNER_KNOWN 1u
+#define GWL_OWNER_INAPPLICABLE 2u
+typedef struct GWL_ItemBinding {
+    GWL_U32 account_bound, character_bound;
+    GWL_U32 acquire_policy, use_policy;
+    uint32_t owner_state, reserved;
+    char bound_character[GWL_NAME_BYTES];
+} GWL_ItemBinding;
+/* Applicability is independent from component identity. Known zero in a
+ * base component position says no installed component was observed there;
+ * only APPLICABLE plus known zero establishes an unused actual socket.
+ * INAPPLICABLE cannot carry a positive ID. UNKNOWN does not assert capacity.
+ * Order corresponds exactly to the two upgrades and three infusions in
+ * GWL_EquipmentRow, including enrichment positions when qualified. */
+typedef struct GWL_EquipmentSockets {
+    uint32_t upgrades[2], infusions[3], reserved;
+} GWL_EquipmentSockets;
+typedef struct GWL_ExtendedEquipmentRow {
+    GWL_EquipmentAppearanceRow appearance;
+    GWL_ItemBinding binding;
+    GWL_EquipmentSockets sockets;
+} GWL_ExtendedEquipmentRow;
+typedef struct GWL_BoundItemRow {
+    GWL_ItemRow item;
+    GWL_ItemBinding binding;
+} GWL_BoundItemRow;
+/* The extended pet operation uses the existing row layout, with stricter
+ * semantics: roster rows are keyed by positive public pet ID (position=0),
+ * unlocked known 0/1 or unknown; equipped rows have semantic positions 0..3,
+ * known zero/positive or unknown pet ID, and no unlocked assertion.
+ * Neither kind represents summoned pets. Omitted IDs never imply unowned. */
+typedef GWL_Status (GWL_CALL *GWL_ReadExtendedBuild)(uint32_t,const GWL_Request*,GWL_ConfigurationScope,GWL_Result*,GWL_ExtendedBuildRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadExtendedEquipment)(uint32_t,const GWL_Request*,GWL_ConfigurationScope,GWL_Result*,GWL_ExtendedEquipmentRow*,uint32_t);
+typedef GWL_Status (GWL_CALL *GWL_ReadBoundItems)(uint32_t,const GWL_Request*,GWL_Result*,GWL_BoundItemRow*,uint32_t);
+typedef struct GWL_ApiV1_5 {
+    GWL_ApiV1_4 location;
+    GWL_ReadExtendedBuild read_extended_build;
+    GWL_ReadPets read_extended_pets;
+    GWL_ReadExtendedEquipment read_extended_equipment;
+    GWL_ReadBoundItems read_bound_inventory, read_bound_shared_inventory, read_bound_bank;
+} GWL_ApiV1_5;
 typedef GWL_Status (GWL_CALL *GWL_Discover)(uint32_t,uint32_t,uint32_t,GWL_Api*);
 GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* output);
 #ifdef __cplusplus
