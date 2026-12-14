@@ -43,7 +43,7 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     // A selection marker alone is not an equipment body. Do not infer
     // missing slots or use a shared relic from an unretrieved template.
     if(evidence.MissingSelectedEquipmentBody(liveCharacter,equipmentTab,
-        [](const Character& ch,int tab){return CaptureSource::HasEquipment(ch,tab);})){
+        [](const Character& ch,int tab){return CaptureSource::HasRetrievedEquipmentBody(ch,tab);})){
         equipmentFallback.emplace();
         equipmentFallback->value.profession=liveCharacter.profession;
         equipmentFallback->value.active_equipment_tab=equipmentTab;

@@ -694,7 +694,12 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
     const char* source=projection&&eq&&eq->id?
         (projection->Has(slot,ConfigurationComparison::Base)?"API":
             projection->Has(slot,ConfigurationComparison::Stat|ConfigurationComparison::Upgrades|ConfigurationComparison::Infusions|ConfigurationComparison::Skin)?"Live + API":"Live"):nullptr;
-    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot),actions,&text,projection!=nullptr&&!(eq&&eq->explicitly_empty),source);
+    // Keep the retrieved row layout, but do not label an unestablished
+    // zero/missing slot as Empty in its tooltip.
+    const bool knownEmpty=KnownEmptyComparisonPosition(ResolveComparisonEquipment(ch.equipment,slot,tab),
+        RetrievedComparisonTabKnown(ch,tab,projection!=nullptr));
+    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot),actions,&text,
+        eq&&eq->id?projection!=nullptr:!knownEmpty,source);
     ImGui::PopID();
 }
 
@@ -853,7 +858,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
             state.equipmentTab = tab==active?0:tab;
             actions.equipmentChanged();
         }
-        if (fashionChip >= 0&&CaptureSource::HasEquipment(ch,fashionChip+1)) {
+        if (fashionChip >= 0&&CaptureSource::HasRetrievedEquipmentBody(ch,fashionChip+1)) {
             state.fashionMenuTab = fashionChip + 1;
             ImGui::OpenPopup("##fashion_menu");
         }
@@ -869,7 +874,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
         projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentSelectionConflictFor(tab,ch.active_equipment_tab),
             evidence.equipmentConflicts.BodyMask(tab));
     const bool missingBody=evidence.MissingSelectedEquipmentBody(ch,tab,
-        [](const Character& owner,int selected){return CaptureSource::HasEquipment(owner,selected);});
+        [](const Character& owner,int selected){return CaptureSource::HasRetrievedEquipmentBody(owner,selected);});
     if(missingBody){
         projection.emplace();projection->value.profession=ch.profession;projection->value.active_equipment_tab=tab;
     }
@@ -884,20 +889,20 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Fashion menu: share the right-clicked tab's look as a wardrobe template chat link.
     if (ImGui::BeginPopup("##fashion_menu")) {
         int fTab = (state.fashionMenuTab > 0) ? state.fashionMenuTab : tab;
-        if(!CaptureSource::HasEquipment(ch,fTab)){
-            ImGui::TextDisabled("No retrieved equipment for this tab.");
+        if(!CaptureSource::HasRetrievedEquipmentBody(ch,fTab)){
+            ImGui::TextDisabled("Equipment tab unavailable.");
             ImGui::EndPopup();
         }else{
         {
         AlterEgo::UI::MenuSection section("equipment","Equipment");
-        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,!ch.build_tabs.empty()||!ch.equipment.empty())) {
+        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,!ch.build_tabs.empty()||CaptureSource::HasEquipment(ch,fTab))) {
             int idx = 0;
             for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
                 if (ch.build_tabs[i].is_active) { idx = i; break; }
             actions.saveLive(ch,ch.build_tabs.empty()?AlterEgo::BuildTemplate{}:ch.build_tabs[idx],
                 fTab,ch.build_tabs.empty()?SaveEntireEquipmentSet:-1);
         }
-        if(AlterEgo::UI::MenuAction("Save Equipment Set...",AlterEgo::UI::MenuIcon::Save,!ch.equipment.empty()))
+        if(AlterEgo::UI::MenuAction("Save Equipment Set...",AlterEgo::UI::MenuIcon::Save,CaptureSource::HasEquipment(ch,fTab)))
             actions.saveLive(ch,AlterEgo::BuildTemplate{},fTab,SaveEntireEquipmentSet);
         }
         {

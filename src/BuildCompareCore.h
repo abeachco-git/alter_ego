@@ -63,7 +63,7 @@ template<class Items> auto ResolveComparisonEquipment(const Items& items,const s
 // qualified tab can establish absence by omission; a partial Live or mixed
 // projection cannot inherit that property from any scope timestamp.
 template<class Character> bool RetrievedComparisonTabKnown(const Character& source,int tab,bool partial){
-    if(partial||tab<=0||!source.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)])return false;
+    if(partial||tab<=0||source.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]<=0)return false;
     return source.equipment_tab_names.count(tab)||std::any_of(source.equipment.begin(),source.equipment.end(),
         [&](const auto& item){return item.tab==tab&&!item.physical_supplement&&item.id;});
 }
@@ -167,6 +167,13 @@ bool HasEquipment(const Character& source,int tab){
     }
     return tabKnown&&shared;
 }
+// A retrieved body and an occupied item are different facts. Preserve
+// legacy positive-row admission, but a verified named tab with no gear
+// must not be treated as an unavailable selected body.
+template<class Character>
+bool HasRetrievedEquipmentBody(const Character& source,int tab){
+    return RetrievedComparisonTabKnown(source,tab,false)||HasEquipment(source,tab);
+}
 // One resolved row list for every capture pass. Shared relics require a
 // retrieved tab, and physical supplements are not semantic capture rows.
 template<class Character>
@@ -193,7 +200,7 @@ auto EquipmentRows(const Character& source,int tab)
 template<class Character>
 bool Qualified(const Character& source,Requirements required,int buildTab,int equipmentTab){
     return (!required.build||FindBuild(source,buildTab))&&
-           (!required.equipment||HasEquipment(source,equipmentTab));
+           (!required.equipment||(required.build?HasRetrievedEquipmentBody(source,equipmentTab):HasEquipment(source,equipmentTab)));
 }
 inline bool SameTabs(Requirements required,int buildA,int equipmentA,int buildB,int equipmentB){
     return (!required.build||buildA==buildB)&&(!required.equipment||equipmentA==equipmentB);

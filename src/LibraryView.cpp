@@ -498,8 +498,10 @@ int ActiveEquipmentTab(const AlterEgo::Character& ch) {
 }
 AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int buildIndex, int equipmentTab,
     std::string* equipmentFailure) {
-    const auto failure=CaptureSource::SocketCaptureFailure(ch,equipmentTab,
-        CaptureSource::ExactSocketKinds(),VerifiedRetrievedInfusionCapacity,VerifiedRetrievedUpgradeCapacity);
+    const auto failure=CaptureSource::HasRetrievedEquipmentBody(ch,equipmentTab)?
+        CaptureSource::SocketCaptureFailure(ch,equipmentTab,CaptureSource::ExactSocketKinds(),
+            VerifiedRetrievedInfusionCapacity,VerifiedRetrievedUpgradeCapacity):
+        std::string("Equipment tab unavailable.");
     if(equipmentFailure)*equipmentFailure=failure;
     if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()) return {};
     const auto& bt = ch.build_tabs[buildIndex];
@@ -1007,7 +1009,8 @@ static void RenderSaveToLibraryDialog() {
         return sourceChar?CaptureSource::FindBuild(*sourceChar,g_SaveLibBuildTab):nullptr;
     };
     auto hasEquipment=[&](int tab) {
-        return sourceChar&&CaptureSource::HasEquipment(*sourceChar,tab);
+        return sourceChar&&(g_SaveLibTarget==0?CaptureSource::HasRetrievedEquipmentBody(*sourceChar,tab):
+            CaptureSource::HasEquipment(*sourceChar,tab));
     };
     if(needsBuild&&sourceChar&&g_SaveLibBuildTab==0&&!sourceChar->build_tabs.empty())
         g_SaveLibBuildTab=sourceChar->build_tabs[ActiveBuildIndex(*sourceChar)].tab;
@@ -1188,7 +1191,12 @@ static void RenderSaveToLibraryDialog() {
         socketFailure=CaptureSource::SocketCaptureFailure(*sourceChar,g_SaveLibEquipTab,kindsToCapture,
             VerifiedRetrievedInfusionCapacity,VerifiedRetrievedUpgradeCapacity);
     }
-    const bool ready=sourceChar&&!ambiguousGear&&captureFailure.empty()&&socketFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
+    // A complete loadout can retain its build with no equipped gear.
+    // An empty reusable equipment set is not representable in this library.
+    const bool emptyLoadoutEquipment=sourceChar&&g_SaveLibTarget==0&&hasEquipment(g_SaveLibEquipTab)&&
+        !CaptureSource::HasEquipment(*sourceChar,g_SaveLibEquipTab);
+    const bool emptyNamedSet=emptyLoadoutEquipment&&g_SaveLibEquipmentMode==2;
+    const bool ready=sourceChar&&!ambiguousGear&&!emptyNamedSet&&captureFailure.empty()&&socketFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
         (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
         (g_SaveLibTarget!=0||g_SaveLibEquipmentMode!=2||!Composable::ComponentNameKey(g_SaveLibSetName).empty())&&
         (!(entireSet||(g_SaveLibTarget==0&&g_SaveLibEquipmentMode==2))||!g_SaveLibSetKinds.empty());
@@ -1198,7 +1206,9 @@ static void RenderSaveToLibraryDialog() {
     else if(ambiguousGear)ImGui::TextDisabled("Equipment rows are ambiguous. Refresh retrieved equipment.");
     else if(!socketFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
         socketFailure+" Refresh retrieved equipment or capture an independent component.");
-    else if(needsEquipment&&!hasEquipment(g_SaveLibEquipTab))ImGui::TextDisabled("No retrieved equipment in this tab.");
+    else if(emptyNamedSet)ImGui::TextDisabled("No equipped gear to save as a named set. Choose independent components.");
+    else if(emptyLoadoutEquipment)ImGui::TextDisabled("Equipment tab is empty; the build can be saved without gear.");
+    else if(needsEquipment&&!hasEquipment(g_SaveLibEquipTab))ImGui::TextDisabled("No captured gear available for this selection.");
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
@@ -1259,7 +1269,7 @@ static void RenderSaveToLibraryDialog() {
                     if (APIDefs) APIDefs->GUI_SendAlert("Component saved or existing identical component reused.");
                 } else g_SaveLibError="Could not save the selected component. Draft retained.";
             } else {
-                if(g_SaveLibEquipmentMode==0) {
+                if(g_SaveLibEquipmentMode==0&&!emptyLoadoutEquipment) {
                     g_SaveLibExactSets=GW2API::FindCapturedEquipmentSets(sb);
                     if(g_SaveLibExactSets.empty()) {
                         finishLoadout(std::move(sb),"","");

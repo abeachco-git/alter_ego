@@ -26,6 +26,19 @@ int case_build_compare_core(int, char**) {
         // The same metadata cannot give a partial or mixed projection coverage.
         assert(empty(retrieved,"Boots",2,false)&&!empty(retrieved,"Boots",2,true));
         assert(!empty(retrieved,"Boots",3,false));
+        using namespace CaptureSource;
+        BuildTemplate build;build.tab=1;retrieved.build_tabs={build};
+        assert(HasRetrievedEquipmentBody(retrieved,2)&&!HasEquipment(retrieved,2));
+        assert(Qualified(retrieved,Required(0,0),1,2));
+        assert(!Qualified(retrieved,Required(1,12),1,2));
+        assert(!Qualified(retrieved,Required(0,0),1,3));
+        assert(EquipmentRows(retrieved,2)&&EquipmentRows(retrieved,2)->empty());
+        assert(!HasRetrievedEquipmentBody(retrieved,3));
+        auto unstamped=retrieved;
+        unstamped.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=0;
+        assert(!HasRetrievedEquipmentBody(unstamped,2)&&!Qualified(unstamped,Required(0,0),1,2));
+        unstamped.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=-1;
+        assert(!HasRetrievedEquipmentBody(unstamped,2));
         EquipmentItem boot;boot.slot="Boots";boot.tab=2;boot.id=100;
         retrieved.equipment.push_back(boot);
         assert(!empty(retrieved,"Boots",2,false));
@@ -64,6 +77,7 @@ int case_build_compare_core(int, char**) {
             std::vector<Item> equipment;
             std::map<int,std::string> equipment_tab_names;
             int active_equipment_tab=0;
+            AlterEgo::CharacterScopes::Stamps scope_stamps{};
         };
         Character ch{{{1},{4}},{{100,"Helm",2},{101,"Relic",0},{102,"Coat",3,true}},{},2};
         const auto full=Required(0,0),build=Required(1,0),skills=Required(1,1),pet=Required(1,10),
