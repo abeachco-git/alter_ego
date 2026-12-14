@@ -1,7 +1,5 @@
 # Roadmap — outstanding work
 
-- [ ] **D13.2.1 — Utility selection evidence:** shared typed/JSON swap transition, explicit clear and qualified pruning, sparse preservation and regression source candidate; exact-commit native, sanitizer, Windows/lifecycle qualification and verified DLL delivery outstanding.
-
 - [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, direct Whisper Self icon, suppress location disclosure for guidance-only rows, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
 
 Only outstanding engineering work, investigation and proposals belong here. Remove completed implementation and delivery; record exact verified checkpoints in [development status](development-status.md). Owner live acceptance is separate in [live acceptance](live-acceptance.md), and distribution gates remain in the [release checklist](release-checklist.md). Owner acceptance of delivered work is not authorization for new functionality, source acquisition, schema changes, releases or main merges.
