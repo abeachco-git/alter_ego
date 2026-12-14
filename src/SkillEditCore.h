@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <type_traits>
 #include "ChatLink.h"
 #include "SkillEditTypes.h"
 #include "SkillFlagEvidence.h"
@@ -97,6 +98,9 @@ template<class Bar> void ApplyRetrievedSkillProjection(Bar& bar,const RetrievedS
     bar.heal=projection.slots[0].id;
     for(size_t i=0;i<3;++i)bar.utilities[i]=projection.slots[i+1].id;
     bar.elite=projection.slots[4].id;
+    bar.empty_slots=0;
+    for(unsigned i=0;i<projection.slots.size();++i)
+        if(projection.slots[i].evidence==SlotEvidence::Empty)bar.empty_slots|=static_cast<uint8_t>(1u<<i);
 }
 // Optional aquatic coverage follows recorded selections, including unresolved
 // nonzero palette evidence, not an empty or retired row.
@@ -116,6 +120,7 @@ nlohmann::json EncodeSavedSpecLine(const SpecLine& line);
 SpecLine DecodeSavedSpecLine(const nlohmann::json& line);
 nlohmann::json EncodeSavedSkillBar(const SkillBar& bar);
 SkillBar DecodeSavedSkillBar(const nlohmann::json& bar);
+bool SetTrait(SpecLine& line,int tier,int value);
 // Keep the typed skill bar authoritative. Raw wire evidence only describes
 // the original slot; explicit replacement retires it even for zero -> zero.
 inline bool RetainedPaletteRow(const std::array<uint32_t,5>& row){
@@ -475,8 +480,20 @@ template<class Lines,class IsElite> bool SetSpecialization(Lines& lines,int slot
     std::array<uint32_t,3> before{};
     for(int i=0;i<3;++i)before[i]=lines[i].spec_id;
     const auto after=PlanSpecializationSelection(before,slot,next,elite);
-    for(int i=0;i<3;++i)if(before[i]!=after[i]){lines[i]={};lines[i].spec_id=after[i];}
-    return before!=after;
+    bool changed=before!=after;
+    for(int i=0;i<3;++i)if(before[i]!=after[i]){
+        lines[i]={};lines[i].spec_id=after[i];
+        if constexpr(std::is_same_v<std::decay_t<decltype(lines[i])>,SpecLine>){
+            lines[i].explicitly_empty=!after[i];
+            lines[i].empty_traits=after[i]?7:0;
+        }
+    }
+    if constexpr(std::is_same_v<std::decay_t<decltype(lines[0])>,SpecLine>){
+        if(slot>=0&&slot<3&&!next&&!after[slot]&&!lines[slot].explicitly_empty){
+            lines[slot]={};lines[slot].explicitly_empty=true;changed=true;
+        }
+    }
+    return changed;
 }
 template<class Line,class Json> std::array<Line,3> JsonSpecializationLines(const Json& data){
     std::array<Line,3> result{};
@@ -484,6 +501,9 @@ template<class Line,class Json> std::array<Line,3> JsonSpecializationLines(const
     const auto& lines=data.at("specializations");
     for(size_t i=0;i<3&&i<lines.size();++i){
         if(!lines[i].is_object())continue;
+        if constexpr(std::is_same_v<Line,SpecLine>){
+            result[i]=DecodeSavedSpecLine(lines[i]);continue;
+        }
         if(lines[i].contains("id"))result[i].spec_id=JsonDisplaySlot(lines[i].at("id")).id;
         if(lines[i].contains("traits")&&lines[i].at("traits").is_array()){
             const auto& traits=lines[i].at("traits");
@@ -512,6 +532,8 @@ template<class Json,class IsElite> bool SetJsonSpecialization(Json& data,int slo
         while(traits.size()<3)traits.push_back(0);
         for(int t=0;t<3;++t)traits[t]=0;
         line["traits"]=std::move(traits);
+        line["explicitly_empty"]=!after[i];
+        line["empty_traits"]=after[i]?7:0;
     }
     data["specializations"]=std::move(lines);return true;
 }
@@ -525,11 +547,25 @@ template<class Utilities> bool SetUtility(Utilities& u,int index,uint32_t next) 
     u[index]=next;return true;
 }
 template<class Bar> bool SetSlot(Bar& bar,int slot,uint32_t next) {
-    if(slot>=1&&slot<=3)return SetUtility(bar.utilities,slot-1,next);
-    if(slot!=0&&slot!=4)return false;
-    auto& field=slot==0?bar.heal:bar.elite;
-    if(field==next)return false;
-    field=next;return true;
+    if(slot<0||slot>=5)return false;
+    const auto before=DisplayBar(bar);
+    bool changed=false;
+    if(slot>=1&&slot<=3)changed=SetUtility(bar.utilities,slot-1,next);
+    else{
+        auto& field=slot==0?bar.heal:bar.elite;
+        if(field!=next){field=next;changed=true;}
+    }
+    if constexpr(std::is_same_v<std::decay_t<Bar>,SkillBar>){
+        const auto after=DisplayBar(bar);
+        const auto oldMask=bar.empty_slots;
+        for(unsigned i=0;i<after.size();++i)if(before[i].id!=after[i].id||i==static_cast<unsigned>(slot)){
+            const auto bit=static_cast<uint8_t>(1u<<i);
+            if(after[i].id)bar.empty_slots&=static_cast<uint8_t>(~bit);
+            else bar.empty_slots|=bit;
+        }
+        changed|=oldMask!=bar.empty_slots;
+    }
+    return changed;
 }
 // The editor owns transient automatic-clearing evidence, never persisted
 // component data. Manual changes (including utility swaps) retire only the

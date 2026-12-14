@@ -949,6 +949,16 @@ std::vector<std::string> RevenantContextWarnings(const nlohmann::json& raw,
     return out;
 }
 
+bool SetTrait(SpecLine& line,int tier,int value){
+    if(tier<0||tier>=3||!line.spec_id||value<0)return false;
+    const auto bit=static_cast<uint8_t>(1u<<tier);
+    const auto previous=line.empty_traits;
+    const bool changed=line.traits[tier]!=value;
+    line.traits[tier]=value;
+    if(value)line.empty_traits&=static_cast<uint8_t>(~bit);
+    else line.empty_traits|=bit;
+    return changed||previous!=line.empty_traits;
+}
 bool SetJsonTrait(nlohmann::json& data,int slot,int tier,int value) {
     if(slot<0||slot>=3||tier<0||tier>=3||!data.contains("specializations")||!data.at("specializations").is_array())return false;
     auto& lines=data["specializations"];
@@ -956,9 +966,11 @@ bool SetJsonTrait(nlohmann::json& data,int slot,int tier,int value) {
     auto& line=lines[slot];
     if(line.contains("traits")&&!line.at("traits").is_array())return false;
     auto traits=line.value("traits",nlohmann::json::array());
-    if(traits.size()>static_cast<size_t>(tier)&&traits[tier]==value)return false;
+    auto typed=DecodeSavedSpecLine(line);
+    if(!SetTrait(typed,tier,value))return false;
     while(traits.size()<=static_cast<size_t>(tier))traits.push_back(0);
-    traits[tier]=value;line["traits"]=std::move(traits);return true;
+    traits[tier]=value;line["traits"]=std::move(traits);
+    line["empty_traits"]=typed.empty_traits;return true;
 }
 
 bool SetJsonSlotWithPaletteEvidence(nlohmann::json& data,bool aquatic,int slot,uint32_t next) {
@@ -977,6 +989,15 @@ bool SetJsonSlotWithPaletteEvidence(nlohmann::json& data,bool aquatic,int slot,u
         SetUtility(utilities,slot-1,next);
         bar["utilities"]=std::move(utilities);
     }
+    // Padding a sparse array does not observe its untouched coordinates.
+    auto mask=RecordedEmptyMask(bar,"empty_slots",31);
+    const auto after=JsonDisplayBar(bar);
+    for(unsigned i=0;i<after.size();++i)if(before[i].id!=after[i].id||i==static_cast<unsigned>(slot)){
+        const auto bit=static_cast<uint8_t>(1u<<i);
+        if(after[i].id)mask&=static_cast<uint8_t>(~bit);
+        else mask|=bit;
+    }
+    bar["empty_slots"]=mask;
     if(RetirePaletteEdits(evidence,aquatic,before,JsonDisplayBar(bar),static_cast<uint8_t>(1u<<slot)))
         data["rev_active_palettes"]=*evidence;
     data[key]=std::move(bar);

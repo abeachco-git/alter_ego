@@ -1926,8 +1926,8 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
                 MarkEditDirty();
             }
         },[&](int slot,int tier,int next){
-            auto& prior=AlterEgo::LibraryRuntime::Draft().draft.specializations[slot].traits[tier];
-            if(prior!=next){prior=next;MarkEditDirty();}
+            auto& line=AlterEgo::LibraryRuntime::Draft().draft.specializations[slot];
+            if(AlterEgo::SkillEdit::SetTrait(line,tier,next))MarkEditDirty();
         },true);
     if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().automaticSkillPruning.HasPending())
         AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Some recorded skills have unverified eligibility; rechecked before Save.");

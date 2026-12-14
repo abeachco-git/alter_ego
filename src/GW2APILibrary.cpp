@@ -228,7 +228,8 @@ namespace AlterEgo {
             // retaining deliberate typed utility edits in the current bar.
             for(const auto* key:{"skills","aquatic_skills"}){
                 if(!b.rev_stance_source.contains(key)){
-                    if(!SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(bj.at(key))))bj.erase(key);
+                    if(!SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(bj.at(key)))&&
+                        !SkillEdit::DecodeSavedSkillBar(bj.at(key)).empty_slots)bj.erase(key);
                     continue;
                 }
                 const auto& raw=b.rev_stance_source.at(key);
@@ -754,7 +755,8 @@ namespace AlterEgo {
         auto stance=SkillEdit::StancePayload(raw);
         // A missing raw source bar is not an explicit empty configuration.
         if(draft.rev_stance_source.is_object())for(const auto* key:{"skills","aquatic_skills"})
-            if(!draft.rev_stance_source.contains(key)&&!SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(stance.value(key,json::object()))))stance.erase(key);
+            if(!draft.rev_stance_source.contains(key)&&!SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(stance.value(key,json::object())))&&
+                !SkillEdit::DecodeSavedSkillBar(stance.value(key,json::object())).empty_slots)stance.erase(key);
         if(!SkillEdit::TransitionStanceContext(stance,pairs,previousThird,draft.specializations[2].spec_id))return false;
         SkillEdit::ApplyStancePayload(draft,stance);
         return true;

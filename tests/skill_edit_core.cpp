@@ -588,7 +588,7 @@ int case_skill_edit_core(int,char**) {
         const auto unchanged=native;
         assert(!SetJsonSlotWithPaletteEvidence(native,false,3,0)&&native==unchanged);
         assert(SetJsonSlotWithPaletteEvidence(native,false,0,0));
-        assert(native["skills"]==J({{"heal",0}})&&native["extension"]=="retained");
+        assert(native["skills"]==J({{"heal",0},{"empty_slots",1}})&&native["extension"]=="retained");
         native["skills"]["utilities"]=J::array({0,88,0,999});
         native["skills"]["extra"]="retained";
         assert(SetJsonSlotWithPaletteEvidence(native,false,1,88));
@@ -598,7 +598,7 @@ int case_skill_edit_core(int,char**) {
         assert(updated&&(*updated)[0][0]==0&&(*updated)[1][0]==0&&(*updated)[2][0]==0&&(*updated)[9][0]==126);
         const auto stable=native;
         assert(!SetJsonSlotWithPaletteEvidence(native,false,1,88)&&native==stable);
-        assert(SetJsonSlotWithPaletteEvidence(native,true,4,0)&&native["aquatic_skills"]==J({{"elite",0}}));
+        assert(SetJsonSlotWithPaletteEvidence(native,true,4,0)&&native["aquatic_skills"]==J({{"elite",0},{"empty_slots",16}}));
         auto invalid=payload;invalid["rev_active_palettes"][1][0]=65536;
         assert(!ReadPaletteEvidence(invalid));
     }

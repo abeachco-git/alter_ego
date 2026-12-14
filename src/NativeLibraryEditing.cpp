@@ -547,8 +547,7 @@ bool DiscardAutomaticStanceReplacement(Json& edited,const Json& before,
 
 Json OverlayRecordedStanceBar(const Json& raw,const Json& typed) {
     if(!raw.is_object())return raw;
-    const auto slots=SkillEdit::JsonDisplayBar(raw);
-    const Json baseline={{"heal",slots[0].id},{"utilities",{slots[1].id,slots[2].id,slots[3].id}},{"elite",slots[4].id}};
+    const Json baseline=SkillEdit::EncodeSavedSkillBar(SkillEdit::DecodeSavedSkillBar(raw));
     return PatchDraft(raw,baseline,typed);
 }
 

@@ -36,7 +36,7 @@ int case_native_library(int,char**) {
             assert(repo.Commit(repo.Read(),draft)==1);
         }
         {
-            Native::Repository repo(saved.db(),DB::Connection::OpenMode::ReadWrite);
+            Native::Repository repo(saved.db(),DB::Connection::OpenMode::Existing);
             const auto restored=repo.Read();
             const auto& lines=C::Find(restored.loadouts,"base_build","evidence-base")->data.at("specializations");
             const auto first=SE::DecodeSavedSpecLine(lines.at(0));
@@ -58,6 +58,16 @@ int case_native_library(int,char**) {
         assert(!invalid.spec_id&&!invalid.explicitly_empty&&!invalid.traits[0]&&!invalid.traits[1]&&invalid.empty_traits==4);
         const auto bad=SE::DecodeSavedSkillBar(Json{{"heal",-1},{"elite",4294967296ULL},{"empty_slots",31}});
         assert(!bad.heal&&!bad.elite&&!bad.empty_slots);
+        assert(SE::SetTrait(selected,0,0)&&selected.empty_traits==3);
+        assert(SE::SetTrait(selected,1,22)&&selected.empty_traits==1);
+        assert(SE::SetSlot(skills,0,0)&&skills.empty_slots==11);
+        assert(SE::SetSlot(skills,1,55)&&skills.empty_slots==9);
+        assert(SE::SetSlot(skills,2,55)&&skills.utilities[0]==0&&skills.utilities[1]==55&&skills.empty_slots==11);
+        AlterEgo::SpecLine lines[3]{};
+        auto elite=[](uint32_t){return false;};
+        assert(SE::SetSpecialization(lines,1,50,elite)&&lines[1].empty_traits==7&&!lines[1].explicitly_empty);
+        assert(SE::SetSpecialization(lines,1,0,elite)&&lines[1].explicitly_empty&&!lines[1].empty_traits);
+        assert(!lines[0].explicitly_empty&&!lines[2].explicitly_empty);
     }
     {
         namespace B=AlterEgo::ComponentBrowse;

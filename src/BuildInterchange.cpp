@@ -438,7 +438,11 @@ bool DecodeBuildLink(const std::string& link, const std::string& name, AlterEgo:
     // Copy specializations — trait choices stored as indices (1=top, 2=mid, 3=bot)
     // Need to resolve to actual trait IDs using spec info
     for (int i = 0; i < 3; i++) {
+        out.specializations[i]={};
         out.specializations[i].spec_id = decoded.specs[i].spec_id;
+        out.specializations[i].explicitly_empty=!decoded.specs[i].spec_id;
+        if(decoded.specs[i].spec_id)for(unsigned tier=0;tier<3;++tier)
+            if(!decoded.specs[i].traits[tier])out.specializations[i].empty_traits|=static_cast<uint8_t>(1u<<tier);
         // Store trait choices temporarily as indices; resolve to trait IDs below
         out.specializations[i].traits[0] = 0;
         out.specializations[i].traits[1] = 0;
@@ -480,6 +484,8 @@ bool DecodeBuildLink(const std::string& link, const std::string& name, AlterEgo:
         target.heal=resolveSkill(palettes[0],env,0);
         for(int i=0;i<3;++i)target.utilities[i]=resolveSkill(palettes[i+1],env,i+1);
         target.elite=resolveSkill(palettes[4],env,4);
+        target.empty_slots=0;
+        for(unsigned i=0;i<5;++i)if(!palettes[i])target.empty_slots|=static_cast<uint8_t>(1u<<i);
     };
     bar(out.terrestrial_skills,decoded.terrestrial_skills,0);
     bar(out.aquatic_skills,decoded.aquatic_skills,1);
