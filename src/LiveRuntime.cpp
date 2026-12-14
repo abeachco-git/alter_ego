@@ -957,7 +957,7 @@ bool HasCapability(uint64_t capability) noexcept{
         std::lock_guard<std::mutex> lock(state->mutex);
         // Fast Load stays routed to the advertised provider even when
         // suspended: a blocked manual action must not fall through to legacy.
-        const auto blocked=(state->failures.Suspended()|state->failures.Cooling(Clock::now()))&~GWL_CAP_FAST_LOAD;
+        const auto blocked=FailurePolicy::WithExtensions(state->failures.Suspended()|state->failures.Cooling(Clock::now()))&~GWL_CAP_FAST_LOAD;
         return capability&&state->snapshot.active&&state->snapshot.enabled&&!state->snapshot.BlocksGameplay()&&
             (state->snapshot.capabilities&capability)==capability&&!(blocked&capability);
     }}catch(...){}
@@ -1023,8 +1023,8 @@ Snapshot Status(){
         view.accountEstablished=state->gameplay.AccountEstablished(revision.credentials);
         view.gameplayReady=revision.ready&&view.accountEstablished&&state->gameplay.Ready(Clock::now());
         view.sharedLayoutSuspended=state->failures.SharedSuspended();
-        view.suspendedCapabilities=state->failures.Suspended()&view.capabilities;
-        view.coolingCapabilities=state->failures.Cooling(Clock::now())&view.capabilities;
+        view.suspendedCapabilities=FailurePolicy::WithExtensions(state->failures.Suspended())&view.capabilities;
+        view.coolingCapabilities=FailurePolicy::WithExtensions(state->failures.Cooling(Clock::now()))&view.capabilities;
         return view;
     }
     Snapshot view;view.message="Companion storage unavailable.";return view;
@@ -1043,6 +1043,24 @@ bool Submit(Action action,const Approval& approved) noexcept{
         }
     }catch(...){}
     return false;
+}
+Observation<GWL_ExtendedBuildRow> ReadExtendedBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_ExtendedBuildRow>(GWL_CAP_BUILD,issued,current,[&](Manager& manager){return manager.ReadExtendedBuild(issued,scope,capacity,current);});
+}
+Observation<GWL_ExtendedEquipmentRow> ReadExtendedEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_ExtendedEquipmentRow>(GWL_CAP_EQUIPMENT,issued,current,[&](Manager& manager){return manager.ReadExtendedEquipment(issued,scope,capacity,current);});
+}
+Observation<GWL_BoundItemRow> ReadBoundInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_BoundItemRow>(GWL_CAP_INVENTORY,issued,current,[&](Manager& manager){return manager.ReadBoundInventory(issued,capacity,current);});
+}
+Observation<GWL_BoundItemRow> ReadBoundSharedInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_BoundItemRow>(GWL_CAP_SHARED_INVENTORY,issued,current,[&](Manager& manager){return manager.ReadBoundSharedInventory(issued,capacity,current);});
+}
+Observation<GWL_BoundItemRow> ReadBoundBank(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_BoundItemRow>(GWL_CAP_BANK,issued,current,[&](Manager& manager){return manager.ReadBoundBank(issued,capacity,current);});
+}
+Observation<VaultReadRow> ReadVaultSelected(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,const CurrentContext& current){
+    return ReadOnWorker<VaultReadRow>(GWL_CAP_VAULT,issued,current,[&](Manager& manager){return manager.ReadVaultSelected(issued,expected,current);});
 }
 Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
     return ReadOnWorker<GWL_BuildRow>(GWL_CAP_BUILD,issued,current,[&](Manager& manager){return manager.ReadBuild(issued,scope,capacity,current);});

@@ -18,6 +18,7 @@ permissions:
   contents: read
 jobs:
   process-exit:
+    if: github.ref_name != 'experiment/composable-loadouts'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -73,6 +74,7 @@ jobs:
             build-lifecycle/GW2LiveFixture.dll
           if-no-files-found: error
   ucrt-process-exit:
+    if: github.ref_name != 'experiment/composable-loadouts'
     needs: ucrt-fixture
     runs-on: windows-latest
     timeout-minutes: 10

@@ -113,6 +113,24 @@ public:
         std::string_view target,Current&& current){
         return module_.ManualLoad(roster,action,target,std::forward<Current>(current));
     }
+    template<class Current> Observation<GWL_ExtendedBuildRow> ReadExtendedBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+        return module_.ReadExtendedBuild(issued,scope,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_ExtendedEquipmentRow> ReadExtendedEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+        return module_.ReadExtendedEquipment(issued,scope,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_BoundItemRow> ReadBoundInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadBoundInventory(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_BoundItemRow> ReadBoundSharedInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadBoundSharedInventory(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<GWL_BoundItemRow> ReadBoundBank(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadBoundBank(issued,capacity,std::forward<Current>(current));
+    }
+    template<class Current> Observation<VaultReadRow> ReadVaultSelected(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,Current&& current){
+        return module_.ReadVaultSelected(issued,expected,std::forward<Current>(current));
+    }
     template<class Current> Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         return module_.ReadBuild(issued,scope,capacity,std::forward<Current>(current));
     }

@@ -1,5 +1,10 @@
 # Development status
 
+## D13.4.1 — shared Live host foundation (2026-12-14, source checkpoint)
+
+ABI 1.5/1.6 negotiation, selected operations and legacy projections, shared binding/socket/value/membership interpretation, context and lifecycle admission, extension capability failure aliases and portable regression fixtures implemented. See [integration handoff](live-companion-integration.md#d1341--shared-host-foundation-source-checkpoint). Experimental branch native Windows lifecycle jobs deferred per explicit owner Linux GCC qualification direction; Linux GCC cross-build and portable gates retained. Exact CI and independent artifact verification pending. No downstream consumer completion or provider publication claimed.
+
+
 ## D13.2.1 — utility selection evidence (2026-12-14)
 
 Engineering-qualified at [runtime a90a2df2303c0bf2e6cb43e97b2348c8657e0f06](https://github.com/abeachco-git/alter_ego/commit/a90a2df2303c0bf2e6cb43e97b2348c8657e0f06), [Windows #1845](https://github.com/abeachco-git/alter_ego/actions/runs/49315492715) and [lifecycle #254](https://github.com/abeachco-git/alter_ego/actions/runs/49315492525). Typed and JSON utility edits share evidence movement and empty-mask policy; explicit clears, qualified positive-only pruning, position-bound palette retirement, sparse coordinates, trailing extensions and native save/reopen/comparison regressions covered in both environments. Required native regressions, ASan/UBSan, SQLite benchmark, Windows compile, embedded version, binary and notice checks passed. Independently downloaded artifact 16766503033; archive digest matched GitHub, DLL 10,697,728 bytes, SHA-256 `99e7308e587dbb9dc9dd0483fb60dd1473320bdd477ebf38ce8a4e85d7b5909f`, PE32+ x64/UCRT, Nexus export and exact embedded build identity verified. Independent lead review and in-game acceptance remain separate; no provider, ABI or seed changes.

@@ -345,6 +345,147 @@ void ValidateTyped(const GWL_ApiV1_1& api,uint64_t mask){
     ValidateInterfacePrefix(api.base,sizeof(api),GWL_ABI_OBSERVATION_MINOR,mask);
     Require(mask==TypedAdmittedMask&&gwl_contract::capabilities(api,mask),"interface_capabilities");
 }
+
+namespace ExtendedHostFixture {
+GWL_ApiV1_6 fixture{};
+uint32_t maxMinor=6, probes=0, calls=0;
+bool malformedDiscovery=false;
+GWL_Status GWL_CALL Discover(uint32_t major,uint32_t minor,uint32_t cap,GWL_Api* out){
+    ++probes;
+    if(major!=GWL_ABI_MAJOR||minor>maxMinor||minor<4)return GWL_INCOMPATIBLE_ABI;
+    auto api=fixture;auto& base=api.extended.location.appearance.scoped.observation.base;
+    const auto size=minor==6?sizeof(api):minor==5?sizeof(api.extended):sizeof(api.extended.location);
+    if(cap!=size)return GWL_INVALID_ARGUMENT;
+    base.size=static_cast<uint32_t>(size);base.abi_minor=minor;
+    if(minor<6)base.info.capabilities&=~GWL_CAP_INDEPENDENT_VAULT;
+    if(minor<5)base.info.capabilities&=~GWL_CAP_EXTENDED_FIELDS;
+    if(malformedDiscovery)base.info.capabilities|=UINT64_C(1)<<63;
+    std::memcpy(out,&api,size);return GWL_OK;
+}
+void Receipt(const GWL_Request* q,GWL_Result* out,uint32_t n){
+    ++calls;out->size=sizeof(*out);out->request_id=q->request_id;out->context=q->context;out->count=n;
+}
+void Check(GWL_ApiV1_4 legacy,GWL_Request q){
+    fixture={};fixture.extended.location=legacy;
+    auto& ext=fixture.extended;auto& base=ext.location.appearance.scoped.observation.base;
+    base.info.capabilities=LocationMask|GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT;
+    ext.read_extended_build=[](uint32_t,const GWL_Request* q,GWL_ConfigurationScope,GWL_Result* out,GWL_ExtendedBuildRow* r,uint32_t)->GWL_Status{
+        Receipt(q,out,1);if(q->request_id==4)return GWL_BUSY;
+        r->build.index=2;r->build.active={GWL_VALUE_KNOWN,1};r->build.skills[0]={GWL_VALUE_KNOWN,42};
+        r->aquatic.applicability=GWL_APPLICABLE;r->aquatic.skills[0]={GWL_VALUE_KNOWN,0};
+        if(q->request_id==2)r->aquatic.skills[1].value=9;
+        if(q->request_id==3){r->ranger.applicability=GWL_APPLICABLE;r->ranger.pets[0]={GWL_VALUE_KNOWN,0};}
+        return GWL_PARTIAL;
+    };
+    ext.read_extended_equipment=[](uint32_t,const GWL_Request* q,GWL_ConfigurationScope,GWL_Result* out,GWL_ExtendedEquipmentRow* r,uint32_t)->GWL_Status{
+        Receipt(q,out,2);auto& e=r[0].appearance.equipment;
+        e.template_index=2;e.active={GWL_VALUE_KNOWN,1};e.slot=GWL_EQUIP_COAT;
+        e.state=GWL_SLOT_OCCUPIED;e.item_id={GWL_VALUE_KNOWN,100};
+        e.upgrades[0]={GWL_VALUE_KNOWN,0};r[0].sockets.upgrades[0]=GWL_APPLICABLE;
+        e.upgrades[1]={GWL_VALUE_KNOWN,9};e.infusions[0]={GWL_VALUE_KNOWN,0};
+        r[0].sockets.infusions[1]=GWL_INAPPLICABLE;
+        auto& empty=r[1].appearance.equipment;empty.template_index=2;empty.active=e.active;
+        empty.slot=GWL_EQUIP_RELIC;empty.state=GWL_SLOT_EMPTY;
+        if(q->request_id==2)r[0].sockets.upgrades[1]=GWL_INAPPLICABLE;
+        if(q->request_id==3)r[1]=r[0];
+        return GWL_PARTIAL;
+    };
+    ext.read_bound_inventory=[](uint32_t,const GWL_Request* q,GWL_Result* out,GWL_BoundItemRow* r,uint32_t)->GWL_Status{
+        Receipt(q,out,q->request_id>=5?0:2);
+        if(q->request_id==4)return GWL_UNAVAILABLE;
+        if(q->request_id>=5)return q->request_id==5?GWL_OK:GWL_PARTIAL;
+        auto& i=r[0].item;i.kind=GWL_BAG_POSITION;i.state=GWL_SLOT_OCCUPIED;
+        i.item_id={GWL_VALUE_KNOWN,100};i.quantity={GWL_VALUE_KNOWN,1};
+        auto& b=r[0].binding;b.account_bound=b.character_bound=b.acquire_policy={GWL_VALUE_KNOWN,0};
+        b.owner_state=GWL_OWNER_INAPPLICABLE;r[1].item.kind=GWL_ITEM_POSITION;r[1].item.state=GWL_SLOT_EMPTY;
+        if(q->request_id==2)b.owner_state=GWL_OWNER_KNOWN;
+        if(q->request_id==3)r[1]=r[0];
+        return GWL_PARTIAL;
+    };
+    ext.read_bound_shared_inventory=ext.read_bound_bank=ext.read_bound_inventory;
+    ext.read_extended_pets=[](uint32_t,const GWL_Request* q,GWL_Result* out,GWL_PetRow* r,uint32_t)->GWL_Status{
+        Receipt(q,out,3);r[0]={GWL_PET_ROSTER,0,{GWL_VALUE_KNOWN,1},{GWL_VALUE_KNOWN,1}};
+        r[1]={GWL_PET_ROSTER,0,{GWL_VALUE_KNOWN,2},{GWL_VALUE_KNOWN,0}};
+        r[2]={GWL_PET_EQUIPPED,0,{GWL_VALUE_KNOWN,0},{}};
+        if(q->request_id==2)r[1].pet_id=r[0].pet_id;
+        return GWL_PARTIAL;
+    };
+    fixture.read_independent_vault=[](uint32_t,const GWL_Request* q,GWL_Result* out,GWL_VaultObservation* r,uint32_t)->GWL_Status{
+        Receipt(q,out,4);r[0].group=GWL_VAULT_DAILY;r[0].membership=GWL_VAULT_MEMBERSHIP_COMPLETE;
+        r[0].objective_count=1;r[0].period_end_unix_ms={GWL_VALUE_KNOWN,0,400000};
+        r[1].group=GWL_VAULT_DAILY;r[1].objective_id=10;r[1].period_end_unix_ms=r[0].period_end_unix_ms;
+        r[1].required={GWL_VALUE_KNOWN,5};r[1].progress=r[1].completed=r[1].claimed={GWL_VALUE_KNOWN,0};
+        r[2].group=GWL_VAULT_WEEKLY;r[2].membership=GWL_VAULT_MEMBERSHIP_COMPLETE;r[2].period_end_unix_ms=r[0].period_end_unix_ms;
+        r[3].group=GWL_VAULT_SPECIAL;
+        if(q->request_id==2)r[0].objective_count=2;
+        if(q->request_id==3)r[1].claimed.value=1;
+        return GWL_PARTIAL;
+    };
+    maxMinor=6;probes=0;malformedDiscovery=false;
+    auto api=NegotiateHostInterface(Discover);assert(probes==1&&Detail::Advertised(api)==base.info.capabilities);
+    maxMinor=5;probes=0;assert(!NegotiateHostInterface(Discover).read_independent_vault&&probes==2);
+    maxMinor=4;probes=0;auto old=NegotiateHostInterface(Discover);assert(probes==3&&!old.extended.read_extended_build);
+    maxMinor=6;probes=0;malformedDiscovery=true;Reject("interface_capabilities",[]{NegotiateHostInterface(Discover);});assert(probes==1);
+    malformedDiscovery=false;auto saved=ext.read_extended_build;ext.read_extended_build=nullptr;
+    Reject("interface_capabilities",[]{NegotiateHostInterface(Discover);});ext.read_extended_build=saved;
+    auto current=[&]()->std::optional<GWL_Context>{return q.context;};
+    auto build=[&](const auto& a){return Detail::ReadBuildSelected(a,1,q,GWL_CONFIGURATION_ACTIVE,2,current);};
+    calls=0;auto b=build(api);assert(calls==1&&b.disposition==ReadDisposition::Accepted&&b.rows.size()==1);
+    assert(ObservedValue(b.rows[0].aquatic.skills[0])==std::optional<uint32_t>{0});
+    assert(!ObservedValue(b.rows[0].aquatic.skills[1])&&ObservedValue(b.rows[0].build.skills[0])==42);
+    auto prior=build(old);assert(calls==1&&prior.disposition==ReadDisposition::Accepted&&!prior.extensionCapabilities);
+    assert(!ObservedValue(prior.rows[0].aquatic.skills[0]));
+    q.request_id=2;assert(build(api).malformedReply);q.request_id=4;assert(build(api).status==GWL_BUSY&&calls==3);
+    auto subset=api;subset.extended.location.appearance.scoped.observation.base.info.capabilities&=~GWL_CAP_RANGER_SELECTIONS;
+    q.request_id=3;assert(build(subset).malformedReply);q.request_id=1;
+    auto gear=[&](const auto& a){return Detail::ReadEquipmentSelected(a,1,q,GWL_CONFIGURATION_ACTIVE,2,current);};
+    auto g=gear(api);assert(g.disposition==ReadDisposition::Accepted&&g.rows.size()==2);
+    const auto& e=g.rows[0];assert(InterpretSocket(e.sockets.upgrades[0],e.appearance.equipment.upgrades[0])==SocketEvidence::Unused);
+    assert(InterpretSocket(e.sockets.upgrades[1],e.appearance.equipment.upgrades[1])==SocketEvidence::Installed);
+    assert(InterpretSocket(e.sockets.infusions[0],e.appearance.equipment.infusions[0])==SocketEvidence::Unknown);
+    assert(InterpretSocket(e.sockets.infusions[1],e.appearance.equipment.infusions[1])==SocketEvidence::Inapplicable);
+    assert(g.rows[1].appearance.equipment.state==GWL_SLOT_EMPTY&&gear(old).disposition==ReadDisposition::Accepted);
+    q.request_id=2;assert(gear(api).malformedReply);q.request_id=3;assert(gear(api).malformedReply);q.request_id=1;
+    for(auto bit:{GWL_CAP_INVENTORY_BINDING,GWL_CAP_SHARED_BINDING,GWL_CAP_BANK_BINDING}){
+        auto items=[&](const auto& a){return Detail::ReadItemsSelected(a,1,bit,a.extended.read_bound_inventory,
+            a.extended.location.appearance.scoped.observation.read_inventory,q,2,current);};
+        auto i=items(api);assert(i.disposition==ReadDisposition::Accepted&&i.rows.size()==2);
+        auto binding=DecodeBinding(i.rows[0].binding);assert(binding&&binding->accountBound==std::optional<bool>{false});
+        assert(binding->characterBound==std::optional<bool>{false}&&binding->acquirePolicy==std::optional<uint32_t>{0});
+        assert(!binding->usePolicy&&!binding->owner&&binding->ownerState==GWL_OWNER_INAPPLICABLE);
+        assert(i.rows[1].item.state==GWL_SLOT_EMPTY&&items(old).status==GWL_UNAVAILABLE);
+        q.request_id=2;assert(items(api).malformedReply);q.request_id=3;assert(items(api).malformedReply);
+        q.request_id=4;assert(items(api).status==GWL_UNAVAILABLE);
+        q.request_id=5;assert(CompleteEmpty(items(api)));q.request_id=6;assert(!CompleteEmpty(items(api)));q.request_id=1;
+    }
+    auto pets=Detail::ReadPetsSelected(api,1,q,4,current);assert(pets.disposition==ReadDisposition::Accepted&&pets.rows.size()==3);
+    assert(ObservedFlag(pets.rows[1].unlocked)==std::optional<bool>{false});
+    assert(ObservedValue(pets.rows[2].pet_id)==std::optional<uint32_t>{0});
+    q.request_id=2;assert(Detail::ReadPetsSelected(api,1,q,4,current).malformedReply);q.request_id=1;
+    auto v=Detail::ReadVaultSelected(api,1,q,{},current);assert(v.disposition==ReadDisposition::Accepted&&v.rows.size()==4);
+    const auto& objective=std::get<GWL_VaultObservation>(v.rows[1]);
+    assert(ObservedValue(objective.progress)==std::optional<uint32_t>{0}&&ObservedFlag(objective.claimed)==std::optional<bool>{false});
+    const auto& empty=std::get<GWL_VaultObservation>(v.rows[2]);
+    assert(CurrentCompleteVaultMembership(empty,399000)&&!CurrentCompleteVaultMembership(empty,400000));
+    assert(!CurrentCompleteVaultMembership(std::get<GWL_VaultObservation>(v.rows[3]),399000));
+    const std::vector<GWL_VaultExpected> expected{{GWL_VAULT_DAILY,10,5,0,400000}};
+    auto compat=Detail::ReadVaultCompatible(api,1,q,expected,2,current);
+    assert(compat.disposition==ReadDisposition::Accepted&&compat.rows.size()==1&&compat.rows[0].progress.value==0);
+    assert(Detail::ReadVaultSelected(old,1,q,expected,current).status==GWL_UNAVAILABLE);
+    q.request_id=2;assert(Detail::ReadVaultSelected(api,1,q,{},current).malformedReply);
+    q.request_id=3;assert(Detail::ReadVaultSelected(api,1,q,{},current).malformedReply);q.request_id=1;
+    unsigned samples=0;
+    auto retired=[&]()->std::optional<GWL_Context>{return ++samples==1?std::optional<GWL_Context>{q.context}:std::nullopt;};
+    assert(Detail::ReadBuildSelected(api,1,q,GWL_CONFIGURATION_ACTIVE,2,retired).disposition==ReadDisposition::ContextChanged);
+    assert(Detail::ReadBuildSelected(api,0,q,GWL_CONFIGURATION_ACTIVE,2,current).disposition==ReadDisposition::Unavailable);
+    FailurePolicy failures;const auto now=FailurePolicy::Clock::now();
+    assert(failures.Claim(GWL_CAP_BUILD,now)==GWL_OK&&failures.Claim(GWL_CAP_AQUATIC_SKILLS,now)==GWL_BUSY);
+    failures.RetireClaims();assert(failures.Claim(GWL_CAP_AQUATIC_SKILLS,now)==GWL_OK);
+    failures.Finish(GWL_CAP_BUILD,GWL_INCOMPATIBLE_LAYOUT,now);
+    assert(!failures.Available(GWL_CAP_EXTENDED_BUILD|GWL_CAP_BUILD,now));
+}
+} // namespace ExtendedHostFixture
+
 void QualifyInterface(){
     QualifyLocalNegotiation();
     auto api=NegotiateCompatibleInterface(FixtureDiscover).appearance.scoped.observation.base;
@@ -509,6 +650,7 @@ void QualifyInterface(){
     wallet.balance={GWL_VALUE_KNOWN,0,0};assert(gwl_contract::row(wallet));
     QualifyObservation(q);
     QualifyScopedObservation(q);
+    ExtendedHostFixture::Check(v4,q);
     ManualFixture::Check(q);
     QualifyGameplayContext();
 }

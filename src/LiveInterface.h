@@ -13,6 +13,7 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+#include <variant>
 
 namespace AlterEgo::Live {
 static_assert(sizeof(void*)==8,"GW2Live ABI is Windows x64");
@@ -26,6 +27,8 @@ static_assert(offsetof(GWL_Info,capabilities)==16&&offsetof(GWL_Info,commit)==24
 static_assert(sizeof(GWL_ApiV1_2)==224&&sizeof(GWL_ApiV1_3)==232&&
               offsetof(GWL_ApiV1_3,read_scoped_appearance)==224);
 static_assert(sizeof(GWL_ApiV1_4)==240&&offsetof(GWL_ApiV1_4,read_locations)==232);
+static_assert(sizeof(GWL_ApiV1_5)==288&&offsetof(GWL_ApiV1_5,read_extended_build)==240);
+static_assert(sizeof(GWL_ApiV1_6)==296&&offsetof(GWL_ApiV1_6,read_independent_vault)==288);
 static_assert(sizeof(GWL_EquipmentRow)==88&&sizeof(GWL_EquipmentAppearanceRow)==152&&
               offsetof(GWL_EquipmentAppearanceRow,dyes)==88);
 inline void ValidateInterfacePrefix(const GWL_Api& api,
@@ -41,17 +44,21 @@ inline void ValidateInterfacePrefix(const GWL_Api& api,
 // Both installation sources negotiate the exported interface. Probe the highest
 // supported minor first, then older reviewed revisions ONLY on explicit ABI
 // incompatibility. A malformed success or any other failure is terminal.
-inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_LOCATION_MINOR){
-    Require(maxMinor<=GWL_ABI_LOCATION_MINOR,"interface_abi");
+inline GWL_ApiV1_6 NegotiateHostInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_INDEPENDENT_VAULT_MINOR){
+    Require(maxMinor<=GWL_ABI_INDEPENDENT_VAULT_MINOR,"interface_abi");
     Require(discover!=nullptr,"interface_export");
     for(std::uint32_t minor=maxMinor;;--minor){
-        GWL_ApiV1_4 api{};
+        GWL_ApiV1_6 api{};
         std::memset(&api,0,sizeof(api));
-        auto& appearance=api.appearance;
+        auto& extended=api.extended;
+        auto& location=extended.location;
+        auto& appearance=location.appearance;
         auto& scoped=appearance.scoped;
         auto& observation=scoped.observation;
         auto& base=observation.base;
-        const std::uint32_t size=minor==GWL_ABI_LOCATION_MINOR?sizeof(api):
+        const std::uint32_t size=minor==GWL_ABI_INDEPENDENT_VAULT_MINOR?sizeof(api):
+            minor==GWL_ABI_EXTENDED_MINOR?sizeof(extended):
+            minor==GWL_ABI_LOCATION_MINOR?sizeof(location):
             minor==GWL_ABI_APPEARANCE_MINOR?sizeof(appearance):
             minor==GWL_ABI_SCOPED_MINOR?sizeof(scoped):
             minor==GWL_ABI_OBSERVATION_MINOR?sizeof(observation):sizeof(base);
@@ -65,8 +72,14 @@ inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover,std::uint3
         ValidateInterfacePrefix(base,size,minor,mask);
         bool valid=false;
         switch(minor){
+        case GWL_ABI_INDEPENDENT_VAULT_MINOR:
+            valid=(mask&~(GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT))==LocationMask&&
+                gwl_contract::capabilities(api,mask);break;
+        case GWL_ABI_EXTENDED_MINOR:
+            valid=(mask&~GWL_CAP_EXTENDED_FIELDS)==LocationMask&&
+                gwl_contract::capabilities(extended,mask);break;
         case GWL_ABI_LOCATION_MINOR:
-            valid=mask==LocationMask&&gwl_contract::capabilities(api,mask);break;
+            valid=mask==LocationMask&&gwl_contract::capabilities(location,mask);break;
         case GWL_ABI_APPEARANCE_MINOR:
             valid=mask==AppearanceMask&&gwl_contract::capabilities(appearance,mask);break;
         case GWL_ABI_SCOPED_MINOR:
@@ -83,6 +96,11 @@ inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover,std::uint3
         return api;
     }
 }
+// Explicit compatibility probe for historical prefix-only qualification.
+inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_LOCATION_MINOR){
+    Require(maxMinor<=GWL_ABI_LOCATION_MINOR,"interface_abi");
+    return NegotiateHostInterface(discover,maxMinor).extended.location;
+}
 // A wire-accepted response is not proof of domain completeness. The owning
 // broker must independently qualify public IDs, field coverage and identity
 // at publication. No provider-owned storage escapes this call.
@@ -93,7 +111,62 @@ template<class Row> struct Observation {
     GWL_Result result{};
     std::vector<Row> rows;
     bool malformedReply=false; // provider returned success with invalid wire data
+    uint64_t extensionCapabilities=0; // operation selected, not evidence of field coverage
 };
+using VaultReadRow=std::variant<GWL_VaultRow,GWL_VaultObservation>;
+
+// Preserve the staged receipt, context, status and extension selection during
+// compatibility projection. Zero-initialized extension children are UNKNOWN.
+template<class To,class From,class Project>
+Observation<To> ProjectObservation(Observation<From> source,Project project){
+    Observation<To> out{source.disposition,source.status,source.result,{},source.malformedReply,source.extensionCapabilities};
+    out.rows.reserve(source.rows.size());
+    for(const auto& row:source.rows)out.rows.push_back(project(row));
+    return out;
+}
+template<class Row> bool CompleteEmpty(const Observation<Row>& observation){
+    return observation.disposition==ReadDisposition::Accepted&&observation.status==GWL_OK&&observation.rows.empty();
+}
+inline std::optional<uint32_t> ObservedValue(const GWL_U32& value){
+    if(!gwl_contract::value(value)||value.state!=GWL_VALUE_KNOWN)return {};
+    return value.value;
+}
+inline std::optional<uint64_t> ObservedValue(const GWL_U64& value){
+    if(!gwl_contract::value(value)||value.state!=GWL_VALUE_KNOWN)return {};
+    return value.value;
+}
+inline std::optional<bool> ObservedFlag(const GWL_U32& value){
+    if(!gwl_contract::flag(value)||value.state!=GWL_VALUE_KNOWN)return {};
+    return value.value!=0;
+}
+// One representation for equipment, bag and storage instance binding.
+// Policy and current predicates are independent; do not infer an owner.
+struct BindingEvidence {
+    std::optional<bool> accountBound,characterBound;
+    std::optional<uint32_t> acquirePolicy,usePolicy;
+    uint32_t ownerState=GWL_OWNER_UNKNOWN;
+    std::optional<std::string> owner;
+};
+inline std::optional<BindingEvidence> DecodeBinding(const GWL_ItemBinding& wire){
+    if(!gwl_contract::item_binding(wire))return {};
+    BindingEvidence out{ObservedFlag(wire.account_bound),ObservedFlag(wire.character_bound),
+        ObservedValue(wire.acquire_policy),ObservedValue(wire.use_policy),wire.owner_state,{}};
+    if(wire.owner_state==GWL_OWNER_KNOWN)out.owner=wire.bound_character;
+    return out;
+}
+enum class SocketEvidence { Unknown, Inapplicable, Unused, Installed };
+inline SocketEvidence InterpretSocket(uint32_t applicability,const GWL_U32& component){
+    if(!gwl_contract::value(component)||!gwl_contract::socket_applicability(applicability,component))return SocketEvidence::Unknown;
+    const auto id=ObservedValue(component);
+    if(id&&*id)return SocketEvidence::Installed;
+    if(applicability==GWL_INAPPLICABLE)return SocketEvidence::Inapplicable;
+    if(applicability==GWL_APPLICABLE&&id)return SocketEvidence::Unused;
+    return SocketEvidence::Unknown;
+}
+inline bool CurrentCompleteVaultMembership(const GWL_VaultObservation& summary,uint64_t nowUnixMs){
+    return !summary.objective_id&&summary.membership==GWL_VAULT_MEMBERSHIP_COMPLETE&&
+        gwl_contract::row(summary)&&gwl_contract::vault_current_period(summary.period_end_unix_ms,nowUnixMs);
+}
 // A busy or temporarily unavailable read supplies no replacement evidence.
 // A malformed payload, changed context or incompatible layout is not a deferral.
 // The owner must retain the original receipt time and all other admission fences.
@@ -122,13 +195,17 @@ inline bool ValidRows(const std::vector<GWL_LocationRow>& rows){
     return true;
 }
 inline auto RowKey(const GWL_BuildRow& r){return std::make_tuple(r.index,0u,0u);}
+inline auto RowKey(const GWL_ExtendedBuildRow& r){return RowKey(r.build);}
 inline auto RowKey(const GWL_EquipmentRow& r){return std::make_tuple(r.template_index,r.slot,0u);}
 inline auto RowKey(const GWL_EquipmentAppearanceRow& r){return RowKey(r.equipment);}
+inline auto RowKey(const GWL_ExtendedEquipmentRow& r){return RowKey(r.appearance);}
 inline auto RowKey(const GWL_ItemRow& r){return std::make_tuple(r.kind,r.container,r.position);}
+inline auto RowKey(const GWL_BoundItemRow& r){return RowKey(r.item);}
 inline auto RowKey(const GWL_MaterialRow& r){return std::make_tuple(r.item_id,0u,0u);}
 inline auto RowKey(const GWL_CollectionRow& r){return std::make_tuple(r.collection_id,r.position,0u);}
 inline auto RowKey(const GWL_WalletRow& r){return std::make_tuple(r.currency_id,0u,0u);}
 inline auto RowKey(const GWL_VaultRow& r){return std::make_tuple(r.group,r.objective_id,0u);}
+inline auto RowKey(const GWL_VaultObservation& r){return std::make_tuple(r.group,r.objective_id,0u);}
 inline auto RowKey(const GWL_PetRow& r){return std::make_tuple(r.kind,r.position,0u);}
 template<class Row> bool ValidRows(const std::vector<Row>& rows){
     std::vector<std::tuple<uint32_t,uint32_t,uint32_t>> keys;
@@ -146,7 +223,7 @@ template<class Row> bool ValidRows(const std::vector<Row>& rows){
 // publication fence is still mandatory, as context can change after return.
 template<class Row,uint32_t Maximum,class Reader,class Current,class Validate>
 Observation<Row> InvokeReadStaged(Reader&& reader,uint32_t token,GWL_Request issued,uint32_t capacity,
-    Current&& current,Validate&& validate){
+    Current&& current,Validate&& validate,bool extendedPets=false){
     if(!token)return {};
     if(!gwl_contract::request(issued)||!capacity||capacity>Maximum)
         return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
@@ -164,7 +241,11 @@ Observation<Row> InvokeReadStaged(Reader&& reader,uint32_t token,GWL_Request iss
     if(!gwl_contract::result(status,issued,*after,received,capacity,Maximum))
         return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{},true};
     staged.resize(received.count);
-    if(!ValidRows(staged)||!validate(staged))
+    bool rowsValid=false;
+    if constexpr(std::is_same_v<Row,GWL_PetRow>){
+        rowsValid=extendedPets?gwl_contract::extended_pets(staged.data(),static_cast<uint32_t>(staged.size())):ValidRows(staged);
+    }else rowsValid=ValidRows(staged);
+    if(!rowsValid||!validate(staged))
         return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{},true};
     return {ReadDisposition::Accepted,status,received,std::move(staged)};
 }
@@ -263,6 +344,124 @@ Observation<Row> InvokeScopedRead(GWL_Status (GWL_CALL *reader)(uint32_t,const G
                 return gwl_contract::scoped_equipment(scope,rows.data(),count);
             else return gwl_contract::scoped_appearance(scope,rows.data(),count);
         });
+}
+// Selection occurs once, under the existing module lease. An advertised
+// extension failure is not a reason to invoke the legacy reader too.
+inline uint64_t Advertised(const GWL_ApiV1_6& api){
+    return api.extended.location.appearance.scoped.observation.base.info.capabilities;
+}
+template<class Row> Observation<Row> MarkExtension(Observation<Row> result,uint64_t bits){
+    result.extensionCapabilities=bits;return result;
+}
+template<class Row,uint32_t Maximum,class Reader,class Current,class Validate>
+Observation<Row> InvokeExtendedScoped(Reader reader,uint32_t token,GWL_Request issued,
+    GWL_ConfigurationScope scope,uint32_t capacity,Current&& current,uint64_t bits,Validate validate){
+    if(!reader||!token)return {};
+    if(!gwl_contract::configuration_scope(scope))
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{},false,bits};
+    return MarkExtension(InvokeReadStaged<Row,Maximum>(
+        [reader,scope](uint32_t session,const GWL_Request* q,GWL_Result* out,Row* rows,uint32_t cap){
+            return reader(session,q,scope,out,rows,cap);
+        },token,issued,capacity,std::forward<Current>(current),
+        [scope,bits,validate](const std::vector<Row>& rows){
+            return validate(scope,rows.data(),static_cast<uint32_t>(rows.size()),bits);
+        }),bits);
+}
+template<class Current>
+Observation<GWL_ExtendedBuildRow> ReadBuildSelected(const GWL_ApiV1_6& api,uint32_t token,
+    GWL_Request issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+    const auto bits=Advertised(api)&GWL_CAP_EXTENDED_BUILD;
+    if(bits)return InvokeExtendedScoped<GWL_ExtendedBuildRow,GWL_MAX_TEMPLATES>(
+        api.extended.read_extended_build,token,issued,scope,capacity,std::forward<Current>(current),
+        bits,gwl_contract::scoped_extended_build);
+    return ProjectObservation<GWL_ExtendedBuildRow>(
+        InvokeScopedRead<GWL_BuildRow,GWL_MAX_TEMPLATES>(api.extended.location.appearance.scoped.read_scoped_build,
+            token,issued,scope,capacity,std::forward<Current>(current)),
+        [](const auto& row){return GWL_ExtendedBuildRow{row,{},{},{},{}};});
+}
+template<class Current>
+Observation<GWL_ExtendedEquipmentRow> ReadEquipmentSelected(const GWL_ApiV1_6& api,uint32_t token,
+    GWL_Request issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+    const auto bits=Advertised(api)&(GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS);
+    if(bits)return InvokeExtendedScoped<GWL_ExtendedEquipmentRow,GWL_MAX_EQUIPMENT_ROWS>(
+        api.extended.read_extended_equipment,token,issued,scope,capacity,std::forward<Current>(current),
+        bits,gwl_contract::scoped_extended_equipment);
+    const auto& appearance=api.extended.location.appearance;
+    if(appearance.read_scoped_appearance)
+        return ProjectObservation<GWL_ExtendedEquipmentRow>(
+            InvokeScopedRead<GWL_EquipmentAppearanceRow,GWL_MAX_EQUIPMENT_ROWS>(appearance.read_scoped_appearance,
+                token,issued,scope,capacity,std::forward<Current>(current)),
+            [](const auto& row){return GWL_ExtendedEquipmentRow{row,{},{}};});
+    return ProjectObservation<GWL_ExtendedEquipmentRow>(
+        InvokeScopedRead<GWL_EquipmentRow,GWL_MAX_EQUIPMENT_ROWS>(appearance.scoped.read_scoped_equipment,
+            token,issued,scope,capacity,std::forward<Current>(current)),
+        [](const auto& row){return GWL_ExtendedEquipmentRow{{row,{}},{},{}};});
+}
+template<class Current>
+Observation<GWL_BoundItemRow> ReadItemsSelected(const GWL_ApiV1_6& api,uint32_t token,
+    uint64_t bindingBit,GWL_ReadBoundItems extended,GWL_ReadItems legacy,GWL_Request issued,
+    uint32_t capacity,Current&& current){
+    if(Advertised(api)&bindingBit)
+        return MarkExtension(InvokeRead<GWL_BoundItemRow,GWL_MAX_ITEMS>(extended,token,issued,capacity,
+            std::forward<Current>(current)),bindingBit);
+    return ProjectObservation<GWL_BoundItemRow>(
+        InvokeRead<GWL_ItemRow,GWL_MAX_ITEMS>(legacy,token,issued,capacity,std::forward<Current>(current)),
+        [](const auto& row){return GWL_BoundItemRow{row,{}};});
+}
+template<class Current>
+Observation<GWL_PetRow> ReadPetsSelected(const GWL_ApiV1_6& api,uint32_t token,
+    GWL_Request issued,uint32_t capacity,Current&& current){
+    if(Advertised(api)&GWL_CAP_RANGER_OWNERSHIP){
+        const auto reader=api.extended.read_extended_pets;
+        if(!reader)return {};
+        return MarkExtension(InvokeReadStaged<GWL_PetRow,GWL_MAX_PETS>(reader,token,issued,capacity,
+            std::forward<Current>(current),[](const auto&){return true;},true),GWL_CAP_RANGER_OWNERSHIP);
+    }
+    return InvokeRead<GWL_PetRow,GWL_MAX_PETS>(api.extended.location.appearance.scoped.observation.read_pets,
+        token,issued,capacity,std::forward<Current>(current));
+}
+template<class Current>
+Observation<VaultReadRow> ReadVaultSelected(const GWL_ApiV1_6& api,uint32_t token,
+    GWL_Request issued,const std::vector<GWL_VaultExpected>& expected,Current&& current,uint32_t legacyCapacity=GWL_MAX_OBJECTIVES){
+    if(Advertised(api)&GWL_CAP_INDEPENDENT_VAULT){
+        const auto reader=api.read_independent_vault;
+        if(!reader)return {};
+        return ProjectObservation<VaultReadRow>(MarkExtension(
+            InvokeReadStaged<GWL_VaultObservation,GWL_MAX_VAULT_OBSERVATIONS>(
+                reader,token,issued,GWL_MAX_VAULT_OBSERVATIONS,std::forward<Current>(current),
+                [](const auto& rows){return gwl_contract::vault_observations(rows.data(),static_cast<uint32_t>(rows.size()));}),
+            GWL_CAP_INDEPENDENT_VAULT),[](const auto& row){return VaultReadRow{row};});
+    }
+    // A legacy request still needs independently qualified expected API keys.
+    return ProjectObservation<VaultReadRow>(
+        InvokeVaultRead(api.extended.location.appearance.scoped.observation.read_vault,token,
+            issued,expected,legacyCapacity,std::forward<Current>(current)),
+        [](const auto& row){return VaultReadRow{row};});
+}
+// Transitional projection for the existing API-keyed consumer. Independent
+// membership remains available to its successor through ReadVaultSelected.
+template<class Current>
+Observation<GWL_VaultRow> ReadVaultCompatible(const GWL_ApiV1_6& api,uint32_t token,
+    GWL_Request issued,const std::vector<GWL_VaultExpected>& expected,uint32_t capacity,Current&& current){
+    if(!token||!(Advertised(api)&GWL_CAP_VAULT))return {};
+    if(expected.empty()||expected.size()>GWL_MAX_OBJECTIVES||!capacity||capacity>GWL_MAX_OBJECTIVES||
+       !gwl_contract::vault_expected(expected.data(),static_cast<uint32_t>(expected.size())))
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
+    auto source=ReadVaultSelected(api,token,issued,expected,std::forward<Current>(current),capacity);
+    Observation<GWL_VaultRow> out{source.disposition,source.status,source.result,{},source.malformedReply,source.extensionCapabilities};
+    if(source.disposition!=ReadDisposition::Accepted)return out;
+    if(!(source.extensionCapabilities&GWL_CAP_INDEPENDENT_VAULT))
+        return ProjectObservation<GWL_VaultRow>(std::move(source),[](const auto& row){return std::get<GWL_VaultRow>(row);});
+    std::vector<GWL_VaultRow> candidates;
+    for(const auto& row:source.rows){
+        const auto& v=std::get<GWL_VaultObservation>(row);
+        if(v.objective_id)candidates.push_back({v.group,v.objective_id,v.required,v.progress,v.claimed,v.period_end_unix_ms});
+    }
+    for(const auto& row:candidates)
+        if(gwl_contract::vault_admitted(row,expected.data(),static_cast<uint32_t>(expected.size()),
+           candidates.data(),static_cast<uint32_t>(candidates.size())))out.rows.push_back(row);
+    if(out.rows.size()>capacity)return {ReadDisposition::InvalidPayload,GWL_CAPACITY,{},{},false,source.extensionCapabilities};
+    out.status=GWL_PARTIAL;out.result.count=static_cast<uint32_t>(out.rows.size());return out;
 }
 } // namespace Detail
 } // namespace AlterEgo::Live

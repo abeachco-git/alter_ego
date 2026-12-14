@@ -2492,7 +2492,8 @@ void PollPetDemand(const CharacterIdentity::Address& address){
                 return fresh&&demanded()?std::optional<GWL_Context>(fresh->wire):std::nullopt;
             });
             if(result.disposition!=Live::ReadDisposition::Accepted)return;
-            const auto pets=PetOwnership::LiveEvidence::Qualified(result.rows,publicIds);
+            const auto pets=PetOwnership::LiveEvidence::Qualified(result.rows,publicIds,
+                (result.extensionCapabilities&GWL_CAP_RANGER_OWNERSHIP)!=0);
             if(pets.empty())return;
             const auto stillCurrent=[&]{return CurrentLiveContext(context)&&demanded();};
             (void)CommitIfCharacterCurrent(account,address,[&]{
