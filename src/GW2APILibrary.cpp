@@ -210,26 +210,11 @@ namespace AlterEgo {
         if (!b.import_warning.empty()) bj["import_warning"] = b.import_warning;
         bj["created"] = (int64_t)b.created;
 
-        json specs = json::array();
-        for (int i = 0; i < 3; i++) {
-            json sj;
-            sj["id"] = b.specializations[i].spec_id;
-            sj["traits"] = {b.specializations[i].traits[0],
-                            b.specializations[i].traits[1],
-                            b.specializations[i].traits[2]};
-            specs.push_back(sj);
-        }
-        bj["specializations"] = specs;
-
-        auto skillBarToJson = [](const SkillBar& sb) -> json {
-            json sj;
-            sj["heal"] = sb.heal;
-            sj["utilities"] = {sb.utilities[0], sb.utilities[1], sb.utilities[2]};
-            sj["elite"] = sb.elite;
-            return sj;
-        };
-        bj["skills"] = skillBarToJson(b.terrestrial_skills);
-        bj["aquatic_skills"] = skillBarToJson(b.aquatic_skills);
+        json specs=json::array();
+        for(const auto& line:b.specializations)specs.push_back(SkillEdit::EncodeSavedSpecLine(line));
+        bj["specializations"]=std::move(specs);
+        bj["skills"]=SkillEdit::EncodeSavedSkillBar(b.terrestrial_skills);
+        bj["aquatic_skills"]=SkillEdit::EncodeSavedSkillBar(b.aquatic_skills);
 
         const std::array<uint32_t,4> pets={b.pets.terrestrial[0],b.pets.terrestrial[1],b.pets.aquatic[0],b.pets.aquatic[1]};
         const std::array<uint32_t,4> legends={b.legend_codes[0],b.legend_codes[1],b.legend_codes[2],b.legend_codes[3]};
@@ -359,42 +344,13 @@ namespace AlterEgo {
         b.import_warning = bj.value("import_warning", "");
         b.created = bj.value("created", (int64_t)0);
 
-        if (bj.contains("specializations") && bj["specializations"].is_array()) {
-            int idx = 0;
-            for (const auto& sj : bj["specializations"]) {
-                if (idx >= 3) break;
-                b.specializations[idx].spec_id = sj.value("id", (uint32_t)0);
-                if (sj.contains("traits") && sj["traits"].is_array()) {
-                    int ti = 0;
-                    for (const auto& t : sj["traits"]) {
-                        if (ti >= 3) break;
-                        b.specializations[idx].traits[ti] = t.get<int>();
-                        ti++;
-                    }
-                }
-                idx++;
-            }
+        if(bj.contains("specializations")&&bj.at("specializations").is_array()){
+            const auto& lines=bj.at("specializations");
+            for(size_t i=0;i<3&&i<lines.size();++i)
+                b.specializations[i]=SkillEdit::DecodeSavedSpecLine(lines[i]);
         }
-
-        auto parseSkillBarJson = [](const json& sj) -> SkillBar {
-            SkillBar sb;
-            sb.heal = sj.value("heal", (uint32_t)0);
-            if (sj.contains("utilities") && sj["utilities"].is_array()) {
-                int i = 0;
-                for (const auto& u : sj["utilities"]) {
-                    if (i >= 3) break;
-                    sb.utilities[i] = u.is_null()?0:u.get<uint32_t>();
-                    i++;
-                }
-            }
-            sb.elite = sj.value("elite", (uint32_t)0);
-            return sb;
-        };
-
-        if (bj.contains("skills"))
-            b.terrestrial_skills = parseSkillBarJson(bj["skills"]);
-        if (bj.contains("aquatic_skills"))
-            b.aquatic_skills = parseSkillBarJson(bj["aquatic_skills"]);
+        if(bj.contains("skills"))b.terrestrial_skills=SkillEdit::DecodeSavedSkillBar(bj.at("skills"));
+        if(bj.contains("aquatic_skills"))b.aquatic_skills=SkillEdit::DecodeSavedSkillBar(bj.at("aquatic_skills"));
 
         b.pets_recorded=bj.contains("pets")&&bj["pets"].is_array();
         b.legends_recorded=bj.contains("legend_codes")&&bj["legend_codes"].is_array();

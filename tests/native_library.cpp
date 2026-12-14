@@ -19,6 +19,47 @@ using Scratch=TestSupport::ScratchDirectory;
 }
 int case_native_library(int,char**) {
     {
+        namespace SE=AlterEgo::SkillEdit;
+        AlterEgo::SpecLine empty;empty.explicitly_empty=true;
+        AlterEgo::SpecLine selected;selected.spec_id=50;selected.traits[0]=11;selected.empty_traits=2;
+        AlterEgo::SkillBar skills;skills.heal=12;skills.empty_slots=10;
+        const auto spec=SE::EncodeSavedSpecLine(selected);
+        const auto bar=SE::EncodeSavedSkillBar(skills);
+        Scratch saved;
+        {
+            Native::Repository repo(saved.db(),DB::Connection::OpenMode::Create);
+            auto draft=repo.Read();
+            draft.loadouts.components["base_build"].push_back({"evidence-base","Evidence base",
+                Json{{"profession","Necromancer"},{"specializations",Json::array({SE::EncodeSavedSpecLine(empty),spec,SE::EncodeSavedSpecLine({})})}}});
+            draft.loadouts.components["skills"].push_back({"evidence-skills","Evidence skills",
+                Json{{"profession","Necromancer"},{"skills",bar}}});
+            assert(repo.Commit(repo.Read(),draft)==1);
+        }
+        {
+            Native::Repository repo(saved.db(),DB::Connection::OpenMode::ReadWrite);
+            const auto restored=repo.Read();
+            const auto& lines=C::Find(restored.loadouts,"base_build","evidence-base")->data.at("specializations");
+            const auto first=SE::DecodeSavedSpecLine(lines.at(0));
+            const auto second=SE::DecodeSavedSpecLine(lines.at(1));
+            const auto third=SE::DecodeSavedSpecLine(lines.at(2));
+            assert(first.explicitly_empty&&!first.spec_id);
+            assert(second.spec_id==50&&second.traits[0]==11&&second.empty_traits==2);
+            assert(!third.spec_id&&!third.explicitly_empty&&!third.empty_traits);
+            const auto& raw=C::Find(restored.loadouts,"skills","evidence-skills")->data.at("skills");
+            const auto decoded=SE::DecodeSavedSkillBar(raw);
+            assert(decoded.heal==12&&decoded.empty_slots==10);
+            const auto slots=SE::JsonDisplayBar(raw);
+            assert(slots[1].evidence==SE::SlotEvidence::Empty&&slots[2].evidence==SE::SlotEvidence::Unrecorded);
+            assert(slots[3].evidence==SE::SlotEvidence::Empty);
+        }
+        assert(!SE::DecodeSavedSkillBar(Json{{"heal",0},{"utilities",{0,0,0}},{"elite",0}}).empty_slots);
+        assert(!SE::DecodeSavedSpecLine(Json{{"id",0},{"traits",{0,0,0}}}).explicitly_empty);
+        const auto invalid=SE::DecodeSavedSpecLine(Json{{"id",-5},{"explicitly_empty",true},{"traits",{-4,4294967296ULL,0}},{"empty_traits",7}});
+        assert(!invalid.spec_id&&!invalid.explicitly_empty&&!invalid.traits[0]&&!invalid.traits[1]&&invalid.empty_traits==4);
+        const auto bad=SE::DecodeSavedSkillBar(Json{{"heal",-1},{"elite",4294967296ULL},{"empty_slots",31}});
+        assert(!bad.heal&&!bad.elite&&!bad.empty_slots);
+    }
+    {
         namespace B=AlterEgo::ComponentBrowse;
         struct Build{std::string id,profession;};
         std::vector<Build> builds{{"a","Guardian"},{"b","Ranger"},{"c","Guardian"}};

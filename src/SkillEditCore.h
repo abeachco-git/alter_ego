@@ -13,6 +13,7 @@
 #include "SkillEditTypes.h"
 #include "SkillFlagEvidence.h"
 #include <nlohmann/json_fwd.hpp>
+namespace AlterEgo { struct SpecLine; struct SkillBar; }
 namespace AlterEgo::SkillEdit {
 template<class Bar> std::array<DisplaySlot,5> DisplayBar(const Bar& bar,uint8_t emptyMask=0) {
     const std::array<uint32_t,5> ids={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};
@@ -109,6 +110,12 @@ template<size_t N> inline std::vector<uint32_t> RecordedSkillIds(const std::arra
 }
 DisplaySlot JsonDisplaySlot(const nlohmann::json& value,uint32_t maximum=std::numeric_limits<uint32_t>::max());
 std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar);
+// Native saved selections carry independent empty evidence. Legacy numeric
+// zero alone is not an observed empty selection at the typed boundary.
+nlohmann::json EncodeSavedSpecLine(const SpecLine& line);
+SpecLine DecodeSavedSpecLine(const nlohmann::json& line);
+nlohmann::json EncodeSavedSkillBar(const SkillBar& bar);
+SkillBar DecodeSavedSkillBar(const nlohmann::json& bar);
 // Keep the typed skill bar authoritative. Raw wire evidence only describes
 // the original slot; explicit replacement retires it even for zero -> zero.
 inline bool RetainedPaletteRow(const std::array<uint32_t,5>& row){

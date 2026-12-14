@@ -1,4 +1,5 @@
 #include "SkillEditCore.h"
+#include "CharacterBuildTypes.h"
 #include <nlohmann/json.hpp>
 
 namespace AlterEgo::SkillEdit {
@@ -103,6 +104,10 @@ DisplaySlot JsonDisplaySlot(const nlohmann::json& value,uint32_t maximum) {
     return {};
 }
 
+static uint8_t RecordedEmptyMask(const nlohmann::json& row,const char* key,uint32_t maximum) {
+    if(!row.is_object()||!row.contains(key))return 0;
+    return static_cast<uint8_t>(JsonDisplaySlot(row.at(key),maximum).id);
+}
 std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar) {
     std::array<DisplaySlot,5> slots{};
     if(!bar.is_object())return slots;
@@ -111,7 +116,62 @@ std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar) {
     if(bar.contains("utilities")&&bar.at("utilities").is_array())
         for(std::size_t i=0;i<3&&i<bar.at("utilities").size();++i)
             slots[i+1]=JsonDisplaySlot(bar.at("utilities")[i]);
+    if(bar.contains("empty_slots")){
+        const auto mask=RecordedEmptyMask(bar,"empty_slots",31);
+        for(size_t i=0;i<slots.size();++i)
+            if(slots[i].evidence==SlotEvidence::Empty&&!(mask&(1u<<i)))slots[i]={};
+    }
     return slots;
+}
+
+nlohmann::json EncodeSavedSpecLine(const SpecLine& line){
+    uint8_t mask=0;
+    for(unsigned i=0;i<3;++i)
+        if(!line.traits[i]&&(line.empty_traits&(1u<<i)))mask|=static_cast<uint8_t>(1u<<i);
+    return {{"id",line.spec_id},{"traits",{line.traits[0],line.traits[1],line.traits[2]}},
+            {"explicitly_empty",!line.spec_id&&line.explicitly_empty},{"empty_traits",mask}};
+}
+SpecLine DecodeSavedSpecLine(const nlohmann::json& row){
+    SpecLine line;
+    if(!row.is_object())return line;
+    const auto id=row.find("id");
+    const auto parent=id==row.end()?DisplaySlot{}:JsonDisplaySlot(*id);
+    line.spec_id=parent.id;
+    const auto empty=row.find("explicitly_empty");
+    line.explicitly_empty=parent.evidence==SlotEvidence::Empty&&empty!=row.end()&&
+        empty->is_boolean()&&empty->get<bool>();
+    const auto mask=RecordedEmptyMask(row,"empty_traits",7);
+    const auto traits=row.find("traits");
+    if(traits!=row.end()&&traits->is_array())for(unsigned i=0;i<3&&i<traits->size();++i){
+        const auto& value=traits->at(i);
+        const auto slot=JsonDisplaySlot(value,static_cast<uint32_t>(std::numeric_limits<int>::max()));
+        if(slot.id)line.traits[i]=static_cast<int>(slot.id);
+        else if(slot.evidence==SlotEvidence::Empty&&(mask&(1u<<i)))
+            line.empty_traits|=static_cast<uint8_t>(1u<<i);
+        else if(value.is_number_integer()&&!value.is_number_unsigned()){
+            const auto raw=value.get<int64_t>();
+            if(raw>=-3&&raw<0)line.traits[i]=static_cast<int>(raw);
+        }
+    }
+    return line;
+}
+nlohmann::json EncodeSavedSkillBar(const SkillBar& bar){
+    uint8_t mask=0;
+    const auto slots=DisplayBar(bar,bar.empty_slots);
+    for(unsigned i=0;i<slots.size();++i)
+        if(slots[i].evidence==SlotEvidence::Empty)mask|=static_cast<uint8_t>(1u<<i);
+    return {{"heal",bar.heal},{"utilities",{bar.utilities[0],bar.utilities[1],bar.utilities[2]}},
+            {"elite",bar.elite},{"empty_slots",mask}};
+}
+SkillBar DecodeSavedSkillBar(const nlohmann::json& row){
+    SkillBar bar;
+    const auto slots=JsonDisplayBar(row);
+    bar.heal=slots[0].id;bar.elite=slots[4].id;
+    for(unsigned i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+    if(row.is_object()&&row.contains("empty_slots"))
+        for(unsigned i=0;i<slots.size();++i)
+            if(slots[i].evidence==SlotEvidence::Empty)bar.empty_slots|=static_cast<uint8_t>(1u<<i);
+    return bar;
 }
 
 std::array<DisplaySlot,5> JsonPaletteDisplayBar(const nlohmann::json& bar,
