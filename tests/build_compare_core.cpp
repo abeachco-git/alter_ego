@@ -22,8 +22,15 @@ struct SocketCatalog {
     };
     struct Definition {uint32_t id;};
     static std::optional<Item> GetItemInfo(uint32_t id){
-        if(id==100)return Item{id,1,"Weapon",{{"type","Trident"},{"infusion_slots",nlohmann::json::array()}}};
+        using J=nlohmann::json;
+        if(id==100)return Item{id,1,"Weapon",{{"type","Trident"},{"infusion_slots",J::array()}}};
+        if(id==101)return Item{id,1,"Weapon",{{"type","Sword"},{"infusion_slots",J::array({J::object()})}}};
+        if(id==102)return Item{id,1,"Armor",{{"type","Helm"},{"weight_class","Light"},{"infusion_slots",J::array({J::object()})}}};
+        if(id==103)return Item{id,1,"Trinket",{{"type","Amulet"},{"infusion_slots",J::array({J{{"flags",J::array({"Enrichment"})}}})}}};
         if(id==77||id==78)return Item{id,1,"UpgradeComponent",{{"type","Sigil"}}};
+        if(id==79)return Item{id,1,"UpgradeComponent",{{"type","Rune"}}};
+        if(id==80)return Item{id,1,"UpgradeComponent",{{"type","Infusion"}}};
+        if(id==81)return Item{id,1,"UpgradeComponent",{{"type","Enrichment"}}};
         return {};
     }
     static std::optional<Skin> GetSkinInfo(uint32_t){return {};}
@@ -133,6 +140,35 @@ void ExtendedSocketRegression(){
     extended.sockets.upgrades[1]=GWL_APPLICABILITY_UNKNOWN;
     verify(rage,empty,{77},true);
     assert(Live::InterpretSocket(GWL_APPLICABILITY_UNKNOWN,empty)==Live::SocketEvidence::Unknown);
+    // Terrestrial single-socket weapons, armor runes and amulet enrichment
+    // use the same evidence rule. A physically inapplicable position is
+    // not a second empty socket.
+    extended={};row.active={GWL_VALUE_KNOWN,1};row.state=GWL_SLOT_OCCUPIED;
+    row.slot=GWL_EQUIP_WEAPON_A_MAIN;row.item_id={GWL_VALUE_KNOWN,101};
+    row.upgrades[0]=empty;
+    extended.sockets.upgrades[0]=GWL_APPLICABLE;
+    extended.sockets.upgrades[1]=GWL_INAPPLICABLE;
+    row.infusions[0]={GWL_VALUE_KNOWN,80};
+    extended.sockets.infusions[0]=GWL_APPLICABLE;
+    extended.sockets.infusions[1]=extended.sockets.infusions[2]=GWL_INAPPLICABLE;
+    const auto project=[&](){
+        return C::ProjectExtendedEquipmentTab<SocketCatalog>({extended},GWL_CAP_EQUIPMENT_SOCKETS,owner,GWL_CONFIGURATION_ACTIVE,1);
+    };
+    auto land=project();assert(land&&land->equipment.size()==1);
+    assert(land->equipment[0].upgrades.empty()&&land->equipment[0].upgrades_observed);
+    assert(land->equipment[0].infusions==std::vector<uint32_t>{80}&&land->equipment[0].infusions_observed);
+    row.slot=GWL_EQUIP_HELM;row.item_id={GWL_VALUE_KNOWN,102};row.upgrades[0]={GWL_VALUE_KNOWN,79};
+    auto armor=project();assert(armor&&armor->equipment[0].upgrades==std::vector<uint32_t>{79});
+    assert(armor->equipment[0].upgrades_observed&&armor->equipment[0].infusions_observed);
+    row.slot=GWL_EQUIP_AMULET;row.item_id={GWL_VALUE_KNOWN,103};
+    row.upgrades[0]=unknown;extended.sockets.upgrades[0]=GWL_INAPPLICABLE;
+    row.infusions[0]={GWL_VALUE_KNOWN,81};
+    auto amulet=project();assert(amulet&&amulet->equipment[0].infusions==std::vector<uint32_t>{81});
+    assert(amulet->equipment[0].infusions_observed);
+    row.infusions[0]=empty;amulet=project();
+    assert(amulet&&amulet->equipment[0].infusions.empty()&&amulet->equipment[0].infusions_observed);
+    row.infusions[0]=unknown;amulet=project();
+    assert(amulet&&amulet->equipment[0].infusions.empty()&&!amulet->equipment[0].infusions_observed);
 }
 }
 int case_build_compare_core(int, char**) {

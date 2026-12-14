@@ -536,6 +536,15 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
                 applicability?applicability->infusions:nullptr,"Infusion",capacity.limit,
                 capacity.verified&&slots&&*slots<=static_cast<size_t>(physical),
                 applicability||(capacity.verified&&slots&&*slots<=static_cast<size_t>(physical)),item.infusions);
+        }else if(applicability){
+            // Enrichment positions share the wire infusion coordinates but
+            // do not contribute to infusion totals or ordinary infusion slots.
+            // Preserve legacy behavior and require the selected socket extension.
+            const auto slots=TooltipCore::DefinitionEnrichmentSlots(definition->details);
+            const auto capacity=GearEdit::ResolveSocketCapacity(1,slots);
+            item.infusions_observed=ProjectSocketCollection<Catalog>(row.infusions,
+                applicability->infusions,"Enrichment",capacity.limit,
+                capacity.verified&&slots&&*slots<=1,true,item.infusions);
         }
         out.equipment.push_back(std::move(item));
     }
