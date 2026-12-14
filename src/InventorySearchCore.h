@@ -168,7 +168,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         if(showResults)for(const auto& row:projection.rows){
             if(!transfer&&display.Replaced(row))continue;
             const auto* agreement=display.Corroboration(row);
-            const auto override=agreement?BindingOverride(row.slot,agreement->slot):std::nullopt;
+            auto override=agreement?BindingOverride(row.slot,agreement->slot):live.EquipmentBindingFor(row.slot);
             const auto& s=override?*override:row.slot;
             if(!allowed(s.account)||!itemMatches(row,s))continue;
             if(!selectedCharacters.Matches(s.account,s.character))continue;

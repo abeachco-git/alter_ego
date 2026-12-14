@@ -59,7 +59,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     const auto professionFor=[&](const Slot& slot){return professionForKey(slot.account,slot.character);};
     const auto renderBinding=[](const LocationBindingEvidence& binding){
         if(binding.binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(binding.binding));
-        if(!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
+        if(binding.binding==Binding::Character&&!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
     };
     const auto warningFor=[&](size_t idx){
         if(detail.IsLive(v->inventory,idx))return "";
@@ -117,6 +117,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             // The selected projection is the sole source of display provenance.
             if(selectedLive)provenance+="\nLive observation";
             else if(selectedCorroborated)provenance+="\nAPI / Live location";
+            else if(slot.liveBinding)provenance+="\nAPI location / Live binding";
             else provenance+="\nArenaNet API";
             if(InstalledObservation(slot))provenance+="\nInstalled socket reference; physical ownership may be shared across templates.";
             UI::DetailTooltip(detail.c_str(),provenance.c_str());
@@ -140,7 +141,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
                 BindingName(slot.binding);
             if(binding!="Unknown"&&binding!="")ImGui::TextDisabled("%s%s%s",binding.c_str(),*warning?" | ":"",warning);
             else if(*warning)ImGui::TextDisabled("%s",warning);
-            if(!slot.boundTo.empty())ImGui::TextWrapped("Bound to %s",slot.boundTo.c_str());
+            if(slot.binding==Binding::Character&&!slot.boundTo.empty())ImGui::TextWrapped("Bound to %s",slot.boundTo.c_str());
         }else if(*warning)ImGui::TextDisabled("%s",warning);
         if(slot.charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(slot.charges));
         if(slot.stat>0&&slot.stat<=UINT32_MAX){
@@ -216,7 +217,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
                 auto detail=amount;
                 if(summary.commonBinding){
                     if(summary.commonBinding->binding!=Binding::Unknown){detail+="\n";detail+=BindingName(summary.commonBinding->binding);}
-                    if(!summary.commonBinding->boundTo.empty())detail+="\nBound to "+summary.commonBinding->boundTo;
+                    if(summary.commonBinding->binding==Binding::Character&&!summary.commonBinding->boundTo.empty())detail+="\nBound to "+summary.commonBinding->boundTo;
                 }else detail+="\nExpand to inspect individual binding evidence.";
                 if(summary.includesInstalled)detail+="\nIncludes installed observations; ownership unverified.";
                 for(const auto& warning:warnings)

@@ -2963,6 +2963,8 @@ int case_database_core(int, char**) {
         auto matching=occupied;matching.quantity=known(2);
         const auto agreement=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{matching},{11});assert(agreement);
         assert(LS::Capture(root,L::Domain::Bank,address,100000003,*agreement,[]{return true;}).Complete(1));
+        assert(!LS::Read(db,L::Domain::Bank,address).front().field.binding);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_binding")==0);
         projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
         assert(!projection.states[0].liveConflict); // omitted API position is not a contradiction
         auto change=occupied;change.quantity=known(7);

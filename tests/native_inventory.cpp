@@ -69,6 +69,39 @@ int case_native_inventory(int,char**){
         assert(!Source::CurrentPublishedIdentity(published,address));
     }
     {
+        namespace S=AlterEgo::NativeAccounts::InventorySource;
+        S::ReadModel model;
+        CharacterIdentity::Address address{"a","Hero",{17,{},3},model.credentialEpoch};
+        address.binding.evidence.profession="Warrior";
+        model.bindings["a"]["Hero"]=address.binding;
+        model.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+        Row row;row.slot.account="a";row.slot.character="Hero";row.slot.scope="Equipment";
+        row.slot.position="0/Helm";row.slot.id=42;row.slot.count=1;row.slot.binding=Binding::Character;
+        row.slot.boundTo="Hero";row.name="Helmet";
+        model.inventory.rows.push_back(row);model.index[42]={0};
+        Character current;current.profession="Warrior";current.active_equipment_tab=1;
+        EquipmentItem item;item.id=42;item.tab=1;item.slot="Helm";
+        ItemBinding::Facts facts;facts.accountBound=false;facts.characterBound=true;facts.owner="Other";
+        ApplyEquipmentBinding(item,facts);current.equipment={item};
+        LiveItemAdmission admitted;
+        S::AdmitEquipmentBindings(model,address,current,admitted);
+        const auto projected=admitted.EquipmentBindingFor(row.slot);
+        assert(projected&&projected->binding==Binding::Character&&projected->boundTo=="Other"&&projected->count==1);
+        auto detail=PrepareSelectedItem(model.inventory,{0},42,{},false,[](const auto&){return true;},admitted);
+        assert(detail.personalTotal==1&&detail.liveRows.empty()&&detail.RowAt(model.inventory,0).slot.boundTo=="Other");
+        auto wrong=row.slot;wrong.character="Other";assert(!admitted.EquipmentBindingFor(wrong));
+        wrong=row.slot;wrong.id=43;assert(!admitted.EquipmentBindingFor(wrong));
+        facts.owner.reset();ApplyEquipmentBinding(current.equipment[0],facts);
+        LiveItemAdmission missingOwner;S::AdmitEquipmentBindings(model,address,current,missingOwner);
+        assert(missingOwner.EquipmentBindingFor(row.slot)&&missingOwner.EquipmentBindingFor(row.slot)->boundTo.empty());
+        auto duplicate=row;duplicate.slot.position="1/Helm";model.inventory.rows.push_back(duplicate);model.index[42].push_back(1);
+        LiveItemAdmission ambiguous;S::AdmitEquipmentBindings(model,address,current,ambiguous);
+        assert(ambiguous.equipmentBindings.empty());
+        auto stale=address;++stale.binding.revision;
+        S::AdmitEquipmentBindings(model,stale,current,ambiguous);
+        assert(ambiguous.equipmentBindings.empty());
+    }
+    {
         // Reproduce accepted receipt ahead of immutable row publication.
         // The old code samples stamp 101 while the panel still has row 100.
         namespace S=AlterEgo::NativeAccounts::InventorySource;
@@ -328,6 +361,21 @@ int case_native_inventory(int,char**){
         assert(agreed[0].count==3&&agreed[0].locations.size()==1&&agreed[0].liveLocations.empty());
         assert(agreed[0].corroboratingLocations.size()==1);
         assert(PreparePhysicalMatches(p,agreed,{"a","","Bank"},false).liveItems.count(&p.liveItems[0]));
+        p.rows[0].slot.binding=Binding::Character;p.rows[0].slot.boundTo="Hero";
+        ItemBinding::Facts binding;binding.accountBound=false;binding.characterBound=true;binding.owner="Other";
+        ApplyBinding(p.liveItems[0].slot,binding);
+        auto boundDetail=PrepareSelectedItem(p,{0},42,{},false,[](const auto&){return true;},admission);
+        assert(boundDetail.personalTotal==3&&boundDetail.RowAt(p,0).slot.boundTo=="Other");
+        binding.owner.reset();ApplyBinding(p.liveItems[0].slot,binding);
+        boundDetail=PrepareSelectedItem(p,{0},42,{},false,[](const auto&){return true;},admission);
+        assert(boundDetail.RowAt(p,0).slot.binding==Binding::Character&&boundDetail.RowAt(p,0).slot.boundTo.empty());
+        binding.characterBound=false;ApplyBinding(p.liveItems[0].slot,binding);
+        auto unbound=SearchInventory(p,{},{}, "",{"Unbound"},{},{},{},0,0,false,true,false,
+            [](const std::string&){return true;},[](const Row&){return true;},
+            [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},admission);
+        assert(unbound.size()==1&&unbound[0].id==42&&unbound[0].count==3);
+        p.rows[0].slot.binding=Binding::Unknown;p.rows[0].slot.boundTo.clear();
+        p.liveItems[0].slot.liveBinding.reset();p.liveItems[0].slot.binding=Binding::Unknown;
         p.liveItems[0].slot.count=0;
         auto unknown=run(admission);
         assert(unknown[0].count==3&&unknown[0].locations.size()==1);

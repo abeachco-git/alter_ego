@@ -34,6 +34,43 @@ inline NativeInventory::LiveItemAdmission PublishedItemAdmission(const ReadModel
     admission.account=address.account;admission.character=address.name;
     return admission;
 }
+// The current configuration receipt is already admitted by the existing
+// Live watcher. Associate only an exact, unique active physical position;
+// an Armory entry, installed component or inactive template is not another
+// independently owned copy of the item. No extra acquisition or stock grant.
+template<class Equipment>
+void AdmitEquipmentBindings(const ReadModel& v,const CharacterIdentity::Address& address,
+    const Equipment& current,NativeInventory::LiveItemAdmission& admission){
+    using namespace NativeInventory;
+    if(v.inventory.privateReadFailed||!CurrentPublishedIdentity(v,address)||current.active_equipment_tab<=0||
+       current.profession!=address.binding.evidence.profession||
+       (!admission.account.empty()&&(admission.account!=address.account||admission.character!=address.name)))return;
+    const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==address.account;});
+    if(account==v.accounts.end()||!ScopePermitted(*account,"Equipment"))return;
+    for(const auto& item:current.equipment){
+        if(!item.liveBinding||!item.id||item.tab!=current.active_equipment_tab||item.physical_supplement||item.explicitly_empty)continue;
+        if(std::count_if(current.equipment.begin(),current.equipment.end(),[&](const auto& other){
+            return other.tab==item.tab&&other.slot==item.slot;
+        })!=1)continue;
+        const auto found=v.index.find(item.id);if(found==v.index.end())continue;
+        const Slot* match=nullptr;
+        for(const auto i:found->second){
+            if(i>=v.inventory.rows.size())continue;
+            const auto& s=v.inventory.rows[i].slot;
+            if(s.account!=address.account||s.character!=address.name||s.scope!="Equipment"||
+               s.id!=item.id||s.count!=1||InstalledObservation(s))continue;
+            const auto slash=s.position.find('/');
+            if(slash==std::string::npos||!PositionIndex(std::string_view(s.position).substr(0,slash))||
+               std::string_view(s.position).substr(slash+1)!=item.slot)continue;
+            if(match){match=nullptr;break;} // ambiguous retrieved physical association
+            match=&s;
+        }
+        if(match)admission.equipmentBindings.emplace(match->position,std::make_pair(item.id,*item.liveBinding));
+    }
+    if(!admission.equipmentBindings.empty()){
+        admission.account=address.account;admission.character=address.name;
+    }
+}
 inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::LiveItemAdmission admission){
     LiveStockSelection out;
     if(v.inventory.privateReadFailed||admission.account.empty()||v.blockedCredentials.count(admission.account))return out;

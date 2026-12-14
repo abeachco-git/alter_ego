@@ -94,6 +94,7 @@ struct LiveStockSelection {
             it->second->slot.id==slot.id&&it->second->slot.count==slot.count;
     }
     std::optional<NativeInventory::Slot> BindingFor(const NativeInventory::Slot& slot)const{
+        if(auto equipment=admission.EquipmentBindingFor(slot))return equipment;
         const auto it=positions.find({slot.scope,slot.character,slot.position});
         return slot.account==admission.account&&it!=positions.end()&&it->second?
             NativeInventory::BindingOverride(slot,it->second->slot):std::nullopt;

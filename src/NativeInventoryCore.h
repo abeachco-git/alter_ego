@@ -65,6 +65,15 @@ struct LiveItemAdmission {
     std::string account,character;
     std::map<std::string,int64_t> receipts;
     std::map<std::string,size_t> completeRows{};
+    // Exact active physical API coordinates corroborated by the current
+    // admitted Live equipment template. Binding only, not stock rows.
+    std::map<std::string,std::pair<uint32_t,ItemBinding::Facts>> equipmentBindings{};
+    std::optional<Slot> EquipmentBindingFor(const Slot& s)const{
+        if(s.scope!="Equipment"||s.account!=account||s.character!=character||s.count!=1||!s.id)return {};
+        const auto it=equipmentBindings.find(s.position);
+        if(it==equipmentBindings.end()||it->second.first!=s.id)return {};
+        auto out=s;ApplyBinding(out,it->second.second);return out;
+    }
     bool Matches(const LiveItemEvidence& e)const{
         const auto& s=e.slot;
         const auto stamp=receipts.find(s.scope);
@@ -94,7 +103,7 @@ struct LiveItemAdmission {
         return found==expected->second;
     }
     bool operator==(const LiveItemAdmission& o)const{
-        return account==o.account&&character==o.character&&receipts==o.receipts&&completeRows==o.completeRows;
+        return account==o.account&&character==o.character&&receipts==o.receipts&&completeRows==o.completeRows&&equipmentBindings==o.equipmentBindings;
     }
     bool operator!=(const LiveItemAdmission& o)const{return !(*this==o);}
 };

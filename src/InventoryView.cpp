@@ -756,10 +756,14 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     if(!material)ImGui::TextDisabled("%s",LocationLabel(slot,true,showLocationCapacity).c_str());
                     if(live)ImGui::TextDisabled("%s",!LiveQuantityKnown(slot)&&count?"Live location; API quantity":"Live observation");
                     else if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
-                    const auto instanceBinding=live&&row&&row->slot.id==slot.id&&
-                        (row->slot.count==slot.count||!LiveQuantityKnown(slot))&&!slot.liveBinding?&row->slot:&slot;
-                    if(instanceBinding->binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(instanceBinding->binding));
-                    if(!instanceBinding->boundTo.empty())ImGui::TextWrapped("Bound to %s",instanceBinding->boundTo.c_str());
+                    const auto equipmentBinding=live?std::nullopt:liveAdmission.EquipmentBindingFor(slot);
+                    const bool retainedBinding=live&&row&&row->slot.id==slot.id&&
+                        (row->slot.count==slot.count||!LiveQuantityKnown(slot))&&!slot.liveBinding;
+                    const auto* instanceBinding=equipmentBinding?&*equipmentBinding:retainedBinding?&row->slot:&slot;
+                    if(instanceBinding->binding!=Binding::Unknown)ImGui::TextDisabled("%s%s",
+                        retainedBinding?"API: ":equipmentBinding?"Live: ":"",BindingName(instanceBinding->binding));
+                    if(instanceBinding->binding==Binding::Character&&!instanceBinding->boundTo.empty())
+                        ImGui::TextWrapped("%sBound to %s",retainedBinding?"API: ":"",instanceBinding->boundTo.c_str());
                     if(slot.charges>=0)ImGui::Text("Charges: %lld",static_cast<long long>(slot.charges));
                     if(material){
                         const auto type=current?current->type:live?live->type:row->type;

@@ -123,12 +123,12 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         const auto& slot=source.rows[idx].slot;
         if(!allowed(slot.account)||display.Replaced(source.rows[idx]))continue;
         rows.push_back(idx);
-        if(const auto* match=display.Corroboration(source.rows[idx])){
-            out.corroborated.insert(idx);
-            if(auto effective=BindingOverride(slot,match->slot)){
-                auto row=source.rows[idx];row.slot=std::move(*effective);
-                out.bindingOverrides.emplace(idx,std::move(row));
-            }
+        const auto* match=display.Corroboration(source.rows[idx]);
+        if(match)out.corroborated.insert(idx);
+        auto effective=match?BindingOverride(slot,match->slot):admission.EquipmentBindingFor(slot);
+        if(effective){
+            auto row=source.rows[idx];row.slot=std::move(*effective);
+            out.bindingOverrides.emplace(idx,std::move(row));
         }
         out.personalTotal+=slot.count;
         if(InstalledObservation(slot))out.observedTotal+=slot.count;

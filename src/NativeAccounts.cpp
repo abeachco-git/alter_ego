@@ -2521,7 +2521,7 @@ bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std
 }
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row){return Fresh(v,row);}
 NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount){
-    if(v.inventory.privateReadFailed||v.inventory.liveItems.empty())return {};
+    if(v.inventory.privateReadFailed)return {};
     try{
         const auto sample=LiveHost::CurrentGameplay();
         if(!sample||!CurrentPublishedIdentity(v,sample->address))return {};
@@ -2533,7 +2533,14 @@ NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,c
             const auto bit=LiveStorage::Capability(domain);
             if(ScopePermitted(*account,LiveStorage::Scope(domain))&&LiveHost::HasCapability(bit))permitted|=bit;
         }
-        return PublishedItemAdmission(v,sample->address,sample->wire,permitted,std::chrono::steady_clock::now());
+        auto admission=PublishedItemAdmission(v,sample->address,sample->wire,permitted,std::chrono::steady_clock::now());
+        if(ScopePermitted(*account,"Equipment")&&LiveHost::HasCapability(GWL_CAP_EQUIPMENT_BINDING)){
+            const auto equipment=LiveHost::CurrentConfiguration(sample->address.account,sample->address.name,GW2API::GetCharacterDataRevision());
+            if(equipment.activeEquipment&&equipment.equipmentSelection>0&&
+               equipment.activeEquipment->active_equipment_tab==equipment.equipmentSelection)
+                AdmitEquipmentBindings(v,sample->address,*equipment.activeEquipment,admission);
+        }
+        return admission;
     }catch(...){return {};}
 }
 std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount){
