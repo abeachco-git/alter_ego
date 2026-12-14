@@ -68,6 +68,15 @@ int case_native_library(int,char**) {
         assert(SE::SetSpecialization(lines,1,50,elite)&&lines[1].empty_traits==7&&!lines[1].explicitly_empty);
         assert(SE::SetSpecialization(lines,1,0,elite)&&lines[1].explicitly_empty&&!lines[1].empty_traits);
         assert(!lines[0].explicitly_empty&&!lines[2].explicitly_empty);
+        // Entirely empty bars are persisted requirements, not missing data.
+        AlterEgo::SkillBar allEmpty;
+        for(int i=0;i<5;++i)assert(SE::SetSlot(allEmpty,i,0));
+        assert(allEmpty.empty_slots==31);
+        assert(SE::DecodeSavedSkillBar(SE::EncodeSavedSkillBar(allEmpty)).empty_slots==31);
+        assert(SE::SetSpecialization(lines,0,0,elite)&&SE::SetSpecialization(lines,2,0,elite));
+        for(const auto& line:lines)assert(SE::DecodeSavedSpecLine(SE::EncodeSavedSpecLine(line)).explicitly_empty);
+        AlterEgo::SpecLine zeroTraits;zeroTraits.spec_id=50;zeroTraits.empty_traits=7;
+        assert(SE::DecodeSavedSpecLine(SE::EncodeSavedSpecLine(zeroTraits)).empty_traits==7);
         // A deliberate clear of an unrecorded sparse coordinate changes
         // evidence, even when the typed identifier was already zero.
         auto sparse=Json{{"utilities",Json::array({12,nullptr,14,999})},{"future",true}};
