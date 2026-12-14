@@ -69,8 +69,16 @@ def migrate_private(db):
     version = rev1_constant("AccountCacheSchemaVersion")
     source = (ROOT / "src/AccountCacheRevision2.cpp").read_text(encoding="utf-8")
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    if version != 17 or len(blocks) != 2:
+    if version != 18 or len(blocks) != 3:
         raise RuntimeError("Unrecognized private cache migration")
+    # Revision 18 is declared before the revision 2 data backfill in the
+    # C++ translation unit; source order is not migration order.
+    wallet_schema, achievement_projection, wallet_backfill = blocks
+    if ("CREATE TABLE native_wallet_api_observations" not in wallet_schema
+            or "INSERT INTO native_wallet_api_observations" not in wallet_backfill
+            or "ALTER TABLE achievement_snapshots ADD COLUMN observed_us" not in achievement_projection
+            or "ALTER TABLE achievement_progress ADD COLUMN source_fields" not in achievement_projection):
+        raise RuntimeError("Unrecognized private migration block order")
     revision3 = (ROOT / "src/AccountCacheRevision3.h").read_text(encoding="utf-8")
     extra = re.findall(r'R"SQL\((.*?)\)SQL"', revision3, re.S)
     if len(extra) != 1:
@@ -134,7 +142,10 @@ def migrate_private(db):
     assert db.execute("PRAGMA user_version").fetchone() == (1,)
     assert db.execute("PRAGMA application_id").fetchone() == (rev1_constant("AccountCacheApplicationId"),)
     prior = db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall()
-    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(blocks) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + "\nPRAGMA user_version=9;\n" + quantity_evidence[0] + "\nPRAGMA user_version=10;\n" + build_evidence[0] + "\nPRAGMA user_version=11;\n" + dye_evidence[0] + "\nPRAGMA user_version=12;\n" + socket_evidence[0] + "\nPRAGMA user_version=13;\n" + sparse_build[0] + "\nPRAGMA user_version=14;\n" + empty_build[0] + "\nPRAGMA user_version=15;\n" + wallet_fallback[0] + "\nPRAGMA user_version=16;\n" + independent_build[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
+    prior_snapshots = db.execute("SELECT account,fetched_at FROM achievement_snapshots ORDER BY account").fetchall()
+    prior_progress = db.execute("SELECT * FROM achievement_progress ORDER BY account,id").fetchall()
+    prior_bits = db.execute("SELECT * FROM achievement_completed_bits ORDER BY account,achievement_id,bit").fetchall()
+    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join((wallet_schema, wallet_backfill)) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + "\nPRAGMA user_version=9;\n" + quantity_evidence[0] + "\nPRAGMA user_version=10;\n" + build_evidence[0] + "\nPRAGMA user_version=11;\n" + dye_evidence[0] + "\nPRAGMA user_version=12;\n" + socket_evidence[0] + "\nPRAGMA user_version=13;\n" + sparse_build[0] + "\nPRAGMA user_version=14;\n" + empty_build[0] + "\nPRAGMA user_version=15;\n" + wallet_fallback[0] + "\nPRAGMA user_version=16;\n" + independent_build[0] + "\nPRAGMA user_version=17;\n" + achievement_projection + f"\nPRAGMA user_version={version};\nCOMMIT;")
     assert db.execute("SELECT count(*) FROM private_live_configuration_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_storage_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_material_values").fetchone() == (0,)
@@ -143,6 +154,10 @@ def migrate_private(db):
     assert db.execute("SELECT count(*) FROM native_wallet_provenance WHERE source='api-legacy'").fetchone() == (len(prior),)
     assert db.execute("SELECT count(*) FROM native_wallet_api_observations").fetchone() == (2,)
     assert db.execute("SELECT count(*) FROM native_wallet_api_fallback").fetchone() == (0,)
+    assert db.execute("PRAGMA user_version").fetchone() == (version,)
+    assert db.execute("SELECT account,fetched_at,observed_us FROM achievement_snapshots ORDER BY account").fetchall() == [row + (None,) for row in prior_snapshots]
+    assert db.execute("SELECT * FROM achievement_progress ORDER BY account,id").fetchall() == [row + (None,) for row in prior_progress]
+    assert db.execute("SELECT * FROM achievement_completed_bits ORDER BY account,achievement_id,bit").fetchall() == prior_bits
     assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
