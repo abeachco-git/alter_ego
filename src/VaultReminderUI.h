@@ -34,14 +34,16 @@ inline void Menu(const VaultAssist::Destination& d,int64_t utc){
     }
 }
 // Draw a tiny bell without relying on an optional glyph in the host font.
-inline void Bell(ImDrawList* dl,ImVec2 p,float size){
-    const auto c=ImGui::GetColorU32(UI::WarningText);
+inline void Bell(ImDrawList* dl,ImVec2 p,float size,ImU32 c){
     const float x=p.x,y=p.y,s=size;
     dl->AddCircleFilled(ImVec2(x+s*.5f,y+s*.31f),s*.29f,c,12);
     dl->AddRectFilled(ImVec2(x+s*.21f,y+s*.31f),ImVec2(x+s*.79f,y+s*.67f),c);
     dl->AddTriangleFilled(ImVec2(x+s*.21f,y+s*.52f),ImVec2(x+s*.07f,y+s*.76f),ImVec2(x+s*.93f,y+s*.76f),c);
     dl->AddRectFilled(ImVec2(x+s*.45f,y+s*.06f),ImVec2(x+s*.55f,y+s*.16f),c);
     dl->AddCircleFilled(ImVec2(x+s*.5f,y+s*.88f),s*.09f,c,8);
+}
+inline void Bell(ImDrawList* dl,ImVec2 p,float size){
+    Bell(dl,p,size,ImGui::GetColorU32(UI::WarningText));
 }
 // Native menu rows occupy the available width; draw in reserved trailing
 // space instead of adding a same-line item that grows the popup every frame.

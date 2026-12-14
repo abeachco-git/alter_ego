@@ -110,7 +110,8 @@ int case_vault_assistance(int, char**) {
     const auto pinned=W::Get();
     auto modified=W::Merge(W::Embedded(),projection,W::Embedded().observed+1);W::Publish(modified);
     a=Meta("castora");assert(NextSeconds(a[2],70*60)==5*60);
-    assert(a[2].note.find("schedule verified separately")!=std::string::npos);
+    assert(a[2].evidenceNote.find("schedule verified separately")!=std::string::npos);
+    assert(PlayerDetails(a[2]).find("schedule verified separately")==std::string::npos);
     const auto oldOptions=ResolveOptions(MetaRaw("castora"),*pinned);
     for(const auto& option:oldOptions){
         assert(option.starts==pinned->timers.at(option.label));
@@ -126,6 +127,17 @@ int case_vault_assistance(int, char**) {
     raw["events"]["voe-eg"]["sequences"]["pattern"][0]["d"]=0;
     bool rejected=false;try{(void)W::Parse(raw);}catch(...){rejected=true;}
     assert(rejected);
+    Destination detail{"Event","Map","link","Arrive early."};
+    detail.destinationName="Example Waypoint";
+    detail.evidenceNote="Qualified waypoint. Schedule verified separately.";
+    assert(PlayerDetails(detail)=="Example Waypoint. Arrive early.");
+    assert(CopyHint(detail)=="Copy chat link: Example Waypoint");
+    detail.note="Example Waypoint.";
+    assert(PlayerDetails(detail)=="Example Waypoint.");
+    detail.destinationWarning="Map marker, not a teleport waypoint.";
+    assert(PlayerDetails(detail)=="Example Waypoint. Map marker, not a teleport waypoint.");
+    detail.destinationName.clear();detail.note.clear();detail.destinationWarning.clear();
+    assert(PlayerDetails(detail).empty()&&CopyHint(detail)=="Copy chat link");
     assert(Countdown(61) == "in 2m");
     assert(Countdown(0) == "Scheduled now");
     assert(Countdown(-1) == "Variable start");

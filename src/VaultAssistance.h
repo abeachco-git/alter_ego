@@ -16,6 +16,8 @@
 namespace AlterEgo { namespace VaultAssist {
 struct Destination {
     std::string label, map, link, note;
+    // Keep source qualification separate from actionable player guidance.
+    std::string destinationName, evidenceNote, destinationWarning;
     int offset = -1, period = 0;
     std::vector<int> starts;
     int64_t scheduleVerified=0,destinationVerified=0,geographyVerifiedUs=0;
@@ -36,8 +38,8 @@ inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapsh
         option.scheduleVerified=phase.verified;
         const auto& baseline=WikiEvents::StaticApproaches().at(option.label);
         auto append=[&](const std::string& note){
-            if(!option.note.empty())option.note+=" ";
-            option.note+=note;
+            if(!option.evidenceNote.empty())option.evidenceNote+=" ";
+            option.evidenceNote+=note;
         };
         const auto* destination=&phase;
         if(!phase.chatlink&&baseline.chatlink){
@@ -51,21 +53,44 @@ inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapsh
                     "Previously verified destination; schedule verified separately.");
             }
             if(destination==&phase&&baseline.chatlink&&phase.chatlink!=baseline.chatlink)
-                append("Source destination differs from the embedded approach; static guidance may refer to another location.");
+                option.destinationWarning="Destination changed; check the approach on the map.";
+            if(!option.destinationWarning.empty())append("Source destination differs from the embedded approach; static guidance may refer to another location.");
             if(destination->geography){
                 const auto& g=*destination->geography;
                 option.geographyVerifiedUs=g.observedUs;
                 if(g.mapName&&!g.mapName->empty())option.map=*g.mapName;
-                if(g.name&&!g.name->empty())append("Source destination: "+*g.name+".");
+                if(g.name&&!g.name->empty())option.destinationName=*g.name;
                 if(g.kind=="poi"&&g.type=="waypoint"){
                     option.waypointQualified=WikiEvents::DecodeLocation(option.link).has_value();
                     append("Qualified waypoint.");
                 }
-                else if(g.type||g.kind=="heart")append("Map marker; not a qualified teleport waypoint.");
+                else if(g.type||g.kind=="heart"){
+                    append("Map marker; not a qualified teleport waypoint.");
+                    if(!option.destinationWarning.empty())option.destinationWarning+=" ";
+                    option.destinationWarning+="Map marker, not a teleport waypoint.";
+                }
             }
         }
     }
     return options;
+}
+// Exact resolved destination name, actionable guidance and exceptional caveats.
+inline std::string PlayerDetails(const Destination& d) {
+    std::string details;
+    if(!d.destinationName.empty()&&d.destinationName!=d.label&&
+       d.note.find(d.destinationName)==std::string::npos)
+        details=d.destinationName;
+    auto add=[&](const std::string& value){
+        if(value.empty())return;
+        if(!details.empty())details+=details.back()=='.'?" ":". ";
+        details+=value;
+    };
+    add(d.note);
+    add(d.destinationWarning);
+    return details;
+}
+inline std::string CopyHint(const Destination& d) {
+    return d.destinationName.empty()?"Copy chat link":"Copy chat link: "+d.destinationName;
 }
 inline std::string Normalize(const std::string& title) {
     std::string out;
@@ -137,30 +162,30 @@ inline Options Gather(bool plants, bool wood, bool ore, bool fish) {
 }
 inline Options MetaRaw(const std::string& t) {
     if (Has(t,"cantha")) return {
-        {"Aetherblade Assault","Seitung Province","","Daigo Ward Waypoint; scheduled event chain."},
-        {"Kaineng Blackout","New Kaineng City","","Ministry Ward Waypoint; scheduled event chain."},
-        {"Gang War of Echovald","Echovald Wilds","","Kropa Waypoint; scheduled event chain."},
-        {"Battle for the Jade Sea","Dragon's End","","Battle phase scheduled; arrive early."},
+        {"Aetherblade Assault","Seitung Province","","Daigo Ward Waypoint."},
+        {"Kaineng Blackout","New Kaineng City","","Ministry Ward Waypoint."},
+        {"Gang War of Echovald","Echovald Wilds","","Kropa Waypoint."},
+        {"Battle for the Jade Sea","Dragon's End","","Arrive early for the battle phase."},
         {"Destroy the Ravenous Wanderer","Gyala Delve","","Map-dependent chain; no fixed start assumed."}};
     if (Has(t,"heart of maguuma")) return {
         {"Battle in Tarir","Auric Basin","","Octovine phase; arrive earlier for preparations."},
         {"King of the Jungle","Tangled Depths","","Ley-Line Confluence Waypoint; Gerent phase."},
-        {"Dragon's Stand","Dragon's Stand","","Scheduled map push; arrive early."}};
+        {"Dragon's Stand","Dragon's Stand","","Arrive early for the map push."}};
     if (Has(t,"crystal desert")) return {
-        {"Path to Ascension","Elon Riverlands","","Scheduled map meta phase."},
-        {"Maws of Torment","The Desolation","","The Darklands Waypoint; scheduled meta phase."},
+        {"Path to Ascension","Elon Riverlands","",""},
+        {"Maws of Torment","The Desolation","","The Darklands Waypoint."},
         {"Forged with Fire","Domain of Vabbi","","Check the map event chain."}};
     if (Has(t,"horn of maguuma")) return {
-        {"Wizard's Tower","Skywatch Archipelago","","Unlocking the Wizard's Tower meta; scheduled event chain."},
-        {"Defense of Amnytas","Amnytas","","Scheduled meta phase."},
+        {"Wizard's Tower","Skywatch Archipelago","","Unlocking the Wizard's Tower meta."},
+        {"Defense of Amnytas","Amnytas","",""},
         {"The Spider's Lair","Inner Nayos","","Map-dependent chain."}};
     if (Has(t,"janthir")) return {
-        {"Of Mists and Monsters","Janthir Syntri","","Stricken Plains Waypoint; travel starting point."},
-        {"A Titanic Voyage","Bava Nisos","","Scheduled event chain."}};
+        {"Of Mists and Monsters","Janthir Syntri","","Start at Stricken Plains Waypoint."},
+        {"A Titanic Voyage","Bava Nisos","",""}};
     if (Has(t,"castora")) return {
-        {"Hammerhart Rumble!","Shipwreck Strand","","Scheduled map meta phase."},
-        {"Secrets of the Weald","Starlit Weald","","Scheduled map meta phase."},
-        {"Shackles of the Ancients","Eternity's Garden","","Scheduled event chain."},
+        {"Hammerhart Rumble!","Shipwreck Strand","",""},
+        {"Secrets of the Weald","Starlit Weald","",""},
+        {"Shackles of the Ancients","Eternity's Garden","",""},
         {"Depths of Cruelty","Leyspring Hollows","","Check the map event chain."}};
     return {};
 }

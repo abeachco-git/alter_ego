@@ -1532,6 +1532,18 @@ int case_selector_context(int, char**) {
     VR::Shutdown();scheduleVault=false;
     assert(VR::Reminders().Empty());
     vaultFrame(outside,false,false,true);
+    // Direct copy on the compact header retains exact alternative identity.
+    vaultFrame(outside,false);
+    leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[2]);
+    auto* suggestions=GImGui->OpenPopupStack.back().Window;
+    assert(suggestions&&suggestions->Active);
+    const auto lastRow=suggestions->DC.LastItemRect;
+    const auto headerHit=ImVec2(lastRow.Min.x+25.f,lastRow.Min.y+ImGui::GetTextLineHeight()*.5f);
+    leftClick(headerHit);
+    assert(copied.size()==copiesBeforeReminders+1&&copied.back()=="alternative2");
+    assert(!vaultOpen[2]);
+    vaultFrame(outside,false,false,true);
     // Existing entity actions and new expansion actions coexist in the same
     // popup; blank-space actions must not intercept a right-clicked entity.
     ImVec2 entityHit,groupHit,blankHit;

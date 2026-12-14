@@ -42,12 +42,84 @@ inline void LocationContext(const char* surface,const VaultAssist::Destination& 
     ImGui::PopID();
 }
 inline float ActionWidth(){return 23.f*ImGui::GetFontSize()/13.f;}
-inline void EvidenceAges(const VaultAssist::Destination& d,int64_t utc){
-    auto days=[utc](int64_t stamp){return static_cast<long long>(std::max<int64_t>(0,utc-stamp)/86400);};
-    if(d.scheduleVerified)ImGui::TextDisabled("Schedule verified: %lldd ago",days(d.scheduleVerified));
-    if(d.destinationVerified&&d.destinationVerified!=d.scheduleVerified)
-        ImGui::TextDisabled("Destination verified separately: %lldd ago",days(d.destinationVerified));
-    if(d.geographyVerifiedUs)ImGui::TextDisabled("Geography evidence: %lldd ago",days(d.geographyVerifiedUs/1000000));
+// Use one measured header for all destinations. Reserve the timer and bell
+// independently of the copy target; the map stays muted beside the title.
+inline float DestinationWidth(const VaultAssist::Options& options){
+    const auto& style=ImGui::GetStyle();
+    const float font=ImGui::GetFontSize(),gap=style.ItemInnerSpacing.x;
+    const float tail=ImGui::CalcTextSize("in 23h 59m").x+font+3.f*gap;
+    float width=220.f*font/13.f;
+    for(const auto& d:options){
+        const float header=ImGui::CalcTextSize(d.label.c_str()).x+
+            (d.link.empty()?0.f:font+gap)+
+            (d.map.empty()?0.f:gap+ImGui::CalcTextSize(d.map.c_str()).x)+
+            ((!d.starts.empty()||d.period>0)?tail:0.f);
+        width=std::max(width,header);
+        width=std::max(width,ImGui::CalcTextSize(VaultAssist::PlayerDetails(d).c_str()).x);
+    }
+    return std::min(width,UI::TooltipWrapWidth(440.f));
+}
+
+template<class Copy>
+inline void DestinationRow(const VaultAssist::Destination& d,float width,int64_t utc,const Copy& copy){
+    const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeight();
+    const float gap=ImGui::GetStyle().ItemInnerSpacing.x;
+    const int time=VaultAssist::NextSeconds(d,utc);
+    const auto timer=time>=0?VaultAssist::Countdown(time):std::string{};
+    const bool marked=VaultReminderUI::Marked(d,utc);
+    const bool reminder=VaultAssist::QualifiedReminderStart(d,utc)!=0;
+    const float bellW=(marked||reminder)?font+gap:0.f;
+    const float tail=timer.empty()?0.f:std::min(width*.55f,ImGui::CalcTextSize("in 23h 59m").x+bellW+gap);
+    const float mainW=std::max(1.f,width-tail);
+    const auto p=ImGui::GetCursorScreenPos();
+    auto* draw=ImGui::GetWindowDrawList();
+    bool clicked=false;
+    if(!d.link.empty())clicked=ImGui::Selectable("##assist_destination_copy",false,0,ImVec2(mainW,line));
+    else ImGui::Dummy(ImVec2(mainW,line));
+    const bool hovered=ImGui::IsItemHovered();
+    if(clicked)copy(d.link);
+    if(tail>0.f){
+        ImGui::SameLine(0.f,0.f);
+        ImGui::Dummy(ImVec2(tail,line));
+    }
+    const auto text=ImGui::GetColorU32(ImGuiCol_Text);
+    const auto muted=ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    float x=p.x;
+    if(!d.link.empty()){
+        UI::DrawMenuIcon(draw,p,UI::MenuIcon::Copy,text,font);
+        x+=font+gap;
+    }
+    const float right=p.x+mainW;
+    const float titleWidth=ImGui::CalcTextSize(d.label.c_str()).x;
+    const float mapWidth=ImGui::CalcTextSize(d.map.c_str()).x;
+    const float usable=std::max(0.f,right-x);
+    const float mapReserve=d.map.empty()?0.f:std::min(mapWidth,usable*.35f)+gap;
+    const float titleRight=std::min(right,x+std::min(titleWidth,std::max(0.f,usable-mapReserve)));
+    const bool titleClipped=UI::DrawEllipsizedText(draw,ImVec2(x,p.y),ImVec2(titleRight,p.y+line),text,d.label);
+    const bool mapClipped=!d.map.empty()&&UI::DrawEllipsizedText(draw,ImVec2(titleRight+gap,p.y),ImVec2(right,p.y+line),muted,d.map);
+    if(tail>0.f){
+        const float end=p.x+width-bellW;
+        const float begin=std::max(right+gap,end-ImGui::CalcTextSize(timer.c_str()).x);
+        UI::DrawEllipsizedText(draw,ImVec2(begin,p.y),ImVec2(end,p.y+line),ImGui::GetColorU32(UI::WarningText),timer);
+        if(bellW>0.f&&tail>=bellW)
+            VaultReminderUI::Bell(draw,ImVec2(p.x+width-font,p.y+(line-font)*.5f),font,
+                marked?ImGui::GetColorU32(UI::WarningText):muted);
+    }
+    if(hovered&&(!d.link.empty()||titleClipped||mapClipped)){
+        ImGui::BeginTooltip();
+        if(titleClipped||mapClipped){
+            UI::TooltipLine(d.label.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text));
+            if(!d.map.empty())ImGui::TextDisabled("%s",d.map.c_str());
+        }
+        if(!d.link.empty())UI::TooltipLine(VaultAssist::CopyHint(d).c_str());
+        ImGui::EndTooltip();
+    }
+    const auto details=VaultAssist::PlayerDetails(d);
+    if(!details.empty()){
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+width);
+        ImGui::TextDisabled("%s",details.c_str());
+        ImGui::PopTextWrapPos();
+    }
 }
 
 // Native transient popup with injected explicit-copy action. The caller sorts
@@ -83,9 +155,8 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
         ImGui::BeginTooltip();
         UI::TooltipLine(first.label.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),340.f);
         if(!first.map.empty())ImGui::TextDisabled("%s",first.map.c_str());
-        UI::TooltipLine(first.note.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),340.f);
+        UI::TooltipLine(PlayerDetails(first).c_str(),ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),340.f);
         if(next>=0)UI::TooltipLine("Scheduled start; actual map progress can vary.");
-        EvidenceAges(first,utc);
         ImGui::TextDisabled("Click for suggested locations.");
         ImGui::EndTooltip();
     }
@@ -95,7 +166,7 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
         const float size=ImGui::GetFontSize();
         UI::DrawMenuIcon(dl,ImVec2(p.x+width-actionW*1.5f-size*.5f,p.y+(lineH-size)*.5f),
             UI::MenuIcon::Copy,ImGui::GetColorU32(ImGuiCol_Text),size);
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("Copy chat link: %s",first.label.c_str());
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",CopyHint(first).c_str());
     }
     ImGui::SetCursorScreenPos(ImVec2(p.x+width-actionW,p.y));
     const bool arrow=ImGui::InvisibleButton("##assist_more",ImVec2(actionW,lineH));
@@ -108,6 +179,7 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
     if(ImGui::BeginPopup(PopupId)){
         ImGui::TextColored(UI::TooltipTitle,"Suggested locations");
         ImGui::Separator();
+        const float rowWidth=DestinationWidth(options);
         for(size_t i=0;i<options.size();++i){
             const auto& option=options[i];
             // Destination identity, not the live timer-sort position, scopes
@@ -116,21 +188,7 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
             ImGui::PushID(option.map.c_str());
             ImGui::PushID(option.link.c_str());
             ImGui::BeginGroup();
-            const int time=NextSeconds(option,utc);
-            const bool markedOption=VaultReminderUI::Marked(option,utc);
-            if(!option.link.empty()){
-                const std::string padded=markedOption?option.label+"     ###assist_destination_copy":std::string{};
-                if(UI::MenuAction(markedOption?padded.c_str():option.label.c_str(),UI::MenuIcon::Copy))copy(option.link);
-                if(markedOption)VaultReminderUI::MenuBell();
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("Copy chat link: %s",option.label.c_str());
-            }else{
-                ImGui::TextUnformatted(option.label.c_str());
-                if(markedOption)VaultReminderUI::InlineBell();
-            }
-            if(!option.map.empty())ImGui::TextDisabled("%s",option.map.c_str());
-            if(time>=0)ImGui::TextColored(UI::WarningText,"%s%s",time==0?"":"Scheduled ",Countdown(time).c_str());
-            UI::TooltipLine(option.note.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),320.f);
-            EvidenceAges(option,utc);
+            DestinationRow(option,rowWidth,utc,copy);
             ImGui::EndGroup();
             LocationContext("destination",option,utc,copy,whisper);
             if(i+1<options.size())ImGui::Separator();
