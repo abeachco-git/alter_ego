@@ -31,19 +31,22 @@ inline Progress ResolveProgress(bool fullSnapshot,const Progress* verified,const
         }
         if(out.repeated&&projected->repeated&&*projected->repeated<*out.repeated)
             return out;
-        if(projected->done&&(*projected->done||out.done.has_value()||projected->current.value_or(0)>0))
-            out.done=projected->done;
-        if(projected->current&&*projected->current>out.current.value_or(0))
+        if(projected->done)out.done=projected->done;
+        if(projected->current&&(!out.current||*projected->current>*out.current))
             out.current=projected->current;
+        if(!out.repeated&&projected->repeated)out.repeated=projected->repeated;
     }
     return out;
+}
+inline bool ObservationInPeriod(int64_t baselineUs,int64_t eventUs,int64_t epoch){
+    return epoch>0&&baselineUs>0&&eventUs>=baselineUs&&baselineUs/1000000>=epoch;
 }
 // A local notification can supplement an observation issued before it, not
 // override a later authoritative full snapshot (including a period reset).
 inline bool RetainLocalProgress(int64_t eventUs,int64_t sourceUs,
                                 int localCycle,int localCurrent,bool localDone,
                                 int sourceCycle,int sourceCurrent,bool sourceDone){
-    if(eventUs<=0||(sourceUs>0&&sourceUs>=eventUs))return false;
+    if(eventUs<=0||sourceUs<=0||sourceUs>=eventUs)return false;
     if(localCycle!=sourceCycle)return localCycle>sourceCycle;
     return localCurrent>sourceCurrent||(localCurrent==sourceCurrent&&localDone&&!sourceDone);
 }

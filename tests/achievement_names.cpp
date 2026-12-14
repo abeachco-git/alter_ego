@@ -372,6 +372,13 @@ int case_achievement_names(int,char**) {
         assert(!AP::RetainLocalProgress(200,100,2,9,true,3,0,false));
         assert(AP::RetainLocalProgress(200,100,3,1,false,3,0,false));
         assert(!AP::RetainLocalProgress(100,200,0,9,true,0,0,false));
+        assert(!AP::RetainLocalProgress(100,0,0,9,true,0,0,false));
+        assert(AP::ObservationInPeriod(100000001,101000000,100));
+        assert(!AP::ObservationInPeriod(99999999,100000001,100));
+        assert(!AP::ObservationInPeriod(0,100000001,100));
+        AP::Progress knownZero;knownZero.current=0;knownZero.repeated=0;knownZero.done=false;
+        resolved=AP::ResolveProgress(false,nullptr,&knownZero);
+        assert(resolved.current==0&&resolved.repeated==0&&resolved.done==false);
     }
     using namespace AlterEgo::ArtworkRequest;
     assert(AchievementKey(42)!=MiniatureKey(42)&&MiniatureKey(42)!=SkinKey(42));

@@ -84,7 +84,16 @@ inline AchievementPresentation::Progress ResolvedAchievementProgress(const AchFr
         const auto it=frame.progress->find(id);
         if(it!=frame.progress->end()){
             const auto& p=it->second;
-            projection.done=p.done;projection.current=p.current;projection.repeated=p.repeated;
+            if(p.sourceFields){
+                projection.done=p.done;
+                if(*p.sourceFields&P::Current)projection.current=p.current;
+                if(*p.sourceFields&P::Repeated)projection.repeated=p.repeated;
+            }else if(!frame.verifiedProgress){
+                // Preserve legacy positive display without inventing zero.
+                if(p.done)projection.done=true;
+                if(p.current>0)projection.current=p.current;
+                if(p.repeated>0)projection.repeated=p.repeated;
+            }
             projected=&projection;
         }
     }

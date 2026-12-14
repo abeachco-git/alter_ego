@@ -16,3 +16,8 @@
 - Shared Vault summary uses 64-bit reward arithmetic and retains known zero and unknown rewards separately. Qualified empty special responses remain distinguishable from missing data; daily/weekly nonempty qualification is unchanged.
 - Statistics retains measured zero distributions; zero-denominator shares are undefined (N/A), not zero percent. Exact integer capacity display and checked capacity aggregation avoid floating-point narrowing. Character level remains positive-only.
 - Production-helper regressions added; CI and DLL qualification pending. Remaining F1 reset/restart and requirement-consumer audit is not closed.
+
+## Source checkpoint 4: reset-boundary and restart evidence
+- Private cache revision 18 adds the verified request-start baseline and explicit field-presence mask to achievement projections, retaining existing records without manufacturing evidence. Same-second newer verified data supersedes earlier projections; matching baselines preserve saved local rollover zero. Legacy equal-second projections without proof defer to verified data.
+- Daily/weekly local notifications cannot increment a previous-period baseline; weekly boundary reuses the existing Clears reset calculation. Monthly optimistic notifications are withheld rather than assuming a period. Local increments require known counts, and repeat rollover requires a known cycle. Sparse absence in a verified full snapshot supplies explicit zero evidence.
+- Database and production-helper regression coverage added; CI pending. Existing verified source, acquisition and account progression consumers still require final review.

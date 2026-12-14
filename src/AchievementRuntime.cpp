@@ -5,6 +5,8 @@
 #include "AchievementDefinitionOwner.h"
 #include "NativeProgress.h"
 #include "ObservationTime.h"
+#include "Clears.h"
+#include "ClearsReset.h"
 #include <limits>
 #include "AdditionalCatalogStore.h"
 #include "WikiFreshness.h"
@@ -33,6 +35,7 @@ void ProgressState::Save(const std::string& account) {
         if (this->cachedAccount != account) return;
         for (const auto& [id, p] : this->progress) snapshot.entries.emplace(id, p);
         snapshot.fetchedAt = this->cacheSavedAt;
+        if(this->verifiedProgress)snapshot.observedUs=this->verifiedProgress->observedUs;
         generation = this->generation;
     }
     bool saved = false;
@@ -60,12 +63,12 @@ void ProgressState::Load(const std::string& account) {
     if (account.empty()) return;
     const auto root = AlterEgo::GW2API::GetDataDirectory();
     std::unordered_map<uint32_t, AchievementView::AchProgress> restored;
-    int64_t fetchedAt = 0;
+    int64_t fetchedAt = 0,observedUs=0;
     bool valid = false;
     try {
         auto snapshot = AlterEgo::Cache::ReadAchievements(root, account);
         if (snapshot) {
-            fetchedAt = snapshot->fetchedAt;
+            fetchedAt = snapshot->fetchedAt;observedUs=snapshot->observedUs;
             restored.reserve(snapshot->entries.size());
             for (auto& [id,p] : snapshot->entries) restored.emplace(id,std::move(p));
             valid = true;
@@ -86,7 +89,7 @@ void ProgressState::Load(const std::string& account) {
 
     // The verified broker may have committed a newer full snapshot before
     // the projection save (including during shutdown or an interrupted run).
-    if(verified&&(!valid||verified->fetchedAt>fetchedAt)){
+    if(verified&&Cache::PreferVerifiedAchievement(*verified,fetchedAt,observedUs,valid)){
         restored.clear();
         for(const auto& [id,p]:verified->entries)restored.emplace(id,p);
         fetchedAt=verified->fetchedAt;valid=true;
@@ -149,7 +152,23 @@ void ProgressState::ObserveCompleted(const std::string& loggedIn,uint32_t id,con
             std::lock_guard<std::recursive_mutex> lock(this->mutex);
             if(this->switchingAccount||this->cachedAccount!=loggedIn)return;
             auto it = this->progress.find(id);
+            const auto eventUs=Cache::ObservationTime();
+            const auto def=definitions.find(id);
+            if(def!=definitions.end()&&AchievementPresentation::Recurring(*def->second)){
+                // A notification after reset cannot increment last period's counter.
+                const auto baseline=this->verifiedProgress?this->verifiedProgress->observedUs:0;
+                if(baseline<=0)return;
+                using namespace std::chrono;
+                const auto now=system_clock::time_point(duration_cast<system_clock::duration>(microseconds(eventUs)));
+                int64_t epoch=0;
+                if(AchievementDefinitions::HasFlag(*def->second,"Monthly"))return;
+                if(AchievementDefinitions::HasFlag(*def->second,"Daily"))epoch=ClearsReset::DailyEpoch(eventUs/1000000);
+                if(AchievementDefinitions::HasFlag(*def->second,"Weekly"))epoch=std::max<int64_t>(epoch,duration_cast<seconds>(CalcLastWeeklyReset(now).time_since_epoch()).count());
+                if(!AchievementPresentation::ObservationInPeriod(baseline,eventUs,epoch))return;
+            }
+            using P=Cache::AchievementProgress;
             if (it != this->progress.end()) {
+                if(!it->second.sourceFields||!(*it->second.sourceFields&P::Current))return;
                 // Increment progress — handle completion based on achievement type
                 if(it->second.current==(std::numeric_limits<int>::max)())return;
                 it->second.current++;
@@ -161,11 +180,11 @@ void ProgressState::ObserveCompleted(const std::string& loggedIn,uint32_t id,con
                     if (defIt != definitions.end()) {
                         for (const auto& f : defIt->second->flags) {
                             if (f == "Repeatable") isRepeatable = true;
-                            if (f == "Daily" || f == "Weekly") isDailyOrWeekly = true;
+                            if (f == "Daily" || f == "Weekly" || f == "Monthly") isDailyOrWeekly = true;
                         }
                     }
                     if (isRepeatable && !isDailyOrWeekly) {
-                        if(it->second.repeated==(std::numeric_limits<int>::max)()){
+                        if(!(*it->second.sourceFields&P::Repeated)||it->second.repeated==(std::numeric_limits<int>::max)()){
                             --it->second.current;return;
                         }
                         // Infinite repeatable — reset to 0, bump repeat count
@@ -173,21 +192,24 @@ void ProgressState::ObserveCompleted(const std::string& loggedIn,uint32_t id,con
                         it->second.repeated++;
                         it->second.done = false;
                         it->second.completed_bits.clear();
+                        *it->second.sourceFields|=P::Bits;
                     } else {
                         // Non-repeatable or daily/weekly — mark done
                         it->second.done = true;
                     }
                 }
             } else {
-                // No existing progress — create with current=1, don't assume done
+                // Only a complete verified snapshot establishes sparse absence.
+                if(!this->verifiedProgress||this->verifiedProgress->fetchedAt<=0)return;
                 AchievementView::AchProgress p;
+                p.sourceFields=P::Current|P::Repeated;
                 p.id = id;
                 p.current = 1;
                 this->progress[id] = std::move(p);
             }
             this->generation++;
             this->dirty = true;
-            this->optimisticTime[id] = {std::chrono::steady_clock::now(),Cache::ObservationTime()};
+            this->optimisticTime[id] = {std::chrono::steady_clock::now(),eventUs};
         }
     }
 }
@@ -856,8 +878,7 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
                 if(def!=definitions_.end()){
                     const auto& flags=def->second->flags;
                     if(std::find(flags.begin(),flags.end(),"Repeatable")!=flags.end()&&
-                       std::find(flags.begin(),flags.end(),"Daily")==flags.end()&&
-                       std::find(flags.begin(),flags.end(),"Weekly")==flags.end())p.done=false;
+                       !AchievementPresentation::Recurring(*def->second))p.done=false;
                 }
             }
             next.emplace(id,std::move(p));
@@ -876,7 +897,7 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
                 next[it->first]=std::move(p);++it;
             }else it=progress.optimisticTime.erase(it);
         }
-        const auto zero=[&](uint32_t id){if(!next.count(id)){AchProgress p;p.id=id;next.emplace(id,p);}};
+        const auto zero=[&](uint32_t id){if(!next.count(id)){AchProgress p;p.id=id;p.sourceFields=Cache::AchievementProgress::Current|Cache::AchievementProgress::Repeated|Cache::AchievementProgress::Bits;next.emplace(id,p);}};
         for(auto id:ids)zero(id);
         for(const auto& [catId,cat]:categories_){(void)catId;for(auto id:cat.achievements)zero(id);}
         for(auto id:pinned)zero(id);
