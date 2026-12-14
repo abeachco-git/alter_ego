@@ -100,6 +100,14 @@ inline bool IdentityRepairAllowed(int status,bool malformed,IdentityCheck check,
 }
 inline bool SplitRequired(int status){return status==413||status==414;}
 inline bool NarrowFallback(int status){return status==403||status==404||status==501;}
+// Full manual Inventory refresh can reuse the same combined storage
+// owner, but a narrow or automatic request must not expand its scope.
+inline bool FullStorageBatch(bool automatic,bool fullScope,bool exactAll,bool permissions,size_t count){
+    return !automatic&&fullScope&&exactAll&&permissions&&count>1;
+}
+inline bool RepairStorageField(int status,bool deferred,bool dispatched,bool terminal){
+    return !deferred&&dispatched&&!terminal&&(status==200||NarrowFallback(status)||SplitRequired(status));
+}
 inline bool AcceptStatus(int status,bool bulk){return status==200||(bulk&&status==206);}
 inline const Json* Field(const Json& row,CharacterScopes::Scope scope){
     using namespace CharacterScopes;

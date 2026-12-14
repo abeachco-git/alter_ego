@@ -1209,10 +1209,58 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     if(onlyCharacter.empty()&&characterFilter.empty())linked.bindings=FindLinked(a.id).bindings;
                 }
                 // Do not relabel later bag/equipment failures as roster failures.
-                for(const auto& ch:names){
+                const auto targeted=[&](const std::string& ch,bool bags){
                     const auto path="/v2/characters/"+Encode(ch);
-                    scope("Bags",ch,path+"/inventory",true);
-                    scope("Equipment",ch,path+"/equipment?v=2024-04-01T00:00:00.000Z",false);
+                    scope(bags?"Bags":"Equipment",ch,
+                        path+(bags?"/inventory":"/equipment?v=2024-04-01T00:00:00.000Z"),bags);
+                };
+                if(CharacterBatch::FullStorageBatch(automatic,onlyScope.empty()||onlyScope=="Items",
+                    onlyCharacter.empty()&&characterFilter.empty(),a.permissions.count("characters")&&
+                    a.permissions.count("inventories")&&a.permissions.count("builds"),names.size())){
+                    // Reuse the qualified combined owner, exact binding gates,
+                    // endpoint parsers and cache. No extra character demand.
+                    std::vector<CharacterIdentity::Address> addresses;
+                    for(const auto& name:names){
+                        checkCurrent();
+                        if(auto address=EnsureCharacterAddress(linked,name);address&&characterFilter.Accepts(*address))
+                            addresses.push_back(*address);
+                    }
+                    std::function<void(const std::vector<CharacterIdentity::Address>&)> retrieve;
+                    retrieve=[&](const auto& batch){
+                        if(batch.empty())return;
+                        checkCurrent();
+                        SetActiveScope("Character storage / "+std::to_string(batch.size())+
+                            (batch.size()==1?" character":" characters"));
+                        auto result=RequestCharacterSummaries(linked,batch,{},false,[](const auto&){return true;});
+                        checkCurrent();
+                        ids.insert(result.itemIds.begin(),result.itemIds.end());
+                        std::vector<CharacterIdentity::Address> dispatched;
+                        for(const auto& address:batch)if(result.dispatched.count(address.name))dispatched.push_back(address);
+                        if(!result.deferred&&CharacterBatch::SplitRequired(result.status)&&dispatched.size()>1){
+                            const auto mid=dispatched.begin()+dispatched.size()/2;
+                            retrieve(std::vector<CharacterIdentity::Address>(dispatched.begin(),mid));
+                            retrieve(std::vector<CharacterIdentity::Address>(mid,dispatched.end()));
+                            return;
+                        }
+                        for(const auto& address:dispatched){
+                            const auto& name=address.name;
+                            const bool bagsDone=result.bags.count(name)||result.bagPersistenceFailures.count(name);
+                            const bool equipmentDone=result.physical.count(name);
+                            // No burst of targeted requests after timeout,
+                            // rate limit, cancellation or other transport failure.
+                            if(CharacterBatch::RepairStorageField(result.status,result.deferred,true,bagsDone))
+                                targeted(name,true);
+                            if(CharacterBatch::RepairStorageField(result.status,result.deferred,true,equipmentDone))
+                                targeted(name,false);
+                        }
+                        SetActiveScope("");publishProgress();
+                    };
+                    for(size_t i=0;i<addresses.size();i+=CharacterBatch::Limit){
+                        const auto end=std::min(i+CharacterBatch::Limit,addresses.size());
+                        retrieve(std::vector<CharacterIdentity::Address>(addresses.begin()+i,addresses.begin()+end));
+                    }
+                }else for(const auto& ch:names){
+                    targeted(ch,true);targeted(ch,false);
                 }
             }
         }

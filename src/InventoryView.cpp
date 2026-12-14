@@ -1114,7 +1114,9 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         rows.insert(rows.end(),failures.begin(),failures.end());
         if(aggregate.failed>failures.size())
             rows.push_back({"Additional failures",std::to_string(aggregate.failed-failures.size()),R::Tone::Warning});
-        if(operationBusy&&active)
+        if(operationBusy&&!work.current.empty())
+            rows.push_back({"Storage operation",work.current});
+        else if(operationBusy&&active)
             rows.push_back({"Storage operation",std::get<1>(*active)});
         else if(operationBusy&&!aggregate.working&&!aggregate.queued)
             rows.push_back({"Storage operation","Background storage or account work"});

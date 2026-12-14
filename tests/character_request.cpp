@@ -121,6 +121,19 @@ int case_character_request(int,char**) {
         assert(B::NarrowRepairAllowed(false,false,true,false)); // manual behavior
         assert(B::Path(std::vector<std::string>(B::Limit+1,"Other"),encode).empty());
         assert(B::SplitRequired(413)&&B::SplitRequired(414)&&!B::SplitRequired(429));
+        assert(B::FullStorageBatch(false,true,true,true,10));
+        assert(!B::FullStorageBatch(true,true,true,true,10)); // automatic remains narrow
+        assert(!B::FullStorageBatch(false,false,true,true,10)); // Bags/Equipment only
+        assert(!B::FullStorageBatch(false,true,false,true,10)); // exact character filter
+        assert(!B::FullStorageBatch(false,true,true,false,10)); // insufficient permissions
+        assert(!B::FullStorageBatch(false,true,true,true,1));
+        assert(B::RepairStorageField(200,false,true,false));
+        assert(B::RepairStorageField(403,false,true,false));
+        assert(B::RepairStorageField(413,false,true,false));
+        assert(!B::RepairStorageField(200,false,true,true)); // already committed or persistence failure
+        assert(!B::RepairStorageField(200,false,false,false)); // unsent
+        assert(!B::RepairStorageField(200,true,true,false)); // deferred
+        for(int status:{0,401,429,500,503})assert(!B::RepairStorageField(status,false,true,false));
         assert(B::NarrowFallback(403)&&B::NarrowFallback(404)&&B::NarrowFallback(501)&&!B::NarrowFallback(500)&&!B::NarrowFallback(0));
         assert(B::AcceptStatus(200,false)&&B::AcceptStatus(206,true)&&!B::AcceptStatus(206,false)&&!B::AcceptStatus(429,true));
         assert(S::Permitted(true,true,true)==S::All);
