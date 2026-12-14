@@ -3393,7 +3393,10 @@ int case_database_core(int, char**) {
             if(ok)tx.Commit();
             return ok;
         };
-        assert(writeLive(address,100,{selection,spec,heal,item,stat}));
+        auto boundItem=item;
+        AlterEgo::ItemBinding::Facts boundFacts;boundFacts.accountBound=false;boundFacts.characterBound=true;boundFacts.owner="Other";
+        boundFacts.acquirePolicy=0;boundFacts.usePolicy=2;boundItem.binding=boundFacts;
+        assert(writeLive(address,100,{selection,spec,heal,boundItem,stat}));
         assert(LC::Read(db,address).size()==5);
         auto nextHeal=heal;nextHeal.values[0]=43;
         assert(writeLive(address,110,{nextHeal}));
@@ -3403,6 +3406,7 @@ int case_database_core(int, char**) {
         assert(readLive.size()==5&&readLive[2].field.kind==LC::Kind::Heal&&
                readLive[2].field.values[0]==43&&readLive[2].observedUs==110&&readLive[2].apiUs==0);
         assert(readLive[4].field.dependency==51&&readLive[4].observedUs==100);
+        assert(readLive[3].field.binding==boundItem.binding&&readLive[3].Eligible(100));
         assert(readLive[2].Eligible(110)&&!readLive[2].Eligible(0)&&!readLive[2].Eligible(111));
         assert(readLive[4].Eligible(100,51)&&!readLive[4].Eligible(100,52));
         auto staleAddress=address;staleAddress.binding.revision=2;
@@ -3430,6 +3434,7 @@ int case_database_core(int, char**) {
         assert(writeLive(address,126,{item}));
         const auto changed=LC::Read(db,address);
         assert(changed[3].field.values[0]==52&&changed[4].field.dependency==51);
+        assert(!changed[3].field.binding&&db.Scalar("SELECT count(*) FROM private_live_equipment_binding")==0);
         // Exercise maximum admitted template ID and failed transactions.
         auto last=selection;last.values[0]=GWL_MAX_TEMPLATES;
         assert(writeLive(address,128,{last}));

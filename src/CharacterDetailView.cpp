@@ -540,7 +540,12 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 if(!eq->upgrades_observed&&!eq->upgrades.empty())ImGui::TextDisabled("Reported upgrades only; other sockets unknown.");
             }
 
-            RenderEquipmentTooltipBody(item_info.get(),!eq->binding.empty(),[&]{
+            const auto binding=AlterEgo::EquipmentBindingState(*eq);
+            RenderEquipmentTooltipBody(item_info.get(),binding==AlterEgo::ItemBinding::State::Character||binding==AlterEgo::ItemBinding::State::Account,[&]{
+            if(binding!=AlterEgo::ItemBinding::State::Unknown){
+                AlterEgo::UI::TooltipLine(AlterEgo::ItemBinding::Name(binding),AlterEgo::UI::TooltipBody);
+                if(binding==AlterEgo::ItemBinding::State::Character&&!eq->bound_to.empty())ImGui::TextWrapped("Bound to %s",eq->bound_to.c_str());
+            }
             if(eq->charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(eq->charges));
 
             // An explicit zero on selectable gear is not a missing stat observation.

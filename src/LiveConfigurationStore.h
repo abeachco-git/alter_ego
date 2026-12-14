@@ -1,6 +1,7 @@
 #pragma once
 #include "AccountCacheSchema.h"
 #include "CacheCharacterBinding.h"
+#include "ItemBindingCache.h"
 #include "../include/gw2live.h"
 #include <array>
 #include <set>
@@ -29,6 +30,7 @@ struct Field {
     // identity and independently positive traits have durable coordinates.
     bool partial=false;
     uint8_t empty_traits=0; // specialization tiers observed zero, never omitted
+    std::optional<ItemBinding::Facts> binding{}; // only on an occupied base receipt
     bool TraitKnown(unsigned i)const{return i<3&&(values[i+1]||(empty_traits&(1u<<i)));}
 };
 // Internal cache coordinate, not a new provider/receipt field kind.
@@ -63,7 +65,8 @@ inline constexpr bool SkinPosition(int pos){
         (pos>=static_cast<int>(GWL_EQUIP_WEAPON_A_MAIN)&&pos<=static_cast<int>(GWL_EQUIP_WEAPON_AQUATIC_B));
 }
 inline bool Valid(const Field& f){
-    if(f.count<0||f.count>4||f.tab<0||f.tab>static_cast<int>(GWL_MAX_TEMPLATES))return false;
+    if(f.count<0||f.count>4||f.tab<0||f.tab>static_cast<int>(GWL_MAX_TEMPLATES)||
+       (f.binding&&(f.kind!=Kind::Item||f.count!=1||!f.values[0]||!ItemBinding::Valid(*f.binding))))return false;
     // Count zero is a fully observed empty line; count four preserves
     // the identity and sparse tier evidence (including explicit zeroes).
     if(f.kind==Kind::Specialization){
@@ -152,6 +155,8 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
     const auto key=[&](auto& q,const Field& f,int offset){
         q.Bind(1,a.account);q.Bind(2,a.name);q.Bind(3+offset,StorageKind(f));q.Bind(4+offset,f.tab);q.Bind(5+offset,f.position);
     };
+    auto forgetBinding=db.Prepare("DELETE FROM private_live_equipment_binding WHERE account=? AND character=? AND kind=7 AND tab=? AND position=?");
+    auto putBinding=db.Prepare("INSERT INTO private_live_equipment_binding VALUES(?,?,7,?,?,?,?,?,?,?,?,?)");
     // Stage base identities before dependent fields, regardless of input
     // order. A rejected base cannot authorize a current socket or stat.
     std::vector<Field> winners;
@@ -190,6 +195,18 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
             for(int i=0;i<4;++i)put.Bind(11+i,f.values[i]);
             for(int i=0;i<3;++i)put.Bind(15+i,f.kind==Kind::Specialization&&f.TraitKnown(i)?stamp:int64_t{0});
             put.Execute();put.Reset();
+            if(f.kind==Kind::Item){
+                forgetBinding.Bind(1,a.account);forgetBinding.Bind(2,a.name);
+                forgetBinding.Bind(3,f.tab);forgetBinding.Bind(4,f.position);
+                forgetBinding.Execute();forgetBinding.Reset();
+                if(f.binding){
+                    putBinding.Bind(1,a.account);putBinding.Bind(2,a.name);
+                    putBinding.Bind(3,f.tab);putBinding.Bind(4,f.position);
+                    putBinding.Bind(5,stamp);putBinding.Bind(6,f.values[0]);
+                    ItemBindingStore::Bind(putBinding,7,*f.binding);
+                    putBinding.Execute();putBinding.Reset();
+                }
+            }
         }
         // Anonymous empty tiers cannot replace a historical parent or be
         // attributed to it. A new identity retires them; a same-parent
@@ -269,8 +286,12 @@ inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdenti
     if(!Bound(db,a))return {};
     const auto builds=ApiWatermark(db,a,Kind::Specialization),equipment=ApiWatermark(db,a,Kind::Item);
     const auto activeBuild=ApiWatermark(db,a,Kind::BuildSelection),activeEquipment=ApiWatermark(db,a,Kind::EquipmentSelection);
-    auto q=db.Prepare("SELECT kind,tab,position,dependency,value_count,value1,value2,value3,value4,observed_us,trait1_us,trait2_us,trait3_us "
-        "FROM private_live_configuration_values WHERE account=? AND character=? AND binding_id=? AND binding_revision=? ORDER BY kind,tab,position");
+    auto q=db.Prepare("SELECT l.kind,l.tab,l.position,l.dependency,l.value_count,l.value1,l.value2,l.value3,l.value4,l.observed_us,l.trait1_us,l.trait2_us,l.trait3_us,"
+        "b.observed_us,b.account_bound,b.character_bound,b.acquire_policy,b.use_policy,b.owner "
+        "FROM private_live_configuration_values l LEFT JOIN private_live_equipment_binding b "
+        "ON b.account=l.account AND b.character=l.character AND b.kind=l.kind AND b.tab=l.tab AND b.position=l.position "
+        "AND b.observed_us=l.observed_us AND b.item_id=l.value1 "
+        "WHERE l.account=? AND l.character=? AND l.binding_id=? AND l.binding_revision=? ORDER BY l.kind,l.tab,l.position");
     q.Bind(1,a.account);q.Bind(2,a.name);q.Bind(3,a.binding.id);q.Bind(4,a.binding.revision);
     std::vector<Retained> out;
     while(q.Step()){
@@ -279,7 +300,7 @@ inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdenti
             static_cast<int>(q.Integer(1)),static_cast<int>(q.Integer(2)),
             static_cast<uint32_t>(q.Integer(3)),static_cast<int>(q.Integer(4)),{}};
         for(int i=0;i<4;++i)f.values[i]=static_cast<uint32_t>(q.Integer(5+i));
-        const auto stamp=q.Integer(9);
+        const auto stamp=q.Integer(9);f.binding=ItemBindingStore::Read(q,13);
         if(stamp<=0||out.size()>=GWL_MAX_TEMPLATES*256)throw std::runtime_error("Invalid retained configuration field");
         const auto api=f.kind==Kind::BuildSelection?activeBuild:f.kind==Kind::EquipmentSelection?activeEquipment:Build(f.kind)?builds:equipment;
         std::array<int64_t,3> tiers{};

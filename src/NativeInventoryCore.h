@@ -33,7 +33,7 @@ struct Slot {
     // Retrieval-only source evidence; not rehydrated into the Inventory UI.
     Cache::PrivateObservations::EquipmentValues sourceDetails;
     // Engaged only for a selected binding-capable instance observation.
-    std::optional<ItemBinding::Facts> liveBinding;
+    std::optional<ItemBinding::Facts> liveBinding{};
 };
 inline void ApplyBinding(Slot& s,const ItemBinding::Facts& f){
     s.liveBinding=f;s.binding=ItemBinding::Current(f);s.boundTo=ItemBinding::Owner(f);
@@ -101,7 +101,7 @@ struct LiveItemAdmission {
 struct BagContainer {
     uint32_t position=0;
     std::optional<uint32_t> item,capacity;
-    std::optional<ItemBinding::Facts> liveBinding;
+    std::optional<ItemBinding::Facts> liveBinding{};
 };
 struct BagSnapshot {std::vector<Slot> slots;std::vector<BagContainer> containers;};
 inline void CollectItemIds(std::set<uint32_t>& ids,const std::vector<Slot>& slots,const std::vector<BagContainer>& bags={}){

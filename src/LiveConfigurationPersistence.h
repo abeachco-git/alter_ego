@@ -51,7 +51,9 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,boo
         for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot)
             if(item.slot==EquipmentSlot(slot)){position=static_cast<int>(slot);break;}
         if(!position)continue;
-        out.push_back({Kind::Item,tab,position,0,item.id?1:0,{item.id}});
+        Field base{Kind::Item,tab,position,0,item.id?1:0,{item.id}};
+        if(item.id)base.binding=item.liveBinding;
+        out.push_back(std::move(base));
         if(!item.id)continue;
         if(item.stat_id)out.push_back({Kind::Stat,tab,position,item.id,1,{item.stat_id}});
         if(item.skin&&Cache::LiveConfigurationStore::SkinPosition(position))out.push_back({Kind::Skin,tab,position,item.id,1,{item.skin}});
@@ -108,6 +110,7 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
         if(!base)continue;
         EquipmentItem item;item.id=base->values[0];item.slot=EquipmentSlot(slot);item.tab=tab;
         if(!item.id){item.explicitly_empty=true;out.equipment.push_back(std::move(item));continue;}
+        if(base->binding)ApplyEquipmentBinding(item,*base->binding);
         if(const auto* f=receipt.Find(Kind::Stat,tab,pos))
             if(f->dependency==item.id)item.stat_id=f->values[0];
         if(const auto* f=receipt.Find(Kind::Skin,tab,pos))

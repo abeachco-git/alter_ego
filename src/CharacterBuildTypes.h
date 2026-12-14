@@ -13,6 +13,7 @@
 #include "CharacterProvenance.h"
 #include "ChatLink.h"
 #include "SkillEditTypes.h"
+#include "ItemBindingCore.h"
 
 namespace AlterEgo {
 
@@ -42,7 +43,22 @@ namespace AlterEgo {
         bool explicitly_empty=false; // receipt-qualified Live position, never inferred from omission
         bool skin_unavailable=false; // invalid/null retrieved skin, not omitted/default
         bool stat_explicitly_empty=false; // transient qualified Live zero; default is not proof of absence
+        std::optional<ItemBinding::Facts> liveBinding{};
     };
+    inline void ApplyEquipmentBinding(EquipmentItem& item,const ItemBinding::Facts& facts){
+        item.liveBinding=facts;
+        const auto state=ItemBinding::Current(facts);
+        item.binding_known=state!=ItemBinding::State::Unknown;
+        item.binding=state==ItemBinding::State::Character?"Character":state==ItemBinding::State::Account?"Account":"";
+        item.bound_to=ItemBinding::Owner(facts);
+        item.bound_to_known=facts.owner.has_value()||facts.characterBound==false;
+    }
+    inline ItemBinding::State EquipmentBindingState(const EquipmentItem& item){
+        if(item.liveBinding)return ItemBinding::Current(*item.liveBinding);
+        if(item.binding=="Character")return ItemBinding::State::Character;
+        if(item.binding=="Account")return ItemBinding::State::Account;
+        return ItemBinding::State::Unknown;
+    }
 
 
     // A gear slot in a saved build (user-entered stats/upgrades)

@@ -641,8 +641,20 @@ std::optional<Character> ProjectExtendedEquipmentTab(const std::vector<GWL_Exten
     std::vector<GWL_EquipmentSockets> sockets;
     base.reserve(rows.size());sockets.reserve(rows.size());
     for(const auto& row:rows){base.push_back(row.appearance);sockets.push_back(row.sockets);}
-    return ProjectAppearanceTab<Catalog>(base,character,scope,tab,
+    auto result=ProjectAppearanceTab<Catalog>(base,character,scope,tab,
         capabilities&GWL_CAP_EQUIPMENT_SOCKETS?&sockets:nullptr);
+    if(result&&(capabilities&GWL_CAP_EQUIPMENT_BINDING))for(auto& item:result->equipment){
+        if(!item.id)continue;
+        const auto match=std::find_if(rows.begin(),rows.end(),[&](const auto& row){
+            const auto& e=row.appearance.equipment;
+            const auto* slot=EquipmentSlot(e.slot);
+            return slot&&item.slot==slot&&static_cast<int>(e.template_index)+1==tab&&
+                e.item_id.state==GWL_VALUE_KNOWN&&e.item_id.value==item.id;
+        });
+        if(match!=rows.end())if(const auto binding=DecodeBinding(match->binding))
+            ApplyEquipmentBinding(item,ItemBinding::FromDecoded(*binding));
+    }
+    return result;
 }
 // Exact semantic rows are independent of collection ordering. A duplicate
 // is different from an absent slot; callers that encode data must fail closed.

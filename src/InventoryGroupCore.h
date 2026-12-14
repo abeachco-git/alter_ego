@@ -81,7 +81,7 @@ inline std::optional<PhysicalPosition> CharacterStorageStack(const Slot& s){
 struct LocationBindingEvidence {
     Binding binding=Binding::Unknown;
     std::string boundTo;
-    std::optional<ItemBinding::Facts> liveBinding;
+    std::optional<ItemBinding::Facts> liveBinding{};
     bool operator==(const LocationBindingEvidence& b)const{
         return binding==b.binding&&boundTo==b.boundTo&&liveBinding==b.liveBinding;
     }

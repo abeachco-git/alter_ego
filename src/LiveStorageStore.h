@@ -2,6 +2,7 @@
 #include "AccountCacheSchema.h"
 #include "CacheCharacterBinding.h"
 #include "LiveStoragePolicy.h"
+#include "ItemBindingCache.h"
 #include <functional>
 
 namespace AlterEgo::Cache::LiveStorageStore {
@@ -10,7 +11,7 @@ static_assert(GWL_MAX_ITEMS==4096&&GWL_ITEM_POSITION==1&&GWL_BAG_POSITION==2,
     "Storage coordinate bound changes require an explicit schema revision");
 struct Field {
     uint32_t kind=GWL_ITEM_POSITION,container=0,position=0,item=0,quantity=0,capacity=0;
-    std::optional<ItemBinding::Facts> binding;
+    std::optional<ItemBinding::Facts> binding{};
 };
 inline auto Key(const Field& f){return std::make_tuple(f.kind,f.container,f.position);}
 inline bool Valid(L::Domain domain,const Field& f){
@@ -62,19 +63,6 @@ inline std::optional<std::vector<Field>> Fields(L::Domain domain,const Character
         if((b.item&&!*b.item)||(b.capacity&&!*b.capacity))return {};
         if(!append({GWL_BAG_POSITION,0,b.position,b.item.value_or(0),0,b.capacity.value_or(0),b.liveBinding}))return {};
     }
-    return out;
-}
-// Missing sidecar = legacy; present sidecar with NULL fields = independently
-// unavailable extension observations. False and policy zero are values.
-inline std::optional<ItemBinding::Facts> ReadBinding(Database::Statement& q,int column){
-    if(q.IsNull(column))return {};
-    ItemBinding::Facts out;
-    if(!q.IsNull(column+1))out.accountBound=q.Integer(column+1)!=0;
-    if(!q.IsNull(column+2))out.characterBound=q.Integer(column+2)!=0;
-    if(!q.IsNull(column+3))out.acquirePolicy=static_cast<uint32_t>(q.Integer(column+3));
-    if(!q.IsNull(column+4))out.usePolicy=static_cast<uint32_t>(q.Integer(column+4));
-    if(!q.IsNull(column+5))out.owner=q.Text(column+5);
-    if(!ItemBinding::Valid(out))throw std::runtime_error("Invalid retained instance binding");
     return out;
 }
 inline int64_t ApiWatermark(int64_t success,std::optional<int64_t> exact){
@@ -204,12 +192,7 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
         key(forgetBinding,f,0);forgetBinding.Execute();forgetBinding.Reset();
         if(f.binding){
             key(putBinding,f,0);putBinding.Bind(7,stamp);putBinding.Bind(8,f.item);
-            const auto number=[&](int i,const auto& v){
-                if(v)putBinding.Bind(i,static_cast<int64_t>(*v));else putBinding.BindNull(i);
-            };
-            number(9,f.binding->accountBound);number(10,f.binding->characterBound);
-            number(11,f.binding->acquirePolicy);number(12,f.binding->usePolicy);
-            if(f.binding->owner)putBinding.Bind(13,*f.binding->owner);else putBinding.BindNull(13);
+            ItemBindingStore::Bind(putBinding,9,*f.binding);
             putBinding.Execute();putBinding.Reset();
         }
         if(f.kind==GWL_ITEM_POSITION){
@@ -286,7 +269,7 @@ inline std::vector<Retained> Read(Database::Connection& db,L::Domain domain,cons
     while(q.Step()){
         Field f{static_cast<uint32_t>(q.Integer(0)),static_cast<uint32_t>(q.Integer(1)),static_cast<uint32_t>(q.Integer(2)),
             static_cast<uint32_t>(q.Integer(3)),static_cast<uint32_t>(q.Integer(4)),static_cast<uint32_t>(q.Integer(5))};
-        const auto stamp=q.Integer(6);f.binding=ReadBinding(q,7);
+        const auto stamp=q.Integer(6);f.binding=ItemBindingStore::Read(q,7);
         if(!Valid(domain,f)||stamp<=0||out.size()>=GWL_MAX_ITEMS)throw std::runtime_error("Invalid retained storage observation");
         out.push_back({f,stamp,api});
     }
@@ -313,7 +296,7 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
         slot.account=q.Text(0);slot.scope=q.Text(1);slot.character=q.Text(2);
         Field f{static_cast<uint32_t>(q.Integer(3)),static_cast<uint32_t>(q.Integer(4)),static_cast<uint32_t>(q.Integer(5)),
             static_cast<uint32_t>(q.Integer(6)),static_cast<uint32_t>(q.Integer(7)),static_cast<uint32_t>(q.Integer(8))};
-        f.binding=ReadBinding(q,12);
+        f.binding=ItemBindingStore::Read(q,12);
         const auto domain=slot.scope=="Bags"?L::Domain::Bags:slot.scope=="Bank"?L::Domain::Bank:L::Domain::Shared;
         if(!Valid(domain,f))throw std::runtime_error("Invalid Live item evidence");
         if(f.kind==GWL_BAG_POSITION&&!f.item){
