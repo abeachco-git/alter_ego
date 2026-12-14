@@ -14,7 +14,7 @@ void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info);
 void RenderConfiguredItemTooltip(const AlterEgo::ItemInfo& info);
 void RenderItemPriceFooter(const AlterEgo::ItemInfo& info,bool equipment=false,bool bound=false);
 void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::UpgradeEntry>& entries,
-    const AlterEgo::ItemInfo* equipment=nullptr,bool showInfusionCapacity=true);
+    const AlterEgo::ItemInfo* equipment=nullptr,bool showInfusionCapacity=true,bool infusionObservationComplete=true);
 AlterEgo::TooltipCore::UpgradeKind CachedUpgradeKind(uint32_t id);
 void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const AlterEgo::ItemInfo* equipment);
 void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,

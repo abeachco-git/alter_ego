@@ -254,7 +254,7 @@ AlterEgo::TooltipCore::UpgradeKind CachedUpgradeKind(uint32_t id){
     return K::Other;
 }
 void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::UpgradeEntry>& entries,
-    const AlterEgo::ItemInfo* equipment,bool showInfusionCapacity){
+    const AlterEgo::ItemInfo* equipment,bool showInfusionCapacity,bool infusionObservationComplete){
     using namespace AlterEgo;
     using namespace TooltipCore;
     using K=UpgradeKind;
@@ -266,12 +266,7 @@ void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::Upgra
         if(!count&&!(kind==K::Infusion&&slots&&*slots))continue;
         ImGui::Separator();
         std::string label=heading;
-        if(kind==K::Infusion){
-            label+=" ("+std::to_string(count);
-            if(slots)label+=" / "+std::to_string(*slots);
-            else label+=" recorded";
-            label+=")";
-        }
+        if(kind==K::Infusion)label=InfusionCountLabel(count,slots,infusionObservationComplete);
         UI::TooltipLine(label.c_str(),UI::TooltipBody);
         ImGui::Indent(8.f);
         std::map<std::string,int64_t> total;

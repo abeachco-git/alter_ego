@@ -55,6 +55,24 @@ template<class Json> std::optional<size_t> DefinitionInfusionSlots(const Json& d
     }
     return slots->size();
 }
+// Installed count is exact only with complete observation evidence.
+inline std::string InfusionCountLabel(size_t count,std::optional<size_t> slots,bool observed){
+    std::string label="Infusions (";
+    if(!observed){
+        if(!count){
+            label+="not reported";
+            if(slots)label+="; "+std::to_string(*slots)+(*slots==1?" socket":" sockets");
+        }else{
+            label+=std::to_string(count)+" recorded";
+            if(slots)label+=" / "+std::to_string(*slots);
+        }
+    }else{
+        label+=std::to_string(count);
+        if(slots)label+=" / "+std::to_string(*slots);
+        else label+=" recorded";
+    }
+    return label+")";
+}
 // Only flat positive, explicitly displayed attribute bonuses participate in
 // the tooltip subtotal; never infer bonuses from the item name or conditional text.
 std::optional<std::pair<std::string,int64_t>> FlatBonus(const std::string& line);

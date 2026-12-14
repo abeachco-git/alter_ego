@@ -1,7 +1,13 @@
 #include "../src/InfusionTotalsCore.h"
+#include "../src/TooltipCore.h"
 #include <cassert>
 using namespace AlterEgo;
 int case_infusion_totals(int, char**) {
+    assert(TooltipCore::InfusionCountLabel(0,1,true)=="Infusions (0 / 1)");
+    assert(TooltipCore::InfusionCountLabel(1,2,true)=="Infusions (1 / 2)");
+    assert(TooltipCore::InfusionCountLabel(0,1,false)=="Infusions (not reported; 1 socket)");
+    assert(TooltipCore::InfusionCountLabel(1,2,false)=="Infusions (1 recorded / 2)");
+    assert(TooltipCore::InfusionCountLabel(0,std::nullopt,false)=="Infusions (not reported)");
     assert(AgonyRequirement(162) == 150);
     assert(AgonyRequirement(135) == 135);
     assert(AgonyRequirement(-1) == 0);
@@ -83,6 +89,10 @@ int case_infusion_totals(int, char**) {
     assert(!CollectLiveInfusionInputs(C::LandA,false,resolve,noSockets).complete);
     equipment["Ring1"]={42,false,false,{}};
     assert(!CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets).complete);
+    equipment["Ring1"].infusions_observed=true;
+    observed=CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets);
+    assert(observed.complete&&observed.ids.empty());
+    equipment["Ring1"].infusions_observed=false;
     equipment["Ring1"].explicitly_empty=true;
     observed=CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets);
     assert(observed.complete&&observed.ids.empty());

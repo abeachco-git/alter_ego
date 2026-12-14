@@ -23,6 +23,7 @@
 #include "EquipmentLayout.h"
 #include "DyeChannelCore.h"
 #include "EquipmentTabCore.h"
+#include "EquipmentSocketEvidence.h"
 #include "CharacterToolsCore.h"
 #include "InfusionTotalsView.h"
 #include "NativeAccounts.h"
@@ -537,7 +538,6 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             if(source)ImGui::TextDisabled("Source: %s",source);
             if(partial){
                 if(!eq->upgrades_observed&&!eq->upgrades.empty())ImGui::TextDisabled("Reported upgrades only; other sockets unknown.");
-                if(!eq->infusions_observed&&!eq->infusions.empty())ImGui::TextDisabled("Reported infusions only; other sockets unknown.");
             }
 
             RenderEquipmentTooltipBody(item_info.get(),!eq->binding.empty(),[&]{
@@ -581,7 +581,8 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 const auto kind=CachedUpgradeKind(id);
                 entries.push_back({kind==UpgradeKind::Enrichment?kind:UpgradeKind::Infusion,id,{},{}});
             }
-            RenderInstalledUpgradeGroups(entries,item_info.get(),std::strcmp(slotName,"Amulet")!=0);
+            RenderInstalledUpgradeGroups(entries,item_info.get(),std::strcmp(slotName,"Amulet")!=0,
+                SocketEvidence::InfusionsComplete(*eq));
             },[&]{
             // Appearance is a separate lightweight section, only when present.
             bool appearanceHeading=false;
