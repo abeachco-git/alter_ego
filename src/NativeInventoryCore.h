@@ -150,13 +150,13 @@ inline std::optional<PhysicalPosition> DecodePhysicalPosition(const Slot& s){
     }
     return std::nullopt;
 }
-inline std::string LocationLabel(const Slot& s,bool qualifyInstalled=true){
+inline std::string LocationLabel(const Slot& s,bool qualifyInstalled=true,bool includeBagCapacity=true){
     std::string label=s.scope;
     if(!s.character.empty())label+=" / "+s.character;
     if(EquippedBagObservation(s)){
         const auto index=PositionIndex(std::string_view(s.position).substr(EquippedBagPrefix.size()));
         if(index)label+=" / Bag "+std::to_string(*index+1);
-        label+=" / Equipped";if(s.bagCapacity)label+=" ("+std::to_string(*s.bagCapacity)+" slots)";
+        label+=" / Equipped";if(includeBagCapacity&&s.bagCapacity)label+=" ("+std::to_string(*s.bagCapacity)+" slots)";
         return label;
     }
     if(const auto p=DecodePhysicalPosition(s)){

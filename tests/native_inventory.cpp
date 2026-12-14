@@ -2782,6 +2782,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(physicalBag!=observed.rows.end()&&physicalBag->slot.id==12345&&physicalBag->slot.count==1&&physicalBag->slot.bagCapacity==2);
     assert(!InstalledObservation(physicalBag->slot)&&physicalBag->slot.binding==Binding::Unknown);
     assert(LocationLabel(physicalBag->slot)=="Bags / A / Bag 3 / Equipped (2 slots)");
+     assert(LocationLabel(physicalBag->slot,true,false)=="Bags / A / Bag 3 / Equipped");
     auto candidate=physicalBag->slot;candidate.binding=Binding::Unbound;
     assert(!UsableLoose(candidate,"account-a","A",ItemFlags{true,false,false,false},true));
     assert(!PotentiallySellable(candidate,ItemFlags{true,false,false,false},true));

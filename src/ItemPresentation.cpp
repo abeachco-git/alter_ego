@@ -136,11 +136,11 @@ void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std:
     ImGui::EndTooltip();
 }
 static std::vector<AlterEgo::TooltipCore::ItemDefinitionLine> DefinitionPresentationLines(const AlterEgo::ItemInfo& info,
-    unsigned parts,AlterEgo::TooltipCore::ItemContext context,bool omitZeroLevel,bool resolvedRelicEffect=false){
+    unsigned parts,AlterEgo::TooltipCore::ItemContext context,bool omitZeroLevel,bool resolvedRelicEffect=false,std::optional<uint32_t> observedBagCapacity=std::nullopt){
     using namespace AlterEgo::TooltipCore;
-    auto lines=ItemDefinitionLines(info.type,info.rarity,info.description,info.details,parts,context,resolvedRelicEffect);
+    auto lines=ItemDefinitionLines(info.type,info.rarity,info.description,info.details,parts,context,resolvedRelicEffect,info.name,observedBagCapacity);
     if(parts&ItemAcquisition){
-        auto extra=ItemAcquisitionLines(info.optional_metadata,omitZeroLevel);
+        auto extra=ItemAcquisitionLines(info.optional_metadata,omitZeroLevel||info.type=="Bag");
         lines.insert(lines.end(),extra.begin(),extra.end());
     }
     return lines;
@@ -150,10 +150,10 @@ bool HasItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool
     return std::any_of(lines.begin(),lines.end(),[](const auto& line){return !PlainItemDescription(line.text).empty();});
 }
 static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,
-    AlterEgo::TooltipCore::ItemContext context,bool groupedSockets=false,bool omitZeroLevel=false,bool resolvedRelicEffect=false){
+    AlterEgo::TooltipCore::ItemContext context,bool groupedSockets=false,bool omitZeroLevel=false,bool resolvedRelicEffect=false,std::optional<uint32_t> observedBagCapacity=std::nullopt){
     using namespace AlterEgo;
     using namespace TooltipCore;
-    for(const auto& line:DefinitionPresentationLines(info,parts,context,omitZeroLevel,resolvedRelicEffect)){
+    for(const auto& line:DefinitionPresentationLines(info,parts,context,omitZeroLevel,resolvedRelicEffect,observedBagCapacity)){
         if(groupedSockets&&line.part==ItemUtility&&line.text.rfind(InfusionSlotLabel,0)==0)continue;
         const auto text=PlainItemDescription(line.text);
         if(text.empty())continue;
@@ -168,8 +168,8 @@ static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info
         }
     }
 }
-void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,bool omitZeroLevel){
-    RenderItemDefinitionDetailsForContext(info,parts,tooltip,AlterEgo::TooltipCore::ItemContext::Standalone,false,omitZeroLevel);
+void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,bool omitZeroLevel,std::optional<uint32_t> observedBagCapacity){
+    RenderItemDefinitionDetailsForContext(info,parts,tooltip,AlterEgo::TooltipCore::ItemContext::Standalone,false,omitZeroLevel,false,observedBagCapacity);
 }
 void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info){
     using namespace AlterEgo::TooltipCore;

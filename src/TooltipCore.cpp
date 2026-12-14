@@ -1,4 +1,5 @@
 #include "TooltipCore.h"
+#include <cctype>
 
 // Runtime presentation helpers; not part of the public data or seed target.
 namespace AlterEgo::TooltipCore {
@@ -101,6 +102,42 @@ std::string ConfiguredEquipmentDescription(const std::string& raw) {
     return InstalledUpgradeDescription(text);
 }
 
+static std::string LowerAscii(std::string value){
+    for(auto& c:value)if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+    return value;
+}
+bool BagNameStatesCapacity(const std::string& name,uint32_t capacity){
+    const auto lower=LowerAscii(name);
+    for(const auto* separator:{" ","-"}){
+        const auto token=std::to_string(capacity)+separator+"slot";
+        size_t at=0;
+        while((at=lower.find(token,at))!=std::string::npos){
+            auto end=at+token.size();
+            if(end<lower.size()&&lower[end]=='s')++end;
+            if((at==0||!std::isalnum(static_cast<unsigned char>(lower[at-1])))&&
+               (end==lower.size()||!std::isalnum(static_cast<unsigned char>(lower[end]))))return true;
+            ++at;
+        }
+    }
+    return false;
+}
+std::string BagDescriptionWithoutCapacity(const std::string& raw,uint32_t capacity){
+    const auto plain=StripGW2Markup(raw);
+    const auto first=plain.find_first_not_of(" \t\r\n");
+    if(first==std::string::npos)return raw;
+    const auto token=std::to_string(capacity)+" slots";
+    if(LowerAscii(plain.substr(first,token.size()))!=token)return raw;
+    auto end=first+token.size();
+    // Only strip a complete leading sentence or line, never meaningful prose.
+    if(end<plain.size()&&plain[end]=='.')++end;
+    else{
+        end=plain.find_first_not_of(" \t\r",end);
+        if(end!=std::string::npos&&plain[end]!='\n')return raw;
+    }
+    if(end==std::string::npos)return {};
+    const auto rest=plain.find_first_not_of(" \t\r\n",end);
+    return rest==std::string::npos?std::string{}:plain.substr(rest);
+}
 std::string TrimLine(const std::string& s) {
     const auto start=s.find_first_not_of(" \t\r");
     return start==std::string::npos?std::string{}:s.substr(start,s.find_last_not_of(" \t\r")-start+1);

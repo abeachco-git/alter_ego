@@ -746,7 +746,13 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     ImGui::TextColored(color,"%s",name.c_str());
                     const bool material=slot.scope=="Materials";
                     ImGui::TextUnformatted(PhysicalQuantityTooltip(count).c_str());
-                    if(!material)ImGui::TextDisabled("%s",LocationLabel(slot).c_str());
+                    const auto bagCapacity=EquippedBagObservation(slot)?slot.bagCapacity:std::nullopt;
+                    const auto definitionCapacity=current&&current->type=="Bag"?TooltipCore::BagDefinitionCapacity(current->details):std::nullopt;
+                    // Keep conflicting observed capacity visible; otherwise the shared item details show it once.
+                    const bool showLocationCapacity=bagCapacity&&(current&&current->type=="Bag"?
+                        definitionCapacity&&*definitionCapacity!=*bagCapacity:
+                        !TooltipCore::BagNameStatesCapacity(name,*bagCapacity));
+                    if(!material)ImGui::TextDisabled("%s",LocationLabel(slot,true,showLocationCapacity).c_str());
                     if(live)ImGui::TextDisabled("%s",!LiveQuantityKnown(slot)&&count?"Live location; API quantity":"Live observation");
                     else if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
                     else if(slot.binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(slot.binding));
@@ -755,8 +761,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                         const auto type=current?current->type:live?live->type:row->type;
                         if(!type.empty()&&type!="Unknown")ImGui::TextUnformatted(CatalogEquipment::CategoryDisplayLabel(type).c_str());
                     }
-                    if(current)RenderItemDefinitionDetails(*current,material?TooltipCore::ItemAll&~TooltipCore::ItemType:TooltipCore::ItemAll,true,material);
-                    else if(meta&&!meta->description.empty())ImGui::TextWrapped("%s",PlainItemDescription(meta->description).c_str());
+                    if(current)RenderItemDefinitionDetails(*current,material?TooltipCore::ItemAll&~TooltipCore::ItemType:TooltipCore::ItemAll,true,material,bagCapacity);
+                    else if(meta&&!meta->description.empty()){
+                        const auto description=PlainItemDescription(bagCapacity?TooltipCore::BagDescriptionWithoutCapacity(meta->description,*bagCapacity):meta->description);
+                        if(!description.empty())ImGui::TextWrapped("%s",description.c_str());
+                    }
                     ImGui::EndTooltip();
                 }
                 std::map<std::pair<std::string,std::string>,int64_t> targets;
@@ -897,7 +906,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const bool bound=flags!=v->inventory.flags.end()&&(flags->second.accountBound||flags->second.soulbound||flags->second.bindOnUse);
     ItemInfo prior;
     const bool fallback=!definition&&meta&&meta->complete;
-    if(fallback){prior.type=itemType;prior.rarity=itemRarity;prior.description=meta->description;prior.details=meta->details;}
+    if(fallback){prior.name=name;prior.type=itemType;prior.rarity=itemRarity;prior.description=meta->description;prior.details=meta->details;}
     const bool info=definition?HasItemDefinitionDetails(*definition,detailParts,true)||TooltipCore::VendorValue(definition->optional_metadata).has_value():
         fallback?HasItemDefinitionDetails(prior,detailParts,true):true;
     if(bound||info)RenderSectionHeader("Item Information",UI::SectionGold);

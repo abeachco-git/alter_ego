@@ -14,6 +14,18 @@ inline const char* WeaponTypeLabel(const std::string& name){
     if(name=="Speargun")return "Harpoon Gun";
     return name.c_str();
 }
+template<class Json> std::optional<uint32_t> BagDefinitionCapacity(const Json& details){
+    if(!details.is_object())return std::nullopt;
+    const auto it=details.find("size");
+    if(it==details.end())return std::nullopt;
+    if(it->is_number_unsigned()){
+        const auto n=it->template get<uint64_t>();if(n<=UINT32_MAX)return static_cast<uint32_t>(n);
+    }else if(it->is_number_integer()){
+        const auto n=it->template get<int64_t>();if(n>=0&&n<=UINT32_MAX)return static_cast<uint32_t>(n);
+    }
+    return std::nullopt;
+}
+inline std::string BagCapacityLabel(uint32_t size){return "Capacity: "+std::to_string(size)+" slots";}
 template<class Json> std::vector<ItemDefinitionLine> DefinitionLines(
     const std::string& type,const std::string& rarity,const std::string& description,
     const Json& details,unsigned parts=ItemAll,bool showFixedHeading=true,bool resolvedRelicEffect=false){
@@ -47,8 +59,7 @@ template<class Json> std::vector<ItemDefinitionLine> DefinitionLines(
     if(lo&&hi&&*lo>=0&&*hi>=*lo)add(ItemCombat,"Weapon Strength: "+std::to_string(*lo)+" - "+std::to_string(*hi));
     const auto charges=integer(details,"charges");
     if(charges&&*charges>=0&&*charges<=UINT32_MAX)add(ItemUtility,"Definition charges: "+std::to_string(*charges));
-    const auto size=integer(details,"size");
-    if(type=="Bag"&&size&&*size>=0&&*size<=UINT32_MAX)add(ItemUtility,"Capacity: "+std::to_string(*size)+" slots");
+    if(type=="Bag")if(const auto size=BagDefinitionCapacity(details))add(ItemUtility,BagCapacityLabel(*size));
     if(type=="Weapon"){
         const auto damage=str(details,"damage_type");
         if(!damage.empty())add(ItemCombat,"Damage type: "+damage);

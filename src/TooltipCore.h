@@ -35,6 +35,8 @@ std::string ConfiguredEquipmentDescription(const std::string& raw);
 // and ordered tier bonuses; only identical lines from distinct source fields
 // are redundant. Keep identical rows within one source (unknown semantics).
 std::string TrimLine(const std::string& s);
+bool BagNameStatesCapacity(const std::string& name,uint32_t capacity);
+std::string BagDescriptionWithoutCapacity(const std::string& raw,uint32_t capacity);
 std::vector<ItemDefinitionLine> CompactInstalledLines(const std::vector<ItemDefinitionLine>& lines);
 enum class UpgradeKind { Rune, Sigil, Infusion, Enrichment, Other };
 struct UpgradeEntry {UpgradeKind kind;uint32_t id=0;std::string name,attribute;};
@@ -151,12 +153,26 @@ template<class Json> std::vector<std::string> CalculatedStatLines(const Json& de
 }
 template<class Json> std::vector<ItemDefinitionLine> ItemDefinitionLines(
     const std::string& type,const std::string& rarity,const std::string& description,
-    const Json& details,unsigned parts=ItemAll,ItemContext context=ItemContext::Standalone,bool resolvedRelicEffect=false){
+    const Json& details,unsigned parts=ItemAll,ItemContext context=ItemContext::Standalone,bool resolvedRelicEffect=false,
+    const std::string& name={},std::optional<uint32_t> observedBagCapacity=std::nullopt){
     const bool installed=context==ItemContext::InstalledUpgrade;
     const bool configured=context==ItemContext::ConfiguredEquipment;
-    const auto text=configured?ConfiguredEquipmentDescription(description):
+    auto text=configured?ConfiguredEquipmentDescription(description):
         installed?InstalledUpgradeDescription(description):description;
+    const auto definitionCapacity=type=="Bag"?BagDefinitionCapacity(details):std::nullopt;
+    const auto capacity=type=="Bag"?(definitionCapacity?definitionCapacity:observedBagCapacity):std::nullopt;
+    const bool capacityInName=capacity&&BagNameStatesCapacity(name,*capacity);
+    if(capacity&&(capacityInName||(parts&ItemUtility)))text=BagDescriptionWithoutCapacity(text,*capacity);
     auto out=DefinitionLines(type,rarity,text,details,parts,!installed,resolvedRelicEffect);
+    if(capacity){
+        if(capacityInName)out.erase(std::remove_if(out.begin(),out.end(),[&](const auto& line){
+            return line.part==ItemUtility&&line.text==BagCapacityLabel(*capacity);
+        }),out.end());
+        else if(!definitionCapacity&&(parts&ItemUtility)){
+            const auto at=std::find_if(out.begin(),out.end(),[](const auto& line){return line.part==ItemDescription;});
+            out.insert(at,ItemDefinitionLine{ItemUtility,BagCapacityLabel(*capacity)});
+        }
+    }
     if(!installed&&!configured)return out;
     // Filter identified nonfunctional sentences from structured effects too:
     // some cosmetic infusions expose them through infix_upgrade.buff.

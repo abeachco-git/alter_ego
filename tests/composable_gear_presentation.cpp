@@ -165,6 +165,20 @@ int case_composable_gear_presentation(int, char**) {
     lines=ItemDefinitionLines("Tool","Basic","",Json{{"type","Salvage"},{"charges",25}},ItemUtility);
     assert(lines.size()==1&&contains("Definition charges: 25"));
     lines=ItemDefinitionLines("Bag","Basic","",Json{{"size",20}},ItemUtility);assert(contains("Capacity: 20 slots"));
+    const Json bagDetails={{"size",20}};
+    const auto bagLines=[&](const std::string& name,const std::string& description,const Json& data=Json{{"size",20}},std::optional<uint32_t> observed=std::nullopt){
+        return ItemDefinitionLines("Bag","Basic",description,data,ItemAll,ItemContext::Standalone,false,name,observed);
+    };
+    lines=bagLines("20 Slot Gossamer Bag","20 Slots");assert(lines.size()==1&&contains("Bag"));
+    lines=bagLines("20 Slot Invisible Bag","20 Slots. Items will not move.");assert(lines.size()==2&&contains("Items will not move.")&&!contains("Capacity: 20 slots"));
+    lines=bagLines("Custom Coin Purse","20 Slots<br><c=@flavor>Flavor text.</c>");assert(lines.size()==3&&contains("Capacity: 20 slots")&&contains("Flavor text."));
+    lines=bagLines("Custom Bag","20 Slots",Json::object(),20);assert(lines.size()==2&&contains("Capacity: 20 slots"));
+    lines=bagLines("Custom Bag","20 Slots",Json::object());assert(contains("20 Slots")&&!contains("Capacity: 20 slots"));
+    lines=bagLines("18 Slot Bag","18 Slots",bagDetails);assert(contains("Capacity: 20 slots")&&contains("18 Slots"));
+    assert(!BagNameStatesCapacity("120 Slot Bag",20)&&!BagNameStatesCapacity("20 Slotting Bag",20));
+    assert(BagNameStatesCapacity("Reinforced 20-slot Bag",20));
+    assert(BagDescriptionWithoutCapacity("20 Slots may be reserved.",20)=="20 Slots may be reserved.");
+    assert(ItemAcquisitionLines(Json{{"level",0u}},true).empty()&&!ItemAcquisitionLines(Json{{"level",80u}},true).empty());
     lines=ItemDefinitionLines("Armor","Rare","",Json{{"infusion_slots",Json::array()}},ItemUtility);assert(contains("Infusion slots: 0"));
     lines=ItemDefinitionLines("Armor","Legendary","",Json{{"infusion_slots",Json::array({Json::object()})}},ItemUtility);assert(contains("Infusion slots: 1"));
     assert((Presentation::ComponentStatIds("armor",component)==std::vector<uint32_t>{999}));
