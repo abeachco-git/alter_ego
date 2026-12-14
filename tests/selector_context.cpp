@@ -1416,6 +1416,13 @@ int case_selector_context(int, char**) {
     // window, including identical source IDs across different periods.
     namespace V=AlterEgo::VaultAssistUI;
     namespace A=AlterEgo::VaultAssist;
+    namespace CT=AlterEgo::CompletionTheme;
+    assert(V::CountdownColor(1801)==CT::kBountyFuture);
+    assert(V::CountdownColor(1800)==CT::kBountyToday);
+    assert(V::CountdownColor(421)==CT::kBountyToday);
+    assert(V::CountdownColor(420)==ImGui::GetColorU32(DestructiveText));
+    assert(V::CountdownColor(0)==ImGui::GetColorU32(DestructiveText));
+    assert(V::CountdownColor(-1)==ImGui::GetColorU32(ImGuiCol_TextDisabled));
     ImGuiID vaultIds[3][5]{};
     ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3];
     bool vaultOpen[3]{};

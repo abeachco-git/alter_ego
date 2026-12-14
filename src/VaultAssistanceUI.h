@@ -2,6 +2,7 @@
 #include "VaultAssistance.h"
 #include "UIControls.h"
 #include "VaultReminderUI.h"
+#include "CompletionTheme.h"
 
 namespace AlterEgo::VaultAssistUI {
 // All three periods share a native scroll child. Scope every objective
@@ -42,6 +43,14 @@ inline void LocationContext(const char* surface,const VaultAssist::Destination& 
     ImGui::PopID();
 }
 inline float ActionWidth(){return 23.f*ImGui::GetFontSize()/13.f;}
+// Reuse the Clears bounty palette, with the existing application red for
+// imminent events. Boundaries follow exact remaining seconds.
+inline ImU32 CountdownColor(int seconds){
+    if(seconds<0)return ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    if(seconds<=7*60)return ImGui::GetColorU32(UI::DestructiveText);
+    if(seconds<=30*60)return CompletionTheme::kBountyToday;
+    return CompletionTheme::kBountyFuture;
+}
 // Use one measured header for all destinations. Reserve the timer and bell
 // independently of the copy target; the map stays muted beside the title.
 inline float DestinationWidth(const VaultAssist::Options& options){
@@ -100,7 +109,7 @@ inline void DestinationRow(const VaultAssist::Destination& d,float width,int64_t
     if(tail>0.f){
         const float end=p.x+width-bellW;
         const float begin=std::max(right+gap,end-ImGui::CalcTextSize(timer.c_str()).x);
-        UI::DrawEllipsizedText(draw,ImVec2(begin,p.y),ImVec2(end,p.y+line),ImGui::GetColorU32(UI::WarningText),timer);
+        UI::DrawEllipsizedText(draw,ImVec2(begin,p.y),ImVec2(end,p.y+line),CountdownColor(time),timer);
         if(bellW>0.f&&tail>=bellW)
             VaultReminderUI::Bell(draw,ImVec2(p.x+width-font,p.y+(line-font)*.5f),font,
                 marked?ImGui::GetColorU32(UI::WarningText):muted);
@@ -131,9 +140,7 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
     if(options.empty()||width<=0.f)return;
     const auto& first=options.front();
     const int next=NextSeconds(first,utc);
-    const ImU32 color=next>=0&&next<=300?IM_COL32(125,210,150,255):
-        next>=0&&next<=1800?IM_COL32(224,190,119,255):IM_COL32(157,175,194,255);
-    const std::string hint=next>=0?first.label+" - "+Countdown(next):first.label;
+    const std::string timer=next>=0?Countdown(next):std::string{};
     const float scale=ImGui::GetFontSize()/13.f;
     const float lineH=ImGui::GetTextLineHeight()+8.f*scale;
     const auto p=ImGui::GetCursorScreenPos();
@@ -148,8 +155,9 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
     const bool hovered=ImGui::IsItemHovered();
     const bool marked=VaultReminderUI::Marked(first,utc);
     const float bellW=marked?15.f*scale:0.f;
-    UI::DrawEllipsizedText(dl,ImVec2(p.x+8.f*scale,p.y+4.f*scale),
-        ImVec2(p.x+std::max(1.f,hintW-bellW-2.f*scale),p.y+lineH),color,hint);
+    UI::DrawBoundedRowLabel(dl,ImVec2(p.x+8.f*scale,p.y),
+        ImVec2(p.x+std::max(1.f,hintW-bellW-2.f*scale),p.y+lineH),
+        ImGui::GetColorU32(ImGuiCol_Text),first.label,timer,CountdownColor(next));
     if(marked&&hintW>=bellW+10.f*scale)VaultReminderUI::Bell(dl,ImVec2(p.x+hintW-bellW,p.y+(lineH-bellW)*.5f),bellW*.8f);
     if(hovered){
         ImGui::BeginTooltip();
