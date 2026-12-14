@@ -1,4 +1,5 @@
 #include "SkillEditCore.h"
+#include "CharacterBuildTypes.h"
 #include "NativeLibraryEditing.h"
 
 namespace AlterEgo::NativeLibrary {

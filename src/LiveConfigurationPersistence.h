@@ -310,11 +310,18 @@ inline void RetainBuildProtection(BuildConflicts& owner,const Character& retriev
                 diff.Compare(base,true);continue;
             }
             if(f.count==0||(f.values[0]&&old.spec_id!=f.values[0]))continue;
-            for(unsigned i=0;i<3;++i)
-                if(saved.traitUs[i]>saved.apiUs&&f.TraitKnown(i)&&
+            for(unsigned i=0;i<3;++i){
+                // Newer anonymous evidence of this coordinate supersedes
+                // older tier evidence without changing the parent's age.
+                const bool newerAnonymous=f.values[0]&&std::any_of(history.begin(),history.end(),[&](const auto& row){
+                    return AnonymousSpecialization(row.field)&&row.field.tab==f.tab&&row.field.position==f.position&&
+                        row.traitUs[i]>saved.traitUs[i]&&row.traitUs[i]>row.apiUs;
+                });
+                if(!newerAnonymous&&saved.traitUs[i]>saved.apiUs&&f.TraitKnown(i)&&
                    (old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&(1u<<i))))&&
                    static_cast<uint32_t>(old.traits[i])!=f.values[i+1])
                     diff.Compare(base+i+1,true);
+            }
         }else{
             const auto& bar=build.terrestrial_skills;
             const uint32_t skills[]={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};

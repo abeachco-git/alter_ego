@@ -31,6 +31,14 @@ struct Field {
     uint8_t empty_traits=0; // specialization tiers observed zero, never omitted
     bool TraitKnown(unsigned i)const{return i<3&&(values[i+1]||(empty_traits&(1u<<i)));}
 };
+// Internal cache coordinate, not a new provider/receipt field kind.
+inline constexpr int AnonymousSpecializationKind=16;
+inline bool AnonymousSpecialization(const Field& f){
+    return f.kind==Kind::Specialization&&f.count==4&&!f.values[0];
+}
+inline int StorageKind(const Field& f){
+    return AnonymousSpecialization(f)?AnonymousSpecializationKind:static_cast<int>(f.kind);
+}
 struct Retained {
     Field field;
     int64_t observedUs=0;
@@ -126,20 +134,23 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
     for(const auto& f:fields)if(DyeKind(f.kind)&&!matchingSkin(fields,f))return false;
     const auto builds=ApiWatermark(db,a,Kind::Specialization),equipment=ApiWatermark(db,a,Kind::Item);
     const auto activeBuild=ApiWatermark(db,a,Kind::BuildSelection),activeEquipment=ApiWatermark(db,a,Kind::EquipmentSelection);
-    auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us FROM private_live_configuration_values WHERE account=? AND character=? AND kind=? AND tab=? AND position=?");
+    auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us,kind,value_count,value1,trait1_us,trait2_us,trait3_us "
+        "FROM private_live_configuration_values WHERE account=? AND character=? AND kind IN (?,?) AND tab=? AND position=?");
+    auto retireAnonymous=db.Prepare("DELETE FROM private_live_configuration_values WHERE account=? AND character=? AND binding_id=? AND binding_revision=? AND kind=16 AND tab=? AND position=? AND observed_us<?");
+    auto trimAnonymous=db.Prepare("UPDATE private_live_configuration_values SET trait1_us=?,trait2_us=?,trait3_us=? WHERE account=? AND character=? AND binding_id=? AND binding_revision=? AND kind=16 AND tab=? AND position=? AND observed_us<?");
     // A sparse line only replaces observed coordinates. Preserve old tier
     // evidence and its original timestamp for protection when the identity
     // is unchanged; retire all old tiers on an admitted identity change.
     auto put=db.Prepare("INSERT INTO private_live_configuration_values VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(account,character,kind,tab,position) DO UPDATE SET dependency=excluded.dependency,observed_us=excluded.observed_us,value_count=excluded.value_count,value1=excluded.value1,"
-        "value2=CASE WHEN excluded.kind=3 AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait1_us=0 THEN value2 ELSE excluded.value2 END,"
-        "value3=CASE WHEN excluded.kind=3 AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait2_us=0 THEN value3 ELSE excluded.value3 END,"
-        "value4=CASE WHEN excluded.kind=3 AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait3_us=0 THEN value4 ELSE excluded.value4 END,"
-        "trait1_us=CASE WHEN excluded.kind=3 AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait1_us=0 THEN trait1_us ELSE excluded.trait1_us END,"
-        "trait2_us=CASE WHEN excluded.kind=3 AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait2_us=0 THEN trait2_us ELSE excluded.trait2_us END,"
-        "trait3_us=CASE WHEN excluded.kind=3 AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait3_us=0 THEN trait3_us ELSE excluded.trait3_us END");
+        "value2=CASE WHEN excluded.kind IN (3,16) AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait1_us=0 THEN value2 ELSE excluded.value2 END,"
+        "value3=CASE WHEN excluded.kind IN (3,16) AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait2_us=0 THEN value3 ELSE excluded.value3 END,"
+        "value4=CASE WHEN excluded.kind IN (3,16) AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait3_us=0 THEN value4 ELSE excluded.value4 END,"
+        "trait1_us=CASE WHEN excluded.kind IN (3,16) AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait1_us=0 THEN trait1_us ELSE excluded.trait1_us END,"
+        "trait2_us=CASE WHEN excluded.kind IN (3,16) AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait2_us=0 THEN trait2_us ELSE excluded.trait2_us END,"
+        "trait3_us=CASE WHEN excluded.kind IN (3,16) AND excluded.value_count=4 AND value_count=4 AND value1=excluded.value1 AND excluded.trait3_us=0 THEN trait3_us ELSE excluded.trait3_us END");
     const auto key=[&](auto& q,const Field& f,int offset){
-        q.Bind(1,a.account);q.Bind(2,a.name);q.Bind(3+offset,static_cast<int>(f.kind));q.Bind(4+offset,f.tab);q.Bind(5+offset,f.position);
+        q.Bind(1,a.account);q.Bind(2,a.name);q.Bind(3+offset,StorageKind(f));q.Bind(4+offset,f.tab);q.Bind(5+offset,f.position);
     };
     // Stage base identities before dependent fields, regardless of input
     // order. A rejected base cannot authorize a current socket or stat.
@@ -153,11 +164,21 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
         if(f.dependency&&std::none_of(winners.begin(),winners.end(),[&](const auto& item){
             return item.kind==Kind::Item&&item.tab==f.tab&&item.position==f.position&&item.values[0]==f.dependency;
         }))continue;
-        key(prior,f,0);
-        bool stale=false;
-        if(prior.Step()){
+        prior.Bind(1,a.account);prior.Bind(2,a.name);prior.Bind(3,static_cast<int>(f.kind));
+        prior.Bind(4,f.kind==Kind::Specialization?AnonymousSpecializationKind:static_cast<int>(f.kind));
+        prior.Bind(5,f.tab);prior.Bind(6,f.position);
+        bool stale=false,sameParent=false,anonymousPresent=false;
+        std::array<int64_t,3> anonymousTiers{};
+        while(prior.Step()){
             if(prior.Integer(0)!=a.binding.id||prior.Integer(1)!=a.binding.revision)return false;
-            stale=prior.Integer(2)>=stamp;
+            stale|=prior.Integer(2)>=stamp;
+            if(prior.Integer(3)==AnonymousSpecializationKind){
+                anonymousPresent=true;
+                for(unsigned i=0;i<3;++i)anonymousTiers[i]=prior.Integer(6+i);
+            }else if(f.kind==Kind::Specialization){
+                sameParent=f.count==4&&f.values[0]&&prior.Integer(4)==4&&
+                    prior.Integer(5)==f.values[0];
+            }
         }
         prior.Reset();if(stale)continue;
         // Partial positives cross the same API, prior-field, base and
@@ -169,6 +190,20 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
             for(int i=0;i<4;++i)put.Bind(11+i,f.values[i]);
             for(int i=0;i<3;++i)put.Bind(15+i,f.kind==Kind::Specialization&&f.TraitKnown(i)?stamp:int64_t{0});
             put.Execute();put.Reset();
+        }
+        // Anonymous empty tiers cannot replace a historical parent or be
+        // attributed to it. A new identity retires them; a same-parent
+        // observation only retires the tiers it actually establishes.
+        if(f.kind==Kind::Specialization&&!AnonymousSpecialization(f)&&anonymousPresent){
+            if(sameParent)for(unsigned i=0;i<3;++i)
+                if(f.TraitKnown(i))anonymousTiers[i]=0;
+            const bool retain=sameParent&&std::any_of(anonymousTiers.begin(),anonymousTiers.end(),[](auto t){return t>0;});
+            auto& q=retain?trimAnonymous:retireAnonymous;
+            int j=1;
+            if(retain)for(auto t:anonymousTiers)q.Bind(j++,t);
+            q.Bind(j++,a.account);q.Bind(j++,a.name);q.Bind(j++,a.binding.id);q.Bind(j++,a.binding.revision);
+            q.Bind(j++,f.tab);q.Bind(j++,f.position);q.Bind(j++,stamp);
+            q.Execute();q.Reset();
         }
         winners.push_back(f);
     }
@@ -239,7 +274,9 @@ inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdenti
     q.Bind(1,a.account);q.Bind(2,a.name);q.Bind(3,a.binding.id);q.Bind(4,a.binding.revision);
     std::vector<Retained> out;
     while(q.Step()){
-        Field f{static_cast<Kind>(q.Integer(0)),static_cast<int>(q.Integer(1)),static_cast<int>(q.Integer(2)),
+        const auto storageKind=q.Integer(0);
+        Field f{storageKind==AnonymousSpecializationKind?Kind::Specialization:static_cast<Kind>(storageKind),
+            static_cast<int>(q.Integer(1)),static_cast<int>(q.Integer(2)),
             static_cast<uint32_t>(q.Integer(3)),static_cast<int>(q.Integer(4)),{}};
         for(int i=0;i<4;++i)f.values[i]=static_cast<uint32_t>(q.Integer(5+i));
         const auto stamp=q.Integer(9);
@@ -255,7 +292,8 @@ inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdenti
             if(f.kind==Kind::Specialization&&tiers[i]&&!f.values[i+1])
                 f.empty_traits|=static_cast<uint8_t>(1u<<i);
         }
-        if(!Valid(f))throw std::runtime_error("Invalid retained configuration field");
+        if(!Valid(f)||((storageKind==AnonymousSpecializationKind)!=AnonymousSpecialization(f)))
+            throw std::runtime_error("Invalid retained configuration field");
         out.push_back({f,stamp,api,tiers});
     }
     return out;

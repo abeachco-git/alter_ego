@@ -3645,6 +3645,54 @@ int case_database_core(int, char**) {
             C::Persistence::RetainBuildProtection(retired,api,LC::Read(db,address));
             assert(!retired.BodyMask(2));
         }
+        // A later anonymous observation must not destroy the historical
+        // parent or refresh its timestamp. Both coordinate streams share
+        // the exact receipt/admission and API watermark fences.
+        {
+            namespace C=AlterEgo::Live::Configuration;
+            DB::Transaction tx(db);
+            std::vector<LC::Field> winners;
+            LC::Field parent{LC::Kind::Specialization,2,0,0,4,{8,12,23,34}};
+            LC::Field anonymous{LC::Kind::Specialization,2,0,0,4,{}};
+            anonymous.empty_traits=5;
+            assert(LC::Store(db,address,160,{parent},&winners)&&winners.size()==1);
+            assert(LC::Store(db,address,161,{anonymous},&winners)&&winners.size()==1);
+            AlterEgo::BuildTemplate observation;observation.tab=2;observation.profession="Warrior";
+            auto admitted=C::Persistence::AdmittedBuild(observation,LC::Receipt{winners});
+            assert(admitted&&!admitted->specializations[0].spec_id&&!admitted->specializations[0].explicitly_empty&&admitted->specializations[0].empty_traits==5);
+            auto read=LC::Read(db,address);
+            auto retained=[&](bool anon){return std::find_if(read.begin(),read.end(),[&](const auto& row){
+                return row.field.kind==LC::Kind::Specialization&&row.field.tab==2&&row.field.position==0&&
+                    LC::AnonymousSpecialization(row.field)==anon;
+            });};
+            assert(retained(false)!=read.end()&&retained(false)->field.values[0]==8&&retained(false)->observedUs==160);
+            assert(retained(true)!=read.end()&&retained(true)->observedUs==161&&retained(true)->traitUs[0]==161);
+            AlterEgo::Character api;api.profession="Warrior";api.active_build_tab=2;
+            auto& old=api.build_tabs.emplace_back();old.tab=2;old.profession=api.profession;
+            old.specializations[0].spec_id=7;old.specializations[0].traits[0]=12;
+            C::BuildConflicts protection;C::Persistence::RetainBuildProtection(protection,api,read);
+            assert(protection.BodyMask(2)&(1u<<1));
+            assert(LC::Store(db,address,160,{parent},&winners)&&winners.empty());
+            assert(LC::Store(db,address,161,{parent},&winners)&&winners.empty());
+            parent.values={8,14,0,0};
+            assert(LC::Store(db,address,162,{parent},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            assert(retained(false)->field.values[1]==14&&retained(false)->observedUs==162);
+            assert(retained(true)!=read.end()&&retained(true)->field.empty_traits==4&&retained(true)->traitUs[2]==161);
+            parent.values={7,0,0,0};
+            assert(LC::Store(db,address,163,{parent},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);assert(retained(true)==read.end()&&retained(false)->field.values[0]==7);
+            LC::Field removed{LC::Kind::Specialization,2,0,0,0,{}};
+            assert(LC::Store(db,address,164,{removed},&winners)&&winners.size()==1);
+            assert(LC::Store(db,address,165,{anonymous},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            assert(retained(false)->field.count==0&&retained(false)->observedUs==164&&retained(true)->observedUs==165);
+            C::BuildConflicts emptyProtection;C::Persistence::RetainBuildProtection(emptyProtection,api,read);
+            assert(emptyProtection.BodyMask(2)&(1u<<1));
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",166,P::ProjectBuildTabs(J::array())));
+            C::BuildConflicts replaced;C::Persistence::RetainBuildProtection(replaced,api,LC::Read(db,address));
+            assert(!replaced.BodyMask(2));
+        }
         // Isolate inactive-build receipts from the earlier equipment fixture:
         // selection and bodies arbitrate independently, equality favors API,
         // and an aborted transaction cannot expose any staged winners.
