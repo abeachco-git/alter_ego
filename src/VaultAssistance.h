@@ -28,6 +28,11 @@ struct Destination {
           note(std::move(n)), offset(o), period(p), starts(std::move(s)) {}
 };
 using Options = std::vector<Destination>;
+inline bool HasSuggestedLocations(const Options& options){
+    return std::any_of(options.begin(),options.end(),[](const Destination& d){
+        return !d.map.empty()||!d.link.empty()||!d.destinationName.empty();
+    });
+}
 // All destinations resolve against the caller's immutable evidence snapshot.
 inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapshot) {
     for(auto& option:options){

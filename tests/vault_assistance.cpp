@@ -32,6 +32,12 @@ int case_vault_assistance(int, char**) {
     assert(a[3].link=="[&BKIMAAA=]");
     a=Meta("castora");
     assert(a[2].link=="[&BPwPAAA=]");
+    const auto rifts=Match("Participate in 1 Rift Hunt Event","PvE");
+    assert(rifts.size()==1&&rifts.front().label=="Weekly Rift Hunting"&&!rifts.front().note.empty());
+    assert(!HasSuggestedLocations(rifts));
+    assert(HasSuggestedLocations(a));
+    assert(!HasSuggestedLocations({}));
+    assert(HasSuggestedLocations({{"Map only","A map","","Guidance"}}));
     assert(Match("Salvage 10 Items","PvE").empty());
     assert(Match("Complete 10 Events in Queensdale","PvE").empty());
     assert(!Match("Gather 25 Crafting Resources","PvE").empty());

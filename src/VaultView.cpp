@@ -8,6 +8,7 @@
 #include "CompletionTheme.h"
 #include "UIControls.h"
 #include "AddonShared.h"
+#include "ChatBridge.h"
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
@@ -274,7 +275,8 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
                 AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),utc,copy,whisper);
                 ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
                     ImGui::GetCursorScreenPos().y));
-                AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy,whisper);
+                const auto directWhisper=[](const std::string& link){ChatBridge::QueueWhisperSelf(link);};
+                AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy,whisper,directWhisper);
             }
             bottom = ImMax(bottom,ImGui::GetCursorScreenPos().y);
         }

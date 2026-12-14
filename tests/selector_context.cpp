@@ -1423,13 +1423,14 @@ int case_selector_context(int, char**) {
     assert(V::CountdownColor(420)==ImGui::GetColorU32(DestructiveText));
     assert(V::CountdownColor(0)==ImGui::GetColorU32(DestructiveText));
     assert(V::CountdownColor(-1)==ImGui::GetColorU32(ImGuiCol_TextDisabled));
-    ImGuiID vaultIds[3][5]{};
-    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3],vaultTimer[3],vaultBell[3];
+    ImGuiID vaultIds[3][6]{};
+    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3],vaultTimer[3],vaultBell[3],vaultShare[3];
     bool vaultOpen[3]{};
     std::vector<std::string> copied,whispered;
     ImVec2 vaultContextCopy{},vaultContextWhisper{};
     namespace VR=AlterEgo::VaultReminderUI;
-    bool scheduleVault=false;
+    bool scheduleVault=false, guidanceOnly=false;
+    std::vector<std::string> directWhispered;
     const int64_t testUtc=VR::Utc();
     const int scheduleMinute=static_cast<int>((testUtc/60+20)%1440);
     auto vaultFrame=[&](ImVec2 mouse,bool left,bool reverse=false,bool dismiss=false,bool right=false){
@@ -1441,14 +1442,15 @@ int case_selector_context(int, char**) {
         for(int row=0;row<3;++row){
             const int period=reverse?2-row:row;
             V::ObjectiveScope scope(period,4294967295u);
-            const char* labels[]={"##vobj","##assist_hint","##assist_copy","##assist_more",V::PopupId};
-            for(int k=0;k<5;++k){
+            const char* labels[]={"##vobj","##assist_hint","##assist_copy","##assist_whisper","##assist_more",V::PopupId};
+            for(int k=0;k<6;++k){
                 auto id=ImGui::GetID(labels[k]);
                 if(vaultIds[period][k])assert(vaultIds[period][k]==id);
                 vaultIds[period][k]=id;
             }
             A::Options options={{"Destination "+std::to_string(period),"Map","link"+std::to_string(period),"Note"},
                 {"Alternative","Other map",period==0?"":"alternative"+std::to_string(period),"Alternative note"}};
+            if(guidanceOnly)options={{"Weekly Rift Hunting","","","Use the current achievement."}};
             const int64_t utc=scheduleVault?testUtc:0;
             if(scheduleVault)for(auto& d:options){d.starts={scheduleMinute};d.scheduleVerified=testUtc-60;}
             A::Sort(options,utc);
@@ -1466,18 +1468,19 @@ int case_selector_context(int, char**) {
             const auto p=ImGui::GetCursorScreenPos();
             const float w=280.f,action=V::ActionWidth(),y=p.y+ImGui::GetTextLineHeight()*.5f;
             vaultHint[period]=ImVec2(p.x+30,y);
-            vaultCopy[period]=ImVec2(p.x+w-action*1.5f,y);
+            vaultCopy[period]=ImVec2(p.x+w-action*2.5f,y);
+            vaultShare[period]=ImVec2(p.x+w-action*1.5f,y);
             vaultMore[period]=ImVec2(p.x+w-action*.5f,y);
-            const float timerEnd=p.x+w-action*2;
+            const float timerEnd=p.x+w-action*3;
             vaultTimer[period]=ImVec2(timerEnd-ImGui::GetFontSize()*2.f,y);
             vaultBell[period]=ImVec2(timerEnd-ImGui::GetFontSize()*.5f,y);
-            V::Render(options,w,utc,copy,whisper);
+            V::Render(options,w,utc,copy,whisper,[&](const std::string& link){directWhispered.push_back(link);});
             vaultOpen[period]=ImGui::IsPopupOpen(V::PopupId);
         }
         ImGui::End();ImGui::Render();
     };
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
-    for(int i=0;i<3;++i)for(int j=0;j<i;++j)for(int k=0;k<5;++k)assert(vaultIds[i][k]!=vaultIds[j][k]);
+    for(int i=0;i<3;++i)for(int j=0;j<i;++j)for(int k=0;k<6;++k)assert(vaultIds[i][k]!=vaultIds[j][k]);
     auto targetVault=vaultHint[1];
     vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
     assert(vaultOpen[1]&&!vaultOpen[0]&&!vaultOpen[2]&&copied.empty());
@@ -1507,6 +1510,14 @@ int case_selector_context(int, char**) {
     auto leftClick=[&](ImVec2 hit){
         vaultFrame(hit,false);vaultFrame(hit,true);vaultFrame(hit,false);
     };
+    leftClick(vaultShare[1]);
+    assert(directWhispered.size()==1&&directWhispered.back()=="link1"&&!vaultOpen[1]&&copied.size()==1);
+    guidanceOnly=true;
+    vaultFrame(outside,false);
+    leftClick(vaultHint[1]);leftClick(vaultMore[1]);
+    assert(!vaultOpen[1]&&copied.size()==1&&directWhispered.size()==1);
+    guidanceOnly=false;
+    vaultFrame(outside,false);
     copied.clear();
     rightClick(vaultObjective[0]);
     assert(copied.empty()&&!vaultOpen[0]);
@@ -1595,6 +1606,14 @@ int case_selector_context(int, char**) {
     leftClick(headerHit);
     assert(copied.size()==copiesBeforeReminders+1&&copied.back()=="alternative2");
     assert(!vaultOpen[2]);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[2]);
+    auto* sharePopup=GImGui->OpenPopupStack.back().Window;
+    assert(sharePopup&&sharePopup->Active);
+    const auto shareRow=sharePopup->DC.LastItemRect;
+    leftClick(ImVec2(shareRow.Max.x-V::ActionWidth()*.5f,shareRow.Min.y+ImGui::GetTextLineHeight()*.5f));
+    assert(directWhispered.size()==2&&directWhispered.back()=="alternative2"&&copied.size()==copiesBeforeReminders+1);
     vaultFrame(outside,false,false,true);
     // Existing entity actions and new expansion actions coexist in the same
     // popup; blank-space actions must not intercept a right-clicked entity.
