@@ -140,6 +140,50 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
     return out;
 }
 
+// The pet panel consumes the same template arbitration as Characters and
+// Compare. Membership is a current selection, not permanent roster evidence.
+struct PetMembershipProjection {
+    std::vector<BuildTemplate> tabs;
+    std::map<int,uint8_t> livePositions;
+    bool Live(int tab,size_t position)const{
+        const auto it=livePositions.find(tab);
+        return it!=livePositions.end()&&position<4&&(it->second&(1u<<position));
+    }
+};
+template<class Current,class SelectionConflict,class BodyConflict>
+PetMembershipProjection PetMembership(const Character& owner,bool identityVerified,bool retrievedVerified,
+    int activeTab,int inspectedTab,Current current,SelectionConflict selectionConflict,BodyConflict bodyConflict){
+    PetMembershipProjection out;
+    if(!identityVerified||owner.profession!="Ranger")return out;
+    std::set<int> tabs;
+    if(retrievedVerified)for(const auto& tab:owner.build_tabs)
+        if(tab.tab>0&&tab.profession==owner.profession)tabs.insert(tab.tab);
+    if(activeTab>0)tabs.insert(activeTab);
+    if(inspectedTab>0)tabs.insert(inspectedTab);
+    for(int tab:tabs){
+        if(const auto* live=current(tab);live&&live->tab==tab&&live->profession==owner.profession){
+            const auto selected=retrievedVerified?Build(owner,*live,selectionConflict(tab),bodyConflict(tab)).value:*live;
+            if(!selected.pets_known)continue;
+            out.tabs.push_back(selected);
+            if(live->pets_known){
+                const uint32_t ids[]={live->pets.terrestrial[0],live->pets.terrestrial[1],live->pets.aquatic[0],live->pets.aquatic[1]};
+                uint8_t mask=0;for(size_t i=0;i<4;++i)
+                    if(ids[i])mask|=static_cast<uint8_t>(1u<<i);
+                if(mask)out.livePositions.emplace(tab,mask);
+            }
+            continue;
+        }
+        if(!retrievedVerified||selectionConflict(tab)||bodyConflict(tab))continue;
+        const BuildTemplate* source=nullptr;
+        bool duplicate=false;
+        for(const auto& b:owner.build_tabs)if(b.tab==tab&&b.profession==owner.profession){
+            if(source){duplicate=true;break;}source=&b;
+        }
+        if(source&&!duplicate&&source->pets_known)out.tabs.push_back(*source);
+    }
+    return out;
+}
+
 // One authoritative equipment body per selected template. An admitted
 // Live body is not supplemented with older item identities, stats, skins,
 // upgrades or infusions. Explicit empty positions remain empty, while

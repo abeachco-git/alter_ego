@@ -1076,25 +1076,34 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     using namespace AlterEgo::LibraryView;
     namespace PO=PetOwnership;
     const bool buildsVerified=address.has_value()&&ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Builds)]>0;
-    const auto membership=buildsVerified?PO::BuildMemberships(ch.build_tabs):PO::Memberships{};
+    // Permanent ownership and configured membership have independent
+    // evidence. The existing retrieved historical positives and qualified
+    // roster registry remain ownership evidence; Live selections alone do
+    // not assert a roster observation or the currently summoned pet.
     const auto ownership=PO::WithVerifiedMembership(
-        address?NativeAccounts::CharacterPets(address->Reference()):PO::Collection{},membership);
-    // Membership is still retrieved API evidence, not a current summoned
-    // pet observation. Follow the active marker without claiming unreported
-    // pet choices, and preserve the automatic detail selection.
+        address?NativeAccounts::CharacterPets(address->Reference()):PO::Collection{},
+        buildsVerified?PO::BuildMemberships(ch.build_tabs):PO::Memberships{});
     const auto configuration=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
     const int observed=configuration.ObservedBuildTab(ch);
-    const int candidateTab=observed>0?observed:ch.active_build_tab;
-    const int activeTab=configuration.BuildConflictFor(candidateTab,ch.active_build_tab)?0:candidateTab;
-    const auto active=[&](uint32_t id){return activeTab>0&&PO::InTab(membership,id,activeTab);};
+    const int activeTab=observed>0?observed:
+        configuration.BuildConflictFor(ch.active_build_tab,ch.active_build_tab)?0:ch.active_build_tab;
     const int viewedIndex=ConfigurationComparison::DetailBuildIndex(ch,state.buildTab,observed);
     const int viewedTab=viewedIndex>=0?ch.build_tabs[viewedIndex].tab:observed;
+    const auto selectedTabs=ConfigurationComparison::PetMembership(ch,address.has_value(),buildsVerified,activeTab,viewedTab,
+        [&](int tab){return configuration.BuildFor(ch,tab);},
+        [&](int tab){return configuration.BuildSelectionConflictFor(tab,ch.active_build_tab);},
+        [&](int tab){return configuration.BuildBodyConflictMask(tab);});
+    const auto membership=PO::BuildMemberships(selectedTabs.tabs);
+    const bool membershipAvailable=buildsVerified||!selectedTabs.tabs.empty();
+    const auto active=[&](uint32_t id){return activeTab>0&&PO::InTab(membership,id,activeTab);};
     auto viewBuild=[&](int tab){
         if(address&&buildsVerified&&PO::TabIndex(ch.build_tabs,tab)>=0)
             requestView(address->Reference(),tab);
     };
-    auto membershipText=[](const PO::Membership& m){
-        return std::string(m.aquatic?"Aquatic":"Terrestrial")+" "+std::to_string(m.slot);
+    auto membershipText=[&](const PO::Membership& m){
+        const size_t position=(m.aquatic?2u:0u)+static_cast<size_t>(m.slot-1);
+        return std::string(m.aquatic?"Aquatic":"Terrestrial")+" "+std::to_string(m.slot)+
+            (selectedTabs.Live(m.tab,position)?" (Live)":" (API)");
     };
     auto tabName=[&](int tab){
         const int index=PO::TabIndex(ch.build_tabs,tab);
@@ -1119,7 +1128,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     const char* views[]={"List","Grid"};
     UI::FilterChoice("View",mode,views,IM_ARRAYSIZE(views));
     ImGui::TextDisabled("Ownership is manual or observed in retrieved builds and qualified Live evidence; not a complete game unlock list.");
-    if(!buildsVerified)ImGui::TextDisabled("Build membership unavailable until verified character data is retrieved.");
+    if(!membershipAvailable)ImGui::TextDisabled("Build membership unavailable until verified configuration is observed.");
     if(!address)ImGui::TextDisabled("Verified character identity unavailable; ownership edits disabled.");
     const auto words=Search::Words(search);
     std::vector<const PublicCatalog::Pet*> visible;
@@ -1158,7 +1167,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
             for(size_t i=0;i<found->second.size();){
                 const int tab=found->second[i].tab;
                 std::string label=tabName(tab);
-                if(tab==activeTab)label+=" [Active tab, retrieved]";
+                if(tab==activeTab)label+=" [Active tab]";
                 if(tab==viewedTab)label+=" [Viewed]";
                 label+=": ";
                 size_t end=i;
@@ -1168,7 +1177,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
                 }
                 ImGui::PushID(tab);
                 if(UI::SelectableOption((label+"###pet_build_membership").c_str(),false))viewBuild(tab);
-                if(ImGui::IsItemHovered())UI::Hint("View this retrieved build tab in Alter Ego. Does not change the in-game build or summoned pet.");
+                if(ImGui::IsItemHovered())UI::Hint("View the build tab in Alter Ego when available. Does not change the in-game build or summoned pet.");
                 UI::EntityContext("##pet_membership_actions",[&]{
                     const int index=PO::TabIndex(ch.build_tabs,tab);
                     if(index>=0){
@@ -1181,7 +1190,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
                 ImGui::PopID();
                 i=end;
             }
-        }else ImGui::TextDisabled("%s",buildsVerified?"No recorded build membership":"Build membership unavailable");
+        }else ImGui::TextDisabled("%s",membershipAvailable?"No recorded build membership":"Build membership unavailable");
         ImGui::Separator();
     }
     auto actions=[&](const PublicCatalog::Pet& pet,const PO::Evidence& evidence){
@@ -1239,7 +1248,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
             const auto& pet=*visible[index];const auto evidence=PO::Get(ownership,pet.id);
             ImGui::PushID(static_cast<int>(pet.id));
             const auto choice=ResolveProfessionChoice(false,pet.id);
-            const auto tail=std::string(PO::Label(evidence.State()))+(active(pet.id)?" | Active tab (API)":"");
+            const auto tail=std::string(PO::Label(evidence.State()))+(active(pet.id)?" | Active tab":"");
             const auto hit=UI::CatalogRow(index,selected==pet.id,choice.key,choice.icon,pet.name,"",tail,false,-1,
                 [&]{hover(pet,evidence);},iconSize,true);
             if(hit.clicked)selected=pet.id;
