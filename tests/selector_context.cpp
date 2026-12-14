@@ -1587,10 +1587,10 @@ int case_selector_context(int, char**) {
     assert(reminderPopup&&reminderPopup->Active);
     const auto reminderRow=reminderPopup->DC.LastItemRect;
     // Use the actual group right edge, which includes the measured timer.
-    const auto hit=ImVec2(reminderRow.Max.x-ImGui::GetFontSize()*.5f,reminderRow.Min.y+ImGui::GetTextLineHeight()*.5f);
-    leftClick(hit);
+    const auto reminderHit=ImVec2(reminderRow.Max.x-ImGui::GetFontSize()*.5f,reminderRow.Min.y+ImGui::GetTextLineHeight()*.5f);
+    leftClick(reminderHit);
     assert(!VR::Reminders().Has("Alternative",occurrence)&&vaultOpen[2]&&copied.size()==copiesBeforeReminders);
-    leftClick(hit);
+    leftClick(reminderHit);
     assert(VR::Reminders().Has("Alternative",occurrence)&&vaultOpen[2]&&copied.size()==copiesBeforeReminders);
     VR::Shutdown();scheduleVault=false;
     assert(VR::Reminders().Empty());
