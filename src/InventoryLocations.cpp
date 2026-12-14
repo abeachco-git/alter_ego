@@ -61,8 +61,15 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         ImGui::TextDisabled("%s",binding.binding==Binding::Unknown?"Binding unknown":BindingName(binding.binding));
         if(!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
     };
+    const auto warningFor=[&](size_t idx){
+        if(detail.IsLive(v->inventory,idx))return "";
+        const auto& row=detail.RowAt(v->inventory,idx);const auto& slot=row.slot;
+        const auto* warning=InventorySource::RetainedWarning(*v,slot.account,slot.scope,slot.character,row.captured,slot.id);
+        return detail.corroborated.count(idx)&&std::string_view(warning)=="Storage changed since API retrieval"?"":warning;
+    };
     const auto renderLocation=[&](size_t idx,bool groupedCharacter,bool hideBinding=false,bool groupedBag=false){
-        const auto& row=v->inventory.rows[idx];const auto& slot=row.slot;
+        const auto& row=detail.RowAt(v->inventory,idx);const auto& slot=row.slot;
+        const bool selectedLive=detail.IsLive(v->inventory,idx),selectedCorroborated=detail.corroborated.count(idx)!=0;
         ImGui::PushID(static_cast<int>(idx));
         const auto exactLabel=LocationLabel(slot);
         auto label=exactLabel;
@@ -75,7 +82,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         if(groupedCharacter)if(const auto p=CharacterStorageStack(slot))
             label=(groupedBag?std::string{}:"Bag "+std::to_string(p->first)+" / ")+"Slot "+std::to_string(p->second);
         if(!groupedCharacter&&multi)for(const auto& a:v->accounts)if(a.id==slot.account){label=Display(a)+" / "+label;break;}
-        const auto amount=UI::GroupDigits(std::to_string(slot.count));
+        const auto amount=detail.UnknownAt(v->inventory,idx)?std::string("?"):UI::GroupDigits(std::to_string(slot.count));
         const auto pos=ImGui::GetCursorScreenPos();
         const auto width=std::max(1.f,ImGui::GetContentRegionAvail().x);
         const float amountWidth=ImGui::CalcTextSize(amount.c_str()).x;
@@ -106,7 +113,12 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         if(ImGui::IsItemHovered()){
             auto detail=exactLabel;
             if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){detail=Display(a)+" / "+detail;break;}
-            UI::DetailTooltip(detail.c_str(),amount.c_str());
+            auto provenance=amount;
+            // The selected projection is the sole source of display provenance.
+            if(selectedLive)provenance+="\nLive observation";
+            else if(selectedCorroborated)provenance+="\nAPI / Live location";
+            else provenance+="\nArenaNet API";
+            UI::DetailTooltip(detail.c_str(),provenance.c_str());
         }
         if(ImGui::BeginPopupContextItem("##location_actions")){
             if(!slot.character.empty()){
@@ -121,7 +133,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             }
             ImGui::EndPopup();
         }
-        const auto warning=InventorySource::RetainedWarning(*v,slot.account,slot.scope,slot.character,row.captured);
+        const auto warning=warningFor(idx);
         if(!hideBinding){
             const std::string binding=InstalledObservation(slot)?"Installed / ownership unverified":
                 slot.binding==Binding::Unknown&&groupedCharacter?"Binding unknown":BindingName(slot.binding);
@@ -158,10 +170,11 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     // Stable location grouping and binding summaries are prepared once.
     // Retained-data warnings are evaluated live from the same source.
     const auto warningsFor=[&](const WarningInputs& rows){
-        return SummarizePreparedWarnings(rows,[&](size_t idx){
-            const auto& row=v->inventory.rows[idx];const auto& slot=row.slot;
-            return InventorySource::RetainedWarning(*v,slot.account,slot.scope,slot.character,row.captured);
-        });
+        return SummarizePreparedWarnings(rows,warningFor);
+    };
+    const auto amountFor=[&](const std::vector<size_t>& rows,int64_t count){
+        const bool unknown=std::any_of(rows.begin(),rows.end(),[&](size_t i){return detail.UnknownAt(v->inventory,i);});
+        return unknown?InventoryItemQuantityLabel(count,0,false,true):UI::GroupDigits(std::to_string(count));
     };
     const auto stackLabel=[](size_t n){return UI::GroupDigits(std::to_string(n))+(n==1?" stack":" stacks");};
     const auto heading=[&](const char* id,const std::string& title,const std::string& amount,
@@ -218,7 +231,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     for(const auto& characterGroup:detail.locations){
         const auto& rows=characterGroup.rows;
         if(rows.size()==1){renderLocation(rows.front(),false);continue;}
-        const auto& slot=v->inventory.rows[rows.front()].slot;
+        const auto& slot=detail.RowAt(v->inventory,rows.front()).slot;
         const auto& summary=characterGroup.summary;
         ImGui::PushID(slot.account.c_str());ImGui::PushID(slot.character.c_str());
         auto title=slot.character;
@@ -227,7 +240,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             (summary.otherLocations==1?" other location":" other locations");
         if(summary.includesInstalled)title+=" (reported)";
         if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
-        const bool open=heading("###character_locations",title,UI::GroupDigits(std::to_string(summary.quantity)),
+        const bool open=heading("###character_locations",title,amountFor(rows,summary.quantity),
             professionFor(slot),rows.size()<=3,false,summary,characterGroup.warningInputs);
         UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
         if(open){
@@ -241,7 +254,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
                 const auto& bagSummary=bagGroup.summary;
                 ImGui::PushID(static_cast<int>(bagGroup.bag));
                 const auto bagTitle="Bag "+std::to_string(bagGroup.bag)+" · "+stackLabel(bagSummary.stacks);
-                const bool bagOpen=heading("###bag_locations",bagTitle,UI::GroupDigits(std::to_string(bagSummary.quantity)),
+                const bool bagOpen=heading("###bag_locations",bagTitle,amountFor(bagRows,bagSummary.quantity),
                     {},bagRows.size()<=3,true,bagSummary,bagGroup.warningInputs);
                 if(bagOpen){
                     if(!summary.commonBinding&&bagSummary.commonBinding)renderBinding(*bagSummary.commonBinding);

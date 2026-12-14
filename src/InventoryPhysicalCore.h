@@ -85,7 +85,7 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         const auto bag=PositionIndex(std::string_view(s.position).substr(EquippedBagPrefix.size()));
         if(!bag)continue;
         auto& part=section(std::to_string(*bag),"Bag "+std::to_string(*bag+1));
-        part.label="Bag "+std::to_string(*bag+1)+(s.id?" (Live container)":" (Live: not equipped)");
+        part.label="Bag "+std::to_string(*bag+1)+(s.id?"":" (not equipped)");
         part.capacity=s.id?s.bagCapacity:std::optional<uint32_t>(0);
     }
     // Numeric source order where reported, before categorization.

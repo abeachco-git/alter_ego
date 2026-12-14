@@ -291,11 +291,11 @@ int case_native_inventory(int,char**){
     }
     {
         Projection p;
-        Row api;api.slot.account="a";api.slot.scope="Bank";api.slot.id=42;api.slot.count=3;api.name="Example";
+        Row api;api.slot.account="a";api.slot.scope="Bank";api.slot.id=42;api.slot.count=3;api.slot.position="0";api.name="Example";
         p.rows.push_back(api);
         LiveItemEvidence live;live.slot=api.slot;live.slot.count=6;live.observedUs=100;live.name="Example";
         p.liveItems.push_back(live);
-        live.slot.id=43;live.name="Live only";p.liveItems.push_back(live);
+        live.slot.id=43;live.slot.position="2";live.name="Live only";p.liveItems.push_back(live);
         live.slot.id=44;live.observedUs=99;live.name="Retained";p.liveItems.push_back(live);
         live.slot.id=45;live.observedUs=100;live.slot.count=0;live.name="Unknown quantity";live.slot.position="1";p.liveItems.push_back(live);
         live.slot.id=46;live.slot.count=1;live.slot.account="other";p.liveItems.push_back(live);
@@ -307,29 +307,71 @@ int case_native_inventory(int,char**){
                 [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},current);
         };
         auto groups=run(admission);
-        assert(groups.size()==3&&groups[0].id==42&&groups[0].count==3&&groups[0].liveLocations.size()==1);
-        assert(groups[1].id==43&&groups[1].count==0&&groups[1].locations.empty()&&groups[1].liveLocations.size()==1);
+        assert(groups.size()==3&&groups[0].id==42&&groups[0].count==6&&groups[0].locations.empty()&&groups[0].liveLocations.size()==1);
+        assert(groups[1].id==43&&groups[1].count==6&&groups[1].locations.empty()&&groups[1].liveLocations.size()==1);
         assert(groups[2].id==45&&groups[2].count==0&&groups[2].liveLocations.size()==1);
         assert(!LiveQuantityKnown(groups[2].liveLocations.front()->slot));
         const auto inBank=[](const Slot& s){return s.account=="a"&&s.scope=="Bank";};
         const auto inShared=[](const Slot& s){return s.account=="a"&&s.scope=="Shared inventory";};
         assert(HasLiveItemLocation(groups[0],inBank)&&!HasLiveItemLocation(groups[0],inShared));
         assert(HasLiveItemLocation(groups[2],inBank));
-        assert(InventoryItemQuantityLabel(groups[2].count,0,false,true,false)=="Live");
-        assert(InventoryItemQuantityLabel(groups[1].count,0,false,true,false)=="Live");
-        assert(InventoryItemQuantityLabel(groups[0].count,0,false,true,false)=="3 API · Live");
-        assert(InventoryItemQuantityLabel(0,7,false,true,false)=="7 shared · Live");
-        assert(InventoryItemQuantityLabel(3,7,false,true,false)=="3 API + 7 shared · Live");
-        assert(InventoryItemQuantityLabel(0,0,false,false,false)=="0");
-        assert(InventoryItemQuantityLabel(7,0,true,false,false)=="7 shared");
-        assert(InventoryItemQuantityLabel(3,0,false,false,true)=="3 API");
+        assert(InventoryItemQuantityLabel(groups[2].count,0,false,true)=="?");
+        assert(InventoryItemQuantityLabel(groups[1].count,0,false,false)=="6");
+        assert(InventoryItemQuantityLabel(groups[0].count,0,false,false)=="6");
+        assert(InventoryItemQuantityLabel(0,7,false,true)=="? + 7 shared");
+        assert(InventoryItemQuantityLabel(3,7,false,true)=="3 + ? + 7 shared");
+        assert(InventoryItemQuantityLabel(0,0,false,false)=="0");
+        assert(InventoryItemQuantityLabel(7,0,true,false)=="7 shared");
+        // Exact agreement uses one API row with independently retrieved metadata.
+        p.liveItems[0].slot.count=3;
+        auto agreed=run(admission);
+        assert(agreed[0].count==3&&agreed[0].locations.size()==1&&agreed[0].liveLocations.empty());
+        assert(agreed[0].corroboratingLocations.size()==1);
+        assert(PreparePhysicalMatches(p,agreed,{"a","","Bank"},false).liveItems.count(&p.liveItems[0]));
+        p.liveItems[0].slot.count=0;
+        auto unknown=run(admission);
+        assert(unknown[0].count==3&&unknown[0].locations.size()==1);
+        p.liveItems[0].slot.count=6;
+        auto detail=PrepareSelectedItem(p,{0},42,{},false,[](const auto&){return true;},admission);
+        assert(detail.personalTotal==6&&detail.locations.size()==1&&detail.liveRows.size()==1);
+        assert(detail.RowAt(p,detail.locations[0].rows[0]).slot.count==6);
+        // Known empty replaces a retained occupant; a replacement ID is
+        // displayed once, never added to the outgoing occupant.
+        p.liveItems[0].slot.id=0;p.liveItems[0].slot.count=0;
+        auto removed=run(admission);
+        assert(std::none_of(removed.begin(),removed.end(),[](const auto& g){return g.id==42;}));
+        p.liveItems[0].slot.id=43;p.liveItems[0].slot.count=1;p.liveItems[0].name="Live only";
+        auto replaced=run(admission);
+        assert(replaced[0].id==43&&replaced[0].count==7);
+        assert(run({})[0].count==3); // receipt expired or companion disabled
+        p.liveItems[0].slot.id=42;p.liveItems[0].slot.count=6;p.liveItems[0].name="Example";
+        // An uncovered coordinate retains the API quantity during partial
+        // acquisition. A complete independently verified extent may remove it.
+        Projection mixed=p;
+        auto extra=api;extra.slot.position="5";extra.slot.count=4;mixed.rows.push_back(extra);
+        auto merged=SearchInventory(mixed,{},{}, "",{},{},{},{},0,0,false,true,false,
+            [](const std::string&){return true;},[](const Row&){return true;},
+            [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},admission);
+        assert(merged[0].id==42&&merged[0].count==10);
+        auto partialDetail=PrepareSelectedItem(mixed,{0,1},42,{},false,[](const auto&){return true;},admission);
+        assert(partialDetail.personalTotal==10);
+        // Separate material rows are not summed with an incomparable
+        // Live semantic balance. Preserve the established API quantity.
+        Projection material;
+        auto mat=api;mat.slot.scope="Materials";mat.slot.position="0";material.rows.push_back(mat);
+        mat.slot.position="1";material.rows.push_back(mat);
+        auto liveMaterial=p.liveItems[0];liveMaterial.slot.scope="Materials";liveMaterial.materialComparable=false;
+        material.liveItems={liveMaterial};
+        auto matAdmission=admission;matAdmission.receipts["Materials"]=100;
+        auto materialDisplay=PrepareSelectedItem(material,{0,1},42,{},false,[](const auto&){return true;},matAdmission);
+        assert(materialDisplay.personalTotal==6&&materialDisplay.liveRows.empty());
         // A current material zero is evidence alongside retained API
         // stock, or on its own in Physical, not an occupied stack.
         LiveItemEvidence zero;zero.slot=api.slot;zero.slot.scope="Materials";zero.slot.count=0;
         zero.observedUs=100;zero.name="Example";p.liveItems.push_back(zero);
         auto materialAdmission=admission;materialAdmission.receipts["Materials"]=100;
         auto zeroGroups=run(materialAdmission);
-        assert(zeroGroups[0].id==42&&zeroGroups[0].count==3&&zeroGroups[0].liveLocations.size()==2);
+        assert(zeroGroups[0].id==42&&zeroGroups[0].count==6&&zeroGroups[0].liveLocations.size()==1);
         zero.slot.id=47;zero.name="Empty material";p.liveItems.push_back(zero);
         auto physicalGroups=run(materialAdmission,true);
         assert(std::any_of(physicalGroups.begin(),physicalGroups.end(),[](const auto& g){
@@ -376,7 +418,7 @@ int case_native_inventory(int,char**){
         assert(wholeGrid[0].cells.size()==6&&wholeGrid[0].ItemAt(5)==42);
         assert(!whole.CompleteScope(complete.liveItems,"other","Bank",""));
         assert(run(admission,false,true).empty());
-        assert(run(admission,false,false,1).size()==1);
+        assert(run(admission,false,false,1).size()==2);
         assert(p.rows.size()==1&&p.rows.front().slot.count==3);
     }
     {

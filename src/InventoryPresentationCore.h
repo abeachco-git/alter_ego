@@ -94,6 +94,16 @@ std::vector<PreparedCharacterLocations> PrepareLocationGroups(const std::vector<
 using SelectedItemKey=std::tuple<uint32_t,std::string,uint64_t,bool>;
 struct SelectedItemProjection {
     std::vector<PreparedCharacterLocations> locations;
+    std::vector<Row> liveRows; // presentation-only adapter, never a stock row
+    std::set<size_t> corroborated;
+    bool unknownQuantity=false;
+    const Row& RowAt(const Projection& source,size_t i)const{
+        return i<source.rows.size()?source.rows.at(i):liveRows.at(i-source.rows.size());
+    }
+    bool IsLive(const Projection& source,size_t i)const{return i>=source.rows.size();}
+    bool UnknownAt(const Projection& source,size_t i)const{
+        return IsLive(source,i)&&!LiveQuantityKnown(RowAt(source,i).slot);
+    }
     int64_t personalTotal=0,observedTotal=0,sharedTotal=0;
     std::map<std::string,int64_t> guildCounts;
     std::map<std::pair<std::string,std::string>,int64_t> loadTargets;
@@ -101,20 +111,39 @@ struct SelectedItemProjection {
 template<class Allowed>
 SelectedItemProjection PrepareSelectedItem(const Projection& source,
     const std::vector<size_t>& ordered,uint32_t item,const std::set<std::string>& guilds,
-    bool guildEligible,Allowed allowed){
+    bool guildEligible,Allowed allowed,const LiveItemAdmission& admission={}){
     SelectedItemProjection out;
+    const InventoryDisplaySelection display(source,admission);
     std::vector<size_t> rows;
     rows.reserve(ordered.size());
     for(auto idx:ordered){
         const auto& slot=source.rows[idx].slot;
-        if(!allowed(slot.account))continue;
+        if(!allowed(slot.account)||display.Replaced(source.rows[idx]))continue;
         rows.push_back(idx);
+        if(display.Corroboration(source.rows[idx]))out.corroborated.insert(idx);
         out.personalTotal+=slot.count;
         if(InstalledObservation(slot))out.observedTotal+=slot.count;
         if(!slot.character.empty())out.loadTargets[{slot.account,slot.character}]+=slot.count;
     }
-    out.locations=PrepareLocationGroups(rows,[&](size_t i)->const Slot&{return source.rows[i].slot;});
-    const auto rowAt=[&](size_t i)->const Row&{return source.rows[i];};
+    for(const auto& row:source.liveItems){
+        const auto& slot=row.slot;
+        if(slot.id!=item||!allowed(slot.account)||!admission.Matches(row)||
+           !display.DisplayLive(row)||!LiveDisplayItem(slot))continue;
+        Row visual;
+        visual.slot=slot;visual.name=row.name;visual.rarity=row.rarity;visual.type=row.type;visual.chat=row.chat;
+        visual.subtype=row.subtype;visual.armorWeight=row.armorWeight;
+        rows.push_back(source.rows.size()+out.liveRows.size());
+        out.liveRows.push_back(std::move(visual));
+        if(LiveQuantityKnown(slot)){
+            out.personalTotal+=slot.count;
+            if(!slot.character.empty())out.loadTargets[{slot.account,slot.character}]+=slot.count;
+        }else out.unknownQuantity=true;
+    }
+    // Preserve the existing caller's configured account/character order.
+    // The shared location grouper joins new Live coordinates into those
+    // groups; wholly new groups follow the retained groups.
+    out.locations=PrepareLocationGroups(rows,[&](size_t i)->const Slot&{return out.RowAt(source,i).slot;});
+    const auto rowAt=[&](size_t i)->const Row&{return out.RowAt(source,i);};
     for(auto& group:out.locations){
         if(group.rows.size()>1)group.warningInputs=PrepareWarningInputs(group.rows,rowAt);
         for(auto& bag:group.bags)if(bag.rows.size()>1)bag.warningInputs=PrepareWarningInputs(bag.rows,rowAt);
@@ -156,6 +185,9 @@ inline PhysicalMatchProjection PreparePhysicalMatches(const Projection& source,
                 if(row->slot.account==path.account&&row->slot.scope==path.storage&&row->slot.character==path.character)
                     out.items.insert(row);
             for(const auto* row:group.liveLocations)
+                if(row->slot.account==path.account&&row->slot.scope==path.storage&&row->slot.character==path.character)
+                    out.liveItems.insert(row);
+            for(const auto* row:group.corroboratingLocations)
                 if(row->slot.account==path.account&&row->slot.scope==path.storage&&row->slot.character==path.character)
                     out.liveItems.insert(row);
         }
