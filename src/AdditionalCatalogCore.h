@@ -9,6 +9,8 @@
 namespace AlterEgo::AdditionalCatalog {
 using Json=nlohmann::json;
 inline constexpr std::array<const char*,20> Datasets{{"mount_types","mount_skins","gliders","minis","outfits","titles","novelties","jadebots","skiffs","finishers","mailcarriers","emotes","home_nodes","home_cats","homestead_glyphs","dailycrafting","homestead_decorations","materials","masteries","recipes"}};
+// Materials are an active Inventory presentation dependency, even in Standard.
+inline bool IncludedInStandard(const std::string& d){return d=="materials";}
 inline bool Supported(const std::string& d){return std::find(Datasets.begin(),Datasets.end(),d)!=Datasets.end();}
 enum class Shape {Number,Text,Numbers,Texts,Skills,Dyes,Levels,Ingredients,GuildIngredients};
 using Rules=std::map<std::string,Shape>;

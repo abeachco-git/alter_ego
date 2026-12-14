@@ -2,6 +2,10 @@
 
 Current checkpoint summary, not a development log. Read this file at assignment start; consult only task-relevant historical evidence. Replace superseded checkpoints rather than append a running narrative. Detailed reports and exact hashes are retained in [the immutable 2026-12-07 evidence ledger](https://github.com/abeachco-git/alter_ego/blob/b3cdb858d227bc9f39056bc55442652eb176235b/docs/development-status.md) and [earlier evidence](https://github.com/abeachco-git/alter_ego/blob/b29a710d41e261c2881688005fcdce04eebb90c2/docs/development-status.md). Use [roadmap](roadmap.md) for approved outstanding engineering, [live acceptance](live-acceptance.md) for host scenarios and [release checklist](release-checklist.md) for distribution gates.
 
+## Material storage category metadata — source checkpoint (2026-12-13)
+
+Standard seed derivation retains the existing ArenaNet material-category catalogue, including names, rank and item order; the other 19 additional datasets remain excluded. Existing older Standard manifests are still accepted. No changes to authenticated inventory or Live quantities, schema or refresh cadence. Native qualification and future authorized seed publication remain pending; existing installations may stage the Full seed and restart.
+
 ## Loadout recognition presentation — source checkpoint (2026-12-13)
 
 Owner-approved roster recognition uses verified saved requirements for the functional match verdict, including directional loadouts. Complete snapshot coverage remains separate internal evidence, not a warning on a verified match. Automatic ranking admits verified requirement matches; the tooltip attributes the verdict to actual verified comparison-row sources instead of provider availability. Existing explicit-empty protection, invalidation and fallback admission remain intact. Focused portable regressions cover recognition, warning removal and source labels; exact-commit CI, DLL verification and owner host acceptance remain pending. D11.2 retains ownership of the broader acquisition/empty evidence audit.

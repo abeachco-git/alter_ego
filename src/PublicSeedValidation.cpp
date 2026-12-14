@@ -296,7 +296,9 @@ void VerifySeedCoverage(Database::Connection& db,const Json& coverage,bool stand
     std::set<std::string> additional;
     for(const auto* dataset:AdditionalCatalog::Datasets){
         const auto& row=coverage.at(dataset);
-        if(standard){RequireSeed(ExcludedCatalog(row),"Standard seed must exclude additional catalogs");continue;}
+        if(standard&&!AdditionalCatalog::IncludedInStandard(dataset)){RequireSeed(ExcludedCatalog(row),"Standard seed must exclude inactive additional catalogs");continue;}
+        // Older published Standard manifests excluded materials as well.
+        if(standard&&ExcludedCatalog(row))continue;
         if(row.is_null())continue;
         ExactKeys(row,{"ids","observed_ids","complete","request_us"});
         const auto expected=AdditionalCatalog::Index(dataset,row.at("ids"));const auto& ids=row.at("observed_ids");
