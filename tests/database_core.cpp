@@ -4255,6 +4255,66 @@ int case_database_core(int, char**) {
         verified["data_refreshed"]=104;verified["builds_verified"]=104;
         assert(Cache::WriteCharacters(root,J{{"last_updated",104},{"characters",J::array({verified})}},true));
         assert(Cache::ReadCharacters(root)->at("characters")[0]["build_tabs"].size()==10);
+        // Recover old zero defaults only when exact retained source fields
+        // corroborate the same binding, observation second and build body.
+        {
+            const auto recoveredRoot=(temp.dir/"character-build-source-recovery").u8string();
+            BuildTemplate old=full;old.tab=1;old.is_active=true;
+            old.specializations[0]={};
+            old.specializations[1].traits[1]=0;
+            old.terrestrial_skills.utilities[1]=0;
+            old.aquatic_skills={};
+            const auto encoded=Codec::Encode(old);
+            assert(!encoded.contains("empty_evidence"));
+            J owner={{"name","Hero"},{"account_name","A"},{"data_refreshed",100},{"builds_verified",100},
+                {"active_build_tab",1},{"build_tabs",J::array({encoded})}};
+            const auto write=[&](const J& row){
+                auto copy=owner;copy["build_tabs"][0]=row;
+                return Cache::WriteCharacters(recoveredRoot,J{{"last_updated",100},{"characters",J::array({copy})}});
+            };
+            assert(write(encoded));
+            Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(recoveredRoot).AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Necromancer','Human',1)");
+            const auto identity=AlterEgo::CharacterIdentity::Normalize({"2021-02-03T04:05:06Z","Necromancer","Human"});assert(identity);
+            const AlterEgo::CharacterIdentity::Address address{"A","Hero",{1,*identity,1},1};
+            const auto raw=J::array({J{{"tab",1},{"is_active",true},{"build",{
+                {"name",old.name},{"profession",old.profession},
+                {"specializations",J::array({nullptr,J{{"id",7},{"traits",J::array({1,nullptr,7})}},
+                    J{{"id",7},{"traits",J::array({1,4,7})}}})},
+                {"skills",J{{"heal",11},{"utilities",J::array({12,0,14})},{"elite",15}}}
+            }}}});
+            const auto capture=[&](int64_t stamp,const J& payload){
+                DB::Transaction tx(db);
+                assert(Cache::PrivateObservations::StoreStructured(db,address,"build_tabs","character-buildtabs",stamp,
+                    Cache::PrivateObservations::ProjectBuildTabs(payload)));
+                tx.Commit();
+            };
+            const auto readRow=[&](){
+                auto projected=Cache::CharacterRows::Read(db);assert(projected);
+                return projected->at("characters")[0].at("build_tabs")[0];
+            };
+            assert(!readRow().contains("empty_evidence"));
+            capture(100000001,raw);
+            const auto recovered=Codec::Decode(readRow());
+            assert(recovered.specializations[0].explicitly_empty);
+            assert(recovered.specializations[1].empty_traits==2);
+            assert(recovered.terrestrial_skills.empty_slots==4);
+            assert(!recovered.aquatic_skills.empty_slots); // omitted bar stays unrecorded
+            assert(SE::RetrievedBuildCaptureFailure(recovered,true,false).empty());
+            assert(!SE::RetrievedBuildCaptureFailure(recovered,false,true).empty());
+            assert(db.Scalar("SELECT count(*) FROM character_build_tabs WHERE empty_evidence IS NOT NULL")==0);
+            auto mismatch=raw;mismatch[0]["build"]["skills"]["heal"]=99;
+            capture(100000002,mismatch);assert(!readRow().contains("empty_evidence"));
+            auto numeric=raw;numeric[0]["build"]["specializations"][0]=J{{"id",0},{"traits",J::array({0,nullptr,0})}};
+            capture(100000003,numeric);assert(Codec::Decode(readRow()).specializations[0].explicitly_empty);
+            db.Exec("UPDATE character_build_tabs SET empty_evidence=0");
+            assert(readRow().at("empty_evidence")==0);
+            db.Exec("UPDATE character_build_tabs SET empty_evidence=NULL");
+            capture(101000001,raw);assert(!readRow().contains("empty_evidence"));
+            db.Exec("UPDATE private_observation_snapshots SET observed_us=100000004,binding_revision=2 WHERE field='build_tabs'");
+            assert(!readRow().contains("empty_evidence"));
+        }
         // Actual predecessor migration retains legacy zero as unknown.
         const auto legacyRoot=(temp.dir/"character-build-evidence-v10").u8string();
         const auto legacyPath=AlterEgo::Storage::Paths(legacyRoot).AccountCache();

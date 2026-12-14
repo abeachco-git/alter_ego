@@ -8,6 +8,7 @@
 #include <fstream>
 #include <limits>
 #include <set>
+#include <tuple>
 
 namespace AlterEgo::Cache {
 namespace CharacterRows {
@@ -313,6 +314,116 @@ inline void RecoverRetrievedSocketEvidence(Database::Statement& q,Json& ch){
         }
     }
 }
+// Recover legacy absent masks only from the independently retained exact
+// API tab. Never change an existing mask, a numeric value, or a scope stamp.
+// Require the entire normalized spec/skill coordinate set to agree before
+// accepting any source-confirmed empty coordinate.
+inline void RecoverRetrievedBuildEvidence(Database::Statement& q,Json& ch){
+    const auto stamp=ch.value("builds_verified",int64_t(0));
+    const auto account=ch.value("account_name",std::string{});
+    const auto name=ch.value("name",std::string{});
+    if(stamp<=0||account.empty()||name.empty()||!ValidVerifiedBuildTabs(ch))return;
+    auto& builds=ch.at("build_tabs");
+    if(std::none_of(builds.begin(),builds.end(),[](const auto& b){return !b.contains("empty_evidence");}))return;
+    using Key=std::tuple<int64_t,std::string,int64_t>;
+    struct Field {std::string kind;std::optional<int64_t> number;std::string text;};
+    std::map<int64_t,std::map<Key,Field>> source;
+    bool duplicate=false;
+    q.Bind(1,account);q.Bind(2,name);q.Bind(3,stamp);
+    while(q.Step()){
+        Field field{q.Text(4),{},q.IsNull(6)?std::string{}:q.Text(6)};
+        if(!q.IsNull(5))field.number=q.Integer(5);
+        if(!source[q.Integer(0)].emplace(Key{q.Integer(1),q.Text(2),q.Integer(3)},std::move(field)).second)
+            duplicate=true;
+    }
+    q.Reset();
+    if(duplicate||source.size()!=builds.size()||
+       std::any_of(builds.begin(),builds.end(),[&](const auto& b){return !source.count(b.value("tab",int64_t(0)));}))return;
+    for(auto& cached:builds){
+        if(cached.contains("empty_evidence"))continue;
+        const auto it=source.find(cached.value("tab",int64_t(0)));
+        if(it==source.end())continue;
+        const auto& fields=it->second;
+        const auto field=[&](int64_t row,const char* key,int64_t ordinal=-1)->const Field*{
+            auto f=fields.find(Key{row,key,ordinal});return f==fields.end()?nullptr:&f->second;
+        };
+        const auto marker=[](const Field* f,const char* kind){return f&&f->kind==kind;};
+        const auto sameText=[&](const char* key){
+            const auto* f=field(-1,key);
+            return marker(f,"text")&&cached.contains(key)&&cached.at(key)==f->text;
+        };
+        const auto* active=field(-1,"is_active");
+        if(!marker(field(-1,"build"),"object")||!sameText("name")||!sameText("profession")||
+           !marker(active,"boolean")||!active->number||(*active->number!=0&&*active->number!=1)||
+           cached.at("is_active")!=(*active->number==1))continue;
+        bool valid=true;
+        uint32_t mask=0;
+        // Omission matches only the old normalized default, not evidence.
+        // Explicit null or numerical zero, when qualified, sets a bit.
+        const auto empty=[](const Field* f){return f&&(f->kind=="null"||
+            (f->kind=="number"&&f->number&&*f->number==0));};
+        const auto match=[&](const std::string& path,const Field* f){
+            const auto* v=BuildCodec::At(cached,path);
+            if(!v||!v->is_number_integer()){valid=false;return;}
+            if(!f||empty(f)){if(*v!=0)valid=false;return;}
+            if(f->kind!="number"||!f->number||*f->number<=0||*f->number>UINT32_MAX||*v!=*f->number)valid=false;
+        };
+        const auto listValid=[&](int64_t row,const char* key,int64_t count){
+            const auto* m=field(row,key);
+            if(m&&m->kind!="array"&&m->kind!="null")valid=false;
+            int64_t expected=0;
+            for(const auto& entry:fields){
+                const auto& k=entry.first;
+                if(std::get<0>(k)!=row||std::get<1>(k)!=key||std::get<2>(k)<0)continue;
+                if(!marker(m,"array")||std::get<2>(k)>=count||std::get<2>(k)!=expected++)valid=false;
+            }
+        };
+        const auto* specs=field(-1,"specializations");
+        if(specs&&specs->kind!="array"&&specs->kind!="null")valid=false;
+        for(unsigned line=0;line<3;++line){
+            const auto* spec=field(line,"specialization");
+            const auto* id=field(line,"id");
+            if(spec&&!marker(specs,"array"))valid=false;
+            if(spec&&spec->kind!="object"&&spec->kind!="null")valid=false;
+            if(id&&!marker(spec,"object"))valid=false;
+            match(BuildCodec::LinePath(line)+"/id",id);
+            listValid(line,"traits",3);
+            const auto* traits=field(line,"traits");
+            if(traits&&!marker(spec,"object"))valid=false;
+            bool allEmpty=!traits||marker(traits,"array");
+            for(unsigned tier=0;tier<3;++tier){
+                const auto* f=field(line,"traits",tier);
+                match(BuildCodec::TraitPath(line,tier),f);
+                if(f&&!empty(f))allEmpty=false;
+            }
+            if((marker(spec,"null")||(marker(spec,"object")&&empty(id)&&allEmpty))){
+                mask|=BuildCodec::LineBit(line);
+            }else if(marker(spec,"object")&&id&&id->kind=="number"&&id->number&&*id->number>0&&marker(traits,"array")){
+                for(unsigned tier=0;tier<3;++tier)if(empty(field(line,"traits",tier)))mask|=BuildCodec::TraitBit(line,tier);
+            }
+        }
+        for(unsigned env=0;env<2;++env){
+            const std::string bar=env?"aquatic_skills":"skills";
+            const auto* body=field(-1,bar.c_str());
+            if(body&&body->kind!="object"&&body->kind!="null")valid=false;
+            const auto utilities=bar+".utilities";
+            listValid(-1,utilities.c_str(),3);
+            if(field(-1,utilities.c_str())&&!marker(body,"object"))valid=false;
+            for(unsigned slot=0;slot<5;++slot){
+                const auto key=slot==0?bar+".heal":slot==4?bar+".elite":utilities;
+                const auto* f=field(-1,key.c_str(),slot==0||slot==4?-1:static_cast<int64_t>(slot-1));
+                if(f&&!marker(body,"object"))valid=false;
+                match(BuildCodec::SkillPath(env,slot),f);
+                if(marker(body,"object")&&empty(f))mask|=BuildCodec::SkillBit(env,slot);
+            }
+        }
+        if(!valid||!mask)continue;
+        auto recovered=cached;
+        recovered["empty_evidence"]=mask;
+        try{(void)BuildCodec::Decode(recovered);cached=std::move(recovered);}
+        catch(const std::exception&){/* Contradictory source evidence stays unrecorded. */}
+    }
+}
 inline std::optional<Json> Read(Database::Connection& db) {
     auto mark=db.Prepare("SELECT last_updated FROM character_snapshot WHERE singleton=1");
     if(!mark.Step())return std::nullopt;
@@ -330,6 +441,14 @@ inline std::optional<Json> Read(Database::Connection& db) {
         "WHERE h.account=? AND h.character=? AND h.field='equipment_tabs' "
         "AND h.source='character-equipmenttabs' AND h.observed_us/1000000=? "
         "AND v.tab>0 AND v.row_ordinal>=0 AND v.key IN ('id','slot','upgrades','infusions') "
+        "ORDER BY v.tab,v.row_ordinal,v.key,v.ordinal");
+    auto buildEvidence=db.Prepare(
+        "SELECT v.tab,v.row_ordinal,v.key,v.ordinal,v.kind,v.number_value,v.text_value "
+        "FROM private_observation_snapshots h JOIN cache_character_bindings b "
+        "ON b.account=h.account AND b.name=h.character AND b.local_id=h.binding_id AND b.binding_revision=h.binding_revision "
+        "JOIN private_equipment_values v ON v.account=h.account AND v.character=h.character AND v.field=h.field "
+        "WHERE h.account=? AND h.character=? AND h.field='build_tabs' "
+        "AND h.source='character-buildtabs' AND h.observed_us/1000000=? AND v.tab>0 "
         "ORDER BY v.tab,v.row_ordinal,v.key,v.ordinal");
     auto tabnames=db.Prepare("SELECT tab,name FROM character_equipment_tab_names WHERE character_id=? ORDER BY tab");
     auto builds=db.Prepare("SELECT ordinal,tab,is_active,name,profession,spec0_id,spec0_trait0,spec0_trait1,spec0_trait2,spec1_id,spec1_trait0,spec1_trait1,spec1_trait2,spec2_id,spec2_trait0,spec2_trait1,spec2_trait2,bar0_heal,bar0_utility0,bar0_utility1,bar0_utility2,bar0_elite,bar1_heal,bar1_utility0,bar1_utility1,bar1_utility2,bar1_elite,pet0,pet1,pet2,pet3,legend0,legend1,legend2,legend3,weapons_known,empty_evidence FROM character_build_tabs WHERE character_id=? ORDER BY ordinal");
@@ -395,7 +514,7 @@ inline std::optional<Json> Read(Database::Connection& db) {
             ch.erase("builds_verified");
             ch["active_build_tab"]=0;
             ch["build_tabs"]=Json::array();
-        }
+        }else RecoverRetrievedBuildEvidence(buildEvidence,ch);
         out["characters"].push_back(std::move(ch));
     }
     return out;
