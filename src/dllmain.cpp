@@ -481,6 +481,7 @@ bool SaveSettings() {
     j["library_collection"] = Browse().collection;
     j["chat_build_detection"] = g_ChatBuildDetection;
     j["event_reminder_sound"] = g_EventReminderSound;
+    AlterEgo::VaultReminderUI::WritePreferences(j);
     const auto toastPosition=AlterEgo::ChatBridge::Position();
     j["toast_pos_x"] = toastPosition.x;
     j["toast_pos_y"] = toastPosition.y;
@@ -493,6 +494,7 @@ bool SaveSettings() {
     const bool saved=SavePreferenceFile(path,j,g_SettingsRestore);
     if(saved)g_StartupOptionEdits=false;
     AlterEgo::StatisticsPageRuntime::ObserveSave(saved);
+    AlterEgo::VaultReminderUI::ObserveSave(saved);
     return saved;
 }
 
@@ -590,10 +592,14 @@ static void ApplySettings(const nlohmann::json& j) {
             if(std::isfinite(size))g_FontConfig.px=static_cast<float>(std::max(10.0,std::min(32.0,size)));
         }
     }
+    if(!AlterEgo::VaultReminderUI::RestorePreferences(j)&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Event reminders could not be restored; stored reminders retained.");
 }
 static void FinishRetrievalRestore(){
     using namespace AlterEgo;
     RetrievalPreferences::FinishAutomatic(g_SettingsRestore,g_AutoRefreshEnabled);
+    if(g_SettingsRestore==Settings::RestoreState::Absent)VaultReminderUI::RestorePreferences(nlohmann::json::object());
+    else if(!Settings::Qualified(g_SettingsRestore))VaultReminderUI::RestoreUnavailable();
     if(g_SettingsRestore==Settings::RestoreState::Absent)PublicSeedRuntime::Preference()={};
     else if(!Settings::Qualified(g_SettingsRestore))PublicSeedRuntime::Preference()={false,false};
 }
@@ -1540,7 +1546,6 @@ void AddonUnload() {
     AlterEgo::Callbacks::Runtime().Drain();
     Mark("callbacks drained");
     ShutdownStatisticsPage();
-    AlterEgo::VaultReminderUI::Shutdown();
     const bool startupReady=g_Startup.CoreActive();
     // An admitted UI callback may have crossed its last stop check before
     // shutdown. Remove both shortcuts unconditionally after it returns;
@@ -1619,6 +1624,7 @@ void AddonUnload() {
         SaveAchTrackerState();
         AlterEgo::GW2API::SaveItemNameCache();
     }
+    AlterEgo::VaultReminderUI::Shutdown();
     AlterEgo::FontManager::Shutdown();
     Mark("Settings repository close begin");
     const bool closedSettings=AlterEgo::Settings::Owner().Close();
@@ -2592,6 +2598,7 @@ void AddonRender() {
         if(!g_WindowVisible){g_StartupInventoryFocus=false;g_Startup.RequestOptional(AlterEgo::Startup::Domain::Count);}
         return;
     }
+    AlterEgo::VaultReminderUI::SaveFrame reminderSave{SaveSettings};
     DrainRepositoryTimings(false); // try-lock only: never wait for a diagnostic producer
     const bool achievementsAvailable=g_Startup.Available(AlterEgo::Startup::Domain::Achievements);
     const bool skinventoryAvailable=g_Startup.Available(AlterEgo::Startup::Domain::Skinventory);

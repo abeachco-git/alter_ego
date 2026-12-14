@@ -1,5 +1,6 @@
 #pragma once
 #include "VaultAssistance.h"
+#include "EventReminderPersistence.h"
 #include "UIControls.h"
 #include <atomic>
 #include <chrono>
@@ -55,9 +56,48 @@ inline void InlineBell(){
     Bell(ImGui::GetWindowDrawList(),p,s);ImGui::Dummy(ImVec2(s,s));
     if(ImGui::IsItemHovered())UI::Hint("Event reminder scheduled");
 }
-inline void StartSession(){Reminders().StartSession();Closing().store(false);}
+// Restored on the startup worker before core publication; subsequently
+// owned by the render callback and finally the drained unload path.
+struct PersistenceState {
+    bool qualified=false,pruned=false;
+    uint64_t savedRevision=0;
+    int64_t retryAt=0;
+};
+inline PersistenceState& Persistence(){static PersistenceState p;return p;}
+inline bool RestorePreferences(const nlohmann::json& doc) noexcept {
+    auto& p=Persistence();p.qualified=false;
+    try{
+        const auto found=doc.find(EventReminder::PreferenceKey);
+        p.pruned=EventReminder::Decode(Reminders(),found==doc.end()?nlohmann::json::array():*found,Utc(),Monotonic());
+        p.savedRevision=Reminders().MutationRevision();p.retryAt=0;p.qualified=true;return true;
+    }catch(...){return false;} // Preserve the prior durable extension on malformed input.
+}
+inline void RestoreUnavailable(){Persistence().qualified=false;}
+inline bool Dirty(){
+    const auto& p=Persistence();
+    return p.qualified&&(p.pruned||p.savedRevision!=Reminders().MutationRevision());
+}
+inline void WritePreferences(nlohmann::json& doc){
+    if(Persistence().qualified)doc[EventReminder::PreferenceKey]=EventReminder::Encode(Reminders());
+}
+inline void ObserveSave(bool saved){
+    if(saved&&Persistence().qualified){
+        auto& p=Persistence();p.savedRevision=Reminders().MutationRevision();p.pruned=false;p.retryAt=0;
+    }
+}
+// Only actual state changes (or pruning on restore) trigger an ordinary
+// settings save. Failed writes retry at bounded intervals, not each frame.
+struct SaveFrame {
+    bool (*save)();
+    ~SaveFrame(){
+        if(!Dirty()||Monotonic()<Persistence().retryAt)return;
+        try{if(save())return;}catch(...){}
+        Persistence().retryAt=Monotonic()+5;
+    }
+};
+inline void StartSession(){Reminders().StartSession();Persistence()={};Closing().store(false);}
 inline void BeginShutdown(){Closing().store(true);}
-inline void Shutdown(){BeginShutdown();Reminders().Shutdown();}
+inline void Shutdown(){BeginShutdown();Reminders().Shutdown();Persistence()={};}
 // Nonvisual coordination stays active even while every window is hidden.
 template<class Sound>
 inline int64_t Poll(bool soundEnabled,const Sound& sound){

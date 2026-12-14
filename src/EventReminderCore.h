@@ -1,6 +1,6 @@
 #pragma once
-// Session-only reminder state. Host render owns all ordinary operations;
-// unload may clear it only after the existing callback gate has drained.
+// Host render owns ordinary reminder operations after startup restoration;
+// unload clears only after callback drain and final persistence.
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -18,7 +18,8 @@ enum class Phase { Pending, Visible, Snoozed };
 struct Record {
     Occurrence event;
     Phase phase=Phase::Pending;
-    int64_t snoozeUntil=0;
+    int64_t snoozeUntil=0; // session monotonic deadline
+    int64_t snoozeUntilUtc=0; // durable deadline, never a process clock
 };
 inline bool ValidStarts(const std::vector<int>& starts){
     return !starts.empty()&&std::all_of(starts.begin(),starts.end(),[](int m){return m>=0&&m<1440;});
@@ -50,6 +51,11 @@ class State {
 public:
     bool Empty()const noexcept{return records_.empty();}
     uint64_t AddedRevision()const noexcept{return addedRevision_;}
+    uint64_t MutationRevision()const noexcept{return mutationRevision_;}
+    // The codec validates all records before replacing the existing session.
+    void Restore(std::vector<Record> records){
+        records_=std::move(records);++addedRevision_;++mutationRevision_;ticked_=false;
+    }
     const std::vector<Record>& Records()const noexcept{return records_;}
     bool Has(const std::string& label,int64_t start)const{
         return std::any_of(records_.begin(),records_.end(),[&](const Record& r){
@@ -71,35 +77,42 @@ public:
         if(!accepting_||it==records_.end()||it->phase!=Phase::Visible||
            now<=0||start<=now||start-now<=SnoozeDelay||
            monotonic>std::numeric_limits<int64_t>::max()-SnoozeDelay)return false;
-        it->phase=Phase::Snoozed;it->snoozeUntil=monotonic+SnoozeDelay;++mutationRevision_;return true;
+        it->phase=Phase::Snoozed;it->snoozeUntil=monotonic+SnoozeDelay;
+        it->snoozeUntilUtc=now+SnoozeDelay;++mutationRevision_;return true;
     }
     void DismissVisible(){
-        ++mutationRevision_;
+        const auto previous=records_.size();
         records_.erase(std::remove_if(records_.begin(),records_.end(),[](const Record& r){
             return r.phase==Phase::Visible;
         }),records_.end());
+        if(records_.size()!=previous)++mutationRevision_;
     }
     template<class Qualified> void Reconcile(Qualified qualified){
-        ++mutationRevision_;
+        const auto previous=records_.size();bool changed=false;
         records_.erase(std::remove_if(records_.begin(),records_.end(),[&](Record& r){
-            return !qualified(r);
+            const auto verified=r.event.verified;
+            const bool keep=qualified(r);changed|=verified!=r.event.verified;
+            return !keep;
         }),records_.end());
+        if(changed||records_.size()!=previous)++mutationRevision_;
     }
     template<class Deliver> void Tick(int64_t now,int64_t monotonic,Deliver deliver){
         if(!accepting_||now<=0)return;
         // Both clocks are sampled in whole seconds. A new reminder, snooze,
         // schedule reconciliation or either clock changing must re-admit work.
         if(ticked_&&lastUtc_==now&&lastMonotonic_==monotonic&&lastTickRevision_==mutationRevision_)return;
+        const auto previous=records_.size();
         records_.erase(std::remove_if(records_.begin(),records_.end(),[&](const Record& r){
             return r.event.start<=now;
         }),records_.end());
+        if(records_.size()!=previous)++mutationRevision_;
         for(auto& r:records_){
             if((r.phase==Phase::Pending&&r.event.start-now<=Lead)||
                (r.phase==Phase::Snoozed&&monotonic>=r.snoozeUntil)){
                 // Admission precedes the platform adapter; failed audio
                 // does not cause repeated delivery or lose visual state.
-                r.phase=Phase::Visible;
-                deliver();
+                r.phase=Phase::Visible;r.snoozeUntil=0;r.snoozeUntilUtc=0;
+                ++mutationRevision_;deliver();
             }
         }
         ticked_=true;lastUtc_=now;lastMonotonic_=monotonic;lastTickRevision_=mutationRevision_;

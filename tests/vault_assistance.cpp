@@ -1,4 +1,5 @@
 #include "../src/VaultAssistance.h"
+#include "../src/EventReminderPersistence.h"
 #include "../src/VaultObjectiveFacts.h"
 #include <cassert>
 #include <algorithm>
@@ -212,6 +213,31 @@ int case_vault_assistance(int, char**) {
     assert(reminders.Add({"Two","","",start+120,100},start));
     reminders.Tick(start,10,deliver);assert(sameSecond==2);
     reminders.Tick(start-1,10,deliver);assert(sameSecond==2);
+    // Round trip the actual settings codec across independent process clocks.
+    R::State before;assert(before.Add({"Pending","Map","[&BEcAAAA=]",start+1200,100},now));
+    assert(before.Add({"Snoozed","","",start,100},now));
+    assert(before.Add({"Visible","","",start,100},now));
+    assert(before.Add({"Expired","","",start-540,100},now));
+    before.Tick(start-599,10000,silent);
+    assert(before.Snooze("Snoozed",start,start-599,10000));
+    const auto persisted=R::Encode(before);
+    R::State after;assert(R::Decode(after,persisted,start-500,7));
+    assert(after.Has("Pending",start+1200)&&after.Has("Visible",start)&&!after.Has("Expired",start-540));
+    int resumed=0;auto resume=[&]{++resumed;};
+    after.Tick(start-500,7,resume);assert(resumed==0);
+    after.Tick(start-300,207,resume);assert(resumed==0);
+    after.Tick(start-299,208,resume);assert(resumed==1);
+    assert(after.Cancel("Pending",start+1200));
+    after.DismissVisible();assert(after.Empty());
+    R::State cleared;assert(!R::Decode(cleared,R::Encode(after),start-299,0)&&cleared.Empty());
+    R::State pending;assert(pending.Add({"Late","","",start,100},now));
+    R::State late;assert(!R::Decode(late,R::Encode(pending),start-100,0));
+    late.Tick(start-100,0,resume);assert(resumed==2);
+    R::State elapsed;assert(R::Decode(elapsed,persisted,start-200,0));
+    elapsed.Tick(start-200,0,resume);assert(resumed==3);
+    auto invalid=persisted;invalid[0]["start"]=-1;
+    bool rejected=false;try{R::Decode(elapsed,invalid,start-200,0);}catch(...){rejected=true;}
+    assert(rejected&&elapsed.Has("Pending",start+1200));
     const auto publication=W::ReadChanged(0);
     assert(publication.snapshot&&publication.revision!=0);
     assert(!W::ReadChanged(publication.revision).snapshot);
