@@ -606,15 +606,37 @@ inline TemplateMatchStatus ClassifyTemplateMatch(const BuildComparison& comparis
                         : TemplateMatchStatus::Exact;
 }
 // Recognition is a projection of the same evidence, never storage identity.
+// Attribute the verdict to the verified comparison rows, not merely to
+// the availability of a provider or an unused fallback field.
+struct RecognitionSources {
+    bool live=false,api=false;
+    void Add(ComparisonSource source){
+        live=live||source==ComparisonSource::PartialLive||source==ComparisonSource::CompatibleApiLive;
+        api=api||source==ComparisonSource::RetrievedApi||source==ComparisonSource::ApiFallback||
+            source==ComparisonSource::CompatibleApiLive;
+    }
+    std::string Label()const{return live?(api?"Live + API":"Live"):(api?"API":"");}
+};
 struct RecognitionEvidence {
     size_t matches=0, differences=0, unverified=0;
     size_t buildMatches=0, buildDifferences=0;
     bool buildCovered=false,equipmentCovered=false,aquaticPartial=false,partialLiveBuild=false,partialLiveEquipment=false,apiFallback=false;
     bool buildApiFallback=false,equipmentApiFallback=false;
     bool requirementsEvaluated=false;
+    RecognitionSources buildSources,equipmentSources;
+    std::string SourceSummary()const{
+        const auto build=buildSources.Label(),equipment=equipmentSources.Label();
+        if(build.empty())return equipment.empty()?"":"Equipment: "+equipment;
+        if(equipment.empty())return "Build: "+build;
+        if(build==equipment)return "Source: "+build;
+        return "Build: "+build+"; equipment: "+equipment;
+    }
     bool Full() const {return buildCovered&&equipmentCovered&&!aquaticPartial&&matches>0&&!differences&&!unverified;}
     // A directional match of saved requirements is not a complete character snapshot.
     bool SavedRequirementsMatch()const{return requirementsEvaluated&&matches>0&&!differences&&!unverified;}
+    // A complete saved-requirement match is sufficient for loadout recognition.
+    // Full() remains a separate, stronger snapshot coverage diagnostic.
+    bool MatchesLoadout()const{return Full()||SavedRequirementsMatch();}
     bool Meaningful() const {return matches>0;}
     int Rank() const {
         if(Full())return 0;
@@ -633,8 +655,11 @@ inline RecognitionEvidence Recognize(const BuildComparison& comparison) {
             if(build)r.buildApiFallback=true;else r.equipmentApiFallback=true;
         }
         if(!row.verified)++r.unverified;
-        else if(row.matches){++r.matches;if(build)++r.buildMatches;}
-        else {++r.differences;if(build)++r.buildDifferences;}
+        else {
+            (build?r.buildSources:r.equipmentSources).Add(row.source);
+            if(row.matches){++r.matches;if(build)++r.buildMatches;}
+            else {++r.differences;if(build)++r.buildDifferences;}
+        }
     }
     return r;
 }
@@ -703,10 +728,7 @@ inline ConfigurationHealth SummarizeHealth(const BuildComparison& comparison) {
         for(const auto& field:fields){detail+=first?" — ":", ";detail+=field;first=false;}
         h.details.push_back(std::move(detail));
     }
-    if(h.evidence.SavedRequirementsMatch()){
-        if(!h.evidence.Full())h.details.push_back("Saved requirements verified; complete configuration coverage not established");
-        return h;
-    }
+    if(h.evidence.MatchesLoadout())return h;
     // Partial acquisition is not itself an unresolved saved build
     // requirement. Specific unverified rows and actual domain invalidation
     // still produce warnings; equipment failures cannot invalidate this scope.

@@ -108,15 +108,15 @@ static RankedRecognition RankCharacterLoadouts(const AlterEgo::Character& ch,int
         bool gearVerified=compared.EquipmentCovered();
         for(const auto& row:compared.Rows())
             if(AlterEgo::IsCharacterEquipmentMatchGroup(row.group)&&(!row.verified||!row.matches))gearVerified=false;
-        const bool credible=e.Full()||(type==AlterEgo::TemplateMatchStatus::Exact&&e.buildMatches>=3)||
+        const bool credible=e.MatchesLoadout()||(type==AlterEgo::TemplateMatchStatus::Exact&&e.buildMatches>=3)||
             (type==AlterEgo::TemplateMatchStatus::SkillsDiffer&&gearVerified)||
             (source&&e.buildMatches>=3&&e.buildMatches>e.buildDifferences);
-        if(e.Full()&&best.matchedId.empty())best.matchedId=saved.id;
         if(!e.Meaningful()||(credibleOnly&&!credible))continue;
         if(best.candidateId.empty()||AlterEgo::PreferRecognition(e,best.health.evidence,source,best.source)){
             best.candidateId=saved.id;best.health=std::move(health);best.source=source;best.credible=credible;
         }
     }
+    if(best.health.evidence.MatchesLoadout())best.matchedId=best.candidateId;
     return best;
 }
 std::string RankComparisonCandidate(const Character& ch,int buildIndex,int equipTab,const Live::RuntimeHost::ConfigurationEvidence& evidence){
@@ -182,19 +182,15 @@ const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Characte
     }else health=ranked.health;
     cached.evidence=health.evidence;
     cached.full=health.evidence.Full();
-    if(cached.full)cached.matchedId=cached.id;
+    if(health.evidence.MatchesLoadout())cached.matchedId=cached.id;
     cached.warnings=health.warnings;
     cached.tooltip=(cached.explicitChoice?"Expected: ":"Automatic candidate: ")+cached.name;
-    if(cached.full)cached.tooltip+="\nVerified functional match";
+    if(health.evidence.MatchesLoadout())cached.tooltip+="\nVerified functional match";
     else for(const auto& detail:health.details)cached.tooltip+="\n"+detail;
     if(!cached.matchedId.empty()&&cached.matchedId!=cached.id)
         if(const auto* match=FindCompatibleLoadout(ch,cached.matchedId))cached.tooltip+="\nMatched: "+match->name;
-    const std::string buildSource=health.evidence.partialLiveBuild?
-        (health.evidence.buildApiFallback?"Live + API":"Live"):"API";
-    const std::string equipmentSource=health.evidence.partialLiveEquipment?
-        (health.evidence.equipmentApiFallback?"Live + API":"Live"):"API";
-    cached.tooltip+=buildSource==equipmentSource?"\nSource: "+buildSource:
-        "\nBuild: "+buildSource+"; equipment: "+equipmentSource;
+    const auto sources=health.evidence.SourceSummary();
+    if(!sources.empty())cached.tooltip+="\n"+sources;
     return cached;
 }
 } // namespace AlterEgo::CharacterLoadoutRuntime

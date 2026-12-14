@@ -22,6 +22,8 @@ struct MatchPresentation {
     const std::vector<std::string>& warnings;
     bool show,full;
     bool requirementsMatch=false;
+    bool Matches()const{return full||requirementsMatch;}
+    std::string Label()const{return Matches()?"Matches - "+name:name;}
 };
 struct Actions {
     void (*select)(int);

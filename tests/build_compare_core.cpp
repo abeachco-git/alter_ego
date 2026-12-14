@@ -644,10 +644,28 @@ int case_build_compare_core(int, char**) {
         const AlterEgo::CharacterRosterView::MatchPresentation presentation{
             rosterId,rosterName,rosterTooltip,rosterWarnings,true,verified.Full(),verified.SavedRequirementsMatch()};
         assert(presentation.show&&!presentation.full&&presentation.requirementsMatch);
+        assert(verified.MatchesLoadout()&&presentation.Matches()&&presentation.Label()=="Matches - Loadout");
         const AlterEgo::CharacterRosterView::MatchPresentation incomplete{
             rosterId,rosterName,rosterTooltip,rosterWarnings,true,false,false};
         assert(incomplete.show&&!incomplete.full&&!incomplete.requirementsMatch);
         assert(AlterEgo::SummarizeHealth(scoped).warnings.empty());
+        assert(AlterEgo::SummarizeHealth(scoped).details.empty());
+        assert(!incomplete.Matches()&&incomplete.Label()=="Loadout");
+        // Partial acquisition alone does not identify which sources verified requirements.
+        auto onlyLive=scoped;
+        onlyLive.ClassifySources([](const auto&){return AlterEgo::ComparisonSource::PartialLive;});
+        assert(AlterEgo::Recognize(onlyLive).SourceSummary()=="Source: Live");
+        auto onlyFallback=scoped;
+        onlyFallback.ClassifySources([](const auto&){return AlterEgo::ComparisonSource::ApiFallback;});
+        assert(AlterEgo::Recognize(onlyFallback).SourceSummary()=="Source: API");
+        auto split=scoped;
+        split.ClassifySources([](const auto& row){return AlterEgo::IsGearComparisonGroup(row.group)?AlterEgo::ComparisonSource::ApiFallback:AlterEgo::ComparisonSource::PartialLive;});
+        assert(AlterEgo::Recognize(split).SourceSummary()=="Build: Live; equipment: API");
+        auto absent=onlyLive;
+        absent.AddUnverified("Aquatic","Breather rune","Required","Unavailable");
+        assert(!AlterEgo::Recognize(absent).MatchesLoadout());
+        assert(AlterEgo::Recognize(absent).SourceSummary()=="Source: Live");
+        assert(AlterEgo::Recognize(AlterEgo::BuildComparison{}).SourceSummary().empty());
         // A resolved saved build must not acquire a generic build warning
         // just because equipment is unresolved or contradicted.
         const std::string genericBuild="Build details not fully available or recorded";
@@ -691,6 +709,7 @@ int case_build_compare_core(int, char**) {
         assert(!AlterEgo::Recognize(conflict).SavedRequirementsMatch());
         auto difference=scoped;difference.Add("Sigils","Terrestrial Set II","1","2","A","B");
         assert(!AlterEgo::Recognize(difference).SavedRequirementsMatch());
+        assert(!AlterEgo::Recognize(difference).MatchesLoadout());
         AlterEgo::BuildComparison empty;empty.MarkRequirementsEvaluated();
         assert(!AlterEgo::Recognize(empty).SavedRequirementsMatch());
         auto compatible=scoped;
@@ -698,6 +717,8 @@ int case_build_compare_core(int, char**) {
             return AlterEgo::IsGearComparisonGroup(row.group)?AlterEgo::ComparisonSource::CompatibleApiLive:AlterEgo::ComparisonSource::PartialLive;
         });
         assert(AlterEgo::Recognize(compatible).SavedRequirementsMatch()&&!AlterEgo::Recognize(compatible).Full());
+        assert(AlterEgo::Recognize(compatible).SourceSummary()=="Build: Live; equipment: Live + API");
+        assert(!AlterEgo::Recognize(mixed).MatchesLoadout());
     }
     {
         // The overlay must distinguish a qualified empty from an unknown

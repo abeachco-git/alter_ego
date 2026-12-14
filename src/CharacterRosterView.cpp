@@ -490,8 +490,7 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
             if(activeMatch){
                 const auto& match=*activeMatch;
                 if(match.show){
-                    const bool requirementsMatch=match.requirementsMatch;
-                    const auto color=(match.full||requirementsMatch)?ImVec4(.55f,.88f,.58f,1.f):
+                    const auto color=match.Matches()?ImVec4(.55f,.88f,.58f,1.f):
                         match.id.empty()?ImVec4(.65f,.65f,.65f,1.f):
                         AlterEgo::UI::WarningText;
                     const auto draw=[&](const std::string& label,ImVec4 tint){
@@ -499,7 +498,7 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
                         ImGui::TextColored(tint,"%s",width>=ImGui::CalcTextSize("...").x?TruncateToWidth(label,width).c_str():label.c_str());
                         if(ImGui::IsItemHovered())AlterEgo::UI::DetailTooltip("Configuration health",match.tooltip.c_str());
                     };
-                    draw(match.full?"Matches - "+match.name:requirementsMatch?"Requirements match - "+match.name:match.name,color);
+                    draw(match.Label(),color);
                     for(const auto& warning:match.warnings)draw(warning,color);
                 }
             }
