@@ -208,6 +208,8 @@ int case_snowcrows_import(int argc, char** argv) {
         assert(SR::ApplyGuideBar(bar,supplied,guideReport)==5);
         assert(bar.heal==123&&bar.utilities[1]==456&&bar.empty_slots==26);
         assert(SR::ApplyGuideBar(bar,{},guideReport)==0&&bar.empty_slots==26);
+        supplied={};supplied[0]=0;
+        assert(SR::ApplyGuideBar(bar,supplied,guideReport)==1&&bar.heal==0&&bar.empty_slots==27);
     }
     Build merged;SR::Report report;
     auto two=[](const auto& s){return s=="Staff"||s=="Spear"||s=="Greatsword";};

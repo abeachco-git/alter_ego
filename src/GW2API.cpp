@@ -1100,60 +1100,15 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             bt.name = SafeStr(build, "name");
             bt.profession = SafeStr(build, "profession");
 
-            if (build.contains("specializations") && build["specializations"].is_array()) {
-                int idx = 0;
-                for (const auto& spec : build["specializations"]) {
-                    if (idx >= 3) break;
-                    if (spec.is_null()) { bt.specializations[idx].explicitly_empty=true;idx++;continue; }
-                    if(!spec.is_object()){++idx;continue;}
-                    // A present zero/null ID is distinct from a missing or
-                    // invalid ID. Contradictory positive traits invalidate
-                    // the empty-line interpretation.
-                    const auto id=spec.find("id");
-                    if(id!=spec.end()&&ObservedEmptyBuildValue(*id)){
-                        const auto traits=spec.find("traits");
-                        if(traits==spec.end()||(traits->is_array()&&
-                            std::all_of(traits->begin(),traits->end(),ObservedEmptyBuildValue)))
-                            bt.specializations[idx].explicitly_empty=true;
-                        ++idx;continue;
-                    }
-                    if(id!=spec.end())bt.specializations[idx].spec_id = SkillEdit::JsonDisplaySlot(*id).id;
-                    if (spec.contains("traits") && spec["traits"].is_array()) {
-                        int ti = 0;
-                        for (const auto& t : spec["traits"]) {
-                            if (ti >= 3) break;
-                            if(ObservedEmptyBuildValue(t))bt.specializations[idx].empty_traits|=uint8_t(1u<<ti);
-                            bt.specializations[idx].traits[ti] = static_cast<int>(SkillEdit::JsonDisplaySlot(t,std::numeric_limits<int>::max()).id);
-                            ti++;
-                        }
-                    }
-                    idx++;
-                }
+            if(build.contains("specializations")&&build.at("specializations").is_array()){
+                const auto& lines=build.at("specializations");
+                for(size_t i=0;i<3&&i<lines.size();++i)
+                    bt.specializations[i]=SkillEdit::DecodeRetrievedSpecLine(lines[i]);
             }
-
-            auto parseSkillBar = [](const json& skills_json) -> SkillBar {
-                SkillBar sb;
-                if (!skills_json.is_object()) return sb;
-                if(skills_json.contains("heal"))sb.heal=SkillEdit::JsonDisplaySlot(skills_json["heal"]).id;
-                if(skills_json.contains("heal")&&ObservedEmptyBuildValue(skills_json["heal"]))sb.empty_slots|=1;
-                if (skills_json.contains("utilities") && skills_json["utilities"].is_array()) {
-                    int i = 0;
-                    for (const auto& u : skills_json["utilities"]) {
-                        if (i >= 3) break;
-                        if(ObservedEmptyBuildValue(u))sb.empty_slots|=uint8_t(2u<<i);
-                        sb.utilities[i] = SkillEdit::JsonDisplaySlot(u).id;
-                        i++;
-                    }
-                }
-                if(skills_json.contains("elite"))sb.elite=SkillEdit::JsonDisplaySlot(skills_json["elite"]).id;
-                if(skills_json.contains("elite")&&ObservedEmptyBuildValue(skills_json["elite"]))sb.empty_slots|=16;
-                return sb;
-            };
-
-            if (build.contains("skills"))
-                bt.terrestrial_skills = parseSkillBar(build["skills"]);
-            if (build.contains("aquatic_skills"))
-                bt.aquatic_skills = parseSkillBar(build["aquatic_skills"]);
+            if(build.contains("skills"))
+                bt.terrestrial_skills=SkillEdit::DecodeRetrievedSkillBar(build.at("skills"));
+            if(build.contains("aquatic_skills"))
+                bt.aquatic_skills=SkillEdit::DecodeRetrievedSkillBar(build.at("aquatic_skills"));
 
             if (build.contains("pets") && build["pets"].is_object()) {
                 bt.pets_known = true;

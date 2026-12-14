@@ -125,6 +125,10 @@ nlohmann::json EncodeSavedSpecLine(const SpecLine& line);
 SpecLine DecodeSavedSpecLine(const nlohmann::json& line);
 nlohmann::json EncodeSavedSkillBar(const SkillBar& bar);
 SkillBar DecodeSavedSkillBar(const nlohmann::json& bar);
+// ArenaNet explicitly reports empty selections using null or numeric zero.
+// Missing members and invalid values remain unrecorded.
+SpecLine DecodeRetrievedSpecLine(const nlohmann::json& line);
+SkillBar DecodeRetrievedSkillBar(const nlohmann::json& bar);
 bool SetTrait(SpecLine& line,int tier,int value);
 // Keep the typed skill bar authoritative. Raw wire evidence only describes
 // the original slot; explicit replacement retires it even for zero -> zero.

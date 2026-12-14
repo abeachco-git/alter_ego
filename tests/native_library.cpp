@@ -54,6 +54,18 @@ int case_native_library(int,char**) {
         }
         assert(!SE::DecodeSavedSkillBar(Json{{"heal",0},{"utilities",{0,0,0}},{"elite",0}}).empty_slots);
         assert(!SE::DecodeSavedSpecLine(Json{{"id",0},{"traits",{0,0,0}}}).explicitly_empty);
+        // Production ArenaNet and native codecs differ only where the
+        // source establishes explicit zero/null versus legacy defaults.
+        const auto apiBar=SE::DecodeRetrievedSkillBar(Json{{"heal",nullptr},{"utilities",Json::array({0,-1,4294967296ULL})}});
+        assert(apiBar.empty_slots==3&&!apiBar.heal&&!apiBar.utilities[1]&&!apiBar.elite);
+        const auto apiLine=SE::DecodeRetrievedSpecLine(Json{{"id",50},{"traits",Json::array({nullptr,0,13})}});
+        assert(apiLine.spec_id==50&&apiLine.empty_traits==3&&apiLine.traits[2]==13);
+        assert(SE::DecodeRetrievedSpecLine(Json()).explicitly_empty);
+        assert(SE::DecodeRetrievedSpecLine(Json{{"id",nullptr},{"traits",Json::array({nullptr,0,0})}}).explicitly_empty);
+        assert(!SE::DecodeRetrievedSpecLine(Json{{"id",0},{"traits",{0,13,0}}}).explicitly_empty);
+        assert(!SE::DecodeRetrievedSpecLine(Json::object()).explicitly_empty);
+        assert(SE::DecodeSavedSpecLine(SE::EncodeSavedSpecLine(apiLine)).empty_traits==3);
+        assert(SE::DecodeSavedSkillBar(SE::EncodeSavedSkillBar(apiBar)).empty_slots==3);
         const auto invalid=SE::DecodeSavedSpecLine(Json{{"id",-5},{"explicitly_empty",true},{"traits",{-4,4294967296ULL,0}},{"empty_traits",7}});
         assert(!invalid.spec_id&&!invalid.explicitly_empty&&!invalid.traits[0]&&!invalid.traits[1]&&invalid.empty_traits==4);
         const auto bad=SE::DecodeSavedSkillBar(Json{{"heal",-1},{"elite",4294967296ULL},{"empty_slots",31}});

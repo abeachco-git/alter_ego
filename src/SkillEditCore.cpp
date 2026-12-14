@@ -108,20 +108,28 @@ static uint8_t RecordedEmptyMask(const nlohmann::json& row,const char* key,uint3
     if(!row.is_object()||!row.contains(key))return 0;
     return static_cast<uint8_t>(JsonDisplaySlot(row.at(key),maximum).id);
 }
-std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar,bool requireEmptyEvidence) {
+static DisplaySlot BuildJsonSlot(const nlohmann::json& value,uint32_t maximum,bool retrieved){
+    if(retrieved&&value.is_null())return SlotDisplay(0,true);
+    return JsonDisplaySlot(value,maximum);
+}
+static std::array<DisplaySlot,5> ReadJsonBar(const nlohmann::json& bar,bool requireEmptyEvidence,bool retrieved){
     std::array<DisplaySlot,5> slots{};
     if(!bar.is_object())return slots;
-    if(bar.contains("heal"))slots[0]=JsonDisplaySlot(bar.at("heal"));
-    if(bar.contains("elite"))slots[4]=JsonDisplaySlot(bar.at("elite"));
+    const auto read=[&](const auto& value){return BuildJsonSlot(value,UINT32_MAX,retrieved);};
+    if(bar.contains("heal"))slots[0]=read(bar.at("heal"));
+    if(bar.contains("elite"))slots[4]=read(bar.at("elite"));
     if(bar.contains("utilities")&&bar.at("utilities").is_array())
         for(std::size_t i=0;i<3&&i<bar.at("utilities").size();++i)
-            slots[i+1]=JsonDisplaySlot(bar.at("utilities")[i]);
-    if(requireEmptyEvidence||bar.contains("empty_slots")){
+            slots[i+1]=read(bar.at("utilities")[i]);
+    if(!retrieved&&(requireEmptyEvidence||bar.contains("empty_slots"))){
         const auto mask=RecordedEmptyMask(bar,"empty_slots",31);
         for(size_t i=0;i<slots.size();++i)
             if(slots[i].evidence==SlotEvidence::Empty&&!(mask&(1u<<i)))slots[i]={};
     }
     return slots;
+}
+std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar,bool requireEmptyEvidence){
+    return ReadJsonBar(bar,requireEmptyEvidence,false);
 }
 
 nlohmann::json EncodeSavedSpecLine(const SpecLine& line){
@@ -131,24 +139,32 @@ nlohmann::json EncodeSavedSpecLine(const SpecLine& line){
     return {{"id",line.spec_id},{"traits",{line.traits[0],line.traits[1],line.traits[2]}},
             {"explicitly_empty",!line.spec_id&&line.explicitly_empty},{"empty_traits",mask}};
 }
-SpecLine DecodeSavedSpecLine(const nlohmann::json& row){
+static SpecLine ReadSpecLine(const nlohmann::json& row,bool retrieved){
     SpecLine line;
+    if(retrieved&&row.is_null()){line.explicitly_empty=true;return line;}
     if(!row.is_object())return line;
     const auto id=row.find("id");
-    const auto parent=id==row.end()?DisplaySlot{}:JsonDisplaySlot(*id);
+    const auto parent=id==row.end()?DisplaySlot{}:BuildJsonSlot(*id,UINT32_MAX,retrieved);
     line.spec_id=parent.id;
-    const auto empty=row.find("explicitly_empty");
-    line.explicitly_empty=parent.evidence==SlotEvidence::Empty&&empty!=row.end()&&
-        empty->is_boolean()&&empty->get<bool>();
-    const auto mask=RecordedEmptyMask(row,"empty_traits",7);
     const auto traits=row.find("traits");
+    if(retrieved&&parent.evidence==SlotEvidence::Empty){
+        // Preserve the retrieved contract: a null/zero parent is only
+        // empty if its reported children do not contradict that claim.
+        line.explicitly_empty=traits==row.end()||(traits->is_array()&&
+            std::all_of(traits->begin(),traits->end(),ObservedEmptyBuildValue));
+        return line;
+    }
+    const auto empty=row.find("explicitly_empty");
+    line.explicitly_empty=!retrieved&&parent.evidence==SlotEvidence::Empty&&empty!=row.end()&&
+        empty->is_boolean()&&empty->get<bool>();
+    const auto mask=retrieved?7:RecordedEmptyMask(row,"empty_traits",7);
     if(traits!=row.end()&&traits->is_array())for(unsigned i=0;i<3&&i<traits->size();++i){
         const auto& value=traits->at(i);
-        const auto slot=JsonDisplaySlot(value,static_cast<uint32_t>(std::numeric_limits<int>::max()));
+        const auto slot=BuildJsonSlot(value,static_cast<uint32_t>(std::numeric_limits<int>::max()),retrieved);
         if(slot.id)line.traits[i]=static_cast<int>(slot.id);
         else if(slot.evidence==SlotEvidence::Empty&&(mask&(1u<<i)))
             line.empty_traits|=static_cast<uint8_t>(1u<<i);
-        else if(value.is_number_integer()&&!value.is_number_unsigned()){
+        else if(!retrieved&&value.is_number_integer()&&!value.is_number_unsigned()){
             const auto raw=value.get<int64_t>();
             if(raw>=-3&&raw<0)line.traits[i]=static_cast<int>(raw);
         }
@@ -161,6 +177,8 @@ SpecLine DecodeSavedSpecLine(const nlohmann::json& row){
     }
     return line;
 }
+SpecLine DecodeSavedSpecLine(const nlohmann::json& row){return ReadSpecLine(row,false);}
+SpecLine DecodeRetrievedSpecLine(const nlohmann::json& row){return ReadSpecLine(row,true);}
 nlohmann::json EncodeSavedSkillBar(const SkillBar& bar){
     uint8_t mask=0;
     const auto slots=DisplayBar(bar,bar.empty_slots);
@@ -172,6 +190,11 @@ nlohmann::json EncodeSavedSkillBar(const SkillBar& bar){
 SkillBar DecodeSavedSkillBar(const nlohmann::json& row){
     SkillBar bar;
     ApplyDisplaySlots(bar,JsonDisplayBar(row,true));
+    return bar;
+}
+SkillBar DecodeRetrievedSkillBar(const nlohmann::json& row){
+    SkillBar bar;
+    ApplyDisplaySlots(bar,ReadJsonBar(row,false,true));
     return bar;
 }
 
