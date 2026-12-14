@@ -1,5 +1,7 @@
 # Roadmap — outstanding work
 
+- [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
+
 Only outstanding engineering work, investigation and proposals belong here. Remove completed implementation and delivery; record exact verified checkpoints in [development status](development-status.md). Owner live acceptance is separate in [live acceptance](live-acceptance.md), and distribution gates remain in the [release checklist](release-checklist.md). Owner acceptance of delivered work is not authorization for new functionality, source acquisition, schema changes, releases or main merges.
 
 Active development remains on `experiment/composable-loadouts`. The eight-owner Storage Rev 1 baseline, including independent AE1N and AE1K owners, is production-seed qualified; see [storage](storage.md), [public seed](public-seed.md) and [source contracts](wiki-reference-source-contracts.md). Main alone publishes the independently authorized weekly ArenaNet Standard (default)/Full and 30-day Wiki Reference seed cycles. The one-time public owner reset and integration authorization was consumed by Package E; no unrelated reset, scan or publication is implied.

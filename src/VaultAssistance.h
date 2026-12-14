@@ -125,6 +125,13 @@ inline int64_t QualifiedReminderStart(const Destination& d,int64_t utc){
     const int next=NextSeconds(d,utc);
     return next>0&&utc<=std::numeric_limits<int64_t>::max()-next?utc+next:0;
 }
+// Apply an explicit desired state only to the occurrence the control displayed.
+// An event boundary must never silently arm the following recurrence.
+inline bool SetReminder(EventReminder::State& state,const Destination& d,int64_t start,int64_t now,bool armed){
+    if(!start||QualifiedReminderStart(d,now)!=start)return false;
+    if(!armed)return state.Cancel(d.label,start);
+    return state.Add({d.label,d.map,d.waypointQualified?d.link:std::string{},start,d.scheduleVerified},now);
+}
 inline bool RetainReminder(EventReminder::Record& r,const WikiEvents::Snapshot& snapshot){
     const auto e=snapshot.evidence.find(r.event.label);
     const auto t=snapshot.timers.find(r.event.label);

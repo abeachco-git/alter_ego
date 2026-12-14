@@ -29,14 +29,10 @@ inline void Menu(const VaultAssist::Destination& d,int64_t utc){
     if(Closing().load())return;
     const auto start=VaultAssist::QualifiedReminderStart(d,utc);
     if(!start)return;
-    if(Reminders().Has(d.label,start)){
-        if(UI::MenuAction("Cancel reminder",UI::MenuIcon::Delete))Reminders().Cancel(d.label,start);
-    }else if(UI::MenuAction("Remind me (10 min before)",UI::MenuIcon::Open)){
-        const auto now=Utc();
-        // Do not silently switch an open menu to the next recurring occurrence.
-        if(!Closing().load()&&VaultAssist::QualifiedReminderStart(d,now)==start)
-            Reminders().Add({d.label,d.map,d.waypointQualified?d.link:std::string{},start,d.scheduleVerified},now);
-    }
+    const bool armed=Reminders().Has(d.label,start);
+    if(UI::MenuAction(armed?"Cancel reminder":"Remind me (10 min before)",
+        armed?UI::MenuIcon::Delete:UI::MenuIcon::Open)&&!Closing().load())
+        VaultAssist::SetReminder(Reminders(),d,start,Utc(),!armed);
 }
 // Draw a tiny bell without relying on an optional glyph in the host font.
 inline void Bell(ImDrawList* dl,ImVec2 p,float size,ImU32 c){
@@ -49,6 +45,23 @@ inline void Bell(ImDrawList* dl,ImVec2 p,float size,ImU32 c){
 }
 inline void Bell(ImDrawList* dl,ImVec2 p,float size){
     Bell(dl,p,size,ImGui::GetColorU32(UI::WarningText));
+}
+// One native hit target for the entire countdown/bell. Scope by destination
+// and occurrence, so a sorted/replaced row cannot inherit a pending click.
+inline bool CountdownAction(const VaultAssist::Destination& d,int64_t utc,ImVec2 size){
+    const auto start=VaultAssist::QualifiedReminderStart(d,utc);
+    if(!start||Closing().load()||size.x<=0.f||size.y<=0.f){ImGui::Dummy(size);return false;}
+    ImGui::PushID(d.label.c_str());ImGui::PushID(d.map.c_str());
+    ImGui::PushID(d.link.c_str());ImGui::PushID(std::to_string(start).c_str());
+    const bool armed=Reminders().Has(d.label,start);
+    const bool clicked=ImGui::InvisibleButton("##event_reminder_toggle",size);
+    if(ImGui::IsItemHovered()){
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        UI::Hint(armed?"Cancel reminder":"Remind me (10 min before)");
+    }
+    const bool changed=clicked&&!Closing().load()&&VaultAssist::SetReminder(Reminders(),d,start,Utc(),!armed);
+    ImGui::PopID();ImGui::PopID();ImGui::PopID();ImGui::PopID();
+    return changed;
 }
 // Native menu rows occupy the available width; draw in reserved trailing
 // space instead of adding a same-line item that grows the popup every frame.

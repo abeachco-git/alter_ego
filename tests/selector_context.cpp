@@ -1424,7 +1424,7 @@ int case_selector_context(int, char**) {
     assert(V::CountdownColor(0)==ImGui::GetColorU32(DestructiveText));
     assert(V::CountdownColor(-1)==ImGui::GetColorU32(ImGuiCol_TextDisabled));
     ImGuiID vaultIds[3][5]{};
-    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3];
+    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3],vaultTimer[3],vaultBell[3];
     bool vaultOpen[3]{};
     std::vector<std::string> copied,whispered;
     ImVec2 vaultContextCopy{},vaultContextWhisper{};
@@ -1468,6 +1468,9 @@ int case_selector_context(int, char**) {
             vaultHint[period]=ImVec2(p.x+30,y);
             vaultCopy[period]=ImVec2(p.x+w-action*1.5f,y);
             vaultMore[period]=ImVec2(p.x+w-action*.5f,y);
+            const float timerEnd=p.x+w-action*2;
+            vaultTimer[period]=ImVec2(timerEnd-ImGui::GetFontSize()*2.f,y);
+            vaultBell[period]=ImVec2(timerEnd-ImGui::GetFontSize()*.5f,y);
             V::Render(options,w,utc,copy,whisper);
             vaultOpen[period]=ImGui::IsPopupOpen(V::PopupId);
         }
@@ -1559,11 +1562,25 @@ int case_selector_context(int, char**) {
     rightClick(vaultHint[1]);leftClick(popupClickTarget(1));
     assert(!VR::Reminders().Has("Destination 1",occurrence));
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    leftClick(vaultTimer[1]);
+    assert(VR::Reminders().Has("Destination 1",occurrence)&&!vaultOpen[1]&&copied.size()==copiesBeforeReminders);
+    leftClick(vaultBell[1]);
+    assert(!VR::Reminders().Has("Destination 1",occurrence)&&!vaultOpen[1]&&copied.size()==copiesBeforeReminders);
     leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
     assert(vaultOpen[2]);
     rightClick(popupClickTarget(1));leftClick(popupClickTarget(2));
     assert(VR::Reminders().Has("Alternative",occurrence));
     assert(copied.size()==copiesBeforeReminders);
+    vaultFrame(outside,false);vaultFrame(outside,false);
+    auto* reminderPopup=GImGui->OpenPopupStack.back().Window;
+    assert(reminderPopup&&reminderPopup->Active);
+    const auto reminderRow=reminderPopup->DC.LastItemRect;
+    // Use the actual group right edge, which includes the measured timer.
+    const auto hit=ImVec2(reminderRow.Max.x-ImGui::GetFontSize()*.5f,reminderRow.Min.y+ImGui::GetTextLineHeight()*.5f);
+    leftClick(hit);
+    assert(!VR::Reminders().Has("Alternative",occurrence)&&vaultOpen[2]&&copied.size()==copiesBeforeReminders);
+    leftClick(hit);
+    assert(VR::Reminders().Has("Alternative",occurrence)&&vaultOpen[2]&&copied.size()==copiesBeforeReminders);
     VR::Shutdown();scheduleVault=false;
     assert(VR::Reminders().Empty());
     vaultFrame(outside,false,false,true);

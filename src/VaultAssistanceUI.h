@@ -43,6 +43,28 @@ inline void LocationContext(const char* surface,const VaultAssist::Destination& 
     ImGui::PopID();
 }
 inline float ActionWidth(){return 23.f*ImGui::GetFontSize()/13.f;}
+inline float CountdownWidth(const std::string& timer,float available,bool bell){
+    if(timer.empty()||available<=1.f)return 0.f;
+    const float font=ImGui::GetFontSize(),gap=ImGui::GetStyle().ItemInnerSpacing.x;
+    const float bellW=bell?font+gap:0.f;
+    return std::min(std::max(0.f,available-1.f),
+        std::min(std::max(available*.55f,bellW),ImGui::CalcTextSize("in 23h 59m").x+bellW+gap));
+}
+inline ImU32 CountdownColor(int seconds);
+inline void DrawCountdown(ImDrawList* draw,ImVec2 p,float width,float height,
+    const std::string& timer,int time,bool reminder,bool marked){
+    if(width<=0.f)return;
+    const float font=ImGui::GetFontSize(),gap=ImGui::GetStyle().ItemInnerSpacing.x;
+    const float line=ImGui::GetTextLineHeight();
+    const bool showBell=reminder&&width>=font;
+    const float bellW=showBell?font+gap:0.f;
+    const float end=p.x+std::max(0.f,width-bellW);
+    const float begin=std::max(p.x,end-ImGui::CalcTextSize(timer.c_str()).x);
+    const float y=p.y+std::max(0.f,(height-line)*.5f);
+    UI::DrawEllipsizedText(draw,ImVec2(begin,y),ImVec2(end,y+line),CountdownColor(time),timer);
+    if(showBell)VaultReminderUI::Bell(draw,ImVec2(p.x+width-font,p.y+(height-font)*.5f),font,
+        marked?ImGui::GetColorU32(UI::WarningText):ImGui::GetColorU32(ImGuiCol_TextDisabled));
+}
 // Reuse the Clears bounty palette, with the existing application red for
 // imminent events. Boundaries follow exact remaining seconds.
 inline ImU32 CountdownColor(int seconds){
@@ -75,21 +97,25 @@ inline void DestinationRow(const VaultAssist::Destination& d,float width,int64_t
     const float gap=ImGui::GetStyle().ItemInnerSpacing.x;
     const int time=VaultAssist::NextSeconds(d,utc);
     const auto timer=time>=0?VaultAssist::Countdown(time):std::string{};
-    const bool marked=VaultReminderUI::Marked(d,utc);
     const bool reminder=VaultAssist::QualifiedReminderStart(d,utc)!=0;
-    const float bellW=(marked||reminder)?font+gap:0.f;
-    const float tail=timer.empty()?0.f:std::min(width*.55f,ImGui::CalcTextSize("in 23h 59m").x+bellW+gap);
+    const float tail=CountdownWidth(timer,width,reminder);
     const float mainW=std::max(1.f,width-tail);
     const auto p=ImGui::GetCursorScreenPos();
     auto* draw=ImGui::GetWindowDrawList();
     bool clicked=false;
-    if(!d.link.empty())clicked=ImGui::Selectable("##assist_destination_copy",false,0,ImVec2(mainW,line));
-    else ImGui::Dummy(ImVec2(mainW,line));
+    if(!d.link.empty()){
+        // Selectable extends by half item spacing; suppress horizontal
+        // extension so the neighboring timer has an independent hit target.
+        const auto spacing=ImGui::GetStyle().ItemSpacing;
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(0.f,spacing.y));
+        clicked=ImGui::Selectable("##assist_destination_copy",false,0,ImVec2(mainW,line));
+        ImGui::PopStyleVar();
+    }else ImGui::Dummy(ImVec2(mainW,line));
     const bool hovered=ImGui::IsItemHovered();
     if(clicked)copy(d.link);
     if(tail>0.f){
         ImGui::SameLine(0.f,0.f);
-        ImGui::Dummy(ImVec2(tail,line));
+        VaultReminderUI::CountdownAction(d,utc,ImVec2(tail,line));
     }
     const auto text=ImGui::GetColorU32(ImGuiCol_Text);
     const auto muted=ImGui::GetColorU32(ImGuiCol_TextDisabled);
@@ -106,14 +132,7 @@ inline void DestinationRow(const VaultAssist::Destination& d,float width,int64_t
     const float titleRight=std::min(right,x+std::min(titleWidth,std::max(0.f,usable-mapReserve)));
     const bool titleClipped=UI::DrawEllipsizedText(draw,ImVec2(x,p.y),ImVec2(titleRight,p.y+line),text,d.label);
     const bool mapClipped=!d.map.empty()&&UI::DrawEllipsizedText(draw,ImVec2(titleRight+gap,p.y),ImVec2(right,p.y+line),muted,d.map);
-    if(tail>0.f){
-        const float end=p.x+width-bellW;
-        const float begin=std::max(right+gap,end-ImGui::CalcTextSize(timer.c_str()).x);
-        UI::DrawEllipsizedText(draw,ImVec2(begin,p.y),ImVec2(end,p.y+line),CountdownColor(time),timer);
-        if(bellW>0.f&&tail>=bellW)
-            VaultReminderUI::Bell(draw,ImVec2(p.x+width-font,p.y+(line-font)*.5f),font,
-                marked?ImGui::GetColorU32(UI::WarningText):muted);
-    }
+    if(tail>0.f)DrawCountdown(draw,ImVec2(right,p.y),tail,line,timer,time,reminder,VaultReminderUI::Marked(d,utc));
     if(hovered&&(!d.link.empty()||titleClipped||mapClipped)){
         ImGui::BeginTooltip();
         if(titleClipped||mapClipped){
@@ -151,22 +170,27 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
     const float hintW=std::max(1.f,width-actionW*(hasLink?2:1));
     ImGui::SetCursorScreenPos(p);
     ImGui::BeginGroup();
-    const bool open=ImGui::InvisibleButton("##assist_hint",ImVec2(hintW,lineH));
+    const bool reminder=QualifiedReminderStart(first,utc)!=0;
+    const float timerW=CountdownWidth(timer,hintW,reminder);
+    const float titleW=std::max(1.f,hintW-timerW);
+    const bool open=ImGui::InvisibleButton("##assist_hint",ImVec2(titleW,lineH));
     const bool hovered=ImGui::IsItemHovered();
-    const bool marked=VaultReminderUI::Marked(first,utc);
-    const float bellW=marked?15.f*scale:0.f;
     UI::DrawBoundedRowLabel(dl,ImVec2(p.x+8.f*scale,p.y),
-        ImVec2(p.x+std::max(1.f,hintW-bellW-2.f*scale),p.y+lineH),
-        ImGui::GetColorU32(ImGuiCol_Text),first.label,timer,CountdownColor(next));
-    if(marked&&hintW>=bellW+10.f*scale)VaultReminderUI::Bell(dl,ImVec2(p.x+hintW-bellW,p.y+(lineH-bellW)*.5f),bellW*.8f);
+        ImVec2(p.x+std::max(1.f,titleW-2.f*scale),p.y+lineH),
+        ImGui::GetColorU32(ImGuiCol_Text),first.label);
     if(hovered){
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         ImGui::BeginTooltip();
         UI::TooltipLine(first.label.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),340.f);
         if(!first.map.empty())ImGui::TextDisabled("%s",first.map.c_str());
         UI::TooltipLine(PlayerDetails(first).c_str(),ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),340.f);
         if(next>=0)UI::TooltipLine("Scheduled start; actual map progress can vary.");
-        ImGui::TextDisabled("Click for suggested locations.");
         ImGui::EndTooltip();
+    }
+    if(timerW>0.f){
+        ImGui::SetCursorScreenPos(ImVec2(p.x+titleW,p.y));
+        VaultReminderUI::CountdownAction(first,utc,ImVec2(timerW,lineH));
+        DrawCountdown(dl,ImVec2(p.x+titleW,p.y),timerW,lineH,timer,next,reminder,VaultReminderUI::Marked(first,utc));
     }
     if(hasLink){
         ImGui::SetCursorScreenPos(ImVec2(p.x+width-actionW*2,p.y));

@@ -152,6 +152,14 @@ int case_vault_assistance(int, char**) {
     assert(QualifiedReminderStart(scheduled,start+1)==14400);
     auto bad=scheduled;bad.starts.clear();assert(!QualifiedReminderStart(bad,now));
     bad.starts={-1};assert(!QualifiedReminderStart(bad,now));
+    R::State toggled;
+    assert(SetReminder(toggled,scheduled,start,now,true));
+    const auto revision=toggled.MutationRevision();
+    assert(!SetReminder(toggled,scheduled,start,now,true)&&toggled.MutationRevision()==revision);
+    assert(!SetReminder(toggled,scheduled,start,start+1,true));
+    assert(!SetReminder(toggled,scheduled,start,start+1,false)&&toggled.Has(scheduled.label,start));
+    assert(SetReminder(toggled,scheduled,start,now,false)&&toggled.Empty());
+    assert(!SetReminder(toggled,bad,start,now,true));
     R::State reminders;int sounds=0;
     auto sound=[&]{++sounds;};auto silent=[]{};auto tick=[&](int64_t utc,int64_t mono){reminders.Tick(utc,mono,sound);};
     assert(reminders.Add({"Example event","Map","",start,100},now));
