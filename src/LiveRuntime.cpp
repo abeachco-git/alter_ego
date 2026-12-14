@@ -411,9 +411,10 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             issued=state.inactiveDemand.Revalidate(issued,expected,revision,Clock::now());
         }
         const auto scope=issued.Scope();
-        const auto gear=ReadAppearance(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
+        const auto extendedGear=ReadExtendedEquipment(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
         equipmentReceived=Clock::now();
-        equipmentDeferred=ConfigurationReadDeferred(gear);
+        equipmentDeferred=ConfigurationReadDeferred(extendedGear);
+        const auto gear=ProjectObservation<GWL_EquipmentAppearanceRow>(extendedGear,[](const auto& row){return row.appearance;});
         inactiveTab=issued.tab;
         if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
             const auto active=std::find_if(gear.rows.begin(),gear.rows.end(),[](const auto& row){return row.equipment.active.state==GWL_VALUE_KNOWN&&row.equipment.active.value;});
@@ -440,11 +441,11 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                         return Configuration::EffectiveRetrievedSkin(item,EquipmentCatalog::GetItemInfo);
                     });
                 }
-                if(auto qualified=Configuration::ProjectAppearanceTab<EquipmentCatalog>(gear.rows,*ch,scope,tab))
+                if(auto qualified=Configuration::ProjectExtendedEquipmentTab<EquipmentCatalog>(extendedGear.rows,extendedGear.extensionCapabilities,*ch,scope,tab))
                     projectedEquipment=std::make_shared<const Character>(std::move(*qualified));
                 equipmentFields=Configuration::Persistence::EquipmentFields(tab,projectedEquipment.get(),true,true);
                 if(inactiveTab>0){
-                    if(auto qualified=Configuration::ProjectAppearanceTab<EquipmentCatalog>(gear.rows,*ch,scope,inactiveTab))
+                    if(auto qualified=Configuration::ProjectExtendedEquipmentTab<EquipmentCatalog>(extendedGear.rows,extendedGear.extensionCapabilities,*ch,scope,inactiveTab))
                         projectedInactive=std::make_shared<const Character>(std::move(*qualified));
                     const auto fields=Configuration::Persistence::EquipmentFields(inactiveTab,projectedInactive.get(),false,true);
                     equipmentFields.insert(equipmentFields.end(),fields.begin(),fields.end());

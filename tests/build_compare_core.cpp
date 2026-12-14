@@ -8,11 +8,74 @@
 #include "../src/GearEditCore.h"
 #include "../src/LoadoutAlertCore.h"
 #include "../src/ConfigurationComparisonCore.h"
+#include "../src/LiveConfigurationPersistence.h"
 #include <cassert>
 #include <nlohmann/json.hpp>
 #include <vector>
 #include <map>
+namespace {
+struct SocketCatalog {
+    struct Item {uint32_t id;int verified_at=1;std::string type;nlohmann::json details;};
+    struct Skin {
+        uint32_t id;std::string type,subtype,weight_class;
+        struct Geometry {std::array<int,4> For(const std::string&,const std::string&)const{return {};}} dye_geometry;
+    };
+    struct Definition {uint32_t id;};
+    static std::optional<Item> GetItemInfo(uint32_t id){
+        if(id==100)return Item{id,1,"Weapon",{{"type","Trident"},{"infusion_slots",nlohmann::json::array()}}};
+        if(id==77||id==78)return Item{id,1,"UpgradeComponent",{{"type","Sigil"}}};
+        return {};
+    }
+    static std::optional<Skin> GetSkinInfo(uint32_t){return {};}
+    static std::optional<Definition> GetItemStatInfo(uint32_t){return {};}
+    static std::optional<Definition> GetDyeColor(int){return {};}
+    static std::string UpgradeKind(const Item& item){return item.details.value("type",std::string{});}
+};
+void ExtendedSocketRegression(){
+    using namespace AlterEgo;
+    namespace C=Live::Configuration;
+    namespace P=C::Persistence;
+    Character owner;owner.profession="Necromancer";owner.active_equipment_tab=1;
+    GWL_ExtendedEquipmentRow extended{};
+    auto& row=extended.appearance.equipment;
+    row.slot=GWL_EQUIP_WEAPON_AQUATIC_B;row.active={GWL_VALUE_KNOWN,1};
+    row.state=GWL_SLOT_OCCUPIED;row.item_id={GWL_VALUE_KNOWN,100};
+    extended.sockets.upgrades[0]=extended.sockets.upgrades[1]=GWL_APPLICABLE;
+    for(auto& app:extended.sockets.infusions)app=GWL_INAPPLICABLE;
+    const auto verify=[&](GWL_U32 first,GWL_U32 second,const std::vector<uint32_t>& expected,bool complete){
+        row.upgrades[0]=first;row.upgrades[1]=second;
+        auto projected=C::ProjectExtendedEquipmentTab<SocketCatalog>({extended},GWL_CAP_EQUIPMENT_SOCKETS,owner,GWL_CONFIGURATION_ACTIVE,1);
+        assert(projected&&projected->equipment.size()==1);
+        const auto& item=projected->equipment.front();
+        assert(item.slot=="WeaponAquaticB"&&item.id==100);
+        assert(item.upgrades==expected&&item.upgrades_observed==complete);
+        assert(item.infusions.empty()&&item.infusions_observed);
+        Cache::LiveConfigurationStore::Receipt receipt{P::EquipmentFields(1,&*projected,true,true)};
+        auto admitted=P::AdmittedEquipment(*projected,receipt);
+        assert(admitted&&admitted->equipment.front().upgrades==expected);
+        assert(admitted->equipment.front().upgrades_observed==complete);
+        assert(CaptureSource::SocketCaptureFailure(*admitted,1,{"aquatic"},[](const auto&){return true;}).empty()==complete);
+        auto stale=item;stale.upgrades={78};stale.upgrades_observed=true;owner.equipment={stale};
+        auto selected=ConfigurationComparison::Equipment(owner,&*admitted,1,false);
+        assert(selected&&selected->value.equipment.front().upgrades==expected);
+    };
+    const GWL_U32 rage{GWL_VALUE_KNOWN,77},other{GWL_VALUE_KNOWN,78},empty{GWL_VALUE_KNOWN,0},unknown{};
+    verify(rage,empty,{77},true);
+    verify(empty,rage,{77},true);
+    verify(rage,other,{77,78},true);
+    verify(empty,empty,{},true);
+    verify(rage,unknown,{77},false);
+    verify(unknown,rage,{77},false);
+    verify({GWL_VALUE_KNOWN,999},rage,{77},false);
+    extended.sockets.upgrades[1]=GWL_INAPPLICABLE;
+    verify(rage,unknown,{77},true);
+    extended.sockets.upgrades[1]=GWL_APPLICABILITY_UNKNOWN;
+    verify(rage,empty,{77},true);
+    assert(Live::InterpretSocket(GWL_APPLICABILITY_UNKNOWN,empty)==Live::SocketEvidence::Unknown);
+}
+}
 int case_build_compare_core(int, char**) {
+    ExtendedSocketRegression();
     {
         using namespace AlterEgo;
         Character retrieved;retrieved.profession="Necromancer";

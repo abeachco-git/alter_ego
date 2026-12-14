@@ -7,6 +7,7 @@
 #include "GearEditCore.h"
 #include "TooltipCore.h"
 #include "DyeChannelCore.h"
+#include "LiveInterface.h"
 #include <limits>
 #include <set>
 #include <tuple>
@@ -392,18 +393,50 @@ inline EquipmentMetadataDemand EquipmentMetadata(const std::vector<GWL_Equipment
     out.skins.assign(skins.begin(),skins.end());
     return out;
 }
+// Project installed IDs independently of socket existence. A known zero at
+// an unqualified wire position is not proof of a physical unused socket.
+// An explicitly inapplicable position, however, cannot hide an installed ID.
+// The metadata-derived physical bound may prove a complete collection when
+// every possible position is already accounted for.
+template<class Catalog,size_t N>
+bool ProjectSocketCollection(const GWL_U32 (&positions)[N],const uint32_t* applicability,
+    const char* kind,int limit,bool verifiedCapacity,bool fullBound,std::vector<uint32_t>& dest){
+    bool allObserved=true,qualified=true,invalidKind=false;
+    int positives=0,knownSockets=0,provenSockets=0;
+    for(size_t i=0;i<N;++i){
+        const auto id=positions[i];
+        const auto evidence=applicability?InterpretSocket(applicability[i],id):Live::SocketEvidence::Unknown;
+        if(Positive(id)||(applicability&&applicability[i]==GWL_APPLICABLE))++provenSockets;
+        if(evidence==Live::SocketEvidence::Installed||evidence==Live::SocketEvidence::Unused)++knownSockets;
+        if(id.state!=GWL_VALUE_KNOWN&&evidence!=Live::SocketEvidence::Inapplicable)allObserved=false;
+        if(!Positive(id))continue;
+        ++positives;
+        const auto component=Catalog::GetItemInfo(id.value);
+        if(!component||component->id!=id.value||component->verified_at<=0){qualified=false;continue;}
+        if(Catalog::UpgradeKind(*component)!=kind){invalidKind=true;continue;}
+        dest.push_back(id.value);
+    }
+    // An impossible positive extent cannot identify which component belongs
+    // to the physical item. An independent unknown child is not such a case.
+    if(positives>limit||invalidKind){dest.clear();return false;}
+    if(!qualified||provenSockets>limit)return false;
+    return allObserved||(limit>0&&(knownSockets==limit||(fullBound&&positives==limit)))||
+        (applicability&&verifiedCapacity&&limit==0);
+}
 // A transient gear-only Character projection uses the existing value model,
 // never copies API freshness or unknown instance attributes. It is not
 // admitted to the account cache or used as a complete equipment snapshot.
 template<class Catalog>
 std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>& rows,const std::string& profession,
-    GWL_ConfigurationScope scope,int tab){
-    if(rows.size()>GWL_MAX_EQUIPMENT_ROWS||!gwl_contract::scoped_equipment(scope,rows.data(),static_cast<uint32_t>(rows.size()))||
+    GWL_ConfigurationScope scope,int tab,const std::vector<GWL_EquipmentSockets>* sockets=nullptr){
+    if((sockets&&sockets->size()!=rows.size())||rows.size()>GWL_MAX_EQUIPMENT_ROWS||!gwl_contract::scoped_equipment(scope,rows.data(),static_cast<uint32_t>(rows.size()))||
         profession.empty()||tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES))return {};
     // The gear-only projection is scoped to the requested display tab.
     // Its tab field is not a selection observation; the wire marker is.
     Character out;out.profession=profession;out.active_equipment_tab=tab;
-    for(const auto& row:rows){
+    for(size_t i=0;i<rows.size();++i){
+        const auto& row=rows[i];
+        const auto* applicability=sockets?&(*sockets)[i]:nullptr;
         if(static_cast<int>(row.template_index)+1!=tab)continue;
         const auto slot=EquipmentSlot(row.slot);if(!slot)continue;
         if(row.state==GWL_SLOT_EMPTY){
@@ -438,40 +471,21 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
             if(stat&&stat->id==row.stat_id.value)item.stat_id=row.stat_id.value;
         }
         item.stat_explicitly_empty=EmptySelection(row.stat_id)&&TooltipCore::HasSelectableStats(definition->details);
-        // Full positive capacity or an explicitly known array establishes
-        // coverage. Unknown positions never imply removal.
-        const auto collect=[&](const auto& positions,const char* kind,auto& dest){
-            bool qualified=true,invalid=false;
-            for(const auto id:positions)if(Positive(id)){
-                const auto component=Catalog::GetItemInfo(id.value);
-                if(!component||component->id!=id.value||component->verified_at<=0){qualified=false;continue;}
-                if(Catalog::UpgradeKind(*component)!=kind){invalid=true;continue;}
-                dest.push_back(id.value);
-            }
-            // Missing metadata cannot complete the array, but independently
-            // qualified positive IDs remain useful. A known wrong-kind ID
-            // invalidates the collection rather than relabeling the socket.
-            if(invalid)dest.clear();
-            return qualified&&!invalid;
-        };
         const auto upgradeCapacity=definition->type=="Armor"?1:GearEdit::SigilCapacity(slot,twoHanded);
-        if(upgradeCapacity>0){
-            const bool qualified=collect(row.upgrades,definition->type=="Armor"?"Rune":"Sigil",item.upgrades);
-            const auto count=std::count_if(std::begin(row.upgrades),std::end(row.upgrades),Positive);
-            if(count>upgradeCapacity)item.upgrades.clear();
-            else item.upgrades_observed=qualified&&(item.upgrades.size()==static_cast<size_t>(upgradeCapacity)||
-                gwl_contract::all(row.upgrades,[](auto v){return v.state==GWL_VALUE_KNOWN;}));
-        }
+        if(upgradeCapacity>0)
+            item.upgrades_observed=ProjectSocketCollection<Catalog>(row.upgrades,
+                applicability?applicability->upgrades:nullptr,definition->type=="Armor"?"Rune":"Sigil",
+                upgradeCapacity,false,true,item.upgrades);
         if(item.slot!="Amulet"){
-            const bool qualified=collect(row.infusions,"Infusion",item.infusions);
             const auto physical=GearEdit::InfusionCapacity(slot,twoHanded);
-            const auto sockets=TooltipCore::DefinitionInfusionSlots(definition->details);
-            const auto capacity=GearEdit::ResolveSocketCapacity(physical,sockets);
-            const auto count=std::count_if(std::begin(row.infusions),std::end(row.infusions),Positive);
-            if(count>capacity.limit)item.infusions.clear();
-            else item.infusions_observed=qualified&&(gwl_contract::all(row.infusions,[](auto v){return v.state==GWL_VALUE_KNOWN;})||
-                (capacity.verified&&sockets&&*sockets<=static_cast<size_t>(physical)&&
-                 capacity.limit>0&&item.infusions.size()==static_cast<size_t>(capacity.limit)));
+            const auto slots=TooltipCore::DefinitionInfusionSlots(definition->details);
+            const auto capacity=GearEdit::ResolveSocketCapacity(physical,slots);
+            // Legacy physical bounds are not independent exact infusion
+            // capacities. The selected extension supplies applicability.
+            item.infusions_observed=ProjectSocketCollection<Catalog>(row.infusions,
+                applicability?applicability->infusions:nullptr,"Infusion",capacity.limit,
+                capacity.verified&&slots&&*slots<=static_cast<size_t>(physical),
+                applicability||(capacity.verified&&slots&&*slots<=static_cast<size_t>(physical)),item.infusions);
         }
         out.equipment.push_back(std::move(item));
     }
@@ -486,13 +500,13 @@ std::optional<Character> ProjectActiveEquipment(const std::vector<GWL_EquipmentR
 // selected color. Incomplete or contradictory optional evidence stays unknown.
 template<class Catalog>
 std::optional<Character> ProjectAppearanceTab(const std::vector<GWL_EquipmentAppearanceRow>& rows,
-    const Character& character,GWL_ConfigurationScope scope,int tab){
+    const Character& character,GWL_ConfigurationScope scope,int tab,const std::vector<GWL_EquipmentSockets>* sockets=nullptr){
     if(rows.size()>GWL_MAX_EQUIPMENT_ROWS||
        !gwl_contract::scoped_appearance(scope,rows.data(),static_cast<uint32_t>(rows.size())))return {};
     std::vector<GWL_EquipmentRow> base;
     base.reserve(rows.size());
     for(const auto& row:rows)base.push_back(row.equipment);
-    auto result=ProjectEquipmentTab<Catalog>(base,character.profession,scope,tab);
+    auto result=ProjectEquipmentTab<Catalog>(base,character.profession,scope,tab,sockets);
     if(!result)return {};
     for(auto& item:result->equipment){
         if(!item.id||!item.skin)continue;
@@ -523,6 +537,19 @@ std::optional<Character> ProjectAppearanceTab(const std::vector<GWL_EquipmentApp
             item.dyes=std::move(qualified);
     }
     return result;
+}
+// The selected operation is the sole acquisition. Retain its full rows for
+// extension consumers; legacy-lifted rows have no socket applicability.
+template<class Catalog>
+std::optional<Character> ProjectExtendedEquipmentTab(const std::vector<GWL_ExtendedEquipmentRow>& rows,
+    uint64_t capabilities,const Character& character,GWL_ConfigurationScope scope,int tab){
+    if(!gwl_contract::scoped_extended_equipment(scope,rows.data(),static_cast<uint32_t>(rows.size()),capabilities))return {};
+    std::vector<GWL_EquipmentAppearanceRow> base;
+    std::vector<GWL_EquipmentSockets> sockets;
+    base.reserve(rows.size());sockets.reserve(rows.size());
+    for(const auto& row:rows){base.push_back(row.appearance);sockets.push_back(row.sockets);}
+    return ProjectAppearanceTab<Catalog>(base,character,scope,tab,
+        capabilities&GWL_CAP_EQUIPMENT_SOCKETS?&sockets:nullptr);
 }
 // Exact semantic rows are independent of collection ordering. A duplicate
 // is different from an absent slot; callers that encode data must fail closed.
