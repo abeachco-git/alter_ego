@@ -33,6 +33,8 @@ void LoadVaultCache();
 void RenderVault();
 // Render-thread view transition only; no HTTP, no cancellation of in-flight work.
 void EndVaultViewDemand();
+// Explicit Auto alarm demand, independent of the visible Vault page.
+void MaintainVaultAutoAlarms();
 void RenderClears();
 // Render-thread intrinsic metrics only; no completion/freshness state.
 void ResetCompletionMeasurements();

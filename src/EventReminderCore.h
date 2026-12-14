@@ -21,6 +21,9 @@ struct Record {
     Phase phase=Phase::Pending;
     int64_t snoozeUntil=0; // session monotonic deadline
     int64_t snoozeUntilUtc=0; // durable deadline, never a process clock
+    std::string automaticAccount; // empty means manually scheduled
+    bool autoAdmitted=true; // transient; restored auto rows await qualified objective evidence
+    bool Visible()const noexcept{return autoAdmitted&&phase==Phase::Visible;}
 };
 inline bool ValidStarts(const std::vector<int>& starts){
     return !starts.empty()&&std::all_of(starts.begin(),starts.end(),[](int m){return m>=0&&m<1440;});
@@ -62,7 +65,7 @@ public:
     // occurrence controls urgency. Pending, snoozed and expired rows do not.
     bool UrgentVisible(int64_t now)const noexcept{
         return now>0&&std::any_of(records_.begin(),records_.end(),[&](const Record& r){
-            return r.phase==Phase::Visible&&r.event.start>now&&r.event.start-now<=UrgentLead;
+            return r.Visible()&&r.event.start>now&&r.event.start-now<=UrgentLead;
         });
     }
     bool Has(const std::string& label,int64_t start)const{
@@ -70,10 +73,10 @@ public:
             return r.event.label==label&&r.event.start==start;
         });
     }
-    bool Add(Occurrence event,int64_t now){
+    bool Add(Occurrence event,int64_t now,const std::string& automaticAccount={}){
         if(!accepting_||now<=0||event.label.empty()||event.verified<=0||
            event.start<=now||event.start%60!=0||event.start-now>86400||Has(event.label,event.start))return false;
-        records_.push_back({std::move(event)});++addedRevision_;++mutationRevision_;
+        records_.push_back({std::move(event),Phase::Pending,0,0,automaticAccount});++addedRevision_;++mutationRevision_;
         return true;
     }
     bool Cancel(const std::string& label,int64_t start){
@@ -91,7 +94,7 @@ public:
     void DismissVisible(){
         const auto previous=records_.size();
         records_.erase(std::remove_if(records_.begin(),records_.end(),[](const Record& r){
-            return r.phase==Phase::Visible;
+            return r.Visible();
         }),records_.end());
         if(records_.size()!=previous)++mutationRevision_;
     }
@@ -99,9 +102,9 @@ public:
         const auto previous=records_.size();bool changed=false;
         records_.erase(std::remove_if(records_.begin(),records_.end(),[&](Record& r){
             const auto verified=r.event.verified;
-            const bool hadLink=!r.event.waypoint.empty();
+            const bool hadLink=!r.event.waypoint.empty(),admitted=r.autoAdmitted;
             const bool keep=qualified(r);
-            changed|=verified!=r.event.verified||hadLink!=!r.event.waypoint.empty();
+            changed|=verified!=r.event.verified||hadLink!=!r.event.waypoint.empty()||admitted!=r.autoAdmitted;
             return !keep;
         }),records_.end());
         if(changed||records_.size()!=previous)++mutationRevision_;
@@ -117,6 +120,7 @@ public:
         }),records_.end());
         if(records_.size()!=previous)++mutationRevision_;
         for(auto& r:records_){
+            if(!r.autoAdmitted)continue;
             if((r.phase==Phase::Pending&&r.event.start-now<=Lead)||
                (r.phase==Phase::Snoozed&&monotonic>=r.snoozeUntil)){
                 // Admission precedes the platform adapter; failed audio

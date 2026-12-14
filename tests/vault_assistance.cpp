@@ -287,6 +287,57 @@ int case_vault_assistance(int, char**) {
     auto invalid=persisted;invalid[0]["start"]=-1;
     bool reminderRestoreRejected=false;try{R::Decode(elapsed,invalid,start-200,0);}catch(...){reminderRestoreRejected=true;}
     assert(reminderRestoreRejected&&elapsed.Has("Pending",start+1200));
+    // Auto alarm policy retains exact suppression across recurring events and
+    // restart, while manual records and other accounts/periods are independent.
+    {
+        namespace A=AlterEgo::VaultAutoAlarm;
+        R::State alarms;A::Policy policy;policy.enabled=true;
+        A::Candidate c{{"Account","Named",42,0,start+86400},{"Named","Map","[&BEcAAAA=]",start,100}};
+        assert(alarms.Add({"Manual","","",start,100},now));
+        policy.Sync(alarms,{c},now);
+        assert(alarms.Has("Named",start)&&alarms.Records().back().automaticAccount=="Account");
+        policy.Sync(alarms,{c},now);assert(alarms.Records().size()==2);
+        policy.SetSuppressed("Named",true);assert(alarms.Cancel("Named",start));
+        c.event.start+=600;policy.Sync(alarms,{c},now);
+        assert(!alarms.Has("Named",c.event.start)&&alarms.Has("Manual",start));
+        A::Policy restored;
+        assert(!R::DecodeAuto(restored,R::EncodeAuto(policy),now));
+        restored.Sync(alarms,{c},now);assert(!alarms.Has("Named",c.event.start));
+        restored.SetSuppressed("Named",false);restored.Sync(alarms,{c},now);
+        assert(alarms.Has("Named",c.event.start));
+        R::State decoded;
+        assert(!R::Decode(decoded,R::Encode(alarms),now,0));
+        assert(decoded.Records().back().automaticAccount=="Account"&&!decoded.Records().back().autoAdmitted);
+        // Missing period evidence holds the saved phase without delivering
+        // an unqualified automatic alarm. Qualified evidence re-admits it.
+        restored.Sync(decoded,{},now,"Account",false);
+        assert(decoded.Has("Named",c.event.start)&&!decoded.Records().back().autoAdmitted);
+        int autoDeliveries=0;
+        decoded.Tick(c.event.start-600,1,[&]{++autoDeliveries;});
+        assert(autoDeliveries==0);
+        restored.Sync(decoded,{c},c.event.start-600,"Account",true);
+        decoded.Tick(c.event.start-600,1,[&]{++autoDeliveries;});
+        assert(autoDeliveries==1&&decoded.Records().back().Visible());
+        restored.Sync(decoded,{},c.event.start-599,"Account",false);
+        assert(!decoded.Records().back().Visible());
+        restored.Sync(decoded,{c},c.event.start-599,"Account",true);
+        decoded.Tick(c.event.start-599,2,[&]{++autoDeliveries;});
+        assert(autoDeliveries==1&&decoded.Records().back().Visible());
+        restored.enabled=false;restored.Sync(alarms,{c},now);
+        assert(!alarms.Has("Named",c.event.start)&&alarms.Has("Manual",start));
+        restored.enabled=true;restored.Sync(alarms,{c},now);
+        restored.SetSuppressed("Named",true);restored.Sync(alarms,{c},now);
+        assert(!alarms.Has("Named",c.event.start));
+        c.key.account="Other";restored.Sync(alarms,{c},now);
+        assert(alarms.Has("Named",c.event.start));
+        restored.Sync(alarms,{},now);assert(!alarms.Has("Named",c.event.start));
+        c.key.account="Account";c.key.end+=86400;restored.Sync(alarms,{c},now);
+        assert(alarms.Has("Named",c.event.start)); // fresh reset identity
+        restored.Sync(alarms,{},now);assert(alarms.Has("Manual",start));
+        assert(SpecificScheduled("Complete 3 Events",Match("Complete 3 Events","PvE")).empty());
+        assert(SpecificScheduled("Complete a Meta-Event or Events in Cantha",Match("Complete a Meta-Event or Events in Cantha","PvE")).empty());
+        assert(SpecificScheduled("Defeat the Fire Elemental World Boss",Match("Defeat the Fire Elemental World Boss","PvE")).size()==1);
+    }
     // Only visible, unexpired occurrences contribute to the shared urgency.
     R::State urgency;
     assert(urgency.Add({"Soon","","",start,100},now));

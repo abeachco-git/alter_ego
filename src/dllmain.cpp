@@ -2654,6 +2654,7 @@ void AddonRender() {
     RenderLibraryDialogsBeforeWindow();
 
     if(AlterEgo::ChatBridge::ToastActive()){ensureVisual();AlterEgo::ChatBridge::RenderToast();}
+    MaintainVaultAutoAlarms();
     const auto reminderNow=AlterEgo::VaultReminderUI::Poll(g_EventReminderSound,
         []{return MessageBeep(MB_ICONINFORMATION)!=FALSE;});
     if(reminderNow){ensureVisual();AlterEgo::VaultReminderUI::RenderVisible(reminderNow,[](const std::string& link){
@@ -3385,7 +3386,7 @@ void AddonOptions() {
     if(!AlterEgo::Settings::Qualified(g_SettingsRestore))ImGui::TextWrapped("Saved preferences could not be restored. Preference changes will not be saved until settings are restored.");
     AlterEgo::SettingsView::Render({
         g_AutoRefreshEnabled, g_AutoRefreshOnSpecialization, g_WarnStaleSpecialization,
-        g_FastLoadMode, g_ShowQAIcon, g_LoadoutAlertEnabled, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_EventReminderSound, g_CompactCharList,
+        g_FastLoadMode, g_ShowQAIcon, g_LoadoutAlertEnabled, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_EventReminderSound, AlterEgo::VaultReminderUI::AutoEnabled(), g_CompactCharList,
         g_ShowCraftingIcons, g_ShowAge, g_ShowPlaytime, g_ShowLastLogin,
         g_BirthdayMode, g_FontConfig,
         SaveSettings, []{AlterEgo::RuntimeFrame::TickAutomaticPublicCatalogs(g_Startup);}, CancelFastLoadUI,

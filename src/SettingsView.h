@@ -29,6 +29,7 @@ struct Context {
     bool& showInventoryQuickAccess;
     bool& chatBuildDetection;
     bool& eventReminderSound;
+    bool& vaultAutoAlarm;
     bool& compactCharacterList;
     bool& showCraftingIcons;
     bool& showAge;

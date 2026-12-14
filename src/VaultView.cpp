@@ -24,7 +24,7 @@ static ImU32 VaultTrackColor(const std::string& track) {
 }
 
 // Assistance is contextual and never changes completion state or starts a query.
-static AlterEgo::VaultAssist::Options VaultOptions(const VaultObjective& obj,bool showAssistance) {
+AlterEgo::VaultAssist::Options VaultOptions(const VaultObjective& obj,bool showAssistance) {
     if (!showAssistance || obj.claimed || obj.isDone()) return {};
     // The account response remains authoritative for current objective and progress.
     // Resolve the public definition by exact ID; do not apply stale conflicting definitions.

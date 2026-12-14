@@ -9,6 +9,23 @@
 
 namespace AlterEgo::VaultReminderUI {
 inline EventReminder::State& Reminders(){static EventReminder::State state;return state;}
+inline VaultAutoAlarm::Policy& AutoAlarm(){static VaultAutoAlarm::Policy state;return state;}
+inline bool& AutoEnabled(){return AutoAlarm().enabled;}
+inline bool SetManual(const VaultAssist::Destination& d,int64_t start,int64_t now,bool armed){
+    if(!VaultAssist::SetReminder(Reminders(),d,start,now,armed))return false;
+    AutoAlarm().SetSuppressed(d.label,!armed);
+    return true;
+}
+inline void Dismiss(const std::string& label,int64_t start){
+    // Copy identity before Cancel invalidates its vector element.
+    AutoAlarm().SetSuppressed(label,true);
+    Reminders().Cancel(label,start);
+}
+inline void DismissAllVisible(){
+    for(const auto& r:Reminders().Records())if(r.Visible())
+        AutoAlarm().SetSuppressed(r.event.label,true);
+    Reminders().DismissVisible();
+}
 // Only the admission flag crosses threads; callback drain fences all ordinary state.
 inline std::atomic<bool>& Closing(){static std::atomic<bool> closing{true};return closing;}
 inline int64_t Utc(){return static_cast<int64_t>(std::time(nullptr));}
@@ -32,7 +49,7 @@ inline void Menu(const VaultAssist::Destination& d,int64_t utc){
     const bool armed=Reminders().Has(d.label,start);
     if(UI::MenuAction(armed?"Cancel reminder":"Remind me (10 min before)",
         armed?UI::MenuIcon::Delete:UI::MenuIcon::Open)&&!Closing().load())
-        VaultAssist::SetReminder(Reminders(),d,start,Utc(),!armed);
+        SetManual(d,start,Utc(),!armed);
 }
 // Draw a tiny bell without relying on an optional glyph in the host font.
 inline void Bell(ImDrawList* dl,ImVec2 p,float size,ImU32 c){
@@ -59,7 +76,7 @@ inline bool CountdownAction(const VaultAssist::Destination& d,int64_t utc,ImVec2
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         UI::Hint(armed?"Cancel reminder":"Remind me (10 min before)");
     }
-    const bool changed=clicked&&!Closing().load()&&VaultAssist::SetReminder(Reminders(),d,start,Utc(),!armed);
+    const bool changed=clicked&&!Closing().load()&&SetManual(d,start,Utc(),!armed);
     ImGui::PopID();ImGui::PopID();ImGui::PopID();ImGui::PopID();
     return changed;
 }
@@ -80,29 +97,42 @@ inline void InlineBell(){
 // owned by the render callback and finally the drained unload path.
 struct PersistenceState {
     bool qualified=false,pruned=false;
-    uint64_t savedRevision=0;
+    uint64_t savedRevision=0,savedAutoRevision=0;
+    bool savedEnabled=false;
     int64_t retryAt=0;
 };
 inline PersistenceState& Persistence(){static PersistenceState p;return p;}
 inline bool RestorePreferences(const nlohmann::json& doc) noexcept {
     auto& p=Persistence();p.qualified=false;
     try{
+        const auto now=Utc();
+        EventReminder::State restored;
+        VaultAutoAlarm::Policy automatic;
         const auto found=doc.find(EventReminder::PreferenceKey);
-        p.pruned=EventReminder::Decode(Reminders(),found==doc.end()?nlohmann::json::array():*found,Utc(),Monotonic());
-        p.savedRevision=Reminders().MutationRevision();p.retryAt=0;p.qualified=true;return true;
-    }catch(...){return false;} // Preserve the prior durable extension on malformed input.
+        const auto autoFound=doc.find(EventReminder::AutoPreferenceKey);
+        p.pruned=EventReminder::Decode(restored,found==doc.end()?nlohmann::json::array():*found,now,Monotonic());
+        if(autoFound!=doc.end())p.pruned|=EventReminder::DecodeAuto(automatic,*autoFound,now);
+        Reminders().Restore(restored.Records());AutoAlarm()=std::move(automatic);
+        p.savedRevision=Reminders().MutationRevision();p.savedAutoRevision=AutoAlarm().Revision();
+        p.savedEnabled=AutoEnabled();p.retryAt=0;p.qualified=true;return true;
+    }catch(...){AutoEnabled()=false;return false;} // Preserve the prior durable extension on malformed input.
 }
-inline void RestoreUnavailable(){Persistence().qualified=false;}
+inline void RestoreUnavailable(){Persistence().qualified=false;AutoEnabled()=false;}
 inline bool Dirty(){
     const auto& p=Persistence();
-    return p.qualified&&(p.pruned||p.savedRevision!=Reminders().MutationRevision());
+    return p.qualified&&(p.pruned||p.savedRevision!=Reminders().MutationRevision()||
+        p.savedAutoRevision!=AutoAlarm().Revision()||p.savedEnabled!=AutoEnabled());
 }
 inline void WritePreferences(nlohmann::json& doc){
-    if(Persistence().qualified)doc[EventReminder::PreferenceKey]=EventReminder::Encode(Reminders());
+    if(Persistence().qualified){
+        doc[EventReminder::PreferenceKey]=EventReminder::Encode(Reminders());
+        doc[EventReminder::AutoPreferenceKey]=EventReminder::EncodeAuto(AutoAlarm());
+    }
 }
 inline void ObserveSave(bool saved){
     if(saved&&Persistence().qualified){
-        auto& p=Persistence();p.savedRevision=Reminders().MutationRevision();p.pruned=false;p.retryAt=0;
+        auto& p=Persistence();p.savedRevision=Reminders().MutationRevision();
+        p.savedAutoRevision=AutoAlarm().Revision();p.savedEnabled=AutoEnabled();p.pruned=false;p.retryAt=0;
     }
 }
 // Only actual state changes (or pruning on restore) trigger an ordinary
@@ -115,9 +145,9 @@ struct SaveFrame {
         Persistence().retryAt=Monotonic()+5;
     }
 };
-inline void StartSession(){Reminders().StartSession();Persistence()={};Attention().Reset();Closing().store(false);}
+inline void StartSession(){Reminders().StartSession();AutoAlarm()={};Persistence()={};Attention().Reset();Closing().store(false);}
 inline void BeginShutdown(){Closing().store(true);}
-inline void Shutdown(){BeginShutdown();Reminders().Shutdown();Persistence()={};Attention().Reset();}
+inline void Shutdown(){BeginShutdown();Reminders().Shutdown();AutoAlarm()={};Persistence()={};Attention().Reset();}
 // Nonvisual coordination stays active even while every window is hidden.
 template<class Sound>
 inline int64_t Poll(bool soundEnabled,const Sound& sound){
@@ -141,7 +171,7 @@ inline int64_t Poll(bool soundEnabled,const Sound& sound){
     });
     if(Closing().load())return 0;
     const bool visible=std::any_of(state.Records().begin(),state.Records().end(),[](const auto& r){
-        return r.phase==EventReminder::Phase::Visible;
+        return r.Visible();
     });
     if(!visible)Attention().Reset();
     return visible?now:0;
@@ -181,7 +211,7 @@ inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
         size_t i=0;bool first=true;
         while(i<state.Records().size()){
             const auto& r=state.Records()[i];
-            if(r.phase!=EventReminder::Phase::Visible){++i;continue;}
+            if(!r.Visible()){++i;continue;}
             const auto& e=r.event;
             if(!first)ImGui::Separator();
             first=false;
@@ -197,12 +227,12 @@ inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
             UI::SameLineIfActionFits("Dismiss");
             const bool dismiss=UI::Button("Dismiss",actionSize);
             ImGui::PopID();ImGui::PopID();
-            if(dismiss){state.Cancel(e.label,e.start);continue;}
+            if(dismiss){Dismiss(e.label,e.start);continue;}
             if(snooze)state.Snooze(e.label,e.start,Utc(),Monotonic());
             ++i;
         }
     }
     ImGui::End();
-    if(!open){state.DismissVisible();Attention().Reset();}
+    if(!open){DismissAllVisible();Attention().Reset();}
 }
 }

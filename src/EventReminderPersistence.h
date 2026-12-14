@@ -1,5 +1,6 @@
 #pragma once
 #include "EventReminderCore.h"
+#include "VaultAutoAlarmCore.h"
 #include "UntrustedInput.h"
 #include "WikiEventInterpreter.h"
 #include <set>
@@ -13,7 +14,7 @@ inline Json Encode(const State& state){
         records.push_back({{"label",r.event.label},{"map",r.event.map},{"waypoint",r.event.waypoint},
             {"start",r.event.start},{"verified",r.event.verified},
             {"phase",r.phase==Phase::Pending?"pending":r.phase==Phase::Visible?"visible":"snoozed"},
-            {"snooze_utc",r.snoozeUntilUtc}});
+            {"snooze_utc",r.snoozeUntilUtc},{"automatic_account",r.automaticAccount}});
     }
     return records;
 }
@@ -38,13 +39,15 @@ inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotoni
         r.event.waypoint=v.at("waypoint").get<std::string>();
         r.event.start=DurableInteger(v.at("start"));r.event.verified=DurableInteger(v.at("verified"));
         r.snoozeUntilUtc=DurableInteger(v.at("snooze_utc"));
+        r.automaticAccount=v.value("automatic_account",std::string{});
+        r.autoAdmitted=r.automaticAccount.empty();
         const auto phase=v.at("phase").get<std::string>();
         if(phase=="pending")r.phase=Phase::Pending;
         else if(phase=="visible")r.phase=Phase::Visible;
         else if(phase=="snoozed")r.phase=Phase::Snoozed;
         else throw std::runtime_error("Invalid event reminder phase");
         if(r.event.label.empty()||r.event.label.size()>1024||r.event.map.size()>1024||
-           r.event.waypoint.size()>128||(!r.event.waypoint.empty()&&!WikiEvents::DecodeLocation(r.event.waypoint))||
+           r.automaticAccount.size()>1024||r.event.waypoint.size()>128||(!r.event.waypoint.empty()&&!WikiEvents::DecodeLocation(r.event.waypoint))||
            !r.event.start||r.event.start%60||!r.event.verified||
            !identities.emplace(r.event.label,r.event.start).second||
            (r.phase==Phase::Snoozed?(r.snoozeUntilUtc<=0||r.snoozeUntilUtc>=r.event.start):r.snoozeUntilUtc!=0))
@@ -59,5 +62,32 @@ inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotoni
     }
     const bool pruned=restored.size()!=records.size();
     state.Restore(std::move(restored));return pruned;
+}
+inline constexpr const char* AutoPreferenceKey="vault_auto_alarm_v1";
+inline Json EncodeAuto(const VaultAutoAlarm::Policy& policy){
+    Json keys=Json::array();
+    for(const auto& k:policy.Suppressed())
+        keys.push_back({{"account",k.account},{"label",k.label},{"objective",k.objective},{"period",k.period},{"end",k.end}});
+    return {{"enabled",policy.enabled},{"suppressed",std::move(keys)}};
+}
+inline bool DecodeAuto(VaultAutoAlarm::Policy& policy,const Json& value,int64_t now){
+    if(!value.is_object()||!value.at("enabled").is_boolean())throw std::runtime_error("Invalid auto alarm preference");
+    const bool enabled=value.at("enabled").get<bool>();
+    const auto& rows=value.at("suppressed");
+    if(!rows.is_array()||rows.size()>4096)throw std::runtime_error("Invalid auto alarm suppression");
+    std::vector<VaultAutoAlarm::Key> keys;
+    for(const auto& v:rows){
+        VaultAutoAlarm::Key k;
+        k.account=v.at("account").get<std::string>();k.label=v.at("label").get<std::string>();
+        const auto objective=DurableInteger(v.at("objective")),period=DurableInteger(v.at("period"));
+        k.end=DurableInteger(v.at("end"));
+        if(k.account.empty()||k.account.size()>1024||k.label.empty()||k.label.size()>1024||
+           objective<=0||objective>UINT32_MAX||period>2||k.end<=0)
+            throw std::runtime_error("Invalid auto alarm identity");
+        k.objective=static_cast<uint32_t>(objective);k.period=static_cast<uint32_t>(period);
+        if(k.end>now&&std::find(keys.begin(),keys.end(),k)==keys.end())keys.push_back(std::move(k));
+    }
+    const bool pruned=keys.size()!=rows.size();
+    policy.Restore(enabled,std::move(keys));return pruned;
 }
 }

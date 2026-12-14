@@ -54,13 +54,15 @@ int case_library_backup(int, char**) {
     })}};
     Put(FilePath(src,"build_library.json"),builds.dump());
     Put(FilePath(src,"fashion_library.json"),fashion.dump());
-    Settings::Save(src,"settings.json",nlohmann::json::parse(R"({"show_age":true,"future_extension":{"keep":17},"show_qa_icon":false,"event_reminder_sound":false,"event_reminders_v1":[{"label":"Example event","map":"","waypoint":"","start":7200,"verified":100,"phase":"pending","snooze_utc":0}],"font":{"px":18,"default_scale_percent":125}})"));
+    Settings::Save(src,"settings.json",nlohmann::json::parse(R"({"show_age":true,"future_extension":{"keep":17},"show_qa_icon":false,"event_reminder_sound":false,"vault_auto_alarm_v1":{"enabled":true,"suppressed":[{"account":"Example.1234","label":"Example event","objective":42,"period":0,"end":86400}]},"event_reminders_v1":[{"label":"Example event","map":"","waypoint":"","start":7200,"verified":100,"phase":"pending","snooze_utc":0}],"font":{"px":18,"default_scale_percent":125}})"));
     assert(Settings::SaveShortcutPreferences(src,true,false));
     const auto shortcuts=Settings::Load(src,"settings.json");
     assert(shortcuts&&shortcuts->at("show_age")==true&&shortcuts->at("future_extension").at("keep")==17);
     assert(shortcuts->at("show_qa_icon")==true&&shortcuts->at("show_inventory_qa_icon")==false);
     assert(shortcuts->at("event_reminder_sound")==false);
     const auto reminderPreference=shortcuts->at("event_reminders_v1");
+    const auto autoAlarmPreference=shortcuts->at("vault_auto_alarm_v1");
+    assert(autoAlarmPreference.at("enabled")==true&&autoAlarmPreference.at("suppressed").size()==1);
     assert(reminderPreference.size()==1&&reminderPreference.at(0).at("start")==7200);
     Settings::Save(src,"session.json",nlohmann::json::parse(R"({"main_tab":0,"selected_character_ref":{"account":"A","local_id":42,"name":"Alice"},"compare_character_ref":{"account":"B","local_id":3}})"));
     Settings::Save(src,"ach_tracked.json",nlohmann::json::parse(R"({"pinned":[1,3,5]})"));
@@ -283,6 +285,7 @@ int case_library_backup(int, char**) {
     assert(Settings::Load(dst,"settings.json")->at("show_age")==true);
     assert(Settings::Load(dst,"settings.json")->at("event_reminder_sound")==false);
     assert(Settings::Load(dst,"settings.json")->at("event_reminders_v1")==reminderPreference);
+    assert(Settings::Load(dst,"settings.json")->at("vault_auto_alarm_v1")==autoAlarmPreference);
     assert(Settings::Load(dst,"settings.json")->at("font").at("default_scale_percent")==125);
     assert(!Exists(FilePath(dst,"settings.json"))&&!Exists(FilePath(dst,"session.json"))&&!Exists(FilePath(dst,"ach_tracked.json")));
     assert(CharacterActivity::DecodePortableLogins(nlohmann::json::parse(Get(FilePath(dst,"character_logins.json")))).at({hero,{}})==3000);

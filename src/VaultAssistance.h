@@ -286,4 +286,16 @@ inline Options Match(const std::string& title,const std::string& track) {
     const auto snapshot=WikiEvents::Get();
     return ResolveOptions(MatchRaw(title,track),*snapshot);
 }
+// A generic regional/event-count objective is not consent to alarm for
+// every suggested event. Only a single explicitly named event qualifies.
+inline Options SpecificScheduled(const std::string& title,Options options){
+    const auto normalized=Normalize(title);
+    Options selected;
+    const bool namedBoss=options.size()==1&&Has(normalized,"defeat")&&Has(normalized,"world boss");
+    for(auto& d:options)
+        if(d.scheduleVerified>0&&EventReminder::ValidStarts(d.starts)&&
+           (namedBoss||Has(normalized,Normalize(d.label))))
+            selected.push_back(std::move(d));
+    return selected.size()==1?std::move(selected):Options{};
+}
 } }

@@ -348,6 +348,8 @@ void Render(const Context& view) {
 
     if(ImGui::Checkbox("Event reminder sound",&view.eventReminderSound))view.savePreferences();
     if(ImGui::IsItemHovered())UI::Hint("Play the Windows notification sound when an event reminder is delivered.");
+    if(ImGui::Checkbox("Auto alarm",&view.vaultAutoAlarm))view.savePreferences();
+    if(ImGui::IsItemHovered())UI::Hint("Automatically remind for specific scheduled, unfinished Vault objectives. Dismiss or switch off a bell to mute that event until its objective resets.");
     ImGui::Unindent();}
     if(Section("GW2 Live",liveOpen)){
         using namespace AlterEgo::Live::RuntimeHost;

@@ -34,6 +34,8 @@
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "Clears.h"
+#include "VaultView.h"
+#include "VaultReminderUI.h"
 #include "CompletionPresentation.h"
 #include "CompletionViews.h"
 #include "ClearsRotation.h"
@@ -1211,9 +1213,9 @@ void LoadVaultCache() {
 // Clears - Vault tab rendering
 // =========================================================================
 
-static void RenderVaultTab(const std::string& dailyResetStr, const std::string& weeklyResetStr)
+static void MaintainVaultDemand()
 {
-    // Only the rendered Vault page dispatches deferred rate-limit retries.
+    // The visible Vault page or explicitly enabled Auto alarm dispatches deferred rate-limit retries.
     // A disabled automatic request is settled through the existing failure
     // path, preserving other sections and allowing a subsequent manual click.
     std::vector<uint8_t> dueRetryTypes, suppressedRetryTypes;
@@ -1281,15 +1283,11 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
     }
 
     PollLiveVault();
-    LoadClearUiSettings();
+}
 
-    if(!BeginCompletionResults("##VaultContentScroll")){
-        ImGui::EndChild();
-        return;
-    }
+static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeriod& special,
+        std::chrono::system_clock::time_point& seasonEnd,LV::Fence* capturedFence=nullptr){
 
-    VaultPeriod daily,weekly,special;
-    std::chrono::system_clock::time_point seasonEnd;
     const auto liveSample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
     const auto catalog=liveSample?AlterEgo::PublicCatalog::Get():nullptr;
     {
@@ -1297,6 +1295,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         daily=g_VaultDaily;weekly=g_VaultWeekly;special=g_VaultSpecial;seasonEnd=g_VaultSeasonEnd;
         const auto now=std::time(nullptr);
         const auto fence=LiveVaultFenceLocked(now);
+        if(capturedFence)*capturedFence=fence;
         VaultPeriod* periods[]={&daily,&weekly,&special};
         for(size_t i=0;i<3;++i){
             if(!LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i))))*periods[i]={};
@@ -1321,6 +1320,17 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         }
     }
 
+}
+
+static void RenderVaultTab(const std::string& dailyResetStr,const std::string& weeklyResetStr){
+    MaintainVaultDemand();
+    LoadClearUiSettings();
+    if(!BeginCompletionResults("##VaultContentScroll")){
+        ImGui::EndChild();return;
+    }
+    VaultPeriod daily,weekly,special;
+    std::chrono::system_clock::time_point seasonEnd;
+    CaptureVaultDisplay(daily,weekly,special,seasonEnd);
     AlterEgo::CompletionViews::RenderVaultPeriods(dailyResetStr,weeklyResetStr,daily,weekly,special,seasonEnd);
     ImGui::EndChild();
 }
@@ -1357,6 +1367,108 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
     AlterEgo::CompletionViews::RenderClearsSections(dailyResetStr,weeklyResetStr,dailyFractals,dailyBounties,weeklyWings,weeklyStrikes,
         priorT4Names,sectionSuccess,rolloverPending,utcNow,dailyEpoch,weeklyEpoch);
     ImGui::EndChild();
+}
+
+static void MaintainVaultReset(std::chrono::system_clock::time_point now,bool demand){
+    const auto dailyReset=CalcLastDailyReset(now),weeklyReset=CalcLastWeeklyReset(now);
+    const auto nowEpoch=ResetEpoch(now),dailyEpoch=ResetEpoch(dailyReset),weeklyEpoch=ResetEpoch(weeklyReset);
+    // ---- Vault reset detection ----
+    if (g_VaultLastDailyReset == std::chrono::system_clock::time_point{})
+        g_VaultLastDailyReset = std::chrono::system_clock::from_time_t(
+            (time_t)ClearsReset::InitialMarker(dailyEpoch, nowEpoch, 86400));
+    if (g_VaultLastWeeklyReset == std::chrono::system_clock::time_point{})
+        g_VaultLastWeeklyReset = std::chrono::system_clock::from_time_t(
+            (time_t)ClearsReset::InitialMarker(weeklyEpoch, nowEpoch, 7 * 86400));
+
+    bool vaultResetTriggered = false;
+    if (ClearsReset::Due(ResetEpoch(g_VaultLastDailyReset), dailyEpoch, nowEpoch)) {
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        if (!g_VaultDailyRolloverPending) {
+            g_VaultPriorDaily = g_VaultDaily;
+            g_VaultSectionRetry[0].ResetVaultPeriod(NowMs());
+        }
+        ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
+        g_VaultDailyRolloverPending = true;
+        g_VaultDaily = {};  // do not display previous-day daily objectives
+        g_VaultSectionSuccess[0]=0;UpdateVaultFreshness();
+        g_VaultInitialAttempted = true; // explicit FetchVaultData/retry owns this batch
+        g_VaultStatusMessage = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)
+            ? "New daily reset detected; fetching current Vault..."
+            : "Daily reset detected - click Refresh for current Vault";
+        g_VaultLastDailyReset = dailyReset;
+        vaultResetTriggered = true;
+    }
+    if (ClearsReset::Due(ResetEpoch(g_VaultLastWeeklyReset), weeklyEpoch, nowEpoch)) {
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        if (!g_VaultWeeklyRolloverPending) {
+            g_VaultPriorWeekly = g_VaultWeekly;
+            g_VaultSectionRetry[1].ResetVaultPeriod(NowMs());
+        }
+        ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
+        g_VaultWeeklyRolloverPending = true;
+        g_VaultWeekly = {};  // never display the previous week's claimed objectives
+        g_VaultSectionSuccess[1]=0;UpdateVaultFreshness();
+        g_VaultInitialAttempted = true; // explicit FetchVaultData/retry owns this batch
+        g_VaultStatusMessage = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)
+            ? "New weekly reset detected; fetching current Vault..."
+            : "Weekly reset detected - click Refresh for current Vault";
+        g_VaultLastWeeklyReset = weeklyReset;
+        vaultResetTriggered = true;
+    }
+    // Fetch only for visible Vault or explicitly enabled alarm demand.
+    if (demand && AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault) &&
+        vaultResetTriggered && !g_VaultFetching.load())
+        FetchVaultData(true);
+
+}
+
+void MaintainVaultAutoAlarms(){
+    namespace VR=AlterEgo::VaultReminderUI;
+    static std::string lastAccount;
+    static int64_t last=0;
+    static bool wasEnabled=false;
+    const auto now=VR::Utc();
+    const bool enabled=VR::AutoEnabled()&&VR::Persistence().qualified;
+    const auto account=enabled?GetEffectiveAccountName():std::string{};
+    if(now==last&&enabled==wasEnabled&&account==lastAccount)return;
+    if(wasEnabled&&!enabled)EndVaultViewDemand();
+    last=now;wasEnabled=enabled;lastAccount=account;
+    std::vector<AlterEgo::VaultAutoAlarm::Candidate> candidates;
+    bool complete=false;
+    if(enabled&&!account.empty()){
+        MaintainVaultReset(std::chrono::system_clock::from_time_t(static_cast<std::time_t>(now)),true);
+        MaintainVaultDemand();
+        VaultPeriod daily,weekly,special;
+        std::chrono::system_clock::time_point seasonEnd;
+        LV::Fence fence;
+        CaptureVaultDisplay(daily,weekly,special,seasonEnd,&fence);
+        const VaultPeriod* periods[]={&daily,&weekly,&special};
+        // A verified empty Special period is also positive coverage. When
+        // a period is unavailable, retain but suspend old automatic records.
+        complete=fence.account==account;
+        if(fence.account==account)for(uint32_t i=0;i<3;++i){
+            // Use only positively current, non-denied API periods and their
+            // qualified display overlays. No extra source or request path.
+            const auto end=LV::ExpectedEnd(fence,i);
+            if(!fence.eligible[i]||end<=now){
+                if(!periods[i]->verifiedEmpty||end<=now)complete=false;
+                continue;
+            }
+            for(const auto& obj:periods[i]->objectives){
+                if(!obj.id||obj.claimed||obj.isDone())continue;
+                auto specific=AlterEgo::VaultAssist::SpecificScheduled(obj.title,AlterEgo::VaultView::VaultOptions(obj,true));
+                if(specific.empty())continue;
+                const auto& d=specific.front();
+                const auto start=AlterEgo::VaultAssist::QualifiedReminderStart(d,now);
+                if(!start||start>=end)continue;
+                candidates.push_back({{account,d.label,obj.id,i,end},
+                    {d.label,d.map,AlterEgo::WikiEvents::DecodeLocation(d.link)?d.link:std::string{},start,d.scheduleVerified}});
+            }
+        }
+    }
+    // Manual reminders survive disable/account changes; suppressed objective
+    // identities remain durable. Unverified auto rows are not delivered.
+    VR::AutoAlarm().Sync(VR::Reminders(),std::move(candidates),now,account,complete);
 }
 
 static void RenderClearsShared(bool showVault) {
@@ -1434,53 +1546,7 @@ static void RenderClearsShared(bool showVault) {
         resetTriggered && !g_ClearsFetching)
         FetchClears();
 
-    // ---- Vault reset detection ----
-    if (g_VaultLastDailyReset == std::chrono::system_clock::time_point{})
-        g_VaultLastDailyReset = std::chrono::system_clock::from_time_t(
-            (time_t)ClearsReset::InitialMarker(dailyEpoch, nowEpoch, 86400));
-    if (g_VaultLastWeeklyReset == std::chrono::system_clock::time_point{})
-        g_VaultLastWeeklyReset = std::chrono::system_clock::from_time_t(
-            (time_t)ClearsReset::InitialMarker(weeklyEpoch, nowEpoch, 7 * 86400));
-
-    bool vaultResetTriggered = false;
-    if (ClearsReset::Due(ResetEpoch(g_VaultLastDailyReset), dailyEpoch, nowEpoch)) {
-        std::lock_guard<std::mutex> lock(g_ClearsMutex);
-        if (!g_VaultDailyRolloverPending) {
-            g_VaultPriorDaily = g_VaultDaily;
-            g_VaultSectionRetry[0].ResetVaultPeriod(NowMs());
-        }
-        ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
-        g_VaultDailyRolloverPending = true;
-        g_VaultDaily = {};  // do not display previous-day daily objectives
-        g_VaultSectionSuccess[0]=0;UpdateVaultFreshness();
-        g_VaultInitialAttempted = true; // explicit FetchVaultData/retry owns this batch
-        g_VaultStatusMessage = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)
-            ? "New daily reset detected; fetching current Vault..."
-            : "Daily reset detected - click Refresh for current Vault";
-        g_VaultLastDailyReset = dailyReset;
-        vaultResetTriggered = true;
-    }
-    if (ClearsReset::Due(ResetEpoch(g_VaultLastWeeklyReset), weeklyEpoch, nowEpoch)) {
-        std::lock_guard<std::mutex> lock(g_ClearsMutex);
-        if (!g_VaultWeeklyRolloverPending) {
-            g_VaultPriorWeekly = g_VaultWeekly;
-            g_VaultSectionRetry[1].ResetVaultPeriod(NowMs());
-        }
-        ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
-        g_VaultWeeklyRolloverPending = true;
-        g_VaultWeekly = {};  // never display the previous week's claimed objectives
-        g_VaultSectionSuccess[1]=0;UpdateVaultFreshness();
-        g_VaultInitialAttempted = true; // explicit FetchVaultData/retry owns this batch
-        g_VaultStatusMessage = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)
-            ? "New weekly reset detected; fetching current Vault..."
-            : "Weekly reset detected - click Refresh for current Vault";
-        g_VaultLastWeeklyReset = weeklyReset;
-        vaultResetTriggered = true;
-    }
-    // Do not refresh Vault while showing Clears or on unrelated tab visits.
-    if (showVault && AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault) &&
-        vaultResetTriggered && !g_VaultFetching.load())
-        FetchVaultData(true);
+    MaintainVaultReset(now,showVault||AlterEgo::VaultReminderUI::AutoEnabled());
 
     // Delayed retries run on the render thread (the only thread allowed to
     // submit Nexus events), and never overlap with an in-flight fetch.
@@ -1550,6 +1616,7 @@ static void RenderClearsShared(bool showVault) {
         RenderClearsTabContent(dailyResetStr, weeklyResetStr);
 }
 void EndVaultViewDemand() {
+    if(AlterEgo::VaultReminderUI::AutoEnabled()&&AlterEgo::VaultReminderUI::Persistence().qualified)return; // independent alarm demand
     std::lock_guard<std::mutex> lock(g_ClearsMutex);
     g_VaultRetryIntent.EndDemand();
     g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
