@@ -357,7 +357,31 @@ void Render(const Context& view) {
         }else{
             ImGui::TextUnformatted(live.active?"Active":live.installed?(live.enabled?"Installed":"Installed (disabled)"):"Not installed");
             if(live.restartRequired)ImGui::TextWrapped("Restart the game to apply the selected change.");
-            if(live.manualSelected)ImGui::TextDisabled("Manually installed companion");
+            if(live.active&&live.runningInfo&&live.mappedIdentity){
+                const auto& info=*live.runningInfo;
+                const auto& id=*live.mappedIdentity;
+                ImGui::Text("Running DLL: %u.%u.%u (%s)",static_cast<unsigned>(info.product_major),
+                    static_cast<unsigned>(info.product_minor),static_cast<unsigned>(info.product_patch),
+                    id.Manual()?"Manual":"GitHub");
+                ImGui::Text("Running commit: %.12s",info.commit);
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",info.commit);
+                ImGui::Text("Running DLL SHA-256: %.12s",id.digest.c_str());
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",id.digest.c_str());
+            }else{
+                ImGui::TextDisabled(live.active?"Running DLL identity unavailable":"Running DLL: None");
+                if(live.mappedIdentity&&!live.active){
+                    ImGui::TextDisabled("Retained DLL selection (inactive): %.12s",live.mappedIdentity->digest.c_str());
+                    if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",live.mappedIdentity->digest.c_str());
+                }
+            }
+            if(live.selectedIdentity&&(!live.active||live.restartRequired||live.selectedIdentity!=live.mappedIdentity)){
+                const auto& id=*live.selectedIdentity;
+                ImGui::Text("%s: %.12s (%s)",live.restartRequired?"Selected for restart":"Installed DLL",
+                    id.digest.c_str(),id.Manual()?"Manual":"GitHub");
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",id.digest.c_str());
+            }else if(live.restartRequired&&!live.selectedIdentity){
+                ImGui::TextDisabled("Selected for restart: Removal");
+            }
             if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
             if(live.enabled&&!live.activationFailure.empty())
                 ImGui::TextWrapped("Activation failed this game session: %s",live.activationFailure.c_str());

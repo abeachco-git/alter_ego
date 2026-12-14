@@ -59,20 +59,23 @@ AlterEgo::Runtime::Slot<Owner> owner;
 // Render-thread bookkeeping only: no worker, polling, or additional cadence.
 thread_local ConfigurationFrameVisibility configurationVisibility;
 thread_local bool locationSeen=false;
-Snapshot FromManager(const ManagerStatus& status){
+Snapshot FromManager(const Manager& manager){
+    const auto& status=manager.Status();
     Snapshot view;
     view.provisioned=true;view.installed=status.installed;view.active=status.active;view.enabled=status.enabled;
     view.restartRequired=status.restartRequired;view.updateAvailable=status.updateAvailable;
     view.rollbackAvailable=status.rollbackAvailable;view.offline=status.offline;
     view.manualSelected=status.selected&&status.selected->Manual();
     view.rollbackIdentity=status.rollbackIdentity;
+    view.selectedIdentity=status.selected;view.mappedIdentity=manager.MappedIdentity();
+    view.runningInfo=manager.RunningInfo();
     view.candidate=status.candidate;view.availableVersion=status.availableVersion;view.message=status.message;
     view.activationFailure=status.activationFailure;
     return view;
 }
 enum class Work { Prepare,Activate,Check,Install,ImportManual,OpenFolder,Remove,Rollback,Enable,Disable };
 std::optional<bool> Publish(Owner& state,Work work,bool failed,const std::string& message={}){
-    auto view=FromManager(state.manager->Status());
+    auto view=FromManager(*state.manager);
     view.capabilities=view.active&&view.enabled?state.manager->Capabilities():0;
     if(!message.empty())view.message=message;
     std::lock_guard<std::mutex> lock(state.mutex);

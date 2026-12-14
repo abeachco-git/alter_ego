@@ -21,7 +21,8 @@ struct Snapshot {
     bool accountEstablished=false,gameplayReady=false;
     uint64_t capabilities=0,suspendedCapabilities=0,coolingCapabilities=0;
     std::optional<ReleaseOffer> candidate;
-    std::optional<Identity> rollbackIdentity;
+    std::optional<Identity> rollbackIdentity,selectedIdentity,mappedIdentity;
+    std::optional<GWL_Info> runningInfo;
     std::string availableVersion,message,activationFailure;
 };
 // Prepare local selection independently of remote discovery.

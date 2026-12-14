@@ -170,6 +170,11 @@ public:
         return call?api_.observation.base.info.capabilities:0;
     }
     const std::optional<Identity>& SelectedIdentity()const{return identity_;}
+    // Lifecycle owner only; return negotiated metadata, never a provider call.
+    std::optional<GWL_Info> RunningInfo()const{
+        if(!running_)return {};
+        return api_.observation.base.info;
+    }
     template<class Current> GWL_Status ManualLoad(const GWL_Request& roster,const GWL_Request& action,
         std::string_view target,Current&& current){
         Callbacks::Gate::Lease call(calls_);

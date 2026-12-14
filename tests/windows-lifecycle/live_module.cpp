@@ -88,6 +88,10 @@ void ValidateExpected(ModuleOwner& owner,const Expected& expected){
     const auto api=owner.InterfaceForQualification();
     assert(api.abi_minor==expected.minor&&api.info.capabilities==expected.mask);
     assert(std::string_view(api.info.commit)==expected.commit);
+    const auto running=owner.RunningInfo();
+    assert(running&&std::string_view(running->commit)==expected.commit&&
+        running->product_major==api.info.product_major&&running->product_minor==api.info.product_minor&&
+        running->product_patch==api.info.product_patch);
 }
 void Exercise(ModuleOwner& owner,bool synthetic){
     std::uint64_t result=0;
@@ -331,12 +335,17 @@ void Child(const fs::path& root,uint64_t sequence,bool synthetic){
         const auto prepareBegan=std::chrono::steady_clock::now();manager.Prepare();
         std::cout<<"Installed local preparation: "<<ElapsedUs(prepareBegan)<<" us\n";
         assert(requests==0&&!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
+        assert(!manager.MappedIdentity()&&!manager.RunningInfo());
         const auto activateBegan=std::chrono::steady_clock::now();manager.Activate(running);
         assert(requests==0&&manager.Status().active&&GetModuleHandleW(L"GW2Live.dll"));
+        assert(manager.MappedIdentity()==id&&manager.RunningInfo()&&
+            std::string_view(manager.RunningInfo()->commit)==expected.commit);
         std::cout<<"Local activation without network: "<<ElapsedUs(activateBegan)<<" us\n";
         Reject("distribution_unavailable",[&]{manager.Check(running);});
         assert(manager.Status().active&&manager.Status().offline&&GetModuleHandleW(L"GW2Live.dll"));
+        assert(manager.MappedIdentity()==id&&manager.RunningInfo());
         manager.Shutdown();assert(!GetModuleHandleW(L"GW2Live.dll"));
+        assert(!manager.MappedIdentity()&&!manager.RunningInfo());
     }
     const auto before=SampleResources();const auto cyclesBegan=std::chrono::steady_clock::now();
     for(unsigned cycle=0;cycle<10;++cycle){
@@ -366,6 +375,7 @@ void Child(const fs::path& root,uint64_t sequence,bool synthetic){
             const auto next=FixtureIdentity(2,binary);
             store.Select(next,binary,Intent::Install,[&](const Identity& selected){lock.Promote(selected,binary);});
             assert(store.Current().selected==next&&owner.SelectedIdentity()==id);
+            ValidateExpected(owner,expected);
         }
         Exercise(owner,synthetic);
         {
@@ -378,6 +388,7 @@ void Child(const fs::path& root,uint64_t sequence,bool synthetic){
         assert(manager.Status().active&&GetModuleHandleW(L"GW2Live.dll"));
         const auto selected=manager.Status().selected;manager.SetEnabled(false);
         assert(!manager.Status().enabled&&!manager.Status().active&&manager.Status().installed&&manager.Status().selected==selected);
+        assert(!manager.MappedIdentity()&&!manager.RunningInfo());
         assert(!GetModuleHandleW(L"GW2Live.dll"));
         Reject("distribution_unavailable",[&]{manager.Check(running);});
         assert(!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
