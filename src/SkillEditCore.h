@@ -548,33 +548,79 @@ template<class Json,class IsElite> bool SetJsonSpecialization(Json& data,int slo
 }
 bool SetJsonTrait(nlohmann::json& data,int slot,int tier,int value);
 
+// A selection carries its own evidence. Moving an existing utility into a
+// different physical position transfers the replaced position's known
+// selection (or lack of one), rather than treating every zero as a clear.
+// Unresolved native palettes are position-bound; explicit replacement retires
+// them, but does not establish an empty selection at the displaced position.
+struct SkillSlotEdit {
+    std::array<DisplaySlot,5> slots{};
+    uint8_t touched=0;
+};
+inline SkillSlotEdit PlanSkillSlotEdit(const std::array<DisplaySlot,5>& before,
+    const std::array<DisplaySlot,5>& displayed,int slot,uint32_t next){
+    SkillSlotEdit edit{before,0};
+    if(slot<0||slot>=5)return edit;
+    const auto selected=SlotDisplay(next,true);
+    if(before[slot].id==next&&before[slot].evidence==selected.evidence&&
+       displayed[slot].evidence==selected.evidence)return edit;
+    edit.slots[slot]=selected;
+    edit.touched=static_cast<uint8_t>(1u<<slot);
+    if(next&&slot>=1&&slot<=3){
+        const auto displaced=SlotDisplay(before[slot].id,displayed[slot].evidence==SlotEvidence::Empty);
+        for(int i=1;i<=3;++i)if(i!=slot&&before[i].id==next){
+            edit.slots[i]=displaced;
+            edit.touched|=static_cast<uint8_t>(1u<<i);
+        }
+    }
+    return edit;
+}
+inline uint8_t EditedSkillEmptyMask(uint8_t mask,const SkillSlotEdit& edit){
+    for(unsigned i=0;i<edit.slots.size();++i)if(edit.touched&(1u<<i)){
+        const auto bit=static_cast<uint8_t>(1u<<i);
+        if(edit.slots[i].evidence==SlotEvidence::Empty)mask|=bit;
+        else mask&=static_cast<uint8_t>(~bit);
+    }
+    return mask;
+}
+template<class Bar> std::array<DisplaySlot,5> EditableSkillSlots(const Bar& bar){
+    if constexpr(std::is_same_v<std::decay_t<Bar>,SkillBar>)return DisplayBar(bar,bar.empty_slots);
+    else return DisplayBar(bar);
+}
 template<class Utilities> bool SetUtility(Utilities& u,int index,uint32_t next) {
     if(index<0||index>=3)return false;
-    const auto previous=u[index];
-    if(previous==next)return false;
-    if(next)for(int i=0;i<3;++i)if(i!=index&&u[i]==next)u[i]=previous;
-    u[index]=next;return true;
-}
-template<class Bar> bool SetSlot(Bar& bar,int slot,uint32_t next) {
-    if(slot<0||slot>=5)return false;
-    const auto before=DisplayBar(bar);
+    std::array<DisplaySlot,5> before{};
+    for(int i=0;i<3;++i)before[i+1]=SlotDisplay(static_cast<uint32_t>(u[i]));
+    const auto edit=PlanSkillSlotEdit(before,before,index+1,next);
     bool changed=false;
-    if(slot>=1&&slot<=3)changed=SetUtility(bar.utilities,slot-1,next);
-    else{
-        auto& field=slot==0?bar.heal:bar.elite;
-        if(field!=next){field=next;changed=true;}
-    }
-    if constexpr(std::is_same_v<std::decay_t<Bar>,SkillBar>){
-        const auto after=DisplayBar(bar);
-        const auto oldMask=bar.empty_slots;
-        for(unsigned i=0;i<after.size();++i)if(before[i].id!=after[i].id||i==static_cast<unsigned>(slot)){
-            const auto bit=static_cast<uint8_t>(1u<<i);
-            if(after[i].id)bar.empty_slots&=static_cast<uint8_t>(~bit);
-            else bar.empty_slots|=bit;
-        }
-        changed|=oldMask!=bar.empty_slots;
+    for(int i=0;i<3;++i)if((edit.touched&(1u<<(i+1)))&&before[i+1].id!=edit.slots[i+1].id){
+        u[i]=edit.slots[i+1].id;changed=true;
     }
     return changed;
+}
+template<class Bar> bool ApplySkillSlotEdit(Bar& bar,const SkillSlotEdit& edit){
+    bool changed=false;
+    for(int i=0;i<5;++i)if(edit.touched&(1u<<i)){
+        auto& field=i==0?bar.heal:i==4?bar.elite:bar.utilities[i-1];
+        if(field!=edit.slots[i].id){field=edit.slots[i].id;changed=true;}
+    }
+    if constexpr(std::is_same_v<std::decay_t<Bar>,SkillBar>){
+        const auto mask=EditedSkillEmptyMask(bar.empty_slots,edit);
+        changed|=mask!=bar.empty_slots;
+        bar.empty_slots=mask;
+    }
+    return changed;
+}
+template<class Bar> bool SetSlot(Bar& bar,int slot,uint32_t next){
+    const auto before=EditableSkillSlots(bar);
+    return ApplySkillSlotEdit(bar,PlanSkillSlotEdit(before,before,slot,next));
+}
+// An automatic removal is permitted only for a positively identified
+// incompatible selection. Its removal establishes a vacant draft slot;
+// it must never turn an already unrecorded coordinate into a requirement.
+template<class Bar> bool PruneRecordedSkill(Bar& bar,int slot,uint32_t expected){
+    if(slot<0||slot>=5||!expected||EditableSkillSlots(bar)[slot].id!=expected)return false;
+    return SetSlot(bar,slot,0);
 }
 // The editor owns transient automatic-clearing evidence, never persisted
 // component data. Manual changes (including utility swaps) retire only the
@@ -602,7 +648,7 @@ struct DraftSkillPruning {
         const auto slots=DisplayBar(bar);
         const auto& marks=removed[aquatic?1:0];
         for(size_t i=0;i<marks.size();++i)
-            if(marks[i]&&slots[i].id==marks[i])SetSlot(bar,static_cast<int>(i),0);
+            if(marks[i]&&slots[i].id==marks[i])PruneRecordedSkill(bar,static_cast<int>(i),marks[i]);
     }
 };
 // Only original pending physical slot IDs may be rechecked when metadata
@@ -619,7 +665,7 @@ template<class Bar,class Requirement> unsigned ResolvePendingEliteSkills(Bar& ba
         const auto required=requirement(slots[i].id);
         if(!required)continue;
         pending[i]=0;
-        if(*required&&*required!=*after&&SetSlot(bar,static_cast<int>(i),0))++cleared;
+        if(*required&&*required!=*after&&PruneRecordedSkill(bar,static_cast<int>(i),slots[i].id))++cleared;
     }
     return cleared;
 }
@@ -639,10 +685,10 @@ template<class Bar,class Requirement> unsigned ClearIncompatibleEliteSkills(Bar&
 template<class Bar> bool SetSlotWithPaletteEvidence(Bar& bar,
     std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic,int slot,uint32_t next){
     if(slot<0||slot>=5)return false;
-    const auto before=DisplayBar(bar);
-    const bool changed=SetSlot(bar,slot,next);
-    const bool retired=RetirePaletteEdits(evidence,aquatic,before,DisplayBar(bar),
-        static_cast<uint8_t>(1u<<slot));
+    const auto before=EditableSkillSlots(bar);
+    const auto edit=PlanSkillSlotEdit(before,WithPaletteBar(before,evidence,aquatic,false),slot,next);
+    const bool changed=ApplySkillSlotEdit(bar,edit);
+    const bool retired=RetirePaletteEdits(evidence,aquatic,before,edit.slots,edit.touched);
     return changed||retired;
 }
 // Native JSON adapter: retain sparse and trailing fields; pad only on an

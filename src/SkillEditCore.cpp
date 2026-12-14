@@ -1004,27 +1004,17 @@ bool SetJsonSlotWithPaletteEvidence(nlohmann::json& data,bool aquatic,int slot,u
     nlohmann::json bar=data.value(key,nlohmann::json::object());
     const auto before=JsonDisplayBar(bar,true);
     auto evidence=ReadPaletteEvidence(data);
-    const auto displayed=WithPaletteEvidence(before[slot],evidence,aquatic,slot,false);
-    if(displayed.id==next&&(next||displayed.evidence==SlotEvidence::Empty))return false;
-    if(slot==0||slot==4)bar[slot==0?"heal":"elite"]=next;
+    const auto edit=PlanSkillSlotEdit(before,WithPaletteBar(before,evidence,aquatic,false),slot,next);
+    if(!edit.touched)return false;
+    if(slot==0||slot==4)bar[slot==0?"heal":"elite"]=edit.slots[slot].id;
     else{
         nlohmann::json utilities=bar.contains("utilities")&&bar.at("utilities").is_array()?bar.at("utilities"):nlohmann::json::array();
         while(utilities.size()<3)utilities.push_back(nullptr);
-        if(next)for(int i=0;i<3;++i)
-            if(i!=slot-1&&before[i+1].id==next)utilities[i]=before[slot].id;
-        utilities[slot-1]=next;
+        for(int i=1;i<=3;++i)if(edit.touched&(1u<<i))utilities[i-1]=edit.slots[i].id;
         bar["utilities"]=std::move(utilities);
     }
-    // Padding a sparse array does not observe its untouched coordinates.
-    auto mask=RecordedEmptyMask(bar,"empty_slots",31);
-    const auto after=JsonDisplayBar(bar,true);
-    for(unsigned i=0;i<after.size();++i)if(before[i].id!=after[i].id||i==static_cast<unsigned>(slot)){
-        const auto bit=static_cast<uint8_t>(1u<<i);
-        if(after[i].id)mask&=static_cast<uint8_t>(~bit);
-        else mask|=bit;
-    }
-    bar["empty_slots"]=mask;
-    if(RetirePaletteEdits(evidence,aquatic,before,JsonDisplayBar(bar,true),static_cast<uint8_t>(1u<<slot)))
+    bar["empty_slots"]=EditedSkillEmptyMask(RecordedEmptyMask(bar,"empty_slots",31),edit);
+    if(RetirePaletteEdits(evidence,aquatic,before,edit.slots,edit.touched))
         data["rev_active_palettes"]=*evidence;
     data[key]=std::move(bar);
     return true;

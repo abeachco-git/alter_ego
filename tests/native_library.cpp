@@ -1,4 +1,5 @@
 #include "../src/SkillEditCore.h"
+#include "../src/BuildCompareCore.h"
 #include "../src/EquipmentCaptureCore.h"
 #include "../src/CharacterBuildTypes.h"
 #include "../src/InfusionMatchCore.h"
@@ -74,7 +75,7 @@ int case_native_library(int,char**) {
         assert(SE::SetTrait(selected,1,22)&&selected.empty_traits==1);
         assert(SE::SetSlot(skills,0,0)&&skills.empty_slots==11);
         assert(SE::SetSlot(skills,1,55)&&skills.empty_slots==9);
-        assert(SE::SetSlot(skills,2,55)&&skills.utilities[0]==0&&skills.utilities[1]==55&&skills.empty_slots==11);
+        assert(SE::SetSlot(skills,2,55)&&skills.utilities[0]==0&&skills.utilities[1]==55&&skills.empty_slots==9);
         AlterEgo::SpecLine lines[3]{};
         auto elite=[](uint32_t){return false;};
         assert(SE::SetSpecialization(lines,1,50,elite)&&lines[1].empty_traits==7&&!lines[1].explicitly_empty);
@@ -121,6 +122,117 @@ int case_native_library(int,char**) {
         C::Find(draft.loadouts,"skills","evidence-skills")->data["skills"]=patched;
         assert(repo.Commit(persisted,draft)==2);
         assert(SE::DecodeSavedSkillBar(C::Find(repo.Read().loadouts,"skills","evidence-skills")->data.at("skills")).empty_slots==5);
+    }
+    {
+        // Both production adapters must preserve the same saved requirements,
+        // including through the typed draft overlay, SQLite and comparison.
+        namespace SE=AlterEgo::SkillEdit;
+        using E=SE::SlotEvidence;
+        const auto name=[](uint32_t id){return std::to_string(id);};
+        struct Case{Json target;uint8_t mask;uint32_t next;bool prune;uint32_t expectedFirst;uint8_t expectedMask;};
+        const std::array<Case,6> cases{{
+            {nullptr,0,42,false,0,0}, // positive -> unrecorded
+            {0,4,42,false,0,2},       // positive -> explicit empty
+            {17,0,42,false,17,0},    // positive -> positive
+            {nullptr,0,0,false,42,4}, // explicit clear of unrecorded
+            {0,4,0,false,42,4},       // repeated clear
+            {nullptr,0,0,true,0,2}    // qualified automatic removal
+        }};
+        Scratch saved;
+        unsigned serial=0;
+        for(bool aquatic:{false,true})for(const auto& test:cases){
+            const char* key=aquatic?"aquatic_skills":"skills";
+            const char* other=aquatic?"skills":"aquatic_skills";
+            const auto raw=Json{{"utilities",Json::array({42,test.target,nullptr,999})},{"empty_slots",test.mask},{"future",true}};
+            const auto original=SE::DecodeSavedSkillBar(raw);
+            auto typed=original;
+            Json direct={{key,raw},{other,Json{{"heal",91}}},{"extension",true}};
+            if(test.prune){
+                const auto requirement=[](uint32_t)->std::optional<uint32_t>{return 60u;};
+                assert(SE::ClearIncompatibleEliteSkills(typed,60,34,requirement)==1);
+                auto jsonTyped=SE::DecodeSavedSkillBar(direct.at(key));
+                assert(SE::ClearIncompatibleEliteSkills(jsonTyped,60,34,requirement)==1);
+                direct[key]=Native::PatchDraft(raw,SE::EncodeSavedSkillBar(original),SE::EncodeSavedSkillBar(jsonTyped));
+            }else{
+                const bool expectedChange=test.target!=Json(0)||test.next!=0;
+                assert(SE::SetSlot(typed,2,test.next)==expectedChange);
+                assert(SE::SetJsonSlotWithPaletteEvidence(direct,aquatic,2,test.next)==expectedChange);
+            }
+            assert(typed.utilities[0]==test.expectedFirst&&typed.empty_slots==test.expectedMask);
+            assert(direct.at(other)==Json({{"heal",91}})&&direct.at("extension")==true);
+            const auto overlay=Native::PatchDraft(raw,SE::EncodeSavedSkillBar(original),SE::EncodeSavedSkillBar(typed));
+            for(const auto& edited:{overlay,direct.at(key)}){
+                assert(edited.at("utilities")[2].is_null()&&edited.at("utilities")[3]==999&&edited.at("future")==true);
+                const auto id="utility-evidence-"+std::to_string(++serial);
+                {
+                    Native::Repository repo(saved.db(),serial==1?DB::Connection::OpenMode::Create:DB::Connection::OpenMode::Existing);
+                    const auto before=repo.Read();auto next=before;
+                    next.loadouts.components["skills"].push_back({id,id,Json{{"profession","Necromancer"},{key,edited}}});
+                    assert(repo.Commit(before,next)>0);
+                }
+                {
+                    Native::Repository repo(saved.db(),DB::Connection::OpenMode::Existing);
+                    const auto reopened=repo.Read();
+                    const auto& persisted=C::Find(reopened.loadouts,"skills",id)->data.at(key);
+                    const auto restored=SE::DecodeSavedSkillBar(persisted);
+                    assert(restored.empty_slots==test.expectedMask&&restored.utilities[0]==test.expectedFirst&&restored.utilities[1]==typed.utilities[1]);
+                    const auto slots=SE::JsonDisplayBar(persisted,true);
+                    assert(slots[1].evidence==(test.expectedFirst?E::Recorded:(test.expectedMask&2)?E::Empty:E::Unrecorded));
+                    assert(slots[3].evidence==E::Unrecorded);
+                    AlterEgo::SkillBar live;live.utilities[0]=42;live.utilities[1]=17;live.utilities[2]=88;
+                    AlterEgo::BuildComparison comparison;
+                    assert(AlterEgo::AddSkillBarComparison(comparison,aquatic?"Aquatic skills":"Terrestrial skills",slots,SE::DisplayBar(live),name));
+                    assert(!comparison.UnverifiedCount()&&comparison.DifferenceCount()==(test.expectedMask?1u:0u));
+                }
+            }
+        }
+        // An unresolved palette belongs to its original physical coordinate.
+        // Explicit replacement retires both changed rows without inventing
+        // a vacant-slot requirement at the former position of the moved ID.
+        for(bool aquatic:{false,true}){
+            const char* key=aquatic?"aquatic_skills":"skills";
+            const size_t offset=aquatic?5:0;
+            AlterEgo::RevenantActivePaletteEvidence rows{};
+            rows[offset+1]={125,42,7,2,42};rows[offset+2]={124,0,7,2,42};
+            rows[(aquatic?0:5)+4]={126,0,3,4,42};
+            std::optional<AlterEgo::RevenantActivePaletteEvidence> evidence=rows;
+            AlterEgo::SkillBar bar;bar.utilities[0]=42;
+            Json data={{key,SE::EncodeSavedSkillBar(bar)},{"rev_active_palettes",rows}};
+            assert(SE::SetSlotWithPaletteEvidence(bar,evidence,aquatic,2,42));
+            assert(SE::SetJsonSlotWithPaletteEvidence(data,aquatic,2,42));
+            assert(!bar.empty_slots&&!bar.utilities[0]&&bar.utilities[1]==42);
+            assert(SE::DecodeSavedSkillBar(data.at(key)).empty_slots==0&&SE::ReadPaletteEvidence(data)==evidence);
+            assert(!SE::RetainedPaletteRow((*evidence)[offset+1])&&!SE::RetainedPaletteRow((*evidence)[offset+2]));
+            assert(SE::RetainedPaletteRow((*evidence)[(aquatic?0:5)+4]));
+            assert(SE::WithPaletteBar(SE::EditableSkillSlots(bar),evidence,aquatic,false)[1].evidence==E::Unrecorded);
+            assert(!SE::SetSlotWithPaletteEvidence(bar,evidence,aquatic,2,42));
+            assert(!SE::SetJsonSlotWithPaletteEvidence(data,aquatic,2,42));
+            auto typedData=data;
+            typedData[key]=SE::EncodeSavedSkillBar(bar);
+            typedData["rev_active_palettes"]=*evidence;
+            for(auto payload:{typedData,data}){
+                payload["legend_codes"]=Json::array({7,2,3,4});
+                const auto id="palette-evidence-"+std::to_string(++serial);
+                {
+                    Native::Repository repo(saved.db(),DB::Connection::OpenMode::Existing);
+                    const auto before=repo.Read();auto next=before;
+                    next.loadouts.components["legends"].push_back({id,id,payload});
+                    assert(repo.Commit(before,next)>0);
+                }
+                {
+                    Native::Repository repo(saved.db(),DB::Connection::OpenMode::Existing);
+                    const auto reopened=repo.Read();
+                    const auto& persisted=C::Find(reopened.loadouts,"legends",id)->data;
+                    assert(SE::ReadPaletteEvidence(persisted)==evidence);
+                    const auto slots=SE::JsonPaletteDisplayBar(persisted.at(key),evidence,aquatic,true);
+                    assert(slots[1].evidence==E::Unrecorded&&slots[2].id==42);
+                    AlterEgo::SkillBar live;live.utilities[0]=42;live.utilities[1]=17;live.utilities[2]=88;
+                    AlterEgo::BuildComparison comparison;
+                    assert(AlterEgo::AddSkillBarComparison(comparison,aquatic?"Aquatic skills":"Terrestrial skills",slots,SE::DisplayBar(live),name));
+                    assert(!comparison.UnverifiedCount()&&!comparison.DifferenceCount());
+                }
+            }
+        }
     }
     {
         namespace B=AlterEgo::ComponentBrowse;
