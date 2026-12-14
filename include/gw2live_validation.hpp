@@ -69,6 +69,14 @@ inline bool capabilities(const GWL_ApiV1_5& a,uint64_t expected) noexcept {
     common.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_EXTENDED_FIELDS;
     return capabilities(common,expected&~GWL_CAP_EXTENDED_FIELDS);
 }
+inline bool capabilities(const GWL_ApiV1_6& a,uint64_t expected) noexcept {
+    const auto bits=a.extended.location.appearance.scoped.observation.base.info.capabilities;
+    if(bits!=expected||bool(bits&GWL_CAP_INDEPENDENT_VAULT)!=(a.read_independent_vault!=nullptr)||
+       ((bits&GWL_CAP_INDEPENDENT_VAULT)&&!(bits&GWL_CAP_VAULT)))return false;
+    auto common=a.extended;
+    common.location.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_INDEPENDENT_VAULT;
+    return capabilities(common,expected&~GWL_CAP_INDEPENDENT_VAULT);
+}
 inline bool configuration_scope(GWL_ConfigurationScope scope) noexcept {
     return scope==GWL_CONFIGURATION_ACTIVE||scope==GWL_CONFIGURATION_ALL;
 }
@@ -214,6 +222,55 @@ inline bool row(const GWL_VaultRow& r) noexcept {
         (r.period_end_unix_ms.state!=GWL_VALUE_KNOWN||
          (r.period_end_unix_ms.value>0&&r.period_end_unix_ms.value<=UINT64_C(4294967295000)&&
           r.period_end_unix_ms.value%1000==0));
+}
+inline bool vault_period(const GWL_U64& end) noexcept {
+    return value(end)&&(end.state!=GWL_VALUE_KNOWN||
+        (end.value>0&&end.value<=UINT64_C(4294967295000)&&end.value%1000==0));
+}
+inline bool row(const GWL_VaultObservation& r) noexcept {
+    if(r.group<GWL_VAULT_DAILY||r.group>GWL_VAULT_SPECIAL||
+       !vault_period(r.period_end_unix_ms)||!value(r.required)||!value(r.progress)||
+       !flag(r.completed)||!flag(r.claimed))return false;
+    if(!r.objective_id){
+        if(r.membership>GWL_VAULT_MEMBERSHIP_COMPLETE||r.objective_count>GWL_MAX_OBJECTIVES||
+           !no_value(r.required)||!no_value(r.progress)||!no_value(r.completed)||!no_value(r.claimed))return false;
+        if(r.membership==GWL_VAULT_MEMBERSHIP_UNKNOWN)return r.objective_count==0;
+        if(r.membership==GWL_VAULT_MEMBERSHIP_PARTIAL)return r.objective_count>0;
+        return r.period_end_unix_ms.state==GWL_VALUE_KNOWN;
+    }
+    if(r.membership||r.objective_count||(r.required.state==GWL_VALUE_KNOWN&&
+       (!r.required.value||r.required.value>1000000u)))return false;
+    if(r.progress.state==GWL_VALUE_KNOWN&&(r.required.state!=GWL_VALUE_KNOWN||
+       r.progress.value>r.required.value))return false;
+    if(r.completed.state==GWL_VALUE_KNOWN&&(r.progress.state!=GWL_VALUE_KNOWN||
+       bool(r.completed.value)!=(r.progress.value==r.required.value)))return false;
+    return !(r.claimed.state==GWL_VALUE_KNOWN&&r.claimed.value&&
+       r.completed.state==GWL_VALUE_KNOWN&&!r.completed.value);
+}
+// Exactly three ordered summaries and their contiguous objective rows.
+// UTC freshness is separate from row shape; callers check the actual clock
+// on admission and again before retaining/reusing a period.
+inline bool vault_observations(const GWL_VaultObservation* rows,uint32_t count) noexcept {
+    if(!rows||count<3||count>GWL_MAX_VAULT_OBSERVATIONS)return false;
+    uint32_t i=0;
+    for(uint32_t group=GWL_VAULT_DAILY;group<=GWL_VAULT_SPECIAL;++group){
+        if(i>=count)return false;
+        const auto& summary=rows[i++];
+        if(!row(summary)||summary.group!=group||summary.objective_id||
+           summary.objective_count>count-i)return false;
+        for(uint32_t j=0;j<summary.objective_count;++j){
+            const auto& r=rows[i+j];
+            if(!row(r)||r.group!=group||!r.objective_id||
+               r.period_end_unix_ms.state!=summary.period_end_unix_ms.state||
+               r.period_end_unix_ms.value!=summary.period_end_unix_ms.value)return false;
+            for(uint32_t k=0;k<j;++k)if(rows[i+k].objective_id==r.objective_id)return false;
+        }
+        i+=summary.objective_count;
+    }
+    return i==count;
+}
+inline bool vault_current_period(const GWL_U64& end,uint64_t now_unix_ms) noexcept {
+    return now_unix_ms>0&&vault_period(end)&&end.state==GWL_VALUE_KNOWN&&end.value>now_unix_ms;
 }
 inline bool vault_expected(const GWL_VaultExpected* expected,uint32_t count) noexcept {
     if(!expected||!count||count>GWL_MAX_OBJECTIVES)return false;

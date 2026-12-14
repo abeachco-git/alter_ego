@@ -372,6 +372,30 @@ typedef struct GWL_ApiV1_5 {
     GWL_ReadExtendedEquipment read_extended_equipment;
     GWL_ReadBoundItems read_bound_inventory, read_bound_shared_inventory, read_bound_bank;
 } GWL_ApiV1_5;
+/* Independent Vault acquisition preserves the previously shared 1.5 prefix.
+ * A group summary (objective_id=0) precedes its objective rows. Membership
+ * describes the observed collection, NOT account entitlement or chest state.
+ * COMPLETE requires a current period and independently established complete
+ * membership; a zero objective_count is valid only under that same proof.
+ * PARTIAL rows do not establish removal of omitted objectives. UNKNOWN has
+ * no objective rows. All timestamps are observed UTC end times, not guessed
+ * reset schedules. A missing period is not authority to replace current data. */
+#define GWL_ABI_INDEPENDENT_VAULT_MINOR 6u
+#define GWL_CAP_INDEPENDENT_VAULT (UINT64_C(1)<<23)
+#define GWL_VAULT_MEMBERSHIP_UNKNOWN 0u
+#define GWL_VAULT_MEMBERSHIP_PARTIAL 1u
+#define GWL_VAULT_MEMBERSHIP_COMPLETE 2u
+#define GWL_MAX_VAULT_OBSERVATIONS (GWL_MAX_OBJECTIVES+3u)
+typedef struct GWL_VaultObservation {
+    uint32_t group, objective_id, membership, objective_count;
+    GWL_U64 period_end_unix_ms;
+    GWL_U32 required, progress, completed, claimed;
+} GWL_VaultObservation;
+typedef GWL_Status (GWL_CALL *GWL_ReadIndependentVault)(uint32_t,const GWL_Request*,GWL_Result*,GWL_VaultObservation*,uint32_t);
+typedef struct GWL_ApiV1_6 {
+    GWL_ApiV1_5 extended;
+    GWL_ReadIndependentVault read_independent_vault;
+} GWL_ApiV1_6;
 typedef GWL_Status (GWL_CALL *GWL_Discover)(uint32_t,uint32_t,uint32_t,GWL_Api*);
 GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* output);
 #ifdef __cplusplus
