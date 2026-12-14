@@ -2925,7 +2925,11 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(!Cache::WriteAchievements(r,"source-account",older,verified));
         assert(!Cache::ReadAchievements(r,"source-account"));
         assert(Cache::WriteAchievements(r,"source-account",progress));
-        assert(!Cache::ReadAchievements(r,"source-account")->entries.at(1).sourceFields);
+        const auto projection=Cache::ReadAchievements(r,"source-account");
+        assert(projection&&projection->observedUs==500000001&&projection->entries.at(1).sourceFields==19);
+        assert(projection->entries.at(3).sourceFields==31&&projection->entries.at(3).current==0&&!projection->entries.at(3).unlocked);
+        assert(Cache::WriteAchievements(r,"projection-only",progress));
+        assert(!Cache::ReadAchievements(r,"projection-only",verified));
         std::filesystem::remove_all(r);
     }
     rejected=false;try{NativeProgress::ParseAchievements(Json::parse(R"([{"id":1,"done":false},{"id":1,"done":true}])"),500);}catch(...){rejected=true;}assert(rejected);
