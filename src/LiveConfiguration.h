@@ -182,7 +182,7 @@ std::optional<BuildTemplate> ProjectExtendedBuildTab(const std::vector<GWL_Exten
                     if(*id){
                         const auto identifier=legendIdentifier(*id);
                         if(identifier.empty())continue;
-                        dst[i]=identifier;
+                        dst[i]=identifier;out.configured_legend_codes[env*2+i]=*id;
                     }else out.legends_empty_slots|=static_cast<uint8_t>(1u<<(env*2+i));
                     out.configured_legend_pairs|=static_cast<uint8_t>(1u<<env);
                     out.legends_known=true;known=true;
@@ -368,8 +368,8 @@ inline bool SameRetrievedBar(const SkillBar& a,const SkillBar& b){
 }
 inline bool SameRetrievedBuild(const BuildTemplate& a,const BuildTemplate& b){
     // Supplemental build-link weapon IDs do not affect the Live build body.
-    if(std::tie(a.tab,a.is_active,a.profession,a.pets_known,a.legends_known,a.legends_empty_slots)!=
-       std::tie(b.tab,b.is_active,b.profession,b.pets_known,b.legends_known,b.legends_empty_slots))return false;
+    if(std::tie(a.tab,a.is_active,a.profession,a.pets_known,a.legends_known,a.legends_empty_slots,a.pets_empty_slots)!=
+       std::tie(b.tab,b.is_active,b.profession,b.pets_known,b.legends_known,b.legends_empty_slots,b.pets_empty_slots))return false;
     for(int i=0;i<3;++i){
         const auto& x=a.specializations[i];const auto& y=b.specializations[i];
         if(x.spec_id!=y.spec_id||x.explicitly_empty!=y.explicitly_empty||x.empty_traits!=y.empty_traits||!SameRetrievedArray(x.traits,y.traits))return false;
@@ -484,7 +484,9 @@ inline EquipmentMetadataDemand EquipmentMetadata(const std::vector<GWL_Equipment
 // every possible position is already accounted for.
 template<class Catalog,size_t N>
 bool ProjectSocketCollection(const GWL_U32 (&positions)[N],const uint32_t* applicability,
-    const char* kind,int limit,bool verifiedCapacity,bool fullBound,std::vector<uint32_t>& dest){
+    const char* kind,int limit,bool verifiedCapacity,bool fullBound,std::vector<uint32_t>& dest,
+    std::array<SocketPositionObservation,N>* exact=nullptr){
+    using State=SocketPositionState;
     bool allObserved=true,qualified=true,invalidKind=false;
     int positives=0,knownSockets=0,provenSockets=0;
     for(size_t i=0;i<N;++i){
@@ -493,17 +495,26 @@ bool ProjectSocketCollection(const GWL_U32 (&positions)[N],const uint32_t* appli
         if(Positive(id)||(applicability&&applicability[i]==GWL_APPLICABLE))++provenSockets;
         if(evidence==Live::SocketEvidence::Installed||evidence==Live::SocketEvidence::Unused)++knownSockets;
         if(id.state!=GWL_VALUE_KNOWN&&evidence!=Live::SocketEvidence::Inapplicable)allObserved=false;
+        if(exact){
+            auto& position=(*exact)[i];
+            if(evidence==Live::SocketEvidence::Inapplicable)position.state=State::Inapplicable;
+            else if(evidence==Live::SocketEvidence::Unused)position.state=State::Unused;
+            else if(Positive(id)||(applicability&&applicability[i]==GWL_APPLICABLE))
+                position.state=State::ApplicableUnknown;
+        }
         if(!Positive(id))continue;
         ++positives;
         const auto component=Catalog::GetItemInfo(id.value);
         if(!component||component->id!=id.value||component->verified_at<=0){qualified=false;continue;}
         if(Catalog::UpgradeKind(*component)!=kind){invalidKind=true;continue;}
         dest.push_back(id.value);
+        if(exact)(*exact)[i]={State::Installed,id.value};
     }
     // An impossible positive extent cannot identify which component belongs
     // to the physical item. An independent unknown child is not such a case.
-    if(positives>limit||invalidKind){dest.clear();return false;}
-    if(!qualified||provenSockets>limit)return false;
+    if(positives>limit||invalidKind){dest.clear();if(exact)*exact={};return false;}
+    if(provenSockets>limit){if(exact)*exact={};return false;}
+    if(!qualified)return false;
     return allObserved||(limit>0&&(knownSockets==limit||(fullBound&&positives==limit)))||
         (applicability&&verifiedCapacity&&limit==0);
 }
@@ -559,7 +570,7 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
         if(upgradeCapacity>0)
             item.upgrades_observed=ProjectSocketCollection<Catalog>(row.upgrades,
                 applicability?applicability->upgrades:nullptr,definition->type=="Armor"?"Rune":"Sigil",
-                upgradeCapacity,false,true,item.upgrades);
+                upgradeCapacity,false,true,item.upgrades,applicability?&item.upgrade_positions:nullptr);
         if(item.slot!="Amulet"){
             const auto physical=GearEdit::InfusionCapacity(slot,twoHanded);
             const auto slots=TooltipCore::DefinitionInfusionSlots(definition->details);
@@ -569,7 +580,8 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
             item.infusions_observed=ProjectSocketCollection<Catalog>(row.infusions,
                 applicability?applicability->infusions:nullptr,"Infusion",capacity.limit,
                 capacity.verified&&slots&&*slots<=static_cast<size_t>(physical),
-                applicability||(capacity.verified&&slots&&*slots<=static_cast<size_t>(physical)),item.infusions);
+                applicability||(capacity.verified&&slots&&*slots<=static_cast<size_t>(physical)),item.infusions,
+                applicability?&item.infusion_positions:nullptr);
         }else if(applicability){
             // Enrichment positions share the wire infusion coordinates but
             // do not contribute to infusion totals or ordinary infusion slots.
@@ -578,7 +590,7 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
             const auto capacity=GearEdit::ResolveSocketCapacity(1,slots);
             item.infusions_observed=ProjectSocketCollection<Catalog>(row.infusions,
                 applicability->infusions,"Enrichment",capacity.limit,
-                capacity.verified&&slots&&*slots<=1,true,item.infusions);
+                capacity.verified&&slots&&*slots<=1,true,item.infusions,&item.infusion_positions);
         }
         out.equipment.push_back(std::move(item));
     }

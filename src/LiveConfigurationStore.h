@@ -12,7 +12,12 @@
 namespace AlterEgo::Cache::LiveConfigurationStore {
 // Stable typed storage coordinates. These values are cache schema, not an
 // extensible provider ABI or arbitrary memory addresses.
-enum class Kind:int {BuildSelection=1,EquipmentSelection,Specialization,Heal,Utility,Elite,Item,Stat,Upgrades,Infusions,Skin,Dye1,Dye2,Dye3,Dye4};
+enum class Kind:int {BuildSelection=1,EquipmentSelection,Specialization,Heal,Utility,Elite,Item,Stat,Upgrades,Infusions,Skin,Dye1,Dye2,Dye3,Dye4,
+    AquaticSkill=17,PetSelection,LegendPair,Upgrade1,Upgrade2,Infusion1,Infusion2,Infusion3};
+inline constexpr bool SocketKind(Kind kind){return kind>=Kind::Upgrade1&&kind<=Kind::Infusion3;}
+inline constexpr Kind SocketAt(bool infusion,size_t index){
+    return static_cast<Kind>(static_cast<int>(infusion?Kind::Infusion1:Kind::Upgrade1)+index);
+}
 inline constexpr bool DyeKind(Kind kind){return kind>=Kind::Dye1&&kind<=Kind::Dye4;}
 inline constexpr Kind DyeAt(size_t channel){return static_cast<Kind>(static_cast<int>(Kind::Dye1)+channel);}
 inline constexpr bool DyePosition(int pos){return pos>=static_cast<int>(GWL_EQUIP_HELM_AQUATIC)&&pos<=static_cast<int>(GWL_EQUIP_SHOULDERS);}
@@ -59,7 +64,8 @@ struct Retained {
             (!DyeKind(field.kind)||(currentSkin&&field.values[0]==currentSkin));
     }
 };
-inline bool Build(Kind kind){return kind==Kind::BuildSelection||(kind>=Kind::Specialization&&kind<=Kind::Elite);}
+inline bool Build(Kind kind){return kind==Kind::BuildSelection||(kind>=Kind::Specialization&&kind<=Kind::Elite)||
+    (kind>=Kind::AquaticSkill&&kind<=Kind::LegendPair);}
 inline constexpr bool SkinPosition(int pos){
     return (pos>=static_cast<int>(GWL_EQUIP_HELM_AQUATIC)&&pos<=static_cast<int>(GWL_EQUIP_SHOULDERS))||
         (pos>=static_cast<int>(GWL_EQUIP_WEAPON_A_MAIN)&&pos<=static_cast<int>(GWL_EQUIP_WEAPON_AQUATIC_B));
@@ -86,6 +92,18 @@ inline bool Valid(const Field& f){
     case Kind::Specialization:return f.tab>0&&f.position>=0&&f.position<3&&!f.dependency&&f.count==4;
     case Kind::Heal:case Kind::Elite:return f.tab>0&&f.position==0&&!f.dependency&&f.count<=1;
     case Kind::Utility:return f.tab>0&&f.position>=0&&f.position<3&&!f.dependency&&f.count<=1;
+    case Kind::AquaticSkill:return f.tab>0&&f.position>=0&&f.position<5&&!f.dependency&&f.count<=1;
+    case Kind::PetSelection:return f.tab>0&&f.position>=0&&f.position<4&&!f.dependency&&f.count<=1;
+    // Store the pair atomically, including the independently known mask.
+    // Codes are offset by one (known zero=1); unknown slots carry no code.
+    case Kind::LegendPair:
+        return f.tab>0&&f.position>=0&&f.position<2&&!f.dependency&&f.count==3&&
+            f.values[0]>=1&&f.values[0]<=3&&f.values[1]<=256&&f.values[2]<=256&&
+            ((f.values[0]&1u)||f.values[1]==1)&&((f.values[0]&2u)||f.values[2]==1);
+    case Kind::Upgrade1:case Kind::Upgrade2:case Kind::Infusion1:case Kind::Infusion2:case Kind::Infusion3:
+        return f.tab>0&&f.position>=static_cast<int>(GWL_EQUIP_HELM_AQUATIC)&&f.position<=static_cast<int>(GWL_EQUIP_RELIC)&&
+            f.dependency&&((f.count==1&&(f.values[0]==1||f.values[0]==2||f.values[0]==4))||
+                (f.count==2&&f.values[0]==3));
     case Kind::Skin:return f.tab>0&&SkinPosition(f.position)&&f.dependency&&f.count==1;
     case Kind::Dye1:case Kind::Dye2:case Kind::Dye3:case Kind::Dye4:
         return f.tab>0&&DyePosition(f.position)&&f.dependency&&
@@ -117,7 +135,7 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
     if(admitted)admitted->clear();
     // One active and one explicitly requested display tab: each position
     // has at most base, stat, skin, two component collections and four dyes, plus selection.
-    constexpr std::size_t maximum=1+2*GWL_EQUIP_RELIC*9;
+    constexpr std::size_t maximum=1+2*GWL_EQUIP_RELIC*14;
     if(stamp<=0||fields.empty()||fields.size()>maximum||!Bound(db,a))return false;
     std::set<std::tuple<int,int,int>> keys;
     for(const auto& f:fields)
@@ -235,6 +253,16 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
         retire.Bind(5,f.tab);retire.Bind(6,f.position);retire.Bind(7,stamp);
         retire.Bind(8,base);retire.Bind(9,skin);retire.Bind(10,skin);retire.Execute();retire.Reset();
     }
+    // Positional socket evidence is instance-dependent. A changed base
+    // retires old socket observations; same-ID historical geometry remains
+    // protection only, never current without this exact receipt.
+    auto retireSockets=db.Prepare("DELETE FROM private_live_configuration_values WHERE account=? AND character=? AND binding_id=? AND binding_revision=? AND kind BETWEEN 20 AND 24 AND tab=? AND position=? AND observed_us<? AND dependency<>?");
+    for(const auto& f:winners)if(f.kind==Kind::Item){
+        retireSockets.Bind(1,a.account);retireSockets.Bind(2,a.name);
+        retireSockets.Bind(3,a.binding.id);retireSockets.Bind(4,a.binding.revision);
+        retireSockets.Bind(5,f.tab);retireSockets.Bind(6,f.position);retireSockets.Bind(7,stamp);
+        retireSockets.Bind(8,f.values[0]);retireSockets.Execute();retireSockets.Reset();
+    }
     if(admitted)*admitted=std::move(winners);
     return true;
 }
@@ -301,7 +329,7 @@ inline std::vector<Retained> Read(Database::Connection& db,const CharacterIdenti
             static_cast<uint32_t>(q.Integer(3)),static_cast<int>(q.Integer(4)),{}};
         for(int i=0;i<4;++i)f.values[i]=static_cast<uint32_t>(q.Integer(5+i));
         const auto stamp=q.Integer(9);f.binding=ItemBindingStore::Read(q,13);
-        if(stamp<=0||out.size()>=GWL_MAX_TEMPLATES*256)throw std::runtime_error("Invalid retained configuration field");
+        if(stamp<=0||out.size()>=GWL_MAX_TEMPLATES*320)throw std::runtime_error("Invalid retained configuration field");
         const auto api=f.kind==Kind::BuildSelection?activeBuild:f.kind==Kind::EquipmentSelection?activeEquipment:Build(f.kind)?builds:equipment;
         std::array<int64_t,3> tiers{};
         for(int i=0;i<3;++i){

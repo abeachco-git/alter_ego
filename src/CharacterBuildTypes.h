@@ -21,6 +21,13 @@ namespace AlterEgo {
     enum class AccountStatus { Unknown, Unavailable, Ready };
 
     // Equipment slot on a character
+    // Exact wire-coordinate evidence. Unknown and applicable-but-unreadable
+    // are distinct from physically absent and explicitly unused.
+    enum class SocketPositionState:uint8_t {Unknown=0,Inapplicable=1,Unused=2,Installed=3,ApplicableUnknown=4};
+    struct SocketPositionObservation {
+        SocketPositionState state=SocketPositionState::Unknown;
+        uint32_t id=0;
+    };
     struct EquipmentItem {
         uint32_t id = 0;
         std::string slot;           // "Helm", "Shoulders", "Coat", etc.
@@ -44,6 +51,8 @@ namespace AlterEgo {
         bool skin_unavailable=false; // invalid/null retrieved skin, not omitted/default
         bool stat_explicitly_empty=false; // transient qualified Live zero; default is not proof of absence
         std::optional<ItemBinding::Facts> liveBinding{};
+        std::array<SocketPositionObservation,2> upgrade_positions{};
+        std::array<SocketPositionObservation,3> infusion_positions{};
     };
     inline void ApplyEquipmentBinding(EquipmentItem& item,const ItemBinding::Facts& facts){
         item.liveBinding=facts;
@@ -131,6 +140,7 @@ namespace AlterEgo {
         bool legends_known = false;
         uint8_t pets_empty_slots = 0; // qualified explicit empty configured pet positions
         uint8_t configured_legend_pairs = 0; // bit per environment, independent of activation
+        std::array<uint32_t,4> configured_legend_codes{}; // exact qualified public code, zero only with empty mask
         uint8_t legends_empty_slots = 0; // observed API nulls; legacy cached empty strings are unknown
         bool weapons_known = false;
         nlohmann::json CompanionPayload(bool legend,const std::function<uint32_t(const std::string&)>& code)const;

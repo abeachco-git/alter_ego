@@ -3254,6 +3254,57 @@ int case_database_core(int, char**) {
     {
         namespace C=AlterEgo::Cache;
         namespace I=AlterEgo::CharacterIdentity;
+        namespace LC=C::LiveConfigurationStore;
+        namespace S=AlterEgo::Storage;
+        namespace P=AlterEgo::Live::Configuration::Persistence;
+        const auto path=(temp.dir/"private-extended-configuration-v20.db").u8string();
+        {
+            DB::Connection db(path,DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,20,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Ranger','Human',1);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,7,2,20,0,100,1,42,0,0,0,0,0,0);"
+                "INSERT INTO private_live_equipment_binding VALUES('A','Hero',7,2,20,100,42,0,1,0,2,'Other');");
+        }
+        C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==21);
+        assert(db.Scalar("SELECT count(*) FROM private_live_equipment_binding WHERE observed_us=100 AND item_id=42 AND owner='Other' AND account_bound=0")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 17 AND 24")==0);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        DB::Transaction tx(db);
+        AlterEgo::BuildTemplate ranger;ranger.tab=2;ranger.profession="Ranger";ranger.is_active=true;
+        ranger.aquatic_skills.empty_slots=1;ranger.aquatic_skills.utilities[0]=77;
+        ranger.pets_known=true;ranger.pets.terrestrial[0]=7;ranger.pets_empty_slots=2;
+        const auto fields=P::BuildFields(2,&ranger);
+        std::vector<LC::Field> winners;
+        assert(LC::Store(db,address,110,fields,&winners)&&winners.size()==5);
+        auto admitted=P::AdmittedBuild(ranger,LC::Receipt{winners});
+        assert(admitted&&admitted->aquatic_skills.empty_slots==1&&admitted->aquatic_skills.utilities[0]==77);
+        assert(admitted->pets_empty_slots==2&&admitted->pets.terrestrial[0]==7);
+        assert(LC::Store(db,address,110,fields,&winners)&&winners.empty());
+        assert(LC::Store(db,address,109,fields,&winners)&&winners.empty());
+        AlterEgo::Character api;api.profession="Ranger";auto stale=ranger;
+        stale.aquatic_skills.heal=8;stale.aquatic_skills.empty_slots=0;
+        stale.pets.terrestrial[1]=9;stale.pets_empty_slots=0;api.build_tabs={stale};
+        AlterEgo::Live::Configuration::BuildConflicts conflict;
+        P::RetainBuildProtection(conflict,api,LC::Read(db,address));
+        assert(conflict.BodyMask(2)==((1u<<18)|(1u<<24)));
+        LC::Field base{LC::Kind::Item,2,14,0,1,{43}};
+        LC::Field unused{LC::Kind::Upgrade2,2,14,43,1,{2}};
+        assert(!LC::Store(db,address,111,{unused},&winners));
+        assert(LC::Store(db,address,111,{unused,base},&winners)&&winners.size()==2);
+        const auto history=LC::Read(db,address);
+        const auto socket=std::find_if(history.begin(),history.end(),[](const auto& row){return row.field.kind==LC::Kind::Upgrade2;});
+        assert(socket!=history.end()&&socket->Eligible(111,43)&&!socket->Eligible(110,43)&&!socket->Eligible(111,44));
+        base.values[0]=44;
+        assert(LC::Store(db,address,112,{base},&winners)&&winners.size()==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=21")==0);
+        tx.Commit();db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
         namespace M=C::LiveMaterialsStore;
         namespace S=AlterEgo::Storage;
         const auto root=(temp.dir/"private-live-materials").u8string();

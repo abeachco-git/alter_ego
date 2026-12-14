@@ -2,9 +2,24 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include "CharacterBuildTypes.h"
 // Source-independent exact socket coverage. A retained positive vector is
 // useful evidence but cannot prove absence of any additional component.
 namespace AlterEgo::SocketEvidence {
+template<class Positions> size_t UnusedPositions(const Positions& positions,std::optional<size_t> capacity,size_t installed,bool complete){
+    using State=SocketPositionState;
+    size_t unused=0,possible=0;bool exact=true;
+    for(const auto& p:positions){
+        if(p.state==State::Unused)++unused;
+        if(p.state!=State::Inapplicable)++possible;
+        if(p.state==State::Unknown||p.state==State::ApplicableUnknown)exact=false;
+    }
+    // Positional evidence survives partial collections. Definition capacity
+    // can supplement only a complete list and a compatible physical bound.
+    if(exact||!complete||!capacity||*capacity>possible||installed>*capacity)return unused;
+    return std::max(unused,*capacity-installed);
+}
+
 // ArenaNet's retrieved installed-ID lists are the historical application
 // contract. A verified retrieved body can report zero installed IDs even
 // when the physical item has sockets. Partial Live receipts must not use

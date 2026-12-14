@@ -37,6 +37,27 @@ inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build,bool in
     skill(Kind::Heal,0,0,bar.heal);
     for(int i=0;i<3;++i)skill(Kind::Utility,i,1+i,bar.utilities[i]);
     skill(Kind::Elite,0,4,bar.elite);
+    const auto& water=build->aquatic_skills;
+    const uint32_t aquatic[]={water.heal,water.utilities[0],water.utilities[1],water.utilities[2],water.elite};
+    for(int i=0;i<5;++i)if(aquatic[i]||(water.empty_slots&(1u<<i)))
+        out.push_back({Kind::AquaticSkill,tab,i,0,aquatic[i]?1:0,{aquatic[i]}});
+    if(build->profession=="Ranger"&&build->pets_known){
+        const uint32_t pets[]={build->pets.terrestrial[0],build->pets.terrestrial[1],build->pets.aquatic[0],build->pets.aquatic[1]};
+        for(int i=0;i<4;++i)if(pets[i]||(build->pets_empty_slots&(1u<<i)))
+            out.push_back({Kind::PetSelection,tab,i,0,pets[i]?1:0,{pets[i]}});
+    }
+    if(build->profession=="Revenant"&&build->legends_known){
+        for(int env=0;env<2;++env)if(build->configured_legend_pairs&(1u<<env)){
+            Field pair{Kind::LegendPair,tab,env,0,3,{0,1,1}};
+            for(int i=0;i<2;++i){
+                const size_t pos=env*2+i;
+                const auto code=build->configured_legend_codes[pos];
+                if(code>255||(!code&&!(build->legends_empty_slots&(1u<<pos))))continue;
+                pair.values[0]|=1u<<i;pair.values[i+1]=code+1;
+            }
+            if(Cache::LiveConfigurationStore::Valid(pair))out.push_back(pair);
+        }
+    }
     return out;
 }
 inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,bool includeSelection=true,bool includePartial=false){
@@ -75,6 +96,16 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,boo
         };
         sockets(Kind::Upgrades,item.upgrades,item.upgrades_observed,2);
         sockets(Kind::Infusions,item.infusions,item.infusions_observed,3);
+        const auto exact=[&](bool infusion,const auto& positions){
+            for(size_t i=0;i<positions.size();++i){
+                const auto& observation=positions[i];
+                if(observation.state==SocketPositionState::Unknown)continue;
+                Field f{Cache::LiveConfigurationStore::SocketAt(infusion,i),tab,position,item.id,
+                    observation.state==SocketPositionState::Installed?2:1,{static_cast<uint32_t>(observation.state),observation.id}};
+                if(Cache::LiveConfigurationStore::Valid(f))out.push_back(f);
+            }
+        };
+        exact(false,item.upgrade_positions);exact(true,item.infusion_positions);
     }
     return out;
 }
@@ -99,6 +130,33 @@ inline std::optional<BuildTemplate> AdmittedBuild(const BuildTemplate& build,con
     skill(Kind::Heal,0,0,bar.heal);
     for(int i=0;i<3;++i)skill(Kind::Utility,i,1+i,bar.utilities[i]);
     skill(Kind::Elite,0,4,bar.elite);
+    auto& water=out.aquatic_skills;
+    uint32_t* aquatic[]={&water.heal,&water.utilities[0],&water.utilities[1],&water.utilities[2],&water.elite};
+    for(int i=0;i<5;++i)if(const auto* f=receipt.Find(Kind::AquaticSkill,build.tab,i)){
+        *aquatic[i]=f->values[0];if(!f->count)water.empty_slots|=static_cast<uint8_t>(1u<<i);known=true;
+    }
+    if(out.profession=="Ranger")for(int i=0;i<4;++i)
+        if(const auto* f=receipt.Find(Kind::PetSelection,build.tab,i)){
+            auto& id=i<2?out.pets.terrestrial[i]:out.pets.aquatic[i-2];
+            id=f->values[0];if(!f->count)out.pets_empty_slots|=static_cast<uint8_t>(1u<<i);
+            out.pets_known=true;known=true;
+        }
+    if(out.profession=="Revenant")for(int env=0;env<2;++env)
+        if(const auto* pair=receipt.Find(Kind::LegendPair,build.tab,env);pair&&Cache::LiveConfigurationStore::Valid(*pair)){
+            // The receipt owns the exact public codes and known mask. The
+            // original catalog projection supplies only the identifier
+            // spelling for the same admitted code, never another selection.
+            const auto& src=env?build.legends.aquatic:build.legends.terrestrial;
+            auto& dst=env?out.legends.aquatic:out.legends.terrestrial;
+            for(int i=0;i<2;++i)if(pair->values[0]&(1u<<i)){
+                const size_t pos=env*2+i;const auto code=pair->values[i+1]-1;
+                if(code){
+                    if(build.configured_legend_codes[pos]!=code||src[i].empty())continue;
+                    dst[i]=src[i];out.configured_legend_codes[pos]=code;
+                }else out.legends_empty_slots|=static_cast<uint8_t>(1u<<pos);
+                out.configured_legend_pairs|=static_cast<uint8_t>(1u<<env);out.legends_known=true;known=true;
+            }
+        }
     return known?std::optional<BuildTemplate>(std::move(out)):std::nullopt;
 }
 inline std::optional<Character> AdmittedEquipment(const Character& equipment,const Receipt& receipt){
@@ -132,6 +190,21 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
         };
         sockets(Kind::Upgrades,item.upgrades,item.upgrades_observed);
         sockets(Kind::Infusions,item.infusions,item.infusions_observed);
+        const auto exact=[&](bool infusion,auto& positions){
+            for(size_t i=0;i<positions.size();++i){
+                const auto* f=receipt.Find(Cache::LiveConfigurationStore::SocketAt(infusion,i),tab,pos);
+                if(f&&f->dependency==item.id&&Cache::LiveConfigurationStore::Valid(*f))
+                    positions[i]={static_cast<SocketPositionState>(f->values[0]),f->values[1]};
+            }
+        };
+        exact(false,item.upgrade_positions);exact(true,item.infusion_positions);
+        const auto retainInstalled=[&](Kind kind,const auto& positions,auto& ids){
+            if(receipt.Find(kind,tab,pos))return;
+            for(const auto& observation:positions)
+                if(observation.state==SocketPositionState::Installed)ids.push_back(observation.id);
+        };
+        retainInstalled(Kind::Upgrades,item.upgrade_positions,item.upgrades);
+        retainInstalled(Kind::Infusions,item.infusion_positions,item.infusions);
         out.equipment.push_back(std::move(item));
     }
     return out.equipment.empty()?std::nullopt:std::optional<Character>(std::move(out));
@@ -162,6 +235,9 @@ inline void RestrictBuildAgreement(Differences& differences,const Receipt& recei
     for(int i=0;i<3;++i)
         if(receipt.Find(Kind::Utility,tab,i))allowed|=1u<<(14+i);
     if(receipt.Find(Kind::Elite,tab))allowed|=1u<<17;
+    for(int i=0;i<5;++i)if(receipt.Find(Kind::AquaticSkill,tab,i))allowed|=1u<<(18+i);
+    for(int i=0;i<4;++i)if(receipt.Find(Kind::PetSelection,tab,i))allowed|=1u<<(23+i);
+    for(int i=0;i<2;++i)if(receipt.Find(Kind::LegendPair,tab,i))allowed|=1u<<(27+i);
     differences.comparable&=allowed|differences.contradictory;
 }
 // The worker and regression fixtures share receipt-gated reconciliation.
@@ -287,11 +363,60 @@ inline void ReconcileEquipmentReceipt(EquipmentConflicts& owner,const Character&
     const auto prepared=PrepareEquipmentReceipt(retrieved,std::move(differences),receipt,tab,active,admitted,effectiveSkin);
     owner.Reconcile(tab,prepared.body,prepared.equipmentTab);
 }
+// Compare extended coordinates independently. Incomplete legend pairs
+// can prove a conflict but cannot settle a previous complete-pair conflict.
+inline uint32_t OriginalLegendCode(const std::string& id){
+    return id.size()==7&&id.compare(0,6,"Legend")==0&&id[6]>='1'&&id[6]<='8'?static_cast<uint32_t>(id[6]-'0'):0u;
+}
+template<class LegendCode>
+void CompareExtendedBuildField(Differences& diff,const BuildTemplate& build,const Field& f,LegendCode code){
+    if(!Cache::LiveConfigurationStore::Valid(f))return;
+    if(f.kind==Kind::AquaticSkill){
+        const auto& bar=build.aquatic_skills;
+        const uint32_t ids[]={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};
+        const auto i=f.position;
+        if(ids[i]||(bar.empty_slots&(1u<<i)))diff.Compare(18+i,ids[i]!=f.values[0]);
+    }else if(f.kind==Kind::PetSelection&&build.profession=="Ranger"&&build.pets_known){
+        const auto i=f.position;
+        const uint32_t ids[]={build.pets.terrestrial[0],build.pets.terrestrial[1],build.pets.aquatic[0],build.pets.aquatic[1]};
+        if(ids[i]||(build.pets_empty_slots&(1u<<i)))diff.Compare(23+i,ids[i]!=f.values[0]);
+    }else if(f.kind==Kind::LegendPair&&build.profession=="Revenant"&&build.legends_known){
+        const int env=f.position;const auto& pair=env?build.legends.aquatic:build.legends.terrestrial;
+        std::array<uint32_t,2> ids{code(pair[0]),code(pair[1])};
+        const uint32_t known=(ids[0]||((build.legends_empty_slots>>(env*2))&1u)?1u:0u)|
+            (ids[1]||((build.legends_empty_slots>>(env*2))&2u)?2u:0u);
+        if(!known)return;
+        const uint32_t observed=f.values[0];
+        std::array<uint32_t,2> current{f.values[1]-1,f.values[2]-1};
+        const auto unmatched=[](const auto& a,uint32_t ak,const auto& b,uint32_t bk){
+            unsigned deficit=0;uint32_t consumed=0;
+            for(size_t i=0;i<2;++i)if(ak&(1u<<i)){
+                bool match=false;
+                for(size_t j=0;j<2;++j)if((bk&(1u<<j))&&!(consumed&(1u<<j))&&a[i]==b[j]){
+                    consumed|=1u<<j;match=true;break;
+                }
+                if(!match)++deficit;
+            }
+            return deficit;
+        };
+        const bool contradiction=(known==3&&unmatched(current,observed,ids,known))||
+            (observed==3&&unmatched(ids,known,current,observed));
+        if(contradiction||(known==3&&observed==3))diff.Compare(27+env,contradiction);
+    }
+}
+template<class LegendCode>
+void CompareExtendedBuild(Differences& diff,const Character& retrieved,const BuildTemplate& observed,LegendCode code){
+    const int index=ComparisonSelection::BuildIndex(retrieved,-1,-1,observed.tab);
+    if(index<0||retrieved.build_tabs[index].profession!=observed.profession)return;
+    for(const auto& field:BuildFields(observed.tab,&observed,false))
+        CompareExtendedBuildField(diff,retrieved.build_tabs[index],field,code);
+}
 // Durable build history only protects a retrieved field against an
 // observation newer than its authoritative API watermark. It cannot
 // establish a fresh marker, trait, body or skill.
+template<class LegendCode=decltype(&OriginalLegendCode)>
 inline void RetainBuildProtection(BuildConflicts& owner,const Character& retrieved,
-    const std::vector<Cache::LiveConfigurationStore::Retained>& history){
+    const std::vector<Cache::LiveConfigurationStore::Retained>& history,LegendCode code=OriginalLegendCode){
     using namespace Cache::LiveConfigurationStore;
     for(const auto& saved:history){
         const auto& f=saved.field;
@@ -325,6 +450,11 @@ inline void RetainBuildProtection(BuildConflicts& owner,const Character& retriev
                    static_cast<uint32_t>(old.traits[i])!=f.values[i+1])
                     diff.Compare(base+i+1,true);
             }
+        }else if(f.kind==Kind::AquaticSkill||f.kind==Kind::PetSelection||f.kind==Kind::LegendPair){
+            Differences protection;
+            CompareExtendedBuildField(protection,build,f,code);
+            diff.contradictory|=protection.contradictory;
+            diff.comparable|=protection.contradictory;
         }else{
             const auto& bar=build.terrestrial_skills;
             const uint32_t skills[]={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};

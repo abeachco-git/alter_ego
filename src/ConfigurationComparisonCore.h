@@ -128,11 +128,11 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
             out.value.legends=api->legends;out.value.legends_known=true;
             out.value.legends_empty_slots=api->legends_empty_slots;out.legends=true;
         }
-    }else if(current.profession=="Ranger"){
+    }else if(current.profession=="Ranger"&&!(protection&(15u<<23))){
         out.petApiSlots=FillCompatiblePets(out.value,*api);
         out.pets=out.petApiSlots!=0;
     }
-    if(current.profession!="Revenant"||out.legends){
+    if(!(protection&(31u<<18))&&(current.profession!="Revenant"||out.legends)){
         out.aquaticLiveSlots=KnownBarSlots(out.value.aquatic_skills);
         out.aquaticApiSlots=FillCompatibleSkillBar(out.value.aquatic_skills,api->aquatic_skills);
         out.aquatic=out.aquaticApiSlots!=0;

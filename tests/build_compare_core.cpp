@@ -84,6 +84,11 @@ void ExtendedBuildRegression(){
     assert(!ranger->aquatic_skills.utilities[2]&&!(ranger->aquatic_skills.empty_slots&8));
     assert(ranger->pets_known&&ranger->pets.terrestrial[0]==7&&ranger->pets_empty_slots==2);
     assert(!ranger->pets.aquatic[0]&&!ranger->pets.aquatic[1]);
+    const auto rangerReceipt=Cache::LiveConfigurationStore::Receipt{C::Persistence::BuildFields(1,&*ranger)};
+    const auto admittedRanger=C::Persistence::AdmittedBuild(*ranger,rangerReceipt);
+    assert(admittedRanger&&admittedRanger->pets_known&&admittedRanger->pets_empty_slots==2&&
+        admittedRanger->pets.terrestrial[0]==7&&admittedRanger->aquatic_skills.empty_slots==1&&
+        admittedRanger->aquatic_skills.utilities[0]==42);
     const auto payload=SE::CaptureCompanionPayload<nlohmann::json>(
         {ranger->pets.terrestrial[0],ranger->pets.terrestrial[1],ranger->pets.aquatic[0],ranger->pets.aquatic[1]},
         {},false,[](const std::string&){return 0u;},0,ranger->pets_empty_slots);
@@ -138,6 +143,17 @@ void ExtendedBuildRegression(){
     assert(rev&&rev->legends_known&&rev->configured_legend_pairs==1);
     assert(rev->legends.terrestrial[0]=="Legend2"&&rev->legends.terrestrial[1]=="Legend1");
     assert(!rev->terrestrial_skills.heal&&!rev->terrestrial_skills.empty_slots);
+    const auto revReceipt=Cache::LiveConfigurationStore::Receipt{C::Persistence::BuildFields(1,&*rev)};
+    const auto admittedRev=C::Persistence::AdmittedBuild(*rev,revReceipt);
+    assert(admittedRev&&admittedRev->legends.terrestrial[0]=="Legend2"&&admittedRev->legends.terrestrial[1]=="Legend1");
+    auto apiRev=*rev;std::swap(apiRev.legends.terrestrial[0],apiRev.legends.terrestrial[1]);
+    C::Differences diff;
+    const auto* pair=revReceipt.Find(Cache::LiveConfigurationStore::Kind::LegendPair,1,0);assert(pair);
+    C::Persistence::CompareExtendedBuildField(diff,apiRev,*pair,C::Persistence::OriginalLegendCode);
+    assert(diff.comparable==(1u<<27)&&!diff.Conflict());
+    apiRev.legends.terrestrial[0]="Legend3";
+    diff={};C::Persistence::CompareExtendedBuildField(diff,apiRev,*pair,C::Persistence::OriginalLegendCode);
+    assert(diff.contradictory==(1u<<27));
     SE::CompanionProjection expected,observed;
     expected.Set(0,1);expected.Set(1,2);observed.Set(0,2);observed.Set(1,1);
     const auto canonical=[](uint32_t id){return id;};
@@ -180,6 +196,13 @@ void ExtendedSocketRegression(){
         assert(admitted&&admitted->equipment.front().upgrades==expected);
         assert(admitted->equipment.front().liveBinding==item.liveBinding&&admitted->equipment.front().bound_to=="Other");
         assert(admitted->equipment.front().upgrades_observed==complete);
+        const auto& positions=admitted->equipment.front().upgrade_positions;
+        const size_t explicitUnused=(first.state==GWL_VALUE_KNOWN&&!first.value&&extended.sockets.upgrades[0]==GWL_APPLICABLE?1u:0u)+
+            (second.state==GWL_VALUE_KNOWN&&!second.value&&extended.sockets.upgrades[1]==GWL_APPLICABLE?1u:0u);
+        assert(SocketEvidence::UnusedPositions(positions,std::nullopt,expected.size(),complete)==explicitUnused);
+        if(first.value==77&&first.state==GWL_VALUE_KNOWN)assert(positions[0].state==SocketPositionState::Installed&&positions[0].id==77);
+        if(second.state==GWL_VALUE_KNOWN&&!second.value&&extended.sockets.upgrades[1]==GWL_APPLICABLE)
+            assert(positions[1].state==SocketPositionState::Unused);
         assert(CaptureSource::SocketCaptureFailure(*admitted,1,{"aquatic"},[](const auto&){return true;}).empty()==complete);
         auto stale=item;stale.upgrades={78};stale.upgrades_observed=true;stale.bound_to="Hero";stale.liveBinding.reset();owner.equipment={stale};
         auto selected=ConfigurationComparison::Equipment(owner,&*admitted,1,false);
@@ -192,6 +215,8 @@ void ExtendedSocketRegression(){
     verify(rage,other,{77,78},true);
     verify(empty,empty,{},true);
     verify(rage,unknown,{77},false);
+    verify(empty,unknown,{},false);
+    verify(unknown,empty,{},false);
     verify(unknown,rage,{77},false);
     verify({GWL_VALUE_KNOWN,999},rage,{77},false);
     extended.sockets.upgrades[1]=GWL_INAPPLICABLE;

@@ -17,6 +17,7 @@
 #include "AccountCacheRevision17.h"
 #include "AccountCacheRevision19.h"
 #include "AccountCacheRevision20.h"
+#include "AccountCacheRevision21.h"
 
 namespace AlterEgo::Cache {
 namespace {
@@ -118,6 +119,10 @@ void CanonicalAccountV20(Database::Connection& db,int version){
     CanonicalAccountV19(db,version);
     LiveEquipmentBindingSchema(db);
 }
+void CanonicalAccountV21(Database::Connection& db,int version){
+    CanonicalAccountV20(db,version);
+    LiveExtendedConfigurationSchema(db);
+}
 }
 void VerifyAccountCacheLayout(Database::Connection& db){
     const auto version=db.Scalar("PRAGMA user_version");
@@ -141,6 +146,7 @@ void VerifyAccountCacheLayout(Database::Connection& db){
     else if(version==18)Database::VerifyLayout<CanonicalAccountV18>(db);
     else if(version==19)Database::VerifyLayout<CanonicalAccountV19>(db);
     else if(version==20)Database::VerifyLayout<CanonicalAccountV20>(db);
+    else if(version==21)Database::VerifyLayout<CanonicalAccountV21>(db);
     else throw Database::Error(SQLITE_SCHEMA,"Unsupported private cache revision");
 }
 void UpgradeAccountCacheSchema(Database::Connection& db,int version){
@@ -268,6 +274,12 @@ WHERE w.currency_id BETWEEN 1 AND 4294967295;
         Database::VerifyLayout<CanonicalAccountV19>(db);
         LiveEquipmentBindingSchema(db);
         Database::VerifyLayout<CanonicalAccountV20>(db);
+        return;
+    }
+    if(version==21){
+        Database::VerifyLayout<CanonicalAccountV20>(db);
+        LiveExtendedConfigurationSchema(db);
+        Database::VerifyLayout<CanonicalAccountV21>(db);
         return;
     }
     throw Database::Error(SQLITE_ERROR,"Unknown private cache revision");

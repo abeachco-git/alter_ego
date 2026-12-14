@@ -605,9 +605,9 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             const auto enrichmentCapacity=amulet&&item_info&&item_info->id==eq->id&&item_info->verified_at>0&&!eq->physical_supplement
                 ?DefinitionEnrichmentSlots(item_info->details):std::nullopt;
             const auto empty=EmptyEquipmentSockets{
-                UnusedSocketCount(upgradeCapacity,eq->upgrades.size(),upgradesComplete&&SocketEvidence::ValidInstalledIds(eq->upgrades)),
-                UnusedSocketCount(amulet?std::nullopt:infusionCapacity,eq->infusions.size(),infusionsComplete&&SocketEvidence::ValidInstalledIds(eq->infusions)),
-                UnusedSocketCount(enrichmentCapacity,eq->infusions.size(),infusionsComplete&&SocketEvidence::ValidInstalledIds(eq->infusions))};
+                SocketEvidence::UnusedPositions(eq->upgrade_positions,upgradeCapacity,eq->upgrades.size(),upgradesComplete&&SocketEvidence::ValidInstalledIds(eq->upgrades)),
+                amulet?0:SocketEvidence::UnusedPositions(eq->infusion_positions,infusionCapacity,eq->infusions.size(),infusionsComplete&&SocketEvidence::ValidInstalledIds(eq->infusions)),
+                amulet?SocketEvidence::UnusedPositions(eq->infusion_positions,enrichmentCapacity,eq->infusions.size(),infusionsComplete&&SocketEvidence::ValidInstalledIds(eq->infusions)):0};
             RenderInstalledUpgradeGroups(entries,item_info.get(),!amulet,infusionsComplete,empty);
             },[&]{
             // Appearance is a separate lightweight section, only when present.
