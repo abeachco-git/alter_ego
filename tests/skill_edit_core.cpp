@@ -648,7 +648,7 @@ int case_skill_edit_core(int,char**) {
         // Saved viewer/editor share a position-specific provenance projection.
         using State=SavedStanceBarState;
         auto saved=recorded;saved["legend_codes"]=J::array({1,2,3,4});
-        saved["skills"]=J{{"heal",100},{"utilities",J::array({nullptr,0,103})}};
+        saved["skills"]=J{{"heal",100},{"utilities",J::array({nullptr,0,103})},{"empty_slots",4}};
         auto projection=ProjectSavedStanceBar(saved,34,0,0);
         assert(projection.state==State::Current&&projection.nativeEvidence);
         assert(projection.slots[1].evidence==SlotEvidence::Unrecorded);
@@ -661,12 +661,14 @@ int case_skill_edit_core(int,char**) {
         assert(ProjectSavedStanceBar(saved,34,0,0).state==State::Current);
         assert(ProjectSavedStanceBar(saved,34,1,0).state==State::Retained);
         J sparse={{"legend_codes",J::array({2,3})},{"skills",J{{"heal",0}}}};
+        assert(ProjectSavedStanceBar(sparse,34,0,0).state==State::Missing);
+        sparse["skills"]["empty_slots"]=1;
         const auto terrestrial=JsonCompanionSlots(sparse.at("legend_codes"),255);
         assert(ProjectSavedStanceBar(sparse,34,0,0).state==State::Current);
         assert(!ProjectSavedStanceBar(sparse,34,0,0).nativeEvidence);
         assert(ProjectSavedStanceBar(sparse,34,1,0).state==State::Missing);
         assert(!SavedStanceEnvironmentVisible(sparse,terrestrial,1));
-        sparse["aquatic_skills"]=J{{"heal",0}};
+        sparse["aquatic_skills"]=J{{"heal",0},{"empty_slots",1}};
         assert(SavedStanceEnvironmentVisible(sparse,terrestrial,1));
         sparse.erase("aquatic_skills");sparse["rev_unresolved"]=2;
         assert(ProjectSavedStanceBar(sparse,34,1,0).state==State::Unresolved);
@@ -748,6 +750,8 @@ int case_skill_edit_core(int,char**) {
         assert(partial[0].evidence==SlotEvidence::Empty&&partial[1].id==17);
         assert(partial[2].evidence==SlotEvidence::Unrecorded&&partial[3].evidence==SlotEvidence::Unrecorded);
         assert(JsonDisplaySlot(J(256),255).evidence==SlotEvidence::Unrecorded);
+        assert(JsonDisplayBar(J{{"heal",0}},true)[0].evidence==SlotEvidence::Unrecorded);
+        assert(JsonDisplayBar(J{{"heal",0},{"empty_slots",1}},true)[0].evidence==SlotEvidence::Empty);
         assert(RecordedCompanionSlots(J::array({0,3,-1,256}),255)==3);
         assert(RecordedCompanionSlots(J::array({1,0}),255)==3);
         assert(RecordedCompanionSlots(J::object(),255)==0);

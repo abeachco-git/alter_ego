@@ -449,7 +449,7 @@ static void ComponentNativeSkillBar(ComponentJson& data, const char* key,
     if(!missing&&!data[key].is_object()){
         ImGui::TextDisabled("Unsupported skill format; existing value preserved.");
     }else{
-        const auto slots=SE::JsonPaletteDisplayBar(data.value(key,ComponentJson::object()),evidence,aquatic);
+        const auto slots=SE::JsonPaletteDisplayBar(data.value(key,ComponentJson::object()),evidence,aquatic,true);
         RenderSkillEditorBar(slots,ICON_SIZE,profession,specs,allowAnySpec,aquatic,true,[&](int slot,uint32_t next){
             SE::SetJsonSlotWithPaletteEvidence(data,aquatic,slot,next);
         });
@@ -469,7 +469,7 @@ static void ComponentNativeSpecializations(ComponentJson& data,const std::string
         SE::SetJsonSpecialization(data,slot,next,[](uint32_t id){
             const auto info=AlterEgo::GW2API::GetSpecInfo(id);return info&&info->elite;
         });
-    },[&](int slot,int tier,int value){SE::SetJsonTrait(data,slot,tier,value);});
+    },[&](int slot,int tier,int value){SE::SetJsonTrait(data,slot,tier,value);},false,true);
 }
 
 static void ComponentNativeProfessionPair(ComponentJson& data,const char* key,

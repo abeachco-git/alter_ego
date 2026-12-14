@@ -3190,6 +3190,41 @@ int case_database_core(int, char**) {
     {
         namespace C=AlterEgo::Cache;
         namespace I=AlterEgo::CharacterIdentity;
+        namespace LC=C::LiveConfigurationStore;
+        namespace S=AlterEgo::Storage;
+        const auto path=(temp.dir/"private-build-revision16.db").u8string();
+        {
+            DB::Connection db(path,DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,16,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,3,2,0,0,100,4,0,0,0,0,90,0,100);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,3,2,1,0,101,4,8,12,0,0,101,0,0);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,3,2,2,0,102,0,0,0,0,0,0,0,0);");
+        }
+        C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==S::Rev1::AccountCacheSchemaVersion);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=16")==1);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        auto history=LC::Read(db,address);
+        assert(history.size()==3);
+        const auto anon=std::find_if(history.begin(),history.end(),[](const auto& row){return LC::AnonymousSpecialization(row.field);});
+        assert(anon!=history.end()&&anon->field.empty_traits==5&&anon->observedUs==100&&anon->traitUs[0]==90&&anon->traitUs[2]==100);
+        assert(std::any_of(history.begin(),history.end(),[](const auto& row){return row.field.position==1&&row.field.values[0]==8&&row.observedUs==101;}));
+        assert(std::any_of(history.begin(),history.end(),[](const auto& row){return row.field.position==2&&row.field.count==0&&row.observedUs==102;}));
+        DB::Transaction tx(db);
+        const LC::Field parent{LC::Kind::Specialization,2,0,0,4,{7,0,0,0}};
+        std::vector<LC::Field> winners;
+        assert(LC::Store(db,address,100,{parent},&winners)&&winners.empty());
+        assert(LC::Store(db,address,103,{parent},&winners)&&winners.size()==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=16")==0);
+        assert(LC::Read(db,address).size()==3);
+        tx.Commit();db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
         namespace M=C::LiveMaterialsStore;
         namespace S=AlterEgo::Storage;
         const auto root=(temp.dir/"private-live-materials").u8string();

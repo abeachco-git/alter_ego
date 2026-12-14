@@ -94,13 +94,16 @@ template<class Build> std::string RetrievedBuildCaptureFailure(const Build& buil
 inline bool RetrievedCompanionsComplete(const CompanionProjection& slots){
     return slots.recorded==15u&&!slots.unresolved;
 }
-template<class Bar> void ApplyRetrievedSkillProjection(Bar& bar,const RetrievedSkillProjection& projection){
-    bar.heal=projection.slots[0].id;
-    for(size_t i=0;i<3;++i)bar.utilities[i]=projection.slots[i+1].id;
-    bar.elite=projection.slots[4].id;
+template<class Bar> void ApplyDisplaySlots(Bar& bar,const std::array<DisplaySlot,5>& slots){
+    bar.heal=slots[0].id;
+    for(size_t i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+    bar.elite=slots[4].id;
     bar.empty_slots=0;
-    for(unsigned i=0;i<projection.slots.size();++i)
-        if(projection.slots[i].evidence==SlotEvidence::Empty)bar.empty_slots|=static_cast<uint8_t>(1u<<i);
+    for(unsigned i=0;i<slots.size();++i)
+        if(slots[i].evidence==SlotEvidence::Empty)bar.empty_slots|=static_cast<uint8_t>(1u<<i);
+}
+template<class Bar> void ApplyRetrievedSkillProjection(Bar& bar,const RetrievedSkillProjection& projection){
+    ApplyDisplaySlots(bar,projection.slots);
 }
 // Optional aquatic coverage follows recorded selections, including unresolved
 // nonzero palette evidence, not an empty or retired row.
@@ -113,7 +116,9 @@ template<size_t N> inline std::vector<uint32_t> RecordedSkillIds(const std::arra
     return ids;
 }
 DisplaySlot JsonDisplaySlot(const nlohmann::json& value,uint32_t maximum=std::numeric_limits<uint32_t>::max());
-std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar);
+// Raw coordinate payloads can explicitly encode zero; legacy saved numeric
+// defaults alone do not prove empty evidence. Both use one bounded parser.
+std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar,bool requireEmptyEvidence=false);
 // Native saved selections carry independent empty evidence. Legacy numeric
 // zero alone is not an observed empty selection at the typed boundary.
 nlohmann::json EncodeSavedSpecLine(const SpecLine& line);
@@ -138,7 +143,7 @@ inline std::array<DisplaySlot,5> WithPaletteBar(std::array<DisplaySlot,5> slots,
     return slots;
 }
 std::array<DisplaySlot,5> JsonPaletteDisplayBar(const nlohmann::json& bar,
-    const std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic);
+    const std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic,bool requireEmptyEvidence=false);
 std::optional<RevenantActivePaletteEvidence> ReadPaletteEvidence(const nlohmann::json& data);
 std::optional<InactiveLegendContext> ParseInactiveLegendContext(const nlohmann::json& rows);
 std::optional<InactiveLegendContext> ReadInactiveLegendContext(const nlohmann::json& data);
@@ -324,7 +329,7 @@ bool TransitionStanceContext(nlohmann::json& data,const nlohmann::json& nextPair
 template<class Build,class Json> void ApplyStancePayload(Build& build,const Json& payload){
     for(size_t env=0;env<2;++env){
         auto& bar=env?build.aquatic_skills:build.terrestrial_skills;
-        bar=DecodeSavedSkillBar(payload.value(StanceBarKey(env,0),Json::object()));
+        ApplyDisplaySlots(bar,JsonDisplayBar(payload.value(StanceBarKey(env,0),Json::object()),true));
     }
     build.legends_source_slots=payload.value("legend_codes",Json());
     build.legends_recorded=build.legends_source_slots.is_array();

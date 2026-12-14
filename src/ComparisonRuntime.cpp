@@ -120,7 +120,7 @@ AlterEgo::BuildComparison Calculate(
         const auto& a=aquatic?saved.aquatic_skills:saved.terrestrial_skills;
         const auto first=SE::StanceBarKey(env,0);
         const auto slots=revenant&&saved.rev_stance_source.is_object()?
-            SE::JsonPaletteDisplayBar(saved.rev_stance_source.value(first,nlohmann::json::object()),saved.rev_active_palettes,aquatic):
+            SE::JsonPaletteDisplayBar(saved.rev_stance_source.value(first,nlohmann::json::object()),saved.rev_active_palettes,aquatic,true):
             SE::WithPaletteBar(SE::DisplayBar(a,a.empty_slots),saved.rev_active_palettes,aquatic,false);
         const auto observed=AlterEgo::GW2API::ProjectLiveSkills(live,aquatic).slots;
         if(!revenant){
@@ -132,9 +132,9 @@ AlterEgo::BuildComparison Calculate(
             saved.specializations[2].spec_id,live.specializations[2].spec_id);
         const auto second=SE::StanceBarKey(env,1);
         AlterEgo::AddStanceBarComparison(result,env,0,slots,observed,skillName,
-            !aquatic||unresolved,comparable);
+            unresolved,comparable);
         if(saved.rev_stance_source.contains(second))
-            AlterEgo::AddStanceBarComparison(result,env,1,SE::JsonDisplayBar(saved.rev_stance_source.at(second)),
+            AlterEgo::AddStanceBarComparison(result,env,1,SE::JsonDisplayBar(saved.rev_stance_source.at(second),true),
                 std::array<SE::DisplaySlot,5>{},skillName,true,false);
         else if(saved.inactive_rev_skills&&AlterEgo::HasInactivePaletteGroup(*saved.inactive_rev_skills,env)){
             // Recorded inactive wire evidence is not a reported live bar.
@@ -166,9 +166,11 @@ AlterEgo::BuildComparison Calculate(
             const bool land=i<2;const int slot=i%2;
             const auto expected=context.canonicalCompanionIdentity(legend,expectedSlots.values[i]);
             const auto observed=context.canonicalCompanionIdentity(legend,observedSlots.values[i]);
-            const bool known=observedSlots.Known(i)&&(legend?live.legends_known:live.pets_known);
+            const bool known=observedSlots.Known(i)&&(observed||!observedSlots.values[i])&&
+                (legend?live.legends_known:live.pets_known);
             const auto field=std::string(land?"Terrestrial ":"Aquatic ")+std::to_string(slot+1);
-            result.AddCompanion(group,field,expected,observed,known,expectedSlots.Unresolved(i),
+            result.AddCompanion(group,field,expected,observed,known,
+                expectedSlots.Unresolved(i)||(expectedSlots.values[i]&&!expected),
                 display(expectedSlots,i),display(observedSlots,i),expectedSlots.Known(i)&&!expectedSlots.values[i]);
         }
     }

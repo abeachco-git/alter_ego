@@ -108,7 +108,7 @@ static uint8_t RecordedEmptyMask(const nlohmann::json& row,const char* key,uint3
     if(!row.is_object()||!row.contains(key))return 0;
     return static_cast<uint8_t>(JsonDisplaySlot(row.at(key),maximum).id);
 }
-std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar) {
+std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar,bool requireEmptyEvidence) {
     std::array<DisplaySlot,5> slots{};
     if(!bar.is_object())return slots;
     if(bar.contains("heal"))slots[0]=JsonDisplaySlot(bar.at("heal"));
@@ -116,7 +116,7 @@ std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar) {
     if(bar.contains("utilities")&&bar.at("utilities").is_array())
         for(std::size_t i=0;i<3&&i<bar.at("utilities").size();++i)
             slots[i+1]=JsonDisplaySlot(bar.at("utilities")[i]);
-    if(bar.contains("empty_slots")){
+    if(requireEmptyEvidence||bar.contains("empty_slots")){
         const auto mask=RecordedEmptyMask(bar,"empty_slots",31);
         for(size_t i=0;i<slots.size();++i)
             if(slots[i].evidence==SlotEvidence::Empty&&!(mask&(1u<<i)))slots[i]={};
@@ -171,18 +171,13 @@ nlohmann::json EncodeSavedSkillBar(const SkillBar& bar){
 }
 SkillBar DecodeSavedSkillBar(const nlohmann::json& row){
     SkillBar bar;
-    const auto slots=JsonDisplayBar(row);
-    bar.heal=slots[0].id;bar.elite=slots[4].id;
-    for(unsigned i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
-    if(row.is_object()&&row.contains("empty_slots"))
-        for(unsigned i=0;i<slots.size();++i)
-            if(slots[i].evidence==SlotEvidence::Empty)bar.empty_slots|=static_cast<uint8_t>(1u<<i);
+    ApplyDisplaySlots(bar,JsonDisplayBar(row,true));
     return bar;
 }
 
 std::array<DisplaySlot,5> JsonPaletteDisplayBar(const nlohmann::json& bar,
-    const std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic) {
-    return WithPaletteBar(JsonDisplayBar(bar),evidence,aquatic,false);
+    const std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic,bool requireEmptyEvidence) {
+    return WithPaletteBar(JsonDisplayBar(bar,requireEmptyEvidence),evidence,aquatic,false);
 }
 
 std::optional<RevenantActivePaletteEvidence> ReadPaletteEvidence(const nlohmann::json& data) {
@@ -882,8 +877,8 @@ SavedStanceBarProjection ProjectSavedStanceBar(const nlohmann::json& data,uint32
         out.state=SavedStanceBarState::Malformed;return out;
     }
     out.nativeEvidence=!position&&HasPaletteBarEvidence(active,env!=0);
-    out.slots=position?JsonDisplayBar(data.value(key,nlohmann::json::object())):
-        JsonPaletteDisplayBar(data.value(key,nlohmann::json::object()),active,env!=0);
+    out.slots=position?JsonDisplayBar(data.value(key,nlohmann::json::object()),true):
+        JsonPaletteDisplayBar(data.value(key,nlohmann::json::object()),active,env!=0,true);
     const bool observed=std::any_of(out.slots.begin(),out.slots.end(),[](const auto& slot){
         return slot.evidence!=SlotEvidence::Unrecorded;
     });
@@ -984,7 +979,7 @@ bool SetJsonSlotWithPaletteEvidence(nlohmann::json& data,bool aquatic,int slot,u
     const char* key=aquatic?"aquatic_skills":"skills";
     if(data.contains(key)&&!data.at(key).is_object())return false;
     nlohmann::json bar=data.value(key,nlohmann::json::object());
-    const auto before=JsonDisplayBar(bar);
+    const auto before=JsonDisplayBar(bar,true);
     auto evidence=ReadPaletteEvidence(data);
     const auto displayed=WithPaletteEvidence(before[slot],evidence,aquatic,slot,false);
     if(displayed.id==next&&(next||displayed.evidence==SlotEvidence::Empty))return false;
@@ -999,14 +994,14 @@ bool SetJsonSlotWithPaletteEvidence(nlohmann::json& data,bool aquatic,int slot,u
     }
     // Padding a sparse array does not observe its untouched coordinates.
     auto mask=RecordedEmptyMask(bar,"empty_slots",31);
-    const auto after=JsonDisplayBar(bar);
+    const auto after=JsonDisplayBar(bar,true);
     for(unsigned i=0;i<after.size();++i)if(before[i].id!=after[i].id||i==static_cast<unsigned>(slot)){
         const auto bit=static_cast<uint8_t>(1u<<i);
         if(after[i].id)mask&=static_cast<uint8_t>(~bit);
         else mask|=bit;
     }
     bar["empty_slots"]=mask;
-    if(RetirePaletteEdits(evidence,aquatic,before,JsonDisplayBar(bar),static_cast<uint8_t>(1u<<slot)))
+    if(RetirePaletteEdits(evidence,aquatic,before,JsonDisplayBar(bar,true),static_cast<uint8_t>(1u<<slot)))
         data["rev_active_palettes"]=*evidence;
     data[key]=std::move(bar);
     return true;
