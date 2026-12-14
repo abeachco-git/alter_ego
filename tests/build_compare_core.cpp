@@ -28,7 +28,8 @@ struct SocketCatalog {
     }
     static std::optional<Skin> GetSkinInfo(uint32_t){return {};}
     static std::optional<Definition> GetItemStatInfo(uint32_t){return {};}
-    static std::optional<Definition> GetDyeColor(int){return {};}
+    struct Dye {int id;};
+    static std::optional<Dye> GetDyeColor(int){return {};}
     static std::string UpgradeKind(const Item& item){return item.details.value("type",std::string{});}
 };
 void ExtendedSocketRegression(){
