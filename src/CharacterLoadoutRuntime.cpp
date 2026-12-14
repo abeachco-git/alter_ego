@@ -32,31 +32,21 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     const AlterEgo::BuildTemplate& live, int equipmentTab, bool compareExactItems,
     const Live::RuntimeHost::ConfigurationEvidence& evidence) {
     const bool useLive=ApplicableBuild(evidence,liveCharacter,live);
-    const bool useEquipment=ApplicableEquipment(evidence,liveCharacter,equipmentTab);
-    const bool equipmentSelectionConflict=evidence.EquipmentSelectionConflictFor(equipmentTab,liveCharacter.active_equipment_tab);
     std::optional<ConfigurationComparison::BuildFallback> fallback;
-    std::optional<ConfigurationComparison::EquipmentFallback> equipmentFallback;
     if(useLive)fallback=ConfigurationComparison::Build(liveCharacter,*evidence.BuildFor(liveCharacter,live.tab),
         evidence.BuildSelectionConflictFor(live.tab,liveCharacter.active_build_tab),evidence.BuildBodyConflictMask(live.tab));
-    if(useEquipment)equipmentFallback=ConfigurationComparison::Equipment(liveCharacter,*evidence.EquipmentFor(liveCharacter,equipmentTab),
-        equipmentSelectionConflict,evidence.equipmentConflicts.BodyMask(equipmentTab));
-    // A selection marker alone is not an equipment body. Do not infer
-    // missing slots or use a shared relic from an unretrieved template.
-    if(evidence.MissingSelectedEquipmentBody(liveCharacter,equipmentTab,
-        [](const Character& ch,int tab){return CaptureSource::HasRetrievedEquipmentBody(ch,tab);})){
-        equipmentFallback.emplace();
-        equipmentFallback->value.profession=liveCharacter.profession;
-        equipmentFallback->value.active_equipment_tab=equipmentTab;
-    }
+    const auto equipment=ConfigurationComparison::Equipment(liveCharacter,evidence.EquipmentFor(liveCharacter,equipmentTab),equipmentTab,
+        evidence.MissingSelectedEquipmentBody(liveCharacter,equipmentTab,
+            [](const Character& ch,int tab){return CaptureSource::HasRetrievedEquipmentBody(ch,tab);}));
     auto result=AlterEgo::ComparisonRuntime::Calculate(saved,liveCharacter,fallback?fallback->value:live,equipmentTab,compareExactItems,{
         LiveCompanionSlots,RevenantTypedContext,CanonicalCompanionIdentity,
         [](bool legend,uint32_t id){return ResolveProfessionChoice(legend,id).name;},
         GearSlotDisplayName,ResolveGearInfusionCapacity},
-        equipmentFallback?&equipmentFallback->value:nullptr);
+        equipment?&equipment->value:nullptr);
     evidence.ApplyBuildCoverage(liveCharacter,live.tab,result);
     evidence.ApplyEquipmentCoverage(liveCharacter,equipmentTab,result);
     result.ClassifySources([&](const ComparisonRow& row){
-        if(IsGearComparisonGroup(row.group))return equipmentFallback?equipmentFallback->Source(row):ComparisonSource::RetrievedApi;
+        if(IsGearComparisonGroup(row.group))return equipment?ComparisonSource::PartialLive:ComparisonSource::RetrievedApi;
         if(!useLive)return ComparisonSource::RetrievedApi;
         return fallback&&fallback->IsApi(row)?ComparisonSource::ApiFallback:ComparisonSource::PartialLive;
     });
@@ -105,9 +95,14 @@ static RankedRecognition RankCharacterLoadouts(const AlterEgo::Character& ch,int
         const auto& e=health.evidence;
         const bool source=verifiedSource&&saved.source_identity&&saved.source_identity->Matches(*address);
         const auto type=AlterEgo::ClassifyTemplateMatch(compared);
-        bool gearVerified=compared.EquipmentCovered();
-        for(const auto& row:compared.Rows())
-            if(AlterEgo::IsCharacterEquipmentMatchGroup(row.group)&&(!row.verified||!row.matches))gearVerified=false;
+        // Requirements, not complete acquisition, establish a credible
+        // gear match. An unevaluated or empty domain is not a match.
+        bool gearVerified=compared.RequirementsDomainEvaluated(true),gearCompared=false;
+        for(const auto& row:compared.Rows())if(AlterEgo::IsCharacterEquipmentMatchGroup(row.group)){
+            gearCompared=true;
+            if(!row.verified||!row.matches)gearVerified=false;
+        }
+        gearVerified=gearVerified&&gearCompared;
         const bool credible=e.MatchesLoadout()||(type==AlterEgo::TemplateMatchStatus::Exact&&e.buildMatches>=3)||
             (type==AlterEgo::TemplateMatchStatus::SkillsDiffer&&gearVerified)||
             (source&&e.buildMatches>=3&&e.buildMatches>e.buildDifferences);

@@ -28,20 +28,24 @@ int case_build_compare_core(int, char**) {
         Live::Configuration::EquipmentDifferences(retrieved,emptyRelic,difference,false);
         assert((difference.body.slots[GWL_EQUIP_RELIC].contradictory&3u)==3u);
         Character live;live.profession=retrieved.profession;live.active_equipment_tab=2;
-        auto mixed=ConfigurationComparison::Equipment(retrieved,live,false);
-        assert(mixed.Has("Relic",ConfigurationComparison::Base)&&mixed.value.equipment[0].id==20);
-        ComparisonRow row;row.group="Relic";row.field="Effect";
-        assert(mixed.Source(row)==ComparisonSource::ApiFallback);
+        // The owner-approved source policy supersedes the former field
+        // merge. Positive physical API relics are still valid API evidence,
+        // but never supply a missing position in an admitted Live body.
+        auto selected=ConfigurationComparison::Equipment(retrieved,&live,2,false);
+        assert(selected&&!selected->missingBody&&selected->value.equipment.empty());
         auto positive=relic;positive.tab=2;positive.physical_supplement=false;positive.skin=0;
+        retrieved.equipment[0].stat_id=99;retrieved.equipment[0].upgrades={77};
+        retrieved.equipment[0].infusions={88};
         live.equipment={positive};
-        mixed=ConfigurationComparison::Equipment(retrieved,live,false);
-        assert(mixed.Has("Relic",ConfigurationComparison::Skin)&&mixed.Source(row)==ComparisonSource::ApiFallback);
+        selected=ConfigurationComparison::Equipment(retrieved,&live,2,false);
+        const auto& current=selected->value.equipment[0];
+        assert(current.id==20&&!current.skin&&!current.stat_id&&current.upgrades.empty()&&current.infusions.empty());
         live.equipment[0].id=0;live.equipment[0].explicitly_empty=true;
-        mixed=ConfigurationComparison::Equipment(retrieved,live,false);
-        assert(!mixed.Any()&&mixed.value.equipment[0].explicitly_empty);
-        live.equipment.clear();
-        std::array<uint32_t,GWL_EQUIP_RELIC+1> blocked{};blocked[GWL_EQUIP_RELIC]=1;
-        assert(!ConfigurationComparison::Equipment(retrieved,live,false,blocked).Any());
+        selected=ConfigurationComparison::Equipment(retrieved,&live,2,false);
+        assert(selected->value.equipment[0].explicitly_empty&&!selected->value.equipment[0].id);
+        assert(!ConfigurationComparison::Equipment(retrieved,nullptr,2,false)); // API body selected by caller
+        selected=ConfigurationComparison::Equipment(retrieved,nullptr,2,true);
+        assert(selected&&selected->missingBody&&selected->value.equipment.empty());
         retrieved.equipment[0].tab=2;
         assert(ResolveObservedComparisonEquipment(retrieved,"Relic",2).item);
         assert(!ResolveObservedComparisonEquipment(retrieved,"Relic",3).item);
@@ -786,6 +790,17 @@ int case_build_compare_core(int, char**) {
         auto difference=scoped;difference.Add("Sigils","Terrestrial Set II","1","2","A","B");
         assert(!AlterEgo::Recognize(difference).SavedRequirementsMatch());
         assert(!AlterEgo::Recognize(difference).MatchesLoadout());
+        assert((AlterEgo::SummarizeHealth(difference).warnings==std::vector<std::string>{"Check Sigils"}));
+        auto removed=scoped;removed.Add("Relic","Effect","20","0","Required","(empty)");
+        removed.ClassifySources([](const auto&){return AlterEgo::ComparisonSource::PartialLive;});
+        auto removedHealth=AlterEgo::SummarizeHealth(removed);
+        assert((removedHealth.warnings==std::vector<std::string>{"Check Relic"}));
+        assert((removedHealth.details==std::vector<std::string>{"Check Relic"}));
+        assert(removedHealth.evidence.SourceSummary()=="Source: Live");
+        removed.SetCoverage(false,false,true);
+        assert((AlterEgo::SummarizeHealth(removed).warnings==std::vector<std::string>{"Check Relic"}));
+        removed.InvalidateEquipment();
+        assert(!removed.RequirementsDomainEvaluated(true)&&AlterEgo::SummarizeHealth(removed).evidence.unverified);
         AlterEgo::BuildComparison empty;empty.MarkRequirementsEvaluated();
         assert(!AlterEgo::Recognize(empty).SavedRequirementsMatch());
         auto compatible=scoped;
@@ -797,45 +812,44 @@ int case_build_compare_core(int, char**) {
         assert(!AlterEgo::Recognize(mixed).MatchesLoadout());
     }
     {
-        // The overlay must distinguish a qualified empty from an unknown
-        // zero independently of a retained historical protection mask.
-        AlterEgo::Character owner;
-        owner.profession="Engineer";
-        owner.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=1;
-        AlterEgo::BuildTemplate api;
-        api.tab=3;api.profession=owner.profession;
-        api.specializations[0].spec_id=7;
-        api.specializations[0].traits[0]=11;
-        api.specializations[1].spec_id=8;
-        api.terrestrial_skills.heal=55;
+        // Supported Live selections, including explicit empties and
+        // unresolved fields, never borrow stale API choices. Independent
+        // unsupported groups retain exact-template API attribution.
+        using namespace AlterEgo;
+        Character owner;owner.profession="Engineer";
+        owner.scope_stamps[CharacterScopes::Index(CharacterScopes::Builds)]=1;
+        BuildTemplate api;api.tab=3;api.profession=owner.profession;
+        api.specializations[0].spec_id=7;api.specializations[0].traits[0]=11;
+        api.specializations[1].spec_id=8;api.terrestrial_skills.heal=55;
+        api.terrestrial_skills.utilities[0]=56;api.terrestrial_skills.elite=57;
+        api.aquatic_skills.heal=90;api.weapons={12};api.weapons_known=true;
         owner.build_tabs.push_back(api);
-        auto current=api;
-        current.terrestrial_skills={};
-        current.specializations[1]={};
-        current.specializations[0].traits[0]=0;
+        auto current=api;current.aquatic_skills={};current.weapons.clear();current.weapons_known=false;
+        current.terrestrial_skills={};current.terrestrial_skills.empty_slots=1;
+        current.specializations[1]={};current.specializations[0].traits[0]=0;
         current.specializations[0].empty_traits=1;
-        auto merged=AlterEgo::ConfigurationComparison::Build(owner,current,false);
-        assert(merged.value.specializations[0].spec_id==7);
-        assert(merged.value.specializations[0].empty_traits==1);
-        assert(!merged.value.specializations[0].traits[0]&&!merged.heal);
-        assert(merged.value.specializations[1].spec_id==8&&(merged.lines&2u));
-        // Reverse the contradiction: a positive current trait also
-        // prevents dependent fallback across a known retrieved empty.
-        owner.build_tabs[0].specializations[0].traits[0]=0;
-        owner.build_tabs[0].specializations[0].empty_traits=1;
-        current.specializations[0].traits[0]=11;
-        current.specializations[0].empty_traits=0;
-        merged=AlterEgo::ConfigurationComparison::Build(owner,current,false);
-        assert(merged.value.specializations[0].traits[0]==11&&!merged.heal);
-        // Unknown is not negative evidence. Existing exact-tab fallback
-        // remains available and is labeled as such.
-        owner.build_tabs[0].specializations[0].empty_traits=0;
-        merged=AlterEgo::ConfigurationComparison::Build(owner,current,false);
-        assert(merged.heal&&merged.value.terrestrial_skills.heal==55);
-        current.specializations[0].traits[0]=0;
-        owner.build_tabs[0].specializations[0].traits[0]=11;
-        merged=AlterEgo::ConfigurationComparison::Build(owner,current,false);
-        assert(merged.value.specializations[0].traits[0]==11&&(merged.traits[0]&1u));
+        auto selected=ConfigurationComparison::Build(owner,current,false);
+        assert(selected.value.specializations[0].spec_id==7&&selected.value.specializations[0].empty_traits==1);
+        assert(!selected.value.specializations[0].traits[0]&&!selected.value.specializations[1].spec_id);
+        assert(!selected.value.terrestrial_skills.heal&&selected.value.terrestrial_skills.empty_slots==1);
+        assert(!selected.value.terrestrial_skills.utilities[0]&&!selected.value.terrestrial_skills.elite);
+        assert(!selected.Any()); // known contradiction protects dependent unsupported groups
+        owner.build_tabs[0].specializations[0].traits[0]=0;owner.build_tabs[0].specializations[0].empty_traits=1;
+        selected=ConfigurationComparison::Build(owner,current,false);
+        assert(selected.aquatic&&selected.weapons&&selected.value.aquatic_skills.heal==90);
+        assert(selected.value.terrestrial_skills.empty_slots==1&&!selected.value.terrestrial_skills.heal);
+        assert(!selected.value.specializations[1].spec_id&&!selected.value.specializations[0].traits[0]);
+        ComparisonRow aquatic; aquatic.group="Aquatic skills";
+        ComparisonRow heal;heal.group="Terrestrial skills";heal.field="Heal";
+        assert(selected.IsApi(aquatic)&&!selected.IsApi(heal));
+        current.specializations[0].empty_traits=0;current.terrestrial_skills.empty_slots=0;
+        selected=ConfigurationComparison::Build(owner,current,false);
+        assert(!selected.value.terrestrial_skills.heal&&!selected.value.specializations[1].spec_id);
+        assert(!ConfigurationComparison::Build(owner,current,true).Any());
+        assert(!ConfigurationComparison::Build(owner,current,false,2u).Any());
+        current.aquatic_skills.empty_slots=31;current.weapons_known=true;
+        selected=ConfigurationComparison::Build(owner,current,false);
+        assert(!selected.Any()&&selected.value.aquatic_skills.empty_slots==31&&selected.value.weapons.empty());
     }
     {
         using namespace AlterEgo::SkillEdit;

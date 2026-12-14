@@ -747,11 +747,13 @@ inline ConfigurationHealth SummarizeHealth(const BuildComparison& comparison) {
     // still produce warnings; equipment failures cannot invalidate this scope.
     const bool unresolvedBuildCoverage=!h.evidence.buildCovered&&!comparison.RequirementsDomainEvaluated(false);
     if(unresolvedBuildCoverage&&!unknownBuild)h.details.push_back("Build details not fully available or recorded");
-    if(!h.evidence.equipmentCovered&&!unknownGear)h.details.push_back("Equipment details not fully available or recorded");
-    if(h.evidence.aquaticPartial&&!unknown.count("Aquatic"))h.details.push_back("Aquatic requirements not fully checked");
+    const bool unresolvedEquipmentCoverage=!h.evidence.equipmentCovered&&!comparison.RequirementsDomainEvaluated(true);
+    const bool unresolvedAquatic=h.evidence.aquaticPartial&&!comparison.RequirementsDomainEvaluated(true);
+    if(unresolvedEquipmentCoverage&&!unknownGear)h.details.push_back("Equipment details not fully available or recorded");
+    if(unresolvedAquatic&&!unknown.count("Aquatic"))h.details.push_back("Aquatic requirements not fully checked");
     const bool empty=comparison.Rows().empty();
     if(empty)h.details.push_back("No comparable requirements");
-    if(empty||h.evidence.unverified||unresolvedBuildCoverage||!h.evidence.equipmentCovered||h.evidence.aquaticPartial)
+    if(empty||h.evidence.unverified||unresolvedBuildCoverage||unresolvedEquipmentCoverage||unresolvedAquatic)
         h.warnings.push_back("Not verified");
     return h;
 }

@@ -697,7 +697,7 @@ static void ResolveEquipDisplay(const AlterEgo::EquipmentItem* eq, const char* s
 // Live data keeps its own icon, tooltip and instance-specific actions, but
 // shares geometry and text wrapping with saved equipment.
 static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int tab,const Actions& actions,
-    const ConfigurationComparison::EquipmentFallback* projection=nullptr) {
+    const ConfigurationComparison::EquipmentProjection* projection=nullptr) {
     const auto* eq=FindEquipment(ch,slot,tab);
     std::string name,rarity;ResolveEquipDisplay(eq,slot,name,rarity);
     const auto pos=ImGui::GetCursorScreenPos();
@@ -708,9 +708,7 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
         text.Line(BuildEquipSubtitle(eq),IM_COL32(150,142,120,230));
     }else text.Line(projection?name+(eq&&eq->explicitly_empty?" (empty)":" (not reported)"):name,ImGui::GetColorU32(ImGuiCol_TextDisabled));
     ImGui::PushID(slot);
-    const char* source=projection&&eq&&eq->id?
-        (projection->Has(slot,ConfigurationComparison::Base)?"API":
-            projection->Has(slot,ConfigurationComparison::Stat|ConfigurationComparison::Upgrades|ConfigurationComparison::Infusions|ConfigurationComparison::Skin)?"Live + API":"Live"):nullptr;
+    const char* source=projection&&!projection->missingBody&&eq&&eq->id?"Live":nullptr;
     // Keep the retrieved row layout, but do not label an unestablished
     // zero/missing slot as Empty in its tooltip.
     const bool knownEmpty=KnownEmptyComparisonPosition(ResolveComparisonEquipment(ch.equipment,slot,tab),
@@ -884,21 +882,15 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Refresh the displayed tab immediately after a chip selection.
     if (state.equipmentTab > 0 && state.equipmentTab <= maxTab)
         tab = state.equipmentTab;
-    std::optional<ConfigurationComparison::EquipmentFallback> projection;
     evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,tab,state.equipmentTab>0,
         GW2API::GetCharacterDataRevision(),std::move(evidence));
-    if(const auto* gear=evidence.EquipmentFor(ch,tab))
-        projection=ConfigurationComparison::Equipment(ch,*gear,evidence.EquipmentSelectionConflictFor(tab,ch.active_equipment_tab),
-            evidence.equipmentConflicts.BodyMask(tab));
-    const bool missingBody=evidence.MissingSelectedEquipmentBody(ch,tab,
-        [](const Character& owner,int selected){return CaptureSource::HasRetrievedEquipmentBody(owner,selected);});
-    if(missingBody){
-        projection.emplace();projection->value.profession=ch.profession;projection->value.active_equipment_tab=tab;
-    }
+    const auto projection=ConfigurationComparison::Equipment(ch,evidence.EquipmentFor(ch,tab),tab,
+        evidence.MissingSelectedEquipmentBody(ch,tab,
+            [](const Character& owner,int selected){return CaptureSource::HasRetrievedEquipmentBody(owner,selected);}));
     const auto& display=projection?projection->value:ch;
     DemandVisibleEquipmentMetadata(display,tab,false);
     if(projection){
-        ImGui::TextDisabled(missingBody?"Active equipment body not reported":projection->Any()?"Equipment: Live + API":"Equipment: Live");
+        ImGui::TextDisabled(projection->missingBody?"Active equipment body not reported":"Equipment: Live");
         if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Skin and ordered dye observations may be reported by Live. Unavailable channels are not assumed removed. Wardrobe export requires compatible exact-template appearance.");
     }else if(evidence.EquipmentConflictFor(tab,ch.active_equipment_tab))
         ImGui::TextDisabled("Retrieved equipment may not reflect the current configuration.");
@@ -1054,11 +1046,8 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
         if(ImGui::IsItemHovered())UI::Hint("Save and Share use retrieved build data. Partial observations are not exported as complete templates.");
     }else if(evidence.BuildConflictFor(bt->tab,ch.active_build_tab)){
         // A contradictory retrieved body is not an empty current build.
-        // Keep only independently compatible retrieved fields, explicitly
-        // as fallback; a selection-only receipt still provides no body.
-        BuildTemplate unknown;unknown.tab=bt->tab;unknown.profession=ch.profession;
-        projection=ConfigurationComparison::Build(ch,unknown,evidence.BuildSelectionConflictFor(bt->tab,ch.active_build_tab),
-            evidence.BuildBodyConflictMask(bt->tab));
+        // Without an admitted body, do not reconstruct it from old fields.
+        projection.emplace();projection->value.tab=bt->tab;projection->value.profession=ch.profession;
         bt=&projection->value;
         ImGui::TextDisabled("Retrieved build may not reflect the selected configuration.");
     }

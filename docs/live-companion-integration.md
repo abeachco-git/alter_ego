@@ -5,6 +5,10 @@
 Reference: reviewed Live release contract at 66939e848af4d50dfaa48f062262ab212148478f.
 Package C established benign host integration. Package D is authorized for capability integration and residual corrections; Package E owns production provisioning and publication.
 
+## Current source-selection correction (2026-12-13)
+
+The owner supersedes older field-by-field read-only configuration fallback descriptions below. Exact admitted Live equipment bodies and supported Live build selections are authoritative; positive, explicit empty and unreported fields are not overwritten with retrieved values. Compatible exact-template API data remains appropriate for currently unsupported aquatic skills, template companions/contextual Revenant and weapon proficiency, or when an applicable Live body is absent. Source provenance remains visible. Existing API-only acquisition, retained conflict checks, public metadata and independently qualified capture/wardrobe export contracts are unchanged. Health reports actual unevaluated requirements rather than full-snapshot coverage when a verified difference exists. This is a source checkpoint; exact qualification and owner acceptance remain open.
+
 ## First independently testable layer
 
 - LiveReleasePolicy.h implements bounded canonical wire parsing, exact-byte

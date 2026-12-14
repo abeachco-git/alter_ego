@@ -248,7 +248,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         ImGui::TextColored(warningColor, "| %zu unverified", unverified);
     }
     if (ImGui::IsItemHovered())
-        AlterEgo::UI::Hint((result.PartialLiveBuild()||result.PartialLiveEquipment())?"Partial Live observations are compared only where qualified. Explicitly labeled fallback uses retrieved API fields; it does not prove a current Live value.":"Compared against retrieved character data. Unverified fields lack sufficient evidence.");
+        AlterEgo::UI::Hint((result.PartialLiveBuild()||result.PartialLiveEquipment())?"Live is authoritative for supported configuration fields. API is used for unsupported capabilities or when no Live body is available; retrieved data is not current Live evidence.":"Compared against retrieved character data. Unverified fields lack sufficient evidence.");
     int bulkExpansion=-1;
     if(!verifiedMatch){
         ImGui::TextDisabled("%zu matching / %zu different / %zu not fully checked",
