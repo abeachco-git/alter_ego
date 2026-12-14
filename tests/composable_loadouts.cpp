@@ -178,7 +178,7 @@ void CheckEngineerBuildTransitions(){
         const auto body=admit();assert(body&&body->tab==3&&body->specializations[0].spec_id==101);
         const auto view=CC::Build(api,*body,false,conflicts.BodyMask(3));
         assert(view.value.specializations[0].spec_id==101&&view.value.specializations[0].traits[2]==10107);
-        assert(view.value.specializations[1].explicitly_empty&&view.value.specializations[2].explicitly_empty);
+        assert(!view.value.specializations[1].explicitly_empty&&!view.value.specializations[2].explicitly_empty);
         assert(!body->specializations[1].explicitly_empty&&!body->specializations[2].explicitly_empty);
     }
     setLine(0,101,1);wire.skills[0]=known(202);
@@ -696,7 +696,7 @@ void CheckConfiguration(){
         assert(!bodyOnly.ObservedBuildTab(target)&&!bodyOnly.buildSerial&&bodyOnly.BuildFor(target,1)==buildOne.get());
         activeFresh=true;activeMarker=2;
         const auto mixed=AlterEgo::ConfigurationComparison::Build(target,*received.BuildFor(target,1),false);
-        assert(mixed.elite&&mixed.value.terrestrial_skills.elite==55&&!mixed.value.is_active);
+        assert(!mixed.value.terrestrial_skills.elite&&!mixed.value.is_active);
         assert(!AlterEgo::ConfigurationComparison::Build(target,*received.BuildFor(target,1),true).Any());
         buildConflict=true;auto contradicted=read("A","Hero",1);
         assert(contradicted.BuildConflictFor(1,2)&&!contradicted.BuildSelectionConflict());
@@ -778,9 +778,13 @@ void CheckConfiguration(){
         assert(!result.BuildCovered()&&result.EquipmentCovered()&&result.UnverifiedCount()==1&&
             !result.DifferenceCount()&&!AlterEgo::Recognize(result).Full());
     }
-    // Compare only with an exact, previously retrieved tab. Live values
-    // win; unknown utility positions do not construct a mixed set.
+    // Only unsupported capability groups borrow exact retrieved data.
     namespace CC=AlterEgo::ConfigurationComparison;
+    const auto liveEquipment=[](const AlterEgo::Character& api,const AlterEgo::Character& live){
+        auto selected=CC::Equipment(api,&live,live.active_equipment_tab,false);
+        assert(selected&&!selected->missingBody);
+        return *selected;
+    };
     AlterEgo::Character baseline;baseline.profession="Example";
     baseline.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=1;
     auto& api=baseline.build_tabs.emplace_back();api=*projected;
@@ -788,26 +792,27 @@ void CheckConfiguration(){
     api.terrestrial_skills.utilities[0]=21;api.terrestrial_skills.utilities[1]=22;api.terrestrial_skills.utilities[2]=23;
     api.aquatic_skills.heal=24;api.weapons={1};api.weapons_known=true;
     auto fallback=CC::Build(baseline,*projected,false);
-    assert(fallback.Any()&&fallback.lines==2&&fallback.elite&&fallback.utilities&&fallback.aquatic&&fallback.weapons);
-    assert(fallback.value.terrestrial_skills.heal==12&&!fallback.heal&&fallback.value.terrestrial_skills.elite==55);
+    assert(fallback.Any()&&fallback.aquatic&&!fallback.value.weapons_known&&fallback.value.weapons.empty());
+    assert(fallback.value.terrestrial_skills.heal==12&&!fallback.value.terrestrial_skills.elite);
+    assert(!fallback.value.specializations[1].spec_id&&!fallback.value.terrestrial_skills.utilities[0]);
     AlterEgo::ComparisonRow sourceRow;sourceRow.group="Traits";sourceRow.field="Line 2 Adept";
-    assert(fallback.IsApi(sourceRow));sourceRow.field="Line 1 Adept";assert(!fallback.IsApi(sourceRow));
+    assert(!fallback.IsApi(sourceRow));sourceRow.field="Line 1 Adept";assert(!fallback.IsApi(sourceRow));
     auto partial=*projected;partial.terrestrial_skills.utilities[0]=31;
     fallback=CC::Build(baseline,partial,false);
-    assert(!fallback.utilities&&fallback.value.terrestrial_skills.utilities[0]==31&&!fallback.value.terrestrial_skills.utilities[1]);
+    assert(fallback.value.terrestrial_skills.utilities[0]==31&&!fallback.value.terrestrial_skills.utilities[1]);
     assert(!CC::Build(baseline,partial,true).Any());
     auto incompatible=partial;incompatible.specializations[0].spec_id=99;
     auto isolated=CC::Build(baseline,incompatible,false);
-    assert(isolated.lines==2&&!isolated.elite&&!isolated.utilities&&!isolated.aquatic);
+    assert(!isolated.Any()&&!isolated.value.specializations[1].spec_id&&!isolated.value.terrestrial_skills.elite);
     assert(isolated.value.specializations[0].spec_id==99);
     auto tierMissing=*projected;tierMissing.specializations[0].traits[1]=0;
     auto tierFallback=CC::Build(baseline,tierMissing,false);
-    assert(tierFallback.traits[0]==2u);
-    sourceRow.field="Line 1 Master";assert(tierFallback.IsApi(sourceRow));
+    assert(!tierFallback.value.specializations[0].traits[1]);
+    sourceRow.field="Line 1 Master";assert(!tierFallback.IsApi(sourceRow));
     auto protectedTier=CC::Build(baseline,tierMissing,false,1u<<3);
-    assert(!protectedTier.traits[0]&&protectedTier.lines==2&&!protectedTier.elite);
+    assert(!protectedTier.Any()&&!protectedTier.value.specializations[0].traits[1]);
     auto protectedSkill=CC::Build(baseline,*projected,false,1u<<17);
-    assert(!protectedSkill.elite&&protectedSkill.lines==2&&protectedSkill.utilities&&protectedSkill.aquatic);
+    assert(!protectedSkill.value.terrestrial_skills.elite&&protectedSkill.aquatic);
     auto wrongTab=partial;wrongTab.tab=2;assert(!CC::Build(baseline,wrongTab,false).Any());
     baseline.build_tabs.push_back(api);assert(!CC::Build(baseline,partial,false).Any());
     row.active={};assert(!ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession));
@@ -941,12 +946,11 @@ void CheckConfiguration(){
         auto retained=noConflicts;retained[GWL_EQUIP_HELM]=32;
         assert(!RetrievedWardrobeCompatible(retrieved,2,nullptr,retained,effectiveSkin));
         retrieved.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
-        auto overlay=CC::Equipment(retrieved,*admitted,false);
+        auto overlay=liveEquipment(retrieved,*admitted);
         assert(overlay.value.equipment.front().skin==9001&&overlay.value.equipment.front().dyes.empty());
         auto absent=*admitted;absent.equipment.front().skin=0;
-        overlay=CC::Equipment(retrieved,absent,false);
-        assert(overlay.Has("Helm",CC::Skin)&&overlay.value.equipment.front().skin==9002&&overlay.value.equipment.front().dyes.empty());
-        assert(!CC::Equipment(retrieved,absent,true).value.equipment.front().skin);
+        overlay=liveEquipment(retrieved,absent);
+        assert(!overlay.value.equipment.front().skin&&overlay.value.equipment.front().dyes.empty());
         auto old=*admitted;old.equipment.front().skin=9006;
         EquipmentConflicts owner;EquipmentObservation observation;
         Persistence::ReconcileEquipmentReceipt(owner,old,observation,receipt,2,true,&*admitted);
@@ -1147,75 +1151,35 @@ void CheckConfiguration(){
         Persistence::CompareAdmittedComponents(different,complete.operator->(),rejected,true);
         assert(rejected.body.slots[GWL_EQUIP_HELM].Conflict());
     }
-    const auto gearFallback=CC::Equipment(gearApi,*admittedGear,false);
-    const auto* helmFallback=AlterEgo::FindComparisonEquipment(gearFallback.value.equipment,"Helm",2);
-    assert(helmFallback&&helmFallback->stat_id==3&&helmFallback->infusions_observed&&helmFallback->infusions.size()==1);
-    assert(gearFallback.Has("Helm",CC::Stat|CC::Infusions)&&!gearFallback.Has("Helm",CC::Base|CC::Upgrades));
-    assert(gearFallback.Has("Boots",CC::Base)&&!gearFallback.Has("Coat",CC::Base));
-    assert(!gearFallback.value.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]);
-    assert(!CC::Equipment(gearApi,*admittedGear,true).Any());
-    // Local protection does not suppress compatible unrelated slots.
-    {
-        EquipmentBodyConflicts local;
-        local.slots[GWL_EQUIP_HELM].Compare(2,true);
-        auto overlay=CC::Equipment(gearApi,*admittedGear,false,local.Mask());
-        assert(!overlay.Has("Helm",CC::Stat)&&overlay.Has("Helm",CC::Infusions)&&overlay.Has("Boots",CC::Base));
-        local.slots[GWL_EQUIP_HELM].Compare(1,true);
-        overlay=CC::Equipment(gearApi,*admittedGear,false,local.Mask());
-        assert(!overlay.Has("Helm",CC::Base|CC::Stat|CC::Upgrades|CC::Infusions|CC::Skin)&&overlay.Has("Boots",CC::Base));
-        auto missing=*admittedGear;missing.equipment.clear();
-        overlay=CC::Equipment(gearApi,missing,false,local.Mask());
-        assert(!overlay.Has("Helm",CC::Base)&&overlay.Has("Boots",CC::Base));
-        local.slots[GWL_EQUIP_HELM].Compare(1,false);
-        local.slots[GWL_EQUIP_HELM].Compare(2,false);
-        overlay=CC::Equipment(gearApi,missing,false,local.Mask());
-        assert(overlay.Has("Helm",CC::Base)&&overlay.Has("Boots",CC::Base));
-        assert(!CC::Equipment(gearApi,missing,true,local.Mask()).Any());
-    }
+    const auto selectedGear=liveEquipment(gearApi,*admittedGear);
+    const auto* helmCurrent=AlterEgo::FindComparisonEquipment(selectedGear.value.equipment,"Helm",2);
+    assert(helmCurrent&&!helmCurrent->stat_id&&!helmCurrent->infusions_observed&&helmCurrent->infusions.empty());
+    assert(!AlterEgo::FindComparisonEquipment(selectedGear.value.equipment,"Boots",2));
+    assert(!AlterEgo::FindComparisonEquipment(selectedGear.value.equipment,"Coat",2));
+    assert(!selectedGear.value.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]);
+    // Selection of the full API body remains possible only without a Live body.
+    assert(!CC::Equipment(gearApi,nullptr,2,false));
+    auto markerOnly=CC::Equipment(gearApi,nullptr,2,true);
+    assert(markerOnly&&markerOnly->missingBody&&markerOnly->value.equipment.empty());
+    auto missing=*admittedGear;missing.equipment.clear();
+    assert(liveEquipment(gearApi,missing).value.equipment.empty());
     auto replacement=*admittedGear;
-    const auto replacementHelm=[&]()->AlterEgo::EquipmentItem&{
-        return *std::find_if(replacement.equipment.begin(),replacement.equipment.end(),[](const auto& item){return item.slot=="Helm";});
-    };
-    replacementHelm().id=99;
-    auto replaceFallback=CC::Equipment(gearApi,replacement,false);
-    assert(!replaceFallback.Has("Helm",CC::Stat|CC::Infusions));
-    replacement=*admittedGear;replacementHelm().infusions={99};
-    replaceFallback=CC::Equipment(gearApi,replacement,false);
-    assert(!replaceFallback.Has("Helm",CC::Infusions));
+    auto& replacementHelm=*std::find_if(replacement.equipment.begin(),replacement.equipment.end(),[](const auto& item){return item.slot=="Helm";});
+    replacementHelm.id=99;replacementHelm.infusions={99};
+    const auto replaced=liveEquipment(gearApi,replacement);
+    const auto* selectedHelm=AlterEgo::FindComparisonEquipment(replaced.value.equipment,"Helm",2);
+    assert(selectedHelm&&selectedHelm->id==99&&selectedHelm->infusions==std::vector<uint32_t>{99}&&!selectedHelm->stat_id);
     gearApi.equipment.push_back(apiHelm);
-    assert(!CC::Equipment(gearApi,*admittedGear,false).Has("Helm",CC::Stat|CC::Infusions));
-    AlterEgo::BuildComparison sourceCheck;
-    sourceCheck.Add("Equipment stats","Helm","3","3","3","3");
-    sourceCheck.Add("Runes","Types / counts","1","2","1","2");
-    sourceCheck.Add("Infusion totals","Agony Resistance","1","1","1","1");
-    sourceCheck.ClassifySources([&](const auto& row){return gearFallback.Source(row);});
-    assert(sourceCheck.Rows()[0].source==AlterEgo::ComparisonSource::ApiFallback);
-    assert(sourceCheck.Rows()[1].source==AlterEgo::ComparisonSource::MixedApiLive);
-    assert(!sourceCheck.Rows()[1].verified&&!sourceCheck.Rows()[2].verified);
-    assert(sourceCheck.DifferenceCount()==0&&sourceCheck.UnverifiedCount()==2);
-    assert(AlterEgo::Recognize(sourceCheck).equipmentApiFallback&&!AlterEgo::Recognize(sourceCheck).buildApiFallback);
-    // One terrestrial set must not inherit the other set's fallback.
-    {
-        CC::EquipmentFallback sources;
-        sources.api["WeaponB1"]=CC::Base|CC::Upgrades;
-        AlterEgo::BuildComparison sets;
-        sets.Add("Sigils","Terrestrial Set I","1","1","1","1");
-        sets.Add("Sigils","Terrestrial Set II","2","2","2","2");
-        sets.ClassifySources([&](const auto& row){return sources.Source(row);});
-        assert(sets.Rows()[0].verified&&sets.Rows()[0].source==AlterEgo::ComparisonSource::PartialLive);
-        assert(!sets.Rows()[1].verified&&sets.Rows()[1].source==AlterEgo::ComparisonSource::MixedApiLive);
-        assert(sets.UnverifiedCount()==1);
-        AlterEgo::BuildComparison totals;
-        totals.Add("Infusion totals","Terrestrial Set I / Agony Resistance","1","1","1","1");
-        totals.Add("Infusion totals","Terrestrial Set II / Agony Resistance","1","1","1","1");
-        sources.api["WeaponB1"]=CC::Base|CC::Infusions;
-        totals.ClassifySources([&](const auto& row){return sources.Source(row);});
-        assert(totals.Rows()[0].verified&&totals.Rows()[0].source==AlterEgo::ComparisonSource::PartialLive);
-        assert(!totals.Rows()[1].verified&&totals.Rows()[1].source==AlterEgo::ComparisonSource::MixedApiLive);
-        sources.api["Ring1"]=CC::Infusions;
-        assert(sources.Source(totals.Rows()[0])==AlterEgo::ComparisonSource::CompatibleApiLive);
-        assert(sources.Source(totals.Rows()[1])==AlterEgo::ComparisonSource::MixedApiLive);
-    }
+    assert(!AlterEgo::FindComparisonEquipment(liveEquipment(gearApi,*admittedGear).value.equipment,"Helm",2)->stat_id);
+    // With one authoritative body, verified and unresolved set results
+    // retain their independent verdicts, without cross-set API borrowing.
+    AlterEgo::BuildComparison sets;
+    sets.Add("Sigils","Terrestrial Set I","1","1","1","1");
+    sets.AddUnverified("Sigils","Terrestrial Set II","2","Not reported");
+    sets.ClassifySources([](const auto&){return AlterEgo::ComparisonSource::PartialLive;});
+    assert(sets.Rows()[0].verified&&sets.Rows()[0].source==AlterEgo::ComparisonSource::PartialLive);
+    assert(!sets.Rows()[1].verified&&sets.UnverifiedCount()==1);
+    assert(!AlterEgo::Recognize(sets).equipmentApiFallback);
     AlterEgo::BuildComparison protective;
     protective.Add("Equipment stats","Helm","3","3","3","3");
     protective.Add("Exact item IDs","Helm","15","16","15","16");
@@ -1242,39 +1206,25 @@ void CheckConfiguration(){
     assert(!Persistence::AdmittedEquipment(*equipment,Persistence::Receipt{}));
     auto partialApi=*equipment;partialApi.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
     partialApi.equipment[0].infusions={42,42,42};partialApi.equipment[0].infusions_observed=true;
-    auto compatible=CC::Equipment(partialApi,*admittedPartial,false);
-    assert(compatible.Has("Ring1",CC::Infusions)&&compatible.value.equipment[0].infusions_observed&&compatible.value.equipment[0].infusions.size()==3);
-    AlterEgo::ComparisonRow infusionRow;infusionRow.group="Infusions";infusionRow.field="Ring1 infusions";
-    assert(compatible.Source(infusionRow)==AlterEgo::ComparisonSource::MixedApiLive);
-    // The same base with no reported collection can borrow a complete
-    // retrieved field. The aggregate source classification must preserve
-    // already-established verdicts without promoting unknown rows.
+    auto compatible=liveEquipment(partialApi,*admittedPartial);
+    assert(compatible.value.equipment[0].infusions==std::vector<uint32_t>({42,42})&&!compatible.value.equipment[0].infusions_observed);
     auto wholeCurrent=*admittedPartial;
     wholeCurrent.equipment[0].infusions.clear();
     wholeCurrent.equipment[0].infusions_observed=false;
-    const auto wholeFallback=CC::Equipment(partialApi,wholeCurrent,false);
-    assert(wholeFallback.Has("Ring1",CC::Infusions)&&!wholeFallback.Has("Ring1",CC::Base));
-    assert(wholeFallback.value.equipment[0].infusions_observed&&
-        wholeFallback.value.equipment[0].infusions==std::vector<uint32_t>({42,42,42}));
+    const auto whole=liveEquipment(partialApi,wholeCurrent);
+    assert(whole.value.equipment[0].infusions.empty()&&!whole.value.equipment[0].infusions_observed);
     AlterEgo::BuildComparison wholeAggregate;
-    wholeAggregate.Add("Infusion totals","Agony Resistance","1","1","1","1");
-    wholeAggregate.Add("Infusion totals","Power","1","2","1","2");
-    wholeAggregate.AddUnverified("Infusion totals","Precision","1","Unknown");
-    wholeAggregate.ClassifySources([&](const auto& row){return wholeFallback.Source(row);});
-    assert(wholeAggregate.Rows()[0].source==AlterEgo::ComparisonSource::CompatibleApiLive);
+    wholeAggregate.Add("Infusion totals","Terrestrial Set I / Agony Resistance","1","1","1","1");
+    wholeAggregate.Add("Infusion totals","Terrestrial Set I / Power","1","2","1","2");
+    wholeAggregate.AddUnverified("Infusion totals","Terrestrial Set II / Precision","1","Not reported");
+    wholeAggregate.ClassifySources([](const auto&){return AlterEgo::ComparisonSource::PartialLive;});
     assert(wholeAggregate.Rows()[0].verified&&wholeAggregate.Rows()[0].matches);
     assert(wholeAggregate.Rows()[1].verified&&!wholeAggregate.Rows()[1].matches);
     assert(!wholeAggregate.Rows()[2].verified&&wholeAggregate.DifferenceCount()==1&&wholeAggregate.UnverifiedCount()==1);
-    assert(AlterEgo::Recognize(wholeAggregate).equipmentApiFallback);
-    AlterEgo::BuildComparison unsafeAggregate;
-    unsafeAggregate.Add("Infusion totals","Agony Resistance","1","1","1","1");
-    unsafeAggregate.ClassifySources([&](const auto& row){return compatible.Source(row);});
-    assert(unsafeAggregate.Rows()[0].source==AlterEgo::ComparisonSource::MixedApiLive);
-    assert(!unsafeAggregate.Rows()[0].verified&&unsafeAggregate.UnverifiedCount()==1);
+    assert(!AlterEgo::Recognize(wholeAggregate).equipmentApiFallback);
     partialApi.equipment[0].infusions={42,43,43};
-    auto contradictory=CC::Equipment(partialApi,*admittedPartial,false);
-    assert(!contradictory.Has("Ring1",CC::Infusions)&&contradictory.value.equipment[0].infusions.size()==2&&!contradictory.value.equipment[0].infusions_observed);
-    assert(!CC::Equipment(partialApi,*admittedPartial,true).Any());
+    auto contradictory=liveEquipment(partialApi,*admittedPartial);
+    assert(contradictory.value.equipment[0].infusions.size()==2&&!contradictory.value.equipment[0].infusions_observed);
     ring.infusions[1]={GWL_VALUE_KNOWN,42};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
     assert(equipment&&equipment->equipment.front().infusions.size()==3&&equipment->equipment.front().infusions_observed);
@@ -1327,11 +1277,11 @@ void CheckConfiguration(){
         assert(winner&&winner->equipment[0].upgrades==ordinary->equipment[0].upgrades&&!winner->equipment[0].upgrades_observed);
         auto old=*ordinary;old.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
         old.equipment[0].upgrades={24615,24618};old.equipment[0].upgrades_observed=true;
-        auto fallback=CC::Equipment(old,*winner,false);
-        assert(fallback.Has("WeaponA1",CC::Upgrades)&&fallback.value.equipment[0].upgrades==old.equipment[0].upgrades);
+        auto fallback=liveEquipment(old,*winner);
+        assert(fallback.value.equipment[0].upgrades==std::vector<uint32_t>{24618}&&!fallback.value.equipment[0].upgrades_observed);
         old.equipment[0].upgrades={24615,24615};
-        fallback=CC::Equipment(old,*winner,false);
-        assert(!fallback.Has("WeaponA1",CC::Upgrades)&&fallback.value.equipment[0].upgrades==std::vector<uint32_t>{24618});
+        fallback=liveEquipment(old,*winner);
+        assert(fallback.value.equipment[0].upgrades==std::vector<uint32_t>{24618}&&!fallback.value.equipment[0].upgrades_observed);
         weapon.upgrades[1]=known(999999);
         ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
         assert(ordinary&&ordinary->equipment[0].upgrades==std::vector<uint32_t>{24618}&&!ordinary->equipment[0].upgrades_observed);
@@ -1386,8 +1336,8 @@ void CheckConfiguration(){
             auto unknown=cleared;unknown[slot-1].state=GWL_SLOT_UNKNOWN;
             auto unknownBody=admit(unknown);
             assert(unknownBody&&!at(*unknownBody,slot));
-            auto blocked=CC::Equipment(api,*unknownBody,false,conflicts.BodyMask(2));
-            assert(!at(blocked.value,slot)&&!blocked.Has(EquipmentSlot(slot),CC::Base));
+            auto blocked=liveEquipment(api,*unknownBody);
+            assert(!at(blocked.value,slot));
             auto returned=admit(rows);
             delta={};EquipmentDifferences(api,rows[slot-1],delta);
             receipt={Persistence::EquipmentFields(2,&*returned,true,true)};
@@ -1421,9 +1371,9 @@ void CheckConfiguration(){
         auto receipt=Persistence::Receipt{Persistence::EquipmentFields(2,&*body,true,true)};
         Persistence::ReconcileEquipmentReceipt(conflicts,api,delta,receipt,2,true,&*body);
         assert(conflicts.BodyMask(2)[GWL_EQUIP_HELM]&32u);
-        const auto overlay=CC::Equipment(api,*body,false,conflicts.BodyMask(2));
+        const auto overlay=liveEquipment(api,*body);
         assert(at(overlay.value,GWL_EQUIP_HELM)->id==15&&!at(overlay.value,GWL_EQUIP_HELM)->skin);
-        assert(!overlay.Has("Helm",CC::Skin)&&at(overlay.value,GWL_EQUIP_BACK)->skin==9004);
+        assert(at(overlay.value,GWL_EQUIP_BACK)->skin==9004);
         helm.skin_id=known(9001);body=admit(changed);delta={};
         EquipmentDifferences(api,helm,delta);ProtectChangedEquipmentSkin(api,helm,delta,true,ExplicitRetrievedSkin);
         receipt={Persistence::EquipmentFields(2,&*body,true,true)};
@@ -1475,9 +1425,9 @@ void CheckConfiguration(){
         assert(!ProjectActiveEquipment<ConfigurationCatalog>({helmet},"Engineer"));
         auto old=*initial;old.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
         auto removed=admit(make(GWL_EQUIP_WEAPON_B_MAIN,0));assert(removed);
-        auto removal=CC::Equipment(old,*removed,false);
+        auto removal=liveEquipment(old,*removed);
         const auto* empty=AlterEgo::FindComparisonEquipment(removal.value.equipment,"WeaponB1",2);
-        assert(empty&&empty->explicitly_empty&&!empty->id&&!removal.Has("WeaponB1",CC::Base));
+        assert(empty&&empty->explicitly_empty&&!empty->id);
         // An unavailable replacement must not revive a removed item; a
         // contradictory weapon pair must not borrow an old opposite hand.
         EquipmentBodyConflicts local;
@@ -1489,15 +1439,15 @@ void CheckConfiguration(){
         auto oldPair=old;
         auto* b2=std::find_if(oldPair.equipment.begin(),oldPair.equipment.end(),[](const auto& item){return item.slot=="WeaponB2";}).operator->();
         b2->id=100002;b2->explicitly_empty=false;
-        auto protectedOverlay=CC::Equipment(oldPair,missing,false,local.Mask());
-        assert(!protectedOverlay.Has("WeaponB1",CC::Base)&&!protectedOverlay.Has("WeaponB2",CC::Base));
+        auto protectedOverlay=liveEquipment(oldPair,missing);
+        assert(!AlterEgo::FindComparisonEquipment(protectedOverlay.value.equipment,"WeaponB1",2)&&!AlterEgo::FindComparisonEquipment(protectedOverlay.value.equipment,"WeaponB2",2));
         auto reequipped=admit(spear);assert(reequipped);
         auto stale=*removed;stale.scope_stamps=old.scope_stamps;
         for(const auto* api:{&old,&stale}){
-            auto current=CC::Equipment(*api,*reequipped,false);
+            auto current=liveEquipment(*api,*reequipped);
             const auto* item=AlterEgo::FindComparisonEquipment(current.value.equipment,"WeaponB1",2);
             assert(item&&item->id==108468&&!item->explicitly_empty&&item->stat_id==161);
-            assert(item->upgrades==std::vector<uint32_t>{24618}&&!current.Has("WeaponB1",CC::Base));
+            assert(item->upgrades==std::vector<uint32_t>{24618});
         }
         spear.item_id=known(73580);
         auto replacement=admit(spear);assert(replacement);
@@ -1517,7 +1467,7 @@ void CheckConfiguration(){
                 for(const auto& row:rows)if(static_cast<int>(row.template_index)+1==tab)
                     EquipmentDifferences(api,row,raw,active);
                 Persistence::ReconcileEquipmentReceipt(conflicts,api,raw,Persistence::Receipt{fields},tab,active,&*current);
-                return CC::Equipment(api,*current,false,conflicts.BodyMask(tab));
+                return liveEquipment(api,*current);
             };
             auto one=make(GWL_EQUIP_WEAPON_B_MAIN,100001);
             auto two=make(GWL_EQUIP_WEAPON_B_OFF,100002);
@@ -1533,7 +1483,7 @@ void CheckConfiguration(){
             auto twoHand=observe(dualApi,{main,off,spear,vacant},2,true);
             assert(at(twoHand.value,"WeaponB1")->id==73580&&at(twoHand.value,"WeaponB2")->explicitly_empty);
             auto noOffhand=observe(dualApi,{main,off,spear},2,true);
-            assert(!at(noOffhand.value,"WeaponB2")&&!noOffhand.Has("WeaponB2",CC::Base));
+            assert(!at(noOffhand.value,"WeaponB2"));
             auto bothEmpty=observe(dualApi,{main,off,make(GWL_EQUIP_WEAPON_B_MAIN,0),vacant},2,true);
             assert(at(bothEmpty.value,"WeaponB1")->explicitly_empty&&at(bothEmpty.value,"WeaponB2")->explicitly_empty);
             auto returned=observe(old,{main,off,make(GWL_EQUIP_WEAPON_B_MAIN,108468),vacant},2,true);
@@ -1545,10 +1495,10 @@ void CheckConfiguration(){
             auto instance=observe(old,{main,off,same,vacant},2,true);
             assert(at(instance.value,"WeaponB1")->stat_id==3);
             assert(at(instance.value,"WeaponB1")->upgrades==std::vector<uint32_t>{24615});
-            assert(!at(instance.value,"WeaponB1")->upgrades_observed&&!instance.Has("WeaponB1",CC::Upgrades));
+            assert(!at(instance.value,"WeaponB1")->upgrades_observed);
             auto unknown=make(GWL_EQUIP_WEAPON_B_MAIN,999999);
             auto unresolved=observe(old,{main,off,unknown,vacant},2,true);
-            assert(!at(unresolved.value,"WeaponB1")&&!unresolved.Has("WeaponB1",CC::Base));
+            assert(!at(unresolved.value,"WeaponB1"));
             // Identical base definitions across two templates remain
             // independent: no cross-template stat or socket inference.
             auto other=same;other.template_index=2;other.active=known(0);other.stat_id=known(161);
@@ -1584,8 +1534,8 @@ void CheckConfiguration(){
     assert(admittedEmpty&&admittedEmpty->equipment[0].explicitly_empty);
     assert(!Persistence::AdmittedEquipment(*empty,Persistence::Receipt{{emptyFields[0]}}));
     auto oldHelm=gearApi;oldHelm.equipment.clear();auto previousHelm=apiHelm;previousHelm.tab=1;oldHelm.equipment.push_back(previousHelm);
-    auto emptyFallback=CC::Equipment(oldHelm,*admittedEmpty,false);
-    assert(emptyFallback.value.equipment.size()==1&&emptyFallback.value.equipment[0].explicitly_empty&&!emptyFallback.Any());
+    auto emptyFallback=liveEquipment(oldHelm,*admittedEmpty);
+    assert(emptyFallback.value.equipment.size()==1&&emptyFallback.value.equipment[0].explicitly_empty);
     gear.state=GWL_SLOT_OCCUPIED;gear.item_id={GWL_VALUE_KNOWN,15};
     for(auto& v:gear.infusions)v={GWL_VALUE_KNOWN,0};
     for(auto& v:gear.upgrades)v={GWL_VALUE_KNOWN,0};
@@ -1595,8 +1545,8 @@ void CheckConfiguration(){
     assert(zeroFields.size()==4&&zeroFields[2].count==0&&zeroFields[3].count==0);
     auto admittedZero=Persistence::AdmittedEquipment(*zero,Persistence::Receipt{zeroFields});
     assert(admittedZero&&admittedZero->equipment[0].infusions_observed&&admittedZero->equipment[0].infusions.empty());
-    auto zeroFallback=CC::Equipment(oldHelm,*admittedZero,false);
-    assert(zeroFallback.value.equipment[0].infusions.empty()&&!zeroFallback.Has("Helm",CC::Infusions));
+    auto zeroFallback=liveEquipment(oldHelm,*admittedZero);
+    assert(zeroFallback.value.equipment[0].infusions.empty()&&zeroFallback.value.equipment[0].infusions_observed);
     // An all-template reply can be projected independently without
     // turning an inactive view into an active selection observation.
     {

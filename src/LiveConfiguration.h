@@ -267,8 +267,9 @@ inline bool SameRetrievedBar(const SkillBar& a,const SkillBar& b){
     return a.heal==b.heal&&a.elite==b.elite&&a.empty_slots==b.empty_slots&&SameRetrievedArray(a.utilities,b.utilities);
 }
 inline bool SameRetrievedBuild(const BuildTemplate& a,const BuildTemplate& b){
-    if(std::tie(a.tab,a.is_active,a.profession,a.pets_known,a.legends_known,a.legends_empty_slots,a.weapons_known,a.weapons)!=
-       std::tie(b.tab,b.is_active,b.profession,b.pets_known,b.legends_known,b.legends_empty_slots,b.weapons_known,b.weapons))return false;
+    // Supplemental build-link weapon IDs do not affect the Live build body.
+    if(std::tie(a.tab,a.is_active,a.profession,a.pets_known,a.legends_known,a.legends_empty_slots)!=
+       std::tie(b.tab,b.is_active,b.profession,b.pets_known,b.legends_known,b.legends_empty_slots))return false;
     for(int i=0;i<3;++i){
         const auto& x=a.specializations[i];const auto& y=b.specializations[i];
         if(x.spec_id!=y.spec_id||x.explicitly_empty!=y.explicitly_empty||x.empty_traits!=y.empty_traits||!SameRetrievedArray(x.traits,y.traits))return false;

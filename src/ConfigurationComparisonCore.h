@@ -18,21 +18,21 @@ inline int DetailEquipmentTab(int manual,int retrieved,int observed,int maxTab){
 }
 // The selected Live build owns every supported field, including explicit
 // empty selections. Only whole unsupported capabilities may use retrieved
-// data: aquatic skill bars, template companion choices and weapon
-// proficiency, plus the contextual Revenant stance/skill group. These are
+// data: aquatic skill bars and template companion choices, including the
+// contextual Revenant stance/skill group. These are
 // the currently documented provider projection limits, not zero tests on
 // supported skills/traits. Public catalog enrichment is independent.
 struct BuildFallback {
     BuildTemplate value;
-    bool aquatic=false,pets=false,legends=false,weapons=false;
-    bool Any()const{return aquatic||pets||legends||weapons;}
+    bool aquatic=false,pets=false,legends=false;
+    bool Any()const{return aquatic||pets||legends;}
     bool IsApi(const ComparisonRow& row)const{
         if(row.group=="Aquatic skills")return aquatic;
         if(row.group=="Ranger pets")return pets;
         if(row.group=="Revenant stances")return legends;
         if(row.group=="Terrestrial first stance")return legends;
         if(row.group=="Aquatic first stance")return legends&&aquatic;
-        return row.group=="Build"&&row.field=="Weapon proficiency IDs"&&weapons;
+        return false;
     }
 };
 inline bool KnownSkillBar(const SkillBar& b){
@@ -78,9 +78,6 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
     if(!KnownSkillBar(out.value.aquatic_skills)&&KnownSkillBar(api->aquatic_skills)&&
        (current.profession!="Revenant"||out.legends)){
         out.value.aquatic_skills=api->aquatic_skills;out.aquatic=true;
-    }
-    if(!out.value.weapons_known&&out.value.weapons.empty()&&(api->weapons_known||!api->weapons.empty())){
-        out.value.weapons=api->weapons;out.value.weapons_known=api->weapons_known;out.weapons=true;
     }
     return out;
 }

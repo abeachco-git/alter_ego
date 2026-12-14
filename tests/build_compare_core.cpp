@@ -74,6 +74,9 @@ int case_build_compare_core(int, char**) {
         next.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=200;
         stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
         assert(stable.build&&stable.equipment); // unchanged API inputs, not a new Live receipt
+        next.build_tabs[0].weapons={12,13};next.build_tabs[0].weapons_known=true;
+        stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(stable.build&&stable.equipment); // supplemental weapon IDs cannot invalidate a Live build
         next.equipment[0].id=21;stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
         assert(stable.build&&!stable.equipment);
         next.equipment=prior.equipment;next.build_tabs[0].terrestrial_skills.heal=11;
@@ -661,7 +664,7 @@ int case_build_compare_core(int, char**) {
     unknownSkill.AddSkill("Terrestrial skills", "Utility 2", "0", "200", "(empty)", "B", false);
     assert(ClassifyTemplateMatch(unknownSkill) == TemplateMatchStatus::Different);
     AlterEgo::BuildComparison nonSkill;
-    nonSkill.Add("Build", "Weapon proficiency IDs", "1", "2", "A", "B");
+    nonSkill.Add("Specializations", "Line 1", "1", "2", "A", "B");
     assert(ClassifyTemplateMatch(nonSkill) == TemplateMatchStatus::Different);
     AlterEgo::BuildComparison unverifiedTemplate;
     unverifiedTemplate.AddUnverified("Traits", "Line 2 Adept", "?", "?");
@@ -836,7 +839,7 @@ int case_build_compare_core(int, char**) {
         assert(!selected.Any()); // known contradiction protects dependent unsupported groups
         owner.build_tabs[0].specializations[0].traits[0]=0;owner.build_tabs[0].specializations[0].empty_traits=1;
         selected=ConfigurationComparison::Build(owner,current,false);
-        assert(selected.aquatic&&selected.weapons&&selected.value.aquatic_skills.heal==90);
+        assert(selected.aquatic&&selected.value.aquatic_skills.heal==90&&!selected.value.weapons_known&&selected.value.weapons.empty());
         assert(selected.value.terrestrial_skills.empty_slots==1&&!selected.value.terrestrial_skills.heal);
         assert(!selected.value.specializations[1].spec_id&&!selected.value.specializations[0].traits[0]);
         ComparisonRow aquatic; aquatic.group="Aquatic skills";
@@ -847,9 +850,9 @@ int case_build_compare_core(int, char**) {
         assert(!selected.value.terrestrial_skills.heal&&!selected.value.specializations[1].spec_id);
         assert(!ConfigurationComparison::Build(owner,current,true).Any());
         assert(!ConfigurationComparison::Build(owner,current,false,2u).Any());
-        current.aquatic_skills.empty_slots=31;current.weapons_known=true;
+        current.aquatic_skills.empty_slots=31;
         selected=ConfigurationComparison::Build(owner,current,false);
-        assert(!selected.Any()&&selected.value.aquatic_skills.empty_slots==31&&selected.value.weapons.empty());
+        assert(!selected.Any()&&selected.value.aquatic_skills.empty_slots==31&&!selected.value.weapons_known&&selected.value.weapons.empty());
     }
     {
         using namespace AlterEgo::SkillEdit;

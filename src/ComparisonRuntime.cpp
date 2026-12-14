@@ -170,18 +170,8 @@ AlterEgo::BuildComparison Calculate(
                 display(expectedSlots,i),display(observedSlots,i));
         }
     }
-    auto weaponList = [](const std::vector<uint32_t>& ids) {
-        std::string str;
-        for (uint32_t id : ids) {
-            if (!str.empty()) str += ", ";
-            str += std::to_string(id);
-        }
-        return str;
-    };
-    if (!saved.weapons.empty()) {
-        if(!live.weapons_known&&live.weapons.empty())result.AddUnverified("Build","Weapon proficiency IDs",weaponList(saved.weapons),"Unknown");
-        else result.Add("Build","Weapon proficiency IDs",weaponList(saved.weapons),weaponList(live.weapons),weaponList(saved.weapons),weaponList(live.weapons));
-    }
+    // Supplemental build-link weapon IDs are not equipment observations.
+    // Actual equipped weapon types and configuration are compared below.
 
     if (!saved.gear.empty() || !saved.infusion_totals.empty() || saved.relic_id || !saved.relic_name.empty() || saved.rune_id || !saved.rune_name.empty()) {
         auto getEquipped = [&](const std::string& slot) -> const AlterEgo::EquipmentItem* {
