@@ -2,6 +2,7 @@
 #include "AccountCacheSchema.h"
 #include "CharacterIdentityRuntime.h"
 #include "CharacterBatchCore.h"
+#include "CharacterMeasurements.h"
 #include "ClearsReset.h"
 #include <set>
 #include <stdexcept>
@@ -159,7 +160,7 @@ Fields Account(const std::string& account,const Json& raw){
 void Crafting(Fields& out,const Json& raw){
     List(out,raw,"crafting","crafting",256,[](const Json& j){
         Value v{"crafting"};v.text=Text(j.at("discipline"));if(v.text->empty())throw std::runtime_error("Missing crafting discipline");
-        v.rank=Number(j.at("rating"));v.done=Bool(j.at("active"));return v;
+        v.rank=CharacterMeasurements::Require(j,"rating");v.done=Bool(j.at("active"));return v;
     });
 }
 Fields Character(const CharacterIdentity::Address& address,const Json& raw,bool combined){
@@ -171,7 +172,11 @@ Fields Character(const CharacterIdentity::Address& address,const Json& raw,bool 
     Single(out,raw,"guild","guild","text",true);Single(out,raw,"title","title","id",true);
     Single(out,raw,"last_modified","last_modified","text",true);
     Single(out,raw,"gender","gender","text");
-    for(auto key:{"level","age","deaths"})Single(out,raw,key,key,"number");
+    for(auto key:{"level","age","deaths"}){
+        const bool level=std::string(key)=="level";
+        const auto n=CharacterMeasurements::Read(raw,key,level?1:0,level?80:(std::numeric_limits<int>::max)());
+        if(n)out.emplace(key,std::vector<Value>{{"number",*n}});
+    }
     List(out,raw,"flags","flags",256,[](const Json& j){return Scalar(j,"text");});
     if(!combined)return out;
     List(out,raw,"backstory","backstory",4096,[](const Json& j){return Scalar(j,"text");});

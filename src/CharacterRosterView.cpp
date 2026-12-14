@@ -1,4 +1,5 @@
 #include "CharacterRosterView.h"
+#include "CharacterMeasurements.h"
 #include "CharacterRosterOrder.h"
 #include "CharacterOrderCore.h"
 #include "CharacterRosterSearch.h"
@@ -181,9 +182,9 @@ void RenderHeaderMetadata(const AlterEgo::Character& ch, float width) {
     }
     for (size_t i = 0; i < ch.crafting.size(); ++i) {
         const auto& craft = ch.crafting[i];
-        const int level = i < ch.crafting_levels.size() ? ch.crafting_levels[i] : 0;
+        const int level = i < ch.crafting_levels.size() ? ch.crafting_levels[i] : -1;
         drawPair(GetCraftingIconId(craft), GetCraftingIconUrl(craft),
-                 craft.c_str(), std::to_string(level), i == 0);
+                 craft.c_str(), CharacterMeasurements::RatingText(level), i == 0);
     }
     ImGui::EndGroup();
 }
@@ -275,7 +276,7 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
         if (!appearance.compact) {
             if (showCrafting) extraLines++;
             if (displayAge.days >= 0) extraLines++;
-            if (appearance.playtime && ch.age > 0) extraLines++;
+            if (appearance.playtime && ch.age >= 0) extraLines++;
             if (appearance.lastLogin && lastLogin>0) extraLines++;
             if (appearance.birthdayMode != 2) {
                 int bdays = DaysUntilBirthday(ch.created);
@@ -532,8 +533,8 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
                     if (!rendered) ImGui::Dummy(ImVec2(craftIconSz, craftIconSz));
                     if (ImGui::IsItemHovered()) {
                         ImGui::BeginTooltip();
-                        int lvl = (ci < ch.crafting_levels.size()) ? ch.crafting_levels[ci] : 0;
-                        ImGui::Text("%s %d%s", disc.c_str(), lvl,
+                        int lvl = (ci < ch.crafting_levels.size()) ? ch.crafting_levels[ci] : -1;
+                        ImGui::Text("%s %s%s", disc.c_str(), CharacterMeasurements::RatingText(lvl).c_str(),
                             isActive ? "" : " (inactive)");
                         ImGui::EndTooltip();
                     }
@@ -566,7 +567,7 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
             }
 
             // 4. Playtime:
-            if (appearance.playtime && ch.age > 0) {
+            if (appearance.playtime && ch.age >= 0) {
                 int hours = ch.age / 3600;
                 ImGui::TextColored(labelCol, "Playtime:");
                 ImGui::SameLine();

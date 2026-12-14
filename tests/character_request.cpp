@@ -8,6 +8,7 @@
 #include "../src/AccountIdentity.h"
 #include "../src/CharacterRequest.h"
 #include "../src/CharacterBatchCore.h"
+#include "../src/CharacterMeasurements.h"
 #include "../src/StatisticsCore.h"
 #include "../src/RefreshStatusCore.h"
 #include <cassert>
@@ -181,6 +182,29 @@ int case_character_request(int,char**) {
         assert(!B::Field(invalid,S::Builds));
         invalid=first;invalid["crafting"]=nullptr;
         assert(!B::Field(invalid,S::Crafting));
+        namespace M=AlterEgo::CharacterMeasurements;
+        const J zero={{"discipline","Chef"},{"rating",0},{"active",false}};
+        auto measured=first;measured["crafting"]=J::array({zero});
+        assert(B::Field(measured,S::Crafting));
+        auto parsed=M::DecodeCrafting(measured.at("crafting"));
+        assert(parsed.complete&&parsed.rows.size()==1&&parsed.rows[0].rating==0&&!parsed.rows[0].active);
+        assert(M::RatingText(0)=="0"&&M::RatingText(-1)=="Unknown");
+        measured["crafting"][0].erase("rating");
+        parsed=M::DecodeCrafting(measured.at("crafting"));
+        assert(!parsed.complete&&!parsed.rows[0].rating&&!B::Field(measured,S::Crafting));
+        for(const auto& bad:{J(-1),J(uint64_t(UINT64_MAX)),J(1.5),J(false)}){
+            measured["crafting"][0]["rating"]=bad;
+            assert(!B::Field(measured,S::Crafting));
+            assert(!M::Read(J{{"age",bad}},"age"));
+        }
+        assert(M::Read(J{{"age",0}},"age")==0&&!M::Read(J::object(),"age"));
+        assert(!M::Read(J{{"level",0}},"level",1,80));
+        assert(M::Read(J{{"deaths",0}},"deaths")==0);
+        assert(M::DecodeCrafting(J::array()).complete);
+        auto encoded=M::EncodeCrafting({"Chef","Artificer"},{0,-1},{false,true});
+        assert(encoded[0].at("rating")==0&&encoded[0].at("active")==false&&!encoded[1].contains("rating"));
+        auto restored=M::DecodeCrafting(encoded);
+        assert(!restored.complete&&restored.rows[0].discipline=="Artificer"&&!restored.rows[0].rating&&restored.rows[1].rating==0);
     }
     ReplyGate gate;
     gate.Arm("A.B","/core");

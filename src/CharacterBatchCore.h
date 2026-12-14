@@ -1,6 +1,7 @@
 #pragma once
 #include "CharacterIdentityCore.h"
 #include "CharacterScopes.h"
+#include "CharacterMeasurements.h"
 #include <nlohmann/json.hpp>
 #include <map>
 #include <optional>
@@ -114,7 +115,7 @@ inline const Json* Field(const Json& row,CharacterScopes::Scope scope){
     if(scope==Core)return &row;
     if(scope==Physical)return nullptr; // shared storage broker validates physical rows
     try{
-        if(scope==Crafting){const auto& a=row.at("crafting");return a.is_array()?&a:nullptr;}
+        if(scope==Crafting){const auto& a=row.at("crafting");return CharacterMeasurements::DecodeCrafting(a).complete?&a:nullptr;}
         if(scope!=Builds&&scope!=Tabs)return nullptr;
         const auto& a=row.at(scope==Builds?"build_tabs":"equipment_tabs");
         const auto& count=row.at(scope==Builds?"build_tabs_unlocked":"equipment_tabs_unlocked");

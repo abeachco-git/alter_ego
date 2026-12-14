@@ -8,6 +8,7 @@
 #include "GW2APIMetadataState.h"
 #include "CharacterRequest.h"
 #include "CharacterBatchCore.h"
+#include "CharacterMeasurements.h"
 #include "NativeInventoryCore.h"
 #include "SkinDataCache.h"
 #include "SkinCache.h"
@@ -927,13 +928,11 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         case S::Crafting:{
                             auto craft=require(path+"/crafting",{"characters"},"Crafting");
                             if(craft.is_object())craft=craft.at("crafting").get<json>();
-                            if(!craft.is_array())throw std::runtime_error("Invalid crafting");
-                            for(const auto& row:craft)if(!row.is_object()||!row.contains("discipline")||!row.contains("rating")||!row.contains("active"))
-                                throw std::runtime_error("Incomplete crafting row");
+                            auto c=ParseCharacterJson(json{{"crafting",craft}});
+                            if(!c.crafting_cached)throw std::runtime_error("Incomplete crafting observation");
                             if(!combinedField)NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
                                 (void)Cache::PrivateObservations::CaptureCrafting(GetDataDirectory(),*address,craft,narrowObservationUs);return true;
                             });
-                            auto c=ParseCharacterJson(json{{"crafting",craft}});
                             next.crafting=std::move(c.crafting);next.crafting_levels=std::move(c.crafting_levels);
                             next.crafting_active=std::move(c.crafting_active);next.crafting_cached=true;break;
                         }
@@ -1172,13 +1171,24 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         Character c;
         c.name=name;c.profession=core.at("profession").get<std::string>();
         c.race=core.at("race").get<std::string>();c.gender=core.at("gender").get<std::string>();
-        c.created=core.at("created").get<std::string>();c.level=core.at("level").get<int>();
-        c.age=core.at("age").get<int>();c.deaths=core.at("deaths").get<int>();
+        c.created=core.at("created").get<std::string>();c.level=CharacterMeasurements::Require(core,"level",1,80);
+        c.age=CharacterMeasurements::Require(core,"age");c.deaths=CharacterMeasurements::Require(core,"deaths");
         c.last_modified=SafeStr(core,"last_modified");
         if(!CharacterIdentity::Normalize({c.created,c.profession,c.race})||
             c.gender.empty()||c.level<1||c.level>80||c.age<0||c.deaths<0)
             throw std::runtime_error("Incomplete character core");
         return c;
+    }
+
+    static bool DecodeCharacterCrafting(Character& ch,const json& rows){
+        const auto decoded=CharacterMeasurements::DecodeCrafting(rows);
+        ch.crafting.clear();ch.crafting_levels.clear();ch.crafting_active.clear();
+        for(const auto& craft:decoded.rows){
+            ch.crafting.push_back(craft.discipline);
+            ch.crafting_levels.push_back(craft.rating.value_or(-1));
+            ch.crafting_active.push_back(craft.active);
+        }
+        return decoded.complete;
     }
 
     Character GW2API::ParseCharacterJson(const json& cj) {
@@ -1187,35 +1197,15 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         ch.race = cj.value("race", "");
         ch.gender = cj.value("gender", "");
         ch.profession = cj.value("profession", "");
-        ch.level = cj.value("level", 0);
-        ch.age = cj.value("age", 0);
+        ch.level = CharacterMeasurements::Read(cj,"level",1,80).value_or(0);
+        ch.age = CharacterMeasurements::Read(cj,"age").value_or(-1);
         ch.created = cj.value("created", "");
-        ch.deaths = cj.value("deaths", 0);
+        ch.deaths = CharacterMeasurements::Read(cj,"deaths").value_or(-1);
         ch.active_build_tab = cj.value("active_build_tab", 0);
         ch.active_equipment_tab = cj.value("active_equipment_tab", 0);
 
-        if (cj.contains("crafting") && cj["crafting"].is_array()) {
-            ch.crafting_cached = true;
-            std::vector<std::tuple<std::string, int, bool>> allCrafts;
-            for (const auto& craft : cj["crafting"]) {
-                int rating = craft.value("rating", 0);
-                if (rating >= 1) {
-                    allCrafts.emplace_back(
-                        craft.value("discipline", ""),
-                        rating,
-                        craft.value("active", false));
-                }
-            }
-            std::sort(allCrafts.begin(), allCrafts.end(),
-                [](const auto& a, const auto& b) {
-                    return std::get<2>(a) > std::get<2>(b);
-                });
-            for (const auto& [disc, lvl, active] : allCrafts) {
-                ch.crafting.push_back(disc);
-                ch.crafting_levels.push_back(lvl);
-                ch.crafting_active.push_back(active);
-            }
-        }
+        if(cj.contains("crafting"))
+            ch.crafting_cached=DecodeCharacterCrafting(ch,cj.at("crafting"));
 
         if (cj.contains("equipment") && cj["equipment"].is_array()) {
             for (const auto& eq_json : cj["equipment"]) {
@@ -1358,25 +1348,16 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 cj["gender"] = ch.gender;
                 cj["profession"] = ch.profession;
                 cj["level"] = ch.level;
-                cj["age"] = ch.age;
+                if(ch.age>=0)cj["age"]=ch.age;
                 cj["created"] = ch.created;
                 cj["last_modified"] = ch.last_modified;
                 cj["data_refreshed"] = (int64_t)ch.data_refreshed;
                 static constexpr const char* stamps[]={"core_verified","builds_verified","tabs_verified","physical_verified","crafting_verified"};
                 for(size_t i=0;i<ch.scope_stamps.size();++i)cj[stamps[i]]=ch.scope_stamps[i];
-                cj["deaths"] = ch.deaths;
+                if(ch.deaths>=0)cj["deaths"]=ch.deaths;
                 cj["crafting_cached"] = ch.crafting_cached;
-                if (!ch.crafting.empty()) {
-                    json craft_arr = json::array();
-                    for (size_t ci = 0; ci < ch.crafting.size(); ci++) {
-                        json craft;
-                        craft["discipline"] = ch.crafting[ci];
-                        craft["rating"] = (ci < ch.crafting_levels.size()) ? ch.crafting_levels[ci] : 0;
-                        craft["active"] = (ci < ch.crafting_active.size()) ? ch.crafting_active[ci] : true;
-                        craft_arr.push_back(craft);
-                    }
-                    cj["crafting"] = craft_arr;
-                }
+                if(!ch.crafting.empty()||ch.crafting_cached)
+                    cj["crafting"]=CharacterMeasurements::EncodeCrafting(ch.crafting,ch.crafting_levels,ch.crafting_active);
                 cj["active_build_tab"] = ch.active_build_tab;
                 cj["active_equipment_tab"] = ch.active_equipment_tab;
 
@@ -1467,23 +1448,20 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     ch.race = cj.value("race", "");
                     ch.gender = cj.value("gender", "");
                     ch.profession = cj.value("profession", "");
-                    ch.level = cj.value("level", 0);
-                    ch.age = cj.value("age", 0);
+                    ch.level = CharacterMeasurements::Read(cj,"level",1,80).value_or(0);
+                    ch.age = CharacterMeasurements::Read(cj,"age").value_or(-1);
                     ch.created = cj.value("created", "");
                     ch.last_modified = cj.value("last_modified", "");
                     ch.data_refreshed = (time_t)cj.value("data_refreshed", (int64_t)0);
                     static constexpr const char* stamps[]={"core_verified","builds_verified","tabs_verified","physical_verified","crafting_verified"};
                     for(size_t i=0;i<ch.scope_stamps.size();++i)ch.scope_stamps[i]=cj.value(stamps[i],int64_t(0));
-                    ch.deaths = cj.value("deaths", 0);
+                    ch.deaths = CharacterMeasurements::Read(cj,"deaths").value_or(-1);
                     // Older character caches contain crafting arrays but no
                     // explicit fetched marker. Keep them valid automatically.
                     ch.crafting_cached = cj.value("crafting_cached", cj.contains("crafting"));
-                    if (cj.contains("crafting") && cj["crafting"].is_array()) {
-                        for (const auto& craft : cj["crafting"]) {
-                            ch.crafting.push_back(craft.value("discipline", ""));
-                            ch.crafting_levels.push_back(craft.value("rating", 0));
-                            ch.crafting_active.push_back(craft.value("active", true));
-                        }
+                    if(cj.contains("crafting")){
+                        const bool complete=DecodeCharacterCrafting(ch,cj.at("crafting"));
+                        ch.crafting_cached=ch.crafting_cached&&complete;
                     }
                     ch.active_build_tab = cj.value("active_build_tab", 0);
                     ch.active_equipment_tab = cj.value("active_equipment_tab", 0);

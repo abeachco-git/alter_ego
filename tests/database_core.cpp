@@ -41,6 +41,7 @@
 #include "../src/CharacterCache.h"
 #include "../src/InfusionTotalsCore.h"
 #include "../src/PrivateObservations.h"
+#include "../src/CharacterMeasurements.h"
 #include "../src/LiveConfigurationStore.h"
 #include "../src/LiveConfiguration.h"
 #include "../src/LiveConfigurationPersistence.h"
@@ -4608,6 +4609,22 @@ int case_database_core(int, char**) {
         namespace Cache=AlterEgo::Cache;
         using J=Cache::CharacterRows::Json;
         const auto root=(temp.dir/"characters").u8string();
+        {
+            namespace M=AlterEgo::CharacterMeasurements;
+            const auto measurementRoot=(temp.dir/"character-measurements").u8string();
+            auto rows=M::EncodeCrafting({"Chef","Artificer"},{0,-1},{false,true});
+            J character={{"name","Measurements"},{"account_name","A.B"},{"age",0},{"deaths",0},
+                {"crafting_cached",false},{"crafting",rows}};
+            assert(Cache::WriteCharacters(measurementRoot,J{{"last_updated",100},{"characters",J::array({character})}}));
+            auto restored=Cache::ReadCharacters(measurementRoot)->at("characters")[0];
+            assert(M::Read(restored,"age")==0&&M::Read(restored,"deaths")==0);
+            auto crafting=M::DecodeCrafting(restored.at("crafting"));
+            assert(!crafting.complete&&crafting.rows[0].discipline=="Artificer"&&!crafting.rows[0].rating&&crafting.rows[1].rating==0&&!crafting.rows[1].active);
+            character.erase("age");character["deaths"]=2;
+            assert(Cache::WriteCharacters(measurementRoot,J{{"last_updated",101},{"characters",J::array({character})}},true));
+            restored=Cache::ReadCharacters(measurementRoot)->at("characters")[0];
+            assert(!M::Read(restored,"age")&&M::Read(restored,"deaths")==2);
+        }
         const AlterEgo::Storage::Paths paths(root);
         J bt={{"tab",1},{"is_active",true},{"name","Build"},{"profession","Ranger"},
             {"pets",{1,2,3,4}},{"legends",{"a","b","c","d"}},{"weapons",{5,6}},
