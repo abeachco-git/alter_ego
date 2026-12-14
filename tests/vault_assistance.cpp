@@ -1,5 +1,6 @@
 #include "../src/VaultAssistance.h"
 #include "../src/EventReminderPersistence.h"
+#include "../src/WindowAttentionCore.h"
 #include "../src/VaultObjectiveFacts.h"
 #include <cassert>
 #include <algorithm>
@@ -250,6 +251,31 @@ int case_vault_assistance(int, char**) {
     auto invalid=persisted;invalid[0]["start"]=-1;
     bool rejected=false;try{R::Decode(elapsed,invalid,start-200,0);}catch(...){rejected=true;}
     assert(rejected&&elapsed.Has("Pending",start+1200));
+    // Visual pulse timing is independent of event UTC, audio and frame count.
+    namespace A=AlterEgo::WindowAttention;
+    A::Pulse pulse;
+    assert(pulse.Update(100,true,false)==0.f);
+    const float positive=pulse.Update(100+A::Duration/12,true,false);
+    const float negative=pulse.Update(100+A::Duration/4,true,false);
+    assert(positive>0.f&&positive<=A::MaxRadians&&negative<0.f&&negative>=-A::MaxRadians);
+    assert(pulse.Update(101,true,false)==0.f);
+    assert(pulse.Update(129.9,true,false)==0.f);
+    assert(pulse.Update(130,true,false)==0.f);
+    assert(pulse.Update(130.1,true,false)>0.f);
+    assert(pulse.Update(130.2,true,true)==0.f);
+    assert(pulse.Update(131,true,true)==0.f);
+    assert(pulse.Update(132,true,false)==0.f);
+    assert(pulse.Update(132.1,true,false)>0.f);
+    // New delivery/snooze expiry can restart an already visible surface.
+    pulse.Request();assert(pulse.Update(140,true,false)==0.f);
+    assert(pulse.Update(140.1,true,false)>0.f);
+    assert(pulse.Update(141,true,false)==0.f);
+    assert(pulse.Update(170,true,true)==0.f);
+    assert(pulse.Update(180,true,false)==0.f);
+    assert(pulse.Update(180.1,true,false)>0.f);
+    assert(pulse.Update(181,false,false)==0.f);
+    assert(pulse.Update(182,true,false)==0.f);
+    assert(pulse.Update(182.1,true,false)>0.f);
     const auto publication=W::ReadChanged(0);
     assert(publication.snapshot&&publication.revision!=0);
     assert(!W::ReadChanged(publication.revision).snapshot);

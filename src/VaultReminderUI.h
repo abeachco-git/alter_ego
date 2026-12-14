@@ -2,6 +2,7 @@
 #include "VaultAssistance.h"
 #include "EventReminderPersistence.h"
 #include "UIControls.h"
+#include "WindowAttentionCore.h"
 #include <atomic>
 #include <chrono>
 #include <ctime>
@@ -14,6 +15,10 @@ inline int64_t Utc(){return static_cast<int64_t>(std::time(nullptr));}
 inline int64_t Monotonic(){
     return std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+inline WindowAttention::Pulse& Attention(){static WindowAttention::Pulse state;return state;}
+inline double AttentionSeconds(){
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 inline bool Marked(const VaultAssist::Destination& d,int64_t utc){
     if(Reminders().Empty())return false;
@@ -97,15 +102,15 @@ struct SaveFrame {
         Persistence().retryAt=Monotonic()+5;
     }
 };
-inline void StartSession(){Reminders().StartSession();Persistence()={};Closing().store(false);}
+inline void StartSession(){Reminders().StartSession();Persistence()={};Attention().Reset();Closing().store(false);}
 inline void BeginShutdown(){Closing().store(true);}
-inline void Shutdown(){BeginShutdown();Reminders().Shutdown();Persistence()={};}
+inline void Shutdown(){BeginShutdown();Reminders().Shutdown();Persistence()={};Attention().Reset();}
 // Nonvisual coordination stays active even while every window is hidden.
 template<class Sound>
 inline int64_t Poll(bool soundEnabled,const Sound& sound){
     if(Closing().load())return 0;
     auto& state=Reminders();
-    if(state.Empty())return 0;
+    if(state.Empty()){Attention().Reset();return 0;}
     const auto now=Utc(),mono=Monotonic();
     if(now<=0)return 0;
     static uint64_t publication=0,added=0;
@@ -117,11 +122,16 @@ inline int64_t Poll(bool soundEnabled,const Sound& sound){
         });
         publication=changed.revision;added=currentAdded;
     }
-    state.Tick(now,mono,[&]{if(soundEnabled&&!Closing().load())(void)sound();});
+    state.Tick(now,mono,[&]{
+        Attention().Request();
+        if(soundEnabled&&!Closing().load())(void)sound();
+    });
     if(Closing().load())return 0;
-    return std::any_of(state.Records().begin(),state.Records().end(),[](const auto& r){
+    const bool visible=std::any_of(state.Records().begin(),state.Records().end(),[](const auto& r){
         return r.phase==EventReminder::Phase::Visible;
-    })?now:0;
+    });
+    if(!visible)Attention().Reset();
+    return visible?now:0;
 }
 template<class Copy>
 inline void RenderVisible(int64_t now,const Copy& copy){
@@ -135,7 +145,11 @@ inline void RenderVisible(int64_t now,const Copy& copy){
         ImGuiWindowFlags_NoNav|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoBringToFrontOnFocus|
         ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings;
     bool open=true;
-    if(UI::BeginWindow("Event Reminders##AE_EventReminders",&open,flags,UI::BackgroundRole::Protected)){
+    if(UI::BeginAttentionWindow("Event Reminders##AE_EventReminders",&open,flags,UI::BackgroundRole::Protected)){
+        const auto pos=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();
+        const bool interacting=ImGui::IsMouseHoveringRect(pos,ImVec2(pos.x+size.x,pos.y+size.y),false)||
+            (ImGui::IsWindowFocused()&&ImGui::IsMouseDown(ImGuiMouseButton_Left));
+        UI::DrawWindowAttentionFrame(Attention().Update(AttentionSeconds(),open,interacting));
         // Each row has independent actions. Closing the notification window
         // dismisses visible reminders, not future pending/snoozed ones.
         size_t i=0;bool first=true;
@@ -165,6 +179,6 @@ inline void RenderVisible(int64_t now,const Copy& copy){
         }
     }
     ImGui::End();
-    if(!open)state.DismissVisible();
+    if(!open){state.DismissVisible();Attention().Reset();}
 }
 }

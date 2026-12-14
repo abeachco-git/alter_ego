@@ -1123,6 +1123,34 @@ int case_selector_context(int, char**) {
     assert(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg).w==base.w);
     assert(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg).w==child.w);
     WindowTransparencyPercent=0;
+    // Actual ImGui draw-list regression: rotation appends only decorative
+    // vertices; the native window, cursor, content and style stay fixed.
+    io.MousePos=outside;ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(380,120));
+    const auto borderColor=ImGui::GetStyleColorVec4(ImGuiCol_Border);
+    bool attentionOpen=true;
+    assert(BeginAttentionWindow("Attention frame test",&attentionOpen,0,BackgroundRole::Protected));
+    auto* attentionDraw=ImGui::GetWindowDrawList();
+    const auto attentionPos=ImGui::GetWindowPos(),attentionSize=ImGui::GetWindowSize();
+    const auto attentionCursor=ImGui::GetCursorScreenPos();
+    const auto prefix=attentionDraw->VtxBuffer.Size;
+    std::vector<ImDrawVert> original;
+    for(int i=0;i<prefix;++i)original.push_back(attentionDraw->VtxBuffer[i]);
+    const auto clipBefore=attentionDraw->GetClipRectMin();
+    DrawWindowAttentionFrame(.08726646f);
+    assert(attentionDraw->VtxBuffer.Size>prefix);
+    for(int i=0;i<prefix;++i){
+        const auto& v=attentionDraw->VtxBuffer[i];
+        assert(v.pos.x==original[i].pos.x&&v.pos.y==original[i].pos.y&&v.col==original[i].col);
+    }
+    const auto clipAfter=attentionDraw->GetClipRectMin();
+    assert(clipBefore.x==clipAfter.x&&clipBefore.y==clipAfter.y);
+    assert(ImGui::GetWindowPos().x==attentionPos.x&&ImGui::GetWindowPos().y==attentionPos.y);
+    assert(ImGui::GetWindowSize().x==attentionSize.x&&ImGui::GetWindowSize().y==attentionSize.y);
+    assert(ImGui::GetCursorScreenPos().x==attentionCursor.x&&ImGui::GetCursorScreenPos().y==attentionCursor.y);
+    assert(ImGui::GetStyleColorVec4(ImGuiCol_Border).w==borderColor.w);
+    ImGui::Button("Stationary action");
+    ImGui::End();ImGui::Render();
     // Exercise both real shared footer overloads. Ordinary drawing does
     // not build diagnostics. Hover either indicator to obtain the compact
     // summary, with current page-specific exceptions on the activity side only.

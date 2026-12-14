@@ -124,6 +124,56 @@ bool BeginWindow(const char* name,bool* open,ImGuiWindowFlags flags,BackgroundRo
     return visible;
 }
 
+bool BeginAttentionWindow(const char* name,bool* open,ImGuiWindowFlags flags,BackgroundRole role){
+    // Suppress only native border drawing, not its layout thickness.
+    ImGui::PushStyleColor(ImGuiCol_Border,ImVec4(0,0,0,0));
+    const bool visible=BeginWindow(name,open,flags,role);
+    ImGui::PopStyleColor();
+    // The native title separator uses the same color as the outer border.
+    // Restore that stationary separator separately, with its original geometry.
+    auto* window=ImGui::GetCurrentWindow();
+    const float separator=ImGui::GetStyle().FrameBorderSize;
+    if(visible&&separator>0.f&&!(window->Flags&ImGuiWindowFlags_NoTitleBar)){
+        const float y=window->Pos.y+window->TitleBarHeight()-1.f;
+        auto* draw=window->DrawList;
+        draw->PushClipRectFullScreen();
+        draw->AddLine(ImVec2(window->Pos.x+window->WindowBorderSize,y),
+            ImVec2(window->Pos.x+window->Size.x-window->WindowBorderSize,y),
+            ImGui::GetColorU32(ImGuiCol_Border),separator);
+        draw->PopClipRect();
+    }
+    return visible;
+}
+
+void DrawWindowAttentionFrame(float radians){
+    auto* window=ImGui::GetCurrentWindow();
+    const bool rotating=std::abs(radians)>1.e-6f;
+    const float thickness=rotating?std::max(2.f,window->WindowBorderSize):window->WindowBorderSize;
+    if(thickness<=0.f)return;
+    const auto color=rotating?ImGui::GetColorU32(WarningText):ImGui::GetColorU32(ImGuiCol_Border);
+    const auto pos=window->Pos,size=window->Size;
+    const ImVec2 center(pos.x+size.x*.5f,pos.y+size.y*.5f);
+    const float c=std::cos(radians),s=std::sin(radians);
+    // Fit the stationary window inside the tilted frame. The inverse-rotated
+    // rectangle's extent keeps the moving stroke outside the actual controls.
+    const float hx=size.x*.5f,hy=size.y*.5f;
+    const float x=rotating?std::abs(c)*hx+std::abs(s)*hy+thickness: hx;
+    const float y=rotating?std::abs(s)*hx+std::abs(c)*hy+thickness: hy;
+    auto* draw=window->DrawList;
+    // Use the window's own draw list (not foreground) to respect other
+    // windows and modals; relax only render clipping, never hit testing.
+    draw->PushClipRectFullScreen();
+    const int first=draw->VtxBuffer.Size;
+    draw->AddRect(ImVec2(center.x-x,center.y-y),ImVec2(center.x+x,center.y+y),
+                  color,rotating?0.f:window->WindowRounding,ImDrawCornerFlags_All,thickness);
+    if(rotating)for(int i=first;i<draw->VtxBuffer.Size;++i){
+        auto& p=draw->VtxBuffer[i].pos;
+        const float dx=p.x-center.x,dy=p.y-center.y;
+        p=ImVec2(center.x+c*dx-s*dy,center.y+s*dx+c*dy);
+    }
+    draw->PopClipRect();
+}
+
 void DrawProtectedBackground(ImVec2 min,ImVec2 max,float rounding){
     if(!WindowTransparencyPercent||PreserveChildBackground(ImGui::GetCurrentWindowRead())||max.x<=min.x||max.y<=min.y)return;
     ImVec4 color=ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);

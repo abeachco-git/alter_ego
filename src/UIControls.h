@@ -59,6 +59,10 @@ inline void ApplyWindowBackground(ImGuiCol color,BackgroundRole role=BackgroundR
         ImGui::SetNextWindowBgAlpha(BackgroundAlpha(ImGui::GetStyleColorVec4(color).w*ImGui::GetStyle().Alpha,WindowTransparencyPercent,role));
 }
 bool BeginWindow(const char* name,bool* open=nullptr,ImGuiWindowFlags flags=0,BackgroundRole role=BackgroundRole::Ordinary);
+// Decorative replacement for the native outer border only. The original
+// layout, hit targets, window background and z-order remain native.
+bool BeginAttentionWindow(const char* name,bool* open,ImGuiWindowFlags flags,BackgroundRole role);
+void DrawWindowAttentionFrame(float radians);
 // Persistent draft windows are modeless, protected and non-collapsible.
 // Only a real confirmation or transient choice uses the popup stack.
 inline bool BeginEditorWindow(const char* name,bool* open=nullptr,ImGuiWindowFlags flags=0){
