@@ -16,37 +16,51 @@ namespace AlterEgo::Live::Configuration {
 // cannot prove a full match or advance API freshness.
 inline bool Positive(GWL_U32 id){return id.state==GWL_VALUE_KNOWN&&id.value!=0;}
 inline bool EmptySelection(GWL_U32 id){return id.state==GWL_VALUE_KNOWN&&id.value==0;}
+struct ResolvedLine {
+    uint32_t id=0;
+    bool traitsQualified=false;
+};
 template<class Catalog>
-uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& profession){
-    if(line>=3||profession.empty())return 0;
+ResolvedLine ResolveLineEvidence(const GWL_BuildRow& row,unsigned line,const std::string& profession){
+    if(line>=3||profession.empty())return {};
     const auto declared=row.specializations[line];
     // Empty is handled by ProjectLine; it cannot establish a positive
     // identity even when contradictory positive traits are present.
-    if(EmptySelection(declared))return 0;
+    if(EmptySelection(declared))return {};
+    const bool direct=Positive(declared);
     bool hasTrait=false;
     for(auto id:row.traits[line])if(Positive(id)){
-        if(id.value>static_cast<uint32_t>((std::numeric_limits<int>::max)()))return 0;
+        if(id.value>static_cast<uint32_t>((std::numeric_limits<int>::max)()))return {};
         hasTrait=true;
     }
-    if(!Positive(declared)&&!hasTrait)return 0;
-    uint32_t resolved=0;
+    if(!direct&&!hasTrait)return {};
+    ResolvedLine resolved;
     for(auto id:Catalog::GetProfessionSpecIds(profession)){
         const auto spec=Catalog::GetSpecInfo(id);
         if(!spec||spec->verified_at<=0||spec->id!=id||spec->profession!=profession||
-           spec->major_traits.size()!=9||(spec->elite&&line!=2)||
-           (Positive(declared)&&declared.value!=id))continue;
+           (spec->elite&&line!=2)||(direct&&declared.value!=id))continue;
+        // The verified parent and its optional ordered child catalog are
+        // independent. Inference and positive trait admission still require
+        // the complete tier layout; a direct parent does not.
+        const bool complete=spec->major_traits.size()==9;
+        if(!complete&&!direct)continue;
         bool valid=true;
-        for(unsigned tier=0;tier<3;++tier){
+        if(complete)for(unsigned tier=0;tier<3;++tier){
             const auto trait=row.traits[line][tier];
             if(!Positive(trait))continue;
             const auto first=spec->major_traits.begin()+3*tier;
             if(std::find(first,first+3,trait.value)==first+3)valid=false;
         }
+        // A real contradiction is not missing metadata.
         if(!valid)continue;
-        if(resolved&&resolved!=id)return 0;
-        resolved=id;
+        if(resolved.id&&resolved.id!=id)return {};
+        resolved={id,complete};
     }
     return resolved;
+}
+template<class Catalog>
+uint32_t ResolveLine(const GWL_BuildRow& row,unsigned line,const std::string& profession){
+    return ResolveLineEvidence<Catalog>(row,line,profession).id;
 }
 // Keep identity, independently observed empty tiers, and unknowns
 // separate. An empty line cannot coexist with a positive trait.
@@ -60,11 +74,12 @@ SpecLine ProjectLine(const GWL_BuildRow& row,unsigned line,const std::string& pr
         if(!positive)out.explicitly_empty=true;
         return out;
     }
-    out.spec_id=ResolveLine<Catalog>(row,line,profession);
-    // Invalid or unqualified positive membership must not establish
-    // a line identity. The empty tier observations remain independent.
+    const auto resolved=ResolveLineEvidence<Catalog>(row,line,profession);
+    out.spec_id=resolved.id;
+    // Only verified tier membership admits a positive trait. The empty
+    // tier observations and directly qualified parent remain independent.
     for(unsigned tier=0;tier<3;++tier){
-        if(out.spec_id&&Positive(traits[tier]))out.traits[tier]=static_cast<int>(traits[tier].value);
+        if(resolved.traitsQualified&&Positive(traits[tier]))out.traits[tier]=static_cast<int>(traits[tier].value);
         else if(EmptySelection(traits[tier]))out.empty_traits|=static_cast<uint8_t>(1u<<tier);
     }
     return out;

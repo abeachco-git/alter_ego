@@ -127,6 +127,7 @@ struct ConfigurationCatalog {
 // without embedding private observations or depending on network metadata.
 struct EngineerBuildCatalog {
     static inline bool metadataAvailable=true;
+    static inline unsigned majorTraitCount=9;
     static std::vector<uint32_t> GetProfessionSpecIds(const std::string& profession){
         return profession=="Engineer"?std::vector<uint32_t>{101,102,103}:std::vector<uint32_t>{};
     }
@@ -134,7 +135,7 @@ struct EngineerBuildCatalog {
         if(!metadataAvailable||id<101||id>103)return {};
         AlterEgo::SpecializationInfo spec;spec.id=id;spec.verified_at=1;
         spec.profession="Engineer";spec.elite=id==103;
-        for(unsigned i=1;i<=9;++i)spec.major_traits.push_back(id*100+i);
+        for(unsigned i=1;i<=majorTraitCount;++i)spec.major_traits.push_back(id*100+i);
         return spec;
     }
     static std::optional<AlterEgo::SkillInfo> GetSkillInfo(uint32_t id){
@@ -144,6 +145,53 @@ struct EngineerBuildCatalog {
         return skill;
     }
 };
+void CheckIndependentSpecializationEvidence(){
+    using namespace AlterEgo::Live::Configuration;
+    const auto known=[](uint32_t id){return GWL_U32{GWL_VALUE_KNOWN,id};};
+    GWL_BuildRow row{};row.index=2;
+    row.specializations[0]=known(101);
+    for(bool active:{true,false}){
+        row.active=known(active?1u:0u);
+        for(unsigned count:{0u,3u,9u}){
+            EngineerBuildCatalog::majorTraitCount=count;
+            for(auto& trait:row.traits[0])trait=known(0);
+            auto body=ProjectQualifiedBuild<EngineerBuildCatalog>(row,"Engineer");
+            assert(body&&body->is_active==active&&body->specializations[0].spec_id==101&&
+                body->specializations[0].empty_traits==7&&!body->specializations[0].explicitly_empty);
+            row.traits[0][0]=known(10101);row.traits[0][1]={};
+            body=ProjectQualifiedBuild<EngineerBuildCatalog>(row,"Engineer");
+            assert(body&&body->specializations[0].spec_id==101&&
+                body->specializations[0].traits[0]==(count==9?10101:0)&&
+                !body->specializations[0].traits[1]&&body->specializations[0].empty_traits==4);
+            row.specializations[0]={};
+            assert(ResolveLine<EngineerBuildCatalog>(row,0,"Engineer")== (count==9?101u:0u));
+            row.specializations[0]=known(101);
+        }
+    }
+    row.active=known(1);
+    EngineerBuildCatalog::majorTraitCount=0;
+    assert(BuildMetadata({row},GWL_CONFIGURATION_ACTIVE,3,0).specializations);
+    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Warrior"));
+    row.specializations[0]=known(999);
+    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Engineer"));
+    row.specializations[0]=known(103);
+    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Engineer"));
+    row.specializations[2]=known(103);
+    assert(ResolveLine<EngineerBuildCatalog>(row,2,"Engineer")==103);
+    row.specializations[0]=known(101);
+    EngineerBuildCatalog::metadataAvailable=false;
+    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Engineer"));
+    EngineerBuildCatalog::metadataAvailable=true;
+    EngineerBuildCatalog::majorTraitCount=9;
+    row.traits[0][0]=known(10201);
+    auto rejected=ProjectLine<EngineerBuildCatalog>(row,0,"Engineer");
+    assert(!rejected.spec_id&&!rejected.traits[0]&&rejected.empty_traits==4);
+    row.traits[0][0]=known(10104); // correct parent, wrong tier
+    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Engineer"));
+    row.traits[0][0]=known(0);
+    row.specializations[0]=known(0);
+    assert(ProjectLine<EngineerBuildCatalog>(row,0,"Engineer").explicitly_empty);
+}
 void CheckEngineerBuildTransitions(){
     using namespace AlterEgo::Live::Configuration;
     namespace CC=AlterEgo::ConfigurationComparison;
@@ -244,6 +292,7 @@ void CheckEngineerBuildTransitions(){
 }
 void CheckConfiguration(){
     using namespace AlterEgo::Live::Configuration;
+    CheckIndependentSpecializationEvidence();
     CheckEngineerBuildTransitions();
     AlterEgo::Character ch;ch.profession="Example";ch.active_build_tab=1;ch.active_equipment_tab=2;
     auto& build=ch.build_tabs.emplace_back();build.tab=1;
