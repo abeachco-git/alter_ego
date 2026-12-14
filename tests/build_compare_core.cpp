@@ -14,6 +14,48 @@
 #include <map>
 int case_build_compare_core(int, char**) {
     {
+        using namespace AlterEgo;
+        Character retrieved;
+        retrieved.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=100;
+        retrieved.equipment_tab_names[2]="Equipment";
+        const auto empty=[&](const Character& ch,const char* slot,int tab,bool partial){
+            return KnownEmptyComparisonPosition(ResolveComparisonEquipment(ch.equipment,slot,tab),
+                RetrievedComparisonTabKnown(ch,tab,partial));
+        };
+        // A qualified, even completely empty, retrieved tab proves omission.
+        // The same metadata cannot give a partial or mixed projection coverage.
+        assert(empty(retrieved,"Boots",2,false)&&!empty(retrieved,"Boots",2,true));
+        assert(!empty(retrieved,"Boots",3,false));
+        EquipmentItem boot;boot.slot="Boots";boot.tab=2;boot.id=100;
+        retrieved.equipment.push_back(boot);
+        assert(!empty(retrieved,"Boots",2,false));
+        retrieved.equipment.back().id=0;
+        assert(!empty(retrieved,"Boots",2,false)&&!empty(retrieved,"Boots",2,true));
+        retrieved.equipment.back().explicitly_empty=true;
+        assert(empty(retrieved,"Boots",2,false)&&empty(retrieved,"Boots",2,true));
+        retrieved.equipment.push_back(boot);
+        assert(!empty(retrieved,"Boots",2,false)&&!empty(retrieved,"Boots",2,true));
+        retrieved.equipment={boot};retrieved.equipment.back().physical_supplement=true;
+        assert(!empty(retrieved,"Boots",2,false));
+        retrieved.equipment_tab_names.clear();
+        assert(!empty(retrieved,"Helm",2,false));
+        retrieved.equipment.back().physical_supplement=false;
+        assert(empty(retrieved,"Helm",2,false)&&!empty(retrieved,"Helm",2,true));
+        retrieved.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=0;
+        assert(!empty(retrieved,"Helm",2,false));
+        // A verified missing sigil/rune requirement differs; it is not
+        // an incomplete observation merely because no item row exists.
+        retrieved.equipment_tab_names[2]="Equipment";
+        retrieved.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=100;
+        nlohmann::json expected={{"gear",{{"WeaponA1",{{"sigil_id",42}}}}}};
+        nlohmann::json observed={{"gear",nlohmann::json::object()}};
+        const auto required=Composable::Semantics::Sigils(expected);
+        assert(Composable::Semantics::Compare(required,Composable::Semantics::Sigils(observed,
+            empty(retrieved,"WeaponA1",2,false)&&empty(retrieved,"WeaponA2",2,false)))==Composable::Semantics::Verdict::Mismatch);
+        assert(Composable::Semantics::Compare(required,Composable::Semantics::Sigils(observed,
+            empty(retrieved,"WeaponA1",2,true)&&empty(retrieved,"WeaponA2",2,true)))==Composable::Semantics::Verdict::Unverified);
+    }
+    {
         using namespace AlterEgo::CaptureSource;
         struct Build{int tab;};
         struct Item{uint32_t id;std::string slot;int tab;bool physical_supplement=false;};

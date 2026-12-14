@@ -187,6 +187,11 @@ AlterEgo::BuildComparison Calculate(
         auto getEquipped = [&](const std::string& slot) -> const AlterEgo::EquipmentItem* {
             return AlterEgo::FindComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
         };
+        const bool retrievedTabKnown=AlterEgo::RetrievedComparisonTabKnown(gearCharacter,equipmentTab,partialLiveEquipment!=nullptr);
+        const auto positionEmpty=[&](const std::string& slot){
+            return AlterEgo::KnownEmptyComparisonPosition(
+                AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab),retrievedTabKnown);
+        };
         for (const auto& entry : saved.gear) {
             const std::string& slot = entry.first;
             const auto& gs = entry.second;
@@ -196,9 +201,7 @@ AlterEgo::BuildComparison Calculate(
             const auto* eq=resolution.item;
             const auto group=[&](const char* land){return aquatic?"Aquatic":land;};
             if (!eq || !eq->id) {
-                const bool tabKnown=gearCharacter.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0 &&
-                    (gearCharacter.equipment_tab_names.count(equipmentTab)||std::any_of(gearCharacter.equipment.begin(),gearCharacter.equipment.end(),[&](const auto& item){return item.tab==equipmentTab;}));
-                if(!resolution.ambiguous&&!resolution.physicalOnly&&((eq&&eq->explicitly_empty)||tabKnown))result.Add(group("Equipment"),slot,"present","missing","Equipped","Not equipped");
+                if(AlterEgo::KnownEmptyComparisonPosition(resolution,retrievedTabKnown))result.Add(group("Equipment"),slot,"present","missing","Equipped","Not equipped");
                 else result.AddUnverified(group("Equipment"),slot,"Equipped","Equipment not verified");
                 continue;
             }
@@ -300,10 +303,11 @@ AlterEgo::BuildComparison Calculate(
                 if (runeId || !runeName.empty()) runeRequired = true;
             }
             const auto* liveItem = getEquipped(slot);
-            if(!liveItem||!SocketEvidence::UpgradesComplete(*liveItem))incompleteRunes.insert(slot);
-            if(liveItem&&!liveItem->upgrades.empty()&&liveItem->upgrades[0])
+            const bool emptyPosition=positionEmpty(slot);
+            if(!emptyPosition&&(!liveItem||!liveItem->id||!SocketEvidence::UpgradesComplete(*liveItem)))incompleteRunes.insert(slot);
+            if(liveItem&&liveItem->id&&!liveItem->upgrades.empty()&&liveItem->upgrades[0])
                 liveRunes["gear"][slot]["rune_id"]=liveItem->upgrades[0];
-            else if(liveItem&&SocketEvidence::UpgradesComplete(*liveItem)&&liveItem->upgrades.empty())
+            else if(emptyPosition||(liveItem&&liveItem->id&&SocketEvidence::UpgradesComplete(*liveItem)&&liveItem->upgrades.empty()))
                 observedEmptyRunes.insert(slot);
         }
         if (runeRequired) {
@@ -354,22 +358,20 @@ AlterEgo::BuildComparison Calculate(
             for (const char* slot : weaponSlots) {
                 if (!required) break;
                 const auto* equipped = getEquipped(slot);
-                if (!equipped) {
-                    // Missing live equipment is not evidence that a saved sigil
-                    // requirement was satisfied (or even definitely differs).
+                if (!equipped||!equipped->id) {
+                    // A qualified empty position contributes no sigils. An
+                    // unobserved position cannot establish an empty set.
                     const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
-                    const bool verifiedTab=gearCharacter.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]>0&&
-                        (gearCharacter.active_equipment_tab==equipmentTab||gearCharacter.equipment_tab_names.count(equipmentTab));
+                    if(AlterEgo::KnownEmptyComparisonPosition(resolution,retrievedTabKnown))continue;
                     const std::string offhand=slot;
                     const char* main=offhand=="WeaponA2"?"WeaponA1":offhand=="WeaponB2"?"WeaponB1":nullptr;
-                    if(main&&!resolution.ambiguous&&!resolution.physicalOnly&&!savedSigils["gear"].contains(slot)){
+                    if(main&&!equipped&&!resolution.ambiguous&&!resolution.physicalOnly&&!savedSigils["gear"].contains(slot)){
                         const auto* weapon=getEquipped(main);
                         const auto definition=weapon&&weapon->id?GW2API::GetItemInfo(weapon->id):nullptr;
                         if(definition&&EquipmentChoice::VerifiedTwoHandedMainForOffhand(offhand,weapon->id,*definition))
                             continue;
                     }
-                    if(!verifiedTab||partialLiveEquipment||savedSigils["gear"].contains(slot)||resolution.ambiguous||resolution.physicalOnly)
-                        missingLiveSigilData = true;
+                    missingLiveSigilData = true;
                     continue;
                 }
                 if(!SocketEvidence::UpgradesComplete(*equipped))missingLiveSigilData=true;
@@ -405,9 +407,9 @@ AlterEgo::BuildComparison Calculate(
             const auto& g=waterHelm->second;
             if(g.rune_id||!g.rune.empty()){
                 const auto* observed=getEquipped("HelmAquatic");
-                if(g.rune_id&&observed&&SocketEvidence::UpgradesComplete(*observed)&&observed->upgrades.empty())
+                if(g.rune_id&&(positionEmpty("HelmAquatic")||(observed&&observed->id&&SocketEvidence::UpgradesComplete(*observed)&&observed->upgrades.empty())))
                     addId("Aquatic","Breather rune",g.rune_id,0,itemName);
-                else if(!g.rune_id||!observed||!SocketEvidence::UpgradesComplete(*observed)||observed->upgrades.empty()||!observed->upgrades[0]){
+                else if(!g.rune_id||!observed||!observed->id||!SocketEvidence::UpgradesComplete(*observed)||observed->upgrades.empty()||!observed->upgrades[0]){
                     const auto id=observed&&!observed->upgrades.empty()?observed->upgrades[0]:0u;
                     result.AddUnverified("Aquatic","Breather rune",g.rune_id?itemName(g.rune_id):g.rune,
                         id?itemName(id)+" (partial observation)":"Unverified");
@@ -442,15 +444,16 @@ AlterEgo::BuildComparison Calculate(
             std::vector<uint32_t> expected,observed;
             if(g.sigil_id)expected.push_back(g.sigil_id);
             if(g.sigil2_id)expected.push_back(g.sigil2_id);
-            if(eq)for(auto id:eq->upgrades)if(id)observed.push_back(id);
+            if(eq&&eq->id)for(auto id:eq->upgrades)if(id)observed.push_back(id);
+            const bool observedKnown=positionEmpty(slot)||(eq&&eq->id&&SocketEvidence::UpgradesComplete(*eq));
             auto label=[&](const auto& ids){
                 std::string s;for(auto id:ids){if(!s.empty())s+=", ";s+=itemName(id);}return s.empty()?std::string("Unknown"):s;
             };
             expected=AlterEgo::CanonicalUtilitySequence(std::move(expected));
             observed=AlterEgo::CanonicalUtilitySequence(std::move(observed));
             const auto field=AlterEgo::CanonicalComparisonSlot(slot)+" sigils";
-            if((!g.sigil.empty()&&!g.sigil_id)||(!g.sigil2.empty()&&!g.sigil2_id)||!eq||!SocketEvidence::UpgradesComplete(*eq))
-                result.AddUnverified("Aquatic",field,label(expected),label(observed));
+            if((!g.sigil.empty()&&!g.sigil_id)||(!g.sigil2.empty()&&!g.sigil2_id)||!observedKnown)
+                result.AddUnverified("Aquatic",field,label(expected),observedKnown&&observed.empty()?"(empty)":label(observed));
             else result.AddVerdict("Aquatic",field,expected==observed?AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Different,label(expected),observed.empty()?"(empty)":label(observed));
             result.SetLastRowLinks(AlterEgo::LINK_ITEM,expected,observed);
         }

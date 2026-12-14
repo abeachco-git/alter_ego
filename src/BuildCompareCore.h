@@ -12,6 +12,7 @@
 #include "SkillEditTypes.h"
 #include "ChatLink.h"
 #include "EquipmentSocketEvidence.h"
+#include "CharacterScopes.h"
 #include "EquipmentChoiceCore.h"
 #include <map>
 
@@ -57,6 +58,19 @@ template<class Items> auto ResolveComparisonEquipment(const Items& items,const s
     const auto exact=ResolveExactEquipmentRow(items,slot,tab,excludePhysical);
     if(exact.item||exact.ambiguous||exact.physicalOnly||CanonicalComparisonSlot(slot)!="Relic")return exact;
     return ResolveExactEquipmentRow(items,slot,0,excludePhysical);
+}
+// The retrieved equipmenttabs array enumerates equipped positions. Its
+// qualified tab can establish absence by omission; a partial Live or mixed
+// projection cannot inherit that property from any scope timestamp.
+template<class Character> bool RetrievedComparisonTabKnown(const Character& source,int tab,bool partial){
+    if(partial||tab<=0||!source.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)])return false;
+    return source.equipment_tab_names.count(tab)||std::any_of(source.equipment.begin(),source.equipment.end(),
+        [&](const auto& item){return item.tab==tab&&!item.physical_supplement&&item.id;});
+}
+template<class Item> bool KnownEmptyComparisonPosition(const EquipmentRowResolution<Item>& row,bool retrievedTabKnown){
+    if(row.ambiguous||row.physicalOnly)return false;
+    if(row.item)return !row.item->id&&row.item->explicitly_empty;
+    return retrievedTabKnown;
 }
 template<class Items> inline const typename Items::value_type* FindComparisonEquipment(const Items& items,const std::string& slot,int tab){
     return ResolveComparisonEquipment(items,slot,tab).item;
