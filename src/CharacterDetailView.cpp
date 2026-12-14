@@ -747,7 +747,10 @@ std::string BuildWardrobeLink(const AlterEgo::Character& ch, int tab) {
 static void RenderLiveComponentSaveMenu(const AlterEgo::Character& ch, int tab,
                                         int kind, const char* label,const Actions& actions) {
     if (ImGui::BeginPopupContextItem(label)) {
-        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,CaptureSource::HasRetrievedEquipmentBody(ch,tab))) {
+        const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+        const bool available=evidence.EquipmentFor(ch,tab)||
+            (!evidence.EquipmentConflictFor(tab,ch.active_equipment_tab)&&CaptureSource::HasRetrievedEquipmentBody(ch,tab));
+        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,available)) {
             int idx = 0;
             for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
                 if (ch.build_tabs[i].is_active) { idx = i; break; }
@@ -951,7 +954,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
         [&](const char* slot){RenderEquipRow(display,slot,tab,actions,projection?&*projection:nullptr);},
         [&](const char* label,int kind){
             RenderSectionHeader(label,AlterEgo::UI::SectionGold);
-            if(kind>=0&&CaptureSource::HasRetrievedEquipmentBody(ch,tab)){ImGui::PushID(label);RenderLiveComponentSaveMenu(ch,tab,kind,"##save_live_section",actions);ImGui::PopID();}
+            if(kind>=0&&(evidence.EquipmentFor(ch,tab)||CaptureSource::HasRetrievedEquipmentBody(ch,tab))){ImGui::PushID(label);RenderLiveComponentSaveMenu(ch,tab,kind,"##save_live_section",actions);ImGui::PopID();}
         },AlterEgo::UI::AllEquipmentSections,[&]{
             std::array<std::string,6> types;
             constexpr const char* slots[]={"WeaponA1","WeaponA2","WeaponB1","WeaponB2","WeaponAquaticA","WeaponAquaticB"};
@@ -987,11 +990,10 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     if(!projection)RenderLiveInfusionTotals(ch, tab, [&]() {
         RenderLiveComponentSaveMenu(ch, tab, 8, "##save_live_infusions",actions);
     });
-    else if(CaptureSource::HasRetrievedEquipmentBody(ch,tab)){
-        ImGui::TextDisabled("Retrieved API infusion totals");
-        RenderLiveInfusionTotals(ch,tab,[&]{
+    else if(!projection->missingBody){
+        RenderLiveInfusionTotals(projection->value,tab,[&]{
             RenderLiveComponentSaveMenu(ch,tab,8,"##save_live_infusions",actions);
-        });
+        },true);
     }
 }
 void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& actions) {
@@ -1038,7 +1040,7 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
         ImGui::EndPopup();
     }
     // Renew the exact visible build independently of equipment inspection.
-    // Capture and export above remain bound to the retrieved template.
+    // Capture and export use the same exact selected template.
     const int requestedTab=selected>=0&&selected<retrievedCount?ch.build_tabs[selected].tab:observed;
     evidence=Live::RuntimeHost::ResolveVisibleBuildEvidence(ch,requestedTab,state.buildTab>=0,revision,std::move(evidence));
     const auto* bt=ComparisonSelection::BuildSource(ch,selected<retrievedCount?selected:-1,observed,evidence.activeBuild.get());
@@ -1052,7 +1054,7 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
             evidence.BuildBodyConflictMask(bt->tab));
         bt=&projection->value;
         ImGui::TextDisabled(projection->Any()?"Build: Live + API":"Build: Live");
-        if(ImGui::IsItemHovered())UI::Hint("Save and Share use retrieved build data. Partial observations are not exported as complete templates.");
+        if(ImGui::IsItemHovered())UI::Hint("Save and Share use qualified selected configuration. Unknown requirements are not exported as complete templates.");
     }else if(evidence.BuildConflictFor(bt->tab,ch.active_build_tab)){
         // A contradictory retrieved body is not an empty current build.
         // Without an admitted body, do not reconstruct it from old fields.

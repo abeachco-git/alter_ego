@@ -31,6 +31,7 @@
 #include "imgui_internal.h"
 #include "GW2API.h"
 #include "LiveRuntime.h"
+#include "ConfigurationComparisonCore.h"
 #include "FashionModel.h"
 #include "BuildCompareCore.h"
 #include "EquipmentCaptureCore.h"
@@ -255,12 +256,74 @@ static bool PrepareBuildLinkMetadata(const Build& build,std::string* failure){
     return true;
 }
 
-static std::string ResolveLiveBuildLink(const AlterEgo::Character& ch,const AlterEgo::BuildTemplate& bt,
-    std::string* failure){
-    auto build=bt;
+// Resolve the same exact semantic tab for all capture entry points.
+// A selected current body supersedes the retrieved configuration, but
+// its optional name is harmless exact-tab display metadata.
+struct CaptureBuildSelection {
+    std::optional<AlterEgo::BuildTemplate> value;
+    bool live=false;
+};
+static CaptureBuildSelection SelectCaptureBuild(const AlterEgo::Character& ch,int tab,
+    const AlterEgo::Live::RuntimeHost::ConfigurationEvidence& evidence){
+    using namespace AlterEgo;
+    CaptureBuildSelection out;
+    const auto* retrieved=CaptureSource::FindBuild(ch,tab);
+    if(const auto* current=evidence.BuildFor(ch,tab)){
+        out.value=ConfigurationComparison::Build(ch,*current,evidence.BuildSelectionConflictFor(tab,ch.active_build_tab),
+            evidence.BuildBodyConflictMask(tab)).value;
+        if(retrieved&&retrieved->profession==current->profession)out.value->name=retrieved->name;
+        out.live=true;
+    }else if(retrieved&&!evidence.BuildConflictFor(tab,ch.active_build_tab))out.value=*retrieved;
+    return out;
+}
+static AlterEgo::Live::RuntimeHost::ConfigurationEvidence CaptureEvidence(const AlterEgo::Character& ch){
+    return AlterEgo::Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,AlterEgo::GW2API::GetCharacterDataRevision());
+}
+struct CaptureEquipmentSelection {
+    const AlterEgo::Character* value=nullptr;
+    bool live=false;
+};
+static CaptureEquipmentSelection SelectCaptureEquipment(const AlterEgo::Character& ch,int tab,
+    const AlterEgo::Live::RuntimeHost::ConfigurationEvidence& evidence){
+    using namespace AlterEgo;
+    if(const auto* current=evidence.EquipmentFor(ch,tab))return {current,true};
+    if(!evidence.EquipmentConflictFor(tab,ch.active_equipment_tab)&&CaptureSource::HasRetrievedEquipmentBody(ch,tab))
+        return {&ch,false};
+    return {};
+}
+static std::string CaptureEquipmentFailure(const CaptureEquipmentSelection& selected,int tab,
+    const std::set<std::string>& kinds){
+    using namespace AlterEgo;
+    if(!selected.value)return "Equipment tab unavailable.";
+    if(!selected.live)return CaptureSource::RetrievedSocketCaptureFailure(*selected.value,tab,kinds);
+    // Existing gear components encode omission as absent requirements.
+    // Do not turn an unreadable equipment position into an empty slot.
+    if(!ConfigurationComparison::CompleteLiveEquipment(*selected.value,tab))
+        return "Live equipment positions are not fully observed.";
+    return CaptureSource::SocketCaptureFailure(*selected.value,tab,kinds,
+        [](const EquipmentItem& item){return VerifiedRetrievedInfusionCapacity(item);},
+        [](const EquipmentItem& item){return VerifiedRetrievedUpgradeCapacity(item);});
+}
+static std::string CaptureBuildFailure(const CaptureBuildSelection& selected,bool base,bool skills){
+    if(!selected.value)return "Build tab unavailable.";
+    if(!selected.live)return {};
+    return AlterEgo::SkillEdit::RetrievedBuildCaptureFailure(*selected.value,base,skills);
+}
+static bool CaptureAvailable(const AlterEgo::Character& ch,AlterEgo::CaptureSource::Requirements required,int build,int gear){
+    const auto evidence=CaptureEvidence(ch);
+    return (!required.build||SelectCaptureBuild(ch,build,evidence).value.has_value())&&
+        (!required.equipment||SelectCaptureEquipment(ch,gear,evidence).value);
+}
+static std::string ResolveSelectedBuildLink(const AlterEgo::Character& ch,AlterEgo::BuildTemplate build,std::string* failure){
     if(build.profession.empty())build.profession=ch.profession;
     if(!PrepareBuildLinkMetadata(build,failure))return {};
     return EncodeBuildTabChatLinkChecked(build,failure);
+}
+static std::string ResolveLiveBuildLink(const AlterEgo::Character& ch,const AlterEgo::BuildTemplate& bt,
+    std::string* failure){
+    const auto selected=SelectCaptureBuild(ch,bt.tab,CaptureEvidence(ch));
+    if(!selected.value){if(failure)*failure="Selected configuration unavailable.";return {};}
+    return ResolveSelectedBuildLink(ch,*selected.value,failure);
 }
 
 static std::string ResolveSavedBuildLink(const AlterEgo::SavedBuild& build,std::string* failure){
@@ -309,20 +372,20 @@ void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch, const AlterEgo::Buil
         g_SaveLibDialogFocus.Request();return;
     }
     const auto source=BoundCharacter(address);
-    if(!source||!Source::Qualified(*source,required,tab,requestedEquipment)){
+    if(!source||!CaptureAvailable(*source,required,tab,requestedEquipment)){
         if(APIDefs)APIDefs->GUI_SendAlert("Requested character, build tab or equipment tab is unavailable. Current draft retained.");
         return;
     }
     if(LibraryDraftOpen()){
         const auto available=[address,tab,requestedEquipment,required]{
             const auto current=BoundCharacter(address);
-            return current&&Source::Qualified(*current,required,tab,requestedEquipment);
+            return current&&CaptureAvailable(*current,required,tab,requestedEquipment);
         };
         RequestLibraryEditorSwitch(available,[address,tab,requestedEquipment,componentKind,required]{
             const auto current=BoundCharacter(address);
-            if(!current||!Source::Qualified(*current,required,tab,requestedEquipment))return;
-            const auto* build=Source::FindBuild(*current,tab);
-            OpenSaveLiveBuildDialog(*current,build?*build:AlterEgo::BuildTemplate{},requestedEquipment,componentKind);
+            if(!current||!CaptureAvailable(*current,required,tab,requestedEquipment))return;
+            const auto build=SelectCaptureBuild(*current,tab,CaptureEvidence(*current));
+            OpenSaveLiveBuildDialog(*current,build.value?*build.value:AlterEgo::BuildTemplate{},requestedEquipment,componentKind);
         });return;
     }
     g_SaveLibDialogFocus.Request();
@@ -333,7 +396,8 @@ void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch, const AlterEgo::Buil
     launchKind = componentKind;
     g_SaveLibCharName = source->name;
     g_SaveLibBuildTab = tab;
-    const auto* selectedBuild=Source::FindBuild(*source,tab);
+    const auto selected=SelectCaptureBuild(*source,tab,CaptureEvidence(*source));
+    const auto* selectedBuild=selected.value?&*selected.value:nullptr;
     const auto profession=selectedBuild&&!selectedBuild->profession.empty()?selectedBuild->profession:source->profession;
     if(selectedBuild&&componentKind<2&&!AlterEgo::GW2API::HasPaletteData(profession))
         AlterEgo::GW2API::FetchProfessionPaletteAsync(profession,true);
@@ -352,12 +416,12 @@ void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch, const AlterEgo::Buil
     g_SaveLibDialogOpen = true;
 }
 
-// Capture the same retrieved data for both Save and Share. This is a temporary
+// Capture the same qualified configuration for both Save and Share. This is a temporary
 // in-memory snapshot; only the Save dialog calls AddSavedBuild and persists it.
-static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
+static AlterEgo::SavedBuild CaptureConfigurationSnapshot(
     const AlterEgo::Character& character,
     const AlterEgo::BuildTemplate& buildTab,
-    int equipTab, bool includeGear, const std::string& name,
+    int equipTab, const CaptureEquipmentSelection& equipment, const std::string& name,
     AlterEgo::GameMode gameMode, const std::string& chatLink) {
     AlterEgo::SavedBuild sb;
     const auto* capturedChar = &character;
@@ -383,8 +447,8 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                 if(!payload.empty())sb.legends_source_slots=std::move(payload);
             }
             // Optionally populate gear from character equipment
-            if (includeGear) {
-                const auto* ch = capturedChar;
+            if (equipment.value) {
+                const auto* ch = equipment.value;
                 if (ch) {
                     const auto selected=CaptureSource::EquipmentRows(*ch,equipTab);
                     if(!selected)return sb;
@@ -408,10 +472,11 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         AlterEgo::BuildGearSlot gs;
                         gs.slot = eq.slot;
                         gs.item_id = eq.id;
-                        // This is the retrieved API source, never the
-                        // partial Live projection. Restore historical
-                        // capture of the reported requirement list.
-                        CaptureSource::CaptureRetrievedInfusions(gs,eq);
+                        // An admitted Live collection needs independent
+                        // coverage; the historical API list contract is
+                        // used only for an actual retrieved body.
+                        if(equipment.live)CaptureSource::CaptureExactInfusions(gs,eq,VerifiedRetrievedInfusionCapacity(eq));
+                        else CaptureSource::CaptureRetrievedInfusions(gs,eq);
 
                         // Resolve stat name
                         gs.stat_id = eq.stat_id;
@@ -498,32 +563,33 @@ int ActiveEquipmentTab(const AlterEgo::Character& ch) {
 }
 AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int buildIndex, int equipmentTab,
     std::string* equipmentFailure) {
-    const auto failure=CaptureSource::HasRetrievedEquipmentBody(ch,equipmentTab)?
-        CaptureSource::RetrievedSocketCaptureFailure(ch,equipmentTab,CaptureSource::ExactSocketKinds()):
-        std::string("Equipment tab unavailable.");
+    const auto evidence=CaptureEvidence(ch);
+    const auto gear=SelectCaptureEquipment(ch,equipmentTab,evidence);
+    const auto failure=CaptureEquipmentFailure(gear,equipmentTab,CaptureSource::ExactSocketKinds());
     if(equipmentFailure)*equipmentFailure=failure;
-    if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()) return {};
-    const auto& bt = ch.build_tabs[buildIndex];
-    if(CaptureSource::FindBuild(ch,bt.tab)!=&bt)return {};
-    const std::string link=ResolveLiveBuildLink(ch,bt,nullptr);
-    return CaptureRetrievedBuildSnapshot(ch, bt, equipmentTab, failure.empty(),
-        ch.name + " - " + (bt.name.empty() ? "Tab " + std::to_string(bt.tab) : bt.name),
-        AlterEgo::GameMode::PvE, link);
-}
-// Header and row share the same immutable captured source and export contents.
-// Late palette availability can resolve the link without replacing the captured build.
-void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot, const AlterEgo::Character* source, int buildIndex,
-    const std::string& equipmentFailure){
-    std::string failure="No retrieved build tab.";
-    if(source&&buildIndex>=0&&buildIndex<static_cast<int>(source->build_tabs.size())){
-        const auto& build=source->build_tabs[buildIndex];
-        if(CaptureSource::FindBuild(*source,build.tab)!=&build){
-            ImGui::TextDisabled("Retrieved build tab identity is ambiguous. Refresh before sharing.");
-            return;
-        }
-        if(snapshot.chat_link.empty())snapshot.chat_link=ResolveLiveBuildLink(*source,build,&failure);
+    const auto tab=buildIndex>=0&&buildIndex<static_cast<int>(ch.build_tabs.size())?
+        ch.build_tabs[buildIndex].tab:evidence.ObservedBuildTab(ch);
+    const auto build=SelectCaptureBuild(ch,tab,evidence);
+    if(!build.value)return {};
+    const auto& bt=*build.value;
+    const std::string link=ResolveSelectedBuildLink(ch,bt,nullptr);
+    const auto buildFailure=CaptureBuildFailure(build,true,true);
+    if(!buildFailure.empty()){
+        if(equipmentFailure)*equipmentFailure=buildFailure;
+        // Do not export incomplete owning components as a full build.
+        // A qualified build-link can still be independently shared.
+        AlterEgo::SavedBuild out;out.name=ch.name;out.profession=bt.profession;out.chat_link=link;
+        return out;
     }
-    if(snapshot.chat_link.empty())RenderBuildLinkFailure(failure);
+    return CaptureConfigurationSnapshot(ch,bt,equipmentTab,failure.empty()?gear:CaptureEquipmentSelection{},
+        ch.name+" - "+(bt.name.empty()?"Tab "+std::to_string(bt.tab):bt.name),
+        AlterEgo::GameMode::PvE,link);
+}
+// Header and row share one immutable capture. Never attach a later
+// character receipt's link to an older captured gear/build snapshot.
+void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot, const AlterEgo::Character* source, int,
+    const std::string& equipmentFailure){
+    if(snapshot.chat_link.empty())RenderBuildLinkFailure("Build link unavailable. Reopen Share after metadata or configuration updates.");
     RenderBuildShareMenuItems(snapshot,source,equipmentFailure);
 }
 void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::CharacterDetailView::State& characterDetail, int preferredEquipTab, bool stacked, float buttonWidth) {
@@ -534,14 +600,18 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
     static std::string shareEquipmentFailure;
     static std::optional<AlterEgo::Character> shareSource;
 
-    // Both actions use the same retrieved selection, never a partial Live
-    // projection, and do not mutate the automatic detail selection.
-    const int buildIdx = ComparisonSelection::BuildIndex(ch,characterDetail.buildTab,ActiveBuildIndex(ch),0);
+    // Both actions use the same semantic selected tab and do not mutate
+    // the automatic detail selection. Capture guards reject missing fields.
+    const auto evidence=CaptureEvidence(ch);
+    const int buildIdx = ComparisonSelection::BuildIndex(ch,characterDetail.buildTab,ActiveBuildIndex(ch),evidence.ObservedBuildTab(ch));
+    const int buildTab=buildIdx>=0?ch.build_tabs[buildIdx].tab:evidence.ObservedBuildTab(ch);
+    const auto build=SelectCaptureBuild(ch,buildTab,evidence);
+    const int observedGear=evidence.ObservedEquipmentTab(ch);
     const int equipTab = preferredEquipTab > 0 ? preferredEquipTab :
-        (characterDetail.equipmentTab > 0 ? characterDetail.equipmentTab : ActiveEquipmentTab(ch));
+        (characterDetail.equipmentTab > 0 ? characterDetail.equipmentTab : observedGear>0?observedGear:ActiveEquipmentTab(ch));
 
-    if (buildIdx<0) {
-        if(CaptureSource::HasRetrievedEquipmentBody(ch,equipTab)) {
+    if (!build.value) {
+        if(SelectCaptureEquipment(ch,equipTab,evidence).value) {
             if(RenderActionButton("Save##live_save",ImVec2(buttonWidth,0)))
                 OpenSaveLiveBuildDialog(ch,AlterEgo::BuildTemplate{},equipTab,kSaveEntireEquipmentSet);
             if(ImGui::IsItemHovered())ImGui::SetTooltip("Save retrieved equipment to Library.");
@@ -550,10 +620,10 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
     }
 
     if (RenderActionButton("Save##live_save", ImVec2(buttonWidth, 0))) {
-        OpenSaveLiveBuildDialog(ch, ch.build_tabs[buildIdx], equipTab);
+        OpenSaveLiveBuildDialog(ch,*build.value,equipTab);
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Save retrieved build + gear to Library...\n"
+        ImGui::SetTooltip("Save selected build + gear to Library...\n"
             "Save a complete Loadout, equipment set, individual component, or Fashion.");
 
     if (!stacked) ImGui::SameLine();
@@ -566,7 +636,7 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
         ImGui::OpenPopup("##live_share_menu");
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Share the selected character's retrieved build and equipment, not a saved build.");
+        ImGui::SetTooltip("Share the selected character's qualified build and equipment, not a saved build.");
 
     if (ImGui::BeginPopup("##live_share_menu")) {
         RenderLiveShareMenuItems(shareSnapshot,shareSource?&*shareSource:nullptr,shareBuildIdx,shareEquipmentFailure);
@@ -1001,11 +1071,16 @@ static void RenderSaveToLibraryDialog() {
         }
         return "Tab "+std::to_string(tab);
     };
+    const auto evidence=sourceChar?CaptureEvidence(*sourceChar):Live::RuntimeHost::ConfigurationEvidence{};
+    // Re-evaluate the chosen tab each frame; never store a pointer across
+    // dialog frames or resurrect an expired Live body.
+    CaptureBuildSelection selectedBuild;
     auto currentBuild=[&]() -> const BuildTemplate* {
-        return sourceChar?CaptureSource::FindBuild(*sourceChar,g_SaveLibBuildTab):nullptr;
+        selectedBuild=sourceChar?SelectCaptureBuild(*sourceChar,g_SaveLibBuildTab,evidence):CaptureBuildSelection{};
+        return selectedBuild.value?&*selectedBuild.value:nullptr;
     };
     auto hasEquipment=[&](int tab) {
-        return sourceChar&&CaptureSource::HasRetrievedEquipmentBody(*sourceChar,tab);
+        return sourceChar&&SelectCaptureEquipment(*sourceChar,tab,evidence).value;
     };
     if(needsBuild&&sourceChar&&g_SaveLibBuildTab==0&&!sourceChar->build_tabs.empty())
         g_SaveLibBuildTab=sourceChar->build_tabs[ActiveBuildIndex(*sourceChar)].tab;
@@ -1172,24 +1247,35 @@ static void RenderSaveToLibraryDialog() {
     // Save captures the qualified retrieved template's authored requirements.
     // A zero/default skill or specialization is not a save failure. Native
     // chat-link regeneration has its own independent wire-format checks.
-    const bool ambiguousGear=sourceChar&&needsEquipment&&!fashion&&
-        !CaptureSource::EquipmentRows(*sourceChar,g_SaveLibEquipTab);
-    std::string socketFailure;
+    const auto selectedGear=sourceChar?SelectCaptureEquipment(*sourceChar,g_SaveLibEquipTab,evidence):CaptureEquipmentSelection{};
+    const bool ambiguousGear=selectedGear.value&&needsEquipment&&!fashion&&
+        !CaptureSource::EquipmentRows(*selectedGear.value,g_SaveLibEquipTab);
+    std::string socketFailure,buildFailure;
     if(sourceChar&&needsEquipment&&!fashion&&!ambiguousGear){
         const auto kindsToCapture=g_SaveLibTarget==0?CaptureSource::ExactSocketKinds():
             entireSet?g_SaveLibSetKinds:std::set<std::string>{keys[g_SaveLibComponentKind]};
-        socketFailure=CaptureSource::RetrievedSocketCaptureFailure(*sourceChar,g_SaveLibEquipTab,kindsToCapture);
+        socketFailure=CaptureEquipmentFailure(selectedGear,g_SaveLibEquipTab,kindsToCapture);
+    }
+    if(needsBuild&&!fashion){
+        currentBuild();
+        buildFailure=CaptureBuildFailure(selectedBuild,g_SaveLibTarget==0||g_SaveLibComponentKind==0,
+            g_SaveLibTarget==0||g_SaveLibComponentKind==1);
+        if(buildFailure.empty()&&selectedBuild.live&&selectedBuild.value&&
+           (g_SaveLibComponentKind==10||g_SaveLibComponentKind==11)&&g_SaveLibTarget!=0&&
+           !ConfigurationComparison::KnownCompanionPositions(*selectedBuild.value,g_SaveLibComponentKind==11))
+            buildFailure="Selected companion configuration is not observed.";
     }
     // A valid empty equipment template can be saved as either a loadout
     // or a named set of empty requirement components.
     const bool emptyLoadoutEquipment=sourceChar&&g_SaveLibTarget==0&&hasEquipment(g_SaveLibEquipTab)&&
-        !CaptureSource::HasEquipment(*sourceChar,g_SaveLibEquipTab);
-    const bool ready=sourceChar&&!ambiguousGear&&socketFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
+        selectedGear.value&&!CaptureSource::HasEquipment(*selectedGear.value,g_SaveLibEquipTab);
+    const bool ready=sourceChar&&!ambiguousGear&&socketFailure.empty()&&buildFailure.empty()&&
+        (!needsBuild||selectedBuild.value.has_value())&&(!needsEquipment||(fashion?CaptureSource::HasRetrievedEquipmentBody(*sourceChar,g_SaveLibEquipTab):selectedGear.value!=nullptr))&&
         (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
         (g_SaveLibTarget!=0||g_SaveLibEquipmentMode!=2||!Composable::ComponentNameKey(g_SaveLibSetName).empty())&&
         (!(entireSet||(g_SaveLibTarget==0&&g_SaveLibEquipmentMode==2))||!g_SaveLibSetKinds.empty());
     if(!sourceChar)UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Character source changed or is unavailable. Cancel and reopen capture.");
-    else if(needsBuild&&!currentBuild())ImGui::TextDisabled("Select a retrieved build tab.");
+    else if(!buildFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),buildFailure);
     else if(ambiguousGear)ImGui::TextDisabled("Equipment rows are ambiguous. Refresh retrieved equipment.");
     else if(!socketFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
         socketFailure+" Refresh retrieved equipment or capture an independent component.");
@@ -1220,9 +1306,9 @@ static void RenderSaveToLibraryDialog() {
         const BuildTemplate emptyBuild{};
         if(sourceChar&&(!needsBuild||capturedTab)) {
             const std::string chatLink=needsBuild&&capturedTab?
-                ResolveLiveBuildLink(*sourceChar,*capturedTab,nullptr):std::string();
-            SavedBuild sb=CaptureRetrievedBuildSnapshot(*sourceChar,needsBuild?*capturedTab:emptyBuild,
-                g_SaveLibEquipTab,needsEquipment,name,g_SaveLibModes.front(),chatLink);
+                ResolveSelectedBuildLink(*sourceChar,*capturedTab,nullptr):std::string();
+            SavedBuild sb=CaptureConfigurationSnapshot(*sourceChar,needsBuild?*capturedTab:emptyBuild,
+                g_SaveLibEquipTab,needsEquipment?selectedGear:CaptureEquipmentSelection{},name,g_SaveLibModes.front(),chatLink);
             sb.game_modes = g_SaveLibModes;
 
             if (g_SaveLibTarget == 2) {

@@ -45,6 +45,9 @@ AlterEgo::BuildComparison CalculateWithEvidence(
         equipment?&equipment->value:nullptr);
     evidence.ApplyBuildCoverage(liveCharacter,live.tab,result);
     evidence.ApplyEquipmentCoverage(liveCharacter,equipmentTab,result);
+    if(fallback)result.MarkLiveBuild(ConfigurationComparison::CompleteLiveBuild(fallback->value,saved));
+    if(equipment)result.MarkLiveEquipment(!equipment->missingBody&&
+        ConfigurationComparison::CompleteLiveEquipment(equipment->value,equipmentTab,&saved));
     result.ClassifySources([&](const ComparisonRow& row){
         if(IsGearComparisonGroup(row.group))return equipment?ComparisonSource::PartialLive:ComparisonSource::RetrievedApi;
         if(!useLive)return ComparisonSource::RetrievedApi;

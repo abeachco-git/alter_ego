@@ -433,10 +433,16 @@ public:
     bool RequirementsDomainEvaluated(bool equipment)const{
         return requirementsEvaluated&&!(requirementsInvalidated&(equipment?2u:1u));
     }
-    void MarkPartialLiveBuild(){partialLiveBuild=true;buildCoverage=false;}
+    // Source is independent of coverage. A qualified complete Live body
+    // must not be labeled partial simply because it did not come from API.
+    void MarkLiveBuild(bool complete){liveBuild=true;partialLiveBuild=!complete;buildCoverage=complete;}
+    void MarkLiveEquipment(bool complete){liveEquipment=true;partialLiveEquipment=!complete;equipmentCoverage=complete;}
+    void MarkPartialLiveBuild(){MarkLiveBuild(false);}
     bool PartialLiveBuild() const {return partialLiveBuild;}
-    void MarkPartialLiveEquipment(){partialLiveEquipment=true;equipmentCoverage=false;}
+    bool UsesLiveBuild() const {return liveBuild;}
+    void MarkPartialLiveEquipment(){MarkLiveEquipment(false);}
     bool PartialLiveEquipment() const {return partialLiveEquipment;}
+    bool UsesLiveEquipment() const {return liveEquipment;}
     bool AquaticPartial() const {return aquaticPartial;}
     bool BuildCovered() const { return buildCoverage&&!partialLiveBuild; }
     bool EquipmentCovered() const { return equipmentCoverage&&!partialLiveEquipment; }
@@ -481,6 +487,7 @@ private:
     size_t differences = 0;
     size_t unverified = 0;
     bool buildCoverage=false, equipmentCoverage=false, aquaticPartial=false,partialLiveBuild=false,partialLiveEquipment=false;
+    bool liveBuild=false,liveEquipment=false;
     bool requirementsEvaluated=false;
     unsigned requirementsInvalidated=0;
 };

@@ -24,8 +24,8 @@ inline int DetailEquipmentTab(int manual,int retrieved,int observed,int maxTab){
 struct BuildFallback {
     BuildTemplate value;
     bool aquatic=false,pets=false,legends=false;
-    uint8_t aquaticApiSlots=0,aquaticLiveSlots=0,petApiSlots=0;
-    bool Any()const{return aquatic||pets||legends;}
+    uint8_t aquaticApiSlots=0,aquaticLiveSlots=0,petApiSlots=0,legendSkillEnvironments=0;
+    bool Any()const{return aquatic||pets||legends||legendSkillEnvironments;}
     ComparisonSource Source(const ComparisonRow& row)const{
         using S=ComparisonSource;
         if(row.group=="Aquatic skills"&&aquatic){
@@ -42,8 +42,9 @@ struct BuildFallback {
                 if(row.field==label)return petApiSlots&(1u<<i)?S::ApiFallback:S::PartialLive;
             }
         }
-        if((row.group=="Revenant stances"||row.group=="Terrestrial first stance")&&legends)return S::ApiFallback;
-        if(row.group=="Aquatic first stance"&&legends&&aquatic)return S::ApiFallback;
+        if(row.group=="Revenant stances"&&legends)return S::ApiFallback;
+        if(row.group=="Terrestrial first stance"&&(legends||(legendSkillEnvironments&1u)))return S::ApiFallback;
+        if(row.group=="Aquatic first stance"&&((legends&&aquatic)||(legendSkillEnvironments&2u)))return S::ApiFallback;
         return S::PartialLive;
     }
     bool IsApi(const ComparisonRow& row)const{
@@ -94,6 +95,50 @@ inline uint8_t FillCompatiblePets(BuildTemplate& dst,const BuildTemplate& src){
     if(fill)dst.pets_known=true;
     return fill;
 }
+inline uint8_t KnownCompanionPositions(const BuildTemplate& b,bool legend){
+    if(legend?!b.legends_known:!b.pets_known)return 0;
+    uint8_t mask=legend?b.legends_empty_slots:b.pets_empty_slots;
+    for(size_t i=0;i<4;++i){
+        const bool positive=legend?!(i<2?b.legends.terrestrial[i]:b.legends.aquatic[i-2]).empty():
+            (i<2?b.pets.terrestrial[i]:b.pets.aquatic[i-2])!=0;
+        if(positive)mask|=static_cast<uint8_t>(1u<<i);
+    }
+    return mask&15u;
+}
+inline bool CompleteSpecializations(const BuildTemplate& build){
+    for(const auto& line:build.specializations){
+        if(line.explicitly_empty)continue;
+        if(!line.spec_id)return false;
+        for(size_t i=0;i<3;++i)if(line.traits[i]<=0&&!(line.empty_traits&(1u<<i)))return false;
+    }
+    return true;
+}
+// Associated API skill bars may be attached only to the complete, same
+// unordered pair in the same environment and an independently matching
+// elite specialization. The presentation copy uses API order solely to
+// preserve the API bar's first-stance association, not to infer activation.
+inline bool FillCompatibleLegendSkills(BuildTemplate& dst,const BuildTemplate& src,unsigned env,uint32_t protection){
+    const auto bits=static_cast<uint8_t>(3u<<(env*2));
+    const auto& a=env?dst.aquatic_skills:dst.terrestrial_skills;
+    const auto& b=env?src.aquatic_skills:src.terrestrial_skills;
+    if((protection&(1u<<(27+env)))||!(dst.configured_legend_pairs&(1u<<env))||
+       (KnownCompanionPositions(dst,true)&bits)!=bits||(KnownCompanionPositions(src,true)&bits)!=bits||
+       KnownSkillBar(a)||!KnownSkillBar(b))return false;
+    const auto& spec=dst.specializations[2];const auto& old=src.specializations[2];
+    if(!((spec.spec_id&&spec.spec_id==old.spec_id)||(spec.explicitly_empty&&old.explicitly_empty)))return false;
+    auto& pair=env?dst.legends.aquatic:dst.legends.terrestrial;
+    const auto& other=env?src.legends.aquatic:src.legends.terrestrial;
+    if(!std::is_permutation(std::begin(pair),std::end(pair),std::begin(other),std::end(other)))return false;
+    if(pair[0]!=other[0]){
+        std::swap(pair[0],pair[1]);
+        std::swap(dst.configured_legend_codes[env*2],dst.configured_legend_codes[env*2+1]);
+        const auto bit0=static_cast<uint8_t>(1u<<(env*2)),bit1=static_cast<uint8_t>(bit0<<1);
+        const auto empty=dst.legends_empty_slots;
+        dst.legends_empty_slots=static_cast<uint8_t>((empty&~bits)|((empty&bit0)<<1)|((empty&bit1)>>1));
+    }
+    (env?dst.aquatic_skills:dst.terrestrial_skills)=b;
+    return true;
+}
 inline BuildFallback Build(const Character& owner,const BuildTemplate& current,bool selectionConflict,uint32_t protection=0){
     BuildFallback out;out.value=current;
     if(selectionConflict||owner.scope_stamps[CharacterScopes::Index(CharacterScopes::Builds)]<=0||
@@ -127,6 +172,10 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
             out.value.terrestrial_skills=api->terrestrial_skills;
             out.value.legends=api->legends;out.value.legends_known=true;
             out.value.legends_empty_slots=api->legends_empty_slots;out.legends=true;
+        }else{
+            for(unsigned env=0;env<2;++env)
+                if(FillCompatibleLegendSkills(out.value,*api,env,protection))
+                    out.legendSkillEnvironments|=static_cast<uint8_t>(1u<<env);
         }
     }else if(current.profession=="Ranger"&&!(protection&(15u<<23))){
         out.petApiSlots=FillCompatiblePets(out.value,*api);
@@ -138,6 +187,44 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
         out.aquatic=out.aquaticApiSlots!=0;
     }
     return out;
+}
+
+// Core build coverage is independent from supplemental weapon skills,
+// active stance order, pet roster and appearance. Optional aquatic
+// requirements are evaluated separately; an unknown required row never
+// becomes a verified comparison simply because the core body is complete.
+inline bool CompleteLiveBuild(const BuildTemplate& build,const SavedBuild& saved){
+    if(!CompleteSpecializations(build))return false;
+    for(const auto& line:saved.specializations)
+        if(!line.spec_id&&!line.explicitly_empty)return false;
+    const bool legend=build.profession=="Revenant",pet=build.profession=="Ranger";
+    if(!legend&&KnownBarSlots(build.terrestrial_skills)!=31u)return false;
+    if(KnownSkillBar(saved.aquatic_skills)&&KnownBarSlots(build.aquatic_skills)!=31u)return false;
+    if(legend||pet){
+        const auto known=KnownCompanionPositions(build,legend);
+        if((known&3u)!=3u)return false;
+        const auto expected=saved.CompanionSlots(legend);
+        if((expected.recorded&12u)&&(known&12u)!=12u)return false;
+    }
+    return true;
+}
+inline bool CompleteLiveEquipment(const Character& body,int tab,const SavedBuild* saved=nullptr){
+    if(body.active_equipment_tab!=tab||tab<=0)return false;
+    for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+        const auto key=Live::Configuration::EquipmentSlot(slot);
+        if(!key)return false;
+        const bool aquatic=IsAquaticComparisonSlot(key);
+        if(aquatic&&saved&&!std::any_of(saved->gear.begin(),saved->gear.end(),[](const auto& entry){
+            return IsAquaticComparisonSlot(entry.first)&&GearEdit::HasComparisonGearRequirement(entry.second);
+        }))continue;
+        const auto resolved=ResolveExactEquipment(body,key,tab,true);
+        if(resolved.ambiguous||!resolved.item||(!resolved.item->id&&!resolved.item->explicitly_empty))return false;
+        if(!saved||!resolved.item->id)continue;
+        if(std::string(key)=="Relic"&&(saved->relic_id||!saved->relic_name.empty()))continue;
+        const auto found=saved->gear.find(key);
+        if(found==saved->gear.end()||!GearEdit::HasComparisonGearRequirement(found->second))return false;
+    }
+    return true;
 }
 
 // The pet panel consumes the same template arbitration as Characters and

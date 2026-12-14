@@ -167,6 +167,53 @@ void ExtendedBuildRegression(){
     aligned=SE::AlignConfiguredLegendPair(expected,observed,0,canonical);
     assert(aligned.Known(0)&&aligned.values[0]==3&&aligned.values[1]==2);
 }
+void LiveCompleteCoverageRegression(){
+    using namespace AlterEgo;
+    namespace C=ConfigurationComparison;
+    BuildTemplate build;build.tab=1;build.profession="Warrior";build.is_active=true;
+    SavedBuild saved;saved.profession=build.profession;
+    for(size_t i=0;i<3;++i){
+        build.specializations[i].explicitly_empty=true;
+        saved.specializations[i].explicitly_empty=true;
+    }
+    build.terrestrial_skills.empty_slots=31;
+    assert(C::CompleteLiveBuild(build,saved)); // qualified zeroes are complete
+    build.terrestrial_skills.empty_slots=30;
+    assert(!C::CompleteLiveBuild(build,saved)); // one unknown is not empty
+    build.terrestrial_skills.empty_slots=31;
+    saved.aquatic_skills.heal=42;
+    assert(!C::CompleteLiveBuild(build,saved));
+    build.aquatic_skills.empty_slots=31;
+    assert(C::CompleteLiveBuild(build,saved));
+    build.specializations[0]={};build.specializations[0].spec_id=7;
+    assert(!C::CompleteLiveBuild(build,saved));
+    build.specializations[0].empty_traits=7;
+    assert(C::CompleteLiveBuild(build,saved));
+    Character gear;gear.profession="Warrior";gear.active_equipment_tab=1;
+    for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+        EquipmentItem row;row.tab=1;row.slot=Live::Configuration::EquipmentSlot(slot);row.explicitly_empty=true;
+        gear.equipment.push_back(row);
+    }
+    assert(C::CompleteLiveEquipment(gear,1));
+    gear.equipment.pop_back();assert(!C::CompleteLiveEquipment(gear,1));
+    BuildComparison comparison;comparison.MarkLiveBuild(true);comparison.MarkLiveEquipment(true);
+    assert(comparison.BuildCovered()&&comparison.EquipmentCovered()&&comparison.UsesLiveBuild()&&comparison.UsesLiveEquipment());
+    assert(!comparison.PartialLiveBuild()&&!comparison.PartialLiveEquipment());
+    comparison.MarkPartialLiveEquipment();
+    assert(!comparison.EquipmentCovered()&&comparison.UsesLiveEquipment());
+    BuildTemplate rev;rev.tab=1;rev.profession="Revenant";rev.legends_known=true;rev.configured_legend_pairs=1;
+    rev.specializations[2].explicitly_empty=true;
+    rev.legends.terrestrial[0]="Legend2";rev.legends.terrestrial[1]="Legend1";
+    rev.configured_legend_codes[0]=2;rev.configured_legend_codes[1]=1;
+    auto retrieved=rev;retrieved.legends.terrestrial[0]="Legend1";retrieved.legends.terrestrial[1]="Legend2";
+    retrieved.terrestrial_skills.heal=123;
+    assert(C::FillCompatibleLegendSkills(rev,retrieved,0,0));
+    assert(rev.terrestrial_skills.heal==123&&rev.legends.terrestrial[0]=="Legend1"&&rev.configured_legend_codes[0]==1);
+    rev.terrestrial_skills={};
+    assert(!C::FillCompatibleLegendSkills(rev,retrieved,0,1u<<27));
+    retrieved.legends.terrestrial[1]="Legend3";
+    assert(!C::FillCompatibleLegendSkills(rev,retrieved,0,0));
+}
 void ExtendedSocketRegression(){
     using namespace AlterEgo;
     namespace C=Live::Configuration;
@@ -258,6 +305,7 @@ void ExtendedSocketRegression(){
 int case_build_compare_core(int, char**) {
     ExtendedSocketRegression();
     ExtendedBuildRegression();
+    LiveCompleteCoverageRegression();
     {
         using namespace AlterEgo;
         Character retrieved;retrieved.profession="Necromancer";

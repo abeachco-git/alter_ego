@@ -277,12 +277,12 @@ static void RenderInfusionsHeader(const char* modeSuffix=nullptr) {
     ImGui::Spacing();
     RenderSectionHeader("Infusions",AlterEgo::UI::SectionGold,modeSuffix);
 }
-void RenderLiveInfusionTotals(const AlterEgo::Character& ch,int tab,const std::function<void()>& headerAction) {
+void RenderLiveInfusionTotals(const AlterEgo::Character& ch,int tab,const std::function<void()>& headerAction,bool partial) {
     RenderInfusionsHeader();
     if(headerAction)headerAction();
     for(auto config:LiveInfusionConfigurations(ch,tab)){
         ImGui::PushID(static_cast<int>(config));
-        RenderInfusionTotals(GetLiveInfusionSummary(ch,tab,config),{}, {},
+        RenderInfusionTotals(GetLiveInfusionSummary(ch,tab,config,partial),{}, {},
             AlterEgo::InfusionConfigurationLabel(config));
         ImGui::PopID();
     }

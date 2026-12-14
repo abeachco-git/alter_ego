@@ -219,15 +219,15 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         (explicitEquipment||(observedEquipment>0?observedEquipment==equipmentTab:character->active_equipment_tab==equipmentTab));
     // Selection-only receipts may use the retrieved body, but a known
     // contradiction still prevents a complete match.
-    const bool buildContradiction=!result.PartialLiveBuild()&&
+    const bool buildContradiction=!result.UsesLiveBuild()&&
         evidence.BuildConflictFor(live.tab,character->active_build_tab);
-    const bool equipmentContradiction=!result.PartialLiveEquipment()&&
+    const bool equipmentContradiction=!result.UsesLiveEquipment()&&
         evidence.EquipmentConflictFor(equipmentTab,character->active_equipment_tab);
     const auto recognition=AlterEgo::Recognize(result);
-    if(result.PartialLiveBuild()||result.PartialLiveEquipment())
+    if(result.UsesLiveBuild()||result.UsesLiveEquipment())
         ImGui::TextDisabled("Build: %s / equipment: %s",
-            result.PartialLiveBuild()?(recognition.buildApiFallback?"Live + API":"Live"):"API",
-            result.PartialLiveEquipment()?(recognition.equipmentApiFallback?"Live + API":"Live"):"API");
+            result.UsesLiveBuild()?(recognition.buildApiFallback?"Live + API":"Live"):"API",
+            result.UsesLiveEquipment()?(recognition.equipmentApiFallback?"Live + API":"Live"):"API");
     if(buildContradiction||equipmentContradiction)
         ImGui::TextColored(warningColor,"Selected configuration changed; retrieved comparison is incomplete");
     const bool verifiedMatch=recognition.Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity&&
@@ -248,7 +248,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         ImGui::TextColored(warningColor, "| %zu unverified", unverified);
     }
     if (ImGui::IsItemHovered())
-        AlterEgo::UI::Hint((result.PartialLiveBuild()||result.PartialLiveEquipment())?"Live is authoritative for supported configuration fields. API is used for unsupported capabilities or when no Live body is available; retrieved data is not current Live evidence.":"Compared against retrieved character data. Unverified fields lack sufficient evidence.");
+        AlterEgo::UI::Hint((result.UsesLiveBuild()||result.UsesLiveEquipment())?"Live is authoritative for supported configuration fields. API is used for unsupported capabilities or when no Live body is available; retrieved data is not current Live evidence.":"Compared against retrieved character data. Unverified fields lack sufficient evidence.");
     int bulkExpansion=-1;
     if(!verifiedMatch){
         ImGui::TextDisabled("%zu matching / %zu different / %zu not fully checked",
@@ -258,7 +258,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     }
     if (saved.gear.empty())
         ImGui::TextDisabled("No saved equipment snapshot.");
-    else if (character->equipment.empty()&&!result.PartialLiveEquipment())
+    else if (character->equipment.empty()&&!result.UsesLiveEquipment())
         ImGui::TextDisabled("No retrieved equipment data.");
     ImGui::Checkbox("Show all components##compare", &view.state.showMatches);
     if (ImGui::IsItemHovered())
@@ -273,9 +273,9 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     // Partial Live gear is not a complete stock deficit. Retain the API
     // acquisition feature for retrieved comparisons, but never turn missing
     // local coverage or a contradicted active tab into purchase advice.
-    if(!saved.gear.empty()&&(result.PartialLiveEquipment()||equipmentContradiction))
+    if(!saved.gear.empty()&&(result.UsesLiveEquipment()||equipmentContradiction))
         ImGui::TextDisabled("Equipment acquisition suggestions require reconciled equipment data.");
-    if(!saved.gear.empty()&&!character->equipment.empty()&&!result.PartialLiveEquipment()&&!equipmentContradiction){
+    if(!saved.gear.empty()&&!character->equipment.empty()&&!result.UsesLiveEquipment()&&!equipmentContradiction){
         std::map<uint32_t,int> wanted,have;
         std::map<uint32_t,int> upgradesWanted,upgradesHave;
         for(const auto& [slot,gs]:saved.gear){
