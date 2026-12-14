@@ -31,7 +31,8 @@ inline Progress ResolveProgress(bool fullSnapshot,const Progress* verified,const
         }
         if(out.repeated&&projected->repeated&&*projected->repeated<*out.repeated)
             return out;
-        if(projected->done)out.done=projected->done;
+        if(projected->done&&(!out.current||!projected->current||*projected->current>=*out.current||*projected->done))
+            out.done=projected->done;
         if(projected->current&&(!out.current||*projected->current>*out.current))
             out.current=projected->current;
         if(!out.repeated&&projected->repeated)out.repeated=projected->repeated;

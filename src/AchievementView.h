@@ -68,17 +68,10 @@ inline AchievementPresentation::Progress ResolvedAchievementProgress(const AchFr
     Progress source,projection;
     const Progress* verified=nullptr;
     const Progress* projected=nullptr;
-    if(frame.verifiedProgress){
-        const auto it=frame.verifiedProgress->entries.find(id);
-        if(it!=frame.verifiedProgress->entries.end()){
-            const auto& p=it->second;source.done=p.done;
-            if(p.sourceFields){
-                if(*p.sourceFields&P::Current)source.current=p.current;
-                if(*p.sourceFields&P::Repeated)source.repeated=p.repeated;
-                if(*p.sourceFields&P::Unlocked)source.unlocked=p.unlocked;
-            }
-            verified=&source;
-        }
+    const auto facts=Cache::AchievementFacts(frame.verifiedProgress.get(),id);
+    if(facts.present){
+        source.done=facts.done;source.current=facts.current;source.repeated=facts.repeated;source.unlocked=facts.unlocked;
+        verified=&source;
     }
     if(frame.progress){
         const auto it=frame.progress->find(id);

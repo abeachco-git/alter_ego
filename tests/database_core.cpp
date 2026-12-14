@@ -1716,6 +1716,12 @@ int case_database_core(int, char**) {
             assert(Cache::WriteAchievements(root,"Rollover",newer,verified));
             auto verifiedRead=Cache::ReadAchievements(root,"Rollover",verified);
             assert(verifiedRead&&Cache::PreferVerifiedAchievement(*verifiedRead,saved->fetchedAt,saved->observedUs,true));
+            const auto observed=Cache::AchievementFacts(&*verifiedRead,1);
+            assert(observed.present&&observed.current==0&&observed.repeated==3&&observed.done==false&&!observed.maximum);
+            const auto sparse=Cache::AchievementFacts(&*verifiedRead,2);
+            assert(!sparse.present&&sparse.current==0&&sparse.repeated==0&&sparse.done==false&&!sparse.maximum);
+            const auto unavailable=Cache::AchievementFacts(nullptr,1);
+            assert(!unavailable.done&&!unavailable.current&&!unavailable.repeated);
             assert(Cache::PreferVerifiedAchievement(*verifiedRead,saved->fetchedAt,0,true));
             assert(Cache::WriteAchievements(root,"Rollover",newer));
             assert(!Cache::WriteAchievements(root,"Rollover",projection));

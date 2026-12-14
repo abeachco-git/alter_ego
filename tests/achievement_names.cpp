@@ -335,7 +335,8 @@ int case_achievement_names(int,char**) {
         assert(unstarted.done==false&&unstarted.current==0&&unstarted.repeated==0&&!unstarted.unlocked);
         const auto noSnapshot=AP::ResolveProgress(false,nullptr,nullptr);
         assert(!noSnapshot.done&&!noSnapshot.current);
-        AP::Progress projection;projection.done=false;projection.current=0;
+        // Unqualified legacy projection supplies no field-presence evidence.
+        AP::Progress projection;
         assert(!AP::ResolveProgress(false,nullptr,&projection).current);
         AP::Progress sparseRow;sparseRow.done=false;
         assert(!AP::ResolveProgress(true,&sparseRow,&projection).current);
@@ -379,6 +380,10 @@ int case_achievement_names(int,char**) {
         AP::Progress knownZero;knownZero.current=0;knownZero.repeated=0;knownZero.done=false;
         resolved=AP::ResolveProgress(false,nullptr,&knownZero);
         assert(resolved.current==0&&resolved.repeated==0&&resolved.done==false);
+        auto older=rollover;older.current=1;older.done=false;
+        auto completed=rollover;completed.current=5;completed.done=true;
+        resolved=AP::ResolveProgress(true,&completed,&older);
+        assert(resolved.current==5&&resolved.done==true);
     }
     using namespace AlterEgo::ArtworkRequest;
     assert(AchievementKey(42)!=MiniatureKey(42)&&MiniatureKey(42)!=SkinKey(42));

@@ -45,10 +45,7 @@ struct Entry {
     W::SkinPageProofs skinPages;
     std::vector<ScopeEntry> scopes;
 };
-struct AchievementEvidence {
-    bool present=false,done=false;
-    std::optional<int64_t> current,maximum;
-};
+using AchievementEvidence=Cache::VerifiedAchievementFacts;
 struct Snapshot {
     std::shared_ptr<const Node> tree;
     std::map<Target,Entry> entries;
@@ -527,19 +524,14 @@ void ReadAchievementProgress(const std::string& root,Snapshot& out,uint64_t toke
         if(!progress){clear();return;}
         if(progress->fetchedAt<out.achievementAt)return;
         clear();out.achievementAt=progress->fetchedAt;
+        const auto add=[&](const Target& target){
+            if(target.identity.type==EntityType::Achievement)
+                out.achievements[target.identity.id]=Cache::AchievementFacts(&*progress,target.identity.id);
+        };
         for(const auto& [target,entry]:out.entries){
-            for(const auto& method:entry.local.alternatives)for(const auto& c:method.components){
-                if(!c.target||c.target->identity.type!=EntityType::Achievement)continue;
-                const auto id=c.target->identity.id;
-                const auto it=progress->entries.find(id);
-                AchievementEvidence a;
-                if(it!=progress->entries.end()){
-                    const auto& p=it->second;a.present=true;a.done=p.done;
-                    if(p.sourceFields&&(*p.sourceFields&Cache::AchievementProgress::Current))a.current=p.current;
-                    if(p.sourceFields&&(*p.sourceFields&Cache::AchievementProgress::Max))a.maximum=p.max;
-                }
-                out.achievements[id]=a;
-            }
+            add(target);
+            for(const auto& method:entry.local.alternatives)for(const auto& c:method.components)
+                if(c.target)add(*c.target);
         }
     }catch(...){/* retain same-account verified observations at their original ages */}
 }
@@ -654,10 +646,12 @@ std::string AchievementProgress(const Target& t,const Snapshot& snapshot,const s
     if(it==snapshot.achievements.end()||!snapshot.achievementAt)return "Achievement progress unknown";
     const bool fresh=F::TimedFresh(snapshot.achievementAt,Now(),F::DefaultObjectiveSeconds);
     const auto& p=it->second;
-    if(!fresh)return p.done?"Previously completed; progress stale":"Progress stale";
-    if(p.done)return "Previously completed; reward claim / repeat eligibility not inferred";
+    if(!p.done)return "Achievement progress unknown";
+    if(!fresh)return *p.done?"Previously completed; progress stale":"Progress stale";
+    if(*p.done)return "Previously completed; reward claim / repeat eligibility not inferred";
     if(p.current&&p.maximum)return std::to_string(*p.current)+"/"+std::to_string(*p.maximum)+" progress";
-    return p.present?"Not completed; exact progress unknown":"No completion in verified account snapshot";
+    if(p.current)return std::to_string(*p.current)+" progress; target unknown";
+    return "Not completed; exact progress unknown";
 }
 
 }
