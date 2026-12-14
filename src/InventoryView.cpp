@@ -870,12 +870,14 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     std::string subtitle;
     if(!itemRarity.empty()&&itemRarity!="Unknown")subtitle=itemRarity;
     if(!itemType.empty()&&itemType!="Unknown"){if(!subtitle.empty())subtitle+=" / ";subtitle+=CatalogEquipment::CategoryDisplayLabel(itemType);}
-    const auto quantity=std::string(observed?"Personal reported: ":"Personal: ")+
+    const auto quantity=std::string("Qty owned: ")+
         (detail.unknownQuantity?InventoryItemQuantityLabel(total,0,false,true):UI::GroupDigits(std::to_string(total)));
     UI::CatalogBanner(name,subtitle,itemRarity,quantity,group.id,definition?definition->icon_url:std::string{},ImGui::GetStyleColorVec4(ImGuiCol_Text));
     ImGui::PushID(static_cast<int>(group.id));ItemMenu(group.id,name,group.chat,detail.loadTargets);ImGui::PopID();
     if(observed){
-        ImGui::TextDisabled("Includes %lld installed observations",static_cast<long long>(observed));
+        const auto loose=detail.unknownQuantity?InventoryItemQuantityLabel(total-observed,0,false,true):UI::GroupDigits(std::to_string(total-observed));
+        const auto installed=UI::GroupDigits(std::to_string(observed));
+        ImGui::TextDisabled("%s loose · %s installed",loose.c_str(),installed.c_str());
         if(ImGui::IsItemHovered())UI::Hint("Socket IDs may represent shared template references or selected legendary effects. Installed observations are not verified physical ownership or loose stock.");
     }
     if(total!=group.count||detail.unknownQuantity!=HasUnknownItemQuantity(group,[](const Slot&){return true;}))

@@ -72,7 +72,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         const bool selectedLive=detail.IsLive(v->inventory,idx),selectedCorroborated=detail.corroborated.count(idx)!=0;
         ImGui::PushID(static_cast<int>(idx));
         const auto exactLabel=LocationLabel(slot);
-        auto label=exactLabel;
+        auto label=LocationLabel(slot,false);
         if(label=="Materials")label=StorageGroupLabel(slot.scope);
         if(groupedCharacter&&!slot.character.empty()){
             const auto marker=" / "+slot.character;
@@ -118,6 +118,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             if(selectedLive)provenance+="\nLive observation";
             else if(selectedCorroborated)provenance+="\nAPI / Live location";
             else provenance+="\nArenaNet API";
+            if(InstalledObservation(slot))provenance+="\nInstalled socket reference; physical ownership may be shared across templates.";
             UI::DetailTooltip(detail.c_str(),provenance.c_str());
         }
         if(ImGui::BeginPopupContextItem("##location_actions")){
@@ -135,7 +136,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         }
         const auto warning=warningFor(idx);
         if(!hideBinding){
-            const std::string binding=InstalledObservation(slot)?"Installed / ownership unverified":
+            const std::string binding=InstalledObservation(slot)?"" :
                 slot.binding==Binding::Unknown&&groupedCharacter?"Binding unknown":BindingName(slot.binding);
             if(binding!="Unknown"&&binding!="")ImGui::TextDisabled("%s%s%s",binding.c_str(),*warning?" | ":"",warning);
             else if(*warning)ImGui::TextDisabled("%s",warning);
@@ -238,7 +239,6 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         if(summary.stacks)title+=" · "+stackLabel(summary.stacks);
         if(summary.otherLocations)title+=" · "+UI::GroupDigits(std::to_string(summary.otherLocations))+
             (summary.otherLocations==1?" other location":" other locations");
-        if(summary.includesInstalled)title+=" (reported)";
         if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
         const bool open=heading("###character_locations",title,amountFor(rows,summary.quantity),
             professionFor(slot),rows.size()<=3,false,summary,characterGroup.warningInputs);

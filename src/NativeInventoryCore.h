@@ -150,7 +150,7 @@ inline std::optional<PhysicalPosition> DecodePhysicalPosition(const Slot& s){
     }
     return std::nullopt;
 }
-inline std::string LocationLabel(const Slot& s){
+inline std::string LocationLabel(const Slot& s,bool qualifyInstalled=true){
     std::string label=s.scope;
     if(!s.character.empty())label+=" / "+s.character;
     if(EquippedBagObservation(s)){
@@ -164,7 +164,7 @@ inline std::string LocationLabel(const Slot& s){
         else if(s.scope=="Bags")label+=" / Bag "+std::to_string(p->first);
         label+=" / Slot "+std::to_string(p->second);
     }
-    if(InstalledObservation(s))label+=" / Installed (observed)";
+    if(InstalledObservation(s))label+=qualifyInstalled?" / Installed (observed)":" / Installed";
     else if(s.scope=="Equipment"){const auto slash=s.position.find('/');if(slash!=std::string::npos)label+=" / "+s.position.substr(slash+1);}
     if(s.scope=="Legendary Armory")label+=" (unlocked count)";
     if(s.scope=="Delivery box")label+=" (not collected)";
