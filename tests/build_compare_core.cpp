@@ -158,6 +158,35 @@ int case_build_compare_core(int, char**) {
         assert(!failure({"sigils"}).empty()&&!failure({"runes"}).empty());
         assert(failure({"armor","weapons","trinkets"}).empty());
         assert(ch.equipment[0].infusions==std::vector<uint32_t>{9});
+        // Exact capacity recovers the old positive API behavior without
+        // treating a genuinely incomplete or omitted collection as empty.
+        const auto infusionCapacity=[](const auto& item)->std::optional<std::size_t>{
+            return item.id==42?std::optional<std::size_t>{1}:std::nullopt;
+        };
+        struct Definition {uint32_t id;int verified_at;std::string type;nlohmann::json details;};
+        const auto upgradeCapacity=[](const auto& item)->std::optional<std::size_t>{
+            if(item.id==43)return RetrievedUpgradeCapacity(item,Definition{43,1,"Weapon",{{"type","Sword"}}});
+            if(item.id==44)return RetrievedUpgradeCapacity(item,Definition{44,1,"Armor",{{"type","Helm"}}});
+            return std::nullopt;
+        };
+        assert(SocketCaptureFailure(ch,2,ExactSocketKinds(),infusionCapacity,upgradeCapacity).empty());
+        AlterEgo::BuildGearSlot exactCapture;
+        assert(CaptureExactInfusions(exactCapture,ch.equipment[0],infusionCapacity(ch.equipment[0])));
+        assert(exactCapture.infusion_snapshot&&exactCapture.infusion_ids==std::vector<uint32_t>{9});
+        assert(!AlterEgo::SocketEvidence::InfusionsComplete(ch.equipment[0],std::optional<std::size_t>{2}));
+        assert(!AlterEgo::SocketEvidence::InfusionsComplete(ch.equipment[0],std::optional<std::size_t>{0}));
+        assert(!AlterEgo::SocketEvidence::UpgradesComplete(weapon, std::optional<std::size_t>{2}));
+        assert(!RetrievedUpgradeCapacity(weapon,Definition{999,1,"Weapon",{{"type","Sword"}}}));
+        assert(!RetrievedUpgradeCapacity(weapon,Definition{43,0,"Weapon",{{"type","Sword"}}}));
+        assert(!RetrievedUpgradeCapacity(weapon,Definition{43,1,"Weapon",{{"type","Shield"}}}));
+        assert(RetrievedUpgradeCapacity(weapon,Definition{43,1,"Weapon",{{"type","Greatsword"}}})==std::optional<std::size_t>{2});
+        auto missing=ring;missing.infusions.clear();
+        assert(!AlterEgo::SocketEvidence::InfusionsComplete(missing, std::optional<std::size_t>{1}));
+        assert(AlterEgo::SocketEvidence::InfusionsComplete(missing, std::optional<std::size_t>{0}));
+        missing.infusions={0};
+        assert(!AlterEgo::SocketEvidence::InfusionsComplete(missing,std::optional<std::size_t>{1}));
+        // The old no-capacity path remains strict for partial Live lists.
+        assert(!failure(ExactSocketKinds()).empty());
         // Complete positive and complete empty collections remain admissible.
         ch.equipment[0].infusions_observed=true;
         ch.equipment[1].upgrades_observed=true;

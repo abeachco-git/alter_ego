@@ -99,6 +99,23 @@ inline bool RuneCaptureSlot(const std::string& slot){
 inline bool WeaponCaptureSlot(const std::string& slot){
     return CanonicalComparisonSlot(slot).rfind("Weapon",0)==0;
 }
+// For retrieved positive collections, an exact public physical definition
+// supplies the maximum number of rune/sigil positions. Reaching that bound
+// establishes completeness without treating an absent array as empty.
+template<class Item,class Definition>
+std::optional<std::size_t> RetrievedUpgradeCapacity(const Item& item,const Definition& definition){
+    if(!item.id||item.physical_supplement||definition.id!=item.id||definition.verified_at<=0)return std::nullopt;
+    const auto slot=CanonicalComparisonSlot(item.slot);
+    if(RuneCaptureSlot(slot)&&EquipmentChoice::ExactItemDefinitionMatchesSlot(slot,"","",definition))
+        return std::size_t{1};
+    if(!WeaponCaptureSlot(slot)||!definition.details.is_object())return std::nullopt;
+    const auto type=definition.details.find("type");
+    if(type==definition.details.end()||!type->is_string())return std::nullopt;
+    const auto weapon=type->template get<std::string>();
+    const auto* physical=EquipmentChoice::FindPhysicalWeaponType(weapon);
+    if(!physical||!EquipmentChoice::ExactItemDefinitionMatchesSlot(slot,weapon,"",definition))return std::nullopt;
+    return std::size_t{physical->twoHanded?2u:1u};
+}
 struct SharedRuneEvidence {uint32_t id=0;std::string name;};
 // The legacy shared field is a default for all six armor pieces in
 // downstream readers. A first positive slot cannot establish that default.

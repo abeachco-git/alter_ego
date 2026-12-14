@@ -58,20 +58,29 @@ static std::vector<uint32_t> GetSavedGearInfusions(const AlterEgo::SavedBuild& b
     }
     return ids;
 }
-bool HasVerifiedNoInfusionSockets(const AlterEgo::EquipmentItem& row){
-    if(!row.id)return false;
+std::optional<std::size_t> VerifiedRetrievedInfusionCapacity(const AlterEgo::EquipmentItem& row){
+    if(!row.id||row.physical_supplement)return std::nullopt;
     const auto item=AlterEgo::GW2API::GetItemInfo(row.id);
-    if(!item||item->id!=row.id||item->verified_at<=0)return false;
-    const auto slots=AlterEgo::TooltipCore::DefinitionInfusionSlots(item->details);
+    if(!item||item->id!=row.id||item->verified_at<=0)return std::nullopt;
+    return AlterEgo::TooltipCore::DefinitionInfusionSlots(item->details);
+}
+bool HasVerifiedNoInfusionSockets(const AlterEgo::EquipmentItem& row){
+    const auto slots=VerifiedRetrievedInfusionCapacity(row);
     return slots&&*slots==0;
 }
-static AlterEgo::LiveInfusionInputs GetLiveGearInfusions(const AlterEgo::Character& ch,int tab,InfusionConfig config){
-    const bool knownTab=tab>0&&(ch.active_equipment_tab==tab||ch.equipment_tab_names.count(tab)!=0||
-        std::any_of(ch.equipment.begin(),ch.equipment.end(),[&](const auto& row){return row.tab==tab&&row.id&&!row.physical_supplement;}));
-    const bool verified=knownTab&&ch.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]>0;
+std::optional<std::size_t> VerifiedRetrievedUpgradeCapacity(const AlterEgo::EquipmentItem& row){
+    if(!row.id||row.physical_supplement)return std::nullopt;
+    const auto item=AlterEgo::GW2API::GetItemInfo(row.id);
+    return item?AlterEgo::CaptureSource::RetrievedUpgradeCapacity(row,*item):std::nullopt;
+}
+static AlterEgo::LiveInfusionInputs GetLiveGearInfusions(const AlterEgo::Character& ch,int tab,InfusionConfig config,bool partial){
+    const bool verified=AlterEgo::RetrievedComparisonTabKnown(ch,tab,partial);
     return AlterEgo::CollectLiveInfusionInputs(config,verified,
         [&](const char* slot){return AlterEgo::ResolveComparisonEquipment(ch.equipment,slot,tab);},
-        HasVerifiedNoInfusionSockets);
+        [partial](const auto& row)->std::optional<std::size_t>{
+            if(!partial)return VerifiedRetrievedInfusionCapacity(row);
+            return HasVerifiedNoInfusionSockets(row)?std::optional<std::size_t>{0}:std::nullopt;
+        });
 }
 static AlterEgo::InfusionSummary ComputeInfusionSummary(
     const std::vector<std::pair<uint32_t, int>>& items) {
@@ -153,8 +162,8 @@ AlterEgo::InfusionSummary GetSavedInfusionSummary(const AlterEgo::SavedBuild& b)
     }
     return ComputeSavedSlotInfusions(b);
 }
-AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab,InfusionConfig config) {
-    const auto observed=GetLiveGearInfusions(ch,tab,config);
+AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab,InfusionConfig config,bool partial) {
+    const auto observed=GetLiveGearInfusions(ch,tab,config,partial);
     auto total=ComputeInfusionsFromIds(observed.ids);
     total.observationsComplete=observed.complete;
     total.present=total.present||observed.complete;

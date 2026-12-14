@@ -582,7 +582,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 entries.push_back({kind==UpgradeKind::Enrichment?kind:UpgradeKind::Infusion,id,{},{}});
             }
             RenderInstalledUpgradeGroups(entries,item_info.get(),std::strcmp(slotName,"Amulet")!=0,
-                SocketEvidence::InfusionsComplete(*eq));
+                SocketEvidence::InfusionsComplete(*eq,partial?std::nullopt:VerifiedRetrievedInfusionCapacity(*eq)));
             },[&]{
             // Appearance is a separate lightweight section, only when present.
             bool appearanceHeading=false;

@@ -1,12 +1,25 @@
 #pragma once
+#include <algorithm>
+#include <cstddef>
+#include <optional>
 // Source-independent exact socket coverage. A retained positive vector is
 // useful evidence but cannot prove absence of any additional component.
 namespace AlterEgo::SocketEvidence {
-template<class Item> bool UpgradesComplete(const Item& item){
-    return item.explicitly_empty||item.upgrades_observed;
+// A separately verified capacity can prove a collection complete when
+// every position is occupied. Zero capacity proves only an empty vector.
+// This is not a rule that a missing optional source array means empty.
+template<class Values> bool CompleteAtCapacity(const Values& values,std::optional<std::size_t> capacity){
+    return capacity&&values.size()==*capacity&&
+        std::all_of(values.begin(),values.end(),[](auto id){return id>0;});
+}
+template<class Item> bool UpgradesComplete(const Item& item,std::optional<std::size_t> capacity=std::nullopt){
+    return item.explicitly_empty||item.upgrades_observed||CompleteAtCapacity(item.upgrades,capacity);
 }
 template<class Item> bool InfusionsComplete(const Item& item,bool verifiedZeroCapacity=false){
     return item.explicitly_empty||item.infusions_observed||
         (verifiedZeroCapacity&&item.infusions.empty());
+}
+template<class Item> bool InfusionsComplete(const Item& item,std::optional<std::size_t> capacity){
+    return InfusionsComplete(item)||CompleteAtCapacity(item.infusions,capacity);
 }
 }

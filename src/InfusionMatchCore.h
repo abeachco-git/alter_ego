@@ -76,9 +76,9 @@ inline InfusionMatchVerdict CompareInfusionRequirements(
 }
 // The runtime and persistence regression use the same collection policy;
 // transport origin is deliberately not an input.
-template<class Item>
+template<class Item,class Capacity>
 InfusionMatchVerdict CompareEquipmentInfusions(const std::vector<InfusionRequirement>& saved,
-    const std::vector<ObservedInfusion>& live,const Item& item,bool verifiedZeroCapacity){
-    return CompareInfusionRequirements(saved,live,SocketEvidence::InfusionsComplete(item,verifiedZeroCapacity));
+    const std::vector<ObservedInfusion>& live,const Item& item,Capacity capacity){
+    return CompareInfusionRequirements(saved,live,SocketEvidence::InfusionsComplete(item,capacity));
 }
 } // namespace AlterEgo

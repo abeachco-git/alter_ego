@@ -17,16 +17,19 @@ inline bool InfusionCaptureSlot(const std::string& slot){
 }
 // Exact capture and its regression use this same conversion. Do not
 // promote partial positives into the manually authored requirement model.
-template<class Slot,class Item>
-bool CaptureExactInfusions(Slot& saved,const Item& source,bool verifiedZero){
-    if(!SocketEvidence::InfusionsComplete(source,verifiedZero))return false;
+template<class Slot,class Item,class Capacity>
+bool CaptureExactInfusions(Slot& saved,const Item& source,Capacity capacity){
+    if(!SocketEvidence::InfusionsComplete(source,capacity))return false;
     CaptureObservedInfusions(saved,source);
     saved.infusion_snapshot=true;
     return true;
 }
-template<class Character,class VerifiedNoSockets>
+struct NoUpgradeCapacity {
+    template<class Item> std::optional<std::size_t> operator()(const Item&)const{return std::nullopt;}
+};
+template<class Character,class InfusionCapacity,class UpgradeCapacity=NoUpgradeCapacity>
 std::string SocketCaptureFailure(const Character& source,int tab,const std::set<std::string>& kinds,
-                                 VerifiedNoSockets noSockets){
+                                 InfusionCapacity infusionCapacity,UpgradeCapacity upgradeCapacity={}){
     const auto rows=EquipmentRows(source,tab);
     if(!rows)return "Equipment rows are ambiguous.";
     for(const auto* row:*rows){
@@ -36,9 +39,9 @@ std::string SocketCaptureFailure(const Character& source,int tab,const std::set<
             (kinds.count("runes")&&RuneCaptureSlot(item.slot))||
             (kinds.count("sigils")&&WeaponCaptureSlot(item.slot));
         const bool infusions=(aquatic?kinds.count("aquatic"):kinds.count("infusions"))&&InfusionCaptureSlot(item.slot);
-        if(upgrades&&!SocketEvidence::UpgradesComplete(item))
+        if(upgrades&&!SocketEvidence::UpgradesComplete(item,upgradeCapacity(item)))
             return CanonicalComparisonSlot(item.slot)+" upgrades are not fully observed.";
-        if(infusions&&!SocketEvidence::InfusionsComplete(item,noSockets(item)))
+        if(infusions&&!SocketEvidence::InfusionsComplete(item,infusionCapacity(item)))
             return CanonicalComparisonSlot(item.slot)+" infusions are not fully observed.";
     }
     return {};

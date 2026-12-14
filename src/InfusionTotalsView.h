@@ -25,7 +25,9 @@ AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& 
 AlterEgo::InfusionSummary GetSavedInfusionSummary(const AlterEgo::SavedBuild& b);
 // Exact public definition only; absence of a definition/array is unknown.
 bool HasVerifiedNoInfusionSockets(const AlterEgo::EquipmentItem& item);
-AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab,InfusionConfig config);
+std::optional<std::size_t> VerifiedRetrievedInfusionCapacity(const AlterEgo::EquipmentItem& item);
+std::optional<std::size_t> VerifiedRetrievedUpgradeCapacity(const AlterEgo::EquipmentItem& item);
+AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab,InfusionConfig config,bool partial=false);
 AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab);
 void RenderInfusionTotals(const AlterEgo::InfusionSummary& total,
     const std::function<void(const AlterEgo::InfusionSummary&)>& update = {},

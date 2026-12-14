@@ -411,7 +411,7 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         // Only qualified requirements enter an exact saved
                         // component. Unselected/partial positives remain in
                         // the retrieved source and its inspection views.
-                        CaptureSource::CaptureExactInfusions(gs,eq,HasVerifiedNoInfusionSockets(eq));
+                        CaptureSource::CaptureExactInfusions(gs,eq,VerifiedRetrievedInfusionCapacity(eq));
 
                         // Resolve stat name
                         gs.stat_id = eq.stat_id;
@@ -429,7 +429,8 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         const bool isWeapon=CaptureSource::WeaponCaptureSlot(eq.slot);
 
                         // Resolve upgrades (runes for armor, sigils for weapons)
-                        for (size_t ui = 0; SocketEvidence::UpgradesComplete(eq)&&ui < eq.upgrades.size(); ui++) {
+                        const bool upgradesComplete=SocketEvidence::UpgradesComplete(eq,VerifiedRetrievedUpgradeCapacity(eq));
+                        for (size_t ui = 0; upgradesComplete&&ui < eq.upgrades.size(); ui++) {
                             if (eq.upgrades[ui] == 0) continue;
                             const auto upInfo = AlterEgo::GW2API::GetItemInfo(eq.upgrades[ui]);
                             std::string upName = upInfo?upInfo->name:std::string();
@@ -498,7 +499,7 @@ int ActiveEquipmentTab(const AlterEgo::Character& ch) {
 AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int buildIndex, int equipmentTab,
     std::string* equipmentFailure) {
     const auto failure=CaptureSource::SocketCaptureFailure(ch,equipmentTab,
-        CaptureSource::ExactSocketKinds(),HasVerifiedNoInfusionSockets);
+        CaptureSource::ExactSocketKinds(),VerifiedRetrievedInfusionCapacity,VerifiedRetrievedUpgradeCapacity);
     if(equipmentFailure)*equipmentFailure=failure;
     if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()) return {};
     const auto& bt = ch.build_tabs[buildIndex];
@@ -1184,7 +1185,8 @@ static void RenderSaveToLibraryDialog() {
     if(sourceChar&&needsEquipment&&!fashion&&!ambiguousGear){
         const auto kindsToCapture=g_SaveLibTarget==0?CaptureSource::ExactSocketKinds():
             entireSet?g_SaveLibSetKinds:std::set<std::string>{keys[g_SaveLibComponentKind]};
-        socketFailure=CaptureSource::SocketCaptureFailure(*sourceChar,g_SaveLibEquipTab,kindsToCapture,HasVerifiedNoInfusionSockets);
+        socketFailure=CaptureSource::SocketCaptureFailure(*sourceChar,g_SaveLibEquipTab,kindsToCapture,
+            VerifiedRetrievedInfusionCapacity,VerifiedRetrievedUpgradeCapacity);
     }
     const bool ready=sourceChar&&!ambiguousGear&&captureFailure.empty()&&socketFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
         (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
