@@ -185,7 +185,7 @@ AlterEgo::BuildComparison Calculate(
 
     if (!saved.gear.empty() || !saved.infusion_totals.empty() || saved.relic_id || !saved.relic_name.empty() || saved.rune_id || !saved.rune_name.empty()) {
         auto getEquipped = [&](const std::string& slot) -> const AlterEgo::EquipmentItem* {
-            return AlterEgo::FindComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
+            return AlterEgo::ResolveObservedComparisonEquipment(gearCharacter,slot,equipmentTab).item;
         };
         const bool retrievedTabKnown=AlterEgo::RetrievedComparisonTabKnown(gearCharacter,equipmentTab,partialLiveEquipment!=nullptr);
         const auto upgradesComplete=[&](const EquipmentItem& item){
@@ -195,19 +195,19 @@ AlterEgo::BuildComparison Calculate(
         };
         const auto positionEmpty=[&](const std::string& slot){
             return AlterEgo::KnownEmptyComparisonPosition(
-                AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab),retrievedTabKnown);
+                AlterEgo::ResolveObservedComparisonEquipment(gearCharacter,slot,equipmentTab),retrievedTabKnown);
         };
         for (const auto& entry : saved.gear) {
             const std::string& slot = entry.first;
             const auto& gs = entry.second;
             const bool aquatic=AlterEgo::IsAquaticComparisonSlot(slot);
             if(!GearEdit::HasComparisonGearRequirement(gs))continue;
-            const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
+            const auto resolution=AlterEgo::ResolveObservedComparisonEquipment(gearCharacter,slot,equipmentTab);
             const auto* eq=resolution.item;
             const auto group=[&](const char* land){return aquatic?"Aquatic":land;};
             if (!eq || !eq->id) {
                 if(AlterEgo::KnownEmptyComparisonPosition(resolution,retrievedTabKnown))result.Add(group("Equipment"),slot,"present","missing","Equipped","Not equipped");
-                else result.AddUnverified(group("Equipment"),slot,"Equipped","Equipment not verified");
+                else result.AddUnverified(group("Equipment"),slot,"Equipped",slot=="Relic"?"Relic not observed":"Equipment not verified");
                 continue;
             }
             uint32_t liveStat = eq->stat_id;
@@ -368,7 +368,7 @@ AlterEgo::BuildComparison Calculate(
                 if (!equipped||!equipped->id) {
                     // A qualified empty position contributes no sigils. An
                     // unobserved position cannot establish an empty set.
-                    const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
+                    const auto resolution=AlterEgo::ResolveObservedComparisonEquipment(gearCharacter,slot,equipmentTab);
                     if(AlterEgo::KnownEmptyComparisonPosition(resolution,retrievedTabKnown))continue;
                     const std::string offhand=slot;
                     const char* main=offhand=="WeaponA2"?"WeaponA1":offhand=="WeaponB2"?"WeaponB1":nullptr;
@@ -534,10 +534,10 @@ AlterEgo::BuildComparison Calculate(
                 savedInfo?savedInfo->name:std::string{};
             const auto verdict=CompareRelicRequirement(saved.relic_id,expectedEffectName,expectedKind,
                 id,observedName,observedKind,empty);
-            const auto display=empty?std::string("(empty)"):!id?std::string("Unavailable"):
+            const auto display=empty?std::string("(empty)"):!id?std::string("Relic not observed"):
                 EquipmentChoice::SpecificRelicName(observedName)?observedName:
-                observedKind==RelicEffectIdentity::Configurable?std::string("Legendary Relic (effect unavailable)"):
-                std::string("Metadata unavailable");
+                observedKind==RelicEffectIdentity::Configurable?std::string("Legendary Relic (selected effect not reported)"):
+                std::string("Relic metadata not resolved");
             result.AddVerdict("Relic","Effect",verdict,expectedName,display);
             result.SetLastRowLinks(AlterEgo::LINK_ITEM,{saved.relic_id,0,0},{id,0,0});
         }
@@ -613,6 +613,8 @@ AlterEgo::BuildComparison Calculate(
         const auto slot=AlterEgo::CanonicalComparisonSlot(e.slot);
         if(!e.id||!AlterEgo::IsEquipmentInCapturedBuild(slot,e.tab,equipmentTab)||AlterEgo::IsAquaticComparisonSlot(slot))continue;
         hasLand=true;
+        // Read-only relic evidence can verify a requirement without proving
+        // complete retrieved configuration coverage.
         const auto resolution=AlterEgo::ResolveComparisonEquipment(gearCharacter.equipment,slot,equipmentTab);
         if(resolution.ambiguous||resolution.physicalOnly||!recorded.count(slot))completeGear=false;
     }

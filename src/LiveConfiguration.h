@@ -9,6 +9,7 @@
 #include "DyeChannelCore.h"
 #include <limits>
 #include <set>
+#include <tuple>
 
 namespace AlterEgo::Live::Configuration {
 // Only positive contradictions invalidate recognition. A partial agreement
@@ -255,6 +256,53 @@ struct Conflicts {
     BuildConflicts build;
     EquipmentConflicts equipment;
 };
+// Only retrieved inputs consumed by configuration reconciliation matter.
+// A roster publication or timestamp alone cannot replace a still-fresh
+// independently admitted Live receipt. Actual changed inputs must reconcile.
+struct RetrievedCompatibility {bool build=false,equipment=false;};
+template<class T,size_t N> bool SameRetrievedArray(const T(&a)[N],const T(&b)[N]){
+    return std::equal(std::begin(a),std::end(a),std::begin(b));
+}
+inline bool SameRetrievedBar(const SkillBar& a,const SkillBar& b){
+    return a.heal==b.heal&&a.elite==b.elite&&a.empty_slots==b.empty_slots&&SameRetrievedArray(a.utilities,b.utilities);
+}
+inline bool SameRetrievedBuild(const BuildTemplate& a,const BuildTemplate& b){
+    if(std::tie(a.tab,a.is_active,a.profession,a.pets_known,a.legends_known,a.legends_empty_slots,a.weapons_known,a.weapons)!=
+       std::tie(b.tab,b.is_active,b.profession,b.pets_known,b.legends_known,b.legends_empty_slots,b.weapons_known,b.weapons))return false;
+    for(int i=0;i<3;++i){
+        const auto& x=a.specializations[i];const auto& y=b.specializations[i];
+        if(x.spec_id!=y.spec_id||x.explicitly_empty!=y.explicitly_empty||x.empty_traits!=y.empty_traits||!SameRetrievedArray(x.traits,y.traits))return false;
+    }
+    return SameRetrievedBar(a.terrestrial_skills,b.terrestrial_skills)&&SameRetrievedBar(a.aquatic_skills,b.aquatic_skills)&&
+        SameRetrievedArray(a.pets.terrestrial,b.pets.terrestrial)&&SameRetrievedArray(a.pets.aquatic,b.pets.aquatic)&&
+        SameRetrievedArray(a.legends.terrestrial,b.legends.terrestrial)&&SameRetrievedArray(a.legends.aquatic,b.legends.aquatic);
+}
+inline bool SameRetrievedEquipment(const EquipmentItem& a,const EquipmentItem& b){
+    return std::tie(a.id,a.slot,a.tab,a.skin,a.stat_id,a.attributes,a.upgrades,a.infusions,a.upgrades_observed,
+        a.infusions_observed,a.dyes,a.physical_supplement,a.explicitly_empty,a.skin_unavailable,a.stat_explicitly_empty)==
+        std::tie(b.id,b.slot,b.tab,b.skin,b.stat_id,b.attributes,b.upgrades,b.infusions,b.upgrades_observed,
+        b.infusions_observed,b.dyes,b.physical_supplement,b.explicitly_empty,b.skin_unavailable,b.stat_explicitly_empty);
+}
+inline RetrievedCompatibility CompatibleRetrievedConfiguration(const Character* prior,const Character& next,const Conflicts& conflicts){
+    if(!prior||prior->account_name!=next.account_name||prior->name!=next.name||
+       prior->profession!=next.profession||prior->created!=next.created)return {};
+    const auto sameCoverage=[&](CharacterScopes::Scope scope){
+        const auto i=CharacterScopes::Index(scope);
+        return (prior->scope_stamps[i]>0)==(next.scope_stamps[i]>0);
+    };
+    const bool buildSame=prior->api_build_revision&&prior->api_build_revision==next.api_build_revision;
+    const bool equipmentSame=prior->api_equipment_revision&&prior->api_equipment_revision==next.api_equipment_revision;
+    // A fallback-only block (for example unreported appearance) remains
+    // valid against identical retrieved inputs; it is not a contradiction.
+    return {
+        (buildSame||!conflicts.build.Conflict())&&sameCoverage(CharacterScopes::Builds)&&
+            prior->active_build_tab==next.active_build_tab&&
+            std::is_permutation(prior->build_tabs.begin(),prior->build_tabs.end(),next.build_tabs.begin(),next.build_tabs.end(),SameRetrievedBuild),
+        (equipmentSame||!conflicts.equipment.Conflict())&&sameCoverage(CharacterScopes::Tabs)&&sameCoverage(CharacterScopes::Physical)&&
+            prior->active_equipment_tab==next.active_equipment_tab&&prior->equipment_tab_names==next.equipment_tab_names&&
+            std::is_permutation(prior->equipment.begin(),prior->equipment.end(),next.equipment.begin(),next.equipment.end(),SameRetrievedEquipment)
+    };
+}
 template<class Catalog>
 Differences BuildDifferences(const Character& ch,const GWL_BuildRow& row,bool active=true){
     Differences result;
@@ -480,6 +528,13 @@ inline const EquipmentItem* ComparableEquipment(const Character& ch,const char* 
     if(exact.ambiguous)return nullptr;
     if(exact.item)return exact.item;
     const auto key=CanonicalComparisonSlot(slot);
+    // The read-only physical relic fallback must participate in the same
+    // occupancy/identity contradiction protection as other compared items.
+    // Preserve the existing active-only rule for older nonphysical shared rows.
+    if(key=="Relic"){
+        const auto observed=ResolveObservedComparisonEquipment(ch,slot,tab);
+        if(observed.item&&observed.item->physical_supplement)return observed.item;
+    }
     if(active&&ch.active_equipment_tab==tab&&key=="Relic"){
         // A physical exact row must not fall back to the shared relic.
         for(const auto& item:ch.equipment)if(item.tab==tab&&CanonicalComparisonSlot(item.slot)==key)return nullptr;

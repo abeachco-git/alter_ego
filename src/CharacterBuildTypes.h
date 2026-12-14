@@ -156,6 +156,9 @@ namespace AlterEgo {
         int active_build_tab = 0;
         int active_equipment_tab = 0;
             std::string account_name;              // Native account GUID; legacy name/unknown rows remain readable
+        // Process-local publication generations of the retrieved configuration scopes.
+        // Not persisted and never used as API success clocks or Live receipt age.
+        uint64_t api_build_revision=0,api_equipment_revision=0;
     };
 
     // Native account projection

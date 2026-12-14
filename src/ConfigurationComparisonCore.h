@@ -199,7 +199,7 @@ struct EquipmentFallback {
             // Older diagnostic callers without a set coordinate remain conservative.
             return AggregateSource(Infusions,[](const std::string& s){return !IsAquaticComparisonSlot(s);});
         }
-        if(row.group=="Relic")return Has("Relic",Base)?fallback:partial;
+        if(row.group=="Relic")return Has("Relic",Base|Skin)?fallback:partial;
         if(row.group=="Aquatic"&&row.field=="Underwater rune configuration")
             return AggregateSource(Upgrades,[&](const std::string& s){return s=="HelmAquatic"||(armor(s)&&s!="Helm");});
         if(row.group=="Aquatic"&&row.field=="Breather rune"){
@@ -249,17 +249,22 @@ inline EquipmentFallback Equipment(const Character& owner,const Character& curre
     const std::array<uint32_t,GWL_EQUIP_RELIC+1>& protection={}){
     EquipmentFallback out;out.value=current;
     const int tab=current.active_equipment_tab;
-    if(contradicted||tab<=0||current.profession!=owner.profession||
-       !owner.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)])return out;
-    // Exact tab rows only. The shared relic/physical supplement path is
-    // not sufficient instance or selected-tab evidence for this overlay.
+    if(contradicted||tab<=0||current.profession!=owner.profession)return out;
+    const bool retrievedTabs=owner.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]>0;
+    // Ordinary gear requires exact retrieved tab rows. A positively reported
+    // physical relic has its own qualified shared/associated source contract.
     std::map<std::string,const EquipmentItem*> api;
     std::set<std::string> ambiguous;
-    for(const auto& item:owner.equipment){
+    if(retrievedTabs)for(const auto& item:owner.equipment){
         const auto slot=CanonicalComparisonSlot(item.slot);
         if(item.tab!=tab||item.physical_supplement||!ConfigurationSlot(slot))continue;
         if(!api.emplace(slot,&item).second)ambiguous.insert(slot);
     }
+    const auto relic=ResolveObservedComparisonEquipment(owner,"Relic",tab);
+    if(relic.ambiguous)ambiguous.insert("Relic");
+    if(relic.item&&relic.item->id&&
+       (relic.item->physical_supplement||(retrievedTabs&&(relic.item->tab==tab||owner.active_equipment_tab==tab))))
+        api.emplace("Relic",relic.item);
     const auto mask=[&](const std::string& slot){
         for(uint32_t position=1;position<=GWL_EQUIP_RELIC;++position)
             if(slot==Live::Configuration::EquipmentSlot(position))return protection[position];

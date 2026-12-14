@@ -542,11 +542,12 @@ void Render(const Context& view,uint64_t visit) {
     // Custom, Name, Class, Level, Age, Birthday and Last Login, including the
     // ascending/descending toggle and multi-account grouping.
     // Active (auto) remains the first popup option regardless of sort mode.
-    const auto compareRosterSnapshot = AlterEgo::GW2API::GetCharacters();
+    uint64_t charRev=0;
+    const auto compareRosterSnapshot = AlterEgo::GW2API::GetCharactersWithRevision(charRev);
     const auto& compareRoster = *compareRosterSnapshot;
     const auto& order=view.rosterOrder(compareRosterSnapshot);
 
-    const uint64_t charRev=AlterEgo::GW2API::GetCharacterDataRevision(),libraryRev=AlterEgo::GW2API::GetBuildLibraryRevision();
+    const uint64_t libraryRev=AlterEgo::GW2API::GetBuildLibraryRevision();
     const auto currentAccount=AlterEgo::GW2API::GetCurrentAccountName();
     const auto activeEvidence=Live::RuntimeHost::CurrentConfiguration(currentAccount,view.currentCharacter,charRev);
     const auto available=[&](const Character& ch){

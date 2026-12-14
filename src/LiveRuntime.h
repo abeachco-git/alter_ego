@@ -189,15 +189,20 @@ inline bool ConfigurationTargetMatches(const std::optional<GameplayContext::Samp
     return sample&&ready&&credentials==sample->address.credentialGeneration&&
         sample->address.account==account&&sample->address.name==name;
 }
-// A protective conflict snapshot has the same identity, credentials,
-// management and API revision fence as positive configuration evidence.
+// API compatibility is checked independently for each configuration domain.
+inline bool ConfigurationContextMatches(const std::optional<GameplayContext::Sample>& sample,
+    const std::string& account,const std::string& name,bool ready,uint64_t credentials,
+    const GWL_Context& expected,uint64_t managementRevision,uint64_t configurationRevision){
+    return managementRevision==configurationRevision&&
+        ConfigurationTargetMatches(sample,account,name,ready,credentials)&&
+        gwl_contract::same_context(sample->wire,expected);
+}
 inline bool ConfigurationEvidenceMatches(const std::optional<GameplayContext::Sample>& sample,
     const std::string& account,const std::string& name,bool ready,uint64_t credentials,
     const GWL_Context& expected,uint64_t managementRevision,uint64_t configurationRevision,
     uint64_t requestedVersion,uint64_t configurationVersion){
-    return managementRevision==configurationRevision&&requestedVersion==configurationVersion&&
-        ConfigurationTargetMatches(sample,account,name,ready,credentials)&&
-        gwl_contract::same_context(sample->wire,expected);
+    return requestedVersion==configurationVersion&&ConfigurationContextMatches(sample,account,name,ready,credentials,
+        expected,managementRevision,configurationRevision);
 }
 // Render-frame admission, deliberately outside ranking/comparison caches.
 // Only an explicit inactive inspection renews demand. The existing owner

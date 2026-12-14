@@ -59,6 +59,19 @@ template<class Items> auto ResolveComparisonEquipment(const Items& items,const s
     if(exact.item||exact.ambiguous||exact.physicalOnly||CanonicalComparisonSlot(slot)!="Relic")return exact;
     return ResolveExactEquipmentRow(items,slot,0,excludePhysical);
 }
+// Read-only comparison may use a positively reported physical relic. Its
+// explicit tab association (or shared tab zero) is not a wardrobe/export
+// body or proof of an unreported legendary effect. Keep strict capture intact.
+template<class Character> auto ResolveObservedComparisonEquipment(const Character& source,const std::string& slot,int tab){
+    auto result=ResolveComparisonEquipment(source.equipment,slot,tab);
+    if(!result.physicalOnly||CanonicalComparisonSlot(slot)!="Relic"||
+       source.scope_stamps[CharacterScopes::Index(CharacterScopes::Physical)]<=0)return result;
+    const int physicalTab=ResolveExactEquipmentRow(source.equipment,slot,tab).physicalOnly?tab:0;
+    for(const auto& item:source.equipment)
+        if(item.tab==physicalTab&&item.slot=="Relic"&&item.physical_supplement&&item.id&&!item.explicitly_empty)
+            return decltype(result){&item,false,false};
+    return result;
+}
 // The retrieved equipmenttabs array enumerates equipped positions. Its
 // qualified tab can establish absence by omission; a partial Live or mixed
 // projection cannot inherit that property from any scope timestamp.

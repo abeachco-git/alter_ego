@@ -15,6 +15,82 @@
 int case_build_compare_core(int, char**) {
     {
         using namespace AlterEgo;
+        Character retrieved;retrieved.profession="Necromancer";
+        retrieved.scope_stamps[CharacterScopes::Index(CharacterScopes::Physical)]=100;
+        EquipmentItem relic;relic.slot="Relic";relic.id=20;relic.physical_supplement=true;relic.skin=42;
+        retrieved.equipment={relic};
+        auto observed=ResolveObservedComparisonEquipment(retrieved,"Relic",2);
+        assert(observed.item&&observed.item->id==20&&!observed.physicalOnly);
+        assert(!FindComparisonEquipment(retrieved.equipment,"Relic",2)); // strict capture unchanged
+        assert(Live::Configuration::ComparableEquipment(retrieved,"Relic",2,true)==observed.item);
+        GWL_EquipmentRow emptyRelic{};emptyRelic.slot=GWL_EQUIP_RELIC;emptyRelic.template_index=1;emptyRelic.state=GWL_SLOT_EMPTY;
+        Live::Configuration::EquipmentObservation difference;
+        Live::Configuration::EquipmentDifferences(retrieved,emptyRelic,difference,false);
+        assert((difference.body.slots[GWL_EQUIP_RELIC].contradictory&3u)==3u);
+        Character live;live.profession=retrieved.profession;live.active_equipment_tab=2;
+        auto mixed=ConfigurationComparison::Equipment(retrieved,live,false);
+        assert(mixed.Has("Relic",ConfigurationComparison::Base)&&mixed.value.equipment[0].id==20);
+        ComparisonRow row;row.group="Relic";row.field="Effect";
+        assert(mixed.Source(row)==ComparisonSource::ApiFallback);
+        auto positive=relic;positive.tab=2;positive.physical_supplement=false;positive.skin=0;
+        live.equipment={positive};
+        mixed=ConfigurationComparison::Equipment(retrieved,live,false);
+        assert(mixed.Has("Relic",ConfigurationComparison::Skin)&&mixed.Source(row)==ComparisonSource::ApiFallback);
+        live.equipment[0].id=0;live.equipment[0].explicitly_empty=true;
+        mixed=ConfigurationComparison::Equipment(retrieved,live,false);
+        assert(!mixed.Any()&&mixed.value.equipment[0].explicitly_empty);
+        live.equipment.clear();
+        std::array<uint32_t,GWL_EQUIP_RELIC+1> blocked{};blocked[GWL_EQUIP_RELIC]=1;
+        assert(!ConfigurationComparison::Equipment(retrieved,live,false,blocked).Any());
+        retrieved.equipment[0].tab=2;
+        assert(ResolveObservedComparisonEquipment(retrieved,"Relic",2).item);
+        assert(!ResolveObservedComparisonEquipment(retrieved,"Relic",3).item);
+        retrieved.equipment.push_back(retrieved.equipment[0]);
+        assert(ResolveObservedComparisonEquipment(retrieved,"Relic",2).ambiguous);
+        retrieved.equipment.pop_back();retrieved.scope_stamps[CharacterScopes::Index(CharacterScopes::Physical)]=0;
+        assert(!ResolveObservedComparisonEquipment(retrieved,"Relic",2).item);
+    }
+    {
+        using namespace AlterEgo;
+        using namespace Live::Configuration;
+        Character prior;prior.name="Nuly";prior.account_name="account";prior.profession="Necromancer";
+        prior.api_build_revision=prior.api_equipment_revision=1;
+        prior.scope_stamps[CharacterScopes::Index(CharacterScopes::Builds)]=100;
+        prior.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=100;
+        prior.active_build_tab=prior.active_equipment_tab=2;
+        BuildTemplate build;build.tab=2;build.profession=prior.profession;build.is_active=true;
+        build.terrestrial_skills.heal=10;prior.build_tabs={build};
+        EquipmentItem item;item.tab=2;item.slot="Relic";item.id=20;prior.equipment={item};
+        Conflicts conflicts;
+        auto next=prior;next.age=100;
+        auto stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(stable.build&&stable.equipment);
+        next.api_build_revision=next.api_equipment_revision=2;
+        next.scope_stamps[CharacterScopes::Index(CharacterScopes::Builds)]=200;
+        next.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=200;
+        stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(stable.build&&stable.equipment); // unchanged API inputs, not a new Live receipt
+        next.equipment[0].id=21;stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(stable.build&&!stable.equipment);
+        next.equipment=prior.equipment;next.build_tabs[0].terrestrial_skills.heal=11;
+        stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(!stable.build&&stable.equipment);
+        next.build_tabs=prior.build_tabs;conflicts.build.selection.Compare(0,true);
+        conflicts.equipment.bodies[2].slots[GWL_EQUIP_RELIC].BlockFallback(5);
+        stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(!stable.build&&stable.equipment); // identical inputs preserve fallback-only protection
+        conflicts.equipment.bodies[2].slots[GWL_EQUIP_RELIC].Compare(1,true);
+        stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(!stable.build&&!stable.equipment); // newer source may settle a contradiction
+        next=prior;next.age=100;
+        stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(stable.build&&stable.equipment); // unrelated publication preserves protection
+        next.name="Other";stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(!stable.build&&!stable.equipment);
+        assert(!CompatibleRetrievedConfiguration(nullptr,prior,conflicts).build);
+    }
+    {
+        using namespace AlterEgo;
         Character retrieved;
         retrieved.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=100;
         retrieved.equipment_tab_names[2]="Equipment";

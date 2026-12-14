@@ -33,7 +33,9 @@ struct Owner {
     GWL_Context configurationContext{};
     RefreshEngine::ActiveConfigurationCadence configurationCadence;
     Clock::time_point buildReceived{},equipmentReceived{},inactiveReceived{},inactiveBuildReceived{};
-    uint64_t configurationRevision=0,configurationVersion=0;
+    uint64_t configurationRevision=0,configurationVersion=0,compatibilityVersion=0;
+    std::shared_ptr<const Character> configurationBaseline;
+    Configuration::RetrievedCompatibility compatibility;
     bool configurationPending=false;
     Configuration::Conflicts configurationConflicts;
     std::shared_ptr<const BuildTemplate> activeBuild,inactiveBuild;
@@ -55,6 +57,14 @@ struct Owner {
     std::atomic<bool> cancelCheck{false};
     std::optional<bool> pendingEnabled;
 };
+void ClearBuildEvidence(Owner& state){
+    state.configurationConflicts.build={};state.activeBuild.reset();state.inactiveBuild.reset();
+    state.inactiveBuildTab=0;state.buildSelection=0;state.buildReceived={};state.inactiveBuildReceived={};
+}
+void ClearEquipmentEvidence(Owner& state){
+    state.configurationConflicts.equipment={};state.activeEquipment.reset();state.inactiveEquipment.reset();
+    state.inactiveTab=0;state.equipmentSelection=0;state.equipmentReceived={};state.inactiveReceived={};
+}
 AlterEgo::Runtime::Slot<Owner> owner;
 // Render-thread bookkeeping only: no worker, polling, or additional cadence.
 thread_local ConfigurationFrameVisibility configurationVisibility;
@@ -300,7 +310,10 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
     if(!bits)return {};
     state.configurationPending=true;
     state.configurationContext=expected;state.configurationRevision=revision;
-    if(!same){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
+    if(!same){
+        ClearBuildEvidence(state);ClearEquipmentEvidence(state);state.configurationBaseline.reset();
+        state.configurationVersion=state.compatibilityVersion=0;
+    }
     return ConfigurationWork{expected,bits,revision,
         state.inactiveDemand.Issue(!manualTarget,expected,revision,now),
         state.inactiveBuildDemand.Issue(!manualTarget,expected,revision,now)};
@@ -318,8 +331,8 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     const auto access=NativeAccounts::InspectCharacterAccess(address.account,address.name);
     if(!access.linked||!access.verified||!access.characters||!access.builds||
        access.generation!=address.credentialGeneration)return;
-    const auto version=GW2API::GetCharacterDataRevision();
-    const auto characters=GW2API::GetCharacters();
+    uint64_t version=0;
+    const auto characters=GW2API::GetCharactersWithRevision(version);
     const auto ch=std::find_if(characters->begin(),characters->end(),[&](const auto& row){
         return row.name==address.name&&row.account_name==address.account;
     });
@@ -519,11 +532,19 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         inactiveDifferences=Configuration::Persistence::PrepareEquipmentReceipt(*ch,inactiveDifferences,equipmentReceipt,inactiveTab,false,projectedInactive.get(),effectiveSkin);
     }
     if(version!=GW2API::GetCharacterDataRevision())return;
+    auto baseline=std::make_shared<const Character>(*ch);
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto check=state.gameplay.Current(Clock::now());
-    if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
-    if(state.configurationVersion!=version){state.configurationConflicts={};state.activeBuild.reset();state.inactiveBuild.reset();state.inactiveBuildTab=0;state.inactiveBuildReceived={};state.activeEquipment.reset();state.inactiveEquipment.reset();state.inactiveTab=0;state.buildSelection=state.equipmentSelection=0;}
-    state.configurationVersion=version;
+    if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision||
+       version!=GW2API::GetCharacterDataRevision())return;
+    if(state.configurationVersion!=version){
+        const auto compatible=Configuration::CompatibleRetrievedConfiguration(state.configurationBaseline.get(),*baseline,state.configurationConflicts);
+        if(!compatible.build)ClearBuildEvidence(state);
+        if(!compatible.equipment)ClearEquipmentEvidence(state);
+        state.configurationBaseline=std::move(baseline);
+        state.configurationVersion=version;
+    }
+    state.compatibilityVersion=0; // new receipt/protection may affect a later compatibility check
     // History only adds protection. Current receipt agreements and
     // dependency retirement below can settle the exact observed fields.
     state.configurationConflicts.build.selection.Reconcile(historicalBuildProtection.selection);
@@ -725,15 +746,38 @@ void RefreshConfigurationBeforeApi(const CharacterIdentity::Address& target,bool
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version){
     ConfigurationEvidence result;
     auto* state=owner.Peek();if(!state)return result;
-    std::lock_guard<std::mutex> lock(state->mutex);
+    std::unique_lock<std::mutex> lock(state->mutex);
+    if(state->failures.SharedSuspended()||state->snapshot.BlocksGameplay()||
+       !state->snapshot.active||!state->snapshot.enabled)return result;
+    // Acquire the immutable API snapshot outside the Live owner lock. A
+    // frame may reuse an exact compatibility result until the next publication.
+    uint64_t snapshotVersion=0;
+    std::shared_ptr<const std::vector<Character>> characters;
+    if(version!=state->configurationVersion&&version!=state->compatibilityVersion){
+        lock.unlock();
+        characters=GW2API::GetCharactersWithRevision(snapshotVersion);
+        lock.lock();
+    }
     if(state->failures.SharedSuspended()||state->snapshot.BlocksGameplay()||
        !state->snapshot.active||!state->snapshot.enabled)return result;
     const auto now=Clock::now();
     const auto sample=state->gameplay.Current(now);
     const auto credentials=NativeAccounts::SelectionRevision();
-    if(!ConfigurationEvidenceMatches(sample,account,name,credentials.ready,credentials.credentials,
-        state->configurationContext,state->managementRevision,state->configurationRevision,
-        version,state->configurationVersion))return result;
+    if(!ConfigurationContextMatches(sample,account,name,credentials.ready,credentials.credentials,
+        state->configurationContext,state->managementRevision,state->configurationRevision))return result;
+    Configuration::RetrievedCompatibility compatible{true,true};
+    if(version!=state->configurationVersion){
+        if(version!=state->compatibilityVersion){
+            if(!characters||snapshotVersion!=version)return result;
+            const auto target=std::find_if(characters->begin(),characters->end(),[&](const Character& row){
+                return row.account_name==account&&row.name==name;
+            });
+            state->compatibility=target==characters->end()?Configuration::RetrievedCompatibility{}:
+                Configuration::CompatibleRetrievedConfiguration(state->configurationBaseline.get(),*target,state->configurationConflicts);
+            state->compatibilityVersion=version;
+        }
+        compatible=state->compatibility;
+    }
     const auto& conflicts=state->configurationConflicts;
     result.profession=sample->address.binding.evidence.profession;
     const auto suspended=state->failures.Suspended();
@@ -743,7 +787,7 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
         RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::InactiveBuild,state->inactiveBuildReceived,now);
     const bool demandedBuild=state->inactiveBuildTab>0&&state->inactiveBuildTab==state->inactiveBuildDemand.tab&&
         state->inactiveBuildDemand.Matches(sample->wire,state->managementRevision,now);
-    result.PublishBuild(freshBuild,freshInactiveBuild,demandedBuild,state->buildSerial,state->inactiveBuildSerial,
+    if(compatible.build)result.PublishBuild(freshBuild,freshInactiveBuild,demandedBuild,state->buildSerial,state->inactiveBuildSerial,
         state->buildSelection,state->activeBuild,state->inactiveBuildTab,state->inactiveBuild,conflicts.build);
     const bool freshEquipment=!(suspended&GWL_CAP_EQUIPMENT)&&
         RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::ActiveEquipment,state->equipmentReceived,now);
@@ -751,7 +795,7 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
         RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::InactiveEquipment,state->inactiveReceived,now);
     const bool demanded=state->inactiveTab>0&&state->inactiveTab==state->inactiveDemand.tab&&
         state->inactiveDemand.Matches(sample->wire,state->managementRevision,now);
-    result.PublishEquipment(freshEquipment,freshInactive,demanded,state->equipmentSerial,state->equipmentSelection,
+    if(compatible.equipment)result.PublishEquipment(freshEquipment,freshInactive,demanded,state->equipmentSerial,state->equipmentSelection,
         state->activeEquipment,state->inactiveTab,state->inactiveEquipment,conflicts.equipment);
     return result;
 }

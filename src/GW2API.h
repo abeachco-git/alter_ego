@@ -74,6 +74,7 @@ namespace AlterEgo {
 
         // Character access
         static std::shared_ptr<const std::vector<Character>> GetCharacters();
+        static std::shared_ptr<const std::vector<Character>> GetCharactersWithRevision(uint64_t& revision);
         static std::vector<std::string> GetPendingCharNames();
         // Cache adoption already committed on disk; discard only affected in-memory rows.
         static void DiscardIdentityCache(const std::string& account,const std::set<std::string>& names,bool all=false);
@@ -143,7 +144,8 @@ namespace AlterEgo {
         // Persistence
         static bool LoadCharacterData();
         static bool SaveCharacterData(const std::string& account = {}, const std::string& name = {},
-            const Character* replacement=nullptr,const std::string& legacyAccount={},const std::function<bool()>& current={});
+            const Character* replacement=nullptr,const std::string& legacyAccount={},const std::function<bool()>& current={},
+            CharacterScopes::Mask verifiedScopes=CharacterScopes::All);
 
         // Reference-data caches (items, skins, specs, traits, skills,
         // itemstats, dye colors). Persisted to disk so a refreshed character's

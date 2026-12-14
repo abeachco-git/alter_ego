@@ -992,13 +992,13 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     metadataIds.insert(item.infusions.begin(),item.infusions.end());
                 }
                 ch.data_refreshed=std::time(nullptr);
-                {std::lock_guard<std::mutex> lock(s_mutex);S::Mask saving=0;
-                    for(const auto& v:verified)saving|=v.scope;s_character_work.Activate(key,saving);}
+                S::Mask saving=0;for(const auto& v:verified)saving|=v.scope;
+                {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Activate(key,saving);}
                 stage("Saving verified scopes");
                 bool petOwnershipSaved=true,persistenceFailed=false;
                 if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
                     bool saved=false;
-                    try{saved=SaveCharacterData(a.id,name,&ch,a.name);}
+                    try{saved=SaveCharacterData(a.id,name,&ch,a.name,{},saving);}
                     catch(const Background::Cancelled&){throw;}catch(...){}
                     if(!saved){
                         if(!Background::Workers().Stopping()){
@@ -1314,8 +1314,11 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     }
 
     std::shared_ptr<const std::vector<Character>> GW2API::GetCharacters() {
+        uint64_t revision=0;return GetCharactersWithRevision(revision);
+    }
+    std::shared_ptr<const std::vector<Character>> GW2API::GetCharactersWithRevision(uint64_t& revision) {
         std::lock_guard<std::mutex> lock(s_mutex);
-        const auto revision=g_characterDataRevision.load();
+        revision=g_characterDataRevision.load();
         if(!g_charProjection || g_projectionRevision!=revision) {
             g_charProjection=std::make_shared<const std::vector<Character>>(s_characters);
             g_projectionRevision=revision;
@@ -1363,7 +1366,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     // =========================================================================
 
     bool GW2API::SaveCharacterData(const std::string& account,const std::string& name,
-        const Character* replacement,const std::string& legacyAccount,const std::function<bool()>& current) {
+        const Character* replacement,const std::string& legacyAccount,const std::function<bool()>& current,
+        CharacterScopes::Mask verifiedScopes) {
         EnsureDataDirectory();
         // Serialize snapshot capture and persistence in the same order. No Nexus calls under this lock.
         std::lock_guard<std::mutex> saveLock(g_characterSaveMutex);
@@ -1472,6 +1476,18 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         if(current&&!current())return false;
         if(replacement){
             std::lock_guard<std::mutex> lock(s_mutex);
+            const auto revision=g_characterDataRevision.load()+1;
+            const auto previous=std::find_if(s_characters.begin(),s_characters.end(),[&](const Character& c){
+                return c.account_name==account&&c.name==name;
+            });
+            const auto updated=std::find_if(candidate.begin(),candidate.end(),[&](const Character& c){
+                return c.account_name==account&&c.name==name;
+            });
+            if(updated!=candidate.end()){
+                const bool same=previous!=s_characters.end()&&previous->profession==updated->profession&&previous->created==updated->created;
+                updated->api_build_revision=same&&!(verifiedScopes&CharacterScopes::Builds)?previous->api_build_revision:revision;
+                updated->api_equipment_revision=same&&!(verifiedScopes&(CharacterScopes::Tabs|CharacterScopes::Physical))?previous->api_equipment_revision:revision;
+            }
             s_characters=std::move(candidate);
             s_last_updated=stamp;++g_characterDataRevision;
         }
@@ -1563,6 +1579,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             // Do not mutate the previous working cache until the entire file
             // parses successfully. Also reconstruct account ownership before
             // H&S sends a fresh accounts response.
+            const auto revision=g_characterDataRevision.load()+1;
+            for(auto& ch:restored)ch.api_build_revision=ch.api_equipment_revision=revision;
             s_characters = std::move(restored);
             s_last_updated = loadedAt;
             g_characterDataRevision.fetch_add(1);
