@@ -76,7 +76,7 @@ inline std::vector<Field> EquipmentFields(int tab,const Character* equipment,boo
         if(item.id)base.binding=item.liveBinding;
         out.push_back(std::move(base));
         if(!item.id)continue;
-        if(item.stat_id)out.push_back({Kind::Stat,tab,position,item.id,1,{item.stat_id}});
+        if(item.stat_id||item.stat_explicitly_empty)out.push_back({Kind::Stat,tab,position,item.id,item.stat_id?1:0,{item.stat_id}});
         if(item.skin&&Cache::LiveConfigurationStore::SkinPosition(position))out.push_back({Kind::Skin,tab,position,item.id,1,{item.skin}});
         if(item.skin&&DyePosition(position)&&item.dyes.size()==DyeChannels::PositionCount){
             for(size_t i=0;i<item.dyes.size();++i){
@@ -170,7 +170,7 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
         if(!item.id){item.explicitly_empty=true;out.equipment.push_back(std::move(item));continue;}
         if(base->binding)ApplyEquipmentBinding(item,*base->binding);
         if(const auto* f=receipt.Find(Kind::Stat,tab,pos))
-            if(f->dependency==item.id)item.stat_id=f->values[0];
+            if(f->dependency==item.id){item.stat_id=f->values[0];item.stat_explicitly_empty=f->count==0;}
         if(const auto* f=receipt.Find(Kind::Skin,tab,pos))
             if(f->dependency==item.id)item.skin=f->values[0];
         if(item.skin&&DyePosition(pos)){
@@ -301,6 +301,8 @@ inline void CompareAdmittedComponents(const Character& retrieved,const Character
             if(known&&oldKnown&&!(diff.contradictory&(uint32_t{1}<<field)))
                 diff.Compare(field,!std::is_permutation(ids.begin(),ids.end(),previous.begin(),previous.end()));
         };
+        if((item->stat_id||item->stat_explicitly_empty)&&(old->stat_id||old->stat_explicitly_empty))
+            diff.Compare(2,item->stat_id!=old->stat_id);
         compare(3,item->upgrades_observed,old->upgrades_observed,item->upgrades,old->upgrades);
         compare(4,item->infusions_observed,old->infusions_observed,item->infusions,old->infusions);
         // Resolve retrieved identity only; a zero Live skin is unavailable.
@@ -488,12 +490,13 @@ inline void RetainEquipmentBaseProtection(EquipmentConflicts& owner,const Charac
 // sparse installed positions or unreadable sockets as a complete array.
 // Requiring the base timestamp also avoids reusing a dependent component
 // after a newer base receipt whose instance identity is not established.
-inline void RetainEquipmentSocketProtection(EquipmentConflicts& owner,const Character& retrieved,
+inline void RetainEquipmentAttributeProtection(EquipmentConflicts& owner,const Character& retrieved,
     const std::vector<Cache::LiveConfigurationStore::Retained>& history){
     using namespace Cache::LiveConfigurationStore;
     using State=SocketPositionState;
     struct SlotHistory {
         const Retained* base=nullptr;
+        const Retained* stat=nullptr;
         std::array<const Retained*,2> complete{};
         std::array<const Retained*,5> positions{};
         bool ambiguous=false;
@@ -501,10 +504,10 @@ inline void RetainEquipmentSocketProtection(EquipmentConflicts& owner,const Char
     std::array<std::array<SlotHistory,GWL_EQUIP_RELIC+1>,GWL_MAX_TEMPLATES+1> slots{};
     for(const auto& saved:history){
         const auto& f=saved.field;
-        if((f.kind!=Kind::Item&&f.kind!=Kind::Upgrades&&f.kind!=Kind::Infusions&&!SocketKind(f.kind))||
+        if((f.kind!=Kind::Item&&f.kind!=Kind::Stat&&f.kind!=Kind::Upgrades&&f.kind!=Kind::Infusions&&!SocketKind(f.kind))||
            !Valid(f)||saved.observedUs<=0||saved.observedUs<=saved.apiUs)continue;
         auto& slot=slots[f.tab][f.position];
-        auto& entry=f.kind==Kind::Item?slot.base:f.kind==Kind::Upgrades?slot.complete[0]:
+        auto& entry=f.kind==Kind::Item?slot.base:f.kind==Kind::Stat?slot.stat:f.kind==Kind::Upgrades?slot.complete[0]:
             f.kind==Kind::Infusions?slot.complete[1]:slot.positions[static_cast<int>(f.kind)-static_cast<int>(Kind::Upgrade1)];
         if(entry)slot.ambiguous=true;else entry=&saved;
     }
@@ -520,6 +523,8 @@ inline void RetainEquipmentSocketProtection(EquipmentConflicts& owner,const Char
             };
             EquipmentBodyConflicts protection;
             auto& diff=protection.slots[pos];
+            if(eligible(slot.stat)&&(old->stat_id||old->stat_explicitly_empty)&&slot.stat->field.values[0]!=old->stat_id)
+                diff.Compare(2,true);
             for(size_t group=0;group<2;++group){
                 const auto& previous=group?old->infusions:old->upgrades;
                 if(!(group?old->infusions_observed:old->upgrades_observed))continue;

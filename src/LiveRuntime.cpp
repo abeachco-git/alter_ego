@@ -545,7 +545,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     });
     Configuration::EquipmentConflicts historicalProtection;
     Configuration::Persistence::RetainEquipmentBaseProtection(historicalProtection,*ch,configurationHistory);
-    Configuration::Persistence::RetainEquipmentSocketProtection(historicalProtection,*ch,configurationHistory);
+    Configuration::Persistence::RetainEquipmentAttributeProtection(historicalProtection,*ch,configurationHistory);
     Configuration::Persistence::RetainDyeProtection(historicalProtection,*ch,configurationHistory,effectiveSkin);
     // Prepare independent receipt deltas against the immutable retrieved
     // generation before taking the publication mutex. The final merge alone

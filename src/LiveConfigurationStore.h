@@ -111,7 +111,7 @@ inline bool Valid(const Field& f){
     case Kind::Item:case Kind::Stat:case Kind::Upgrades:case Kind::Infusions:
         return f.tab>0&&f.position>=static_cast<int>(GWL_EQUIP_HELM_AQUATIC)&&f.position<=static_cast<int>(GWL_EQUIP_RELIC)&&
             (f.kind==Kind::Item?(!f.dependency&&f.count<=1):
-             f.dependency&&(f.kind==Kind::Stat?f.count==1:f.count<=(f.kind==Kind::Upgrades?2:3)));
+             f.dependency&&(f.kind==Kind::Stat?f.count<=1:f.count<=(f.kind==Kind::Upgrades?2:3)));
     }
     return false;
 }
@@ -253,10 +253,10 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
         retire.Bind(5,f.tab);retire.Bind(6,f.position);retire.Bind(7,stamp);
         retire.Bind(8,base);retire.Bind(9,skin);retire.Bind(10,skin);retire.Execute();retire.Reset();
     }
-    // Positional socket evidence is instance-dependent. A changed base
-    // retires old socket observations; same-ID historical geometry remains
+    // Positional sockets and explicitly empty stat selections are instance-dependent.
+    // A changed base retires these observations; same-ID historical evidence remains
     // protection only, never current without this exact receipt.
-    auto retireSockets=db.Prepare("DELETE FROM private_live_configuration_values WHERE account=? AND character=? AND binding_id=? AND binding_revision=? AND kind BETWEEN 20 AND 24 AND tab=? AND position=? AND observed_us<? AND dependency<>?");
+    auto retireSockets=db.Prepare("DELETE FROM private_live_configuration_values WHERE account=? AND character=? AND binding_id=? AND binding_revision=? AND (kind BETWEEN 20 AND 24 OR (kind=8 AND value_count=0)) AND tab=? AND position=? AND observed_us<? AND dependency<>?");
     for(const auto& f:winners)if(f.kind==Kind::Item){
         retireSockets.Bind(1,a.account);retireSockets.Bind(2,a.name);
         retireSockets.Bind(3,a.binding.id);retireSockets.Bind(4,a.binding.revision);

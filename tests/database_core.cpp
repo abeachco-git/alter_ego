@@ -3267,7 +3267,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO private_live_equipment_binding VALUES('A','Hero',7,2,20,100,42,0,1,0,2,'Other');");
         }
         C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==21);
+        assert(db.Scalar("PRAGMA user_version")==22);
         assert(db.Scalar("SELECT count(*) FROM private_live_equipment_binding WHERE observed_us=100 AND item_id=42 AND owner='Other' AND account_bound=0")==1);
         assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 17 AND 24")==0);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
@@ -3300,6 +3300,54 @@ int case_database_core(int, char**) {
         base.values[0]=44;
         assert(LC::Store(db,address,112,{base},&winners)&&winners.size()==1);
         assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=21")==0);
+        tx.Commit();db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace S=AlterEgo::Storage;
+        namespace LC=C::LiveConfigurationStore;
+        namespace P=AlterEgo::Live::Configuration::Persistence;
+        const auto path=(temp.dir/"private-empty-stat-v21.db").u8string();
+        {
+            DB::Connection db(path,DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,21,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Ranger','Human',1);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,7,2,14,0,100,1,42,0,0,0,0,0,0);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,8,2,14,42,100,1,61,0,0,0,0,0,0);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,21,2,14,42,100,1,2,0,0,0,0,0,0);"
+                "INSERT INTO private_live_equipment_binding VALUES('A','Hero',7,2,14,100,42,0,1,0,2,'Other');");
+        }
+        C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==22);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values")==3);
+        assert(db.Scalar("SELECT count(*) FROM private_live_equipment_binding WHERE owner='Other' AND observed_us=100")==1);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        DB::Transaction tx(db);
+        LC::Field base{LC::Kind::Item,2,14,0,1,{42}},empty{LC::Kind::Stat,2,14,42,0,{}};
+        std::vector<LC::Field> winners;
+        assert(LC::Valid(empty));
+        assert(!LC::Store(db,address,110,{empty},&winners));
+        assert(LC::Store(db,address,110,{base,empty},&winners)&&winners.size()==2);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=8 AND value_count=0 AND value1=0")==1);
+        AlterEgo::Character gear;gear.profession="Ranger";gear.active_equipment_tab=2;
+        auto observed=P::AdmittedEquipment(gear,LC::Receipt{winners});
+        assert(observed&&observed->equipment.size()==1&&observed->equipment[0].stat_explicitly_empty);
+        auto positive=empty;positive.count=1;positive.values[0]=61;
+        assert(LC::Store(db,address,109,{base,positive},&winners)&&winners.empty());
+        assert(LC::Store(db,address,110,{base,positive},&winners)&&winners.empty());
+        assert(LC::Store(db,address,111,{base},&winners)&&winners.size()==1);
+        observed=P::AdmittedEquipment(gear,LC::Receipt{winners});
+        assert(observed&&!observed->equipment[0].stat_explicitly_empty&&!observed->equipment[0].stat_id);
+        assert(LC::Store(db,address,112,{base,positive},&winners)&&winners.size()==2);
+        observed=P::AdmittedEquipment(gear,LC::Receipt{winners});
+        assert(observed&&observed->equipment[0].stat_id==61&&!observed->equipment[0].stat_explicitly_empty);
+        assert(LC::Store(db,address,113,{base,empty},&winners)&&winners.size()==2);
+        base.values[0]=43;
+        assert(LC::Store(db,address,114,{base},&winners)&&winners.size()==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=8")==0);
         tx.Commit();db.Verify();
     }
     {

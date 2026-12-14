@@ -235,23 +235,42 @@ void SocketHistoryProtectionRegression(){
     const S::Retained base{{S::Kind::Item,1,slot,0,1,{100}},200,100};
     const S::Retained complete{{S::Kind::Upgrades,1,slot,100,1,{21}},200,100};
     C::EquipmentConflicts protection;
-    P::RetainEquipmentSocketProtection(protection,old,{base,complete});
+    P::RetainEquipmentAttributeProtection(protection,old,{base,complete});
     assert(protection.BodyMask(1)[slot]==8u); // confirmed removal, not partial
     auto newer=base;newer.observedUs=201;
-    protection={};P::RetainEquipmentSocketProtection(protection,old,{newer,complete});
+    protection={};P::RetainEquipmentAttributeProtection(protection,old,{newer,complete});
     assert(!protection.BodyProtected(1)); // no new base/old socket blending
     auto newerApi=complete;newerApi.apiUs=200;
-    protection={};P::RetainEquipmentSocketProtection(protection,old,{base,newerApi});
+    protection={};P::RetainEquipmentAttributeProtection(protection,old,{base,newerApi});
     assert(!protection.BodyProtected(1));
     S::Retained unknown{{S::Kind::Upgrade1,1,slot,100,1,{4}},200,100};
-    protection={};P::RetainEquipmentSocketProtection(protection,old,{base,unknown});
+    protection={};P::RetainEquipmentAttributeProtection(protection,old,{base,unknown});
     assert(!protection.BodyProtected(1));
     S::Retained positive{{S::Kind::Upgrade2,1,slot,100,2,{3,42}},200,100};
-    P::RetainEquipmentSocketProtection(protection,old,{base,unknown,positive});
+    P::RetainEquipmentAttributeProtection(protection,old,{base,unknown,positive});
     assert(protection.BodyMask(1)[slot]==8u); // independent positive contradiction
     positive.field.values[1]=21;
-    protection={};P::RetainEquipmentSocketProtection(protection,old,{base,unknown,positive});
+    protection={};P::RetainEquipmentAttributeProtection(protection,old,{base,unknown,positive});
     assert(!protection.BodyProtected(1)); // incomplete evidence cannot assert removal
+    old.equipment[0].stat_id=61;
+    const S::Retained stat{{S::Kind::Stat,1,slot,100,0,{}},200,100};
+    protection={};P::RetainEquipmentAttributeProtection(protection,old,{base,stat});
+    assert(protection.BodyMask(1)[slot]==4u);
+    protection={};P::RetainEquipmentAttributeProtection(protection,old,{newer,stat});
+    assert(!protection.BodyProtected(1));
+    auto empty=old;empty.equipment[0].stat_id=0;empty.equipment[0].stat_explicitly_empty=true;
+    const auto fields=P::EquipmentFields(1,&empty,false);
+    const S::Receipt receipt{fields};
+    auto admitted=P::AdmittedEquipment(empty,receipt);
+    assert(admitted&&admitted->equipment[0].stat_explicitly_empty&&!admitted->equipment[0].stat_id);
+    C::EquipmentObservation diff;
+    P::CompareAdmittedComponents(old,&*admitted,diff,true);
+    assert(diff.body.slots[slot].contradictory==4u);
+    P::CompareAdmittedComponents(empty,&*admitted,diff,true);
+    assert(!diff.body.slots[slot].contradictory);
+    empty.equipment[0].stat_explicitly_empty=false;
+    admitted=P::AdmittedEquipment(empty,S::Receipt{P::EquipmentFields(1,&empty,false)});
+    assert(admitted&&!admitted->equipment[0].stat_explicitly_empty);
 }
 void ExtendedSocketRegression(){
     using namespace AlterEgo;

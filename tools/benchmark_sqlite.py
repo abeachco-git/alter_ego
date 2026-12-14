@@ -69,7 +69,7 @@ def migrate_private(db):
     version = rev1_constant("AccountCacheSchemaVersion")
     source = (ROOT / "src/AccountCacheRevision2.cpp").read_text(encoding="utf-8")
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    if version != 21 or len(blocks) != 3:
+    if version != 22 or len(blocks) != 3:
         raise RuntimeError("Unrecognized private cache migration")
     # Revision 18 is declared before the revision 2 data backfill in the
     # C++ translation unit; source order is not migration order.
@@ -151,13 +151,17 @@ def migrate_private(db):
     extended_configuration = re.findall(r'R"SQL\((.*?)\)SQL"', revision21, re.S)
     if len(extended_configuration) != 1 or "kind BETWEEN 1 AND 24" not in extended_configuration[0]:
         raise RuntimeError("Unrecognized extended configuration revision")
+    revision22 = (ROOT / "src/AccountCacheRevision22.h").read_text(encoding="utf-8")
+    empty_stat = re.findall(r'R"SQL\((.*?)\)SQL"', revision22, re.S)
+    if len(empty_stat) != 1 or "kind=8 AND tab>0 AND position BETWEEN 1 AND 20 AND dependency>0 AND value_count<=1" not in empty_stat[0]:
+        raise RuntimeError("Unrecognized empty stat revision")
     assert db.execute("PRAGMA user_version").fetchone() == (1,)
     assert db.execute("PRAGMA application_id").fetchone() == (rev1_constant("AccountCacheApplicationId"),)
     prior = db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall()
     prior_snapshots = db.execute("SELECT account,fetched_at FROM achievement_snapshots ORDER BY account").fetchall()
     prior_progress = db.execute("SELECT * FROM achievement_progress ORDER BY account,id").fetchall()
     prior_bits = db.execute("SELECT * FROM achievement_completed_bits ORDER BY account,achievement_id,bit").fetchall()
-    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join((wallet_schema, wallet_backfill)) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + "\nPRAGMA user_version=9;\n" + quantity_evidence[0] + "\nPRAGMA user_version=10;\n" + build_evidence[0] + "\nPRAGMA user_version=11;\n" + dye_evidence[0] + "\nPRAGMA user_version=12;\n" + socket_evidence[0] + "\nPRAGMA user_version=13;\n" + sparse_build[0] + "\nPRAGMA user_version=14;\n" + empty_build[0] + "\nPRAGMA user_version=15;\n" + wallet_fallback[0] + "\nPRAGMA user_version=16;\n" + independent_build[0] + "\nPRAGMA user_version=17;\n" + achievement_projection + "\nPRAGMA user_version=18;\n" + storage_binding[0] + "\nPRAGMA user_version=19;\n" + equipment_binding[0] + "\nPRAGMA user_version=20;\n" + extended_configuration[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
+    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join((wallet_schema, wallet_backfill)) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + "\nPRAGMA user_version=9;\n" + quantity_evidence[0] + "\nPRAGMA user_version=10;\n" + build_evidence[0] + "\nPRAGMA user_version=11;\n" + dye_evidence[0] + "\nPRAGMA user_version=12;\n" + socket_evidence[0] + "\nPRAGMA user_version=13;\n" + sparse_build[0] + "\nPRAGMA user_version=14;\n" + empty_build[0] + "\nPRAGMA user_version=15;\n" + wallet_fallback[0] + "\nPRAGMA user_version=16;\n" + independent_build[0] + "\nPRAGMA user_version=17;\n" + achievement_projection + "\nPRAGMA user_version=18;\n" + storage_binding[0] + "\nPRAGMA user_version=19;\n" + equipment_binding[0] + "\nPRAGMA user_version=20;\n" + extended_configuration[0] + "\nPRAGMA user_version=21;\n" + empty_stat[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
     assert db.execute("SELECT count(*) FROM private_live_configuration_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_storage_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_material_values").fetchone() == (0,)

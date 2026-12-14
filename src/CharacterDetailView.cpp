@@ -199,7 +199,8 @@ static std::string BuildEquipSubtitle(const AlterEgo::EquipmentItem* eq) {
     std::string out;
 
     // Stat name (e.g. "Berserker", from "Berserker's")
-    if (eq->stat_id != 0) {
+    if(eq->stat_explicitly_empty&&!eq->stat_id)out="Stats not selected";
+    else if (eq->stat_id != 0) {
         const auto si = AlterEgo::GW2API::GetItemStatInfo(eq->stat_id);
         if (si && !si->name.empty()) {
             out = si->name;
@@ -562,7 +563,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 if (statInfo && !statInfo->name.empty()) {
                     ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f), "%s", statInfo->name.c_str());
                 }
-            } else if (item_info && item_info->details.is_object() &&
+            } else if (!eq->stat_explicitly_empty&&item_info && item_info->details.is_object() &&
                        item_info->details.contains("infix_upgrade") &&
                        item_info->details["infix_upgrade"].contains("id")) {
                 uint32_t fixedStatId = AlterEgo::TooltipCore::FixedStatId(item_info->details);

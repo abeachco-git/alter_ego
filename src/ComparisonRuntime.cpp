@@ -210,7 +210,7 @@ AlterEgo::BuildComparison Calculate(
                 continue;
             }
             uint32_t liveStat = eq->stat_id;
-            if (!liveStat && eq->id) {
+            if (!liveStat && eq->id&&!eq->stat_explicitly_empty) {
                 const auto info = AlterEgo::GW2API::GetItemInfo(eq->id);
                 if(info)liveStat=AlterEgo::TooltipCore::FixedStatId(info->details);
             }
@@ -238,9 +238,9 @@ AlterEgo::BuildComparison Calculate(
                     : (!gs.stat_name.empty() ? gs.stat_name : numberLabel(savedStat));
                 const std::string liveName =
                     (liveInfo && !liveInfo->name.empty()) ? liveInfo->name
-                    : (liveStat ? numberLabel(liveStat) : "(unknown)");
+                    : (liveStat ? numberLabel(liveStat) : eq->stat_explicitly_empty?"Not selected":"(unknown)");
                 const std::vector<std::string> emptyAttributes;
-                const auto verdict = AlterEgo::CompareStatDefinitions(
+                const auto verdict = eq->stat_explicitly_empty&&!liveStat?AlterEgo::StatEquivalence::Different:AlterEgo::CompareStatDefinitions(
                     savedStat, liveStat, savedInfo && !savedInfo->name.empty() ? savedInfo->name : gs.stat_name,
                     liveInfo ? liveInfo->name : std::string(),
                     savedInfo ? savedInfo->attributes : emptyAttributes,
