@@ -62,7 +62,7 @@ bool BeginWindow(const char* name,bool* open=nullptr,ImGuiWindowFlags flags=0,Ba
 // Decorative replacement for the native outer border only. The original
 // layout, hit targets, window background and z-order remain native.
 bool BeginAttentionWindow(const char* name,bool* open,ImGuiWindowFlags flags,BackgroundRole role);
-void DrawWindowAttentionFrame(float radians);
+void DrawWindowAttentionFrame(float radians,const ImVec4& attentionColor=WarningText,bool highlightAtRest=false);
 // Persistent draft windows are modeless, protected and non-collapsible.
 // Only a real confirmation or transient choice uses the popup stack.
 inline bool BeginEditorWindow(const char* name,bool* open=nullptr,ImGuiWindowFlags flags=0){

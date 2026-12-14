@@ -1149,6 +1149,14 @@ int case_selector_context(int, char**) {
     assert(ImGui::GetWindowSize().x==attentionSize.x&&ImGui::GetWindowSize().y==attentionSize.y);
     assert(ImGui::GetCursorScreenPos().x==attentionCursor.x&&ImGui::GetCursorScreenPos().y==attentionCursor.y);
     assert(ImGui::GetStyleColorVec4(ImGuiCol_Border).w==borderColor.w);
+    const int urgentFrameStart=attentionDraw->VtxBuffer.Size;
+    DrawWindowAttentionFrame(0.f,DestructiveText,true);
+    assert(attentionDraw->VtxBuffer.Size>urgentFrameStart);
+    const auto red=ImGui::GetColorU32(DestructiveText);
+    bool foundUrgentColor=false;
+    for(int i=urgentFrameStart;i<attentionDraw->VtxBuffer.Size;++i)
+        foundUrgentColor|=attentionDraw->VtxBuffer[i].col==red;
+    assert(foundUrgentColor);
     ImGui::Button("Stationary action");
     ImGui::End();ImGui::Render();
     // Exercise the reminder popup's actual link-action renderer and native
@@ -1165,13 +1173,20 @@ int case_selector_context(int, char**) {
             ImGui::Begin("Reminder link action test");
             const auto cursor=ImGui::GetCursorScreenPos();
             const float h=ImGui::GetFrameHeight();
-            copyHit=ImVec2(cursor.x+CompactButtonWidth("Copy Chat Link")*.5f,cursor.y+h*.5f);
-            ReminderUI::LocationActions(linked?location:std::string{},
+            copyHit=ImVec2(cursor.x+h*.5f,cursor.y+h*.5f);
+            const bool hasActions=ReminderUI::LocationActions(linked?location:std::string{},
                 [&](const std::string& value){reminderCopies.push_back(value);},
                 [&](const std::string& value){reminderWhispers.push_back(value);});
+            assert(hasActions==linked);
             if(linked){
                 const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
                 whisperHit=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+                SameLineIfActionFits("Snooze 5m");
+                AlterEgo::UI::Button("Snooze 5m",ImVec2(0,h));
+                assert(std::abs(ImGui::GetItemRectMin().y-cursor.y)<1.f);
+                SameLineIfActionFits("Dismiss");
+                AlterEgo::UI::Button("Dismiss",ImVec2(0,h));
+                assert(std::abs(ImGui::GetItemRectMin().y-cursor.y)<1.f);
             }else assert(ImGui::GetCursorScreenPos().y==cursor.y);
             ImGui::End();ImGui::Render();
         };

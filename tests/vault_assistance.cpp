@@ -287,33 +287,56 @@ int case_vault_assistance(int, char**) {
     auto invalid=persisted;invalid[0]["start"]=-1;
     bool reminderRestoreRejected=false;try{R::Decode(elapsed,invalid,start-200,0);}catch(...){reminderRestoreRejected=true;}
     assert(reminderRestoreRejected&&elapsed.Has("Pending",start+1200));
+    // Only visible, unexpired occurrences contribute to the shared urgency.
+    R::State urgency;
+    assert(urgency.Add({"Soon","","",start,100},now));
+    assert(urgency.Add({"Later","","",start+600,100},now));
+    assert(!urgency.UrgentVisible(start-300)); // pending is not visible
+    urgency.Tick(start-601,0,silent);
+    urgency.Tick(start-600,1,silent);
+    assert(!urgency.UrgentVisible(start-301));
+    assert(urgency.UrgentVisible(start-300)&&urgency.UrgentVisible(start-1));
+    assert(!urgency.UrgentVisible(start)); // expired cannot control the frame
+    assert(urgency.Snooze("Soon",start,start-599,2));
+    assert(!urgency.UrgentVisible(start-300)); // snoozed is not visible
+    urgency.Tick(start-299,302,silent);
+    assert(urgency.UrgentVisible(start-299));
+    assert(urgency.Cancel("Soon",start)&&!urgency.UrgentVisible(start-299));
     // Visual pulse timing is independent of event UTC, audio and frame count.
     namespace A=AlterEgo::WindowAttention;
     A::Pulse pulse;
-    assert(pulse.Update(100,true,false)==0.f);
-    static_assert(A::Duration==2.);
-    const float positive=pulse.Update(100+A::OscillationPeriod/4,true,false);
-    const float negative=pulse.Update(100+A::OscillationPeriod*3/4,true,false);
+    constexpr double normal=R::NormalAttentionInterval,urgent=R::UrgentAttentionInterval;
+    static_assert(A::Duration==1.6&&normal==35.&&urgent==20.);
+    assert(pulse.Update(100,true,false,normal)==0.f);
+    const float positive=pulse.Update(100+A::OscillationPeriod/4,true,false,normal);
+    const float negative=pulse.Update(100+A::OscillationPeriod*3/4,true,false,normal);
     assert(positive>0.f&&positive<=A::MaxRadians&&negative<0.f&&negative>=-A::MaxRadians);
-    assert(std::abs(pulse.Update(101.1,true,false))>0.f);
-    assert(pulse.Update(102,true,false)==0.f);
-    assert(pulse.Update(129.9,true,false)==0.f);
-    assert(pulse.Update(130,true,false)==0.f);
-    assert(pulse.Update(130.1,true,false)>0.f);
-    assert(pulse.Update(130.2,true,true)==0.f);
-    assert(pulse.Update(131,true,true)==0.f);
-    assert(pulse.Update(132,true,false)==0.f);
-    assert(pulse.Update(132.1,true,false)>0.f);
+    assert(std::abs(pulse.Update(101.1,true,false,normal))>0.f);
+    assert(pulse.Update(101.61,true,false,normal)==0.f);
+    assert(pulse.Update(134.9,true,false,normal)==0.f);
+    assert(pulse.Update(135,true,false,normal)==0.f);
+    assert(pulse.Update(135.1,true,false,normal)>0.f);
+    assert(pulse.Update(135.2,true,true,normal)==0.f);
+    assert(pulse.Update(136,true,true,normal)==0.f);
+    assert(pulse.Update(137,true,false,normal)==0.f);
+    assert(pulse.Update(137.1,true,false,normal)>0.f);
     // New delivery/snooze expiry can restart an already visible surface.
-    pulse.Request();assert(pulse.Update(140,true,false)==0.f);
-    assert(pulse.Update(140.1,true,false)>0.f);
-    assert(pulse.Update(142,true,false)==0.f);
-    assert(pulse.Update(170,true,true)==0.f);
-    assert(pulse.Update(180,true,false)==0.f);
-    assert(pulse.Update(180.1,true,false)>0.f);
-    assert(pulse.Update(181,false,false)==0.f);
-    assert(pulse.Update(182,true,false)==0.f);
-    assert(pulse.Update(182.1,true,false)>0.f);
+    pulse.Request();assert(pulse.Update(140,true,false,normal)==0.f);
+    assert(pulse.Update(140.1,true,false,normal)>0.f);
+    assert(pulse.Update(142,true,false,normal)==0.f);
+    // Crossing five minutes advances the due pulse without restarting
+    // the frame's animation clock every render.
+    assert(pulse.Update(159.9,true,false,urgent)==0.f);
+    assert(pulse.Update(160,true,false,urgent)==0.f);
+    assert(pulse.Update(160.1,true,false,urgent)>0.f);
+    assert(pulse.Update(162,true,false,urgent)==0.f);
+    assert(pulse.Update(179.9,true,false,urgent)==0.f);
+    assert(pulse.Update(180,true,true,urgent)==0.f);
+    assert(pulse.Update(181,true,false,urgent)==0.f);
+    assert(pulse.Update(181.1,true,false,urgent)>0.f);
+    assert(pulse.Update(182,false,false,urgent)==0.f);
+    assert(pulse.Update(183,true,false,normal)==0.f);
+    assert(pulse.Update(183.1,true,false,normal)>0.f);
     const auto publication=W::ReadChanged(0);
     assert(publication.snapshot&&publication.revision!=0);
     assert(!W::ReadChanged(publication.revision).snapshot);

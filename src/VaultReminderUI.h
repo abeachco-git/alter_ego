@@ -149,11 +149,12 @@ inline int64_t Poll(bool soundEnabled,const Sound& sound){
 // A location chat link need not identify a teleport waypoint. Use the same
 // host clipboard and guarded whisper callbacks as the Vault location rows.
 template<class Copy,class Whisper>
-inline void LocationActions(const std::string& link,const Copy& copy,const Whisper& whisper){
-    if(!WikiEvents::DecodeLocation(link))return;
-    if(UI::Button("Copy Chat Link"))copy(link);
-    UI::SameLineIfActionFits("Whisper Self");
-    if(UI::Button("Whisper Self"))whisper(link);
+inline bool LocationActions(const std::string& link,const Copy& copy,const Whisper& whisper){
+    if(!WikiEvents::DecodeLocation(link))return false;
+    if(UI::IconButton("##reminder_copy",UI::MenuIcon::Copy,"Copy Chat Link"))copy(link);
+    ImGui::SameLine();
+    if(UI::IconButton("##reminder_whisper",UI::MenuIcon::Share,"Whisper Self"))whisper(link);
+    return true;
 }
 template<class Copy,class Whisper>
 inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
@@ -171,7 +172,10 @@ inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
         const auto pos=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();
         const bool interacting=ImGui::IsMouseHoveringRect(pos,ImVec2(pos.x+size.x,pos.y+size.y),false)||
             (ImGui::IsWindowFocused()&&ImGui::IsMouseDown(ImGuiMouseButton_Left));
-        UI::DrawWindowAttentionFrame(Attention().Update(AttentionSeconds(),open,interacting));
+        const bool urgent=state.UrgentVisible(now);
+        const double interval=urgent?EventReminder::UrgentAttentionInterval:EventReminder::NormalAttentionInterval;
+        UI::DrawWindowAttentionFrame(Attention().Update(AttentionSeconds(),open,interacting,interval),
+            urgent?UI::DestructiveText:UI::WarningText,urgent);
         // Each row has independent actions. Closing the notification window
         // dismisses visible reminders, not future pending/snoozed ones.
         size_t i=0;bool first=true;
@@ -186,11 +190,12 @@ inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
             ImGui::TextColored(UI::TooltipTitle,"%s",e.label.c_str());
             ImGui::TextColored(UI::WarningText,"Starts %s",VaultAssist::Countdown(static_cast<int>(std::max<int64_t>(0,std::min<int64_t>(86400,e.start-now)))).c_str());
             if(!e.map.empty())ImGui::TextDisabled("%s",e.map.c_str());
-            LocationActions(e.waypoint,copy,whisper);
+            if(LocationActions(e.waypoint,copy,whisper))UI::SameLineIfActionFits("Snooze 5m");
+            const auto actionSize=ImVec2(0,ImGui::GetFrameHeight());
             const bool snooze=UI::AvailableActionButton("Snooze 5m",UI::ButtonRole::Standard,
-                e.start-now>EventReminder::SnoozeDelay,"Five minutes or less remain before the event starts.");
-            ImGui::SameLine();
-            const bool dismiss=UI::Button("Dismiss");
+                e.start-now>EventReminder::SnoozeDelay,"Five minutes or less remain before the event starts.",actionSize);
+            UI::SameLineIfActionFits("Dismiss");
+            const bool dismiss=UI::Button("Dismiss",actionSize);
             ImGui::PopID();ImGui::PopID();
             if(dismiss){state.Cancel(e.label,e.start);continue;}
             if(snooze)state.Snooze(e.label,e.start,Utc(),Monotonic());

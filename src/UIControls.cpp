@@ -145,12 +145,13 @@ bool BeginAttentionWindow(const char* name,bool* open,ImGuiWindowFlags flags,Bac
     return visible;
 }
 
-void DrawWindowAttentionFrame(float radians){
+void DrawWindowAttentionFrame(float radians,const ImVec4& attentionColor,bool highlightAtRest){
     auto* window=ImGui::GetCurrentWindow();
     const bool rotating=std::abs(radians)>1.e-6f;
-    const float thickness=rotating?std::max(2.f,window->WindowBorderSize):window->WindowBorderSize;
+    const bool highlighted=rotating||highlightAtRest;
+    const float thickness=highlighted?std::max(2.f,window->WindowBorderSize):window->WindowBorderSize;
     if(thickness<=0.f)return;
-    const auto color=rotating?ImGui::GetColorU32(WarningText):ImGui::GetColorU32(ImGuiCol_Border);
+    const auto color=highlighted?ImGui::GetColorU32(attentionColor):ImGui::GetColorU32(ImGuiCol_Border);
     const auto pos=window->Pos,size=window->Size;
     const ImVec2 center(pos.x+size.x*.5f,pos.y+size.y*.5f);
     const float c=std::cos(radians),s=std::sin(radians);

@@ -9,7 +9,8 @@
 #include <vector>
 
 namespace AlterEgo::EventReminder {
-inline constexpr int64_t Lead=600, SnoozeDelay=300;
+inline constexpr int64_t Lead=600, SnoozeDelay=300, UrgentLead=300;
+inline constexpr double NormalAttentionInterval=35., UrgentAttentionInterval=20.;
 struct Occurrence {
     std::string label,map,waypoint; // legacy field name: exact location chat link
     int64_t start=0,verified=0;
@@ -57,6 +58,13 @@ public:
         records_=std::move(records);++addedRevision_;++mutationRevision_;ticked_=false;
     }
     const std::vector<Record>& Records()const noexcept{return records_;}
+    // Stacked notifications share one frame; the earliest currently visible
+    // occurrence controls urgency. Pending, snoozed and expired rows do not.
+    bool UrgentVisible(int64_t now)const noexcept{
+        return now>0&&std::any_of(records_.begin(),records_.end(),[&](const Record& r){
+            return r.phase==Phase::Visible&&r.event.start>now&&r.event.start-now<=UrgentLead;
+        });
+    }
     bool Has(const std::string& label,int64_t start)const{
         return std::any_of(records_.begin(),records_.end(),[&](const Record& r){
             return r.event.label==label&&r.event.start==start;
