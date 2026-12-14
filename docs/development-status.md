@@ -2,6 +2,10 @@
 
 A rolling checkpoint, not a development log. Replace superseded entries; keep unresolved acceptance and the current verified evidence. The [roadmap](roadmap.md) lists implementation work; [live acceptance](live-acceptance.md) owns the detailed pending scenarios.
 
+## Material storage category metadata — source checkpoint (2026-12-13)
+
+Owner-authorized seed-only integration retains the ArenaNet materials catalogue in Standard and Full, including names, category rank and item ordering. Other 19 additional datasets remain Full-only; legacy Standard archives remain compatible. No schema change, runtime acquisition change or inventory quantity change. Native qualification and publication remain pending.
+
 ## Package A — public database foundation
 
 Implementation started at `4b3e15657fdc7f32fb4b8cea9744363a8a63fe69`. ArenaNet AE1N and Wiki AE1K have independent Rev 1 files and workers. The [ownership audit and Package B seed inventory](wiki-ownership-foundation-audit.md), [unloaded reset procedure](storage.md#clean-public-cache-reset-and-rollback) and [seed compatibility contract](public-seed.md) describe the handoff. Production seed publication and live Nexus acceptance remain open.

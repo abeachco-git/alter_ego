@@ -491,14 +491,14 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     Check(verify(full).code==0&&verify(standard).code==0,"Paired seed verification");
     const auto fm=Read(full/"manifest.json"),sm=Read(standard/"manifest.json");
     Check(sm.at("scope")=="public-reference-catalogs-standard"&&fm.at("observations_sha256")==sm.at("observations_sha256"),"Seed profile provenance");
-    Check(pairResult.err.find("20 excluded")!=std::string::npos,"Standard exclusion report");
+    Check(pairResult.err.find("19 excluded")!=std::string::npos,"Standard exclusion report");
     size_t excluded=0;
     for(const auto& [key,value]:fm.at("coverage").items()){
         const auto& sv=sm.at("coverage").at(key);
         if(sv==Json{{"excluded",true}})++excluded;
         else Check(sv==value,"Base coverage drift: "+key);
     }
-    Check(excluded==20,"Standard catalog exclusion count");
+    Check(excluded==19&&sm.at("coverage").at("materials")==fm.at("coverage").at("materials"),"Standard must retain material categories");
     auto reportFor=[&](const fs::path& path){
         auto report=Read(SeedDiagnosticsDirectory(path)/"report.json");
         Check(!report.value("report_error",false),"Difference report comparison failed: "+report.dump());
@@ -890,9 +890,13 @@ INSERT INTO fixture_order VALUES(3,0,'second'),(3,1,'first');)SQL");
     }
     {
         Sql f(full/"public_anet.db"),sdb(standard/"public_anet.db");
-        Check(sdb.Rows("SELECT count(*) FROM public_additional_snapshots")==Json::parse("[[0]]")&&
-              sdb.Rows("SELECT count(*) FROM public_additional_definitions")==Json::parse("[[0]]")&&
-              sdb.Rows("SELECT count(*) FROM public_additional_values")==Json::parse("[[0]]"),"Standard additional rows retained");
+        for(const auto* table:{"public_additional_snapshots","public_additional_definitions","public_additional_values"}){
+            const auto base=std::string("SELECT * FROM ")+table;
+            const auto material=base+" WHERE dataset='materials' ORDER BY 1,2,3";
+            // Snapshot table has three columns; all tables have deterministic key order.
+            Check(!sdb.Rows(material.c_str()).empty()&&sdb.Rows(material.c_str())==f.Rows(material.c_str()),"Standard material category evidence lost");
+            Check(sdb.Rows((base+" WHERE dataset<>'materials'").c_str()).empty(),"Standard inactive additional rows retained");
+        }
         for(const auto* sql:{"SELECT * FROM sqlite_schema ORDER BY name","SELECT * FROM reference_items ORDER BY id","SELECT * FROM reference_skills ORDER BY id","SELECT * FROM achievement_definitions ORDER BY id"})
             Check(f.Rows(sql)==sdb.Rows(sql),"Paired base/schema parity");
     }

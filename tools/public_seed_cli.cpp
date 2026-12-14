@@ -34,7 +34,7 @@ int SeedToolMain(int argc,char** argv){
             using namespace AlterEgo;
             PublicSeed::Json additional=PublicSeed::Json::array();
             for(const auto& spec:AdditionalCatalog::AcquisitionSpecs)
-                additional.push_back({{"kind",spec.dataset},{"endpoint",spec.endpoint},{"version",spec.version},{"numeric_batches",spec.numericBatches}});
+                additional.push_back({{"kind",spec.dataset},{"endpoint",spec.endpoint},{"version",spec.version},{"numeric_batches",spec.numericBatches},{"standard",AdditionalCatalog::IncludedInStandard(spec.dataset)}});
             std::cout<<PublicSeed::Json({{"batch_limit",RefreshEngine::PublicBulkIdLimit},
                 {"profession_schema",ProfessionMetadata::Schema},{"legend_schema",PublicCatalog::LegendSchema},
                 {"additional",additional}}).dump()<<"\n";

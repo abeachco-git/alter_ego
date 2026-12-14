@@ -245,13 +245,14 @@ void BuildCandidate(const fs::path& output,Generate generate,const SeedCancellat
 
 inline void TrimAdditionalCatalogs(const fs::path& file){
     Database::Connection slim(file.u8string(),Database::Connection::OpenMode::Existing);
-    {Database::Transaction tx(slim);slim.Exec("DELETE FROM public_additional_snapshots; "
-        "DELETE FROM reference_metadata_snapshots WHERE dataset GLOB 'seed_additional_coverage:*'");tx.Commit();}
+    {Database::Transaction tx(slim);slim.Exec("DELETE FROM public_additional_snapshots WHERE dataset<>'materials'; "
+        "DELETE FROM reference_metadata_snapshots WHERE dataset GLOB 'seed_additional_coverage:*' AND dataset<>'seed_additional_coverage:materials'");tx.Commit();}
     slim.Exec("VACUUM");slim.Verify();
 }
 // Only a verified, freshly generated full candidate is used here. Keep the
 // exact same schema and all base records; cascading deletion removes only
-// the 20 currently inactive additional datasets. No second API scan.
+// the 19 inactive additional datasets; materials serve the Inventory grid.
+// No second API scan.
 inline void DeriveStandardSeed(const fs::path& full,const fs::path& output){
     StageSeedOutput(output,[&](const fs::path& stage){
         const auto filename=Storage::Rev1::ArenaNet.filename;
@@ -262,7 +263,7 @@ inline void DeriveStandardSeed(const fs::path& full,const fs::path& output){
         fs::copy_file(source,db);
         TrimAdditionalCatalogs(db);
         m["scope"]=StandardSeedScope;
-        for(const auto* key:AdditionalCatalog::Datasets)m["coverage"][key]={{"excluded",true}};
+        for(const auto* key:AdditionalCatalog::Datasets)if(!AdditionalCatalog::IncludedInStandard(key))m["coverage"][key]={{"excluded",true}};
         WriteVerifiedSeedManifest(stage,std::move(m));
     });
 }
@@ -272,7 +273,8 @@ inline void RecordArenaNetReportProfiles(SeedDifferenceReport& report,const fs::
     const auto standard=ReadCandidateManifest(pair/"standard"/"manifest.json");
     report.data["candidate_sha256"]=full.at("sha256");
     report.data["profiles"]={{"full",full.at("sha256")},{"standard",standard.at("sha256")}};
-    report.data["standard_excluded"]=AdditionalCatalog::Datasets;
+    report.data["standard_excluded"]=Json::array();
+    for(const auto* key:AdditionalCatalog::Datasets)if(!AdditionalCatalog::IncludedInStandard(key))report.data["standard_excluded"].push_back(key);
 }
 template<class Generate>
 void BuildSeedPair(const fs::path& output,Generate generate){

@@ -96,7 +96,7 @@ def pair_contract(tool, root):
     require(full['observations_sha256'] == standard['observations_sha256'], 'Different acquisitions')
     for evidence in ('format', 'baseline_sha256', 'observation_database_sha256'):
         require(full.get(evidence) == standard.get(evidence), f'Profile provenance differs: {evidence}')
-    excluded = {d['kind'] for d in run_json([tool, '--acquisition-plan'])['additional']}
+    excluded = {d['kind'] for d in run_json([tool, '--acquisition-plan'])['additional'] if not d['standard']}
     require(bool(excluded), 'Missing generator profile contract')
     require(full['coverage'].keys() == standard['coverage'].keys(), 'Coverage key drift')
     require(all(standard['coverage'][key] == ({'excluded': True} if key in excluded else value)
@@ -105,16 +105,19 @@ def pair_contract(tool, root):
     full_uri = (root / 'full' / database).resolve().as_uri() + '?mode=ro'
     standard_uri = (root / 'standard' / database).resolve().as_uri() + '?mode=ro'
     # Compare entire base tables, not merely row counts. The verified generator
-    # derives Standard from Full by deleting additional snapshots and cascading
-    # children, then VACUUM. Other data and timestamps must remain identical.
+    # derives Standard from Full by deleting inactive additional snapshots and
+    # cascading children, then VACUUM. Materials and base data must remain identical.
     with sqlite3.connect(full_uri, uri=True) as db:
         db.execute('ATTACH DATABASE ? AS standard', (standard_uri,))
         db.execute('PRAGMA query_only=ON')
         for (table,) in db.execute("SELECT name FROM main.sqlite_schema WHERE type='table' ORDER BY name"):
-            if table.startswith('public_additional_'):
-                continue
             quoted = '"' + table.replace('"', '""') + '"'
-            where = " WHERE dataset NOT GLOB 'seed_additional_coverage:*'" if table == 'reference_metadata_snapshots' else ''
+            if table.startswith('public_additional_'):
+                where = " WHERE dataset='materials'"
+            elif table == 'reference_metadata_snapshots':
+                where = " WHERE dataset NOT GLOB 'seed_additional_coverage:*' OR dataset='seed_additional_coverage:materials'"
+            else:
+                where = ''
             for a, b in (('main', 'standard'), ('standard', 'main')):
                 difference = db.execute(
                     f'SELECT EXISTS(SELECT * FROM {a}.{quoted}{where} EXCEPT SELECT * FROM {b}.{quoted}{where})'
@@ -123,7 +126,7 @@ def pair_contract(tool, root):
             count = db.execute(f'SELECT count(*) FROM main.{quoted}').fetchone()[0]
             print(f'Profile parity {table}: {count} rows', flush=True)
         for table in ('public_additional_snapshots', 'public_additional_definitions', 'public_additional_values'):
-            require(db.execute(f'SELECT count(*) FROM standard.{table}').fetchone()[0] == 0,
+            require(db.execute(f"SELECT count(*) FROM standard.{table} WHERE dataset<>'materials'").fetchone()[0] == 0,
                     f'Standard unexpectedly retains {table}')
     return excluded
 

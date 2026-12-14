@@ -31,7 +31,7 @@ struct DatasetEvidence {
 
 // This is distribution evidence about the merged database. Each record is
 // still read by the canonical standalone validator and startup importer.
-Json DurableEvidence(Database::Connection& db,bool standard,const SeedCancellation& cancel){
+Json DurableEvidence(Database::Connection& db,bool standard,const SeedCancellation& cancel,bool legacyStandard=false){
     constexpr DatasetEvidence sets[]={
         {"items","SELECT id,verified_at FROM reference_items ORDER BY id"},
         {"skins","SELECT id,catalog_verified_at FROM skins ORDER BY id"},
@@ -66,7 +66,7 @@ Json DurableEvidence(Database::Connection& db,bool standard,const SeedCancellati
     }
     for(const auto* dataset:AdditionalCatalog::Datasets){
         cancel.Checkpoint();
-        if(standard){coverage[dataset]={{"excluded",true}};continue;}
+        if(standard&&(legacyStandard||!AdditionalCatalog::IncludedInStandard(dataset))){coverage[dataset]={{"excluded",true}};continue;}
         auto query=db.Prepare("SELECT id,observed_us FROM public_additional_definitions WHERE dataset=? ORDER BY id");
         query.Bind(1,std::string(dataset));
         auto entry=inventory(query);
@@ -78,11 +78,11 @@ Json DurableEvidence(Database::Connection& db,bool standard,const SeedCancellati
     return coverage;
 }
 
-Json DurableEvidence(const fs::path& file,bool standard,const SeedCancellation& cancel){
+Json DurableEvidence(const fs::path& file,bool standard,const SeedCancellation& cancel,bool legacyStandard=false){
     Database::Connection db(file.u8string(),Database::Connection::OpenMode::ReadOnly);
     db.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
     Database::Transaction read(db,Database::Transaction::Mode::Read);
-    auto coverage=DurableEvidence(db,standard,cancel);
+    auto coverage=DurableEvidence(db,standard,cancel,legacyStandard);
     read.Commit();
     return coverage;
 }
@@ -231,12 +231,15 @@ void VerifyArenaNetSeed(const fs::path& db,const fs::path& manifest,const Admiss
     RequireSeed(DigestFile(db,bytes,MaxSeedDatabaseBytes,cancel)==expected,"Refresh candidate checksum mismatch");
     VerifyStandaloneCandidate(db,cancel);
     const bool standard=m.at("scope")==StandardSeedScope;
-    RequireSeed(DurableEvidence(db,standard,cancel)==m.at("coverage"),"Refresh evidence differs from database");
+    const bool legacyStandard=standard&&ExcludedCatalog(m.at("coverage").at("materials"));
+    RequireSeed(DurableEvidence(db,standard,cancel,legacyStandard)==m.at("coverage"),"Refresh evidence differs from database");
     if(standard){
         Database::Connection input(db.u8string(),Database::Connection::OpenMode::ReadOnly);
         input.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
-        RequireSeed(input.Scalar("SELECT count(*) FROM public_additional_snapshots")==0&&
-            input.Scalar("SELECT count(*) FROM reference_metadata_snapshots WHERE dataset GLOB 'seed_additional_coverage:*'")==0,
+        RequireSeed(input.Scalar(legacyStandard?"SELECT count(*) FROM public_additional_snapshots":
+            "SELECT count(*) FROM public_additional_snapshots WHERE dataset<>'materials'")==0&&
+            input.Scalar(legacyStandard?"SELECT count(*) FROM reference_metadata_snapshots WHERE dataset GLOB 'seed_additional_coverage:*'":
+            "SELECT count(*) FROM reference_metadata_snapshots WHERE dataset GLOB 'seed_additional_coverage:*' AND dataset<>'seed_additional_coverage:materials'")==0,
             "Standard candidate retained additional evidence");
     }
     RequireStandaloneSeedFile(db);
