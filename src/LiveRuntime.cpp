@@ -28,7 +28,7 @@ struct Owner {
     std::unique_ptr<Manager> manager;
     std::string storageRoot; // immutable after startup
     Snapshot snapshot;
-    FailurePolicy failures; // lifetime of this game/addon session
+    FailurePolicy failures; // lifetime of the current activated provider
     GameplayContext gameplay;
     GWL_Context configurationContext{};
     RefreshEngine::ActiveConfigurationCadence configurationCadence;
@@ -63,22 +63,22 @@ Snapshot FromManager(const Manager& manager){
     const auto& status=manager.Status();
     Snapshot view;
     view.provisioned=true;view.installed=status.installed;view.active=status.active;view.enabled=status.enabled;
-    view.restartRequired=status.restartRequired;view.updateAvailable=status.updateAvailable;
-    view.rollbackAvailable=status.rollbackAvailable;view.offline=status.offline;
+    view.updateAvailable=status.updateAvailable;view.offline=status.offline;
     view.manualSelected=status.selected&&status.selected->Manual();
-    view.rollbackIdentity=status.rollbackIdentity;
     view.selectedIdentity=status.selected;view.mappedIdentity=manager.MappedIdentity();
     view.runningInfo=manager.RunningInfo();
     view.candidate=status.candidate;view.availableVersion=status.availableVersion;view.message=status.message;
     view.activationFailure=status.activationFailure;
     return view;
 }
-enum class Work { Prepare,Activate,Check,Install,ImportManual,OpenFolder,Remove,Rollback,Enable,Disable };
+enum class Work { Prepare,Activate,Check,Install,ImportManual,OpenFolder,Remove,Enable,Disable };
 std::optional<bool> Publish(Owner& state,Work work,bool failed,const std::string& message={}){
     auto view=FromManager(*state.manager);
     view.capabilities=view.active&&view.enabled?state.manager->Capabilities():0;
     if(!message.empty())view.message=message;
     std::lock_guard<std::mutex> lock(state.mutex);
+    if(view.active&&view.enabled&&(work==Work::Enable||work==Work::Activate||
+        ((work==Work::Install||work==Work::ImportManual)&&!failed)))state.failures={};
     state.snapshot=std::move(view);
     if(work==Work::Prepare){
         state.prepared=!failed;
@@ -91,6 +91,7 @@ std::optional<bool> Publish(Owner& state,Work work,bool failed,const std::string
         if(state.pendingEnabled){
             const auto pending=state.pendingEnabled;state.pendingEnabled.reset();
             state.snapshot.busy=true;
+            if(!*pending){state.snapshot.enabled=false;state.snapshot.capabilities=0;}
             return pending;
         }
     }
@@ -102,12 +103,15 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
         std::lock_guard<std::mutex> lock(state.mutex);
         if(state.snapshot.busy){
             if(state.snapshot.checking&&!state.snapshot.togglePending&&(work==Work::Enable||work==Work::Disable)){
+                if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
+                ++state.managementRevision;state.failures.RetireClaims();state.location.Cancel();state.gameplay.Invalidate();
                 state.pendingEnabled=work==Work::Enable;state.snapshot.togglePending=true;
+                if(work==Work::Disable){state.snapshot.enabled=false;state.snapshot.capabilities=0;}
                 state.cancelCheck.store(true);return true;
             }
             return false;
         }
-        if(state.loadingCharacter||!state.manager)return false;
+        if((state.loadingCharacter&&work!=Work::Disable)||!state.manager)return false;
         if(work==Work::Prepare){
             if(state.prepared||Clock::now()<state.prepareRetry)return false;
         }else{
@@ -121,19 +125,18 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
             }
         }
         const auto* offer=std::get_if<ReleaseOffer>(&approved);
-        const auto* identity=std::get_if<Identity>(&approved);
         if(work==Work::Install&&(!offer||!state.snapshot.candidate||
             *offer!=*state.snapshot.candidate))return false;
-        if(work==Work::ImportManual&&!state.snapshot.enabled)return false;
         if(work==Work::Remove&&!state.snapshot.installed)return false;
         if(work==Work::Enable&&state.snapshot.enabled)return false;
         if(work==Work::Disable&&!state.snapshot.enabled)return false;
-        if(work==Work::Rollback&&(!identity||!state.snapshot.rollbackIdentity||
-            *identity!=*state.snapshot.rollbackIdentity))return false;
-        if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
-        ++state.managementRevision;
-        state.location.Cancel();
-        state.gameplay.Invalidate();
+        if(work!=Work::Check&&work!=Work::OpenFolder){
+            if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
+            ++state.managementRevision;
+            state.failures.RetireClaims();
+            state.location.Cancel();
+            state.gameplay.Invalidate();
+        }
         state.snapshot.busy=true;
         state.snapshot.checking=work==Work::Check;state.cancelCheck.store(false);
     }
@@ -168,7 +171,6 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
                 break;
             }
             case Work::Remove:state.manager->Remove();break;
-            case Work::Rollback:state.manager->Rollback(std::get<Identity>(approved));break;
             case Work::Enable:state.manager->SetEnabled(true);break;
             case Work::Disable:state.manager->SetEnabled(false);break;
             }
@@ -195,7 +197,7 @@ Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,cons
     uint64_t managementRevision=0;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
-        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay())return {};
         if(!state->gameplay.Matches(issued.context,Clock::now()))
             return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
         manager=state->manager.get();managementRevision=state->managementRevision;
@@ -205,16 +207,17 @@ Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,cons
     }
     // Always release the domain claim, including exception/cancellation.
     struct Finish {
-        Owner& state;uint64_t bit;bool pending=true;
-        ~Finish(){if(pending){std::lock_guard<std::mutex> lock(state.mutex);state.failures.Finish(bit,GWL_BUSY,Clock::now());}}
-    } finish{*state,capability};
+        Owner& state;uint64_t bit,revision;bool pending=true;
+        ~Finish(){if(pending){std::lock_guard<std::mutex> lock(state.mutex);
+            if(state.managementRevision==revision)state.failures.Finish(bit,GWL_BUSY,Clock::now());}}
+    } finish{*state,capability,managementRevision};
     auto result=read(*manager);
     if(Background::Workers().Stopping())return {};
     // A management transition may have happened while the read was admitted.
     // Recheck the host admission snapshot before returning staged observations.
     {
         std::lock_guard<std::mutex> lock(state->mutex);
-        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy||
+        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay()||
            state->managementRevision!=managementRevision)return {};
         if(!state->gameplay.Matches(issued.context,Clock::now()))
             return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
@@ -282,7 +285,7 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
     const auto now=Clock::now();
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto available=state.failures.Available(state.snapshot.capabilities&requested,now);
-    if(!available||!state.snapshot.enabled||!state.snapshot.active||state.snapshot.busy||
+    if(!available||!state.snapshot.enabled||!state.snapshot.active||state.snapshot.BlocksGameplay()||
        state.loadingCharacter||state.locationAcquiring||state.configurationPending)return {};
     const auto sample=state.gameplay.Current(now);
     if(!sample||(manualTarget&&!CharacterIdentity::SameAddress(sample->address,*manualTarget)))return {};
@@ -563,7 +566,7 @@ void RetireUndemandedMapNames(Owner& state,std::set<uint32_t>& ids){
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto now=Clock::now();
     const auto sample=state.gameplay.Current(now);
-    const auto wanted=sample&&state.snapshot.active&&state.snapshot.enabled&&!state.snapshot.busy&&
+    const auto wanted=sample&&state.snapshot.active&&state.snapshot.enabled&&!state.snapshot.BlocksGameplay()&&
         !state.manualPending&&!state.loadingCharacter?
         state.location.KnownMaps(*sample,state.managementRevision,now):std::set<uint32_t>{};
     for(auto it=ids.begin();it!=ids.end();){
@@ -634,7 +637,7 @@ void ScheduleLocation(Owner& state){
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         if(state.locationPending||state.configurationPending||state.loadingCharacter||state.manualPending||
-           state.snapshot.busy||!state.snapshot.active||!state.snapshot.enabled||
+           state.snapshot.BlocksGameplay()||!state.snapshot.active||!state.snapshot.enabled||
            !(state.snapshot.capabilities&GWL_CAP_CHARACTER_LOCATION))return;
         const auto sample=state.gameplay.Current(now);
         if(!sample)return;
@@ -688,7 +691,7 @@ void ScheduleLocation(Owner& state){
                 const auto latest=state.gameplay.Current(observed);
                 const auto revision=NativeAccounts::SelectionRevision();
                 if(latest&&revision==bindingRevision&&revision.ready&&revision.credentials==latest->address.credentialGeneration&&
-                   !state.manualPending&&!state.loadingCharacter&&!state.snapshot.busy&&state.snapshot.enabled&&state.snapshot.active&&
+                   !state.manualPending&&!state.loadingCharacter&&!state.snapshot.BlocksGameplay()&&state.snapshot.enabled&&state.snapshot.active&&
                    !state.failures.SharedSuspended()&&state.location.Admits(*work,*latest,state.managementRevision,observed)){
                     state.location.Publish(*work,*latest,state.managementRevision,
                         result.disposition==ReadDisposition::Accepted?result.rows:std::vector<GWL_LocationRow>{},
@@ -723,7 +726,7 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     ConfigurationEvidence result;
     auto* state=owner.Peek();if(!state)return result;
     std::lock_guard<std::mutex> lock(state->mutex);
-    if(state->failures.SharedSuspended()||state->snapshot.busy||
+    if(state->failures.SharedSuspended()||state->snapshot.BlocksGameplay()||
        !state->snapshot.active||!state->snapshot.enabled)return result;
     const auto now=Clock::now();
     const auto sample=state->gameplay.Current(now);
@@ -760,7 +763,7 @@ void DemandInactiveEquipment(const std::string& account,const std::string& name,
         const auto sample=state->gameplay.Current(now);
         const auto credentials=NativeAccounts::SelectionRevision();
         if(!ConfigurationTargetMatches(sample,account,name,credentials.ready,credentials.credentials)||
-           !state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return;
+           !state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay())return;
         if(state->inactiveDemand.Renew(tab,sample->wire,state->managementRevision,now)){
             state->inactiveEquipment.reset();state->inactiveReceived={};
             state->inactiveTab=state->inactiveDemand.tab;
@@ -776,7 +779,7 @@ void DemandInactiveBuild(const std::string& account,const std::string& name,int 
         const auto sample=state->gameplay.Current(now);
         const auto credentials=NativeAccounts::SelectionRevision();
         if(!ConfigurationTargetMatches(sample,account,name,credentials.ready,credentials.credentials)||
-           !state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return;
+           !state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay())return;
         if(!tab){
             if(state->inactiveBuildDemand.Cancel()){
                 state->inactiveBuild.reset();state->inactiveBuildReceived={};
@@ -824,7 +827,7 @@ std::string CharacterLocation(const std::string& account,const std::string& name
        target->credentialGeneration!=sample->address.credentialGeneration)return {};
     std::lock_guard<std::mutex> lock(state->mutex);
     const auto now=Clock::now();
-    if(state->manualPending||state->loadingCharacter||state->failures.Admission(GWL_CAP_CHARACTER_LOCATION,now)==GWL_INCOMPATIBLE_LAYOUT||state->snapshot.busy||!state->snapshot.active||
+    if(state->manualPending||state->loadingCharacter||state->failures.Admission(GWL_CAP_CHARACTER_LOCATION,now)==GWL_INCOMPATIBLE_LAYOUT||state->snapshot.BlocksGameplay()||!state->snapshot.active||
        !state->snapshot.enabled||!(state->snapshot.capabilities&GWL_CAP_CHARACTER_LOCATION)||
        !state->gameplay.Matches(sample->wire,now))return {};
     const auto registry=NativeAccounts::SelectionRevision();
@@ -877,7 +880,7 @@ std::optional<GameplayContext::Sample> CurrentGameplay(){
     uint64_t managementRevision=0;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
-        if(state->failures.SharedSuspended()||!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+        if(state->failures.SharedSuspended()||!state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay())return {};
         sample=state->gameplay.Current(Clock::now());managementRevision=state->managementRevision;
     }
     if(!sample)return {};
@@ -891,7 +894,7 @@ std::optional<GameplayContext::Sample> CurrentGameplay(){
     if(!current||!CharacterIdentity::SameAddress(*current,sample->address)||!NativeAccounts::Current(account))return {};
     std::lock_guard<std::mutex> lock(state->mutex);
     const auto latest=state->gameplay.Current(Clock::now());
-    if(state->failures.SharedSuspended()||!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy||
+    if(state->failures.SharedSuspended()||!state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay()||
        state->managementRevision!=managementRevision||!latest||
        !gwl_contract::same_context(latest->wire,sample->wire))return {};
     return latest;
@@ -902,7 +905,7 @@ std::optional<GWL_Request> NewGameplayRequest(const GameplayContext::Sample& exp
        !CharacterIdentity::SameAddress(sample->address,expected.address))return {};
     auto* state=owner.Peek();if(!state)return {};
     std::lock_guard<std::mutex> lock(state->mutex);
-    if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.busy)return {};
+    if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay())return {};
     return state->gameplay.Request(expected,Clock::now());
 }
 bool HasCapability(uint64_t capability) noexcept{
@@ -911,7 +914,7 @@ bool HasCapability(uint64_t capability) noexcept{
         // Fast Load stays routed to the advertised provider even when
         // suspended: a blocked manual action must not fall through to legacy.
         const auto blocked=(state->failures.Suspended()|state->failures.Cooling(Clock::now()))&~GWL_CAP_FAST_LOAD;
-        return capability&&state->snapshot.active&&state->snapshot.enabled&&!state->snapshot.busy&&
+        return capability&&state->snapshot.active&&state->snapshot.enabled&&!state->snapshot.BlocksGameplay()&&
             (state->snapshot.capabilities&capability)==capability&&!(blocked&capability);
     }}catch(...){}
     return false;
@@ -929,23 +932,24 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
     const auto roster=NewGameplayRequest(approved);
     const auto action=NewGameplayRequest(approved);
     if(!roster||!action)return GWL_CONTEXT_CHANGED;
+    uint64_t managementRevision=0;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
-        if(state->snapshot.busy||state->loadingCharacter||state->locationAcquiring||!state->manager)return GWL_BUSY;
+        if(state->snapshot.BlocksGameplay()||state->loadingCharacter||state->locationAcquiring||!state->manager)return GWL_BUSY;
         state->location.Cancel();
         if(!state->gameplay.Matches(approved.wire,Clock::now()))return GWL_CONTEXT_CHANGED;
         const auto admission=state->failures.Claim(GWL_CAP_FAST_LOAD,Clock::now());
         if(admission!=GWL_OK)return admission;
-        state->loadingCharacter=true;
+        state->loadingCharacter=true;managementRevision=state->managementRevision;
     }
     struct Finish {
-        Owner& state;
+        Owner& state;uint64_t revision;
         ~Finish(){
             std::lock_guard<std::mutex> lock(state.mutex);
             state.loadingCharacter=false;
-            state.failures.Finish(GWL_CAP_FAST_LOAD,GWL_BUSY,Clock::now());
+            if(state.managementRevision==revision)state.failures.Finish(GWL_CAP_FAST_LOAD,GWL_BUSY,Clock::now());
         }
-    } finish{*state};
+    } finish{*state,managementRevision};
     const auto current=[&]()->std::optional<GWL_Context>{
         const auto sample=CurrentGameplay();
         if(!sample||!CharacterIdentity::SameAddress(approved.address,sample->address))return {};
@@ -956,6 +960,7 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
     const auto status=state->manager->ManualLoad(*roster,*action,target.name,current);
     {
         std::lock_guard<std::mutex> lock(state->mutex);
+        if(state->managementRevision!=managementRevision)return status;
         const auto now=Clock::now();
         // A successful explicit submission may itself trigger a context
         // transition. Preserve its receipt, but never count a stale failure.
@@ -989,7 +994,6 @@ bool Submit(Action action,const Approval& approved) noexcept{
         case Action::ImportManual:return Schedule(*state,Work::ImportManual,{},false);
         case Action::OpenFolder:return Schedule(*state,Work::OpenFolder,{},false);
         case Action::Remove:return Schedule(*state,Work::Remove,{},false);
-        case Action::Rollback:return Schedule(*state,Work::Rollback,approved,false);
         case Action::Enable:return Schedule(*state,Work::Enable,{},false);
         case Action::Disable:return Schedule(*state,Work::Disable,{},false);
         }

@@ -125,7 +125,7 @@ inline void ValidatePe(std::string_view bytes){
         if(rawSize)Require(raw>=headers&&within(raw,rawSize),"binary_pe");
     }
 }
-enum class Intent { Install, ExplicitRollback };
+enum class Intent { Install };
 struct State {
     std::optional<Identity> selected,previous;
     bool enabled=false; // explicit opt-in, independently of installation
@@ -137,10 +137,9 @@ inline void ValidateState(const State& s){
 }
 inline State SelectInstalled(State prior,const Identity& id,Intent intent){
     ValidateState(prior);ValidateIdentity(id);
-    if(intent==Intent::ExplicitRollback)
-        Require(prior.previous&&*prior.previous==id,"rollback_changed");
-    else Require(intent==Intent::Install,"intent");
-    if(prior.selected&&*prior.selected==id)return prior;
-    prior.previous=prior.selected;prior.selected=id;ValidateState(prior);return prior;
+    Require(intent==Intent::Install,"intent");
+    // The old ledger column is read only for migration/validation. No new
+    // previous selection is retained; actual mapped processes pin their bytes.
+    prior.previous.reset();prior.selected=id;ValidateState(prior);return prior;
 }
 } // namespace AlterEgo::Live

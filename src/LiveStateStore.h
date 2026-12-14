@@ -1,6 +1,6 @@
 #pragma once
 // One SQLite selection owner. Promote immutable bytes before commit; keep
-// exact process selections through Nexus reloads and protect live versions.
+// exact process selections until verified unmap and protect live versions.
 #include "Database.h"
 #include "LiveReleasePolicy.h"
 #include <charconv>
@@ -162,8 +162,21 @@ public:
         }
         tx.Commit();return {process,std::move(selected),enabled,allowed};
     }
+    // The lifecycle owner may release its own pin only after verified unmap.
+    // Other processes' pins remain protected until their own shutdown or exit.
+    void ReleaseUnmappedProcess(ProcessIdentity process){
+        Database::Transaction tx(db_);Read();
+        auto q=db_.Prepare("DELETE FROM process_selection WHERE pid=? AND creation=?");
+        BindProcess(q,process);q.Execute();tx.Commit();
+    }
+    // Retire the former rollback selection without disturbing live process pins.
+    void DiscardPrevious(){
+        Database::Transaction tx(db_);auto next=Read();
+        if(next.previous){next.previous.reset();Write(next);}
+        tx.Commit();
+    }
     // Caller must establish that this exact process identity is no longer
-    // alive. Never retire a lease merely because Nexus unloaded.
+    // alive. Same-process retirement uses ReleaseUnmappedProcess after unmap.
     void ForgetExitedProcess(ProcessIdentity process){
         Database::Transaction tx(db_);Read();
         auto q=db_.Prepare("DELETE FROM process_selection WHERE pid=? AND creation=?");

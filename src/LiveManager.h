@@ -8,9 +8,9 @@
 
 namespace AlterEgo::Live {
 struct ManagerStatus {
-    bool installed=false,active=false,restartRequired=false,rollbackAvailable=false;
+    bool installed=false,active=false;
     bool updateAvailable=false,offline=false,enabled=false,activationAllowed=false;
-    std::optional<Identity> selected,process,rollbackIdentity;
+    std::optional<Identity> selected,process;
     std::optional<ReleaseOffer> candidate;
     std::string availableVersion,message,activationFailure;
 };
@@ -23,7 +23,7 @@ private:
     Fetch fetch_;
     ModuleOwner module_;
     ManagerStatus status_;
-    bool activationAttempted_=false,processCaptured_=false;
+    bool processCaptured_=false;
     std::optional<Identity> candidateBase_;
 
     static void Checkpoint(const Cancel& cancel){Require(bool(cancel)&&!cancel(),"cancelled");}
@@ -50,18 +50,32 @@ private:
         status_.selected=state.selected;status_.process=process.selected;
         status_.installed=bool(status_.selected);status_.enabled=process.enabled;
         status_.activationAllowed=process.activationAllowed;
-        status_.restartRequired=!(status_.selected==status_.process)||
-            (status_.enabled&&status_.installed&&!status_.activationAllowed);
-        status_.rollbackIdentity=state.previous;status_.rollbackAvailable=bool(state.previous);
     }
-    void DrainDisabled(){
-        if(status_.enabled&&status_.activationAllowed)return;
-        activationAttempted_=true;status_.active=false;module_.StopCooperatively();
+    // The lease must survive an ambiguous shutdown. Never release a live
+    // process pin, even when the user's preference is already disabled.
+    void ReleaseLocalPin(StateStore& store){
+        Require(!module_.SelectedIdentity()&&!GetModuleHandleW(L"GW2Live.dll"),"module_still_mapped");
+        store.ReleaseUnmappedProcess(WindowsFiles::CurrentProcess());
     }
-    void RefreshLocal(){
-        {WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());Observe(store);}
-        DrainDisabled();
-        if(!status_.active&&module_.SelectedIdentity())module_.StopCooperatively();
+    void StopLocal(StateStore& store){
+        status_.active=false;
+        Require(module_.StopCooperatively()==ModuleOwner::StopResult::Stopped,"companion_shutdown_pending");
+        ReleaseLocalPin(store);
+    }
+    void ActivateLocal(WindowsFiles::InstallLock& lock,StateStore& store){
+        if(status_.active)return;
+        status_.activationFailure.clear();
+        try{
+            // Retire a legacy restart pin only when no module is mapped.
+            if(module_.SelectedIdentity())StopLocal(store);
+            else ReleaseLocalPin(store);
+            Observe(store);
+            if(!status_.enabled||!status_.selected)return;
+            status_.active=module_.Start(lock,store);
+            if(status_.active)status_.message="Companion active";
+        }catch(const std::exception& e){
+            status_.active=false;status_.activationFailure=e.what();throw;
+        }
     }
     static void Cleanup(WindowsFiles::InstallLock& lock,StateStore& store)noexcept{
         try{WindowsFiles::PruneExitedProcesses(store);lock.CleanupUnprotected(store);}catch(...){}
@@ -72,11 +86,15 @@ private:
     void InstallBytes(WindowsFiles::InstallLock& lock,StateStore& store,const Identity& id,
         std::string_view bytes,const Cancel& cancel){
         Checkpoint(cancel);
+        // Verify and promote before interrupting the currently running DLL.
+        VerifyBinary(id,bytes);ValidatePe(bytes);lock.Promote(id,bytes);Checkpoint(cancel);
+        StopLocal(store);
         store.Select(id,bytes,Intent::Install,[&](const Identity& selected){
-            Checkpoint(cancel);lock.Promote(selected,bytes);
+            auto version=lock.Open(selected);version.Verify(selected);
         });
         Observe(store);Cleanup(lock,store);ClearCandidate();
-        status_.message=status_.enabled?"Installed; restart the game to activate":"Installed; enable Live and restart to activate";
+        status_.message=status_.enabled?"Installed":"Installed; enable Live to activate";
+        if(status_.enabled)ActivateLocal(lock,store);
     }
 public:
     Manager(std::filesystem::path root,Fetch fetch):root_(std::move(root)),fetch_(std::move(fetch)){
@@ -136,24 +154,17 @@ public:
         if(processCaptured_)return;
         WindowsFiles::InstallLock lock(root_);
         StateStore store(lock.StatePath(),lock.CanInitialize());lock.RecordInitialized();
+        // No previous version is retained solely for rollback. Existing
+        // process pins still protect concurrently mapped versions.
+        store.DiscardPrevious();
+        if(!GetModuleHandleW(L"GW2Live.dll"))ReleaseLocalPin(store);
         Observe(store);Cleanup(lock,store);processCaptured_=true;
         status_.message="Local companion ready";
     }
     void Activate(const Cancel& cancel){
         Require(processCaptured_,"process_selection_unavailable");Checkpoint(cancel);
-        if(activationAttempted_)return;
-        activationAttempted_=true;
-        try{
-            WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());Observe(store);
-            if(!status_.enabled||!status_.activationAllowed)return;
-            status_.active=module_.Start(lock,store);
-            if(status_.active)status_.message="Companion active";
-        }catch(const std::exception& e){
-            // Activation is a process-session outcome, not an update-check
-            // message. Keep it until restart even when selection changes.
-            status_.active=false;status_.activationFailure=e.what();
-            throw;
-        }
+        WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());Observe(store);
+        ActivateLocal(lock,store);
     }
     std::filesystem::path CompanionFolder(){
         WindowsFiles::InstallLock lock(root_);return lock.CompanionPath();
@@ -161,7 +172,7 @@ public:
     void ImportManual(const Cancel& cancel){
         Require(processCaptured_,"process_selection_unavailable");
         WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());Observe(store);
-        Require(status_.enabled,"enable_live_first");Checkpoint(cancel);
+        Checkpoint(cancel);
         const auto bytes=lock.ManualBinary();Require(bool(bytes),"manual_dll_missing");
         const Identity id{0,0,Digest(*bytes)};
         InstallBytes(lock,store,id,*bytes,cancel);
@@ -170,7 +181,7 @@ public:
         Require(processCaptured_,"process_selection_unavailable");
         ClearCandidate();status_.offline=false;
         try{
-            RefreshLocal();
+            // Discovery is read-only and never suspends the mapped provider.
             auto offer=Discover(cancel);
             if(!status_.selected||*status_.selected!=offer.id){
                 candidateBase_=status_.selected;status_.availableVersion=offer.tag;
@@ -199,32 +210,37 @@ public:
     }
     void SetEnabled(bool enabled){
         Require(processCaptured_,"process_selection_unavailable");
-        if(!enabled){activationAttempted_=true;status_.active=false;module_.StopCooperatively();}
-        {
+        if(!enabled){
+            // Stop runtime admission and mapping even if storage is temporarily
+            // unavailable; the failed preference write remains diagnosable.
+            status_.enabled=false;status_.active=false;status_.activationFailure.clear();
+            const auto stopped=module_.StopCooperatively();
             WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());
-            Observe(store);store.SetEnabled(enabled);Observe(store);
+            store.SetEnabled(false);
+            if(stopped==ModuleOwner::StopResult::Stopped)ReleaseLocalPin(store);
+            Observe(store);Cleanup(lock,store);
+            Require(stopped==ModuleOwner::StopResult::Stopped,"companion_shutdown_pending");
+            status_.message="Live disabled; installed DLL retained";
+        }else{
+            WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());
+            store.SetEnabled(true);Observe(store);
+            status_.message="Live enabled";
+            ActivateLocal(lock,store);
         }
-        DrainDisabled();
-        status_.message=enabled?(status_.restartRequired?"Enabled; restart the game to activate":"Live enabled"):
-            "Live disabled; installed DLL retained";
     }
     void Remove(){
         Require(processCaptured_,"process_selection_unavailable");
         WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());
-        Observe(store);store.Remove();Observe(store);Cleanup(lock,store);
-        ClearCandidate();status_.message="Removal selected; restart the game";
-    }
-    void Rollback(const Identity& approved){
-        Require(processCaptured_,"process_selection_unavailable");
-        WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());Observe(store);
-        Require(status_.rollbackIdentity&&*status_.rollbackIdentity==approved,"rollback_changed");
-        auto version=lock.Open(approved);const auto binary=version.Binary();
-        store.Select(approved,binary,Intent::ExplicitRollback,[&](const Identity& id){version.Verify(id);});
-        Observe(store);Cleanup(lock,store);ClearCandidate();status_.message="Rollback selected; restart the game";
+        StopLocal(store);store.Remove();Observe(store);Cleanup(lock,store);
+        ClearCandidate();status_.activationFailure.clear();status_.message="Companion removed";
     }
     void Shutdown(){
         status_.active=false;
-        if(module_.StopCooperatively()!=ModuleOwner::StopResult::Stopped)module_.RetainUntilExit();
+        if(module_.StopCooperatively()!=ModuleOwner::StopResult::Stopped){module_.RetainUntilExit();return;}
+        if(processCaptured_&&!GetModuleHandleW(L"GW2Live.dll")){
+            WindowsFiles::InstallLock lock(root_);StateStore store(lock.StatePath());
+            ReleaseLocalPin(store);Cleanup(lock,store);
+        }
     }
 };
 } // namespace AlterEgo::Live

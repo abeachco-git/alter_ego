@@ -602,9 +602,8 @@ int case_live_release_policy(int,char**){
     assert(ParseVersionDirectory(VersionDirectory(second))==second);
     auto state=SelectInstalled({},first,Intent::Install);
     state=SelectInstalled(state,second,Intent::Install);
-    assert(state.selected==second&&state.previous==first);
-    Reject("rollback_changed",[&]{SelectInstalled(state,second,Intent::ExplicitRollback);});
-    assert(SelectInstalled(state,first,Intent::ExplicitRollback).selected==first);
+    assert(state.selected==second&&!state.previous);
+    assert(SelectInstalled(state,first,Intent::Install).selected==first);
     namespace fs=std::filesystem;
     const auto temp=fs::temp_directory_path();
 #ifdef _WIN32
@@ -668,8 +667,8 @@ int case_live_release_policy(int,char**){
         assert(!store.CaptureProcess(p1).selected);
         assert(store.CaptureProcess(p2).selected==first);
         assert(store.CaptureProcess(p3).selected==second);
-        store.Select(first,binary,Intent::ExplicitRollback,noOp);
-        assert(store.Current().selected==first&&store.Current().previous==second);
+        store.Select(first,binary,Intent::Install,noOp);
+        assert(store.Current().selected==first&&!store.Current().previous);
         store.Remove();
         assert(!store.Current().selected&&store.ProtectedVersions().size()==2);
         assert(store.PruneExitedProcesses([&](ProcessIdentity process){return process.pid==p2.pid&&process.creation==p2.creation;})==1);
@@ -677,6 +676,14 @@ int case_live_release_policy(int,char**){
         assert(store.PruneExitedProcesses([](ProcessIdentity){return false;})==0);
         store.ForgetExitedProcess(p3);
         assert(store.ProtectedVersions().empty());
+        store.Select(first,binary,Intent::Install,noOp);
+        store.CaptureProcess(p2);
+        store.Select(second,binary,Intent::Install,noOp);
+        store.DiscardPrevious();
+        assert(!store.Current().previous&&store.ProtectedVersions().size()==2);
+        store.ReleaseUnmappedProcess(p2);
+        assert(store.CaptureProcess(p2).selected==second);
+        assert(store.ProtectedVersions().size()==1);
     }
 #ifdef _WIN32
     {
@@ -732,7 +739,7 @@ int case_live_release_policy(int,char**){
         WriteNew(extra,"x",1);
         Reject("version_contents",[&]{lock.Open(second);});
         assert(DeleteFileW(extra.c_str()));
-        store.Select(first,binary,Intent::ExplicitRollback,[&](const Identity& candidate){
+        store.Select(first,binary,Intent::Install,[&](const Identity& candidate){
             auto oldVersion=lock.Open(candidate);oldVersion.Verify(candidate);
         });
         assert(store.Current().selected==first);

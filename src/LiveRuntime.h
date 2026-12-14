@@ -11,17 +11,18 @@
 
 namespace AlterEgo::Live::RuntimeHost {
 // Host callbacks consume a bounded in-memory snapshot only.
-enum class Action { Check, Install, ImportManual, OpenFolder, Remove, Rollback, Enable, Disable };
-using Approval=std::variant<std::monostate,ReleaseOffer,Identity>;
+enum class Action { Check, Install, ImportManual, OpenFolder, Remove, Enable, Disable };
+using Approval=std::variant<std::monostate,ReleaseOffer>;
 struct Snapshot {
-    bool provisioned=false,busy=false,installed=false,active=false,restartRequired=false;
+    bool provisioned=false,busy=false,installed=false,active=false;
     bool checking=false,togglePending=false;
-    bool updateAvailable=false,rollbackAvailable=false,offline=false,manualSelected=false;
+    bool BlocksGameplay()const{return busy&&(!checking||togglePending);}
+    bool updateAvailable=false,offline=false,manualSelected=false;
     bool enabled=false,sharedLayoutSuspended=false;
     bool accountEstablished=false,gameplayReady=false;
     uint64_t capabilities=0,suspendedCapabilities=0,coolingCapabilities=0;
     std::optional<ReleaseOffer> candidate;
-    std::optional<Identity> rollbackIdentity,selectedIdentity,mappedIdentity;
+    std::optional<Identity> selectedIdentity,mappedIdentity;
     std::optional<GWL_Info> runningInfo;
     std::string availableVersion,message,activationFailure;
 };

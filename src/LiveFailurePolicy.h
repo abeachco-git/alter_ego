@@ -56,6 +56,9 @@ public:
         for(unsigned i=1;i<entries_.size();++i)if(!entries_[i].suspended&&now<entries_[i].retry)bits|=uint64_t{1}<<i;
         return bits;
     }
+    // Retire in-flight claims at a host management revision boundary without
+    // discarding actual capability failures unless a new provider initializes.
+    void RetireClaims(){for(auto& entry:entries_)entry.inFlight=false;}
     GWL_Status Claim(uint64_t bit,Clock::time_point now){
         const auto status=Admission(bit,now);
         if(status==GWL_OK)Find(bit)->inFlight=true;

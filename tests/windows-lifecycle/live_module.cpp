@@ -392,10 +392,10 @@ void Child(const fs::path& root,uint64_t sequence,bool synthetic){
         assert(!GetModuleHandleW(L"GW2Live.dll"));
         Reject("distribution_unavailable",[&]{manager.Check(running);});
         assert(!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
-        manager.SetEnabled(true);assert(manager.Status().enabled&&manager.Status().restartRequired&&!manager.Status().active);
+        manager.SetEnabled(true);assert(manager.Status().enabled&&manager.Status().active&&GetModuleHandleW(L"GW2Live.dll"));
         manager.Shutdown();
         Manager reloaded(root,offline);reloaded.Prepare();reloaded.Activate(running);
-        assert(reloaded.Status().enabled&&reloaded.Status().restartRequired&&!reloaded.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
+        assert(reloaded.Status().enabled&&reloaded.Status().active&&GetModuleHandleW(L"GW2Live.dll"));
         reloaded.Shutdown();
     }
     std::cout<<"Actual module process selection "<<sequence<<" passed\n";
@@ -476,7 +476,7 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
         Reject("manual_dll_missing",[&]{manager.ImportManual(running);});
         WriteNew(manager.CompanionFolder()/"GW2Live.dll",binary,MaxBinary);
         manager.ImportManual(running);manager.Activate(running);
-        assert(manager.Status().selected==first&&manager.Status().restartRequired&&!manager.Status().active);
+        assert(manager.Status().selected==first&&manager.Status().active&&GetModuleHandleW(L"GW2Live.dll"));
         manager.Shutdown();
     }
     {
@@ -489,12 +489,12 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     {
         InstallLock lock(root);StateStore store(lock.StatePath());
         assert(store.Current().selected==next&&PruneExitedProcesses(store)==1);
-        ModuleOwner absent;assert(!absent.Start(lock,store));
+        ModuleOwner current;assert(current.Start(lock,store)&&current.SelectedIdentity()==next);assert(current.StopCooperatively()==ModuleOwner::StopResult::Stopped);store.ReleaseUnmappedProcess(CurrentProcess());
     }
     for(unsigned run=0;run<2;++run){
         RunChild(root,2,synthetic);
         InstallLock lock(root);StateStore store(lock.StatePath());
-        assert(PruneExitedProcesses(store)==1&&store.Current().selected==next);
+        assert(PruneExitedProcesses(store)==0&&store.Current().selected==next);
     }
     ConcurrentProcesses(root/"overlap",binary,expected,synthetic);
     NegativeMapping(root/"negative",binary);
@@ -526,19 +526,19 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     Reject("binary_pe",[&]{manager.ImportManual(running);});assert(!manager.Status().installed);
     Require(DeleteFileW(inbox.c_str())!=FALSE,"fixture_damage");WriteNew(inbox,binary,MaxBinary);
     manager.ImportManual(running);
-    assert(manager.Status().selected==first&&!manager.Status().active);
+    assert(manager.Status().selected==first&&manager.Status().active);
     // Change the local bytes without changing the executable's mapped sections.
     auto replacement=binary+"fixture-overlay";
     Require(DeleteFileW(inbox.c_str())!=FALSE,"fixture_damage");WriteNew(inbox,replacement,MaxBinary);
     manager.ImportManual(running);const Identity localReplacement{0,0,Digest(replacement)};
-    assert(manager.Status().selected==localReplacement&&manager.Status().rollbackIdentity==first);
-    manager.Rollback(first);assert(manager.Status().selected==first);
-    manager.Check(running);assert(manager.Status().updateAvailable&&manager.Status().selected==first&&binaryRequests==0);
+    assert(manager.Status().selected==localReplacement&&manager.Status().active);
+    assert(!Exists(managerRoot/"live"/"installed"/fs::u8path(VersionDirectory(first))));
+    manager.Check(running);assert(manager.Status().updateAvailable&&manager.Status().selected==localReplacement&&manager.Status().active&&binaryRequests==0);
     const auto approved=*manager.Status().candidate;
     publish(11,22,"v2");Reject("candidate_changed",[&]{manager.Install(approved,running);});
-    assert(binaryRequests==0&&manager.Status().selected==first);
+    assert(binaryRequests==0&&manager.Status().selected==localReplacement&&manager.Status().active);
     publish(10,20,"v1");manager.Check(running);manager.Install(*manager.Status().candidate,running);
-    assert(manager.Status().selected==approved.id&&manager.Status().restartRequired&&!manager.Status().active);
+    assert(manager.Status().selected==approved.id&&manager.Status().active&&manager.MappedIdentity()==approved.id);
     publish(11,22,"v2");manager.Check(running);const auto second=*manager.Status().candidate;
     assets.erase(Distribution::Url("v2","GW2Live.dll"));
     Reject("distribution_unavailable",[&]{manager.Install(second,running);});
@@ -546,23 +546,19 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     publish(11,22,"v2");manager.Check(running);cancelOnBinary=true;
     const Manager::Cancel cancelling=[&]{return cancelRequested;};
     Reject("cancelled",[&]{manager.Install(second,cancelling);});
-    assert(cancelRequested&&manager.Status().selected==approved.id&&!manager.Status().active);
+    assert(cancelRequested&&manager.Status().selected==approved.id&&manager.Status().active);
     cancelRequested=false;cancelOnBinary=false;manager.Check(running);
     assets[Distribution::Url("v2","GW2Live.dll")].back()^=1;
     Reject("binary_digest",[&]{manager.Install(second,running);});
     assert(manager.Status().selected==approved.id);
     publish(11,22,"v2");manager.Check(running);manager.Install(second,running);
-    assert(manager.Status().selected==second.id&&manager.Status().rollbackIdentity==approved.id);
-    {
-        InstallLock lock(managerRoot);StateStore store(lock.StatePath());
-        auto version=lock.Open(approved.id);
-        store.Select(approved.id,version.Binary(),Intent::ExplicitRollback,[&](const Identity& id){version.Verify(id);});
+    assert(manager.Status().selected==second.id&&manager.Status().active&&manager.MappedIdentity()==second.id);
+    assert(!Exists(managerRoot/"live"/"installed"/fs::u8path(VersionDirectory(approved.id))));
+    for(unsigned cycle=0;cycle<10;++cycle){
+        manager.SetEnabled(false);assert(!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));
+        manager.SetEnabled(true);assert(manager.Status().active&&manager.MappedIdentity()==second.id);
     }
-    Reject("rollback_changed",[&]{manager.Rollback(approved.id);});
-    assert(manager.Status().selected==approved.id&&manager.Status().rollbackIdentity==second.id);
-    manager.Rollback(second.id);assert(manager.Status().selected==second.id);
-    manager.Rollback(approved.id);assert(manager.Status().selected==approved.id);
-    manager.Remove();assert(!manager.Status().installed);manager.Shutdown();
+    manager.Remove();assert(!manager.Status().installed&&!manager.Status().active&&!GetModuleHandleW(L"GW2Live.dll"));manager.Shutdown();
     fs::path ledger;
     {
         InstallLock lock(managerRoot);ledger=lock.StatePath();StateStore store(ledger);
@@ -574,7 +570,7 @@ void Parent(const fs::path& source,bool synthetic,std::string_view commit,std::s
     bool resetRejected=false;
     try{Manager reopened(managerRoot,fetch);reopened.Prepare();}catch(const std::exception&){resetRejected=true;}
     assert(resetRejected&&!Exists(ledger));
-    std::cout<<"Ordinary local and GitHub installation, protected mapping, BUSY drainage and restart boundaries passed\n";
+    std::cout<<"Ordinary local and GitHub installation, protected mapping, BUSY drainage and dynamic lifecycle passed\n";
 }
 }
 int wmain(int argc,wchar_t** argv){

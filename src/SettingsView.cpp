@@ -355,16 +355,15 @@ void Render(const Context& view) {
         if(!live.provisioned){
             ImGui::TextWrapped("%s",live.message.c_str());
         }else{
-            ImGui::TextUnformatted(live.active?"Active":live.installed?(live.enabled?"Installed":"Installed (disabled)"):"Not installed");
-            if(live.restartRequired)ImGui::TextWrapped("Restart the game to apply the selected change.");
+            ImGui::TextUnformatted(live.active&&live.enabled?"Active":live.installed?(live.enabled?"Installed":"Installed (disabled)"):"Not installed");
             if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
             if(live.enabled&&!live.activationFailure.empty())
-                ImGui::TextWrapped("Activation failed this game session: %s",live.activationFailure.c_str());
+                ImGui::TextWrapped("Activation failed: %s",live.activationFailure.c_str());
             if(!live.message.empty()&&live.message!=live.activationFailure)ImGui::TextWrapped("%s",live.message.c_str());
             if(live.active&&live.enabled&&!live.sharedLayoutSuspended&&!live.gameplayReady)
                 ImGui::TextDisabled(live.accountEstablished?"Account previously verified; waiting for gameplay.":"Waiting for verified gameplay identity.");
             if(live.sharedLayoutSuspended)
-                ImGui::TextWrapped("Live gameplay capabilities suspended for this session (incompatible shared layout).");
+                ImGui::TextWrapped("Live gameplay capabilities suspended (incompatible shared layout).");
             else if(live.suspendedCapabilities||live.coolingCapabilities){
                 constexpr struct {uint64_t bit;const char* name;} domains[]={
                     {GWL_CAP_BUILD,"Build"},{GWL_CAP_EQUIPMENT,"Equipment"},{GWL_CAP_INVENTORY,"Character inventory"},
@@ -372,7 +371,7 @@ void Render(const Context& view) {
                     {GWL_CAP_COLLECTIONS,"Collections"},{GWL_CAP_WALLET,"Wallet"},{GWL_CAP_VAULT,"Wizard's Vault"},
                     {GWL_CAP_RANGER_PETS,"Ranger pets"},{GWL_CAP_FAST_LOAD,"Fast Load"}};
                 for(const auto& domain:domains){
-                    if(live.suspendedCapabilities&domain.bit)ImGui::TextWrapped("%s: suspended for this session (incompatible layout).",domain.name);
+                    if(live.suspendedCapabilities&domain.bit)ImGui::TextWrapped("%s: suspended (incompatible layout).",domain.name);
                     else if(live.coolingCapabilities&domain.bit)ImGui::TextDisabled("%s: cooling down after failed requests.",domain.name);
                 }
             }
@@ -390,14 +389,10 @@ void Render(const Context& view) {
                 if(RenderActionButton(live.enabled?"Disable Live":"Enable Live"))
                     Submit(live.enabled?Action::Disable:Action::Enable);
                 if(RenderActionButton("Open companion folder"))Submit(Action::OpenFolder);
-                ImGui::TextWrapped("Manual installation: place a trusted GW2Live.dll in this folder, enable Live, select Install local DLL, then restart the game.");
-                if(live.enabled&&RenderActionButton("Install local DLL"))Submit(Action::ImportManual);
-                if(live.installed&&RenderActionButton("Remove on restart"))Submit(Action::Remove);
-                if(live.rollbackAvailable&&live.rollbackIdentity){
-                    const auto& id=*live.rollbackIdentity;
-                    ImGui::Text("Previous %s DLL: %.12s",id.Manual()?"local":"GitHub",id.digest.c_str());
-                    if(RenderActionButton("Rollback on restart"))Submit(Action::Rollback,*live.rollbackIdentity);
-                }
+                ImGui::TextWrapped("Manual installation: place a trusted GW2Live.dll in this folder and select Install local DLL. If Live is enabled, it activates immediately.");
+                if(RenderActionButton("Install local DLL"))Submit(Action::ImportManual);
+                if(live.installed&&RenderActionButton("Remove Live"))Submit(Action::Remove);
+
             }
         }
         ImGui::Unindent();
@@ -538,13 +533,11 @@ void Render(const Context& view) {
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",live.mappedIdentity->digest.c_str());
             }
         }
-        if(live.selectedIdentity&&(!live.active||live.restartRequired||live.selectedIdentity!=live.mappedIdentity)){
+        if(live.selectedIdentity&&(!live.active||live.selectedIdentity!=live.mappedIdentity)){
             const auto& id=*live.selectedIdentity;
-            ImGui::Text("%s: %.12s (%s)",live.restartRequired?"Selected for restart":"Installed DLL",
+            ImGui::Text("Installed DLL: %.12s (%s)",
                 id.digest.c_str(),id.Manual()?"Manual":"GitHub");
             if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",id.digest.c_str());
-        }else if(live.restartRequired&&!live.selectedIdentity){
-            ImGui::TextDisabled("Selected for restart: Removal");
         }
         ImGui::Unindent();
     }
