@@ -203,12 +203,12 @@ int case_vault_assistance(int, char**) {
     tick(start-599,2);assert(sounds==2);
     assert(reminders.Snooze("Example event",start,start-599,2));
     tick(start-500,301);assert(sounds==2);
-    tick(start-299,302);assert(sounds==3);
+    tick(start-299,302);assert(sounds==4); // snooze expiry plus other visible event's urgent warning
     assert(!reminders.Snooze("Example event",start,start-299,302));
     assert(!reminders.Snooze("Other event",start,start-300,302));
     assert(reminders.Cancel("Other event",start));
     // Clock rollback cannot duplicate a previously delivered occurrence.
-    tick(start-900,303);assert(sounds==3);
+    tick(start-900,303);assert(sounds==4);
     tick(start,304);assert(!reminders.Has("Example event",start));
     assert(reminders.Has("Example event",14400));
     assert(reminders.Add({"Immediate","","",start+60,100},start));
@@ -216,7 +216,7 @@ int case_vault_assistance(int, char**) {
     assert(reminders.Records().back().phase==R::Phase::Visible);
     reminders.DismissVisible();assert(!reminders.Has("Immediate",start+60));
     assert(reminders.Add({"Missed","","",start+60,100},start));
-    tick(start+60,366);assert(sounds==3&&!reminders.Has("Missed",start+60));
+    tick(start+60,366);assert(sounds==4&&!reminders.Has("Missed",start+60));
     R::Record rec{{"Example event","","",14400,100}};
     assert(R::Retain(rec,101,{}));assert(rec.event.verified==100);
     assert(R::Retain(rec,99,{121}));assert(rec.event.verified==100);
@@ -274,19 +274,65 @@ int case_vault_assistance(int, char**) {
     assert(after.Has("Pending",start+1200)&&after.Has("Visible",start)&&!after.Has("Expired",start-540));
     int resumed=0;auto resume=[&]{++resumed;};
     after.Tick(start-500,7,resume);assert(resumed==0);
-    after.Tick(start-300,207,resume);assert(resumed==0);
-    after.Tick(start-299,208,resume);assert(resumed==1);
+    after.Tick(start-300,207,resume);assert(resumed==1); // visible only, snoozed stays silent
+    after.Tick(start-299,208,resume);assert(resumed==2); // coalesced urgent snooze expiry
     assert(after.Cancel("Pending",start+1200));
     after.DismissVisible();assert(after.Empty());
     R::State cleared;assert(!R::Decode(cleared,R::Encode(after),start-299,0)&&cleared.Empty());
     R::State pending;assert(pending.Add({"Late","","",start,100},now));
     R::State late;assert(!R::Decode(late,R::Encode(pending),start-100,0));
-    late.Tick(start-100,0,resume);assert(resumed==2);
+    late.Tick(start-100,0,resume);assert(resumed==3);
     R::State elapsed;assert(R::Decode(elapsed,persisted,start-200,0));
-    elapsed.Tick(start-200,0,resume);assert(resumed==3);
+    elapsed.Tick(start-200,0,resume);assert(resumed==5); // one due warning and one elapsed snooze
     auto invalid=persisted;invalid[0]["start"]=-1;
     bool reminderRestoreRejected=false;try{R::Decode(elapsed,invalid,start-200,0);}catch(...){reminderRestoreRejected=true;}
     assert(reminderRestoreRejected&&elapsed.Has("Pending",start+1200));
+    // Nonvisual delivery has no page or main-window dependency. Exercise
+    // exact threshold, skipped frames, late admission, mute, failure, snooze,
+    // rollback, persisted urgent delivery and explicit dismissal.
+    {
+        R::State warning;
+        int count=0;
+        auto play=[&]{++count;};
+        assert(warning.Add({"Warning","","",start,100},now));
+        warning.Tick(start-600,10,play);assert(count==1);
+        warning.Tick(start-301,309,play);assert(count==1);
+        warning.Tick(start-300,310,play);assert(count==2);
+        warning.Tick(start-299,311,play);assert(count==2);
+        warning.Tick(start-400,312,play);warning.Tick(start-300,412,play);assert(count==2);
+        R::State restoredWarning;
+        assert(!R::Decode(restoredWarning,R::Encode(warning),start-299,0));
+        restoredWarning.Tick(start-299,0,play);assert(count==2);
+        assert(restoredWarning.Records().front().urgentDelivered);
+        restoredWarning.DismissVisible();restoredWarning.Tick(start-100,199,play);assert(count==2);
+        R::State lateWarning;
+        assert(lateWarning.Add({"Late warning","","",start,100},start-200));
+        lateWarning.Tick(start-200,0,play);assert(count==3);
+        lateWarning.Tick(start-199,1,play);assert(count==3);
+        R::State skipped;
+        assert(skipped.Add({"Skipped","","",start,100},now));
+        skipped.Tick(start-600,0,play);
+        skipped.Tick(start-250,350,play);assert(count==5);
+        R::State muted;
+        assert(muted.Add({"Muted","","",start,100},now));
+        muted.Tick(start-600,0,silent);
+        muted.Tick(start-300,300,silent);
+        muted.Tick(start-299,301,play);assert(count==5);
+        assert(muted.Records().front().urgentDelivered);
+        R::State failedUrgent;
+        assert(failedUrgent.Add({"Failure","","",start,100},now));
+        failedUrgent.Tick(start-600,0,silent);
+        int failedCalls=0;
+        failedUrgent.Tick(start-300,300,[&]{++failedCalls;return false;});
+        failedUrgent.Tick(start-299,301,[&]{++failedCalls;return false;});
+        assert(failedCalls==1&&failedUrgent.Records().front().Visible());
+        auto legacyWarning=R::Encode(warning);
+        legacyWarning[0].erase("urgent_delivered");
+        R::State oldWarning;
+        assert(!R::Decode(oldWarning,legacyWarning,start-200,0));
+        oldWarning.Tick(start-200,0,play);assert(count==6);
+        oldWarning.Tick(start-199,1,play);assert(count==6);
+    }
     // Auto alarm policy retains exact suppression across recurring events and
     // restart, while manual records and other accounts/periods are independent.
     {

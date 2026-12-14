@@ -347,7 +347,7 @@ void Render(const Context& view) {
     }
 
     if(ImGui::Checkbox("Event reminder sound",&view.eventReminderSound))view.savePreferences();
-    if(ImGui::IsItemHovered())UI::Hint("Play the Windows notification sound when an event reminder is delivered.");
+    if(ImGui::IsItemHovered())UI::Hint("Play the Windows notification sound at reminder delivery and once at five minutes, including while Alter Ego is closed.");
     if(ImGui::Checkbox("Auto alarm",&view.vaultAutoAlarm))view.savePreferences();
     if(ImGui::IsItemHovered())UI::Hint("Automatically remind for specific scheduled, unfinished Vault objectives. Dismiss or switch off a bell to mute that event until its objective resets.");
     ImGui::Unindent();}

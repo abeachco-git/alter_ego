@@ -14,7 +14,8 @@ inline Json Encode(const State& state){
         records.push_back({{"label",r.event.label},{"map",r.event.map},{"waypoint",r.event.waypoint},
             {"start",r.event.start},{"verified",r.event.verified},
             {"phase",r.phase==Phase::Pending?"pending":r.phase==Phase::Visible?"visible":"snoozed"},
-            {"snooze_utc",r.snoozeUntilUtc},{"automatic_account",r.automaticAccount}});
+            {"snooze_utc",r.snoozeUntilUtc},{"automatic_account",r.automaticAccount},
+            {"urgent_delivered",r.urgentDelivered}});
     }
     return records;
 }
@@ -26,7 +27,8 @@ inline int64_t DurableInteger(const Json& v){
     return n;
 }
 // Restore transactionally; expired occurrences are pruned, not rescheduled.
-// A previously delivered visible reminder is restored without replaying sound.
+// A restored visible reminder does not replay initial delivery; an unconsumed
+// five-minute warning remains eligible.
 inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotonic){
     if(!records.is_array()||records.size()>4096||utc<=0||
        monotonic>INT64_MAX-SnoozeDelay)throw std::runtime_error("Invalid event reminder preferences");
@@ -41,6 +43,11 @@ inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotoni
         r.snoozeUntilUtc=DurableInteger(v.at("snooze_utc"));
         r.automaticAccount=v.value("automatic_account",std::string{});
         r.autoAdmitted=r.automaticAccount.empty();
+        // Legacy records had no separate five-minute alert. A restored
+        // visible occurrence can receive that new warning once, if due.
+        if(v.contains("urgent_delivered")&&!v.at("urgent_delivered").is_boolean())
+            throw std::runtime_error("Invalid urgent reminder delivery flag");
+        r.urgentDelivered=v.value("urgent_delivered",false);
         const auto phase=v.at("phase").get<std::string>();
         if(phase=="pending")r.phase=Phase::Pending;
         else if(phase=="visible")r.phase=Phase::Visible;

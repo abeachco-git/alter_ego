@@ -21,8 +21,9 @@ struct Record {
     Phase phase=Phase::Pending;
     int64_t snoozeUntil=0; // session monotonic deadline
     int64_t snoozeUntilUtc=0; // durable deadline, never a process clock
-    std::string automaticAccount; // empty means manually scheduled
+    std::string automaticAccount{}; // empty means manually scheduled
     bool autoAdmitted=true; // transient; restored auto rows await qualified objective evidence
+    bool urgentDelivered=false; // durable five-minute alert admission, independent of audio success
     bool Visible()const noexcept{return autoAdmitted&&phase==Phase::Visible;}
 };
 inline bool ValidStarts(const std::vector<int>& starts){
@@ -121,11 +122,19 @@ public:
         if(records_.size()!=previous)++mutationRevision_;
         for(auto& r:records_){
             if(!r.autoAdmitted)continue;
-            if((r.phase==Phase::Pending&&r.event.start-now<=Lead)||
-               (r.phase==Phase::Snoozed&&monotonic>=r.snoozeUntil)){
-                // Admission precedes the platform adapter; failed audio
-                // does not cause repeated delivery or lose visual state.
+            const bool reveal=(r.phase==Phase::Pending&&r.event.start-now<=Lead)||
+                (r.phase==Phase::Snoozed&&monotonic>=r.snoozeUntil);
+            if(reveal){
                 r.phase=Phase::Visible;r.snoozeUntil=0;r.snoozeUntilUtc=0;
+            }
+            // A visible occurrence receives exactly one five-minute warning.
+            // Late initial admission or snooze expiry coalesces both reasons
+            // into one delivery. A still-snoozed row remains silent.
+            const bool urgent=r.Visible()&&!r.urgentDelivered&&r.event.start-now<=UrgentLead;
+            if(urgent)r.urgentDelivered=true;
+            if(reveal||urgent){
+                // Admission precedes the platform adapter; disabled/failed
+                // audio must not replay every frame or after a restart.
                 ++mutationRevision_;deliver();
             }
         }

@@ -2654,9 +2654,13 @@ void AddonRender() {
     RenderLibraryDialogsBeforeWindow();
 
     if(AlterEgo::ChatBridge::ToastActive()){ensureVisual();AlterEgo::ChatBridge::RenderToast();}
+    // Independent of main-window visibility, collapse and selected tab.
     MaintainVaultAutoAlarms();
-    const auto reminderNow=AlterEgo::VaultReminderUI::Poll(g_EventReminderSound,
-        []{return MessageBeep(MB_ICONINFORMATION)!=FALSE;});
+    const auto reminderNow=AlterEgo::VaultReminderUI::Poll(g_EventReminderSound,[]{
+        const bool accepted=MessageBeep(MB_ICONINFORMATION)!=FALSE;
+        if(!accepted&&APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Windows rejected event reminder sound.");
+        return accepted;
+    });
     if(reminderNow){ensureVisual();AlterEgo::VaultReminderUI::RenderVisible(reminderNow,[](const std::string& link){
         CopyToClipboard(link);
         if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
