@@ -2555,7 +2555,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
     auto materialLocation=rows[0];materialLocation.scope="Materials";
     assert(LocationLabel(materialLocation)=="Materials");
     auto armoryLocation=rows[0];armoryLocation.scope="Legendary Armory";
-    assert(LocationLabel(armoryLocation)=="Legendary Armory (unlocked count)");
+    assert(LocationLabel(armoryLocation)=="Legendary Armory");
     assert(Accessibility(rows[0],"account-b","B",false)==Access::Unknown);
     assert(Accessibility(rows[0],"account-b","B",true)==Access::Transferable);
     assert(Accessibility(rows[1],"account-b","B",true)==Access::Restricted);

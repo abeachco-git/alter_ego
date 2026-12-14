@@ -166,7 +166,6 @@ inline std::string LocationLabel(const Slot& s,bool qualifyInstalled=true){
     }
     if(InstalledObservation(s))label+=qualifyInstalled?" / Installed (observed)":" / Installed";
     else if(s.scope=="Equipment"){const auto slash=s.position.find('/');if(slash!=std::string::npos)label+=" / "+s.position.substr(slash+1);}
-    if(s.scope=="Legendary Armory")label+=" (unlocked count)";
     if(s.scope=="Delivery box")label+=" (not collected)";
     return label;
 }

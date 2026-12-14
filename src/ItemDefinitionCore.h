@@ -57,7 +57,7 @@ template<class Json> std::vector<ItemDefinitionLine> DefinitionLines(
         const auto slots=details.find("infusion_slots");
         if(slots!=details.end()&&slots->is_array()&&slots->size()<=128&&
            std::all_of(slots->begin(),slots->end(),[](const auto& s){return s.is_object();}))
-            add(ItemUtility,"Definition infusion slots: "+std::to_string(slots->size()));
+            add(ItemUtility,std::string(InfusionSlotLabel)+" "+std::to_string(slots->size()));
     }
     const bool legendaryRelic=type=="Relic"&&rarity=="Legendary";
     if(details.is_object()){

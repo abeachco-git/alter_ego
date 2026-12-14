@@ -154,7 +154,7 @@ static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info
     using namespace AlterEgo;
     using namespace TooltipCore;
     for(const auto& line:DefinitionPresentationLines(info,parts,context,omitZeroLevel,resolvedRelicEffect)){
-        if(groupedSockets&&line.part==ItemUtility&&line.text.rfind("Definition infusion slots:",0)==0)continue;
+        if(groupedSockets&&line.part==ItemUtility&&line.text.rfind(InfusionSlotLabel,0)==0)continue;
         const auto text=PlainItemDescription(line.text);
         if(text.empty())continue;
         const auto color=line.part==ItemAttributes?ImVec4(.4f,.9f,.4f,1.f):
