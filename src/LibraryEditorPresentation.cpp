@@ -398,7 +398,7 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
         if(editable&&AlterEgo::UI::BeginContainedPopup("##spec_picker")){
             uint32_t next=ids[i];
             if(RenderSpecializationChoices(profession,ids,i,next)){
-                if(next!=ids[i])specEdit(i,next);
+                if(next!=ids[i]||(!next&&!lines[i].explicitly_empty))specEdit(i,next);
                 ImGui::CloseCurrentPopup();
             }
             ImGui::EndPopup();
@@ -423,7 +423,7 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
             const bool empty=(spec.empty_traits&(1u<<tier))!=0;
             if(!empty&&!includeUnknown)continue;
             if(!status.empty())status+="; ";
-            status+=names[tier];status+=empty?": not selected":": unavailable";
+            status+=names[tier];status+=empty?": not selected":": not recorded";
         }
         if(!status.empty()){
             ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -437,9 +437,13 @@ void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string&
         ImGui::PushID(i);
         if (spec.spec_id == 0) {
             const char* emptyLabel=observedEvidence&&!spec.explicitly_empty?
-                (spec.empty_traits?"(specialization identity unavailable)":"(unavailable)"):"(not selected)";
+                (spec.empty_traits?"(specialization identity not recorded)":"(not recorded)"):"(not selected)";
             if(editable){
                 if(RenderChipButton("+ Choose specialization",false))AlterEgo::UI::OpenContainedPopup("##spec_picker");
+                if(ImGui::BeginPopupContextItem("##spec_context")){
+                    if(!spec.explicitly_empty&&ImGui::MenuItem("Clear Specialization"))specEdit(i,0);
+                    ImGui::EndPopup();
+                }
                 picker(i);
             }else if(stableEditorGeometry){
                 const auto pos=ImGui::GetCursorScreenPos();
@@ -1011,7 +1015,7 @@ static bool RenderSkillEditorSlot(uint32_t current,float size,const std::string&
     const bool hovered=ImGui::IsItemHovered();
     bool changed=false;
     auto choose=[&](uint32_t id){
-        if(id==current&&!unresolved)return;
+        if(id==current&&(id||evidence==E::Empty))return;
         if(!OrdinarySkillChoiceAllowed(profession,role,specs,aquatic,id)){
             if(APIDefs)APIDefs->GUI_SendAlert("Skill is incompatible or its eligibility is not verified.");
             return;
@@ -1021,7 +1025,7 @@ static bool RenderSkillEditorSlot(uint32_t current,float size,const std::string&
     if(ImGui::BeginPopupContextItem("##skill_edit_context")){
         const auto info=AlterEgo::GW2API::GetSkillInfo(current);
         ReferenceEntityActions(info?info->name:std::string{},AlterEgo::LINK_SKILL,current);
-        if(AlterEgo::UI::MenuAction("Clear Skill",AlterEgo::UI::MenuIcon::Delete,current!=0||unresolved))choose(0);
+        if(AlterEgo::UI::MenuAction("Clear Skill",AlterEgo::UI::MenuIcon::Delete,current!=0||evidence!=E::Empty))choose(0);
         if(advanced){
             ImGui::TextDisabled("Advanced: exact skill ID");
             uint32_t exact=current;

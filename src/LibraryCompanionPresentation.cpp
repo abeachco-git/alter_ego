@@ -318,7 +318,7 @@ uint8_t RenderProfessionPairSection(bool legend,AlterEgo::SkillEdit::CompanionPr
 template<class Build>
 static nlohmann::json RevenantContextFor(const Build& build,const AlterEgo::SkillEdit::CompanionProjection& slots){
     using J=nlohmann::json;
-    auto bar=[](const auto& b){return J{{"heal",b.heal},{"utilities",{b.utilities[0],b.utilities[1],b.utilities[2]}},{"elite",b.elite}};};
+    auto bar=[](const auto& b){return AlterEgo::SkillEdit::EncodeSavedSkillBar(b);};
     return J{{"profession",build.profession},{"specializations",J::array({J{{"id",build.specializations[0].spec_id}},
         J{{"id",build.specializations[1].spec_id}},J{{"id",build.specializations[2].spec_id}}})},
         {"legend_codes",slots.values},{"skills",bar(build.terrestrial_skills)},{"aquatic_skills",bar(build.aquatic_skills)}};
@@ -335,7 +335,8 @@ nlohmann::json RevenantTypedContext(const AlterEgo::SavedBuild& build, const Alt
         const auto key=AlterEgo::SkillEdit::StanceBarKey(env,0);
         if(!build.rev_stance_source.is_object())continue;
         if(!build.rev_stance_source.contains(key)){
-            if(!AlterEgo::SkillEdit::HasSkillSelection(AlterEgo::SkillEdit::JsonDisplayBar(result.at(key))))result.erase(key);
+            if(!AlterEgo::SkillEdit::HasSkillSelection(AlterEgo::SkillEdit::JsonDisplayBar(result.at(key)))&&
+                !AlterEgo::SkillEdit::DecodeSavedSkillBar(result.at(key)).empty_slots)result.erase(key);
             continue;
         }
         const auto& raw=build.rev_stance_source.at(key);

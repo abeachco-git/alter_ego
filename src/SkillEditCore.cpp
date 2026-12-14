@@ -153,6 +153,12 @@ SpecLine DecodeSavedSpecLine(const nlohmann::json& row){
             if(raw>=-3&&raw<0)line.traits[i]=static_cast<int>(raw);
         }
     }
+    // A declared empty parent cannot coexist with selected children.
+    if(line.explicitly_empty){
+        if(std::any_of(std::begin(line.traits),std::end(line.traits),[](int id){return id!=0;}))
+            line.explicitly_empty=false;
+        else line.empty_traits=0;
+    }
     return line;
 }
 nlohmann::json EncodeSavedSkillBar(const SkillBar& bar){
@@ -981,12 +987,14 @@ bool SetJsonSlotWithPaletteEvidence(nlohmann::json& data,bool aquatic,int slot,u
     const auto before=JsonDisplayBar(bar);
     auto evidence=ReadPaletteEvidence(data);
     const auto displayed=WithPaletteEvidence(before[slot],evidence,aquatic,slot,false);
-    if(displayed.id==next&&displayed.evidence!=SlotEvidence::Unresolved)return false;
+    if(displayed.id==next&&(next||displayed.evidence==SlotEvidence::Empty))return false;
     if(slot==0||slot==4)bar[slot==0?"heal":"elite"]=next;
     else{
         nlohmann::json utilities=bar.contains("utilities")&&bar.at("utilities").is_array()?bar.at("utilities"):nlohmann::json::array();
-        while(utilities.size()<3)utilities.push_back(0);
-        SetUtility(utilities,slot-1,next);
+        while(utilities.size()<3)utilities.push_back(nullptr);
+        if(next)for(int i=0;i<3;++i)
+            if(i!=slot-1&&before[i+1].id==next)utilities[i]=before[slot].id;
+        utilities[slot-1]=next;
         bar["utilities"]=std::move(utilities);
     }
     // Padding a sparse array does not observe its untouched coordinates.

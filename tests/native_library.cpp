@@ -68,6 +68,38 @@ int case_native_library(int,char**) {
         assert(SE::SetSpecialization(lines,1,50,elite)&&lines[1].empty_traits==7&&!lines[1].explicitly_empty);
         assert(SE::SetSpecialization(lines,1,0,elite)&&lines[1].explicitly_empty&&!lines[1].empty_traits);
         assert(!lines[0].explicitly_empty&&!lines[2].explicitly_empty);
+        // A deliberate clear of an unrecorded sparse coordinate changes
+        // evidence, even when the typed identifier was already zero.
+        auto sparse=Json{{"utilities",Json::array({12,nullptr,14,999})},{"future",true}};
+        auto original=SE::DecodeSavedSkillBar(sparse);
+        auto edited=original;assert(SE::SetSlot(edited,0,0));assert(SE::SetSlot(edited,2,0));
+        const auto patched=Native::PatchDraft(sparse,SE::EncodeSavedSkillBar(original),SE::EncodeSavedSkillBar(edited));
+        assert(patched.at("heal")==0&&patched.at("utilities")==Json::array({12,0,14,999})&&patched.at("future")==true);
+        assert(SE::DecodeSavedSkillBar(patched).empty_slots==5);
+        const auto rawSpec=Json{{"id",50},{"traits",Json::array({11})},{"future",true}};
+        auto oldSpec=SE::DecodeSavedSpecLine(rawSpec);auto nextSpec=oldSpec;
+        assert(SE::SetTrait(nextSpec,2,0));
+        const auto patchedSpec=Native::PatchDraft(rawSpec,SE::EncodeSavedSpecLine(oldSpec),SE::EncodeSavedSpecLine(nextSpec));
+        assert(patchedSpec.at("traits")==Json::array({11,nullptr,0})&&patchedSpec.at("future")==true);
+        assert(SE::DecodeSavedSpecLine(patchedSpec).empty_traits==4);
+        // Sparse graph edits must preserve trailing specialization extensions.
+        const auto raw=Json{{"specializations",Json::array({Json::object(),rawSpec,Json::object(),Json{{"future",true}}})}};
+        auto before=Json{{"specializations",Json::array({SE::EncodeSavedSpecLine({}),SE::EncodeSavedSpecLine(oldSpec),SE::EncodeSavedSpecLine({})})}};
+        auto after=before;after["specializations"][1]=SE::EncodeSavedSpecLine(nextSpec);
+        const auto patchedRoot=Native::PatchDraft(raw,before,after);
+        assert(patchedRoot.at("specializations").size()==4&&patchedRoot.at("specializations")[3]==raw.at("specializations")[3]);
+        assert(SE::DecodeSavedSpecLine(patchedRoot.at("specializations")[1]).empty_traits==4);
+        // Exercise the actual portable Library graph and native repository.
+        Native::Repository repo(saved.db(),DB::Connection::OpenMode::Existing);
+        const auto persisted=repo.Read();
+        Native::PortableLibrary portable;std::string error;
+        assert(Native::ParsePortableLibrary(Native::ExportPortableLibrary(persisted,true,false),portable,error));
+        const auto* portableBase=C::Find(portable.data.loadouts,"base_build","evidence-base");
+        assert(portableBase&&SE::DecodeSavedSpecLine(portableBase->data.at("specializations")[0]).explicitly_empty);
+        auto draft=persisted;
+        C::Find(draft.loadouts,"skills","evidence-skills")->data["skills"]=patched;
+        assert(repo.Commit(persisted,draft)==2);
+        assert(SE::DecodeSavedSkillBar(C::Find(repo.Read().loadouts,"skills","evidence-skills")->data.at("skills")).empty_slots==5);
     }
     {
         namespace B=AlterEgo::ComponentBrowse;

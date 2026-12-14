@@ -222,9 +222,43 @@ Json PatchDraft(const Json& stored,const Json& baseline,const Json& edited) {
                         patched[slot]=i.value()[slot];
                     }
                     result[i.key()]=std::move(patched);
+                }else if(existing!=stored.end()&&(i.key()=="specializations"||i.key()=="traits"||i.key()=="utilities")&&
+                    existing->is_array()&&old->is_array()&&i.value().is_array()&&old->size()==i.value().size()){
+                    // Fixed typed coordinates may be padded; untouched sparse
+                    // coordinates and unknown trailing extensions are not edits.
+                    Json patched=*existing;
+                    for(size_t pos=0;pos<i.value().size();++pos){
+                        if(ExactContent((*old)[pos],i.value()[pos]))continue;
+                        while(patched.size()<=pos)patched.push_back(i.key()=="specializations"?Json::object():Json());
+                        patched[pos]=PatchDraft(patched[pos],(*old)[pos],i.value()[pos]);
+                    }
+                    result[i.key()]=std::move(patched);
                 }else result[i.key()]=existing==stored.end()?i.value():PatchDraft(*existing,*old,i.value());
             }
         }
+        // A zero-to-zero edit may change only the evidence mask. Materialize
+        // its exact numeric coordinate, never padding unrelated missing ones.
+        auto recordZero=[&](const char* key,int ordinal){
+            if(ordinal<0){result[key]=0;return;}
+            auto& values=result[key];
+            if(!values.is_array())values=Json::array();
+            while(values.size()<=static_cast<size_t>(ordinal))values.push_back(nullptr);
+            values[ordinal]=0;
+        };
+        auto newlyEmpty=[&](const char* key,unsigned max){
+            const auto mask=[&](const Json& row){
+                return row.contains(key)?SkillEdit::JsonDisplaySlot(row.at(key),max).id:0u;
+            };
+            return mask(edited)&~mask(baseline);
+        };
+        if(edited.contains("explicitly_empty")&&edited.at("explicitly_empty")==true&&
+           (!baseline.contains("explicitly_empty")||baseline.at("explicitly_empty")!=true))
+            result["id"]=0;
+        const auto traits=newlyEmpty("empty_traits",7);
+        for(int i=0;i<3;++i)if(traits&(1u<<i))recordZero("traits",i);
+        const auto skills=newlyEmpty("empty_slots",31);
+        for(int i=0;i<5;++i)if(skills&(1u<<i))
+            recordZero(i==0?"heal":i==4?"elite":"utilities",i==0||i==4?-1:i-1);
         return result;
     }
     if(stored.is_array()&&baseline.is_array()&&edited.is_array()&&

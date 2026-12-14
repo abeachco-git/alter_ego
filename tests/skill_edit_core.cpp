@@ -585,8 +585,12 @@ int case_skill_edit_core(int,char**) {
         assert(ProjectRevenantPalette(evidence,0,0,1,packet,reverse)==0);
         J native=payload;
         native["extension"]="retained";
-        const auto unchanged=native;
-        assert(!SetJsonSlotWithPaletteEvidence(native,false,3,0)&&native==unchanged);
+        auto explicitClear=native;
+        assert(SetJsonSlotWithPaletteEvidence(explicitClear,false,3,0));
+        assert(explicitClear.at("skills").at("utilities")==J::array({nullptr,nullptr,0}));
+        assert(JsonDisplayBar(explicitClear.at("skills"))[3].evidence==SlotEvidence::Empty);
+        assert(JsonDisplayBar(explicitClear.at("skills"))[1].evidence==SlotEvidence::Unrecorded);
+        assert(!SetJsonSlotWithPaletteEvidence(explicitClear,false,3,0));
         assert(SetJsonSlotWithPaletteEvidence(native,false,0,0));
         assert(native["skills"]==J({{"heal",0},{"empty_slots",1}})&&native["extension"]=="retained");
         native["skills"]["utilities"]=J::array({0,88,0,999});

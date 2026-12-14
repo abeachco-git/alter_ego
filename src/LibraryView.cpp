@@ -892,10 +892,8 @@ static void RenderLoadoutConfigureStance(AlterEgo::SavedBuild& draft,size_t env,
         {draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id},draft.CompanionSlots(true))},editable))return;
     const auto* key=SkillEdit::StanceBarKey(env,position);
     if(position==0){
-        const auto slots=SkillEdit::JsonDisplayBar(raw.at(key));
         auto& bar=env?draft.aquatic_skills:draft.terrestrial_skills;
-        bar.heal=slots[0].id;bar.elite=slots[4].id;
-        for(size_t i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+        bar=SkillEdit::DecodeSavedSkillBar(raw.at(key));
     }
     if(!draft.rev_stance_source.is_object())draft.rev_stance_source=nlohmann::json::object();
     draft.rev_stance_source[key]=raw.at(key);
@@ -917,9 +915,8 @@ static void RenderLoadoutStanceUtilityActions(AlterEgo::SavedBuild& draft,size_t
         else draft.inactive_rev_skills=SkillEdit::ReadInactivePalettes(raw);
     }
     else{
-        const auto slots=SkillEdit::JsonDisplayBar(raw.at(env?"aquatic_skills":"skills"));
         auto& bar=env?draft.aquatic_skills:draft.terrestrial_skills;
-        for(size_t i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+        bar=SkillEdit::DecodeSavedSkillBar(raw.at(env?"aquatic_skills":"skills"));
         draft.rev_active_palettes=SkillEdit::ReadPaletteEvidence(raw);
     }
     MarkEditDirty();
@@ -1489,7 +1486,7 @@ static void RenderBuildSkillRow(const AlterEgo::SavedBuild& src,float sz,bool ed
     namespace SE=AlterEgo::SkillEdit;
     const auto& bar=aquatic?src.aquatic_skills:src.terrestrial_skills;
     ImGui::PushID(aquatic?"aquatic_bar":"terrestrial_bar");
-    const auto slots=SE::WithPaletteBar(SE::DisplayBar(bar),src.rev_active_palettes,aquatic);
+    const auto slots=SE::WithPaletteBar(SE::DisplayBar(bar,bar.empty_slots),src.rev_active_palettes,aquatic,false);
     if(!editable){
         RenderSkillBarPreview(slots,sz,aquatic);
     }else{
@@ -1928,7 +1925,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
         },[&](int slot,int tier,int next){
             auto& line=AlterEgo::LibraryRuntime::Draft().draft.specializations[slot];
             if(AlterEgo::SkillEdit::SetTrait(line,tier,next))MarkEditDirty();
-        },true);
+        },true,true);
     if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().automaticSkillPruning.HasPending())
         AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Some recorded skills have unverified eligibility; rechecked before Save.");
 

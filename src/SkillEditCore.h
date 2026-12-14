@@ -324,10 +324,7 @@ bool TransitionStanceContext(nlohmann::json& data,const nlohmann::json& nextPair
 template<class Build,class Json> void ApplyStancePayload(Build& build,const Json& payload){
     for(size_t env=0;env<2;++env){
         auto& bar=env?build.aquatic_skills:build.terrestrial_skills;
-        bar={};
-        const auto slots=JsonDisplayBar(payload.value(StanceBarKey(env,0),Json::object()));
-        bar.heal=slots[0].id;bar.elite=slots[4].id;
-        for(size_t i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+        bar=DecodeSavedSkillBar(payload.value(StanceBarKey(env,0),Json::object()));
     }
     build.legends_source_slots=payload.value("legend_codes",Json());
     build.legends_recorded=build.legends_source_slots.is_array();
@@ -521,8 +518,11 @@ template<class Json,class IsElite> bool SetJsonSpecialization(Json& data,int slo
     for(size_t i=0;i<before.size()&&i<lines.size();++i)
         if(lines[i].is_object()&&lines[i].contains("id"))before[i]=JsonDisplaySlot(lines[i].at("id")).id;
     auto after=PlanSpecializationSelection(before,slot,next,elite);
-    if(before==after)return false;
-    for(int i=0;i<3;++i)if(before[i]!=after[i]){
+    const bool markEmpty=!next&&!after[slot]&&
+        (lines.size()<=static_cast<size_t>(slot)||!lines[slot].is_object()||
+         !lines[slot].contains("explicitly_empty")||lines[slot].at("explicitly_empty")!=true);
+    if(before==after&&!markEmpty)return false;
+    for(int i=0;i<3;++i)if(before[i]!=after[i]||(i==slot&&markEmpty)){
         while(lines.size()<=static_cast<size_t>(i))lines.push_back(Json::object());
         if(!lines[i].is_object())return false;
         auto& line=lines[i];
