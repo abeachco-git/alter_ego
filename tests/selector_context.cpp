@@ -1151,6 +1151,38 @@ int case_selector_context(int, char**) {
     assert(ImGui::GetStyleColorVec4(ImGuiCol_Border).w==borderColor.w);
     ImGui::Button("Stationary action");
     ImGui::End();ImGui::Render();
+    // Exercise the reminder popup's actual link-action renderer and native
+    // click admission, including the absence of actions for unlinked events.
+    {
+        namespace ReminderUI=AlterEgo::VaultReminderUI;
+        const std::string location="[&BEcAAAA=]";
+        ImVec2 copyHit{},whisperHit{};
+        std::vector<std::string> reminderCopies,reminderWhispers;
+        auto frame=[&](ImVec2 mouse,bool down,bool linked=true){
+            io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(450,200));
+            ImGui::Begin("Reminder link action test");
+            const auto cursor=ImGui::GetCursorScreenPos();
+            const float h=ImGui::GetFrameHeight();
+            copyHit=ImVec2(cursor.x+CompactButtonWidth("Copy Chat Link")*.5f,cursor.y+h*.5f);
+            ReminderUI::LocationActions(linked?location:std::string{},
+                [&](const std::string& value){reminderCopies.push_back(value);},
+                [&](const std::string& value){reminderWhispers.push_back(value);});
+            if(linked){
+                const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+                whisperHit=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+            }else assert(ImGui::GetCursorScreenPos().y==cursor.y);
+            ImGui::End();ImGui::Render();
+        };
+        frame(outside,false);frame(outside,false);
+        const auto copyPoint=copyHit,whisperPoint=whisperHit;
+        frame(copyPoint,false);frame(copyPoint,true);frame(copyPoint,false);
+        assert(reminderCopies.size()==1&&reminderCopies.front()==location&&reminderWhispers.empty());
+        frame(whisperPoint,false);frame(whisperPoint,true);frame(whisperPoint,false);
+        assert(reminderCopies.size()==1&&reminderWhispers.size()==1&&reminderWhispers.front()==location);
+        frame(outside,false,false);
+    }
     // Exercise both real shared footer overloads. Ordinary drawing does
     // not build diagnostics. Hover either indicator to obtain the compact
     // summary, with current page-specific exceptions on the activity side only.

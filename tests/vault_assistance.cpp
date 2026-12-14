@@ -160,12 +160,34 @@ int case_vault_assistance(int, char**) {
     bad.starts={-1};assert(!QualifiedReminderStart(bad,now));
     R::State toggled;
     assert(SetReminder(toggled,scheduled,start,now,true));
+    assert(!scheduled.waypointQualified&&toggled.Records().front().event.waypoint==scheduled.link);
     const auto revision=toggled.MutationRevision();
     assert(!SetReminder(toggled,scheduled,start,now,true)&&toggled.MutationRevision()==revision);
     assert(!SetReminder(toggled,scheduled,start,start+1,true));
     assert(!SetReminder(toggled,scheduled,start,start+1,false)&&toggled.Has(scheduled.label,start));
     assert(SetReminder(toggled,scheduled,start,now,false)&&toggled.Empty());
     assert(!SetReminder(toggled,bad,start,now,true));
+    auto invalidLocation=scheduled;invalidLocation.link="not a location";
+    assert(SetReminder(toggled,invalidLocation,start,now,true)&&toggled.Records().front().event.waypoint.empty());
+    assert(SetReminder(toggled,invalidLocation,start,now,false));
+    // A reminder written before the location-link fix can recover its exact
+    // event's canonical chat link, without changing a recorded destination.
+    const auto& embedded=W::Embedded();
+    const auto fireOptions=ResolveOptions({{"Fire Elemental","","",""}},embedded);
+    const auto& fireOption=fireOptions.front();
+    const auto fireStart=QualifiedReminderStart(fireOption,now);
+    assert(fireStart&&W::DecodeLocation(fireOption.link));
+    R::State legacy;
+    assert(legacy.Add({fireOption.label,fireOption.map,"",fireStart,fireOption.scheduleVerified},now));
+    const auto legacyRevision=legacy.MutationRevision();
+    legacy.Reconcile([&](R::Record& r){return RetainReminder(r,embedded);});
+    assert(legacy.Records().front().event.waypoint==fireOption.link&&legacy.MutationRevision()!=legacyRevision);
+    R::State recovered;
+    assert(!R::Decode(recovered,R::Encode(legacy),now,0));
+    assert(recovered.Records().front().event.waypoint==fireOption.link);
+    const auto recoveredRevision=legacy.MutationRevision();
+    legacy.Reconcile([&](R::Record& r){return RetainReminder(r,embedded);});
+    assert(legacy.MutationRevision()==recoveredRevision);
     R::State reminders;int sounds=0;
     auto sound=[&]{++sounds;};auto silent=[]{};auto tick=[&](int64_t utc,int64_t mono){reminders.Tick(utc,mono,sound);};
     assert(reminders.Add({"Example event","Map","",start,100},now));
@@ -269,10 +291,12 @@ int case_vault_assistance(int, char**) {
     namespace A=AlterEgo::WindowAttention;
     A::Pulse pulse;
     assert(pulse.Update(100,true,false)==0.f);
-    const float positive=pulse.Update(100+A::Duration/12,true,false);
-    const float negative=pulse.Update(100+A::Duration/4,true,false);
+    static_assert(A::Duration==2.);
+    const float positive=pulse.Update(100+A::OscillationPeriod/4,true,false);
+    const float negative=pulse.Update(100+A::OscillationPeriod*3/4,true,false);
     assert(positive>0.f&&positive<=A::MaxRadians&&negative<0.f&&negative>=-A::MaxRadians);
-    assert(pulse.Update(101,true,false)==0.f);
+    assert(std::abs(pulse.Update(101.1,true,false))>0.f);
+    assert(pulse.Update(102,true,false)==0.f);
     assert(pulse.Update(129.9,true,false)==0.f);
     assert(pulse.Update(130,true,false)==0.f);
     assert(pulse.Update(130.1,true,false)>0.f);
@@ -283,7 +307,7 @@ int case_vault_assistance(int, char**) {
     // New delivery/snooze expiry can restart an already visible surface.
     pulse.Request();assert(pulse.Update(140,true,false)==0.f);
     assert(pulse.Update(140.1,true,false)>0.f);
-    assert(pulse.Update(141,true,false)==0.f);
+    assert(pulse.Update(142,true,false)==0.f);
     assert(pulse.Update(170,true,true)==0.f);
     assert(pulse.Update(180,true,false)==0.f);
     assert(pulse.Update(180.1,true,false)>0.f);

@@ -135,13 +135,26 @@ inline int64_t QualifiedReminderStart(const Destination& d,int64_t utc){
 inline bool SetReminder(EventReminder::State& state,const Destination& d,int64_t start,int64_t now,bool armed){
     if(!start||QualifiedReminderStart(d,now)!=start)return false;
     if(!armed)return state.Cancel(d.label,start);
-    return state.Add({d.label,d.map,d.waypointQualified?d.link:std::string{},start,d.scheduleVerified},now);
+    return state.Add({d.label,d.map,WikiEvents::DecodeLocation(d.link)?d.link:std::string{},start,d.scheduleVerified},now);
 }
 inline bool RetainReminder(EventReminder::Record& r,const WikiEvents::Snapshot& snapshot){
     const auto e=snapshot.evidence.find(r.event.label);
     const auto t=snapshot.timers.find(r.event.label);
     if(e==snapshot.evidence.end()||t==snapshot.timers.end())return true;
-    return EventReminder::Retain(r,e->second.verified,t->second);
+    if(!EventReminder::Retain(r,e->second.verified,t->second))return false;
+    // Older reminders omitted valid location links unless independently
+    // classified as teleport waypoints. Recover only a missing link from the
+    // same qualified occurrence and canonical destination; never replace a
+    // recorded link, infer a different occurrence, or guess a location.
+    if(r.event.waypoint.empty()&&e->second.verified>=r.event.verified&&
+       EventReminder::ContainsStart(t->second,r.event.start)&&
+       WikiEvents::StaticApproaches().count(r.event.label)){
+        const auto resolved=ResolveOptions({{r.event.label,r.event.map,"",""}},snapshot);
+        const auto& d=resolved.front();
+        if((r.event.map.empty()||d.map==r.event.map)&&WikiEvents::DecodeLocation(d.link))
+            r.event.waypoint=d.link;
+    }
+    return true;
 }
 inline std::string Countdown(int seconds) {
     if (seconds < 0) return "Variable start";

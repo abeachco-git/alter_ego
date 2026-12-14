@@ -146,8 +146,17 @@ inline int64_t Poll(bool soundEnabled,const Sound& sound){
     if(!visible)Attention().Reset();
     return visible?now:0;
 }
-template<class Copy>
-inline void RenderVisible(int64_t now,const Copy& copy){
+// A location chat link need not identify a teleport waypoint. Use the same
+// host clipboard and guarded whisper callbacks as the Vault location rows.
+template<class Copy,class Whisper>
+inline void LocationActions(const std::string& link,const Copy& copy,const Whisper& whisper){
+    if(!WikiEvents::DecodeLocation(link))return;
+    if(UI::Button("Copy Chat Link"))copy(link);
+    UI::SameLineIfActionFits("Whisper Self");
+    if(UI::Button("Whisper Self"))whisper(link);
+}
+template<class Copy,class Whisper>
+inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
     if(now<=0||Closing().load())return;
     auto& state=Reminders();
     const auto display=ImGui::GetIO().DisplaySize;
@@ -177,10 +186,7 @@ inline void RenderVisible(int64_t now,const Copy& copy){
             ImGui::TextColored(UI::TooltipTitle,"%s",e.label.c_str());
             ImGui::TextColored(UI::WarningText,"Starts %s",VaultAssist::Countdown(static_cast<int>(std::max<int64_t>(0,std::min<int64_t>(86400,e.start-now)))).c_str());
             if(!e.map.empty())ImGui::TextDisabled("%s",e.map.c_str());
-            if(!e.waypoint.empty()){
-                if(UI::Button("Copy waypoint"))copy(e.waypoint);
-                ImGui::SameLine();
-            }
+            LocationActions(e.waypoint,copy,whisper);
             const bool snooze=UI::AvailableActionButton("Snooze 5m",UI::ButtonRole::Standard,
                 e.start-now>EventReminder::SnoozeDelay,"Five minutes or less remain before the event starts.");
             ImGui::SameLine();

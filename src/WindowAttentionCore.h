@@ -3,7 +3,7 @@
 
 namespace AlterEgo::WindowAttention {
 // Session-only visual state; never persisted or coupled to notification audio.
-inline constexpr double Duration=.8, Interval=30., Pi=3.14159265358979323846;
+inline constexpr double Duration=2., Interval=30., OscillationPeriod=.8/3., Pi=3.14159265358979323846;
 inline constexpr double MaxRadians=5.*Pi/180.;
 class Pulse {
     bool visible_=false,requested_=false,running_=false;
@@ -26,7 +26,7 @@ public:
         }
         if(!running_)return 0.f;
         const double t=(now-began_)/Duration;
-        return static_cast<float>(MaxRadians*(1.-t)*std::sin(6.*Pi*t));
+        return static_cast<float>(MaxRadians*(1.-t)*std::sin(2.*Pi*(now-began_)/OscillationPeriod));
     }
 };
 }

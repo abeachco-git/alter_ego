@@ -2659,7 +2659,7 @@ void AddonRender() {
     if(reminderNow){ensureVisual();AlterEgo::VaultReminderUI::RenderVisible(reminderNow,[](const std::string& link){
         CopyToClipboard(link);
         if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
-    });}
+    },[](const std::string& link){AlterEgo::ChatBridge::QueueWhisperSelf(link);});}
 
     if(achievementsAvailable){
         if(g_AchView.popoutVisible&&!g_CurrentCharName.empty())ensureVisual();

@@ -11,7 +11,7 @@
 namespace AlterEgo::EventReminder {
 inline constexpr int64_t Lead=600, SnoozeDelay=300;
 struct Occurrence {
-    std::string label,map,waypoint;
+    std::string label,map,waypoint; // legacy field name: exact location chat link
     int64_t start=0,verified=0;
 };
 enum class Phase { Pending, Visible, Snoozed };
@@ -91,7 +91,9 @@ public:
         const auto previous=records_.size();bool changed=false;
         records_.erase(std::remove_if(records_.begin(),records_.end(),[&](Record& r){
             const auto verified=r.event.verified;
-            const bool keep=qualified(r);changed|=verified!=r.event.verified;
+            const bool hadLink=!r.event.waypoint.empty();
+            const bool keep=qualified(r);
+            changed|=verified!=r.event.verified||hadLink!=!r.event.waypoint.empty();
             return !keep;
         }),records_.end());
         if(changed||records_.size()!=previous)++mutationRevision_;
