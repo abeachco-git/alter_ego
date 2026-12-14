@@ -5,6 +5,7 @@
 #include "../src/StoragePaths.h"
 #include "../src/CharacterSelectionCore.h"
 #include "../src/CharacterProvenance.h"
+#include "../src/CharacterBuildTypes.h"
 #include "../src/CharacterPreferenceStore.h"
 #include "../src/PetOwnership.h"
 #include "../src/CharacterScopes.h"
