@@ -249,8 +249,8 @@ int case_vault_assistance(int, char**) {
     R::State elapsed;assert(R::Decode(elapsed,persisted,start-200,0));
     elapsed.Tick(start-200,0,resume);assert(resumed==3);
     auto invalid=persisted;invalid[0]["start"]=-1;
-    bool rejected=false;try{R::Decode(elapsed,invalid,start-200,0);}catch(...){rejected=true;}
-    assert(rejected&&elapsed.Has("Pending",start+1200));
+    bool reminderRestoreRejected=false;try{R::Decode(elapsed,invalid,start-200,0);}catch(...){reminderRestoreRejected=true;}
+    assert(reminderRestoreRejected&&elapsed.Has("Pending",start+1200));
     // Visual pulse timing is independent of event UTC, audio and frame count.
     namespace A=AlterEgo::WindowAttention;
     A::Pulse pulse;
