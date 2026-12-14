@@ -12,6 +12,47 @@ struct NavTestState {
     bool SameDestination(const NavTestState& o)const{return page==o.page&&id==o.id;}
 };
 int case_navigation_history(int,char**){
+    // Active-character following is conditional on verified browsing intent,
+    // not page visibility, name equality, or a loading-screen observation.
+    {
+        using namespace AlterEgo::CharacterIdentity;
+        const Evidence evidence{"2020-01-01T00:00:00Z","Guardian","Human"};
+        const Address a{"account-a","Nul Sul",{1,evidence,1},1};
+        const Address b{"account-a","Nuly",{2,evidence,1},1};
+        const Address c{"account-a","Other",{3,evidence,1},1};
+        const Address otherAccount{"account-b","Nuly",{2,evidence,1},1};
+        const auto select=[](const Address& x){return Selection{x.Reference(),x.binding.evidence,x.name,false};};
+        ActiveCharacterFollowing follow;
+        auto selected=select(a);
+        const auto ready=[](){return true;};
+        const auto blocked=[](){return false;};
+        assert(!follow.Observe(a,selected,{},ready));
+        assert(!follow.Observe(std::nullopt,selected,{},ready)&&selected.Matches(a));
+        assert(follow.Observe(b,selected,{},ready)&&selected.Matches(b));
+        selected=select(c); // inspecting a different character
+        assert(!follow.Observe(a,selected,{},ready)&&selected.Matches(c));
+        selected=select(a); // selecting active resumes following
+        assert(!follow.Observe(a,selected,{},ready));
+        assert(!follow.Observe(b,selected,{},blocked)&&selected.Matches(a));
+        assert(!follow.Observe(std::nullopt,selected,{},ready)&&selected.Matches(a));
+        assert(follow.Observe(b,selected,{},ready)&&selected.Matches(b));
+        assert(!follow.Observe(a,selected,{},blocked));
+        follow.CancelPending(); // explicit selection of the old character
+        assert(!follow.Observe(a,selected,{},ready)&&selected.Matches(b));
+        selected=select(a);
+        assert(!follow.Observe(otherAccount,selected,"account-a",ready)&&selected.Matches(a));
+        assert(!follow.Observe(otherAccount,selected,{},ready)&&selected.Matches(a));
+        selected=select(otherAccount);
+        assert(follow.Observe(c,selected,{},ready)&&selected.Matches(c));
+        auto renamed=c;renamed.name="Renamed";++renamed.binding.revision;
+        assert(!follow.Observe(renamed,selected,{},ready)&&selected.Matches(renamed));
+        assert(!follow.Observe(a,selected,{},blocked));
+        selected=select(b); // navigation changed while deferred
+        assert(!follow.Observe(a,selected,{},ready)&&selected.Matches(b));
+        selected=select(a);
+        assert(!follow.Observe(b,selected,{},blocked));
+        assert(follow.Observe(c,selected,{},ready)&&selected.Matches(c));
+    }
     // All page IDs: same-tab reopen, continuous rendering and no-tab frames.
     {
         AlterEgo::Navigation::VisiblePageVisit visits;

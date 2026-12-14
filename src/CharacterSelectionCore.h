@@ -32,6 +32,34 @@ struct Selection {
         return preview&&!ref.Valid()&&ref.account==account&&name==label&&evidence==observed;
     }
 };
+// Session-local browsing intent. Missing gameplay observations do not erase the
+// last confirmed identity. A deferred transition remains conditional on the
+// same selected source, and explicit navigation cancels that transition.
+class ActiveCharacterFollowing {
+    Selection lastActive_,pendingFrom_;
+public:
+    void CancelPending(){pendingFrom_={};}
+    template<class CanFollow>
+    bool Observe(const std::optional<Address>& active,Selection& selected,
+        const std::string& accountFilter,CanFollow canFollow){
+        if(!active||!active->Reference().Valid())return false;
+        if(!lastActive_.Matches(*active)){
+            if(!lastActive_.Empty()&&selected.SameIdentity(lastActive_))
+                pendingFrom_=lastActive_;
+            lastActive_={active->Reference(),active->binding.evidence,active->name,false};
+        }
+        if(pendingFrom_.Empty())return false;
+        if(!selected.SameIdentity(pendingFrom_)||selected.Matches(*active)||
+           (!accountFilter.empty()&&accountFilter!=active->account)){
+            CancelPending();return false;
+        }
+        if(!canFollow())return false;
+        selected=lastActive_;
+        // Use the current qualified name, including a rename during deferral.
+        selected.Accept(*active);
+        CancelPending();return true;
+    }
+};
 inline nlohmann::json EncodeSelection(const Selection& selection,bool portable=false){
     if(selection.preview||!selection.Portable())return nullptr;
     nlohmann::json j={{"account",selection.ref.account},{"character",selection.name},

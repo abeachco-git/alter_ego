@@ -183,6 +183,7 @@ static AlterEgo::NativeAccounts::StartupInventoryBrowse g_StartupInventoryBrowse
 
 // UI State
 static AlterEgo::CharacterIdentity::Selection g_SelectedCharacter;
+static AlterEgo::CharacterIdentity::ActiveCharacterFollowing g_ActiveCharacterFollowing;
 static int g_SelectedTab = 0;          // Equipment, Build, Tools, Ranger Pets
 static AlterEgo::CharacterDetailView::State g_CharacterDetail;
 
@@ -1357,6 +1358,7 @@ static bool StartupUiReady(){
                 const auto& requested=*g_StartupCharacterIntent;
                 const auto current=NativeAccounts::ResolveCharacterAddress(requested.Reference());
                 if(current&&CharacterIdentity::SameAddress(*current,requested)){
+                    g_ActiveCharacterFollowing.CancelPending();
                     g_SelectedCharacter={current->Reference(),current->binding.evidence,current->name,false};
                     g_DetailsFetched=false;g_CharacterDetail.buildTab=-1;g_CharacterDetail.equipmentTab=0;
                 }
@@ -2212,6 +2214,18 @@ static void ObserveCharacterActivity(){
     }
     if(nexus->IsGameplay&&!name.empty())AlterEgo::GW2API::SetCurrentAccountFromCharacter(name);
     const auto address=AlterEgo::NativeAccounts::ResolveObservedCharacter(name);
+    if(nexus->IsGameplay&&address){
+        if(!g_SelectedCharacter.ref.Valid()&&g_SelectedCharacter.Portable()&&!g_SelectedCharacter.preview)
+            ReconcileSelectedCharacter();
+        if(g_ActiveCharacterFollowing.Observe(address,g_SelectedCharacter,g_SelectedAccountFilter,[&]{
+            return !LibraryDraftOpen()&&!CaptureOpen()&&!EditorNavigationSaving()&&
+                !AlterEgo::EditorNavigationRuntime::Pending()&&!g_NavigationView.restore&&
+                BoundCharacter(address).has_value();
+        })){
+            g_DetailsFetched=false;g_CharacterDetail.buildTab=-1;g_CharacterDetail.equipmentTab=0;
+            g_PetBuildNavigation.reset();
+        }
+    }
     if(nexus->IsGameplay&&identity)
         AlterEgo::Live::RuntimeHost::ObserveGameplay(address,name,identity->MapID,identity->Profession,identity->Race,spec,g_PendingLoad.Pending()||g_FastLoadConfirmation.Pending()||!g_QueuedCharacterLoad.first.empty());
     else AlterEgo::Live::RuntimeHost::InvalidateGameplay();
@@ -2299,6 +2313,7 @@ static void RestoreNavigation(const NavigationSnapshot& s){
     switch(s.page){
         case 0:{
             // Preserve the current global sort and direction, including Custom.
+            g_ActiveCharacterFollowing.CancelPending();
             g_SelectedCharacter=s.character;ResolveSelection(g_SelectedCharacter);RebuildCharDisplayOrder();
             g_DetailsFetched=false;
             g_CharacterDetail.buildTab=s.buildTab;g_CharacterDetail.equipmentTab=s.equipTab;
@@ -2420,6 +2435,7 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
 
         NavigateToLibraryCollection(intent.collection);return;
     case Target::Character:
+        g_ActiveCharacterFollowing.CancelPending();
         g_SelectedCharacter=intent.character;ResolveSelection(g_SelectedCharacter);
         g_CharSearchBuf[0]=0;g_DetailsFetched=false;g_CharacterDetail.buildTab=-1;g_CharacterDetail.equipmentTab=0;
         MarkNavigation();g_ForceCharactersTab=true;return;
@@ -2794,7 +2810,7 @@ void AddonRender() {
                 AlterEgo::CharacterRosterView::Render(charactersSnapshot,split.left,g_CharSearchBuf,
                     g_SelectedCharacter,g_SelectedAccountFilter,g_CurrentCharName,memoryAccount,g_LiveSpecialization,
                     {g_CompactCharList,g_ShowCraftingIcons,g_ShowAge,g_ShowPlaytime,g_ShowLastLogin,g_BirthdayMode},
-                    {[](int di){MarkNavigation();SelectCharacterAt(di);g_DetailsFetched=false;
+                    {[](int di){g_ActiveCharacterFollowing.CancelPending();MarkNavigation();SelectCharacterAt(di);g_DetailsFetched=false;
                         g_CharacterDetail.equipmentTab=0;g_CharacterDetail.buildTab=-1;},
                      [](){g_DetailsFetched=false;},GetActiveBuildIndex,HasLiveSpecCacheMismatch,GetSpecNameForWarning,
                      [](const AlterEgo::Character& ch)->AlterEgo::CharacterRosterView::MatchPresentation {
