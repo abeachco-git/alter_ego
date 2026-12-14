@@ -16,27 +16,83 @@ inline int DetailEquipmentTab(int manual,int retrieved,int observed,int maxTab){
     const int active=observed>0?observed:retrieved;
     return manual>0&&manual<=maxTab?manual:active>0&&active<=maxTab?active:1;
 }
-// The selected Live build owns every supported field, including explicit
-// empty selections. Only whole unsupported capabilities may use retrieved
-// data: aquatic skill bars and template companion choices, including the
-// contextual Revenant stance/skill group. These are
-// the currently documented provider projection limits, not zero tests on
-// supported skills/traits. Public catalog enrichment is independent.
+// Live owns qualified selections, including explicit empty positions.
+// Missing extension fields can use compatible retrieved template evidence;
+// a conflicting known position blocks mixing the dependent group.
+// Revenant stance skills remain tied to their independently established
+// ordered context, never copied across configured legend pair identities.
 struct BuildFallback {
     BuildTemplate value;
     bool aquatic=false,pets=false,legends=false;
+    uint8_t aquaticApiSlots=0,aquaticLiveSlots=0,petApiSlots=0;
     bool Any()const{return aquatic||pets||legends;}
+    ComparisonSource Source(const ComparisonRow& row)const{
+        using S=ComparisonSource;
+        if(row.group=="Aquatic skills"&&aquatic){
+            const uint8_t mask=row.field=="Heal"?1u:row.field=="Elite"?16u:14u;
+            // Group-only queries keep the legacy whole-group behavior.
+            if(row.field.empty())return aquaticLiveSlots?S::CompatibleApiLive:S::ApiFallback;
+            if(!(aquaticApiSlots&mask))return S::PartialLive;
+            return aquaticLiveSlots&mask?S::CompatibleApiLive:S::ApiFallback;
+        }
+        if(row.group=="Ranger pets"&&pets){
+            if(row.field.empty())return S::ApiFallback;
+            for(size_t i=0;i<4;++i){
+                const auto label=std::string(i<2?"Terrestrial ":"Aquatic ")+std::to_string(i%2+1);
+                if(row.field==label)return petApiSlots&(1u<<i)?S::ApiFallback:S::PartialLive;
+            }
+        }
+        if((row.group=="Revenant stances"||row.group=="Terrestrial first stance")&&legends)return S::ApiFallback;
+        if(row.group=="Aquatic first stance"&&legends&&aquatic)return S::ApiFallback;
+        return S::PartialLive;
+    }
     bool IsApi(const ComparisonRow& row)const{
-        if(row.group=="Aquatic skills")return aquatic;
-        if(row.group=="Ranger pets")return pets;
-        if(row.group=="Revenant stances")return legends;
-        if(row.group=="Terrestrial first stance")return legends;
-        if(row.group=="Aquatic first stance")return legends&&aquatic;
-        return false;
+        const auto source=Source(row);
+        return source==ComparisonSource::ApiFallback||source==ComparisonSource::CompatibleApiLive;
     }
 };
 inline bool KnownSkillBar(const SkillBar& b){
     return b.heal||b.elite||b.utilities[0]||b.utilities[1]||b.utilities[2]||b.empty_slots;
+}
+// Return the positions filled from retrieved evidence, not a boolean
+// availability flag. Known zero consumes a real position.
+inline uint8_t KnownBarSlots(const SkillBar& bar){
+    const uint32_t ids[]={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};
+    uint8_t mask=bar.empty_slots&31u;
+    for(size_t i=0;i<5;++i)if(ids[i])mask|=static_cast<uint8_t>(1u<<i);
+    return mask;
+}
+inline uint8_t FillCompatibleSkillBar(SkillBar& dst,const SkillBar& src){
+    const auto dstKnown=KnownBarSlots(dst),srcKnown=KnownBarSlots(src);
+    uint32_t* a[]={&dst.heal,&dst.utilities[0],&dst.utilities[1],&dst.utilities[2],&dst.elite};
+    const uint32_t b[]={src.heal,src.utilities[0],src.utilities[1],src.utilities[2],src.elite};
+    for(size_t i=0;i<5;++i)
+        if((dstKnown&srcKnown&(1u<<i))&&*a[i]!=b[i])return 0;
+    const auto fill=static_cast<uint8_t>(srcKnown&~dstKnown);
+    for(size_t i=0;i<5;++i)if(fill&(1u<<i)){
+        *a[i]=b[i];
+        if(!b[i])dst.empty_slots|=static_cast<uint8_t>(1u<<i);
+    }
+    return fill;
+}
+inline uint8_t FillCompatiblePets(BuildTemplate& dst,const BuildTemplate& src){
+    if(!src.pets_known)return 0;
+    uint32_t* a[]={&dst.pets.terrestrial[0],&dst.pets.terrestrial[1],&dst.pets.aquatic[0],&dst.pets.aquatic[1]};
+    const uint32_t b[]={src.pets.terrestrial[0],src.pets.terrestrial[1],src.pets.aquatic[0],src.pets.aquatic[1]};
+    uint8_t fill=0;
+    for(size_t i=0;i<4;++i){
+        const auto bit=static_cast<uint8_t>(1u<<i);
+        const bool ak=dst.pets_known&&(*a[i]||(dst.pets_empty_slots&bit));
+        const bool bk=b[i]||(src.pets_empty_slots&bit);
+        if(ak&&bk&&*a[i]!=b[i])return 0;
+        if(!ak&&bk)fill|=bit;
+    }
+    for(size_t i=0;i<4;++i)if(fill&(1u<<i)){
+        *a[i]=b[i];
+        if(!b[i])dst.pets_empty_slots|=static_cast<uint8_t>(1u<<i);
+    }
+    if(fill)dst.pets_known=true;
+    return fill;
 }
 inline BuildFallback Build(const Character& owner,const BuildTemplate& current,bool selectionConflict,uint32_t protection=0){
     BuildFallback out;out.value=current;
@@ -72,12 +128,14 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
             out.value.legends=api->legends;out.value.legends_known=true;
             out.value.legends_empty_slots=api->legends_empty_slots;out.legends=true;
         }
-    }else if(current.profession=="Ranger"&&!out.value.pets_known&&api->pets_known){
-        out.value.pets=api->pets;out.value.pets_known=true;out.pets=true;
+    }else if(current.profession=="Ranger"){
+        out.petApiSlots=FillCompatiblePets(out.value,*api);
+        out.pets=out.petApiSlots!=0;
     }
-    if(!KnownSkillBar(out.value.aquatic_skills)&&KnownSkillBar(api->aquatic_skills)&&
-       (current.profession!="Revenant"||out.legends)){
-        out.value.aquatic_skills=api->aquatic_skills;out.aquatic=true;
+    if(current.profession!="Revenant"||out.legends){
+        out.aquaticLiveSlots=KnownBarSlots(out.value.aquatic_skills);
+        out.aquaticApiSlots=FillCompatibleSkillBar(out.value.aquatic_skills,api->aquatic_skills);
+        out.aquatic=out.aquaticApiSlots!=0;
     }
     return out;
 }

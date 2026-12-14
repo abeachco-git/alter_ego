@@ -48,7 +48,7 @@ AlterEgo::BuildComparison CalculateWithEvidence(
     result.ClassifySources([&](const ComparisonRow& row){
         if(IsGearComparisonGroup(row.group))return equipment?ComparisonSource::PartialLive:ComparisonSource::RetrievedApi;
         if(!useLive)return ComparisonSource::RetrievedApi;
-        return fallback&&fallback->IsApi(row)?ComparisonSource::ApiFallback:ComparisonSource::PartialLive;
+        return fallback?fallback->Source(row):ComparisonSource::PartialLive;
     });
     return result;
 }

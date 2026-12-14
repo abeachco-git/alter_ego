@@ -200,6 +200,7 @@ std::optional<BuildTemplate> ProjectExtendedBuildTab(const std::vector<GWL_Exten
 struct BuildMetadataDemand {
     bool specializations=false;
     std::vector<uint32_t> skills;
+    std::vector<uint32_t> pets,legends;
 };
 inline BuildMetadataDemand BuildMetadata(const std::vector<GWL_BuildRow>& rows,GWL_ConfigurationScope scope,
     int activeTab,int inactiveTab){
@@ -217,6 +218,39 @@ inline BuildMetadataDemand BuildMetadata(const std::vector<GWL_BuildRow>& rows,G
         for(auto skill:row.skills)if(Positive(skill))skills.insert(skill.value);
     }
     out.skills.assign(skills.begin(),skills.end());return out;
+}
+// The selected extension can request missing public identities before its
+// children qualify. Only the same active and demanded inactive rows count.
+inline BuildMetadataDemand BuildMetadata(const std::vector<GWL_ExtendedBuildRow>& rows,
+    uint64_t capabilities,GWL_ConfigurationScope scope,int activeTab,int inactiveTab){
+    if(activeTab<=0||activeTab>static_cast<int>(GWL_MAX_TEMPLATES)||
+       !gwl_contract::scoped_extended_build(scope,rows.data(),static_cast<uint32_t>(rows.size()),capabilities))return {};
+    std::vector<GWL_BuildRow> base;
+    base.reserve(rows.size());
+    for(const auto& row:rows)base.push_back(row.build);
+    auto out=BuildMetadata(base,scope,activeTab,inactiveTab);
+    std::set<uint32_t> skills(out.skills.begin(),out.skills.end()),pets,legends;
+    const auto add=[](auto& ids,GWL_U32 id){if(Positive(id))ids.insert(id.value);};
+    for(const auto& row:rows){
+        const int tab=static_cast<int>(row.build.index)+1;
+        if(row.build.active.value?tab!=activeTab:tab!=inactiveTab)continue;
+        if(row.aquatic.applicability==GWL_APPLICABLE)
+            for(const auto& id:row.aquatic.skills)add(skills,id);
+        if(row.ranger.applicability==GWL_APPLICABLE)
+            for(const auto& id:row.ranger.pets)add(pets,id);
+        for(const auto* pair:{&row.terrestrial_legends,&row.aquatic_legends})
+            if(pair->applicability==GWL_APPLICABLE)
+                for(const auto& legend:pair->legends){
+                    add(legends,legend.legend_id);
+                    // Associated skill metadata is not configured selection
+                    // evidence until the independently scoped legend receipt
+                    // qualifies it. Request the definition only.
+                    for(const auto& id:legend.skills)add(skills,id);
+                }
+    }
+    out.skills.assign(skills.begin(),skills.end());
+    out.pets.assign(pets.begin(),pets.end());out.legends.assign(legends.begin(),legends.end());
+    return out;
 }
 // Each field is compared independently. Absence of comparison is not
 // evidence of agreement; a partial observation cannot erase a contradiction.

@@ -362,9 +362,10 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             issued=state.inactiveBuildDemand.Revalidate(issued,expected,revision,Clock::now());
         }
         const auto scope=issued.Scope();
-        const auto build=ReadBuild(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_TEMPLATES:1,current);
+        const auto extendedBuild=ReadExtendedBuild(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_TEMPLATES:1,current);
         buildReceived=Clock::now(); // read completion, not queue admission or later database publication
-        buildDeferred=ConfigurationReadDeferred(build);
+        buildDeferred=ConfigurationReadDeferred(extendedBuild);
+        const auto build=ProjectObservation<GWL_BuildRow>(extendedBuild,[](const auto& row){return row.build;});
         inactiveBuildTab=issued.tab;
         if(build.disposition==ReadDisposition::Accepted&&
            gwl_contract::scoped_build(scope,build.rows.data(),static_cast<uint32_t>(build.rows.size()))){
@@ -375,13 +376,21 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                 // Drive the established coalesced public reference owners
                 // before projection. Never require an already visible ID
                 // to request the definitions needed to qualify it.
-                const auto metadata=Configuration::BuildMetadata(build.rows,scope,activeBuildTab,inactiveBuildTab);
+                const auto metadata=Configuration::BuildMetadata(extendedBuild.rows,extendedBuild.extensionCapabilities,scope,activeBuildTab,inactiveBuildTab);
                 if(metadata.specializations){
                     GW2API::FetchProfessionInfoAsync(ch->profession);
                     const auto ids=GW2API::GetProfessionSpecIds(ch->profession);
                     if(!ids.empty())GW2API::FetchSpecDetailsAsync(ids);
                 }
-                if(ch->profession!="Revenant"&&!metadata.skills.empty())GW2API::FetchSkillDetailsAsync(metadata.skills);
+                if(!metadata.skills.empty()&&(ch->profession!="Revenant"||!metadata.legends.empty()))
+                    GW2API::FetchSkillDetailsAsync(metadata.skills);
+                if(!metadata.pets.empty()||!metadata.legends.empty()){
+                    const auto catalog=PublicCatalog::Get();
+                    if(std::any_of(metadata.pets.begin(),metadata.pets.end(),[&](uint32_t id){
+                        return !PublicCatalog::FindPet(catalog->pets,id);}))GW2API::FetchPetsAsync();
+                    if(std::any_of(metadata.legends.begin(),metadata.legends.end(),[&](uint32_t id){
+                        return !PublicCatalog::FindLegend(catalog->legends,id);}))GW2API::FetchLegendsAsync();
+                }
                 activeBuildDifferences=Configuration::BuildDifferences<GW2API>(*ch,*active);
                 if(auto qualified=Configuration::ProjectBuildTab<GW2API>(build.rows,ch->profession,scope,activeBuildTab))
                     projected=std::make_shared<const BuildTemplate>(std::move(*qualified));
