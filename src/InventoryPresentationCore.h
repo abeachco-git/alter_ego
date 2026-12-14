@@ -96,8 +96,11 @@ struct SelectedItemProjection {
     std::vector<PreparedCharacterLocations> locations;
     std::vector<Row> liveRows; // presentation-only adapter, never a stock row
     std::set<size_t> corroborated;
+    std::map<size_t,Row> bindingOverrides;
     bool unknownQuantity=false;
     const Row& RowAt(const Projection& source,size_t i)const{
+        const auto override=bindingOverrides.find(i);
+        if(override!=bindingOverrides.end())return override->second;
         return i<source.rows.size()?source.rows.at(i):liveRows.at(i-source.rows.size());
     }
     bool IsLive(const Projection& source,size_t i)const{return i>=source.rows.size();}
@@ -120,7 +123,13 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         const auto& slot=source.rows[idx].slot;
         if(!allowed(slot.account)||display.Replaced(source.rows[idx]))continue;
         rows.push_back(idx);
-        if(display.Corroboration(source.rows[idx]))out.corroborated.insert(idx);
+        if(const auto* match=display.Corroboration(source.rows[idx])){
+            out.corroborated.insert(idx);
+            if(auto effective=BindingOverride(slot,match->slot)){
+                auto row=source.rows[idx];row.slot=std::move(*effective);
+                out.bindingOverrides.emplace(idx,std::move(row));
+            }
+        }
         out.personalTotal+=slot.count;
         if(InstalledObservation(slot))out.observedTotal+=slot.count;
         if(!slot.character.empty())out.loadTargets[{slot.account,slot.character}]+=slot.count;

@@ -10,10 +10,12 @@ static_assert(GWL_MAX_ITEMS==4096&&GWL_ITEM_POSITION==1&&GWL_BAG_POSITION==2,
     "Storage coordinate bound changes require an explicit schema revision");
 struct Field {
     uint32_t kind=GWL_ITEM_POSITION,container=0,position=0,item=0,quantity=0,capacity=0;
+    std::optional<ItemBinding::Facts> binding;
 };
 inline auto Key(const Field& f){return std::make_tuple(f.kind,f.container,f.position);}
 inline bool Valid(L::Domain domain,const Field& f){
-    if(domain==L::Domain::Materials||!*L::Scope(domain)||f.container>=GWL_MAX_ITEMS||f.position>=GWL_MAX_ITEMS||f.capacity>GWL_MAX_ITEMS)return false;
+    if(domain==L::Domain::Materials||!*L::Scope(domain)||f.container>=GWL_MAX_ITEMS||f.position>=GWL_MAX_ITEMS||f.capacity>GWL_MAX_ITEMS||
+       (f.binding&&(!f.item||!ItemBinding::Valid(*f.binding))))return false;
     if(f.kind==GWL_ITEM_POSITION)
         return (domain==L::Domain::Bags||!f.container)&&!f.capacity&&(f.item||!f.quantity);
     return f.kind==GWL_BAG_POSITION&&domain==L::Domain::Bags&&!f.container&&!f.quantity&&(f.item||!f.capacity);
@@ -36,10 +38,12 @@ inline std::optional<std::vector<Field>> Fields(L::Domain domain,const Character
     };
     for(const auto& s:admission.values.slots){
         if(s.account!=a.account||s.character!=Character(domain,a)||s.scope!=L::Scope(domain)||
-           s.count<0||s.count>UINT32_MAX||s.binding!=NativeInventory::Binding::Unknown||
-           !s.boundTo.empty()||s.stat!=-1||s.charges!=-1||!s.upgrades.empty()||!s.infusions.empty()||
+           s.count<0||s.count>UINT32_MAX||
+           (s.liveBinding?(s.binding!=ItemBinding::Current(*s.liveBinding)||s.boundTo!=ItemBinding::Owner(*s.liveBinding)):
+               (s.binding!=NativeInventory::Binding::Unknown||!s.boundTo.empty()))||
+           s.stat!=-1||s.charges!=-1||!s.upgrades.empty()||!s.infusions.empty()||
            s.bagCapacity||!s.sourceDetails.empty())return {};
-        Field f;f.item=s.id;f.quantity=static_cast<uint32_t>(s.count);
+        Field f;f.item=s.id;f.quantity=static_cast<uint32_t>(s.count);f.binding=s.liveBinding;
         if(domain==L::Domain::Bags){
             const auto slash=s.position.find('/');
             if(slash==std::string::npos)return {};
@@ -56,8 +60,21 @@ inline std::optional<std::vector<Field>> Fields(L::Domain domain,const Character
     }
     for(const auto& b:admission.values.containers){
         if((b.item&&!*b.item)||(b.capacity&&!*b.capacity))return {};
-        if(!append({GWL_BAG_POSITION,0,b.position,b.item.value_or(0),0,b.capacity.value_or(0)}))return {};
+        if(!append({GWL_BAG_POSITION,0,b.position,b.item.value_or(0),0,b.capacity.value_or(0),b.liveBinding}))return {};
     }
+    return out;
+}
+// Missing sidecar = legacy; present sidecar with NULL fields = independently
+// unavailable extension observations. False and policy zero are values.
+inline std::optional<ItemBinding::Facts> ReadBinding(Database::Statement& q,int column){
+    if(q.IsNull(column))return {};
+    ItemBinding::Facts out;
+    if(!q.IsNull(column+1))out.accountBound=q.Integer(column+1)!=0;
+    if(!q.IsNull(column+2))out.characterBound=q.Integer(column+2)!=0;
+    if(!q.IsNull(column+3))out.acquirePolicy=static_cast<uint32_t>(q.Integer(column+3));
+    if(!q.IsNull(column+4))out.usePolicy=static_cast<uint32_t>(q.Integer(column+4));
+    if(!q.IsNull(column+5))out.owner=q.Text(column+5);
+    if(!ItemBinding::Valid(out))throw std::runtime_error("Invalid retained instance binding");
     return out;
 }
 inline int64_t ApiWatermark(int64_t success,std::optional<int64_t> exact){
@@ -138,6 +155,8 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
     auto forgetQuantity=db.Prepare("DELETE FROM private_live_storage_quantity_evidence WHERE account=? AND scope=? AND character=? AND kind=? AND container=? AND position=?");
     auto rememberQuantity=db.Prepare("INSERT INTO private_live_storage_quantity_evidence VALUES(?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(account,scope,character,kind,container,position) DO UPDATE SET item_id=excluded.item_id,quantity=excluded.quantity,observed_us=excluded.observed_us");
+    auto forgetBinding=db.Prepare("DELETE FROM private_live_storage_binding WHERE account=? AND scope=? AND character=? AND kind=? AND container=? AND position=?");
+    auto putBinding=db.Prepare("INSERT INTO private_live_storage_binding VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
     Receipt result;result.stamp=stamp;
     const auto persist=[&](const Field& f){
         // The parent bag is an independent dependency. A stale child
@@ -181,6 +200,18 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
         key(put,f,2);put.Bind(4,binding);put.Bind(5,revision);
         put.Bind(9,stamp);put.Bind(10,f.item);put.Bind(11,f.quantity);put.Bind(12,f.capacity);
         put.Execute();put.Reset();
+        // Even a same-ID occupant cannot inherit a previous owner.
+        key(forgetBinding,f,0);forgetBinding.Execute();forgetBinding.Reset();
+        if(f.binding){
+            key(putBinding,f,0);putBinding.Bind(7,stamp);putBinding.Bind(8,f.item);
+            const auto number=[&](int i,const auto& v){
+                if(v)putBinding.Bind(i,static_cast<int64_t>(*v));else putBinding.BindNull(i);
+            };
+            number(9,f.binding->accountBound);number(10,f.binding->characterBound);
+            number(11,f.binding->acquirePolicy);number(12,f.binding->usePolicy);
+            if(f.binding->owner)putBinding.Bind(13,*f.binding->owner);else putBinding.BindNull(13);
+            putBinding.Execute();putBinding.Reset();
+        }
         if(f.kind==GWL_ITEM_POSITION){
             // Known quantity and explicit empty/replacement retire the
             // old dependency. Same-occupant unknown preserves only the
@@ -244,13 +275,18 @@ inline std::vector<Retained> Read(Database::Connection& db,L::Domain domain,cons
     if(!Bound(db,domain,a))return {};
     const bool bags=domain==L::Domain::Bags;
     const auto api=ApiWatermark(db,domain,a);
-    auto q=db.Prepare("SELECT kind,container,position,item_id,quantity,capacity,observed_us FROM private_live_storage_values WHERE account=? AND scope=? AND character=? AND binding_id=? AND binding_revision=? ORDER BY kind,container,position");
+    auto q=db.Prepare("SELECT l.kind,l.container,l.position,l.item_id,l.quantity,l.capacity,l.observed_us,"
+        "b.observed_us,b.account_bound,b.character_bound,b.acquire_policy,b.use_policy,b.owner "
+        "FROM private_live_storage_values l LEFT JOIN private_live_storage_binding b "
+        "ON b.account=l.account AND b.scope=l.scope AND b.character=l.character AND b.kind=l.kind AND b.container=l.container "
+        "AND b.position=l.position AND b.item_id=l.item_id AND b.observed_us=l.observed_us "
+        "WHERE l.account=? AND l.scope=? AND l.character=? AND l.binding_id=? AND l.binding_revision=? ORDER BY l.kind,l.container,l.position");
     ScopeKey(q,domain,a);q.Bind(4,bags?a.binding.id:0);q.Bind(5,bags?a.binding.revision:0);
     std::vector<Retained> out;
     while(q.Step()){
         Field f{static_cast<uint32_t>(q.Integer(0)),static_cast<uint32_t>(q.Integer(1)),static_cast<uint32_t>(q.Integer(2)),
             static_cast<uint32_t>(q.Integer(3)),static_cast<uint32_t>(q.Integer(4)),static_cast<uint32_t>(q.Integer(5))};
-        const auto stamp=q.Integer(6);
+        const auto stamp=q.Integer(6);f.binding=ReadBinding(q,7);
         if(!Valid(domain,f)||stamp<=0||out.size()>=GWL_MAX_ITEMS)throw std::runtime_error("Invalid retained storage observation");
         out.push_back({f,stamp,api});
     }
@@ -262,7 +298,9 @@ inline std::vector<Retained> Read(Database::Connection& db,L::Domain domain,cons
 inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInventory::LiveItemEvidence>& out){
     auto q=db.Prepare(
         "SELECT l.account,l.scope,l.character,l.kind,l.container,l.position,l.item_id,l.quantity,l.capacity,l.observed_us,"
-        "m.success,t.observed_us FROM private_live_storage_values l "
+        "m.success,t.observed_us,b.observed_us,b.account_bound,b.character_bound,b.acquire_policy,b.use_policy,b.owner FROM private_live_storage_values l "
+        "LEFT JOIN private_live_storage_binding b ON b.account=l.account AND b.scope=l.scope AND b.character=l.character "
+        "AND b.kind=l.kind AND b.container=l.container AND b.position=l.position AND b.item_id=l.item_id AND b.observed_us=l.observed_us "
         "LEFT JOIN native_inventory_scopes m ON m.account=l.account AND m.scope=l.scope AND m.character=l.character "
         "LEFT JOIN native_inventory_slot_stamps t ON t.account=l.account AND t.scope=l.scope AND t.character=l.character "
         "LEFT JOIN cache_character_bindings c ON c.account=l.account AND c.name=l.character "
@@ -273,8 +311,9 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
         if(stamp<=api)continue;
         NativeInventory::Slot slot;
         slot.account=q.Text(0);slot.scope=q.Text(1);slot.character=q.Text(2);
-        const Field f{static_cast<uint32_t>(q.Integer(3)),static_cast<uint32_t>(q.Integer(4)),static_cast<uint32_t>(q.Integer(5)),
+        Field f{static_cast<uint32_t>(q.Integer(3)),static_cast<uint32_t>(q.Integer(4)),static_cast<uint32_t>(q.Integer(5)),
             static_cast<uint32_t>(q.Integer(6)),static_cast<uint32_t>(q.Integer(7)),static_cast<uint32_t>(q.Integer(8))};
+        f.binding=ReadBinding(q,12);
         const auto domain=slot.scope=="Bags"?L::Domain::Bags:slot.scope=="Bank"?L::Domain::Bank:L::Domain::Shared;
         if(!Valid(domain,f))throw std::runtime_error("Invalid Live item evidence");
         if(f.kind==GWL_BAG_POSITION&&!f.item){
@@ -287,6 +326,7 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
             slot.position=domain==L::Domain::Bags?std::to_string(f.container)+"/"+std::to_string(f.position):std::to_string(f.position);
             slot.id=f.item;slot.count=f.quantity;
         }
+        if(f.binding)NativeInventory::ApplyBinding(slot,*f.binding);
         out.push_back({std::move(slot),stamp});
     }
 }

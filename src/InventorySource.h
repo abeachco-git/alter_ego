@@ -93,6 +93,11 @@ struct LiveStockSelection {
         return slot.account==admission.account&&slot.count>0&&it!=positions.end()&&it->second&&
             it->second->slot.id==slot.id&&it->second->slot.count==slot.count;
     }
+    std::optional<NativeInventory::Slot> BindingFor(const NativeInventory::Slot& slot)const{
+        const auto it=positions.find({slot.scope,slot.character,slot.position});
+        return slot.account==admission.account&&it!=positions.end()&&it->second?
+            NativeInventory::BindingOverride(slot,it->second->slot):std::nullopt;
+    }
     bool Replaces(const std::string& scope,const std::string& character)const{
         return fullScopes.count({scope,character})!=0;
     }

@@ -2923,7 +2923,10 @@ int case_database_core(int, char**) {
         const auto known=[](uint32_t n){return GWL_U32{GWL_VALUE_KNOWN,n};};
         const GWL_ItemRow occupied{GWL_ITEM_POSITION,0,0,GWL_SLOT_OCCUPIED,known(11),known(5),{}},
             empty{GWL_ITEM_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
-        const auto bank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{occupied,empty},{11});assert(bank);
+        GWL_BoundItemRow bound{occupied,{}};
+        bound.binding.account_bound=known(0);bound.binding.character_bound=known(1);
+        bound.binding.owner_state=GWL_OWNER_KNOWN;std::memcpy(bound.binding.bound_character,"Other",5);
+        const auto bank=L::QualifyBoundReply(L::Domain::Bank,"A","",GWL_PARTIAL,{bound,{empty,{}}},{11},{},true);assert(bank);
         const auto bankFields=LS::Fields(L::Domain::Bank,address,*bank);assert(bankFields&&bankFields->size()==2);
         assert(LS::Capture(root,L::Domain::Bank,address,100000001,*bank,[]{return true;}).fields.empty());
         auto receipt=LS::Capture(root,L::Domain::Bank,address,100000002,*bank,[]{return true;});
@@ -2955,7 +2958,8 @@ int case_database_core(int, char**) {
             emptyEvidence.slot.id==0&&emptyEvidence.slot.count==0&&emptyEvidence.observedUs==100000002);
         const auto& occupiedEvidence=projection.liveItems[1];
         assert(occupiedEvidence.slot.id==11&&occupiedEvidence.slot.count==5&&occupiedEvidence.slot.position=="0");
-        assert(occupiedEvidence.slot.binding==AlterEgo::NativeInventory::Binding::Unknown&&occupiedEvidence.observedUs==100000002);
+        assert(occupiedEvidence.slot.binding==AlterEgo::NativeInventory::Binding::Character&&occupiedEvidence.slot.boundTo=="Other"&&occupiedEvidence.observedUs==100000002);
+        assert(rows[0].field.binding&&rows[0].field.binding->accountBound==false&&rows[0].field.binding->owner=="Other");
         auto matching=occupied;matching.quantity=known(2);
         const auto agreement=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{matching},{11});assert(agreement);
         assert(LS::Capture(root,L::Domain::Bank,address,100000003,*agreement,[]{return true;}).Complete(1));

@@ -143,8 +143,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
     const bool guildEligible=GuildMatchesSelection(scope,selectedCharacters.restricted,transfer);
     const bool walletEligible=WalletMatchesSelection(scope,selectedCharacters.restricted,binding,rarity,type,transfer)&&equipment.Matches(type,"Currency");
         std::map<SearchIdentity,size_t> index;
-        const auto itemMatches=[&](const auto& row){
-            const auto& s=row.slot;
+        const auto itemMatches=[&](const auto& row,const Slot& s){
             return MatchesStorageView(scope,{},s.scope,s.character)&&facet(binding,BindingName(s.binding))&&
                 facet(rarity,row.rarity)&&equipment.Matches(type,row.type,row.subtype,row.armorWeight)&&link.Matches(LINK_ITEM,s.id)&&Match(row.name,s.id,tokens);
         };
@@ -168,19 +167,21 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         const InventoryDisplaySelection display(projection,live);
         if(showResults)for(const auto& row:projection.rows){
             if(!transfer&&display.Replaced(row))continue;
-            const auto& s=row.slot;
-            if(!allowed(s.account)||!itemMatches(row))continue;
+            const auto* agreement=display.Corroboration(row);
+            const auto override=agreement?BindingOverride(row.slot,agreement->slot):std::nullopt;
+            const auto& s=override?*override:row.slot;
+            if(!allowed(s.account)||!itemMatches(row,s))continue;
             if(!selectedCharacters.Matches(s.account,s.character))continue;
             const bool fresh=(freshness!=0||transfer)&&itemFresh(row);
             if(!freshnessMatches(fresh))continue;
             if(transfer){auto f=projection.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
             addItem(row,false);
-            if(const auto* agreement=display.Corroboration(row))itemGroup(row).corroboratingLocations.push_back(agreement);
+            if(agreement)itemGroup(row).corroboratingLocations.push_back(agreement);
         }
         if(showResults&&guildEligible)for(const auto& id:accessibleGuilds){
             const auto g=projection.guilds.find(id);
             if(g==projection.guilds.end()||(freshness!=0&&!freshnessMatches(guildFresh(g->second))))continue;
-            for(const auto& row:g->second.rows)if(itemMatches(row))addItem(row,true);
+            for(const auto& row:g->second.rows)if(itemMatches(row,row.slot))addItem(row,true);
         }
         // Use qualified Live quantities at their independently known
         // coordinates. Unknown quantity is not a zero or a stock grant.
@@ -192,7 +193,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
                 const bool materialZero=s.scope=="Materials"&&s.id&&s.count==0&&
                     physical;
                 if((!LiveDisplayItem(s)&&!materialZero)||!live.Matches(row)||!display.DisplayLive(row)||
-                    !allowed(s.account)||!itemMatches(row)||!selectedCharacters.Matches(s.account,s.character))continue;
+                    !allowed(s.account)||!itemMatches(row,s)||!selectedCharacters.Matches(s.account,s.character))continue;
                 auto& group=itemGroup(row);
                 group.liveLocations.push_back(&row);
                 if(LiveQuantityKnown(s))group.count+=s.count;

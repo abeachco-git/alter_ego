@@ -58,7 +58,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     std::vector<uint32_t> definitionDemand{itemId},statDemand;
     const auto professionFor=[&](const Slot& slot){return professionForKey(slot.account,slot.character);};
     const auto renderBinding=[](const LocationBindingEvidence& binding){
-        ImGui::TextDisabled("%s",binding.binding==Binding::Unknown?"Binding unknown":BindingName(binding.binding));
+        if(binding.binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(binding.binding));
         if(!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
     };
     const auto warningFor=[&](size_t idx){
@@ -137,7 +137,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         const auto warning=warningFor(idx);
         if(!hideBinding){
             const std::string binding=InstalledObservation(slot)?"" :
-                slot.binding==Binding::Unknown&&groupedCharacter?"Binding unknown":BindingName(slot.binding);
+                BindingName(slot.binding);
             if(binding!="Unknown"&&binding!="")ImGui::TextDisabled("%s%s%s",binding.c_str(),*warning?" | ":"",warning);
             else if(*warning)ImGui::TextDisabled("%s",warning);
             if(!slot.boundTo.empty())ImGui::TextWrapped("Bound to %s",slot.boundTo.c_str());
@@ -215,7 +215,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             if(ImGui::IsItemHovered()){
                 auto detail=amount;
                 if(summary.commonBinding){
-                    detail+="\n";detail+=summary.commonBinding->binding==Binding::Unknown?"Binding unknown":BindingName(summary.commonBinding->binding);
+                    if(summary.commonBinding->binding!=Binding::Unknown){detail+="\n";detail+=BindingName(summary.commonBinding->binding);}
                     if(!summary.commonBinding->boundTo.empty())detail+="\nBound to "+summary.commonBinding->boundTo;
                 }else detail+="\nExpand to inspect individual binding evidence.";
                 if(summary.includesInstalled)detail+="\nIncludes installed observations; ownership unverified.";

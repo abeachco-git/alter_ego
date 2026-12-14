@@ -915,16 +915,17 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
                 return true;
             });
         }
-        const auto read=bags?LiveHost::ReadInventory:domain==LiveStorage::Domain::Bank?LiveHost::ReadBank:LiveHost::ReadSharedInventory;
+        const auto read=bags?LiveHost::ReadBoundInventory:domain==LiveStorage::Domain::Bank?LiveHost::ReadBoundBank:LiveHost::ReadBoundSharedInventory;
         const auto result=read(*request,GWL_MAX_ITEMS,current);
         const auto received=std::chrono::steady_clock::now();
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;
         std::set<uint32_t> candidates;
         for(const auto& row:result.rows)
-            if(row.item_id.state==GWL_VALUE_KNOWN&&row.item_id.value)candidates.insert(row.item_id.value);
+            if(row.item.item_id.state==GWL_VALUE_KNOWN&&row.item.item_id.value)candidates.insert(row.item.item_id.value);
         const auto definitions=QualifiedStorageIds(root,candidates);
-        const auto qualified=LiveStorage::QualifyReply(domain,account.id,bags?sample->address.name:std::string{},
-            result.status,result.rows,definitions.items,definitions.bags);
+        const auto bindingBit=bags?GWL_CAP_INVENTORY_BINDING:domain==LiveStorage::Domain::Bank?GWL_CAP_BANK_BINDING:GWL_CAP_SHARED_BINDING;
+        const auto qualified=LiveStorage::QualifyBoundReply(domain,account.id,bags?sample->address.name:std::string{},
+            result.status,result.rows,definitions.items,definitions.bags,(result.extensionCapabilities&bindingBit)!=0);
         if(!qualified)return false;
         const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
         return CommitIfCharacterCurrent(account,sample->address,[&]{

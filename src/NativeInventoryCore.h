@@ -17,9 +17,10 @@
 #include "RefreshPolicy.h"
 #include "PrivateObservationCore.h"
 #include "PublicItemFields.h"
+#include "ItemBindingCore.h"
 
 namespace AlterEgo::NativeInventory {
-enum class Binding { Unknown, Unbound, Account, Character };
+using Binding=ItemBinding::State;
 enum class Access { Unknown, Available, Transferable, Restricted };
 struct Slot {
     std::string account, scope, character, position, boundTo;
@@ -31,7 +32,19 @@ struct Slot {
     std::optional<uint32_t> bagCapacity; // only equipped bag projection
     // Retrieval-only source evidence; not rehydrated into the Inventory UI.
     Cache::PrivateObservations::EquipmentValues sourceDetails;
+    // Engaged only for a selected binding-capable instance observation.
+    std::optional<ItemBinding::Facts> liveBinding;
 };
+inline void ApplyBinding(Slot& s,const ItemBinding::Facts& f){
+    s.liveBinding=f;s.binding=ItemBinding::Current(f);s.boundTo=ItemBinding::Owner(f);
+}
+// Coordinates corroborate stock, not persistent instance identity. Never
+// borrow an older owner for an unqualified field on a binding-capable read.
+inline std::optional<Slot> BindingOverride(const Slot& api,const Slot& live){
+    if(!live.liveBinding||!api.id||api.id!=live.id||api.account!=live.account||
+       api.scope!=live.scope||api.character!=live.character||api.position!=live.position)return {};
+    Slot out=api;ApplyBinding(out,*live.liveBinding);return out;
+}
 // The positional Live wire has no known-zero occupied item. A zero count
 // with a nonzero item in this display-only projection means unavailable,
 // never zero stock. Material observations retain genuine zero balances.
@@ -88,6 +101,7 @@ struct LiveItemAdmission {
 struct BagContainer {
     uint32_t position=0;
     std::optional<uint32_t> item,capacity;
+    std::optional<ItemBinding::Facts> liveBinding;
 };
 struct BagSnapshot {std::vector<Slot> slots;std::vector<BagContainer> containers;};
 inline void CollectItemIds(std::set<uint32_t>& ids,const std::vector<Slot>& slots,const std::vector<BagContainer>& bags={}){
@@ -103,7 +117,9 @@ inline Slot EquippedBagSlot(const std::string& account,const std::string& charac
     if(!bag.item)throw std::runtime_error("Cannot project an empty bag slot");
     Slot s;s.account=account;s.character=character;s.scope="Bags";
     s.position=std::string(EquippedBagPrefix)+std::to_string(bag.position);
-    s.id=*bag.item;s.count=1;s.bagCapacity=bag.capacity;return s;
+    s.id=*bag.item;s.count=1;s.bagCapacity=bag.capacity;
+    if(bag.liveBinding)ApplyBinding(s,*bag.liveBinding);
+    return s;
 }
 // Installed observations use a reserved position namespace, never an API
 // position. They share the parent scope's verification stamp but are not loose
@@ -186,14 +202,14 @@ inline Access Accessibility(const Slot& s,const std::string& account,const std::
         if(s.boundTo.empty()||character.empty())return Access::Unknown;
         return s.boundTo==character?Access::Available:Access::Restricted;
     }
+    if(s.liveBinding&&s.liveBinding->characterBound!=false)return Access::Unknown;
     if(s.scope=="Delivery box"||s.scope=="Equipment")return Access::Unknown;
     if(s.account==account)return Access::Available;
     if(s.binding==Binding::Account)return Access::Restricted;
     return transferVerified?Access::Transferable:Access::Unknown;
 }
 inline const char* BindingName(Binding b) {
-    switch(b){case Binding::Unbound:return "Unbound";case Binding::Account:return "Account bound";
-    case Binding::Character:return "Character bound";default:return "Unknown";}
+    return ItemBinding::Name(b);
 }
 Slot ParseSlot(const Json& row,const std::string& account,const std::string& scope,
                      const std::string& character,const std::string& position,bool reportsBinding);
@@ -241,6 +257,7 @@ inline bool UsableLoose(const Slot& s,const std::string& account,const std::stri
     if(s.scope!="Bank"&&s.scope!="Shared inventory"&&s.scope!="Bags"&&s.scope!="Materials")return false;
     if(requestedStat>0&&requestedStat!=s.stat)return false;
     if(s.binding==Binding::Character)return !character.empty()&&s.boundTo==character;
+    if(s.liveBinding&&s.liveBinding->characterBound!=false)return false;
     if(s.binding==Binding::Unknown)return f.known&&!f.soulbound&&s.scope=="Materials";
     if(f.known&&f.soulbound&&s.binding==Binding::Unbound)return false;
     return true;

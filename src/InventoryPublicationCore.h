@@ -50,7 +50,7 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
     // retrieved API binding/quantity; it does not grant binding to Live.
     for(const auto& row:v.inventory.liveItems){
         const auto& s=row.slot;
-        if(!NativeInventory::LivePositionScope(s)||!s.id||s.count<=0||
+        if(!NativeInventory::LivePositionScope(s)||!s.id||(!s.liveBinding&&s.count<=0)||
            !ScopePermitted(*account,s.scope)||!out.admission.Matches(row))continue;
         auto [it,inserted]=out.positions.emplace(std::make_tuple(s.scope,s.character,s.position),&row);
         if(!inserted)it->second=nullptr;
@@ -169,7 +169,8 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
         if(s.account!=account||EquippedBagObservation(s)||InstalledObservation(s)||
             (s.scope!="Bank"&&s.scope!="Shared inventory"&&s.scope!="Materials"&&s.scope!="Bags"))continue;
         if(live.Supersedes(s))continue;
-        if(UsableLoose(s,account,character,f,scopeFresh(s.scope,s.character,row.captured),stat))add(s.count);
+        const auto binding=live.BindingFor(s);
+        if(UsableLoose(binding?*binding:s,account,character,f,scopeFresh(s.scope,s.character,row.captured),stat))add(s.count);
         else out.complete=false;
     }
     if(overflow)return {};

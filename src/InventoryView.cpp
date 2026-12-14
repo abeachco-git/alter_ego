@@ -143,7 +143,8 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         ImGui::TextDisabled("No cached locations (not proof of absence)");return;
     }
     for(auto i:CachedOrderedLocationRows(v,id,CharacterPresentationOrderRevision())){
-        const auto& r=v->inventory.rows[i];const auto& s=r.slot;
+        const auto& r=v->inventory.rows[i];const auto binding=liveStock.BindingFor(r.slot);
+        const auto& s=binding?*binding:r.slot;
         const auto a=std::find_if(v->accounts.begin(),v->accounts.end(),[&](const Account& a){return a.id==s.account;});
         if(a==v->accounts.end())continue;
         if(v->accounts.size()==1&&s.account!=account)continue;
@@ -755,7 +756,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     if(!material)ImGui::TextDisabled("%s",LocationLabel(slot,true,showLocationCapacity).c_str());
                     if(live)ImGui::TextDisabled("%s",!LiveQuantityKnown(slot)&&count?"Live location; API quantity":"Live observation");
                     else if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
-                    else if(slot.binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(slot.binding));
+                    const auto instanceBinding=live&&row&&row->slot.id==slot.id&&
+                        (row->slot.count==slot.count||!LiveQuantityKnown(slot))&&!slot.liveBinding?&row->slot:&slot;
+                    if(instanceBinding->binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(instanceBinding->binding));
+                    if(!instanceBinding->boundTo.empty())ImGui::TextWrapped("Bound to %s",instanceBinding->boundTo.c_str());
                     if(slot.charges>=0)ImGui::Text("Charges: %lld",static_cast<long long>(slot.charges));
                     if(material){
                         const auto type=current?current->type:live?live->type:row->type;
@@ -957,8 +961,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             const auto f=v->inventory.flags.find(group.id);
             if(f!=v->inventory.flags.end()){
                 const auto add=[&](SellableQuantity& quantity,const Row& row){
-                    if(!prepared.liveStock.Supersedes(row.slot))
-                        quantity.Add(row.slot,f->second,InventorySource::IsFresh(*v,row),allowed(row.slot.account));
+                    if(!prepared.liveStock.Supersedes(row.slot)){
+                        const auto binding=prepared.liveStock.BindingFor(row.slot);
+                        quantity.Add(binding?*binding:row.slot,f->second,InventorySource::IsFresh(*v,row),allowed(row.slot.account));
+                    }
                 };
                 if(locations!=v->index.end())for(auto idx:locations->second)
                     add(all,v->inventory.rows[idx]);

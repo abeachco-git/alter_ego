@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeInventoryCore.h"
 #include "LiveDemandCadence.h"
+#include "LiveInterface.h"
 
 namespace AlterEgo::NativeInventory::LiveStorage {
 // Geometry must be independently qualified for the current provider read.
@@ -142,6 +143,37 @@ inline std::optional<Admission> QualifyReply(Domain domain,const std::string& ac
         if(complete&&total!=wire.size())return {};
     }
     return Qualify(domain,account,character,extent,status,wire,publicIds);
+}
+// Reuse existing geometry and definition admission. Optional instance
+// fields never control admission of an independently valid count.
+inline std::optional<Admission> QualifyBoundReply(Domain domain,const std::string& account,
+    const std::string& character,GWL_Status status,const std::vector<GWL_BoundItemRow>& rows,
+    const std::set<uint32_t>& publicIds,const std::set<uint32_t>& publicBags,bool bindingAdvertised){
+    if(rows.size()>GWL_MAX_ITEMS)return {};
+    std::vector<GWL_ItemRow> base;
+    base.reserve(rows.size());
+    std::map<std::string,ItemBinding::Facts> facts;
+    for(const auto& row:rows){
+        if(!gwl_contract::row(row)||(!bindingAdvertised&&!gwl_contract::unknown_binding(row.binding)))return {};
+        base.push_back(row.item);
+        if(!bindingAdvertised||row.item.state!=GWL_SLOT_OCCUPIED||!Known(row.item.item_id)||!row.item.item_id.value)continue;
+        const auto decoded=Live::DecodeBinding(row.binding);
+        if(!decoded)return {};
+        const auto& r=row.item;
+        const auto position=r.kind==GWL_BAG_POSITION?std::string(EquippedBagPrefix)+std::to_string(r.position):
+            domain==Domain::Bags?std::to_string(r.container)+"/"+std::to_string(r.position):std::to_string(r.position);
+        if(!facts.emplace(position,ItemBinding::FromDecoded(*decoded)).second)return {};
+    }
+    auto result=QualifyReply(domain,account,character,status,base,publicIds,publicBags);
+    if(!result)return {};
+    for(auto& slot:result->values.slots)if(slot.id){
+        const auto it=facts.find(slot.position);if(it!=facts.end())ApplyBinding(slot,it->second);
+    }
+    for(auto& bag:result->values.containers)if(bag.item){
+        const auto it=facts.find(std::string(EquippedBagPrefix)+std::to_string(bag.position));
+        if(it!=facts.end())bag.liveBinding=it->second;
+    }
+    return result;
 }
 inline constexpr Domain Domains[]={Domain::Bags,Domain::Bank,Domain::Shared,Domain::Materials};
 inline constexpr uint64_t Capability(Domain domain){

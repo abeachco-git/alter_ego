@@ -81,8 +81,9 @@ inline std::optional<PhysicalPosition> CharacterStorageStack(const Slot& s){
 struct LocationBindingEvidence {
     Binding binding=Binding::Unknown;
     std::string boundTo;
+    std::optional<ItemBinding::Facts> liveBinding;
     bool operator==(const LocationBindingEvidence& b)const{
-        return binding==b.binding&&boundTo==b.boundTo;
+        return binding==b.binding&&boundTo==b.boundTo&&liveBinding==b.liveBinding;
     }
 };
 struct LocationPresentationSummary {
@@ -98,7 +99,7 @@ inline LocationPresentationSummary SummarizeLocations(const std::vector<const Sl
         out.quantity+=s->count;
         if(CharacterStorageStack(*s))++out.stacks;else ++out.otherLocations;
         if(InstalledObservation(*s)){out.includesInstalled=true;uniform=false;continue;}
-        const LocationBindingEvidence binding{s->binding,s->boundTo};
+        const LocationBindingEvidence binding{s->binding,s->boundTo,s->liveBinding};
         if(!out.commonBinding)out.commonBinding=binding;
         else if(!(*out.commonBinding==binding))uniform=false;
     }
