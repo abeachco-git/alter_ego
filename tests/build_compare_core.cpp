@@ -199,6 +199,24 @@ int case_build_compare_core(int, char**) {
         assert(AlterEgo::SocketEvidence::InfusionsComplete(missing, std::optional<std::size_t>{0}));
         missing.infusions={0};
         assert(!AlterEgo::SocketEvidence::InfusionsComplete(missing,std::optional<std::size_t>{1}));
+        // Owner-reported ascended boots: a valid retrieved item with an
+        // omitted infusion array and one available socket must not block
+        // a complete loadout. The API capture list is not a Live receipt.
+        AlterEgo::EquipmentItem boots;boots.id=45;boots.slot="Boots";boots.tab=2;
+        boots.upgrades={8};boots.upgrades_observed=true;
+        ch.equipment.push_back(boots);
+        assert(!SocketCaptureFailure(ch,2,ExactSocketKinds(),infusionCapacity,upgradeCapacity).empty());
+        assert(RetrievedSocketCaptureFailure(ch,2,ExactSocketKinds()).empty());
+        AlterEgo::BuildGearSlot emptyBoots;
+        assert(CaptureRetrievedInfusions(emptyBoots,boots)&&emptyBoots.infusion_snapshot&&emptyBoots.infusion_ids.empty());
+        AlterEgo::BuildGearSlot reportedRing;
+        assert(CaptureRetrievedInfusions(reportedRing,ring)&&reportedRing.infusion_ids==std::vector<uint32_t>{9});
+        auto invalid=boots;invalid.infusions={0};ch.equipment.back()=invalid;
+        assert(!RetrievedSocketCaptureFailure(ch,2,ExactSocketKinds()).empty());
+        assert(!CaptureRetrievedInfusions(emptyBoots,invalid));
+        ch.equipment.back()=boots;ch.equipment.back().physical_supplement=true;
+        assert(!CaptureRetrievedInfusions(emptyBoots,ch.equipment.back()));
+        ch.equipment.pop_back();
         // The old no-capacity path remains strict for partial Live lists.
         assert(!failure(ExactSocketKinds()).empty());
         // Complete positive and complete empty collections remain admissible.
@@ -224,6 +242,7 @@ int case_build_compare_core(int, char**) {
         ch.build_tabs={build};
         ch.equipment.push_back(weapon);
         assert(SocketCaptureFailure(ch,2,ExactSocketKinds(),none)=="Equipment rows are ambiguous.");
+        assert(RetrievedSocketCaptureFailure(ch,2,ExactSocketKinds())=="Equipment rows are ambiguous.");
         assert(FindBuild(ch,2)==&ch.build_tabs.front());
         ch.equipment.pop_back();
         // The semantic counts retain positive preview information; exact

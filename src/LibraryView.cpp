@@ -408,10 +408,10 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         AlterEgo::BuildGearSlot gs;
                         gs.slot = eq.slot;
                         gs.item_id = eq.id;
-                        // Only qualified requirements enter an exact saved
-                        // component. Unselected/partial positives remain in
-                        // the retrieved source and its inspection views.
-                        CaptureSource::CaptureExactInfusions(gs,eq,VerifiedRetrievedInfusionCapacity(eq));
+                        // This is the retrieved API source, never the
+                        // partial Live projection. Restore historical
+                        // capture of the reported requirement list.
+                        CaptureSource::CaptureRetrievedInfusions(gs,eq);
 
                         // Resolve stat name
                         gs.stat_id = eq.stat_id;
@@ -429,8 +429,8 @@ static AlterEgo::SavedBuild CaptureRetrievedBuildSnapshot(
                         const bool isWeapon=CaptureSource::WeaponCaptureSlot(eq.slot);
 
                         // Resolve upgrades (runes for armor, sigils for weapons)
-                        const bool upgradesComplete=SocketEvidence::UpgradesComplete(eq,VerifiedRetrievedUpgradeCapacity(eq));
-                        for (size_t ui = 0; upgradesComplete&&ui < eq.upgrades.size(); ui++) {
+                        const bool validUpgrades=CaptureSource::ValidRetrievedSocketIds(eq.upgrades);
+                        for (size_t ui = 0; validUpgrades&&ui < eq.upgrades.size(); ui++) {
                             if (eq.upgrades[ui] == 0) continue;
                             const auto upInfo = AlterEgo::GW2API::GetItemInfo(eq.upgrades[ui]);
                             std::string upName = upInfo?upInfo->name:std::string();
@@ -499,8 +499,7 @@ int ActiveEquipmentTab(const AlterEgo::Character& ch) {
 AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int buildIndex, int equipmentTab,
     std::string* equipmentFailure) {
     const auto failure=CaptureSource::HasRetrievedEquipmentBody(ch,equipmentTab)?
-        CaptureSource::SocketCaptureFailure(ch,equipmentTab,CaptureSource::ExactSocketKinds(),
-            VerifiedRetrievedInfusionCapacity,VerifiedRetrievedUpgradeCapacity):
+        CaptureSource::RetrievedSocketCaptureFailure(ch,equipmentTab,CaptureSource::ExactSocketKinds()):
         std::string("Equipment tab unavailable.");
     if(equipmentFailure)*equipmentFailure=failure;
     if (buildIndex < 0 || buildIndex >= (int)ch.build_tabs.size()) return {};
@@ -1188,8 +1187,7 @@ static void RenderSaveToLibraryDialog() {
     if(sourceChar&&needsEquipment&&!fashion&&!ambiguousGear){
         const auto kindsToCapture=g_SaveLibTarget==0?CaptureSource::ExactSocketKinds():
             entireSet?g_SaveLibSetKinds:std::set<std::string>{keys[g_SaveLibComponentKind]};
-        socketFailure=CaptureSource::SocketCaptureFailure(*sourceChar,g_SaveLibEquipTab,kindsToCapture,
-            VerifiedRetrievedInfusionCapacity,VerifiedRetrievedUpgradeCapacity);
+        socketFailure=CaptureSource::RetrievedSocketCaptureFailure(*sourceChar,g_SaveLibEquipTab,kindsToCapture);
     }
     // A complete loadout can retain its build with no equipped gear.
     // An empty reusable equipment set is not representable in this library.

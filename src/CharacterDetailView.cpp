@@ -582,6 +582,10 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 entries.push_back({kind==UpgradeKind::Enrichment?kind:UpgradeKind::Infusion,id,{},{}});
             }
             RenderInstalledUpgradeGroups(entries,item_info.get(),std::strcmp(slotName,"Amulet")!=0,
+                // Retrieved API rows retain the historical installed-list
+                // presentation. Partial Live rows still need coverage proof.
+                (!partial&&!eq->physical_supplement&&eq->tab>0&&
+                    RetrievedComparisonTabKnown(ch,eq->tab,false))||
                 SocketEvidence::InfusionsComplete(*eq,partial?std::nullopt:VerifiedRetrievedInfusionCapacity(*eq)));
             },[&]{
             // Appearance is a separate lightweight section, only when present.
