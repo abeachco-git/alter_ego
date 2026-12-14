@@ -70,6 +70,15 @@ int case_character_request(int,char**) {
         Stats::Row known,missing;known.name="Known";missing.name="Missing";known.capacity.free=0;
         assert(Stats::Value(known,Stats::FreeSlots)==0);assert(!Stats::Value(missing,Stats::FreeSlots));
         assert(Stats::Less(known,missing,Stats::FreeSlots,true)&&Stats::Less(known,missing,Stats::FreeSlots,false));
+        known.coreStamp=1;known.level=0;known.seconds=0;known.deaths=0;
+        assert(!Stats::CountValue(known,Stats::Level));
+        assert(Stats::CountValue(known,Stats::Playtime)==0&&Stats::CountValue(known,Stats::Deaths)==0);
+        assert(!Stats::Rate(known)&&!Stats::Share(0,0)&&Stats::Share(0,10)==0);
+        const auto summary=Stats::Summarize({known,missing});
+        assert(summary.totals.playCount==1&&summary.totals.seconds==0&&summary.totals.deathCount==1);
+        known.seconds=3600;assert(Stats::Rate(known)==0);
+        known.capacity.free=INT64_MAX;assert(Stats::CountValue(known,Stats::FreeSlots)==INT64_MAX);
+        account.rosterKnown=true;assert(Stats::RosterPlaytime(account,{})==0);
     }
     {
         namespace B=AlterEgo::CharacterBatch;namespace S=AlterEgo::CharacterScopes;

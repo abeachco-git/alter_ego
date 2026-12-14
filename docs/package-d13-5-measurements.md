@@ -11,3 +11,8 @@
 - Character age/deaths use the existing nonnegative domain and absent sentinel, with checked integer decoding for live API and cache restoration. Level remains 1–80. Unobserved values are omitted on cache serialization. Explicit zero playtime is rendered.
 - Shared crafting decoder preserves zero ratings and false active flags, handles complete empty lists, rejects incomplete fresh observations, and retains missing legacy ratings as unknown without manufacturing zero. Cache restoration uses the same decoder; incomplete legacy coverage is not promoted. Malformed rows lacking identity/active evidence cannot become known rows. Private observations share checked measurement bounds. Previously persisted fabricated zero values cannot be distinguished retrospectively without independent evidence.
 - Portable character request and actual private database round-trip regressions added. No schema or Live provider change. Qualification pending.
+
+## Source checkpoint 3: Vault and statistics
+- Shared Vault summary uses 64-bit reward arithmetic and retains known zero and unknown rewards separately. Qualified empty special responses remain distinguishable from missing data; daily/weekly nonempty qualification is unchanged.
+- Statistics retains measured zero distributions; zero-denominator shares are undefined (N/A), not zero percent. Exact integer capacity display and checked capacity aggregation avoid floating-point narrowing. Character level remains positive-only.
+- Production-helper regressions added; CI and DLL qualification pending. Remaining F1 reset/restart and requirement-consumer audit is not closed.

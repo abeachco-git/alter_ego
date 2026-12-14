@@ -168,24 +168,19 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
 {
     // One heading for title, reset, claimed count and Astral Acclaim.
     // Count progress by completed objectives, independent of claiming rewards.
-    int claimedCount = 0, completedCount = 0, totalAA = 0, earnedAA = 0;
-    bool unknownReward=false;
-    for (const auto& o : period.objectives) {
-        if (o.claimed) { ++claimedCount; if(o.rewardKnown)earnedAA += o.acclaim; }
-        if (o.claimed || o.isDone()) ++completedCount;
-        if(o.rewardKnown)totalAA += o.acclaim;else unknownReward=true;
-    }
-    totalAA += period.meta_reward_astral;
-    if (period.meta_reward_claimed) earnedAA += period.meta_reward_astral;
+    const auto totals=NativeProgress::SummarizeVault(period);
+    const auto claimedCount=totals.claimed,completedCount=totals.completed;
+    const auto earnedAA=static_cast<long long>(totals.earned),totalAA=static_cast<long long>(totals.total);
+    const bool unknownReward=totals.unknownReward;
     char suffix[64], summary[96];
     snprintf(suffix, sizeof(suffix), "(%s)", resetLabel);
     if(period.objectives.empty())
         snprintf(summary,sizeof(summary),"%s",period.verifiedEmpty?"No objectives":"No current objective data");
     else if(unknownReward)
-        snprintf(summary,sizeof(summary),"%d/%zu claimed   %d/%d known AA (+ ?)",
+        snprintf(summary,sizeof(summary),"%zu/%zu claimed   %lld/%lld known AA (+ ?)",
                  claimedCount,period.objectives.size(),earnedAA,totalAA);
     else
-        snprintf(summary, sizeof(summary), "%d/%zu claimed   %d/%d AA",
+        snprintf(summary, sizeof(summary), "%zu/%zu claimed   %lld/%lld AA",
                  claimedCount, period.objectives.size(), earnedAA, totalAA);
     // A Vault period is fully claimed only after both its objectives and
     // all available Astral Acclaim (including its meta reward) are claimed.
@@ -219,9 +214,9 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
     }
     // Gold while partial; no redundant bar for 0% or 100%.
     if (completedCount > 0 &&
-        completedCount < static_cast<int>(period.objectives.size())) {
+        completedCount < period.objectives.size()) {
         AlterEgo::CompletionTheme::RenderPartialProgress(
-            completedCount, static_cast<int>(period.objectives.size()), 4.0f);
+            static_cast<int>(completedCount), static_cast<int>(period.objectives.size()), 4.0f);
         ImGui::Spacing();
     }
 

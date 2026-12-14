@@ -169,6 +169,20 @@ int case_section_refresh(int, char**) {
         assert(V::Qualified({special},f,observed).size()==1);
         special.period_end_unix_ms.value-=1000;
         assert(V::Qualified({special},f,observed).empty());
+        {
+            namespace N=AlterEgo::NativeProgress;
+            const auto empty=N::ParseVault(N::Json{{"objectives",N::Json::array()}},true);
+            assert(empty.verifiedEmpty&&!Period{}.verifiedEmpty);
+            const N::Json objective={{"id",1},{"title","Zero"},{"track","PvE"},{"acclaim",0},{"progress_current",0},{"progress_complete",1},{"claimed",false}};
+            auto measured=N::ParseVault(N::Json{{"objectives",N::Json::array({objective})}},true);
+            auto sum=N::SummarizeVault(measured);assert(sum.earned==0&&sum.total==0&&sum.claimed==0&&!sum.unknownReward);
+            measured.objectives[0].acclaim=INT32_MAX;measured.objectives[0].claimed=true;
+            measured.objectives.push_back(measured.objectives[0]);
+            measured.meta_reward_astral=INT32_MAX;measured.meta_reward_claimed=true;
+            sum=N::SummarizeVault(measured);assert(sum.total==int64_t(INT32_MAX)*3&&sum.earned==sum.total);
+            measured.objectives[0].rewardKnown=false;
+            sum=N::SummarizeVault(measured);assert(sum.unknownReward&&sum.total==int64_t(INT32_MAX)*2);
+        }
         Period period;period.meta_reward_astral=20;period.meta_progress_current=1;
         assert(VaultChest(period)==VaultChestState::Unknown);
         AlterEgo::NativeProgress::Objective o;o.id=11;o.progress_complete=10;o.progress_current=2;

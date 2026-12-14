@@ -119,6 +119,23 @@ struct Period {
     // Display-only: a verified empty response is distinct from missing data.
     bool verifiedEmpty=false;
 };
+struct VaultSummary {
+    size_t claimed=0,completed=0;
+    int64_t total=0,earned=0;
+    bool unknownReward=false;
+};
+inline VaultSummary SummarizeVault(const Period& period){
+    VaultSummary out;
+    for(const auto& o:period.objectives){
+        if(o.claimed)++out.claimed;
+        if(o.claimed||o.isDone())++out.completed;
+        if(o.rewardKnown){out.total+=o.acclaim;if(o.claimed)out.earned+=o.acclaim;}
+        else out.unknownReward=true;
+    }
+    out.total+=period.meta_reward_astral;
+    if(period.meta_reward_claimed)out.earned+=period.meta_reward_astral;
+    return out;
+}
 inline Period ParseVault(const Json& j,bool special){
     Period out;
     if(!special){
@@ -129,6 +146,7 @@ inline Period ParseVault(const Json& j,bool special){
     }
     const auto& objectives=j.at("objectives");
     if(!objectives.is_array()||(!special&&objectives.empty()))throw std::runtime_error("Invalid Vault objectives");
+    out.verifiedEmpty=objectives.empty();
     std::set<uint32_t> seen;
     for(const auto& raw:objectives){
         Objective o;o.id=NativeInventory::ItemId(raw.at("id"));

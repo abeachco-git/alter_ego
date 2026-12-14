@@ -163,8 +163,12 @@ struct Projection {
     bool all=false;
 };
 enum Column {Name,Profession,Age,Playtime,Deaths,DeathRate,LastLogin,Birthday,Level,BagSlots,EquippedBags,InventorySlots,FreeSlots,BuildTabs,EquipmentTabs};
-inline std::optional<double> Value(const Row& r,int column){
-    if(column==LastLogin)return r.login>0?std::optional<double>(double(r.login)):std::nullopt;
+inline std::optional<double> Share(double part,double total){
+    if(part<0||total<=0)return std::nullopt;
+    return part/total;
+}
+inline std::optional<int64_t> CountValue(const Row& r,int column){
+    if(column==LastLogin)return r.login>0?std::optional<int64_t>(r.login):std::nullopt;
     const auto& cap=r.capacity;
     int64_t capacity=-1;
     switch(column){
@@ -173,12 +177,16 @@ inline std::optional<double> Value(const Row& r,int column){
     case BuildTabs:capacity=cap.buildTabs;break;case EquipmentTabs:capacity=cap.equipmentTabs;break;
     default:break;
     }
-    if(column>=BagSlots&&column<=EquipmentTabs)return capacity>=0?std::optional<double>(double(capacity)):std::nullopt;
+    if(column>=BagSlots&&column<=EquipmentTabs)return capacity>=0?std::optional<int64_t>(capacity):std::nullopt;
     if(!r.Core())return std::nullopt;
-    if(column==DeathRate)return Rate(r);
     int64_t n=-1;
-    switch(column){case Age:n=r.birthday.days;break;case Playtime:n=r.seconds;break;case Deaths:n=r.deaths;break;case Birthday:n=r.birthday.until;break;case Level:n=r.level;break;default:break;}
-    return n>=0?std::optional<double>(double(n)):std::nullopt;
+    switch(column){case Age:n=r.birthday.days;break;case Playtime:n=r.seconds;break;case Deaths:n=r.deaths;break;case Birthday:n=r.birthday.until;break;case Level:n=r.level>=1&&r.level<=80?r.level:-1;break;default:break;}
+    return n>=0?std::optional<int64_t>(n):std::nullopt;
+}
+inline std::optional<double> Value(const Row& r,int column){
+    if(column==DeathRate)return Rate(r);
+    const auto n=CountValue(r,column);
+    return n?std::optional<double>(double(*n)):std::nullopt;
 }
 inline bool IdentityLess(const Row& a,const Row& b){return std::tie(a.name,a.account,a.id)<std::tie(b.name,b.account,b.id);}
 inline bool Less(const Row& a,const Row& b,int col,bool asc){

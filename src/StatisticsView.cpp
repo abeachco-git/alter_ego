@@ -172,13 +172,13 @@ static void Pair(const char* label,const std::string& value){
 }
 static std::vector<BarDisplay> PrepareBars(std::vector<Group> groups,int64_t total,bool hours){
     std::vector<BarDisplay> out;
-    if(total<=0)return out;
     const auto value=[&](const Group& g){return hours?g.totals.seconds:int64_t(g.totals.count);};
     std::stable_sort(groups.begin(),groups.end(),[&](const auto& x,const auto& y){return value(x)!=value(y)?value(x)>value(y):x.name<y.name;});
     for(const auto& g:groups){
         if(hours&&!g.totals.playCount)continue;
         const auto n=value(g);
-        out.push_back({g.name,(hours?Hours(n):Count(n))+" / "+Decimal(double(n)*100.0/total)+"%",float(double(n)/total)});
+        const auto share=Share(double(n),double(total));
+        out.push_back({g.name,(hours?Hours(n):Count(n))+" / "+(share?Decimal(*share*100.0)+"%":"N/A"),float(share.value_or(0.0))});
     }
     return out;
 }
@@ -195,7 +195,7 @@ static const std::array<float,3>& BarWidths(Prepared& data,size_t index,const st
 }
 static void Bars(const char* id,const std::vector<BarDisplay>& groups,int64_t total,bool hours,
     const std::array<float,3>& widths,const Actions& a){
-    if(total<=0){ImGui::TextWrapped("No positive reported values.");return;}
+    if(groups.empty()){ImGui::TextWrapped("No reported values.");return;}
     const float available=std::max(1.f,ImGui::GetContentRegionAvail().x);
     const auto& style=ImGui::GetStyle();const float minimum=MeasuredWidth(widths);
     const bool scroll=available<minimum;
@@ -212,7 +212,8 @@ static void Bars(const char* id,const std::vector<BarDisplay>& groups,int64_t to
         if(hours&&g.name!="Unknown"){a.professionIcon(g.name);ImGui::TextColored(color,"%s",g.name.c_str());}
         else ImGui::TextUnformatted(g.name.c_str());
         ImGui::TableSetColumnIndex(1);ImGui::PushStyleColor(ImGuiCol_PlotHistogram,color);
-        ImGui::ProgressBar(g.share,ImVec2(-1,ImGui::GetTextLineHeight()*.65f),"");
+        if(total>0)ImGui::ProgressBar(g.share,ImVec2(-1,ImGui::GetTextLineHeight()*.65f),"");
+        else ImGui::TextDisabled("N/A");
         ImGui::PopStyleColor();
         Cell(2,g.value,true);
     }
@@ -390,7 +391,9 @@ static AccountDisplay PrepareAccount(const AccountRow& account,const std::vector
             }else if(const auto result=account.collectionCompletion.find(field);result!=account.collectionCompletion.end()){
                 const auto& completion=result->second;
                 char percentage[24];
-                std::snprintf(percentage,sizeof(percentage),"%.1f%%",100.0*completion.matched/completion.total);
+                const auto share=Share(double(completion.matched),double(completion.total));
+                if(share)std::snprintf(percentage,sizeof(percentage),"%.1f%%",100.0*(*share));
+                else std::snprintf(percentage,sizeof(percentage),"N/A");
                 metric.value=Count(completion.matched);
                 metric.total=Count(completion.total);
                 metric.detail=metric.value+" / "+metric.total+" ("+percentage+")\nCompletion within the qualified cached ArenaNet catalogue.";
@@ -524,17 +527,18 @@ Prepared Prepare(Statistics::Projection input){
             out.crafts.push_back({r,c,{Count(craft.level),craft.active?(*craft.active?"Yes":"No"):"Unknown"}});
         }
     std::array<int64_t,5> totals{};
+    std::array<bool,5> overflow{};
     out.characterCells.reserve(out.rows.size());out.capacityCells.reserve(out.rows.size());
     for(const auto& r:out.rows){
         const auto label=CharacterLabel(r,out.all);
-        out.characterCells.push_back({label,r.Core()&&!r.profession.empty()?r.profession:"Unknown",Count(r.Core()?r.level:-1),AgeText(r),
+        out.characterCells.push_back({label,r.Core()&&!r.profession.empty()?r.profession:"Unknown",Count(CountValue(r,Level).value_or(-1)),AgeText(r),
             Days(r.Core()?r.birthday.until:-1),Hours(r.Core()?r.seconds:-1),Count(r.Core()?r.deaths:-1),RateText(Rate(r)),Login(r)});
         std::array<std::string,7> cells;cells[0]=label;
-        for(size_t i=1;i<cells.size();++i){const auto n=Value(r,int(CapacityColumns[i].id)-1);cells[i]=Count(n?int64_t(*n):-1);
-            if(i>=2&&n){totals[i-2]+=int64_t(*n);++out.capacityKnown[i-2];}}
+        for(size_t i=1;i<cells.size();++i){const auto n=CountValue(r,int(CapacityColumns[i].id)-1);cells[i]=Count(n.value_or(-1));
+            if(i>=2&&n){const auto k=i-2;if(*n>INT64_MAX-totals[k])overflow[k]=true;else totals[k]+=*n;++out.capacityKnown[k];}}
         out.capacityCells.push_back(std::move(cells));
     }
-    for(size_t i=0;i<totals.size();++i)out.capacityTotals[i]=Count(out.capacityKnown[i]?totals[i]:-1);
+    for(size_t i=0;i<totals.size();++i)out.capacityTotals[i]=Count(out.capacityKnown[i]&&!overflow[i]?totals[i]:-1);
     out.overview={{"Characters",Count(t.count)},{"Level 80",t.known?Count(t.level80)+" / "+Count(t.count):"Unknown"},
         {"Playtime",Hours(t.playCount?t.seconds:-1)},{"Deaths",Count(t.deathCount?t.deaths:-1)},
         {"Average age",t.ageCount?std::to_string(static_cast<int64_t>(double(t.ageDays)/t.ageCount/365.2425))+"y "+std::to_string(static_cast<int64_t>(std::fmod(double(t.ageDays)/t.ageCount,365.2425)))+"d":"Unknown"},
