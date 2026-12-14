@@ -25,9 +25,8 @@ static ImU32 VaultTrackColor(const std::string& track) {
 
 // Assistance is contextual and never changes completion state or starts a query.
 AlterEgo::VaultAssist::Options VaultOptions(const VaultObjective& obj,bool showAssistance) {
-    if (!showAssistance || obj.claimed || obj.isDone()) return {};
-    // The account response remains authoritative for current objective and progress.
-    // Resolve the public definition by exact ID; do not apply stale conflicting definitions.
+    if (!showAssistance || !obj.metadataKnown || obj.claimed || obj.isDone()) return {};
+    // Match assistance against the already resolved objective metadata.
     const auto catalog=AlterEgo::PublicCatalog::Get();
     auto it=catalog->objectives.find(obj.id);
     if(it!=catalog->objectives.end() &&
@@ -56,8 +55,9 @@ static VaultRowMetrics MeasureVaultRow(const VaultObjective& obj){
     m.pill=obj.rewardKnown?"+"+std::to_string(obj.acclaim):"?";
     m.pillSize=MeasureCompletionText(m.pill.c_str());
     m.pillWidth=m.pillSize.x+10.f*m.scale;
-    if(!m.done&&(obj.progress_complete>1||obj.liveOnly)){
-        m.progress=std::to_string(obj.progress_current)+"/"+std::to_string(obj.progress_complete);
+    if(!m.done&&(obj.progress_complete>1||obj.liveOnly||!obj.progressKnown||!obj.requiredKnown)){
+        m.progress=(obj.progressKnown?std::to_string(obj.progress_current):"?")+
+            std::string("/")+(obj.requiredKnown?std::to_string(obj.progress_complete):"?");
         m.progressSize=MeasureCompletionText(m.progress.c_str());
         m.progressWidth=m.progressSize.x+6.f*m.scale;
     }
@@ -108,7 +108,7 @@ static void RenderVaultObjectiveRow(int period,const VaultObjective& obj,float w
         pillBg     = IM_COL32(35, 37, 41, 190);
         pillBorder = IM_COL32(89, 93, 96, 140);
         pillText   = AlterEgo::CompletionTheme::kCompleteText;
-    } else if (done) {
+    } else if (done&&obj.claimKnown) {
         // earned but unclaimed — the actionable state, brightest
         pillBg     = IM_COL32(80, 60, 18, 230);
         pillBorder = IM_COL32(232, 196, 122, 255);
@@ -142,17 +142,23 @@ static void RenderVaultObjectiveRow(int period,const VaultObjective& obj,float w
     if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         AlterEgo::UI::TooltipLine(obj.title.c_str(),AlterEgo::UI::TooltipTitle);
-        if(obj.liveOnly)ImGui::TextDisabled("Current objective observed by Live (ID %u)",obj.id);
-        if(!obj.rewardKnown)ImGui::TextDisabled("Astral Acclaim reward not resolved by API yet");
+        if(obj.liveObserved)
+            ImGui::TextDisabled("Live objective (ID %u); progress: %s; claim: %s",obj.id,
+                obj.liveProgress?"Live":obj.progressKnown?"API":"unavailable",
+                obj.liveClaim?"Live":obj.claimKnown?"API":"unavailable");
+        else if(obj.liveOnly)ImGui::TextDisabled("Current objective observed by Live (ID %u)",obj.id);
+        if(!obj.rewardKnown)ImGui::TextDisabled("Astral Acclaim reward unavailable");
         if (claimed)
             ImGui::TextColored(ImVec4(0.55f, 0.88f, 0.58f, 1.0f), "Completed - reward claimed");
-        else if (done)
-            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.45f, 1.0f), "Completed - reward unclaimed");
-        else {
-            ImGui::TextDisabled("Not completed");
+        else if (done){
+            if(obj.claimKnown)ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.45f, 1.0f), "Completed - reward unclaimed");
+            else ImGui::TextDisabled("Completed - reward claim status unavailable");
+        }else {
+            ImGui::TextDisabled("%s",obj.progressKnown&&obj.requiredKnown?"Not completed":"Progress unavailable");
             if(!metrics.progress.empty())ImGui::TextDisabled("Progress: %s",metrics.progress.c_str());
         }
-        const auto description=AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,obj.acclaim,obj.id);
+        const auto description=obj.metadataKnown&&obj.rewardKnown?
+            AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,obj.acclaim,obj.id):std::string{};
         if(!description.empty()){
             ImGui::Separator();
             AlterEgo::UI::TooltipLine(description.c_str());
@@ -176,21 +182,24 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
     snprintf(suffix, sizeof(suffix), "(%s)", resetLabel);
     if(period.objectives.empty())
         snprintf(summary,sizeof(summary),"%s",period.verifiedEmpty?"No objectives":"No current objective data");
-    else if(unknownReward)
-        snprintf(summary,sizeof(summary),"%zu/%zu claimed   %lld/%lld known AA (+ ?)",
-                 claimedCount,period.objectives.size(),earnedAA,totalAA);
+    else if(period.membershipPartial)
+        snprintf(summary,sizeof(summary),"%zu claimed (partial)   %lld known AA",
+                 claimedCount,earnedAA);
+    else if(unknownReward||totals.unknownClaim)
+        snprintf(summary,sizeof(summary),"%zu/%zu claimed%s   %lld/%lld known AA (+ ?)",
+                 claimedCount,period.objectives.size(),totals.unknownClaim?" (+ ?)":"",earnedAA,totalAA);
     else
         snprintf(summary, sizeof(summary), "%zu/%zu claimed   %lld/%lld AA",
                  claimedCount, period.objectives.size(), earnedAA, totalAA);
     // A Vault period is fully claimed only after both its objectives and
     // all available Astral Acclaim (including its meta reward) are claimed.
-    const bool fullyClaimed = !unknownReward &&
+    const bool fullyClaimed = !unknownReward && !totals.unknownClaim && !period.membershipPartial &&
         SectionRefresh::VaultClaimed(period,sectionIndex<2) && earnedAA >= totalAA;
     if (!toggle(sectionIndex, title, suffix,
                                   summary, fullyClaimed,seasonEnd))
         return;
     if (period.objectives.empty()) {
-        ImGui::TextDisabled("%s",period.verifiedEmpty?"No objectives returned by API.":"No current objective data.");
+        ImGui::TextDisabled("%s",period.verifiedEmpty?"No objectives.":"No current objective data.");
         return;
     }
 
@@ -199,7 +208,7 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
         using State=SectionRefresh::VaultChestState;
         // Daily has an independently observed individual-claim counter.
         // Do not turn a derived lower bound into a group reward claim.
-        const auto lowerBound=sectionIndex==0?SectionRefresh::DailyClaimProgressLowerBound(period):std::nullopt;
+        const auto lowerBound=sectionIndex==0&&!period.liveMembership?SectionRefresh::DailyClaimProgressLowerBound(period):std::nullopt;
         if(lowerBound){
             ImGui::TextDisabled("Completion chest: at least %d/%d claimed (API: %d/%d)",
                 *lowerBound,period.meta_progress_complete,period.meta_progress_current,period.meta_progress_complete);
@@ -213,7 +222,7 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
         }
     }
     // Gold while partial; no redundant bar for 0% or 100%.
-    if (completedCount > 0 &&
+    if (!period.membershipPartial && !totals.unknownProgress && completedCount > 0 &&
         completedCount < period.objectives.size()) {
         AlterEgo::CompletionTheme::RenderPartialProgress(
             static_cast<int>(completedCount), static_cast<int>(period.objectives.size()), 4.0f);

@@ -188,6 +188,12 @@ struct LiveVaultEvidence {
     LV::Progress progress;
 };
 static LiveVaultEvidence g_LiveVaultEvidence;
+static std::array<LV::IndependentGroupState,3> g_IndependentVaultEvidence;
+struct VaultDisplayCoverage {
+    std::string account;
+    std::array<int64_t,3> ends{};
+    std::array<bool,3> complete{},admitted{};
+};
 
 // =========================================================================
 // Clears - Backend (reset calculations, fetch, API response)
@@ -365,6 +371,7 @@ static void PollLiveVault(){
             g_LiveVaultDemand.ConsumeManual();
             return;
         }
+        const bool independent=LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT);
         LV::Fence fence;
         uint64_t demand=0;
         bool manual=false;
@@ -376,20 +383,21 @@ static void PollLiveVault(){
             manual=g_LiveVaultDemand.Manual(sample->wire);
             if(!manual&&!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
             demand=g_LiveVaultDemand.Begin();
-            g_LiveVaultCadence.ObserveDemand(sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
-            if(g_LiveVaultPending||g_VaultFetching.load())return;
-            if(std::none_of(fence.eligible.begin(),fence.eligible.end(),[](bool v){return v;})){
+            // DemandEpoch and departure retirement already own the demand edge.
+            // Auto alarms call once per second, not every ImGui frame.
+            if(g_LiveVaultPending||(!independent&&g_VaultFetching.load()))return;
+            if(!LV::AcquisitionAllowed(independent,g_VaultFetching.load(),fence)){
                 g_LiveVaultDemand.ConsumeManual();return;
             }
             if(!g_LiveVaultCadence.Claim(sample->wire,manual,std::chrono::steady_clock::now()))return;
             // Construct the objective list only for an admitted poll, not every frame.
-            expected=LV::Expected(fence,{&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial});
+            if(!independent)expected=LV::Expected(fence,{&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial});
             g_LiveVaultDemand.ConsumeManual();
-            if(expected.empty())return;
+            if(!independent&&expected.empty())return;
             g_LiveVaultPending=true;claimed=true;
         }
         const auto finish=[] {std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;};
-        AlterEgo::Background::Workers().Launch([sample=*sample,fence,demand,manual,expected=std::move(expected),finish]{
+        AlterEgo::Background::Workers().Launch([sample=*sample,fence,demand,manual,independent,expected=std::move(expected),finish]{
             const auto run=[&]{
                 AlterEgo::Background::Checkpoint();
                 if(!manual&&!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
@@ -399,23 +407,46 @@ static void PollLiveVault(){
                 if(!request)return;
                 {
                     std::lock_guard<std::mutex> lock(g_ClearsMutex);
-                    if(!g_LiveVaultDemand.Current(demand)||!(fence==LiveVaultFenceLocked())||g_VaultFetching.load())return;
+                    if(!LV::PublicationAllowed(independent,g_LiveVaultDemand.Current(demand),fence,
+                        LiveVaultFenceLocked(),g_VaultFetching.load()))return;
                 }
                 const auto stamp=AlterEgo::Cache::ObservationTime();
-                const auto result=LH::ReadVault(*request,expected,GWL_MAX_OBJECTIVES,[]()->std::optional<GWL_Context>{
+                const auto result=LH::ReadVaultSelected(*request,expected,[]()->std::optional<GWL_Context>{
                     const auto fresh=LH::CurrentGameplay();
                     return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
                 });
                 const auto received=std::chrono::steady_clock::now();
                 if(result.disposition!=AlterEgo::Live::ReadDisposition::Accepted)return;
-                auto progress=LV::Qualified(result.rows,fence,std::time(nullptr));
-                if(progress.empty())return;
+                if(bool(result.extensionCapabilities&GWL_CAP_INDEPENDENT_VAULT)!=independent)return;
+                LV::Progress progress;
+                if(!independent){
+                    std::vector<GWL_VaultRow> rows;
+                    for(const auto& item:result.rows){
+                        const auto* row=std::get_if<GWL_VaultRow>(&item);if(!row)return;rows.push_back(*row);
+                    }
+                    progress=LV::Qualified(rows,fence,std::time(nullptr));
+                    if(progress.empty())return;
+                }
                 (void)AlterEgo::NativeAccounts::CommitIfCharacterCurrent(account,sample.address,[&]{
                     const auto fresh=LH::CurrentGameplay();
                     if(!fresh||!gwl_contract::same_context(fresh->wire,request->context))return false;
                     std::lock_guard<std::mutex> lock(g_ClearsMutex);
-                    if(!g_LiveVaultDemand.Current(demand)||!(fence==LiveVaultFenceLocked())||g_VaultFetching.load())return false;
-                    g_LiveVaultEvidence={fence,request->context,stamp,std::move(progress)};
+                    const auto now=std::time(nullptr);
+                    const auto current=LiveVaultFenceLocked(now);
+                    if(!LV::PublicationAllowed(independent,g_LiveVaultDemand.Current(demand),fence,
+                        current,g_VaultFetching.load()))return false;
+                    if(independent){
+                        const auto groups=LV::QualifiedIndependent(result.rows,current,now);
+                        const auto steady=std::chrono::steady_clock::now();
+                        const AlterEgo::LiveDemand::Receipt receipt{
+                            AlterEgo::RefreshEngine::LiveReadScope::Vault,request->context,received,stamp,0};
+                        bool accepted=false;
+                        for(size_t i=0;i<groups.size();++i)if(groups[i])
+                            accepted=g_IndependentVaultEvidence[i].Accept(*groups[i],current,i,now,receipt,steady)||accepted;
+                        if(!accepted)return false;
+                    }else{
+                        g_LiveVaultEvidence={fence,request->context,stamp,std::move(progress)};
+                    }
                     g_LiveVaultCadence.Accepted(request->context,stamp,received);
                     return true;
                 });
@@ -735,6 +766,9 @@ static void FetchVaultData(bool skipClaimedSections) {
 }
 
 static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error){
+    // Sample outside the completion locks. The credential publication gate
+    // remains owned by the caller for a successful response.
+    const auto liveSample=status==200&&LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT)?LH::CurrentGameplay():std::nullopt;
     std::lock_guard<std::mutex> saving(g_VaultSaveMutex);
     nlohmann::json snapshot;
     bool save=false;
@@ -765,7 +799,17 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
         const auto& prior=type==0?g_VaultPriorDaily:type==1?g_VaultPriorWeekly:g_VaultPriorSpecial;
         const bool held=admission.Successful()&&VaultRolloverPending(type)&&
             ClearsReset::HoldVault(prior,period,admission.Elapsed(),g_VaultSectionRetry[type].failures,type==2);
-        if(admission.Successful()&&!held){
+        bool contradicted=false;
+        if(admission.Successful()&&liveSample&&liveSample->address.account==account){
+            const auto fence=LiveVaultFenceLocked(static_cast<std::time_t>(admission.now));
+            const auto current=g_IndependentVaultEvidence[type].Current(fence,type,admission.now,
+                liveSample->wire,std::chrono::steady_clock::now());
+            contradicted=current&&LV::ContradictsApi(*current,period,fence,type,admission.now);
+            // Authentication and entitlement evidence remains separate from
+            // membership; this successful response is not an access denial.
+            if(contradicted)g_VaultApiAccess.Verified(type);
+        }
+        if(admission.Successful()&&!held&&!contradicted){
             if(type==0){g_VaultDaily=std::move(period);g_VaultDailyRolloverPending=false;g_VaultPriorDaily={};}
             else if(type==1){g_VaultWeekly=std::move(period);g_VaultWeeklyRolloverPending=false;g_VaultPriorWeekly={};}
             else {g_VaultSpecial=std::move(period);g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;}
@@ -777,7 +821,8 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
         }else{
             g_VaultBatchFailed=true;
             g_VaultApiAccess.Failed(type,status);
-            const std::string why=held?"Rollover unverified: API returned unchanged prior period":
+            const std::string why=contradicted?"API membership does not match current Live period":
+                held?"Rollover unverified: API returned unchanged prior period":
                 !error.empty()?error:status>0?"HTTP "+std::to_string(status):"Refresh failed";
             g_VaultSectionRetry[type].FailVault(NowMs(),admission,why);
             g_VaultStatusMessage=std::string(VaultSectionName(type))+": "+why;
@@ -1259,7 +1304,7 @@ static void MaintainVaultDemand()
         g_VaultFetching = false;
         g_VaultRetryAtMs = 0;
         g_VaultDaily = {}; g_VaultWeekly = {}; g_VaultSpecial = {};
-        g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
+        g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_IndependentVaultEvidence={};g_LiveVaultCadence={};
         g_VaultApiAccess={};
         g_VaultFetched = false;
         g_VaultSectionSuccess={};UpdateVaultFreshness();
@@ -1286,36 +1331,64 @@ static void MaintainVaultDemand()
 }
 
 static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeriod& special,
-        std::chrono::system_clock::time_point& seasonEnd,LV::Fence* capturedFence=nullptr){
+        std::chrono::system_clock::time_point& seasonEnd,VaultDisplayCoverage* coverage=nullptr){
 
     const auto liveSample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
-    const auto catalog=liveSample?AlterEgo::PublicCatalog::Get():nullptr;
+    const bool hasIndependent=LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT);
+    const auto catalog=AlterEgo::PublicCatalog::Get();
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         daily=g_VaultDaily;weekly=g_VaultWeekly;special=g_VaultSpecial;seasonEnd=g_VaultSeasonEnd;
         const auto now=std::time(nullptr);
         const auto fence=LiveVaultFenceLocked(now);
-        if(capturedFence)*capturedFence=fence;
+        if(coverage)coverage->account=fence.account;
         VaultPeriod* periods[]={&daily,&weekly,&special};
+        const VaultPeriod* api[]={&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial};
+        const bool independent=liveSample&&hasIndependent&&liveSample->address.account==fence.account;
+        const auto steady=std::chrono::steady_clock::now();
+        const auto resolve=[&](auto& o){
+            if(!catalog)return;
+            const auto it=catalog->objectives.find(o.id);
+            if(it==catalog->objectives.end())return;
+            if(!it->second.title.empty()){o.title=it->second.title;o.track=it->second.track;o.metadataKnown=true;}
+            if(it->second.acclaim>=0&&it->second.acclaim<=10000){
+                o.acclaim=static_cast<int32_t>(it->second.acclaim);o.rewardKnown=true;
+            }
+        };
         for(size_t i=0;i<3;++i){
-            if(!LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i))))*periods[i]={};
+            const bool apiDisplay=LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i)));
+            const bool apiCurrent=apiDisplay&&!g_VaultApiAccess.Denied(i);
+            // Preserve the existing API-only cache display on access failure.
+            // Authorization still gates automatic alarm candidates.
+            if(!apiDisplay)*periods[i]={};
             else periods[i]->verifiedEmpty=periods[i]->objectives.empty();
+            if(coverage){
+                coverage->ends[i]=LV::ExpectedEnd(fence,i);
+                coverage->admitted[i]=apiCurrent&&(fence.eligible[i]||periods[i]->verifiedEmpty);
+                coverage->complete[i]=coverage->admitted[i];
+            }
+            if(independent){
+                const auto evidence=g_IndependentVaultEvidence[i].Current(fence,i,now,liveSample->wire,steady);
+                if(evidence){
+                    LV::ReconcileIndependent(*periods[i],*api[i],*evidence,fence,i,now,apiCurrent,resolve);
+                    if(coverage){
+                        coverage->ends[i]=LV::IndependentEnd(*evidence,fence,i);
+                        coverage->admitted[i]=true;
+                        coverage->complete[i]=!periods[i]->membershipPartial;
+                    }
+                    if(i==2)seasonEnd=std::chrono::system_clock::from_time_t(static_cast<std::time_t>(LV::IndependentEnd(*evidence,fence,i)));
+                }
+            }
+            for(auto& objective:periods[i]->objectives)resolve(objective);
         }
-        if(liveSample&&liveSample->address.account==g_VaultCacheAccount&&
+        if(!independent&&liveSample&&liveSample->address.account==g_VaultCacheAccount&&
            g_LiveVaultEvidence.fence==fence&&
            gwl_contract::same_context(g_LiveVaultEvidence.context,liveSample->wire)&&
            g_LiveVaultCadence.Current(liveSample->wire,g_LiveVaultEvidence.stamp,std::chrono::steady_clock::now())){
             for(size_t i=0;i<3;++i)if(g_LiveVaultEvidence.fence.eligible[i]){
                 const auto group=static_cast<uint32_t>(i)+GWL_VAULT_DAILY;
                 LV::Overlay(*periods[i],group,g_LiveVaultEvidence.progress);
-                LV::AppendUnresolved(*periods[i],group,g_LiveVaultEvidence.progress,[&](auto& o){
-                    if(!catalog)return;
-                    const auto it=catalog->objectives.find(o.id);
-                    if(it==catalog->objectives.end()||it->second.title.empty()||
-                       it->second.acclaim<0||it->second.acclaim>10000)return;
-                    o.title=it->second.title;o.track=it->second.track;
-                    o.acclaim=static_cast<int32_t>(it->second.acclaim);o.rewardKnown=true;
-                });
+                LV::AppendUnresolved(*periods[i],group,g_LiveVaultEvidence.progress,resolve);
             }
         }
     }
@@ -1440,22 +1513,20 @@ void MaintainVaultAutoAlarms(){
         MaintainVaultDemand();
         VaultPeriod daily,weekly,special;
         std::chrono::system_clock::time_point seasonEnd;
-        LV::Fence fence;
-        CaptureVaultDisplay(daily,weekly,special,seasonEnd,&fence);
+        VaultDisplayCoverage coverage;
+        CaptureVaultDisplay(daily,weekly,special,seasonEnd,&coverage);
         const VaultPeriod* periods[]={&daily,&weekly,&special};
         // A verified empty Special period is also positive coverage. When
         // a period is unavailable, retain but suspend old automatic records.
-        complete=fence.account==account;
-        if(fence.account==account)for(uint32_t i=0;i<3;++i){
-            // Use only positively current, non-denied API periods and their
-            // qualified display overlays. No extra source or request path.
-            const auto end=LV::ExpectedEnd(fence,i);
-            if(!fence.eligible[i]||end<=now){
-                if(!periods[i]->verifiedEmpty||end<=now)complete=false;
-                continue;
-            }
+        complete=coverage.account==account;
+        if(coverage.account==account)for(uint32_t i=0;i<3;++i){
+            const auto end=coverage.ends[i];
+            if(!coverage.complete[i])complete=false;
+            if(!coverage.admitted[i]||end<=now){complete=false;continue;}
             for(const auto& obj:periods[i]->objectives){
-                if(!obj.id||obj.claimed||obj.isDone())continue;
+                if(obj.claimed||obj.isDone())continue;
+                if(!obj.metadataKnown||!obj.claimKnown||!obj.progressKnown||!obj.requiredKnown){complete=false;continue;}
+                if(!obj.id)continue;
                 auto specific=AlterEgo::VaultAssist::SpecificScheduled(obj.title,AlterEgo::VaultView::VaultOptions(obj,true));
                 if(specific.empty())continue;
                 const auto& d=specific.front();
@@ -1619,7 +1690,7 @@ void EndVaultViewDemand() {
     if(AlterEgo::VaultReminderUI::AutoEnabled()&&AlterEgo::VaultReminderUI::Persistence().qualified)return; // independent alarm demand
     std::lock_guard<std::mutex> lock(g_ClearsMutex);
     g_VaultRetryIntent.EndDemand();
-    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
+    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_IndependentVaultEvidence={};g_LiveVaultCadence={};
     // The in-flight worker alone releases its pending claim.
 }
 
@@ -1629,7 +1700,7 @@ void RenderClears() { RenderClearsShared(false); }
 void ResetClearsPublicEpochCache(){
     AlterEgo::ClearsPublicRuntime::Reset();
     std::lock_guard<std::mutex> lock(g_ClearsMutex);
-    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};g_LiveVaultPending=false;
+    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_IndependentVaultEvidence={};g_LiveVaultCadence={};g_LiveVaultPending=false;
 }
 
 // Called globally on startup and whenever the selected account changes, not
@@ -1688,7 +1759,7 @@ void SyncCompletionAccountCaches(bool render) {
         g_LastWeeklyReset = {};
         g_ClearsStatusMsg.clear();
 
-        g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
+        g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_IndependentVaultEvidence={};g_LiveVaultCadence={};
         g_VaultApiAccess={};
         g_VaultFetching = false;
         g_VaultFetched = false;
@@ -1776,7 +1847,8 @@ void RenderVaultStatusRow() {
     if(U::Row("vault",coverage,"Vault",state,{},pending,nullptr,
         !pending&&waitingForRollover?"Awaiting sync":!pending&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
-        // Manual refresh may request one Live observation after API reconciliation.
+        // Manual refresh requests one selected Live observation; independent
+        // providers do not wait for the API batch.
         const auto sample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
         if(sample){
             std::lock_guard<std::mutex> lock(g_ClearsMutex);

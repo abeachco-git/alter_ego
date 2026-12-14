@@ -156,6 +156,93 @@ int case_section_refresh(int, char**) {
         auto claimed=row;claimed.objective_id=14;claimed.claimed=known(1);
         const auto values=V::Qualified({row,weekly,unknown,wrong,claimed},f,observed);
         assert(values.size()==2&&V::Qualified({row,row},f,observed).empty());
+        // The selected independent path has no API eligibility or objective keys.
+        auto cold=f;cold.eligible={};cold.success={};cold.epochs[2]=0;
+        assert(V::AcquisitionAllowed(true,false,cold)&&V::AcquisitionAllowed(true,true,cold));
+        assert(!V::AcquisitionAllowed(false,false,cold)&&!V::AcquisitionAllowed(false,true,f));
+        assert(V::AcquisitionAllowed(false,false,f));
+        assert(V::PublicationAllowed(true,true,cold,f,true));
+        assert(!V::PublicationAllowed(false,true,cold,f,true));
+        assert(!V::PublicationAllowed(true,false,cold,f,true));
+        auto otherAccount=f;otherAccount.account="B";
+        assert(!V::PublicationAllowed(true,true,cold,otherAccount,false));
+        GWL_VaultObservation dailySummary{};dailySummary.group=GWL_VAULT_DAILY;
+        dailySummary.membership=GWL_VAULT_MEMBERSHIP_COMPLETE;dailySummary.objective_count=1;
+        dailySummary.period_end_unix_ms=row.period_end_unix_ms;
+        GWL_VaultObservation dailyRow{};dailyRow.group=dailySummary.group;dailyRow.objective_id=215;
+        dailyRow.period_end_unix_ms=dailySummary.period_end_unix_ms;dailyRow.required=known(1);
+        dailyRow.progress=known(0);dailyRow.completed=known(0);dailyRow.claimed=known(0);
+        GWL_VaultObservation weeklySummary{};weeklySummary.group=GWL_VAULT_WEEKLY;
+        GWL_VaultObservation specialSummary{};specialSummary.group=GWL_VAULT_SPECIAL;
+        specialSummary.membership=GWL_VAULT_MEMBERSHIP_PARTIAL;specialSummary.objective_count=1;
+        specialSummary.period_end_unix_ms={GWL_VALUE_KNOWN,0,1807632000000ull};
+        auto specialRow=dailyRow;specialRow.group=GWL_VAULT_SPECIAL;
+        specialRow.period_end_unix_ms=specialSummary.period_end_unix_ms;
+        specialRow.required={};specialRow.progress={};specialRow.completed={};specialRow.claimed={};
+        std::vector<AlterEgo::Live::VaultReadRow> independentRows{dailySummary,dailyRow,weeklySummary,specialSummary,specialRow};
+        auto independent=V::QualifiedIndependent(independentRows,cold,observed);
+        assert(independent[0]&&!independent[1]&&independent[2]);
+        Period stale;AlterEgo::NativeProgress::Objective previousObjective;
+        previousObjective.id=11;previousObjective.progress_complete=1;previousObjective.progress_current=1;previousObjective.claimed=true;
+        stale.objectives.push_back(previousObjective);stale.meta_reward_claimed=true;stale.meta_reward_astral=30;
+        auto projected=stale;
+        V::ReconcileIndependent(projected,stale,*independent[0],cold,0,observed,false,[](auto&){});
+        assert(projected.objectives.size()==1&&projected.objectives[0].id==215&&
+            projected.objectives[0].progressKnown&&projected.objectives[0].progress_current==0&&
+            projected.objectives[0].claimKnown&&!projected.objectives[0].claimed&&
+            projected.chestUnknown&&!projected.meta_reward_claimed&&!projected.objectives[0].rewardKnown);
+        V::ReconcileIndependent(projected,stale,*independent[0],cold,0,observed,true,[](auto&){});
+        assert(projected.objectives.size()==1&&projected.objectives[0].id==215&&projected.chestUnknown);
+        assert(V::ContradictsApi(*independent[0],stale,cold,0,observed));
+        auto matching=projected;matching.objectives[0].claimed=true;matching.objectives[0].progress_current=1;
+        matching.objectives[0].rewardKnown=true;matching.objectives[0].acclaim=10;
+        V::ReconcileIndependent(projected,matching,*independent[0],cold,0,observed,true,[](auto&){});
+        assert(projected.objectives[0].claimKnown&&!projected.objectives[0].claimed&&
+            projected.objectives[0].progress_current==0&&projected.objectives[0].rewardKnown);
+        V::ReconcileIndependent(projected,Period{},*independent[2],cold,2,observed,false,[](auto&){});
+        assert(projected.membershipPartial&&projected.objectives.size()==1&&
+            !projected.objectives[0].progressKnown&&!projected.objectives[0].claimKnown);
+        assert(V::IndependentEnd(*independent[0],cold,0)==1797120000);
+        assert(!V::ContradictsApi(*independent[0],matching,cold,0,observed));
+        // Partial updates retain separately aged omitted rows, never renew the
+        // complete membership lease or replace it with a guessed empty group.
+        using VaultClock=std::chrono::steady_clock;
+        const auto vaultStart=VaultClock::time_point{}+std::chrono::seconds(100);
+        const AlterEgo::LiveDemand::Receipt vaultReceipt{F::LiveReadScope::Vault,ctx,vaultStart,1,0};
+        V::IndependentGroupState independentOwner;
+        auto fullGroup=*independent[0];auto secondRow=fullGroup.rows.front();secondRow.objective_id=216;
+        fullGroup.rows.push_back(secondRow);fullGroup.summary.objective_count=2;
+        assert(independentOwner.Accept(fullGroup,cold,0,observed,vaultReceipt,vaultStart));
+        auto partialGroup=fullGroup;partialGroup.summary.membership=GWL_VAULT_MEMBERSHIP_PARTIAL;
+        partialGroup.rows.resize(1);partialGroup.summary.objective_count=1;partialGroup.rows.front().progress=known(1);
+        partialGroup.rows.front().completed=known(1);
+        auto newerVaultReceipt=vaultReceipt;newerVaultReceipt.received=vaultStart+std::chrono::seconds(15);newerVaultReceipt.stamp=2;
+        assert(independentOwner.Accept(partialGroup,cold,0,observed+15,newerVaultReceipt,newerVaultReceipt.received));
+        auto retainedGroup=independentOwner.Current(cold,0,observed+15,ctx,newerVaultReceipt.received);
+        assert(retainedGroup&&V::IndependentComplete(*retainedGroup,observed+15)&&retainedGroup->rows.size()==2&&retainedGroup->rows[0].progress.value==1);
+        const auto vaultExpired=vaultStart+std::chrono::seconds(F::LiveObservationSeconds(F::LiveReadScope::Vault));
+        retainedGroup=independentOwner.Current(cold,0,observed+20,ctx,vaultExpired);
+        assert(retainedGroup&&!V::IndependentComplete(*retainedGroup,observed+20)&&retainedGroup->rows.size()==1);
+        assert(!independentOwner.Current(cold,0,observed+20,changedContext,vaultExpired));
+        auto emptyGroup=fullGroup;emptyGroup.rows.clear();emptyGroup.summary.objective_count=0;
+        newerVaultReceipt.received=vaultExpired;newerVaultReceipt.stamp=3;
+        assert(independentOwner.Accept(emptyGroup,cold,0,observed+20,newerVaultReceipt,vaultExpired));
+        retainedGroup=independentOwner.Current(cold,0,observed+20,ctx,vaultExpired);
+        assert(retainedGroup&&retainedGroup->rows.empty()&&V::IndependentComplete(*retainedGroup,observed+20));
+        V::ReconcileIndependent(projected,matching,*retainedGroup,cold,0,observed+20,true,[](auto&){});
+        assert(projected.verifiedEmpty&&projected.objectives.empty()&&projected.chestUnknown);
+        // Weekly and special are independently qualified; a daily reset
+        // cannot invalidate the unaffected groups.
+        weeklySummary.membership=GWL_VAULT_MEMBERSHIP_COMPLETE;weeklySummary.objective_count=1;
+        weeklySummary.period_end_unix_ms=weekly.period_end_unix_ms;
+        auto weeklyRow=dailyRow;weeklyRow.group=GWL_VAULT_WEEKLY;weeklyRow.period_end_unix_ms=weeklySummary.period_end_unix_ms;
+        independentRows={dailySummary,dailyRow,weeklySummary,weeklyRow,specialSummary,specialRow};
+        cold.epochs[0]+=86400;
+        independent=V::QualifiedIndependent(independentRows,cold,1797120000);
+        assert(!independent[0]&&independent[1]&&independent[2]);
+        auto nextWeek=cold;nextWeek.epochs[1]+=604800;
+        independent=V::QualifiedIndependent(independentRows,nextWeek,1797233400);
+        assert(!independent[0]&&!independent[1]&&independent[2]);
         auto noEnd=row;noEnd.period_end_unix_ms={};
         assert(V::Qualified({noEnd},f,observed).empty());
         auto previous=row;previous.period_end_unix_ms.value-=86400000ull;

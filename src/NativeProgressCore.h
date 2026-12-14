@@ -111,29 +111,37 @@ struct Objective {
     bool claimed=false;
     // Transient display only; API/cache rows retain the default known reward.
     bool rewardKnown=true,liveOnly=false;
-    bool isDone() const {return progress_complete>0&&progress_current>=progress_complete;}
+    // API/cache rows retain their established complete field contract.
+    // Independent Live rows may carry membership without these measurements.
+    bool requiredKnown=true,progressKnown=true,claimKnown=true,metadataKnown=true,liveObserved=false;
+    bool liveProgress=false,liveClaim=false;
+    bool isDone() const {return requiredKnown&&progressKnown&&progress_complete>0&&progress_current>=progress_complete;}
 };
 struct Period {
     int32_t meta_progress_current=0,meta_progress_complete=0,meta_reward_astral=0;
     bool meta_reward_claimed=false;std::vector<Objective> objectives;
     // Display-only: a verified empty response is distinct from missing data.
     bool verifiedEmpty=false;
+    bool membershipPartial=false,chestUnknown=false,liveMembership=false;
 };
 struct VaultSummary {
     size_t claimed=0,completed=0;
     int64_t total=0,earned=0;
-    bool unknownReward=false;
+    bool unknownReward=false,unknownClaim=false,unknownProgress=false;
 };
 inline VaultSummary SummarizeVault(const Period& period){
     VaultSummary out;
     for(const auto& o:period.objectives){
-        if(o.claimed)++out.claimed;
-        if(o.claimed||o.isDone())++out.completed;
-        if(o.rewardKnown){out.total+=o.acclaim;if(o.claimed)out.earned+=o.acclaim;}
+        if(o.claimKnown&&o.claimed)++out.claimed;
+        if((o.claimKnown&&o.claimed)||o.isDone())++out.completed;
+        if(!o.claimKnown)out.unknownClaim=true;
+        if(!o.isDone()&&!(o.claimKnown&&o.claimed)&&(!o.progressKnown||!o.requiredKnown))out.unknownProgress=true;
+        if(o.rewardKnown){out.total+=o.acclaim;if(o.claimKnown&&o.claimed)out.earned+=o.acclaim;}
         else out.unknownReward=true;
     }
     out.total+=period.meta_reward_astral;
     if(period.meta_reward_claimed)out.earned+=period.meta_reward_astral;
+    if(period.chestUnknown)out.unknownReward=true;
     return out;
 }
 inline Period ParseVault(const Json& j,bool special){

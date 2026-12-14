@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeProgressCore.h"
 #include "LiveDemandCadence.h"
+#include "LiveInterface.h"
 #include "SectionRefresh.h"
 #include <array>
 #include <map>
@@ -99,6 +100,205 @@ inline std::vector<GWL_VaultExpected> Expected(const Fence& fence,const std::arr
     if(!gwl_contract::vault_expected(out.data(),static_cast<uint32_t>(out.size())))return {};
     return out;
 }
+inline bool AcquisitionAllowed(bool independent,bool apiFetching,const Fence& fence){
+    return independent||(!apiFetching&&std::any_of(fence.eligible.begin(),fence.eligible.end(),[](bool v){return v;}));
+}
+inline bool PublicationAllowed(bool independent,bool demandCurrent,const Fence& issued,const Fence& current,bool apiFetching){
+    return demandCurrent&&!issued.account.empty()&&issued.account==current.account&&
+        (independent||(!apiFetching&&issued==current));
+}
+// Independent receipts have their own period evidence, not an API generation.
+// Daily/weekly boundaries are local UTC calculations, Special is native.
+// Normalize the inclusive daily end for stable reminder identities.
+struct IndependentGroup {
+    GWL_VaultObservation summary{};
+    std::vector<GWL_VaultObservation> rows;
+};
+using IndependentGroups=std::array<std::optional<IndependentGroup>,3>;
+inline bool IndependentDeadline(const GWL_U64& deadline,const Fence& fence,size_t index,int64_t now){
+    if(index>=3||now<=0||!gwl_contract::vault_current_period(deadline,static_cast<uint64_t>(now)*1000))return false;
+    if(index==2)return true;
+    const auto end=ExpectedEnd(fence,index);
+    if(end<=0)return false;
+    const auto expected=static_cast<uint64_t>(end)*1000;
+    return deadline.value==expected||(index==0&&deadline.value==expected-1000);
+}
+inline bool IndependentCurrent(const IndependentGroup& g,const Fence& fence,size_t index,int64_t now){
+    return index<3&&g.summary.group==GWL_VAULT_DAILY+index&&
+        g.summary.membership!=GWL_VAULT_MEMBERSHIP_UNKNOWN&&
+        IndependentDeadline(g.summary.period_end_unix_ms,fence,index,now);
+}
+inline bool IndependentComplete(const IndependentGroup& g,int64_t now){
+    return now>0&&Live::CurrentCompleteVaultMembership(g.summary,static_cast<uint64_t>(now)*1000);
+}
+inline int64_t IndependentEnd(const IndependentGroup& g,const Fence& fence,size_t index){
+    return index<2?ExpectedEnd(fence,index):static_cast<int64_t>(g.summary.period_end_unix_ms.value/1000);
+}
+inline IndependentGroups QualifiedIndependent(const std::vector<Live::VaultReadRow>& selected,const Fence& fence,int64_t now){
+    IndependentGroups out;
+    std::vector<GWL_VaultObservation> rows;
+    if(selected.size()>GWL_MAX_VAULT_OBSERVATIONS)return out;
+    for(const auto& item:selected){
+        const auto* row=std::get_if<GWL_VaultObservation>(&item);
+        if(!row)return {};
+        rows.push_back(*row);
+    }
+    if(!gwl_contract::vault_observations(rows.data(),static_cast<uint32_t>(rows.size())))return {};
+    size_t cursor=0;
+    for(size_t i=0;i<3;++i){
+        IndependentGroup group;
+        group.summary=rows[cursor++];
+        const auto end=cursor+group.summary.objective_count;
+        group.rows.assign(rows.begin()+cursor,rows.begin()+end);cursor=end;
+        if(IndependentCurrent(group,fence,i,now))out[i]=std::move(group);
+    }
+    return out;
+}
+// Each objective retains its own receipt. Partial coverage must not
+// remove omitted IDs or renew their freshness. A complete list replaces the
+// membership, including an explicitly qualified empty list. A contradictory
+// additional ID retires the older complete-membership assertion, not the rows.
+class IndependentGroupState {
+    using Clock=std::chrono::steady_clock;
+    struct RowReceipt {GWL_VaultObservation row;LiveDemand::Receipt receipt;};
+    std::map<uint32_t,RowReceipt> rows_;
+    std::optional<RowReceipt> complete_;
+    int64_t end_=0;
+    bool RowCurrent(const RowReceipt& row,const Fence& fence,size_t index,int64_t now,
+                    const GWL_Context& context,Clock::time_point steady)const{
+        return row.receipt.CurrentStamp(context,steady)&&
+            IndependentDeadline(row.row.period_end_unix_ms,fence,index,now)&&
+            (index<2?ExpectedEnd(fence,index):static_cast<int64_t>(row.row.period_end_unix_ms.value/1000))==end_;
+    }
+public:
+    bool Accept(const IndependentGroup& group,const Fence& fence,size_t index,int64_t now,
+                const LiveDemand::Receipt& receipt,Clock::time_point steady){
+        if(!IndependentCurrent(group,fence,index,now)||
+           !receipt.CurrentStamp(receipt.context,steady))return false;
+        IndependentGroupState next=*this;
+        const auto end=IndependentEnd(group,fence,index);
+        if(next.end_!=end)next={};
+        next.end_=end;
+        if(next.complete_&&!next.RowCurrent(*next.complete_,fence,index,now,receipt.context,steady))next.complete_.reset();
+        for(auto it=next.rows_.begin();it!=next.rows_.end();){
+            if(!next.RowCurrent(it->second,fence,index,now,receipt.context,steady))it=next.rows_.erase(it);
+            else ++it;
+        }
+        const bool complete=IndependentComplete(group,now);
+        if(complete){
+            next.rows_.clear();next.complete_=RowReceipt{group.summary,receipt};
+        }
+        for(const auto& row:group.rows){
+            if(!complete&&next.complete_&&!next.rows_.count(row.objective_id))next.complete_.reset();
+            next.rows_[row.objective_id]={row,receipt};
+        }
+        if(next.rows_.size()>GWL_MAX_OBJECTIVES)return false;
+        *this=std::move(next);return true;
+    }
+    std::optional<IndependentGroup> Current(const Fence& fence,size_t index,int64_t now,
+                    const GWL_Context& context,Clock::time_point steady)const{
+        if(index>=3||!end_)return {};
+        IndependentGroup out;
+        const bool complete=complete_&&RowCurrent(*complete_,fence,index,now,context,steady);
+        if(complete)out.summary=complete_->row;
+        for(const auto& [id,row]:rows_)
+            if(RowCurrent(row,fence,index,now,context,steady))out.rows.push_back(row.row);
+        if(!complete||out.rows.size()!=out.summary.objective_count){
+            if(out.rows.empty())return {};
+            out.summary={};
+            out.summary.group=GWL_VAULT_DAILY+static_cast<uint32_t>(index);
+            out.summary.membership=GWL_VAULT_MEMBERSHIP_PARTIAL;
+            out.summary.period_end_unix_ms=out.rows.front().period_end_unix_ms;
+        }
+        out.summary.objective_count=static_cast<uint32_t>(out.rows.size());
+        return out;
+    }
+};
+inline bool MatchesObjective(const GWL_VaultObservation& row,const Objective& objective){
+    if(row.objective_id!=objective.id)return false;
+    const auto target=Live::ObservedValue(row.required);
+    return !target||(objective.requiredKnown&&objective.progress_complete>0&&
+                    static_cast<uint32_t>(objective.progress_complete)==*target);
+}
+inline bool IsSubsetOfApi(const IndependentGroup& group,const Period& api){
+    return std::all_of(group.rows.begin(),group.rows.end(),[&](const auto& row){
+        return std::any_of(api.objectives.begin(),api.objectives.end(),[&](const auto& o){return MatchesObjective(row,o);});
+    });
+}
+inline bool SameMembership(const IndependentGroup& group,const Period& api){
+    return group.rows.size()==api.objectives.size()&&IsSubsetOfApi(group,api);
+}
+inline bool ApiPeriodCompatible(const IndependentGroup& group,const Fence& fence,size_t index){
+    return index<2|| (ExpectedEnd(fence,index)>0&&ExpectedEnd(fence,index)==IndependentEnd(group,fence,index));
+}
+inline bool ContradictsApi(const IndependentGroup& group,const Period& api,const Fence& fence,size_t index,int64_t now){
+    return IndependentCurrent(group,fence,index,now)&&IndependentComplete(group,now)&&
+        (!ApiPeriodCompatible(group,fence,index)||!SameMembership(group,api));
+}
+// Metadata can be obtained from the exact public ID even when private API
+// membership is obsolete. Account progress and chest never use that shortcut.
+template<class Resolve>
+void ReconcileIndependent(Period& display,const Period& api,const IndependentGroup& group,
+        const Fence& fence,size_t index,int64_t now,bool apiCurrent,Resolve&& resolve){
+    if(!IndependentCurrent(group,fence,index,now))return;
+    const bool complete=IndependentComplete(group,now);
+    const bool periodCompatible=apiCurrent&&ApiPeriodCompatible(group,fence,index);
+    const bool compatible=periodCompatible&&(complete?SameMembership(group,api):IsSubsetOfApi(group,api));
+    const bool retainApi=periodCompatible&&(!complete||compatible);
+    display=retainApi?api:Period{};
+    if(complete)display.objectives.clear();
+    if(!compatible){
+        // No API chest or prior-period reward fact can qualify a different
+        // group membership. Keep partial fallback rows independently.
+        display.meta_progress_current=display.meta_progress_complete=display.meta_reward_astral=0;
+        display.meta_reward_claimed=false;
+    }
+    display.verifiedEmpty=complete&&group.rows.empty();
+    display.membershipPartial=!complete&&!compatible;
+    display.chestUnknown=index<2&&!compatible;
+    display.liveMembership=true;
+    for(const auto& row:group.rows){
+        const auto meta=std::find_if(api.objectives.begin(),api.objectives.end(),[&](const auto& o){return o.id==row.objective_id;});
+        const auto target=Live::ObservedValue(row.required);
+        const bool fieldFallback=retainApi&&meta!=api.objectives.end()&&MatchesObjective(row,*meta);
+        Objective o;
+        o.id=row.objective_id;
+        o.metadataKnown=meta!=api.objectives.end()&&meta->metadataKnown&&!meta->title.empty();
+        o.title=o.metadataKnown?meta->title:"Objective "+std::to_string(o.id);
+        o.track=o.metadataKnown?meta->track:std::string{};
+        o.rewardKnown=meta!=api.objectives.end()&&meta->rewardKnown;
+        if(o.rewardKnown)o.acclaim=meta->acclaim;
+        if(fieldFallback){
+            o.requiredKnown=meta->requiredKnown;o.progress_complete=meta->progress_complete;
+            o.progressKnown=meta->progressKnown;o.progress_current=meta->progress_current;
+            o.claimKnown=meta->claimKnown;o.claimed=meta->claimed;
+        }else{o.requiredKnown=false;o.progressKnown=false;o.claimKnown=false;}
+        if(target){o.progress_complete=static_cast<int32_t>(*target);o.requiredKnown=true;}
+        if(const auto progress=Live::ObservedValue(row.progress)){
+            o.progress_current=static_cast<int32_t>(*progress);o.progressKnown=true;o.liveProgress=true;
+        }
+        if(const auto claimed=Live::ObservedFlag(row.claimed)){
+            o.claimed=*claimed;o.claimKnown=true;o.liveClaim=true;
+        }else if(o.claimed&&o.progressKnown&&o.requiredKnown&&!o.isDone()){
+            // An older positive API claim contradicts current observed progress.
+            o.claimed=false;o.claimKnown=false;
+        }
+        o.liveOnly=!fieldFallback;o.liveObserved=true;
+        resolve(o);
+        auto existing=std::find_if(display.objectives.begin(),display.objectives.end(),[&](const auto& x){return x.id==o.id;});
+        if(existing==display.objectives.end())display.objectives.push_back(std::move(o));
+        else *existing=std::move(o);
+    }
+    // Native order is not UI order. Preserve applicable API ordering, then
+    // give independent additional IDs a deterministic order.
+    if(complete||!compatible){
+        auto order=[&](uint32_t id){
+            const auto it=compatible?std::find_if(api.objectives.begin(),api.objectives.end(),[&](const auto& o){return o.id==id;}):api.objectives.end();
+            return std::make_pair(static_cast<size_t>(it-api.objectives.begin()),id);
+        };
+        std::sort(display.objectives.begin(),display.objectives.end(),[&](const auto& a,const auto& b){return order(a.id)<order(b.id);});
+    }
+}
 struct ProgressValue {uint32_t required{},current{};bool claimed{},claimKnown{};};
 using Progress=std::map<std::pair<uint32_t,uint32_t>,ProgressValue>;
 // Only verified API periods may consume observations. The reply contract
@@ -169,7 +369,7 @@ bool AppendUnresolved(Period& period,uint32_t group,const Progress& progress,Res
         Objective o;
         o.id=key.second;o.progress_complete=static_cast<int32_t>(value.required);
         o.progress_current=static_cast<int32_t>(value.current);o.claimed=value.claimed;
-        o.liveOnly=true;o.rewardKnown=false;
+        o.liveOnly=true;o.rewardKnown=false;o.metadataKnown=false;
         o.title="Objective "+std::to_string(o.id)+" - ID not resolved by API yet";
         resolve(o);
         period.objectives.push_back(std::move(o));ids.insert(key.second);changed=true;
