@@ -331,7 +331,7 @@ bool PutEquipmentSet(Composable::Document& doc,const std::string& id,
     const EditIndex index(doc);
     for(const auto& [kind,data]:parts) {
         if(!Composable::IsEquipmentKind(kind)||(!kinds.empty()&&!kinds.count(kind)))continue;
-        if(kind=="aquatic"&&data.empty())continue;
+        if(kind=="aquatic"&&data.empty()&&kinds.empty())continue;
         const auto matches=index.Matches(kind,data);
         if(!matches.empty()) {set.refs[kind]=matches.front().id;continue;}
         std::string componentId=kind+":"+id;
@@ -380,6 +380,15 @@ bool SaveSetFromLoadout(Composable::Document& doc,const std::string& loadoutId,
         l->refs=Composable::EffectiveRefs(next,*l);
         for(const auto& [kind,id]:l->refs)
             if(Composable::IsEquipmentKind(kind)&&(kinds.empty()?(!old||old->refs.count(kind)):kinds.count(kind)))set.refs[kind]=id;
+        // An explicitly selected empty aquatic category is valid even
+        // when the optional component did not previously have a reference.
+        if(kinds.count("aquatic")&&!set.refs.count("aquatic")){
+            std::string id="aquatic:"+newId;
+            for(unsigned n=1;Composable::Find(next,"aquatic",id);++n)
+                id="aquatic:"+newId+":"+std::to_string(n);
+            next.components["aquatic"].push_back(Composable::GeneratedComponent(next,"aquatic",id,Json::object()));
+            set.refs["aquatic"]=id;
+        }
         for(const auto& [kind,id]:set.refs)l->refs.erase(kind);
         next.equipment_sets.push_back(std::move(set));
         l->equipment_set_id=newId;

@@ -30,7 +30,12 @@ int case_build_compare_core(int, char**) {
         BuildTemplate build;build.tab=1;retrieved.build_tabs={build};
         assert(HasRetrievedEquipmentBody(retrieved,2)&&!HasEquipment(retrieved,2));
         assert(Qualified(retrieved,Required(0,0),1,2));
-        assert(!Qualified(retrieved,Required(1,12),1,2));
+        assert(Qualified(retrieved,Required(1,12),1,2));
+        for(int kind:{2,3,4,5,6,7,8,9,12}){
+            assert(Qualified(retrieved,Required(1,kind),0,2));
+            assert(!Qualified(retrieved,Required(1,kind),0,3));
+        }
+        assert(RetrievedSocketCaptureFailure(retrieved,2,ExactSocketKinds()).empty());
         assert(!Qualified(retrieved,Required(0,0),1,3));
         assert(EquipmentRows(retrieved,2)&&EquipmentRows(retrieved,2)->empty());
         assert(!HasRetrievedEquipmentBody(retrieved,3));
@@ -39,6 +44,15 @@ int case_build_compare_core(int, char**) {
         assert(!HasRetrievedEquipmentBody(unstamped,2)&&!Qualified(unstamped,Required(0,0),1,2));
         unstamped.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=-1;
         assert(!HasRetrievedEquipmentBody(unstamped,2));
+        assert(SocketEvidence::RetrievedListKnown(std::vector<uint32_t>{},true));
+        assert(SocketEvidence::RetrievedListKnown(std::vector<uint32_t>{42},true));
+        assert(!SocketEvidence::RetrievedListKnown(std::vector<uint32_t>{},false));
+        assert(!SocketEvidence::RetrievedListKnown(std::vector<uint32_t>{0},true));
+        nlohmann::json oneRune={{"gear",{{"Coat",{{"rune_id",42}}}}}};
+        const std::set<std::string> emptyRunes={"Helm","Shoulders","Gloves","Leggings","Boots"};
+        const auto one=Composable::Semantics::Runes(oneRune,emptyRunes);
+        assert(one.known&&one.counts.size()==1&&one.counts.begin()->second==1);
+        assert(!Composable::Semantics::Runes(oneRune).known);
         EquipmentItem boot;boot.slot="Boots";boot.tab=2;boot.id=100;
         retrieved.equipment.push_back(boot);
         assert(!empty(retrieved,"Boots",2,false));

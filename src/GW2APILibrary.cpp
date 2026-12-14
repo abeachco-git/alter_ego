@@ -1258,13 +1258,13 @@ namespace AlterEgo {
         const auto fields = Composable::Split(SerializeSavedBuild(capture),GW2API::QualifiedEliteId);
         auto selected = fields.find(kind);
         if (selected == fields.end()||!Composable::KindApplies(kind,capture.profession)||
-            (Composable::IsOptionalKind(kind)&&selected->second.empty())) return false;
+            (Composable::IsCompanionKind(kind)&&selected->second.empty())) return false;
         return CreateLoadoutComponent(kind,name,selected->second,savedId,reuseExact,capture.profession,
             reuseExact?Composable::NameOrigin::Automatic:Composable::NameOrigin::Manual,reuseExact,false,SerializeSavedBuild(capture));
     }
 
     bool GW2API::SaveCapturedEquipmentSet(const SavedBuild& capture,const std::string& name,std::string* savedId,const std::set<std::string>& kinds) {
-        if(capture.gear.empty()||Composable::ComponentNameKey(name).empty())return false;
+        if(Composable::ComponentNameKey(name).empty())return false;
         std::string id;
         const bool ok=CommitComposableEdit([&](Composable::Document& doc,std::string& error) {
             const std::string prefix="equipment-set:"+std::to_string(std::time(nullptr))+":";

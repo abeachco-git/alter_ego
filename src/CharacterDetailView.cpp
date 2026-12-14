@@ -584,8 +584,8 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             RenderInstalledUpgradeGroups(entries,item_info.get(),std::strcmp(slotName,"Amulet")!=0,
                 // Retrieved API rows retain the historical installed-list
                 // presentation. Partial Live rows still need coverage proof.
-                (!partial&&!eq->physical_supplement&&eq->tab>0&&
-                    RetrievedComparisonTabKnown(ch,eq->tab,false))||
+                SocketEvidence::RetrievedListKnown(eq->infusions,
+                    !partial&&!eq->physical_supplement&&eq->tab>0&&RetrievedComparisonTabKnown(ch,eq->tab,false))||
                 SocketEvidence::InfusionsComplete(*eq,partial?std::nullopt:VerifiedRetrievedInfusionCapacity(*eq)));
             },[&]{
             // Appearance is a separate lightweight section, only when present.
@@ -727,7 +727,7 @@ std::string BuildWardrobeLink(const AlterEgo::Character& ch, int tab) {
 static void RenderLiveComponentSaveMenu(const AlterEgo::Character& ch, int tab,
                                         int kind, const char* label,const Actions& actions) {
     if (ImGui::BeginPopupContextItem(label)) {
-        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,!ch.equipment.empty())) {
+        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,CaptureSource::HasRetrievedEquipmentBody(ch,tab))) {
             int idx = 0;
             for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
                 if (ch.build_tabs[i].is_active) { idx = i; break; }
@@ -899,14 +899,14 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
         }else{
         {
         AlterEgo::UI::MenuSection section("equipment","Equipment");
-        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,!ch.build_tabs.empty()||CaptureSource::HasEquipment(ch,fTab))) {
+        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,!ch.build_tabs.empty()||CaptureSource::HasRetrievedEquipmentBody(ch,fTab))) {
             int idx = 0;
             for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
                 if (ch.build_tabs[i].is_active) { idx = i; break; }
             actions.saveLive(ch,ch.build_tabs.empty()?AlterEgo::BuildTemplate{}:ch.build_tabs[idx],
                 fTab,ch.build_tabs.empty()?SaveEntireEquipmentSet:-1);
         }
-        if(AlterEgo::UI::MenuAction("Save Equipment Set...",AlterEgo::UI::MenuIcon::Save,CaptureSource::HasEquipment(ch,fTab)))
+        if(AlterEgo::UI::MenuAction("Save Equipment Set...",AlterEgo::UI::MenuIcon::Save,CaptureSource::HasRetrievedEquipmentBody(ch,fTab)))
             actions.saveLive(ch,AlterEgo::BuildTemplate{},fTab,SaveEntireEquipmentSet);
         }
         {
@@ -937,7 +937,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
         [&](const char* slot){RenderEquipRow(display,slot,tab,actions,projection?&*projection:nullptr);},
         [&](const char* label,int kind){
             RenderSectionHeader(label,AlterEgo::UI::SectionGold);
-            if(kind>=0&&(!projection||CaptureSource::HasEquipment(ch,tab))){ImGui::PushID(label);RenderLiveComponentSaveMenu(ch,tab,kind,"##save_live_section",actions);ImGui::PopID();}
+            if(kind>=0&&CaptureSource::HasRetrievedEquipmentBody(ch,tab)){ImGui::PushID(label);RenderLiveComponentSaveMenu(ch,tab,kind,"##save_live_section",actions);ImGui::PopID();}
         },AlterEgo::UI::AllEquipmentSections,[&]{
             std::array<std::string,6> types;
             constexpr const char* slots[]={"WeaponA1","WeaponA2","WeaponB1","WeaponB2","WeaponAquaticA","WeaponAquaticB"};
@@ -973,7 +973,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     if(!projection)RenderLiveInfusionTotals(ch, tab, [&]() {
         RenderLiveComponentSaveMenu(ch, tab, 8, "##save_live_infusions",actions);
     });
-    else if(CaptureSource::HasEquipment(ch,tab)){
+    else if(CaptureSource::HasRetrievedEquipmentBody(ch,tab)){
         ImGui::TextDisabled("Retrieved API infusion totals");
         RenderLiveInfusionTotals(ch,tab,[&]{
             RenderLiveComponentSaveMenu(ch,tab,8,"##save_live_infusions",actions);

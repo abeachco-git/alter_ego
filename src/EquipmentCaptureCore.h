@@ -30,7 +30,7 @@ bool CaptureExactInfusions(Slot& saved,const Item& source,Capacity capacity){
 // when optional arrays were omitted. Do not reuse this API-only contract
 // for a partial Live projection.
 template<class Values> bool ValidRetrievedSocketIds(const Values& ids){
-    return std::all_of(ids.begin(),ids.end(),[](auto id){return id>0;});
+    return SocketEvidence::ValidInstalledIds(ids);
 }
 template<class Slot,class Item>
 bool CaptureRetrievedInfusions(Slot& saved,const Item& source){

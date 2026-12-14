@@ -525,6 +525,22 @@ int case_native_library(int,char**) {
         assert(state.loadouts.components.at("sigils").size()==3);
         auto next=state;
         Json raw;assert(C::Resolve(next.loadouts,next.loadouts.loadouts.front(),raw,error));
+        // Empty equipment categories are independently valid, including
+        // explicitly requested optional aquatic gear.
+        auto emptySets=next.loadouts;
+        const Json emptyCapture=Json::object();
+        assert(Native::PutEquipmentSet(emptySets,"empty-set","Empty equipment",emptyCapture,error,{},{"weapons","armor","runes","sigils","infusions","relic","trinkets","aquatic"}));
+        const auto* emptySet=C::FindEquipmentSet(emptySets,"empty-set");
+        assert(emptySet&&emptySet->refs.size()==8);
+        for(const auto& [kind,id]:emptySet->refs){
+            const auto* component=C::Find(emptySets,kind,id);
+            assert(component&&component->data.empty());
+        }
+        assert(Native::PutEquipmentSet(emptySets,"empty-water","Empty aquatic",emptyCapture,error,{},{"aquatic"}));
+        assert(C::FindEquipmentSet(emptySets,"empty-water")->refs.size()==1);
+        assert(Native::SaveSetFromLoadout(emptySets,"first","empty-water-linked","Empty aquatic linked",error,{"aquatic"}));
+        assert(C::FindEquipmentSet(emptySets,"empty-water-linked")->refs.count("aquatic"));
+        assert(C::Validate(emptySets,error));
         assert(Native::PutEquipmentSet(next.loadouts,"set1","Equipment",raw,error));
         assert(next.loadouts.equipment_sets.front().refs.size()==7);
         const auto refs=next.loadouts.equipment_sets.front().refs;

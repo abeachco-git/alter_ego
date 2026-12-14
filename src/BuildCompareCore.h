@@ -200,7 +200,7 @@ auto EquipmentRows(const Character& source,int tab)
 template<class Character>
 bool Qualified(const Character& source,Requirements required,int buildTab,int equipmentTab){
     return (!required.build||FindBuild(source,buildTab))&&
-           (!required.equipment||(required.build?HasRetrievedEquipmentBody(source,equipmentTab):HasEquipment(source,equipmentTab)));
+           (!required.equipment||HasRetrievedEquipmentBody(source,equipmentTab));
 }
 inline bool SameTabs(Requirements required,int buildA,int equipmentA,int buildB,int equipmentB){
     return (!required.build||buildA==buildB)&&(!required.equipment||equipmentA==equipmentB);

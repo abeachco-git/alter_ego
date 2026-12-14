@@ -541,7 +541,7 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
         (characterDetail.equipmentTab > 0 ? characterDetail.equipmentTab : ActiveEquipmentTab(ch));
 
     if (buildIdx<0) {
-        if(!ch.equipment.empty()) {
+        if(CaptureSource::HasRetrievedEquipmentBody(ch,equipTab)) {
             if(RenderActionButton("Save##live_save",ImVec2(buttonWidth,0)))
                 OpenSaveLiveBuildDialog(ch,AlterEgo::BuildTemplate{},equipTab,kSaveEntireEquipmentSet);
             if(ImGui::IsItemHovered())ImGui::SetTooltip("Save retrieved equipment to Library.");
@@ -1008,8 +1008,7 @@ static void RenderSaveToLibraryDialog() {
         return sourceChar?CaptureSource::FindBuild(*sourceChar,g_SaveLibBuildTab):nullptr;
     };
     auto hasEquipment=[&](int tab) {
-        return sourceChar&&(g_SaveLibTarget==0?CaptureSource::HasRetrievedEquipmentBody(*sourceChar,tab):
-            CaptureSource::HasEquipment(*sourceChar,tab));
+        return sourceChar&&CaptureSource::HasRetrievedEquipmentBody(*sourceChar,tab);
     };
     if(needsBuild&&sourceChar&&g_SaveLibBuildTab==0&&!sourceChar->build_tabs.empty())
         g_SaveLibBuildTab=sourceChar->build_tabs[ActiveBuildIndex(*sourceChar)].tab;
@@ -1173,14 +1172,9 @@ static void RenderSaveToLibraryDialog() {
         if(APIDefs&&idx>=0)APIDefs->GUI_SendAlert("Loadout saved to library!");
         return idx>=0;
     };
-    // The selected capture owner determines which fixed-layout fields
-    // must be representable; an unrelated missing aquatic skill must not
-    // block a Base Build, Pets, equipment set or Fashion capture.
-    const auto* captureBuild=needsBuild?currentBuild():nullptr;
-    const bool captureBase=g_SaveLibTarget==0||g_SaveLibComponentKind==0;
-    const bool captureSkills=g_SaveLibTarget==0||g_SaveLibComponentKind==1||g_SaveLibComponentKind==11;
-    const auto captureFailure=captureBuild?
-        SkillEdit::RetrievedBuildCaptureFailure(*captureBuild,captureBase,captureSkills):std::string{};
+    // Save captures the qualified retrieved template's authored requirements.
+    // A zero/default skill or specialization is not a save failure. Native
+    // chat-link regeneration has its own independent wire-format checks.
     const bool ambiguousGear=sourceChar&&needsEquipment&&!fashion&&
         !CaptureSource::EquipmentRows(*sourceChar,g_SaveLibEquipTab);
     std::string socketFailure;
@@ -1189,23 +1183,20 @@ static void RenderSaveToLibraryDialog() {
             entireSet?g_SaveLibSetKinds:std::set<std::string>{keys[g_SaveLibComponentKind]};
         socketFailure=CaptureSource::RetrievedSocketCaptureFailure(*sourceChar,g_SaveLibEquipTab,kindsToCapture);
     }
-    // A complete loadout can retain its build with no equipped gear.
-    // An empty reusable equipment set is not representable in this library.
+    // A valid empty equipment template can be saved as either a loadout
+    // or a named set of empty requirement components.
     const bool emptyLoadoutEquipment=sourceChar&&g_SaveLibTarget==0&&hasEquipment(g_SaveLibEquipTab)&&
         !CaptureSource::HasEquipment(*sourceChar,g_SaveLibEquipTab);
-    const bool emptyNamedSet=emptyLoadoutEquipment&&g_SaveLibEquipmentMode==2;
-    const bool ready=sourceChar&&!ambiguousGear&&!emptyNamedSet&&captureFailure.empty()&&socketFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
+    const bool ready=sourceChar&&!ambiguousGear&&socketFailure.empty()&&CaptureSource::Qualified(*sourceChar,required,g_SaveLibBuildTab,g_SaveLibEquipTab)&&
         (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
         (g_SaveLibTarget!=0||g_SaveLibEquipmentMode!=2||!Composable::ComponentNameKey(g_SaveLibSetName).empty())&&
         (!(entireSet||(g_SaveLibTarget==0&&g_SaveLibEquipmentMode==2))||!g_SaveLibSetKinds.empty());
     if(!sourceChar)UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Character source changed or is unavailable. Cancel and reopen capture.");
     else if(needsBuild&&!currentBuild())ImGui::TextDisabled("Select a retrieved build tab.");
-    else if(!captureFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),captureFailure+" Refresh retrieved build data or capture an independent component.");
     else if(ambiguousGear)ImGui::TextDisabled("Equipment rows are ambiguous. Refresh retrieved equipment.");
     else if(!socketFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
         socketFailure+" Refresh retrieved equipment or capture an independent component.");
-    else if(emptyNamedSet)ImGui::TextDisabled("No equipped gear to save as a named set. Choose independent components.");
-    else if(emptyLoadoutEquipment)ImGui::TextDisabled("Equipment tab is empty; the build can be saved without gear.");
+    else if(emptyLoadoutEquipment)ImGui::TextDisabled("Equipment tab is empty.");
     else if(needsEquipment&&!hasEquipment(g_SaveLibEquipTab))ImGui::TextDisabled("No captured gear available for this selection.");
     ImGui::Spacing();
     ImGui::Separator();

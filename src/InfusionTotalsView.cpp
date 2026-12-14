@@ -80,7 +80,7 @@ static AlterEgo::LiveInfusionInputs GetLiveGearInfusions(const AlterEgo::Charact
         [partial](const auto& row)->std::optional<std::size_t>{
             if(!partial)return VerifiedRetrievedInfusionCapacity(row);
             return HasVerifiedNoInfusionSockets(row)?std::optional<std::size_t>{0}:std::nullopt;
-        });
+        },!partial);
 }
 static AlterEgo::InfusionSummary ComputeInfusionSummary(
     const std::vector<std::pair<uint32_t, int>>& items) {

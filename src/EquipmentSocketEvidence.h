@@ -5,6 +5,16 @@
 // Source-independent exact socket coverage. A retained positive vector is
 // useful evidence but cannot prove absence of any additional component.
 namespace AlterEgo::SocketEvidence {
+// ArenaNet's retrieved installed-ID lists are the historical application
+// contract. A verified retrieved body can report zero installed IDs even
+// when the physical item has sockets. Partial Live receipts must not use
+// this rule. Actual nonpositive IDs in a list remain invalid.
+template<class Values> bool ValidInstalledIds(const Values& ids){
+    return std::all_of(ids.begin(),ids.end(),[](auto id){return id>0;});
+}
+template<class Values> bool RetrievedListKnown(const Values& ids,bool retrievedBody){
+    return retrievedBody&&ValidInstalledIds(ids);
+}
 // A separately verified capacity can prove a collection complete when
 // every position is occupied. Zero capacity proves only an empty vector.
 // This is not a rule that a missing optional source array means empty.

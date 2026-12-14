@@ -89,6 +89,15 @@ int case_infusion_totals(int, char**) {
     assert(!CollectLiveInfusionInputs(C::LandA,false,resolve,noSockets).complete);
     equipment["Ring1"]={42,false,false,{}};
     assert(!CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets).complete);
+    auto retrievedEmpty=CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets,true);
+    assert(retrievedEmpty.complete&&retrievedEmpty.ids.empty());
+    assert(!CollectLiveInfusionInputs(C::LandA,false,resolve,noSockets,true).complete);
+    equipment["Ring1"].infusions={7};
+    auto retrievedOne=CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets,true);
+    assert(retrievedOne.complete&&retrievedOne.ids==std::vector<uint32_t>{7});
+    equipment["Ring1"].infusions={0};
+    assert(!CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets,true).complete);
+    equipment["Ring1"].infusions.clear();
     equipment["Ring1"].infusions_observed=true;
     observed=CollectLiveInfusionInputs(C::LandA,true,resolve,noSockets);
     assert(observed.complete&&observed.ids.empty());

@@ -56,7 +56,7 @@ struct LiveInfusionInputs {
 };
 template<class Resolve,class NoSockets>
 LiveInfusionInputs CollectLiveInfusionInputs(InfusionConfiguration config,bool verifiedTab,
-                                             Resolve resolve,NoSockets noSockets){
+                                             Resolve resolve,NoSockets noSockets,bool retrievedLists=false){
     // A complete set of exact row observations is sufficient even if the
     // source has no full-tab scope stamp. Missing rows still require that stamp.
     LiveInfusionInputs out;out.complete=true;
@@ -71,7 +71,8 @@ LiveInfusionInputs CollectLiveInfusionInputs(InfusionConfiguration config,bool v
         if(item.explicitly_empty)continue;
         if(!item.id){out.complete=false;continue;}
         for(auto id:item.infusions)if(id)out.ids.push_back(id);
-        if(!SocketEvidence::InfusionsComplete(item,noSockets(item)))out.complete=false;
+        if(!SocketEvidence::RetrievedListKnown(item.infusions,verifiedTab&&retrievedLists)&&
+            !SocketEvidence::InfusionsComplete(item,noSockets(item)))out.complete=false;
     }
     return out;
 }

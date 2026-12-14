@@ -189,7 +189,9 @@ AlterEgo::BuildComparison Calculate(
         };
         const bool retrievedTabKnown=AlterEgo::RetrievedComparisonTabKnown(gearCharacter,equipmentTab,partialLiveEquipment!=nullptr);
         const auto upgradesComplete=[&](const EquipmentItem& item){
-            return SocketEvidence::UpgradesComplete(item,partialLiveEquipment?std::nullopt:VerifiedRetrievedUpgradeCapacity(item));
+            return SocketEvidence::RetrievedListKnown(item.upgrades,retrievedTabKnown&&
+                !item.physical_supplement&&item.tab==equipmentTab)||
+                SocketEvidence::UpgradesComplete(item,partialLiveEquipment?std::nullopt:VerifiedRetrievedUpgradeCapacity(item));
         };
         const auto positionEmpty=[&](const std::string& slot){
             return AlterEgo::KnownEmptyComparisonPosition(
@@ -291,7 +293,8 @@ AlterEgo::BuildComparison Calculate(
         const char* armorSlots[] = {
             "Helm","Shoulders","Coat","Gloves","Leggings","Boots"
         };
-        std::set<std::string> observedEmptyRunes,incompleteRunes;
+        std::set<std::string> savedEmptyRunes,observedEmptyRunes,incompleteRunes;
+        const bool sharedRune=saved.rune_id||!saved.rune_name.empty();
         int savedArmorPieces = 0;
         bool runeRequired = saved.rune_id != 0 || !saved.rune_name.empty();
         for (const char* slot : armorSlots) {
@@ -304,7 +307,8 @@ AlterEgo::BuildComparison Calculate(
                 if (runeId) savedRunes["gear"][slot]["rune_id"] = runeId;
                 else if (!runeName.empty()) savedRunes["gear"][slot]["rune"] = runeName;
                 if (runeId || !runeName.empty()) runeRequired = true;
-            }
+                else savedEmptyRunes.insert(slot);
+            }else if(!sharedRune)savedEmptyRunes.insert(slot);
             const auto* liveItem = getEquipped(slot);
             const bool emptyPosition=positionEmpty(slot);
             if(!emptyPosition&&(!liveItem||!liveItem->id||!upgradesComplete(*liveItem)))incompleteRunes.insert(slot);
@@ -314,7 +318,7 @@ AlterEgo::BuildComparison Calculate(
                 observedEmptyRunes.insert(slot);
         }
         if (runeRequired) {
-            const auto expected = AlterEgo::Composable::Semantics::Runes(savedRunes);
+            const auto expected = AlterEgo::Composable::Semantics::Runes(savedRunes,savedEmptyRunes);
             auto observed = AlterEgo::Composable::Semantics::Runes(liveRunes,observedEmptyRunes);
             if(!incompleteRunes.empty())observed.known=false;
             const auto verdict = AlterEgo::Composable::Semantics::Compare(expected, observed);
@@ -326,7 +330,7 @@ AlterEgo::BuildComparison Calculate(
                 }
                 return str.empty() ? std::string("(none)") : str;
             };
-            if (savedArmorPieces < 6 ||
+            if ((sharedRune&&savedArmorPieces < 6) ||
                 verdict == AlterEgo::Composable::Semantics::Verdict::Unverified)
                 result.AddUnverified("Runes", "Types / counts",
                     label(expected) + " (incomplete requirement)", label(observed));
@@ -423,7 +427,8 @@ AlterEgo::BuildComparison Calculate(
                     expected["gear"]["Helm"]={{"rune_id",g.rune_id}};
                     actual["gear"]["Helm"]={{"rune_id",observed->upgrades[0]}};
                     auto underwaterEmpty=observedEmptyRunes;underwaterEmpty.erase("Helm");
-                    const auto e=AlterEgo::Composable::Semantics::Runes(expected);
+                    auto underwaterSavedEmpty=savedEmptyRunes;underwaterSavedEmpty.erase("Helm");
+                    const auto e=AlterEgo::Composable::Semantics::Runes(expected,underwaterSavedEmpty);
                     auto a=AlterEgo::Composable::Semantics::Runes(actual,underwaterEmpty);
                     if(std::any_of(incompleteRunes.begin(),incompleteRunes.end(),[](const auto& slot){return slot!="Helm";}))a.known=false;
                     const auto verdict=AlterEgo::Composable::Semantics::Compare(e,a);
@@ -485,9 +490,10 @@ AlterEgo::BuildComparison Calculate(
                 const auto capacity=eq&&eq->id?
                     (partialLiveEquipment?(HasVerifiedNoInfusionSockets(*eq)?std::optional<std::size_t>{0}:std::nullopt):
                         VerifiedRetrievedInfusionCapacity(*eq)):std::nullopt;
-                const bool observedKnown=empty||(eq&&SocketEvidence::InfusionsComplete(*eq,capacity));
-                const auto verdict=empty?AlterEgo::CompareInfusionRequirements(wanted,installed,true):
-                    AlterEgo::CompareEquipmentInfusions(wanted,installed,*eq,capacity);
+                const bool observedKnown=empty||(eq&&(SocketEvidence::RetrievedListKnown(eq->infusions,
+                    retrievedTabKnown&&!eq->physical_supplement&&eq->tab==equipmentTab)||
+                    SocketEvidence::InfusionsComplete(*eq,capacity)));
+                const auto verdict=AlterEgo::CompareInfusionRequirements(wanted,installed,observedKnown);
                 std::string expected,actual;
                 for(const auto& item:wanted){
                     if(!expected.empty())expected+=", ";
@@ -523,7 +529,7 @@ AlterEgo::BuildComparison Calculate(
             const auto skin=eq&&eq->skin?GW2API::GetSkinInfo(eq->skin):nullptr;
             const auto observedName=id?EquipmentChoice::ResolvedRelicName(
                 info?info->name:std::string{},skin?skin->name:std::string{},observedKind==RelicEffectIdentity::Configurable):std::string{};
-            const bool empty=eq&&eq->explicitly_empty;
+            const bool empty=positionEmpty("Relic");
             const auto expectedEffectName=!saved.relic_name.empty()?saved.relic_name:
                 savedInfo?savedInfo->name:std::string{};
             const auto verdict=CompareRelicRequirement(saved.relic_id,expectedEffectName,expectedKind,
@@ -563,7 +569,8 @@ AlterEgo::BuildComparison Calculate(
         // Keep the semantic set coordinate even for a single configured set.
         const std::string prefix=std::string(AlterEgo::InfusionConfigurationLabel(config))+" / ";
         if (!requiredTotals.complete || !liveTotals.complete ||
-            gearCharacter.equipment.empty()||std::find(available.begin(),available.end(),config)==available.end()) {
+            (!observedComplete&&(gearCharacter.equipment.empty()||
+                std::find(available.begin(),available.end(),config)==available.end()))) {
             result.AddUnverified("Infusion totals", prefix+"Totals", "Unknown", "Metadata unavailable");
         } else {
             const int minAR = AlterEgo::AgonyRequirement(requiredTotals.agonyResistance);
