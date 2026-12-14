@@ -1801,7 +1801,9 @@ void RenderVaultStatusRow() {
     namespace R=AlterEgo::RefreshStatus;
     namespace U=AlterEgo::RefreshUI;
     R::Aggregate coverage;const auto now=std::time(nullptr);const auto tick=NowMs();
-    bool failed, pending, waitingForRollover;
+    bool failed, pending, waitingForRollover, independentRefresh=false;
+    const auto independentSample=LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT)?LH::CurrentGameplay():std::nullopt;
+    std::array<const char*,3> liveMembership{};
     std::string status;
     std::array<R::Scope,3> scopes;
     std::array<std::string,3> retryDetails;
@@ -1812,7 +1814,14 @@ void RenderVaultStatusRow() {
         pending = g_VaultFetching.load();
         waitingForRollover = false;
         status = g_VaultStatusMessage;
+        const auto fence=LiveVaultFenceLocked(now);
+        independentRefresh=independentSample&&independentSample->address.account==fence.account;
+        const auto steady=std::chrono::steady_clock::now();
         for(uint8_t i=0;i<3;++i){
+            if(independentRefresh){
+                const auto evidence=g_IndependentVaultEvidence[i].Current(fence,i,now,independentSample->wire,steady);
+                liveMembership[i]=!evidence?"Unavailable":LV::IndependentComplete(*evidence,now)?"Current":"Partial";
+            }
             auto& scope=scopes[i];scope=InspectVaultSectionLocked(i,now,tick);
             retryDetails[i]=g_VaultSectionRetry[i].Describe(tick);
             if(g_VaultRetryNeeded[i]&&g_VaultRetryAtMs>0)
@@ -1834,18 +1843,25 @@ void RenderVaultStatusRow() {
         for(uint8_t i=0;i<3;++i)if(!retryDetails[i].empty())
             return std::string(VaultSectionName(i))+": "+retryDetails[i];
         if(pending)return {};
-        if(waitingForRollover)return "Waiting for updated Vault objectives.";
+        if(waitingForRollover)return "Waiting for updated API Vault objectives and chest evidence.";
         return failed?status:std::string{};
     };
     const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
     if(!pending&&!failed&&!waitingForRollover&&state!=U::State::Success)
         state=U::StatusState(coverage.Status());
     const auto freshnessProvider=[&]{R::DisplayRows rows;for(uint8_t i=0;i<3;++i){
-        auto row=R::ScopeRow(VaultSectionName(i),scopes[i],now);
+        auto row=R::ScopeRow(independentRefresh?std::string(VaultSectionName(i))+" API":VaultSectionName(i),scopes[i],now);
         if(!retryDetails[i].empty()){row.value+="; "+R::CompactIssue(retryDetails[i]);row.tone=R::Tone::Warning;}
-        rows.push_back(std::move(row));}return rows;};
-    if(U::Row("vault",coverage,"Vault",state,{},pending,nullptr,
-        !pending&&waitingForRollover?"Awaiting sync":!pending&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
+        rows.push_back(std::move(row));
+        if(liveMembership[i])rows.push_back({std::string(VaultSectionName(i))+" Live membership",liveMembership[i]});
+    }return rows;};
+    // The existing status row reports API activity, not Live objective readiness.
+    // An API request must not disable independently negotiated manual Live demand.
+    const std::string apiLabel=independentRefresh?
+        std::string("API: ")+(pending?"Refreshing":waitingForRollover?"Awaiting sync":failed?"Refresh failed":
+            state==U::State::Success?"Complete":label):std::string{};
+    if(U::Row("vault",coverage,"Vault API",state,{},pending&&!independentRefresh,nullptr,
+        independentRefresh?apiLabel.c_str():!pending&&waitingForRollover?"Awaiting sync":!pending&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
         // Manual refresh requests one selected Live observation; independent
         // providers do not wait for the API batch.
