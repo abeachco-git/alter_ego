@@ -196,6 +196,15 @@ void LiveCompleteCoverageRegression(){
     }
     assert(C::CompleteLiveEquipment(gear,1));
     gear.equipment.pop_back();assert(!C::CompleteLiveEquipment(gear,1));
+    std::vector<std::string> positions;
+    for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot)positions.emplace_back(Live::Configuration::EquipmentSlot(slot));
+    assert(CaptureSource::LiveEquipmentPositionFailure(gear,1,{"runes"},positions).empty());
+    assert(CaptureSource::LiveEquipmentPositionFailure(gear,1,{"relic"},positions)=="Relic equipment position is not observed.");
+    gear.equipment.erase(std::remove_if(gear.equipment.begin(),gear.equipment.end(),
+        [](const auto& row){return row.slot=="HelmAquatic";}),gear.equipment.end());
+    assert(CaptureSource::LiveEquipmentPositionFailure(gear,1,{"runes"},positions).empty());
+    assert(!CaptureSource::LiveEquipmentPositionFailure(gear,1,{"aquatic"},positions).empty());
+    assert(!CaptureSource::LiveEquipmentPositionFailure(gear,2,{"runes"},positions).empty());
     BuildComparison comparison;comparison.MarkLiveBuild(true);comparison.MarkLiveEquipment(true);
     assert(comparison.BuildCovered()&&comparison.EquipmentCovered()&&comparison.UsesLiveBuild()&&comparison.UsesLiveEquipment());
     assert(!comparison.PartialLiveBuild()&&!comparison.PartialLiveEquipment());

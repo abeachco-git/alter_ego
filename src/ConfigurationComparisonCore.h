@@ -217,7 +217,7 @@ inline bool CompleteLiveEquipment(const Character& body,int tab,const SavedBuild
         if(aquatic&&saved&&!std::any_of(saved->gear.begin(),saved->gear.end(),[](const auto& entry){
             return IsAquaticComparisonSlot(entry.first)&&GearEdit::HasComparisonGearRequirement(entry.second);
         }))continue;
-        const auto resolved=ResolveExactEquipment(body,key,tab,true);
+        const auto resolved=ResolveExactEquipmentRow(body.equipment,key,tab,true);
         if(resolved.ambiguous||!resolved.item||(!resolved.item->id&&!resolved.item->explicitly_empty))return false;
         if(!saved||!resolved.item->id)continue;
         if(std::string(key)=="Relic"&&(saved->relic_id||!saved->relic_name.empty()))continue;

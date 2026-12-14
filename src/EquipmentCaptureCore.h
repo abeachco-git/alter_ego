@@ -57,6 +57,34 @@ std::string RetrievedSocketCaptureFailure(const Character& source,int tab,const 
     }
     return {};
 }
+// Scope the completeness guard to the selected owning component(s).
+// An unreported aquatic weapon cannot invalidate an independent land
+// rune capture. A known empty slot, unlike an omitted row, is sufficient.
+inline const std::set<std::string>& AllEquipmentKinds(){
+    static const std::set<std::string> kinds={"weapons","armor","trinkets","runes","sigils","infusions","relic","aquatic"};
+    return kinds;
+}
+inline bool EquipmentCapturePosition(const std::string& raw,const std::set<std::string>& kinds){
+    const auto slot=CanonicalComparisonSlot(raw);
+    if(IsAquaticComparisonSlot(slot))return kinds.count("aquatic")!=0;
+    if(slot=="Relic")return kinds.count("relic")!=0;
+    if(kinds.count("infusions")&&InfusionCaptureSlot(slot))return true;
+    if(RuneCaptureSlot(slot))return kinds.count("armor")||kinds.count("runes");
+    if(WeaponCaptureSlot(slot))return kinds.count("weapons")||kinds.count("sigils");
+    return kinds.count("trinkets")!=0;
+}
+template<class Character,class Positions>
+std::string LiveEquipmentPositionFailure(const Character& source,int tab,const std::set<std::string>& kinds,const Positions& positions){
+    if(tab<=0||source.active_equipment_tab!=tab)return "Equipment tab unavailable.";
+    for(const auto& slot:positions){
+        if(!EquipmentCapturePosition(slot,kinds))continue;
+        const auto row=ResolveExactEquipmentRow(source.equipment,slot,tab,true);
+        if(row.ambiguous)return std::string(slot)+" equipment is ambiguous.";
+        if(!row.item||(!row.item->id&&!row.item->explicitly_empty))
+            return std::string(slot)+" equipment position is not observed.";
+    }
+    return {};
+}
 struct NoUpgradeCapacity {
     template<class Item> std::optional<std::size_t> operator()(const Item&)const{return std::nullopt;}
 };

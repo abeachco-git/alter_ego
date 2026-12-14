@@ -298,8 +298,11 @@ static std::string CaptureEquipmentFailure(const CaptureEquipmentSelection& sele
     if(!selected.live)return CaptureSource::RetrievedSocketCaptureFailure(*selected.value,tab,kinds);
     // Existing gear components encode omission as absent requirements.
     // Do not turn an unreadable equipment position into an empty slot.
-    if(!ConfigurationComparison::CompleteLiveEquipment(*selected.value,tab))
-        return "Live equipment positions are not fully observed.";
+    std::vector<std::string> positions;
+    for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot)
+        if(const auto* name=Live::Configuration::EquipmentSlot(slot))positions.emplace_back(name);
+    const auto failure=CaptureSource::LiveEquipmentPositionFailure(*selected.value,tab,kinds,positions);
+    if(!failure.empty())return failure;
     return CaptureSource::SocketCaptureFailure(*selected.value,tab,kinds,
         [](const EquipmentItem& item){return VerifiedRetrievedInfusionCapacity(item);},
         [](const EquipmentItem& item){return VerifiedRetrievedUpgradeCapacity(item);});
@@ -480,9 +483,10 @@ static AlterEgo::SavedBuild CaptureConfigurationSnapshot(
 
                         // Resolve stat name
                         gs.stat_id = eq.stat_id;
-                        if (!gs.stat_id && eq.id) {
+                        if (!gs.stat_id && eq.id&&!eq.stat_explicitly_empty) {
                             const auto item = AlterEgo::GW2API::GetItemInfo(eq.id);
-                            if(item)gs.stat_id=AlterEgo::TooltipCore::FixedStatId(item->details);
+                            if(item&&(!equipment.live||!AlterEgo::TooltipCore::HasSelectableStats(item->details)))
+                                gs.stat_id=AlterEgo::TooltipCore::FixedStatId(item->details);
                         }
                         if (gs.stat_id) {
                             const auto statInfo = AlterEgo::GW2API::GetItemStatInfo(gs.stat_id);
@@ -565,7 +569,7 @@ AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int bu
     std::string* equipmentFailure) {
     const auto evidence=CaptureEvidence(ch);
     const auto gear=SelectCaptureEquipment(ch,equipmentTab,evidence);
-    const auto failure=CaptureEquipmentFailure(gear,equipmentTab,CaptureSource::ExactSocketKinds());
+    const auto failure=CaptureEquipmentFailure(gear,equipmentTab,CaptureSource::AllEquipmentKinds());
     if(equipmentFailure)*equipmentFailure=failure;
     const auto tab=buildIndex>=0&&buildIndex<static_cast<int>(ch.build_tabs.size())?
         ch.build_tabs[buildIndex].tab:evidence.ObservedBuildTab(ch);
@@ -1252,12 +1256,15 @@ static void RenderSaveToLibraryDialog() {
         !CaptureSource::EquipmentRows(*selectedGear.value,g_SaveLibEquipTab);
     std::string socketFailure,buildFailure;
     if(sourceChar&&needsEquipment&&!fashion&&!ambiguousGear){
-        const auto kindsToCapture=g_SaveLibTarget==0?CaptureSource::ExactSocketKinds():
+        const auto kindsToCapture=g_SaveLibTarget==0?
+            (g_SaveLibEquipmentMode==2?g_SaveLibSetKinds:CaptureSource::AllEquipmentKinds()):
             entireSet?g_SaveLibSetKinds:std::set<std::string>{keys[g_SaveLibComponentKind]};
         socketFailure=CaptureEquipmentFailure(selectedGear,g_SaveLibEquipTab,kindsToCapture);
     }
     if(needsBuild&&!fashion){
         currentBuild();
+        // Full loadouts own the ordinary skill or Revenant stance
+        // component. Independent base and companion edits do not.
         buildFailure=CaptureBuildFailure(selectedBuild,g_SaveLibTarget==0||g_SaveLibComponentKind==0,
             g_SaveLibTarget==0||g_SaveLibComponentKind==1);
         if(buildFailure.empty()&&selectedBuild.live&&selectedBuild.value&&
