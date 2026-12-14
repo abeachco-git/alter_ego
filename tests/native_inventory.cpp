@@ -384,6 +384,32 @@ int case_native_inventory(int,char**){
         assert(groups.size()==1&&groups.front().id==43);
         assert(run({}).size()==1);
         assert(run(admission,true).size()==3);
+        // Material tile and hover must consume the identical quantity.
+        // One is not empty and zero is not missing evidence.
+        Row materialTile;materialTile.slot.scope="Materials";materialTile.slot.id=42;
+        materialTile.slot.count=0;
+        assert(PhysicalItemQuantity(&materialTile,nullptr)==0);
+        assert(PhysicalQuantityBadge("Materials",0)=="0");
+        assert(PhysicalQuantityTooltip(0)=="Quantity: 0");
+        materialTile.slot.count=1;
+        assert(PhysicalItemQuantity(&materialTile,nullptr)==1);
+        assert(PhysicalQuantityBadge("Materials",1)=="1");
+        assert(PhysicalQuantityTooltip(1)=="Quantity: 1");
+        assert(PhysicalQuantityBadge("Bank",1).empty());
+        LiveItemEvidence liveTile;liveTile.slot=materialTile.slot;liveTile.slot.count=0;
+        assert(PhysicalItemQuantity(&materialTile,&liveTile)==0);
+        assert(PhysicalQuantityBadge("Materials",PhysicalItemQuantity(&materialTile,&liveTile))=="0");
+        liveTile.slot.count=1500;
+        assert(PhysicalItemQuantity(&materialTile,&liveTile)==1500);
+        assert(PhysicalQuantityBadge("Materials",PhysicalItemQuantity(&materialTile,&liveTile))=="1500");
+        liveTile.slot.scope="Bank";liveTile.slot.count=0;
+        materialTile.slot.scope="Bank";
+        assert(PhysicalItemQuantity(&materialTile,&liveTile)==1);
+        liveTile.slot.id=43;
+        assert(!PhysicalItemQuantity(&materialTile,&liveTile));
+        assert(PhysicalQuantityBadge("Bank",std::nullopt)=="?");
+        assert(PhysicalQuantityTooltip(std::nullopt)=="Quantity: not reported");
+        assert(!PhysicalItemQuantity(nullptr,nullptr));
         // Physical positions share a single layout but keep both sources.
         p.rows.front().slot.position="0";p.liveItems[0].slot.position="0";
         p.liveItems[1].slot.position="2";

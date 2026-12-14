@@ -738,21 +738,24 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 const auto url=current?current->icon_url:meta?meta->icon:std::string{};
                 const auto hit=UI::CatalogTile("##slot",size,slot.count>0||(live&&LiveDisplayItem(slot))||!url.empty()?slot.id:0,url,active,bg,border,
                     dim?IM_COL32(160,160,160,110):IM_COL32_WHITE);
-                const bool fallbackQuantity=live&&!LiveQuantityKnown(slot)&&row&&row->slot.id==slot.id;
-                const auto count=fallbackQuantity?row->slot.count:slot.count;
-                const bool unknown=live&&!LiveQuantityKnown(slot)&&!fallbackQuantity;
-                if(unknown)UI::CatalogTileCount("?");
-                else if(count!=1)UI::CatalogTileCount(std::to_string(count));
+                const auto count=PhysicalItemQuantity(row,live);
+                const auto badge=PhysicalQuantityBadge(slot.scope,count);
+                if(!badge.empty())UI::CatalogTileCount(badge);
                 if(hit.hovered){
                     ImGui::BeginTooltip();
                     ImGui::TextColored(color,"%s",name.c_str());
-                    if(unknown)ImGui::TextDisabled("%s / quantity not reported",LocationLabel(slot).c_str());
-                    else ImGui::TextDisabled("%s / x%lld",LocationLabel(slot).c_str(),static_cast<long long>(count));
-                    if(live)ImGui::TextDisabled("%s",fallbackQuantity?"Live location; API quantity":"Live observation");
+                    const bool material=slot.scope=="Materials";
+                    ImGui::TextUnformatted(PhysicalQuantityTooltip(count).c_str());
+                    if(!material)ImGui::TextDisabled("%s",LocationLabel(slot).c_str());
+                    if(live)ImGui::TextDisabled("%s",!LiveQuantityKnown(slot)&&count?"Live location; API quantity":"Live observation");
                     else if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
-                    else ImGui::TextDisabled("%s",BindingName(slot.binding));
+                    else if(slot.binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(slot.binding));
                     if(slot.charges>=0)ImGui::Text("Charges: %lld",static_cast<long long>(slot.charges));
-                    if(current)RenderItemDefinitionDetails(*current,TooltipCore::ItemAll,true);
+                    if(material){
+                        const auto type=current?current->type:live?live->type:row->type;
+                        if(!type.empty()&&type!="Unknown")ImGui::TextUnformatted(CatalogEquipment::CategoryDisplayLabel(type).c_str());
+                    }
+                    if(current)RenderItemDefinitionDetails(*current,material?TooltipCore::ItemAll&~TooltipCore::ItemType:TooltipCore::ItemAll,true,material);
                     else if(meta&&!meta->description.empty())ImGui::TextWrapped("%s",PlainItemDescription(meta->description).c_str());
                     ImGui::EndTooltip();
                 }

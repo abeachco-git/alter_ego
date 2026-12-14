@@ -21,6 +21,24 @@ struct PhysicalSection {
         return index<cells.size()&&cells[index]?cells[index]->slot.id:0;
     }
 };
+// One display quantity feeds both the cell overlay and hover. Material
+// zero is a real balance; a positional Live item can lack a quantity.
+inline std::optional<int64_t> PhysicalItemQuantity(const Row* api,const LiveItemEvidence* live){
+    if(!live)return api?std::optional<int64_t>(api->slot.count):std::nullopt;
+    const auto& slot=live->slot;
+    if(LiveQuantityKnown(slot))return slot.count;
+    if(api&&api->slot.id==slot.id)return api->slot.count;
+    return std::nullopt;
+}
+inline std::string PhysicalQuantityBadge(const std::string& scope,std::optional<int64_t> count){
+    if(!count)return "?";
+    // Material storage is a catalogue of balances, including zero and one.
+    // Ordinary bag/bank grids retain the compact singleton convention.
+    return scope!="Materials"&&*count==1?std::string{}:std::to_string(*count);
+}
+inline std::string PhysicalQuantityTooltip(std::optional<int64_t> count){
+    return count?"Quantity: "+std::to_string(*count):"Quantity: not reported";
+}
 inline constexpr uint32_t MaxPhysicalSpan=100000;
 inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const GroupPath& path,
     bool combineBags=false,bool combineBank=false,const LiveItemAdmission& admission={}){
