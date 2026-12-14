@@ -10,7 +10,7 @@
 #include "LifecycleLog.h"
 #include "RuntimeLifetime.h"
 #include "NativeAccounts.h"
-#include "PublicCatalogCache.h"
+#include "PublicCatalog.h"
 #include "Geography.h"
 #include "LiveLocationDemand.h"
 #include <array>
