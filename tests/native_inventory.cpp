@@ -663,6 +663,13 @@ int case_native_inventory(int,char**){
         qualified=L::QualifyBoundReply(L::Domain::Bank,"account","",GWL_PARTIAL,{bound},{11},{},true);
         const auto replacement=BindingOverride(api,qualified->values.slots[0]);
         assert(replacement&&replacement->boundTo.empty());
+        auto differentCount=api;differentCount.count=api.count+1;
+        assert(!BindingOverride(differentCount,qualified->values.slots[0]));
+        AlterEgo::ItemBinding::Facts policyOnly;
+        assert(AlterEgo::ItemBinding::PolicySummary(policyOnly).empty());
+        policyOnly.acquirePolicy=0;policyOnly.usePolicy=2;
+        assert(AlterEgo::ItemBinding::Current(policyOnly)==Binding::Unknown);
+        assert(AlterEgo::ItemBinding::PolicySummary(policyOnly)=="On acquire: None | On use: Character");
         auto different=api;different.id=99;
         assert(!BindingOverride(different,qualified->values.slots[0]));
         different=api;different.account="other";

@@ -60,6 +60,10 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     const auto renderBinding=[](const LocationBindingEvidence& binding){
         if(binding.binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(binding.binding));
         if(binding.binding==Binding::Character&&!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
+        if(binding.liveBinding){
+            const auto policy=ItemBinding::PolicySummary(*binding.liveBinding);
+            if(!policy.empty())ImGui::TextDisabled("%s",policy.c_str());
+        }
     };
     const auto warningFor=[&](size_t idx){
         if(detail.IsLive(v->inventory,idx))return "";
@@ -142,6 +146,10 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             if(binding!="Unknown"&&binding!="")ImGui::TextDisabled("%s%s%s",binding.c_str(),*warning?" | ":"",warning);
             else if(*warning)ImGui::TextDisabled("%s",warning);
             if(slot.binding==Binding::Character&&!slot.boundTo.empty())ImGui::TextWrapped("Bound to %s",slot.boundTo.c_str());
+            if(slot.liveBinding){
+                const auto policy=ItemBinding::PolicySummary(*slot.liveBinding);
+                if(!policy.empty())ImGui::TextDisabled("%s",policy.c_str());
+            }
         }else if(*warning)ImGui::TextDisabled("%s",warning);
         if(slot.charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(slot.charges));
         if(slot.stat>0&&slot.stat<=UINT32_MAX){
@@ -218,6 +226,10 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
                 if(summary.commonBinding){
                     if(summary.commonBinding->binding!=Binding::Unknown){detail+="\n";detail+=BindingName(summary.commonBinding->binding);}
                     if(summary.commonBinding->binding==Binding::Character&&!summary.commonBinding->boundTo.empty())detail+="\nBound to "+summary.commonBinding->boundTo;
+                    if(summary.commonBinding->liveBinding){
+                        const auto policy=ItemBinding::PolicySummary(*summary.commonBinding->liveBinding);
+                        if(!policy.empty())detail+="\n"+policy;
+                    }
                 }else detail+="\nExpand to inspect individual binding evidence.";
                 if(summary.includesInstalled)detail+="\nIncludes installed observations; ownership unverified.";
                 for(const auto& warning:warnings)

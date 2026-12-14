@@ -764,6 +764,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                         retainedBinding?"API: ":equipmentBinding?"Live: ":"",BindingName(instanceBinding->binding));
                     if(instanceBinding->binding==Binding::Character&&!instanceBinding->boundTo.empty())
                         ImGui::TextWrapped("%sBound to %s",retainedBinding?"API: ":"",instanceBinding->boundTo.c_str());
+                    if(instanceBinding->liveBinding){
+                        const auto policy=ItemBinding::PolicySummary(*instanceBinding->liveBinding);
+                        if(!policy.empty())ImGui::TextDisabled("%s",policy.c_str());
+                    }
                     if(slot.charges>=0)ImGui::Text("Charges: %lld",static_cast<long long>(slot.charges));
                     if(material){
                         const auto type=current?current->type:live?live->type:row->type;

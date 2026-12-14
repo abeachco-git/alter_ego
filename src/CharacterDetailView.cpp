@@ -546,6 +546,10 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 AlterEgo::UI::TooltipLine(AlterEgo::ItemBinding::Name(binding),AlterEgo::UI::TooltipBody);
                 if(binding==AlterEgo::ItemBinding::State::Character&&!eq->bound_to.empty())ImGui::TextWrapped("Bound to %s",eq->bound_to.c_str());
             }
+            if(eq->liveBinding){
+                const auto policy=AlterEgo::ItemBinding::PolicySummary(*eq->liveBinding);
+                if(!policy.empty())ImGui::TextDisabled("%s",policy.c_str());
+            }
             if(eq->charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(eq->charges));
 
             // An explicit zero on selectable gear is not a missing stat observation.

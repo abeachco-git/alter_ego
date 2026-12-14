@@ -33,6 +33,17 @@ inline State Current(const Facts& f){
 inline std::string Owner(const Facts& f){
     return f.characterBound==true&&f.owner?*f.owner:std::string{};
 }
+// Definition policies are independent of current instance binding. Unknown
+// policy is omitted; observed zero is a positive "none" observation.
+inline const char* PolicyName(uint32_t policy){
+    switch(policy){case 0:return "None";case 1:return "Account";case 2:return "Character";default:return "Unknown";}
+}
+inline std::string PolicySummary(const Facts& f){
+    std::string out;
+    if(f.acquirePolicy){out="On acquire: ";out+=PolicyName(*f.acquirePolicy);}
+    if(f.usePolicy){if(!out.empty())out+=" | ";out+="On use: ";out+=PolicyName(*f.usePolicy);}
+    return out;
+}
 inline const char* Name(State b){
     switch(b){case State::Unbound:return "Unbound";case State::Account:return "Account bound";
     case State::Character:return "Character bound";default:return "Unknown";}

@@ -42,7 +42,8 @@ inline void ApplyBinding(Slot& s,const ItemBinding::Facts& f){
 // borrow an older owner for an unqualified field on a binding-capable read.
 inline std::optional<Slot> BindingOverride(const Slot& api,const Slot& live){
     if(!live.liveBinding||!api.id||api.id!=live.id||api.account!=live.account||
-       api.scope!=live.scope||api.character!=live.character||api.position!=live.position)return {};
+       api.scope!=live.scope||api.character!=live.character||api.position!=live.position||
+       (live.count>0&&api.count!=live.count))return {};
     Slot out=api;ApplyBinding(out,*live.liveBinding);return out;
 }
 // The positional Live wire has no known-zero occupied item. A zero count
