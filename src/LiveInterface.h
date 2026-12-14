@@ -94,6 +94,14 @@ template<class Row> struct Observation {
     std::vector<Row> rows;
     bool malformedReply=false; // provider returned success with invalid wire data
 };
+// A busy or temporarily unavailable read supplies no replacement evidence.
+// A malformed payload, changed context or incompatible layout is not a deferral.
+// The owner must retain the original receipt time and all other admission fences.
+template<class Row> bool ConfigurationReadDeferred(const Observation<Row>& observation){
+    return !observation.malformedReply&&
+        (observation.disposition==ReadDisposition::Unavailable||observation.disposition==ReadDisposition::ProviderStatus)&&
+        (observation.status==GWL_BUSY||observation.status==GWL_UNAVAILABLE);
+}
 namespace Detail {
 inline bool ValidRows(const std::vector<GWL_RosterRow>& rows){
     for(auto it=rows.begin();it!=rows.end();++it){

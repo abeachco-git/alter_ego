@@ -331,6 +331,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     std::shared_ptr<const Character> projectedEquipment,projectedInactive;
     int activeTab=0,inactiveTab=0,activeBuildTab=0,inactiveBuildTab=0;
     bool observed=false,buildAttempted=false,equipmentAttempted=false;
+    bool buildDeferred=false,equipmentDeferred=false;
     int64_t buildStamp=0,equipmentStamp=0;
     Clock::time_point buildReceived{},equipmentReceived{};
     std::vector<Cache::LiveConfigurationStore::Field> buildFields,equipmentFields;
@@ -347,6 +348,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         const auto scope=issued.Scope();
         const auto build=ReadBuild(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_TEMPLATES:1,current);
         buildReceived=Clock::now(); // read completion, not queue admission or later database publication
+        buildDeferred=ConfigurationReadDeferred(build);
         inactiveBuildTab=issued.tab;
         if(build.disposition==ReadDisposition::Accepted&&
            gwl_contract::scoped_build(scope,build.rows.data(),static_cast<uint32_t>(build.rows.size()))){
@@ -395,6 +397,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         const auto scope=issued.Scope();
         const auto gear=ReadAppearance(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
         equipmentReceived=Clock::now();
+        equipmentDeferred=ConfigurationReadDeferred(gear);
         inactiveTab=issued.tab;
         if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
             const auto active=std::find_if(gear.rows.begin(),gear.rows.end(),[](const auto& row){return row.equipment.active.state==GWL_VALUE_KNOWN&&row.equipment.active.value;});
@@ -523,7 +526,10 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     state.configurationConflicts.build.selection.Reconcile(historicalBuildProtection.selection);
     for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
         state.configurationConflicts.build.bodies[tab].Reconcile(historicalBuildProtection.bodies[tab]);
-    if(buildAttempted){
+    // A deferral is not a new observation. Keep the previously admitted body,
+    // marker and original receipt age; CurrentConfiguration still enforces
+    // the hard age bound, identity, capability and revision fences.
+    if(buildAttempted&&!buildDeferred){
         state.configurationConflicts.build.Reconcile(activeBuildTab,activeBuildDifferences,true);
         state.activeBuild=std::move(projected);state.buildReceived=buildReceived;++state.buildSerial;
         state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
@@ -534,7 +540,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             state.inactiveBuildReceived=buildReceived;++state.inactiveBuildSerial;
         }
     }
-    if(equipmentAttempted){
+    if(equipmentAttempted&&!equipmentDeferred){
         state.configurationConflicts.equipment.Reconcile(activeTab,differences.body,differences.equipmentTab);
         state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=equipmentReceived;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);

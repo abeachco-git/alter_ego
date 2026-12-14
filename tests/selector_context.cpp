@@ -8,11 +8,40 @@
 #include "../src/EntityMenuCore.h"
 #include "../src/FastLoadUIState.h"
 #include "../src/LiveLocationDemand.h"
+#include "../src/LiveInterface.h"
+#include "../src/RefreshPolicy.h"
 #include "../src/StatisticsDashboardImGui.h"
 #include <cassert>
 int case_selector_context(int, char**) {
     using namespace AlterEgo::UI;
     using namespace AlterEgo::FastLoadUI;
+    {
+        using namespace AlterEgo::Live;
+        Observation<GWL_EquipmentAppearanceRow> gear;
+        gear.disposition=ReadDisposition::ProviderStatus;gear.status=GWL_BUSY;
+        assert(ConfigurationReadDeferred(gear));
+        gear.disposition=ReadDisposition::Unavailable;gear.status=GWL_UNAVAILABLE;
+        assert(ConfigurationReadDeferred(gear));
+        gear.malformedReply=true;assert(!ConfigurationReadDeferred(gear));
+        gear.malformedReply=false;gear.disposition=ReadDisposition::InvalidPayload;
+        assert(!ConfigurationReadDeferred(gear));
+        gear.disposition=ReadDisposition::ContextChanged;gear.status=GWL_CONTEXT_CHANGED;
+        assert(!ConfigurationReadDeferred(gear));
+        gear.disposition=ReadDisposition::ProviderStatus;gear.status=GWL_INCOMPATIBLE_LAYOUT;
+        assert(!ConfigurationReadDeferred(gear));
+        gear.status=GWL_INCOMPATIBLE_SHARED_LAYOUT;assert(!ConfigurationReadDeferred(gear));
+        gear.disposition=ReadDisposition::Accepted;gear.status=GWL_PARTIAL;
+        assert(!ConfigurationReadDeferred(gear));
+        Observation<GWL_BuildRow> build;build.disposition=ReadDisposition::ProviderStatus;build.status=GWL_BUSY;
+        assert(ConfigurationReadDeferred(build));
+        using namespace AlterEgo::RefreshEngine;
+        const auto received=std::chrono::steady_clock::time_point{}+std::chrono::seconds(100);
+        for(auto scope:{LiveReadScope::ActiveBuild,LiveReadScope::ActiveEquipment,
+                       LiveReadScope::InactiveBuild,LiveReadScope::InactiveEquipment}){
+            assert(LiveObservationFresh(scope,received,received+std::chrono::seconds(9)));
+            assert(!LiveObservationFresh(scope,received,received+std::chrono::seconds(10)));
+        }
+    }
     assert(SubmissionMessage(GWL_OK,"Other")=="Loading Other...");
     assert(SubmissionMessage(GWL_NOT_CONFIRMED,"Other")=="Waiting for character load confirmation.");
     assert(SubmissionMessage(GWL_BUSY,"Other").find("busy")!=std::string::npos);
