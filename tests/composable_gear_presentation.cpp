@@ -80,6 +80,21 @@ int case_composable_gear_presentation(int, char**) {
     assert(DefinitionInfusionSlots(Json{{"infusion_slots",Json::array({Json{{"flags",Json::array({"Infusion"})}},Json{{"flags",Json::array({"Infusion"})}}})}})==2);
     assert(!DefinitionInfusionSlots(Json{{"infusion_slots",Json::array({Json{{"flags",Json::array({"Enrichment"})}}})}}));
     assert(!DefinitionInfusionSlots(Json::object()));
+    assert(UnusedSocketCount(1,0,true)==1); // empty one-handed weapon or armor
+    assert(UnusedSocketCount(2,0,true)==2); // empty two-handed/aquatic weapon
+    assert(UnusedSocketCount(2,1,true)==1);
+    assert(UnusedSocketCount(2,2,true)==0);
+    assert(UnusedSocketCount(2,0,false)==0); // incomplete Live observation
+    assert(UnusedSocketCount(1,2,true)==0); // contradictory capacity
+    assert(UnusedSocketCount(std::nullopt,0,true)==0);
+    assert(UnusedSocketCount(0,0,true)==0);
+    const Json enrich={{"infusion_slots",Json::array({Json{{"flags",Json::array({"Enrichment"})}}})}};
+    assert(DefinitionEnrichmentSlots(enrich)==1);
+    assert(!DefinitionEnrichmentSlots(Json{{"infusion_slots",Json::array({Json{{"flags",Json::array({"Infusion"})}}})}}));
+    assert(!DefinitionEnrichmentSlots(Json::object()));
+    assert(HasSelectableStats(Json{{"stat_choices",Json::array({1,2})}}));
+    assert(!HasSelectableStats(Json{{"stat_choices",Json::array({0})}}));
+    assert(!HasSelectableStats(Json::object()));
     assert(InstalledUpgradeDescription(infusionDescription).empty());
     assert(InstalledUpgradeDescription("Gain 10% damage. "+infusionDescription+" Retain this effect.")=="Gain 10% damage.   Retain this effect.");
     assert(InstalledUpgradeDescription("Double-click to activate a unique effect.")=="Double-click to activate a unique effect.");

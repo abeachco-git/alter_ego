@@ -543,6 +543,10 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             RenderEquipmentTooltipBody(item_info.get(),!eq->binding.empty(),[&]{
             if(eq->charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(eq->charges));
 
+            // An explicit zero on selectable gear is not a missing stat observation.
+            if(eq->stat_explicitly_empty&&!eq->stat_id)
+                AlterEgo::UI::TooltipLine("Stats not selected",AlterEgo::UI::TooltipBody);
+
             // Stat type name (e.g. "Berserker's", "Minstrel's")
             if (eq->stat_id != 0) {
                 const auto statInfo = AlterEgo::GW2API::GetItemStatInfo(eq->stat_id);
@@ -581,12 +585,21 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 const auto kind=CachedUpgradeKind(id);
                 entries.push_back({kind==UpgradeKind::Enrichment?kind:UpgradeKind::Infusion,id,{},{}});
             }
-            RenderInstalledUpgradeGroups(entries,item_info.get(),std::strcmp(slotName,"Amulet")!=0,
-                // Retrieved API rows retain the historical installed-list
-                // presentation. Partial Live rows still need coverage proof.
-                SocketEvidence::RetrievedListKnown(eq->infusions,
-                    !partial&&!eq->physical_supplement&&eq->tab>0&&RetrievedComparisonTabKnown(ch,eq->tab,false))||
-                SocketEvidence::InfusionsComplete(*eq,partial?std::nullopt:VerifiedRetrievedInfusionCapacity(*eq)));
+            const bool retrieved=!partial&&!eq->physical_supplement&&eq->tab>0&&RetrievedComparisonTabKnown(ch,eq->tab,false);
+            const auto upgradeCapacity=VerifiedRetrievedUpgradeCapacity(*eq);
+            const auto infusionCapacity=VerifiedRetrievedInfusionCapacity(*eq);
+            const bool upgradesComplete=SocketEvidence::RetrievedListKnown(eq->upgrades,retrieved)||
+                SocketEvidence::UpgradesComplete(*eq,partial?std::nullopt:upgradeCapacity);
+            const bool infusionsComplete=SocketEvidence::RetrievedListKnown(eq->infusions,retrieved)||
+                SocketEvidence::InfusionsComplete(*eq,partial?std::nullopt:infusionCapacity);
+            const bool amulet=CanonicalComparisonSlot(eq->slot)=="Amulet";
+            const auto enrichmentCapacity=amulet&&item_info&&item_info->id==eq->id&&item_info->verified_at>0&&!eq->physical_supplement
+                ?DefinitionEnrichmentSlots(item_info->details):std::nullopt;
+            const auto empty=EmptyEquipmentSockets{
+                UnusedSocketCount(upgradeCapacity,eq->upgrades.size(),upgradesComplete&&SocketEvidence::ValidInstalledIds(eq->upgrades)),
+                UnusedSocketCount(amulet?std::nullopt:infusionCapacity,eq->infusions.size(),infusionsComplete&&SocketEvidence::ValidInstalledIds(eq->infusions)),
+                UnusedSocketCount(enrichmentCapacity,eq->infusions.size(),infusionsComplete&&SocketEvidence::ValidInstalledIds(eq->infusions))};
+            RenderInstalledUpgradeGroups(entries,item_info.get(),!amulet,infusionsComplete,empty);
             },[&]{
             // Appearance is a separate lightweight section, only when present.
             bool appearanceHeading=false;

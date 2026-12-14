@@ -55,6 +55,22 @@ template<class Json> std::optional<size_t> DefinitionInfusionSlots(const Json& d
     }
     return slots->size();
 }
+// A public amulet definition must explicitly identify enrichment sockets.
+template<class Json> std::optional<size_t> DefinitionEnrichmentSlots(const Json& details){
+    if(!details.is_object())return std::nullopt;
+    const auto slots=details.find("infusion_slots");
+    if(slots==details.end()||!slots->is_array()||slots->size()>128)return std::nullopt;
+    for(const auto& slot:*slots){
+        if(!slot.is_object())return std::nullopt;
+        const auto flags=slot.find("flags");
+        if(flags==slot.end()||!flags->is_array()||flags->size()!=1||!(*flags)[0].is_string()||(*flags)[0]!="Enrichment")return std::nullopt;
+    }
+    return slots->size();
+}
+// Never turn missing or incomplete observations into vacant sockets.
+inline size_t UnusedSocketCount(std::optional<size_t> capacity,size_t installed,bool complete){
+    return complete&&capacity&&installed<=*capacity?*capacity-installed:0;
+}
 // Installed count is exact only with complete observation evidence.
 inline std::string InfusionCountLabel(size_t count,std::optional<size_t> slots,bool observed){
     std::string label="Infusions (";
@@ -85,6 +101,12 @@ template<class Json> uint32_t PositiveId(const Json& value){
 template<class Json> uint32_t FieldId(const Json& value,const char* field){
     if(!value.is_object())return 0;
     auto it=value.find(field);return it==value.end()?0:PositiveId(*it);
+}
+template<class Json> bool HasSelectableStats(const Json& details){
+    if(!details.is_object())return false;
+    const auto choices=details.find("stat_choices");
+    return choices!=details.end()&&choices->is_array()&&!choices->empty()&&
+        std::all_of(choices->begin(),choices->end(),[](const auto& id){return PositiveId(id)!=0;});
 }
 template<class Json> uint32_t FixedStatId(const Json& details){
     if(!details.is_object())return 0;

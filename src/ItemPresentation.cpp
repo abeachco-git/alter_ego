@@ -254,7 +254,7 @@ AlterEgo::TooltipCore::UpgradeKind CachedUpgradeKind(uint32_t id){
     return K::Other;
 }
 void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::UpgradeEntry>& entries,
-    const AlterEgo::ItemInfo* equipment,bool showInfusionCapacity,bool infusionObservationComplete){
+    const AlterEgo::ItemInfo* equipment,bool showInfusionCapacity,bool infusionObservationComplete,EmptyEquipmentSockets empty){
     using namespace AlterEgo;
     using namespace TooltipCore;
     using K=UpgradeKind;
@@ -298,6 +298,13 @@ void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::Upgra
         }
         ImGui::Unindent(8.f);
     }
+    const auto unused=[](size_t count,const char* singular,const char* plural){
+        if(count)AlterEgo::UI::TooltipLine((count==1?std::string(singular):std::to_string(count)+" "+plural).c_str(),AlterEgo::UI::TooltipBody);
+    };
+    if(empty.upgrades||empty.infusions||empty.enrichments)ImGui::Separator();
+    unused(empty.upgrades,"Unused Upgrade Slot","Unused Upgrade Slots");
+    unused(empty.infusions,"Unused Infusion Slot","Unused Infusion Slots");
+    unused(empty.enrichments,"Unused Enrichment Slot","Unused Enrichment Slots");
 }
 void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const AlterEgo::ItemInfo* equipment){
     using namespace AlterEgo;

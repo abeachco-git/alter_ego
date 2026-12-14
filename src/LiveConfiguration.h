@@ -373,6 +373,7 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
             const auto stat=Catalog::GetItemStatInfo(row.stat_id.value);
             if(stat&&stat->id==row.stat_id.value)item.stat_id=row.stat_id.value;
         }
+        item.stat_explicitly_empty=EmptySelection(row.stat_id)&&TooltipCore::HasSelectableStats(definition->details);
         // Full positive capacity or an explicitly known array establishes
         // coverage. Unknown positions never imply removal.
         const auto collect=[&](const auto& positions,const char* kind,auto& dest){

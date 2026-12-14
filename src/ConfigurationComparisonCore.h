@@ -300,7 +300,7 @@ inline EquipmentFallback Equipment(const Character& owner,const Character& curre
             dst=std::prev(out.value.equipment.end());bits|=Base;
         }
         if(dst->explicitly_empty||dst->id!=src->id||dst->physical_supplement)continue;
-        if(!(blocked&4u)&&!dst->stat_id&&src->stat_id){dst->stat_id=src->stat_id;bits|=Stat;}
+        if(!(blocked&4u)&&!dst->stat_id&&!dst->stat_explicitly_empty&&src->stat_id){dst->stat_id=src->stat_id;bits|=Stat;}
         // Retrieved appearance is explicitly fallback, never a current dye
         // claim. Do not transfer old dyes onto an observed skin.
         if(!(blocked&~31u)&&!dst->skin&&src->skin&&!src->skin_unavailable){dst->skin=src->skin;bits|=Skin;}

@@ -6,6 +6,7 @@
 #include "imgui.h"
 #include "EntityMenuCore.h"
 #include <cstdint>
+#include <cstddef>
 #include <vector>
 namespace AlterEgo::TooltipCore { enum class UpgradeKind; struct UpgradeEntry; }
 namespace AlterEgo { struct ItemInfo; struct SkillInfo; struct TraitInfo; struct BuildGearSlot; }
@@ -13,8 +14,10 @@ void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std:
 void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info);
 void RenderConfiguredItemTooltip(const AlterEgo::ItemInfo& info);
 void RenderItemPriceFooter(const AlterEgo::ItemInfo& info,bool equipment=false,bool bound=false);
+struct EmptyEquipmentSockets {std::size_t upgrades=0,infusions=0,enrichments=0;};
 void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::UpgradeEntry>& entries,
-    const AlterEgo::ItemInfo* equipment=nullptr,bool showInfusionCapacity=true,bool infusionObservationComplete=true);
+    const AlterEgo::ItemInfo* equipment=nullptr,bool showInfusionCapacity=true,bool infusionObservationComplete=true,
+    EmptyEquipmentSockets empty={});
 AlterEgo::TooltipCore::UpgradeKind CachedUpgradeKind(uint32_t id);
 void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const AlterEgo::ItemInfo* equipment);
 void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,

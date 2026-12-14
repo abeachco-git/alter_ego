@@ -41,6 +41,7 @@ namespace AlterEgo {
         bool physical_supplement=false; // fallback provenance, not an equipment-tab row
         bool explicitly_empty=false; // receipt-qualified Live position, never inferred from omission
         bool skin_unavailable=false; // invalid/null retrieved skin, not omitted/default
+        bool stat_explicitly_empty=false; // transient qualified Live zero; default is not proof of absence
     };
 
 
