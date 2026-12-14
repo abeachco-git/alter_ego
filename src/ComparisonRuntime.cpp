@@ -78,6 +78,7 @@ AlterEgo::BuildComparison Calculate(
         if (id >= 0) return (uint32_t)id;
         // Negative values in older imports encode an unresolved trait choice.
         const auto info = AlterEgo::GW2API::GetSpecInfo(spec);
+        if(id < -3)return 0;
         int choice = -id;
         if (info && info->major_traits.size() >= 9 && choice >= 1 && choice <= 3)
             return info->major_traits[tier * 3 + choice - 1];
@@ -88,20 +89,21 @@ AlterEgo::BuildComparison Calculate(
         const auto& s = saved.specializations[i];
         const auto& l = live.specializations[i];
         std::string slot = "Line " + std::to_string(i + 1);
-        if((!s.spec_id&&!s.explicitly_empty)||(!l.spec_id&&!l.explicitly_empty))
+        if(!s.spec_id&&!s.explicitly_empty&&!s.empty_traits)continue;
+        if((s.spec_id||s.explicitly_empty)&&(!l.spec_id&&!l.explicitly_empty))
             result.AddUnverified("Specializations",slot,s.spec_id||s.explicitly_empty?specName(s.spec_id):"Unknown",
                 l.spec_id||l.explicitly_empty?specName(l.spec_id):"Unknown");
-        else addId("Specializations",slot,s.spec_id,l.spec_id,specName);
-        if(!s.spec_id||l.explicitly_empty||(l.spec_id&&s.spec_id!=l.spec_id)||
+        else if(s.spec_id||s.explicitly_empty)addId("Specializations",slot,s.spec_id,l.spec_id,specName);
+        if(s.explicitly_empty||l.explicitly_empty||(s.spec_id&&l.spec_id&&s.spec_id!=l.spec_id)||
            (!l.spec_id&&!l.empty_traits))continue;
         const char* tiers[] = {"Adept", "Master", "Grandmaster"};
         for (int t = 0; t < 3; ++t) {
-            if(!l.spec_id&&!(l.empty_traits&(1u<<t)))continue;
+            if(!s.traits[t]&&!(s.empty_traits&(1u<<t)))continue;
             uint32_t a = traitId(s.spec_id, t, s.traits[t]);
             uint32_t b = traitId(l.spec_id, t, l.traits[t]);
             const auto field=slot + " " + tiers[t];
             const bool aKnown=a||(s.traits[t]==0&&(s.empty_traits&(1u<<t)));
-            const bool bKnown=b||(l.traits[t]==0&&(l.empty_traits&(1u<<t)));
+            const bool bKnown=(l.spec_id&&b)||(l.traits[t]==0&&(l.empty_traits&(1u<<t)));
             if(!aKnown||!bKnown)result.AddUnverified("Traits",field,aKnown?traitName(a):"Unknown",bKnown?traitName(b):"Unknown");
             else addId("Traits",field,a,b,traitName);
             result.SetLastRowLinks(AlterEgo::LINK_TRAIT,{a,0,0},{b,0,0});
@@ -166,8 +168,8 @@ AlterEgo::BuildComparison Calculate(
             const auto observed=context.canonicalCompanionIdentity(legend,observedSlots.values[i]);
             const bool known=observedSlots.Known(i)&&(legend?live.legends_known:live.pets_known);
             const auto field=std::string(land?"Terrestrial ":"Aquatic ")+std::to_string(slot+1);
-            result.AddCompanion(group,field,expected,observed,known,land||expectedSlots.Unresolved(i),
-                display(expectedSlots,i),display(observedSlots,i));
+            result.AddCompanion(group,field,expected,observed,known,expectedSlots.Unresolved(i),
+                display(expectedSlots,i),display(observedSlots,i),expectedSlots.Known(i)&&!expectedSlots.values[i]);
         }
     }
     // Supplemental build-link weapon IDs are not equipment observations.

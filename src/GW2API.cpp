@@ -1117,13 +1117,13 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                             bt.specializations[idx].explicitly_empty=true;
                         ++idx;continue;
                     }
-                    bt.specializations[idx].spec_id = SafeUint(spec, "id");
+                    if(id!=spec.end())bt.specializations[idx].spec_id = SkillEdit::JsonDisplaySlot(*id).id;
                     if (spec.contains("traits") && spec["traits"].is_array()) {
                         int ti = 0;
                         for (const auto& t : spec["traits"]) {
                             if (ti >= 3) break;
                             if(ObservedEmptyBuildValue(t))bt.specializations[idx].empty_traits|=uint8_t(1u<<ti);
-                            bt.specializations[idx].traits[ti] = t.is_null() ? 0 : t.get<int>();
+                            bt.specializations[idx].traits[ti] = static_cast<int>(SkillEdit::JsonDisplaySlot(t,std::numeric_limits<int>::max()).id);
                             ti++;
                         }
                     }
@@ -1133,19 +1133,19 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
 
             auto parseSkillBar = [](const json& skills_json) -> SkillBar {
                 SkillBar sb;
-                if (skills_json.is_null()) return sb;
-                sb.heal = SafeUint(skills_json, "heal");
+                if (!skills_json.is_object()) return sb;
+                if(skills_json.contains("heal"))sb.heal=SkillEdit::JsonDisplaySlot(skills_json["heal"]).id;
                 if(skills_json.contains("heal")&&ObservedEmptyBuildValue(skills_json["heal"]))sb.empty_slots|=1;
                 if (skills_json.contains("utilities") && skills_json["utilities"].is_array()) {
                     int i = 0;
                     for (const auto& u : skills_json["utilities"]) {
                         if (i >= 3) break;
                         if(ObservedEmptyBuildValue(u))sb.empty_slots|=uint8_t(2u<<i);
-                        sb.utilities[i] = u.is_null() ? 0 : u.get<uint32_t>();
+                        sb.utilities[i] = SkillEdit::JsonDisplaySlot(u).id;
                         i++;
                     }
                 }
-                sb.elite = SafeUint(skills_json, "elite");
+                if(skills_json.contains("elite"))sb.elite=SkillEdit::JsonDisplaySlot(skills_json["elite"]).id;
                 if(skills_json.contains("elite")&&ObservedEmptyBuildValue(skills_json["elite"]))sb.empty_slots|=16;
                 return sb;
             };

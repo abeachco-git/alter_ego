@@ -404,9 +404,9 @@ public:
     // Unrecorded optional aquatic slots remain directional.
     bool AddCompanion(const std::string& group,const std::string& field,
         uint32_t saved,uint32_t observed,bool observedKnown,bool required,
-        const std::string& savedDisplay,const std::string& observedDisplay){
-        if(!saved&&!required)return false;
-        if(!saved||!observedKnown)
+        const std::string& savedDisplay,const std::string& observedDisplay,bool savedEmpty=false){
+        if(!saved&&!savedEmpty&&!required)return false;
+        if((!saved&&!savedEmpty)||!observedKnown)
             AddUnverified(group,field,savedDisplay,observedKnown||!observed?observedDisplay:"Unknown");
         else Add(group,field,std::to_string(saved),std::to_string(observed),savedDisplay,observedDisplay);
         rows.back().savedCompanion=saved;rows.back().liveCompanion=observedKnown?observed:0;
@@ -510,14 +510,18 @@ template<class Name> bool AddSkillBarComparison(BuildComparison& result,const ch
         const std::array<SkillEdit::DisplaySlot,5>& saved,
         const std::array<SkillEdit::DisplaySlot,5>& live,Name name,bool required=true,bool comparable=true){
     using namespace SkillEdit;
-    if(!required&&!HasSkillSelection(saved)&&
-       std::none_of(saved.begin(),saved.end(),[](const auto& slot){return slot.evidence==SlotEvidence::Empty;}))return false;
+    const bool hasRequirement=std::any_of(saved.begin(),saved.end(),[](const auto& slot){return slot.id||slot.evidence!=SlotEvidence::Unrecorded;});
+    if(!hasRequirement){
+        if(required&&!comparable)result.AddUnverified(group,"Selection","Unresolved selection","Not verified");
+        return required&&!comparable;
+    }
     const auto known=[](const auto& slot){return slot.id||slot.evidence==SlotEvidence::Empty;};
     const auto label=[&](const DisplaySlot& slot){
         return slot.id?std::string(name(slot.id)):std::string(MissingSlotLabel(slot.evidence));
     };
     const auto single=[&](size_t i){
         const auto& a=saved[i];const auto& b=live[i];
+        if(!a.id&&a.evidence==SlotEvidence::Unrecorded)return;
         result.AddSkill(group,SlotLabel(i),std::to_string(a.id),std::to_string(b.id),
             label(a),label(b),comparable&&a.id&&b.id,comparable&&known(a)&&known(b));
         result.SetLastRowLinks(LINK_SKILL,{a.id,0,0},{b.id,0,0});
@@ -539,9 +543,30 @@ template<class Name> bool AddSkillBarComparison(BuildComparison& result,const ch
     const bool savedComplete=CompleteUtilityIds(a),liveComplete=CompleteUtilityIds(b);
     const bool savedKnown=std::all_of(saved.begin()+1,saved.begin()+4,known);
     const bool liveKnown=std::all_of(live.begin()+1,live.begin()+4,known);
-    result.AddSkill(group,"Utilities",key(a),key(b),names(saved),names(live),
-        comparable&&savedComplete&&liveComplete,comparable&&savedKnown&&liveKnown);
-    result.SetLastRowLinks(LINK_SKILL,{a[0],a[1],a[2]},{b[0],b[1],b[2]});
+    if(std::any_of(saved.begin()+1,saved.begin()+4,[](const auto& slot){return slot.id||slot.evidence!=SlotEvidence::Unrecorded;})){
+        // Utilities are unordered. A recorded subset is a directional
+        // requirement; missing observed positions only matter if needed
+        // to establish that subset. Explicit zero consumes a real slot.
+        if(savedKnown&&liveKnown&&comparable)
+            result.AddSkill(group,"Utilities",key(a),key(b),names(saved),names(live),savedComplete&&liveComplete,true);
+        else {
+            std::array<bool,3> consumed{};
+            unsigned deficit=0,unknown=0;bool unresolved=false;
+            for(size_t i=1;i<=3;++i){
+                if(!known(saved[i])){unresolved|=saved[i].evidence==SlotEvidence::Unresolved;continue;}
+                bool found=false;
+                for(size_t j=1;j<=3;++j)
+                    if(!consumed[j-1]&&known(live[j])&&saved[i].id==live[j].id){consumed[j-1]=true;found=true;break;}
+                if(!found)++deficit;
+            }
+            for(size_t j=1;j<=3;++j)if(!known(live[j]))++unknown;
+            const auto verdict=!comparable?BuildComparison::Verdict::Unverified:
+                deficit>unknown?BuildComparison::Verdict::Different:
+                deficit||unresolved?BuildComparison::Verdict::Unverified:BuildComparison::Verdict::Match;
+            result.AddVerdict(group,"Utilities",verdict,names(saved),names(live));
+        }
+        result.SetLastRowLinks(LINK_SKILL,{a[0],a[1],a[2]},{b[0],b[1],b[2]});
+    }
     single(4);
     return true;
 }
