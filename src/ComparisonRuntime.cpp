@@ -157,7 +157,12 @@ AlterEgo::BuildComparison Calculate(
     if(saved.profession=="Ranger"||saved.profession=="Revenant"){
         const bool legend=saved.profession=="Revenant";
         const auto group=legend?"Revenant stances":"Ranger pets";
-        const auto expectedSlots=saved.CompanionSlots(legend),observedSlots=context.liveCompanionSlots(live,legend);
+        const auto expectedSlots=saved.CompanionSlots(legend);
+        auto observedSlots=context.liveCompanionSlots(live,legend);
+        if(legend)for(size_t env=0;env<2;++env)
+            if(live.configured_legend_pairs&(1u<<env))
+                observedSlots=SE::AlignConfiguredLegendPair(expectedSlots,observedSlots,env,
+                    [&](uint32_t id){return context.canonicalCompanionIdentity(true,id);});
         const auto display=[&](const AlterEgo::SkillEdit::CompanionProjection& slots,int i){
             const auto id=slots.values[i];
             return id?context.companionName(legend,id):std::string(AlterEgo::SkillEdit::CompanionMissingLabel(slots,i));

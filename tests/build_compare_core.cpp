@@ -32,6 +32,66 @@ struct SocketCatalog {
     static std::optional<Dye> GetDyeColor(int){return {};}
     static std::string UpgradeKind(const Item& item){return item.details.value("type",std::string{});}
 };
+struct ExtendedBuildCatalog {
+    struct Spec {uint32_t id;int verified_at=1;std::string profession;bool elite=false;std::vector<uint32_t> major_traits;};
+    struct Skill {uint32_t id;int verified_at=1;std::string type;std::vector<std::string> professions;};
+    static std::vector<uint32_t> GetProfessionSpecIds(const std::string&){return {};}
+    static std::optional<Spec> GetSpecInfo(uint32_t){return {};}
+    static std::optional<Skill> GetSkillInfo(uint32_t id){
+        if(id==42)return Skill{id,1,"Utility",{"Ranger"}};
+        return {};
+    }
+};
+void ExtendedBuildRegression(){
+    using namespace AlterEgo;
+    namespace C=Live::Configuration;
+    namespace SE=SkillEdit;
+    GWL_ExtendedBuildRow row{};row.build.active={GWL_VALUE_KNOWN,1};
+    row.aquatic.applicability=GWL_APPLICABLE;
+    row.aquatic.skills[0]={GWL_VALUE_KNOWN,0};
+    row.aquatic.skills[1]={GWL_VALUE_KNOWN,42};
+    row.aquatic.skills[3]={GWL_VALUE_KNOWN,999};
+    row.ranger.applicability=GWL_APPLICABLE;
+    row.ranger.pets[0]={GWL_VALUE_KNOWN,7};
+    row.ranger.pets[1]={GWL_VALUE_KNOWN,0};
+    row.ranger.pets[3]={GWL_VALUE_KNOWN,999};
+    const auto pets=[](uint32_t id){return id==7;};
+    const auto legends=[](uint32_t id){return id==1||id==2?"Legend"+std::to_string(id):std::string{};};
+    const auto project=[&](uint64_t caps,const std::string& profession){
+        return C::ProjectExtendedBuildTab<ExtendedBuildCatalog>({row},caps,profession,GWL_CONFIGURATION_ACTIVE,1,pets,legends);
+    };
+    auto ranger=project(GWL_CAP_AQUATIC_SKILLS|GWL_CAP_RANGER_SELECTIONS,"Ranger");
+    assert(ranger&&ranger->aquatic_skills.empty_slots==1&&ranger->aquatic_skills.utilities[0]==42);
+    assert(!ranger->aquatic_skills.utilities[2]&&!(ranger->aquatic_skills.empty_slots&8));
+    assert(ranger->pets_known&&ranger->pets.terrestrial[0]==7&&ranger->pets_empty_slots==2);
+    assert(!ranger->pets.aquatic[0]&&!ranger->pets.aquatic[1]);
+    const auto payload=SE::CaptureCompanionPayload<nlohmann::json>(
+        {ranger->pets.terrestrial[0],ranger->pets.terrestrial[1],ranger->pets.aquatic[0],ranger->pets.aquatic[1]},
+        {},false,[](const std::string&){return 0u;},0,ranger->pets_empty_slots);
+    const auto slots=SE::JsonCompanionSlots(payload,UINT32_MAX);
+    assert(slots.Known(0)&&slots.values[0]==7&&slots.Known(1)&&!slots.values[1]&&!slots.Known(2)&&!slots.Known(3));
+    assert(!project(GWL_CAP_AQUATIC_SKILLS,"Ranger"));
+    row={};row.build.active={GWL_VALUE_KNOWN,1};
+    row.terrestrial_legends.applicability=GWL_APPLICABLE;
+    row.terrestrial_legends.legends[0].legend_id={GWL_VALUE_KNOWN,2};
+    row.terrestrial_legends.legends[1].legend_id={GWL_VALUE_KNOWN,1};
+    auto rev=project(GWL_CAP_REVENANT_LEGENDS,"Revenant");
+    assert(rev&&rev->legends_known&&rev->configured_legend_pairs==1);
+    assert(rev->legends.terrestrial[0]=="Legend2"&&rev->legends.terrestrial[1]=="Legend1");
+    assert(!rev->terrestrial_skills.heal&&!rev->terrestrial_skills.empty_slots);
+    SE::CompanionProjection expected,observed;
+    expected.Set(0,1);expected.Set(1,2);observed.Set(0,2);observed.Set(1,1);
+    const auto canonical=[](uint32_t id){return id;};
+    auto aligned=SE::AlignConfiguredLegendPair(expected,observed,0,canonical);
+    assert(aligned.values==expected.values&&aligned.recorded==expected.recorded);
+    assert(observed.values[0]==2&&observed.values[1]==1);
+    observed={};observed.Set(0,2);
+    aligned=SE::AlignConfiguredLegendPair(expected,observed,0,canonical);
+    assert(!aligned.Known(0)&&aligned.Known(1)&&aligned.values[1]==2);
+    observed.Set(1,3);
+    aligned=SE::AlignConfiguredLegendPair(expected,observed,0,canonical);
+    assert(aligned.Known(0)&&aligned.values[0]==3&&aligned.values[1]==2);
+}
 void ExtendedSocketRegression(){
     using namespace AlterEgo;
     namespace C=Live::Configuration;
@@ -77,6 +137,7 @@ void ExtendedSocketRegression(){
 }
 int case_build_compare_core(int, char**) {
     ExtendedSocketRegression();
+    ExtendedBuildRegression();
     {
         using namespace AlterEgo;
         Character retrieved;retrieved.profession="Necromancer";

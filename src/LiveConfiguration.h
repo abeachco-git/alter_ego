@@ -105,6 +105,16 @@ std::optional<uint32_t> ResolveSkillSelection(GWL_U32 id,unsigned position,const
     return resolved?std::optional<uint32_t>{resolved}:std::nullopt;
 }
 template<class Catalog>
+bool ProjectSkillBar(const GWL_U32 (&wire)[5],const std::string& profession,SkillBar& bar){
+    bool known=false;
+    uint32_t* slots[]={&bar.heal,&bar.utilities[0],&bar.utilities[1],&bar.utilities[2],&bar.elite};
+    for(unsigned i=0;i<5;++i)if(const auto id=ResolveSkillSelection<Catalog>(wire[i],i,profession)){
+        *slots[i]=*id;known=true;
+        if(!*id)bar.empty_slots|=static_cast<uint8_t>(1u<<i);
+    }
+    return known;
+}
+template<class Catalog>
 std::optional<BuildTemplate> ProjectQualifiedBuild(const GWL_BuildRow& row,const std::string& profession){
     if(!gwl_contract::row(row)||row.active.state!=GWL_VALUE_KNOWN||profession.empty())return {};
     BuildTemplate out;out.tab=static_cast<int>(row.index)+1;out.is_active=row.active.value!=0;out.profession=profession;
@@ -116,14 +126,7 @@ std::optional<BuildTemplate> ProjectQualifiedBuild(const GWL_BuildRow& row,const
     }
     // Stance-dependent skill semantics require independently qualified
     // companion context. Do not substitute direct IDs for stance palettes.
-    if(profession!="Revenant"){
-        auto& bar=out.terrestrial_skills;
-        uint32_t* slots[]={&bar.heal,&bar.utilities[0],&bar.utilities[1],&bar.utilities[2],&bar.elite};
-        for(unsigned i=0;i<5;++i)if(const auto id=ResolveSkillSelection<Catalog>(row.skills[i],i,profession)){
-            *slots[i]=*id;known=true;
-            if(!*id)bar.empty_slots|=static_cast<uint8_t>(1u<<i);
-        }
-    }
+    known=ProjectSkillBar<Catalog>(row.skills,profession,out.terrestrial_skills)||known;
     // Unknown fields stay unknown: no borrowed aquatic, companion or
     // proficiency evidence, no manufactured empty flags, no API clock.
     return known?std::optional<BuildTemplate>(std::move(out)):std::nullopt;
@@ -143,6 +146,53 @@ template<class Catalog>
 std::optional<BuildTemplate> ProjectActiveBuild(const GWL_BuildRow& row,const std::string& profession){
     if(!gwl_contract::scoped_build(GWL_CONFIGURATION_ACTIVE,&row,1))return {};
     return ProjectQualifiedBuild<Catalog>(row,profession);
+}
+// Scope and the selected operation's capabilities qualify the aquatic
+// extension independently of the base body. No current combat skills or
+// Revenant stance-associated skills are inferred from an aquatic selection.
+template<class Catalog,class PetKnown,class LegendIdentifier>
+std::optional<BuildTemplate> ProjectExtendedBuildTab(const std::vector<GWL_ExtendedBuildRow>& rows,
+    uint64_t capabilities,const std::string& profession,GWL_ConfigurationScope scope,int tab,
+    PetKnown petKnown,LegendIdentifier legendIdentifier){
+    if(profession.empty()||tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES)||
+       !gwl_contract::scoped_extended_build(scope,rows.data(),static_cast<uint32_t>(rows.size()),capabilities))return {};
+    for(const auto& row:rows){
+        if(static_cast<int>(row.build.index)+1!=tab)continue;
+        auto base=ProjectQualifiedBuild<Catalog>(row.build,profession);
+        BuildTemplate out=base?std::move(*base):BuildTemplate{};
+        out.tab=tab;out.is_active=row.build.active.value!=0;out.profession=profession;
+        bool known=base.has_value();
+        if(row.aquatic.applicability==GWL_APPLICABLE)
+            known=ProjectSkillBar<Catalog>(row.aquatic.skills,profession,out.aquatic_skills)||known;
+        if(profession=="Ranger"&&row.ranger.applicability==GWL_APPLICABLE){
+            for(size_t i=0;i<4;++i)if(const auto id=ObservedValue(row.ranger.pets[i])){
+                if(*id&&!petKnown(*id))continue;
+                auto& dst=i<2?out.pets.terrestrial[i]:out.pets.aquatic[i-2];
+                dst=*id;
+                if(!*id)out.pets_empty_slots|=static_cast<uint8_t>(1u<<i);
+                out.pets_known=true;known=true;
+            }
+        }
+        if(profession=="Revenant"){
+            for(size_t env=0;env<2;++env){
+                const auto& pair=env?row.aquatic_legends:row.terrestrial_legends;
+                if(pair.applicability!=GWL_APPLICABLE)continue;
+                auto& dst=env?out.legends.aquatic:out.legends.terrestrial;
+                for(size_t i=0;i<2;++i)if(const auto id=ObservedValue(pair.legends[i].legend_id)){
+                    if(*id){
+                        const auto identifier=legendIdentifier(*id);
+                        if(identifier.empty())continue;
+                        dst[i]=identifier;
+                    }else out.legends_empty_slots|=static_cast<uint8_t>(1u<<(env*2+i));
+                    out.configured_legend_pairs|=static_cast<uint8_t>(1u<<env);
+                    out.legends_known=true;known=true;
+                }
+                // Do not infer activation or associated skill bars from IDs.
+            }
+        }
+        return known?std::optional<BuildTemplate>(std::move(out)):std::nullopt;
+    }
+    return {};
 }
 // Metadata demand must not depend on successful projection: missing
 // reference definitions can be exactly what prevents that projection.

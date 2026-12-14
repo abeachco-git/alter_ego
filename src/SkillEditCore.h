@@ -189,7 +189,7 @@ inline std::string EncodeCachedLegendSlot(const std::string& identifier,bool exp
 // verbatim as unresolved strings, not manufactured numeric protocol codes.
 template<class Json,class LegendCode> Json CaptureCompanionPayload(
     const std::array<uint32_t,4>& pets,const std::array<std::string,4>& legends,
-    bool legend,LegendCode code,uint8_t legendEmpty=0){
+    bool legend,LegendCode code,uint8_t legendEmpty=0,uint8_t petEmpty=0){
     Json result=Json::array();
     for(size_t i=0;i<4;++i){
         if(legend){
@@ -203,8 +203,37 @@ template<class Json,class LegendCode> Json CaptureCompanionPayload(
                 while(result.size()<=i)result.push_back(nullptr);
                 result[i]=legends[i];
             }
-        }else if(pets[i])SetCompanionPayloadSlot(result,i,pets[i]);
+        }else if(pets[i]||(petEmpty&(1u<<i)))SetCompanionPayloadSlot(result,i,pets[i]);
     }
+    return result;
+}
+// Configured legend pair identity is independent of the provider's
+// observed order. Align comparison only, never associated skill bars.
+template<class Canonical>
+CompanionProjection AlignConfiguredLegendPair(const CompanionProjection& expected,
+    const CompanionProjection& observed,size_t env,Canonical canonical){
+    if(env>=2)return observed;
+    const size_t first=env*2;
+    CompanionProjection result=observed;
+    for(size_t i=first;i<first+2;++i){
+        result.values[i]=0;result.recorded&=static_cast<uint8_t>(~(1u<<i));
+        result.unresolved&=static_cast<uint8_t>(~(1u<<i));
+    }
+    const auto known=[&](const CompanionProjection& p,size_t i){
+        return p.Known(i)&&!p.Unresolved(i)&&(!p.values[i]||canonical(p.values[i]));
+    };
+    std::array<bool,2> used{},assigned{};
+    for(size_t i=0;i<2;++i)for(size_t j=0;j<2;++j)
+        if(!assigned[i]&&!used[j]&&known(expected,first+i)&&known(observed,first+j)&&
+            canonical(expected.values[first+i])==canonical(observed.values[first+j])){
+            result.Set(first+i,observed.values[first+j]);assigned[i]=used[j]=true;
+        }
+    // A missing counterpart cannot prove a requested identity absent.
+    if(known(observed,first)&&known(observed,first+1))
+        for(size_t i=0;i<2;++i)for(size_t j=0;j<2;++j)
+            if(!assigned[i]&&!used[j]){
+                result.Set(first+i,observed.values[first+j]);assigned[i]=used[j]=true;
+            }
     return result;
 }
 // The GW2 wire format has no missing-slot marker. Reject a partially

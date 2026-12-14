@@ -59,7 +59,7 @@ nlohmann::json BuildTemplate::CompanionPayload(bool legend,const std::function<u
         return SkillEdit::CaptureCompanionPayload<nlohmann::json>(
             {pets.terrestrial[0],pets.terrestrial[1],pets.aquatic[0],pets.aquatic[1]},
             {legends.terrestrial[0],legends.terrestrial[1],legends.aquatic[0],legends.aquatic[1]},
-            legend,code,legends_empty_slots);
+            legend,code,legends_empty_slots,pets_empty_slots);
     }
 
 nlohmann::json SavedBuild::CompanionPayload(bool legend)const {

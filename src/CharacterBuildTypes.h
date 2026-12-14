@@ -113,6 +113,8 @@ namespace AlterEgo {
         std::vector<uint32_t> weapons; // Weapon type IDs
         bool pets_known = false;
         bool legends_known = false;
+        uint8_t pets_empty_slots = 0; // qualified explicit empty configured pet positions
+        uint8_t configured_legend_pairs = 0; // bit per environment, independent of activation
         uint8_t legends_empty_slots = 0; // observed API nulls; legacy cached empty strings are unknown
         bool weapons_known = false;
         nlohmann::json CompanionPayload(bool legend,const std::function<uint32_t(const std::string&)>& code)const;
