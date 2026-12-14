@@ -358,6 +358,20 @@ int case_achievement_names(int,char**) {
         projection.current=4;projection.done=true;
         const auto optimistic=AP::ResolveProgress(true,&partialProgress,&projection);
         assert(optimistic.current==4&&optimistic.done==true);
+        AP::Progress prior;prior.current=9;prior.repeated=2;prior.done=true;
+        AP::Progress rollover;rollover.current=0;rollover.repeated=3;rollover.done=false;
+        auto resolved=AP::ResolveProgress(true,&prior,&rollover);
+        assert(resolved.current==0&&resolved.repeated==3&&resolved.done==false);
+        resolved=AP::ResolveProgress(true,&rollover,&prior);
+        assert(resolved.current==0&&resolved.repeated==3&&resolved.done==false);
+        AP::Progress advance=rollover;advance.current=1;
+        resolved=AP::ResolveProgress(true,&rollover,&advance);
+        assert(resolved.current==1&&resolved.repeated==3&&resolved.done==false);
+        assert(AP::RetainLocalProgress(200,100,3,0,false,2,9,true));
+        assert(!AP::RetainLocalProgress(100,200,3,0,false,2,9,true));
+        assert(!AP::RetainLocalProgress(200,100,2,9,true,3,0,false));
+        assert(AP::RetainLocalProgress(200,100,3,1,false,3,0,false));
+        assert(!AP::RetainLocalProgress(100,200,0,9,true,0,0,false));
     }
     using namespace AlterEgo::ArtworkRequest;
     assert(AchievementKey(42)!=MiniatureKey(42)&&MiniatureKey(42)!=SkinKey(42));

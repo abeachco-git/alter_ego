@@ -20,14 +20,32 @@ inline Progress ResolveProgress(bool fullSnapshot,const Progress* verified,const
     if(verified)out=*verified;
     else if(fullSnapshot){out.done=false;out.current=0;out.repeated=0;}
     if(projected){
+        // Current progress belongs to a repeat cycle, not a lifetime counter.
+        // A newer projected cycle may begin at exactly zero. Conversely, an
+        // older projected cycle must not contribute progress or completion.
+        if(projected->repeated&&*projected->repeated>out.repeated.value_or(0)){
+            out.repeated=projected->repeated;
+            out.current=projected->current;
+            out.done=projected->done;
+            return out;
+        }
+        if(out.repeated&&projected->repeated&&*projected->repeated<*out.repeated)
+            return out;
         if(projected->done&&(*projected->done||out.done.has_value()||projected->current.value_or(0)>0))
             out.done=projected->done;
         if(projected->current&&*projected->current>out.current.value_or(0))
             out.current=projected->current;
-        if(projected->repeated&&*projected->repeated>out.repeated.value_or(0))
-            out.repeated=projected->repeated;
     }
     return out;
+}
+// A local notification can supplement an observation issued before it, not
+// override a later authoritative full snapshot (including a period reset).
+inline bool RetainLocalProgress(int64_t eventUs,int64_t sourceUs,
+                                int localCycle,int localCurrent,bool localDone,
+                                int sourceCycle,int sourceCurrent,bool sourceDone){
+    if(eventUs<=0||(sourceUs>0&&sourceUs>=eventUs))return false;
+    if(localCycle!=sourceCycle)return localCycle>sourceCycle;
+    return localCurrent>sourceCurrent||(localCurrent==sourceCurrent&&localDone&&!sourceDone);
 }
 struct Points {
     bool applicable=true;

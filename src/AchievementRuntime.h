@@ -32,7 +32,8 @@ struct ProgressState {
     uint64_t refreshCredentialGeneration=0; // request outcome scope, under mutex
     std::chrono::steady_clock::time_point lastSave;
     std::atomic<uint64_t> generation{0};      // incremented when progress updates, triggers popout cache rebuild
-    std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> optimisticTime;
+    struct OptimisticObservation {std::chrono::steady_clock::time_point received;int64_t observedUs=0;};
+    std::unordered_map<uint32_t, OptimisticObservation> optimisticTime;
     std::chrono::steady_clock::time_point lastQuery{};
     void Save(const std::string& account);
     void Load(const std::string& account);

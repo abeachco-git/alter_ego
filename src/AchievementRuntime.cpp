@@ -4,6 +4,8 @@
 #include "GW2API.h"
 #include "AchievementDefinitionOwner.h"
 #include "NativeProgress.h"
+#include "ObservationTime.h"
+#include <limits>
 #include "AdditionalCatalogStore.h"
 #include "WikiFreshness.h"
 #include "WikiMetadataCache.h"
@@ -82,6 +84,13 @@ void ProgressState::Load(const std::string& account) {
         if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Verified achievement details are unreadable");
     }
 
+    // The verified broker may have committed a newer full snapshot before
+    // the projection save (including during shutdown or an interrupted run).
+    if(verified&&(!valid||verified->fetchedAt>fetchedAt)){
+        restored.clear();
+        for(const auto& [id,p]:verified->entries)restored.emplace(id,p);
+        fetchedAt=verified->fetchedAt;valid=true;
+    }
     {
         Database::Timing::TimedLock lock(this->mutex,"Private","achievement restore publication wait","achievement restore publication hold");
         this->progress = std::move(restored);
@@ -142,6 +151,7 @@ void ProgressState::ObserveCompleted(const std::string& loggedIn,uint32_t id,con
             auto it = this->progress.find(id);
             if (it != this->progress.end()) {
                 // Increment progress — handle completion based on achievement type
+                if(it->second.current==(std::numeric_limits<int>::max)())return;
                 it->second.current++;
                 if (it->second.max > 0 && it->second.current >= it->second.max) {
                     // Check if this is a repeatable achievement
@@ -155,6 +165,9 @@ void ProgressState::ObserveCompleted(const std::string& loggedIn,uint32_t id,con
                         }
                     }
                     if (isRepeatable && !isDailyOrWeekly) {
+                        if(it->second.repeated==(std::numeric_limits<int>::max)()){
+                            --it->second.current;return;
+                        }
                         // Infinite repeatable — reset to 0, bump repeat count
                         it->second.current = 0;
                         it->second.repeated++;
@@ -174,7 +187,7 @@ void ProgressState::ObserveCompleted(const std::string& loggedIn,uint32_t id,con
             }
             this->generation++;
             this->dirty = true;
-            this->optimisticTime[id] = std::chrono::steady_clock::now();
+            this->optimisticTime[id] = {std::chrono::steady_clock::now(),Cache::ObservationTime()};
         }
     }
 }
@@ -851,9 +864,15 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
         }
         for(auto it=progress.optimisticTime.begin();it!=progress.optimisticTime.end();){
             auto old=progress.progress.find(it->first);auto incoming=next.find(it->first);
-            if(old!=progress.progress.end()&&std::chrono::steady_clock::now()-it->second<std::chrono::minutes(10)&&
-               (incoming==next.end()||incoming->second.current<old->second.current)){
-                auto p=old->second;if(incoming!=next.end())p.completed_bits.insert(incoming->second.completed_bits.begin(),incoming->second.completed_bits.end());
+            const AchProgress empty;
+            const auto& source=incoming==next.end()?empty:incoming->second;
+            if(old!=progress.progress.end()&&std::chrono::steady_clock::now()-it->second.received<std::chrono::minutes(10)&&
+               AchievementPresentation::RetainLocalProgress(it->second.observedUs,result.snapshot->observedUs,
+                   old->second.repeated,old->second.current,old->second.done,
+                   source.repeated,source.current,source.done)){
+                auto p=old->second;
+                if(incoming!=next.end()&&source.repeated==p.repeated)
+                    p.completed_bits.insert(source.completed_bits.begin(),source.completed_bits.end());
                 next[it->first]=std::move(p);++it;
             }else it=progress.optimisticTime.erase(it);
         }
