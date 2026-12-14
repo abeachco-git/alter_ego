@@ -94,9 +94,19 @@ void CanonicalAccountV16(Database::Connection& db,int version){
     CanonicalAccountV15(db,version);
     WalletApiFallbackSchema(db);
 }
+void AchievementProjectionEvidenceSchema(Database::Connection& db){
+    db.Exec(R"SQL(
+ALTER TABLE achievement_snapshots ADD COLUMN observed_us INTEGER CHECK(observed_us>0);
+ALTER TABLE achievement_progress ADD COLUMN source_fields INTEGER CHECK(source_fields BETWEEN 0 AND 31);
+)SQL");
+}
 void CanonicalAccountV17(Database::Connection& db,int version){
     CanonicalAccountV16(db,version);
     LiveConfigurationIndependentBuildSchema(db);
+}
+void CanonicalAccountV18(Database::Connection& db,int version){
+    CanonicalAccountV17(db,version);
+    AchievementProjectionEvidenceSchema(db);
 }
 }
 void VerifyAccountCacheLayout(Database::Connection& db){
@@ -117,7 +127,8 @@ void VerifyAccountCacheLayout(Database::Connection& db){
     else if(version==14)Database::VerifyLayout<CanonicalAccountV14>(db);
     else if(version==15)Database::VerifyLayout<CanonicalAccountV15>(db);
     else if(version==16)Database::VerifyLayout<CanonicalAccountV16>(db);
-    else if(version==Storage::Rev1::AccountCacheSchemaVersion)Database::VerifyLayout<CanonicalAccountV17>(db);
+    else if(version==17)Database::VerifyLayout<CanonicalAccountV17>(db);
+    else if(version==18)Database::VerifyLayout<CanonicalAccountV18>(db);
     else throw Database::Error(SQLITE_SCHEMA,"Unsupported private cache revision");
 }
 void UpgradeAccountCacheSchema(Database::Connection& db,int version){
@@ -227,6 +238,12 @@ WHERE w.currency_id BETWEEN 1 AND 4294967295;
         Database::VerifyLayout<CanonicalAccountV16>(db);
         LiveConfigurationIndependentBuildSchema(db);
         Database::VerifyLayout<CanonicalAccountV17>(db);
+        return;
+    }
+    if(version==18){
+        Database::VerifyLayout<CanonicalAccountV17>(db);
+        AchievementProjectionEvidenceSchema(db);
+        Database::VerifyLayout<CanonicalAccountV18>(db);
         return;
     }
     throw Database::Error(SQLITE_ERROR,"Unknown private cache revision");

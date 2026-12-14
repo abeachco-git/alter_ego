@@ -22,15 +22,23 @@ struct AchievementProgress {
     int repeated = 0;
     bool unlocked = true;
     std::set<uint32_t> completed_bits;
-    // Optional raw-response presence only; projection defaults stay unchanged.
+    // Explicit field presence from the source or qualified local projection.
     enum SourceField : uint32_t { Current=1, Max=2, Repeated=4, Unlocked=8, Bits=16 };
     std::optional<uint32_t> sourceFields{};
 };
 struct AchievementSnapshot {
     int64_t fetchedAt = 0;
     std::map<uint32_t, AchievementProgress> entries;
+    // For projections, this is the verified snapshot on which they are based.
     int64_t observedUs=0;
 };
+// Matching microsecond baselines preserve saved local projections. Legacy
+// projections cannot prove precedence over an equal-second verified snapshot.
+inline bool PreferVerifiedAchievement(const AchievementSnapshot& verified,int64_t projectionAt,int64_t projectionUs,bool hasProjection){
+    if(!hasProjection)return true;
+    if(verified.observedUs>0&&projectionUs>0)return verified.observedUs>projectionUs;
+    return verified.fetchedAt>=projectionAt;
+}
 enum class AchievementSnapshotKind { Projection, Verified };
 struct AchievementTables { const char* snapshots; const char* progress; const char* bits; };
 inline AchievementTables Tables(AchievementSnapshotKind kind) {

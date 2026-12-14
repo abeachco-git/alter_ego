@@ -1704,6 +1704,22 @@ int case_database_core(int, char**) {
         assert(Cache::ReadAchievements(root,"Account.1234",verified)->entries.at(1).current==1);
         assert(Cache::ReadAchievements(root,"Account.1234")->entries.at(1).current==2);
         assert(!Cache::ReadAchievements(root,"Account_1234",verified));
+        {
+            Cache::AchievementSnapshot projection;projection.fetchedAt=200;projection.observedUs=199000001;
+            Cache::AchievementProgress row;row.id=1;row.current=0;row.repeated=3;row.sourceFields=Cache::AchievementProgress::Current|Cache::AchievementProgress::Repeated;
+            projection.entries.emplace(1,row);
+            assert(Cache::WriteAchievements(root,"Rollover",projection));
+            auto saved=Cache::ReadAchievements(root,"Rollover");
+            assert(saved&&saved->observedUs==projection.observedUs&&saved->entries.at(1).current==0&&saved->entries.at(1).sourceFields==row.sourceFields);
+            assert(!Cache::PreferVerifiedAchievement(projection,saved->fetchedAt,saved->observedUs,true));
+            auto newer=projection;newer.observedUs++;
+            assert(Cache::WriteAchievements(root,"Rollover",newer,verified));
+            auto verifiedRead=Cache::ReadAchievements(root,"Rollover",verified);
+            assert(verifiedRead&&Cache::PreferVerifiedAchievement(*verifiedRead,saved->fetchedAt,saved->observedUs,true));
+            assert(Cache::PreferVerifiedAchievement(*verifiedRead,saved->fetchedAt,0,true));
+            assert(Cache::WriteAchievements(root,"Rollover",newer));
+            assert(!Cache::WriteAchievements(root,"Rollover",projection));
+        }
         assert(!Cache::WriteAchievements(root,"Account.1234",first,verified));
         raw.fetchedAt=103;raw.entries.at(1).id=2;
         bool badRaw=false;
