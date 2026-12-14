@@ -324,7 +324,7 @@ int case_database_core(int, char**) {
         std::filesystem::create_directories(path.parent_path());
         const auto id=owner.Call(path,DB::Connection::OpenMode::Create,[](DB::Connection& db){
             assert(db.Scalar("PRAGMA synchronous")==1);
-            db.Exec("INSERT INTO achievement_snapshots VALUES('account',10)");
+            db.Exec("INSERT INTO achievement_snapshots(account,fetched_at) VALUES('account',10)");
             return std::this_thread::get_id();
         });
         assert(id!=std::this_thread::get_id());
@@ -3889,6 +3889,15 @@ int case_database_core(int, char**) {
         assert(mp[1].number==0&&mp[1].rank==0&&mp[2].type=="mastery_unlocked"&&mp[2].number==99&&mp[3].number==11);
         const auto pr=readProgress("A","account_progression")->members;
         assert(pr.size()==5&&pr[0].text=="luck"&&pr[0].number==INT64_MAX&&pr[2].number==0&&pr[4].text=="Future-ID");
+        // Exercise the actual Statistics account-fact projection, not only raw rows.
+        {
+            const auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+            const auto& facts=projection.accountFacts.at("A");
+            assert(facts.at("permanent_finishers").number==1&&facts.at("placed_decoration_types").number==1);
+            assert(!facts.count("mastery_levels")); // one unreported level makes the total unknown
+            assert(facts.at("mastery_earned").number==2&&facts.at("mastery_spent").number==5);
+            assert(facts.at("progression/luck").number==INT64_MAX&&facts.at("progression/fractal_empowerment").number==0);
+        }
         assert(progress("B","account_progression",J::parse(R"([{"id":"luck","value":17}])"),301));
         assert(progress("A","finishers",J::parse(R"([{"id":8,"permanent":false,"quantity":1}])"),302));
         assert(progress("A","homestead_decorations",J::parse(R"([{"id":22,"count":1}])"),302));
@@ -3935,6 +3944,14 @@ int case_database_core(int, char**) {
             assert(progress("A",field,emptyRich,304));
             const auto snapshot=readProgress("A",field);
             assert(snapshot&&snapshot->observedUs==304&&snapshot->members.empty());
+        }
+        {
+            const auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+            const auto& facts=projection.accountFacts.at("A");
+            assert(facts.at("permanent_finishers").number==0&&facts.at("placed_decoration_types").number==0);
+            assert(facts.at("mastery_levels").number==0&&facts.at("mastery_earned").number==0&&facts.at("mastery_spent").number==0);
+            assert(!facts.count("progression/luck")); // an omitted individual ID is not zero
+            assert(projection.accountFacts.at("B").at("progression/luck").number==17);
         }
         // Inject the same acquisition worker used by NativeAccounts; no
         // real credentials, HTTP, or live endpoint qualification.
