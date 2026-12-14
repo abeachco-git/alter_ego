@@ -223,6 +223,36 @@ void LiveCompleteCoverageRegression(){
     retrieved.legends.terrestrial[1]="Legend3";
     assert(!C::FillCompatibleLegendSkills(rev,retrieved,0,0));
 }
+void SocketHistoryProtectionRegression(){
+    using namespace AlterEgo;
+    namespace C=Live::Configuration;
+    namespace P=C::Persistence;
+    namespace S=Cache::LiveConfigurationStore;
+    Character old;old.active_equipment_tab=1;old.profession="Necromancer";
+    EquipmentItem item;item.tab=1;item.slot="WeaponAquaticB";item.id=100;
+    item.upgrades={21,22};item.upgrades_observed=true;old.equipment={item};
+    const int slot=GWL_EQUIP_WEAPON_AQUATIC_B;
+    const S::Retained base{{S::Kind::Item,1,slot,0,1,{100}},200,100};
+    const S::Retained complete{{S::Kind::Upgrades,1,slot,100,1,{21}},200,100};
+    C::EquipmentConflicts protection;
+    P::RetainEquipmentSocketProtection(protection,old,{base,complete});
+    assert(protection.BodyMask(1)[slot]==8u); // confirmed removal, not partial
+    auto newer=base;newer.observedUs=201;
+    protection={};P::RetainEquipmentSocketProtection(protection,old,{newer,complete});
+    assert(!protection.BodyProtected(1)); // no new base/old socket blending
+    auto newerApi=complete;newerApi.apiUs=200;
+    protection={};P::RetainEquipmentSocketProtection(protection,old,{base,newerApi});
+    assert(!protection.BodyProtected(1));
+    S::Retained unknown{{S::Kind::Upgrade1,1,slot,100,1,{4}},200,100};
+    protection={};P::RetainEquipmentSocketProtection(protection,old,{base,unknown});
+    assert(!protection.BodyProtected(1));
+    S::Retained positive{{S::Kind::Upgrade2,1,slot,100,2,{3,42}},200,100};
+    P::RetainEquipmentSocketProtection(protection,old,{base,unknown,positive});
+    assert(protection.BodyMask(1)[slot]==8u); // independent positive contradiction
+    positive.field.values[1]=21;
+    protection={};P::RetainEquipmentSocketProtection(protection,old,{base,unknown,positive});
+    assert(!protection.BodyProtected(1)); // incomplete evidence cannot assert removal
+}
 void ExtendedSocketRegression(){
     using namespace AlterEgo;
     namespace C=Live::Configuration;
@@ -313,6 +343,7 @@ void ExtendedSocketRegression(){
 }
 int case_build_compare_core(int, char**) {
     ExtendedSocketRegression();
+    SocketHistoryProtectionRegression();
     ExtendedBuildRegression();
     LiveCompleteCoverageRegression();
     {

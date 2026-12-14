@@ -483,6 +483,69 @@ inline void RetainEquipmentBaseProtection(EquipmentConflicts& owner,const Charac
         owner.bodies[f.tab].RetainProtection(protection);
     }
 }
+// Recover contradictions from exact same-receipt socket evidence only.
+// Never attach historical arrays to a current body, and never interpret
+// sparse installed positions or unreadable sockets as a complete array.
+// Requiring the base timestamp also avoids reusing a dependent component
+// after a newer base receipt whose instance identity is not established.
+inline void RetainEquipmentSocketProtection(EquipmentConflicts& owner,const Character& retrieved,
+    const std::vector<Cache::LiveConfigurationStore::Retained>& history){
+    using namespace Cache::LiveConfigurationStore;
+    using State=SocketPositionState;
+    struct SlotHistory {
+        const Retained* base=nullptr;
+        std::array<const Retained*,2> complete{};
+        std::array<const Retained*,5> positions{};
+        bool ambiguous=false;
+    };
+    std::array<std::array<SlotHistory,GWL_EQUIP_RELIC+1>,GWL_MAX_TEMPLATES+1> slots{};
+    for(const auto& saved:history){
+        const auto& f=saved.field;
+        if((f.kind!=Kind::Item&&f.kind!=Kind::Upgrades&&f.kind!=Kind::Infusions&&!SocketKind(f.kind))||
+           !Valid(f)||saved.observedUs<=0||saved.observedUs<=saved.apiUs)continue;
+        auto& slot=slots[f.tab][f.position];
+        auto& entry=f.kind==Kind::Item?slot.base:f.kind==Kind::Upgrades?slot.complete[0]:
+            f.kind==Kind::Infusions?slot.complete[1]:slot.positions[static_cast<int>(f.kind)-static_cast<int>(Kind::Upgrade1)];
+        if(entry)slot.ambiguous=true;else entry=&saved;
+    }
+    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
+        for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos){
+            const auto& slot=slots[tab][pos];
+            if(slot.ambiguous||!slot.base||!slot.base->field.values[0])continue;
+            const auto id=slot.base->field.values[0];
+            const auto* old=ComparableEquipment(retrieved,EquipmentSlot(pos),tab);
+            if(!old||old->id!=id||old->explicitly_empty)continue;
+            const auto eligible=[&](const Retained* field){
+                return field&&field->observedUs==slot.base->observedUs&&field->field.dependency==id;
+            };
+            EquipmentBodyConflicts protection;
+            auto& diff=protection.slots[pos];
+            for(size_t group=0;group<2;++group){
+                const auto& previous=group?old->infusions:old->upgrades;
+                if(!(group?old->infusions_observed:old->upgrades_observed))continue;
+                const auto* complete=slot.complete[group];
+                bool changed=false;
+                if(eligible(complete)&&!complete->field.partial){
+                    const auto& f=complete->field;
+                    changed=!std::is_permutation(f.values.begin(),f.values.begin()+f.count,previous.begin(),previous.end());
+                }else{
+                    std::vector<uint32_t> positives;
+                    const size_t first=group?2:0,last=group?5:2;
+                    for(size_t i=first;i<last;++i){
+                        const auto* exact=slot.positions[i];
+                        if(eligible(exact)&&exact->field.values[0]==static_cast<uint32_t>(State::Installed))
+                            positives.push_back(exact->field.values[1]);
+                    }
+                    for(auto value:positives)
+                        if(std::count(positives.begin(),positives.end(),value)>std::count(previous.begin(),previous.end(),value)){
+                            changed=true;break;
+                        }
+                }
+                if(changed)diff.Compare(static_cast<unsigned>(3+group),true);
+            }
+            if(protection.Conflict())owner.bodies[tab].RetainProtection(protection);
+        }
+}
 // A receipt history is bounded by template and slot. The durable primary
 // key makes each base/skin coordinate unique. Retain the original first
 // matching semantics even for a noncanonical duplicate input.
