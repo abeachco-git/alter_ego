@@ -276,8 +276,13 @@ static CaptureBuildSelection SelectCaptureBuild(const AlterEgo::Character& ch,in
     }else if(retrieved&&!evidence.BuildConflictFor(tab,ch.active_build_tab))out.value=*retrieved;
     return out;
 }
-static AlterEgo::Live::RuntimeHost::ConfigurationEvidence CaptureEvidence(const AlterEgo::Character& ch){
-    return AlterEgo::Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,AlterEgo::GW2API::GetCharacterDataRevision());
+static AlterEgo::Live::RuntimeHost::ConfigurationEvidence CaptureEvidence(const AlterEgo::Character& ch,int build=0,int gear=0){
+    using namespace AlterEgo;
+    const auto revision=GW2API::GetCharacterDataRevision();
+    auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,revision);
+    if(build>0||gear>0)
+        return Live::RuntimeHost::ResolveVisibleConfigurationEvidence(ch,build,build>0,gear,gear>0,revision,std::move(evidence));
+    return evidence;
 }
 struct CaptureEquipmentSelection {
     const AlterEgo::Character* value=nullptr;
@@ -313,7 +318,7 @@ static std::string CaptureBuildFailure(const CaptureBuildSelection& selected,boo
     return AlterEgo::SkillEdit::RetrievedBuildCaptureFailure(*selected.value,base,skills);
 }
 static bool CaptureAvailable(const AlterEgo::Character& ch,AlterEgo::CaptureSource::Requirements required,int build,int gear){
-    const auto evidence=CaptureEvidence(ch);
+    const auto evidence=CaptureEvidence(ch,required.build?build:0,required.equipment?gear:0);
     return (!required.build||SelectCaptureBuild(ch,build,evidence).value.has_value())&&
         (!required.equipment||SelectCaptureEquipment(ch,gear,evidence).value);
 }
@@ -1075,7 +1080,7 @@ static void RenderSaveToLibraryDialog() {
         }
         return "Tab "+std::to_string(tab);
     };
-    const auto evidence=sourceChar?CaptureEvidence(*sourceChar):Live::RuntimeHost::ConfigurationEvidence{};
+    const auto evidence=sourceChar?CaptureEvidence(*sourceChar,needsBuild?g_SaveLibBuildTab:0,needsEquipment?g_SaveLibEquipTab:0):Live::RuntimeHost::ConfigurationEvidence{};
     // Re-evaluate the chosen tab each frame; never store a pointer across
     // dialog frames or resurrect an expired Live body.
     CaptureBuildSelection selectedBuild;

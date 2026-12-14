@@ -193,7 +193,7 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
 // active stance order, pet roster and appearance. Optional aquatic
 // requirements are evaluated separately; an unknown required row never
 // becomes a verified comparison simply because the core body is complete.
-inline bool CompleteLiveBuild(const BuildTemplate& build,const SavedBuild& saved){
+inline bool CompleteLiveBuild(const BuildTemplate& build,const SavedBuild& saved,uint8_t savedCompanionMask){
     if(!CompleteSpecializations(build))return false;
     for(const auto& line:saved.specializations)
         if(!line.spec_id&&!line.explicitly_empty)return false;
@@ -203,8 +203,7 @@ inline bool CompleteLiveBuild(const BuildTemplate& build,const SavedBuild& saved
     if(legend||pet){
         const auto known=KnownCompanionPositions(build,legend);
         if((known&3u)!=3u)return false;
-        const auto expected=saved.CompanionSlots(legend);
-        if((expected.recorded&12u)&&(known&12u)!=12u)return false;
+        if((savedCompanionMask&12u)&&(known&12u)!=12u)return false;
     }
     return true;
 }

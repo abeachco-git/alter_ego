@@ -45,7 +45,8 @@ AlterEgo::BuildComparison CalculateWithEvidence(
         equipment?&equipment->value:nullptr);
     evidence.ApplyBuildCoverage(liveCharacter,live.tab,result);
     evidence.ApplyEquipmentCoverage(liveCharacter,equipmentTab,result);
-    if(fallback)result.MarkLiveBuild(ConfigurationComparison::CompleteLiveBuild(fallback->value,saved));
+    if(fallback)result.MarkLiveBuild(ConfigurationComparison::CompleteLiveBuild(fallback->value,saved,
+        saved.CompanionSlots(saved.profession=="Revenant").recorded));
     if(equipment)result.MarkLiveEquipment(!equipment->missingBody&&
         ConfigurationComparison::CompleteLiveEquipment(equipment->value,equipmentTab,&saved));
     result.ClassifySources([&](const ComparisonRow& row){

@@ -177,18 +177,18 @@ void LiveCompleteCoverageRegression(){
         saved.specializations[i].explicitly_empty=true;
     }
     build.terrestrial_skills.empty_slots=31;
-    assert(C::CompleteLiveBuild(build,saved)); // qualified zeroes are complete
+    assert(C::CompleteLiveBuild(build,saved,0)); // qualified zeroes are complete
     build.terrestrial_skills.empty_slots=30;
-    assert(!C::CompleteLiveBuild(build,saved)); // one unknown is not empty
+    assert(!C::CompleteLiveBuild(build,saved,0)); // one unknown is not empty
     build.terrestrial_skills.empty_slots=31;
     saved.aquatic_skills.heal=42;
-    assert(!C::CompleteLiveBuild(build,saved));
+    assert(!C::CompleteLiveBuild(build,saved,0));
     build.aquatic_skills.empty_slots=31;
-    assert(C::CompleteLiveBuild(build,saved));
+    assert(C::CompleteLiveBuild(build,saved,0));
     build.specializations[0]={};build.specializations[0].spec_id=7;
-    assert(!C::CompleteLiveBuild(build,saved));
+    assert(!C::CompleteLiveBuild(build,saved,0));
     build.specializations[0].empty_traits=7;
-    assert(C::CompleteLiveBuild(build,saved));
+    assert(C::CompleteLiveBuild(build,saved,0));
     Character gear;gear.profession="Warrior";gear.active_equipment_tab=1;
     for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
         EquipmentItem row;row.tab=1;row.slot=Live::Configuration::EquipmentSlot(slot);row.explicitly_empty=true;
