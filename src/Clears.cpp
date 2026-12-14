@@ -1291,7 +1291,6 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
     VaultPeriod daily,weekly,special;
     std::chrono::system_clock::time_point seasonEnd;
     const auto liveSample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
-    bool liveProgress=false;
     const auto catalog=liveSample?AlterEgo::PublicCatalog::Get():nullptr;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
@@ -1309,19 +1308,18 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
            g_LiveVaultCadence.Current(liveSample->wire,g_LiveVaultEvidence.stamp,std::chrono::steady_clock::now())){
             for(size_t i=0;i<3;++i)if(g_LiveVaultEvidence.fence.eligible[i]){
                 const auto group=static_cast<uint32_t>(i)+GWL_VAULT_DAILY;
-                liveProgress=LV::Overlay(*periods[i],group,g_LiveVaultEvidence.progress)||liveProgress;
-                liveProgress=LV::AppendUnresolved(*periods[i],group,g_LiveVaultEvidence.progress,[&](auto& o){
+                LV::Overlay(*periods[i],group,g_LiveVaultEvidence.progress);
+                LV::AppendUnresolved(*periods[i],group,g_LiveVaultEvidence.progress,[&](auto& o){
                     if(!catalog)return;
                     const auto it=catalog->objectives.find(o.id);
                     if(it==catalog->objectives.end()||it->second.title.empty()||
                        it->second.acclaim<0||it->second.acclaim>10000)return;
                     o.title=it->second.title;o.track=it->second.track;
                     o.acclaim=static_cast<int32_t>(it->second.acclaim);o.rewardKnown=true;
-                })||liveProgress;
+                });
             }
         }
     }
-    if(liveProgress)ImGui::TextDisabled("Objective progress and individual claims include Live observations; unknown reward metadata is not included.");
 
     AlterEgo::CompletionViews::RenderVaultPeriods(dailyResetStr,weeklyResetStr,daily,weekly,special,seasonEnd);
     ImGui::EndChild();
