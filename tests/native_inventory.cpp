@@ -221,6 +221,9 @@ int case_native_inventory(int,char**){
         add(55,"Equipment","@installed/equipment/55",2);
         auto vision=equip(0,GWL_EQUIP_ACCESSORY_1,90,3);
         auto secondVision=equip(1,GWL_EQUIP_ACCESSORY_1,90,4);
+        vision.equipment.appearance.equipment.stat_id={GWL_VALUE_KNOWN,101};
+        secondVision.equipment.appearance.equipment.stat_id={GWL_VALUE_KNOWN,102};
+        vision.equipment.appearance.equipment.infusions[0]={GWL_VALUE_KNOWN,66};
         auto all=rows;all.push_back(vision);all.push_back(secondVision);
         grid.inventory.liveItems.clear();grid.displayEquipmentReferences.clear();
         S::ProjectEquipmentInstanceReferences(grid,address,all,104000000);
@@ -250,9 +253,14 @@ int case_native_inventory(int,char**){
             templates.insert(slot.equipmentTemplate);
             assert(LocationLabel(slot).find("Template "+std::to_string(slot.equipmentTemplate))!=std::string::npos);
             assert(slot.equipmentTemplateActive==(slot.equipmentTemplate==1));
-            assert((LocationLabel(slot).find("active when observed")!=std::string::npos)==slot.equipmentTemplateActive);
+            assert(LocationLabel(slot).find("active when observed")==std::string::npos);
+            assert(TemplateLocationLabel(slot)=="Template "+std::to_string(slot.equipmentTemplate)+" / Accessory1");
+            assert(slot.stat==(slot.equipmentTemplate==1?101:102));
+            assert(slot.infusions.size()==(slot.equipmentTemplate==1?1u:0u));
         }
         assert((templates==std::set<uint32_t>{1,2}));
+        Slot tool;tool.scope="Equipment";tool.character="Hero";tool.position="@equipped/Pick";tool.equipmentTemplate=1;
+        assert(TemplateLocationLabel(tool).empty()&&LocationLabel(tool)=="Equipment / Hero / Pick");
         auto mixed=group->rows;mixed.push_back(0);
         const auto total=visionDetail.LocationAmounts(grid.inventory,mixed);
         assert(total.hasQuantity&&!total.unknown&&total.quantity==1&&total.usageLocations==2);

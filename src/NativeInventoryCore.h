@@ -377,7 +377,24 @@ inline std::optional<PhysicalPosition> DecodePhysicalPosition(const Slot& s){
     }
     return std::nullopt;
 }
+// A template number is useful only for template-specific equipment.
+inline std::string TemplateLocationLabel(const Slot& s){
+    if(s.scope!="Equipment"||!s.equipmentTemplate||s.priorEquipmentLocation)return {};
+    const auto slash=s.position.find('/');
+    if(slash==std::string::npos)return {};
+    auto location=s.position.substr(slash+1);
+    if(location.rfind("Template ",0)==0){
+        const auto next=location.find('/');
+        if(next==std::string::npos)return {};
+        location=location.substr(next+1);
+    }
+    const auto parent=location.substr(0,location.find('/'));
+    if(parent=="Pick"||parent=="Axe"||parent=="Sickle")return {};
+    return "Template "+std::to_string(s.equipmentTemplate)+" / "+location;
+}
 inline std::string LocationLabel(const Slot& s,bool qualifyInstalled=true,bool includeBagCapacity=true){
+    if(const auto location=TemplateLocationLabel(s);!location.empty())
+        return s.character.empty()?location:s.character+" / "+location;
     std::string label=s.scope;
     if(!s.character.empty())label+=" / "+s.character;
     if(EquippedBagObservation(s)){
@@ -402,11 +419,8 @@ inline std::string LocationLabel(const Slot& s,bool qualifyInstalled=true,bool i
         const auto slash=s.position.find('/');
         if(slash!=std::string::npos){
             const auto location=s.position.substr(slash+1);
-            if(s.equipmentTemplate&&location.rfind("Template ",0)!=0){
-                label+=" / Template "+std::to_string(s.equipmentTemplate);
-                if(s.equipmentTemplateActive)label+=" (active when observed)";
-            }
-            label+=" / "+location;
+            const auto next=location.rfind("Template ",0)==0?location.find('/'):std::string::npos;
+            label+=" / "+(next==std::string::npos?location:location.substr(next+1));
         }
     }
     if(s.scope=="Delivery box")label+=" (not collected)";

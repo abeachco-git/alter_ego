@@ -18,6 +18,8 @@ Owner regression on AE #1928: the physical Equipment grid appended unmatched Liv
 
 Owner follow-up shows Vision owned quantity 1 and four template usage locations over two characters. Selected-item location rows and group headings now omit quantity on usage-only references, preserve actual numeric holdings and genuine unknown storage quantities, and identify every observed template, marking the active template at observation time, including when a shared ordinary instance is used by multiple templates. No instance-reference counts are interpreted as physical quantities. Source candidate; exact CI pending.
 
+Owner approved location cleanup: omit redundant Equipment prefix for template-specific positions, retain non-template equipment labels, remove active-at-observation annotation and project independently observed per-template selected stats and positive socket IDs into Inventory. Selected stats use the existing itemstat resolver, explicit zero remains distinct from unobserved, and template usage is not a stock quantity. Usage-row socket details are in the hover tooltip; no new ABI, cadence, source requirements or ownership inference. Exact CI and owner retest pending.
+
 ## D14.1 — independent Vault evidence and reconciliation (engineering qualified; lead audit pending)
 
 [Implementation and qualification ledger](package-d14-1-vault.md). Independent deadlines, membership/chest evidence, bidirectional legacy zero/false reconciliation and source-neutral alarm admission are qualified; the 15-second Vault cadence, R4 shared acquisition, original API rollover guards and existing reminder interactions remain unchanged.

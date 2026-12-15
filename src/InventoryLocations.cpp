@@ -78,7 +78,9 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         const auto exactLabel=LocationLabel(slot);
         auto label=LocationLabel(slot,false);
         if(label=="Materials")label=StorageGroupLabel(slot.scope);
-        if(groupedCharacter&&!slot.character.empty()){
+        if(const auto location=TemplateLocationLabel(slot);!location.empty()){
+            if(groupedCharacter)label=location;
+        }else if(groupedCharacter&&!slot.character.empty()){ 
             const auto marker=" / "+slot.character;
             const auto offset=slot.scope.size();
             if(label.compare(offset,marker.size(),marker)==0)label.erase(offset,marker.size());
@@ -87,7 +89,15 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             label=(groupedBag?std::string{}:"Bag "+std::to_string(p->first)+" / ")+"Slot "+std::to_string(p->second);
         if(!groupedCharacter&&multi)for(const auto& a:v->accounts)if(a.id==slot.account){label=Display(a)+" / "+label;break;}
         const bool usage=detail.UsageOnlyAt(v->inventory,idx);
-        const auto amount=usage?std::string{}:detail.UnknownAt(v->inventory,idx)?std::string("?"):UI::GroupDigits(std::to_string(slot.count));
+        const bool templateLocation=!TemplateLocationLabel(slot).empty();
+        std::string statLabel;
+        if(templateLocation&&slot.stat>0&&slot.stat<=UINT32_MAX){
+            const auto id=static_cast<uint32_t>(slot.stat);statDemand.push_back(id);
+            const auto stat=GW2API::GetItemStatInfo(id);
+            statLabel=stat&&!stat->name.empty()?stat->name:"Stat #"+std::to_string(id);
+        }else if(templateLocation&&slot.stat==0)statLabel="No stat selected";
+        if(!usage&&!statLabel.empty())label+=" · "+statLabel;
+        const auto amount=usage?statLabel:detail.UnknownAt(v->inventory,idx)?std::string("?"):UI::GroupDigits(std::to_string(slot.count));
         const auto pos=ImGui::GetCursorScreenPos();
         const auto width=std::max(1.f,ImGui::GetContentRegionAvail().x);
         const float amountWidth=ImGui::CalcTextSize(amount.c_str()).x;
@@ -124,6 +134,16 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             else if(selectedCorroborated)provenance+="\nLive location; API quantity";
             else if(slot.liveBinding)provenance+="\nAPI location / Live binding";
             else provenance+="\nArenaNet API";
+            if(!statLabel.empty())provenance+="\nSelected stat: "+statLabel;
+            if(usage){
+                const auto sockets=[&](const auto& ids,const char* label){
+                    for(auto id:ids)if(id){
+                        definitionDemand.push_back(id);const auto item=GW2API::GetItemInfo(id);
+                        provenance+="\n"+std::string(label)+": "+(item&&!item->name.empty()?item->name:"Item #"+std::to_string(id));
+                    }
+                };
+                sockets(slot.upgrades,"Upgrade");sockets(slot.infusions,"Infusion");
+            }
             if(InstalledObservation(slot))provenance+="\nInstalled socket reference; physical ownership may be shared across templates.";
             UI::DetailTooltip(locationLabel.c_str(),provenance.c_str());
         }
@@ -153,7 +173,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             }
         }else if(*warning)ImGui::TextDisabled("%s",warning);
         if(slot.charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(slot.charges));
-        if(slot.stat>0&&slot.stat<=UINT32_MAX){
+        if(!templateLocation&&slot.stat>0&&slot.stat<=UINT32_MAX){
             const auto id=static_cast<uint32_t>(slot.stat);statDemand.push_back(id);
             const auto stat=GW2API::GetItemStatInfo(id);
             if(stat&&!stat->name.empty())ImGui::TextWrapped("Selected stat: %s",stat->name.c_str());
@@ -163,7 +183,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             }
         }
         const bool glyph=!InstalledObservation(slot)&&slot.scope=="Equipment"&&(slot.position.find("/Pick")!=std::string::npos||slot.position.find("/Axe")!=std::string::npos||slot.position.find("/Sickle")!=std::string::npos);
-        if(glyph&&slot.upgrades.empty())ImGui::TextDisabled("Glyph: Unknown (not reported)");
+        if(!usage&&glyph&&slot.upgrades.empty())ImGui::TextDisabled("Glyph: Unknown (not reported)");
         const auto socket=[&](const char* label,uint32_t id,int index){
             if(!id)return;
             definitionDemand.push_back(id);const auto item=GW2API::GetItemInfo(id);
@@ -174,8 +194,10 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             UI::EntityContext("##inventory_socket",[&]{CopyEntityMenu(item?item->name:std::string{},LINK_ITEM,id);});
             ImGui::PopID();ImGui::PopID();
         };
-        for(size_t i=0;i<slot.upgrades.size();++i)socket(glyph?"Glyph":"Upgrade",slot.upgrades[i],static_cast<int>(i));
-        for(size_t i=0;i<slot.infusions.size();++i)socket("Infusion",slot.infusions[i],static_cast<int>(i));
+        if(!usage){
+            for(size_t i=0;i<slot.upgrades.size();++i)socket(glyph?"Glyph":"Upgrade",slot.upgrades[i],static_cast<int>(i));
+            for(size_t i=0;i<slot.infusions.size();++i)socket("Infusion",slot.infusions[i],static_cast<int>(i));
+        }
         ImGui::Separator();ImGui::PopID();
     };
     // Stable location grouping and binding summaries are prepared once.

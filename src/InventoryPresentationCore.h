@@ -152,6 +152,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
             if(match&&match->slot.equipmentReference){
                 row.slot.equipmentTemplate=match->slot.equipmentTemplate;
                 row.slot.equipmentTemplateActive=match->slot.equipmentTemplateActive;
+                if(match->slot.stat>=0)row.slot.stat=match->slot.stat;
             }
             out.bindingOverrides.emplace(idx,std::move(row));
         }

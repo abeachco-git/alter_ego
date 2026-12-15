@@ -129,6 +129,9 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
         }
         if(match&&!ambiguous)position=match->position;
         append(item.id,std::move(position),item.liveBinding);
+        auto& observed=v.inventory.liveItems.back().slot;
+        if(item.stat_id||item.stat_explicitly_empty)observed.stat=item.stat_id;
+        observed.upgrades=item.upgrades;observed.infusions=item.infusions;
         v.displayEquipmentReferences[{address.account,address.name}]=stamp;
         if(!item.id)continue;
         // Installed component references describe their actual parent slot;
@@ -165,6 +168,8 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
         item.explicitly_empty=row.state==GWL_SLOT_EMPTY;
         if(row.state==GWL_SLOT_OCCUPIED&&C::Positive(row.item_id)){
             item.id=row.item_id.value;
+            if(C::Positive(row.stat_id))item.stat_id=row.stat_id.value;
+            item.stat_explicitly_empty=C::EmptySelection(row.stat_id);
             if(const auto binding=Live::DecodeBinding(instance.equipment.binding))
                 ApplyEquipmentBinding(item,ItemBinding::FromDecoded(*binding));
             const auto components=[&](const auto& sockets,auto& ids){
@@ -195,6 +200,10 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
             if(const auto decoded=Live::DecodeBinding(instance.equipment.binding))
                 binding=ItemBinding::FromDecoded(*decoded);
             AppendEquipmentReference(v,address,stamp,row.item_id.value,position,binding,row.template_index+1);
+            auto& observed=v.inventory.liveItems.back().slot;
+            if(C::Positive(row.stat_id)||C::EmptySelection(row.stat_id))observed.stat=row.stat_id.value;
+            for(const auto& socket:row.upgrades)if(C::Positive(socket))observed.upgrades.push_back(socket.value);
+            for(const auto& socket:row.infusions)if(C::Positive(socket))observed.infusions.push_back(socket.value);
         }
         const auto components=[&](const auto& sockets,uint32_t kind,const char* label){
             for(uint32_t i=0;i<std::size(sockets);++i)if(C::Positive(sockets[i])){
