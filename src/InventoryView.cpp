@@ -738,7 +738,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             }
             // Source provenance is available on individual cell tooltips.
             const float size=36.f,gap=3.f,pitch=UI::CatalogGridPitch(size,gap);
-            const auto drawCell=[&](const Row* row,const LiveItemEvidence* live,size_t ordinal){
+            const auto drawCell=[&](const Row* row,const LiveItemEvidence* live,size_t ordinal,const EquipmentGridEvidence* equipmentCell){
                 ImGui::PushID(static_cast<int>(ordinal));
                 if((live&&!live->slot.id)||(!live&&(!row||!row->slot.id))){
                     UI::CatalogTile("##slot",size,0,"",false,IM_COL32(0,0,0,125),IM_COL32(120,110,90,100));
@@ -753,27 +753,41 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 const auto name=current&&!current->name.empty()?current->name:reportedName.empty()?"Item #"+std::to_string(slot.id):reportedName;
                 const auto rarity=current?current->rarity:live?live->rarity:row->rarity;
                 const auto color=GetSkinRarityColor(rarity);
-                const bool dim=filtering&&!(live?destination.liveItems.count(live)||(row&&row->slot.id==live->slot.id&&matches.count(row)):matches.count(row)),active=!nav.currency&&nav.item==slot.id;
+                const bool matching=equipmentCell?
+                    std::any_of(equipmentCell->retrieved.begin(),equipmentCell->retrieved.end(),[&](const Row* r){return matches.count(r)!=0;})||
+                    std::any_of(equipmentCell->observed.begin(),equipmentCell->observed.end(),[&](const LiveItemEvidence* r){return destination.liveItems.count(r)!=0;}):
+                    live?destination.liveItems.count(live)||(row&&row->slot.id==live->slot.id&&matches.count(row)):matches.count(row)!=0;
+                const bool dim=filtering&&!matching,active=!nav.currency&&nav.item==slot.id;
                 const auto bg=ImGui::ColorConvertFloat4ToU32(ImVec4(color.x*.18f,color.y*.18f,color.z*.18f,1.f));
                 const auto border=ImGui::ColorConvertFloat4ToU32(dim?ImVec4(color.x*.55f,color.y*.55f,color.z*.55f,.85f):color);
                 const auto url=current?current->icon_url:meta?meta->icon:std::string{};
                 const auto hit=UI::CatalogTile("##slot",size,slot.count>0||(live&&LiveDisplayItem(slot))||!url.empty()?slot.id:0,url,active,bg,border,
                     dim?IM_COL32(160,160,160,110):IM_COL32_WHITE);
-                const auto count=PhysicalItemQuantity(row,live);
-                const auto badge=PhysicalQuantityBadge(slot.scope,count);
+                const auto count=equipmentCell?equipmentCell->RetrievedQuantity():PhysicalItemQuantity(row,live);
+                // Armory ownership is account-wide, not a character stack.
+                const auto badge=equipmentCell&&equipmentCell->armoryOwned&&!count?std::string{}:PhysicalQuantityBadge(slot.scope,count);
                 if(!badge.empty())UI::CatalogTileCount(badge);
                 if(hit.hovered){
                     ImGui::BeginTooltip();
                     ImGui::TextColored(color,"%s",name.c_str());
                     const bool material=slot.scope=="Materials";
-                    ImGui::TextUnformatted((slot.equipmentReference&&!count?std::string("Equipped reference; physical quantity not established"):PhysicalQuantityTooltip(count)).c_str());
+                    if(equipmentCell){
+                        if(equipmentCell->armoryOwned)
+                            ImGui::Text("Legendary Armory: %lld owned",static_cast<long long>(*equipmentCell->armoryOwned));
+                        if(count)ImGui::Text("API quantity: %lld",static_cast<long long>(*count));
+                        else if(!equipmentCell->armoryOwned)ImGui::TextUnformatted("Observed equipment; quantity not established");
+                        for(size_t i=0;i<equipmentCell->observed.size()&&i<8;++i)
+                            ImGui::TextDisabled("%s",LocationLabel(equipmentCell->observed[i]->slot).c_str());
+                        if(equipmentCell->observed.size()>8)
+                            ImGui::TextDisabled("Additional locations: %zu",equipmentCell->observed.size()-8);
+                    }else ImGui::TextUnformatted((slot.equipmentReference&&!count?std::string("Equipped reference; physical quantity not established"):PhysicalQuantityTooltip(count)).c_str());
                     const auto bagCapacity=EquippedBagObservation(slot)?slot.bagCapacity:std::nullopt;
                     const auto definitionCapacity=current&&current->type=="Bag"?TooltipCore::BagDefinitionCapacity(current->details):std::nullopt;
                     // Keep conflicting observed capacity visible; otherwise the shared item details show it once.
                     const bool showLocationCapacity=bagCapacity&&(current&&current->type=="Bag"?
                         definitionCapacity&&*definitionCapacity!=*bagCapacity:
                         !TooltipCore::BagNameStatesCapacity(name,*bagCapacity));
-                    if(!material)ImGui::TextDisabled("%s",LocationLabel(slot,true,showLocationCapacity).c_str());
+                    if(!material&&(!equipmentCell||equipmentCell->observed.empty()))ImGui::TextDisabled("%s",LocationLabel(slot,true,showLocationCapacity).c_str());
                     if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
                     else{
                         const uint64_t capability=slot.scope=="Materials"?GWL_CAP_MATERIALS:
@@ -791,15 +805,18 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     const bool retainedBinding=live&&row&&row->slot.id==slot.id&&
                         (row->slot.count==slot.count||!LiveQuantityKnown(slot))&&!slot.liveBinding;
                     const auto* instanceBinding=equipmentBinding?&*equipmentBinding:retainedBinding?&row->slot:&slot;
-                    if(instanceBinding->binding!=Binding::Unknown)ImGui::TextDisabled("%s%s",
+                    const bool individual=!equipmentCell||
+                        (equipmentCell->observed.size()+equipmentCell->retrieved.size()<=1)||
+                        (equipmentCell->observed.size()==1&&equipmentCell->retrieved.size()==1&&live&&row&&live->slot.position==row->slot.position);
+                    if(individual&&instanceBinding->binding!=Binding::Unknown)ImGui::TextDisabled("%s%s",
                         retainedBinding?"API: ":equipmentBinding?"Live: ":"",BindingName(instanceBinding->binding));
-                    if(instanceBinding->binding==Binding::Character&&!instanceBinding->boundTo.empty())
+                    if(individual&&instanceBinding->binding==Binding::Character&&!instanceBinding->boundTo.empty())
                         ImGui::TextWrapped("%sBound to %s",retainedBinding?"API: ":"",instanceBinding->boundTo.c_str());
-                    if(instanceBinding->liveBinding){
+                    if(individual&&instanceBinding->liveBinding){
                         const auto policy=ItemBinding::PolicySummary(*instanceBinding->liveBinding);
                         if(!policy.empty())ImGui::TextDisabled("%s",policy.c_str());
                     }
-                    if(slot.charges>=0)ImGui::Text("Charges: %lld",static_cast<long long>(slot.charges));
+                    if(individual&&slot.charges>=0)ImGui::Text("Charges: %lld",static_cast<long long>(slot.charges));
                     if(material){
                         const auto type=current?current->type:live?live->type:row->type;
                         if(!type.empty()&&type!="Unknown")ImGui::TextUnformatted(CatalogEquipment::CategoryDisplayLabel(type).c_str());
@@ -812,7 +829,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     ImGui::EndTooltip();
                 }
                 std::map<std::pair<std::string,std::string>,int64_t> targets;
-                if(!live&&!guild&&!slot.character.empty()&&slot.count>0&&!InstalledObservation(slot))targets[{slot.account,slot.character}]=slot.count;
+                if(equipmentCell&&count&&*count>0&&!slot.character.empty()&&
+                   !EquipmentSocketReference(slot)&&!InstalledObservation(slot))
+                    targets[{slot.account,slot.character}]=*count;
+                else if(!equipmentCell&&!live&&!guild&&!slot.character.empty()&&slot.count>0&&!InstalledObservation(slot))targets[{slot.account,slot.character}]=slot.count;
                 ItemMenu(slot.id,name,live?live->chat:row->chat,targets);
                 if(hit.clicked&&!active){MarkInventoryNavigation();nav.item=slot.id;nav.currency=false;}
                 ImGui::PopID();
@@ -841,7 +861,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     UI::CatalogLines(rows,pitch,gap,[&](int r){
                         for(int c=0;c<cols;++c){
                             const size_t i=static_cast<size_t>(r)*cols+c;if(i>=section.cells.size())break;
-                            if(c)ImGui::SameLine(0,gap);drawCell(section.cells[i],section.LiveAt(i),i);
+                            if(c)ImGui::SameLine(0,gap);drawCell(section.cells[i],section.LiveAt(i),i,section.EquipmentAt(i));
                         }
                     });
                     if(section.cells.empty())ImGui::TextDisabled("No reported slots or items.");
@@ -928,15 +948,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         (detail.unknownQuantity?InventoryItemQuantityLabel(total,0,false,true):UI::GroupDigits(std::to_string(total)));
     UI::CatalogBanner(name,subtitle,itemRarity,quantity,group.id,definition?definition->icon_url:std::string{},ImGui::GetStyleColorVec4(ImGuiCol_Text));
     ImGui::PushID(static_cast<int>(group.id));ItemMenu(group.id,name,group.chat,detail.loadTargets);ImGui::PopID();
-    // Distinct instance groups are already deduplicated across all sampled
-    // templates. Do not add them to independent retrieved ownership.
-    size_t equippedInstances=0,installedReferences=0;
-    for(const auto& [key,counts]:v->inventory.equipmentInstanceCounts)
-        if(std::get<2>(key)==group.id&&allowed(std::get<0>(key))){
-            equippedInstances+=counts.first;installedReferences+=counts.second;
-        }
-    if(equippedInstances)ImGui::TextDisabled("Live equipped instances: %s",UI::GroupDigits(std::to_string(equippedInstances)).c_str());
-    if(installedReferences)ImGui::TextDisabled("Live installed references: %s",UI::GroupDigits(std::to_string(installedReferences)).c_str());
+    // Template-instance and socket-reference counts are not owned quantities.
     if(observed){
         const auto loose=detail.unknownQuantity?InventoryItemQuantityLabel(total-observed,0,false,true):UI::GroupDigits(std::to_string(total-observed));
         const auto installed=UI::GroupDigits(std::to_string(observed));

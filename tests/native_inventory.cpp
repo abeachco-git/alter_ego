@@ -205,6 +205,35 @@ int case_native_inventory(int,char**){
             [](const auto& row){return row.slot.id==42;})==2);
         assert(std::all_of(model.inventory.liveItems.begin(),model.inventory.liveItems.end(),
             [](const auto& row){return row.slot.count==0;}));
+        // Reproduce the owner screenshot: Vision has one Armory ownership
+        // row but two different template-local instance groups. Ordinary
+        // equipment and installed counts are already represented by API rows.
+        auto grid=model;
+        const auto add=[&](uint32_t id,std::string scope,std::string pos,int64_t count){
+            Row row;row.slot.account="a";row.slot.scope=scope;row.slot.character=scope=="Equipment"?"Hero":"";
+            row.slot.id=id;row.slot.position=std::move(pos);row.slot.count=count;
+            row.type=id==90?"Trinket":id==55?"UpgradeComponent":"Weapon";
+            grid.inventory.rows.push_back(std::move(row));
+        };
+        add(90,"Legendary Armory","0",1);
+        add(42,"Equipment","0/WeaponA",1);
+        add(42,"Equipment","1/Armory",1);
+        add(55,"Equipment","@installed/equipment/55",2);
+        auto vision=equip(0,GWL_EQUIP_ACCESSORY_1,90,3);
+        auto secondVision=equip(1,GWL_EQUIP_ACCESSORY_1,90,4);
+        auto all=rows;all.push_back(vision);all.push_back(secondVision);
+        grid.inventory.liveItems.clear();grid.displayEquipmentReferences.clear();
+        S::ProjectEquipmentInstanceReferences(grid,address,all,104000000);
+        LiveItemAdmission gridAdmission;gridAdmission.equipmentReferences=grid.displayEquipmentReferences;
+        const auto layout=PhysicalSections(grid.inventory,GroupPath{"a","Hero","Equipment"},false,false,gridAdmission);
+        size_t visions=0,weapons=0,installed=0;
+        for(const auto& part:layout)for(size_t i=0;i<part.cells.size();++i){
+            const auto* evidence=part.EquipmentAt(i);
+            if(part.ItemAt(i)==90){++visions;assert(evidence&&evidence->armoryOwned==1&&evidence->observed.size()==2&&!evidence->RetrievedQuantity());}
+            if(part.ItemAt(i)==42){++weapons;assert(evidence&&evidence->RetrievedQuantity()==2&&evidence->observed.size()==2);}
+            if(part.ItemAt(i)==55){++installed;assert(part.key=="installed"&&evidence&&evidence->RetrievedQuantity()==2&&evidence->observed.size()==2);}
+        }
+        assert(visions==1&&weapons==1&&installed==1);
         auto wrong=address;++wrong.binding.revision;
         const auto before=model.inventory.liveItems.size();
         S::ProjectEquipmentInstanceReferences(model,wrong,rows,101000000);

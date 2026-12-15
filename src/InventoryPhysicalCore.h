@@ -3,6 +3,28 @@
 #include "InventoryGroupCore.h"
 #include <iterator>
 namespace AlterEgo::NativeInventory {
+// A character equipment grid groups definitions, not template references.
+// The underlying API quantities and all displayed Live locations remain
+// independent. Neither a group nor a reference adds an owned copy.
+struct EquipmentGridEvidence {
+    std::vector<const Row*> retrieved{};
+    std::vector<const LiveItemEvidence*> observed{};
+    std::optional<int64_t> armoryOwned{};
+    std::optional<int64_t> RetrievedQuantity()const{
+        if(retrieved.empty())return {};
+        int64_t count=0;
+        for(const auto* row:retrieved){
+            if(row->slot.count<0||row->slot.count>std::numeric_limits<int64_t>::max()-count)return {};
+            count+=row->slot.count;
+        }
+        return count;
+    }
+};
+inline bool EquipmentSocketReference(const Slot& s){
+    return s.equipmentReference&&
+        (s.position.find("/Installed upgrade ")!=std::string::npos||
+         s.position.find("/Installed infusion ")!=std::string::npos);
+}
 // References into the immutable qualified projection, never additional stock.
 // nullptr denotes missing evidence; a Row with id==0 is a reported empty slot.
 struct PhysicalSection {
@@ -13,6 +35,10 @@ struct PhysicalSection {
     // positions. The API pointer is retained separately, never used as the
     // Live occupant's instance metadata.
     std::map<size_t,const LiveItemEvidence*> liveCells{};
+    std::map<size_t,EquipmentGridEvidence> equipmentCells{};
+    const EquipmentGridEvidence* EquipmentAt(size_t index)const{
+        const auto it=equipmentCells.find(index);return it==equipmentCells.end()?nullptr:&it->second;
+    }
     const LiveItemEvidence* LiveAt(size_t index)const{
         const auto it=liveCells.find(index);return it==liveCells.end()?nullptr:it->second;
     }
@@ -39,6 +65,65 @@ inline std::string PhysicalQuantityBadge(const std::string& scope,std::optional<
 inline std::string PhysicalQuantityTooltip(std::optional<int64_t> count){
     return count?"Quantity: "+std::to_string(*count):"Quantity: not reported";
 }
+// Equipment is an inventory overview, not another equipment-template
+// editor. Present one tile per item definition and role. In particular a
+// Legendary Armory item used by many templates is one catalogue entry,
+// and an installed component must not appear in both equipment sections.
+inline std::vector<PhysicalSection> ReconciledEquipmentGrid(const Projection& p,
+    const GroupPath& path,const LiveStockSelection& selection){
+    using Key=std::pair<bool,uint32_t>;
+    std::map<Key,EquipmentGridEvidence> items;
+    std::map<uint32_t,int64_t> armory;
+    std::vector<const LiveItemEvidence*> empty;
+    const auto belongs=[&](const Slot& s){return s.account==path.account&&
+        s.scope=="Equipment"&&s.character==path.character;};
+    for(const auto& row:p.rows){
+        const auto& s=row.slot;
+        if(s.account==path.account&&s.scope=="Legendary Armory"&&s.id&&s.count>0)
+            armory.emplace(s.id,s.count);
+        if(belongs(s)&&s.id&&!selection.Supersedes(s))
+            items[{InstalledObservation(s),s.id}].retrieved.push_back(&row);
+    }
+    for(const auto& row:p.liveItems){
+        const auto& s=row.slot;
+        if(!belongs(s)||!selection.Selected(row))continue;
+        if(!s.id){empty.push_back(&row);continue;}
+        items[{EquipmentSocketReference(s),s.id}].observed.push_back(&row);
+    }
+    std::vector<PhysicalSection> sections;
+    std::map<std::string,size_t> indices;
+    const auto section=[&](const std::string& key,const std::string& label)->PhysicalSection&{
+        const auto [it,inserted]=indices.emplace(key,sections.size());
+        if(inserted)sections.push_back({key,label,{},{}});
+        return sections[it->second];
+    };
+    for(auto& [key,evidence]:items){
+        const auto [installed,id]=key;
+        const Row* api=evidence.retrieved.empty()?nullptr:evidence.retrieved.front();
+        const LiveItemEvidence* live=evidence.observed.empty()?nullptr:evidence.observed.front();
+        // Prefer the directly corroborated coordinate when one exists.
+        for(const auto* row:evidence.retrieved){
+            const auto* match=selection.Position(row->slot);
+            if(match&&match->slot.id==id){api=row;live=match;break;}
+        }
+        if(!installed){
+            const auto found=armory.find(id);
+            if(found!=armory.end())evidence.armoryOwned=found->second;
+        }
+        const auto type=live&&!live->type.empty()?live->type:api&&!api->type.empty()?api->type:"Unknown type";
+        auto& part=installed?section("installed","Installed observations"):section(type,type);
+        const auto index=part.cells.size();part.cells.push_back(api);
+        if(live)part.liveCells.emplace(index,live);
+        part.equipmentCells.emplace(index,std::move(evidence));
+    }
+    // Valid empty positions remain distinct from a missing observation.
+    if(!empty.empty()){
+        auto& part=section("empty-equipment","Empty equipment slots");
+        for(const auto* row:empty){const auto index=part.cells.size();
+            part.cells.push_back(nullptr);part.liveCells.emplace(index,row);}
+    }
+    return sections;
+}
 inline constexpr uint32_t MaxPhysicalSpan=100000;
 inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const GroupPath& path,
     bool combineBags=false,bool combineBank=false,const LiveItemAdmission& admission={}){
@@ -46,6 +131,8 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
     std::vector<const Row*> unplaced,rows,installed,containers;
     std::vector<const LiveItemEvidence*> liveRows,liveContainers;
     const auto selection=LiveStockSelection::From(p.liveItems,admission,p.rows);
+    if(path.storage=="Equipment"&&admission.equipmentReferences.count({path.account,path.character}))
+        return ReconciledEquipmentGrid(p,path,selection);
     std::map<uint32_t,size_t> materialPlacements;
     if(path.storage=="Materials"){
         const auto count=[&](const std::vector<Row>& source){for(const auto& row:source){const auto& s=row.slot;
