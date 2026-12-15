@@ -115,8 +115,8 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
                 ImGui::GetColorU32(ImGuiCol_Text),label,amount);
         }
         if(ImGui::IsItemHovered()){
-            auto detail=exactLabel;
-            if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){detail=Display(a)+" / "+detail;break;}
+            auto locationLabel=exactLabel;
+            if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){locationLabel=Display(a)+" / "+locationLabel;break;}
             auto provenance=amount;
             // The selected projection is the sole source of display provenance.
             if(selectedLive||detail.currentQuantity.count(idx))provenance+="\nLive observation";
@@ -124,7 +124,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             else if(slot.liveBinding)provenance+="\nAPI location / Live binding";
             else provenance+="\nArenaNet API";
             if(InstalledObservation(slot))provenance+="\nInstalled socket reference; physical ownership may be shared across templates.";
-            UI::DetailTooltip(detail.c_str(),provenance.c_str());
+            UI::DetailTooltip(locationLabel.c_str(),provenance.c_str());
         }
         if(ImGui::BeginPopupContextItem("##location_actions")){
             if(!slot.character.empty()){
