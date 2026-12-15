@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "NativeAccounts.h"
 #include "InventorySource.h"
+#include "LiveSourceUI.h"
 #include "InventoryPublicationCore.h"
 #include "StartupPersonalCore.h"
 #include "PublicCurrencyOwner.h"
@@ -754,8 +755,19 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                         definitionCapacity&&*definitionCapacity!=*bagCapacity:
                         !TooltipCore::BagNameStatesCapacity(name,*bagCapacity));
                     if(!material)ImGui::TextDisabled("%s",LocationLabel(slot,true,showLocationCapacity).c_str());
-                    if(live)ImGui::TextDisabled("%s",!LiveQuantityKnown(slot)&&count?"Live location; API quantity":"Live observation");
-                    else if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
+                    if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
+                    else{
+                        const uint64_t capability=slot.scope=="Materials"?GWL_CAP_MATERIALS:
+                            slot.scope=="Bank"?GWL_CAP_BANK:slot.scope=="Shared inventory"?GWL_CAP_SHARED_INVENTORY:
+                            slot.scope=="Equipment"?GWL_CAP_EQUIPMENT:slot.scope=="Bags"?GWL_CAP_INVENTORY:0;
+                        const bool accountScope=slot.character.empty();
+                        const bool applicable=accountScope?Live::SourceUI::CurrentAccount(slot.account):
+                            Live::SourceUI::CurrentCharacter(slot.account,slot.character);
+                        auto source=Live::SourceUI::Label(Live::RuntimeHost::Status(),capability,
+                            applicable,live!=nullptr,!live||(!LiveQuantityKnown(slot)&&count.has_value()));
+                        if(live&&!LiveQuantityKnown(slot)&&count)source.text="Live location; API quantity";
+                        Live::SourceUI::Text(source);
+                    }
                     const auto equipmentBinding=live?std::nullopt:liveAdmission.EquipmentBindingFor(slot);
                     const bool retainedBinding=live&&row&&row->slot.id==slot.id&&
                         (row->slot.count==slot.count||!LiveQuantityKnown(slot))&&!slot.liveBinding;
@@ -860,8 +872,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             ImGui::TextUnformatted(label.c_str());ImGui::SameLine();
             if(group.id==1)RenderCoins(balance.value);else ImGui::Text("%lld",static_cast<long long>(balance.value));
             if(balance.source==WalletEvidence::Live)
-                ImGui::TextDisabled("%s",walletFresh(balance)?"Live":"Live (retained)");
+                Live::SourceUI::Text({walletFresh(balance)?"Live":"Live (retained)",false});
             else{
+                Live::SourceUI::Text(Live::SourceUI::Label(Live::RuntimeHost::Status(),GWL_CAP_WALLET,
+                    Live::SourceUI::CurrentAccount(balance.account),false,true));
                 const auto warning=InventorySource::RetainedWarning(*v,balance.account,"Wallet");
                 if(*warning)ImGui::TextDisabled("%s",warning);
             }

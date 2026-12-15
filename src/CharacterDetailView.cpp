@@ -10,6 +10,7 @@
 #include "imgui_internal.h"
 #include "CharacterDetailView.h"
 #include "LiveRuntime.h"
+#include "LiveSourceUI.h"
 #include "ConfigurationComparisonCore.h"
 #include "CharacterRosterView.h"
 #include <cctype>
@@ -459,7 +460,7 @@ static std::string EquippedDisplayName(const char* fallback,const EquipmentItem&
     return fallback;
 }
 static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::EquipmentItem* eq, const char* slotName,
-        const Actions& actions,const AlterEgo::UI::EquipmentText* row=nullptr,bool partial=false,const char* source=nullptr) {
+        const Actions& actions,const AlterEgo::UI::EquipmentText* row=nullptr,bool partial=false,Live::Health::SourceLabel source={}) {
     ImGui::PushID(slotName);
 
     if (!eq || eq->id == 0) {
@@ -529,7 +530,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
         // Tooltip
         if (ImGui::IsItemHovered()) {
             BeginEquipmentTooltip(display_name,GetRarityColor(rarity),item_info.get(),
-                tex?tex->Resource:nullptr,source);
+                tex?tex->Resource:nullptr,source.text,source.problem);
             if(partial){
                 if(!eq->upgrades_observed&&!eq->upgrades.empty())ImGui::TextDisabled("Reported upgrades only; other sockets unknown.");
             }
@@ -700,7 +701,7 @@ static void ResolveEquipDisplay(const AlterEgo::EquipmentItem* eq, const char* s
 // Live data keeps its own icon, tooltip and instance-specific actions, but
 // shares geometry and text wrapping with saved equipment.
 static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int tab,const Actions& actions,
-    const ConfigurationComparison::EquipmentProjection* projection=nullptr) {
+    const ConfigurationComparison::EquipmentProjection* projection=nullptr,Live::Health::SourceLabel source={}) {
     const auto* eq=FindEquipment(ch,slot,tab);
     std::string name,rarity;ResolveEquipDisplay(eq,slot,name,rarity);
     const auto pos=ImGui::GetCursorScreenPos();
@@ -711,7 +712,7 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
         text.Line(BuildEquipSubtitle(eq),IM_COL32(150,142,120,230));
     }else text.Line(projection?name+(eq&&eq->explicitly_empty?" (empty)":" (not reported)"):name,ImGui::GetColorU32(ImGuiCol_TextDisabled));
     ImGui::PushID(slot);
-    const char* source=projection&&!projection->missingBody&&eq&&eq->id?"Live":nullptr;
+    // A missing current body is not an API or Live observation.
     // Keep the retrieved row layout, but do not label an unestablished
     // zero/missing slot as Empty in its tooltip.
     const bool knownEmpty=KnownEmptyComparisonPosition(ResolveComparisonEquipment(ch.equipment,slot,tab),
@@ -895,10 +896,16 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
             [](const Character& owner,int selected){return CaptureSource::HasRetrievedEquipmentBody(owner,selected);}));
     const auto& display=projection?projection->value:ch;
     DemandVisibleEquipmentMetadata(display,tab,false);
-    if(projection){
-        ImGui::TextDisabled(projection->missingBody?"No current equipment observation":"Equipment: Live");
-        if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Skin and ordered dye observations may be reported by Live. Unavailable channels are not assumed removed. Wardrobe export requires compatible exact-template appearance.");
-    }else if(evidence.EquipmentConflictFor(tab,ch.active_equipment_tab))
+    const auto health=Live::RuntimeHost::Status();
+    const auto source=Live::SourceUI::Label(health,GWL_CAP_EQUIPMENT,
+        Live::SourceUI::CurrentCharacter(ch.account_name,ch.name),
+        projection&&!projection->missingBody,!projection&&CaptureSource::HasRetrievedEquipmentBody(ch,tab));
+    if(projection&&projection->missingBody)ImGui::TextDisabled("No current equipment observation");
+    else if(source.text){
+        Live::SourceUI::Text(source,"Equipment: ");
+        if(projection&&ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Skin and ordered dye observations may be reported by Live. Unavailable channels are not assumed removed. Wardrobe export requires compatible exact-template appearance.");
+    }
+    if(!projection&&evidence.EquipmentConflictFor(tab,ch.active_equipment_tab))
         ImGui::TextDisabled("Retrieved equipment may not reflect the current configuration.");
 
     // Fashion menu: share the right-clicked tab's look as a wardrobe template chat link.
@@ -945,7 +952,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     ImGui::Spacing();
 
     AlterEgo::UI::EquipmentLayout("##live_gear",true,
-        [&](const char* slot){RenderEquipRow(display,slot,tab,actions,projection?&*projection:nullptr);},
+        [&](const char* slot){RenderEquipRow(display,slot,tab,actions,projection?&*projection:nullptr,source);},
         [&](const char* label,int kind){
             RenderSectionHeader(label,AlterEgo::UI::SectionGold);
             if(kind>=0&&(evidence.EquipmentFor(ch,tab)||CaptureSource::HasRetrievedEquipmentBody(ch,tab))){ImGui::PushID(label);RenderLiveComponentSaveMenu(ch,tab,kind,"##save_live_section",actions);ImGui::PopID();}
@@ -1047,7 +1054,8 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
         projection=ConfigurationComparison::Build(ch,*current,evidence.BuildSelectionConflictFor(bt->tab,ch.active_build_tab),
             evidence.BuildBodyConflictMask(bt->tab));
         bt=&projection->value;
-        ImGui::TextDisabled(projection->Any()?"Build: Live + API":"Build: Live");
+        Live::SourceUI::Text(Live::SourceUI::Label(Live::RuntimeHost::Status(),GWL_CAP_BUILD,
+            Live::SourceUI::CurrentCharacter(ch.account_name,ch.name),true,projection->Any()),"Build: ");
         if(ImGui::IsItemHovered())UI::Hint("Save and Share use qualified selected configuration. Unknown requirements are not exported as complete templates.");
     }else if(evidence.BuildConflictFor(bt->tab,ch.active_build_tab)){
         // A contradictory retrieved body is not an empty current build.
@@ -1055,6 +1063,9 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
         projection.emplace();projection->value.tab=bt->tab;projection->value.profession=ch.profession;
         bt=&projection->value;
         ImGui::TextDisabled("Retrieved build may not reflect the selected configuration.");
+    }else{
+        Live::SourceUI::Text(Live::SourceUI::Label(Live::RuntimeHost::Status(),GWL_CAP_BUILD,
+            Live::SourceUI::CurrentCharacter(ch.account_name,ch.name),false,true),"Build: ");
     }
     AlterEgo::GW2API::FetchSpecDetailsAsync({bt->specializations[0].spec_id,bt->specializations[1].spec_id,bt->specializations[2].spec_id});
     AlterEgo::GW2API::FetchProfessionInfoAsync(bt->profession);

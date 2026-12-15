@@ -240,6 +240,12 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         std::string ch;{std::lock_guard<std::mutex> lock(s_mutex);ch=s_active_character;}
         return NativeAccounts::VerifiedAccountForCharacter(ch);
     }
+    bool GW2API::IsCurrentCharacter(const std::string& account,const std::string& name){
+        if(account.empty()||name.empty())return false;
+        std::string current;
+        {std::lock_guard<std::mutex> lock(s_mutex);current=s_active_character;}
+        return current==name&&NativeAccounts::VerifiedAccountForCharacter(current)==account;
+    }
     uint64_t GW2API::ActiveCharacterRevision(){return g_activeCharacterRevision.load();}
     void GW2API::SetCurrentAccountFromCharacter(const std::string& name){
         std::lock_guard<std::mutex> lock(s_mutex);

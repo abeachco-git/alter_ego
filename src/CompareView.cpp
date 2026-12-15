@@ -10,6 +10,7 @@
 #include "CompletionTheme.h"
 #include "FastLoadUIState.h"
 #include "LiveRuntime.h"
+#include "LiveSourceUI.h"
 #include "NativeAccounts.h"
 #include "InventorySource.h"
 #include "AcquisitionRuntime.h"
@@ -224,10 +225,18 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const bool equipmentContradiction=!result.UsesLiveEquipment()&&
         evidence.EquipmentConflictFor(equipmentTab,character->active_equipment_tab);
     const auto recognition=AlterEgo::Recognize(result);
-    if(result.UsesLiveBuild()||result.UsesLiveEquipment())
-        ImGui::TextDisabled("Build: %s / equipment: %s",
-            result.UsesLiveBuild()?(recognition.buildApiFallback?"Live + API":"Live"):"API",
-            result.UsesLiveEquipment()?(recognition.equipmentApiFallback?"Live + API":"Live"):"API");
+    const auto health=Live::RuntimeHost::Status();
+    const bool applicable=Live::SourceUI::CurrentCharacter(character->account_name,character->name);
+    const auto buildSource=Live::SourceUI::Label(health,GWL_CAP_BUILD,applicable,
+        result.UsesLiveBuild(),!result.UsesLiveBuild()||recognition.buildApiFallback);
+    const auto gearSource=Live::SourceUI::Label(health,GWL_CAP_EQUIPMENT,applicable,
+        result.UsesLiveEquipment(),recognition.equipmentApiFallback||
+        (!result.UsesLiveEquipment()&&CaptureSource::HasRetrievedEquipmentBody(*character,equipmentTab)));
+    Live::SourceUI::Text(buildSource,"Build: ");
+    const std::string gearLabel=std::string("Equipment: ")+(gearSource.text?gearSource.text:"Not reported");
+    if(ImGui::GetItemRectMax().x+ImGui::GetStyle().ItemSpacing.x+ImGui::CalcTextSize(gearLabel.c_str()).x<=
+       ImGui::GetWindowPos().x+ImGui::GetWindowContentRegionMax().x)ImGui::SameLine();
+    Live::SourceUI::Text(gearSource.text?gearSource:Live::Health::SourceLabel{"Not reported",false},"Equipment: ");
     if(buildContradiction||equipmentContradiction)
         ImGui::TextColored(warningColor,"Selected configuration changed; retrieved comparison is incomplete");
     const bool verifiedMatch=recognition.Full()&&!unknownComponents&&buildIdentity&&equipmentIdentity&&

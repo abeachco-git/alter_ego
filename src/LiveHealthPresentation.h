@@ -16,6 +16,28 @@ inline const FailurePolicy::Entry& Entry(const std::array<FailurePolicy::Entry,1
     // All callers use the fixed single-bit base domains above.
     unsigned index=0;while(bit>1){bit>>=1;++index;}return entries[index];
 }
+// Source labels describe the displayed source, not general data completeness.
+struct SourceLabel {const char* text=nullptr;bool problem=false;};
+inline constexpr uint64_t ApiAlternativeMask(){
+    uint64_t mask=0;for(const auto& domain:Domains)if(domain.apiAlternative)mask|=domain.bit;return mask;
+}
+inline bool SourceProblem(bool enabled,bool active,bool shared,bool activationFailed,
+    uint64_t advertised,uint64_t degraded,uint64_t capability,bool applicable,bool usesApi){
+    if(!enabled||!applicable||!usesApi||!(capability&ApiAlternativeMask()))return false;
+    if(!active)return activationFailed;
+    return (advertised&capability)&&(shared||(degraded&capability));
+}
+inline SourceLabel HeaderSource(bool enabled,bool active,bool shared,bool activationFailed,
+    uint64_t advertised,uint64_t degraded){
+    if(!enabled)return {"API",false};
+    if(!active)return {"API",activationFailed};
+    if(shared)return {"API",true};
+    const auto affected=advertised&degraded;
+    const auto fallback=affected&ApiAlternativeMask();
+    if(!fallback)return {"Live",affected!=0};
+    const auto remaining=(advertised&~GWL_CAP_BENIGN_ECHO)&~FailurePolicy::WithExtensions(affected);
+    return {remaining?"Live / API":"API",true};
+}
 enum class OperationHealth {NotChecked,Operational,TemporaryFailure,Degraded,Suspended};
 inline OperationHealth Classify(const FailurePolicy::Entry& e,bool sharedSuspended,bool degraded){
     if(sharedSuspended||e.suspended)return OperationHealth::Suspended;

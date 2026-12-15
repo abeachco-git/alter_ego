@@ -201,3 +201,5 @@ Use Acquisition::DrawResourceCost / DrawResourceBalance (selected details and Sh
 The GW2 Live status is plain colored text immediately after the native Alter Ego window title, without a button background. Its absolute draw-only text has a hover summary but no click action, button, popup or content layout space. Detailed health and management remain in Nexus Settings; admitted OK/PARTIAL results share a green checkmark, with exceptional statuses and raw diagnostics distinct. The navigation arrows, account selector and tab strip are unchanged.
 
 Active-character loadout match labels and warning lines wrap to the roster row's available width; the same measured wrapped text height expands the native selectable in both compact and expanded modes, preserving drag/reorder geometry and tooltip.
+
+Title-bar Live/API source text is muted during normal operation (including intentional disablement), red for confirmed degradation or activation failure, and hover-only. Capability-scoped source labels share its red/muted palette; comparison verdicts and health checkmarks retain their separate semantics.

@@ -27,6 +27,7 @@
 #include "PublicSeedRuntime.h"
 #include "LiveRuntime.h"
 #include "LiveHealthPresentation.h"
+#include "LiveSourceUI.h"
 #include <sstream>
 
 namespace AlterEgo::SettingsView {
@@ -458,7 +459,9 @@ void RenderLiveHeader(){
     }
     const float textLeft=title.Min.x+padLeft+std::max(0.f,(title.GetWidth()-padLeft-padRight-titleWidth)*align);
     const float left=textLeft+titleWidth+style.ItemSpacing.x;
-    const auto size=ImGui::CalcTextSize("Live");
+    const auto source=HeaderSource(live.enabled,live.active,live.sharedLayoutSuspended,
+        !live.activationFailure.empty(),live.capabilities,live.degradedOperations);
+    const auto size=ImGui::CalcTextSize(source.text);
     const ImRect bounds(ImVec2(left,title.Min.y),ImVec2(left+size.x,title.Max.y));
     bool hovered=false;
     if(bounds.Max.x<=title.Max.x-padRight){
@@ -467,12 +470,13 @@ void RenderLiveHeader(){
         auto* draw=window->DrawList;
         draw->PushClipRect(title.Min,title.Max,false);
         draw->AddText(ImVec2(bounds.Min.x,title.Min.y+(title.GetHeight()-size.y)*0.5f),
-            ImGui::GetColorU32(HealthColor(live)),"Live");
+            ImGui::GetColorU32(Live::SourceUI::Color(source.problem)),source.text);
         draw->PopClipRect();
         hovered=ImGui::IsWindowHovered()&&bounds.Contains(ImGui::GetIO().MousePos);
     }
     if(hovered){
         std::string tip=HealthLabel(live);
+        if(source.problem)tip+="\nAffected Live functions may require API alternatives where available.";
         if(live.active&&live.enabled&&(live.degradedOperations||live.sharedLayoutSuspended))
             for(const auto& domain:Domains)if((live.capabilities&domain.bit)&&
                 (live.sharedLayoutSuspended||(live.degradedOperations&domain.bit))){

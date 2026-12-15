@@ -691,6 +691,18 @@ int case_live_release_policy(int,char**){
         assert(Health::Classify(Health::Entry(failures.Entries(),bank),false,true)==Health::OperationHealth::Degraded);
         assert(Health::Classify(Health::Entry(failures.Entries(),inventory),false,false)==Health::OperationHealth::NotChecked);
         assert(failures.Degraded()==bank); // cooling expiry alone is not recovery
+        assert(!Health::SourceProblem(false,true,false,false,bank,bank,bank,true,true));
+        assert(!Health::SourceProblem(true,true,false,false,bank,bank,bank,false,true));
+        assert(!Health::SourceProblem(true,true,false,false,bank,bank,bank,true,false));
+        assert(Health::SourceProblem(true,true,false,false,bank,bank,bank,true,true));
+        assert(!Health::SourceProblem(true,true,false,false,bank|inventory,bank,inventory,true,true));
+        assert(!Health::SourceProblem(true,true,false,false,bank,0,bank,true,true));
+        assert(Health::SourceProblem(true,false,false,true,0,0,bank,true,true));
+        assert(Health::HeaderSource(false,true,false,false,bank,bank).problem==false);
+        assert(std::string_view(Health::HeaderSource(false,true,false,false,bank,bank).text)=="API");
+        assert(std::string_view(Health::HeaderSource(true,true,false,false,bank|inventory,bank).text)=="Live / API");
+        assert(std::string_view(Health::HeaderSource(true,true,true,false,bank|inventory,0).text)=="API");
+        assert(std::string_view(Health::HeaderSource(true,true,false,false,bank,0).text)=="Live");
         Health::Notifications notices;
         assert(notices.Update(true,true,bank,0,false,false)==Health::Notice::Reduced);
         assert(notices.Update(true,true,bank,0,false,false)==Health::Notice::None);

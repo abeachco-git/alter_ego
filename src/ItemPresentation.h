@@ -23,7 +23,7 @@ void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const Alte
 // Shared compact tooltip header, body and spacing; cached artwork only.
 // A caller may provide its already-resolved transmuted skin artwork.
 void BeginEquipmentTooltip(const std::string& name,ImVec4 color,const AlterEgo::ItemInfo* info,
-    ImTextureID artwork=nullptr,const char* source=nullptr);
+    ImTextureID artwork=nullptr,const char* source=nullptr,bool sourceProblem=false);
 void EndEquipmentTooltip();
 void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
     const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras,bool groupedSockets=false,bool resolvedRelicEffect=false);

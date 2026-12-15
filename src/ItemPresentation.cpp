@@ -7,6 +7,7 @@
 #include "UIControls.h"
 #include "EntityMenuCore.h"
 #include "ItemPresentation.h"
+#include "LiveSourceUI.h"
 #include "TooltipCore.h"
 #include "GW2API.h"
 #include "Commerce.h"
@@ -343,7 +344,7 @@ static void CompactEquipmentSpacing(){
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(spacing.x,std::min(spacing.y,ImGui::GetFontSize()*.16f)));
 }
 void BeginEquipmentTooltip(const std::string& name,ImVec4 color,const AlterEgo::ItemInfo* info,
-    ImTextureID artwork,const char* source){
+    ImTextureID artwork,const char* source,bool sourceProblem){
     using namespace AlterEgo;
     using namespace TooltipCore;
     ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
@@ -367,7 +368,7 @@ void BeginEquipmentTooltip(const std::string& name,ImVec4 color,const AlterEgo::
     ImGui::TextColored(color,"%s",name.c_str());
     if(source){
         if(inlineSource){ImGui::SameLine();ImGui::SetCursorScreenPos(ImVec2(right-sourceWidth,ImGui::GetCursorScreenPos().y));}
-        ImGui::TextDisabled("%s",source);
+        Live::SourceUI::Text({source,sourceProblem});
     }
     if(info){
         const auto identity=EquipmentIdentityLine(info->rarity,DefinitionPresentationLines(*info,ItemType|ItemAcquisition,ItemContext::ConfiguredEquipment,false));
