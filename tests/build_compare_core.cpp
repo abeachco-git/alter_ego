@@ -322,9 +322,13 @@ void SharedConfigurationBrowsingRegression(){
     assert(R::BrowsingBuildIndices(identity,evidence)==std::vector<int>({R::LiveBuildIndexBase+1,R::LiveBuildIndexBase+2}));
     assert(R::BrowsingBuildIndex(identity,-1,evidence)==R::LiveBuildIndexBase+1);
     assert(R::BrowsingBuildSource(identity,R::LiveBuildIndexBase+2,evidence)==evidence.BuildFor(identity,2));
+    assert(R::BrowsingBuildIndexForTab(identity,2,evidence,false)==R::LiveBuildIndexBase+2);
+    assert(R::BrowsingBuildIndexForTab(identity,3,evidence,false)==-1);
     assert(R::BuildTabForIndex(identity,R::LiveBuildIndexBase+2,1)==2);
     auto retrieved=identity;retrieved.build_tabs.push_back(inactive);
     assert(R::BrowsingBuildIndex(retrieved,R::LiveBuildIndexBase+2,evidence)==0);
+    assert(R::BrowsingBuildIndexForTab(retrieved,2,evidence,true)==0);
+    assert(R::BrowsingBuildIndexForTab(retrieved,2,evidence,false)==R::LiveBuildIndexBase+2);
     assert(R::BrowsingBuildIndices(retrieved,evidence)==std::vector<int>({0,R::LiveBuildIndexBase+1}));
     assert(!evidence.BuildFor(identity,2)->terrestrial_skills.heal);
     assert(evidence.BuildFor(identity,2)->terrestrial_skills.empty_slots==31);

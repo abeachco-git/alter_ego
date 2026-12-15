@@ -26,6 +26,8 @@ Audited parent: efb6a39056066df3551f0188c2f456b8a2207ef7 (#1936, owner baseline)
 
 - #1940 passed all 52 offline regressions but failed UCRT compilation because the new storage coverage helper preceded the LiveHost namespace alias. Moved the existing alias before its first use.
 
+- Pet-to-build navigation now resolves semantic Live-only templates under the existing identity reference. The active-loadout shortcut uses current scope remainder and exact active evidence, not stale API freshness/selection gates; historical browsing still cannot drive the shortcut. Equipment context menus accept admitted Live-only tabs but do not bypass capture qualification.
+
 ## Remaining qualification and audit
 - Exact GCC/UCRT CI and artifact verification required. No claim that the new tests have passed until CI completes.
 - Roster actions, Library selectors, snapshots, browsing comparison and character weapon/pet context are migrated. Active gameplay recognition remains separate; residual navigation and source presentation require qualification. Inventory API remainder is integrated for Bags, Bank and Shared inventory; populated ordinary items retain API-only instance detail demand. Physical ownership remains separate. Unsupported Revenant skill ordering and unobserved fields/metadata can legitimately retain API demand.

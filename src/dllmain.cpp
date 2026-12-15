@@ -2165,19 +2165,24 @@ static void PollActiveLoadoutShortcut(bool gameplay,const std::optional<AlterEgo
         GW2API::RequestCharacterActivityRefreshAddresses({*due},S::All);
     bool fresh=false;
     if(ch){
+        const auto coverage=Live::RuntimeHost::CurrentConfigurationCoverage(*address,ch);
         std::lock_guard<std::mutex> lock(A::Mutex());
         fresh=S::Fresh(A::State(),{address->account,address->name},stamps,
             S::Compare&S::Permitted(access.characters,access.builds,access.inventories),
-            A::Now(),g_AutoRefreshOnSpecialization);
+            A::Now(),g_AutoRefreshOnSpecialization,coverage);
     }
     auto observation=automatic&&!fresh?L::Observation::Awaiting:L::Observation::Unavailable;
     if(ch&&fresh){
-        const int bi=GetActiveBuildIndex(*ch);
-        // The view can display fallback tabs; the shortcut must not claim
-        // differences against a fallback that is not the actual active tab.
-        const bool verifiedBuild=bi>=0&&bi<static_cast<int>(ch->build_tabs.size())&&
-            (ch->build_tabs[bi].is_active||(ch->active_build_tab>0&&ch->build_tabs[bi].tab==ch->active_build_tab));
-        if(verifiedBuild&&ch->active_equipment_tab>0){
+        const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch->account_name,ch->name,
+            GW2API::GetCharacterDataRevision()).ActiveRecognition();
+        const int observedBuild=evidence.ObservedBuildTab(*ch);
+        const int bi=ComparisonSelection::BuildIndex(*ch,-1,GetActiveBuildIndex(*ch),observedBuild);
+        // Preserve the actual-active requirement. A qualified Live marker
+        // and body do not need a retrieved active marker to agree.
+        const bool verifiedBuild=observedBuild>0?evidence.BuildFor(*ch,observedBuild)!=nullptr||
+            (bi>=0&&!evidence.BuildConflictFor(observedBuild,ch->active_build_tab)):
+            bi>=0&&(ch->build_tabs[bi].is_active||(ch->active_build_tab>0&&ch->build_tabs[bi].tab==ch->active_build_tab));
+        if(verifiedBuild&&(evidence.ObservedEquipmentTab(*ch)>0||ch->active_equipment_tab>0)){
             const auto& match=GetLoggedInSavedBuildMatch(*ch);
             if(match.show&&!match.id.empty()){
                 const bool different=access.inventories?match.evidence.differences>0:match.evidence.buildDifferences>0;
@@ -2851,9 +2856,11 @@ void AddonRender() {
                     int petBuildIndex=-1;
                     if(g_PetBuildNavigation){
                         const auto address=CharacterAddressFor(ch);
-                        if(address&&address->Reference()==g_PetBuildNavigation->character&&
-                            ch.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]>0)
-                            petBuildIndex=AlterEgo::PetOwnership::TabIndex(ch.build_tabs,g_PetBuildNavigation->tab);
+                        if(address&&address->Reference()==g_PetBuildNavigation->character){
+                            const auto evidence=AlterEgo::Live::RuntimeHost::DisplayConfiguration(ch,AlterEgo::GW2API::GetCharacterDataRevision());
+                            petBuildIndex=AlterEgo::Live::RuntimeHost::BrowsingBuildIndexForTab(ch,g_PetBuildNavigation->tab,evidence,
+                                ch.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]>0);
+                        }
                         if(petBuildIndex<0)g_PetBuildNavigation.reset();
                     }
                     // Tab bar: Equipment | Build | Tools | Ranger Pets

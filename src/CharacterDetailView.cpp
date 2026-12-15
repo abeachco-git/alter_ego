@@ -881,7 +881,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
             state.equipmentTab = tab==active?0:tab;
             actions.equipmentChanged();
         }
-        if (fashionChip >= 0&&CaptureSource::HasRetrievedEquipmentBody(ch,fashionChip+1)) {
+        if (fashionChip >= 0&&(evidence.EquipmentFor(ch,fashionChip+1)||CaptureSource::HasRetrievedEquipmentBody(ch,fashionChip+1))) {
             state.fashionMenuTab = fashionChip + 1;
             ImGui::OpenPopup("##fashion_menu");
         }
@@ -912,20 +912,17 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Fashion menu: share the right-clicked tab's look as a wardrobe template chat link.
     if (ImGui::BeginPopup("##fashion_menu")) {
         int fTab = (state.fashionMenuTab > 0) ? state.fashionMenuTab : tab;
-        if(!CaptureSource::HasRetrievedEquipmentBody(ch,fTab)){
-            ImGui::TextDisabled("No retrieved equipment for this tab.");
+        if(!evidence.EquipmentFor(ch,fTab)&&!CaptureSource::HasRetrievedEquipmentBody(ch,fTab)){
+            ImGui::TextDisabled("No recorded equipment for this tab.");
             ImGui::EndPopup();
         }else{
         {
         AlterEgo::UI::MenuSection section("equipment","Equipment");
-        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,!ch.build_tabs.empty()||CaptureSource::HasRetrievedEquipmentBody(ch,fTab))) {
-            int idx = 0;
-            for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
-                if (ch.build_tabs[i].is_active) { idx = i; break; }
-            actions.saveLive(ch,ch.build_tabs.empty()?AlterEgo::BuildTemplate{}:ch.build_tabs[idx],
-                fTab,ch.build_tabs.empty()?SaveEntireEquipmentSet:-1);
-        }
-        if(AlterEgo::UI::MenuAction("Save Equipment Set...",AlterEgo::UI::MenuIcon::Save,CaptureSource::HasRetrievedEquipmentBody(ch,fTab)))
+        const int index=Live::RuntimeHost::BrowsingBuildIndex(ch,-1,evidence);
+        const auto* build=Live::RuntimeHost::BrowsingBuildSource(ch,index,evidence);
+        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,build||evidence.EquipmentFor(ch,fTab)||CaptureSource::HasRetrievedEquipmentBody(ch,fTab)))
+            actions.saveLive(ch,build?*build:AlterEgo::BuildTemplate{},fTab,build?-1:SaveEntireEquipmentSet);
+        if(AlterEgo::UI::MenuAction("Save Equipment Set...",AlterEgo::UI::MenuIcon::Save,evidence.EquipmentFor(ch,fTab)||CaptureSource::HasRetrievedEquipmentBody(ch,fTab)))
             actions.saveLive(ch,AlterEgo::BuildTemplate{},fTab,SaveEntireEquipmentSet);
         }
         {

@@ -228,6 +228,13 @@ inline std::vector<int> BrowsingBuildIndices(const Character& ch,const Configura
             out.push_back(LiveBuildIndexBase+tab);
     return out;
 }
+// Resolve navigation by semantic tab, never by a previous vector index.
+inline int BrowsingBuildIndexForTab(const Character& ch,int tab,const ConfigurationEvidence& evidence,bool retrievedVerified){
+    if(tab<=0||tab>LiveBuildIndexBase)return -1;
+    if(retrievedVerified)for(size_t i=0;i<ch.build_tabs.size();++i)
+        if(ch.build_tabs[i].tab==tab&&CaptureSource::FindBuild(ch,tab)==&ch.build_tabs[i])return static_cast<int>(i);
+    return evidence.BuildFor(ch,tab)?LiveBuildIndexBase+tab:-1;
+}
 inline const BuildTemplate* BrowsingBuildSource(const Character& ch,int index,const ConfigurationEvidence& evidence){
     if(IsLiveBuildIndex(index))return evidence.BuildFor(ch,BuildTabForIndex(ch,index,0));
     const int observed=evidence.ObservedBuildTab(ch);
