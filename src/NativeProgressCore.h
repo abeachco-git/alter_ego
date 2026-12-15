@@ -107,7 +107,10 @@ inline Cache::AchievementSnapshot ParseAchievements(const Json& j,int64_t time,i
 }
 struct Objective {
     uint32_t id=0;std::string title,track;
-    int32_t acclaim=0,progress_current=0,progress_complete=0;
+    int32_t acclaim=0;
+    // Signed wide storage represents every unsigned 32-bit Live value
+    // exactly and preserves nonnegative comparisons in legacy API logic.
+    int64_t progress_current=0,progress_complete=0;
     bool claimed=false;
     // Transient display only; API/cache rows retain the default known reward.
     bool rewardKnown=true,liveOnly=false;
@@ -144,6 +147,11 @@ inline VaultSummary SummarizeVault(const Period& period){
     if(period.chestUnknown)out.unknownReward=true;
     return out;
 }
+inline int64_t VaultProgressNumber(const Json& row,const char* key){
+    const auto n=Cache::PrivateObservations::Number(row.at(key));
+    if(n>UINT32_MAX)throw std::runtime_error("Vault progress outside uint32 range");
+    return n;
+}
 inline Period ParseVault(const Json& j,bool special){
     Period out;
     if(!special){
@@ -161,7 +169,7 @@ inline Period ParseVault(const Json& j,bool special){
         if(!seen.insert(o.id).second)throw std::runtime_error("Duplicate Vault objective");
         o.title=raw.at("title").get<std::string>();o.track=raw.at("track").get<std::string>();
         if(o.title.empty())throw std::runtime_error("Missing objective title");
-        o.acclaim=Number(raw,"acclaim");o.progress_current=Number(raw,"progress_current");o.progress_complete=Number(raw,"progress_complete");
+        o.acclaim=Number(raw,"acclaim");o.progress_current=VaultProgressNumber(raw,"progress_current");o.progress_complete=VaultProgressNumber(raw,"progress_complete");
         o.claimed=raw.at("claimed").get<bool>();out.objectives.push_back(std::move(o));
     }
     return out;

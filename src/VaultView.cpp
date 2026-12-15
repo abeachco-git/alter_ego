@@ -57,6 +57,8 @@ static VaultRowMetrics MeasureVaultRow(const VaultObjective& obj){
     m.pillSize=MeasureCompletionText(m.pill.c_str());
     m.pillWidth=m.pillSize.x+10.f*m.scale;
     if(!m.done&&(obj.progress_complete>1||obj.liveOnly||!obj.progressKnown||!obj.requiredKnown)){
+        // Objective counters are wide enough for the entire Live uint32
+        // domain; format the actual values rather than narrowing to int.
         m.progress=(obj.progressKnown?std::to_string(obj.progress_current):"?")+
             std::string("/")+(obj.requiredKnown?std::to_string(obj.progress_complete):"?");
         m.progressSize=MeasureCompletionText(m.progress.c_str());

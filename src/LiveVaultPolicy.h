@@ -91,7 +91,7 @@ inline std::vector<GWL_VaultExpected> Expected(const Fence& fence,const std::arr
         const auto end=ExpectedEnd(fence,i);
         if(!end)continue;
         for(const auto& o:periods[i]->objectives){
-            if(!o.id||o.progress_complete<=0||o.progress_complete>1000000)continue;
+            if(!o.id||o.progress_complete<=0||o.progress_complete>UINT32_MAX)continue;
             out.push_back({static_cast<uint32_t>(i)+GWL_VAULT_DAILY,o.id,
                 static_cast<uint32_t>(o.progress_complete),0,static_cast<uint64_t>(end)*1000ull});
             if(out.size()>GWL_MAX_OBJECTIVES)return {};
@@ -218,7 +218,7 @@ inline bool MatchesObjective(const GWL_VaultObservation& row,const Objective& ob
     if(row.objective_id!=objective.id)return false;
     const auto target=Live::ObservedValue(row.required);
     return !target||(objective.requiredKnown&&objective.progress_complete>0&&
-                    static_cast<uint32_t>(objective.progress_complete)==*target);
+                    objective.progress_complete==*target);
 }
 inline bool IsSubsetOfApi(const IndependentGroup& group,const Period& api){
     return std::all_of(group.rows.begin(),group.rows.end(),[&](const auto& row){
@@ -271,9 +271,9 @@ void ReconcileIndependent(Period& display,const Period& api,const IndependentGro
             o.progressKnown=meta->progressKnown;o.progress_current=meta->progress_current;
             o.claimKnown=meta->claimKnown;o.claimed=meta->claimed;
         }else{o.requiredKnown=false;o.progressKnown=false;o.claimKnown=false;}
-        if(target){o.progress_complete=static_cast<int32_t>(*target);o.requiredKnown=true;}
+        if(target){o.progress_complete=*target;o.requiredKnown=true;}
         if(const auto progress=Live::ObservedValue(row.progress)){
-            o.progress_current=static_cast<int32_t>(*progress);o.progressKnown=true;o.liveProgress=true;
+            o.progress_current=*progress;o.progressKnown=true;o.liveProgress=true;
         }
         if(const auto claimed=Live::ObservedFlag(row.claimed)){
             o.claimed=*claimed;o.claimKnown=true;o.liveClaim=true;
@@ -317,7 +317,7 @@ inline Progress Qualified(const std::vector<GWL_VaultRow>& rows,const Fence& fen
         }
         if(!MatchesPeriod(fence,index,r.period_end_unix_ms,now)||
            r.required.state!=GWL_VALUE_KNOWN||r.progress.state!=GWL_VALUE_KNOWN||
-           !r.required.value||r.required.value>static_cast<uint32_t>((std::numeric_limits<int32_t>::max)())||
+           !r.required.value||
            r.progress.value>r.required.value||
            (r.claimed.state==GWL_VALUE_KNOWN&&r.claimed.value&&r.progress.value<r.required.value))continue;
         out.emplace(key,ProgressValue{r.required.value,r.progress.value,
@@ -336,9 +336,9 @@ inline bool Overlay(Period& period,uint32_t group,const Progress& progress){
         const auto it=progress.find({group,objective.id});
         if(it==progress.end()||counts[objective.id]!=1||objective.claimed||
            objective.progress_complete<=0||objective.progress_current<0||
-           it->second.required!=static_cast<uint32_t>(objective.progress_complete))continue;
-        if(it->second.current>static_cast<uint32_t>(objective.progress_current)){
-            objective.progress_current=static_cast<int32_t>(it->second.current);changed=true;
+           it->second.required!=objective.progress_complete)continue;
+        if(it->second.current>objective.progress_current){
+            objective.progress_current=it->second.current;changed=true;
         }
         if(it->second.claimed&&it->second.current==it->second.required&&objective.isDone()){
             objective.claimed=true;changed=true;
@@ -356,17 +356,17 @@ bool AppendUnresolved(Period& period,uint32_t group,const Progress& progress,Res
         if(!ids.insert(objective.id).second)return false;
         const auto it=progress.find({group,objective.id});
         if(!objective.liveOnly&&it!=progress.end()&&objective.progress_complete>0&&
-           it->second.required==static_cast<uint32_t>(objective.progress_complete))anchored=true;
+           it->second.required==objective.progress_complete)anchored=true;
     }
     if(!anchored)return false;
     bool changed=false;
     for(const auto& [key,value]:progress){
         if(key.first!=group||!key.second||ids.count(key.second)||!value.claimKnown||
-           !value.required||value.required>1000000u||value.current>value.required||
+           !value.required||value.current>value.required||
            (value.claimed&&value.current!=value.required))continue;
         Objective o;
-        o.id=key.second;o.progress_complete=static_cast<int32_t>(value.required);
-        o.progress_current=static_cast<int32_t>(value.current);o.claimed=value.claimed;
+        o.id=key.second;o.progress_complete=value.required;
+        o.progress_current=value.current;o.claimed=value.claimed;
         o.liveOnly=true;o.rewardKnown=false;o.metadataKnown=false;
         o.title="Objective "+std::to_string(o.id)+" - ID not resolved by API yet";
         resolve(o);

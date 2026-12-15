@@ -239,7 +239,7 @@ inline bool row(const GWL_VaultObservation& r) noexcept {
         return r.period_end_unix_ms.state==GWL_VALUE_KNOWN;
     }
     if(r.membership||r.objective_count||(r.required.state==GWL_VALUE_KNOWN&&
-       (!r.required.value||r.required.value>1000000u)))return false;
+       !r.required.value))return false;
     if(r.progress.state==GWL_VALUE_KNOWN&&(r.required.state!=GWL_VALUE_KNOWN||
        r.progress.value>r.required.value))return false;
     if(r.completed.state==GWL_VALUE_KNOWN&&(r.progress.state!=GWL_VALUE_KNOWN||
@@ -277,7 +277,7 @@ inline bool vault_expected(const GWL_VaultExpected* expected,uint32_t count) noe
     for(uint32_t i=0;i<count;++i){
         const auto& e=expected[i];
         if(e.group<GWL_VAULT_DAILY||e.group>GWL_VAULT_SPECIAL||!e.objective_id||!e.required||
-           e.required>1000000u||e.reserved||e.reset_unix_ms<=1000u||
+           e.reserved||e.reset_unix_ms<=1000u||
            e.reset_unix_ms>UINT64_C(4294967295000)||e.reset_unix_ms%1000)return false;
         for(uint32_t j=0;j<i;++j)if(expected[j].group==e.group&&
            (expected[j].objective_id==e.objective_id||expected[j].reset_unix_ms!=e.reset_unix_ms))return false;
@@ -303,7 +303,7 @@ inline bool vault_admitted(const GWL_VaultRow& r,const GWL_VaultExpected* expect
         if(r.group==expected[j].group&&r.objective_id==expected[j].objective_id)
             return vault_matches(r,expected[j]);
     }
-    if(r.required.state!=GWL_VALUE_KNOWN||!r.required.value||r.required.value>1000000u||
+    if(r.required.state!=GWL_VALUE_KNOWN||!r.required.value||
        r.progress.state!=GWL_VALUE_KNOWN||r.progress.value>r.required.value||
        r.claimed.state!=GWL_VALUE_KNOWN||(r.claimed.value&&r.progress.value!=r.required.value)||
        r.period_end_unix_ms.state!=GWL_VALUE_KNOWN)return false;

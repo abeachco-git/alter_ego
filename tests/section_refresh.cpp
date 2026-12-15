@@ -182,6 +182,41 @@ int case_section_refresh(int, char**) {
         specialRow.period_end_unix_ms=specialSummary.period_end_unix_ms;
         specialRow.required={};specialRow.progress={};specialRow.completed={};specialRow.claimed={};
         std::vector<AlterEgo::Live::VaultReadRow> independentRows{dailySummary,dailyRow,weeklySummary,specialSummary,specialRow};
+        // Entire unsigned 32-bit provider domain, including values formerly
+        // rejected by the arbitrary ceiling or narrowed to signed int32.
+        for(const uint32_t target:{1000001u,2147483647u,2147483648u,UINT32_MAX}){
+            auto large=row;large.required=known(target);large.progress=known(target-1);large.claimed=known(0);
+            Period largeApi;AlterEgo::NativeProgress::Objective objective;
+            objective.id=large.objective_id;objective.progress_complete=target;objective.progress_current=0;
+            largeApi.objectives.push_back(objective);
+            auto expectedLarge=V::Expected(f,{&largeApi,nullptr,nullptr});
+            assert(expectedLarge.size()==1&&expectedLarge[0].required==target);
+            assert(gwl_contract::vault_reply(expectedLarge.data(),1,&large,1));
+            auto progressLarge=V::Qualified({large},f,observed);
+            assert(progressLarge.size()==1&&V::Overlay(largeApi,GWL_VAULT_DAILY,progressLarge));
+            assert(largeApi.objectives[0].progress_current==int64_t(target)-1&&!largeApi.objectives[0].isDone());
+            auto extra=large;extra.objective_id=999;
+            const GWL_VaultRow combinedLarge[]={large,extra};
+            assert(gwl_contract::vault_reply(expectedLarge.data(),1,combinedLarge,2));
+            auto extraProgress=V::Qualified({large,extra},f,observed);
+            assert(V::AppendUnresolved(largeApi,GWL_VAULT_DAILY,extraProgress,[](auto&){}));
+            assert(largeApi.objectives.back().progress_complete==target);
+            auto obs=dailyRow;obs.required=known(target);obs.progress=known(target-1);
+            auto groups=V::QualifiedIndependent({dailySummary,obs,weeklySummary,specialSummary,specialRow},cold,observed);
+            assert(groups[0]);
+            Period projectedLarge;
+            V::ReconcileIndependent(projectedLarge,Period{},*groups[0],cold,0,observed,false,[](auto&){});
+            const auto& p=projectedLarge.objectives.front();
+            assert(p.progress_complete==target&&p.progress_current==int64_t(target)-1&&!p.isDone()&&p.claimKnown&&!p.claimed);
+            auto previous=projectedLarge;
+            previous.objectives[0].progress_current=target;
+            assert(!ClearsReset::LooksUnrotatedVaultPeriod(previous,projectedLarge));
+            obs.progress=known(target);obs.completed=known(1);obs.claimed=known(1);
+            groups=V::QualifiedIndependent({dailySummary,obs,weeklySummary,specialSummary,specialRow},cold,observed);
+            assert(groups[0]);
+            V::ReconcileIndependent(projectedLarge,Period{},*groups[0],cold,0,observed,false,[](auto&){});
+            assert(projectedLarge.objectives.front().isDone()&&projectedLarge.objectives.front().claimed);
+        }
         auto independent=V::QualifiedIndependent(independentRows,cold,observed);
         assert(independent[0]&&!independent[1]&&independent[2]);
         Period stale;AlterEgo::NativeProgress::Objective previousObjective;

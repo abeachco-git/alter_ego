@@ -141,8 +141,8 @@ bool LooksUnrotatedVaultPeriod(const Period& previous, const Period& current) {
     if (current.objectives.empty()) return true;
     if (previous.objectives.empty()) return false; // no comparison baseline
     if (previous.objectives.size() != current.objectives.size()) return false;
-    const auto done=[](int32_t progress,int32_t target){return target>0&&progress>=target;};
-    const auto decreased=[](int32_t before,int32_t beforeTarget,int32_t after,int32_t afterTarget){
+    const auto done=[](int64_t progress,int64_t target){return target>0&&progress>=target;};
+    const auto decreased=[](int64_t before,int64_t beforeTarget,int64_t after,int64_t afterTarget){
         return beforeTarget>0&&beforeTarget==afterTarget&&after>=0&&after<before;
     };
     if (previous.meta_reward_claimed && !current.meta_reward_claimed) return false;

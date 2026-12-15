@@ -3394,6 +3394,23 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(snap&&snap->at("weekly").at("fetched_at")==100);
     const auto decoded=NativeProgress::ParseVault(snap->at("daily"),false);
     assert(decoded.objectives[0].acclaim==0&&decoded.objectives[0].progress_current==0);
+    // Exact production JSON -> SQLite INTEGER -> JSON -> typed decoder,
+    // rather than a hand-written substitute for the persistence path.
+    for(const uint32_t target:{1000001u,2147483647u,2147483648u,UINT32_MAX}){
+        auto wide=vaultPeriod(400+int64_t(target),12);
+        wide["objectives"][0]["progress_complete"]=target;
+        wide["objectives"][0]["progress_current"]=target-1;
+        assert(Cache::WriteVaultPeriods(root,"wide-vault",Json{{"account","wide-vault"},{"daily",wide}}));
+        const auto restored=Cache::ReadCompletion(root,CompletionDataset::Vault,"wide-vault");
+        assert(restored);
+        const auto typed=NativeProgress::ParseVault(restored->at("daily"),false);
+        const auto& objective=typed.objectives.front();
+        assert(objective.progress_complete==target&&objective.progress_current==int64_t(target)-1);
+        assert(!objective.isDone()&&!objective.claimed);
+    }
+    auto beyondWire=vaultPeriod(500+int64_t(UINT32_MAX),12);
+    beyondWire["objectives"][0]["progress_complete"]=uint64_t(UINT32_MAX)+1;
+    assert(!Cache::WriteVaultPeriods(root,"wide-vault",Json{{"account","wide-vault"},{"daily",beyondWire}}));
     {
         Cache::AccountCacheConnection db(Storage::Paths(root).AccountCache().u8string(),Database::Connection::OpenMode::Existing);
         db.Exec("UPDATE vault_objectives SET claimed=2 WHERE account='account-a' AND section='weekly';");
