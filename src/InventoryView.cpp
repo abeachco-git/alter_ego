@@ -294,6 +294,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     auto& rarity=nav.rarity;auto& type=nav.type;auto& characterFilter=nav.characters;
     const bool physical=inventoryView.inventoryPreferences.presentation==2,grouped=inventoryView.inventoryPreferences.presentation!=0;
     auto& equipment=nav.equipment;
+    auto& hideZero=inventoryView.inventoryPreferences.hideZero;
     inventoryView.physicalContextStorage.clear();
     auto& transfer=nav.transfer;
     if(inventoryView.revealItem){
@@ -330,6 +331,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             AddFacetChips(c,"armor_type",equipment.armorType);
             AddFacetChips(c,"weapon_type",equipment.weaponType);
             AddFacetChips(c,"rarity",rarity);
+            if(!physical&&!hideZero)c.push_back({"show_zero","Show zero",[&]{hideZero=true;saveSettings();}});
             if(transfer)c.push_back({"transfer","Potentially transferable",[&]{transfer=0;}});
             return c;
         },
@@ -375,8 +377,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             UI::MultiFilterChoice("Rarity",rarity,{{"Junk","Junk"},{"Basic","Basic"},{"Fine","Fine"},{"Masterwork","Masterwork"},{"Rare","Rare"},{"Exotic","Exotic"},{"Ascended","Ascended"},{"Legendary","Legendary"}});
             const char* transferOptions[]={"All","Potentially transferable"};
             UI::FilterChoice("Transferability",transfer,transferOptions,2);
+            if(!physical&&ImGui::Checkbox("Hide Zero",&hideZero))saveSettings();
         },
-        [&]{scope.clear();binding.clear();rarity.clear();type.clear();characterFilter.clear();equipment={};transfer=0;},nullptr,nullptr,focusSearch);
+        [&]{scope.clear();binding.clear();rarity.clear();type.clear();characterFilter.clear();equipment={};transfer=0;if(!physical&&!hideZero){hideZero=true;saveSettings();}},nullptr,nullptr,focusSearch);
     // Preserve typed selection while it still matches the rebuilt projection.
     if(query!=previousQuery)inventoryView.groupRevealPending=false;
     const auto catalogLink=AlterEgo::Search::ParseCatalogLink(query);
@@ -429,7 +432,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     auto& projectionRevision=prepared.projectionRevision;auto& lastVisit=prepared.lastVisit;
     const int64_t freshnessBucket=transfer?Now()/10:0;
     if(walletChanged||lastVisit!=visit||prepared.liveAdmission!=liveAdmission||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
-        binding,rarity,type,selectedCharacters,0,0,transfer,freshnessBucket,catalogLink,equipment)){
+        binding,rarity,type,selectedCharacters,0,0,transfer,freshnessBucket,catalogLink,equipment,!physical&&hideZero)){
         // Source is held by the page owner for every borrowed row.
         if(prepared.liveAdmission!=liveAdmission)
             prepared.liveStock=LiveStockSelection::From(v->inventory.liveItems,liveAdmission,v->inventory.rows);
@@ -439,7 +442,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(prepared.liveAdmission!=liveAdmission){prepared.layoutKey.clear();prepared.selectedItem.Reset();}
         prepared.liveAdmission=liveAdmission;
         prevKey={showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectedCharacters,
-            0,0,transfer,freshnessBucket,catalogLink,equipment};
+            0,0,transfer,freshnessBucket,catalogLink,equipment,!physical&&hideZero};
+        if(!physical&&hideZero)next.erase(std::remove_if(next.begin(),next.end(),[&](const Group& g){
+            // A nonzero or genuinely unknown location keeps the item in the aggregate.
+            return !InventoryQuantityVisible(true,g.count,g.shared,HasUnknownItemQuantity(g,[](const Slot&){return true;}));
+        }),next.end());
         groups=std::move(next);lastVisit=visit;++projectionRevision;
     }
     const auto metaFor=[&](uint32_t id)->const ItemPresentation*{
@@ -499,7 +506,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 for(const auto* r:g.liveLocations){const auto& s=r->slot;counts[IdentityGroupPath(*v,s.account,s.character,s.scope)]+=LiveQuantityKnown(s)?s.count:0;}
                 for(const auto* w:g.balances)counts[{w->account,{},"Wallet"}]+=w->value;
                 for(const auto* r:g.guildLocations)counts[GuildGroupPath(r->slot.account)]+=r->slot.count;
-                for(const auto& [path,count]:counts)buckets[path].push_back({i,count});
+                for(const auto& [path,count]:counts){
+                    const bool unknown=HasUnknownItemQuantity(g,[&](const Slot& s){return GroupKey(IdentityGroupPath(*v,s.account,s.character,s.scope))==GroupKey(path);});
+                    if(InventoryQuantityVisible(!physical&&hideZero,count,0,unknown))buckets[path].push_back({i,count});
+                }
             }
             if(physical){
                 for(const auto& a:accounts){

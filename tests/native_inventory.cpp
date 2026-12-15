@@ -330,6 +330,11 @@ int case_native_inventory(int,char**){
         assert(!ownership.liveLocations.empty());
         const auto any=[](const Slot&){return true;};
         assert(!HasUnknownItemQuantity(ownership,any));
+        assert(!InventoryQuantityVisible(true,0,0,HasUnknownItemQuantity(ownership,any)));
+        assert(InventoryQuantityVisible(false,0,0,false));
+        assert(InventoryQuantityVisible(true,1,0,false));
+        assert(InventoryQuantityVisible(true,0,1,false));
+        assert(InventoryQuantityVisible(true,0,0,true));
         ownership.count=0;
         assert(HasUnknownItemQuantity(ownership,any));
         LiveItemEvidence unknownStack;unknownStack.slot.id=90;unknownStack.slot.scope="Bags";

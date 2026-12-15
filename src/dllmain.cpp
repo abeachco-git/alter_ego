@@ -467,6 +467,7 @@ bool SaveSettings() {
     j["inventory_wallet_alphabetical"]=inventoryPrefs.walletAlphabetical;
     j["inventory_combine_bags"]=inventoryPrefs.combineBags;
     j["inventory_combine_bank"]=inventoryPrefs.combineBank;
+    j["inventory_hide_zero"]=inventoryPrefs.hideZero;
     j["inventory_expanded_groups"]=AlterEgo::NativeAccounts::InventoryExpandedGroups();
     j["auto_refresh_on_specialization"] = g_AutoRefreshOnSpecialization;
     j["warn_stale_specialization"] = g_WarnStaleSpecialization;
@@ -547,6 +548,7 @@ static void ApplySettings(const nlohmann::json& j) {
     getBool("inventory_wallet_alphabetical",inventoryPrefs.walletAlphabetical);
     getBool("inventory_combine_bags",inventoryPrefs.combineBags);
     getBool("inventory_combine_bank",inventoryPrefs.combineBank);
+    getBool("inventory_hide_zero",inventoryPrefs.hideZero);
     AlterEgo::NativeAccounts::SetInventoryPreferences(inventoryPrefs);
     if(j.contains("inventory_expanded_groups")){
         if(j["inventory_expanded_groups"].size()>4096)throw std::runtime_error("Inventory expansion preference exceeds runtime bounds");

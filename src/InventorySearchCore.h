@@ -18,11 +18,12 @@ struct InventorySearchKey {
     int64_t freshnessBucket=0;
     Search::CatalogLink link;
     CatalogEquipment::Filters equipment;
+    bool hideZero=false;
     bool Matches(bool show,bool phys,const std::string& acct,const std::vector<std::string>& words,
         const std::string& storage,const std::set<std::string>& bindings,const std::set<std::string>& rarities,
         const std::set<std::string>& types,const CharacterFilter& selected,int fresh,int quantity,int transferable,
-        int64_t bucket,const Search::CatalogLink& catalogLink={},const CatalogEquipment::Filters& facets={})const{
-        if(link!=catalogLink||!(equipment==facets))return false;
+        int64_t bucket,const Search::CatalogLink& catalogLink={},const CatalogEquipment::Filters& facets={},bool hide=false)const{
+        if(hideZero!=hide||link!=catalogLink||!(equipment==facets))return false;
         if(std::tie(showResults,physical,account,tokens,scope,binding,rarity,type,freshness,minQuantity,transfer,freshnessBucket)!=
            std::tie(show,phys,acct,words,storage,bindings,rarities,types,fresh,quantity,transferable,bucket))return false;
         if(characters.restricted!=selected.restricted||characters.addresses.size()!=selected.addresses.size())return false;
@@ -76,6 +77,9 @@ bool HasLiveItemLocation(const InventorySearchGroup& group,Match match){
 template<class Match>
 bool HasUnknownItemQuantity(const InventorySearchGroup& group,Match match){
     return HasLiveItemLocation(group,[&](const Slot& s){return match(s)&&LiveOwnershipUnknown(s,group.count);});
+}
+inline bool InventoryQuantityVisible(bool hideZero,int64_t count,int64_t shared,bool unknown){
+    return !hideZero||count!=0||shared!=0||unknown;
 }
 inline std::string InventoryItemQuantityLabel(int64_t count,int64_t shared,bool guildGroup,bool unknown){
     if(guildGroup)return std::to_string(count)+" shared";

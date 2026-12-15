@@ -159,6 +159,7 @@ void RevealItem(uint32_t id);
 struct InventoryPreferences {
     int presentation=0;
     bool walletAlphabetical=false,combineBags=false,combineBank=false;
+    bool hideZero=true;
 };
 InventoryPreferences GetInventoryPreferences();
 void SetInventoryPreferences(const InventoryPreferences& value);
