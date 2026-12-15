@@ -317,8 +317,12 @@ const char* DomainLabel(const Snapshot& live,const Domain& domain){
     if(!(live.capabilities&domain.bit))return "Not advertised";
     if(live.sharedLayoutSuspended||e.suspended)return domain.apiAlternative?"Suspended; API alternative":"Suspended; Live-only unavailable";
     if(live.degradedOperations&domain.bit)return domain.apiAlternative?"Degraded; API alternative":"Degraded; Live-only affected";
-    if(e.sampled&&e.lastStatus==GWL_UNAVAILABLE)return "Temporary read failure";
-    return Result(e);
+    switch(Classify(e,live.sharedLayoutSuspended,(live.degradedOperations&domain.bit)!=0)){
+    case OperationHealth::Operational:return "Operational";
+    case OperationHealth::NotChecked:return domain.bit==GWL_CAP_FAST_LOAD?"Not tested":"Not checked";
+    case OperationHealth::TemporaryFailure:return "Temporary read failure";
+    default:return Result(e);
+    }
 }
 std::string Report(const Snapshot& live){
     using Clock=Live::FailurePolicy::Clock;
@@ -371,14 +375,36 @@ void RenderLiveSettings(const Snapshot& live){
     else{
         if(live.offline)ImGui::TextWrapped("Update service unavailable; retained installation is unchanged.");
         if(live.enabled&&!live.activationFailure.empty())ImGui::TextWrapped("Activation failed: %s",live.activationFailure.c_str());
-        if(!live.message.empty()&&live.message!=live.activationFailure)ImGui::TextWrapped("%s",live.message.c_str());
+        if(!live.message.empty()&&live.message!=live.activationFailure&&
+           !(live.active&&live.message=="Companion active"))ImGui::TextWrapped("%s",live.message.c_str());
         if(live.active&&live.enabled){
+            const float right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
+            const float mark=ImGui::GetTextLineHeight();
             for(const auto& domain:Domains){
                 if(!(live.capabilities&domain.bit))continue;
-                const bool affected=live.sharedLayoutSuspended||(live.degradedOperations&domain.bit);
-                ImGui::TextUnformatted(domain.name);ImGui::SameLine();
-                if(affected)ImGui::TextColored(UI::WarningText,"%s",DomainLabel(live,domain));
-                else ImGui::TextDisabled("%s",DomainLabel(live,domain));
+                const auto health=Classify(Entry(live.operationHealth,domain.bit),
+                    live.sharedLayoutSuspended,(live.degradedOperations&domain.bit)!=0);
+                const bool ok=health==OperationHealth::Operational;
+                const char* label=DomainLabel(live,domain);
+                const float width=ok?mark:ImGui::CalcTextSize(label).x;
+                const float start=ImGui::GetCursorScreenPos().x;
+                ImGui::TextUnformatted(domain.name);
+                if(start+ImGui::CalcTextSize(domain.name).x+ImGui::GetStyle().ItemSpacing.x<=right-width)
+                    ImGui::SameLine();
+                if(right-width>ImGui::GetCursorScreenPos().x)
+                    ImGui::SetCursorScreenPos(ImVec2(right-width,ImGui::GetCursorScreenPos().y));
+                if(ok){
+                    const auto pos=ImGui::GetCursorScreenPos();
+                    ImGui::Dummy(ImVec2(mark,mark));
+                    ImGui::RenderCheckMark(ImGui::GetWindowDrawList(),
+                        ImVec2(pos.x+mark*.15f,pos.y+mark*.15f),
+                        ImGui::GetColorU32(UI::SuccessText),mark*.7f);
+                    if(ImGui::IsItemHovered())UI::Hint("Operational");
+                }else{
+                    const auto tint=health==OperationHealth::Suspended?UI::DestructiveText:
+                        health==OperationHealth::Degraded?UI::WarningText:ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+                    UI::WrappedColoredText(tint,label);
+                }
             }
         }
             if(live.busy){
@@ -434,23 +460,16 @@ void RenderLiveHeader(){
     const float left=textLeft+titleWidth+style.ItemSpacing.x;
     const auto size=ImGui::CalcTextSize("Live");
     const ImRect bounds(ImVec2(left,title.Min.y),ImVec2(left+size.x,title.Max.y));
-    bool clicked=false,hovered=false,held=false;
+    bool hovered=false;
     if(bounds.Max.x<=title.Max.x-padRight){
-        ImGui::PushClipRect(title.Min,title.Max,false);
-        const auto layer=window->DC.NavLayerCurrent;
-        const auto flags=window->DC.ItemFlags;
-        window->DC.NavLayerCurrent=ImGuiNavLayer_Menu;
-        window->DC.ItemFlags|=ImGuiItemFlags_NoNavDefaultFocus;
-        const auto id=window->GetID("##ae_live_health");
-        if(ImGui::ItemAdd(bounds,id)){
-            clicked=ImGui::ButtonBehavior(bounds,id,&hovered,&held);
-            ImGui::RenderNavHighlight(bounds,id);
-            window->DrawList->AddText(ImVec2(bounds.Min.x,
-                title.Min.y+(title.GetHeight()-size.y)*0.5f),ImGui::GetColorU32(HealthColor(live)),"Live");
-        }
-        window->DC.ItemFlags=flags;
-        window->DC.NavLayerCurrent=layer;
-        ImGui::PopClipRect();
+        // Pure draw and hover: no ImGui item, active ID, button or popup.
+        // The native title bar retains its normal drag/collapse behavior.
+        auto* draw=window->DrawList;
+        draw->PushClipRect(title.Min,title.Max,false);
+        draw->AddText(ImVec2(bounds.Min.x,title.Min.y+(title.GetHeight()-size.y)*0.5f),
+            ImGui::GetColorU32(HealthColor(live)),"Live");
+        draw->PopClipRect();
+        hovered=ImGui::IsWindowHovered()&&bounds.Contains(ImGui::GetIO().MousePos);
     }
     if(hovered){
         std::string tip=HealthLabel(live);
@@ -459,15 +478,7 @@ void RenderLiveHeader(){
                 (live.sharedLayoutSuspended||(live.degradedOperations&domain.bit))){
                 tip+="\n";tip+=domain.name;tip+=": ";tip+=DomainLabel(live,domain);
             }
-        tip+="\nClick for GW2 Live settings.";
         UI::Hint(tip.c_str());
-    }
-    if(clicked)UI::OpenContainedPopup("##ae_live_settings",bounds);
-    if(UI::BeginContainedPopup("##ae_live_settings")){
-        ImGui::TextUnformatted("GW2 Live");
-        ImGui::Separator();
-        RenderLiveSettings(live);
-        ImGui::EndPopup();
     }
 }
 void NotifyLiveHealth(){

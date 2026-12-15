@@ -293,8 +293,19 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
         const bool specMismatch = recognizeActive && actions.specMismatch(ch);
         const int detailLines = extraLines + (specMismatch ? 1 : 0) +
             (activeMatch && activeMatch->show ? 1 + static_cast<int>(activeMatch->warnings.size()) : 0);
+        // Use the same wrap width for measurement and drawing; reserve the
+        // overlay's left/right insets before submitting the native selectable.
+        const float matchWrapWidth=std::max(1.f,ImGui::GetContentRegionAvail().x-14.f);
+        float wrappedExtra=0.f;
+        if(activeMatch&&activeMatch->show){
+            const auto measure=[&](const std::string& label){
+                wrappedExtra+=std::max(0.f,ImGui::CalcTextSize(label.c_str(),nullptr,false,matchWrapWidth).y-textHeight);
+            };
+            measure(activeMatch->Label());
+            for(const auto& warning:activeMatch->warnings)measure(warning);
+        }
         const auto rosterLayout = AlterEgo::UI::MeasureCharacterRoster(
-            appearance.compact, textHeight, lineH, detailLines, showCrafting);
+            appearance.compact, textHeight, lineH, detailLines, showCrafting,wrappedExtra);
         const float rowHeight = rosterLayout.rowHeight;
 
         // Profession-tinted selection highlight
@@ -495,8 +506,10 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
                         match.id.empty()?ImVec4(.65f,.65f,.65f,1.f):
                         AlterEgo::UI::WarningText;
                     const auto draw=[&](const std::string& label,ImVec4 tint){
-                        const float width=ImMax(0.f,rMax.x-ImGui::GetCursorScreenPos().x-6.f);
-                        ImGui::TextColored(tint,"%s",width>=ImGui::CalcTextSize("...").x?TruncateToWidth(label,width).c_str():label.c_str());
+                        ImGui::SetCursorScreenPos(ImVec2(contentX,ImGui::GetCursorScreenPos().y));
+                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+matchWrapWidth);
+                        ImGui::TextColored(tint,"%s",label.c_str());
+                        ImGui::PopTextWrapPos();
                         if(ImGui::IsItemHovered())AlterEgo::UI::DetailTooltip("Configuration health",match.tooltip.c_str());
                     };
                     draw(match.Label(),color);

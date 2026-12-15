@@ -688,6 +688,8 @@ int case_live_release_policy(int,char**){
         assert(failures.Admission(bank,now+seconds(59))==GWL_BUSY);
         assert(failures.Cooling(now+seconds(59))==bank);
         assert(failures.Degraded()==bank&&failures.Accepted()==0);
+        assert(Health::Classify(Health::Entry(failures.Entries(),bank),false,true)==Health::OperationHealth::Degraded);
+        assert(Health::Classify(Health::Entry(failures.Entries(),inventory),false,false)==Health::OperationHealth::NotChecked);
         assert(failures.Degraded()==bank); // cooling expiry alone is not recovery
         Health::Notifications notices;
         assert(notices.Update(true,true,bank,0,false,false)==Health::Notice::Reduced);
@@ -705,6 +707,10 @@ int case_live_release_policy(int,char**){
         assert(failures.Admission(bank,now+seconds(539))==GWL_BUSY);
         fail(bank,now+seconds(540),GWL_PARTIAL);
         assert(failures.Degraded()==0&&failures.Accepted()==(bank|inventory));
+        assert(Health::Classify(Health::Entry(failures.Entries(),bank),false,false)==Health::OperationHealth::Operational);
+        assert(Health::Classify(Health::Entry(failures.Entries(),bank),true,false)==Health::OperationHealth::Suspended);
+        FailurePolicy::Entry complete;complete.sampled=true;complete.lastStatus=GWL_OK;
+        assert(Health::Classify(complete,false,false)==Health::OperationHealth::Operational);
         assert(Health::Entry(failures.Entries(),bank).lastSuccess==now+seconds(540));
         fail(bank,now+seconds(541),GWL_UNAVAILABLE);
         assert(failures.Admission(bank,now+seconds(542))==GWL_OK);

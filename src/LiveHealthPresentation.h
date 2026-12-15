@@ -16,6 +16,14 @@ inline const FailurePolicy::Entry& Entry(const std::array<FailurePolicy::Entry,1
     // All callers use the fixed single-bit base domains above.
     unsigned index=0;while(bit>1){bit>>=1;++index;}return entries[index];
 }
+enum class OperationHealth {NotChecked,Operational,TemporaryFailure,Degraded,Suspended};
+inline OperationHealth Classify(const FailurePolicy::Entry& e,bool sharedSuspended,bool degraded){
+    if(sharedSuspended||e.suspended)return OperationHealth::Suspended;
+    if(degraded)return OperationHealth::Degraded;
+    if(!e.sampled)return OperationHealth::NotChecked;
+    if(e.lastStatus==GWL_OK||e.lastStatus==GWL_PARTIAL)return OperationHealth::Operational;
+    return OperationHealth::TemporaryFailure;
+}
 enum class Notice {None,Reduced,Unavailable,Restored};
 // Render-owned presentation only. Cooldown expiry cannot restore a warning;
 // a successful subsequent admitted result must establish recovery.
