@@ -69,7 +69,7 @@ def migrate_private(db):
     version = rev1_constant("AccountCacheSchemaVersion")
     source = (ROOT / "src/AccountCacheRevision2.cpp").read_text(encoding="utf-8")
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    if version != 22 or len(blocks) != 3:
+    if version != 23 or len(blocks) != 3:
         raise RuntimeError("Unrecognized private cache migration")
     # Revision 18 is declared before the revision 2 data backfill in the
     # C++ translation unit; source order is not migration order.
@@ -155,13 +155,17 @@ def migrate_private(db):
     empty_stat = re.findall(r'R"SQL\((.*?)\)SQL"', revision22, re.S)
     if len(empty_stat) != 1 or "kind=8 AND tab>0 AND position BETWEEN 1 AND 20 AND dependency>0 AND value_count<=1" not in empty_stat[0]:
         raise RuntimeError("Unrecognized empty stat revision")
+    revision23 = (ROOT / "src/AccountCacheRevision23.h").read_text(encoding="utf-8")
+    anonymous_traits = re.findall(r'R"SQL\((.*?)\)SQL"', revision23, re.S)
+    if len(anonymous_traits) != 1 or "private_live_configuration_values_v22" not in anonymous_traits[0]:
+        raise RuntimeError("Unrecognized anonymous trait revision")
     assert db.execute("PRAGMA user_version").fetchone() == (1,)
     assert db.execute("PRAGMA application_id").fetchone() == (rev1_constant("AccountCacheApplicationId"),)
     prior = db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall()
     prior_snapshots = db.execute("SELECT account,fetched_at FROM achievement_snapshots ORDER BY account").fetchall()
     prior_progress = db.execute("SELECT * FROM achievement_progress ORDER BY account,id").fetchall()
     prior_bits = db.execute("SELECT * FROM achievement_completed_bits ORDER BY account,achievement_id,bit").fetchall()
-    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join((wallet_schema, wallet_backfill)) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + "\nPRAGMA user_version=9;\n" + quantity_evidence[0] + "\nPRAGMA user_version=10;\n" + build_evidence[0] + "\nPRAGMA user_version=11;\n" + dye_evidence[0] + "\nPRAGMA user_version=12;\n" + socket_evidence[0] + "\nPRAGMA user_version=13;\n" + sparse_build[0] + "\nPRAGMA user_version=14;\n" + empty_build[0] + "\nPRAGMA user_version=15;\n" + wallet_fallback[0] + "\nPRAGMA user_version=16;\n" + independent_build[0] + "\nPRAGMA user_version=17;\n" + achievement_projection + "\nPRAGMA user_version=18;\n" + storage_binding[0] + "\nPRAGMA user_version=19;\n" + equipment_binding[0] + "\nPRAGMA user_version=20;\n" + extended_configuration[0] + "\nPRAGMA user_version=21;\n" + empty_stat[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
+    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join((wallet_schema, wallet_backfill)) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + "\nPRAGMA user_version=9;\n" + quantity_evidence[0] + "\nPRAGMA user_version=10;\n" + build_evidence[0] + "\nPRAGMA user_version=11;\n" + dye_evidence[0] + "\nPRAGMA user_version=12;\n" + socket_evidence[0] + "\nPRAGMA user_version=13;\n" + sparse_build[0] + "\nPRAGMA user_version=14;\n" + empty_build[0] + "\nPRAGMA user_version=15;\n" + wallet_fallback[0] + "\nPRAGMA user_version=16;\n" + independent_build[0] + "\nPRAGMA user_version=17;\n" + achievement_projection + "\nPRAGMA user_version=18;\n" + storage_binding[0] + "\nPRAGMA user_version=19;\n" + equipment_binding[0] + "\nPRAGMA user_version=20;\n" + extended_configuration[0] + "\nPRAGMA user_version=21;\n" + empty_stat[0] + "\nPRAGMA user_version=22;\n" + anonymous_traits[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
     assert db.execute("SELECT count(*) FROM private_live_configuration_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_storage_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_material_values").fetchone() == (0,)
@@ -177,6 +181,19 @@ def migrate_private(db):
     assert db.execute("SELECT * FROM achievement_progress ORDER BY account,id").fetchall() == [row + (None,) for row in prior_progress]
     assert db.execute("SELECT * FROM achievement_completed_bits ORDER BY account,achievement_id,bit").fetchall() == prior_bits
     assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    # Exercise the new schema with an independently identified positive trait
+    # and an unknown parent. Roll back so benchmark workloads remain unchanged.
+    db.execute("SAVEPOINT revision23_fixture")
+    db.execute("INSERT INTO cache_character_identity_state VALUES(?,1)", ("Revision23.1001",))
+    db.execute("INSERT INTO cache_character_bindings VALUES(?,?,1,?,?,?,1)",
+               ("Revision23.1001", "Hero", "2021-02-03T04:05:06Z", "Warrior", "Human"))
+    db.execute("INSERT INTO private_live_configuration_values VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               ("Revision23.1001", "Hero", 1, 1, 16, 2, 0, 0, 100, 4, 0, 0, 23, 0, 90, 100, 0))
+    assert db.execute("SELECT value1,value3,trait1_us,trait2_us FROM private_live_configuration_values WHERE account=? AND kind=16",
+                      ("Revision23.1001",)).fetchone() == (0, 23, 90, 100)
+    assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    db.execute("ROLLBACK TO revision23_fixture")
+    db.execute("RELEASE revision23_fixture")
 
 
 def seed(cache, public, market, library, mode, sync, scale, durable_sync):

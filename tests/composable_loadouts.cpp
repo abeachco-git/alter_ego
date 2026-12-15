@@ -828,9 +828,19 @@ void CheckConfiguration(){
         auto other=target;other.account_name="B";assert(!compare(other,1,true,3,true).BuildFor(other,1));
         other=target;other.name="Other";assert(!characters(other,1,true).BuildFor(other,1));
         credentials=2;assert(!characters(target,1,true).BuildFor(target,1));assert(buildRenewals==count);
-        // Unavailable metadata and profession-specific unknowns are not empty.
+        // An independently observed trait survives missing metadata; the
+        // parent and missing skill remain unknown, not explicitly empty.
         auto missing=allBuilds;missing.front().traits[0][0].value=9999;missing.front().skills[0]={};
-        assert(!ProjectBuildTab<ConfigurationCatalog>(missing,target.profession,GWL_CONFIGURATION_ALL,3));
+        const auto sparse=ProjectBuildTab<ConfigurationCatalog>(missing,target.profession,GWL_CONFIGURATION_ALL,3);
+        assert(sparse&&sparse->tab==3&&!sparse->is_active);
+        const auto& line=sparse->specializations[0];
+        assert(!line.spec_id&&!line.explicitly_empty&&!line.empty_traits);
+        assert(line.traits[0]==9999&&line.traits[1]==4&&line.traits[2]==7);
+        assert(!sparse->terrestrial_skills.heal&&!sparse->terrestrial_skills.empty_slots);
+        const auto sparseFields=Persistence::BuildFields(3,&*sparse,false);
+        const auto sparseAdmitted=Persistence::AdmittedBuild(*sparse,Persistence::Receipt{sparseFields});
+        assert(sparseAdmitted&&!sparseAdmitted->specializations[0].spec_id&&
+            sparseAdmitted->specializations[0].traits[0]==9999);
         const auto revBuild=ProjectBuildTab<ConfigurationCatalog>(allBuilds,"Revenant",GWL_CONFIGURATION_ALL,1);
         assert(!revBuild||!revBuild->terrestrial_skills.heal);
         AlterEgo::BuildComparison result;result.SetCoverage(true,true);
