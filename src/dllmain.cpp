@@ -2700,6 +2700,8 @@ void AddonRender() {
         return;
     }
 
+    AlterEgo::SettingsView::RenderLiveHeader();
+
     if(inventoryShortcut&&!g_NavigationView.restore)
         RequestUserNavigation(NavigationIntent::InventorySearch());
 
@@ -2718,10 +2720,8 @@ void AddonRender() {
     RenderNavigationControls(g_NavigationView,NavigationBlocked(),
         [](int direction){RequestUserNavigation({-1,-1,direction});});
     BeginNavigationFrame();
-    AlterEgo::SettingsView::RenderLiveHeader();
         // Account selector shares the navigation header, never overlays main tabs.
         if (AlterEgo::GW2API::IsMultiAccount()) {
-            ImGui::SameLine();
             const auto& accounts = AlterEgo::GW2API::GetAccounts(false);
             std::string currentLabel = "All Accounts";
             for (const auto& acct : accounts) {

@@ -409,10 +409,40 @@ void RenderLiveSettings(const Snapshot& live){
 }
 void RenderLiveHeader(){
     const auto live=Live::RuntimeHost::Status();
-    ImGui::PushStyleColor(ImGuiCol_Text,HealthColor(live));
-    const bool clicked=UI::Button("Live##ae_live_health",ImVec2(0,0),UI::ButtonRole::Compact);
-    ImGui::PopStyleColor();
-    if(ImGui::IsItemHovered()){
+    auto* window=ImGui::GetCurrentWindow();
+    const auto title=window->TitleBarRect();
+    const auto& style=ImGui::GetStyle();
+    const float font=ImGui::GetFontSize();
+    // Match the native title-bar close/collapse control reservations.
+    // Register an absolute item without ItemSize or cursor changes: navigation
+    // and the first content row retain their exact original layout.
+    float right=title.Max.x-font-2.f*style.FramePadding.x-style.ItemInnerSpacing.x;
+    if(!(window->Flags&ImGuiWindowFlags_NoCollapse)&&style.WindowMenuButtonPosition==ImGuiDir_Right)
+        right-=font+style.ItemInnerSpacing.x;
+    const auto size=ImGui::CalcTextSize("Live");
+    const ImRect bounds(ImVec2(right-size.x-2.f*style.FramePadding.x,title.Min.y),
+                        ImVec2(right,title.Max.y));
+    bool clicked=false,hovered=false,held=false;
+    if(bounds.Min.x>title.Min.x+ImGui::CalcTextSize("Alter Ego").x+2.f*font+4.f*style.FramePadding.x){
+        ImGui::PushClipRect(title.Min,title.Max,false);
+        const auto layer=window->DC.NavLayerCurrent;
+        const auto flags=window->DC.ItemFlags;
+        window->DC.NavLayerCurrent=ImGuiNavLayer_Menu;
+        window->DC.ItemFlags|=ImGuiItemFlags_NoNavDefaultFocus;
+        const auto id=window->GetID("##ae_live_health");
+        if(ImGui::ItemAdd(bounds,id)){
+            clicked=ImGui::ButtonBehavior(bounds,id,&hovered,&held);
+            if(hovered||held)window->DrawList->AddRectFilled(bounds.Min,bounds.Max,
+                ImGui::GetColorU32(held?ImGuiCol_ButtonActive:ImGuiCol_ButtonHovered),style.FrameRounding);
+            ImGui::RenderNavHighlight(bounds,id);
+            window->DrawList->AddText(ImVec2(bounds.Min.x+style.FramePadding.x,
+                title.Min.y+(title.GetHeight()-size.y)*0.5f),ImGui::GetColorU32(HealthColor(live)),"Live");
+        }
+        window->DC.ItemFlags=flags;
+        window->DC.NavLayerCurrent=layer;
+        ImGui::PopClipRect();
+    }
+    if(hovered){
         std::string tip=HealthLabel(live);
         if(live.active&&live.enabled&&(live.degradedOperations||live.sharedLayoutSuspended))
             for(const auto& domain:Domains)if((live.capabilities&domain.bit)&&
@@ -422,7 +452,7 @@ void RenderLiveHeader(){
         tip+="\nClick for GW2 Live settings.";
         UI::Hint(tip.c_str());
     }
-    if(clicked)UI::OpenContainedPopup("##ae_live_settings");
+    if(clicked)UI::OpenContainedPopup("##ae_live_settings",bounds);
     if(UI::BeginContainedPopup("##ae_live_settings")){
         ImGui::TextUnformatted("GW2 Live");
         ImGui::Separator();
