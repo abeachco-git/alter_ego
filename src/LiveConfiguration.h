@@ -82,7 +82,8 @@ SpecLine ProjectLine(const GWL_BuildRow& row,unsigned line,const std::string& pr
     // not require the catalogue. Inferred parents still require verified
     // tier membership. Known empty tiers remain independent.
     for(unsigned tier=0;tier<3;++tier){
-        if(resolved.traitsQualified&&Positive(traits[tier]))out.traits[tier]=static_cast<int>(traits[tier].value);
+        if(Positive(traits[tier])&&traits[tier].value<=static_cast<uint32_t>((std::numeric_limits<int>::max)()))
+            out.traits[tier]=static_cast<int>(traits[tier].value);
         else if(EmptySelection(traits[tier]))out.empty_traits|=static_cast<uint8_t>(1u<<tier);
     }
     return out;
@@ -121,7 +122,8 @@ std::optional<BuildTemplate> ProjectQualifiedBuild(const GWL_BuildRow& row,const
     for(unsigned line=0;line<3;++line){
         auto& spec=out.specializations[line];
         spec=ProjectLine<Catalog>(row,line,profession);
-        known=known||spec.spec_id||spec.explicitly_empty||spec.empty_traits;
+        known=known||spec.spec_id||spec.explicitly_empty||spec.empty_traits||
+            std::any_of(std::begin(spec.traits),std::end(spec.traits),[](int id){return id>0;});
     }
     // Stance-dependent skill semantics require independently qualified
     // companion context. Do not substitute direct IDs for stance palettes.

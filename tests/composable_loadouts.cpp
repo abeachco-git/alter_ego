@@ -237,7 +237,7 @@ void CheckEngineerBuildTransitions(){
     setLine(1,102,2);auto two=admit();assert(two&&two->specializations[1].spec_id==102);
     setLine(2,103,3);auto three=admit();assert(three&&three->specializations[2].spec_id==103);
     setLine(0,103,3);auto invalidElite=admit();
-    assert(invalidElite&&!invalidElite->specializations[0].spec_id&&invalidElite->specializations[2].spec_id==103);
+    assert(invalidElite&&!invalidElite->specializations[0].spec_id&&invalidElite->specializations[0].traits[0]==10301&&invalidElite->specializations[2].spec_id==103);
     setLine(0,101,0);wire.specializations[0]=known(101);
     auto identityOnly=admit();assert(identityOnly&&identityOnly->specializations[0].spec_id==101&&
         !identityOnly->specializations[0].traits[0]);
@@ -381,7 +381,7 @@ void CheckConfiguration(){
         assert(!AlterEgo::ConfigurationComparison::Build(target,*partial,owner.Conflict()).Any());
     }
     row.traits[0][2].value=4;
-    assert(!BuildChanged<ConfigurationCatalog>(ch,row));
+    assert(BuildChanged<ConfigurationCatalog>(ch,row));
     row.skills[0]={GWL_VALUE_KNOWN,12};
     assert(BuildChanged<ConfigurationCatalog>(ch,row));
     // A catalogue-qualified direct ID still cannot establish a Revenant

@@ -78,9 +78,9 @@ inline bool Valid(const Field& f){
     if(f.kind==Kind::Specialization){
         if(f.partial||f.tab<=0||f.position<0||f.position>=3||f.dependency||(f.empty_traits&~7u))return false;
         if(f.count==0)return !f.empty_traits&&std::all_of(f.values.begin(),f.values.end(),[](auto id){return !id;});
-        if(f.count!=4||(!f.values[0]&&!f.empty_traits))return false;
+        if(f.count!=4||(!f.values[0]&&!f.TraitKnown(0)&&!f.TraitKnown(1)&&!f.TraitKnown(2)))return false;
         for(unsigned i=0;i<3;++i)
-            if(f.values[i+1]&&(!f.values[0]||(f.empty_traits&(1u<<i))||f.values[i+1]>2147483647u))return false;
+            if(f.values[i+1]&&((f.empty_traits&(1u<<i))||f.values[i+1]>2147483647u))return false;
         return true;
     }
     if(f.empty_traits)return false;
@@ -156,7 +156,7 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
     auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us,kind,value_count,value1,trait1_us,trait2_us,trait3_us "
         "FROM private_live_configuration_values WHERE account=? AND character=? AND kind IN (?,?) AND tab=? AND position=?");
     auto retireAnonymous=db.Prepare("DELETE FROM private_live_configuration_values WHERE account=? AND character=? AND binding_id=? AND binding_revision=? AND kind=16 AND tab=? AND position=? AND observed_us<?");
-    auto trimAnonymous=db.Prepare("UPDATE private_live_configuration_values SET trait1_us=?,trait2_us=?,trait3_us=? WHERE account=? AND character=? AND binding_id=? AND binding_revision=? AND kind=16 AND tab=? AND position=? AND observed_us<?");
+    auto trimAnonymous=db.Prepare("UPDATE private_live_configuration_values SET value2=CASE WHEN ?=0 THEN 0 ELSE value2 END,value3=CASE WHEN ?=0 THEN 0 ELSE value3 END,value4=CASE WHEN ?=0 THEN 0 ELSE value4 END,trait1_us=?,trait2_us=?,trait3_us=? WHERE account=? AND character=? AND binding_id=? AND binding_revision=? AND kind=16 AND tab=? AND position=? AND observed_us<?");
     // A sparse line only replaces observed coordinates. Preserve old tier
     // evidence and its original timestamp for protection when the identity
     // is unchanged; retire all old tiers on an admitted identity change.
@@ -222,7 +222,7 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
                 }
             }
         }
-        // Anonymous empty tiers cannot replace a historical parent or be
+        // Anonymous tier observations cannot replace a historical parent or be
         // attributed to it. A new identity retires them; a same-parent
         // observation only retires the tiers it actually establishes.
         if(f.kind==Kind::Specialization&&!AnonymousSpecialization(f)&&anonymousPresent){
@@ -231,7 +231,7 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
             const bool retain=sameParent&&std::any_of(anonymousTiers.begin(),anonymousTiers.end(),[](auto t){return t>0;});
             auto& q=retain?trimAnonymous:retireAnonymous;
             int j=1;
-            if(retain)for(auto t:anonymousTiers)q.Bind(j++,t);
+            if(retain)for(int pass=0;pass<2;++pass)for(auto t:anonymousTiers)q.Bind(j++,t);
             q.Bind(j++,a.account);q.Bind(j++,a.name);q.Bind(j++,a.binding.id);q.Bind(j++,a.binding.revision);
             q.Bind(j++,f.tab);q.Bind(j++,f.position);q.Bind(j++,stamp);
             q.Execute();q.Reset();

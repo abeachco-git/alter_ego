@@ -3275,7 +3275,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO private_live_equipment_binding VALUES('A','Hero',7,2,20,100,42,0,1,0,2,'Other');");
         }
         C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==22);
+        assert(db.Scalar("PRAGMA user_version")==23);
         assert(db.Scalar("SELECT count(*) FROM private_live_equipment_binding WHERE observed_us=100 AND item_id=42 AND owner='Other' AND account_bound=0")==1);
         assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 17 AND 24")==0);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
@@ -3328,7 +3328,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO private_live_equipment_binding VALUES('A','Hero',7,2,14,100,42,0,1,0,2,'Other');");
         }
         C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==22);
+        assert(db.Scalar("PRAGMA user_version")==23);
         assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values")==3);
         assert(db.Scalar("SELECT count(*) FROM private_live_equipment_binding WHERE owner='Other' AND observed_us=100")==1);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
@@ -3837,11 +3837,12 @@ int case_database_core(int, char**) {
             LC::Field parent{LC::Kind::Specialization,2,0,0,4,{8,12,23,34}};
             LC::Field anonymous{LC::Kind::Specialization,2,0,0,4,{}};
             anonymous.empty_traits=5;
+            anonymous.values[2]=23; // known anonymous positive master trait
             assert(LC::Store(db,address,160,{parent},&winners)&&winners.size()==1);
             assert(LC::Store(db,address,161,{anonymous},&winners)&&winners.size()==1);
             AlterEgo::BuildTemplate observation;observation.tab=2;observation.profession="Warrior";
             auto admitted=C::Persistence::AdmittedBuild(observation,LC::Receipt{winners});
-            assert(admitted&&!admitted->specializations[0].spec_id&&!admitted->specializations[0].explicitly_empty&&admitted->specializations[0].empty_traits==5);
+            assert(admitted&&!admitted->specializations[0].spec_id&&!admitted->specializations[0].explicitly_empty&&admitted->specializations[0].empty_traits==5&&admitted->specializations[0].traits[1]==23);
             auto read=LC::Read(db,address);
             auto retained=[&](bool anon){return std::find_if(read.begin(),read.end(),[&](const auto& row){
                 return row.field.kind==LC::Kind::Specialization&&row.field.tab==2&&row.field.position==0&&
@@ -3856,11 +3857,11 @@ int case_database_core(int, char**) {
             assert(protection.BodyMask(2)&(1u<<1));
             assert(LC::Store(db,address,160,{parent},&winners)&&winners.empty());
             assert(LC::Store(db,address,161,{parent},&winners)&&winners.empty());
-            parent.values={8,14,0,0};
+            parent.values={8,14,24,0};
             assert(LC::Store(db,address,162,{parent},&winners)&&winners.size()==1);
             read=LC::Read(db,address);
             assert(retained(false)->field.values[1]==14&&retained(false)->observedUs==162);
-            assert(retained(true)!=read.end()&&retained(true)->field.empty_traits==4&&retained(true)->traitUs[2]==161);
+            assert(retained(true)!=read.end()&&retained(true)->field.empty_traits==4&&!retained(true)->field.values[2]&&retained(true)->traitUs[2]==161);
             parent.values={7,0,0,0};
             assert(LC::Store(db,address,163,{parent},&winners)&&winners.size()==1);
             read=LC::Read(db,address);assert(retained(true)==read.end()&&retained(false)->field.values[0]==7);

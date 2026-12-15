@@ -23,7 +23,7 @@ inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build,bool in
         if(s.explicitly_empty){
             if(!s.spec_id&&!s.empty_traits&&std::all_of(std::begin(s.traits),std::end(s.traits),[](int v){return v==0;}))
                 out.push_back({Kind::Specialization,tab,i,0,0,{}});
-        }else if((s.spec_id||s.empty_traits)&&std::all_of(std::begin(s.traits),std::end(s.traits),[](int v){return v>=0;})){
+        }else if((s.spec_id||s.empty_traits||std::any_of(std::begin(s.traits),std::end(s.traits),[](int id){return id>0;}))&&std::all_of(std::begin(s.traits),std::end(s.traits),[](int v){return v>=0;})){
             Field field{Kind::Specialization,tab,i,0,4,{s.spec_id,static_cast<uint32_t>(s.traits[0]),
                 static_cast<uint32_t>(s.traits[1]),static_cast<uint32_t>(s.traits[2])}};
             field.empty_traits=s.empty_traits;

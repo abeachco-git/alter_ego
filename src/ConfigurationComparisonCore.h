@@ -156,7 +156,7 @@ inline BuildFallback Build(const Character& owner,const BuildTemplate& current,b
         const auto& dst=current.specializations[i];const auto& src=api->specializations[i];
         const unsigned base=1+4*i;
         if(((protection>>base)&15u)||(dst.spec_id&&dst.spec_id!=src.spec_id)||
-           (dst.explicitly_empty&&src.spec_id)||(!dst.spec_id&&!dst.explicitly_empty&&dst.empty_traits))return out;
+           (dst.explicitly_empty&&src.spec_id)||(!dst.spec_id&&!dst.explicitly_empty&&(dst.empty_traits||std::any_of(std::begin(dst.traits),std::end(dst.traits),[](int id){return id>0;}))))return out;
         if(dst.spec_id&&dst.spec_id==src.spec_id)for(unsigned j=0;j<3;++j){
             const auto bit=1u<<j;
             const bool dstKnown=dst.traits[j]>0||(dst.traits[j]==0&&(dst.empty_traits&bit));
