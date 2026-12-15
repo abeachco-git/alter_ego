@@ -958,6 +958,8 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             if(stillCurrent()){
                 std::lock_guard<std::mutex> lock(liveStorageMutex);
                 const auto submitted=qualified->values.slots.size()+qualified->values.containers.size();
+                // This receipt attests positional extent only; the
+                // publication separately evaluates quantities and eligibility.
                 const auto complete=receipt.completePositions&&receipt.Complete(submitted)?submitted:0;
                 if(manual||liveStorageCadences.DemandCurrent(domain,request->context,ticket))
                     liveStorageCadences.Accepted(domain,request->context,receipt.stamp,received,complete);

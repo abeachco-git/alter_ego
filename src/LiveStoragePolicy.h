@@ -90,7 +90,7 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
             if(Known(row.quantity)&&!row.quantity.value)return {};
             slot.id=row.item_id.value;
             if(Known(row.quantity))slot.count=row.quantity.value;
-            else extentKnown=false; // occupied identity is valid, full stock coverage is not
+            // Quantity is independent of the fully observed coordinate.
         }
         // No binding, stat, charge, socket or instance identity is available
         // on this wire. Do not borrow those fields from a previous occupant.

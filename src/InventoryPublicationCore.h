@@ -81,13 +81,14 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
         const std::string name=std::string(scope)=="Bags"?out.admission.character:std::string{};
         if(out.admission.CompleteScope(v.inventory.liveItems,out.admission.account,scope,name))
             out.fullScopes.emplace(scope,name);
+        if(out.admission.CompleteQuantities(v.inventory.liveItems,out.admission.account,scope,name))
+            out.quantityScopes.emplace(scope,name);
     }
     // Exact current coordinate agreement preserves the separately
     // retrieved API binding/quantity; it does not grant binding to Live.
     for(const auto& row:v.inventory.liveItems){
         const auto& s=row.slot;
-        if(!NativeInventory::LivePositionScope(s)||!s.id||(!s.liveBinding&&s.count<=0)||
-           !out.admission.Matches(row))continue;
+        if(!NativeInventory::LivePositionScope(s)||!out.admission.Matches(row))continue;
         auto [it,inserted]=out.positions.emplace(std::make_tuple(s.scope,s.character,s.position),&row);
         if(!inserted)it->second=nullptr;
     }
@@ -113,8 +114,8 @@ inline std::vector<NativeInventory::Slot> CurrentItemLocations(const ReadModel& 
 }
 // The same calculation serves loose-stock assistance and acquisition shortage
 // coverage. Never sum a current material observation with the API quantity
-// for that item. Complete positional coverage proves quantity/absence, not
-// instance usability; a positive unknown-binding observation cannot prove
+// for that item. Complete positions prove occupancy/absence only; unknown
+// quantities for the requested item and unqualified instance usability cannot prove
 // a usable item or a shortage. No API observation is copied into a Live row.
 template<class ScopeFresh>
 StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::string& account,
@@ -187,6 +188,9 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
         else out.count+=n;
     };
     const auto covered=[&](const std::string& scope,const std::string& name={}){
+        // Complete positions establish absence of the requested ID, but
+        // any current unknown quantity or unqualified usable instance of
+        // that ID sets positivePosition above. Never infer zero from it.
         return completePosition(scope,name)||scopeFresh(scope,name);
     };
     out.complete=checkCoverage&&f.known&&!positivePosition&&

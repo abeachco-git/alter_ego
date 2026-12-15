@@ -101,10 +101,20 @@ struct LiveItemAdmission {
         for(const auto& row:rows){
             const auto& s=row.slot;
             if(s.account!=owner||s.scope!=scope||s.character!=name||!Matches(row))continue;
-            if(!LiveQuantityKnown(s)||s.position.empty()||!positions.insert(s.position).second)return false;
+            if(s.position.empty()||!positions.insert(s.position).second)return false;
             ++found;
         }
         return found==expected->second;
+    }
+    // Complete quantities require complete positions AND every admitted
+    // occupied position's quantity. Neither proves binding or usable stock.
+    bool CompleteQuantities(const std::vector<LiveItemEvidence>& rows,const std::string& owner,
+        const std::string& scope,const std::string& name)const{
+        if(!CompleteScope(rows,owner,scope,name))return false;
+        return std::none_of(rows.begin(),rows.end(),[&](const auto& row){
+            const auto& s=row.slot;
+            return s.account==owner&&s.scope==scope&&s.character==name&&Matches(row)&&!LiveQuantityKnown(s);
+        });
     }
     bool operator==(const LiveItemAdmission& o)const{
         return account==o.account&&character==o.character&&receipts==o.receipts&&completeRows==o.completeRows&&equipmentBindings==o.equipmentBindings;

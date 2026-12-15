@@ -107,9 +107,6 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
     if(stamp<=0||fields.empty()||fields.size()>GWL_MAX_ITEMS||!Bound(db,domain,a))return false;
     std::set<std::tuple<uint32_t,uint32_t,uint32_t>> keys;
     for(const auto& f:fields)if(!Valid(domain,f)||!keys.insert(Key(f)).second)return false;
-    if(std::any_of(fields.begin(),fields.end(),[](const Field& f){
-        return f.kind==GWL_ITEM_POSITION&&f.item&&!f.quantity;
-    }))completePositions=false;
     const bool bags=domain==L::Domain::Bags;
     const int64_t binding=bags?a.binding.id:0,revision=bags?a.binding.revision:0;
     {

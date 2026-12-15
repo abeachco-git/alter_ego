@@ -253,8 +253,16 @@ int case_native_inventory(int,char**){
         assert(assess(admission).count==5&&!assess(admission).complete);
         admission.account="a";
         admission.completeRows={{"Bank",1}};
-        assert(!S::SelectLiveStock(model,admission).Supersedes(bank.slot));
+        const auto unknownStock=S::SelectLiveStock(model,admission);
+        assert(unknownStock.Replaces("Bank","")&&!unknownStock.CompleteQuantities("Bank",""));
+        assert(!unknownStock.Supersedes(bank.slot)); // matching API fallback, not complete usable stock
         assert(assess(admission).count==5&&!assess(admission).complete);
+        auto otherOccupant=bank.slot;otherOccupant.id=43;
+        assert(unknownStock.Supersedes(otherOccupant));
+        model.inventory.liveItems[0].slot.id=0;
+        admission.completeRows.clear();
+        assert(S::SelectLiveStock(model,admission).Supersedes(bank.slot)); // partial explicit empty
+        model.inventory.liveItems[0].slot.id=42;
         admission.completeRows.clear();admission.account="other";
         model.inventory.liveItems[0].slot.count=3;
         assert(assess(admission).count==5&&assess(admission).complete);
@@ -487,6 +495,17 @@ int case_native_inventory(int,char**){
         auto wholeGrid=PhysicalSections(complete,{"a","","Bank"},false,false,whole);
         assert(wholeGrid.size()==1&&wholeGrid[0].cells.size()==2&&wholeGrid[0].LiveAt(1));
         assert(wholeGrid[0].ItemAt(1)==0);
+        assert(whole.CompleteQuantities(complete.liveItems,"a","Bank",""));
+        complete.liveItems[0].slot.count=0;
+        assert(whole.CompleteScope(complete.liveItems,"a","Bank",""));
+        assert(!whole.CompleteQuantities(complete.liveItems,"a","Bank",""));
+        wholeGrid=PhysicalSections(complete,{"a","","Bank"},false,false,whole);
+        assert(wholeGrid[0].ItemAt(0)==42&&!PhysicalItemQuantity(nullptr,wholeGrid[0].LiveAt(0)));
+        complete.rows.push_back(api);
+        wholeGrid=PhysicalSections(complete,{"a","","Bank"},false,false,whole);
+        assert(wholeGrid[0].cells.size()==2&&wholeGrid[0].ItemAt(0)==42);
+        assert(PhysicalItemQuantity(wholeGrid[0].cells[0],wholeGrid[0].LiveAt(0))==api.slot.count);
+        complete.rows.pop_back();
         complete.liveItems.pop_back();
         assert(!whole.CompleteScope(complete.liveItems,"a","Bank",""));
         wholeGrid=PhysicalSections(complete,{"a","","Bank"},false,false,whole);
@@ -610,8 +629,12 @@ int case_native_inventory(int,char**){
         assert(admitted&&!admitted->completePositions);
         auto unknown=first;unknown.quantity={};
         admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{unknown,empty});
-        assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==2);
+        assert(admitted&&admitted->completePositions&&admitted->values.slots.size()==2);
         assert(admitted->values.slots.front().id==11&&!LiveQuantityKnown(admitted->values.slots.front()));
+        auto completeUnknown=L::QualifyReply(L::Domain::Shared,"account","",GWL_OK,{unknown,empty});
+        assert(completeUnknown&&completeUnknown->completePositions);
+        auto unknownBound=L::QualifyBoundReply(L::Domain::Bank,"account","",GWL_OK,{{unknown,{}},{empty,{}}},true);
+        assert(unknownBound&&unknownBound->completePositions&&!LiveQuantityKnown(unknownBound->values.slots.front()));
         auto sharedUnknown=L::Qualify(L::Domain::Shared,"account","",flat,GWL_PARTIAL,{unknown,empty});
         assert(sharedUnknown&&sharedUnknown->values.slots.size()==2&&!sharedUnknown->completePositions);
         admitted=L::Qualify(L::Domain::Shared,"account","",flat,GWL_OK,{first,empty});
@@ -631,6 +654,8 @@ int case_native_inventory(int,char**){
         auto bagUnknown=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_PARTIAL,{empty,absentBag,unknown,bag});
         assert(bagUnknown&&!bagUnknown->completePositions&&bagUnknown->values.slots.size()==2);
         assert(bagUnknown->values.slots[0].id==11&&!LiveQuantityKnown(bagUnknown->values.slots[0]));
+        auto completeBagUnknown=L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_OK,{empty,absentBag,unknown,bag});
+        assert(completeBagUnknown&&completeBagUnknown->completePositions&&!completeBagUnknown->values.containers[1].item);
         auto inconsistent=bag;inconsistent.bag_capacity=known(3);
         assert(!L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{inconsistent,first}));
         auto wrongBag=first;wrongBag.container=1;

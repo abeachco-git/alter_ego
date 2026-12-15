@@ -82,7 +82,8 @@ const char* RetainedWarning(const NativeInventory::GuildRow& g);
 // A complete position extent may supersede API quantity, not grant binding.
 struct LiveStockSelection {
     NativeInventory::LiveItemAdmission admission;
-    std::set<std::pair<std::string,std::string>> fullScopes;
+    std::set<std::pair<std::string,std::string>> fullScopes; // positional only
+    std::set<std::pair<std::string,std::string>> quantityScopes;
     // References belong to the same immutable publication. A duplicate
     // material ID invalidates only the Live quantity; it cannot supersede
     // independently qualified API evidence.
@@ -102,11 +103,21 @@ struct LiveStockSelection {
     bool Replaces(const std::string& scope,const std::string& character)const{
         return fullScopes.count({scope,character})!=0;
     }
+    bool CompleteQuantities(const std::string& scope,const std::string& character)const{
+        return quantityScopes.count({scope,character})!=0;
+    }
     bool Supersedes(const NativeInventory::Slot& slot)const{
-        return !admission.account.empty()&&slot.account==admission.account&&
-            !NativeInventory::InstalledObservation(slot)&&
-            ((Replaces(slot.scope,slot.character)&&!Agrees(slot))||
-             (slot.scope=="Materials"&&slot.character.empty()&&Material(slot.id)!=nullptr));
+        if(admission.account.empty()||slot.account!=admission.account||NativeInventory::InstalledObservation(slot))return false;
+        if(slot.scope=="Materials"&&slot.character.empty())return Material(slot.id)!=nullptr;
+        const auto it=positions.find({slot.scope,slot.character,slot.position});
+        if(it!=positions.end()&&it->second){
+            const auto& current=it->second->slot;
+            if(!current.id)return true; // explicit empty, even in a partial reply
+            // An unknown quantity is not an observed zero. Retain the
+            // independently retrieved quantity of a matching occupant.
+            if(current.id==slot.id&&!NativeInventory::LiveQuantityKnown(current))return false;
+        }
+        return Replaces(slot.scope,slot.character)&&!Agrees(slot);
     }
     const NativeInventory::LiveItemEvidence* Material(uint32_t id)const{
         const auto it=materials.find(id);return it==materials.end()?nullptr:it->second;

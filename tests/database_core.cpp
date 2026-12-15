@@ -3031,11 +3031,19 @@ int case_database_core(int, char**) {
         // comparable API count. A different item still contradicts occupancy.
         auto unknownQuantity=occupied;unknownQuantity.quantity={};
         auto unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_OK,{unknownQuantity,empty});
-        assert(unknownBank&&!unknownBank->completePositions);
+        assert(unknownBank&&unknownBank->completePositions);
         receipt=LS::Capture(root,L::Domain::Bank,address,101000007,*unknownBank,[]{return true;});
-        assert(receipt.Complete(2)&&!receipt.completePositions);
+        assert(receipt.Complete(2)&&receipt.completePositions);
+        assert(db.Scalar("SELECT observed_us FROM private_live_storage_coverage WHERE scope='Bank'")==101000007);
         projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
-        assert(!projection.states[0].liveConflict);
+        // The newer complete extent contradicts the old out-of-extent API
+        // occupant even though the matching in-extent quantity is unknown.
+        assert(projection.states[0].liveConflict);
+        AlterEgo::NativeInventory::LiveItemAdmission current;
+        current.account="A";current.character="Hero";current.receipts={{"Bank",101000007}};
+        current.completeRows={{"Bank",2}};
+        assert(current.CompleteScope(projection.liveItems,"A","Bank",""));
+        assert(!current.CompleteQuantities(projection.liveItems,"A","Bank",""));
         assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& row){
             return row.slot.id==11&&row.slot.position=="0"&&!AlterEgo::NativeInventory::LiveQuantityKnown(row.slot);
         }));
