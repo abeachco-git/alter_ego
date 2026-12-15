@@ -149,10 +149,10 @@ std::optional<BuildTemplate> ProjectActiveBuild(const GWL_BuildRow& row,const st
 // Scope and the selected operation's capabilities qualify the aquatic
 // extension independently of the base body. No current combat skills or
 // Revenant stance-associated skills are inferred from an aquatic selection.
-template<class Catalog,class PetKnown,class LegendIdentifier>
+template<class Catalog,class LegendIdentifier>
 std::optional<BuildTemplate> ProjectExtendedBuildTab(const std::vector<GWL_ExtendedBuildRow>& rows,
     uint64_t capabilities,const std::string& profession,GWL_ConfigurationScope scope,int tab,
-    PetKnown petKnown,LegendIdentifier legendIdentifier){
+    LegendIdentifier legendIdentifier){
     if(profession.empty()||tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES)||
        !gwl_contract::scoped_extended_build(scope,rows.data(),static_cast<uint32_t>(rows.size()),capabilities))return {};
     for(const auto& row:rows){

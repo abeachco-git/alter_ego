@@ -62,10 +62,9 @@ void ExtendedBuildRegression(){
     row.ranger.pets[0]={GWL_VALUE_KNOWN,7};
     row.ranger.pets[1]={GWL_VALUE_KNOWN,0};
     row.ranger.pets[3]={GWL_VALUE_KNOWN,999};
-    const auto pets=[](uint32_t id){return id==7;};
     const auto legends=[](uint32_t id){return id==1||id==2?"Legend"+std::to_string(id):std::string{};};
     const auto project=[&](uint64_t caps,const std::string& profession){
-        return C::ProjectExtendedBuildTab<ExtendedBuildCatalog>({row},caps,profession,GWL_CONFIGURATION_ACTIVE,1,pets,legends);
+        return C::ProjectExtendedBuildTab<ExtendedBuildCatalog>({row},caps,profession,GWL_CONFIGURATION_ACTIVE,1,legends);
     };
     const auto caps=GWL_CAP_AQUATIC_SKILLS|GWL_CAP_RANGER_SELECTIONS;
     const auto metadata=C::BuildMetadata(std::vector<GWL_ExtendedBuildRow>{row},caps,GWL_CONFIGURATION_ACTIVE,1,0);

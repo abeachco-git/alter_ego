@@ -406,7 +406,6 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                         return !PublicCatalog::FindLegend(catalog->legends,id);}))GW2API::FetchLegendsAsync();
                 }
                 const auto catalog=PublicCatalog::Get();
-                const auto petKnown=[&](uint32_t id){return PublicCatalog::FindPet(catalog->pets,id)!=nullptr;};
                 const auto legendIdentifier=[&](uint32_t id){
                     const auto* legend=PublicCatalog::FindLegend(catalog->legends,id);
                     return legend&&legend->code==id?legend->apiId:std::string{};
@@ -414,7 +413,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                 const auto legendCode=[&](const std::string& id){return PublicCatalog::LegendCode(catalog->legends,id);};
                 activeBuildDifferences=Configuration::BuildDifferences<GW2API>(*ch,*active);
                 if(auto qualified=Configuration::ProjectExtendedBuildTab<GW2API>(extendedBuild.rows,
-                    extendedBuild.extensionCapabilities,ch->profession,scope,activeBuildTab,petKnown,legendIdentifier)){
+                    extendedBuild.extensionCapabilities,ch->profession,scope,activeBuildTab,legendIdentifier)){
                     Configuration::Persistence::CompareExtendedBuild(activeBuildDifferences,*ch,*qualified,legendCode);
                     projected=std::make_shared<const BuildTemplate>(std::move(*qualified));
                 }
@@ -427,7 +426,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                     if(row!=build.rows.end()){
                         inactiveBuildDifferences=Configuration::BuildDifferences<GW2API>(*ch,*row,false);
                         if(auto qualified=Configuration::ProjectExtendedBuildTab<GW2API>(extendedBuild.rows,
-                            extendedBuild.extensionCapabilities,ch->profession,scope,inactiveBuildTab,petKnown,legendIdentifier)){
+                            extendedBuild.extensionCapabilities,ch->profession,scope,inactiveBuildTab,legendIdentifier)){
                             Configuration::Persistence::CompareExtendedBuild(inactiveBuildDifferences,*ch,*qualified,legendCode);
                             projectedInactiveBuild=std::make_shared<const BuildTemplate>(std::move(*qualified));
                         }

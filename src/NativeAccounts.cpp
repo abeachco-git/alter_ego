@@ -967,7 +967,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
         if(committed){
             std::set<uint32_t> ids;
             for(const auto& slot:qualified->values.slots)if(slot.id)ids.insert(slot.id);
-            for(const auto& bag:qualified->values.containers)if(bag.item)ids.insert(bag.item);
+            for(const auto& bag:qualified->values.containers)if(bag.item&&*bag.item)ids.insert(*bag.item);
             GW2API::FetchMissingItemDetailsAsync(std::vector<uint32_t>(ids.begin(),ids.end()));
         }
         return committed;
