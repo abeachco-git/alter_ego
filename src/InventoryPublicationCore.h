@@ -93,7 +93,7 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
     }
     for(const auto& row:v.inventory.liveItems){
             const auto& s=row.slot;
-            if(s.scope!="Materials"||!s.character.empty()||!s.id||!row.materialComparable||!out.admission.Matches(row))continue;
+            if(s.scope!="Materials"||!s.character.empty()||!s.id||!out.admission.Matches(row))continue;
             auto [it,inserted]=out.materials.emplace(s.id,&row);
             if(!inserted)it->second=nullptr;
         }
@@ -143,8 +143,9 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
         const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
         for(auto it=first;it!=rows.end()&&it->slot.id==id;++it){
             const auto& s=it->slot;
-            if(s.account!=account||(s.scope=="Materials"&&!it->materialComparable))continue;
+            if(s.account!=account)continue;
             const bool current=active&&live.admission.Matches(*it);
+            if(!current&&s.scope=="Materials"&&!it->materialComparable)continue;
             if(!current){
                 // A retained positive absent from the older API snapshot is
                 // not usable stock, but it cannot prove a shortage either.

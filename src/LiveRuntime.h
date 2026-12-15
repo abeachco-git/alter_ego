@@ -279,8 +279,8 @@ inline ConfigurationEvidence ResolveVisibleConfigurationEvidence(const Character
 }
 void InvalidateGameplay() noexcept;
 void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept;
-// Worker-only manual refresh preflight. Shares the background configuration
-// claim, never issues HTTP or consumes an unrequested domain's cadence.
+// Manual refresh submits independent local acquisition in the existing
+// managed worker group. Shares the configuration claim and requested cadence.
 void RefreshConfigurationBeforeApi(const CharacterIdentity::Address& target,bool build,bool equipment) noexcept;
 // Worker-side owned context and request allocation, requalified against the
 // current registry before use. These do not establish domain freshness.

@@ -804,8 +804,10 @@ void RefreshConfigurationBeforeApi(const CharacterIdentity::Address& target,bool
         auto* state=owner.Peek();if(!state)return;
         const auto work=ClaimConfiguration(*state,(build?GWL_CAP_BUILD:0)|(equipment?GWL_CAP_EQUIPMENT:0),&target);
         if(!work)return; // existing acquisition may already own the claim
-        try{RunConfiguration(*state,*work);}catch(...){/* API reconciliation remains independent */}
-        FinishConfiguration(*state);
+        const auto finish=[state]{FinishConfiguration(*state);};
+        Background::Workers().Launch([state,work,finish]{
+            RunConfiguration(*state,*work);finish();
+        },finish);
     }catch(...){}
 }
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version){

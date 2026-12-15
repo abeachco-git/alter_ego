@@ -982,6 +982,28 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
     if(!accountBatch&&accounts.size()==1&&(singleKnown||(automatic&&!onlyCharacter.empty()&&(onlyScope=="Bags"||onlyScope=="Equipment"))))
         pending=ScopeKey{accounts.front().id,onlyScope=="Guild bank"?"Guild access":onlyScope,onlyCharacter};
     const auto admitted=Snapshot();
+    // Explicit Live demand is admitted independently of the API busy flag.
+    // The exact selected gameplay account and the existing lanes coalesce
+    // with visible acquisition; the API request retains its own scheduling.
+    if(!automatic&&admitted->credentialEpoch==epoch){
+        const auto sample=LiveHost::CurrentGameplay();
+        if(sample&&CurrentPublishedIdentity(*admitted,sample->address)&&
+           std::any_of(accounts.begin(),accounts.end(),[&](const auto& a){return a.id==sample->address.account;})){
+            LinkedAccount linked;linked.id=sample->address.account;linked.generation=epoch;
+            if(RefreshEngine::WalletDemand(onlyScope,includeWallet))
+                (void)LaunchLive(liveWalletFlight,[linked]{
+                    if(TryLiveWallet(linked,true))
+                        (void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
+                });
+            (void)LaunchLive(liveStorageFlight,[linked,onlyScope,onlyCharacter,characterFilter]{
+                bool changed=false;
+                for(const auto domain:LiveStorage::Domains)
+                    if(RefreshEngine::LiveStorageDemand(onlyScope,LiveStorage::Scope(domain),characterFilter.restricted))
+                        changed=TryLiveStorage(linked,domain,true,{},onlyCharacter,characterFilter)||changed;
+                if(changed)(void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
+            });
+        }
+    }
     Launch([accounts,epoch,onlyScope,automatic,onlyCharacter,characterFilter,includeWallet,accountBatch,includeGuild,admitted,receipt]{
         bool statisticsCommitted=false;
         ApiActivity::ReasonScope reason(automatic?ApiActivity::Reason::Visible:ApiActivity::Reason::Manual);
@@ -1014,22 +1036,8 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 if(!Current(linked))throw Background::Cancelled{};
             };
             checkCurrent();
-            // Explicit refresh uses Live first for the eligible active
-            // account. Keep the ordinary API reconciliation until complete
-            // provider coverage and reconciliation are independently proven.
+            // Explicit local acquisition is independently scheduled above.
             const bool walletDemand=RefreshEngine::WalletDemand(onlyScope,includeWallet);
-            if(!automatic&&walletDemand&&liveWalletFlight.Run([&]{return TryLiveWallet(linked,true);}))
-                (void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
-            // Manual acquisition is narrow and shares the visible-domain
-            // claim. Opportunistic automatic API batching never creates new
-            // Live storage demand outside the visible consumer.
-            if(!automatic&&liveStorageFlight.Run([&]{
-                bool changed=false;
-                for(const auto domain:LiveStorage::Domains)
-                    if(RefreshEngine::LiveStorageDemand(onlyScope,LiveStorage::Scope(domain),characterFilter.restricted))
-                        changed=TryLiveStorage(linked,domain,true,{},onlyCharacter,characterFilter)||changed;
-                return changed;
-            })) (void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
             std::unique_lock<std::mutex> credentialLock(credentialMutex);
             checkCurrent();
             Secret key(Key(a.id));credentialLock.unlock();

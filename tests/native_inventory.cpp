@@ -195,14 +195,14 @@ int case_native_inventory(int,char**){
         assert(!selected.Material(42)&&!selected.Supersedes(material.slot));
         assert(assess(admission).count==5&&assess(admission).complete);
         model.inventory.liveItems.pop_back();
-        // A Live semantic quantity cannot supersede two independently
-        // retained API material positions without qualified correspondence.
+        // A current semantic material balance replaces the API quantity for
+        // that item, even when the API's presentation has multiple coordinates.
         Row secondMaterial=material;secondMaterial.slot.position="1";secondMaterial.slot.count=4;
         model.inventory.rows.push_back(secondMaterial);S::ReindexView(model);
         model.inventory.liveItems[0].materialComparable=false;
         selected=S::SelectLiveStock(model,admission);
-        assert(!selected.Material(42)&&!selected.Supersedes(material.slot));
-        assert(assess(admission).count==9&&assess(admission).complete);
+        assert(selected.Material(42)&&selected.Supersedes(material.slot)&&selected.Supersedes(secondMaterial.slot));
+        assert(assess(admission).count==10&&assess(admission).complete);
         auto grid=PhysicalSections(model.inventory,{"a","","Materials"},false,false,admission);
         size_t apiCells=0,separateLive=0;
         for(const auto& section:grid)for(size_t i=0;i<section.cells.size();++i){
