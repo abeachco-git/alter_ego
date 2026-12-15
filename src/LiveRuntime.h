@@ -196,7 +196,7 @@ struct RetainedEquipmentObservation {
     int64_t instanceObservedUs=0;
     GWL_Context instanceContext{};
     std::chrono::steady_clock::time_point instanceReceived{};
-    std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances;
+    std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances{};
     static bool StampEligible(int64_t stamp,int64_t login,int64_t apiSuccess,bool apiCoversLogout){
         return login>0&&stamp>0&&stamp/1000000>=login&&
             !(apiCoversLogout&&apiSuccess>stamp/1000000);
