@@ -885,31 +885,28 @@ std::optional<RetainedEquipmentObservation> RetainedEquipmentForDisplay(const Ch
     const auto address=NativeAccounts::ResolveCharacterAddress(ch.account_name,ch.name);
     if(!address)return {};
     const CharacterActivity::Key key{address->account,address->name};
-    const auto apiSuccess=ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)];
-    const auto now=Cache::ObservationTime()/1000000;
-    int64_t login=0;bool apiCoversLogout=false;
+    int64_t login=0;
     {
         std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
         const auto& activity=CharacterActivity::State();
         login=activity.InactiveLiveSession(key,address->binding);
         if(!login)return {};
-        apiCoversLogout=activity.Fresh(key,CharacterScopes::Name(CharacterScopes::Tabs),apiSuccess,now);
     }
     auto* state=owner.Peek();if(!state)return {};
     std::lock_guard<std::mutex> lock(state->mutex);
     if(!state->snapshot.enabled)return {};
     const auto it=state->retainedEquipment.find(address->Reference());
-    if(it==state->retainedEquipment.end()||!it->second.Eligible(*address,login,apiSuccess,apiCoversLogout))return {};
+    if(it==state->retainedEquipment.end()||!it->second.Eligible(*address,login))return {};
     auto result=it->second;
-    if(!RetainedEquipmentObservation::StampEligible(result.observedUs,login,apiSuccess,apiCoversLogout)){
+    if(!RetainedEquipmentObservation::StampEligible(result.observedUs,login)){
         result.body.reset();result.observedUs=0;
     }
-    if(!RetainedEquipmentObservation::StampEligible(result.selectionObservedUs,login,apiSuccess,apiCoversLogout)){
+    if(!RetainedEquipmentObservation::StampEligible(result.selectionObservedUs,login)){
         result.selection=0;result.selectionObservedUs=0;
     }
-    // The independent instance snapshot is not retired by the tab API.
-    // Inventory reconciles its own physical retrieval evidence separately.
-    if(!RetainedEquipmentObservation::StampEligible(result.instanceObservedUs,login,0,false)){
+    // All independent configuration facts use the same session admission.
+    // Inventory reconciles physical ownership separately.
+    if(!RetainedEquipmentObservation::StampEligible(result.instanceObservedUs,login)){
         result.instances.reset();result.instanceObservedUs=0;
     }
     return result;

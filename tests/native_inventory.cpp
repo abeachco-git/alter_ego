@@ -128,23 +128,28 @@ int case_native_inventory(int,char**){
         current.equipment.front().upgrades={55};
         Live::RuntimeHost::RetainedEquipmentObservation retained{address,100000000,1,1,
             std::make_shared<const Character>(current),100000000};
-        assert(retained.Eligible(address,90,110,false)); // propagation is not coverage
-        assert(!retained.Eligible(address,90,110,true)); // newer covered API
-        assert(!retained.Eligible(address,101,0,false)); // newer login
+        // Both tab and physical API publications are independent; neither
+        // retires the retained browsing body or changes its original age.
+        assert(retained.Eligible(address,90));
+        assert(!retained.Eligible(address,101)); // newer login
         auto replacement=address;++replacement.binding.id;
-        assert(!retained.Eligible(replacement,90,0,false));
-        assert(retained.InventoryDisplayStamp(110,false)==100000000);
-        assert(retained.InventoryDisplayStamp(110,true)==0);
+        assert(!retained.Eligible(replacement,90));
+        assert(retained.InventoryDisplayStamp()==100000000);
+        Live::RuntimeHost::ConfigurationEvidence browsing;
+        Live::RuntimeHost::AttachRetainedEquipmentDisplay(browsing,retained);
+        assert(browsing.equipmentRetained&&browsing.EquipmentFor(current,1));
+        assert(browsing.equipmentObservedUs==retained.InventoryDisplayStamp());
+        assert(browsing.EquipmentFor(current,1)->equipment[2].explicitly_empty);
         // A successful newer physical inventory retrieval is not an
         // observation of template references (including Armory usage).
         auto independent=retained;
         independent.instances=std::make_shared<const std::vector<GWL_EquipmentInstanceRow>>(1);
         independent.instanceObservedUs=100000000;
         independent.body.reset();
-        assert(independent.Eligible(address,90,110,true));
-        assert(independent.InventoryDisplayStamp(110,true)==100000000);
-        assert(!independent.Eligible(address,101,110,true));
-        assert(!independent.Eligible(replacement,90,110,true));
+        assert(independent.Eligible(address,90));
+        assert(independent.InventoryDisplayStamp()==100000000);
+        assert(!independent.Eligible(address,101));
+        assert(!independent.Eligible(replacement,90));
         S::ProjectEquipmentReferences(model,address,current,100000000);
         assert(model.displayEquipmentReferences.size()==1&&model.inventory.liveItems.size()==5);
         assert(model.inventory.rows[0].slot.priorEquipmentLocation&&model.inventory.rows[2].slot.priorEquipmentLocation);

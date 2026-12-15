@@ -197,29 +197,24 @@ struct RetainedEquipmentObservation {
     GWL_Context instanceContext{};
     std::chrono::steady_clock::time_point instanceReceived{};
     std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances{};
-    static bool StampEligible(int64_t stamp,int64_t login,int64_t apiSuccess,bool apiCoversLogout){
-        return login>0&&stamp>0&&stamp/1000000>=login&&
-            !(apiCoversLogout&&apiSuccess>stamp/1000000);
+    static bool StampEligible(int64_t stamp,int64_t login){
+        return login>0&&stamp>0&&stamp/1000000>=login;
     }
-    // Called after identity/session admission. A physical inventory API
-    // retrieval does not observe the instance snapshot's template locations.
-    // Retire legacy body-only display as before, not independent references.
-    int64_t InventoryDisplayStamp(int64_t apiSuccess,bool apiCoversLogout)const{
-        if(instances)return instanceObservedUs;
-        if(!body||(apiCoversLogout&&apiSuccess>observedUs/1000000))return 0;
-        return observedUs;
+    // Browsing-only projection of independently admitted equipment facts.
+    // Physical retrieval and configuration API timestamps do not retire them.
+    int64_t InventoryDisplayStamp()const{
+        return instances?instanceObservedUs:body?observedUs:0;
     }
-    bool Eligible(const CharacterIdentity::Address& current,int64_t login,
-        int64_t apiSuccess,bool apiCoversLogout)const{
+    bool Eligible(const CharacterIdentity::Address& current,int64_t login)const{
         return CharacterIdentity::SameAddress(address,current)&&
-            ((body&&StampEligible(observedUs,login,apiSuccess,apiCoversLogout))||
-             (selection>0&&StampEligible(selectionObservedUs,login,apiSuccess,apiCoversLogout))||
-             (instances&&StampEligible(instanceObservedUs,login,0,false)));
+            ((body&&StampEligible(observedUs,login))||
+             (selection>0&&StampEligible(selectionObservedUs,login))||
+             (instances&&StampEligible(instanceObservedUs,login)));
     }
 };
 // The same already admitted ABI 1.7 snapshot used by Inventory also owns
-// the retained Characters display. An API refresh can retire a legacy body,
-// but cannot erase independently observed template rows or their marker.
+// retained browsing. API refresh does not retire an independently admitted
+// body, template rows or their marker.
 inline void AttachRetainedEquipmentDisplay(ConfigurationEvidence& result,const RetainedEquipmentObservation& retained){
     result.profession=retained.address.binding.evidence.profession;
     result.PublishEquipment(true,false,false,retained.serial,retained.selection,retained.body,0,nullptr,{});
