@@ -198,6 +198,41 @@ struct ConfigurationEvidence {
         return observed>0&&tab==observed&&!EquipmentFor(ch,tab)&&!hasRetrievedBody(ch,tab);
     }
 };
+// Preserve retrieved vector indices for existing consumers. A Live-only
+// selection uses a disjoint semantic index, not an invented retrieved row.
+inline constexpr int LiveBuildIndexBase=static_cast<int>(GWL_MAX_TEMPLATES);
+inline bool IsLiveBuildIndex(int index){return index>LiveBuildIndexBase&&index<=2*LiveBuildIndexBase;}
+inline int BuildTabForIndex(const Character& ch,int index,int observed){
+    if(IsLiveBuildIndex(index))return index-LiveBuildIndexBase;
+    if(index>=0&&index<static_cast<int>(ch.build_tabs.size()))return ch.build_tabs[index].tab;
+    return observed;
+}
+inline int BrowsingBuildIndex(const Character& ch,int manual,const ConfigurationEvidence& evidence){
+    const int observed=evidence.ObservedBuildTab(ch);
+    if(IsLiveBuildIndex(manual)){
+        const int tab=BuildTabForIndex(ch,manual,observed);
+        for(size_t i=0;i<ch.build_tabs.size();++i)
+            if(ch.build_tabs[i].tab==tab&&CaptureSource::FindBuild(ch,tab)==&ch.build_tabs[i])return static_cast<int>(i);
+        if(evidence.BuildFor(ch,tab)||tab==observed)return manual;
+        return -1;
+    }
+    const int index=ComparisonSelection::BuildIndex(ch,manual,ComparisonSelection::RetrievedBuildIndex(ch),observed);
+    return index<0&&observed>0&&observed<=LiveBuildIndexBase?LiveBuildIndexBase+observed:index;
+}
+inline std::vector<int> BrowsingBuildIndices(const Character& ch,const ConfigurationEvidence& evidence){
+    std::vector<int> out;
+    for(size_t i=0;i<ch.build_tabs.size();++i)out.push_back(static_cast<int>(i));
+    for(int tab=1;tab<=LiveBuildIndexBase;++tab)
+        if((evidence.BuildFor(ch,tab)||tab==evidence.ObservedBuildTab(ch))&&
+           std::none_of(ch.build_tabs.begin(),ch.build_tabs.end(),[&](const auto& row){return row.tab==tab;}))
+            out.push_back(LiveBuildIndexBase+tab);
+    return out;
+}
+inline const BuildTemplate* BrowsingBuildSource(const Character& ch,int index,const ConfigurationEvidence& evidence){
+    if(IsLiveBuildIndex(index))return evidence.BuildFor(ch,BuildTabForIndex(ch,index,0));
+    const int observed=evidence.ObservedBuildTab(ch);
+    return ComparisonSelection::BuildSource(ch,index,observed,evidence.BuildFor(ch,observed));
+}
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
 CharacterScopes::LiveCoverage CurrentConfigurationCoverage(const CharacterIdentity::Address& address,const Character* retrieved=nullptr);
 // Browsing only: never grant a current gameplay/capture receipt to an

@@ -615,9 +615,12 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
 
     // Both actions use the same semantic selected tab and do not mutate
     // the automatic detail selection. Capture guards reject missing fields.
-    const auto evidence=CaptureEvidence(ch);
-    const int buildIdx = ComparisonSelection::BuildIndex(ch,characterDetail.buildTab,ActiveBuildIndex(ch),evidence.ObservedBuildTab(ch));
-    const int buildTab=buildIdx>=0?ch.build_tabs[buildIdx].tab:evidence.ObservedBuildTab(ch);
+    const auto browsing=Live::RuntimeHost::DisplayConfiguration(ch,GW2API::GetCharacterDataRevision());
+    const int buildIdx=Live::RuntimeHost::BrowsingBuildIndex(ch,characterDetail.buildTab,browsing);
+    const int buildTab=Live::RuntimeHost::BuildTabForIndex(ch,buildIdx,browsing.ObservedBuildTab(ch));
+    // Browsing chooses the semantic tab. Export still needs current
+    // capture evidence or independently retrieved fields for that tab.
+    const auto evidence=CaptureEvidence(ch,buildTab,preferredEquipTab>0?preferredEquipTab:characterDetail.equipmentTab);
     const auto build=SelectCaptureBuild(ch,buildTab,evidence);
     const int observedGear=evidence.ObservedEquipmentTab(ch);
     const int equipTab = preferredEquipTab > 0 ? preferredEquipTab :

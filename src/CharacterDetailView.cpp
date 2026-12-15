@@ -1003,29 +1003,37 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
     auto evidence=Live::RuntimeHost::DisplayConfiguration(ch,revision);
     const int observed=evidence.ObservedBuildTab(ch);
     const int retrievedCount=static_cast<int>(ch.build_tabs.size());
-    const int autoIndex=ConfigurationComparison::DetailBuildIndex(ch,-1,observed);
-    const bool liveOnly=observed>0&&autoIndex<0;
-    if(!retrievedCount&&!liveOnly){
+    namespace R=Live::RuntimeHost;
+    const auto indices=R::BrowsingBuildIndices(ch,evidence);
+    const int autoIndex=R::BrowsingBuildIndex(ch,-1,evidence);
+    if(indices.empty()){
         ImGui::TextDisabled("No build tabs available.");
         return;
     }
-    if(state.buildTab>=retrievedCount)state.buildTab=-1;
-    int selected=ConfigurationComparison::DetailBuildIndex(ch,state.buildTab,observed);
-    if(selected<0&&liveOnly)selected=retrievedCount;
+    if(state.buildTab>=0){
+        const int normalized=R::BrowsingBuildIndex(ch,state.buildTab,evidence);
+        state.buildTab=normalized==autoIndex?-1:normalized;
+    }
+    const int selectedIndex=R::BrowsingBuildIndex(ch,state.buildTab,evidence);
+    const auto selectedIt=std::find(indices.begin(),indices.end(),selectedIndex);
+    int selected=selectedIt==indices.end()?-1:static_cast<int>(selectedIt-indices.begin());
     std::vector<std::string> labels;
     std::vector<bool> activeMarkers;
-    for(const auto& bt:ch.build_tabs){
-        labels.push_back(bt.name.empty()?"Tab "+std::to_string(bt.tab):bt.name);
-        activeMarkers.push_back(observed>0?!liveOnly&&bt.tab==observed:bt.is_active);
-    }
-    if(liveOnly){
-        labels.push_back("Tab "+std::to_string(observed)+" (Live)");
-        activeMarkers.push_back(true);
+    for(int index:indices){
+        const int tab=R::BuildTabForIndex(ch,index,observed);
+        if(R::IsLiveBuildIndex(index)){
+            labels.push_back("Tab "+std::to_string(tab)+" (Live)");
+            activeMarkers.push_back(tab==observed);
+        }else{
+            const auto& bt=ch.build_tabs[index];
+            labels.push_back(bt.name.empty()?"Tab "+std::to_string(bt.tab):bt.name);
+            activeMarkers.push_back(observed>0?bt.tab==observed:bt.is_active);
+        }
     }
     int buildMenuChip=-1;
     if(RenderChipStrip(labels,activeMarkers,selected,state.buildScroll,"##build_chips",
-                       "Right-click retrieved tabs for build options",&buildMenuChip))
-        state.buildTab=selected==autoIndex||selected==retrievedCount?-1:selected;
+                       "Right-click retrieved tabs for build options",&buildMenuChip)&&selected>=0&&selected<static_cast<int>(indices.size()))
+        state.buildTab=indices[selected]==autoIndex?-1:indices[selected];
     if(buildMenuChip>=0&&buildMenuChip<retrievedCount){
         state.buildMenuTab=buildMenuChip;
         ImGui::OpenPopup("##build_menu");
@@ -1043,9 +1051,10 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
     }
     // Renew the exact visible build independently of equipment inspection.
     // Capture and export use the same exact selected template.
-    const int requestedTab=selected>=0&&selected<retrievedCount?ch.build_tabs[selected].tab:observed;
-    evidence=Live::RuntimeHost::ResolveVisibleBuildEvidence(ch,requestedTab,state.buildTab>=0,revision,std::move(evidence));
-    const auto* bt=ComparisonSelection::BuildSource(ch,selected<retrievedCount?selected:-1,observed,evidence.BuildFor(ch,observed));
+    const int requestedIndex=selected>=0&&selected<static_cast<int>(indices.size())?indices[selected]:selectedIndex;
+    const int requestedTab=R::BuildTabForIndex(ch,requestedIndex,observed);
+    evidence=R::ResolveVisibleBuildEvidence(ch,requestedTab,state.buildTab>=0,revision,std::move(evidence));
+    const auto* bt=R::BrowsingBuildSource(ch,requestedIndex,evidence);
     if(!bt){
         ImGui::TextDisabled("No current build observation.");
         return;
@@ -1100,8 +1109,8 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     const int observed=configuration.ObservedBuildTab(ch);
     const int activeTab=observed>0?observed:
         configuration.BuildConflictFor(ch.active_build_tab,ch.active_build_tab)?0:ch.active_build_tab;
-    const int viewedIndex=ConfigurationComparison::DetailBuildIndex(ch,state.buildTab,observed);
-    const int viewedTab=viewedIndex>=0?ch.build_tabs[viewedIndex].tab:observed;
+    const int viewedIndex=Live::RuntimeHost::BrowsingBuildIndex(ch,state.buildTab,configuration);
+    const int viewedTab=Live::RuntimeHost::BuildTabForIndex(ch,viewedIndex,observed);
     const auto selectedTabs=ConfigurationComparison::PetMembership(ch,address.has_value(),buildsVerified,activeTab,viewedTab,
         [&](int tab){return configuration.BuildFor(ch,tab);},
         [&](int tab){return configuration.BuildSelectionConflictFor(tab,ch.active_build_tab);},

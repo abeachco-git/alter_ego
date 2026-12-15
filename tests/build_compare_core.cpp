@@ -315,6 +315,13 @@ void SharedConfigurationBrowsingRegression(){
     evidence.browsingBodies=std::make_shared<const P::BrowsingBodies>(std::move(bodies));
     assert(evidence.ObservedBuildTab(identity)==1&&evidence.ObservedEquipmentTab(identity)==2);
     assert(evidence.BuildFor(identity,1)&&evidence.BuildFor(identity,2));
+    assert(R::BrowsingBuildIndices(identity,evidence)==std::vector<int>({R::LiveBuildIndexBase+1,R::LiveBuildIndexBase+2}));
+    assert(R::BrowsingBuildIndex(identity,-1,evidence)==R::LiveBuildIndexBase+1);
+    assert(R::BrowsingBuildSource(identity,R::LiveBuildIndexBase+2,evidence)==evidence.BuildFor(identity,2));
+    assert(R::BuildTabForIndex(identity,R::LiveBuildIndexBase+2,1)==2);
+    auto retrieved=identity;retrieved.build_tabs.push_back(inactive);
+    assert(R::BrowsingBuildIndex(retrieved,R::LiveBuildIndexBase+2,evidence)==0);
+    assert(R::BrowsingBuildIndices(retrieved,evidence)==std::vector<int>({0,R::LiveBuildIndexBase+1}));
     assert(!evidence.BuildFor(identity,2)->terrestrial_skills.heal);
     assert(evidence.BuildFor(identity,2)->terrestrial_skills.empty_slots==31);
     assert(evidence.EquipmentFor(identity,2)->equipment.size()==GWL_EQUIP_RELIC);

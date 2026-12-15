@@ -61,7 +61,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     bool explicitBuild,bool explicitEquipment,const Live::RuntimeHost::ConfigurationEvidence& evidence) {
     // Use the frame's exact target, tabs and receipt for ranking and
     // detailed comparison. Navigation changes take effect next frame.
-    const auto* selected=ComparisonSelection::BuildSource(*character,displayedBuildTab,evidence.ObservedBuildTab(*character),evidence.BuildFor(*character,evidence.ObservedBuildTab(*character)));
+    const auto* selected=Live::RuntimeHost::BrowsingBuildSource(*character,displayedBuildTab,evidence);
     if(!selected){
         ImGui::TextDisabled("Active build body is unavailable. Select a retrieved tab or refresh the character.");
         return;
@@ -598,21 +598,21 @@ void Render(const Context& view,uint64_t visit) {
     const int maxTab=std::max(view.equipmentTabCount(*target),Live::RuntimeHost::RetainedEquipmentTabCount(liveEvidence));
     if(view.state.equipmentTab<0||view.state.equipmentTab>maxTab)view.state.equipmentTab=0;
     const int activeTab=view.activeEquipmentTab(*target);
-    if(view.state.buildTab>=static_cast<int>(target->build_tabs.size()))view.state.buildTab=-1;
+    if(view.state.buildTab>=0)view.state.buildTab=Live::RuntimeHost::BrowsingBuildIndex(*target,view.state.buildTab,liveEvidence);
     // Demand belongs to the visible selector, not to a cache miss, saved
     // loadout availability or public metadata lookup. Both comparison paths
     // consume the same post-renewal snapshot and exact frame tab.
     const bool explicitBuild=view.state.buildTab>=0,explicitEquipment=view.state.equipmentTab>0;
-    const int requestedBuild=explicitBuild?target->build_tabs[view.state.buildTab].tab:liveEvidence.ObservedBuildTab(*target);
+    const int requestedBuild=Live::RuntimeHost::BuildTabForIndex(*target,view.state.buildTab,liveEvidence.ObservedBuildTab(*target));
     const int requestedEquip=ComparisonSelection::EquipmentTab(view.state.equipmentTab,
         activeTab>=1&&activeTab<=maxTab?activeTab:1,liveEvidence.ObservedEquipmentTab(*target));
     liveEvidence=Live::RuntimeHost::ResolveVisibleConfigurationEvidence(
         *target,requestedBuild,explicitBuild,requestedEquip,explicitEquipment,charRev,std::move(liveEvidence));
     const int observedBuild=liveEvidence.ObservedBuildTab(*target),observedEquipment=liveEvidence.ObservedEquipmentTab(*target);
-    const int currentBuild=ComparisonSelection::BuildIndex(*target,view.state.buildTab,view.activeBuildIndex(*target),observedBuild);
+    const int currentBuild=Live::RuntimeHost::BrowsingBuildIndex(*target,view.state.buildTab,liveEvidence);
     const int currentEquip=ComparisonSelection::EquipmentTab(view.state.equipmentTab,
         activeTab>=1&&activeTab<=maxTab?activeTab:1,observedEquipment);
-    const int semanticBuild=currentBuild>=0?target->build_tabs[currentBuild].tab:observedBuild;
+    const int semanticBuild=Live::RuntimeHost::BuildTabForIndex(*target,currentBuild,observedBuild);
     const auto evidenceKey=liveEvidence.ComparisonKey(*target,currentEquip,semanticBuild);
     if (!view.state.manual &&
         (autoChar!=target->name||autoAccount!=target->account_name||autoRev!=charRev||autoLibraryRev!=libraryRev||autoEvidenceKey!=evidenceKey||
@@ -640,7 +640,7 @@ void Render(const Context& view,uint64_t visit) {
     }
     const AlterEgo::Character* character = target;
     const int selectedBuild=currentBuild;
-    const auto* live=ComparisonSelection::BuildSource(*character,selectedBuild,observedBuild,liveEvidence.BuildFor(*character,observedBuild));
+    const auto* live=Live::RuntimeHost::BrowsingBuildSource(*character,selectedBuild,liveEvidence);
     const ImVec4 compareLabelColor = ImGui::ColorConvertU32ToFloat4(
         AlterEgo::CompletionTheme::kAvailableText);
     if (ImGui::BeginTable("##compareSelectors", 2,
@@ -731,7 +731,7 @@ void Render(const Context& view,uint64_t visit) {
     std::string currentTabLabel=live?(view.state.buildTab<0?
         (activeBuildKnown?"Active: ":"Active unverified; using ")+tabLabel(*live):tabLabel(*live)):
         observedBuild>0?"Active: Tab "+std::to_string(observedBuild)+" (not retrieved)":"Build unavailable";
-    if(live&&selectedBuild<0)currentTabLabel+=" (Live, partial)";
+    if(live&&(selectedBuild<0||Live::RuntimeHost::IsLiveBuildIndex(selectedBuild)))currentTabLabel+=" (Live)";
     // The equipment selector belongs to retrieved character data, not the
     // saved library. It remains available when the character has no matching
     // saved build or when a saved build contains no equipment snapshot.
@@ -788,8 +788,16 @@ void Render(const Context& view,uint64_t visit) {
                     if (AlterEgo::UI::EntityOption(label.c_str(), i == view.state.buildTab,[&]{CopyNameMenuItem(bt.name,"Copy Name",true);AlterEgo::LibraryView::RenderLiveBuildLinkCopy(*character,bt);})) {view.markNavigation();view.state.buildTab = i;}
                     ImGui::PopID();
                 }
+                for(int index:Live::RuntimeHost::BrowsingBuildIndices(*character,liveEvidence)){
+                    if(!Live::RuntimeHost::IsLiveBuildIndex(index))continue;
+                    const int tab=Live::RuntimeHost::BuildTabForIndex(*character,index,observedBuild);
+                    const std::string label="Tab "+std::to_string(tab)+" (Live)"+(tab==observedBuild?" (active)":"");
+                    ImGui::PushID(tab);
+                    if(ImGui::Selectable(label.c_str(),index==view.state.buildTab)){view.markNavigation();view.state.buildTab=index;}
+                    ImGui::PopID();
+                }
                 ImGui::EndCombo();
-            }else if(live&&selectedBuild>=0){ImGui::PushID(character->account_name.c_str());ImGui::PushID(character->name.c_str());ImGui::PushID(live->tab);AlterEgo::UI::EntityContext("##compare_build_tab_actions",[&]{CopyNameMenuItem(live->name,"Copy Name",true);AlterEgo::LibraryView::RenderLiveBuildLinkCopy(*character,*live);});ImGui::PopID();ImGui::PopID();ImGui::PopID();}
+            }else if(live&&selectedBuild>=0&&!Live::RuntimeHost::IsLiveBuildIndex(selectedBuild)){ImGui::PushID(character->account_name.c_str());ImGui::PushID(character->name.c_str());ImGui::PushID(live->tab);AlterEgo::UI::EntityContext("##compare_build_tab_actions",[&]{CopyNameMenuItem(live->name,"Copy Name",true);AlterEgo::LibraryView::RenderLiveBuildLinkCopy(*character,*live);});ImGui::PopID();ImGui::PopID();ImGui::PopID();}
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1.0f);
             if (AlterEgo::UI::BeginCombo("##compareEquipTab", equipmentLabel.c_str())) {
