@@ -1001,6 +1001,49 @@ int case_native_inventory(int,char**){
                 (S::StorageQuantities|S::StorageInstanceDetails));
             item.id=0; // independently observed empty, no optional fields needed
             assert(S::StorageApiRemainder(view,whole,"a","Bank","")==0);
+            // Exercise the actual immutable storage coverage decision at the
+            // post-reservation transport gate, with real tracker cancellation.
+            {
+                namespace A=AlterEgo::CharacterActivity;
+                constexpr int64_t now=200000;
+                const A::Key account{"a",{}};
+                for(const std::string scope:{"Bank","Shared inventory"})for(bool manual:{false,true})
+                    for(bool covered:{false,true})for(bool priorFailure:{false,true}){
+                    auto published=view;
+                    auto receipt=whole;
+                    receipt.receipts.clear();receipt.completeRows.clear();
+                    for(auto& row:published.inventory.liveItems)row.slot.scope=scope;
+                    A::Tracker activity;activity.Observe("a","Hero",34,true,now);
+                    const auto prior=activity.Begin(account,scope,now-3000);
+                    activity.Success(account,scope,prior,now-2999);
+                    if(priorFailure){
+                        const auto failed=activity.Begin(account,scope,now-2000);
+                        activity.Failure(account,scope,failed,"Prior failure");
+                    }
+                    const auto baseline=activity.Inspect(account,scope,now-2999,now,false);
+                    assert(baseline.eligibility.due);
+                    assert(!S::StorageApiCoverageStamp(published,receipt,"a",scope,""));
+                    auto reserved=activity.Begin(account,scope,now+1);
+                    assert(!activity.Due(account,scope,now-2999,0,now+2,false));
+                    // Publication becomes complete only after reservation.
+                    receipt.receipts[scope]=100;receipt.completeRows[scope]=covered?2:3;
+                    assert(S::StorageApiCoverageStamp(published,receipt,"a",scope,"").has_value()==covered);
+                    unsigned calls=0,reads=0;
+                    if(!A::CancelCoveredUnsent(manual,reserved,
+                        [&]{++reads;return S::StorageApiCoverageStamp(published,receipt,"a",scope,"").has_value();},
+                        [&](const auto& t){activity.Cancel(account,scope,t);}))++calls;
+                    assert(calls==static_cast<unsigned>(manual||!covered));
+                    assert(reads==static_cast<unsigned>(!manual));
+                    if(!calls){
+                        const auto restored=activity.Inspect(account,scope,now-2999,now+2,false);
+                        assert(!reserved.serial&&restored.attempt==baseline.attempt&&restored.error==baseline.error&&
+                            restored.success==baseline.success&&restored.fresh==baseline.fresh&&
+                            restored.eligibility.reason==baseline.eligibility.reason&&
+                            restored.eligibility.due==baseline.eligibility.due);
+                        assert(activity.Due(account,scope,now-2999,0,now+2,false));
+                    }else assert(reserved.serial);
+                }
+            }
             assert(S::StorageApiRemainder(view,{},"a","Bank","")==
                 (S::StoragePositions|S::StorageQuantities|S::StorageBinding|S::StorageInstanceDetails));
             assert(S::StorageApiRemainder(view,whole,"other","Bank","")!=0);
