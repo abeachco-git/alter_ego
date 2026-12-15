@@ -230,11 +230,16 @@ int case_native_inventory(int,char**){
         // or count its components after newer typed contradictions.
         GWL_EquipmentInstanceRow old{};
         auto& base=old.equipment.appearance.equipment;
-        base.template_index=1;base.active={GWL_VALUE_KNOWN,1};
+        base.template_index=1;base.active={GWL_VALUE_KNOWN,0};
         base.slot=GWL_EQUIP_WEAPON_A_MAIN;base.state=GWL_SLOT_OCCUPIED;
         base.item_id={GWL_VALUE_KNOWN,42};base.upgrades[0]={GWL_VALUE_KNOWN,55};
         old.instance_group={GWL_VALUE_KNOWN,1};
-        const std::vector<GWL_EquipmentInstanceRow> oldInstances{old};
+        GWL_EquipmentInstanceRow oldActive{};
+        auto& activeBase=oldActive.equipment.appearance.equipment;
+        activeBase.active={GWL_VALUE_KNOWN,1};activeBase.slot=GWL_EQUIP_RELIC;activeBase.state=GWL_SLOT_EMPTY;
+        const std::vector<GWL_EquipmentInstanceRow> oldInstances{oldActive,old};
+        assert(gwl_contract::scoped_equipment_instances(GWL_CONFIGURATION_ALL,oldInstances.data(),
+            static_cast<uint32_t>(oldInstances.size()),GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS));
         // An explicitly observed empty replaces the earlier weapon and all
         // of its dependent installed component references.
         gear.equipment[0]={};gear.equipment[0].slot="WeaponA1";gear.equipment[0].tab=2;
