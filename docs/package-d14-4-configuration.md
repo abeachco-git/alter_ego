@@ -17,7 +17,9 @@ Audited parent: efb6a39056066df3551f0188c2f456b8a2207ef7 (#1936, owner baseline)
 
 - Inventory scope scheduling, opportunistic account storage planning, and dispatch now use the shared LiveApiRemainder with separate extent, quantities, binding and API-only instance attributes. Complete empty storage needs no optional fields; occupied ordinary items still require API-only instance details. Physical equipment remains independent. Manual pulls are unchanged. Added storage remainder and complete-empty socket replacement regressions.
 
+- Characters and Compare now expose independently observed Live-only inactive build tabs through one semantic selector. The Library header uses that selector to choose the exact tab but resolves capture using current/retrieved evidence only, never the historical browsing lease. Selector regression covers independently observed inactive tabs and subsequent retrieved-row arrival.
+
 ## Remaining qualification and audit
 - Exact GCC/UCRT CI and artifact verification required. No claim that the new tests have passed until CI completes.
-- Audit all Library browsing, character tooltip/health callers and selectors for Live-only inactive Build tabs without retrieved metadata. Inventory API remainder is integrated for Bags, Bank and Shared inventory; populated ordinary items retain API-only instance detail demand. Physical ownership remains separate. Unsupported Revenant skill ordering and unobserved fields/metadata can legitimately retain API demand.
+- Audit remaining Library browsing and character tooltip/health callers; Characters/Compare Live-only selectors and the Library header are migrated. Inventory API remainder is integrated for Bags, Bank and Shared inventory; populated ordinary items retain API-only instance detail demand. Physical ownership remains separate. Unsupported Revenant skill ordering and unobserved fields/metadata can legitimately retain API demand.
 - All fourteen owner scenarios must be exercised through production integration, including actual dispatch changes and account/session transitions. No isolated helper result establishes runtime acceptance.

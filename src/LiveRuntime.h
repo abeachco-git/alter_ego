@@ -224,7 +224,7 @@ inline std::vector<int> BrowsingBuildIndices(const Character& ch,const Configura
     for(size_t i=0;i<ch.build_tabs.size();++i)out.push_back(static_cast<int>(i));
     for(int tab=1;tab<=LiveBuildIndexBase;++tab)
         if((evidence.BuildFor(ch,tab)||tab==evidence.ObservedBuildTab(ch))&&
-           std::none_of(ch.build_tabs.begin(),ch.build_tabs.end(),[&](const auto& row){return row.tab==tab;}))
+           !CaptureSource::FindBuild(ch,tab))
             out.push_back(LiveBuildIndexBase+tab);
     return out;
 }
