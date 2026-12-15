@@ -86,7 +86,8 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         if(groupedCharacter)if(const auto p=CharacterStorageStack(slot))
             label=(groupedBag?std::string{}:"Bag "+std::to_string(p->first)+" / ")+"Slot "+std::to_string(p->second);
         if(!groupedCharacter&&multi)for(const auto& a:v->accounts)if(a.id==slot.account){label=Display(a)+" / "+label;break;}
-        const auto amount=detail.UnknownAt(v->inventory,idx)?std::string("?"):UI::GroupDigits(std::to_string(slot.count));
+        const bool usage=detail.UsageOnlyAt(v->inventory,idx);
+        const auto amount=usage?std::string{}:detail.UnknownAt(v->inventory,idx)?std::string("?"):UI::GroupDigits(std::to_string(slot.count));
         const auto pos=ImGui::GetCursorScreenPos();
         const auto width=std::max(1.f,ImGui::GetContentRegionAvail().x);
         const float amountWidth=ImGui::CalcTextSize(amount.c_str()).x;
@@ -117,7 +118,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         if(ImGui::IsItemHovered()){
             auto locationLabel=exactLabel;
             if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){locationLabel=Display(a)+" / "+locationLabel;break;}
-            auto provenance=amount;
+            auto provenance=usage?std::string("Equipment usage; not an additional owned copy"):amount;
             // The selected projection is the sole source of display provenance.
             if(selectedLive||detail.currentQuantity.count(idx))provenance+="\nLive observation";
             else if(selectedCorroborated)provenance+="\nLive location; API quantity";
@@ -182,9 +183,10 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     const auto warningsFor=[&](const WarningInputs& rows){
         return SummarizePreparedWarnings(rows,warningFor);
     };
-    const auto amountFor=[&](const std::vector<size_t>& rows,int64_t count){
-        const bool unknown=std::any_of(rows.begin(),rows.end(),[&](size_t i){return detail.UnknownAt(v->inventory,i);});
-        return unknown?InventoryItemQuantityLabel(count,0,false,true):UI::GroupDigits(std::to_string(count));
+    const auto amountFor=[&](const std::vector<size_t>& rows){
+        const auto amount=detail.LocationAmounts(v->inventory,rows);
+        if(!amount.hasQuantity)return std::string{};
+        return amount.unknown?InventoryItemQuantityLabel(amount.quantity,0,false,true):UI::GroupDigits(std::to_string(amount.quantity));
     };
     const auto stackLabel=[](size_t n){return UI::GroupDigits(std::to_string(n))+(n==1?" stack":" stacks");};
     const auto heading=[&](const char* id,const std::string& title,const std::string& amount,
@@ -222,7 +224,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             UI::DrawBoundedRowLabel(draw,ImVec2(tailX,a.y),b,textColor,"",amount,
                 !warnings.empty()&&!marker?warningColor:textColor);
             if(ImGui::IsItemHovered()){
-                auto detail=amount;
+                auto detail=amount.empty()?std::string("Equipment usage locations"):amount;
                 if(summary.commonBinding){
                     if(summary.commonBinding->binding!=Binding::Unknown){detail+="\n";detail+=BindingName(summary.commonBinding->binding);}
                     if(summary.commonBinding->binding==Binding::Character&&!summary.commonBinding->boundTo.empty())detail+="\nBound to "+summary.commonBinding->boundTo;
@@ -250,10 +252,14 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         ImGui::PushID(slot.account.c_str());ImGui::PushID(slot.character.c_str());
         auto title=slot.character;
         if(summary.stacks)title+=" · "+stackLabel(summary.stacks);
-        if(summary.otherLocations)title+=" · "+UI::GroupDigits(std::to_string(summary.otherLocations))+
-            (summary.otherLocations==1?" other location":" other locations");
+        const auto amounts=detail.LocationAmounts(v->inventory,rows);
+        if(amounts.usageLocations)title+=" · "+UI::GroupDigits(std::to_string(amounts.usageLocations))+
+            (amounts.usageLocations==1?" equipment location":" equipment locations");
+        const auto other=summary.otherLocations-amounts.usageLocations;
+        if(other)title+=" · "+UI::GroupDigits(std::to_string(other))+
+            (other==1?" other location":" other locations");
         if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
-        const bool open=heading("###character_locations",title,amountFor(rows,summary.quantity),
+        const bool open=heading("###character_locations",title,amountFor(rows),
             professionFor(slot),rows.size()<=3,false,summary,characterGroup.warningInputs);
         UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
         if(open){
@@ -267,7 +273,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
                 const auto& bagSummary=bagGroup.summary;
                 ImGui::PushID(static_cast<int>(bagGroup.bag));
                 const auto bagTitle="Bag "+std::to_string(bagGroup.bag)+" · "+stackLabel(bagSummary.stacks);
-                const bool bagOpen=heading("###bag_locations",bagTitle,amountFor(bagRows,bagSummary.quantity),
+                const bool bagOpen=heading("###bag_locations",bagTitle,amountFor(bagRows),
                     {},bagRows.size()<=3,true,bagSummary,bagGroup.warningInputs);
                 if(bagOpen){
                     if(!summary.commonBinding&&bagSummary.commonBinding)renderBinding(*bagSummary.commonBinding);

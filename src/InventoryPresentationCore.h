@@ -108,6 +108,26 @@ struct SelectedItemProjection {
     bool UnknownAt(const Projection& source,size_t i)const{
         return IsLive(source,i)&&!LiveQuantityKnown(RowAt(source,i).slot);
     }
+    // Configuration locations are usage evidence, not an additional stack.
+    // Keep UnknownAt for true unknown ownership and quantity calculations.
+    bool UsageOnlyAt(const Projection& source,size_t i)const{
+        return IsLive(source,i)&&RowAt(source,i).slot.equipmentReference;
+    }
+    struct LocationAmount {
+        bool hasQuantity=false,unknown=false;
+        int64_t quantity=0;
+        size_t usageLocations=0;
+    };
+    LocationAmount LocationAmounts(const Projection& source,const std::vector<size_t>& rows)const{
+        LocationAmount amount;
+        for(auto i:rows){
+            if(UsageOnlyAt(source,i)){++amount.usageLocations;continue;}
+            amount.hasQuantity=true;
+            if(UnknownAt(source,i))amount.unknown=true;
+            else amount.quantity+=RowAt(source,i).slot.count;
+        }
+        return amount;
+    }
     int64_t personalTotal=0,observedTotal=0,sharedTotal=0;
     std::map<std::string,int64_t> guildCounts;
     std::map<std::pair<std::string,std::string>,int64_t> loadTargets;
@@ -127,8 +147,12 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         const auto* match=display.Corroboration(source.rows[idx]);
         if(match){out.corroborated.insert(idx);if(LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);}
         auto effective=match?BindingOverride(slot,match->slot):admission.EquipmentBindingFor(slot);
-        if(effective){
-            auto row=source.rows[idx];row.slot=std::move(*effective);
+        if(effective||(match&&match->slot.equipmentReference)){
+            auto row=source.rows[idx];if(effective)row.slot=std::move(*effective);
+            if(match&&match->slot.equipmentReference){
+                row.slot.equipmentTemplate=match->slot.equipmentTemplate;
+                row.slot.equipmentTemplateActive=match->slot.equipmentTemplateActive;
+            }
             out.bindingOverrides.emplace(idx,std::move(row));
         }
         out.personalTotal+=slot.count;

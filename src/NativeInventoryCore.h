@@ -38,6 +38,8 @@ struct Slot {
     // Derived display only. A configuration reference is not another
     // owned physical copy, and a changed API location is historical.
     bool equipmentReference=false,priorEquipmentLocation=false,armoryReference=false;
+    uint32_t equipmentTemplate=0; // one-based, display only
+    bool equipmentTemplateActive=false; // active at the observation, not a gameplay lease
 };
 inline void ApplyBinding(Slot& s,const ItemBinding::Facts& f){
     s.liveBinding=f;s.binding=ItemBinding::Current(f);s.boundTo=ItemBinding::Owner(f);
@@ -396,7 +398,17 @@ inline std::string LocationLabel(const Slot& s,bool qualifyInstalled=true,bool i
         return label;
     }
     if(InstalledObservation(s))label+=qualifyInstalled?" / Installed (observed)":" / Installed";
-    else if(s.scope=="Equipment"){const auto slash=s.position.find('/');if(slash!=std::string::npos)label+=" / "+s.position.substr(slash+1);}
+    else if(s.scope=="Equipment"){
+        const auto slash=s.position.find('/');
+        if(slash!=std::string::npos){
+            const auto location=s.position.substr(slash+1);
+            if(s.equipmentTemplate&&location.rfind("Template ",0)!=0){
+                label+=" / Template "+std::to_string(s.equipmentTemplate);
+                if(s.equipmentTemplateActive)label+=" (active when observed)";
+            }
+            label+=" / "+location;
+        }
+    }
     if(s.scope=="Delivery box")label+=" (not collected)";
     return label;
 }

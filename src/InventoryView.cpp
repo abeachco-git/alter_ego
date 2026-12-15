@@ -765,7 +765,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     dim?IM_COL32(160,160,160,110):IM_COL32_WHITE);
                 const auto count=equipmentCell?equipmentCell->RetrievedQuantity():PhysicalItemQuantity(row,live);
                 // Armory ownership is account-wide, not a character stack.
-                const auto badge=equipmentCell&&equipmentCell->armoryOwned&&!count?std::string{}:PhysicalQuantityBadge(slot.scope,count);
+                const auto badge=equipmentCell&&!count?std::string{}:PhysicalQuantityBadge(slot.scope,count);
                 if(!badge.empty())UI::CatalogTileCount(badge);
                 if(hit.hovered){
                     ImGui::BeginTooltip();

@@ -73,10 +73,11 @@ void AdmitEquipmentBindings(const ReadModel& v,const CharacterIdentity::Address&
     }
 }
 inline void AppendEquipmentReference(ReadModel& v,const CharacterIdentity::Address& address,int64_t stamp,
-    uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding){
+    uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding,uint32_t equipmentTemplate=0,bool equipmentTemplateActive=false){
     using namespace NativeInventory;
         Slot slot;slot.account=address.account;slot.character=address.name;slot.scope="Equipment";
-        slot.id=id;slot.position=std::move(position);slot.equipmentReference=true;
+        slot.id=id;slot.position=std::move(position);slot.equipmentReference=true;slot.equipmentTemplate=equipmentTemplate;
+        slot.equipmentTemplateActive=equipmentTemplateActive;
         if(binding&&id)ApplyBinding(slot,*binding);
         LiveItemEvidence row{std::move(slot),stamp};
         if(const auto found=v.index.find(id);found!=v.index.end())
@@ -104,7 +105,7 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
     const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==address.account;});
     if(account==v.accounts.end())return;
     const auto append=[&](uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding){
-        AppendEquipmentReference(v,address,stamp,id,std::move(position),binding);
+        AppendEquipmentReference(v,address,stamp,id,std::move(position),binding,static_cast<uint32_t>(current.active_equipment_tab),true);
     };
     for(const auto& item:current.equipment){
         if(item.tab!=current.active_equipment_tab||item.physical_supplement||
@@ -151,9 +152,7 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
            static_cast<uint32_t>(rows.size()),GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS))return;
     const auto before=v.inventory.liveItems.size();
     Character active;active.profession=address.binding.evidence.profession;
-    std::set<uint32_t> seenGroups;
     using SocketKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
-    std::set<SocketKey> seenComponents;
     // First select the active positions; this preserves current location
     // contradiction handling and the existing API position association.
     for(const auto& instance:rows){
@@ -168,15 +167,12 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
             item.id=row.item_id.value;
             if(const auto binding=Live::DecodeBinding(instance.equipment.binding))
                 ApplyEquipmentBinding(item,ItemBinding::FromDecoded(*binding));
-            const auto group=instance.instance_group.value;
-            if(group)seenGroups.insert(group);
-            const auto components=[&](const auto& sockets,uint32_t kind,auto& ids){
+            const auto components=[&](const auto& sockets,auto& ids){
                 for(uint32_t i=0;i<std::size(sockets);++i)if(C::Positive(sockets[i])){
                     ids.push_back(sockets[i].value);
-                    if(group)seenComponents.emplace(group,kind,i,sockets[i].value);
                 }
             };
-            components(row.upgrades,0,item.upgrades);components(row.infusions,1,item.infusions);
+            components(row.upgrades,item.upgrades);components(row.infusions,item.infusions);
         }
         if(item.id||item.explicitly_empty)active.equipment.push_back(std::move(item));
     }
@@ -194,19 +190,19 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
         const auto* slot=C::EquipmentSlot(row.slot);
         if(!slot)continue;
         const auto position="@equipped/Template "+std::to_string(row.template_index+1)+"/"+slot;
-        if(!row.active.value&&(!group||seenGroups.insert(group).second)){
+        if(!row.active.value){
             std::optional<ItemBinding::Facts> binding;
             if(const auto decoded=Live::DecodeBinding(instance.equipment.binding))
                 binding=ItemBinding::FromDecoded(*decoded);
-            AppendEquipmentReference(v,address,stamp,row.item_id.value,position,binding);
+            AppendEquipmentReference(v,address,stamp,row.item_id.value,position,binding,row.template_index+1);
         }
         const auto components=[&](const auto& sockets,uint32_t kind,const char* label){
             for(uint32_t i=0;i<std::size(sockets);++i)if(C::Positive(sockets[i])){
                 const auto id=sockets[i].value;
                 const SocketKey key{group,kind,i,id};
                 if(group)componentsByItem[id].insert(key);
-                if(!row.active.value&&(!group||seenComponents.insert(key).second))
-                    AppendEquipmentReference(v,address,stamp,id,position+"/Installed "+label+" "+std::to_string(i+1),{});
+                if(!row.active.value)
+                    AppendEquipmentReference(v,address,stamp,id,position+"/Installed "+label+" "+std::to_string(i+1),{},row.template_index+1);
             }
         };
         components(row.upgrades,0,"upgrade");components(row.infusions,1,"infusion");

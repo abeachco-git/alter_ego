@@ -202,7 +202,7 @@ int case_native_inventory(int,char**){
         assert(model.inventory.equipmentInstanceCounts.at({"a","Hero",42}).first==2);
         assert(model.inventory.equipmentInstanceCounts.at({"a","Hero",55}).second==2);
         assert(std::count_if(model.inventory.liveItems.begin(),model.inventory.liveItems.end(),
-            [](const auto& row){return row.slot.id==42;})==2);
+            [](const auto& row){return row.slot.id==42;})==3);
         assert(std::all_of(model.inventory.liveItems.begin(),model.inventory.liveItems.end(),
             [](const auto& row){return row.slot.count==0;}));
         // Reproduce the owner screenshot: Vision has one Armory ownership
@@ -230,10 +230,32 @@ int case_native_inventory(int,char**){
         for(const auto& part:layout)for(size_t i=0;i<part.cells.size();++i){
             const auto* evidence=part.EquipmentAt(i);
             if(part.ItemAt(i)==90){++visions;assert(evidence&&evidence->armoryOwned==1&&evidence->observed.size()==2&&!evidence->RetrievedQuantity());}
-            if(part.ItemAt(i)==42){++weapons;assert(evidence&&evidence->RetrievedQuantity()==2&&evidence->observed.size()==2);}
-            if(part.ItemAt(i)==55){++installed;assert(part.key=="installed"&&evidence&&evidence->RetrievedQuantity()==2&&evidence->observed.size()==2);}
+            if(part.ItemAt(i)==42){++weapons;assert(evidence&&evidence->RetrievedQuantity()==2&&evidence->observed.size()==3);}
+            if(part.ItemAt(i)==55){++installed;assert(part.key=="installed"&&evidence&&evidence->RetrievedQuantity()==2&&evidence->observed.size()==3);}
         }
         assert(visions==1&&weapons==1&&installed==1);
+        // Both template references are usage-only, not unknown stacks.
+        const auto visionDetail=PrepareSelectedItem(grid.inventory,{0},90,{},false,
+            [](const auto&){return true;},gridAdmission);
+        assert(visionDetail.personalTotal==1&&visionDetail.liveRows.size()==2);
+        const auto group=std::find_if(visionDetail.locations.begin(),visionDetail.locations.end(),
+            [](const auto& g){return g.rows.size()==2;});
+        assert(group!=visionDetail.locations.end());
+        const auto amounts=visionDetail.LocationAmounts(grid.inventory,group->rows);
+        assert(!amounts.hasQuantity&&!amounts.unknown&&amounts.usageLocations==2);
+        std::set<uint32_t> templates;
+        for(auto i:group->rows){
+            assert(visionDetail.UsageOnlyAt(grid.inventory,i));
+            const auto& slot=visionDetail.RowAt(grid.inventory,i).slot;
+            templates.insert(slot.equipmentTemplate);
+            assert(LocationLabel(slot).find("Template "+std::to_string(slot.equipmentTemplate))!=std::string::npos);
+            assert(slot.equipmentTemplateActive==(slot.equipmentTemplate==1));
+            assert((LocationLabel(slot).find("active when observed")!=std::string::npos)==slot.equipmentTemplateActive);
+        }
+        assert((templates==std::set<uint32_t>{1,2}));
+        auto mixed=group->rows;mixed.push_back(0);
+        const auto total=visionDetail.LocationAmounts(grid.inventory,mixed);
+        assert(total.hasQuantity&&!total.unknown&&total.quantity==1&&total.usageLocations==2);
         auto wrong=address;++wrong.binding.revision;
         const auto before=model.inventory.liveItems.size();
         S::ProjectEquipmentInstanceReferences(model,wrong,rows,101000000);
