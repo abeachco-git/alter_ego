@@ -773,12 +773,6 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 for(auto scope:S::Ordered){
                     if(!(requested&scope))continue;
                     Background::Checkpoint();
-                    // Recheck the live remainder at the actual narrow
-                    // endpoint boundary. A newly covered scope is neutral,
-                    // not a failed API attempt; manual refresh stays explicit.
-                    if(!manual&&!combined&&Live::RuntimeHost::CurrentConfigurationCoverage(*address,&ch).Covers(scope)){
-                        neutralMask|=scope;continue;
-                    }
                     if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[]{return true;})){partial=true;break;}
                     if(scope!=S::Core&&!identityVerified){
                         if(neutralMask&S::Core){
@@ -825,6 +819,14 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         }
                         return true;
                     })){partial=true;break;}
+                    // Applies to original narrow requests AND missing/invalid
+                    // combined fields on every pass through the repair loop.
+                    // Any unused combined reservation was retired above.
+                    if(!CharacterBatch::AdmitScopeRequest(combinedField,manual,scope,ticket,
+                        [&]{return Live::RuntimeHost::CurrentConfigurationCoverage(*address,&ch);},
+                        [&](const auto& unsent){CharacterActivity::Cancel(key,S::Name(scope),unsent);})){
+                        neutralMask|=scope;break;
+                    }
                     bool specVerified=true;
                     scopeError.clear();scopeDeferred=false;
                     try{
@@ -978,6 +980,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         }
                         if(combinedField){
                             CharacterActivity::Cancel(key,S::Name(scope),ticket);
+                            combined->tickets[si]={}; // retired, not a second pending attempt
                             combinedField=nullptr;
                             continue;
                         }

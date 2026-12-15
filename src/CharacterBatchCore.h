@@ -49,6 +49,14 @@ inline std::vector<std::string> AdmitDispatch(const std::vector<std::string>& ca
 inline bool NarrowRepairAllowed(bool restrictedAutomatic,bool original,bool attempted,bool repairable){
     return !restrictedAutomatic||repairable||(original&&!attempted);
 }
+// Existing combined data is parsed independently. Only a missing/rejected
+// field would initiate transport; reconsider coverage at that boundary.
+template<class Coverage,class CancelTicket>
+bool AdmitScopeRequest(const Json* combinedField,bool manual,CharacterScopes::Scope scope,
+    CharacterActivity::Ticket& ticket,Coverage coverage,CancelTicket cancel){
+    return combinedField||!CharacterActivity::CancelCoveredUnsent(manual,ticket,
+        [&]{return coverage().Covers(scope);},cancel);
+}
 inline constexpr const char* Schema="2024-04-01T00:00:00.000Z";
 template<class Encode>
 inline std::string Path(const std::vector<std::string>& names,Encode encode){

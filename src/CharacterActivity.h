@@ -153,6 +153,15 @@ Ticket Begin(const Key& k,const std::string& scope);
 void Cancel(const Key& k,const std::string& scope,const Ticket& t);
 void Defer(const Key& k,const std::string& scope,const Ticket& t);
 void PersistenceFailure(const Key& k,const std::string& scope,const Ticket& t);
+// A reservation that never reaches transport must restore its previous
+// activity, not create a deferral, success or retry. Manual requests still run.
+template<class Covered,class CancelTicket>
+bool CancelCoveredUnsent(bool manual,Ticket& ticket,Covered covered,CancelTicket cancel){
+    if(manual||!covered())return false;
+    if(ticket.serial)cancel(ticket);
+    ticket={};
+    return true;
+}
 class CancelOnShutdown {
     Key key_;
     std::vector<std::pair<std::string,Ticket>> tickets_;

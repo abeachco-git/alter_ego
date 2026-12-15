@@ -152,6 +152,49 @@ int case_character_request(int,char**) {
         const J first={{"name","Nul Sul"},{"created","2020-01-01T00:00:00Z"},{"profession","Warrior"},{"race","Human"},
             {"build_tabs_unlocked",2},{"active_build_tab",1},{"build_tabs",J::array({J{{"tab",1},{"is_active",true}},J{{"tab",2},{"is_active",false}}})},
             {"crafting",J::array()}};
+        // Exercise the actual combined-field selector and production
+        // dispatch gate with a real activity tracker and a counting transport.
+        {
+            namespace A=AlterEgo::CharacterActivity;
+            constexpr int64_t now=200000;
+            const A::Key key{"A","Nul Sul"};
+            for(bool manual:{false,true})for(bool covered:{false,true})for(int mode=0;mode<3;++mode){
+                A::Tracker tracker;
+                tracker.Observe(key.first,key.second,34,true,now);
+                const auto prior=tracker.Begin(key,S::Name(S::Builds),now-2000);
+                tracker.Failure(key,S::Name(S::Builds),prior,"Prior failure");
+                const auto baseline=tracker.Inspect(key,S::Name(S::Builds),0,now,false);
+                auto combined=tracker.Begin(key,S::Name(S::Builds),now);
+                auto response=first;
+                if(mode==0)response.erase("build_tabs"); // absent
+                if(mode==1)response["build_tabs_unlocked"]=3; // incomplete
+                if(mode==2)response["build_tabs"][0]["build"]=nullptr; // rejected during body parse
+                const auto* field=B::Field(response,S::Builds);
+                S::LiveCoverage live;
+                unsigned calls=0,coverageReads=0;
+                const auto cancel=[&](const auto& t){tracker.Cancel(key,S::Name(S::Builds),t);};
+                const auto read=[&]{++coverageReads;return live;};
+                if(mode==2){
+                    assert(field&&B::AdmitScopeRequest(field,manual,S::Builds,combined,read,cancel));
+                    assert(!coverageReads&&!field->at(0).at("build").is_object());
+                    // Same invalid-body retry transition as the worker.
+                    cancel(combined);field=nullptr;
+                }else assert(!field);
+                cancel(combined);
+                auto narrow=tracker.Begin(key,S::Name(S::Builds),now+1);
+                if(covered)live.current=S::Builds; // arrives after combined reservation
+                if(B::AdmitScopeRequest(field,manual,S::Builds,narrow,read,cancel))++calls;
+                assert(calls==static_cast<unsigned>(manual||!covered));
+                if(!calls){
+                    assert(!narrow.serial);
+                    const auto restored=tracker.Inspect(key,S::Name(S::Builds),0,now+2,false);
+                    assert(restored.attempt==baseline.attempt&&restored.error==baseline.error&&
+                        restored.success==baseline.success&&restored.eligibility.due==baseline.eligibility.due);
+                    assert(tracker.Due(key,S::Name(S::Builds),0,0,now+2,false));
+                }else assert(narrow.serial);
+                assert(coverageReads==static_cast<unsigned>(!manual));
+            }
+        }
         const J other={{"name","Other"}};
         auto indexed=B::Index({"Nul Sul","Other"},J::array({other,first}));
         assert(indexed&&indexed->size()==2&&indexed->at("Nul Sul")==first);

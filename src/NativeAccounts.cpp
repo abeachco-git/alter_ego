@@ -1148,7 +1148,9 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                                 throw Background::Cancelled{};
                         }else ticket=attempts.BeginScope(name);
                     }
-                    if(automatic&&CurrentStorageApiCoverage(*Snapshot(),a.id,name,character)){
+                    if(CharacterActivity::CancelCoveredUnsent(!automatic,ticket,
+                        [&]{return CurrentStorageApiCoverage(*Snapshot(),a.id,name,character).has_value();},
+                        [&](const auto& unsent){CharacterActivity::Cancel({a.id,character},name,unsent);})){
                         EndScope(state,true);return;
                     }
                     const auto observedUs=Cache::ObservationTime();
@@ -2074,7 +2076,13 @@ static PhysicalEquipmentResult RequestCharacterStorage(const LinkedAccount& a,co
         return {{0,{},"Character identity changed"},0,0};
     Skinventory::HttpDisposition identityDisposition{};
     std::string identityFailure;
-    auto r=VerifyCharacterAddress(a,address,&identityDisposition,&identityFailure)?
+    const bool verified=VerifyCharacterAddress(a,address,&identityDisposition,&identityFailure);
+    if(verified&&bags&&CharacterActivity::CancelCoveredUnsent(manual,ticket,
+        [&]{return CurrentStorageApiCoverage(*Snapshot(),a.id,scope,character).has_value();},
+        [&](const auto& unsent){CharacterActivity::Cancel(k,scope,unsent);})){
+        PhysicalEquipmentResult result;result.coveredByLive=true;return result;
+    }
+    auto r=verified?
         Request(a,"/v2/characters/"+Encode(character)+(bags?"/inventory":"/equipment?v=2024-04-01T00:00:00.000Z"),{"characters","inventories"}):
         Result{0,{},identityFailure,false,0,identityDisposition};
     return PublishCharacterStorage(a,address,scope,std::move(r),ticket,Now(),true);
