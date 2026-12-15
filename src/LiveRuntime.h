@@ -203,13 +203,6 @@ inline bool ConfigurationContextMatches(const std::optional<GameplayContext::Sam
         ConfigurationTargetMatches(sample,account,name,ready,credentials)&&
         gwl_contract::same_context(sample->wire,expected);
 }
-inline bool ConfigurationEvidenceMatches(const std::optional<GameplayContext::Sample>& sample,
-    const std::string& account,const std::string& name,bool ready,uint64_t credentials,
-    const GWL_Context& expected,uint64_t managementRevision,uint64_t configurationRevision,
-    uint64_t requestedVersion,uint64_t configurationVersion){
-    return requestedVersion==configurationVersion&&ConfigurationContextMatches(sample,account,name,ready,credentials,
-        expected,managementRevision,configurationRevision);
-}
 // Render-frame admission, deliberately outside ranking/comparison caches.
 // Only an explicit inactive inspection renews demand. The existing owner
 // validates identity and generation; reread after renewal retires stale bodies.

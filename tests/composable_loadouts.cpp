@@ -637,7 +637,7 @@ void CheckConfiguration(){
         Persistence::ReconcileBuildReceipt(owner,agrees,Persistence::Receipt{{spec}},2,false);
         assert(!publish(1).BuildBodyConflictMask(2)&&publish(1).BuildBodyConflictMask(1));
         // Actual publication gate rejects a retained owner outside its
-        // identity, gameplay, credential, management or API revision.
+        // identity, gameplay, credential or management revision.
         using namespace AlterEgo::Live;
         GWL_Context ctx{};ctx.size=sizeof(ctx);ctx.session_generation=1;
         ctx.account_generation=1;ctx.character_generation=1;ctx.credential_generation=1;
@@ -646,24 +646,23 @@ void CheckConfiguration(){
         sample.address.credentialGeneration=1;sample.wire=ctx;
         std::optional<GameplayContext::Sample> current=sample;
         const auto qualified=[&](const std::string& account,const std::string& name,bool ready,
-            uint64_t credentials,uint64_t management,uint64_t api){
-            return ConfigurationEvidenceMatches(current,account,name,ready,credentials,ctx,management,1,api,1)
+            uint64_t credentials,uint64_t management){
+            return ConfigurationContextMatches(current,account,name,ready,credentials,ctx,management,1)
                 ?publish(1):ConfigurationEvidence{};
         };
-        assert(qualified("A","Hero",true,1,1,1).BuildConflictFor(1,1));
-        assert(!qualified("A","Other",true,1,1,1).BuildConflictFor(1,1));
-        assert(!qualified("B","Hero",true,1,1,1).BuildConflictFor(1,1));
-        assert(!qualified("A","Hero",false,1,1,1).BuildConflictFor(1,1));
-        assert(!qualified("A","Hero",true,2,1,1).BuildConflictFor(1,1));
-        assert(!qualified("A","Hero",true,1,2,1).BuildConflictFor(1,1));
-        assert(!qualified("A","Hero",true,1,1,2).BuildConflictFor(1,1));
+        assert(qualified("A","Hero",true,1,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Other",true,1,1).BuildConflictFor(1,1));
+        assert(!qualified("B","Hero",true,1,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Hero",false,1,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Hero",true,2,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Hero",true,1,2).BuildConflictFor(1,1));
         ++current->wire.character_generation;
-        assert(!qualified("A","Hero",true,1,1,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Hero",true,1,1).BuildConflictFor(1,1));
         current=sample;++current->wire.map_id;
-        assert(!qualified("A","Hero",true,1,1,1).BuildConflictFor(1,1));
+        assert(!qualified("A","Hero",true,1,1).BuildConflictFor(1,1));
         current.reset();
-        assert(!qualified("A","Hero",true,1,1,1).BuildConflictFor(1,1));
-        // Owner reset follows the existing context/API revision boundary.
+        assert(!qualified("A","Hero",true,1,1).BuildConflictFor(1,1));
+        // Owner reset follows the existing context boundary.
         owner={};
         assert(!publish(1).BuildConflictFor(1,1)&&!owner.Conflict());
     }
@@ -1943,18 +1942,17 @@ void CheckConfiguration(){
         GameplayContext::Sample sample;sample.address.account="A";sample.address.name="Hero";
         sample.address.credentialGeneration=1;sample.wire=ctx;
         std::optional<GameplayContext::Sample> current=sample;
-        const auto qualified=[&](const std::string& account,const std::string& name,uint64_t credentials,uint64_t management,uint64_t api){
-            return ConfigurationEvidenceMatches(current,account,name,true,credentials,ctx,management,1,api,1)
+        const auto qualified=[&](const std::string& account,const std::string& name,uint64_t credentials,uint64_t management){
+            return ConfigurationContextMatches(current,account,name,true,credentials,ctx,management,1)
                 ?publish(1):ConfigurationEvidence{};
         };
-        assert(qualified("A","Hero",1,1,1).EquipmentConflictFor(1,1));
-        assert(!qualified("B","Hero",1,1,1).EquipmentConflictFor(1,1));
-        assert(!qualified("A","Other",1,1,1).EquipmentConflictFor(1,1));
-        assert(!qualified("A","Hero",2,1,1).EquipmentConflictFor(1,1));
-        assert(!qualified("A","Hero",1,2,1).EquipmentConflictFor(1,1));
-        assert(!qualified("A","Hero",1,1,2).EquipmentConflictFor(1,1));
+        assert(qualified("A","Hero",1,1).EquipmentConflictFor(1,1));
+        assert(!qualified("B","Hero",1,1).EquipmentConflictFor(1,1));
+        assert(!qualified("A","Other",1,1).EquipmentConflictFor(1,1));
+        assert(!qualified("A","Hero",2,1).EquipmentConflictFor(1,1));
+        assert(!qualified("A","Hero",1,2).EquipmentConflictFor(1,1));
         ++current->wire.character_generation;
-        assert(!qualified("A","Hero",1,1,1).EquipmentConflictFor(1,1));
+        assert(!qualified("A","Hero",1,1).EquipmentConflictFor(1,1));
         owner={};assert(!publish(1).EquipmentConflictFor(1,1));
     }
     {
@@ -2000,6 +1998,39 @@ void CheckConfiguration(){
             assert(h.evidence.partialLiveBuild&&h.evidence.partialLiveEquipment);
             assert(h.evidence.Rank()==baseline.evidence.Rank()&&h.warnings==baseline.warnings&&h.details==baseline.details);
         }
+        // Current Live bodies remain selected while retrieved metadata and
+        // unrelated publications change. Use the production receipt publisher,
+        // compatibility classifier, and comparison source selector together.
+        auto api=ch;
+        api.account_name="A";api.name="Hero";
+        api.api_build_revision=api.api_equipment_revision=1;
+        api.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=100;
+        api.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=100;
+        api.build_tabs={b};api.build_tabs[0].name="Original";
+        api.equipment_tab_names[1]="Original";
+        const auto retained=evidence(received);
+        auto changed=api;
+        changed.age=100; // unrelated roster publication
+        auto compatible=AlterEgo::Live::Configuration::CompatibleRetrievedConfiguration(&api,changed,{});
+        assert(compatible.build&&compatible.equipment);
+        changed.build_tabs[0].name="Renamed";
+        changed.api_build_revision=changed.api_equipment_revision=2;
+        compatible=AlterEgo::Live::Configuration::CompatibleRetrievedConfiguration(&api,changed,{});
+        assert(compatible.build&&compatible.equipment);
+        changed.equipment_tab_names[1]="Renamed";
+        compatible=AlterEgo::Live::Configuration::CompatibleRetrievedConfiguration(&api,changed,{});
+        assert(compatible.build&&!compatible.equipment);
+        changed.build_tabs[0].terrestrial_skills.heal=99;
+        changed.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Builds)]=0;
+        compatible=AlterEgo::Live::Configuration::CompatibleRetrievedConfiguration(&api,changed,{});
+        assert(!compatible.build&&!compatible.equipment);
+        // Even incompatible retrieved inputs affect only derived comparison.
+        const auto republished=evidence(received);
+        assert(republished.BuildFor(changed,1)==retained.BuildFor(api,1)&&
+               republished.EquipmentFor(changed,1)==retained.EquipmentFor(api,1)&&
+               republished.buildSerial==retained.buildSerial&&republished.equipmentSerial==retained.equipmentSerial);
+        assert(AlterEgo::ConfigurationComparison::Build(changed,*republished.BuildFor(changed,1),false).value.terrestrial_skills.heal==0);
+        assert(AlterEgo::ConfigurationComparison::Equipment(changed,republished.EquipmentFor(changed,1),1,false).has_value());
         // Neither a late worker nor an acquisition failure extends age.
         const auto expiry=received+seconds(10);
         assert(!evidence(expiry).BuildFor(ch,1)&&!evidence(expiry).EquipmentFor(ch,1));

@@ -441,6 +441,9 @@ int case_build_compare_core(int, char**) {
         next.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)]=200;
         stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
         assert(stable.build&&stable.equipment); // unchanged API inputs, not a new Live receipt
+        next.build_tabs[0].name="Renamed";
+        stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
+        assert(stable.build&&stable.equipment); // API template name is metadata only
         next.build_tabs[0].weapons={12,13};next.build_tabs[0].weapons_known=true;
         stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
         assert(stable.build&&stable.equipment); // supplemental weapon IDs cannot invalidate a Live build
