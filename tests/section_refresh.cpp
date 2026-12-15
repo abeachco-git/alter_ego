@@ -202,7 +202,7 @@ int case_section_refresh(int, char**) {
         V::ReconcileIndependent(projected,Period{},*independent[2],cold,2,observed,false,[](auto&){});
         assert(projected.membershipPartial&&projected.objectives.size()==1&&
             !projected.objectives[0].progressKnown&&!projected.objectives[0].claimKnown);
-        assert(V::IndependentEnd(*independent[0],cold,0)==1797120000);
+        assert(V::IndependentEnd(*independent[0],cold,0)==1797119999);
         assert(!V::ContradictsApi(*independent[0],matching,cold,0,observed));
         // Partial updates retain separately aged omitted rows, never renew the
         // complete membership lease or replace it with a guessed empty group.
@@ -217,9 +217,12 @@ int case_section_refresh(int, char**) {
         auto partialGroup=fullGroup;partialGroup.summary.membership=GWL_VAULT_MEMBERSHIP_PARTIAL;
         partialGroup.rows.resize(1);partialGroup.summary.objective_count=1;partialGroup.rows.front().progress=known(1);
         partialGroup.rows.front().completed=known(1);
-        auto newerVaultReceipt=vaultReceipt;newerVaultReceipt.received=vaultStart+std::chrono::seconds(15);newerVaultReceipt.stamp=2;
-        assert(independentOwner.Accept(partialGroup,cold,0,observed+15,newerVaultReceipt,newerVaultReceipt.received));
-        auto retainedGroup=independentOwner.Current(cold,0,observed+15,ctx,newerVaultReceipt.received);
+        auto newerVaultReceipt=vaultReceipt;
+        const auto vaultInterval=F::LiveReadSeconds(F::LiveReadScope::Vault);
+        assert(vaultInterval==5);
+        newerVaultReceipt.received=vaultStart+std::chrono::seconds(vaultInterval);newerVaultReceipt.stamp=2;
+        assert(independentOwner.Accept(partialGroup,cold,0,observed+vaultInterval,newerVaultReceipt,newerVaultReceipt.received));
+        auto retainedGroup=independentOwner.Current(cold,0,observed+vaultInterval,ctx,newerVaultReceipt.received);
         assert(retainedGroup&&V::IndependentComplete(*retainedGroup,observed+15)&&retainedGroup->rows.size()==2&&retainedGroup->rows[0].progress.value==1);
         const auto vaultExpired=vaultStart+std::chrono::seconds(F::LiveObservationSeconds(F::LiveReadScope::Vault));
         retainedGroup=independentOwner.Current(cold,0,observed+20,ctx,vaultExpired);
@@ -244,6 +247,33 @@ int case_section_refresh(int, char**) {
         auto nextWeek=cold;nextWeek.epochs[1]+=604800;
         independent=V::QualifiedIndependent(independentRows,nextWeek,1797233400);
         assert(!independent[0]&&!independent[1]&&independent[2]);
+        // Owner capture: game deadline six seconds after calendar midnight.
+        constexpr int64_t captureNow=1797307974, nativeEnd=1797379206;
+        auto captureFence=cold;captureFence.epochs={1797292800,1797233400,0};
+        auto captureSummary=dailySummary;captureSummary.period_end_unix_ms={GWL_VALUE_KNOWN,0,1797379206000ull};
+        auto mining=dailyRow;mining.objective_id=128;mining.period_end_unix_ms=captureSummary.period_end_unix_ms;
+        mining.required=known(15);mining.progress=known(15);mining.completed=known(1);mining.claimed=known(1);
+        auto weeklyCapture=weeklySummary;weeklyCapture.period_end_unix_ms={GWL_VALUE_KNOWN,0,1797838200000ull};
+        auto weeklyCaptureRow=weeklyRow;weeklyCaptureRow.period_end_unix_ms=weeklyCapture.period_end_unix_ms;
+        independentRows={captureSummary,mining,weeklyCapture,weeklyCaptureRow,specialSummary,specialRow};
+        auto captured=V::QualifiedIndependent(independentRows,captureFence,captureNow);
+        assert(captured[0]&&captured[1]&&captured[2]&&V::IndependentEnd(*captured[0],captureFence,0)==nativeEnd);
+        Period staleMining;auto staleMiningRow=previousObjective;
+        staleMiningRow.id=128;staleMiningRow.progress_complete=15;staleMiningRow.progress_current=0;staleMiningRow.claimed=false;
+        staleMining.objectives.push_back(staleMiningRow);
+        V::ReconcileIndependent(projected,staleMining,*captured[0],captureFence,0,captureNow,true,[](auto&){});
+        assert(projected.objectives.size()==1&&projected.objectives[0].progress_current==15&&projected.objectives[0].claimed);
+        V::IndependentGroupState captureOwner;
+        assert(captureOwner.Accept(*captured[0],captureFence,0,captureNow,vaultReceipt,vaultStart));
+        auto wrongCalendar=captureFence;wrongCalendar.epochs[0]=0;
+        assert(captureOwner.Current(wrongCalendar,0,captureNow,ctx,vaultStart));
+        assert(!captureOwner.Current(captureFence,0,nativeEnd,ctx,vaultStart));
+        auto nextNative=*captured[0];nextNative.summary.period_end_unix_ms.value+=86400000ull;
+        nextNative.rows.front().period_end_unix_ms=nextNative.summary.period_end_unix_ms;
+        nextNative.rows.front().progress=known(0);nextNative.rows.front().completed=known(0);nextNative.rows.front().claimed=known(0);
+        assert(captureOwner.Accept(nextNative,captureFence,0,nativeEnd,vaultReceipt,vaultStart));
+        auto newPeriod=captureOwner.Current(captureFence,0,nativeEnd,ctx,vaultStart);
+        assert(newPeriod&&newPeriod->rows.size()==1&&newPeriod->rows.front().progress.value==0);
         auto noEnd=row;noEnd.period_end_unix_ms={};
         assert(V::Qualified({noEnd},f,observed).empty());
         auto previous=row;previous.period_end_unix_ms.value-=86400000ull;

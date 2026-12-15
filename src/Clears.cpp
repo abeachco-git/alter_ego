@@ -1403,8 +1403,15 @@ static void RenderVaultTab(const std::string& dailyResetStr,const std::string& w
     }
     VaultPeriod daily,weekly,special;
     std::chrono::system_clock::time_point seasonEnd;
-    CaptureVaultDisplay(daily,weekly,special,seasonEnd);
-    AlterEgo::CompletionViews::RenderVaultPeriods(dailyResetStr,weeklyResetStr,daily,weekly,special,seasonEnd);
+    VaultDisplayCoverage coverage;
+    CaptureVaultDisplay(daily,weekly,special,seasonEnd,&coverage);
+    const auto countdown=[&](size_t index,const VaultPeriod& period,const std::string& fallback){
+        if(!period.liveMembership||coverage.ends[index]<=0)return fallback;
+        const auto end=std::chrono::system_clock::from_time_t(static_cast<std::time_t>(coverage.ends[index]));
+        return FormatTimeUntilReset(end,std::chrono::hours(0));
+    };
+    AlterEgo::CompletionViews::RenderVaultPeriods(countdown(0,daily,dailyResetStr),
+        countdown(1,weekly,weeklyResetStr),daily,weekly,special,seasonEnd);
     ImGui::EndChild();
 }
 

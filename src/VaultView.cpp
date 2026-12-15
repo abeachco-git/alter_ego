@@ -206,7 +206,7 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
         using State=SectionRefresh::VaultChestState;
         // Daily has an independently observed individual-claim counter.
         // Do not turn a derived lower bound into a group reward claim.
-        const auto lowerBound=sectionIndex==0&&!period.liveMembership?SectionRefresh::DailyClaimProgressLowerBound(period):std::nullopt;
+        const auto lowerBound=sectionIndex==0?SectionRefresh::DailyClaimProgressLowerBound(period):std::nullopt;
         if(lowerBound){
             ImGui::TextDisabled("Completion chest: at least %d/%d claimed",
                 *lowerBound,period.meta_progress_complete);

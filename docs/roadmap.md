@@ -1,5 +1,6 @@
 # Roadmap — outstanding work
 
+- [ ] **D13.4.4 native Vault period authority (owner approved):** reject expired/malformed Live evidence, not calendar differences; native period identity/countdowns/reminders, five-second demand cadence, daily claim lower bound. Owner capture objective 128 at 15/15 claimed and native deadline 1797379206000 ms. Exact-commit CI, verified DLL and owner retest pending.
 - [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, direct Whisper Self icon, suppress location disclosure for guidance-only rows, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
 
 Only outstanding engineering work, investigation and proposals belong here. Remove completed implementation and delivery; record exact verified checkpoints in [development status](development-status.md). Owner live acceptance is separate in [live acceptance](live-acceptance.md), and distribution gates remain in the [release checklist](release-checklist.md). Owner acceptance of delivered work is not authorization for new functionality, source acquisition, schema changes, releases or main merges.

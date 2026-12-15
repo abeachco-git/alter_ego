@@ -108,20 +108,14 @@ inline bool PublicationAllowed(bool independent,bool demandCurrent,const Fence& 
         (independent||(!apiFetching&&issued==current));
 }
 // Independent receipts have their own period evidence, not an API generation.
-// Daily/weekly boundaries are local UTC calculations, Special is native.
-// Normalize the inclusive daily end for stable reminder identities.
+// Every independent group uses the game's own deadline, not a calendar or API gate.
 struct IndependentGroup {
     GWL_VaultObservation summary{};
     std::vector<GWL_VaultObservation> rows;
 };
 using IndependentGroups=std::array<std::optional<IndependentGroup>,3>;
-inline bool IndependentDeadline(const GWL_U64& deadline,const Fence& fence,size_t index,int64_t now){
-    if(index>=3||now<=0||!gwl_contract::vault_current_period(deadline,static_cast<uint64_t>(now)*1000))return false;
-    if(index==2)return true;
-    const auto end=ExpectedEnd(fence,index);
-    if(end<=0)return false;
-    const auto expected=static_cast<uint64_t>(end)*1000;
-    return deadline.value==expected||(index==0&&deadline.value==expected-1000);
+inline bool IndependentDeadline(const GWL_U64& deadline,const Fence&,size_t index,int64_t now){
+    return index<3&&now>0&&gwl_contract::vault_current_period(deadline,static_cast<uint64_t>(now)*1000);
 }
 inline bool IndependentCurrent(const IndependentGroup& g,const Fence& fence,size_t index,int64_t now){
     return index<3&&g.summary.group==GWL_VAULT_DAILY+index&&
@@ -131,8 +125,8 @@ inline bool IndependentCurrent(const IndependentGroup& g,const Fence& fence,size
 inline bool IndependentComplete(const IndependentGroup& g,int64_t now){
     return now>0&&Live::CurrentCompleteVaultMembership(g.summary,static_cast<uint64_t>(now)*1000);
 }
-inline int64_t IndependentEnd(const IndependentGroup& g,const Fence& fence,size_t index){
-    return index<2?ExpectedEnd(fence,index):static_cast<int64_t>(g.summary.period_end_unix_ms.value/1000);
+inline int64_t IndependentEnd(const IndependentGroup& g,const Fence&,size_t){
+    return static_cast<int64_t>(g.summary.period_end_unix_ms.value/1000);
 }
 inline IndependentGroups QualifiedIndependent(const std::vector<Live::VaultReadRow>& selected,const Fence& fence,int64_t now){
     IndependentGroups out;
@@ -168,7 +162,7 @@ class IndependentGroupState {
                     const GWL_Context& context,Clock::time_point steady)const{
         return row.receipt.CurrentStamp(context,steady)&&
             IndependentDeadline(row.row.period_end_unix_ms,fence,index,now)&&
-            (index<2?ExpectedEnd(fence,index):static_cast<int64_t>(row.row.period_end_unix_ms.value/1000))==end_;
+            static_cast<int64_t>(row.row.period_end_unix_ms.value/1000)==end_;
     }
 public:
     bool Accept(const IndependentGroup& group,const Fence& fence,size_t index,int64_t now,
