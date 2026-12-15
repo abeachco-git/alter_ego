@@ -66,6 +66,11 @@ inline uint64_t StorageApiRemainder(const ReadModel& v,const NativeInventory::Li
     }
     return RefreshEngine::LiveApiRemainder(required,covered,0,true);
 }
+inline std::optional<int64_t> StorageApiCoverageStamp(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
+    const std::string& account,const std::string& scope,const std::string& character){
+    if(StorageApiRemainder(v,admission,account,scope,character))return {};
+    return admission.receipts.at(scope)/1000000;
+}
 // The current configuration receipt is already admitted by the existing
 // Live watcher. Associate only an exact, unique active physical position;
 // an Armory entry, installed component or inactive template is not another

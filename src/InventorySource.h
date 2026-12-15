@@ -104,7 +104,7 @@ RefreshStatus::Scope InspectScope(const std::string& account,const std::string& 
 // A newer terminal progress observation can update activity only.
 RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std::string& scope,
     const std::string& character,const NativeInventory::ScopeState* stored,const NativeInventory::ScopeState* live,
-    bool permitted,int64_t now,RefreshStatus::Phase phase);
+    bool permitted,int64_t now,RefreshStatus::Phase phase,std::optional<int64_t> coverage={});
 void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild,
     const std::string& liveScope={},const NativeInventory::CharacterFilter& liveCharacters={});
 // Observe the actual visible frame without dispatching API or Live work.

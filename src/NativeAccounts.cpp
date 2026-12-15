@@ -756,8 +756,7 @@ std::optional<int64_t> CurrentStorageApiCoverage(const InventorySource::ReadMode
     const auto bit=LiveStorage::Capability(domain);
     if(!LiveHost::HasCapability(bit))return {};
     const auto admission=InventorySource::PublishedItemAdmission(view,sample->address,sample->wire,bit,std::chrono::steady_clock::now());
-    if(InventorySource::StorageApiRemainder(view,admission,account,scope,character))return {};
-    return admission.receipts.at(scope)/1000000;
+    return InventorySource::StorageApiCoverageStamp(view,admission,account,scope,character);
 }
 // Same eligibility and access evidence for automatic admission and footer
 // projection. The inspection is read-only; only admission owns dispatch.
@@ -2845,8 +2844,8 @@ const char* RetainedWarning(const NativeInventory::GuildRow& g){
 bool IsGuildFresh(const NativeInventory::GuildRow& g){return GuildFresh(g);}
 RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,const std::string& character,const NativeInventory::ScopeState* state,bool permitted,int64_t now,RefreshStatus::Phase phase){return InspectStorageScope(account,scope,character,state,permitted,now,phase);}
 RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std::string& scope,const std::string& character,
-    const NativeInventory::ScopeState* stored,const NativeInventory::ScopeState* live,bool permitted,int64_t now,RefreshStatus::Phase phase){
-    const auto coverage=CurrentStorageApiCoverage(*Snapshot(),account,scope,character);
+    const NativeInventory::ScopeState* stored,const NativeInventory::ScopeState* live,bool permitted,int64_t now,RefreshStatus::Phase phase,
+    std::optional<int64_t> coverage){
     auto retained=InspectStorageScope(account,scope,character,stored,permitted,now,phase,coverage);
     if(coverage)return retained;
     // A live terminal result must be demonstrably newer than the stored

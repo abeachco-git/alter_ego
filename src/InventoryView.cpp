@@ -1112,19 +1112,20 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             // Coverage and rows must describe the same immutable publication.
             // Live activity is supplied independently by phaseFor.
             const auto it=v->scopes.find(key),live=work.scopes.find(key);
+            const auto coverage=InventorySource::StorageApiCoverageStamp(*v,displayAdmission,a.id,dataset,ch);
             auto inspected=InventorySource::InspectPublishedScope(a.id,dataset,ch,it!=v->scopes.end()?&it->second:nullptr,
-                live!=work.scopes.end()?&live->second:nullptr,ScopePermitted(a,dataset),now,phaseFor(key));
-            // Display freshness follows actual admitted evidence, not the
-            // independent API scheduler's logout propagation clock.
-            if(dataset=="Bags"){
+                live!=work.scopes.end()?&live->second:nullptr,ScopePermitted(a,dataset),now,phaseFor(key),coverage);
+            // Retained quantity coverage describes the displayed location
+            // evidence, not completion of the independent API remainder.
+            std::optional<R::Scope> bagObservation;
+            if(summaries&&dataset=="Bags"&&!coverage){
                 auto stamp=displayAdmission.RetainedBagStamp(v->inventory.liveItems,a.id,ch);
                 if(!stamp&&displayAdmission.CompleteQuantities(v->inventory.liveItems,a.id,dataset,ch)){
                     const auto receipt=displayAdmission.receipts.find(dataset);
                     if(receipt!=displayAdmission.receipts.end())stamp=receipt->second/1000000;
                 }
                 if(stamp&&*stamp>0&&*stamp<=now){
-                    inspected.success=*stamp;inspected.fresh=true;
-                    inspected.access=R::Access::Allowed;
+                    bagObservation.emplace();bagObservation->success=*stamp;bagObservation->fresh=true;
                 }
             }
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
@@ -1137,6 +1138,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             if(summaries){
                 summary[label].Add(inspected,now);
                 if(equipment)summary["Equipment (Live)"].Add(*equipment,now);
+                if(bagObservation)summary["Bags (Live quantities)"].Add(*bagObservation,now);
             }
             if(failures&&inspected.failed&&failures->size()<12){
                 auto row=R::ScopeActivityRow(label,inspected,now);
