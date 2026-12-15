@@ -61,7 +61,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     bool explicitBuild,bool explicitEquipment,const Live::RuntimeHost::ConfigurationEvidence& evidence) {
     // Use the frame's exact target, tabs and receipt for ranking and
     // detailed comparison. Navigation changes take effect next frame.
-    const auto* selected=ComparisonSelection::BuildSource(*character,displayedBuildTab,evidence.ObservedBuildTab(*character),evidence.activeBuild.get());
+    const auto* selected=ComparisonSelection::BuildSource(*character,displayedBuildTab,evidence.ObservedBuildTab(*character),evidence.BuildFor(*character,evidence.ObservedBuildTab(*character)));
     if(!selected){
         ImGui::TextDisabled("Active build body is unavailable. Select a retrieved tab or refresh the character.");
         return;
@@ -560,7 +560,7 @@ void Render(const Context& view,uint64_t visit) {
     const auto currentAccount=AlterEgo::GW2API::GetCurrentAccountName();
     const auto activeEvidence=Live::RuntimeHost::CurrentConfiguration(currentAccount,view.currentCharacter,charRev);
     const auto available=[&](const Character& ch){
-        return !ch.build_tabs.empty()||(ch.account_name==currentAccount&&ch.name==view.currentCharacter&&activeEvidence.ObservedBuildTab(ch)>0);
+        return !ch.build_tabs.empty()||Live::RuntimeHost::DisplayConfiguration(ch,charRev).ObservedBuildTab(ch)>0;
     };
     std::vector<const AlterEgo::Character*> compareMatches;
     compareMatches.reserve(compareRoster.size());
@@ -595,8 +595,8 @@ void Render(const Context& view,uint64_t visit) {
     static std::chrono::steady_clock::time_point autoUpdated{};
     const auto now=std::chrono::steady_clock::now();
     const bool currentTarget=target->account_name==currentAccount&&target->name==view.currentCharacter;
-    auto liveEvidence=currentTarget?activeEvidence:Live::RuntimeHost::ConfigurationEvidence{};
-    const int maxTab=view.equipmentTabCount(*target);
+    auto liveEvidence=Live::RuntimeHost::DisplayConfiguration(*target,charRev);
+    const int maxTab=std::max(view.equipmentTabCount(*target),Live::RuntimeHost::RetainedEquipmentTabCount(liveEvidence));
     if(view.state.equipmentTab<0||view.state.equipmentTab>maxTab)view.state.equipmentTab=0;
     const int activeTab=view.activeEquipmentTab(*target);
     if(view.state.buildTab>=static_cast<int>(target->build_tabs.size()))view.state.buildTab=-1;
@@ -607,7 +607,7 @@ void Render(const Context& view,uint64_t visit) {
     const int requestedBuild=explicitBuild?target->build_tabs[view.state.buildTab].tab:liveEvidence.ObservedBuildTab(*target);
     const int requestedEquip=ComparisonSelection::EquipmentTab(view.state.equipmentTab,
         activeTab>=1&&activeTab<=maxTab?activeTab:1,liveEvidence.ObservedEquipmentTab(*target));
-    if(currentTarget)liveEvidence=Live::RuntimeHost::ResolveVisibleConfigurationEvidence(
+    liveEvidence=Live::RuntimeHost::ResolveVisibleConfigurationEvidence(
         *target,requestedBuild,explicitBuild,requestedEquip,explicitEquipment,charRev,std::move(liveEvidence));
     const int observedBuild=liveEvidence.ObservedBuildTab(*target),observedEquipment=liveEvidence.ObservedEquipmentTab(*target);
     const int currentBuild=ComparisonSelection::BuildIndex(*target,view.state.buildTab,view.activeBuildIndex(*target),observedBuild);
@@ -641,7 +641,7 @@ void Render(const Context& view,uint64_t visit) {
     }
     const AlterEgo::Character* character = target;
     const int selectedBuild=currentBuild;
-    const auto* live=ComparisonSelection::BuildSource(*character,selectedBuild,observedBuild,liveEvidence.activeBuild.get());
+    const auto* live=ComparisonSelection::BuildSource(*character,selectedBuild,observedBuild,liveEvidence.BuildFor(*character,observedBuild));
     const ImVec4 compareLabelColor = ImGui::ColorConvertU32ToFloat4(
         AlterEgo::CompletionTheme::kAvailableText);
     if (ImGui::BeginTable("##compareSelectors", 2,

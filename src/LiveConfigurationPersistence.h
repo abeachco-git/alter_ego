@@ -1,6 +1,7 @@
 #pragma once
 #include "LiveConfiguration.h"
 #include "LiveConfigurationStore.h"
+#include <memory>
 
 namespace AlterEgo::Live::Configuration {
 namespace Persistence {
@@ -209,6 +210,162 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
     }
     return out.equipment.empty()?std::nullopt:std::optional<Character>(std::move(out));
 }
+// Browsing uses admitted facts, not a synthetic current receipt. Keep the
+// same semantic coordinates as the durable store; omitted fields never
+// advance their age. No API watermark participates in this projection.
+struct BrowsingBodies {
+    std::array<std::shared_ptr<const BuildTemplate>,GWL_MAX_TEMPLATES+1> builds{};
+    std::array<std::shared_ptr<const Character>,GWL_MAX_TEMPLATES+1> equipment{};
+    int buildSelection=0,equipmentSelection=0;
+    int64_t buildStamp=0,equipmentStamp=0;
+};
+struct BrowsingHistory {
+    using Retained=Cache::LiveConfigurationStore::Retained;
+    std::vector<Retained> rows;
+    static bool SameCoordinate(const Field& a,const Field& b){
+        return Cache::LiveConfigurationStore::StorageKind(a)==Cache::LiveConfigurationStore::StorageKind(b)&&
+            a.tab==b.tab&&a.position==b.position;
+    }
+    void Observe(const Receipt& receipt,int64_t stamp){
+        using namespace Cache::LiveConfigurationStore;
+        if(stamp<=0)return;
+        // Receipt order is base, dependent fields, then dyes. Keep parent
+        // replacement local; a changed base or skin retires its dependents.
+        for(const auto& observed:receipt.fields){
+            Field field=observed;
+            auto old=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return SameCoordinate(r.field,field);});
+            if(old!=rows.end()&&old->observedUs>=stamp)continue;
+            if(field.kind==Kind::Item){
+                if(old!=rows.end()&&old->field.values[0]==field.values[0]&&field.values[0]&&old->field.binding){
+                    auto binding=*old->field.binding;
+                    if(field.binding){
+                        const auto& b=*field.binding;
+                        if(b.accountBound)binding.accountBound=b.accountBound;
+                        if(b.characterBound)binding.characterBound=b.characterBound;
+                        if(b.acquirePolicy)binding.acquirePolicy=b.acquirePolicy;
+                        if(b.usePolicy)binding.usePolicy=b.usePolicy;
+                        if(b.owner)binding.owner=b.owner;
+                        if(binding.characterBound==false)binding.owner.reset();
+                    }
+                    field.binding=std::move(binding);
+                }
+                rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
+                    return r.field.tab==field.tab&&r.field.position==field.position&&r.field.dependency&&
+                        r.field.dependency!=field.values[0]&&r.observedUs<stamp;
+                }),rows.end());
+            }else if(field.kind==Kind::Skin){
+                rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
+                    return r.field.tab==field.tab&&r.field.position==field.position&&DyeKind(r.field.kind)&&
+                        r.field.values[0]!=field.values[0]&&r.observedUs<stamp;
+                }),rows.end());
+            }else if(SocketKind(field.kind)){
+                // Applicability without an installed/empty observation is
+                // not replacement evidence for a previously known socket.
+                if(field.values[0]==static_cast<uint32_t>(SocketPositionState::ApplicableUnknown)&&
+                   old!=rows.end()&&old->field.dependency==field.dependency&&
+                   (old->field.values[0]==static_cast<uint32_t>(SocketPositionState::Installed)||
+                    old->field.values[0]==static_cast<uint32_t>(SocketPositionState::Unused)))continue;
+                const auto aggregate=field.kind<=Kind::Upgrade2?Kind::Upgrades:Kind::Infusions;
+                // A newly observed coordinate cannot be overridden by a
+                // previous aggregate with no independent positional mapping.
+                // A same-receipt aggregate has already qualified this group.
+                const bool changed=old==rows.end()||old->field.values!=field.values;
+                if(changed)rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
+                    return r.field.kind==aggregate&&r.field.tab==field.tab&&r.field.position==field.position&&r.observedUs<stamp;
+                }),rows.end());
+            }else if((field.kind==Kind::Upgrades||field.kind==Kind::Infusions)&&field.partial&&
+                     old!=rows.end()&&!old->field.partial&&old->field.dependency==field.dependency){
+                // Partial positives cannot assert removal or a complete
+                // multiset. Retain a compatible older complete observation.
+                auto previous=old->field.values;bool contained=true;
+                for(int i=0;i<field.count;++i){
+                    auto it=std::find(previous.begin(),previous.begin()+old->field.count,field.values[i]);
+                    if(it==previous.begin()+old->field.count){contained=false;break;}
+                    *it=0;
+                }
+                if(contained)continue;
+            }else if(field.kind==Kind::LegendPair&&old!=rows.end()&&old->field.values[0]==3&&field.values[0]!=3){
+                // The configured pair is unordered: a partial observation
+                // of one member does not establish removal of its partner.
+                bool contained=true;
+                for(unsigned i=0;i<2;++i)if(field.values[0]&(1u<<i))
+                    contained=contained&&(field.values[i+1]==old->field.values[1]||field.values[i+1]==old->field.values[2]);
+                if(contained)continue;
+            }
+            old=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return SameCoordinate(r.field,field);});
+            Retained next{field,stamp,0,{}};
+            if(field.kind==Kind::Specialization&&field.count==4){
+                for(unsigned i=0;i<3;++i){
+                    if(field.TraitKnown(i))next.traitUs[i]=stamp;
+                    else if(old!=rows.end()&&old->field.count==4&&old->field.values[0]==field.values[0]&&old->field.TraitKnown(i)){
+                        next.field.values[i+1]=old->field.values[i+1];
+                        next.field.empty_traits|=old->field.empty_traits&(1u<<i);
+                        next.traitUs[i]=old->traitUs[i];
+                    }
+                }
+            }
+            if(field.kind==Kind::Specialization&&!AnonymousSpecialization(field)){
+                // Same-parent sparse tiers do not reassign anonymous traits.
+                // A newly identified parent or explicit empty retires the
+                // anonymous line, as in durable admission.
+                if(old==rows.end()||old->field.count!=field.count||old->field.values[0]!=field.values[0]){
+                    rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
+                        return AnonymousSpecialization(r.field)&&r.field.tab==field.tab&&r.field.position==field.position&&r.observedUs<stamp;
+                    }),rows.end());
+                }
+            }
+            old=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return SameCoordinate(r.field,field);});
+            if(old==rows.end())rows.push_back(std::move(next));else *old=std::move(next);
+        }
+    }
+    template<class LegendIdentifier>
+    BrowsingBodies Project(const std::string& profession,LegendIdentifier legendIdentifier)const{
+        using namespace Cache::LiveConfigurationStore;
+        BrowsingBodies out;
+        std::array<Receipt,GWL_MAX_TEMPLATES+1> builds,gear;
+        for(const auto& row:rows){
+            const auto& f=row.field;
+            auto& domainStamp=Build(f.kind)?out.buildStamp:out.equipmentStamp;
+            domainStamp=std::max(domainStamp,row.observedUs);
+            if(f.kind==Kind::BuildSelection){out.buildSelection=static_cast<int>(f.values[0]);continue;}
+            if(f.kind==Kind::EquipmentSelection){out.equipmentSelection=static_cast<int>(f.values[0]);continue;}
+            if(f.kind==Kind::Specialization&&AnonymousSpecialization(f)){
+                // Never attach anonymous trait coordinates to an older
+                // parent. Preserve the qualified parent separately below.
+                if(std::any_of(rows.begin(),rows.end(),[&](const auto& r){
+                    return r.field.kind==Kind::Specialization&&!AnonymousSpecialization(r.field)&&
+                        r.field.tab==f.tab&&r.field.position==f.position;
+                }))continue;
+            }
+            Field projected=f;
+            if(f.kind==Kind::Specialization&&!AnonymousSpecialization(f)&&f.count==4)
+                for(const auto& r:rows)if(AnonymousSpecialization(r.field)&&r.field.tab==f.tab&&r.field.position==f.position)
+                    for(unsigned i=0;i<3;++i)if(r.traitUs[i]>row.traitUs[i]){
+                        projected.values[i+1]=0;projected.empty_traits&=static_cast<uint8_t>(~(1u<<i));
+                    }
+            (Build(f.kind)?builds:gear)[f.tab].fields.push_back(std::move(projected));
+        }
+        for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab){
+            if(!builds[tab].fields.empty()){
+                BuildTemplate seed;seed.tab=tab;seed.profession=profession;seed.is_active=tab==out.buildSelection;
+                for(int env=0;env<2;++env)if(const auto* pair=builds[tab].Find(Kind::LegendPair,tab,env)){
+                    auto& dst=env?seed.legends.aquatic:seed.legends.terrestrial;
+                    for(int i=0;i<2;++i)if(pair->values[0]&(1u<<i)){
+                        const auto code=pair->values[i+1]-1;seed.configured_legend_codes[env*2+i]=code;
+                        if(code)dst[i]=legendIdentifier(code);
+                    }
+                }
+                if(auto body=AdmittedBuild(seed,builds[tab]))out.builds[tab]=std::make_shared<const BuildTemplate>(std::move(*body));
+            }
+            if(!gear[tab].fields.empty()){
+                Character seed;seed.profession=profession;seed.active_equipment_tab=tab;
+                if(auto body=AdmittedEquipment(seed,gear[tab]))out.equipment[tab]=std::make_shared<const Character>(std::move(*body));
+            }
+        }
+        return out;
+    }
+};
+
 // A failed or rejected field can preserve a positive contradiction but
 // cannot clear one. Admission of unrelated fields is immaterial.
 inline void RestrictBuildAgreement(Differences& differences,const Receipt& receipt,int tab,bool selection){

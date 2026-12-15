@@ -848,7 +848,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
 
     // Equipment tab selector. Inactive characters keep their last admitted
     // observation; gameplay actions and capture still use current receipts.
-    auto evidence=Live::RuntimeHost::DisplayEquipmentConfiguration(ch,GW2API::GetCharacterDataRevision());
+    auto evidence=Live::RuntimeHost::DisplayConfiguration(ch,GW2API::GetCharacterDataRevision());
     const int observed=evidence.ObservedEquipmentTab(ch);
     const int retrievedMax=EquipmentTabCore::Count(ch);
     const int maxTab=std::max({retrievedMax,observed,Live::RuntimeHost::RetainedEquipmentTabCount(evidence)});
@@ -890,11 +890,8 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Refresh the displayed tab immediately after a chip selection.
     if (state.equipmentTab > 0 && state.equipmentTab <= maxTab)
         tab = state.equipmentTab;
-    if(evidence.equipmentRetained)
-        Live::RuntimeHost::ResolveRetainedEquipmentDisplay(ch,tab,evidence);
-    else
-        evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,tab,state.equipmentTab>0,
-            GW2API::GetCharacterDataRevision(),std::move(evidence));
+    evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,tab,state.equipmentTab>0,
+        GW2API::GetCharacterDataRevision(),std::move(evidence));
     const auto projection=ConfigurationComparison::Equipment(ch,evidence.EquipmentFor(ch,tab),tab,
         evidence.MissingSelectedEquipmentBody(ch,tab,
             [](const Character& owner,int selected){return CaptureSource::HasRetrievedEquipmentBody(owner,selected);}));
@@ -978,7 +975,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
                 if(evidence.activeBuild&&evidence.activeBuild->profession==ch.profession&&
                    (buildTab>0?evidence.activeBuild->tab==buildTab:
                     !evidence.BuildConflictFor(evidence.activeBuild->tab,ch.active_build_tab)))
-                    active=evidence.activeBuild.get();
+                    active=evidence.BuildFor(ch,buildTab);
                 else {
                     bool multiple=false;
                     for(const auto& build:ch.build_tabs)if(buildTab>0?build.tab==buildTab:build.is_active){if(active)multiple=true;active=&build;}
@@ -1003,7 +1000,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
 }
 void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& actions) {
     const auto revision=GW2API::GetCharacterDataRevision();
-    auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,revision);
+    auto evidence=Live::RuntimeHost::DisplayConfiguration(ch,revision);
     const int observed=evidence.ObservedBuildTab(ch);
     const int retrievedCount=static_cast<int>(ch.build_tabs.size());
     const int autoIndex=ConfigurationComparison::DetailBuildIndex(ch,-1,observed);
@@ -1048,7 +1045,7 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
     // Capture and export use the same exact selected template.
     const int requestedTab=selected>=0&&selected<retrievedCount?ch.build_tabs[selected].tab:observed;
     evidence=Live::RuntimeHost::ResolveVisibleBuildEvidence(ch,requestedTab,state.buildTab>=0,revision,std::move(evidence));
-    const auto* bt=ComparisonSelection::BuildSource(ch,selected<retrievedCount?selected:-1,observed,evidence.activeBuild.get());
+    const auto* bt=ComparisonSelection::BuildSource(ch,selected<retrievedCount?selected:-1,observed,evidence.BuildFor(ch,observed));
     if(!bt){
         ImGui::TextDisabled("No current build observation.");
         return;
@@ -1099,7 +1096,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
         address?NativeAccounts::CharacterPets(address->Reference()):PO::Collection{},
         buildsVerified?PO::BuildMemberships(ch.build_tabs):PO::Memberships{});
     if(address){NativeAccounts::PollPetDemand(*address);NativeAccounts::OverlayCurrentPetOwnership(*address,ownership);}
-    const auto configuration=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    const auto configuration=Live::RuntimeHost::DisplayConfiguration(ch,GW2API::GetCharacterDataRevision());
     const int observed=configuration.ObservedBuildTab(ch);
     const int activeTab=observed>0?observed:
         configuration.BuildConflictFor(ch.active_build_tab,ch.active_build_tab)?0:ch.active_build_tab;

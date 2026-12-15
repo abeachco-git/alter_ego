@@ -5,6 +5,7 @@
 #include "LiveGameplayContext.h"
 #include "CharacterBuildTypes.h"
 #include "LiveConfiguration.h"
+#include "LiveConfigurationPersistence.h"
 #include <functional>
 #include <memory>
 #include <chrono>
@@ -63,6 +64,8 @@ struct ConfigurationEvidence {
     int64_t instanceObservedUs=0;
     std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> equipmentInstances;
     bool equipmentRetained=false;
+    bool browsing=false;
+    std::shared_ptr<const Configuration::Persistence::BrowsingBodies> browsingBodies;
     std::shared_ptr<const Character> activeEquipment;
     // Selection is independently qualified by a scoped active marker.
     int buildSelection=0,equipmentSelection=0;
@@ -90,6 +93,8 @@ struct ConfigurationEvidence {
     }
     const BuildTemplate* BuildFor(const Character& ch,int tab)const{
         if(profession!=ch.profession)return nullptr;
+        if(browsingBodies&&tab>0&&tab<=static_cast<int>(GWL_MAX_TEMPLATES)&&browsingBodies->builds[tab])
+            return browsingBodies->builds[tab].get();
         if(activeBuild&&activeBuild->tab==tab&&activeBuild->profession==ch.profession)return activeBuild.get();
         if(inactiveBuild&&inactiveBuild->tab==tab&&inactiveBuild->profession==ch.profession)return inactiveBuild.get();
         return nullptr;
@@ -130,6 +135,8 @@ struct ConfigurationEvidence {
     }
     const Character* EquipmentFor(const Character& ch,int tab)const{
         if(profession!=ch.profession)return nullptr;
+        if(browsingBodies&&tab>0&&tab<=static_cast<int>(GWL_MAX_TEMPLATES)&&browsingBodies->equipment[tab])
+            return browsingBodies->equipment[tab].get();
         if(activeEquipment&&activeEquipment->active_equipment_tab==tab&&activeEquipment->profession==ch.profession)
             return activeEquipment.get();
         if(inactiveEquipment&&inactiveEquipment->active_equipment_tab==tab&&inactiveEquipment->profession==ch.profession)
@@ -150,10 +157,12 @@ struct ConfigurationEvidence {
         else if(EquipmentConflictFor(tab,ch.active_equipment_tab))result.InvalidateEquipment();
     }
     int ObservedBuildTab(const Character& ch)const{
-        return buildSerial&&profession==ch.profession?buildSelection:0;
+        if(profession!=ch.profession)return 0;
+        return buildSerial&&buildSelection?buildSelection:browsingBodies?browsingBodies->buildSelection:0;
     }
     int ObservedEquipmentTab(const Character& ch)const{
-        return equipmentSerial&&profession==ch.profession?equipmentSelection:0;
+        if(profession!=ch.profession)return 0;
+        return equipmentSerial&&equipmentSelection?equipmentSelection:browsingBodies?browsingBodies->equipmentSelection:0;
     }
     // A shared receipt serial alone cannot identify independent expiration,
     // rejection or visibility changes of the selected equipment body.
@@ -166,7 +175,8 @@ struct ConfigurationEvidence {
             body!=nullptr&&body==inactiveEquipment.get(),BuildSelectionConflict(),
             EquipmentSelectionConflict(),equipmentConflicts.BodyMask(tab),
             EquipmentConflictFor(tab,ch.active_equipment_tab),inactiveBuildSerial,build!=nullptr,
-            build!=nullptr&&build==inactiveBuild.get(),BuildBodyConflictMask(buildTab),BuildConflictFor(buildTab,ch.active_build_tab));
+            build!=nullptr&&build==inactiveBuild.get(),BuildBodyConflictMask(buildTab),BuildConflictFor(buildTab,ch.active_build_tab),
+            browsingBodies?browsingBodies->buildStamp:0,browsingBodies?browsingBodies->equipmentStamp:0);
     }
     // Explicit tab inspection may use an inactive body. Automatic active
     // recognition cannot treat it as evidence of the active template.
@@ -175,6 +185,11 @@ struct ConfigurationEvidence {
     }
     ConfigurationEvidence ActiveRecognition()const{
         auto out=*this;out.inactiveEquipment.reset();out.inactiveEquipmentTab=0;out.ExcludeInactiveBuild();
+        out.browsingBodies.reset();out.browsing=false;
+        if(out.equipmentRetained){
+            out.activeEquipment.reset();out.equipmentInstances.reset();out.equipmentSelection=0;
+            out.equipmentSerial=0;out.equipmentObservedUs=0;out.instanceObservedUs=0;out.equipmentRetained=false;
+        }
         return out; // retain all protective contradictions, not inactive positive evidence
     }
     template<class HasRetrievedBody>
@@ -186,7 +201,7 @@ struct ConfigurationEvidence {
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
 // Browsing only: never grant a current gameplay/capture receipt to an
 // inactive character. The observation retains its original session identity.
-struct RetainedEquipmentObservation {
+struct RetainedConfigurationObservation {
     CharacterIdentity::Address address;
     int64_t observedUs=0;
     uint64_t serial=0;
@@ -197,6 +212,9 @@ struct RetainedEquipmentObservation {
     GWL_Context instanceContext{};
     std::chrono::steady_clock::time_point instanceReceived{};
     std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances{};
+    std::shared_ptr<const Configuration::Persistence::BrowsingHistory> history;
+    std::shared_ptr<const Configuration::Persistence::BrowsingBodies> bodies;
+    int64_t sessionLogin=0;
     static bool StampEligible(int64_t stamp,int64_t login){
         return login>0&&stamp>0&&stamp/1000000>=login;
     }
@@ -209,13 +227,15 @@ struct RetainedEquipmentObservation {
         return CharacterIdentity::SameAddress(address,current)&&
             ((body&&StampEligible(observedUs,login))||
              (selection>0&&StampEligible(selectionObservedUs,login))||
-             (instances&&StampEligible(instanceObservedUs,login)));
+             (instances&&StampEligible(instanceObservedUs,login))||
+             (bodies&&(StampEligible(bodies->buildStamp,login)||StampEligible(bodies->equipmentStamp,login))));
     }
 };
 // The same already admitted ABI 1.7 snapshot used by Inventory also owns
 // retained browsing. API refresh does not retire an independently admitted
 // body, template rows or their marker.
-inline void AttachRetainedEquipmentDisplay(ConfigurationEvidence& result,const RetainedEquipmentObservation& retained){
+using RetainedEquipmentObservation=RetainedConfigurationObservation;
+inline void AttachRetainedEquipmentDisplay(ConfigurationEvidence& result,const RetainedConfigurationObservation& retained){
     result.profession=retained.address.binding.evidence.profession;
     result.PublishEquipment(true,false,false,retained.serial,retained.selection,retained.body,0,nullptr,{});
     result.equipmentObservedUs=retained.observedUs;result.equipmentRetained=true;
@@ -233,6 +253,9 @@ inline void AttachRetainedEquipmentDisplay(ConfigurationEvidence& result,const R
 }
 inline int RetainedEquipmentTabCount(const ConfigurationEvidence& evidence){
     int count=0;
+    if(evidence.browsingBodies)
+        for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
+            if(evidence.browsingBodies->equipment[tab])count=tab;
     if(evidence.equipmentRetained&&evidence.equipmentInstances)
         for(const auto& row:*evidence.equipmentInstances)
             count=std::max(count,static_cast<int>(row.equipment.appearance.equipment.template_index)+1);
@@ -241,6 +264,7 @@ inline int RetainedEquipmentTabCount(const ConfigurationEvidence& evidence){
 template<class Catalog>
 void ProjectRetainedEquipmentForDisplay(const Character& ch,int tab,ConfigurationEvidence& evidence){
     if(!evidence.equipmentRetained||!evidence.equipmentInstances||evidence.profession!=ch.profession)return;
+    if(evidence.browsingBodies&&tab>0&&tab<=static_cast<int>(GWL_MAX_TEMPLATES)&&evidence.browsingBodies->equipment[tab])return;
     if(evidence.EquipmentFor(ch,tab)&&evidence.equipmentObservedUs>=evidence.instanceObservedUs)return;
     std::vector<GWL_ExtendedEquipmentRow> rows;rows.reserve(evidence.equipmentInstances->size());
     for(const auto& row:*evidence.equipmentInstances)rows.push_back(row.equipment);
@@ -255,9 +279,12 @@ void ProjectRetainedEquipmentForDisplay(const Character& ch,int tab,Configuratio
     }
 }
 void ResolveRetainedEquipmentDisplay(const Character& ch,int tab,ConfigurationEvidence& evidence);
-std::optional<RetainedEquipmentObservation> RetainedEquipmentForDisplay(
+std::optional<RetainedConfigurationObservation> RetainedConfigurationForDisplay(
     const Character& retrieved);
-ConfigurationEvidence DisplayEquipmentConfiguration(const Character& ch,uint64_t version);
+ConfigurationEvidence DisplayConfiguration(const Character& ch,uint64_t version);
+inline ConfigurationEvidence DisplayEquipmentConfiguration(const Character& ch,uint64_t version){
+    return DisplayConfiguration(ch,version);
+}
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);
 // Record visible inactive-tab demand; the existing watcher owns acquisition.
 void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept;
@@ -305,6 +332,13 @@ ConfigurationEvidence ResolveVisibleEquipmentEvidence(const Character& ch,int ta
 }
 inline ConfigurationEvidence ResolveVisibleEquipmentEvidence(const Character& ch,int tab,bool explicitTab,
     uint64_t version,ConfigurationEvidence evidence){
+    if(evidence.browsing){
+        if(VisibleInactiveTab(tab,explicitTab,evidence.ObservedEquipmentTab(ch),ch.active_equipment_tab))
+            DemandInactiveEquipment(ch.account_name,ch.name,tab);
+        auto out=DisplayConfiguration(ch,version);
+        ResolveRetainedEquipmentDisplay(ch,tab,out);
+        return out;
+    }
     return ResolveVisibleEquipmentEvidence(ch,tab,explicitTab,version,std::move(evidence),
         DemandInactiveEquipment,CurrentConfiguration);
 }
@@ -326,6 +360,10 @@ ConfigurationEvidence ResolveVisibleBuildEvidence(const Character& ch,int tab,bo
 }
 inline ConfigurationEvidence ResolveVisibleBuildEvidence(const Character& ch,int tab,bool explicitTab,
     uint64_t version,ConfigurationEvidence evidence){
+    if(evidence.browsing){
+        DemandInactiveBuild(ch.account_name,ch.name,VisibleInactiveBuildTab(ch,tab,explicitTab,evidence));
+        return DisplayConfiguration(ch,version);
+    }
     return ResolveVisibleBuildEvidence(ch,tab,explicitTab,version,std::move(evidence),
         DemandInactiveBuild,CurrentConfiguration);
 }
@@ -351,6 +389,14 @@ ConfigurationEvidence ResolveVisibleConfigurationEvidence(const Character& ch,
 inline ConfigurationEvidence ResolveVisibleConfigurationEvidence(const Character& ch,
     int buildTab,bool explicitBuild,int equipmentTab,bool explicitEquipment,uint64_t version,
     ConfigurationEvidence evidence){
+    if(evidence.browsing){
+        DemandInactiveBuild(ch.account_name,ch.name,VisibleInactiveBuildTab(ch,buildTab,explicitBuild,evidence));
+        if(VisibleInactiveTab(equipmentTab,explicitEquipment,evidence.ObservedEquipmentTab(ch),ch.active_equipment_tab))
+            DemandInactiveEquipment(ch.account_name,ch.name,equipmentTab);
+        auto out=DisplayConfiguration(ch,version);
+        ResolveRetainedEquipmentDisplay(ch,equipmentTab,out);
+        return out;
+    }
     return ResolveVisibleConfigurationEvidence(ch,buildTab,explicitBuild,equipmentTab,explicitEquipment,version,
         std::move(evidence),DemandInactiveBuild,DemandInactiveEquipment,CurrentConfiguration);
 }

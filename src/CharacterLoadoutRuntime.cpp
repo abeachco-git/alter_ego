@@ -87,7 +87,7 @@ struct RankedRecognition {
 static RankedRecognition RankCharacterLoadouts(const AlterEgo::Character& ch,int buildIndex,int equipTab,bool credibleOnly,
         const Live::RuntimeHost::ConfigurationEvidence& evidence){
     RankedRecognition best;
-    const auto* selected=ComparisonSelection::BuildSource(ch,buildIndex,evidence.ObservedBuildTab(ch),evidence.activeBuild.get());
+    const auto* selected=ComparisonSelection::BuildSource(ch,buildIndex,evidence.ObservedBuildTab(ch),evidence.BuildFor(ch,evidence.ObservedBuildTab(ch)));
     if(!selected)return best;
     const auto address=CharacterAddressFor(ch);
     const auto unique=address?AlterEgo::NativeAccounts::ResolveCharacterEvidence(address->account,address->binding.evidence):std::nullopt;

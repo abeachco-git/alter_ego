@@ -133,9 +133,10 @@ inline int64_t ApiWatermark(Database::Connection& db,const CharacterIdentity::Ad
 // Per-field updates reject older/equal observations and preserve omissions.
 inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,int64_t stamp,const std::vector<Field>& fields,std::vector<Field>* admitted=nullptr){
     if(admitted)admitted->clear();
-    // One active and one explicitly requested display tab: each position
-    // has at most base, stat, skin, two component collections and four dyes, plus selection.
-    constexpr std::size_t maximum=1+2*GWL_EQUIP_RELIC*14;
+    // The selected wire operation may already return ALL templates. Admit
+    // their independently qualified fields in the same transaction; the
+    // existing wire bound still limits the number of semantic coordinates.
+    constexpr std::size_t maximum=1+GWL_MAX_TEMPLATES*GWL_EQUIP_RELIC*14;
     if(stamp<=0||fields.empty()||fields.size()>maximum||!Bound(db,a))return false;
     std::set<std::tuple<int,int,int>> keys;
     for(const auto& f:fields)

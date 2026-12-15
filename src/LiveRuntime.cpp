@@ -49,9 +49,9 @@ struct Owner {
     uint64_t buildSerial=0,equipmentSerial=0;
     int buildSelection=0,equipmentSelection=0;
     std::shared_ptr<const Character> activeEquipment,inactiveEquipment;
-    // Last admitted active body for each locally observed character. This
-    // owner is process-local; the current gameplay lease is never extended.
-    std::map<CharacterIdentity::Ref,RetainedEquipmentObservation> retainedEquipment;
+    // One retained configuration owner per exact character. Its browsing
+    // history never extends a current gameplay lease.
+    std::map<CharacterIdentity::Ref,RetainedConfigurationObservation> retainedConfiguration;
     int inactiveTab=0;
     ConfigurationDemand inactiveDemand;
     LocationDemand location;
@@ -121,7 +121,7 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
         if(state.snapshot.busy){
             if(state.snapshot.checking&&!state.snapshot.togglePending&&(work==Work::Enable||work==Work::Disable)){
                 if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
-                ++state.managementRevision;state.retainedEquipment.clear();state.failures.RetireClaims();state.location.Cancel();state.gameplay.Invalidate();
+                ++state.managementRevision;state.retainedConfiguration.clear();state.failures.RetireClaims();state.location.Cancel();state.gameplay.Invalidate();
                 state.pendingEnabled=work==Work::Enable;state.snapshot.togglePending=true;
                 if(work==Work::Disable){state.snapshot.enabled=false;state.snapshot.capabilities=0;}
                 state.cancelCheck.store(true);return true;
@@ -150,7 +150,7 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
         if(work!=Work::Check&&work!=Work::OpenFolder){
             if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
             ++state.managementRevision;
-            state.retainedEquipment.clear();
+            state.retainedConfiguration.clear();
             state.failures.RetireClaims();
             state.location.Cancel();
             state.gameplay.Invalidate();
@@ -450,6 +450,18 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                         buildFields.insert(buildFields.end(),fields.begin(),fields.end());
                     }
                 }
+                // ALL is already acquired for an inactive inspection. Preserve
+                // every independently qualified returned template, without
+                // converting another inactive template into a current receipt.
+                if(scope==GWL_CONFIGURATION_ALL)for(const auto& row:build.rows){
+                    const int tab=static_cast<int>(row.index)+1;
+                    if(tab==activeBuildTab||tab==inactiveBuildTab)continue;
+                    if(auto body=Configuration::ProjectExtendedBuildTab<GW2API>(extendedBuild.rows,
+                        extendedBuild.extensionCapabilities,ch->profession,scope,tab,legendIdentifier)){
+                        const auto fields=Configuration::Persistence::BuildFields(tab,&*body,false);
+                        buildFields.insert(buildFields.end(),fields.begin(),fields.end());
+                    }
+                }
             }
         }
     }
@@ -523,6 +535,21 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                         projectedInactive=std::make_shared<const Character>(std::move(*qualified));
                     const auto fields=Configuration::Persistence::EquipmentFields(inactiveTab,projectedInactive.get(),false,true);
                     equipmentFields.insert(equipmentFields.end(),fields.begin(),fields.end());
+                }
+                // The ABI 1.7 operation already acquired the whole observed
+                // scope. Admit every qualified configuration body through
+                // the same typed persistence gate as active/selected tabs.
+                if(scope==GWL_CONFIGURATION_ALL){
+                    std::set<int> tabs;
+                    for(const auto& row:gear.rows)tabs.insert(static_cast<int>(row.equipment.template_index)+1);
+                    for(int other:tabs){
+                        if(other==tab||other==inactiveTab)continue;
+                        if(auto body=Configuration::ProjectExtendedEquipmentTab<EquipmentCatalog>(extendedGear.rows,
+                            extendedGear.extensionCapabilities,*ch,scope,other)){
+                            const auto fields=Configuration::Persistence::EquipmentFields(other,&*body,false,true);
+                            equipmentFields.insert(equipmentFields.end(),fields.begin(),fields.end());
+                        }
+                    }
                 }
             }
         }
@@ -609,6 +636,11 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         inactiveDifferences=Configuration::Persistence::PrepareEquipmentReceipt(*ch,inactiveDifferences,equipmentReceipt,inactiveTab,false,projectedInactive.get(),effectiveSkin);
     }
     auto baseline=std::make_shared<const Character>(*ch);
+    int64_t sessionLogin=0;
+    {
+        std::lock_guard<std::mutex> activityLock(CharacterActivity::Mutex());
+        sessionLogin=CharacterActivity::State().LastLogin({address.account,address.name});
+    }
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto check=state.gameplay.Current(Clock::now());
     if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
@@ -652,6 +684,33 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     // A deferral is not a new observation. Keep the previously admitted body,
     // marker and original receipt age; CurrentConfiguration still enforces
     // the hard age bound, identity, capability and revision fences.
+    // The current job owns both domains. Publish a separate historical
+    // projection from exact admitted receipts; Busy/no facts do not replace
+    // any historical coordinate or advance its original observation stamp.
+    RetainedConfigurationObservation* retainedOwner=nullptr;
+    if(!buildReceipt.fields.empty()||!equipmentReceipt.fields.empty()||instancesAdmitted){
+        for(auto it=state.retainedConfiguration.begin();it!=state.retainedConfiguration.end();)
+            if(it->second.address.credentialGeneration!=address.credentialGeneration)
+                it=state.retainedConfiguration.erase(it);
+            else ++it;
+        auto& retained=state.retainedConfiguration[address.Reference()];
+        if(!CharacterIdentity::SameAddress(retained.address,address)||
+           (sessionLogin>0&&retained.sessionLogin>0&&sessionLogin!=retained.sessionLogin))retained={};
+        retained.address=address;
+        if(sessionLogin>0)retained.sessionLogin=sessionLogin;
+        if(!buildReceipt.fields.empty()||!equipmentReceipt.fields.empty()){
+            auto history=retained.history?*retained.history:Configuration::Persistence::BrowsingHistory{};
+            history.Observe(buildReceipt,buildStamp);
+            history.Observe(equipmentReceipt,equipmentStamp);
+            auto bodies=history.Project(ch->profession,[&](uint32_t code){
+                const auto* legend=PublicCatalog::FindLegend(companionCatalog->legends,code);
+                return legend&&legend->code==code?legend->apiId:std::string{};
+            });
+            retained.history=std::make_shared<const Configuration::Persistence::BrowsingHistory>(std::move(history));
+            retained.bodies=std::make_shared<const Configuration::Persistence::BrowsingBodies>(std::move(bodies));
+        }
+        retainedOwner=&retained;
+    }
     if(buildAttempted&&!buildDeferred){
         state.configurationConflicts.build.Reconcile(activeBuildTab,activeBuildDifferences,true);
         state.activeBuild=std::move(projected);state.buildReceived=buildReceived;++state.buildSerial;
@@ -669,14 +728,9 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
         // A failed/unobserved response cannot replace the last qualified
         // body. The active marker is independently observed.
-        if(state.activeEquipment||state.equipmentSelection>0||instancesAdmitted){
-            for(auto it=state.retainedEquipment.begin();it!=state.retainedEquipment.end();)
-                if(it->second.address.credentialGeneration!=address.credentialGeneration)
-                    it=state.retainedEquipment.erase(it);
-                else ++it;
-            auto& retained=state.retainedEquipment[address.Reference()];
-            if(!CharacterIdentity::SameAddress(retained.address,address))retained={};
-            retained.address=address;retained.serial=state.equipmentSerial;
+        if(retainedOwner&&(state.activeEquipment||state.equipmentSelection>0||instancesAdmitted)){
+            auto& retained=*retainedOwner;
+            retained.serial=state.equipmentSerial;
             if(instancesAdmitted){
                 retained.instances=projectedInstances;retained.instanceObservedUs=equipmentStamp;
                 retained.instanceContext=expected;retained.instanceReceived=equipmentReceived;
@@ -881,41 +935,58 @@ void RefreshConfigurationBeforeApi(const CharacterIdentity::Address& target,bool
         },finish);
     }catch(...){}
 }
-std::optional<RetainedEquipmentObservation> RetainedEquipmentForDisplay(const Character& ch){
+std::optional<RetainedConfigurationObservation> RetainedConfigurationForDisplay(const Character& ch){
     const auto address=NativeAccounts::ResolveCharacterAddress(ch.account_name,ch.name);
     if(!address)return {};
+    const auto identity=CharacterIdentity::Normalize({ch.created,ch.profession,ch.race});
+    if(!identity||!(*identity==address->binding.evidence))return {};
     const CharacterActivity::Key key{address->account,address->name};
+    const auto gameplay=CurrentGameplay();
+    const bool active=gameplay&&CharacterIdentity::SameAddress(gameplay->address,*address);
     int64_t login=0;
     {
         std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
         const auto& activity=CharacterActivity::State();
-        login=activity.InactiveLiveSession(key,address->binding);
-        if(!login)return {};
+        login=active?activity.LastLogin(key):activity.InactiveLiveSession(key,address->binding);
+        if(!active&&!login)return {};
     }
     auto* state=owner.Peek();if(!state)return {};
     std::lock_guard<std::mutex> lock(state->mutex);
     if(!state->snapshot.enabled)return {};
-    const auto it=state->retainedEquipment.find(address->Reference());
-    if(it==state->retainedEquipment.end()||!it->second.Eligible(*address,login))return {};
+    const auto it=state->retainedConfiguration.find(address->Reference());
+    if(it==state->retainedConfiguration.end()||
+       !CharacterIdentity::SameAddress(it->second.address,*address)||
+       (!active&&!it->second.Eligible(*address,login)))return {};
     auto result=it->second;
-    if(!RetainedEquipmentObservation::StampEligible(result.observedUs,login)){
+    if(active&&!login)return result;
+    if(result.sessionLogin>0&&result.sessionLogin!=login){
+        result.history.reset();result.bodies.reset();
+    }
+    if(!RetainedConfigurationObservation::StampEligible(result.observedUs,login)){
         result.body.reset();result.observedUs=0;
     }
-    if(!RetainedEquipmentObservation::StampEligible(result.selectionObservedUs,login)){
+    if(!RetainedConfigurationObservation::StampEligible(result.selectionObservedUs,login)){
         result.selection=0;result.selectionObservedUs=0;
     }
     // All independent configuration facts use the same session admission.
     // Inventory reconciles physical ownership separately.
-    if(!RetainedEquipmentObservation::StampEligible(result.instanceObservedUs,login)){
+    if(!RetainedConfigurationObservation::StampEligible(result.instanceObservedUs,login)){
         result.instances.reset();result.instanceObservedUs=0;
     }
     return result;
 }
-ConfigurationEvidence DisplayEquipmentConfiguration(const Character& ch,uint64_t version){
+ConfigurationEvidence DisplayConfiguration(const Character& ch,uint64_t version){
     auto result=CurrentConfiguration(ch.account_name,ch.name,version);
-    if(result.equipmentSerial||result.equipmentSelection||result.activeEquipment||result.equipmentInstances)return result;
-    if(const auto retained=RetainedEquipmentForDisplay(ch))
-        AttachRetainedEquipmentDisplay(result,*retained);
+    result.browsing=true;
+    if(const auto retained=RetainedConfigurationForDisplay(ch)){
+        result.profession=retained->address.binding.evidence.profession;
+        result.browsingBodies=retained->bodies;
+        // Preserve the accepted independent instance projection as a fallback
+        // for a template whose typed field receipt has no admitted body.
+        if(!result.equipmentSerial&&!result.equipmentSelection&&!result.activeEquipment&&!result.equipmentInstances&&
+           (retained->body||retained->selection||retained->instances))
+            AttachRetainedEquipmentDisplay(result,*retained);
+    }
     return result;
 }
 void ResolveRetainedEquipmentDisplay(const Character& ch,int tab,ConfigurationEvidence& evidence){
@@ -982,14 +1053,14 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
         state->activeEquipment,state->inactiveTab,state->inactiveEquipment,
         compatible.equipment?conflicts.equipment:Configuration::EquipmentConflicts{});
     if(result.activeEquipment){
-        const auto it=state->retainedEquipment.find(sample->address.Reference());
-        if(it!=state->retainedEquipment.end()&&it->second.body==result.activeEquipment&&
+        const auto it=state->retainedConfiguration.find(sample->address.Reference());
+        if(it!=state->retainedConfiguration.end()&&it->second.body==result.activeEquipment&&
            CharacterIdentity::SameAddress(it->second.address,sample->address))
             result.equipmentObservedUs=it->second.observedUs;
     }
     if(!(suspended&GWL_CAP_EQUIPMENT)){
-        const auto it=state->retainedEquipment.find(sample->address.Reference());
-        if(it!=state->retainedEquipment.end()&&it->second.instances&&
+        const auto it=state->retainedConfiguration.find(sample->address.Reference());
+        if(it!=state->retainedConfiguration.end()&&it->second.instances&&
            CharacterIdentity::SameAddress(it->second.address,sample->address)&&
            gwl_contract::same_context(it->second.instanceContext,sample->wire)&&
            RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::ActiveEquipment,it->second.instanceReceived,now)){

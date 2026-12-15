@@ -2650,6 +2650,7 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
                 continue;
             }
             Character identity;identity.account_name=account.id;identity.name=name;identity.profession=binding.evidence.profession;
+            identity.created=binding.evidence.created;identity.race=binding.evidence.race;
             const Character* ch=&identity;
             if(characters){
                 const auto it=std::find_if(characters->begin(),characters->end(),[&](const Character& row){
@@ -2657,7 +2658,7 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
                 });
                 if(it!=characters->end())ch=&*it;
             }
-            const auto retained=LiveHost::RetainedEquipmentForDisplay(*ch);
+            const auto retained=LiveHost::RetainedConfigurationForDisplay(*ch);
             if(!retained||(!retained->body&&!retained->instances)||!CharacterIdentity::SameAddress(retained->address,address))continue;
             const auto stamp=retained->InventoryDisplayStamp();
             if(stamp<=0)continue;
