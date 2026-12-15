@@ -238,6 +238,10 @@ Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,cons
             (result.disposition==ReadDisposition::Accepted||
              result.disposition==ReadDisposition::ProviderStatus)?result.status:GWL_BUSY;
         state->failures.Finish(capability,outcome,Clock::now(),result.malformedReply);
+        constexpr uint64_t tracked=GWL_CAP_BUILD|GWL_CAP_EQUIPMENT|GWL_CAP_INVENTORY|
+            GWL_CAP_BANK|GWL_CAP_SHARED_INVENTORY|GWL_CAP_MATERIALS|GWL_CAP_WALLET|GWL_CAP_RANGER_PETS;
+        if((capability&tracked)&&result.disposition==ReadDisposition::Accepted)
+            state->failures.AwaitAdmission(capability,issued.request_id);
         finish.pending=false;
         if(state->failures.SharedSuspended()){
             state->gameplay.Invalidate();
@@ -357,6 +361,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     bool observed=false,buildAttempted=false,equipmentAttempted=false;
     bool buildDeferred=false,equipmentDeferred=false;
     int64_t buildStamp=0,equipmentStamp=0;
+    uint64_t buildAdmissionRequest=0,equipmentAdmissionRequest=0;
     Clock::time_point buildReceived{},equipmentReceived{};
     std::vector<Cache::LiveConfigurationStore::Field> buildFields,equipmentFields;
     if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
@@ -373,6 +378,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         const auto extendedBuild=ReadExtendedBuild(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_TEMPLATES:1,current);
         buildReceived=Clock::now(); // read completion, not queue admission or later database publication
         buildDeferred=ConfigurationReadDeferred(extendedBuild);
+        if(extendedBuild.disposition==ReadDisposition::Accepted)buildAdmissionRequest=request->request_id;
         const auto build=ProjectObservation<GWL_BuildRow>(extendedBuild,[](const auto& row){return row.build;});
         inactiveBuildTab=issued.tab;
         if(build.disposition==ReadDisposition::Accepted&&
@@ -444,6 +450,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         const auto extendedGear=ReadExtendedEquipment(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
         equipmentReceived=Clock::now();
         equipmentDeferred=ConfigurationReadDeferred(extendedGear);
+        if(extendedGear.disposition==ReadDisposition::Accepted)equipmentAdmissionRequest=request->request_id;
         const auto gear=ProjectObservation<GWL_EquipmentAppearanceRow>(extendedGear,[](const auto& row){return row.appearance;});
         inactiveTab=issued.tab;
         if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
@@ -634,6 +641,11 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
         if(historicalProtection.BodyProtected(tab))
             state.configurationConflicts.equipment.bodies[tab].RetainProtection(*historicalProtection.BodyFor(tab));
+    using H=FailurePolicy::HostAdmission;
+    if(buildAdmissionRequest)state.failures.ReportAdmission(GWL_CAP_BUILD,buildAdmissionRequest,
+        !buildReceipt.fields.empty()?H::Admitted:buildFields.empty()?H::NoFacts:H::Withheld);
+    if(equipmentAdmissionRequest)state.failures.ReportAdmission(GWL_CAP_EQUIPMENT,equipmentAdmissionRequest,
+        !equipmentReceipt.fields.empty()?H::Admitted:equipmentFields.empty()?H::NoFacts:H::Withheld);
 }
 // Public geography metadata runs on the existing owned location job, after
 // the companion lease returns. A batch is independent of roster acquisition.
@@ -1089,6 +1101,13 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
         if(state->failures.SharedSuspended())state->gameplay.Invalidate();
     }
     return status;
+}
+void ReportAdmission(uint64_t capability,const GWL_Request& request,FailurePolicy::HostAdmission outcome) noexcept{
+    try{if(auto* state=owner.Peek()){
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(state->gameplay.Matches(request.context,Clock::now()))
+            state->failures.ReportAdmission(capability,request.request_id,outcome);
+    }}catch(...){}
 }
 Snapshot Status(){
     if(auto* state=owner.Peek()){

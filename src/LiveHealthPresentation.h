@@ -46,6 +46,20 @@ inline OperationHealth Classify(const FailurePolicy::Entry& e,bool sharedSuspend
     if(e.lastStatus==GWL_OK||e.lastStatus==GWL_PARTIAL)return OperationHealth::Operational;
     return OperationHealth::TemporaryFailure;
 }
+inline const char* HostAdmissionLabel(const FailurePolicy::Entry& e){
+    using H=FailurePolicy::HostAdmission;
+    switch(e.hostAdmission){
+    case H::Pending:return "Accepted; host pending";
+    case H::NoFacts:return "Accepted; no admitted fields";
+    case H::Withheld:return "Accepted; host withheld";
+    case H::Admitted:return "Operational";
+    default:return "Operational";
+    }
+}
+inline bool HostAdmissionOperational(const FailurePolicy::Entry& e){
+    using H=FailurePolicy::HostAdmission;
+    return e.hostAdmission==H::Admitted||e.hostAdmission==H::NotTracked;
+}
 enum class Notice {None,Reduced,Unavailable,Restored};
 // Render-owned presentation only. Cooldown expiry cannot restore a warning;
 // a successful subsequent admitted result must establish recovery.

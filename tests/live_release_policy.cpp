@@ -723,6 +723,18 @@ int case_live_release_policy(int,char**){
         assert(Health::Classify(Health::Entry(failures.Entries(),bank),true,false)==Health::OperationHealth::Suspended);
         FailurePolicy::Entry complete;complete.sampled=true;complete.lastStatus=GWL_OK;
         assert(Health::Classify(complete,false,false)==Health::OperationHealth::Operational);
+        using Admission=FailurePolicy::HostAdmission;
+        failures.AwaitAdmission(bank,100);
+        auto entry=Health::Entry(failures.Entries(),bank);
+        assert(!Health::HostAdmissionOperational(entry)&&entry.hostAdmission==Admission::Pending);
+        failures.ReportAdmission(bank,99,Admission::Admitted);
+        assert(Health::Entry(failures.Entries(),bank).hostAdmission==Admission::Pending);
+        failures.ReportAdmission(bank,100,Admission::Withheld);
+        entry=Health::Entry(failures.Entries(),bank);
+        assert(!Health::HostAdmissionOperational(entry)&&entry.consecutive==0&&!failures.Degraded());
+        assert(std::string_view(Health::HostAdmissionLabel(entry))=="Accepted; host withheld");
+        failures.AwaitAdmission(bank,101);failures.ReportAdmission(bank,101,Admission::Admitted);
+        assert(Health::HostAdmissionOperational(Health::Entry(failures.Entries(),bank)));
         assert(Health::Entry(failures.Entries(),bank).lastSuccess==now+seconds(540));
         fail(bank,now+seconds(541),GWL_UNAVAILABLE);
         assert(failures.Admission(bank,now+seconds(542))==GWL_OK);

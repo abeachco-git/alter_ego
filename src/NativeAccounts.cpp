@@ -853,8 +853,9 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
         });
         const auto received=std::chrono::steady_clock::now();
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;
+        using H=Live::FailurePolicy::HostAdmission;
         const auto rows=LiveWallet::Qualified(result.rows);
-        if(rows.empty())return false;
+        if(rows.empty()){LiveHost::ReportAdmission(GWL_CAP_WALLET,*request,H::NoFacts);return false;}
         const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
         const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
             if(!stillCurrent()||!RecordLiveWallet(root,account.id,observedUs,rows,stillCurrent))return false;
@@ -867,6 +868,7 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
             }
             return true;
         });
+        LiveHost::ReportAdmission(GWL_CAP_WALLET,*request,committed?H::Admitted:H::Withheld);
         if(committed){
             std::set<uint32_t> ids;
             for(const auto& row:rows)ids.insert(row.id);
@@ -914,12 +916,14 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             const auto fresh=LiveHost::CurrentGameplay();
             return fresh&&demanded()?std::optional<GWL_Context>(fresh->wire):std::nullopt;
         };
+        using H=Live::FailurePolicy::HostAdmission;
+        const auto capability=LiveStorage::Capability(domain);
         if(domain==LiveStorage::Domain::Materials){
             const auto result=LiveHost::ReadMaterials(*request,GWL_MAX_ITEMS,current);
             const auto received=std::chrono::steady_clock::now();
             if(result.disposition!=Live::ReadDisposition::Accepted)return false;
             const auto values=LiveMaterials::Qualified(result.rows);
-            if(values.empty())return false;
+            if(values.empty()){LiveHost::ReportAdmission(capability,*request,H::NoFacts);return false;}
             const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
             const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
                 if(!Cache::LiveMaterialsStore::Capture(root,sample->address,observedUs,values,stillCurrent))return false;
@@ -930,6 +934,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
                 }
                 return true;
             });
+            LiveHost::ReportAdmission(capability,*request,committed?H::Admitted:H::Withheld);
             if(committed){
                 std::vector<uint32_t> ids;
                 for(const auto& [id,quantity]:values)ids.push_back(id);
@@ -944,7 +949,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
         const auto bindingBit=bags?GWL_CAP_INVENTORY_BINDING:domain==LiveStorage::Domain::Bank?GWL_CAP_BANK_BINDING:GWL_CAP_SHARED_BINDING;
         const auto qualified=LiveStorage::QualifyBoundReply(domain,account.id,bags?sample->address.name:std::string{},
             result.status,result.rows,(result.extensionCapabilities&bindingBit)!=0);
-        if(!qualified)return false;
+        if(!qualified){LiveHost::ReportAdmission(capability,*request,result.rows.empty()?H::NoFacts:H::Withheld);return false;}
         const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
         const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
             const auto receipt=Cache::LiveStorageStore::Capture(root,domain,sample->address,observedUs,*qualified,stillCurrent);
@@ -958,6 +963,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             }
             return true;
         });
+        LiveHost::ReportAdmission(capability,*request,committed?H::Admitted:H::Withheld);
         if(committed){
             std::set<uint32_t> ids;
             for(const auto& slot:qualified->values.slots)if(slot.id)ids.insert(slot.id);
@@ -2522,11 +2528,13 @@ void PollPetDemand(const CharacterIdentity::Address& address){
             if(std::any_of(result.rows.begin(),result.rows.end(),[&](const auto& row){
                 return row.pet_id.state==GWL_VALUE_KNOWN&&row.pet_id.value&&!PublicCatalog::FindPet(catalog->pets,row.pet_id.value);
             }))GW2API::FetchPetsAsync();
-            if(pets.empty())return;
+            using H=Live::FailurePolicy::HostAdmission;
+            if(pets.empty()){LiveHost::ReportAdmission(GWL_CAP_RANGER_PETS,*request,H::NoFacts);return;}
             const auto stillCurrent=[&]{return CurrentLiveContext(context)&&demanded();};
-            (void)CommitIfCharacterCurrent(account,address,[&]{
+            const bool committed=CommitIfCharacterCurrent(account,address,[&]{
                 return RecordCommittedPets(address,pets,stillCurrent);
             });
+            LiveHost::ReportAdmission(GWL_CAP_RANGER_PETS,*request,committed?H::Admitted:H::Withheld);
         });
     }catch(...){}
 }

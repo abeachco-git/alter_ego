@@ -10,6 +10,7 @@ namespace AlterEgo::Live {
 class FailurePolicy {
 public:
     using Clock=std::chrono::steady_clock;
+    enum class HostAdmission {NotTracked,Pending,NoFacts,Withheld,Admitted};
     struct Entry {
         unsigned consecutive=0;
         Clock::time_point retry{};
@@ -17,6 +18,8 @@ public:
         bool sampled=false,malformed=false;
         GWL_Status lastStatus=GWL_OK;
         Clock::time_point lastSuccess{},lastFailure{};
+        uint64_t admissionRequest=0;
+        HostAdmission hostAdmission=HostAdmission::NotTracked;
     };
 private:
     std::array<Entry,14> entries_{};
@@ -107,7 +110,20 @@ public:
     }
     // Retire in-flight claims at a host management revision boundary without
     // discarding actual capability failures unless a new provider initializes.
-    void RetireClaims(){for(auto& entry:entries_)entry.inFlight=false;}
+    void RetireClaims(){for(auto& entry:entries_){entry.inFlight=false;entry.admissionRequest=0;entry.hostAdmission=HostAdmission::NotTracked;}}
+    // Pure diagnostic tracking. Never changes provider cooldown, receipt
+    // validity or any source decision. Stale completion cannot label a later read.
+    void AwaitAdmission(uint64_t bit,uint64_t request){
+        auto* e=Find(bit);
+        if(e&&request&&(e->lastStatus==GWL_OK||e->lastStatus==GWL_PARTIAL)){
+            e->admissionRequest=request;e->hostAdmission=HostAdmission::Pending;
+        }
+    }
+    void ReportAdmission(uint64_t bit,uint64_t request,HostAdmission outcome){
+        auto* e=Find(bit);
+        if(e&&request&&e->admissionRequest==request&&e->hostAdmission==HostAdmission::Pending)
+            e->hostAdmission=outcome;
+    }
     GWL_Status Claim(uint64_t bit,Clock::time_point now){
         const auto status=Admission(bit,now);
         if(status==GWL_OK)Find(bit)->inFlight=true;
@@ -121,6 +137,7 @@ public:
         if(status==GWL_OK||status==GWL_PARTIAL||status==GWL_UNAVAILABLE||
            status==GWL_INCOMPATIBLE_LAYOUT||status==GWL_INCOMPATIBLE_SHARED_LAYOUT){
             e->sampled=true;e->lastStatus=status;e->malformed=malformed;
+            e->admissionRequest=0;e->hostAdmission=HostAdmission::NotTracked;
             if(status==GWL_OK||status==GWL_PARTIAL)e->lastSuccess=now;
             else e->lastFailure=now;
         }

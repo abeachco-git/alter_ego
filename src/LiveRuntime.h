@@ -34,6 +34,8 @@ struct Snapshot {
 void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept;
 void Tick() noexcept;
 Snapshot Status();
+// Diagnostics only, separate from provider operation health and source authority.
+void ReportAdmission(uint64_t capability,const GWL_Request& request,FailurePolicy::HostAdmission outcome) noexcept;
 bool HasCapability(uint64_t capability) noexcept;
 bool Submit(Action action,const Approval& approved={}) noexcept;
 // The existing render-owned one-second gameplay sampler is the sole
