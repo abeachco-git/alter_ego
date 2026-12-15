@@ -420,6 +420,8 @@ void CheckConfiguration(){
     };
     const auto anyConflict=[&]{return retained.build.Conflict()||retained.equipment.Conflict();};
     row.index=0;row.skills[4]={};row.skills[0]={GWL_VALUE_KNOWN,12};
+    // Isolate skill contradiction retention from the preceding anonymous trait test.
+    for(auto& trait:row.traits[0])trait={};
     retained.build.Reconcile(1,BuildDifferences<ConfigurationCatalog>(ch,row),true);
     reconcileGear();assert(retained.build.Conflict()&&retained.equipment.BodyConflict(2));
     row.skills[0]={};

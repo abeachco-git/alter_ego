@@ -640,7 +640,8 @@ int case_native_inventory(int,char**){
         assert(admitted&&!admitted->completePositions&&!admitted->values.containers[0].capacity);
         bagLayout.bags[0].reset();
         admitted=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{empty,absentBag,first,bag});
-        assert(admitted&&!admitted->completePositions&&admitted->values.slots.empty());
+        assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==2);
+        assert(admitted->values.slots.front().id==11&&admitted->values.slots.front().count==5);
         // The typed reply's OK attests independently verified whole extent.
         // PARTIAL positions never become a complete scope.
         admitted=L::QualifyReply(L::Domain::Bank,"account","",GWL_OK,{first,empty});
@@ -654,7 +655,11 @@ int case_native_inventory(int,char**){
         assert(admitted&&admitted->completePositions);
         assert(!L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_OK,{bag,first,absentBag}));
         admitted=L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{first});
-        assert(admitted&&!admitted->completePositions&&admitted->values.slots.empty());
+        assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==1);
+        assert(admitted->values.slots.front().id==11&&admitted->values.slots.front().count==5);
+        auto missingCapacity=bag;missingCapacity.bag_capacity={};
+        admitted=L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{missingCapacity,first,empty});
+        assert(admitted&&!admitted->completePositions&&admitted->values.slots.size()==2&&!admitted->values.containers.front().capacity);
         admitted=L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{bag,first});
         assert(admitted&&!admitted->completePositions&&admitted->values.containers.size()==1&&admitted->values.containers.front().item==99&&admitted->values.slots.size()==1);
         // Actual flags are independent of acquisition/use policy and owner.

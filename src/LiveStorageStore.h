@@ -110,7 +110,6 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
     if(std::any_of(fields.begin(),fields.end(),[](const Field& f){
         return f.kind==GWL_ITEM_POSITION&&f.item&&!f.quantity;
     }))completePositions=false;
-    const auto apiStamp=ApiWatermark(db,domain,a);
     const bool bags=domain==L::Domain::Bags;
     const int64_t binding=bags?a.binding.id:0,revision=bags?a.binding.revision:0;
     {
@@ -201,7 +200,7 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
             if(f.quantity||!f.item||priorItem!=f.item){
                 key(forgetQuantity,f,0);forgetQuantity.Execute();forgetQuantity.Reset();
             }
-            if(f.item&&!f.quantity&&priorStamp>apiStamp&&
+            if(f.item&&!f.quantity&&priorStamp>0&&
                (priorItem!=f.item||priorQuantity>0)){
                 key(rememberQuantity,f,0);rememberQuantity.Bind(7,f.item);
                 if(priorItem==f.item)rememberQuantity.Bind(8,priorQuantity);

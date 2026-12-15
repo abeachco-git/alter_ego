@@ -76,8 +76,11 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
         if(bags){
             if(row.container>=extent.bags.size())return {};
             const auto capacity=extent.bags[row.container];
-            if(!capacity)continue; // no verified coordinates inside this bag
-            if(row.position>=*capacity)return {};
+            // The typed row independently qualifies its position. Missing
+            // capacity limits extent completeness, not the item observation.
+            if(!capacity)extentKnown=false;
+            else if(row.position>=*capacity)return {};
+            if(row.position>=GWL_MAX_ITEMS)return {};
         }else if(row.container||row.position>=extent.flatSlots)return {};
         if(row.state==GWL_SLOT_UNKNOWN)continue;
         Slot slot;slot.account=account;slot.character=character;slot.scope=scope;
@@ -103,8 +106,8 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
 // A qualified provider promises canonical per-row coordinates independently
 // of whether its response is complete. OK additionally attests the entire
 // independently verified extent, including explicit empty positions.
-// PARTIAL may use the global safety ceiling for flat coordinates, never as
-// a storage extent; bag contents need an explicit same-reply capacity.
+// PARTIAL uses the wire's bounded canonical coordinates, not a claimed
+// storage extent. Capacity is required only to establish full bag coverage.
 inline std::optional<Admission> QualifyReply(Domain domain,const std::string& account,
     const std::string& character,GWL_Status status,const std::vector<GWL_ItemRow>& rows){
     if(domain==Domain::Materials||!gwl_contract::successful_read(status)||rows.empty()||rows.size()>GWL_MAX_ITEMS)return {};
