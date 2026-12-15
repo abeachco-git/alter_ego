@@ -2,6 +2,10 @@
 
 Start here to locate the owning module and its contracts. Do not read every domain reference for a local change. Source and tests remain authoritative; when a contract and implementation disagree, investigate instead of silently changing behavior.
 
+## Independent source authority
+
+The owner directive in [AGENTS.md](../AGENTS.md#independent-source-authority-owner-directive-2026-12-14) governs all source integration. Source admission is based on qualified identity and actual structural evidence, not agreement with another source. Current applicable Live fields take precedence over API fields regardless of cross-source request chronology. API retrieval and its fallback history remain independent. Recompute supplementation against matching current identities without retiring independently observed facts. Keep source receipt age, durable evidence and derived metadata separate. D13-R1 reconciles legacy cross-source rejection behavior; older checkpoint descriptions are historical implementation evidence, not authority to retain those rejections.
+
 ## Find the owner
 
 | Task | Read | Start in source |

@@ -15,6 +15,14 @@
 
 - Previously qualified ArenaNet source contracts must not be tightened, reinterpreted or replaced as a side effect of supplementary-source integration. Any proposed behavioral change requires demonstrated source evidence, regression coverage and explicit authorization when it alters an accepted contract.
 
+## Independent source authority (owner directive, 2026-12-14)
+
+- Preserve successfully observed game facts: explicit empty, zero (where permitted), false, and empty equipment components are valid. Missing public metadata is not grounds to discard an independently qualified identity, position, quantity, binding or selection.
+- Live is independently authoritative for each applicable field it observes; API is independently authoritative for its own retrieval, fallback and supplementation. API disagreement, unrelated API publications, later API request timestamps and missing endpoint permissions do not establish invalid Live evidence. Maintain separate source histories and original provenance; preserve within-source ordering.
+- Every new rejection condition must have an identifiable, evidence-backed reason. Preserve actual structural integrity, qualified namespace/identity, account and relevant template/item boundaries, lifecycle and user authorization. Do not invent confidence thresholds, expected values, timestamp tolerances, plausibility or cross-source agreement checks.
+- Initialization, routine expiry, missing observation, pending metadata and disagreement are not structural failure. Never manufacture empty/zero/false from unobserved fields. Metadata-dependent interpretation may remain unavailable without suppressing observed facts.
+- Preserve established API-only contracts (including pre-Live Vault rollover safeguards), approved polling intervals (Vault: 15 seconds), refresh behavior and unrelated UI. Reuse existing production helpers; consolidate conflicting rules rather than adding parallel ones. Exercise realistic independent source disagreement and actual owner captures where available.
+
 ## Scope and authorization
 
 - Discussion and suggestions are not implementation approval. Complete approved work autonomously; do not repeatedly seek approval for routine engineering decisions.
