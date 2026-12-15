@@ -75,13 +75,13 @@ inline bool EquipmentCapturePosition(const std::string& raw,const std::set<std::
 }
 template<class Character,class Positions>
 std::string LiveEquipmentPositionFailure(const Character& source,int tab,const std::set<std::string>& kinds,const Positions& positions){
-    if(tab<=0||source.active_equipment_tab!=tab)return "Equipment tab unavailable.";
+    if(tab<=0||source.active_equipment_tab!=tab)return "Equipment tab does not match the capture.";
     for(const auto& slot:positions){
         if(!EquipmentCapturePosition(slot,kinds))continue;
         const auto row=ResolveExactEquipmentRow(source.equipment,slot,tab,true);
         if(row.ambiguous)return std::string(slot)+" equipment is ambiguous.";
         if(!row.item||(!row.item->id&&!row.item->explicitly_empty))
-            return std::string(slot)+" equipment position is not observed.";
+            return std::string(slot)+" equipment position is not recorded.";
     }
     return {};
 }

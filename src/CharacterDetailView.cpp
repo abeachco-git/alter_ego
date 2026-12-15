@@ -903,7 +903,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     const auto& display=projection?projection->value:ch;
     DemandVisibleEquipmentMetadata(display,tab,false);
     if(projection){
-        ImGui::TextDisabled(projection->missingBody?"Active equipment body not reported":"Equipment: Live");
+        ImGui::TextDisabled(projection->missingBody?"No current equipment observation":"Equipment: Live");
         if(ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Skin and ordered dye observations may be reported by Live. Unavailable channels are not assumed removed. Wardrobe export requires compatible exact-template appearance.");
     }else if(evidence.EquipmentConflictFor(tab,ch.active_equipment_tab))
         ImGui::TextDisabled("Retrieved equipment may not reflect the current configuration.");
@@ -912,7 +912,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     if (ImGui::BeginPopup("##fashion_menu")) {
         int fTab = (state.fashionMenuTab > 0) ? state.fashionMenuTab : tab;
         if(!CaptureSource::HasRetrievedEquipmentBody(ch,fTab)){
-            ImGui::TextDisabled("Equipment tab unavailable.");
+            ImGui::TextDisabled("No retrieved equipment for this tab.");
             ImGui::EndPopup();
         }else{
         {
@@ -1046,7 +1046,7 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
     evidence=Live::RuntimeHost::ResolveVisibleBuildEvidence(ch,requestedTab,state.buildTab>=0,revision,std::move(evidence));
     const auto* bt=ComparisonSelection::BuildSource(ch,selected<retrievedCount?selected:-1,observed,evidence.activeBuild.get());
     if(!bt){
-        ImGui::TextDisabled("Active build body not reported.");
+        ImGui::TextDisabled("No current build observation.");
         return;
     }
     std::optional<ConfigurationComparison::BuildFallback> projection;
@@ -1101,7 +1101,12 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
         [&](int tab){return configuration.BuildSelectionConflictFor(tab,ch.active_build_tab);},
         [&](int tab){return configuration.BuildBodyConflictMask(tab);});
     const auto membership=PO::BuildMemberships(selectedTabs.tabs);
-    const bool membershipAvailable=buildsVerified||!selectedTabs.tabs.empty();
+    // Only admitted template selections describe membership, not the
+    // mere existence of a retrieved build snapshot. Missing observations
+    // are not a collection failure or a negative ownership observation.
+    const bool hasRecordedMembership=std::any_of(selectedTabs.tabs.begin(),selectedTabs.tabs.end(),[](const auto& tab){
+        return ConfigurationComparison::KnownCompanionPositions(tab,false)!=0;
+    });
     const auto active=[&](uint32_t id){return activeTab>0&&PO::InTab(membership,id,activeTab);};
     auto viewBuild=[&](int tab){
         if(address&&buildsVerified&&PO::TabIndex(ch.build_tabs,tab)>=0)
@@ -1135,7 +1140,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     const char* views[]={"List","Grid"};
     UI::FilterChoice("View",mode,views,IM_ARRAYSIZE(views));
     ImGui::TextDisabled("Ownership is manual or observed in retrieved builds and qualified Live evidence; not a complete game unlock list.");
-    if(!membershipAvailable)ImGui::TextDisabled("Build membership unavailable until verified configuration is observed.");
+    if(!hasRecordedMembership&&(filter==6||filter==7))ImGui::TextDisabled("No build selections recorded.");
     if(!address)ImGui::TextDisabled("Verified character identity unavailable; ownership edits disabled.");
     const auto words=Search::Words(search);
     std::vector<const PublicCatalog::Pet*> visible;
@@ -1197,7 +1202,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
                 ImGui::PopID();
                 i=end;
             }
-        }else ImGui::TextDisabled("%s",membershipAvailable?"No recorded build membership":"Build membership unavailable");
+        }else if(hasRecordedMembership)ImGui::TextDisabled("No recorded build membership");
         ImGui::Separator();
     }
     auto actions=[&](const PublicCatalog::Pet& pet,const PO::Evidence& evidence){

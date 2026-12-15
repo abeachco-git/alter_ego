@@ -246,11 +246,11 @@ static bool PrepareBuildLinkMetadata(const Build& build,std::string* failure){
     if(!missing.empty())AlterEgo::GW2API::FetchSpecDetailsAsync(missing);
     if(!AlterEgo::GW2API::HasPaletteData(build.profession)){
         AlterEgo::GW2API::FetchProfessionPaletteAsync(build.profession);
-        if(failure)*failure="Profession skill-palette metadata unavailable: "+build.profession+".";
+        if(failure)*failure="Awaiting skill-palette metadata: "+build.profession+".";
         return false;
     }
     if(!missing.empty()){
-        if(failure)*failure="Specialization metadata unavailable: ID "+std::to_string(missing.front())+".";
+        if(failure)*failure="Awaiting specialization metadata: ID "+std::to_string(missing.front())+".";
         return false;
     }
     return true;
@@ -299,7 +299,7 @@ static CaptureEquipmentSelection SelectCaptureEquipment(const AlterEgo::Characte
 static std::string CaptureEquipmentFailure(const CaptureEquipmentSelection& selected,int tab,
     const std::set<std::string>& kinds){
     using namespace AlterEgo;
-    if(!selected.value)return "Equipment tab unavailable.";
+    if(!selected.value)return "No current equipment observation for this tab.";
     if(!selected.live)return CaptureSource::RetrievedSocketCaptureFailure(*selected.value,tab,kinds);
     // Existing gear components encode omission as absent requirements.
     // Do not turn an unreadable equipment position into an empty slot.
@@ -313,7 +313,7 @@ static std::string CaptureEquipmentFailure(const CaptureEquipmentSelection& sele
         [](const EquipmentItem& item){return VerifiedRetrievedUpgradeCapacity(item);});
 }
 static std::string CaptureBuildFailure(const CaptureBuildSelection& selected,bool base,bool skills){
-    if(!selected.value)return "Build tab unavailable.";
+    if(!selected.value)return "No current build observation for this tab.";
     if(!selected.live)return {};
     return AlterEgo::SkillEdit::RetrievedBuildCaptureFailure(*selected.value,base,skills);
 }
@@ -330,7 +330,7 @@ static std::string ResolveSelectedBuildLink(const AlterEgo::Character& ch,AlterE
 static std::string ResolveLiveBuildLink(const AlterEgo::Character& ch,const AlterEgo::BuildTemplate& bt,
     std::string* failure){
     const auto selected=SelectCaptureBuild(ch,bt.tab,CaptureEvidence(ch));
-    if(!selected.value){if(failure)*failure="Selected configuration unavailable.";return {};}
+    if(!selected.value){if(failure)*failure="No current observation for this build tab.";return {};}
     return ResolveSelectedBuildLink(ch,*selected.value,failure);
 }
 
@@ -380,8 +380,12 @@ void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch, const AlterEgo::Buil
         g_SaveLibDialogFocus.Request();return;
     }
     const auto source=BoundCharacter(address);
-    if(!source||!CaptureAvailable(*source,required,tab,requestedEquipment)){
-        if(APIDefs)APIDefs->GUI_SendAlert("Requested character, build tab or equipment tab is unavailable. Current draft retained.");
+    if(!source){
+        if(APIDefs)APIDefs->GUI_SendAlert("Character source changed or is unavailable. Current draft retained.");
+        return;
+    }
+    if(!CaptureAvailable(*source,required,tab,requestedEquipment)){
+        if(APIDefs)APIDefs->GUI_SendAlert("Required configuration is not currently recorded. Current draft retained.");
         return;
     }
     if(LibraryDraftOpen()){
@@ -598,7 +602,7 @@ AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int bu
 // character receipt's link to an older captured gear/build snapshot.
 void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot, const AlterEgo::Character* source, int,
     const std::string& equipmentFailure){
-    if(snapshot.chat_link.empty())RenderBuildLinkFailure("Build link unavailable. Reopen Share after metadata or configuration updates.");
+    if(snapshot.chat_link.empty())RenderBuildLinkFailure("Build link not ready. Reopen Share after metadata or configuration updates.");
     RenderBuildShareMenuItems(snapshot,source,equipmentFailure);
 }
 void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::CharacterDetailView::State& characterDetail, int preferredEquipTab, bool stacked, float buttonWidth) {
@@ -1201,7 +1205,7 @@ static void RenderSaveToLibraryDialog() {
     if(needsBuild) {
         field("Build tab");
         const auto* bt=currentBuild();
-        const std::string shown=bt?nameForBuild(*bt):"(unavailable)";
+        const std::string shown=bt?nameForBuild(*bt):g_SaveLibBuildTab>0?"Tab "+std::to_string(g_SaveLibBuildTab)+" (not recorded)":"Select a tab";
         if(RenderThemedCombo("##save_build_tab",shown.c_str(),width())) {
             if(sourceChar)for(const auto& candidate:sourceChar->build_tabs) {
                 const std::string label=nameForBuild(candidate)+(candidate.is_active?" (Active)":"")+
@@ -1275,7 +1279,7 @@ static void RenderSaveToLibraryDialog() {
         if(buildFailure.empty()&&selectedBuild.live&&selectedBuild.value&&
            (g_SaveLibComponentKind==10||g_SaveLibComponentKind==11)&&g_SaveLibTarget!=0&&
            !ConfigurationComparison::KnownCompanionPositions(*selectedBuild.value,g_SaveLibComponentKind==11))
-            buildFailure="Selected companion configuration is not observed.";
+            buildFailure="No recorded selections for this companion component.";
     }
     // A valid empty equipment template can be saved as either a loadout
     // or a named set of empty requirement components.
@@ -1290,9 +1294,9 @@ static void RenderSaveToLibraryDialog() {
     else if(!buildFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),buildFailure);
     else if(ambiguousGear)ImGui::TextDisabled("Equipment rows are ambiguous. Refresh retrieved equipment.");
     else if(!socketFailure.empty())UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
-        socketFailure+" Refresh retrieved equipment or capture an independent component.");
+        socketFailure+" Refresh or capture an independent component.");
     else if(emptyLoadoutEquipment)ImGui::TextDisabled("Equipment tab is empty.");
-    else if(needsEquipment&&!hasEquipment(g_SaveLibEquipTab))ImGui::TextDisabled("No captured gear available for this selection.");
+    else if(needsEquipment&&!hasEquipment(g_SaveLibEquipTab))ImGui::TextDisabled("No equipment observation for this selection.");
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
@@ -1366,7 +1370,7 @@ static void RenderSaveToLibraryDialog() {
 
             }
         } else {
-            ImGui::OpenPopup("Live build unavailable##save");
+            ImGui::OpenPopup("Build capture not ready##save");
         }
     }
     if(g_SaveLibDialogOpen&&UI::DiscardRequested("Discard capture changes?",
@@ -1438,8 +1442,8 @@ static void RenderSaveToLibraryDialog() {
         }else if(action==UI::EditAction::Cancel||UI::EditorEscape())ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    if (ImGui::BeginPopup("Live build unavailable##save")) {
-        ImGui::TextWrapped("The character's retrieved build tab is no longer available. Refresh character data and try again.");
+    if (ImGui::BeginPopup("Build capture not ready##save")) {
+        ImGui::TextWrapped("Required build selections are not currently recorded. Refresh and try again.");
         ImGui::EndPopup();
     }
 
