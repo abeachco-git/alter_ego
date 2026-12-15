@@ -2,6 +2,7 @@
 #include "../src/LiveRuntime.h"
 #include "../src/RefreshPolicy.h"
 #include "../src/LivePetPolicy.h"
+#include "../src/PetOwnership.h"
 #include "../src/ConfigurationComparisonCore.h"
 #include "../src/PublicReferenceTypes.h"
 #include "../src/SkinCache.h"
@@ -388,7 +389,7 @@ void CheckConfiguration(){
     // stance-palette comparison. The independent active marker remains usable.
     auto revenant=ch;revenant.profession="Revenant";
     assert(!ResolveSkill<ConfigurationCatalog>(row.skills[0],0,revenant.profession));
-    assert(!BuildChanged<ConfigurationCatalog>(revenant,row));
+    assert(BuildChanged<ConfigurationCatalog>(revenant,row)); // independent trait coordinates survive missing parent
     auto ambiguous=ch;ambiguous.build_tabs.push_back(ambiguous.build_tabs.front());
     ambiguous.build_tabs.back().terrestrial_skills.heal=12;
     assert(!BuildChanged<ConfigurationCatalog>(ambiguous,row));
@@ -398,7 +399,7 @@ void CheckConfiguration(){
     assert(BuildChanged<ConfigurationCatalog>(revenant,otherTab));
     assert(BuildChanged<ConfigurationCatalog>(ambiguous,otherTab));
     row.skills[0]={};row.skills[4]={GWL_VALUE_KNOWN,12};
-    assert(!BuildChanged<ConfigurationCatalog>(ch,row));
+    assert(BuildChanged<ConfigurationCatalog>(ch,row));
     row.index=1;assert(BuildChanged<ConfigurationCatalog>(ch,row));
     auto& item=ch.equipment.emplace_back();item.tab=2;item.slot="Helm";item.id=15;
     item.stat_id=3;item.infusions={42};item.infusions_observed=true;
@@ -438,7 +439,12 @@ void CheckConfiguration(){
     reconcileGear();assert(!anyConflict());
     row={};row.active={GWL_VALUE_KNOWN,1};
     for(unsigned i=0;i<3;++i)row.traits[0][i]={GWL_VALUE_KNOWN,1u+i*3};
-    row.skills[0]={GWL_VALUE_KNOWN,12};row.skills[4]={GWL_VALUE_KNOWN,12};
+    row.skills[0]={GWL_VALUE_KNOWN,12};
+    // Separately verify a public skill identity survives without a definition
+    // or catalog agreement; keep the following sparse fixture unchanged.
+    auto independent=row;independent.skills[4]={GWL_VALUE_KNOWN,987654};
+    auto unknownSkill=ProjectActiveBuild<ConfigurationCatalog>(independent,ch.profession);
+    assert(unknownSkill&&unknownSkill->terrestrial_skills.elite==987654);
     auto projected=ProjectActiveBuild<ConfigurationCatalog>(row,ch.profession);
     assert(projected&&projected->is_active&&projected->tab==1);
     assert(projected->specializations[0].spec_id==7&&projected->specializations[0].traits[2]==7);

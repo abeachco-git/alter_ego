@@ -9,7 +9,7 @@ using Cache::LiveConfigurationStore::Kind;
 using Cache::LiveConfigurationStore::Receipt;
 using Cache::LiveConfigurationStore::DyeAt;
 using Cache::LiveConfigurationStore::DyePosition;
-// Only the existing catalog-qualified projections are encoded. The
+// Only independently observed or metadata-derived qualified facts are encoded. The
 // validated scoped marker may qualify selection independently, but does
 // not establish the presence or completeness of any template body.
 inline std::vector<Field> BuildFields(int tab,const BuildTemplate* build,bool includeSelection=true){

@@ -78,9 +78,8 @@ SpecLine ProjectLine(const GWL_BuildRow& row,unsigned line,const std::string& pr
     }
     const auto resolved=ResolveLineEvidence<Catalog>(row,line,profession);
     out.spec_id=resolved.id;
-    // A directly observed parent and its public trait coordinates do
-    // not require the catalogue. Inferred parents still require verified
-    // tier membership. Known empty tiers remain independent.
+    // Direct public trait coordinates do not require a known parent.
+    // Only inferred parent identity requires verified tier membership.
     for(unsigned tier=0;tier<3;++tier){
         if(Positive(traits[tier])&&traits[tier].value<=static_cast<uint32_t>((std::numeric_limits<int>::max)()))
             out.traits[tier]=static_cast<int>(traits[tier].value);
