@@ -2632,7 +2632,6 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
         prior.reset();display.reset();previous.clear();return base;
     }
     std::vector<Key> keys;std::vector<Entry> entries;
-    const auto sample=LiveHost::CurrentGameplay();
     uint64_t version=0;
     const auto characters=GW2API::GetCharactersWithRevision(version);
     for(const auto& account:SelectedAccounts(*base,selectedAccount)){
@@ -2641,14 +2640,6 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
         if(bindings==base->bindings.end())continue;
         for(const auto& [name,binding]:bindings->second){
             CharacterIdentity::Address address{account.id,name,binding,base->credentialEpoch};
-            if(sample&&CharacterIdentity::SameAddress(sample->address,address)){
-                const auto current=LiveHost::CurrentConfiguration(account.id,name,version);
-                const auto stamp=current.equipmentInstances?current.instanceObservedUs:current.equipmentObservedUs;
-                if(stamp<=0||(!current.equipmentInstances&&!current.activeEquipment))continue;
-                keys.emplace_back(account.id,name,stamp,current.equipmentSerial,false);
-                entries.push_back({address,stamp,current.activeEquipment,current.equipmentInstances});
-                continue;
-            }
             Character identity;identity.account_name=account.id;identity.name=name;identity.profession=binding.evidence.profession;
             identity.created=binding.evidence.created;identity.race=binding.evidence.race;
             const Character* ch=&identity;

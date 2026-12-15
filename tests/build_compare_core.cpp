@@ -278,6 +278,48 @@ void SocketHistoryProtectionRegression(){
     admitted=P::AdmittedEquipment(empty,S::Receipt{P::EquipmentFields(1,&empty,false)});
     assert(admitted&&!admitted->equipment[0].stat_explicitly_empty);
 }
+void SharedConfigurationBrowsingRegression(){
+    using namespace AlterEgo;
+    namespace P=Live::Configuration::Persistence;
+    namespace R=Live::RuntimeHost;
+    Character identity;identity.profession="Warrior";
+    BuildTemplate build;build.tab=1;build.profession=identity.profession;build.is_active=true;
+    for(auto& spec:build.specializations)spec.explicitly_empty=true;
+    build.terrestrial_skills.empty_slots=31;build.aquatic_skills.empty_slots=31;
+    P::Receipt active{P::BuildFields(1,&build)};
+    assert(P::CompleteBuildFields(active,1,identity.profession));
+    auto inactive=build;inactive.tab=2;inactive.is_active=false;
+    inactive.terrestrial_skills.heal=42;inactive.terrestrial_skills.empty_slots=30;
+    P::Receipt second{P::BuildFields(2,&inactive,false)};
+    P::BrowsingHistory history;history.Observe(active,100000000);history.Observe(second,101000000);
+    Character gear;gear.profession=identity.profession;gear.active_equipment_tab=2;
+    for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos){
+        EquipmentItem item;item.tab=2;item.slot=Live::Configuration::EquipmentSlot(pos);item.explicitly_empty=true;
+        gear.equipment.push_back(item);
+    }
+    P::Receipt complete{P::EquipmentFields(2,&gear)};
+    assert(P::CompleteEquipmentFields<SocketCatalog>(complete,identity,2));
+    history.Observe(complete,102000000);
+    auto partial=complete;partial.fields.pop_back();
+    assert(!P::CompleteEquipmentFields<SocketCatalog>(partial,identity,2));
+    P::ScopeReceipt coverage;coverage.all=true;coverage.selection=true;coverage.members=3;coverage.complete=3;
+    assert(coverage.Covers());coverage.complete=1;assert(!coverage.Covers());
+    coverage.complete=3;coverage.all=false;assert(!coverage.Covers());
+    // Explicit empty replaces a previous positive, omitted fields do not.
+    BuildTemplate clear;clear.tab=2;clear.profession=identity.profession;clear.terrestrial_skills.empty_slots=1;
+    history.Observe(P::Receipt{P::BuildFields(2,&clear,false)},103000000);
+    history.Observe(P::Receipt{},104000000); // no receipt, no age advance
+    auto bodies=history.Project(identity.profession,[](uint32_t){return std::string{};});
+    assert(bodies.buildStamp==103000000&&bodies.equipmentStamp==102000000);
+    R::ConfigurationEvidence evidence;evidence.profession=identity.profession;evidence.browsing=true;
+    evidence.browsingBodies=std::make_shared<const P::BrowsingBodies>(std::move(bodies));
+    assert(evidence.ObservedBuildTab(identity)==1&&evidence.ObservedEquipmentTab(identity)==2);
+    assert(evidence.BuildFor(identity,1)&&evidence.BuildFor(identity,2));
+    assert(!evidence.BuildFor(identity,2)->terrestrial_skills.heal);
+    assert(evidence.BuildFor(identity,2)->terrestrial_skills.empty_slots==31);
+    assert(evidence.EquipmentFor(identity,2)->equipment.size()==GWL_EQUIP_RELIC);
+    assert(!evidence.ActiveRecognition().BuildFor(identity,1)&&!evidence.ActiveRecognition().EquipmentFor(identity,2));
+}
 void ExtendedSocketRegression(){
     using namespace AlterEgo;
     namespace C=Live::Configuration;
@@ -411,6 +453,7 @@ int case_build_compare_core(int, char**) {
     SocketHistoryProtectionRegression();
     ExtendedBuildRegression();
     LiveCompleteCoverageRegression();
+    SharedConfigurationBrowsingRegression();
     {
         using namespace AlterEgo;
         Character retrieved;retrieved.profession="Necromancer";

@@ -349,8 +349,9 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     uint64_t version=0;
     const auto characters=GW2API::GetCharactersWithRevision(version);
     const auto retrieved=std::find_if(characters->begin(),characters->end(),[&](const auto& row){
+        const auto identity=CharacterIdentity::Normalize({row.created,row.profession,row.race});
         return row.name==address.name&&row.account_name==address.account&&
-            row.profession==address.binding.evidence.profession;
+            identity&&*identity==address.binding.evidence;
     });
     // The verified gameplay address supplies the independent identity.
     // Retrieved fields are optional supplementation, not a prerequisite.
@@ -1004,7 +1005,11 @@ std::optional<RetainedConfigurationObservation> RetainedConfigurationForDisplay(
     return result;
 }
 ConfigurationEvidence DisplayConfiguration(const Character& ch,uint64_t version){
-    auto result=CurrentConfiguration(ch.account_name,ch.name,version);
+    ConfigurationEvidence result;result.browsing=true;
+    const auto address=NativeAccounts::ResolveCharacterAddress(ch.account_name,ch.name);
+    const auto identity=CharacterIdentity::Normalize({ch.created,ch.profession,ch.race});
+    if(!address||!identity||!(*identity==address->binding.evidence))return result;
+    result=CurrentConfiguration(ch.account_name,ch.name,version);
     result.browsing=true;
     if(const auto retained=RetainedConfigurationForDisplay(ch)){
         result.profession=retained->address.binding.evidence.profession;

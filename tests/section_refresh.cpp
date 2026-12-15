@@ -1237,6 +1237,21 @@ int case_section_refresh(int, char**) {
     assert(S::Due(scoped,key,stamps,S::Visible(1),now+1,false)==S::Visible(1));
     assert(S::Due(scoped,key,stamps,S::All,now+1,false)==S::All);
     assert(S::OpportunisticSummary(S::Due(scoped,key,stamps,S::All,now+1,false)));
+    {
+        S::LiveCoverage live;live.current=S::Builds|S::Tabs;
+        live.observed[S::Index(S::Builds)]=now;
+        live.observed[S::Index(S::Tabs)]=now;
+        assert(S::Due(scoped,key,stamps,S::Builds|S::Tabs,now+1,false,live)==0);
+        assert(S::Fresh(scoped,key,stamps,S::Builds|S::Tabs,now+1,false,live));
+        assert(S::Due(scoped,key,stamps,S::All,now+1,false,live)==(S::Core|S::Physical|S::Crafting));
+        assert(!S::OpportunisticSummary(S::Due(scoped,key,stamps,S::All,now+1,false,live)));
+        live.current=S::Builds;
+        assert(S::Due(scoped,key,stamps,S::Compare,now+1,false,live)==(S::Core|S::Tabs|S::Physical));
+        live.reconciliation=S::Builds;
+        assert(S::Due(scoped,key,stamps,S::Builds,now+1,false,live)==S::Builds);
+        live={}; // disabled, expired, or changed identity at dispatch
+        assert(S::Due(scoped,key,stamps,S::All,now+1,false,live)==S::All);
+    }
     stamps.fill(now-100);
     assert(!S::Due(scoped,key,stamps,S::All,now+10,true));
     scoped.Observe(key.first,key.second,35,true,now+20);
