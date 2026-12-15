@@ -193,7 +193,6 @@ int case_section_refresh(int, char**) {
             projected.chestUnknown&&!projected.meta_reward_claimed&&!projected.objectives[0].rewardKnown);
         V::ReconcileIndependent(projected,stale,*independent[0],cold,0,observed,true,[](auto&){});
         assert(projected.objectives.size()==1&&projected.objectives[0].id==215&&projected.chestUnknown);
-        assert(V::ContradictsApi(*independent[0],stale,cold,0,observed));
         auto matching=projected;matching.objectives[0].claimed=true;matching.objectives[0].progress_current=1;
         matching.objectives[0].rewardKnown=true;matching.objectives[0].acclaim=10;
         V::ReconcileIndependent(projected,matching,*independent[0],cold,0,observed,true,[](auto&){});
@@ -203,7 +202,41 @@ int case_section_refresh(int, char**) {
         assert(projected.membershipPartial&&projected.objectives.size()==1&&
             !projected.objectives[0].progressKnown&&!projected.objectives[0].claimKnown);
         assert(V::IndependentEnd(*independent[0],cold,0)==1797119999);
-        assert(!V::ContradictsApi(*independent[0],matching,cold,0,observed));
+        // Festival API omission: a successful current API list can be
+        // incomplete. Complete Live membership wins, matched rows retain
+        // independent API fallback and API-only rows must not reappear.
+        auto festival=*independent[2];
+        festival.summary.membership=GWL_VAULT_MEMBERSHIP_COMPLETE;
+        festival.rows.front().required=known(1);
+        festival.rows.front().progress=known(0);
+        festival.rows.front().completed=known(0);
+        festival.rows.front().claimed=known(0);
+        auto matchedFestival=festival.rows.front();matchedFestival.objective_id=223;
+        matchedFestival.progress={};matchedFestival.completed={};matchedFestival.claimed={};
+        festival.rows.push_back(matchedFestival);festival.summary.objective_count=2;
+        auto festivalFence=cold;festivalFence.epochs[2]=1807632000;
+        Period festivalApi;
+        auto apiMatched=previousObjective;apiMatched.id=223;apiMatched.title="Festival Automaton";
+        apiMatched.acclaim=100;apiMatched.progress_complete=1;apiMatched.progress_current=1;
+        festivalApi.objectives.push_back(apiMatched);
+        V::ReconcileIndependent(projected,festivalApi,festival,festivalFence,2,observed,true,[](auto&){});
+        assert(projected.objectives.size()==2&&!projected.membershipPartial&&projected.liveMembership);
+        assert(projected.objectives[0].id==223&&projected.objectives[0].claimed&&
+            projected.objectives[0].progress_current==1&&projected.objectives[0].rewardKnown&&
+            !projected.objectives[0].liveOnly);
+        assert(projected.objectives[1].id==215&&!projected.objectives[1].claimed&&
+            projected.objectives[1].progressKnown&&!projected.objectives[1].rewardKnown);
+        festivalApi.objectives.push_back(previousObjective);
+        V::ReconcileIndependent(projected,festivalApi,festival,festivalFence,2,observed,true,[](auto&){});
+        assert(projected.objectives.size()==2&&projected.objectives[0].id==223&&projected.objectives[1].id==215);
+        festival.rows[1].progress=known(0);festival.rows[1].completed=known(0);festival.rows[1].claimed=known(0);
+        V::ReconcileIndependent(projected,festivalApi,festival,festivalFence,2,observed,true,[](auto&){});
+        assert(projected.objectives[0].progress_current==0&&!projected.objectives[0].claimed);
+        auto wrongSeason=festivalFence;wrongSeason.epochs[2]-=86400;
+        festival.rows[1].progress={};festival.rows[1].completed={};festival.rows[1].claimed={};
+        V::ReconcileIndependent(projected,festivalApi,festival,wrongSeason,2,observed,true,[](auto&){});
+        const auto wrongRow=std::find_if(projected.objectives.begin(),projected.objectives.end(),[](const auto& o){return o.id==223;});
+        assert(wrongRow!=projected.objectives.end()&&!wrongRow->progressKnown&&!wrongRow->claimKnown&&wrongRow->rewardKnown);
         // Partial updates retain separately aged omitted rows, never renew the
         // complete membership lease or replace it with a guessed empty group.
         using VaultClock=std::chrono::steady_clock;

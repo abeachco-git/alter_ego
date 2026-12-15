@@ -766,9 +766,8 @@ static void FetchVaultData(bool skipClaimedSections) {
 }
 
 static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error){
-    // Sample outside the completion locks. The credential publication gate
-    // remains owned by the caller for a successful response.
-    const auto liveSample=status==200&&LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT)?LH::CurrentGameplay():std::nullopt;
+    // API admission is source-specific; Live membership is reconciled only
+    // in the display projection. The caller owns the credential gate.
     std::lock_guard<std::mutex> saving(g_VaultSaveMutex);
     nlohmann::json snapshot;
     bool save=false;
@@ -799,17 +798,7 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
         const auto& prior=type==0?g_VaultPriorDaily:type==1?g_VaultPriorWeekly:g_VaultPriorSpecial;
         const bool held=admission.Successful()&&VaultRolloverPending(type)&&
             ClearsReset::HoldVault(prior,period,admission.Elapsed(),g_VaultSectionRetry[type].failures,type==2);
-        bool contradicted=false;
-        if(admission.Successful()&&liveSample&&liveSample->address.account==account){
-            const auto fence=LiveVaultFenceLocked(static_cast<std::time_t>(admission.now));
-            const auto current=g_IndependentVaultEvidence[type].Current(fence,type,admission.now,
-                liveSample->wire,std::chrono::steady_clock::now());
-            contradicted=current&&LV::ContradictsApi(*current,period,fence,type,admission.now);
-            // Authentication and entitlement evidence remains separate from
-            // membership; this successful response is not an access denial.
-            if(contradicted)g_VaultApiAccess.Verified(type);
-        }
-        if(admission.Successful()&&!held&&!contradicted){
+        if(admission.Successful()&&!held){
             if(type==0){g_VaultDaily=std::move(period);g_VaultDailyRolloverPending=false;g_VaultPriorDaily={};}
             else if(type==1){g_VaultWeekly=std::move(period);g_VaultWeeklyRolloverPending=false;g_VaultPriorWeekly={};}
             else {g_VaultSpecial=std::move(period);g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;}
@@ -821,8 +810,7 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
         }else{
             g_VaultBatchFailed=true;
             g_VaultApiAccess.Failed(type,status);
-            const std::string why=contradicted?"API membership does not match current Live period":
-                held?"Rollover unverified: API returned unchanged prior period":
+            const std::string why=held?"Rollover unverified: API returned unchanged prior period":
                 !error.empty()?error:status>0?"HTTP "+std::to_string(status):"Refresh failed";
             g_VaultSectionRetry[type].FailVault(NowMs(),admission,why);
             g_VaultStatusMessage=std::string(VaultSectionName(type))+": "+why;

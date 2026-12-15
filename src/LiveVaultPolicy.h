@@ -225,10 +225,6 @@ inline bool SameMembership(const IndependentGroup& group,const Period& api){
 inline bool ApiPeriodCompatible(const IndependentGroup& group,const Fence& fence,size_t index){
     return index<2|| (ExpectedEnd(fence,index)>0&&ExpectedEnd(fence,index)==IndependentEnd(group,fence,index));
 }
-inline bool ContradictsApi(const IndependentGroup& group,const Period& api,const Fence& fence,size_t index,int64_t now){
-    return IndependentCurrent(group,fence,index,now)&&IndependentComplete(group,now)&&
-        (!ApiPeriodCompatible(group,fence,index)||!SameMembership(group,api));
-}
 // Metadata can be obtained from the exact public ID even when private API
 // membership is obsolete. Account progress and chest never use that shortcut.
 template<class Resolve>
@@ -238,8 +234,10 @@ void ReconcileIndependent(Period& display,const Period& api,const IndependentGro
     const bool complete=IndependentComplete(group,now);
     const bool periodCompatible=apiCurrent&&ApiPeriodCompatible(group,fence,index);
     const bool compatible=periodCompatible&&(complete?SameMembership(group,api):IsSubsetOfApi(group,api));
-    const bool retainApi=periodCompatible&&(!complete||compatible);
-    display=retainApi?api:Period{};
+    // Complete Live membership owns the display list. API group-level
+    // chest evidence requires compatible membership; matching row fields
+    // may still supplement Live when other objective IDs differ.
+    display=periodCompatible?api:Period{};
     if(complete)display.objectives.clear();
     if(!compatible){
         // No API chest or prior-period reward fact can qualify a different
@@ -254,7 +252,7 @@ void ReconcileIndependent(Period& display,const Period& api,const IndependentGro
     for(const auto& row:group.rows){
         const auto meta=std::find_if(api.objectives.begin(),api.objectives.end(),[&](const auto& o){return o.id==row.objective_id;});
         const auto target=Live::ObservedValue(row.required);
-        const bool fieldFallback=retainApi&&meta!=api.objectives.end()&&MatchesObjective(row,*meta);
+        const bool fieldFallback=periodCompatible&&meta!=api.objectives.end()&&MatchesObjective(row,*meta);
         Objective o;
         o.id=row.objective_id;
         o.metadataKnown=meta!=api.objectives.end()&&meta->metadataKnown&&!meta->title.empty();
@@ -287,7 +285,7 @@ void ReconcileIndependent(Period& display,const Period& api,const IndependentGro
     // give independent additional IDs a deterministic order.
     if(complete||!compatible){
         auto order=[&](uint32_t id){
-            const auto it=compatible?std::find_if(api.objectives.begin(),api.objectives.end(),[&](const auto& o){return o.id==id;}):api.objectives.end();
+            const auto it=periodCompatible?std::find_if(api.objectives.begin(),api.objectives.end(),[&](const auto& o){return o.id==id;}):api.objectives.end();
             return std::make_pair(static_cast<size_t>(it-api.objectives.begin()),id);
         };
         std::sort(display.objectives.begin(),display.objectives.end(),[&](const auto& a,const auto& b){return order(a.id)<order(b.id);});
