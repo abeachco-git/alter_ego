@@ -308,9 +308,12 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         }
         {
             const auto now=CharacterActivity::Now();const auto spec=CharacterActivity::SpecSignal().load();
+            std::map<Key,S::LiveCoverage> coverage;
+            for(const auto& [key,candidate]:candidates)
+                coverage.emplace(key,Live::RuntimeHost::CurrentConfigurationCoverage(candidate.first));
             std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
             for(const auto& [key,candidate]:candidates)
-                if(S::OpportunisticSummary(S::Due(CharacterActivity::State(),key,candidate.second,S::All,now,spec))){
+                if(S::OpportunisticSummary(S::Due(CharacterActivity::State(),key,candidate.second,S::All,now,spec,coverage.at(key)))){
                     eligible.push_back(key);exact.emplace(key,candidate.first);
                 }
         }
@@ -437,13 +440,14 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         break;
                     }
                 }
+                const auto coverage=Live::RuntimeHost::CurrentConfigurationCoverage(*address);
                 std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
                 const auto now=CharacterActivity::Now();
                 auto& tracker=CharacterActivity::State();
                 const auto due=S::Due(tracker,key,stamps,
                     demand&S::Permitted(owner.permissions.count("characters"),owner.permissions.count("builds"),
                         owner.permissions.count("inventories")),
-                    now,CharacterActivity::SpecSignal().load());
+                    now,CharacterActivity::SpecSignal().load(),coverage);
                 // A combined request covers every detail scope. Only reserve
                 // its tickets when the entire automatic demand is still due.
                 if(tickets&&S::OpportunisticSummary(due))
@@ -682,10 +686,11 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 if(needsIdentity)requested|=S::Core;
                 if(!refreshCrafting&&ch.crafting_cached)requested&=~S::Crafting;
                 if(!manual&&!combined){
+                    const auto coverage=Live::RuntimeHost::CurrentConfigurationCoverage(*address,&ch);
                     std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
                     requested=S::Due(CharacterActivity::State(),key,ch.scope_stamps,requested&
                         S::Permitted(a.permissions.count("characters"),a.permissions.count("builds"),a.permissions.count("inventories")),
-                        CharacterActivity::Now(),CharacterActivity::SpecSignal().load());
+                        CharacterActivity::Now(),CharacterActivity::SpecSignal().load(),coverage);
                 }
                 {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Start(key,a.generation,requested);}
                 if(!requested)continue;
@@ -765,6 +770,12 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 for(auto scope:S::Ordered){
                     if(!(requested&scope))continue;
                     Background::Checkpoint();
+                    // Recheck the live remainder at the actual narrow
+                    // endpoint boundary. A newly covered scope is neutral,
+                    // not a failed API attempt; manual refresh stays explicit.
+                    if(!manual&&!combined&&Live::RuntimeHost::CurrentConfigurationCoverage(*address,&ch).Covers(scope)){
+                        neutralMask|=scope;continue;
+                    }
                     if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[]{return true;})){partial=true;break;}
                     if(scope!=S::Core&&!identityVerified){
                         if(neutralMask&S::Core){

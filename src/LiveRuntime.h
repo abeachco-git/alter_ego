@@ -199,6 +199,7 @@ struct ConfigurationEvidence {
     }
 };
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
+CharacterScopes::LiveCoverage CurrentConfigurationCoverage(const CharacterIdentity::Address& address,const Character* retrieved=nullptr);
 // Browsing only: never grant a current gameplay/capture receipt to an
 // inactive character. The observation retains its original session identity.
 struct RetainedConfigurationObservation {

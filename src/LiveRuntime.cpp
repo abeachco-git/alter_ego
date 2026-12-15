@@ -42,6 +42,7 @@ struct Owner {
     std::shared_ptr<const Character> compatibilityTarget;
     bool configurationPending=false;
     Configuration::Conflicts configurationConflicts;
+    Configuration::Persistence::ScopeReceipt buildScope,equipmentScope;
     std::shared_ptr<const BuildTemplate> activeBuild,inactiveBuild;
     uint64_t inactiveBuildSerial=0;
     int inactiveBuildTab=0;
@@ -66,11 +67,11 @@ struct Owner {
 };
 void ClearBuildEvidence(Owner& state){
     state.configurationConflicts.build={};state.activeBuild.reset();state.inactiveBuild.reset();
-    state.inactiveBuildTab=0;state.buildSelection=0;state.buildReceived={};state.inactiveBuildReceived={};
+    state.inactiveBuildTab=0;state.buildSelection=0;state.buildReceived={};state.inactiveBuildReceived={};state.buildScope={};
 }
 void ClearEquipmentEvidence(Owner& state){
     state.configurationConflicts.equipment={};state.activeEquipment.reset();state.inactiveEquipment.reset();
-    state.inactiveTab=0;state.equipmentSelection=0;state.equipmentReceived={};state.inactiveReceived={};
+    state.inactiveTab=0;state.equipmentSelection=0;state.equipmentReceived={};state.inactiveReceived={};state.equipmentScope={};
 }
 AlterEgo::Runtime::Slot<Owner> owner;
 // Render-thread bookkeeping only: no worker, polling, or additional cadence.
@@ -375,6 +376,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     uint64_t buildAdmissionRequest=0,equipmentAdmissionRequest=0;
     Clock::time_point buildReceived{},equipmentReceived{};
     std::vector<Cache::LiveConfigurationStore::Field> buildFields,equipmentFields;
+    Configuration::Persistence::ScopeReceipt buildScope,equipmentScope;
     if(bits&GWL_CAP_BUILD)if(const auto request=NewGameplayRequest(*sample)){
         buildAttempted=true;
         buildStamp=Cache::ObservationTime();
@@ -401,6 +403,9 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
            gwl_contract::scoped_build(scope,build.rows.data(),static_cast<uint32_t>(build.rows.size()))){
             const auto active=std::find_if(build.rows.begin(),build.rows.end(),[](const auto& row){return row.active.value!=0;});
             if(active!=build.rows.end()){
+                buildScope.all=scope==GWL_CONFIGURATION_ALL;
+                buildScope.stamp=buildStamp;buildScope.received=buildReceived;
+                for(const auto& row:build.rows)buildScope.members|=uint32_t{1}<<row.index;
                 observed=true;
                 activeBuildTab=static_cast<int>(active->index)+1;
                 // Drive the established coalesced public reference owners
@@ -505,6 +510,9 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         if(gear.disposition==ReadDisposition::Accepted&&!gear.rows.empty()){
             const auto active=std::find_if(gear.rows.begin(),gear.rows.end(),[](const auto& row){return row.equipment.active.state==GWL_VALUE_KNOWN&&row.equipment.active.value;});
             if(active!=gear.rows.end()){
+                equipmentScope.all=scope==GWL_CONFIGURATION_ALL;
+                equipmentScope.stamp=equipmentStamp;equipmentScope.received=equipmentReceived;
+                for(const auto& row:gear.rows)equipmentScope.members|=uint32_t{1}<<row.equipment.template_index;
                 observed=true;
                 const int tab=static_cast<int>(active->equipment.template_index)+1;
                 activeTab=tab;
@@ -583,6 +591,17 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             instancesAdmitted=projectedInstances&&stillCurrent();
             return instancesAdmitted||!buildReceipt.fields.empty()||!equipmentReceipt.fields.empty()||!configurationHistory.empty();
         });
+    }
+    // Coverage is measured from this exact admitted transaction. A partial
+    // projection is still authoritative for its independently observed fields.
+    buildScope.selection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection)>0;
+    equipmentScope.selection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection)>0;
+    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab){
+        const auto bit=uint32_t{1}<<(tab-1);
+        if((buildScope.members&bit)&&Configuration::Persistence::CompleteBuildFields(buildReceipt,tab,ch->profession))
+            buildScope.complete|=bit;
+        if((equipmentScope.members&bit)&&Configuration::Persistence::CompleteEquipmentFields<EquipmentCatalog>(equipmentReceipt,*ch,tab))
+            equipmentScope.complete|=bit;
     }
     // Do not let a failed cache admission erase an already known
     // contradiction or promote API fallback to a verified match.
@@ -711,7 +730,15 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         }
         retainedOwner=&retained;
     }
+    // An active-only read never renews the age of an ALL observation.
+    // A new incomplete active body leaves API demand for that template.
+    const auto publishCoverage=[](auto& prior,const auto& next){
+        if(next.all||!next.selection){prior=next;return;}
+        if(!prior.all||(next.members&~prior.members)){prior=next;return;}
+        prior.complete&=~(next.members&~next.complete);
+    };
     if(buildAttempted&&!buildDeferred){
+        publishCoverage(state.buildScope,buildScope);
         state.configurationConflicts.build.Reconcile(activeBuildTab,activeBuildDifferences,true);
         state.activeBuild=std::move(projected);state.buildReceived=buildReceived;++state.buildSerial;
         state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
@@ -723,6 +750,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         }
     }
     if(equipmentAttempted&&!equipmentDeferred){
+        publishCoverage(state.equipmentScope,equipmentScope);
         state.configurationConflicts.equipment.Reconcile(activeTab,differences.body,differences.equipmentTab);
         state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=equipmentReceived;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
@@ -1084,6 +1112,42 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
                 result.equipmentSelection,result.activeEquipment.get(),result.inactiveEquipment.get(),
                 [](const EquipmentItem& item){return Configuration::EffectiveRetrievedSkin(item,EquipmentCatalog::GetItemInfo);});
     }
+    return result;
+}
+CharacterScopes::LiveCoverage CurrentConfigurationCoverage(const CharacterIdentity::Address& address,const Character* retrieved){
+    namespace S=CharacterScopes;
+    S::LiveCoverage result;
+    std::shared_ptr<const std::vector<Character>> characters;
+    if(!retrieved){
+        uint64_t version=0;characters=GW2API::GetCharactersWithRevision(version);
+        if(characters)for(const auto& row:*characters)
+            if(row.account_name==address.account&&row.name==address.name){retrieved=&row;break;}
+    }
+    if(!retrieved)return result;
+    const auto identity=CharacterIdentity::Normalize({retrieved->created,retrieved->profession,retrieved->race});
+    if(retrieved->account_name!=address.account||retrieved->name!=address.name||
+       !identity||!(*identity==address.binding.evidence))return result;
+    auto* state=owner.Peek();if(!state)return result;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    const auto now=Clock::now();
+    if(state->failures.SharedSuspended()||state->snapshot.BlocksGameplay()||
+       !state->snapshot.active||!state->snapshot.enabled)return result;
+    const auto sample=state->gameplay.Current(now);
+    const auto credentials=NativeAccounts::SelectionRevision();
+    if(!sample||!CharacterIdentity::SameAddress(sample->address,address)||
+       !ConfigurationContextMatches(sample,address.account,address.name,credentials.ready,credentials.credentials,
+        state->configurationContext,state->managementRevision,state->configurationRevision))return result;
+    const auto suspended=state->failures.Suspended();
+    const auto qualify=[&](S::Scope scope,uint64_t capability,const Configuration::Persistence::ScopeReceipt& receipt,
+        RefreshEngine::LiveReadScope readScope,bool builds){
+        if((suspended&capability)||!receipt.Covers()||!RefreshEngine::LiveObservationFresh(readScope,receipt.received,now))return;
+        if(!Configuration::Persistence::HasTemplateMetadata(*retrieved,receipt.members,builds))return;
+        result.current|=scope;result.observed[S::Index(scope)]=receipt.stamp/1000000;
+    };
+    qualify(S::Builds,GWL_CAP_BUILD,state->buildScope,RefreshEngine::LiveReadScope::ActiveBuild,true);
+    qualify(S::Tabs,GWL_CAP_EQUIPMENT,state->equipmentScope,RefreshEngine::LiveReadScope::ActiveEquipment,false);
+    // Physical ownership and the other independently retrieved character
+    // scopes are not supplied by configuration receipts.
     return result;
 }
 void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept{

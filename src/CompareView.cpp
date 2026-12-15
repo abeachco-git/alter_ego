@@ -594,7 +594,6 @@ void Render(const Context& view,uint64_t visit) {
     static int autoBuildTab=-99,autoEquipTab=-99;
     static std::chrono::steady_clock::time_point autoUpdated{};
     const auto now=std::chrono::steady_clock::now();
-    const bool currentTarget=target->account_name==currentAccount&&target->name==view.currentCharacter;
     auto liveEvidence=Live::RuntimeHost::DisplayConfiguration(*target,charRev);
     const int maxTab=std::max(view.equipmentTabCount(*target),Live::RuntimeHost::RetainedEquipmentTabCount(liveEvidence));
     if(view.state.equipmentTab<0||view.state.equipmentTab>maxTab)view.state.equipmentTab=0;

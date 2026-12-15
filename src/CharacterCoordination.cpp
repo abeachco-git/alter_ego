@@ -3,6 +3,7 @@
 #include "CharacterActivity.h"
 #include "AutoRefreshPolicy.h"
 #include "BackgroundWorkers.h"
+#include "LiveRuntime.h"
 
 // Canonical sorter shared by the main roster and every character list.
 std::vector<std::string> OrderedCharacterAccounts(){
@@ -133,6 +134,9 @@ CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,co
     const auto access=AlterEgo::NativeAccounts::InspectCharacterAccess(account,name);
     const auto request=AlterEgo::GW2API::InspectCharacterRefresh(account,name,access.generation);
     const auto& work=request.work;out.busy=request.busy;
+    S::LiveCoverage live;
+    if(qualified)if(const auto address=AlterEgo::NativeAccounts::ResolveCharacterAddress(account,name))
+        live=AlterEgo::Live::RuntimeHost::CurrentConfigurationCoverage(*address);
     std::array<A::Inspection,5> rows{};
     {
         std::lock_guard<std::mutex> lock(A::Mutex());
@@ -157,7 +161,10 @@ CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,co
         R::Scope scope;scope.success=row.success;scope.attempt=row.attempt;scope.fresh=row.fresh;
         scope.automatic=enabled;scope.access=scopeAccess(s);scope.eligibility=row.eligibility;
         scope.error=row.error;scope.failed=!scope.error.empty();
-        if((work.failed&s)&&work.finished>=scope.success){
+        if(live.Covers(s)){
+            scope.success=live.observed[S::Index(s)];scope.fresh=true;scope.failed=false;scope.error.clear();
+            scope.access=R::Access::Allowed;scope.eligibility={AlterEgo::RefreshEngine::WaitReason::Current,0,false};
+        }else if((work.failed&s)&&work.finished>=scope.success){
             scope.failed=true;if(scope.error.empty())scope.error=work.detail.empty()?"Scope did not complete":work.detail;
         }
         if(work.requested&s){
@@ -165,7 +172,7 @@ CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,co
             else scope.phase=work.phase;
         }
         out.aggregate.Add(scope,now);
-        if(includeFreshness)out.freshness.push_back(R::ScopeRow(scopeLabel(s),scope,now));
+        if(includeFreshness)out.freshness.push_back(R::ScopeRow(std::string(scopeLabel(s))+(live.Covers(s)?" (Live)":""),scope,now));
     }
     out.kind=out.aggregate.Status();
     if(work.finished>0&&now>=work.finished&&now-work.finished<4&&
@@ -187,8 +194,9 @@ std::optional<AlterEgo::CharacterIdentity::Address> DueCharacterAddress(const st
     if(!access.linked||!access.verified||AlterEgo::NativeAccounts::VerifiedAccountForCharacter(name)!=account)return std::nullopt;
     const auto address=AlterEgo::NativeAccounts::ResolveCharacterAddress(account,name);
     if(!address)return std::nullopt;
+    const auto live=AlterEgo::Live::RuntimeHost::CurrentConfigurationCoverage(*address);
     std::lock_guard<std::mutex> lock(A::Mutex());
     if(!S::Due(A::State(),{account,name},stamps,demand&S::Permitted(access.characters,access.builds,access.inventories),
-        A::Now(),autoOnSpec))return std::nullopt;
+        A::Now(),autoOnSpec,live))return std::nullopt;
     return address;
 }

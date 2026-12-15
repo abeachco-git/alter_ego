@@ -18,6 +18,16 @@ inline constexpr size_t Index(Scope s){return s==Core?0:s==Builds?1:s==Tabs?2:s=
 inline const char* Name(Scope s){namespace N=RefreshEngine::ScopeName;return s==Core?N::Core:s==Builds?N::Builds:s==Tabs?N::Tabs:s==Physical?N::Physical:N::Crafting;}
 inline bool SpecSensitive(Scope s){return s==Builds||s==Tabs||s==Physical;}
 using Stamps=std::array<int64_t,5>;
+// Only the Live runtime may qualify current configuration coverage. API
+// timestamps remain separate; historical browsing bodies cannot populate this.
+struct LiveCoverage {
+    Mask current=0,reconciliation=0;
+    Stamps observed{};
+    Mask Remainder(Mask required)const{
+        return static_cast<Mask>(RefreshEngine::LiveApiRemainder(required,current,reconciliation,current!=0));
+    }
+    bool Covers(Scope scope)const{return !Remainder(scope);}
+};
 inline constexpr Mask Visible(int tab){
     return Core|Crafting|((tab==1||tab==3)?Builds:tab==2?Physical:Tabs|Physical);
 }
@@ -27,13 +37,15 @@ inline int64_t Oldest(const Stamps& stamps,Mask demand){
     return result;
 }
 inline Mask Due(const CharacterActivity::Tracker& tracker,const CharacterActivity::Key& key,
-    const Stamps& stamps,Mask demand,int64_t now,bool specSignal){
+    const Stamps& stamps,Mask demand,int64_t now,bool specSignal,const LiveCoverage& live={}){
+    demand=live.Remainder(demand);
     Mask result=0;
     for(auto s:Ordered)if((demand&s)&&tracker.Due(key,Name(s),stamps[Index(s)],0,now,specSignal&&SpecSensitive(s)))result|=s;
     return result;
 }
 inline bool Fresh(const CharacterActivity::Tracker& tracker,const CharacterActivity::Key& key,
-    const Stamps& stamps,Mask demand,int64_t now,bool specSignal){
+    const Stamps& stamps,Mask demand,int64_t now,bool specSignal,const LiveCoverage& live={}){
+    demand=live.Remainder(demand);
     for(auto s:Ordered)if((demand&s)&&!tracker.Fresh(key,Name(s),stamps[Index(s)],now,specSignal&&SpecSensitive(s)))return false;
     return true;
 }

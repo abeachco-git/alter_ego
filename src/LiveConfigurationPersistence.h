@@ -210,6 +210,83 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
     }
     return out.equipment.empty()?std::nullopt:std::optional<Character>(std::move(out));
 }
+// The ALL provider projections enumerate the independently qualified native
+// template extent, including selection-only/unknown-body rows. A complete
+// scope is a coverage decision, never an admission requirement for its rows.
+// The exact current receipt (not historical browsing fields) owns this mask.
+struct ScopeReceipt {
+    uint32_t members=0,complete=0;
+    bool all=false,selection=false;
+    int64_t stamp=0;
+    std::chrono::steady_clock::time_point received{};
+    bool Covers()const{return all&&selection&&members&&members==complete;}
+};
+inline bool CompleteBuildFields(const Receipt& receipt,int tab,const std::string& profession){
+    for(int pos=0;pos<3;++pos){
+        const auto* f=receipt.Find(Kind::Specialization,tab,pos);
+        if(!f||(f->count!=0&&(!f->values[0]||!f->TraitKnown(0)||!f->TraitKnown(1)||!f->TraitKnown(2))))return false;
+    }
+    // The selected operation does not establish ordered Revenant palettes.
+    // They are independent API demand, not grounds to reject observed pairs.
+    if(profession=="Revenant")return false;
+    if(!receipt.Find(Kind::Heal,tab)||!receipt.Find(Kind::Elite,tab))return false;
+    for(int pos=0;pos<3;++pos)if(!receipt.Find(Kind::Utility,tab,pos))return false;
+    for(int pos=0;pos<5;++pos)if(!receipt.Find(Kind::AquaticSkill,tab,pos))return false;
+    if(profession=="Ranger")for(int pos=0;pos<4;++pos)
+        if(!receipt.Find(Kind::PetSelection,tab,pos))return false;
+    return true;
+}
+template<class Catalog>
+bool CompleteEquipmentFields(const Receipt& receipt,const Character& identity,int tab){
+    using namespace Cache::LiveConfigurationStore;
+    Character seed;seed.profession=identity.profession;seed.active_equipment_tab=tab;
+    const auto body=AdmittedEquipment(seed,receipt);
+    if(!body||body->equipment.size()!=GWL_EQUIP_RELIC)return false;
+    for(const auto& item:body->equipment){
+        if(item.explicitly_empty)continue;
+        if(!item.id)return false;
+        const auto definition=Catalog::GetItemInfo(item.id);
+        const bool defined=definition&&definition->id==item.id&&definition->verified_at>0;
+        const bool relic=item.slot=="Relic";
+        if(!relic&&!item.stat_id&&!item.stat_explicitly_empty&&
+            !(defined&&TooltipCore::FixedStatId(definition->details)))return false;
+        const bool armor=defined&&definition->type=="Armor";
+        const bool weapon=item.slot.rfind("Weapon",0)==0;
+        if((armor||weapon||(!defined&&item.slot!="Relic"&&item.slot!="Amulet"))&&!item.upgrades_observed)return false;
+        if(!relic&&!item.infusions_observed){
+            const auto capacity=defined?(item.slot=="Amulet"?TooltipCore::DefinitionEnrichmentSlots(definition->details):
+                TooltipCore::DefinitionInfusionSlots(definition->details)):std::optional<size_t>{};
+            if(!capacity||*capacity!=0)return false;
+        }
+        int position=0;
+        for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot)
+            if(item.slot==EquipmentSlot(slot)){position=static_cast<int>(slot);break;}
+        if(SkinPosition(position)&&!item.skin)return false;
+        if(DyePosition(position)){
+            const auto skin=Catalog::GetSkinInfo(item.skin);
+            if(!skin||skin->id!=item.skin)return false;
+            const auto layout=skin->dye_geometry.For(identity.race,identity.gender);
+            for(size_t i=0;i<DyeChannels::PositionCount;++i){
+                if(layout[i]==0)continue;
+                if(item.dyes.size()!=DyeChannels::PositionCount||item.dyes[i]==DyeChannels::Unknown)return false;
+            }
+        }
+    }
+    return true;
+}
+// Names and API-only metadata are independently retrieved, not compared
+// with Live selections. A cached verified exact-tab name may be empty.
+inline bool HasTemplateMetadata(const Character& retrieved,uint32_t members,bool builds){
+    const auto scope=builds?CharacterScopes::Builds:CharacterScopes::Tabs;
+    if(retrieved.scope_stamps[CharacterScopes::Index(scope)]<=0)return false;
+    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)if(members&(uint32_t{1}<<(tab-1))){
+        if(builds){
+            if(std::none_of(retrieved.build_tabs.begin(),retrieved.build_tabs.end(),[&](const auto& row){return row.tab==tab;}))return false;
+        }else if(!retrieved.equipment_tab_names.count(tab))return false;
+    }
+    return true;
+}
+
 // Browsing uses admitted facts, not a synthetic current receipt. Keep the
 // same semantic coordinates as the durable store; omitted fields never
 // advance their age. No API watermark participates in this projection.
