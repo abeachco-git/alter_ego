@@ -35,6 +35,9 @@ struct Slot {
     Cache::PrivateObservations::EquipmentValues sourceDetails;
     // Engaged only for a selected binding-capable instance observation.
     std::optional<ItemBinding::Facts> liveBinding{};
+    // Derived display only. A configuration reference is not another
+    // owned physical copy, and a changed API location is historical.
+    bool equipmentReference=false,priorEquipmentLocation=false,armoryReference=false;
 };
 inline void ApplyBinding(Slot& s,const ItemBinding::Facts& f){
     s.liveBinding=f;s.binding=ItemBinding::Current(f);s.boundTo=ItemBinding::Owner(f);
@@ -51,7 +54,7 @@ inline std::optional<Slot> BindingOverride(const Slot& api,const Slot& live){
 // with a nonzero item in this display-only projection means unavailable,
 // never zero stock. Material observations retain genuine zero balances.
 inline bool LivePositionScope(const Slot& s){return s.scope=="Bags"||s.scope=="Bank"||s.scope=="Shared inventory";}
-inline bool LiveQuantityKnown(const Slot& s){return !(s.id&&s.count==0&&LivePositionScope(s));}
+inline bool LiveQuantityKnown(const Slot& s){return !(s.id&&s.count==0&&(LivePositionScope(s)||s.equipmentReference));}
 inline bool LiveDisplayItem(const Slot& s){return s.id&&(s.count>0||!LiveQuantityKnown(s));}
 // Display-only observation, not a member of the canonical physical-stock
 // vector or ownership index. The runtime must still qualify its receipt.
@@ -84,9 +87,11 @@ struct LiveItemAdmission {
     // admitted Live equipment template. Binding only, not stock rows.
     std::map<std::string,std::pair<uint32_t,ItemBinding::Facts>> equipmentBindings{};
     std::map<BagOwner,RetainedBagAdmission> retainedBags{};
-    bool HasReceipts()const{return !receipts.empty()||!retainedBags.empty();}
+    std::map<BagOwner,int64_t> equipmentReferences{};
+    bool HasReceipts()const{return !receipts.empty()||!retainedBags.empty()||!equipmentReferences.empty();}
     bool HasScope(const std::string& owner,const std::string& scope,const std::string& name)const{
         if(scope=="Bags"&&retainedBags.count({owner,name}))return true;
+        if(scope=="Equipment"&&equipmentReferences.count({owner,name}))return true;
         return owner==account&&!owner.empty()&&(name.empty()||name==character)&&receipts.count(scope);
     }
     bool Retained(const LiveItemEvidence& e)const{
@@ -103,6 +108,11 @@ struct LiveItemAdmission {
     }
     bool Matches(const LiveItemEvidence& e)const{
         const auto& s=e.slot;
+        if(s.equipmentReference){
+            const auto it=equipmentReferences.find({s.account,s.character});
+            return s.scope=="Equipment"&&it!=equipmentReferences.end()&&it->second>0&&
+                e.observedUs==it->second&&s.count==0;
+        }
         const auto stamp=receipts.find(s.scope);
         const bool explicitEmpty=!s.id&&s.count==0&&(s.scope=="Bags"||s.scope=="Bank"||s.scope=="Shared inventory");
         if(!(s.id||explicitEmpty)||s.count<0)return false;
@@ -153,7 +163,7 @@ struct LiveItemAdmission {
         return it->second.extentUs/1000000;
     }
     bool operator==(const LiveItemAdmission& o)const{
-        return account==o.account&&character==o.character&&receipts==o.receipts&&completeRows==o.completeRows&&equipmentBindings==o.equipmentBindings&&retainedBags==o.retainedBags;
+        return account==o.account&&character==o.character&&receipts==o.receipts&&completeRows==o.completeRows&&equipmentBindings==o.equipmentBindings&&retainedBags==o.retainedBags&&equipmentReferences==o.equipmentReferences;
     }
     bool operator!=(const LiveItemAdmission& o)const{return !(*this==o);}
 };
@@ -246,7 +256,7 @@ struct LiveStockSelection {
         return it==positions.end()?nullptr:it->second;
     }
     const LiveItemEvidence* Position(const Slot& slot)const{
-        if(!LivePositionScope(slot)||InstalledObservation(slot))return nullptr;
+        if((!LivePositionScope(slot)&&slot.scope!="Equipment")||InstalledObservation(slot))return nullptr;
         return At(slot.account,slot.scope,slot.character,slot.position);
     }
     // Independently observed contents take precedence over inferred geometry.
@@ -290,7 +300,7 @@ struct LiveStockSelection {
         for(const auto& row:rows){
             const auto& slot=row.slot;
             if(!out.admission.Matches(row)||InstalledObservation(slot))continue;
-            if(LivePositionScope(slot)&&!slot.position.empty()){
+            if((LivePositionScope(slot)||slot.equipmentReference)&&!slot.position.empty()){
                 auto [it,inserted]=out.positions.emplace(std::make_tuple(slot.account,slot.scope,slot.character,slot.position),&row);
                 if(!inserted)it->second=nullptr;
             }else if(slot.scope=="Materials"&&slot.character.empty()&&slot.id){
@@ -328,7 +338,7 @@ struct LiveStockSelection {
         return quantityScopes.count({admission.account,scope,character})!=0;
     }
     bool Supersedes(const Slot& slot)const{
-        if(!admission.HasScope(slot.account,slot.scope,slot.character))return false;
+        if(!admission.HasScope(slot.account,slot.scope,slot.character)||slot.scope=="Equipment")return false;
         if(RetiresDependency(slot))return true;
         if(InstalledObservation(slot))return false;
         if(slot.scope=="Materials"&&slot.character.empty())return Material(slot.id)!=nullptr;
@@ -378,6 +388,12 @@ inline std::string LocationLabel(const Slot& s,bool qualifyInstalled=true,bool i
         if(s.scope=="Bank")label+=" / Tab "+std::to_string(p->first);
         else if(s.scope=="Bags")label+=" / Bag "+std::to_string(p->first);
         label+=" / Slot "+std::to_string(p->second);
+    }
+    if(s.priorEquipmentLocation){
+        const auto slash=s.position.find('/');
+        label+=" / Prior API location";
+        if(slash!=std::string::npos)label+=" ("+s.position.substr(slash+1)+")";
+        return label;
     }
     if(InstalledObservation(s))label+=qualifyInstalled?" / Installed (observed)":" / Installed";
     else if(s.scope=="Equipment"){const auto slash=s.position.find('/');if(slash!=std::string::npos)label+=" / "+s.position.substr(slash+1);}

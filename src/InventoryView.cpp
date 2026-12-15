@@ -136,9 +136,11 @@ std::vector<std::pair<std::string,std::string>> Choices(const std::set<std::stri
 void ResetInventoryPresentation(){inventoryPresentation.Reset();locationOrderMemo={};}
 void RevealItem(uint32_t id){inventoryView.revealItem=id;}
 void RenderItemAvailability(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
-    auto v=InventorySource::Read();if(account.empty()){ImGui::TextDisabled("Target account not verified");return;}
+    auto v=InventorySource::ReadDisplay();if(account.empty()){ImGui::TextDisabled("Target account not verified");return;}
     const auto f=v->inventory.flags.count(id)?v->inventory.flags.at(id):ItemFlags{};
-    const auto liveStock=InventorySource::CurrentLiveStockSelection(*v,account);
+    auto admission=InventorySource::CurrentLiveItemAdmission(*v,account);
+    admission.equipmentReferences=v->displayEquipmentReferences;
+    const auto liveStock=LiveStockSelection::From(v->inventory.liveItems,admission,v->inventory.rows);
     const InventoryDisplaySelection display(v->inventory,liveStock.admission);
     const auto& current=v->inventory.liveItems;
     const auto first=std::lower_bound(current.begin(),current.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
@@ -160,7 +162,9 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
             const auto* observed=liveStock.Position(s);
             status=observed&&(UsableLoose(observed->slot,account,character,f,true,stat)||
                 UsableLoose(s,account,character,f,InventorySource::IsFresh(*v,r),stat))?"In loose stock (Live)":"Live observation";
-        }else if(*warning)status=warning;
+        }else if(const auto* observed=display.Corroboration(r);observed&&observed->slot.equipmentReference)
+            status="Equipped observation (Live); API quantity";
+        else if(*warning)status=warning;
         else if(InventorySource::HasStorageConflict(*v,s))status="Storage changed since API retrieval";
         else if(!InventorySource::IsFresh(*v,r))status="Stock eligibility unverified";
         else if(UsableLoose(s,account,character,f,true,stat))status="In loose stock";
@@ -208,7 +212,7 @@ void SetInventoryExpandedGroups(const std::set<std::string>& value){
     for(const auto& key:value)if(!key.empty()&&key.size()<=1024&&inventoryView.expandedInventoryGroups.size()<4096)inventoryView.expandedInventoryGroups.insert(key);
 }
 std::string RevealAccount(uint32_t id,const std::string& selectedAccount){
-    auto v=InventorySource::Read();if(v->accounts.size()<2||selectedAccount.empty())return selectedAccount;
+    auto v=InventorySource::ReadDisplay();if(v->accounts.size()<2||selectedAccount.empty())return selectedAccount;
     auto it=v->index.find(id);
     bool selectedHas=false,otherHas=false;
     const auto mark=[&](const std::string& owner){
@@ -269,7 +273,7 @@ void RenderStartupInventory(const StartupPersonalSnapshot& snapshot,const std::s
     }
 }
 void RenderInventory(const std::string& selectedAccount,const std::function<void()>& saveSettings,float& listWidth,uint64_t visit){
-    auto v=InventorySource::Read();
+    auto v=InventorySource::ReadDisplay(selectedAccount);
     if(!Ready()){ResetInventoryPresentation();RenderSpinner("Loading linked accounts...");return;}
     if(v->accounts.empty()){ResetInventoryPresentation();ImGui::TextDisabled("Link an account in Nexus > Alter Ego options to browse Inventory.");return;}
     auto& prepared=inventoryPresentation.Get(v,inventoryView.inventoryPreferences.presentation,selectedAccount);
@@ -760,7 +764,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     ImGui::BeginTooltip();
                     ImGui::TextColored(color,"%s",name.c_str());
                     const bool material=slot.scope=="Materials";
-                    ImGui::TextUnformatted(PhysicalQuantityTooltip(count).c_str());
+                    ImGui::TextUnformatted((slot.equipmentReference&&!count?std::string("Equipped reference; physical quantity not established"):PhysicalQuantityTooltip(count)).c_str());
                     const auto bagCapacity=EquippedBagObservation(slot)?slot.bagCapacity:std::nullopt;
                     const auto definitionCapacity=current&&current->type=="Bag"?TooltipCore::BagDefinitionCapacity(current->details):std::nullopt;
                     // Keep conflicting observed capacity visible; otherwise the shared item details show it once.
@@ -1048,7 +1052,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     ImGui::EndChild();
 }
 void RenderInventoryStatusRow(const std::string& selectedAccount){
-    auto v=InventorySource::Read();const auto accounts=SelectedAccounts(*v,selectedAccount);
+    auto v=InventorySource::ReadDisplay(selectedAccount);const auto accounts=SelectedAccounts(*v,selectedAccount);
     const auto& nav=inventoryView.navigation;
     const auto scope=nav.scope.empty()?std::string("Items"):nav.scope;
     const bool characterFiltered=!nav.characters.empty();

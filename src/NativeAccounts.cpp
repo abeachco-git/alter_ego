@@ -2618,6 +2618,72 @@ void PollPetDemand(const CharacterIdentity::Address& address){
 }
 namespace InventorySource {
 std::shared_ptr<const ReadModel> Read(){return Snapshot();}
+std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount){
+    const auto base=Read();
+    // Render-owned derived publication. No private IO or new acquisition.
+    // Rebuild only when the immutable base or actual equipment receipt changes.
+    using Key=std::tuple<std::string,std::string,int64_t,uint64_t,bool>;
+    struct Entry {CharacterIdentity::Address address;int64_t stamp;std::shared_ptr<const Character> body;};
+    static std::weak_ptr<const ReadModel> prior;
+    static std::shared_ptr<const ReadModel> display;
+    static std::vector<Key> previous;
+    if(base->inventory.privateReadFailed||!LiveHost::Status().enabled){
+        prior.reset();display.reset();previous.clear();return base;
+    }
+    std::vector<Key> keys;std::vector<Entry> entries;
+    const auto sample=LiveHost::CurrentGameplay();
+    uint64_t version=0;
+    const auto characters=GW2API::GetCharactersWithRevision(version);
+    for(const auto& account:SelectedAccounts(*base,selectedAccount)){
+        if(base->blockedCredentials.count(account.id))continue;
+        const auto bindings=base->bindings.find(account.id);
+        if(bindings==base->bindings.end())continue;
+        for(const auto& [name,binding]:bindings->second){
+            CharacterIdentity::Address address{account.id,name,binding,base->credentialEpoch};
+            if(sample&&CharacterIdentity::SameAddress(sample->address,address)){
+                const auto current=LiveHost::CurrentConfiguration(account.id,name,version);
+                if(!current.activeEquipment||current.equipmentObservedUs<=0)continue;
+                keys.emplace_back(account.id,name,current.equipmentObservedUs,current.equipmentSerial,false);
+                entries.push_back({address,current.equipmentObservedUs,current.activeEquipment});
+                continue;
+            }
+            Character identity;identity.account_name=account.id;identity.name=name;identity.profession=binding.evidence.profession;
+            const Character* ch=&identity;
+            if(characters){
+                const auto it=std::find_if(characters->begin(),characters->end(),[&](const Character& row){
+                    return row.account_name==account.id&&row.name==name;
+                });
+                if(it!=characters->end())ch=&*it;
+            }
+            const auto retained=LiveHost::RetainedEquipmentForDisplay(*ch);
+            if(!retained||!retained->body||!CharacterIdentity::SameAddress(retained->address,address))continue;
+            const auto api=base->scopes.find({account.id,"Equipment",name});
+            if(api!=base->scopes.end()&&api->second.success>retained->observedUs/1000000&&
+               ScopeFresh(account.id,"Equipment",name,api->second.success))continue;
+            keys.emplace_back(account.id,name,retained->observedUs,retained->serial,true);
+            entries.push_back({address,retained->observedUs,retained->body});
+        }
+    }
+    if(entries.empty()){prior.reset();display.reset();previous.clear();return base;}
+    if(prior.lock()==base&&previous==keys&&display)return display;
+    auto next=std::make_shared<ReadModel>(*base);
+    for(const auto& entry:entries)ProjectEquipmentReferences(*next,entry.address,*entry.body,entry.stamp);
+    for(auto& row:next->inventory.liveItems)if(row.slot.equipmentReference&&row.slot.id){
+        if(const auto definition=GW2API::GetItemInfo(row.slot.id)){
+            row.name=definition->name;row.rarity=definition->rarity;row.type=definition->type;row.chat=definition->chat_link;
+            if(definition->details.is_object()){
+                const auto field=[&](const char* name){const auto it=definition->details.find(name);
+                    return it!=definition->details.end()&&it->is_string()?it->get<std::string>():std::string{};};
+                if(row.type=="Armor"||row.type=="Weapon")row.subtype=field("type");
+                if(row.type=="Armor")row.armorWeight=field("weight_class");
+            }
+        }
+    }
+    std::sort(next->inventory.liveItems.begin(),next->inventory.liveItems.end(),[](const auto& a,const auto& b){
+        return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
+    });
+    prior=base;previous=std::move(keys);display=std::move(next);return display;
+}
 Progress ReadProgress(uint64_t epoch){
     Progress p;
     {std::lock_guard<std::mutex> lock(viewMutex);if(progressEpoch==epoch){
@@ -2659,6 +2725,7 @@ NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,c
 NativeInventory::LiveItemAdmission DisplayLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount){
     auto admission=CurrentLiveItemAdmission(v,selectedAccount);
     if(v.inventory.privateReadFailed||!LiveHost::Status().enabled)return admission;
+    admission.equipmentReferences=v.displayEquipmentReferences;
     std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
     const auto& activity=CharacterActivity::State();
     const auto now=Now();

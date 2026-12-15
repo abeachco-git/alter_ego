@@ -846,8 +846,9 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Both detail views start at the same origin below the Equipment / Build tabs.
     // Equipment items supply their own padding further down the pane.
 
-    // Equipment tab selector
-    auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    // Equipment tab selector. Inactive characters keep their last admitted
+    // observation; gameplay actions and capture still use current receipts.
+    auto evidence=Live::RuntimeHost::DisplayEquipmentConfiguration(ch,GW2API::GetCharacterDataRevision());
     const int observed=evidence.ObservedEquipmentTab(ch);
     const int retrievedMax=EquipmentTabCore::Count(ch);
     const int maxTab=std::max(retrievedMax,observed);
@@ -889,8 +890,9 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Refresh the displayed tab immediately after a chip selection.
     if (state.equipmentTab > 0 && state.equipmentTab <= maxTab)
         tab = state.equipmentTab;
-    evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,tab,state.equipmentTab>0,
-        GW2API::GetCharacterDataRevision(),std::move(evidence));
+    if(!evidence.equipmentRetained)
+        evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,tab,state.equipmentTab>0,
+            GW2API::GetCharacterDataRevision(),std::move(evidence));
     const auto projection=ConfigurationComparison::Equipment(ch,evidence.EquipmentFor(ch,tab),tab,
         evidence.MissingSelectedEquipmentBody(ch,tab,
             [](const Character& owner,int selected){return CaptureSource::HasRetrievedEquipmentBody(owner,selected);}));

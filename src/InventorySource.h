@@ -26,6 +26,8 @@ struct ReadModel {
     // publication boundary as the committed rows. Never persisted.
     NativeInventory::LiveStorage::PublishedReceipts liveStorageReceipts{};
     LiveDemand::Receipt liveWalletReceipt{};
+    // Derived only for browsing; never part of physical stock.
+    std::map<NativeInventory::BagOwner,int64_t> displayEquipmentReferences{};
 };
 struct Progress {
     std::map<ScopeKey,NativeInventory::ScopeState> scopes;
@@ -36,6 +38,7 @@ struct Progress {
     bool busy=false;
 };
 std::shared_ptr<const ReadModel> Read();
+std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount={});
 Progress ReadProgress(uint64_t epoch);
 bool Busy();
 inline bool HasStorageConflict(const ReadModel& v,const std::string& account,const std::string& scope,

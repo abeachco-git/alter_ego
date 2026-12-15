@@ -59,6 +59,8 @@ struct ConfigurationEvidence {
     uint64_t inactiveBuildSerial=0;
     int inactiveBuildTab=0;
     uint64_t equipmentSerial=0;
+    int64_t equipmentObservedUs=0;
+    bool equipmentRetained=false;
     std::shared_ptr<const Character> activeEquipment;
     // Selection is independently qualified by a scoped active marker.
     int buildSelection=0,equipmentSelection=0;
@@ -180,6 +182,29 @@ struct ConfigurationEvidence {
     }
 };
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
+// Browsing only: never grant a current gameplay/capture receipt to an
+// inactive character. The observation retains its original session identity.
+struct RetainedEquipmentObservation {
+    CharacterIdentity::Address address;
+    int64_t observedUs=0;
+    uint64_t serial=0;
+    int selection=0;
+    std::shared_ptr<const Character> body;
+    int64_t selectionObservedUs=0;
+    static bool StampEligible(int64_t stamp,int64_t login,int64_t apiSuccess,bool apiCoversLogout){
+        return login>0&&stamp>0&&stamp/1000000>=login&&
+            !(apiCoversLogout&&apiSuccess>stamp/1000000);
+    }
+    bool Eligible(const CharacterIdentity::Address& current,int64_t login,
+        int64_t apiSuccess,bool apiCoversLogout)const{
+        return CharacterIdentity::SameAddress(address,current)&&
+            ((body&&StampEligible(observedUs,login,apiSuccess,apiCoversLogout))||
+             (selection>0&&StampEligible(selectionObservedUs,login,apiSuccess,apiCoversLogout)));
+    }
+};
+std::optional<RetainedEquipmentObservation> RetainedEquipmentForDisplay(
+    const Character& retrieved);
+ConfigurationEvidence DisplayEquipmentConfiguration(const Character& ch,uint64_t version);
 bool ConfigurationConflict(const std::string& account,const std::string& name,uint64_t version);
 // Record visible inactive-tab demand; the existing watcher owns acquisition.
 void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept;

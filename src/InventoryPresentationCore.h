@@ -147,7 +147,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         if(LiveQuantityKnown(slot)){
             out.personalTotal+=slot.count;
             if(!slot.character.empty())out.loadTargets[{slot.account,slot.character}]+=slot.count;
-        }else out.unknownQuantity=true;
+        }else if(!slot.armoryReference||out.personalTotal==0)out.unknownQuantity=true;
     }
     // Preserve the existing caller's configured account/character order.
     // The shared location grouper joins new Live coordinates into those

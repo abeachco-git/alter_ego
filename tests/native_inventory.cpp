@@ -44,6 +44,7 @@
 #include <chrono>
 #include <thread>
 #include "../src/LiveWalletPolicy.h"
+#include "../src/LiveRuntime.h"
 #include "../src/LiveStoragePolicy.h"
 #include "../src/LiveMaterialsPolicy.h"
 using namespace AlterEgo;
@@ -101,6 +102,64 @@ int case_native_inventory(int,char**){
         auto stale=address;++stale.binding.revision;
         S::AdmitEquipmentBindings(model,stale,current,ambiguous);
         assert(ambiguous.equipmentBindings.empty());
+    }
+    {
+        // Active configuration location evidence is independent of retrieved
+        // physical multiplicity and never adds a second armory-owned copy.
+        namespace S=AlterEgo::NativeAccounts::InventorySource;
+        S::ReadModel model;
+        CharacterIdentity::Address address{"a","Hero",{17,{},3},model.credentialEpoch};
+        address.binding.evidence.profession="Warrior";
+        model.bindings["a"]["Hero"]=address.binding;
+        model.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+        const auto add=[&](uint32_t id,const std::string& position,const std::string& scope="Equipment"){
+            Row row;row.slot.account="a";row.slot.character=scope=="Equipment"?"Hero":"";
+            row.slot.scope=scope;row.slot.position=position;row.slot.id=id;row.slot.count=1;
+            row.name=std::to_string(id);
+            model.index[id].push_back(model.inventory.rows.size());model.inventory.rows.push_back(row);
+        };
+        add(41,"0/WeaponA");add(42,"1/Helm");add(44,"2/WeaponB");add(90,"0","Legendary Armory");
+        Character current;current.profession="Warrior";current.active_equipment_tab=1;
+        const auto gear=[&](uint32_t id,const std::string& slot,int tab=1){
+            EquipmentItem item;item.id=id;item.slot=slot;item.tab=tab;item.explicitly_empty=!id;
+            return item;
+        };
+        current.equipment={gear(43,"WeaponA"),gear(42,"Helm"),gear(0,"WeaponB"),gear(90,"Relic"),gear(99,"Helm",2)};
+        current.equipment.front().upgrades={55};
+        Live::RuntimeHost::RetainedEquipmentObservation retained{address,100000000,1,1,
+            std::make_shared<const Character>(current),100000000};
+        assert(retained.Eligible(address,90,110,false)); // propagation is not coverage
+        assert(!retained.Eligible(address,90,110,true)); // newer covered API
+        assert(!retained.Eligible(address,101,0,false)); // newer login
+        auto replacement=address;++replacement.binding.id;
+        assert(!retained.Eligible(replacement,90,0,false));
+        S::ProjectEquipmentReferences(model,address,current,100000000);
+        assert(model.displayEquipmentReferences.size()==1&&model.inventory.liveItems.size()==5);
+        assert(model.inventory.rows[0].slot.priorEquipmentLocation&&model.inventory.rows[2].slot.priorEquipmentLocation);
+        assert(!model.inventory.rows[1].slot.priorEquipmentLocation);
+        LiveItemAdmission admission;admission.equipmentReferences=model.displayEquipmentReferences;
+        InventoryDisplaySelection display(model.inventory,admission);
+        assert(display.Corroboration(model.inventory.rows[1]));
+        assert(!display.Replaced(model.inventory.rows[0]));
+        const auto detail=[&](uint32_t id){
+            const auto found=model.index.find(id);
+            return PrepareSelectedItem(model.inventory,found==model.index.end()?std::vector<size_t>{}:found->second,
+                id,{},false,[](const auto&){return true;},admission);
+        };
+        auto sword=detail(43);assert(sword.personalTotal==0&&sword.unknownQuantity&&sword.liveRows.size()==1);
+        auto helm=detail(42);assert(helm.personalTotal==1&&!helm.unknownQuantity&&helm.liveRows.empty());
+        auto relic=detail(90);assert(relic.personalTotal==1&&!relic.unknownQuantity&&relic.liveRows.size()==1);
+        auto upgrade=detail(55);assert(upgrade.personalTotal==0&&upgrade.unknownQuantity&&upgrade.liveRows.size()==1);
+        const auto sections=PhysicalSections(model.inventory,GroupPath{"a","Hero","Equipment"},false,false,admission);
+        bool empty=false,newSword=false;
+        for(const auto& part:sections)for(const auto& [pos,row]:part.liveCells){
+            (void)pos;
+            empty=empty||row->slot.id==0;newSword=newSword||row->slot.id==43;
+        }
+        assert(empty&&newSword);
+        auto wrong=address;++wrong.binding.revision;
+        S::ProjectEquipmentReferences(model,wrong,current,101000000);
+        assert(model.inventory.liveItems.size()==5);
     }
     {
         // Reproduce accepted receipt ahead of immutable row publication.

@@ -75,7 +75,7 @@ bool HasLiveItemLocation(const InventorySearchGroup& group,Match match){
 }
 template<class Match>
 bool HasUnknownItemQuantity(const InventorySearchGroup& group,Match match){
-    return HasLiveItemLocation(group,[&](const Slot& s){return match(s)&&!LiveQuantityKnown(s);});
+    return HasLiveItemLocation(group,[&](const Slot& s){return match(s)&&(!s.armoryReference||group.count==0)&&!LiveQuantityKnown(s);});
 }
 inline std::string InventoryItemQuantityLabel(int64_t count,int64_t shared,bool guildGroup,bool unknown){
     if(guildGroup)return std::to_string(count)+" shared";

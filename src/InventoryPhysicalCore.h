@@ -176,6 +176,8 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
             const auto label=definition!=p.materialCategories.end()&&!definition->second.name.empty()?definition->second.name:
                 id?"Material category "+std::to_string(*id):"Unreported category";
             section(key,label).cells.push_back(row);
+        }else if(path.storage=="Equipment"&&s.priorEquipmentLocation){
+            section("prior-equipment","Prior API equipment locations").cells.push_back(row);
         }else if(path.storage=="Legendary Armory"||path.storage=="Equipment"){
             const auto type=row->type.empty()?"Unknown type":row->type;
             section(type,type).cells.push_back(row);
@@ -200,6 +202,21 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
             const auto pos=DecodePhysicalPosition(s);if(!pos)continue;
             const auto bag=pos->first-1;
             placeLive(section(std::to_string(bag),"Bag "+std::to_string(bag+1)),pos->second-1,row);
+        }else if(path.storage=="Equipment"){
+            bool paired=false;
+            for(auto& part:sections){
+                const auto found=std::find_if(part.cells.begin(),part.cells.end(),[&](const Row* api){
+                    return api&&api->slot.position==s.position&&api->slot.id==s.id&&!api->slot.priorEquipmentLocation;
+                });
+                if(found!=part.cells.end()){
+                    part.liveCells.emplace(static_cast<size_t>(found-part.cells.begin()),row);
+                    paired=true;break;
+                }
+            }
+            if(!paired){
+                auto& part=section("live-equipment","Equipped observations (Live)");
+                const auto index=part.cells.size();part.cells.push_back(nullptr);part.liveCells.emplace(index,row);
+            }
         }else if(path.storage=="Bank"||path.storage=="Shared inventory"){
             const auto pos=DecodePhysicalPosition(s);const auto raw=PositionIndex(s.position);
             if(!pos||!raw)continue;

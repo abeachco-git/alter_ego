@@ -49,6 +49,9 @@ struct Owner {
     uint64_t buildSerial=0,equipmentSerial=0;
     int buildSelection=0,equipmentSelection=0;
     std::shared_ptr<const Character> activeEquipment,inactiveEquipment;
+    // Last admitted active body for each locally observed character. This
+    // owner is process-local; the current gameplay lease is never extended.
+    std::map<CharacterIdentity::Ref,RetainedEquipmentObservation> retainedEquipment;
     int inactiveTab=0;
     ConfigurationDemand inactiveDemand;
     LocationDemand location;
@@ -118,7 +121,7 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
         if(state.snapshot.busy){
             if(state.snapshot.checking&&!state.snapshot.togglePending&&(work==Work::Enable||work==Work::Disable)){
                 if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
-                ++state.managementRevision;state.failures.RetireClaims();state.location.Cancel();state.gameplay.Invalidate();
+                ++state.managementRevision;state.retainedEquipment.clear();state.failures.RetireClaims();state.location.Cancel();state.gameplay.Invalidate();
                 state.pendingEnabled=work==Work::Enable;state.snapshot.togglePending=true;
                 if(work==Work::Disable){state.snapshot.enabled=false;state.snapshot.capabilities=0;}
                 state.cancelCheck.store(true);return true;
@@ -147,6 +150,7 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
         if(work!=Work::Check&&work!=Work::OpenFolder){
             if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
             ++state.managementRevision;
+            state.retainedEquipment.clear();
             state.failures.RetireClaims();
             state.location.Cancel();
             state.gameplay.Invalidate();
@@ -643,6 +647,29 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         state.configurationConflicts.equipment.Reconcile(activeTab,differences.body,differences.equipmentTab);
         state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=equipmentReceived;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
+        // A failed/unobserved response cannot replace the last qualified
+        // body. The active marker is independently observed.
+        if(state.activeEquipment||state.equipmentSelection>0){
+            for(auto it=state.retainedEquipment.begin();it!=state.retainedEquipment.end();)
+                if(it->second.address.credentialGeneration!=address.credentialGeneration)
+                    it=state.retainedEquipment.erase(it);
+                else ++it;
+            auto& retained=state.retainedEquipment[address.Reference()];
+            if(!CharacterIdentity::SameAddress(retained.address,address))retained={};
+            retained.address=address;retained.serial=state.equipmentSerial;
+            if(state.equipmentSelection>0){
+                if(retained.body&&retained.body->active_equipment_tab!=state.equipmentSelection){
+                    retained.body.reset();retained.observedUs=0;
+                }
+                retained.selection=state.equipmentSelection;retained.selectionObservedUs=equipmentStamp;
+            }
+            if(state.activeEquipment){
+                if(retained.selection>0&&retained.selection!=state.activeEquipment->active_equipment_tab){
+                    retained.selection=0;retained.selectionObservedUs=0;
+                }
+                retained.body=state.activeEquipment;retained.observedUs=equipmentStamp;
+            }
+        }
         // Active-only preflight does not acquire, refresh or erase a
         // separately demanded body. A completed obsolete demand cannot publish.
         if(state.inactiveDemand.Admits(work.equipmentDemand.tab,work.equipmentDemand.generation,expected,revision,Clock::now())){
@@ -830,6 +857,44 @@ void RefreshConfigurationBeforeApi(const CharacterIdentity::Address& target,bool
         },finish);
     }catch(...){}
 }
+std::optional<RetainedEquipmentObservation> RetainedEquipmentForDisplay(const Character& ch){
+    const auto address=NativeAccounts::ResolveCharacterAddress(ch.account_name,ch.name);
+    if(!address)return {};
+    const CharacterActivity::Key key{address->account,address->name};
+    const auto apiSuccess=ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Tabs)];
+    const auto now=Cache::ObservationTime()/1000000;
+    int64_t login=0;bool apiCoversLogout=false;
+    {
+        std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
+        const auto& activity=CharacterActivity::State();
+        login=activity.InactiveLiveSession(key,address->binding);
+        if(!login)return {};
+        apiCoversLogout=activity.Fresh(key,CharacterScopes::Name(CharacterScopes::Tabs),apiSuccess,now);
+    }
+    auto* state=owner.Peek();if(!state)return {};
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if(!state->snapshot.enabled)return {};
+    const auto it=state->retainedEquipment.find(address->Reference());
+    if(it==state->retainedEquipment.end()||!it->second.Eligible(*address,login,apiSuccess,apiCoversLogout))return {};
+    auto result=it->second;
+    if(!RetainedEquipmentObservation::StampEligible(result.observedUs,login,apiSuccess,apiCoversLogout)){
+        result.body.reset();result.observedUs=0;
+    }
+    if(!RetainedEquipmentObservation::StampEligible(result.selectionObservedUs,login,apiSuccess,apiCoversLogout)){
+        result.selection=0;result.selectionObservedUs=0;
+    }
+    return result;
+}
+ConfigurationEvidence DisplayEquipmentConfiguration(const Character& ch,uint64_t version){
+    auto result=CurrentConfiguration(ch.account_name,ch.name,version);
+    if(result.equipmentSerial||result.equipmentSelection||result.activeEquipment)return result;
+    if(const auto retained=RetainedEquipmentForDisplay(ch)){
+        result.profession=retained->address.binding.evidence.profession;
+        result.PublishEquipment(true,false,false,retained->serial,retained->selection,retained->body,0,nullptr,{});
+        result.equipmentObservedUs=retained->observedUs;result.equipmentRetained=true;
+    }
+    return result;
+}
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version){
     ConfigurationEvidence result;
     auto* state=owner.Peek();if(!state)return result;
@@ -890,6 +955,12 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     result.PublishEquipment(freshEquipment,freshInactive,demanded,state->equipmentSerial,state->equipmentSelection,
         state->activeEquipment,state->inactiveTab,state->inactiveEquipment,
         compatible.equipment?conflicts.equipment:Configuration::EquipmentConflicts{});
+    if(result.activeEquipment){
+        const auto it=state->retainedEquipment.find(sample->address.Reference());
+        if(it!=state->retainedEquipment.end()&&it->second.body==result.activeEquipment&&
+           CharacterIdentity::SameAddress(it->second.address,sample->address))
+            result.equipmentObservedUs=it->second.observedUs;
+    }
     const auto target=version==state->compatibilityVersion?state->compatibilityTarget:nullptr;
     lock.unlock();
     // Only derived comparison protection is recomputed against changed API

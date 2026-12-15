@@ -71,6 +71,67 @@ void AdmitEquipmentBindings(const ReadModel& v,const CharacterIdentity::Address&
         admission.account=address.account;admission.character=address.name;
     }
 }
+// Project independently observed active template locations into a derived
+// display publication. Never create a physical ownership count from a
+// template reference, or erase prior independently retrieved ownership.
+template<class Equipment>
+void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& address,
+    const Equipment& current,int64_t stamp){
+    using namespace NativeInventory;
+    if(stamp<=0||current.active_equipment_tab<=0||v.inventory.privateReadFailed||
+       !CurrentPublishedIdentity(v,address)||current.profession!=address.binding.evidence.profession)return;
+    const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==address.account;});
+    if(account==v.accounts.end())return;
+    const auto append=[&](uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding){
+        Slot slot;slot.account=address.account;slot.character=address.name;slot.scope="Equipment";
+        slot.id=id;slot.position=std::move(position);slot.equipmentReference=true;
+        if(binding&&id)ApplyBinding(slot,*binding);
+        LiveItemEvidence row{std::move(slot),stamp};
+        if(const auto found=v.index.find(id);found!=v.index.end())
+            for(auto index:found->second){
+                if(index>=v.inventory.rows.size())continue;
+                const auto& prior=v.inventory.rows[index];
+                if(row.name.empty()){
+                    row.name=prior.name;row.rarity=prior.rarity;row.type=prior.type;
+                    row.chat=prior.chat;row.subtype=prior.subtype;row.armorWeight=prior.armorWeight;
+                }
+                if(prior.slot.account==address.account&&prior.slot.scope=="Legendary Armory")
+                    row.slot.armoryReference=true;
+            }
+        v.inventory.liveItems.push_back(std::move(row));
+    };
+    for(const auto& item:current.equipment){
+        if(item.tab!=current.active_equipment_tab||item.physical_supplement||
+           (!item.id&&!item.explicitly_empty)||item.slot.empty())continue;
+        if(std::count_if(current.equipment.begin(),current.equipment.end(),[&](const auto& other){
+            return other.tab==item.tab&&other.slot==item.slot;
+        })!=1)continue;
+        std::string position="@equipped/"+item.slot;
+        const Slot* match=nullptr;bool ambiguous=false;
+        for(auto& row:v.inventory.rows){
+            auto& slot=row.slot;
+            if(slot.account!=address.account||slot.character!=address.name||slot.scope!="Equipment"||
+               InstalledObservation(slot))continue;
+            const auto slash=slot.position.find('/');
+            if(slash==std::string::npos||!PositionIndex(std::string_view(slot.position).substr(0,slash))||
+               std::string_view(slot.position).substr(slash+1)!=item.slot)continue;
+            if(slot.id!=item.id){slot.priorEquipmentLocation=true;continue;}
+            if(slot.count!=1)continue;
+            if(match)ambiguous=true;
+            else match=&slot;
+        }
+        if(match&&!ambiguous)position=match->position;
+        append(item.id,std::move(position),item.liveBinding);
+        v.displayEquipmentReferences[{address.account,address.name}]=stamp;
+        if(!item.id)continue;
+        // Installed component references describe their actual parent slot;
+        // the API's aggregate installed counts are separate ownership evidence.
+        for(size_t i=0;i<item.upgrades.size();++i)
+            if(item.upgrades[i])append(item.upgrades[i],"@equipped/"+item.slot+"/Installed upgrade "+std::to_string(i+1),{});
+        for(size_t i=0;i<item.infusions.size();++i)
+            if(item.infusions[i])append(item.infusions[i],"@equipped/"+item.slot+"/Installed infusion "+std::to_string(i+1),{});
+    }
+}
 inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::LiveItemAdmission admission){
     LiveStockSelection out;
     if(v.inventory.privateReadFailed||admission.account.empty()||v.blockedCredentials.count(admission.account))return out;
