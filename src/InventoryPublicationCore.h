@@ -149,6 +149,7 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
     if(stamp<=0||v.inventory.privateReadFailed||!CurrentPublishedIdentity(v,address)||
        !gwl_contract::scoped_equipment_instances(GWL_CONFIGURATION_ALL,rows.data(),
            static_cast<uint32_t>(rows.size()),GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS))return;
+    const auto before=v.inventory.liveItems.size();
     Character active;active.profession=address.binding.evidence.profession;
     std::set<uint32_t> seenGroups;
     using SocketKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
@@ -210,11 +211,27 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
         };
         components(row.upgrades,0,"upgrade");components(row.infusions,1,"infusion");
     }
-    v.displayEquipmentReferences[{address.account,address.name}]=stamp;
+    // A selection-only response does not establish any displayed location.
+    // Active explicit empty rows count as observations, even with zero items.
+    if(v.inventory.liveItems.size()>before)
+        v.displayEquipmentReferences[{address.account,address.name}]=stamp;
     for(const auto& [id,groups]:groupsByItem)
         v.inventory.equipmentInstanceCounts[{address.account,address.name,id}].first=groups.size();
     for(const auto& [id,components]:componentsByItem)
         v.inventory.equipmentInstanceCounts[{address.account,address.name,id}].second=components.size();
+}
+// Freshness of displayed equipment facts is independent of the API's
+// physical ownership, optional field fallback and propagation clock.
+// This is not a claim of complete positional or physical stock coverage.
+inline std::optional<RefreshStatus::Scope> EquipmentDisplayScope(
+    const NativeInventory::LiveItemAdmission& admission,const std::string& account,
+    const std::string& character){
+    const auto it=admission.equipmentReferences.find({account,character});
+    if(it==admission.equipmentReferences.end()||it->second<=0)return {};
+    RefreshStatus::Scope observed;
+    observed.success=it->second/1000000;
+    observed.fresh=true;
+    return observed;
 }
 inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::LiveItemAdmission admission){
     LiveStockSelection out;

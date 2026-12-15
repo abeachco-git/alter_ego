@@ -692,7 +692,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const bool retainedFresh=path.storage=="Bags"&&liveAdmission.RetainedBagStamp(v->inventory.liveItems,path.account,path.character).has_value();
         if(*warning&&!(retainedFresh&&(std::string_view(warning)=="Refresh due"||std::string_view(warning)=="Unverified data"))&&
            (!liveObserved||std::string_view(warning)!="Storage changed since API retrieval"))
-            ImGui::TextDisabled("%s",warning);
+            ImGui::TextDisabled("%s%s",path.storage=="Equipment"&&
+                InventorySource::EquipmentDisplayScope(liveAdmission,path.account,path.character)?
+                "API ownership / fallback: ":"",warning);
         if(guild){ImGui::TextUnformatted("Shared coins:");ImGui::SameLine();RenderCoins(guildRow->coins);}
         // Filter matches reuse the same aggregate as List/Groups. All reported
         // physical slots remain present, including nonmatching items.
@@ -1114,9 +1116,17 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             }
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
             aggregate.Add(inspected,now);
-            if(summaries)summary[dataset].Add(inspected,now);
+            const auto equipment=dataset=="Equipment"?
+                InventorySource::EquipmentDisplayScope(displayAdmission,a.id,ch):std::nullopt;
+            // The API still owns independent physical quantities and any
+            // missing fields. Its status must not classify Live observations.
+            const auto label=dataset=="Equipment"?std::string("Equipment (API)"):dataset;
+            if(summaries){
+                summary[label].Add(inspected,now);
+                if(equipment)summary["Equipment (Live)"].Add(*equipment,now);
+            }
             if(failures&&inspected.failed&&failures->size()<12){
-                auto row=R::ScopeActivityRow(dataset,inspected,now);
+                auto row=R::ScopeActivityRow(label,inspected,now);
                 if(inspected.success>0&&inspected.success<=now)row.value+="; prior data retained";
                 failures->push_back(std::move(row));
             }
@@ -1208,7 +1218,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     };
     const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(scope=="Wallet"&&!includeWallet)||(scope=="Guild bank"&&!includeGuild);
     const auto label=kind!=primary?(acquisition.busy?std::string("Refreshing acquisition"):std::string("Acquisition queued")):
-        R::ActivityLabel(kind,now,aggregate.retryAt);
+        kind==R::Kind::Sync?std::string("Awaiting API sync"):R::ActivityLabel(kind,now,aggregate.retryAt);
     const char* disabledReason=accounts.empty()?"Link or select an account.":incompatible?"The current storage and character filters are incompatible.":
         operationBusy?"A storage or account operation is already in progress.":nullptr;
     const bool storageAction=!operationBusy&&!accounts.empty()&&!incompatible;

@@ -139,6 +139,18 @@ int case_native_inventory(int,char**){
         assert(!model.inventory.rows[1].slot.priorEquipmentLocation);
         LiveItemAdmission admission;admission.equipmentReferences=model.displayEquipmentReferences;
         InventoryDisplaySelection display(model.inventory,admission);
+        namespace R=AlterEgo::RefreshStatus;
+        R::Scope api;api.success=90;api.automatic=true;
+        api.eligibility={R::WaitReason::LogoutGrace,180,false};
+        const auto observed=S::EquipmentDisplayScope(admission,"a","Hero");
+        assert(observed&&observed->success==100&&observed->fresh);
+        assert(R::Project(*observed,110)==R::Kind::Ready);
+        assert(R::Project(api,110)==R::Kind::Sync);
+        api.failed=true;api.error="Transport failed or cancelled";
+        assert(R::Project(api,110)==R::Kind::Failed&&R::Project(*observed,110)==R::Kind::Ready);
+        assert(!S::EquipmentDisplayScope(admission,"a","Other"));
+        assert(!S::EquipmentDisplayScope(admission,"b","Hero"));
+        assert(!S::EquipmentDisplayScope({},"a","Hero"));
         assert(display.Corroboration(model.inventory.rows[1]));
         assert(!display.Replaced(model.inventory.rows[0]));
         const auto detail=[&](uint32_t id){
@@ -197,6 +209,17 @@ int case_native_inventory(int,char**){
         const auto before=model.inventory.liveItems.size();
         S::ProjectEquipmentInstanceReferences(model,wrong,rows,101000000);
         assert(model.inventory.liveItems.size()==before);
+        // A marker-only response supplies no location, while an explicit
+        // empty active slot is independently qualified even without items.
+        S::ReadModel marker=model;marker.inventory.liveItems.clear();
+        marker.displayEquipmentReferences.clear();
+        auto unknown=equip(0,GWL_EQUIP_RELIC,0,0);
+        unknown.equipment.appearance.equipment.state=GWL_SLOT_UNKNOWN;
+        S::ProjectEquipmentInstanceReferences(marker,address,{unknown},102000000);
+        assert(marker.displayEquipmentReferences.empty());
+        S::ProjectEquipmentInstanceReferences(marker,address,{equip(0,GWL_EQUIP_RELIC,0,0)},103000000);
+        LiveItemAdmission empty;empty.equipmentReferences=marker.displayEquipmentReferences;
+        assert(S::EquipmentDisplayScope(empty,"a","Hero")->success==103);
     }
     {
         // Reproduce accepted receipt ahead of immutable row publication.
