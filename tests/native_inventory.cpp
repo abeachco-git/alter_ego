@@ -133,6 +133,18 @@ int case_native_inventory(int,char**){
         assert(!retained.Eligible(address,101,0,false)); // newer login
         auto replacement=address;++replacement.binding.id;
         assert(!retained.Eligible(replacement,90,0,false));
+        assert(retained.InventoryDisplayStamp(110,false)==100000000);
+        assert(retained.InventoryDisplayStamp(110,true)==0);
+        // A successful newer physical inventory retrieval is not an
+        // observation of template references (including Armory usage).
+        auto independent=retained;
+        independent.instances=std::make_shared<const std::vector<GWL_EquipmentInstanceRow>>(1);
+        independent.instanceObservedUs=100000000;
+        independent.body.reset();
+        assert(independent.Eligible(address,90,110,true));
+        assert(independent.InventoryDisplayStamp(110,true)==100000000);
+        assert(!independent.Eligible(address,101,110,true));
+        assert(!independent.Eligible(replacement,90,110,true));
         S::ProjectEquipmentReferences(model,address,current,100000000);
         assert(model.displayEquipmentReferences.size()==1&&model.inventory.liveItems.size()==5);
         assert(model.inventory.rows[0].slot.priorEquipmentLocation&&model.inventory.rows[2].slot.priorEquipmentLocation);

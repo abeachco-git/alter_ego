@@ -201,6 +201,14 @@ struct RetainedEquipmentObservation {
         return login>0&&stamp>0&&stamp/1000000>=login&&
             !(apiCoversLogout&&apiSuccess>stamp/1000000);
     }
+    // Called after identity/session admission. A physical inventory API
+    // retrieval does not observe the instance snapshot's template locations.
+    // Retire legacy body-only display as before, not independent references.
+    int64_t InventoryDisplayStamp(int64_t apiSuccess,bool apiCoversLogout)const{
+        if(instances)return instanceObservedUs;
+        if(!body||(apiCoversLogout&&apiSuccess>observedUs/1000000))return 0;
+        return observedUs;
+    }
     bool Eligible(const CharacterIdentity::Address& current,int64_t login,
         int64_t apiSuccess,bool apiCoversLogout)const{
         return CharacterIdentity::SameAddress(address,current)&&

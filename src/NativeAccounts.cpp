@@ -2659,11 +2659,12 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
             }
             const auto retained=LiveHost::RetainedEquipmentForDisplay(*ch);
             if(!retained||(!retained->body&&!retained->instances)||!CharacterIdentity::SameAddress(retained->address,address))continue;
-            const auto stamp=retained->instances?retained->instanceObservedUs:retained->observedUs;
-            if(stamp<=0)continue;
             const auto api=base->scopes.find({account.id,"Equipment",name});
-            if(api!=base->scopes.end()&&api->second.success>stamp/1000000&&
-               ScopeFresh(account.id,"Equipment",name,api->second.success))continue;
+            const auto apiSuccess=api==base->scopes.end()?0:api->second.success;
+            const bool apiCoversLogout=!retained->instances&&apiSuccess>retained->observedUs/1000000&&
+                ScopeFresh(account.id,"Equipment",name,apiSuccess);
+            const auto stamp=retained->InventoryDisplayStamp(apiSuccess,apiCoversLogout);
+            if(stamp<=0)continue;
             keys.emplace_back(account.id,name,stamp,retained->serial,true);
             entries.push_back({address,stamp,retained->body,retained->instances});
         }
