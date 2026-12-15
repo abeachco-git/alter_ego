@@ -41,72 +41,31 @@ struct InventorySearchGroup{uint32_t id=0;int64_t count=0;std::string name;std::
         std::string rarity{},type{},chat{};
         std::vector<const LiveItemEvidence*> corroboratingLocations{};
 };
-// Display reconciliation is independent of spendable/sellable stock.
-// Exact current coordinates replace stale occupants; material balances
-// replace only comparable semantic rows. Keep matching API rows for their
-// independent instance metadata, including an API quantity when Live has
-// only the same occupant's identity. Never sum two views of one coordinate.
+// Pair retained instance metadata only where the common current selection
+// has not superseded that occupant/quantity. Materials are semantic balances.
 class InventoryDisplaySelection {
-    using Coordinate=std::tuple<std::string,std::string,std::string,std::string>;
-    std::map<Coordinate,const LiveItemEvidence*> positions;
-    std::map<std::pair<std::string,uint32_t>,const LiveItemEvidence*> materials;
-    std::set<std::pair<std::string,std::string>> complete;
+    LiveStockSelection selection;
     std::set<const LiveItemEvidence*> paired;
     std::map<const Row*,const LiveItemEvidence*> corroborated;
-    std::set<const Row*> replaced;
-    static Coordinate Key(const Slot& s){return {s.account,s.scope,s.character,s.position};}
 public:
-    InventoryDisplaySelection(const Projection& p,const LiveItemAdmission& admission){
-        if(admission.receipts.empty())return;
-        for(const auto& row:p.liveItems){
-            const auto& s=row.slot;
-            if(!admission.Matches(row))continue;
-            if(LivePositionScope(s)&&!s.position.empty()&&!InstalledObservation(s)){
-                auto [it,inserted]=positions.emplace(Key(s),&row);
-                if(!inserted)it->second=nullptr;
-            }else if(s.scope=="Materials"&&row.materialComparable){
-                auto [it,inserted]=materials.emplace(std::make_pair(s.account,s.id),&row);
-                if(!inserted)it->second=nullptr;
-            }
-        }
-        for(const auto* scope:{"Bags","Bank","Shared inventory"}){
-            const std::string name=std::string(scope)=="Bags"?admission.character:std::string{};
-            if(admission.CompleteScope(p.liveItems,admission.account,scope,name))
-                complete.emplace(scope,name);
-        }
+    InventoryDisplaySelection(const Projection& p,const LiveItemAdmission& admission):
+        selection(LiveStockSelection::From(p.liveItems,admission)){
         for(const auto& row:p.rows){
             const auto& s=row.slot;
-            if(s.account!=admission.account||InstalledObservation(s))continue;
-            const LiveItemEvidence* match=nullptr;
-            if(s.scope=="Materials"){
-                const auto it=materials.find({s.account,s.id});
-                if(it!=materials.end())match=it->second;
-            }else if(LivePositionScope(s)){
-                const auto it=positions.find(Key(s));
-                if(it!=positions.end())match=it->second;
-            }
-            if(match&&match->slot.id==s.id&&
-               (match->slot.count==s.count||!LiveQuantityKnown(match->slot))){
-                paired.insert(match); // retain exactly matching API row and metadata
+            const auto* match=selection.Position(s);
+            if(match&&s.id&&match->slot.id==s.id&&!selection.Supersedes(s)){
+                paired.insert(match);
                 corroborated.emplace(&row,match);
-            }else if(match||complete.count({s.scope,s.character}))
-                replaced.insert(&row);
+            }
         }
     }
-    bool Replaced(const Row& row)const{return replaced.count(&row)!=0;}
+    bool Replaced(const Row& row)const{return selection.Supersedes(row.slot);}
     const LiveItemEvidence* Corroboration(const Row& row)const{
         const auto it=corroborated.find(&row);
         return it==corroborated.end()?nullptr:it->second;
     }
     bool DisplayLive(const LiveItemEvidence& row)const{
-        const auto& s=row.slot;
-        if(paired.count(&row))return false;
-        if(s.scope=="Materials"){
-            const auto it=materials.find({s.account,s.id});
-            return it!=materials.end()&&it->second==&row;
-        }
-        const auto it=positions.find(Key(s));
-        return it!=positions.end()&&it->second==&row;
+        return !paired.count(&row)&&selection.Selected(row);
     }
 };
 template<class Match>
@@ -166,13 +125,14 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         };
         const InventoryDisplaySelection display(projection,live);
         if(showResults)for(const auto& row:projection.rows){
-            if(!transfer&&display.Replaced(row))continue;
+            if(display.Replaced(row))continue;
             const auto* agreement=display.Corroboration(row);
             auto override=agreement?BindingOverride(row.slot,agreement->slot):live.EquipmentBindingFor(row.slot);
             const auto& s=override?*override:row.slot;
             if(!allowed(s.account)||!itemMatches(row,s))continue;
             if(!selectedCharacters.Matches(s.account,s.character))continue;
-            const bool fresh=(freshness!=0||transfer)&&itemFresh(row);
+            const bool fresh=(freshness!=0||transfer)&&((agreement&&LiveQuantityKnown(agreement->slot)&&
+                (!transfer||agreement->slot.liveBinding.has_value()))||itemFresh(row));
             if(!freshnessMatches(fresh))continue;
             if(transfer){auto f=projection.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
             addItem(row,false);
@@ -185,7 +145,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         }
         // Use qualified Live quantities at their independently known
         // coordinates. Unknown quantity is not a zero or a stock grant.
-        if(showResults&&!transfer&&freshness!=2&&!live.receipts.empty())
+        if(showResults&&freshness!=2&&!live.receipts.empty())
             for(const auto& row:projection.liveItems){
                 const auto& s=row.slot;
                 // Explicit semantic material zero remains inspectable in the
@@ -194,6 +154,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
                     physical;
                 if((!LiveDisplayItem(s)&&!materialZero)||!live.Matches(row)||!display.DisplayLive(row)||
                     !allowed(s.account)||!itemMatches(row,s)||!selectedCharacters.Matches(s.account,s.character))continue;
+                if(transfer){auto f=projection.flags.find(s.id);if(!LiveQuantityKnown(s)||s.count<=0||EquippedBagObservation(s)||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
                 auto& group=itemGroup(row);
                 group.liveLocations.push_back(&row);
                 if(LiveQuantityKnown(s))group.count+=s.count;

@@ -820,7 +820,8 @@ const SkinCandidateMap& SkinStockCandidates(){
         for(const auto& [id,indices]:view->index){(void)indices;held.insert(id);}
         // Discovery only: actual usable stock still needs a current receipt.
         for(const auto& row:view->inventory.liveItems)
-            if(row.slot.scope=="Materials"&&row.slot.id&&row.slot.count>0)held.insert(row.slot.id);
+            if(NativeInventory::LiveDisplayItem(row.slot)&&!NativeInventory::EquippedBagObservation(row.slot)&&
+               !NativeInventory::InstalledObservation(row.slot))held.insert(row.slot.id);
         for(const auto id:held){
             const auto item=GW2API::GetItemInfo(id);if(!item||item->verified_at<=0)continue;
             const auto skins=AssociatedSkins(item->default_skin,item->type,item->details);

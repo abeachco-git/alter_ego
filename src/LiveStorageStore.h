@@ -316,14 +316,17 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
 using ConflictKey=std::tuple<std::string,std::string,std::string>;
 using ItemConflictKey=std::tuple<std::string,std::string,std::string,uint32_t>;
 inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
-    std::set<ItemConflictKey>* items=nullptr,std::set<ConflictKey>* structural=nullptr){
+    std::set<ItemConflictKey>* items=nullptr,std::set<ConflictKey>* structural=nullptr,
+    std::map<ItemConflictKey,std::set<std::string>>* coordinates=nullptr){
     std::set<ConflictKey> conflicts;
     std::set<std::tuple<std::string,std::string,int64_t>> affectedBags;
     std::set<std::tuple<std::string,std::string,std::string,std::string>> affectedParents;
-    const auto markItem=[&](const ConflictKey& key,int64_t id){
+    const auto markItem=[&](const ConflictKey& key,int64_t id,const std::string& position){
         conflicts.insert(key);
-        if(items&&id>0&&id<=UINT32_MAX)
-            items->emplace(std::get<0>(key),std::get<1>(key),std::get<2>(key),static_cast<uint32_t>(id));
+        if(id<=0||id>UINT32_MAX)return;
+        const ItemConflictKey item{std::get<0>(key),std::get<1>(key),std::get<2>(key),static_cast<uint32_t>(id)};
+        if(items)items->insert(item);
+        if(coordinates)(*coordinates)[item].insert(position);
     };
     const auto markBag=[&](const ConflictKey& key,int64_t position){
         conflicts.insert(key);
@@ -369,8 +372,9 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
         }
         if(conflict){
             const ConflictKey key{q.Text(0),q.Text(1),q.Text(2)};
-            markItem(key,item);
-            markItem(key,kind==GWL_ITEM_POSITION?q.Integer(11):q.Integer(14));
+            const auto position=kind==GWL_ITEM_POSITION?q.Text(10):"@bag/"+std::to_string(q.Integer(18));
+            markItem(key,item,position);
+            markItem(key,kind==GWL_ITEM_POSITION?q.Integer(11):q.Integer(14),position);
             if(kind==GWL_BAG_POSITION)markBag(key,q.Integer(18));
             else if(!q.IsNull(10))affectedParents.emplace(q.Text(0),q.Text(1),q.Text(2),q.Text(10));
         }
@@ -414,38 +418,38 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
         }
         bindScope(slots);
         while(slots.Step())if(!positions.count(slots.Text(0))){
-            markItem(key,slots.Integer(1));affectedParents.emplace(account,scope,character,slots.Text(0));
+            markItem(key,slots.Integer(1),slots.Text(0));affectedParents.emplace(account,scope,character,slots.Text(0));
         }
         slots.Reset();
         if(scope=="Bags"){
             bags.Bind(1,account);bags.Bind(2,character);
             while(bags.Step())if(!containers.count(bags.Integer(0))){
-                markItem(key,bags.Integer(1));markBag(key,bags.Integer(0));
+                markItem(key,bags.Integer(1),"@bag/"+std::to_string(bags.Integer(0)));markBag(key,bags.Integer(0));
             }
             bags.Reset();
         }
     }
     // Installed sockets depend on the API occupant of their coordinate.
     if(items&&!affectedParents.empty()){
-        auto sockets=db.Prepare("SELECT item_id FROM native_inventory_slots WHERE account=? AND scope=? AND character=? "
+        auto sockets=db.Prepare("SELECT item_id,position FROM native_inventory_slots WHERE account=? AND scope=? AND character=? "
             "AND item_id IS NOT NULL AND quantity>0 AND position LIKE ?");
         for(const auto& [account,scope,character,position]:affectedParents){
             const ConflictKey key{account,scope,character};
             sockets.Bind(1,account);sockets.Bind(2,scope);sockets.Bind(3,character);sockets.Bind(4,"@installed/%/"+position);
-            while(sockets.Step())markItem(key,sockets.Integer(0));
+            while(sockets.Step())markItem(key,sockets.Integer(0),sockets.Text(1));
             sockets.Reset();
         }
     }
     // A changed bag parent invalidates its dependent API coordinates, not
     // unrelated bags. Include installed observations as retained evidence.
     if(items&&!affectedBags.empty()){
-        auto contents=db.Prepare("SELECT item_id FROM native_inventory_slots WHERE account=? AND scope='Bags' AND character=? "
+        auto contents=db.Prepare("SELECT item_id,position FROM native_inventory_slots WHERE account=? AND scope='Bags' AND character=? "
             "AND item_id IS NOT NULL AND quantity>0 AND (position LIKE ? OR position LIKE ?)");
         for(const auto& [account,character,position]:affectedBags){
             const ConflictKey key{account,"Bags",character};
             const auto prefix=std::to_string(position)+"/%";
             contents.Bind(1,account);contents.Bind(2,character);contents.Bind(3,prefix);contents.Bind(4,"@installed/%/"+prefix);
-            while(contents.Step())markItem(key,contents.Integer(0));
+            while(contents.Step())markItem(key,contents.Integer(0),contents.Text(1));
             contents.Reset();
         }
     }

@@ -66,7 +66,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         }
     };
     const auto warningFor=[&](size_t idx){
-        if(detail.IsLive(v->inventory,idx))return "";
+        if(detail.IsLive(v->inventory,idx)||detail.currentQuantity.count(idx))return "";
         const auto& row=detail.RowAt(v->inventory,idx);const auto& slot=row.slot;
         const auto* warning=InventorySource::RetainedWarning(*v,slot.account,slot.scope,slot.character,row.captured,slot.id);
         return detail.corroborated.count(idx)&&std::string_view(warning)=="Storage changed since API retrieval"?"":warning;
@@ -119,8 +119,8 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){detail=Display(a)+" / "+detail;break;}
             auto provenance=amount;
             // The selected projection is the sole source of display provenance.
-            if(selectedLive)provenance+="\nLive observation";
-            else if(selectedCorroborated)provenance+="\nAPI / Live location";
+            if(selectedLive||detail.currentQuantity.count(idx))provenance+="\nLive observation";
+            else if(selectedCorroborated)provenance+="\nLive location; API quantity";
             else if(slot.liveBinding)provenance+="\nAPI location / Live binding";
             else provenance+="\nArenaNet API";
             if(InstalledObservation(slot))provenance+="\nInstalled socket reference; physical ownership may be shared across templates.";

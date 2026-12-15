@@ -96,6 +96,7 @@ struct SelectedItemProjection {
     std::vector<PreparedCharacterLocations> locations;
     std::vector<Row> liveRows; // presentation-only adapter, never a stock row
     std::set<size_t> corroborated;
+    std::set<size_t> currentQuantity; // matched API row, but its amount is independently current
     std::map<size_t,Row> bindingOverrides;
     bool unknownQuantity=false;
     const Row& RowAt(const Projection& source,size_t i)const{
@@ -124,7 +125,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         if(!allowed(slot.account)||display.Replaced(source.rows[idx]))continue;
         rows.push_back(idx);
         const auto* match=display.Corroboration(source.rows[idx]);
-        if(match)out.corroborated.insert(idx);
+        if(match){out.corroborated.insert(idx);if(LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);}
         auto effective=match?BindingOverride(slot,match->slot):admission.EquipmentBindingFor(slot);
         if(effective){
             auto row=source.rows[idx];row.slot=std::move(*effective);

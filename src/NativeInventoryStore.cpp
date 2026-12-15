@@ -349,7 +349,7 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     // Compare in the same private snapshot as the API rows, before public
     // enrichment. No Live row is inserted into the physical-stock projection.
     std::set<Cache::LiveStorageStore::ConflictKey> structuralConflicts;
-    auto conflicts=Cache::LiveStorageStore::ReadConflicts(db,&out.positionConflicts,&structuralConflicts);
+    auto conflicts=Cache::LiveStorageStore::ReadConflicts(db,&out.positionConflicts,&structuralConflicts,&out.positionConflictRows);
     Cache::LiveMaterialsStore::AddConflicts(db,out.materialConflicts);
     Cache::LiveStorageStore::AppendItemEvidence(db,out.liveItems);
     Cache::LiveMaterialsStore::AppendItemEvidence(db,out.liveItems);

@@ -76,29 +76,7 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
     if(v.inventory.privateReadFailed||admission.account.empty()||v.blockedCredentials.count(admission.account))return out;
     const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==admission.account;});
     if(account==v.accounts.end())return out;
-    out.admission=std::move(admission);
-    for(const auto* scope:{"Bank","Shared inventory","Bags"}){
-        const std::string name=std::string(scope)=="Bags"?out.admission.character:std::string{};
-        if(out.admission.CompleteScope(v.inventory.liveItems,out.admission.account,scope,name))
-            out.fullScopes.emplace(scope,name);
-        if(out.admission.CompleteQuantities(v.inventory.liveItems,out.admission.account,scope,name))
-            out.quantityScopes.emplace(scope,name);
-    }
-    // Exact current coordinate agreement preserves the separately
-    // retrieved API binding/quantity; it does not grant binding to Live.
-    for(const auto& row:v.inventory.liveItems){
-        const auto& s=row.slot;
-        if(!NativeInventory::LivePositionScope(s)||!out.admission.Matches(row))continue;
-        auto [it,inserted]=out.positions.emplace(std::make_tuple(s.scope,s.character,s.position),&row);
-        if(!inserted)it->second=nullptr;
-    }
-    for(const auto& row:v.inventory.liveItems){
-            const auto& s=row.slot;
-            if(s.scope!="Materials"||!s.character.empty()||!s.id||!out.admission.Matches(row))continue;
-            auto [it,inserted]=out.materials.emplace(s.id,&row);
-            if(!inserted)it->second=nullptr;
-        }
-    return out;
+    return NativeInventory::LiveStockSelection::From(v.inventory.liveItems,std::move(admission));
 }
 // Shared immutable receipt lookup for item detail, including known zero
 // material quantities. Never resample context midway through a page render.
@@ -106,10 +84,11 @@ inline std::vector<NativeInventory::Slot> CurrentItemLocations(const ReadModel& 
     const NativeInventory::LiveItemAdmission& admission){
     std::vector<NativeInventory::Slot> out;
     if(!id||admission.receipts.empty())return out;
+    const auto selection=SelectLiveStock(v,admission);
     const auto& rows=v.inventory.liveItems;
     const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
     for(auto it=first;it!=rows.end()&&it->slot.id==id;++it)
-        if(admission.Matches(*it))out.push_back(it->slot);
+        if(selection.Selected(*it))out.push_back(it->slot);
     return out;
 }
 // The same calculation serves loose-stock assistance and acquisition shortage
@@ -132,13 +111,29 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
         return active&&live.Replaces(scope,name);
     };
     const auto scopeFresh=[&](const std::string& scope,const std::string& name={},std::optional<int64_t> stamp={}){
-        return ScopePermitted(*a,scope)&&
-            !HasStorageConflict(v,account,scope,name,id)&&fresh(scope,name,stamp);
+        if(!ScopePermitted(*a,scope)||!fresh(scope,name,stamp))return false;
+        if(!HasStorageConflict(v,account,scope,name,id))return true;
+        if(!active)return false;
+        const auto state=v.scopes.find({account,scope,name});
+        if(state!=v.scopes.end()&&state->second.liveConflict&&!state->second.liveConflictScoped)return false;
+        const auto rows=v.inventory.positionConflictRows.find({account,scope,name,id});
+        if(rows==v.inventory.positionConflictRows.end())return false;
+        // Only an actual current observation resolves a retained contradiction.
+        for(const auto& position:rows->second){
+            Slot slot;slot.account=account;slot.scope=scope;slot.character=name;slot.id=id;slot.position=position;
+            const auto* observed=live.Position(slot);
+            if(!observed||(observed->slot.id==id&&!LiveQuantityKnown(observed->slot)))return false;
+        }
+        return true;
     };
     const auto roster=v.inventory.rosters.find(account);
     const auto* materialEvidence=active?live.Material(id):nullptr;
     const Slot* material=materialEvidence?&materialEvidence->slot:nullptr;
     bool positivePosition=false,overflow=false;
+    const auto add=[&](int64_t n){
+        if(n<0||n>std::numeric_limits<int64_t>::max()-out.count)overflow=true;
+        else out.count+=n;
+    };
     if(active||checkCoverage){
         const auto& rows=v.inventory.liveItems; // immutable publication sorts by item ID
         const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
@@ -151,7 +146,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
                 // A retained positive absent from the older API snapshot is
                 // not usable stock, but it cannot prove a shortage either.
                 if(checkCoverage&&it->observedUs>it->apiUs&&LiveDisplayItem(s)&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
-                   !completePosition(s.scope,s.character)){
+                   !completePosition(s.scope,s.character)&&!live.Supersedes(s)){
                     bool comparable=false;
                     if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){
                         const auto& old=v.inventory.rows[index].slot;
@@ -164,29 +159,26 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
                 }
                 continue;
             }
-            if(s.scope=="Materials"&&s.character.empty())continue; // exact selection above
-            if(LiveDisplayItem(s)&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
-                (s.scope=="Bank"||s.scope=="Shared inventory"||s.scope=="Bags")){
-                // Exact agreement can retain the independently fresh API
-                // observation. No instance metadata is attributed to Live.
-                // New, changed or unqualified positions remain conservative.
-                bool comparable=false;
-                if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){
-                    const auto& row=v.inventory.rows[index];const auto& old=row.slot;
-                    if(old.account==s.account&&old.scope==s.scope&&old.character==s.character&&
-                       old.position==s.position&&old.count==s.count&&old.count>0&&
-                       scopeFresh(old.scope,old.character,row.captured)){
-                        comparable=true;break;
-                    }
+            if(s.scope=="Materials"&&s.character.empty())continue; // semantic selection above
+            if(!live.Selected(*it)||!LiveDisplayItem(s)||EquippedBagObservation(s)||InstalledObservation(s))continue;
+            // A matching retained row supplies independent quantity/binding
+            // fallback. Changed or new occupants contribute their own known
+            // quantity if the operation's eligibility evidence allows it.
+            bool paired=false;
+            if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){
+                const auto& old=v.inventory.rows[index].slot;
+                if(old.account==s.account&&old.scope==s.scope&&old.character==s.character&&
+                   old.position==s.position&&old.count>0&&!live.Supersedes(old)){
+                    paired=true;break;
                 }
-                if(!comparable)positivePosition=true;
+            }
+            if(!LiveQuantityKnown(s))positivePosition=true;
+            else if(!paired){
+                if(UsableLoose(s,account,character,f,true,stat))add(s.count);
+                else positivePosition=true;
             }
         }
     }
-    const auto add=[&](int64_t n){
-        if(n<0||n>std::numeric_limits<int64_t>::max()-out.count)overflow=true;
-        else out.count+=n;
-    };
     const auto covered=[&](const std::string& scope,const std::string& name={}){
         // Complete positions establish absence of the requested ID, but
         // any current unknown quantity or unqualified usable instance of
@@ -209,7 +201,12 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
             (s.scope!="Bank"&&s.scope!="Shared inventory"&&s.scope!="Materials"&&s.scope!="Bags"))continue;
         if(live.Supersedes(s))continue;
         const auto binding=live.BindingFor(s);
-        if(UsableLoose(binding?*binding:s,account,character,f,scopeFresh(s.scope,s.character,row.captured),stat))add(s.count);
+        const auto* current=live.Position(s);
+        const bool currentQuantity=current&&live.Agrees(s);
+        // Current binding and count are independent of API age; otherwise
+        // use only independently qualified fallback instance evidence.
+        if(currentQuantity&&UsableLoose(current->slot,account,character,f,true,stat))add(s.count);
+        else if(UsableLoose(binding?*binding:s,account,character,f,ScopePermitted(*a,s.scope)&&!HasStorageConflict(v,s)&&fresh(s.scope,s.character,row.captured),stat))add(s.count);
         else out.complete=false;
     }
     if(overflow)return {};
@@ -241,6 +238,10 @@ inline void FilterIdentityView(ReadModel& next,bool existingIndex=false){
     for(auto it=next.inventory.positionConflicts.begin();it!=next.inventory.positionConflicts.end();)
         if(std::get<1>(*it)=="Bags"&&!safe(std::get<0>(*it),std::get<2>(*it)))
             it=next.inventory.positionConflicts.erase(it);
+        else ++it;
+    for(auto it=next.inventory.positionConflictRows.begin();it!=next.inventory.positionConflictRows.end();)
+        if(std::get<1>(it->first)=="Bags"&&!safe(std::get<0>(it->first),std::get<2>(it->first)))
+            it=next.inventory.positionConflictRows.erase(it);
         else ++it;
     auto& bags=next.inventory.bags;
     bags.erase(std::remove_if(bags.begin(),bags.end(),[&](const auto& b){return !safe(b.account,b.character);}),bags.end());

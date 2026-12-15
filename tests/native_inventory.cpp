@@ -209,7 +209,7 @@ int case_native_inventory(int,char**){
             if(section.cells[i]){++apiCells;assert(!section.LiveAt(i));}
             else if(section.LiveAt(i))++separateLive;
         }
-        assert(apiCells==2&&separateLive==1);
+        assert(apiCells==0&&separateLive==1);
         model.inventory.rows.pop_back();S::ReindexView(model);
         model.inventory.liveItems[0].materialComparable=true;
         assert(assess(admission,123).count==0&&!assess(admission,123).complete);
@@ -242,8 +242,25 @@ int case_native_inventory(int,char**){
         assert(expired.count==2&&!expired.complete);
         model.inventory.liveItems[0].slot.count=8;
         assert(assess(admission).count==2&&!assess(admission).complete);
-        admission.completeRows.clear(); // partial does not establish an extent
-        assert(assess(admission).count==5&&!assess(admission).complete);
+        admission.completeRows.clear(); // partial still supersedes explicitly observed positions
+        assert(assess(admission).count==2&&!assess(admission).complete);
+        assert(S::SelectLiveStock(model,admission).Supersedes(bank.slot));
+        ItemBinding::Facts currentBinding;currentBinding.accountBound=false;currentBinding.characterBound=false;
+        ApplyBinding(model.inventory.liveItems[0].slot,currentBinding);
+        assert(assess(admission).count==10&&assess(admission).complete);
+        currentBinding.accountBound.reset(); // independent not-character-bound is sufficient for same-account use
+        ApplyBinding(model.inventory.liveItems[0].slot,currentBinding);
+        assert(assess(admission).count==10&&assess(admission).complete);
+        assert(!PotentiallySellable(model.inventory.liveItems[0].slot,model.inventory.flags.at(42),true));
+        currentBinding.accountBound=false;ApplyBinding(model.inventory.liveItems[0].slot,currentBinding);
+        model.inventory.liveItems[0].slot.id=43;
+        model.inventory.flags[43]=model.inventory.flags.at(42);
+        S::ReindexView(model);
+        assert(assess(admission).count==2&&assess(admission).complete);
+        auto replacement=S::EvaluateLooseStock(model,43,"a","Hero",-1,S::SelectLiveStock(model,admission),fresh);
+        assert(replacement.count==8&&replacement.complete);
+        model.inventory.liveItems[0].slot.id=42;
+        model.inventory.liveItems[0].slot.liveBinding.reset();model.inventory.liveItems[0].slot.binding=Binding::Unknown;
         // Even without a current receipt, an unmatched newer observation
         // cannot establish a shortage against older API coverage.
         admission.account="other";
@@ -296,6 +313,42 @@ int case_native_inventory(int,char**){
         model.inventory.positionConflicts.emplace("a","Bank","",42);
         const auto affectedStock=S::EvaluateLooseStock(model,42,"a","Hero",-1,S::SelectLiveStock(model,{}),stockFresh);
         assert(affectedStock.count==2&&!affectedStock.complete);
+        // The qualified 104044 stack can split, move and merge without
+        // retiring an independently retrieved, untouched position of the same ID.
+        {
+            S::ReadModel chest;
+            chest.accounts=model.accounts;chest.inventory.rosters=model.inventory.rosters;
+            constexpr uint32_t chestId=104044;
+            chest.inventory.flags[chestId]=ItemFlags{true,false,false,false};
+            auto a=bank,b=bank;
+            a.slot.id=b.slot.id=chestId;a.slot.position="0";b.slot.position="4";
+            a.slot.count=10;b.slot.count=2;a.slot.binding=b.slot.binding=Binding::Unbound;
+            chest.inventory.rows={a,b};
+            S::ReindexView(chest);
+            auto left=live;left.slot=a.slot;left.slot.count=3;left.observedUs=100;
+            auto right=left;right.slot.position="2";right.slot.count=7;
+            ItemBinding::Facts unbound;unbound.accountBound=false;unbound.characterBound=false;
+            ApplyBinding(left.slot,unbound);ApplyBinding(right.slot,unbound);
+            chest.inventory.liveItems={left,right};
+            chest.inventory.positionConflicts.emplace("a","Bank","",chestId);
+            chest.inventory.positionConflictRows[{"a","Bank","",chestId}].insert("0");
+            LiveItemAdmission current{"a","Hero",{{"Bank",100}}};
+            const auto assessChest=[&](const LiveItemAdmission& receipt){
+                return S::EvaluateLooseStock(chest,chestId,"a","Hero",-1,S::SelectLiveStock(chest,receipt),fresh);
+            };
+            assert(assessChest(current).count==12&&assessChest(current).complete);
+            auto detail=PrepareSelectedItem(chest.inventory,chest.index.at(chestId),chestId,{},false,[](const auto&){return true;},current);
+            assert(detail.personalTotal==12&&detail.liveRows.size()==2);
+            assert(!S::HasStorageConflict(chest,b.slot)&&S::HasStorageConflict(chest,a.slot));
+            left.slot.count=10;right.slot.id=0;right.slot.count=0;
+            chest.inventory.liveItems={right,left};
+            assert(assessChest(current).count==12);
+            chest.inventory.rows[0].slot.count=99;
+            chest.inventory.liveItems[1].apiUs=200;
+            assert(assessChest(current).count==12);
+            assert(assessChest({}).count==2&&!assessChest({}).complete);
+            assert(assessChest(current).count==12);
+        }
         model.inventory.positionConflicts.clear();
         model.scopes.at({"a","Bank",""}).liveConflict=false;
         model.scopes.at({"a","Bank",""}).liveConflictScoped=false;
@@ -412,8 +465,8 @@ int case_native_inventory(int,char**){
         assert(merged[0].id==42&&merged[0].count==10);
         auto partialDetail=PrepareSelectedItem(mixed,{0,1},42,{},false,[](const auto&){return true;},admission);
         assert(partialDetail.personalTotal==10);
-        // Separate material rows are not summed with an incomparable
-        // Live semantic balance. Preserve the established API quantity.
+        // A semantic balance supersedes every matching API material row,
+        // even when physical placement cannot be established.
         Projection material;
         auto mat=api;mat.slot.scope="Materials";mat.slot.position="0";material.rows.push_back(mat);
         mat.slot.position="1";material.rows.push_back(mat);
@@ -421,7 +474,13 @@ int case_native_inventory(int,char**){
         material.liveItems={liveMaterial};
         auto matAdmission=admission;matAdmission.receipts["Materials"]=100;
         auto materialDisplay=PrepareSelectedItem(material,{0,1},42,{},false,[](const auto&){return true;},matAdmission);
-        assert(materialDisplay.personalTotal==6&&materialDisplay.liveRows.empty());
+        assert(materialDisplay.personalTotal==6&&materialDisplay.liveRows.size()==1&&materialDisplay.locations.size()==1);
+        material.liveItems[0].slot.count=9;
+        materialDisplay=PrepareSelectedItem(material,{0,1},42,{},false,[](const auto&){return true;},matAdmission);
+        assert(materialDisplay.personalTotal==9&&materialDisplay.liveRows.size()==1);
+        material.liveItems[0].slot.count=0;
+        materialDisplay=PrepareSelectedItem(material,{0,1},42,{},false,[](const auto&){return true;},matAdmission);
+        assert(materialDisplay.personalTotal==0&&materialDisplay.liveRows.empty());
         // A current material zero is evidence alongside retained API
         // stock, or on its own in Physical, not an occupied stack.
         LiveItemEvidence zero;zero.slot=api.slot;zero.slot.scope="Materials";zero.slot.count=0;

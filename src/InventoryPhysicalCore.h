@@ -45,13 +45,24 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
     std::vector<PhysicalSection> sections;
     std::vector<const Row*> unplaced,rows,installed,containers;
     std::vector<const LiveItemEvidence*> liveRows,liveContainers;
+    const auto selection=LiveStockSelection::From(p.liveItems,admission);
+    std::map<uint32_t,size_t> materialPlacements;
+    if(path.storage=="Materials"){
+        const auto count=[&](const std::vector<Row>& source){for(const auto& row:source){const auto& s=row.slot;
+            if(s.account==path.account&&s.scope==path.storage&&s.character==path.character&&s.id)++materialPlacements[s.id];}};
+        count(p.rows);count(p.nonStock);
+    }
+    const auto materialPlaced=[&](const LiveItemEvidence& row){
+        const auto it=materialPlacements.find(row.slot.id);
+        return row.materialComparable&&it!=materialPlacements.end()&&it->second==1;
+    };
     if(!admission.receipts.empty())for(const auto& row:p.liveItems){
         const auto& s=row.slot;
-        if(!admission.Matches(row)||s.account!=path.account||s.scope!=path.storage||s.character!=path.character)continue;
+        if(!selection.Selected(row)||s.account!=path.account||s.scope!=path.storage||s.character!=path.character)continue;
         if(EquippedBagObservation(s))liveContainers.push_back(&row);
         else liveRows.push_back(&row);
     }
-    const bool complete=admission.CompleteScope(p.liveItems,path.account,path.storage,path.character);
+    const bool complete=path.account==admission.account&&selection.Replaces(path.storage,path.character);
     // Preserve independently retrieved quantity for a matching unknown-count
     // occupant without allowing API rows to extend complete Live geometry.
     std::map<std::string,const Row*> quantityFallback;
@@ -84,6 +95,10 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         for(const auto& row:source){
             const auto& s=row.slot;
             if(s.account!=path.account||s.character!=path.character||s.scope!=path.storage)continue;
+            if(path.storage=="Materials"&&path.account==admission.account){
+                const auto* material=selection.Material(s.id);
+                if(material&&!materialPlaced(*material))continue; // superseded quantity, no unique physical placement
+            }
             if(InstalledObservation(s))installed.push_back(&row);
             else if(complete)continue; // complete current positions supersede retained geometry
             else if(EquippedBagObservation(s))containers.push_back(&row);
@@ -222,11 +237,11 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         });
     }
     // Live material identity is semantic, not an API array offset. Overlay
-    // only a uniquely comparable API row. Repeated API coordinates retain
-    // their categories; show the Live balance separately without guessing.
+    // only a uniquely comparable API row. Retire superseded duplicate
+    // balances and show the one current amount separately without guessing.
     if(path.storage=="Materials")for(const auto* row:liveRows){
         bool placed=false;
-        if(row->materialComparable)for(auto& part:sections){
+        if(materialPlaced(*row))for(auto& part:sections){
             const auto found=std::find_if(part.cells.begin(),part.cells.end(),[&](const auto* api){
                 return api&&api->slot.id==row->slot.id;
             });

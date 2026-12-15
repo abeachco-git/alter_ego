@@ -139,12 +139,15 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
     auto v=InventorySource::Read();if(account.empty()){ImGui::TextDisabled("Target account not verified");return;}
     const auto f=v->inventory.flags.count(id)?v->inventory.flags.at(id):ItemFlags{};
     const auto liveStock=InventorySource::CurrentLiveStockSelection(*v,account);
-    const auto current=InventorySource::CurrentItemLocations(*v,id,liveStock.admission);
-    if(v->index.find(id)==v->index.end()&&current.empty()){
+    const InventoryDisplaySelection display(v->inventory,liveStock.admission);
+    const auto& current=v->inventory.liveItems;
+    const auto first=std::lower_bound(current.begin(),current.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
+    if(v->index.find(id)==v->index.end()&&(first==current.end()||first->slot.id!=id)){
         ImGui::TextDisabled("No cached locations (not proof of absence)");return;
     }
     for(auto i:CachedOrderedLocationRows(v,id,CharacterPresentationOrderRevision())){
-        const auto& r=v->inventory.rows[i];const auto binding=liveStock.BindingFor(r.slot);
+        const auto& r=v->inventory.rows[i];if(display.Replaced(r))continue;
+        const auto binding=liveStock.BindingFor(r.slot);
         const auto& s=binding?*binding:r.slot;
         const auto a=std::find_if(v->accounts.begin(),v->accounts.end(),[&](const Account& a){return a.id==s.account;});
         if(a==v->accounts.end())continue;
@@ -153,8 +156,11 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         if(v->accounts.size()>1)label=Display(*a)+" / "+label;
         std::string status;
         const auto warning=InventorySource::RetainedWarning(*v,s.account,s.scope,s.character,r.captured,s.id);
-        if(liveStock.Supersedes(s))status="Retained API; superseded by Live";
-        else if(*warning)status=warning;
+        if(liveStock.Agrees(s)){
+            const auto* observed=liveStock.Position(s);
+            status=observed&&(UsableLoose(observed->slot,account,character,f,true,stat)||
+                UsableLoose(s,account,character,f,InventorySource::IsFresh(*v,r),stat))?"In loose stock (Live)":"Live observation";
+        }else if(*warning)status=warning;
         else if(InventorySource::HasStorageConflict(*v,s))status="Storage changed since API retrieval";
         else if(!InventorySource::IsFresh(*v,r))status="Stock eligibility unverified";
         else if(UsableLoose(s,account,character,f,true,stat))status="In loose stock";
@@ -174,9 +180,12 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
             ImGui::PopID();
         }
     }
-    for(const auto& slot:current){
+    for(auto it=first;it!=current.end()&&it->slot.id==id;++it){
+        if(!display.DisplayLive(*it))continue;
+        const auto& slot=it->slot;
         const auto label=LocationLabel(slot);
-        if(LiveQuantityKnown(slot))ImGui::TextWrapped("%s x%s - Live observation",label.c_str(),UI::GroupDigits(std::to_string(slot.count)).c_str());
+        if(LiveQuantityKnown(slot))ImGui::TextWrapped("%s x%s - %s",label.c_str(),UI::GroupDigits(std::to_string(slot.count)).c_str(),
+            slot.count>0&&UsableLoose(slot,account,character,f,true,stat)?"In loose stock (Live)":"Live observation");
         else ImGui::TextWrapped("%s - Live observation",label.c_str());
     }
 }
@@ -206,9 +215,12 @@ std::string RevealAccount(uint32_t id,const std::string& selectedAccount){
         if(owner==selectedAccount)selectedHas=true;
         else if(std::any_of(v->accounts.begin(),v->accounts.end(),[&](const Account& a){return a.id==owner;}))otherHas=true;
     };
-    if(it!=v->index.end())for(auto n:it->second)mark(v->inventory.rows[n].slot.account);
-    for(const auto& slot:InventorySource::CurrentLiveItemLocations(*v,id,{}))
-        if(LiveDisplayItem(slot))mark(slot.account);
+    const auto admission=InventorySource::CurrentLiveItemAdmission(*v,{});
+    const auto live=InventorySource::SelectLiveStock(*v,admission);
+    if(it!=v->index.end())for(auto n:it->second){const auto& slot=v->inventory.rows[n].slot;
+        if(!live.Supersedes(slot))mark(slot.account);}
+    for(const auto& row:v->inventory.liveItems)
+        if(row.slot.id==id&&live.Selected(row)&&LiveDisplayItem(row.slot))mark(row.slot.account);
     return !selectedHas&&otherHas?std::string{}:selectedAccount;
 }
 // This read-only loading-state panel uses the same search field and location
@@ -985,7 +997,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 const auto add=[&](SellableQuantity& quantity,const Row& row){
                     if(!prepared.liveStock.Supersedes(row.slot)){
                         const auto binding=prepared.liveStock.BindingFor(row.slot);
-                        quantity.Add(binding?*binding:row.slot,f->second,InventorySource::IsFresh(*v,row),allowed(row.slot.account));
+                        const auto* current=prepared.liveStock.Position(row.slot);
+                        const bool currentBinding=current&&prepared.liveStock.Agrees(row.slot)&&current->slot.liveBinding.has_value();
+                        quantity.Add(binding?*binding:row.slot,f->second,currentBinding||InventorySource::IsFresh(*v,row),allowed(row.slot.account));
                     }
                 };
                 if(locations!=v->index.end())for(auto idx:locations->second)
@@ -994,13 +1008,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 // projection; do not reimplement its predicates or use its
                 // unqualified total (which can include unsellable stock).
                 for(const auto* row:group.locations)add(matching,*row);
-                // Exact material quantity uses the established material
-                // sellability rules; no Live positional item grants binding.
-                if(const auto* material=prepared.liveStock.Material(group.id);material&&material->slot.count>0){
-                    all.Add(material->slot,f->second,true,allowed(material->slot.account));
-                    if(std::find(group.liveLocations.begin(),group.liveLocations.end(),material)!=group.liveLocations.end()||
-                       std::find(group.corroboratingLocations.begin(),group.corroboratingLocations.end(),material)!=group.corroboratingLocations.end())
-                        matching.Add(material->slot,f->second,true,allowed(material->slot.account));
+                const InventoryDisplaySelection display(v->inventory,prepared.liveStock.admission);
+                for(const auto& row:v->inventory.liveItems){
+                    if(row.slot.id!=group.id||!display.DisplayLive(row)||!LiveQuantityKnown(row.slot))continue;
+                    all.Add(row.slot,f->second,true,allowed(row.slot.account));
+                    if(std::find(group.liveLocations.begin(),group.liveLocations.end(),&row)!=group.liveLocations.end())
+                        matching.Add(row.slot,f->second,true,allowed(row.slot.account));
                 }
             }
             const auto renderEstimate=[&](const char* label,const SellableQuantity& quantity){

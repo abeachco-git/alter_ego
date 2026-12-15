@@ -46,7 +46,11 @@ inline bool HasStorageConflict(const ReadModel& v,const std::string& account,con
         v.inventory.positionConflicts.count({account,scope,character,id})!=0;
 }
 inline bool HasStorageConflict(const ReadModel& v,const NativeInventory::Slot& s){
-    return HasStorageConflict(v,s.account,s.scope,s.character,s.id);
+    if(!HasStorageConflict(v,s.account,s.scope,s.character,s.id))return false;
+    const auto scope=v.scopes.find({s.account,s.scope,s.character});
+    if(scope!=v.scopes.end()&&scope->second.liveConflict&&!scope->second.liveConflictScoped)return true;
+    const auto rows=v.inventory.positionConflictRows.find({s.account,s.scope,s.character,s.id});
+    return rows==v.inventory.positionConflictRows.end()||rows->second.count(s.position)!=0;
 }
 inline bool ScopePermitted(const Account& a,const std::string& scope){
     return RefreshEngine::InventoryPermitted(a.permissions,scope);
@@ -80,49 +84,7 @@ const char* RetainedWarning(const ReadModel& v,const std::string& account,const 
 const char* RetainedWarning(const NativeInventory::GuildRow& g);
 // One evaluation owns a current receipt selection from its immutable source.
 // A complete position extent may supersede API quantity, not grant binding.
-struct LiveStockSelection {
-    NativeInventory::LiveItemAdmission admission;
-    std::set<std::pair<std::string,std::string>> fullScopes; // positional only
-    std::set<std::pair<std::string,std::string>> quantityScopes;
-    // References belong to the same immutable publication. A duplicate
-    // material ID invalidates only the Live quantity; it cannot supersede
-    // independently qualified API evidence.
-    std::map<uint32_t,const NativeInventory::LiveItemEvidence*> materials;
-    std::map<std::tuple<std::string,std::string,std::string>,const NativeInventory::LiveItemEvidence*> positions;
-    bool Agrees(const NativeInventory::Slot& slot)const{
-        const auto it=positions.find({slot.scope,slot.character,slot.position});
-        return slot.account==admission.account&&slot.count>0&&it!=positions.end()&&it->second&&
-            it->second->slot.id==slot.id&&it->second->slot.count==slot.count;
-    }
-    std::optional<NativeInventory::Slot> BindingFor(const NativeInventory::Slot& slot)const{
-        if(auto equipment=admission.EquipmentBindingFor(slot))return equipment;
-        const auto it=positions.find({slot.scope,slot.character,slot.position});
-        return slot.account==admission.account&&it!=positions.end()&&it->second?
-            NativeInventory::BindingOverride(slot,it->second->slot):std::nullopt;
-    }
-    bool Replaces(const std::string& scope,const std::string& character)const{
-        return fullScopes.count({scope,character})!=0;
-    }
-    bool CompleteQuantities(const std::string& scope,const std::string& character)const{
-        return quantityScopes.count({scope,character})!=0;
-    }
-    bool Supersedes(const NativeInventory::Slot& slot)const{
-        if(admission.account.empty()||slot.account!=admission.account||NativeInventory::InstalledObservation(slot))return false;
-        if(slot.scope=="Materials"&&slot.character.empty())return Material(slot.id)!=nullptr;
-        const auto it=positions.find({slot.scope,slot.character,slot.position});
-        if(it!=positions.end()&&it->second){
-            const auto& current=it->second->slot;
-            if(!current.id)return true; // explicit empty, even in a partial reply
-            // An unknown quantity is not an observed zero. Retain the
-            // independently retrieved quantity of a matching occupant.
-            if(current.id==slot.id&&!NativeInventory::LiveQuantityKnown(current))return false;
-        }
-        return Replaces(slot.scope,slot.character)&&!Agrees(slot);
-    }
-    const NativeInventory::LiveItemEvidence* Material(uint32_t id)const{
-        const auto it=materials.find(id);return it==materials.end()?nullptr:it->second;
-    }
-};
+using LiveStockSelection=NativeInventory::LiveStockSelection;
 struct StockAssessment {int64_t count=0;bool complete=false;};
 LiveStockSelection CurrentLiveStockSelection(const ReadModel& v,const std::string& account);
 StockAssessment AssessLooseStock(const ReadModel& v,uint32_t id,const std::string& account,

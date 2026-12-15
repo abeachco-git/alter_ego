@@ -11,6 +11,7 @@
 #include <set>
 #include <map>
 #include <tuple>
+#include <utility>
 #include <string_view>
 #include <charconv>
 #include "SkinSearchCore.h"
@@ -58,8 +59,8 @@ struct LiveItemEvidence {
     Slot slot;int64_t observedUs=0;
     // Public catalogue presentation only; never instance or stock metadata.
     std::string name{},rarity{},type{},chat{},subtype{},armorWeight{};
-    // A semantic Live balance cannot replace multiple reported API material
-    // coordinates unless their relationship is independently qualified.
+    // Physical placement only: a semantic Live balance supersedes the item
+    // quantity independently of whether an API coordinate can be identified.
     bool materialComparable=true;
     // Independent API observation stamp, for historical fallback protection
     // only. It never qualifies or disqualifies a current Live receipt.
@@ -156,6 +157,84 @@ inline Slot InstalledSlot(const Slot& parent,uint32_t id,int64_t count,std::stri
     s.position=std::string(InstalledPrefix)+std::move(position);s.id=id;s.count=count;
     return s;
 }
+// One current immutable receipt selection for every inventory consumer.
+// Positional supersession is independent of complete extent or usability;
+// semantic material quantities are independent of physical placement.
+struct LiveStockSelection {
+    LiveItemAdmission admission;
+    std::set<std::pair<std::string,std::string>> fullScopes; // positional only
+    std::set<std::pair<std::string,std::string>> quantityScopes;
+    // References belong to the same immutable publication. A duplicate
+    // material ID invalidates only the Live quantity; it cannot supersede
+    // independently qualified API evidence.
+    std::map<uint32_t,const LiveItemEvidence*> materials;
+    std::map<std::tuple<std::string,std::string,std::string>,const LiveItemEvidence*> positions;
+    const LiveItemEvidence* Position(const Slot& slot)const{
+        if(slot.account!=admission.account||!LivePositionScope(slot)||InstalledObservation(slot))return nullptr;
+        const auto it=positions.find({slot.scope,slot.character,slot.position});
+        return it==positions.end()?nullptr:it->second;
+    }
+    bool Selected(const LiveItemEvidence& row)const{
+        const auto& slot=row.slot;
+        return slot.account==admission.account&&(slot.scope=="Materials"&&slot.character.empty()?Material(slot.id):Position(slot))==&row;
+    }
+    static LiveStockSelection From(const std::vector<LiveItemEvidence>& rows,LiveItemAdmission admission){
+        LiveStockSelection out;
+        out.admission=std::move(admission);
+        if(out.admission.receipts.empty())return out;
+        for(const auto* scope:{"Bank","Shared inventory","Bags"}){
+            const std::string name=std::string(scope)=="Bags"?out.admission.character:std::string{};
+            if(out.admission.CompleteScope(rows,out.admission.account,scope,name))out.fullScopes.emplace(scope,name);
+            if(out.admission.CompleteQuantities(rows,out.admission.account,scope,name))out.quantityScopes.emplace(scope,name);
+        }
+        for(const auto& row:rows){
+            const auto& slot=row.slot;
+            if(!out.admission.Matches(row)||InstalledObservation(slot))continue;
+            if(LivePositionScope(slot)&&!slot.position.empty()){
+                auto [it,inserted]=out.positions.emplace(std::make_tuple(slot.scope,slot.character,slot.position),&row);
+                if(!inserted)it->second=nullptr;
+            }else if(slot.scope=="Materials"&&slot.character.empty()&&slot.id){
+                auto [it,inserted]=out.materials.emplace(slot.id,&row);
+                if(!inserted)it->second=nullptr;
+            }
+        }
+        return out;
+    }
+    bool Agrees(const Slot& slot)const{
+        const auto it=positions.find({slot.scope,slot.character,slot.position});
+        return slot.account==admission.account&&slot.count>0&&it!=positions.end()&&it->second&&
+            it->second->slot.id==slot.id&&it->second->slot.count==slot.count;
+    }
+    std::optional<Slot> BindingFor(const Slot& slot)const{
+        if(auto equipment=admission.EquipmentBindingFor(slot))return equipment;
+        const auto it=positions.find({slot.scope,slot.character,slot.position});
+        return slot.account==admission.account&&it!=positions.end()&&it->second?
+            BindingOverride(slot,it->second->slot):std::nullopt;
+    }
+    bool Replaces(const std::string& scope,const std::string& character)const{
+        return fullScopes.count({scope,character})!=0;
+    }
+    bool CompleteQuantities(const std::string& scope,const std::string& character)const{
+        return quantityScopes.count({scope,character})!=0;
+    }
+    bool Supersedes(const Slot& slot)const{
+        if(admission.account.empty()||slot.account!=admission.account||InstalledObservation(slot))return false;
+        if(slot.scope=="Materials"&&slot.character.empty())return Material(slot.id)!=nullptr;
+        if(const auto* evidence=Position(slot)){
+            const auto& current=evidence->slot;
+            if(!current.id)return true; // explicit empty, even in a partial reply
+            // An unknown quantity is not an observed zero. Retain the
+            // independently retrieved quantity of a matching occupant.
+            if(current.id!=slot.id)return true;
+            if(!LiveQuantityKnown(current))return false;
+            return current.count!=slot.count;
+        }
+        return Replaces(slot.scope,slot.character);
+    }
+    const LiveItemEvidence* Material(uint32_t id)const{
+        const auto it=materials.find(id);return it==materials.end()?nullptr:it->second;
+    }
+};
 // Physical positions are zero-based API indices, including empty entries.
 inline constexpr uint32_t BankSlotsPerTab=30;
 inline std::optional<uint32_t> PositionIndex(std::string_view value){
@@ -280,7 +359,10 @@ inline bool UsableLoose(const Slot& s,const std::string& account,const std::stri
     if(s.scope!="Bank"&&s.scope!="Shared inventory"&&s.scope!="Bags"&&s.scope!="Materials")return false;
     if(requestedStat>0&&requestedStat!=s.stat)return false;
     if(s.binding==Binding::Character)return !character.empty()&&s.boundTo==character;
-    if(s.liveBinding&&s.liveBinding->characterBound!=false)return false;
+    // Same-account reuse needs the independently observed character
+    // restriction, not an answer to the separate account-bound predicate.
+    // Selling/transfer still require explicit unbound and definition policy.
+    if(s.liveBinding)return s.liveBinding->characterBound==false;
     if(s.binding==Binding::Unknown)return f.known&&!f.soulbound&&s.scope=="Materials";
     if(f.known&&f.soulbound&&s.binding==Binding::Unbound)return false;
     return true;
