@@ -916,13 +916,13 @@ std::optional<RetainedEquipmentObservation> RetainedEquipmentForDisplay(const Ch
 }
 ConfigurationEvidence DisplayEquipmentConfiguration(const Character& ch,uint64_t version){
     auto result=CurrentConfiguration(ch.account_name,ch.name,version);
-    if(result.equipmentSerial||result.equipmentSelection||result.activeEquipment)return result;
-    if(const auto retained=RetainedEquipmentForDisplay(ch)){
-        result.profession=retained->address.binding.evidence.profession;
-        result.PublishEquipment(true,false,false,retained->serial,retained->selection,retained->body,0,nullptr,{});
-        result.equipmentObservedUs=retained->observedUs;result.equipmentRetained=true;
-    }
+    if(result.equipmentSerial||result.equipmentSelection||result.activeEquipment||result.equipmentInstances)return result;
+    if(const auto retained=RetainedEquipmentForDisplay(ch))
+        AttachRetainedEquipmentDisplay(result,*retained);
     return result;
+}
+void ResolveRetainedEquipmentDisplay(const Character& ch,int tab,ConfigurationEvidence& evidence){
+    ProjectRetainedEquipmentForDisplay<EquipmentCatalog>(ch,tab,evidence);
 }
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version){
     ConfigurationEvidence result;

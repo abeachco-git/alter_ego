@@ -851,7 +851,7 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     auto evidence=Live::RuntimeHost::DisplayEquipmentConfiguration(ch,GW2API::GetCharacterDataRevision());
     const int observed=evidence.ObservedEquipmentTab(ch);
     const int retrievedMax=EquipmentTabCore::Count(ch);
-    const int maxTab=std::max(retrievedMax,observed);
+    const int maxTab=std::max({retrievedMax,observed,Live::RuntimeHost::RetainedEquipmentTabCount(evidence)});
     const int active=observed>0?observed:ch.active_equipment_tab;
     int tab=ConfigurationComparison::DetailEquipmentTab(state.equipmentTab,ch.active_equipment_tab,observed,maxTab);
 
@@ -890,7 +890,9 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Refresh the displayed tab immediately after a chip selection.
     if (state.equipmentTab > 0 && state.equipmentTab <= maxTab)
         tab = state.equipmentTab;
-    if(!evidence.equipmentRetained)
+    if(evidence.equipmentRetained)
+        Live::RuntimeHost::ResolveRetainedEquipmentDisplay(ch,tab,evidence);
+    else
         evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,tab,state.equipmentTab>0,
             GW2API::GetCharacterDataRevision(),std::move(evidence));
     const auto projection=ConfigurationComparison::Equipment(ch,evidence.EquipmentFor(ch,tab),tab,

@@ -217,6 +217,49 @@ struct RetainedEquipmentObservation {
              (instances&&StampEligible(instanceObservedUs,login,0,false)));
     }
 };
+// The same already admitted ABI 1.7 snapshot used by Inventory also owns
+// the retained Characters display. An API refresh can retire a legacy body,
+// but cannot erase independently observed template rows or their marker.
+inline void AttachRetainedEquipmentDisplay(ConfigurationEvidence& result,const RetainedEquipmentObservation& retained){
+    result.profession=retained.address.binding.evidence.profession;
+    result.PublishEquipment(true,false,false,retained.serial,retained.selection,retained.body,0,nullptr,{});
+    result.equipmentObservedUs=retained.observedUs;result.equipmentRetained=true;
+    if(!retained.instances)return;
+    result.equipmentInstances=retained.instances;
+    result.instanceObservedUs=retained.instanceObservedUs;
+    if(!result.equipmentSelection||retained.selectionObservedUs<=retained.instanceObservedUs)
+        for(const auto& instance:*retained.instances){
+            const auto& row=instance.equipment.appearance.equipment;
+            if(row.active.state==GWL_VALUE_KNOWN&&row.active.value){
+                result.equipmentSelection=static_cast<int>(row.template_index)+1;break;
+            }
+        }
+    result.equipmentSerial=retained.serial;
+}
+inline int RetainedEquipmentTabCount(const ConfigurationEvidence& evidence){
+    int count=0;
+    if(evidence.equipmentRetained&&evidence.equipmentInstances)
+        for(const auto& row:*evidence.equipmentInstances)
+            count=std::max(count,static_cast<int>(row.equipment.appearance.equipment.template_index)+1);
+    return count;
+}
+template<class Catalog>
+void ProjectRetainedEquipmentForDisplay(const Character& ch,int tab,ConfigurationEvidence& evidence){
+    if(!evidence.equipmentRetained||!evidence.equipmentInstances||evidence.profession!=ch.profession)return;
+    if(evidence.EquipmentFor(ch,tab)&&evidence.equipmentObservedUs>=evidence.instanceObservedUs)return;
+    std::vector<GWL_ExtendedEquipmentRow> rows;rows.reserve(evidence.equipmentInstances->size());
+    for(const auto& row:*evidence.equipmentInstances)rows.push_back(row.equipment);
+    auto projected=Configuration::ProjectExtendedEquipmentTab<Catalog>(rows,
+        GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS,ch,GWL_CONFIGURATION_ALL,tab);
+    if(!projected)return;
+    auto body=std::make_shared<const Character>(std::move(*projected));
+    if(tab==evidence.ObservedEquipmentTab(ch))evidence.activeEquipment=std::move(body);
+    else{
+        if(evidence.activeEquipment&&evidence.activeEquipment->active_equipment_tab==tab)evidence.activeEquipment.reset();
+        evidence.inactiveEquipment=std::move(body);evidence.inactiveEquipmentTab=tab;
+    }
+}
+void ResolveRetainedEquipmentDisplay(const Character& ch,int tab,ConfigurationEvidence& evidence);
 std::optional<RetainedEquipmentObservation> RetainedEquipmentForDisplay(
     const Character& retrieved);
 ConfigurationEvidence DisplayEquipmentConfiguration(const Character& ch,uint64_t version);

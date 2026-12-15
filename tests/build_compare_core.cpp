@@ -9,6 +9,7 @@
 #include "../src/LoadoutAlertCore.h"
 #include "../src/ConfigurationComparisonCore.h"
 #include "../src/LiveConfigurationPersistence.h"
+#include "../src/LiveRuntime.h"
 #include <cassert>
 #include <nlohmann/json.hpp>
 #include <vector>
@@ -292,6 +293,36 @@ void ExtendedSocketRegression(){
     extended.binding.character_bound={GWL_VALUE_KNOWN,1};
     extended.binding.owner_state=GWL_OWNER_KNOWN;
     std::memcpy(extended.binding.bound_character,"Other",5);
+    {
+        // Newer API retrieval retired the legacy projected body, but the
+        // independently admitted all-template snapshot is still retained.
+        namespace R=Live::RuntimeHost;
+        owner.equipment.resize(1);
+        owner.equipment[0].tab=1;owner.equipment[0].slot="WeaponAquaticB";
+        owner.equipment[0].id=101;owner.equipment[0].stat_id=999;
+        GWL_EquipmentInstanceRow active{};active.equipment=extended;
+        active.equipment.appearance.equipment.stat_id={GWL_VALUE_KNOWN,123};
+        auto inactive=active;
+        auto& inactiveRow=inactive.equipment.appearance.equipment;
+        inactiveRow.template_index=1;inactiveRow.active={GWL_VALUE_KNOWN,0};
+        inactiveRow.stat_id={GWL_VALUE_KNOWN,0};
+        R::RetainedEquipmentObservation retained;
+        retained.address.binding.evidence.profession=owner.profession;
+        retained.serial=7;retained.instanceObservedUs=100000000;
+        retained.instances=std::make_shared<const std::vector<GWL_EquipmentInstanceRow>>(
+            std::vector<GWL_EquipmentInstanceRow>{active,inactive});
+        R::ConfigurationEvidence evidence;
+        R::AttachRetainedEquipmentDisplay(evidence,retained);
+        assert(evidence.equipmentRetained&&evidence.ObservedEquipmentTab(owner)==1&&R::RetainedEquipmentTabCount(evidence)==2);
+        R::ProjectRetainedEquipmentForDisplay<SocketCatalog>(owner,1,evidence);
+        const auto* selected=evidence.EquipmentFor(owner,1);
+        assert(selected&&selected->equipment.front().id==100&&selected->equipment.front().stat_id==123);
+        R::ProjectRetainedEquipmentForDisplay<SocketCatalog>(owner,2,evidence);
+        selected=evidence.EquipmentFor(owner,2);
+        assert(selected&&selected->equipment.front().id==100&&selected->equipment.front().stat_explicitly_empty);
+        assert(evidence.instanceObservedUs==100000000);
+        owner.equipment.clear();
+    }
     const auto verify=[&](GWL_U32 first,GWL_U32 second,const std::vector<uint32_t>& expected,bool complete){
         row.upgrades[0]=first;row.upgrades[1]=second;
         auto projected=C::ProjectExtendedEquipmentTab<SocketCatalog>({extended},GWL_CAP_EQUIPMENT_SOCKETS|GWL_CAP_EQUIPMENT_BINDING,owner,GWL_CONFIGURATION_ACTIVE,1);
