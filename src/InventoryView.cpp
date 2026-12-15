@@ -926,6 +926,15 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         (detail.unknownQuantity?InventoryItemQuantityLabel(total,0,false,true):UI::GroupDigits(std::to_string(total)));
     UI::CatalogBanner(name,subtitle,itemRarity,quantity,group.id,definition?definition->icon_url:std::string{},ImGui::GetStyleColorVec4(ImGuiCol_Text));
     ImGui::PushID(static_cast<int>(group.id));ItemMenu(group.id,name,group.chat,detail.loadTargets);ImGui::PopID();
+    // Distinct instance groups are already deduplicated across all sampled
+    // templates. Do not add them to independent retrieved ownership.
+    size_t equippedInstances=0,installedReferences=0;
+    for(const auto& [key,counts]:v->inventory.equipmentInstanceCounts)
+        if(std::get<2>(key)==group.id&&allowed(std::get<0>(key))){
+            equippedInstances+=counts.first;installedReferences+=counts.second;
+        }
+    if(equippedInstances)ImGui::TextDisabled("Live equipped instances: %s",UI::GroupDigits(std::to_string(equippedInstances)).c_str());
+    if(installedReferences)ImGui::TextDisabled("Live installed references: %s",UI::GroupDigits(std::to_string(installedReferences)).c_str());
     if(observed){
         const auto loose=detail.unknownQuantity?InventoryItemQuantityLabel(total-observed,0,false,true):UI::GroupDigits(std::to_string(total-observed));
         const auto installed=UI::GroupDigits(std::to_string(observed));

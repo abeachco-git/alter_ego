@@ -70,6 +70,9 @@ struct Projection {
     // Persisted qualified bag extents and latest observations from this publication.
     std::map<BagOwner,std::pair<int64_t,size_t>> liveBagExtents{};
     std::map<BagOwner,std::pair<int64_t,int64_t>> liveBagLatest{};
+    // Derived browsing evidence only: distinct observed base groups and
+    // installed group/socket references, not additional owned quantities.
+    std::map<std::tuple<std::string,std::string,uint32_t>,std::pair<size_t,size_t>> equipmentInstanceCounts;
     bool NeedsLocalProjection(uint64_t generation)const{
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }

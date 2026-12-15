@@ -1,5 +1,6 @@
 #pragma once
 #include "InventorySource.h"
+#include "LiveConfiguration.h"
 #include <utility>
 
 namespace AlterEgo::NativeAccounts::InventorySource {
@@ -71,18 +72,9 @@ void AdmitEquipmentBindings(const ReadModel& v,const CharacterIdentity::Address&
         admission.account=address.account;admission.character=address.name;
     }
 }
-// Project independently observed active template locations into a derived
-// display publication. Never create a physical ownership count from a
-// template reference, or erase prior independently retrieved ownership.
-template<class Equipment>
-void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& address,
-    const Equipment& current,int64_t stamp){
+inline void AppendEquipmentReference(ReadModel& v,const CharacterIdentity::Address& address,int64_t stamp,
+    uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding){
     using namespace NativeInventory;
-    if(stamp<=0||current.active_equipment_tab<=0||v.inventory.privateReadFailed||
-       !CurrentPublishedIdentity(v,address)||current.profession!=address.binding.evidence.profession)return;
-    const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==address.account;});
-    if(account==v.accounts.end())return;
-    const auto append=[&](uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding){
         Slot slot;slot.account=address.account;slot.character=address.name;slot.scope="Equipment";
         slot.id=id;slot.position=std::move(position);slot.equipmentReference=true;
         if(binding&&id)ApplyBinding(slot,*binding);
@@ -99,6 +91,20 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
                     row.slot.armoryReference=true;
             }
         v.inventory.liveItems.push_back(std::move(row));
+}
+// Project independently observed active template locations into a derived
+// display publication. Never create a physical ownership count from a
+// template reference, or erase prior independently retrieved ownership.
+template<class Equipment>
+void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& address,
+    const Equipment& current,int64_t stamp){
+    using namespace NativeInventory;
+    if(stamp<=0||current.active_equipment_tab<=0||v.inventory.privateReadFailed||
+       !CurrentPublishedIdentity(v,address)||current.profession!=address.binding.evidence.profession)return;
+    const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==address.account;});
+    if(account==v.accounts.end())return;
+    const auto append=[&](uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding){
+        AppendEquipmentReference(v,address,stamp,id,std::move(position),binding);
     };
     for(const auto& item:current.equipment){
         if(item.tab!=current.active_equipment_tab||item.physical_supplement||
@@ -131,6 +137,84 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
         for(size_t i=0;i<item.infusions.size();++i)
             if(item.infusions[i])append(item.infusions[i],"@equipped/"+item.slot+"/Installed infusion "+std::to_string(i+1),{});
     }
+}
+// One response owns every equivalence group. Do not merge group numbers
+// across receipts, characters or templates sampled at different times.
+// Retain all independently qualified references; repeated groups contribute
+// one observed instance, not one copy per template.
+inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdentity::Address& address,
+    const std::vector<GWL_EquipmentInstanceRow>& rows,int64_t stamp){
+    using namespace NativeInventory;
+    namespace C=Live::Configuration;
+    if(stamp<=0||v.inventory.privateReadFailed||!CurrentPublishedIdentity(v,address)||
+       !gwl_contract::scoped_equipment_instances(GWL_CONFIGURATION_ALL,rows.data(),
+           static_cast<uint32_t>(rows.size()),GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS))return;
+    Character active;active.profession=address.binding.evidence.profession;
+    std::set<uint32_t> seenGroups;
+    using SocketKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
+    std::set<SocketKey> seenComponents;
+    // First select the active positions; this preserves current location
+    // contradiction handling and the existing API position association.
+    for(const auto& instance:rows){
+        const auto& row=instance.equipment.appearance.equipment;
+        if(!row.active.value)continue;
+        active.active_equipment_tab=static_cast<int>(row.template_index)+1;
+        const auto* slot=C::EquipmentSlot(row.slot);
+        if(!slot)continue;
+        EquipmentItem item;item.slot=slot;item.tab=active.active_equipment_tab;
+        item.explicitly_empty=row.state==GWL_SLOT_EMPTY;
+        if(row.state==GWL_SLOT_OCCUPIED&&C::Positive(row.item_id)){
+            item.id=row.item_id.value;
+            if(const auto binding=Live::DecodeBinding(instance.equipment.binding))
+                ApplyEquipmentBinding(item,ItemBinding::FromDecoded(*binding));
+            const auto group=instance.instance_group.value;
+            if(group)seenGroups.insert(group);
+            const auto components=[&](const auto& sockets,uint32_t kind,auto& ids){
+                for(uint32_t i=0;i<std::size(sockets);++i)if(C::Positive(sockets[i])){
+                    ids.push_back(sockets[i].value);
+                    if(group)seenComponents.emplace(group,kind,i,sockets[i].value);
+                }
+            };
+            components(row.upgrades,0,item.upgrades);components(row.infusions,1,item.infusions);
+        }
+        if(item.id||item.explicitly_empty)active.equipment.push_back(std::move(item));
+    }
+    ProjectEquipmentReferences(v,address,active,stamp);
+    // Counts are independently observed instance equivalence, not a claim
+    // of physical stock or Armory provenance. Count groups once even when
+    // an item occupies several positions in the active template.
+    std::map<uint32_t,std::set<uint32_t>> groupsByItem;
+    std::map<uint32_t,std::set<SocketKey>> componentsByItem;
+    for(const auto& instance:rows){
+        const auto& row=instance.equipment.appearance.equipment;
+        if(row.state!=GWL_SLOT_OCCUPIED||!C::Positive(row.item_id))continue;
+        const auto group=instance.instance_group.value;
+        if(group)groupsByItem[row.item_id.value].insert(group);
+        const auto* slot=C::EquipmentSlot(row.slot);
+        if(!slot)continue;
+        const auto position="@equipped/Template "+std::to_string(row.template_index+1)+"/"+slot;
+        if(!row.active.value&&(!group||seenGroups.insert(group).second)){
+            std::optional<ItemBinding::Facts> binding;
+            if(const auto decoded=Live::DecodeBinding(instance.equipment.binding))
+                binding=ItemBinding::FromDecoded(*decoded);
+            AppendEquipmentReference(v,address,stamp,row.item_id.value,position,binding);
+        }
+        const auto components=[&](const auto& sockets,uint32_t kind,const char* label){
+            for(uint32_t i=0;i<std::size(sockets);++i)if(C::Positive(sockets[i])){
+                const auto id=sockets[i].value;
+                const SocketKey key{group,kind,i,id};
+                if(group)componentsByItem[id].insert(key);
+                if(!row.active.value&&(!group||seenComponents.insert(key).second))
+                    AppendEquipmentReference(v,address,stamp,id,position+"/Installed "+label+" "+std::to_string(i+1),{});
+            }
+        };
+        components(row.upgrades,0,"upgrade");components(row.infusions,1,"infusion");
+    }
+    v.displayEquipmentReferences[{address.account,address.name}]=stamp;
+    for(const auto& [id,groups]:groupsByItem)
+        v.inventory.equipmentInstanceCounts[{address.account,address.name,id}].first=groups.size();
+    for(const auto& [id,components]:componentsByItem)
+        v.inventory.equipmentInstanceCounts[{address.account,address.name,id}].second=components.size();
 }
 inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::LiveItemAdmission admission){
     LiveStockSelection out;

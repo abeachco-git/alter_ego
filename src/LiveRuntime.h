@@ -60,6 +60,8 @@ struct ConfigurationEvidence {
     int inactiveBuildTab=0;
     uint64_t equipmentSerial=0;
     int64_t equipmentObservedUs=0;
+    int64_t instanceObservedUs=0;
+    std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> equipmentInstances;
     bool equipmentRetained=false;
     std::shared_ptr<const Character> activeEquipment;
     // Selection is independently qualified by a scoped active marker.
@@ -191,6 +193,10 @@ struct RetainedEquipmentObservation {
     int selection=0;
     std::shared_ptr<const Character> body;
     int64_t selectionObservedUs=0;
+    int64_t instanceObservedUs=0;
+    GWL_Context instanceContext{};
+    std::chrono::steady_clock::time_point instanceReceived{};
+    std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances;
     static bool StampEligible(int64_t stamp,int64_t login,int64_t apiSuccess,bool apiCoversLogout){
         return login>0&&stamp>0&&stamp/1000000>=login&&
             !(apiCoversLogout&&apiSuccess>stamp/1000000);
@@ -199,7 +205,8 @@ struct RetainedEquipmentObservation {
         int64_t apiSuccess,bool apiCoversLogout)const{
         return CharacterIdentity::SameAddress(address,current)&&
             ((body&&StampEligible(observedUs,login,apiSuccess,apiCoversLogout))||
-             (selection>0&&StampEligible(selectionObservedUs,login,apiSuccess,apiCoversLogout)));
+             (selection>0&&StampEligible(selectionObservedUs,login,apiSuccess,apiCoversLogout))||
+             (instances&&StampEligible(instanceObservedUs,login,0,false)));
     }
 };
 std::optional<RetainedEquipmentObservation> RetainedEquipmentForDisplay(
@@ -317,6 +324,7 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
 // The owner must fence final publication separately. No work is scheduled here.
 using CurrentContext=std::function<std::optional<GWL_Context>()>;
 Observation<GWL_ExtendedBuildRow> ReadExtendedBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_EquipmentInstanceRow> ReadEquipmentInstances(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_ExtendedEquipmentRow> ReadExtendedEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_BoundItemRow> ReadBoundInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_BoundItemRow> ReadBoundSharedInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);

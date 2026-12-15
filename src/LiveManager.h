@@ -117,6 +117,9 @@ public:
     template<class Current> Observation<GWL_ExtendedBuildRow> ReadExtendedBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         return module_.ReadExtendedBuild(issued,scope,capacity,std::forward<Current>(current));
     }
+    template<class Current> Observation<GWL_EquipmentInstanceRow> ReadEquipmentInstances(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+        return module_.ReadEquipmentInstances(issued,scope,capacity,std::forward<Current>(current));
+    }
     template<class Current> Observation<GWL_ExtendedEquipmentRow> ReadExtendedEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         return module_.ReadExtendedEquipment(issued,scope,capacity,std::forward<Current>(current));
     }

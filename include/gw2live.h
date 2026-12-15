@@ -396,6 +396,21 @@ typedef struct GWL_ApiV1_6 {
     GWL_ApiV1_5 extended;
     GWL_ReadIndependentVault read_independent_vault;
 } GWL_ApiV1_6;
+/* ABI 1.7: occupied equipment instance equivalence within one result.
+ * Known positive groups identify the same observed instance; distinct groups
+ * identify distinct instances. Groups are neither native IDs nor persistent
+ * identifiers, and do not establish Armory provenance. */
+#define GWL_ABI_EQUIPMENT_INSTANCES_MINOR 7u
+#define GWL_CAP_EQUIPMENT_INSTANCES (UINT64_C(1)<<24)
+typedef struct GWL_EquipmentInstanceRow {
+    GWL_ExtendedEquipmentRow equipment;
+    GWL_U32 instance_group;
+} GWL_EquipmentInstanceRow;
+typedef GWL_Status (GWL_CALL *GWL_ReadEquipmentInstances)(uint32_t,const GWL_Request*,GWL_ConfigurationScope,GWL_Result*,GWL_EquipmentInstanceRow*,uint32_t);
+typedef struct GWL_ApiV1_7 {
+    GWL_ApiV1_6 vault;
+    GWL_ReadEquipmentInstances read_equipment_instances;
+} GWL_ApiV1_7;
 typedef GWL_Status (GWL_CALL *GWL_Discover)(uint32_t,uint32_t,uint32_t,GWL_Api*);
 GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* output);
 #ifdef __cplusplus

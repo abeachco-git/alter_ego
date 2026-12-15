@@ -32,7 +32,7 @@ private:
     static constexpr uint64_t OperationBits(uint64_t bit){
         switch(bit){
         case GWL_CAP_BUILD:return bit|GWL_CAP_EXTENDED_BUILD;
-        case GWL_CAP_EQUIPMENT:return bit|GWL_CAP_EQUIPMENT_DYES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS;
+        case GWL_CAP_EQUIPMENT:return bit|GWL_CAP_EQUIPMENT_DYES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS|GWL_CAP_EQUIPMENT_INSTANCES;
         case GWL_CAP_RANGER_PETS:return bit|GWL_CAP_RANGER_OWNERSHIP;
         case GWL_CAP_INVENTORY:return bit|GWL_CAP_INVENTORY_BINDING;
         case GWL_CAP_SHARED_INVENTORY:return bit|GWL_CAP_SHARED_BINDING;
@@ -100,7 +100,7 @@ public:
         return result;
     }
     uint64_t Suspended()const{
-        if(sharedSuspended_)return (GWL_CAP_KNOWN_V1_1|GWL_CAP_CHARACTER_LOCATION|GWL_CAP_EQUIPMENT_DYES|GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT)&~GWL_CAP_BENIGN_ECHO;
+        if(sharedSuspended_)return (GWL_CAP_KNOWN_V1_1|GWL_CAP_CHARACTER_LOCATION|GWL_CAP_EQUIPMENT_DYES|GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT|GWL_CAP_EQUIPMENT_INSTANCES)&~GWL_CAP_BENIGN_ECHO;
         uint64_t bits=0;
         for(unsigned i=1;i<entries_.size();++i)if(entries_[i].suspended)bits|=uint64_t{1}<<i;
         return bits;

@@ -162,6 +162,43 @@ int case_native_inventory(int,char**){
         assert(model.inventory.liveItems.size()==5);
     }
     {
+        // One observation, multiple templates: shared instance references
+        // are distinct from independent physical ownership and deduped.
+        namespace S=AlterEgo::NativeAccounts::InventorySource;
+        S::ReadModel model;
+        CharacterIdentity::Address address{"a","Hero",{17,{},3},model.credentialEpoch};
+        address.binding.evidence.profession="Warrior";
+        model.bindings["a"]["Hero"]=address.binding;
+        model.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+        const auto equip=[](uint32_t tab,uint32_t slot,uint32_t id,uint32_t group){
+            GWL_EquipmentInstanceRow r{};
+            auto& base=r.equipment.appearance.equipment;
+            base.template_index=tab;base.active={GWL_VALUE_KNOWN,tab==0?1u:0u};base.slot=slot;
+            base.state=id?GWL_SLOT_OCCUPIED:GWL_SLOT_EMPTY;
+            if(id)base.item_id={GWL_VALUE_KNOWN,id};
+            if(group)r.instance_group={GWL_VALUE_KNOWN,group};
+            return r;
+        };
+        std::vector<GWL_EquipmentInstanceRow> rows{
+            equip(0,GWL_EQUIP_WEAPON_A_MAIN,42,1),
+            equip(1,GWL_EQUIP_WEAPON_A_MAIN,42,1),
+            equip(1,GWL_EQUIP_WEAPON_B_MAIN,42,2),
+            equip(1,GWL_EQUIP_RELIC,0,0)
+        };
+        for(size_t i=0;i<3;++i)rows[i].equipment.appearance.equipment.upgrades[0]={GWL_VALUE_KNOWN,55};
+        S::ProjectEquipmentInstanceReferences(model,address,rows,100000000);
+        assert(model.inventory.equipmentInstanceCounts.at({"a","Hero",42}).first==2);
+        assert(model.inventory.equipmentInstanceCounts.at({"a","Hero",55}).second==2);
+        assert(std::count_if(model.inventory.liveItems.begin(),model.inventory.liveItems.end(),
+            [](const auto& row){return row.slot.id==42;})==2);
+        assert(std::all_of(model.inventory.liveItems.begin(),model.inventory.liveItems.end(),
+            [](const auto& row){return row.slot.count==0;}));
+        auto wrong=address;++wrong.binding.revision;
+        const auto before=model.inventory.liveItems.size();
+        S::ProjectEquipmentInstanceReferences(model,wrong,rows,101000000);
+        assert(model.inventory.liveItems.size()==before);
+    }
+    {
         // Reproduce accepted receipt ahead of immutable row publication.
         // The old code samples stamp 101 while the panel still has row 100.
         namespace S=AlterEgo::NativeAccounts::InventorySource;

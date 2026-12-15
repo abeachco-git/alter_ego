@@ -29,6 +29,7 @@ static_assert(sizeof(GWL_ApiV1_2)==224&&sizeof(GWL_ApiV1_3)==232&&
 static_assert(sizeof(GWL_ApiV1_4)==240&&offsetof(GWL_ApiV1_4,read_locations)==232);
 static_assert(sizeof(GWL_ApiV1_5)==288&&offsetof(GWL_ApiV1_5,read_extended_build)==240);
 static_assert(sizeof(GWL_ApiV1_6)==296&&offsetof(GWL_ApiV1_6,read_independent_vault)==288);
+static_assert(sizeof(GWL_ApiV1_7)==304&&offsetof(GWL_ApiV1_7,read_equipment_instances)==296);
 static_assert(sizeof(GWL_EquipmentRow)==88&&sizeof(GWL_EquipmentAppearanceRow)==152&&
               offsetof(GWL_EquipmentAppearanceRow,dyes)==88);
 inline void ValidateInterfacePrefix(const GWL_Api& api,
@@ -44,19 +45,20 @@ inline void ValidateInterfacePrefix(const GWL_Api& api,
 // Both installation sources negotiate the exported interface. Probe the highest
 // supported minor first, then older reviewed revisions ONLY on explicit ABI
 // incompatibility. A malformed success or any other failure is terminal.
-inline GWL_ApiV1_6 NegotiateHostInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_INDEPENDENT_VAULT_MINOR){
-    Require(maxMinor<=GWL_ABI_INDEPENDENT_VAULT_MINOR,"interface_abi");
+inline GWL_ApiV1_7 NegotiateEquipmentInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_EQUIPMENT_INSTANCES_MINOR){
+    Require(maxMinor<=GWL_ABI_EQUIPMENT_INSTANCES_MINOR,"interface_abi");
     Require(discover!=nullptr,"interface_export");
     for(std::uint32_t minor=maxMinor;;--minor){
-        GWL_ApiV1_6 api{};
+        GWL_ApiV1_7 api{};
         std::memset(&api,0,sizeof(api));
-        auto& extended=api.extended;
+        auto& extended=api.vault.extended;
         auto& location=extended.location;
         auto& appearance=location.appearance;
         auto& scoped=appearance.scoped;
         auto& observation=scoped.observation;
         auto& base=observation.base;
-        const std::uint32_t size=minor==GWL_ABI_INDEPENDENT_VAULT_MINOR?sizeof(api):
+        const std::uint32_t size=minor==GWL_ABI_EQUIPMENT_INSTANCES_MINOR?sizeof(api):
+            minor==GWL_ABI_INDEPENDENT_VAULT_MINOR?sizeof(api.vault):
             minor==GWL_ABI_EXTENDED_MINOR?sizeof(extended):
             minor==GWL_ABI_LOCATION_MINOR?sizeof(location):
             minor==GWL_ABI_APPEARANCE_MINOR?sizeof(appearance):
@@ -72,9 +74,12 @@ inline GWL_ApiV1_6 NegotiateHostInterface(GWL_Discover discover,std::uint32_t ma
         ValidateInterfacePrefix(base,size,minor,mask);
         bool valid=false;
         switch(minor){
+        case GWL_ABI_EQUIPMENT_INSTANCES_MINOR:
+            valid=(mask&~(GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT|GWL_CAP_EQUIPMENT_INSTANCES))==LocationMask&&
+                gwl_contract::capabilities(api,mask);break;
         case GWL_ABI_INDEPENDENT_VAULT_MINOR:
             valid=(mask&~(GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT))==LocationMask&&
-                gwl_contract::capabilities(api,mask);break;
+                gwl_contract::capabilities(api.vault,mask);break;
         case GWL_ABI_EXTENDED_MINOR:
             valid=(mask&~GWL_CAP_EXTENDED_FIELDS)==LocationMask&&
                 gwl_contract::capabilities(extended,mask);break;
@@ -95,6 +100,10 @@ inline GWL_ApiV1_6 NegotiateHostInterface(GWL_Discover discover,std::uint32_t ma
         Require(std::all_of(raw+size,raw+sizeof(api),[](unsigned char c){return c==0;}),"interface_extent");
         return api;
     }
+}
+inline GWL_ApiV1_6 NegotiateHostInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_INDEPENDENT_VAULT_MINOR){
+    Require(maxMinor<=GWL_ABI_INDEPENDENT_VAULT_MINOR,"interface_abi");
+    return NegotiateEquipmentInterface(discover,maxMinor).vault;
 }
 // Explicit compatibility probe for historical prefix-only qualification.
 inline GWL_ApiV1_4 NegotiateCompatibleInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_LOCATION_MINOR){
@@ -203,6 +212,7 @@ inline auto RowKey(const GWL_ExtendedBuildRow& r){return RowKey(r.build);}
 inline auto RowKey(const GWL_EquipmentRow& r){return std::make_tuple(r.template_index,r.slot,0u);}
 inline auto RowKey(const GWL_EquipmentAppearanceRow& r){return RowKey(r.equipment);}
 inline auto RowKey(const GWL_ExtendedEquipmentRow& r){return RowKey(r.appearance);}
+inline auto RowKey(const GWL_EquipmentInstanceRow& r){return RowKey(r.equipment);}
 inline auto RowKey(const GWL_ItemRow& r){return std::make_tuple(r.kind,r.container,r.position);}
 inline auto RowKey(const GWL_BoundItemRow& r){return RowKey(r.item);}
 inline auto RowKey(const GWL_MaterialRow& r){return std::make_tuple(r.item_id,0u,0u);}
@@ -400,6 +410,17 @@ Observation<GWL_ExtendedEquipmentRow> ReadEquipmentSelected(const GWL_ApiV1_6& a
         InvokeScopedRead<GWL_EquipmentRow,GWL_MAX_EQUIPMENT_ROWS>(appearance.scoped.read_scoped_equipment,
             token,issued,scope,capacity,std::forward<Current>(current)),
         [](const auto& row){return GWL_ExtendedEquipmentRow{{row,{}},{},{}};});
+}
+template<class Current>
+Observation<GWL_EquipmentInstanceRow> ReadEquipmentInstancesSelected(const GWL_ApiV1_7& api,uint32_t token,
+    GWL_Request issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
+    const auto bits=Advertised(api.vault)&(GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS|GWL_CAP_EQUIPMENT_INSTANCES);
+    if(bits&GWL_CAP_EQUIPMENT_INSTANCES)return InvokeExtendedScoped<GWL_EquipmentInstanceRow,GWL_MAX_EQUIPMENT_ROWS>(
+        api.read_equipment_instances,token,issued,scope,capacity,std::forward<Current>(current),
+        bits,gwl_contract::scoped_equipment_instances);
+    return ProjectObservation<GWL_EquipmentInstanceRow>(
+        ReadEquipmentSelected(api.vault,token,issued,scope,capacity,std::forward<Current>(current)),
+        [](const auto& row){return GWL_EquipmentInstanceRow{row,{}};});
 }
 template<class Current>
 Observation<GWL_BoundItemRow> ReadItemsSelected(const GWL_ApiV1_6& api,uint32_t token,

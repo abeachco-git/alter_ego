@@ -366,6 +366,8 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     Configuration::Differences activeBuildDifferences,inactiveBuildDifferences;
     std::shared_ptr<const BuildTemplate> projected,projectedInactiveBuild;
     std::shared_ptr<const Character> projectedEquipment,projectedInactive;
+    std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> projectedInstances;
+    bool instancesAdmitted=false;
     int activeTab=0,inactiveTab=0,activeBuildTab=0,inactiveBuildTab=0;
     bool observed=false,buildAttempted=false,equipmentAttempted=false;
     bool buildDeferred=false,equipmentDeferred=false;
@@ -459,8 +461,25 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             std::lock_guard<std::mutex> lock(state.mutex);
             issued=state.inactiveDemand.Revalidate(issued,expected,revision,Clock::now());
         }
-        const auto scope=issued.Scope();
-        const auto extendedGear=ReadExtendedEquipment(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
+        // A single equipment read supplies both configuration and instance
+        // equivalence. ALL is necessary for cross-template equivalence; the
+        // existing cadence and legacy active-only path remain unchanged.
+        const auto scope=HasCapability(GWL_CAP_EQUIPMENT_INSTANCES)?GWL_CONFIGURATION_ALL:issued.Scope();
+        const auto instanceGear=ReadEquipmentInstances(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
+        const auto extendedGear=ProjectObservation<GWL_ExtendedEquipmentRow>(instanceGear,[](const auto& row){return row.equipment;});
+        if(instanceGear.disposition==ReadDisposition::Accepted&&scope==GWL_CONFIGURATION_ALL&&
+           (instanceGear.extensionCapabilities&GWL_CAP_EQUIPMENT_INSTANCES)){
+            projectedInstances=std::make_shared<const std::vector<GWL_EquipmentInstanceRow>>(instanceGear.rows);
+            std::set<uint32_t> ids;
+            for(const auto& instance:*projectedInstances){
+                const auto& row=instance.equipment.appearance.equipment;
+                if(row.state!=GWL_SLOT_OCCUPIED)continue;
+                if(row.item_id.state==GWL_VALUE_KNOWN&&row.item_id.value)ids.insert(row.item_id.value);
+                for(const auto& item:row.upgrades)if(item.state==GWL_VALUE_KNOWN&&item.value)ids.insert(item.value);
+                for(const auto& item:row.infusions)if(item.state==GWL_VALUE_KNOWN&&item.value)ids.insert(item.value);
+            }
+            GW2API::FetchMissingItemDetailsAsync(std::vector<uint32_t>(ids.begin(),ids.end()));
+        }
         equipmentReceived=Clock::now();
         equipmentDeferred=ConfigurationReadDeferred(extendedGear);
         if(CaptureDeferred(extendedGear)){
@@ -534,7 +553,8 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                     equipmentAttempted?nullptr:&configurationHistory);
             if(equipmentAttempted||(!buildAttempted&&recoverHistory))
                 equipmentReceipt=Cache::LiveConfigurationStore::CaptureFields(state.storageRoot,address,equipmentStamp,equipmentFields,stillCurrent,&configurationHistory);
-            return !buildReceipt.fields.empty()||!equipmentReceipt.fields.empty()||!configurationHistory.empty();
+            instancesAdmitted=projectedInstances&&stillCurrent();
+            return instancesAdmitted||!buildReceipt.fields.empty()||!equipmentReceipt.fields.empty()||!configurationHistory.empty();
         });
     }
     // Do not let a failed cache admission erase an already known
@@ -649,7 +669,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
         // A failed/unobserved response cannot replace the last qualified
         // body. The active marker is independently observed.
-        if(state.activeEquipment||state.equipmentSelection>0){
+        if(state.activeEquipment||state.equipmentSelection>0||instancesAdmitted){
             for(auto it=state.retainedEquipment.begin();it!=state.retainedEquipment.end();)
                 if(it->second.address.credentialGeneration!=address.credentialGeneration)
                     it=state.retainedEquipment.erase(it);
@@ -657,6 +677,10 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             auto& retained=state.retainedEquipment[address.Reference()];
             if(!CharacterIdentity::SameAddress(retained.address,address))retained={};
             retained.address=address;retained.serial=state.equipmentSerial;
+            if(instancesAdmitted){
+                retained.instances=projectedInstances;retained.instanceObservedUs=equipmentStamp;
+                retained.instanceContext=expected;retained.instanceReceived=equipmentReceived;
+            }
             if(state.equipmentSelection>0){
                 if(retained.body&&retained.body->active_equipment_tab!=state.equipmentSelection){
                     retained.body.reset();retained.observedUs=0;
@@ -883,6 +907,11 @@ std::optional<RetainedEquipmentObservation> RetainedEquipmentForDisplay(const Ch
     if(!RetainedEquipmentObservation::StampEligible(result.selectionObservedUs,login,apiSuccess,apiCoversLogout)){
         result.selection=0;result.selectionObservedUs=0;
     }
+    // The independent instance snapshot is not retired by the tab API.
+    // Inventory reconciles its own physical retrieval evidence separately.
+    if(!RetainedEquipmentObservation::StampEligible(result.instanceObservedUs,login,0,false)){
+        result.instances.reset();result.instanceObservedUs=0;
+    }
     return result;
 }
 ConfigurationEvidence DisplayEquipmentConfiguration(const Character& ch,uint64_t version){
@@ -960,6 +989,16 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
         if(it!=state->retainedEquipment.end()&&it->second.body==result.activeEquipment&&
            CharacterIdentity::SameAddress(it->second.address,sample->address))
             result.equipmentObservedUs=it->second.observedUs;
+    }
+    if(!(suspended&GWL_CAP_EQUIPMENT)){
+        const auto it=state->retainedEquipment.find(sample->address.Reference());
+        if(it!=state->retainedEquipment.end()&&it->second.instances&&
+           CharacterIdentity::SameAddress(it->second.address,sample->address)&&
+           gwl_contract::same_context(it->second.instanceContext,sample->wire)&&
+           RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::ActiveEquipment,it->second.instanceReceived,now)){
+            result.equipmentInstances=it->second.instances;
+            result.instanceObservedUs=it->second.instanceObservedUs;
+        }
     }
     const auto target=version==state->compatibilityVersion?state->compatibilityTarget:nullptr;
     lock.unlock();
@@ -1269,6 +1308,9 @@ bool Submit(Action action,const Approval& approved) noexcept{
 }
 Observation<GWL_ExtendedBuildRow> ReadExtendedBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
     return ReadOnWorker<GWL_ExtendedBuildRow>(GWL_CAP_BUILD,issued,current,[&](Manager& manager){return manager.ReadExtendedBuild(issued,scope,capacity,current);});
+}
+Observation<GWL_EquipmentInstanceRow> ReadEquipmentInstances(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
+    return ReadOnWorker<GWL_EquipmentInstanceRow>(GWL_CAP_EQUIPMENT,issued,current,[&](Manager& manager){return manager.ReadEquipmentInstances(issued,scope,capacity,current);});
 }
 Observation<GWL_ExtendedEquipmentRow> ReadExtendedEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current){
     return ReadOnWorker<GWL_ExtendedEquipmentRow>(GWL_CAP_EQUIPMENT,issued,current,[&](Manager& manager){return manager.ReadExtendedEquipment(issued,scope,capacity,current);});

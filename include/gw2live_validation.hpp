@@ -77,6 +77,15 @@ inline bool capabilities(const GWL_ApiV1_6& a,uint64_t expected) noexcept {
     common.location.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_INDEPENDENT_VAULT;
     return capabilities(common,expected&~GWL_CAP_INDEPENDENT_VAULT);
 }
+inline bool capabilities(const GWL_ApiV1_7& a,uint64_t expected) noexcept {
+    const auto bits=a.vault.extended.location.appearance.scoped.observation.base.info.capabilities;
+    if(bits!=expected||bool(bits&GWL_CAP_EQUIPMENT_INSTANCES)!=(a.read_equipment_instances!=nullptr)||
+       ((bits&GWL_CAP_EQUIPMENT_INSTANCES)&&
+        (bits&(GWL_CAP_EQUIPMENT|GWL_CAP_EQUIPMENT_DYES))!=(GWL_CAP_EQUIPMENT|GWL_CAP_EQUIPMENT_DYES)))return false;
+    auto common=a.vault;
+    common.extended.location.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_EQUIPMENT_INSTANCES;
+    return capabilities(common,expected&~GWL_CAP_EQUIPMENT_INSTANCES);
+}
 inline bool configuration_scope(GWL_ConfigurationScope scope) noexcept {
     return scope==GWL_CONFIGURATION_ACTIVE||scope==GWL_CONFIGURATION_ALL;
 }
@@ -175,6 +184,7 @@ inline bool scoped_build(GWL_ConfigurationScope scope,const GWL_BuildRow* rows,u
 }
 // The shared scope validator also admits the later extended equipment row.
 inline bool row(const GWL_ExtendedEquipmentRow& r) noexcept;
+inline bool row(const GWL_EquipmentInstanceRow& r) noexcept;
 template<class Row,class Equipment>
 inline bool scoped_equipment_impl(GWL_ConfigurationScope scope,const Row* rows,uint32_t count,Equipment equipment) noexcept {
     if(!configuration_scope(scope)||!rows||!count||count>GWL_MAX_EQUIPMENT_ROWS)return false;
@@ -424,6 +434,30 @@ inline bool scoped_extended_equipment(GWL_ConfigurationScope scope,const GWL_Ext
     if(!rows||!count||count>GWL_MAX_EQUIPMENT_ROWS)return false;
     for(uint32_t i=0;i<count;++i)if(!extended_equipment_fields(rows[i],capabilities))return false;
     return scoped_equipment_impl(scope,rows,count,[](const auto& r)->const GWL_EquipmentRow&{return r.appearance.equipment;});
+}
+inline bool row(const GWL_EquipmentInstanceRow& r) noexcept {
+    const auto& base=r.equipment.appearance.equipment;
+    const auto g=r.instance_group;
+    return row(r.equipment)&&
+        ((g.state==GWL_VALUE_UNKNOWN&&!g.value)||
+         (g.state==GWL_VALUE_KNOWN&&g.value&&g.value<=GWL_MAX_EQUIPMENT_ROWS&&
+          base.state==GWL_SLOT_OCCUPIED&&base.item_id.state==GWL_VALUE_KNOWN&&base.item_id.value));
+}
+inline bool scoped_equipment_instances(GWL_ConfigurationScope scope,const GWL_EquipmentInstanceRow* rows,uint32_t count,uint64_t capabilities) noexcept {
+    if(!rows||!count||count>GWL_MAX_EQUIPMENT_ROWS)return false;
+    for(uint32_t i=0;i<count;++i){
+        const auto& r=rows[i];const auto& base=r.equipment.appearance.equipment;
+        if(!extended_equipment_fields(r.equipment,capabilities))return false;
+        const auto g=r.instance_group;
+        if(g.state==GWL_VALUE_UNKNOWN){if(g.value)return false;continue;}
+        if(!(capabilities&GWL_CAP_EQUIPMENT_INSTANCES)||g.state!=GWL_VALUE_KNOWN||
+           !g.value||g.value>count||base.state!=GWL_SLOT_OCCUPIED||
+           base.item_id.state!=GWL_VALUE_KNOWN||!base.item_id.value)return false;
+        for(uint32_t j=0;j<i;++j)if(rows[j].instance_group.state==GWL_VALUE_KNOWN&&
+           rows[j].instance_group.value==g.value&&
+           rows[j].equipment.appearance.equipment.item_id.value!=base.item_id.value)return false;
+    }
+    return scoped_equipment_impl(scope,rows,count,[](const auto& r)->const GWL_EquipmentRow&{return r.equipment.appearance.equipment;});
 }
 inline bool extended_pet_row(const GWL_PetRow& r) noexcept {
     if(!row(r))return false;

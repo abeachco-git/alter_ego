@@ -2623,7 +2623,8 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
     // Render-owned derived publication. No private IO or new acquisition.
     // Rebuild only when the immutable base or actual equipment receipt changes.
     using Key=std::tuple<std::string,std::string,int64_t,uint64_t,bool>;
-    struct Entry {CharacterIdentity::Address address;int64_t stamp;std::shared_ptr<const Character> body;};
+    struct Entry {CharacterIdentity::Address address;int64_t stamp;std::shared_ptr<const Character> body;
+        std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances;};
     static std::weak_ptr<const ReadModel> prior;
     static std::shared_ptr<const ReadModel> display;
     static std::vector<Key> previous;
@@ -2642,9 +2643,10 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
             CharacterIdentity::Address address{account.id,name,binding,base->credentialEpoch};
             if(sample&&CharacterIdentity::SameAddress(sample->address,address)){
                 const auto current=LiveHost::CurrentConfiguration(account.id,name,version);
-                if(!current.activeEquipment||current.equipmentObservedUs<=0)continue;
-                keys.emplace_back(account.id,name,current.equipmentObservedUs,current.equipmentSerial,false);
-                entries.push_back({address,current.equipmentObservedUs,current.activeEquipment});
+                const auto stamp=current.equipmentInstances?current.instanceObservedUs:current.equipmentObservedUs;
+                if(stamp<=0||(!current.equipmentInstances&&!current.activeEquipment))continue;
+                keys.emplace_back(account.id,name,stamp,current.equipmentSerial,false);
+                entries.push_back({address,stamp,current.activeEquipment,current.equipmentInstances});
                 continue;
             }
             Character identity;identity.account_name=account.id;identity.name=name;identity.profession=binding.evidence.profession;
@@ -2656,18 +2658,23 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
                 if(it!=characters->end())ch=&*it;
             }
             const auto retained=LiveHost::RetainedEquipmentForDisplay(*ch);
-            if(!retained||!retained->body||!CharacterIdentity::SameAddress(retained->address,address))continue;
+            if(!retained||(!retained->body&&!retained->instances)||!CharacterIdentity::SameAddress(retained->address,address))continue;
+            const auto stamp=retained->instances?retained->instanceObservedUs:retained->observedUs;
+            if(stamp<=0)continue;
             const auto api=base->scopes.find({account.id,"Equipment",name});
-            if(api!=base->scopes.end()&&api->second.success>retained->observedUs/1000000&&
+            if(api!=base->scopes.end()&&api->second.success>stamp/1000000&&
                ScopeFresh(account.id,"Equipment",name,api->second.success))continue;
-            keys.emplace_back(account.id,name,retained->observedUs,retained->serial,true);
-            entries.push_back({address,retained->observedUs,retained->body});
+            keys.emplace_back(account.id,name,stamp,retained->serial,true);
+            entries.push_back({address,stamp,retained->body,retained->instances});
         }
     }
     if(entries.empty()){prior.reset();display.reset();previous.clear();return base;}
     if(prior.lock()==base&&previous==keys&&display)return display;
     auto next=std::make_shared<ReadModel>(*base);
-    for(const auto& entry:entries)ProjectEquipmentReferences(*next,entry.address,*entry.body,entry.stamp);
+    for(const auto& entry:entries){
+        if(entry.instances)ProjectEquipmentInstanceReferences(*next,entry.address,*entry.instances,entry.stamp);
+        else if(entry.body)ProjectEquipmentReferences(*next,entry.address,*entry.body,entry.stamp);
+    }
     for(auto& row:next->inventory.liveItems)if(row.slot.equipmentReference&&row.slot.id){
         if(const auto definition=GW2API::GetItemInfo(row.slot.id)){
             row.name=definition->name;row.rarity=definition->rarity;row.type=definition->type;row.chat=definition->chat_link;
