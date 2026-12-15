@@ -528,15 +528,8 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
 
         // Tooltip
         if (ImGui::IsItemHovered()) {
-            ImGui::BeginTooltip();
-
-            if (tex && tex->Resource) {
-                ImGui::Image(tex->Resource, ImVec2(48, 48));
-                ImGui::SameLine();
-            }
-            ImGui::BeginGroup();
-            AlterEgo::UI::TooltipLine(display_name.c_str(),GetRarityColor(rarity));
-            if(source)ImGui::TextDisabled("Source: %s",source);
+            BeginEquipmentTooltip(display_name,GetRarityColor(rarity),item_info.get(),
+                tex?tex->Resource:nullptr,source);
             if(partial){
                 if(!eq->upgrades_observed&&!eq->upgrades.empty())ImGui::TextDisabled("Reported upgrades only; other sockets unknown.");
             }
@@ -544,10 +537,11 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             const auto binding=AlterEgo::EquipmentBindingState(*eq);
             RenderEquipmentTooltipBody(item_info.get(),binding==AlterEgo::ItemBinding::State::Character||binding==AlterEgo::ItemBinding::State::Account,[&]{
             if(binding!=AlterEgo::ItemBinding::State::Unknown){
-                AlterEgo::UI::TooltipLine(AlterEgo::ItemBinding::Name(binding),AlterEgo::UI::TooltipBody);
-                if(binding==AlterEgo::ItemBinding::State::Character&&!eq->bound_to.empty())ImGui::TextWrapped("Bound to %s",eq->bound_to.c_str());
+                if(binding==AlterEgo::ItemBinding::State::Character&&!eq->bound_to.empty())
+                    ImGui::TextWrapped("Bound to %s",eq->bound_to.c_str());
+                else AlterEgo::UI::TooltipLine(AlterEgo::ItemBinding::Name(binding),AlterEgo::UI::TooltipBody);
             }
-            if(eq->liveBinding){
+            if(eq->liveBinding&&binding==AlterEgo::ItemBinding::State::Unknown){
                 const auto policy=AlterEgo::ItemBinding::PolicySummary(*eq->liveBinding);
                 if(!policy.empty())ImGui::TextDisabled("%s",policy.c_str());
             }
@@ -667,8 +661,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             }
 
             },true,eq->slot=="Relic"&&EquipmentChoice::SpecificRelicName(display_name));
-            ImGui::EndGroup();
-            ImGui::EndTooltip();
+            EndEquipmentTooltip();
         }
 
         ImGui::PushID(static_cast<int>(eq->id));AlterEgo::UI::EntityContext("##eq_ctx",[&]{RenderEquipmentContextActions(ch,eq,actions,partial);});ImGui::PopID();

@@ -786,10 +786,10 @@ void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool edita
         ImGui::EndTooltip();
         }
     } else if (hovered && (hasData || infusionCount > 0 || (gearSlot&&gearSlot->item_id))) {
-        ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
         const auto cachedItem=gearSlot&&gearSlot->item_id?AlterEgo::GW2API::GetItemInfo(gearSlot->item_id):nullptr;
-        if(cachedItem&&!cachedItem->name.empty())AlterEgo::UI::TooltipLine(cachedItem->name.c_str(),GetRarityColor(cachedItem->rarity));
-        else AlterEgo::UI::TooltipLine(GearSlotDisplayName(slot),AlterEgo::UI::TooltipTitle);
+        const bool named=cachedItem&&!cachedItem->name.empty();
+        BeginEquipmentTooltip(named?cachedItem->name:GearSlotDisplayName(slot),
+            named?GetRarityColor(cachedItem->rarity):AlterEgo::UI::TooltipTitle,cachedItem.get());
         RenderEquipmentTooltipBody(cachedItem.get(),false,[&]{
             if(hasWeaponType)AlterEgo::UI::TooltipLine(WeaponDisplayName(it->second.weapon_type),ImVec4(.8f,.75f,.5f,1.f));
             if(hasStat){
@@ -799,7 +799,7 @@ void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool edita
         },[&]{
             if(gearSlot)RenderSavedGearUpgradeGroups(*gearSlot,cachedItem.get());
         },[]{},true);
-        ImGui::EndTooltip();
+        EndEquipmentTooltip();
     } else if (hovered) {
         ImGui::BeginTooltip();
         ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),

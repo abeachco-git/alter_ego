@@ -20,6 +20,11 @@ void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::Upgra
     EmptyEquipmentSockets empty={});
 AlterEgo::TooltipCore::UpgradeKind CachedUpgradeKind(uint32_t id);
 void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const AlterEgo::ItemInfo* equipment);
+// Shared compact tooltip header, body and spacing; cached artwork only.
+// A caller may provide its already-resolved transmuted skin artwork.
+void BeginEquipmentTooltip(const std::string& name,ImVec4 color,const AlterEgo::ItemInfo* info,
+    ImTextureID artwork=nullptr,const char* source=nullptr);
+void EndEquipmentTooltip();
 void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
     const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras,bool groupedSockets=false,bool resolvedRelicEffect=false);
 void RenderSkillTooltip(const AlterEgo::SkillInfo& skill,const char* role=nullptr);

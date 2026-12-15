@@ -141,6 +141,10 @@ int case_composable_gear_presentation(int, char**) {
     assert(lines.empty());
     const auto extras=AlterEgo::ReferenceExtras::ProjectItem(Json{{"level",80},{"vendor_value",0},{"restrictions",Json::array({"Human","Norn"})},{"flags",Json::array({"NoSell"})}});
     auto acquisition=ItemAcquisitionLines(extras);
+    assert(EquipmentIdentityLine("Legendary",{{ItemType,"Back"},{ItemAcquisition,"Item level: 80"},
+        {ItemAcquisition,"Restrictions: Ranger"}})=="Legendary Back | Lv80");
+    assert(EquipmentIdentityLine("",{{ItemType,"Sword"}})=="Sword");
+    assert(EquipmentIdentityLine("Ascended",{})=="Ascended");
     assert(acquisition.size()==2&&acquisition[0].text=="Item level: 80"&&acquisition[1].text=="Restrictions: Human, Norn");
     assert(VendorValue(extras)==0&&!VendorValue(extras,true));
     assert(VendorValue(Json{{"vendor_value",240u}})==240);

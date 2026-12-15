@@ -262,7 +262,8 @@ void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::Upgra
     const auto slots=equipment&&showInfusionCapacity?DefinitionInfusionSlots(equipment->details):std::nullopt;
     const std::pair<K,const char*> sections[]={{K::Rune,"Runes"},{K::Sigil,"Sigils"},{K::Infusion,"Infusions"},{K::Enrichment,"Enrichment"},{K::Other,"Upgrades"}};
     for(const auto& [kind,heading]:sections){
-        size_t count=0;for(const auto& group:groups)if(group.entry.kind==kind)count+=group.count;
+        size_t count=0,groupCount=0;
+        for(const auto& group:groups)if(group.entry.kind==kind){count+=group.count;++groupCount;}
         if(!count&&!(kind==K::Infusion&&slots&&*slots))continue;
         ImGui::Separator();
         std::string label=heading;
@@ -283,7 +284,16 @@ void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::Upgra
             UI::TooltipLine(name.c_str(),ImVec4(.4f,.7f,.9f,1.f));
             if(info){
                 const auto lines=ItemDefinitionLines(info->type,info->rarity,info->description,info->details,ItemAttributes|ItemEffects|ItemDescription,ItemContext::InstalledUpgrade);
-                for(const auto& line:lines){
+                std::map<std::string,int64_t> groupTotal;
+                const bool combined=kind==K::Infusion&&group.count>1&&AccumulateFlatBonuses(groupTotal,lines,group.count);
+                if(combined){
+                    std::string bonuses;
+                    for(const auto& [attr,value]:groupTotal){
+                        if(!bonuses.empty())bonuses+=" | ";
+                        bonuses+="+"+std::to_string(value)+" "+attr;
+                    }
+                    UI::TooltipLine(bonuses.c_str(),ImVec4(.4f,.9f,.4f,1.f));
+                }else for(const auto& line:lines){
                     const auto color=line.part==ItemAttributes?ImVec4(.4f,.9f,.4f,1.f):line.part==ItemEffects?ImVec4(.4f,.7f,.9f,1.f):ImVec4(.6f,.8f,.6f,1.f);
                     const auto text=line.text+(group.count>1&&FlatBonus(line.text)?" each":"");
                     UI::TooltipLine(text.c_str(),color);
@@ -292,9 +302,14 @@ void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::Upgra
             }else complete=false;
             ImGui::EndGroup();
         }
-        if(kind==K::Infusion&&count>1&&complete&&!total.empty()){
-            ImGui::Spacing();UI::TooltipLine("Listed infusion total",UI::TooltipBody);
-            for(const auto& [attr,value]:total)UI::TooltipLine(("+"+std::to_string(value)+" "+attr).c_str(),ImVec4(.4f,.9f,.4f,1.f));
+        if(kind==K::Infusion&&groupCount>1&&complete&&!total.empty()){
+            std::string bonuses="Listed total: ";
+            bool first=true;
+            for(const auto& [attr,value]:total){
+                if(!first)bonuses+=" | ";
+                first=false;bonuses+="+"+std::to_string(value)+" "+attr;
+            }
+            UI::TooltipLine(bonuses.c_str(),ImVec4(.4f,.9f,.4f,1.f));
         }
         ImGui::Unindent(8.f);
     }
@@ -321,19 +336,60 @@ void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const Alte
         entries.push_back({K::Infusion,0,gear.infusion,{}});
     RenderInstalledUpgradeGroups(entries,equipment,gear.slot!="Amulet");
 }
+// Shared compact equipment surface. Only the header is alongside the art;
+// full-width body sections are no longer indented by the icon.
+static void CompactEquipmentSpacing(){
+    const auto spacing=ImGui::GetStyle().ItemSpacing;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(spacing.x,std::min(spacing.y,ImGui::GetFontSize()*.16f)));
+}
+void BeginEquipmentTooltip(const std::string& name,ImVec4 color,const AlterEgo::ItemInfo* info,
+    ImTextureID artwork,const char* source){
+    using namespace AlterEgo;
+    using namespace TooltipCore;
+    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
+    CompactEquipmentSpacing();
+    if(!artwork&&info){
+        const auto* icon=IconManager::GetIcon(info->id);
+        if(icon)artwork=icon->Resource;
+    }
+    float wrap=UI::TooltipWrapWidth();
+    if(artwork){
+        const float size=2.f*ImGui::GetTextLineHeight();
+        ImGui::Image(artwork,ImVec2(size,size));ImGui::SameLine();
+        wrap=std::max(1.f,wrap-size-ImGui::GetStyle().ItemSpacing.x);
+    }
+    ImGui::BeginGroup();
+    const float right=ImGui::GetCursorScreenPos().x+wrap;
+    const float sourceWidth=source?ImGui::CalcTextSize(source).x:0.f;
+    const float titleWidth=ImGui::CalcTextSize(name.c_str()).x;
+    const bool inlineSource=source&&titleWidth+sourceWidth+ImGui::GetStyle().ItemSpacing.x<=wrap;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+wrap);
+    ImGui::TextColored(color,"%s",name.c_str());
+    if(source){
+        if(inlineSource){ImGui::SameLine();ImGui::SetCursorScreenPos(ImVec2(right-sourceWidth,ImGui::GetCursorScreenPos().y));}
+        ImGui::TextDisabled("%s",source);
+    }
+    if(info){
+        const auto identity=EquipmentIdentityLine(info->rarity,DefinitionPresentationLines(*info,ItemType|ItemAcquisition,ItemContext::ConfiguredEquipment,false));
+        if(!identity.empty())ImGui::TextDisabled("%s",identity.c_str());
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::Separator();
+}
+void EndEquipmentTooltip(){ImGui::PopStyleVar();ImGui::EndTooltip();}
 // Shared equipment body; adapters supply only their own verified facts.
 void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
     const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras,bool groupedSockets,bool resolvedRelicEffect){
     using namespace AlterEgo::TooltipCore;
     if(info){
-        AlterEgo::UI::TooltipLine(info->rarity.c_str(),GetRarityColor(info->rarity));
-        RenderItemDefinitionDetails(*info,ItemType|ItemAcquisition);
+        for(const auto& line:DefinitionPresentationLines(*info,ItemAcquisition,ItemContext::ConfiguredEquipment,false))
+            if(line.text.rfind("Item level: ",0)!=0)AlterEgo::UI::TooltipLine(line.text.c_str(),AlterEgo::UI::TooltipBody);
         RenderItemDefinitionDetails(*info,ItemCombat);
     }
     stats();
     upgrades();
     if(info){
-        ImGui::Spacing();
         const auto context=info->type=="UpgradeComponent"||info->type=="Relic"?
             ItemContext::InstalledUpgrade:ItemContext::ConfiguredEquipment;
         RenderItemDefinitionDetailsForContext(*info,ItemEffects|ItemDescription|ItemUtility,true,context,groupedSockets,false,resolvedRelicEffect);
@@ -380,21 +436,23 @@ void RenderSelectedItemStatDetails(uint32_t itemId,uint32_t statId,bool tooltip)
         else ImGui::TextWrapped("%s",text.c_str());
     };
     if(!values.empty()){
-        line("Calculated item attributes");
-        for(const auto& text:values)line(text);
+        if(!tooltip)line("Calculated item attributes");
+        for(size_t i=0;i<values.size();++i){
+            // Preserve calculation provenance without a separate heading.
+            line(values[i]+(tooltip&&i==0?" (calculated)":""));
+        }
     }else for(const auto& attr:stat->attributes)line(TooltipCore::FriendlyAttribute(attr));
 }
 void RenderSavedItemTooltip(uint32_t itemId,uint32_t statId){
     using namespace AlterEgo;
     const auto info=GW2API::GetItemInfo(itemId);if(!info||info->name.empty())return;
-    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
-    UI::TooltipLine(info->name.c_str(),GetRarityColor(info->rarity));
+    BeginEquipmentTooltip(info->name,GetRarityColor(info->rarity),info.get());
     RenderEquipmentTooltipBody(info.get(),false,[&]{
         const auto stat=GW2API::GetItemStatInfo(statId);
         if(stat&&!stat->name.empty())UI::TooltipLine(stat->name.c_str(),ImVec4(1.f,.85f,.4f,1.f));
         RenderSelectedItemStatDetails(itemId,statId);
     },[]{},[]{});
-    ImGui::EndTooltip();
+    EndEquipmentTooltip();
 }
 
 // Explicit browser actions only; never fetch addon metadata.

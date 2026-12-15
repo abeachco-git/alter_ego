@@ -20,6 +20,21 @@ inline CoinDisplayParts CoinDisplay(int64_t amount,bool omitCopper=false){
 }
 std::string EntityName(const std::string& known,const std::string& stored={});
 enum class ItemContext { Standalone, InstalledUpgrade, ConfiguredEquipment };
+// Compact only known definition fields, preserving restrictions as distinct
+// lines. Do not treat a missing level or subtype as zero or a known value.
+inline std::string EquipmentIdentityLine(const std::string& rarity,const std::vector<ItemDefinitionLine>& lines){
+    std::string result=rarity;
+    for(const auto& line:lines){
+        std::string field;
+        if(line.part==ItemType)field=line.text;
+        else if(line.part==ItemAcquisition&&line.text.rfind("Item level: ",0)==0)
+            field="Lv"+line.text.substr(12);
+        if(field.empty())continue;
+        if(!result.empty())result+=line.part==ItemType?" ":" | ";
+        result+=field;
+    }
+    return result;
+}
 std::string StripGW2Markup(const std::string& text);
 // Remove explicitly marked flavor spans only in an equipment description.
 // Malformed markup and unidentified prose are not evidence of flavor.
