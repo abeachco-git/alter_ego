@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <optional>
 #include <vector>
 namespace AlterEgo::VaultView {
 using VaultObjective=NativeProgress::Objective;
@@ -142,23 +143,20 @@ static void RenderVaultObjectiveRow(int period,const VaultObjective& obj,float w
     if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         AlterEgo::UI::TooltipLine(obj.title.c_str(),AlterEgo::UI::TooltipTitle);
-        if(obj.liveObserved)
-            ImGui::TextDisabled("Live objective (ID %u); progress: %s; claim: %s",obj.id,
-                obj.liveProgress?"Live":obj.progressKnown?"API":"unavailable",
-                obj.liveClaim?"Live":obj.claimKnown?"API":"unavailable");
-        else if(obj.liveOnly)ImGui::TextDisabled("Current objective observed by Live (ID %u)",obj.id);
-        if(!obj.rewardKnown)ImGui::TextDisabled("Astral Acclaim reward unavailable");
+        if(!obj.rewardKnown)ImGui::TextDisabled("Astral Acclaim: unknown");
         if (claimed)
             ImGui::TextColored(ImVec4(0.55f, 0.88f, 0.58f, 1.0f), "Completed - reward claimed");
         else if (done){
             if(obj.claimKnown)ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.45f, 1.0f), "Completed - reward unclaimed");
-            else ImGui::TextDisabled("Completed - reward claim status unavailable");
+            else ImGui::TextDisabled("Completed - claim status unknown");
         }else {
-            ImGui::TextDisabled("%s",obj.progressKnown&&obj.requiredKnown?"Not completed":"Progress unavailable");
+            ImGui::TextDisabled("%s",obj.progressKnown&&obj.requiredKnown?"Not completed":"Progress unknown");
             if(!metrics.progress.empty())ImGui::TextDisabled("Progress: %s",metrics.progress.c_str());
+            if(!obj.claimKnown)ImGui::TextDisabled("Claim status unknown");
         }
-        const auto description=obj.metadataKnown&&obj.rewardKnown?
-            AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,obj.acclaim,obj.id):std::string{};
+        const auto description=obj.metadataKnown?
+            AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,
+                obj.rewardKnown?std::optional<int>(obj.acclaim):std::nullopt,obj.id):std::string{};
         if(!description.empty()){
             ImGui::Separator();
             AlterEgo::UI::TooltipLine(description.c_str());
@@ -210,15 +208,15 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
         // Do not turn a derived lower bound into a group reward claim.
         const auto lowerBound=sectionIndex==0&&!period.liveMembership?SectionRefresh::DailyClaimProgressLowerBound(period):std::nullopt;
         if(lowerBound){
-            ImGui::TextDisabled("Completion chest: at least %d/%d claimed (API: %d/%d)",
-                *lowerBound,period.meta_progress_complete,period.meta_progress_current,period.meta_progress_complete);
+            ImGui::TextDisabled("Completion chest: at least %d/%d claimed",
+                *lowerBound,period.meta_progress_complete);
             if(*lowerBound>=period.meta_progress_complete)
-                ImGui::TextDisabled("Threshold reached; group claim status awaiting API");
+                ImGui::TextDisabled("Threshold reached; chest claim not confirmed");
         }else switch(SectionRefresh::VaultChest(period)){
-            case State::Claimed: ImGui::TextDisabled("Completion chest (API): claimed");break;
-            case State::Available: ImGui::TextColored(ImVec4(1.f,.85f,.45f,1.f),"Completion chest (API): available to claim");break;
-            case State::Incomplete: ImGui::TextDisabled("Completion chest (API): %d/%d",period.meta_progress_current,period.meta_progress_complete);break;
-            case State::Unknown: ImGui::TextDisabled("Completion chest (API): status unavailable");break;
+            case State::Claimed: ImGui::TextDisabled("Completion chest: claimed");break;
+            case State::Available: ImGui::TextColored(ImVec4(1.f,.85f,.45f,1.f),"Completion chest: available to claim");break;
+            case State::Incomplete: ImGui::TextDisabled("Completion chest: %d/%d",period.meta_progress_current,period.meta_progress_complete);break;
+            case State::Unknown: ImGui::TextDisabled("Completion chest: status not confirmed");break;
         }
     }
     // Gold while partial; no redundant bar for 0% or 100%.

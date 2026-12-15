@@ -1820,7 +1820,7 @@ void RenderVaultStatusRow() {
         for(uint8_t i=0;i<3;++i){
             if(independentRefresh){
                 const auto evidence=g_IndependentVaultEvidence[i].Current(fence,i,now,independentSample->wire,steady);
-                liveMembership[i]=!evidence?"Unavailable":LV::IndependentComplete(*evidence,now)?"Current":"Partial";
+                liveMembership[i]=!evidence?"Not confirmed":LV::IndependentComplete(*evidence,now)?"Current":"Partial";
             }
             auto& scope=scopes[i];scope=InspectVaultSectionLocked(i,now,tick);
             retryDetails[i]=g_VaultSectionRetry[i].Describe(tick);

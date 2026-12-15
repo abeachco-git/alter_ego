@@ -11,6 +11,32 @@ int case_vault_assistance(int, char**) {
     assert(F::Description(1,"PvE","Defeat 10 Enemies in the Castora Region",10).empty());
     assert(F::Description(0,"WvW","Defeat 10 Enemies in the Castora Region",10).empty());
     assert(F::Description(0,"PvE","Defeat 10 Enemies in the Castora Region",50).empty());
+    // Unknown reward is not a zero reward. Exact context can resolve an
+    // independent description, but conflicting reward variants cannot.
+    assert(F::Description(0,"PvE","Defeat 10 Enemies in the Castora Region",std::nullopt)==
+        "Requires the Visions of Eternity expansion.");
+    assert(F::Description(0,"PvE","Defeat 10 Enemies in the Castora Region",0).empty());
+    F::Snapshot facts{
+        {0,"PvE","Test objective",10,"End of Dragons",0,1,0,true},
+        {0,"PvE","Test objective",20,"End of Dragons",0,1,0,true}};
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt)=="Requires the End of Dragons expansion.");
+    facts.back().expansion="Janthir Wilds";
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt).empty());
+    assert(F::Description(facts,0,"PvE","Test objective",20)=="Requires the Janthir Wilds expansion.");
+    facts.push_back({0,"PvE","Test objective",30,"Path of Fire",42,1,1,false});
+    facts.push_back({0,"PvE","Test objective",40,"Heart of Thorns",43,1,1,false});
+    // A different unkeyed reward variant remains plausible even with an ID.
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt,42).empty());
+    facts.erase(facts.begin(),facts.begin()+2);
+    // Other exact IDs are not candidates for this objective.
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt,42)=="Requires the Path of Fire expansion.");
+    facts.push_back({0,"PvE","Test objective",30,"End of Dragons",0,1,0,true});
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt,42)=="Requires the Path of Fire expansion.");
+    assert(F::Description(facts,1,"PvE","Test objective",std::nullopt,42).empty());
+    assert(F::Description(facts,0,"WvW","Test objective",std::nullopt,42).empty());
+    facts.push_back({0,"PvE","Test objective",50,"Janthir Wilds",42,1,1,false});
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt,42).empty());
+    assert(F::Description(facts,0,"PvE","Test objective",30,42)=="Requires the Path of Fire expansion.");
     auto a = Match("Complete 3 Events","PvE");
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BL8MAAA=]"; }));
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BP8MAAA=]"; }));

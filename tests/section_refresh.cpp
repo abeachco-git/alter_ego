@@ -210,6 +210,7 @@ int case_section_refresh(int, char**) {
         const auto vaultStart=VaultClock::time_point{}+std::chrono::seconds(100);
         const AlterEgo::LiveDemand::Receipt vaultReceipt{F::LiveReadScope::Vault,ctx,vaultStart,1,0};
         V::IndependentGroupState independentOwner;
+        assert(!independentOwner.Current(cold,0,observed,ctx,vaultStart));
         auto fullGroup=*independent[0];auto secondRow=fullGroup.rows.front();secondRow.objective_id=216;
         fullGroup.rows.push_back(secondRow);fullGroup.summary.objective_count=2;
         assert(independentOwner.Accept(fullGroup,cold,0,observed,vaultReceipt,vaultStart));
