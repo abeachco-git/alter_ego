@@ -134,6 +134,10 @@ void ExtendedBuildRegression(){
     assert(members.tabs.size()==1&&members.Live(1,0));
     members=ConfigurationComparison::PetMembership(owner,false,true,1,2,current,noSelection,noProtection);
     assert(members.tabs.empty());
+    auto third=*ranger;third.tab=3;third.pets.terrestrial[0]=11;
+    const auto allCurrent=[&](int tab)->const BuildTemplate*{return tab==1?&*ranger:tab==3?&third:nullptr;};
+    members=ConfigurationComparison::PetMembership(owner,true,false,1,2,allCurrent,noSelection,noProtection);
+    assert(members.tabs.size()==2&&members.tabs[1].tab==3&&members.Live(3,0));
     assert(!project(GWL_CAP_AQUATIC_SKILLS,"Ranger"));
     row={};row.build.active={GWL_VALUE_KNOWN,1};
     row.terrestrial_legends.applicability=GWL_APPLICABLE;

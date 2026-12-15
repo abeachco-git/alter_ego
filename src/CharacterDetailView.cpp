@@ -970,12 +970,14 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
             // Equipment tabs do not establish their own specialization. Only
             // the active equipment tab can use the positively active build.
             const AlterEgo::BuildTemplate* active=nullptr;
+            std::optional<ConfigurationComparison::BuildFallback> buildProjection;
             if(tab==(observed>0?observed:ch.active_equipment_tab)){
                 const int buildTab=evidence.ObservedBuildTab(ch);
-                if(evidence.activeBuild&&evidence.activeBuild->profession==ch.profession&&
-                   (buildTab>0?evidence.activeBuild->tab==buildTab:
-                    !evidence.BuildConflictFor(evidence.activeBuild->tab,ch.active_build_tab)))
-                    active=evidence.BuildFor(ch,buildTab);
+                if(const auto* body=evidence.BuildFor(ch,buildTab)){
+                    buildProjection=ConfigurationComparison::Build(ch,*body,
+                        evidence.BuildSelectionConflictFor(buildTab,ch.active_build_tab),evidence.BuildBodyConflictMask(buildTab));
+                    active=&buildProjection->value;
+                }
                 else {
                     bool multiple=false;
                     for(const auto& build:ch.build_tabs)if(buildTab>0?build.tab==buildTab:build.is_active){if(active)multiple=true;active=&build;}
@@ -1124,7 +1126,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     });
     const auto active=[&](uint32_t id){return activeTab>0&&PO::InTab(membership,id,activeTab);};
     auto viewBuild=[&](int tab){
-        if(address&&buildsVerified&&PO::TabIndex(ch.build_tabs,tab)>=0)
+        if(address&&((buildsVerified&&PO::TabIndex(ch.build_tabs,tab)>=0)||configuration.BuildFor(ch,tab)))
             requestView(address->Reference(),tab);
     };
     auto membershipText=[&](const PO::Membership& m){

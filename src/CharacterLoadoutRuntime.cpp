@@ -60,7 +60,7 @@ AlterEgo::BuildComparison CalculateSavedVsLiveComparison(
     const SavedBuild& saved,const Character& ch,const BuildTemplate& tab,int equipmentTab,bool compareExactItems){
     const auto revision=GW2API::GetCharacterDataRevision();
     const auto evidence=Live::RuntimeHost::ResolveVisibleConfigurationEvidence(ch,tab.tab,true,equipmentTab,true,revision,
-        Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,revision));
+        Live::RuntimeHost::DisplayConfiguration(ch,revision));
     return CalculateWithEvidence(saved,ch,tab,equipmentTab,compareExactItems,evidence);
 }
 
@@ -122,9 +122,8 @@ std::string RankComparisonCandidate(const Character& ch,int buildIndex,int equip
     return RankCharacterLoadouts(ch,buildIndex,equipTab,false,evidence).candidateId;
 }
 std::string BestCharacterLoadout(const Character& ch,int buildIndex,int equipTab){
-    auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
-    evidence.ExcludeInactiveBuild(); // no implicit inactive build demand outside visible inspection
-    return RankComparisonCandidate(ch,buildIndex,equipTab,evidence);
+    const auto evidence=Live::RuntimeHost::DisplayConfiguration(ch,GW2API::GetCharacterDataRevision());
+    return RankComparisonCandidate(ch,buildIndex,equipTab,evidence); // browsing only; no new demand
 }
 const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Character& ch) {
     static ActiveSavedBuildMatch cached;

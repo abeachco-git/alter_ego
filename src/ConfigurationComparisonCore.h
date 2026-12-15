@@ -246,6 +246,8 @@ PetMembershipProjection PetMembership(const Character& owner,bool identityVerifi
         if(tab.tab>0&&tab.profession==owner.profession)tabs.insert(tab.tab);
     if(activeTab>0)tabs.insert(activeTab);
     if(inspectedTab>0)tabs.insert(inspectedTab);
+    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
+        if(current(tab))tabs.insert(tab);
     for(int tab:tabs){
         if(const auto* live=current(tab);live&&live->tab==tab&&live->profession==owner.profession){
             const auto selected=retrievedVerified?Build(owner,*live,selectionConflict(tab),bodyConflict(tab)).value:*live;

@@ -576,12 +576,12 @@ int ActiveEquipmentTab(const AlterEgo::Character& ch) {
 }
 AlterEgo::SavedBuild MakeLiveShareSnapshot(const AlterEgo::Character& ch, int buildIndex, int equipmentTab,
     std::string* equipmentFailure) {
-    const auto evidence=CaptureEvidence(ch);
+    const auto browsing=Live::RuntimeHost::DisplayConfiguration(ch,GW2API::GetCharacterDataRevision());
+    const auto tab=Live::RuntimeHost::BuildTabForIndex(ch,buildIndex,browsing.ObservedBuildTab(ch));
+    const auto evidence=CaptureEvidence(ch,tab,equipmentTab);
     const auto gear=SelectCaptureEquipment(ch,equipmentTab,evidence);
     const auto failure=CaptureEquipmentFailure(gear,equipmentTab,CaptureSource::AllEquipmentKinds());
     if(equipmentFailure)*equipmentFailure=failure;
-    const auto tab=buildIndex>=0&&buildIndex<static_cast<int>(ch.build_tabs.size())?
-        ch.build_tabs[buildIndex].tab:evidence.ObservedBuildTab(ch);
     const auto build=SelectCaptureBuild(ch,tab,evidence);
     if(!build.value)return {};
     const auto& bt=*build.value;
@@ -1087,6 +1087,11 @@ static void RenderSaveToLibraryDialog() {
         }
         return "Tab "+std::to_string(tab);
     };
+    const auto browsing=sourceChar?Live::RuntimeHost::DisplayConfiguration(*sourceChar,GW2API::GetCharacterDataRevision()):Live::RuntimeHost::ConfigurationEvidence{};
+    if(needsBuild&&sourceChar&&g_SaveLibBuildTab==0){
+        const int index=Live::RuntimeHost::BrowsingBuildIndex(*sourceChar,-1,browsing);
+        g_SaveLibBuildTab=Live::RuntimeHost::BuildTabForIndex(*sourceChar,index,browsing.ObservedBuildTab(*sourceChar));
+    }
     const auto evidence=sourceChar?CaptureEvidence(*sourceChar,needsBuild?g_SaveLibBuildTab:0,needsEquipment?g_SaveLibEquipTab:0):Live::RuntimeHost::ConfigurationEvidence{};
     // Re-evaluate the chosen tab each frame; never store a pointer across
     // dialog frames or resurrect an expired Live body.
@@ -1098,9 +1103,7 @@ static void RenderSaveToLibraryDialog() {
     auto hasEquipment=[&](int tab) {
         return sourceChar&&SelectCaptureEquipment(*sourceChar,tab,evidence).value;
     };
-    if(needsBuild&&sourceChar&&g_SaveLibBuildTab==0&&!sourceChar->build_tabs.empty())
-        g_SaveLibBuildTab=sourceChar->build_tabs[ActiveBuildIndex(*sourceChar)].tab;
-    // Explicitly distinguish creating an independent object from updating a
+     // Explicitly distinguish creating an independent object from updating a
     // shared one. Display reference usage before allowing replacement.
     std::string existingComponentName;
     int existingComponentUses = 0,existingDirectOwners=0;
@@ -1217,6 +1220,14 @@ static void RenderSaveToLibraryDialog() {
                 if(UI::EntityOption(label.c_str(),candidate.tab==g_SaveLibBuildTab,[&]{CopyNameMenuItem(candidate.name,"Copy Name",true);RenderLiveBuildLinkCopy(*sourceChar,candidate);}))g_SaveLibBuildTab=candidate.tab;
                 ImGui::PopID();
             }
+            if(sourceChar)for(int index:Live::RuntimeHost::BrowsingBuildIndices(*sourceChar,browsing)){
+                if(!Live::RuntimeHost::IsLiveBuildIndex(index))continue;
+                const int tab=Live::RuntimeHost::BuildTabForIndex(*sourceChar,index,0);
+                const std::string label="Tab "+std::to_string(tab)+" (Live)"+(tab==browsing.ObservedBuildTab(*sourceChar)?" (Active)":"");
+                ImGui::PushID(tab);
+                if(ImGui::Selectable(label.c_str(),tab==g_SaveLibBuildTab))g_SaveLibBuildTab=tab;
+                ImGui::PopID();
+            }
             ImGui::EndCombo();
         }else if(bt){ImGui::PushID(bt->tab);UI::EntityContext("##save_build_context",[&]{CopyNameMenuItem(bt->name);RenderLiveBuildLinkCopy(*sourceChar,*bt);});ImGui::PopID();}
     }
@@ -1224,7 +1235,7 @@ static void RenderSaveToLibraryDialog() {
         field("Equipment tab");
         const std::string shown=equipName(g_SaveLibEquipTab);
         if(RenderThemedCombo("##save_equip_tab",shown.c_str(),width())) {
-            if(sourceChar)for(int t=1;t<=GetRetrievedEquipmentTabCount(*sourceChar);++t) {
+            if(sourceChar)for(int t=1;t<=std::max(GetRetrievedEquipmentTabCount(*sourceChar),Live::RuntimeHost::RetainedEquipmentTabCount(browsing));++t) {
                 const std::string label=equipName(t)+(t==sourceChar->active_equipment_tab?" (Active)":"")+
                     "##equip_"+std::to_string(t);
                 ImGui::PushID(t);
