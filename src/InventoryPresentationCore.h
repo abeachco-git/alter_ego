@@ -111,7 +111,7 @@ struct SelectedItemProjection {
     // Configuration locations are usage evidence, not an additional stack.
     // Keep UnknownAt for true unknown ownership and quantity calculations.
     bool UsageOnlyAt(const Projection& source,size_t i)const{
-        return IsLive(source,i)&&RowAt(source,i).slot.equipmentReference;
+        return IsLive(source,i)&&LiveUsageOnly(RowAt(source,i).slot);
     }
     struct LocationAmount {
         bool hasQuantity=false,unknown=false;
@@ -172,7 +172,10 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         if(LiveQuantityKnown(slot)){
             out.personalTotal+=slot.count;
             if(!slot.character.empty())out.loadTargets[{slot.account,slot.character}]+=slot.count;
-        }else if(!slot.armoryReference||out.personalTotal==0)out.unknownQuantity=true;
+        }
+    }
+    for(const auto& row:out.liveRows){
+        if(LiveOwnershipUnknown(row.slot,out.personalTotal))out.unknownQuantity=true;
     }
     // Preserve the existing caller's configured account/character order.
     // The shared location grouper joins new Live coordinates into those

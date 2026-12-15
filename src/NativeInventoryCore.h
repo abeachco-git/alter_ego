@@ -57,6 +57,11 @@ inline std::optional<Slot> BindingOverride(const Slot& api,const Slot& live){
 // never zero stock. Material observations retain genuine zero balances.
 inline bool LivePositionScope(const Slot& s){return s.scope=="Bags"||s.scope=="Bank"||s.scope=="Shared inventory";}
 inline bool LiveQuantityKnown(const Slot& s){return !(s.id&&s.count==0&&(LivePositionScope(s)||s.equipmentReference));}
+inline bool LiveUsageOnly(const Slot& s){return s.equipmentReference;}
+// Usage alone leaves ownership unestablished, but does not add unknown stock.
+inline bool LiveOwnershipUnknown(const Slot& s,int64_t known){
+    return !LiveQuantityKnown(s)&&(!LiveUsageOnly(s)||known==0);
+}
 inline bool LiveDisplayItem(const Slot& s){return s.id&&(s.count>0||!LiveQuantityKnown(s));}
 // Display-only observation, not a member of the canonical physical-stock
 // vector or ownership index. The runtime must still qualify its receipt.

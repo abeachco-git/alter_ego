@@ -324,7 +324,17 @@ int case_native_inventory(int,char**){
         // Both template references are usage-only, not unknown stacks.
         const auto visionDetail=PrepareSelectedItem(grid.inventory,{0},90,{},false,
             [](const auto&){return true;},gridAdmission);
-        assert(visionDetail.personalTotal==1&&visionDetail.liveRows.size()==2);
+        assert(visionDetail.personalTotal==1&&!visionDetail.unknownQuantity&&visionDetail.liveRows.size()==2);
+        InventorySearchGroup ownership;ownership.count=1;
+        for(const auto& row:grid.inventory.liveItems)if(row.slot.id==90)ownership.liveLocations.push_back(&row);
+        assert(!ownership.liveLocations.empty());
+        const auto any=[](const Slot&){return true;};
+        assert(!HasUnknownItemQuantity(ownership,any));
+        ownership.count=0;
+        assert(HasUnknownItemQuantity(ownership,any));
+        LiveItemEvidence unknownStack;unknownStack.slot.id=90;unknownStack.slot.scope="Bags";
+        ownership.count=1;ownership.liveLocations.push_back(&unknownStack);
+        assert(HasUnknownItemQuantity(ownership,any));
         const auto group=std::find_if(visionDetail.locations.begin(),visionDetail.locations.end(),
             [](const auto& g){return g.rows.size()==2;});
         assert(group!=visionDetail.locations.end());
