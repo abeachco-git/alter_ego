@@ -3229,6 +3229,26 @@ int case_database_core(int, char**) {
             save(100000027,{replacement});
             assert(db.Scalar("SELECT count(*) FROM private_live_storage_quantity_evidence WHERE scope='Bags' AND container=0")==0);
             assert(db.Scalar("SELECT quantity FROM private_live_storage_values WHERE scope='Bags' AND kind=1 AND container=1 AND position=0")==9);
+
+            // The API rows remain durable. Protective conflicts follow only
+            // excluded bag geometry, not every position in a resized bag.
+            db.Exec("INSERT INTO native_character_bags(account,character,position,item_id,capacity) VALUES('A','Hero',0,97,4),('A','Hero',1,98,4);"
+                "INSERT INTO native_inventory_slots VALUES('A','Bags','Hero','0/3',104044,10,1,'',-1,-1),('A','Bags','Hero','0/1',104044,2,1,'',-1,-1),('A','Bags','Hero','1/1',104044,4,1,'',-1,-1),('A','Bags','Hero','@installed/0-0/0/3',777,10,1,'',-1,-1)");
+            const auto check=[&](DB::Connection& connection,const std::set<std::string>& expected,bool socketConflict){
+                const auto p=AlterEgo::NativeInventory::ReadPrivateProjection(connection);
+                const auto it=p.positionConflictRows.find({"A","Bags","Hero",104044});
+                assert((it==p.positionConflictRows.end()?std::set<std::string>{}:it->second)==expected);
+                assert((p.positionConflicts.count({"A","Bags","Hero",777})!=0)==socketConflict);
+                assert(connection.Scalar("SELECT count(*) FROM native_inventory_slots WHERE scope='Bags' AND item_id=104044")==3);
+            };
+            save(100000028,{replacement});check(db,{"0/3"},true);
+            {
+                C::AccountCacheConnection reopened(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+                check(reopened,{"0/3"},true);
+            }
+            replacement.capacity=0;save(100000029,{replacement});check(db,{},false);
+            replacement.item=0;save(100000030,{replacement});check(db,{"0/1","0/3"},true);
+            replacement.item=97;replacement.capacity=4;save(100000031,{replacement});check(db,{},false);
         }
         db.Verify();
     }

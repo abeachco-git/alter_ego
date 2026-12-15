@@ -45,7 +45,7 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
     std::vector<PhysicalSection> sections;
     std::vector<const Row*> unplaced,rows,installed,containers;
     std::vector<const LiveItemEvidence*> liveRows,liveContainers;
-    const auto selection=LiveStockSelection::From(p.liveItems,admission);
+    const auto selection=LiveStockSelection::From(p.liveItems,admission,p.rows);
     std::map<uint32_t,size_t> materialPlacements;
     if(path.storage=="Materials"){
         const auto count=[&](const std::vector<Row>& source){for(const auto& row:source){const auto& s=row.slot;
@@ -99,6 +99,7 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
                 const auto* material=selection.Material(s.id);
                 if(material&&!materialPlaced(*material))continue; // superseded quantity, no unique physical placement
             }
+            if(selection.RetiresDependency(s))continue;
             if(InstalledObservation(s))installed.push_back(&row);
             else if(complete)continue; // complete current positions supersede retained geometry
             else if(EquippedBagObservation(s))containers.push_back(&row);
@@ -125,9 +126,8 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         }
     }
     // A current independently qualified container may replace retained API
-    // geometry for this display. Contents beyond a known current capacity
-    // are not placed into that container; retained API observations remain
-    // available in the existing unplaced section.
+    // geometry for this display. Contradicted dependent API coordinates are
+    // retired from current presentation, not moved to unplaced observations.
     if(path.storage=="Bags")for(const auto* row:liveContainers){
         const auto& s=row->slot;
         const auto bag=PositionIndex(std::string_view(s.position).substr(EquippedBagPrefix.size()));
@@ -150,7 +150,12 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
             if(!pos){unplaced.push_back(row);continue;}
             const auto it=byKey.find(std::to_string(pos->first-1));
             if(it==byKey.end()){unplaced.push_back(row);continue;}
-            place(sections[it->second],pos->second-1,row);
+            auto& part=sections[it->second];
+            // An independently observed occupied position can establish its
+            // own coordinate even when the container's geometry disagrees.
+            if(const auto* current=selection.Position(s);current&&current->slot.id&&
+               part.capacity&&pos->second>*part.capacity)part.capacity.reset();
+            place(part,pos->second-1,row);
         }else if(path.storage=="Bank"||path.storage=="Shared inventory"){
             const auto pos=DecodePhysicalPosition(s);const auto raw=PositionIndex(s.position);
             if(!pos||!raw){unplaced.push_back(row);continue;}

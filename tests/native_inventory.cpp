@@ -385,6 +385,139 @@ int case_native_inventory(int,char**){
         assert(!S::StoredScopeReady(model,"a","Bank",""));
     }
     {
+        // R2 follow-up: dependency reconciliation must agree in the actual
+        // search, selected ownership, grid/tooltip and usable-stock paths.
+        namespace S=AlterEgo::NativeAccounts::InventorySource;
+        S::ReadModel model;
+        model.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+        model.inventory.rosters["a"].insert("Hero");
+        constexpr uint32_t upgrade=64999,oldItem=10001,newItem=10002,chest=104044;
+        const auto row=[](const std::string& scope,const std::string& character,
+                          const std::string& position,uint32_t id,int64_t count){
+            Row r;r.slot.account="a";r.slot.scope=scope;r.slot.character=character;
+            r.slot.position=position;r.slot.id=id;r.slot.count=count;r.slot.binding=Binding::Unbound;
+            r.name=std::to_string(id);return r;
+        };
+        const auto parent=row("Bank","","0",oldItem,1);
+        const auto neighbor=row("Bank","","1",oldItem,1);
+        Row socket;socket.slot=InstalledSlot(parent.slot,upgrade,1,"0-0/0");socket.name="Socket";
+        Row otherSocket;otherSocket.slot=InstalledSlot(neighbor.slot,upgrade,1,"0-0/1");otherSocket.name="Socket";
+        Row equipmentSocket=socket;equipmentSocket.slot.scope="Equipment";equipmentSocket.slot.character="Hero";
+        equipmentSocket.slot.position="@installed/equipment/"+std::to_string(upgrade);
+        const auto observed=[](Slot slot,int64_t stamp){
+            LiveItemEvidence e;e.slot=std::move(slot);e.observedUs=stamp;e.apiUs=200;
+            return e;
+        };
+        const auto allowed=[](const std::string&){return true;};
+        const auto fresh=[](const std::string&,const std::string&,std::optional<int64_t>){return true;};
+        const auto assess=[&](uint32_t id,const LiveItemAdmission& receipt){
+            return S::EvaluateLooseStock(model,id,"a","Hero",-1,S::SelectLiveStock(model,receipt),fresh);
+        };
+        const auto searchCount=[&](uint32_t id,const LiveItemAdmission& receipt){
+            auto groups=SearchInventory(model.inventory,{},{}, "",{},{},{},{},0,0,false,true,false,
+                allowed,[](const Row&){return true;},[](const GuildRow&){return true;},
+                [](const WalletRow&){return true;},{},{},receipt);
+            const auto it=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return !g.currency&&g.id==id;});
+            return it==groups.end()?int64_t{0}:it->count;
+        };
+        const auto selected=[&](uint32_t id,const LiveItemAdmission& receipt){
+            return PrepareSelectedItem(model.inventory,model.index.at(id),id,{},false,allowed,receipt);
+        };
+        const auto physicalCount=[&](uint32_t id,const GroupPath& path,const LiveItemAdmission& receipt){
+            int64_t count=0;
+            for(const auto& part:PhysicalSections(model.inventory,path,false,false,receipt))
+                for(size_t i=0;i<part.cells.size();++i)if(part.ItemAt(i)==id)
+                    count+=PhysicalItemQuantity(part.cells[i],part.LiveAt(i)).value_or(0);
+            return count;
+        };
+        const auto publish=[&](std::vector<LiveItemEvidence> values){
+            std::sort(values.begin(),values.end(),[](const auto& a,const auto& b){return a.slot.id<b.slot.id;});
+            model.inventory.liveItems=std::move(values);
+        };
+        model.inventory.rows={parent,neighbor,socket,otherSocket,equipmentSocket};
+        model.inventory.flags[upgrade]=ItemFlags{true,false,false,false};
+        S::ReindexView(model);
+        LiveItemAdmission bankReceipt{"a","Hero",{{"Bank",100}}};
+        const auto checkSockets=[&](int64_t expectedBank,const LiveItemAdmission& receipt){
+            const auto detail=selected(upgrade,receipt);
+            assert(detail.personalTotal==expectedBank+1&&detail.observedTotal==expectedBank+1);
+            assert(searchCount(upgrade,receipt)==expectedBank+1);
+            assert(physicalCount(upgrade,{"a","","Bank"},receipt)==expectedBank);
+            assert(physicalCount(upgrade,{"a","Hero","Equipment"},receipt)==1);
+            assert(assess(upgrade,receipt).count==0); // never loose stock
+        };
+        auto changed=parent.slot;changed.id=0;changed.count=0;changed.binding=Binding::Unknown;
+        publish({observed(changed,100)});checkSockets(1,bankReceipt);
+        changed.id=newItem;changed.count=1;
+        publish({observed(changed,100)});checkSockets(1,bankReceipt);
+        // Full extent includes the unaffected matching parent. Its socket
+        // remains independently supported despite missing Live socket fields.
+        publish({observed(changed,100),observed(neighbor.slot,100)});
+        bankReceipt.completeRows={{"Bank",2}};checkSockets(1,bankReceipt);
+        changed.id=oldItem;changed.count=2; // same identity, quantity is independent
+        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(2,bankReceipt);
+        changed.count=0; // occupied with unknown quantity
+        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(2,bankReceipt);
+        // Complete absent coordinate contradicts the old parent's socket.
+        publish({observed(neighbor.slot,100)});bankReceipt.completeRows={{"Bank",1}};checkSockets(1,bankReceipt);
+        // Partial omitted parent cannot establish absence.
+        bankReceipt.completeRows.clear();checkSockets(2,bankReceipt);
+        // Expired receipt and restoration retain the original API evidence.
+        changed.id=newItem;changed.count=1;publish({observed(changed,100)});
+        checkSockets(2,{});checkSockets(1,bankReceipt);
+        auto later=bankReceipt;later.receipts["Bank"]=101;checkSockets(2,later);
+        changed.id=oldItem;publish({observed(changed,101)});checkSockets(2,later);
+
+        // Confirmed bag geometry applies only to dependent coordinates.
+        // Three same-ID stacks: one excluded, one valid in that bag and
+        // one in a separate bag. The socket follows its parent coordinate.
+        const auto excluded=row("Bags","Hero","0/3",chest,10);
+        const auto valid=row("Bags","Hero","0/1",chest,2);
+        const auto unrelated=row("Bags","Hero","1/0",chest,4);
+        Row bagSocket;bagSocket.slot=InstalledSlot(excluded.slot,upgrade,10,"0-0/0/3");
+        model.inventory.rows={excluded,valid,unrelated,bagSocket};
+        model.inventory.bags={{"a","Hero",{0,9001,4},1},{"a","Hero",{1,9002,4},1}};
+        model.inventory.flags[chest]=ItemFlags{true,false,false,false};
+        S::ReindexView(model);
+        LiveItemAdmission bagsReceipt{"a","Hero",{{"Bags",200}}};
+        const auto checkBags=[&](int64_t expected,int64_t socketCount,const LiveItemAdmission& receipt){
+            assert(selected(chest,receipt).personalTotal==expected);
+            assert(searchCount(chest,receipt)==expected);
+            assert(physicalCount(chest,{"a","Hero","Bags"},receipt)==expected);
+            assert(selected(upgrade,receipt).observedTotal==socketCount);
+            assert(physicalCount(upgrade,{"a","Hero","Bags"},receipt)==socketCount);
+            assert(assess(chest,receipt).count==expected);
+        };
+        Slot container;container.account="a";container.character="Hero";container.scope="Bags";
+        container.position="@bag/0";container.id=0;container.count=0;
+        publish({observed(container,200)});checkBags(4,0,bagsReceipt);
+        container.id=9001;container.count=1;container.bagCapacity=2;
+        publish({observed(container,200)});checkBags(6,0,bagsReceipt);
+        // A known current exclusion resolves only its own historical
+        // coordinate conflict; the neighboring stack remains usable.
+        model.inventory.positionConflicts.emplace("a","Bags","Hero",chest);
+        model.inventory.positionConflictRows[{"a","Bags","Hero",chest}].insert("0/3");
+        assert(assess(chest,bagsReceipt).count==6&&assess(chest,bagsReceipt).complete);
+        assert(assess(chest,{}).count==6&&!assess(chest,{}).complete);
+        model.inventory.positionConflicts.clear();model.inventory.positionConflictRows.clear();
+        container.bagCapacity.reset();
+        publish({observed(container,200)});checkBags(16,10,bagsReceipt);
+        // An independently observed occupied row remains a fact, even
+        // where a container geometry observation is inconsistent.
+        container.bagCapacity=2;
+        publish({observed(container,200),observed(excluded.slot,200)});
+        checkBags(16,10,bagsReceipt);
+        // The omitted bag in a partial observation does not imply empty.
+        container.position="@bag/1";container.id=9002;container.bagCapacity=4;
+        publish({observed(container,200)});checkBags(16,10,bagsReceipt);
+        container.position="@bag/0";container.id=0;container.count=0;container.bagCapacity.reset();
+        publish({observed(container,200)});checkBags(4,0,bagsReceipt);
+        checkBags(16,10,{}); // disabled/expired: separate retained API fallback
+        auto restored=bagsReceipt;restored.receipts["Bags"]=201;
+        container.id=9001;container.count=1;container.bagCapacity=4;
+        publish({observed(container,201)});checkBags(16,10,restored);
+    }
+    {
         Projection p;
         Row api;api.slot.account="a";api.slot.scope="Bank";api.slot.id=42;api.slot.count=3;api.slot.position="0";api.name="Example";
         p.rows.push_back(api);

@@ -157,6 +157,40 @@ inline Slot InstalledSlot(const Slot& parent,uint32_t id,int64_t count,std::stri
     s.position=std::string(InstalledPrefix)+std::move(position);s.id=id;s.count=count;
     return s;
 }
+inline std::optional<uint32_t> PositionIndex(std::string_view value){
+    if(value.empty())return std::nullopt;
+    uint32_t index=0;
+    const auto result=std::from_chars(value.data(),value.data()+value.size(),index);
+    // Leave room for one-based display; malformed cached values stay unknown.
+    if(result.ec!=std::errc{}||result.ptr!=value.data()+value.size()||
+       index==std::numeric_limits<uint32_t>::max())return std::nullopt;
+    return index;
+}
+inline std::optional<std::pair<uint32_t,uint32_t>> BagContentCoordinate(std::string_view position){
+    const auto slash=position.find('/');
+    if(slash==std::string_view::npos)return {};
+    const auto bag=PositionIndex(position.substr(0,slash)),slot=PositionIndex(position.substr(slash+1));
+    if(!bag||!slot)return {};
+    return std::pair<uint32_t,uint32_t>{*bag,*slot};
+}
+// Storage sockets retain the coordinate of their API parent, not its ID.
+// Equipment uses its own template-specific installed observation contract.
+inline std::optional<std::string_view> StorageParentPosition(const Slot& s){
+    if(!LivePositionScope(s)||EquippedBagObservation(s))return {};
+    std::string_view position=s.position;
+    if(InstalledObservation(s)){
+        position.remove_prefix(InstalledPrefix.size());
+        const auto separator=position.find('/');
+        if(separator==std::string_view::npos)return {};
+        position.remove_prefix(separator+1);
+    }
+    if(s.scope=="Bags"? !BagContentCoordinate(position):!PositionIndex(position))return {};
+    return position;
+}
+inline bool BagExcludesPosition(std::string_view position,uint32_t bag,uint32_t capacity){
+    const auto coord=BagContentCoordinate(position);
+    return coord&&coord->first==bag&&coord->second>=capacity;
+}
 // One current immutable receipt selection for every inventory consumer.
 // Positional supersession is independent of complete extent or usability;
 // semantic material quantities are independent of physical placement.
@@ -168,17 +202,45 @@ struct LiveStockSelection {
     // material ID invalidates only the Live quantity; it cannot supersede
     // independently qualified API evidence.
     std::map<uint32_t,const LiveItemEvidence*> materials;
-    std::map<std::tuple<std::string,std::string,std::string>,const LiveItemEvidence*> positions;
+    using PositionKey=std::tuple<std::string,std::string,std::string>;
+    std::map<PositionKey,const LiveItemEvidence*> positions;
+    std::set<PositionKey> replacedParents; // identity, never quantity, contradicts a socket parent
+    const LiveItemEvidence* At(const std::string& scope,const std::string& character,std::string_view position)const{
+        const auto it=positions.find({scope,character,std::string(position)});
+        return it==positions.end()?nullptr:it->second;
+    }
     const LiveItemEvidence* Position(const Slot& slot)const{
         if(slot.account!=admission.account||!LivePositionScope(slot)||InstalledObservation(slot))return nullptr;
-        const auto it=positions.find({slot.scope,slot.character,slot.position});
-        return it==positions.end()?nullptr:it->second;
+        return At(slot.scope,slot.character,slot.position);
+    }
+    // Independently observed contents take precedence over inferred geometry.
+    // Unknown or omitted containers/capacities do not retire any coordinates.
+    bool RetiresDependency(const Slot& slot)const{
+        if(admission.account.empty()||slot.account!=admission.account||
+           (slot.scope!="Bags"&&!InstalledObservation(slot)))return false;
+        const auto parent=StorageParentPosition(slot);
+        if(!parent)return false;
+        const auto* observed=At(slot.scope,slot.character,*parent);
+        if(InstalledObservation(slot)){
+            if(observed)return !observed->slot.id||
+                replacedParents.count({slot.scope,slot.character,std::string(*parent)})!=0;
+            if(Replaces(slot.scope,slot.character))return true;
+        }else if(observed&&observed->slot.id)return false;
+        if(slot.scope!="Bags")return false;
+        const auto coord=BagContentCoordinate(*parent);
+        if(!coord)return false;
+        const auto* container=At(slot.scope,slot.character,std::string(EquippedBagPrefix)+std::to_string(coord->first));
+        if(!container)return false;
+        return !container->slot.id||(container->slot.bagCapacity&&
+            BagExcludesPosition(*parent,coord->first,*container->slot.bagCapacity));
     }
     bool Selected(const LiveItemEvidence& row)const{
         const auto& slot=row.slot;
         return slot.account==admission.account&&(slot.scope=="Materials"&&slot.character.empty()?Material(slot.id):Position(slot))==&row;
     }
-    static LiveStockSelection From(const std::vector<LiveItemEvidence>& rows,LiveItemAdmission admission){
+    template<class RetainedRows>
+    static LiveStockSelection From(const std::vector<LiveItemEvidence>& rows,LiveItemAdmission admission,
+        const RetainedRows& retained){
         LiveStockSelection out;
         out.admission=std::move(admission);
         if(out.admission.receipts.empty())return out;
@@ -197,6 +259,13 @@ struct LiveStockSelection {
                 auto [it,inserted]=out.materials.emplace(slot.id,&row);
                 if(!inserted)it->second=nullptr;
             }
+        }
+        if(!out.positions.empty())for(const auto& row:retained){
+            const auto& slot=row.slot;
+            if(!slot.id||EquippedBagObservation(slot)||InstalledObservation(slot))continue;
+            const auto* observed=out.Position(slot);
+            if(observed&&observed->slot.id!=slot.id)
+                out.replacedParents.emplace(slot.scope,slot.character,slot.position);
         }
         return out;
     }
@@ -218,7 +287,9 @@ struct LiveStockSelection {
         return quantityScopes.count({scope,character})!=0;
     }
     bool Supersedes(const Slot& slot)const{
-        if(admission.account.empty()||slot.account!=admission.account||InstalledObservation(slot))return false;
+        if(admission.account.empty()||slot.account!=admission.account)return false;
+        if(RetiresDependency(slot))return true;
+        if(InstalledObservation(slot))return false;
         if(slot.scope=="Materials"&&slot.character.empty())return Material(slot.id)!=nullptr;
         if(const auto* evidence=Position(slot)){
             const auto& current=evidence->slot;
@@ -237,34 +308,19 @@ struct LiveStockSelection {
 };
 // Physical positions are zero-based API indices, including empty entries.
 inline constexpr uint32_t BankSlotsPerTab=30;
-inline std::optional<uint32_t> PositionIndex(std::string_view value){
-    if(value.empty())return std::nullopt;
-    uint32_t index=0;
-    const auto result=std::from_chars(value.data(),value.data()+value.size(),index);
-    // Leave room for one-based display; malformed cached values stay unknown.
-    if(result.ec!=std::errc{}||result.ptr!=value.data()+value.size()||
-       index==std::numeric_limits<uint32_t>::max())return std::nullopt;
-    return index;
-}
 using PhysicalPosition=std::pair<uint32_t,uint32_t>;
 inline std::optional<PhysicalPosition> DecodePhysicalPosition(const Slot& s){
-    std::string_view position=s.position;
-    if(InstalledObservation(s)){
-        position.remove_prefix(InstalledPrefix.size());
-        const auto separator=position.find('/');
-        if(separator==std::string_view::npos)return std::nullopt;
-        position.remove_prefix(separator+1);
-    }
+    const auto parent=StorageParentPosition(s);
+    if(!parent)return {};
+    const auto position=*parent;
     if(s.scope=="Bank"||s.scope=="Shared inventory"){
         auto index=PositionIndex(position);if(!index)return std::nullopt;
         if(s.scope=="Bank")return PhysicalPosition{*index/BankSlotsPerTab+1,*index%BankSlotsPerTab+1};
         return PhysicalPosition{0,*index+1};
     }
     if(s.scope=="Bags"){
-        const auto slash=position.find('/');
-        if(slash==std::string_view::npos)return std::nullopt;
-        const auto bag=PositionIndex(position.substr(0,slash)),slot=PositionIndex(position.substr(slash+1));
-        if(bag&&slot)return PhysicalPosition{*bag+1,*slot+1};
+        if(const auto coord=BagContentCoordinate(position))
+            return PhysicalPosition{coord->first+1,coord->second+1};
     }
     return std::nullopt;
 }

@@ -49,7 +49,7 @@ class InventoryDisplaySelection {
     std::map<const Row*,const LiveItemEvidence*> corroborated;
 public:
     InventoryDisplaySelection(const Projection& p,const LiveItemAdmission& admission):
-        selection(LiveStockSelection::From(p.liveItems,admission)){
+        selection(LiveStockSelection::From(p.liveItems,admission,p.rows)){
         for(const auto& row:p.rows){
             const auto& s=row.slot;
             const auto* match=selection.Position(s);

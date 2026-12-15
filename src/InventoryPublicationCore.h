@@ -76,7 +76,7 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
     if(v.inventory.privateReadFailed||admission.account.empty()||v.blockedCredentials.count(admission.account))return out;
     const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==admission.account;});
     if(account==v.accounts.end())return out;
-    return NativeInventory::LiveStockSelection::From(v.inventory.liveItems,std::move(admission));
+    return NativeInventory::LiveStockSelection::From(v.inventory.liveItems,std::move(admission),v.inventory.rows);
 }
 // Shared immutable receipt lookup for item detail, including known zero
 // material quantities. Never resample context midway through a page render.
@@ -121,6 +121,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
         // Only an actual current observation resolves a retained contradiction.
         for(const auto& position:rows->second){
             Slot slot;slot.account=account;slot.scope=scope;slot.character=name;slot.id=id;slot.position=position;
+            if(live.RetiresDependency(slot))continue;
             const auto* observed=live.Position(slot);
             if(!observed||(observed->slot.id==id&&!LiveQuantityKnown(observed->slot)))return false;
         }

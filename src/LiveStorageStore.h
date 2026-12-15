@@ -319,7 +319,8 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
     std::set<ItemConflictKey>* items=nullptr,std::set<ConflictKey>* structural=nullptr,
     std::map<ItemConflictKey,std::set<std::string>>* coordinates=nullptr){
     std::set<ConflictKey> conflicts;
-    std::set<std::tuple<std::string,std::string,int64_t>> affectedBags;
+    // Only absence or an established capacity excludes child coordinates.
+    std::map<std::tuple<std::string,std::string,int64_t>,uint32_t> affectedBags;
     std::set<std::tuple<std::string,std::string,std::string,std::string>> affectedParents;
     const auto markItem=[&](const ConflictKey& key,int64_t id,const std::string& position){
         conflicts.insert(key);
@@ -328,9 +329,8 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
         if(items)items->insert(item);
         if(coordinates)(*coordinates)[item].insert(position);
     };
-    const auto markBag=[&](const ConflictKey& key,int64_t position){
-        conflicts.insert(key);
-        affectedBags.emplace(std::get<0>(key),std::get<2>(key),position);
+    const auto excludeBag=[&](const ConflictKey& key,int64_t position,uint32_t capacity){
+        affectedBags.insert_or_assign({std::get<0>(key),std::get<2>(key),position},capacity);
     };
     const auto markStructural=[&](const ConflictKey& key){
         conflicts.insert(key);
@@ -370,13 +370,15 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
             const auto apiItem=q.IsNull(14)?0:q.Integer(14);
             conflict=item!=apiItem||(item>0&&capacity>0&&!q.IsNull(15)&&capacity!=q.Integer(15));
         }
+        const ConflictKey key{q.Text(0),q.Text(1),q.Text(2)};
+        if(kind==GWL_BAG_POSITION&&(!item||(capacity>0&&capacity<=UINT32_MAX)))
+            excludeBag(key,q.Integer(18),item?static_cast<uint32_t>(capacity):0);
         if(conflict){
-            const ConflictKey key{q.Text(0),q.Text(1),q.Text(2)};
             const auto position=kind==GWL_ITEM_POSITION?q.Text(10):"@bag/"+std::to_string(q.Integer(18));
             markItem(key,item,position);
             markItem(key,kind==GWL_ITEM_POSITION?q.Integer(11):q.Integer(14),position);
-            if(kind==GWL_BAG_POSITION)markBag(key,q.Integer(18));
-            else if(!q.IsNull(10))affectedParents.emplace(q.Text(0),q.Text(1),q.Text(2),q.Text(10));
+            if(kind==GWL_ITEM_POSITION&&!q.IsNull(10))
+                affectedParents.emplace(q.Text(0),q.Text(1),q.Text(2),q.Text(10));
         }
     }
     // A complete newer extent can also contradict an older occupied API
@@ -424,7 +426,7 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
         if(scope=="Bags"){
             bags.Bind(1,account);bags.Bind(2,character);
             while(bags.Step())if(!containers.count(bags.Integer(0))){
-                markItem(key,bags.Integer(1),"@bag/"+std::to_string(bags.Integer(0)));markBag(key,bags.Integer(0));
+                markItem(key,bags.Integer(1),"@bag/"+std::to_string(bags.Integer(0)));excludeBag(key,bags.Integer(0),0);
             }
             bags.Reset();
         }
@@ -440,16 +442,23 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
             sockets.Reset();
         }
     }
-    // A changed bag parent invalidates its dependent API coordinates, not
-    // unrelated bags. Include installed observations as retained evidence.
+    // Only explicitly excluded bag coordinates contradict retained contents.
+    // Include dependent sockets, but preserve valid positions within capacity.
     if(items&&!affectedBags.empty()){
         auto contents=db.Prepare("SELECT item_id,position FROM native_inventory_slots WHERE account=? AND scope='Bags' AND character=? "
             "AND item_id IS NOT NULL AND quantity>0 AND (position LIKE ? OR position LIKE ?)");
-        for(const auto& [account,character,position]:affectedBags){
+        for(const auto& [bag,capacity]:affectedBags){
+            const auto& [account,character,position]=bag;
             const ConflictKey key{account,"Bags",character};
             const auto prefix=std::to_string(position)+"/%";
             contents.Bind(1,account);contents.Bind(2,character);contents.Bind(3,prefix);contents.Bind(4,"@installed/%/"+prefix);
-            while(contents.Step())markItem(key,contents.Integer(0),contents.Text(1));
+            while(contents.Step()){
+                NativeInventory::Slot slot;slot.scope="Bags";slot.position=contents.Text(1);
+                const auto parent=NativeInventory::StorageParentPosition(slot);
+                if(parent&&position>=0&&position<UINT32_MAX&&
+                    NativeInventory::BagExcludesPosition(*parent,static_cast<uint32_t>(position),capacity))
+                    markItem(key,contents.Integer(0),slot.position);
+            }
             contents.Reset();
         }
     }
