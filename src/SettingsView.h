@@ -62,4 +62,7 @@ struct RosterAppearance {
 bool RenderRosterAppearance(const RosterAppearance& prefs,bool menu=false);
 void RenderShortcutControl(const char* label,bool& visible,const char* hint,const std::function<void(bool)>& changed);
 void Render(const Context& view);
+// Compact header and nonvisual alert delivery share the runtime snapshot.
+void RenderLiveHeader();
+void NotifyLiveHealth();
 }

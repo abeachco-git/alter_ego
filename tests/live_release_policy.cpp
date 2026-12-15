@@ -1,6 +1,7 @@
 #include "../src/LiveStateStore.h"
 #include "../src/LiveInterface.h"
 #include "../src/LiveFailurePolicy.h"
+#include "../src/LiveHealthPresentation.h"
 #include "../src/LiveGameplayContext.h"
 #include "../src/LiveStartupSchedule.h"
 #ifdef _WIN32
@@ -686,6 +687,14 @@ int case_live_release_policy(int,char**){
         fail(bank,now+seconds(30),GWL_UNAVAILABLE);
         assert(failures.Admission(bank,now+seconds(59))==GWL_BUSY);
         assert(failures.Cooling(now+seconds(59))==bank);
+        assert(failures.Degraded()==bank&&failures.Accepted()==0);
+        assert(failures.Degraded()==bank); // cooling expiry alone is not recovery
+        Health::Notifications notices;
+        assert(notices.Update(true,true,bank,0,false,false)==Health::Notice::Reduced);
+        assert(notices.Update(true,true,bank,0,false,false)==Health::Notice::None);
+        assert(notices.Update(true,true,0,inventory,false,false)==Health::Notice::None);
+        assert(notices.Update(true,true,0,bank|inventory,false,false)==Health::Notice::Restored);
+        assert(notices.Update(true,true,0,bank|inventory,false,false)==Health::Notice::None);
         assert(failures.Available(bank|inventory,now+seconds(59))==inventory);
         fail(inventory,now+seconds(59),GWL_PARTIAL);
         fail(bank,now+seconds(60),GWL_UNAVAILABLE);
@@ -695,6 +704,8 @@ int case_live_release_policy(int,char**){
         fail(bank,now+seconds(240),GWL_UNAVAILABLE);
         assert(failures.Admission(bank,now+seconds(539))==GWL_BUSY);
         fail(bank,now+seconds(540),GWL_PARTIAL);
+        assert(failures.Degraded()==0&&failures.Accepted()==(bank|inventory));
+        assert(Health::Entry(failures.Entries(),bank).lastSuccess==now+seconds(540));
         fail(bank,now+seconds(541),GWL_UNAVAILABLE);
         assert(failures.Admission(bank,now+seconds(542))==GWL_OK);
         fail(bank,now+seconds(542),GWL_CONTEXT_CHANGED);
@@ -720,6 +731,11 @@ int case_live_release_policy(int,char**){
         newSession.Finish(inventory,GWL_PARTIAL,now+seconds(1));
         assert(newSession.SharedSuspended()&&newSession.Admission(inventory,now+hours(24))==GWL_INCOMPATIBLE_SHARED_LAYOUT);
         assert(newSession.Cooling(now)==0);
+        assert(newSession.Degraded()==bank&&newSession.Accepted()==0);
+        assert(notices.Update(true,true,bank,0,true,false)==Health::Notice::Unavailable);
+        assert(notices.Update(true,true,bank,0,true,false)==Health::Notice::None);
+        assert(notices.Update(false,false,0,0,false,false)==Health::Notice::None);
+        assert(notices.Update(true,true,0,bank,false,false)==Health::Notice::None);
         assert((newSession.Suspended()&(bank|inventory|GWL_CAP_FAST_LOAD))==(bank|inventory|GWL_CAP_FAST_LOAD));
     }
     QualifyInterface();

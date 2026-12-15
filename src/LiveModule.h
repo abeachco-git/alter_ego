@@ -173,6 +173,10 @@ public:
     }
     const std::optional<Identity>& SelectedIdentity()const{return identity_;}
     // Lifecycle owner only; return negotiated metadata, never a provider call.
+    std::optional<uint32_t> RunningAbiMinor()const{
+        if(!running_)return {};
+        return Legacy().base.abi_minor;
+    }
     std::optional<GWL_Info> RunningInfo()const{
         if(!running_)return {};
         return Legacy().base.info;

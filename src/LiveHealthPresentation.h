@@ -1,0 +1,55 @@
+#pragma once
+#include "LiveFailurePolicy.h"
+
+namespace AlterEgo::Live::Health {
+// Base-operation health, not a claim of per-field coverage or freshness.
+struct Domain {uint64_t bit;const char* name;bool apiAlternative;};
+inline constexpr Domain Domains[]={
+    {GWL_CAP_BUILD,"Builds and skills",true},{GWL_CAP_EQUIPMENT,"Equipment",true},
+    {GWL_CAP_INVENTORY,"Character inventory",true},{GWL_CAP_SHARED_INVENTORY,"Shared inventory",true},
+    {GWL_CAP_BANK,"Bank",true},{GWL_CAP_MATERIALS,"Materials",true},
+    {GWL_CAP_COLLECTIONS,"Collections",true},{GWL_CAP_WALLET,"Wallet",true},
+    {GWL_CAP_VAULT,"Wizard's Vault",true},{GWL_CAP_RANGER_PETS,"Ranger pets",false},
+    {GWL_CAP_FAST_LOAD,"Fast Load",false},{GWL_CAP_CHARACTER_LOCATION,"Character location",false}
+};
+inline const FailurePolicy::Entry& Entry(const std::array<FailurePolicy::Entry,14>& entries,uint64_t bit){
+    // All callers use the fixed single-bit base domains above.
+    unsigned index=0;while(bit>1){bit>>=1;++index;}return entries[index];
+}
+enum class Notice {None,Reduced,Unavailable,Restored};
+// Render-owned presentation only. Cooldown expiry cannot restore a warning;
+// a successful subsequent admitted result must establish recovery.
+class Notifications {
+    uint64_t reported_=0;
+    bool shared_=false,activation_=false;
+public:
+    Notice Update(bool enabled,bool active,uint64_t degraded,uint64_t accepted,bool shared,bool activationFailed){
+        if(!enabled){reported_=0;shared_=activation_=false;return Notice::None;}
+        if(activationFailed&&!activation_){activation_=true;return Notice::Unavailable;}
+        if(!active)return Notice::None;
+        const bool newlyShared=shared&&!shared_;
+        const auto newlyDegraded=degraded&~reported_;
+        if(shared)shared_=true;
+        reported_|=degraded;
+        if(newlyShared)return Notice::Unavailable;
+        if(newlyDegraded)return Notice::Reduced;
+        if(!shared&&!degraded&&(reported_||shared_||activation_)&&
+           (accepted&reported_)==reported_&&accepted){
+            reported_=0;shared_=activation_=false;return Notice::Restored;
+        }
+        return Notice::None;
+    }
+};
+inline const char* Result(const FailurePolicy::Entry& e){
+    if(!e.sampled)return "Not sampled";
+    if(e.malformed)return "Malformed response";
+    switch(e.lastStatus){
+    case GWL_OK:return "Accepted";
+    case GWL_PARTIAL:return "Accepted (partial)";
+    case GWL_UNAVAILABLE:return "Read unavailable";
+    case GWL_INCOMPATIBLE_LAYOUT:return "Incompatible layout";
+    case GWL_INCOMPATIBLE_SHARED_LAYOUT:return "Incompatible shared layout";
+    default:return "Other result";
+    }
+}
+}

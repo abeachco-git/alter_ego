@@ -76,7 +76,7 @@ Snapshot FromManager(const Manager& manager){
     view.updateAvailable=status.updateAvailable;view.offline=status.offline;
     view.manualSelected=status.selected&&status.selected->Manual();
     view.selectedIdentity=status.selected;view.mappedIdentity=manager.MappedIdentity();
-    view.runningInfo=manager.RunningInfo();
+    view.runningInfo=manager.RunningInfo();view.abiMinor=manager.RunningAbiMinor();
     view.candidate=status.candidate;view.availableVersion=status.availableVersion;view.message=status.message;
     view.activationFailure=status.activationFailure;
     return view;
@@ -236,7 +236,7 @@ Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,cons
         const auto outcome=result.malformedReply?GWL_UNAVAILABLE:
             (result.disposition==ReadDisposition::Accepted||
              result.disposition==ReadDisposition::ProviderStatus)?result.status:GWL_BUSY;
-        state->failures.Finish(capability,outcome,Clock::now());
+        state->failures.Finish(capability,outcome,Clock::now(),result.malformedReply);
         finish.pending=false;
         if(state->failures.SharedSuspended()){
             state->gameplay.Invalidate();
@@ -1052,6 +1052,9 @@ Snapshot Status(){
         view.sharedLayoutSuspended=state->failures.SharedSuspended();
         view.suspendedCapabilities=FailurePolicy::WithExtensions(state->failures.Suspended())&view.capabilities;
         view.coolingCapabilities=FailurePolicy::WithExtensions(state->failures.Cooling(Clock::now()))&view.capabilities;
+        view.degradedOperations=state->failures.Degraded()&view.capabilities;
+        view.acceptedOperations=state->failures.Accepted()&view.capabilities;
+        view.operationHealth=state->failures.Entries();
         return view;
     }
     Snapshot view;view.message="Companion storage unavailable.";return view;

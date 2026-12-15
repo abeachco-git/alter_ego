@@ -106,6 +106,7 @@ public:
     // Read on the serialized management worker, not from the UI thread.
     const std::optional<Identity>& MappedIdentity()const{return module_.SelectedIdentity();}
     std::optional<GWL_Info> RunningInfo()const{return module_.RunningInfo();}
+    std::optional<uint32_t> RunningAbiMinor()const{return module_.RunningAbiMinor();}
     // Observations use the module call gate; they do not read mutable
     // management state or retain provider function pointers.
     uint64_t Capabilities(){return module_.Capabilities();}

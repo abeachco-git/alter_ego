@@ -1,5 +1,6 @@
 #pragma once
 #include "LiveInterface.h"
+#include "LiveFailurePolicy.h"
 #include "LiveGameplayContext.h"
 #include "CharacterBuildTypes.h"
 #include "LiveConfiguration.h"
@@ -21,6 +22,9 @@ struct Snapshot {
     bool enabled=false,sharedLayoutSuspended=false;
     bool accountEstablished=false,gameplayReady=false;
     uint64_t capabilities=0,suspendedCapabilities=0,coolingCapabilities=0;
+    uint64_t degradedOperations=0,acceptedOperations=0;
+    std::array<FailurePolicy::Entry,14> operationHealth{};
+    std::optional<uint32_t> abiMinor;
     std::optional<ReleaseOffer> candidate;
     std::optional<Identity> selectedIdentity,mappedIdentity;
     std::optional<GWL_Info> runningInfo;

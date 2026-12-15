@@ -2642,6 +2642,7 @@ void AddonRender() {
     if(toggles&2){g_AchView.popoutVisible=!g_AchView.popoutVisible;SaveAchTrackerState();}
     AlterEgo::RuntimeFrame::Maintain(g_Startup,g_AccountNormalizer,g_SelectedAccountFilter,g_CurrentCharName,
         g_ChatBuildDetection,g_Achievements,achievementsAvailable,ObserveCharacterActivity,PollAchievementCachePersistence);
+    AlterEgo::SettingsView::NotifyLiveHealth();
 
     // Establish host scopes lazily, after nonvisual work can open a surface.
     // Library retirement and achievement demand revocation still run when
@@ -2717,8 +2718,10 @@ void AddonRender() {
     RenderNavigationControls(g_NavigationView,NavigationBlocked(),
         [](int direction){RequestUserNavigation({-1,-1,direction});});
     BeginNavigationFrame();
+    AlterEgo::SettingsView::RenderLiveHeader();
         // Account selector shares the navigation header, never overlays main tabs.
         if (AlterEgo::GW2API::IsMultiAccount()) {
+            ImGui::SameLine();
             const auto& accounts = AlterEgo::GW2API::GetAccounts(false);
             std::string currentLabel = "All Accounts";
             for (const auto& acct : accounts) {

@@ -14,6 +14,9 @@ public:
         unsigned consecutive=0;
         Clock::time_point retry{};
         bool suspended=false,inFlight=false;
+        bool sampled=false,malformed=false;
+        GWL_Status lastStatus=GWL_OK;
+        Clock::time_point lastSuccess{},lastFailure{};
     };
 private:
     std::array<Entry,14> entries_{};
@@ -67,6 +70,24 @@ public:
         return result;
     }
     bool SharedSuspended()const{return sharedSuspended_;}
+    const std::array<Entry,14>& Entries()const{return entries_;}
+    uint64_t Degraded()const{
+        uint64_t bits=0;
+        for(unsigned i=1;i<entries_.size();++i){
+            const auto& e=entries_[i];
+            if(e.suspended||e.consecutive>=3||(e.sampled&&e.lastStatus==GWL_INCOMPATIBLE_SHARED_LAYOUT))bits|=uint64_t{1}<<i;
+        }
+        return bits;
+    }
+    uint64_t Accepted()const{
+        uint64_t bits=0;
+        if(sharedSuspended_)return bits;
+        for(unsigned i=1;i<entries_.size();++i){
+            const auto& e=entries_[i];
+            if(e.sampled&&(e.lastStatus==GWL_OK||e.lastStatus==GWL_PARTIAL))bits|=uint64_t{1}<<i;
+        }
+        return bits;
+    }
     static constexpr uint64_t WithExtensions(uint64_t mask){
         uint64_t result=mask;
         for(unsigned i=1;i<14;++i)if(mask&(uint64_t{1}<<i))result|=OperationBits(uint64_t{1}<<i);
@@ -92,10 +113,17 @@ public:
         if(status==GWL_OK)Find(bit)->inFlight=true;
         return status;
     }
-    void Finish(uint64_t bit,GWL_Status status,Clock::time_point now){
+    void Finish(uint64_t bit,GWL_Status status,Clock::time_point now,bool malformed=false){
         auto* e=Find(bit);if(!e||!e->inFlight)return;
         e->inFlight=false;
         if(sharedSuspended_)return;
+        // Record only the same admitted outcomes that drive the failure policy.
+        if(status==GWL_OK||status==GWL_PARTIAL||status==GWL_UNAVAILABLE||
+           status==GWL_INCOMPATIBLE_LAYOUT||status==GWL_INCOMPATIBLE_SHARED_LAYOUT){
+            e->sampled=true;e->lastStatus=status;e->malformed=malformed;
+            if(status==GWL_OK||status==GWL_PARTIAL)e->lastSuccess=now;
+            else e->lastFailure=now;
+        }
         if(status==GWL_INCOMPATIBLE_SHARED_LAYOUT){sharedSuspended_=true;return;}
         if(status==GWL_OK||status==GWL_PARTIAL){e->consecutive=0;e->retry={};return;}
         if(status==GWL_INCOMPATIBLE_LAYOUT){e->suspended=true;e->retry={};return;}

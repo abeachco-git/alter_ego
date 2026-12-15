@@ -26,6 +26,8 @@
 #include "HttpClient.h"
 #include "PublicSeedRuntime.h"
 #include "LiveRuntime.h"
+#include "LiveHealthPresentation.h"
+#include <sstream>
 
 namespace AlterEgo::SettingsView {
 // Discover Windows-installed standalone fonts off the render thread.
@@ -291,6 +293,156 @@ bool RenderRosterAppearance(const RosterAppearance& prefs,bool menu){
     ImGui::PopID();
     return changed;
 }
+namespace {
+using Live::RuntimeHost::Snapshot;
+using namespace Live::Health;
+const char* HealthLabel(const Snapshot& live){
+    if(!live.installed&&!live.active)return live.enabled&&!live.activationFailure.empty()?"Activation failed":"Not installed";
+    if(!live.enabled)return "Disabled";
+    if(live.sharedLayoutSuspended)return "Incompatible shared layout";
+    if(!live.active)return live.activationFailure.empty()?"Waiting for activation":"Activation failed";
+    if(live.degradedOperations)return "Reduced functionality";
+    if(!live.gameplayReady)return "Waiting for gameplay";
+    if(!live.acceptedOperations)return "Waiting for observations";
+    return "No detected Live failures";
+}
+ImVec4 HealthColor(const Snapshot& live){
+    if(live.enabled&&(live.sharedLayoutSuspended||(!live.active&&!live.activationFailure.empty())))return UI::DestructiveText;
+    if(live.enabled&&live.active&&live.degradedOperations)return UI::WarningText;
+    if(live.enabled&&live.active&&live.gameplayReady&&live.acceptedOperations)return UI::SuccessText;
+    return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+}
+const char* DomainLabel(const Snapshot& live,const Domain& domain){
+    const auto& e=Entry(live.operationHealth,domain.bit);
+    if(!(live.capabilities&domain.bit))return "Not advertised";
+    if(live.sharedLayoutSuspended||e.suspended)return domain.apiAlternative?"Suspended; API alternative":"Suspended; Live-only unavailable";
+    if(live.degradedOperations&domain.bit)return domain.apiAlternative?"Degraded; API alternative":"Degraded; Live-only affected";
+    if(e.sampled&&e.lastStatus==GWL_UNAVAILABLE)return "Temporary read failure";
+    return Result(e);
+}
+std::string Report(const Snapshot& live){
+    using Clock=Live::FailurePolicy::Clock;
+    const auto now=Clock::now();
+    std::ostringstream out;
+    out<<"Alter Ego GW2 Live diagnostics\nAlter Ego: "<<BuildInfo::FileVersion()<<" commit "<<BuildInfo::Commit()
+       <<"\nStatus: "<<HealthLabel(live)<<"\nEnabled: "<<live.enabled<<" Active: "<<live.active
+       <<" Gameplay verified: "<<live.gameplayReady<<"\n";
+    if(live.runningInfo){
+        const auto& info=*live.runningInfo;
+        out<<"GW2 Live: "<<info.product_major<<'.'<<info.product_minor<<'.'<<info.product_patch<<" commit "<<info.commit<<"\n";
+    }
+    if(live.mappedIdentity)out<<"DLL SHA-256: "<<live.mappedIdentity->digest<<"\n";
+    if(live.abiMinor)out<<"Negotiated ABI: 1."<<*live.abiMinor<<"\n";
+    // Executable identity is limited to the loaded process image's PE metadata.
+    // No addresses, paths, native gameplay memory or account data are exported.
+    if(const auto image=GetModuleHandleW(nullptr)){
+        const auto* base=reinterpret_cast<const unsigned char*>(image);
+        const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if(dos->e_magic==IMAGE_DOS_SIGNATURE&&dos->e_lfanew>=static_cast<LONG>(sizeof(IMAGE_DOS_HEADER))&&dos->e_lfanew<4096){
+            const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+dos->e_lfanew);
+            if(nt->Signature==IMAGE_NT_SIGNATURE&&nt->OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR_MAGIC)
+                out<<"Game executable PE timestamp: "<<nt->FileHeader.TimeDateStamp<<" image bytes: "<<nt->OptionalHeader.SizeOfImage<<"\n";
+        }
+    }
+    out<<"Advertised mask: 0x"<<std::hex<<live.capabilities<<" suspended: 0x"<<live.suspendedCapabilities
+       <<" cooling: 0x"<<live.coolingCapabilities<<std::dec<<"\n";
+    out<<"Report UTC epoch seconds: "<<std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count()<<"\n";
+    for(const auto& domain:Domains){
+        const auto& e=Entry(live.operationHealth,domain.bit);
+        out<<domain.name<<": "<<DomainLabel(live,domain);
+        if(live.capabilities&domain.bit){
+            if(e.sampled)out<<"; last result "<<Result(e)<<" ("<<e.lastStatus<<")";
+            out<<"; consecutive failures "<<e.consecutive;
+            if(e.lastSuccess!=Clock::time_point{})out<<"; last accepted "<<std::chrono::duration_cast<std::chrono::seconds>(now-e.lastSuccess).count()<<"s ago";
+            if(e.lastFailure!=Clock::time_point{})out<<"; last failure "<<std::chrono::duration_cast<std::chrono::seconds>(now-e.lastFailure).count()<<"s ago";
+            if(e.retry>now)out<<"; retry in "<<std::chrono::duration_cast<std::chrono::seconds>(e.retry-now).count()<<"s";
+        }
+        out<<"\n";
+    }
+    out<<"API alternatives are field/context dependent; actual source and age are shown by the owning views. "
+       <<"Accepted partial results do not establish complete field coverage. Fast Load acceptance means submission, not completion.\n";
+    return out.str();
+}
+void RenderLiveSettings(const Snapshot& live){
+    using namespace Live::RuntimeHost;
+    ImGui::TextColored(HealthColor(live),"%s",HealthLabel(live));
+    if(!live.provisioned){ImGui::TextWrapped("%s",live.message.c_str());}
+    else{
+        if(live.offline)ImGui::TextWrapped("Update service unavailable; retained installation is unchanged.");
+        if(live.enabled&&!live.activationFailure.empty())ImGui::TextWrapped("Activation failed: %s",live.activationFailure.c_str());
+        if(!live.message.empty()&&live.message!=live.activationFailure)ImGui::TextWrapped("%s",live.message.c_str());
+        if(live.active&&live.enabled){
+            for(const auto& domain:Domains){
+                if(!(live.capabilities&domain.bit))continue;
+                const bool affected=live.sharedLayoutSuspended||(live.degradedOperations&domain.bit);
+                ImGui::TextUnformatted(domain.name);ImGui::SameLine();
+                if(affected)ImGui::TextColored(UI::WarningText,"%s",DomainLabel(live,domain));
+                else ImGui::TextDisabled("%s",DomainLabel(live,domain));
+            }
+        }
+            if(live.busy){
+                ImGui::TextDisabled("Companion operation in progress...");
+                if(live.checking&&!live.togglePending&&RenderActionButton(live.enabled?"Disable Live (cancel check)":"Enable Live (cancel check)"))
+                    Submit(live.enabled?Action::Disable:Action::Enable);
+            }
+            else{
+                if(RenderActionButton("Check for updates"))Submit(Action::Check);
+                if(live.updateAvailable&&live.candidate){
+                    ImGui::Text("Available version: %s",live.availableVersion.c_str());
+                    if(RenderActionButton(live.manualSelected?"Replace with GitHub release":live.installed?"Update from GitHub":"Install from GitHub"))Submit(Action::Install,*live.candidate);
+                }
+                if(RenderActionButton(live.enabled?"Disable Live":"Enable Live"))
+                    Submit(live.enabled?Action::Disable:Action::Enable);
+                if(RenderActionButton("Open companion folder"))Submit(Action::OpenFolder);
+                ImGui::TextWrapped("Manual installation: place a trusted GW2Live.dll in this folder and select Install local DLL. If Live is enabled, it activates immediately.");
+                if(RenderActionButton("Install local DLL"))Submit(Action::ImportManual);
+                if(live.installed&&RenderActionButton("Remove Live"))Submit(Action::Remove);
+
+            }
+
+    }
+    if(RenderActionButton("Copy diagnostics")){
+        CopyToClipboard(Report(live));
+    }
+}
+}
+void RenderLiveHeader(){
+    const auto live=Live::RuntimeHost::Status();
+    ImGui::PushStyleColor(ImGuiCol_Text,HealthColor(live));
+    const bool clicked=UI::Button("Live##ae_live_health",ImVec2(0,0),UI::ButtonRole::Compact);
+    ImGui::PopStyleColor();
+    if(ImGui::IsItemHovered()){
+        std::string tip=HealthLabel(live);
+        if(live.active&&live.enabled&&(live.degradedOperations||live.sharedLayoutSuspended))
+            for(const auto& domain:Domains)if((live.capabilities&domain.bit)&&
+                (live.sharedLayoutSuspended||(live.degradedOperations&domain.bit))){
+                tip+="\n";tip+=domain.name;tip+=": ";tip+=DomainLabel(live,domain);
+            }
+        tip+="\nClick for GW2 Live settings.";
+        UI::Hint(tip.c_str());
+    }
+    if(clicked)UI::OpenContainedPopup("##ae_live_settings");
+    if(UI::BeginContainedPopup("##ae_live_settings")){
+        ImGui::TextUnformatted("GW2 Live");
+        ImGui::Separator();
+        RenderLiveSettings(live);
+        ImGui::EndPopup();
+    }
+}
+void NotifyLiveHealth(){
+    static Live::Health::Notifications notices;
+    if(!APIDefs)return;
+    const auto live=Live::RuntimeHost::Status();
+    switch(notices.Update(live.enabled,live.active,live.degradedOperations,live.acceptedOperations,
+        live.sharedLayoutSuspended,!live.active&&!live.activationFailure.empty())){
+    case Notice::Reduced:APIDefs->GUI_SendAlert("GW2 Live: reduced functionality. See Live settings for details.");break;
+    case Notice::Unavailable:APIDefs->GUI_SendAlert("GW2 Live: unavailable. See Live settings for details.");break;
+    case Notice::Restored:APIDefs->GUI_SendAlert("GW2 Live: previously affected operations recovered.");break;
+    default:break;
+    }
+}
+
 void Render(const Context& view) {
     static bool accountsOpen=!NativeAccounts::HasLinkedAccounts(),generalOpen=true,appearanceOpen=true,charactersOpen=true,refreshOpen=true,maintenanceOpen=false;
     static bool catalogsOpen=false,storageOpen=false,apiOpen=false,buildOpen=false,liveOpen=false;
@@ -351,54 +503,7 @@ void Render(const Context& view) {
     if(ImGui::Checkbox("Auto alarm",&view.vaultAutoAlarm))view.savePreferences();
     if(ImGui::IsItemHovered())UI::Hint("Automatically remind for specific scheduled, unfinished Vault objectives. Dismiss or switch off a bell to mute that event until its objective resets.");
     ImGui::Unindent();}
-    if(Section("GW2 Live",liveOpen)){
-        using namespace AlterEgo::Live::RuntimeHost;
-        const auto live=Status();
-        if(!live.provisioned){
-            ImGui::TextWrapped("%s",live.message.c_str());
-        }else{
-            ImGui::TextUnformatted(live.active&&live.enabled?"Active":live.installed?(live.enabled?"Installed":"Installed (disabled)"):"Not installed");
-            if(live.offline)ImGui::TextWrapped("Update service unavailable; retained verified installation is unchanged.");
-            if(live.enabled&&!live.activationFailure.empty())
-                ImGui::TextWrapped("Activation failed: %s",live.activationFailure.c_str());
-            if(!live.message.empty()&&live.message!=live.activationFailure)ImGui::TextWrapped("%s",live.message.c_str());
-            if(live.active&&live.enabled&&!live.sharedLayoutSuspended&&!live.gameplayReady)
-                ImGui::TextDisabled(live.accountEstablished?"Account previously verified; waiting for gameplay.":"Waiting for verified gameplay identity.");
-            if(live.sharedLayoutSuspended)
-                ImGui::TextWrapped("Live gameplay capabilities suspended (incompatible shared layout).");
-            else if(live.suspendedCapabilities||live.coolingCapabilities){
-                constexpr struct {uint64_t bit;const char* name;} domains[]={
-                    {GWL_CAP_BUILD,"Build"},{GWL_CAP_EQUIPMENT,"Equipment"},{GWL_CAP_INVENTORY,"Character inventory"},
-                    {GWL_CAP_SHARED_INVENTORY,"Shared inventory"},{GWL_CAP_BANK,"Bank"},{GWL_CAP_MATERIALS,"Materials"},
-                    {GWL_CAP_COLLECTIONS,"Collections"},{GWL_CAP_WALLET,"Wallet"},{GWL_CAP_VAULT,"Wizard's Vault"},
-                    {GWL_CAP_RANGER_PETS,"Ranger pets"},{GWL_CAP_FAST_LOAD,"Fast Load"}};
-                for(const auto& domain:domains){
-                    if(live.suspendedCapabilities&domain.bit)ImGui::TextWrapped("%s: suspended (incompatible layout).",domain.name);
-                    else if(live.coolingCapabilities&domain.bit)ImGui::TextDisabled("%s: cooling down after failed requests.",domain.name);
-                }
-            }
-            if(live.busy){
-                ImGui::TextDisabled("Companion operation in progress...");
-                if(live.checking&&!live.togglePending&&RenderActionButton(live.enabled?"Disable Live (cancel check)":"Enable Live (cancel check)"))
-                    Submit(live.enabled?Action::Disable:Action::Enable);
-            }
-            else{
-                if(RenderActionButton("Check for updates"))Submit(Action::Check);
-                if(live.updateAvailable&&live.candidate){
-                    ImGui::Text("Available version: %s",live.availableVersion.c_str());
-                    if(RenderActionButton(live.manualSelected?"Replace with GitHub release":live.installed?"Update from GitHub":"Install from GitHub"))Submit(Action::Install,*live.candidate);
-                }
-                if(RenderActionButton(live.enabled?"Disable Live":"Enable Live"))
-                    Submit(live.enabled?Action::Disable:Action::Enable);
-                if(RenderActionButton("Open companion folder"))Submit(Action::OpenFolder);
-                ImGui::TextWrapped("Manual installation: place a trusted GW2Live.dll in this folder and select Install local DLL. If Live is enabled, it activates immediately.");
-                if(RenderActionButton("Install local DLL"))Submit(Action::ImportManual);
-                if(live.installed&&RenderActionButton("Remove Live"))Submit(Action::Remove);
-
-            }
-        }
-        ImGui::Unindent();
-    }
+    if(Section("GW2 Live",liveOpen)){RenderLiveSettings(Live::RuntimeHost::Status());ImGui::Unindent();}
     if(Section("Appearance",appearanceOpen)){
     if(UI::WindowTransparencyControl())view.savePreferences();
     ImGui::Spacing();
