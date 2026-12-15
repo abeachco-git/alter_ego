@@ -521,6 +521,8 @@ void CheckConfiguration(){
     // positive IDs which cannot yet enter the qualified display projection.
     {
         auto demandRows=allBuilds;
+        // Explicitly include the second skill coordinate in this metadata fixture.
+        for(auto& demand:demandRows)demand.skills[4]={GWL_VALUE_KNOWN,12};
         demandRows[0].skills[0]={GWL_VALUE_KNOWN,999};
         demandRows[1].skills[0]={GWL_VALUE_KNOWN,111};
         demandRows[2].skills[0]={GWL_VALUE_KNOWN,222};
