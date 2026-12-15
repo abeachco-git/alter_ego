@@ -33,7 +33,7 @@ inline const char* Scope(Domain d){
 inline bool Known(GWL_U32 v){return v.state==GWL_VALUE_KNOWN;}
 inline std::optional<Admission> Qualify(Domain domain,const std::string& account,
     const std::string& character,const Extent& extent,GWL_Status status,
-    const std::vector<GWL_ItemRow>& wire,const std::set<uint32_t>& publicIds){
+    const std::vector<GWL_ItemRow>& wire){
     const bool bags=domain==Domain::Bags;
     const auto scope=Scope(domain);
     if(domain==Domain::Materials||!*scope||account.empty()||(bags?character.empty():!character.empty())||
@@ -65,7 +65,7 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
                    (Known(row.bag_capacity)&&(!row.bag_capacity.value||
                        row.bag_capacity.value>GWL_MAX_ITEMS||
                        (capacity&&*capacity!=row.bag_capacity.value))))return {};
-                if(!Known(row.item_id)||!publicIds.count(row.item_id.value))continue;
+                if(!Known(row.item_id))continue;
                 bag.item=row.item_id.value;
                 if(Known(row.bag_capacity))bag.capacity=row.bag_capacity.value;
                 if(!bag.capacity)extentKnown=false;
@@ -83,7 +83,7 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
         Slot slot;slot.account=account;slot.character=character;slot.scope=scope;
         slot.position=bags?std::to_string(row.container)+"/"+std::to_string(row.position):std::to_string(row.position);
         if(row.state==GWL_SLOT_OCCUPIED){
-            if(!Known(row.item_id)||!publicIds.count(row.item_id.value))continue;
+            if(!Known(row.item_id))continue;
             if(Known(row.quantity)&&!row.quantity.value)return {};
             slot.id=row.item_id.value;
             if(Known(row.quantity))slot.count=row.quantity.value;
@@ -106,8 +106,7 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
 // PARTIAL may use the global safety ceiling for flat coordinates, never as
 // a storage extent; bag contents need an explicit same-reply capacity.
 inline std::optional<Admission> QualifyReply(Domain domain,const std::string& account,
-    const std::string& character,GWL_Status status,const std::vector<GWL_ItemRow>& rows,
-    const std::set<uint32_t>& publicIds,const std::set<uint32_t>& publicBags){
+    const std::string& character,GWL_Status status,const std::vector<GWL_ItemRow>& rows){
     if(domain==Domain::Materials||!gwl_contract::successful_read(status)||rows.empty()||rows.size()>GWL_MAX_ITEMS)return {};
     const bool complete=status==GWL_OK;
     Extent extent;extent.complete=complete;
@@ -136,19 +135,17 @@ inline std::optional<Admission> QualifyReply(Domain domain,const std::string& ac
                 if(capacity>GWL_MAX_ITEMS-total)return {};
                 total+=capacity;extent.bags[row.position]=capacity;
             }else if(complete)return {};
-            // The provider's geometry is independent of public metadata.
-            // An unqualified bag definition must not become a bag identity.
-            if(Known(row.item_id)&&!publicBags.count(row.item_id.value))row.item_id={};
+            // Canonical bag coordinates and observed item identity are independent of catalog enrichment.
         }
         if(complete&&total!=wire.size())return {};
     }
-    return Qualify(domain,account,character,extent,status,wire,publicIds);
+    return Qualify(domain,account,character,extent,status,wire);
 }
-// Reuse existing geometry and definition admission. Optional instance
+// Reuse existing geometry and wire admission. Optional instance
 // fields never control admission of an independently valid count.
 inline std::optional<Admission> QualifyBoundReply(Domain domain,const std::string& account,
     const std::string& character,GWL_Status status,const std::vector<GWL_BoundItemRow>& rows,
-    const std::set<uint32_t>& publicIds,const std::set<uint32_t>& publicBags,bool bindingAdvertised){
+    bool bindingAdvertised){
     if(rows.size()>GWL_MAX_ITEMS)return {};
     std::vector<GWL_ItemRow> base;
     base.reserve(rows.size());
@@ -164,7 +161,7 @@ inline std::optional<Admission> QualifyBoundReply(Domain domain,const std::strin
             domain==Domain::Bags?std::to_string(r.container)+"/"+std::to_string(r.position):std::to_string(r.position);
         if(!facts.emplace(position,ItemBinding::FromDecoded(*decoded)).second)return {};
     }
-    auto result=QualifyReply(domain,account,character,status,base,publicIds,publicBags);
+    auto result=QualifyReply(domain,account,character,status,base);
     if(!result)return {};
     for(auto& slot:result->values.slots)if(slot.id){
         const auto it=facts.find(slot.position);if(it!=facts.end())ApplyBinding(slot,it->second);

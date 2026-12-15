@@ -842,9 +842,7 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
         });
         const auto received=std::chrono::steady_clock::now();
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;
-        std::set<uint32_t> candidates;
-        for(const auto& row:result.rows)if(row.balance.state==GWL_VALUE_KNOWN)candidates.insert(row.currency_id);
-        const auto rows=LiveWallet::Qualified(result.rows,QualifiedCurrencyIds(root,candidates));
+        const auto rows=LiveWallet::Qualified(result.rows);
         if(rows.empty())return false;
         const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
         return CommitIfCharacterCurrent(account,sample->address,[&]{
@@ -900,9 +898,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             const auto result=LiveHost::ReadMaterials(*request,GWL_MAX_ITEMS,current);
             const auto received=std::chrono::steady_clock::now();
             if(result.disposition!=Live::ReadDisposition::Accepted)return false;
-            std::set<uint32_t> candidates;
-            for(const auto& row:result.rows)if(row.item_id)candidates.insert(row.item_id);
-            const auto values=LiveMaterials::Qualified(result.rows,QualifiedMaterialIds(root,candidates));
+            const auto values=LiveMaterials::Qualified(result.rows);
             if(values.empty())return false;
             const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
             return CommitIfCharacterCurrent(account,sample->address,[&]{
@@ -919,13 +915,9 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
         const auto result=read(*request,GWL_MAX_ITEMS,current);
         const auto received=std::chrono::steady_clock::now();
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;
-        std::set<uint32_t> candidates;
-        for(const auto& row:result.rows)
-            if(row.item.item_id.state==GWL_VALUE_KNOWN&&row.item.item_id.value)candidates.insert(row.item.item_id.value);
-        const auto definitions=QualifiedStorageIds(root,candidates);
         const auto bindingBit=bags?GWL_CAP_INVENTORY_BINDING:domain==LiveStorage::Domain::Bank?GWL_CAP_BANK_BINDING:GWL_CAP_SHARED_BINDING;
         const auto qualified=LiveStorage::QualifyBoundReply(domain,account.id,bags?sample->address.name:std::string{},
-            result.status,result.rows,definitions.items,definitions.bags,(result.extensionCapabilities&bindingBit)!=0);
+            result.status,result.rows,(result.extensionCapabilities&bindingBit)!=0);
         if(!qualified)return false;
         const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
         return CommitIfCharacterCurrent(account,sample->address,[&]{

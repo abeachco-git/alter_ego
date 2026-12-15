@@ -2926,7 +2926,7 @@ int case_database_core(int, char**) {
         GWL_BoundItemRow bound{occupied,{}};
         bound.binding.account_bound=known(0);bound.binding.character_bound=known(1);
         bound.binding.owner_state=GWL_OWNER_KNOWN;std::memcpy(bound.binding.bound_character,"Other",5);
-        const auto bank=L::QualifyBoundReply(L::Domain::Bank,"A","",GWL_PARTIAL,{bound,{empty,{}}},{11},{},true);assert(bank);
+        const auto bank=L::QualifyBoundReply(L::Domain::Bank,"A","",GWL_PARTIAL,{bound,{empty,{}}},true);assert(bank);
         const auto bankFields=LS::Fields(L::Domain::Bank,address,*bank);assert(bankFields&&bankFields->size()==2);
         assert(LS::Capture(root,L::Domain::Bank,address,100000001,*bank,[]{return true;}).Complete(2));
         auto receipt=LS::Capture(root,L::Domain::Bank,address,100000002,*bank,[]{return true;});
@@ -2961,14 +2961,14 @@ int case_database_core(int, char**) {
         assert(occupiedEvidence.slot.binding==AlterEgo::NativeInventory::Binding::Character&&occupiedEvidence.slot.boundTo=="Other"&&occupiedEvidence.observedUs==100000002);
         assert(rows[0].field.binding&&rows[0].field.binding->accountBound==false&&rows[0].field.binding->owner=="Other");
         auto matching=occupied;matching.quantity=known(2);
-        const auto agreement=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{matching},{11});assert(agreement);
+        const auto agreement=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{matching});assert(agreement);
         assert(LS::Capture(root,L::Domain::Bank,address,100000003,*agreement,[]{return true;}).Complete(1));
         assert(!LS::Read(db,L::Domain::Bank,address).front().field.binding);
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_binding")==0);
         projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
         assert(!projection.states[0].liveConflict); // omitted API position is not a contradiction
         auto change=occupied;change.quantity=known(7);
-        const auto partial=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{change},{11});assert(partial);
+        const auto partial=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{change});assert(partial);
         receipt=LS::Capture(root,L::Domain::Bank,address,100000004,*partial,[]{return true;});
         assert(receipt.Complete(1));rows=LS::Read(db,L::Domain::Bank,address);
         assert(rows[0].field.quantity==7&&rows[0].Eligible(receipt.stamp)&&!rows[1].Eligible(receipt.stamp));
@@ -2999,9 +2999,9 @@ int case_database_core(int, char**) {
         // expiration and a stale replay; newer comparable evidence resolves it.
         db.Exec("INSERT INTO native_inventory_slots VALUES('A','Bank','','2',11,2,1,'',-1,-1)");
         auto beyond=matching;beyond.position=2;
-        const auto extended=L::Qualify(L::Domain::Bank,"A","",L::Extent{3,{},true},GWL_PARTIAL,{beyond},{11});assert(extended);
+        const auto extended=L::Qualify(L::Domain::Bank,"A","",L::Extent{3,{},true},GWL_PARTIAL,{beyond});assert(extended);
         assert(LS::Capture(root,L::Domain::Bank,address,101000000,*extended,[]{return true;}).Complete(1));
-        const auto whole=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_OK,{matching,empty},{11});assert(whole&&whole->completePositions);
+        const auto whole=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_OK,{matching,empty});assert(whole&&whole->completePositions);
         receipt=LS::Capture(root,L::Domain::Bank,address,101000001,*whole,[]{return true;});
         assert(receipt.Complete(2)&&receipt.completePositions);
         assert(LS::Read(db,L::Domain::Bank,address).size()==2);
@@ -3030,7 +3030,7 @@ int case_database_core(int, char**) {
         // Occupied unknown quantities survive retention and do not erase a
         // comparable API count. A different item still contradicts occupancy.
         auto unknownQuantity=occupied;unknownQuantity.quantity={};
-        auto unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_OK,{unknownQuantity,empty},{11});
+        auto unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_OK,{unknownQuantity,empty});
         assert(unknownBank&&!unknownBank->completePositions);
         receipt=LS::Capture(root,L::Domain::Bank,address,101000007,*unknownBank,[]{return true;});
         assert(receipt.Complete(2)&&!receipt.completePositions);
@@ -3041,15 +3041,15 @@ int case_database_core(int, char**) {
         }));
         assert(db.Scalar("SELECT quantity FROM native_inventory_slots WHERE scope='Bank' AND position='0'")==2);
         unknownQuantity.item_id=known(12);
-        unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{unknownQuantity,empty},{12});
+        unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{unknownQuantity,empty});
         assert(unknownBank&&LS::Capture(root,L::Domain::Bank,address,101000008,*unknownBank,[]{return true;}).Complete(2));
         assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
         db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=101000009 WHERE scope='Bank'");
         assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
         // Character-scoped and shared account observations remain independent.
         const GWL_ItemRow bagRow{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(1)};
-        const auto bag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},GWL_OK,{occupied,bagRow},{11,99});assert(bag&&bag->completePositions);
-        const auto shared=L::Qualify(L::Domain::Shared,"A","",L::Extent{2,{},true},GWL_PARTIAL,{empty},{11});assert(shared);
+        const auto bag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},GWL_OK,{occupied,bagRow});assert(bag&&bag->completePositions);
+        const auto shared=L::Qualify(L::Domain::Shared,"A","",L::Extent{2,{},true},GWL_PARTIAL,{empty});assert(shared);
         receipt=LS::Capture(root,L::Domain::Bags,address,101000000,*bag,[]{return true;});
         assert(receipt.Complete(2)&&receipt.completePositions);
         assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage")==2);

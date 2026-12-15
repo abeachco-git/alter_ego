@@ -6,15 +6,13 @@ namespace AlterEgo::NativeInventory::LiveWallet {
 // No balances are retained here. The account owner serializes admission;
 // this is only a monotonic attempt clock and a session-local evidence receipt.
 using Cadence=LiveDemand::Cadence<RefreshEngine::LiveReadScope::Wallet>;
-// Wire validity is necessary, not sufficient. Public definitions are
-// independently qualified by the existing currency catalog owner.
-inline std::vector<CurrencyBalance> Qualified(const std::vector<GWL_WalletRow>& rows,
-    const std::set<uint32_t>& publicIds){
+// Wire identity and balance are independent of public currency definitions.
+inline std::vector<CurrencyBalance> Qualified(const std::vector<GWL_WalletRow>& rows){
     std::vector<CurrencyBalance> out;
     std::set<uint32_t> seen;
     for(const auto& row:rows){
         if(!gwl_contract::row(row)||!seen.insert(row.currency_id).second)return {};
-        if(row.balance.state!=GWL_VALUE_KNOWN||!publicIds.count(row.currency_id)||
+        if(row.balance.state!=GWL_VALUE_KNOWN||
            row.balance.value>static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))continue;
         out.push_back({row.currency_id,static_cast<int64_t>(row.balance.value)});
     }
