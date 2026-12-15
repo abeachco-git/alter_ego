@@ -413,17 +413,29 @@ void RenderLiveHeader(){
     const auto title=window->TitleBarRect();
     const auto& style=ImGui::GetStyle();
     const float font=ImGui::GetFontSize();
-    // Match the native title-bar close/collapse control reservations.
-    // Register an absolute item without ItemSize or cursor changes: navigation
-    // and the first content row retain their exact original layout.
-    float right=title.Max.x-font-2.f*style.FramePadding.x-style.ItemInnerSpacing.x;
-    if(!(window->Flags&ImGuiWindowFlags_NoCollapse)&&style.WindowMenuButtonPosition==ImGuiDir_Right)
-        right-=font+style.ItemInnerSpacing.x;
+    // Follow the native title text placement, not the content cursor.
+    // The Live label is plain colored text, with no button background.
+    float padLeft=style.FramePadding.x,padRight=style.FramePadding.x+font;
+    if(!(window->Flags&ImGuiWindowFlags_NoCollapse)){
+        if(style.WindowMenuButtonPosition==ImGuiDir_Left)padLeft+=font;
+        if(style.WindowMenuButtonPosition==ImGuiDir_Right)padRight+=font;
+    }
+    if(padLeft>style.FramePadding.x)padLeft+=style.ItemInnerSpacing.x;
+    if(padRight>style.FramePadding.x)padRight+=style.ItemInnerSpacing.x;
+    const float titleWidth=ImGui::CalcTextSize("Alter Ego").x;
+    const float align=style.WindowTitleAlign.x;
+    if(align>0.f&&align<1.f){
+        const float centerness=1.f-std::abs(align-0.5f)*2.f;
+        const float extend=std::min(std::max(padLeft,padRight),title.GetWidth()-padLeft-padRight-titleWidth);
+        padLeft=std::max(padLeft,extend*centerness);
+        padRight=std::max(padRight,extend*centerness);
+    }
+    const float textLeft=title.Min.x+padLeft+std::max(0.f,(title.GetWidth()-padLeft-padRight-titleWidth)*align);
+    const float left=textLeft+titleWidth+style.ItemSpacing.x;
     const auto size=ImGui::CalcTextSize("Live");
-    const ImRect bounds(ImVec2(right-size.x-2.f*style.FramePadding.x,title.Min.y),
-                        ImVec2(right,title.Max.y));
+    const ImRect bounds(ImVec2(left,title.Min.y),ImVec2(left+size.x,title.Max.y));
     bool clicked=false,hovered=false,held=false;
-    if(bounds.Min.x>title.Min.x+ImGui::CalcTextSize("Alter Ego").x+2.f*font+4.f*style.FramePadding.x){
+    if(bounds.Max.x<=title.Max.x-padRight){
         ImGui::PushClipRect(title.Min,title.Max,false);
         const auto layer=window->DC.NavLayerCurrent;
         const auto flags=window->DC.ItemFlags;
@@ -432,10 +444,8 @@ void RenderLiveHeader(){
         const auto id=window->GetID("##ae_live_health");
         if(ImGui::ItemAdd(bounds,id)){
             clicked=ImGui::ButtonBehavior(bounds,id,&hovered,&held);
-            if(hovered||held)window->DrawList->AddRectFilled(bounds.Min,bounds.Max,
-                ImGui::GetColorU32(held?ImGuiCol_ButtonActive:ImGuiCol_ButtonHovered),style.FrameRounding);
             ImGui::RenderNavHighlight(bounds,id);
-            window->DrawList->AddText(ImVec2(bounds.Min.x+style.FramePadding.x,
+            window->DrawList->AddText(ImVec2(bounds.Min.x,
                 title.Min.y+(title.GetHeight()-size.y)*0.5f),ImGui::GetColorU32(HealthColor(live)),"Live");
         }
         window->DC.ItemFlags=flags;
