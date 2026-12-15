@@ -114,9 +114,10 @@ PrivateAccountAcquisition::Start RequestPrivateAccountData(const std::string& se
 // exact credential commit gate while sharing verified (unmodified) evidence.
 void RecordVerifiedWardrobe(const std::string& account,const nlohmann::json& data,int64_t stamp);
 bool RefreshRoster(const LinkedAccount& account,std::set<std::string>& names,bool verifyAll=false,bool* deferred=nullptr);
-struct PhysicalEquipmentResult {Result response;int64_t started=0,success=0;bool inventoryCommitted=false;bool persistenceFailed=false;};
+struct PhysicalEquipmentResult {Result response;int64_t started=0,success=0;bool inventoryCommitted=false;bool persistenceFailed=false;bool coveredByLive=false;};
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
 PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
+bool CharacterBagsApiDue(const CharacterIdentity::Address& address);
 struct CharacterSummaryResult {
     int status=0;
     std::string error;

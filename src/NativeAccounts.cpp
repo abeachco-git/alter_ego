@@ -743,17 +743,36 @@ bool ScopeFresh(const std::string& account,const std::string& scope,const std::s
     if(ActivityScope(scope))return CharacterActivity::Fresh({account,character},scope,success,scope=="Equipment"&&CharacterActivity::SpecSignal().load());
     return RefreshEngine::TimedFresh(success,Now(),FreshSeconds(scope));
 }
+// Only the current immutable receipt can cover API storage demand. The
+// physical equipment endpoint remains independent from configuration references.
+std::optional<int64_t> CurrentStorageApiCoverage(const InventorySource::ReadModel& view,const std::string& account,
+    const std::string& scope,const std::string& character){
+    if(scope!="Bags"&&scope!="Bank"&&scope!="Shared inventory")return {};
+    const auto sample=LiveHost::CurrentGameplay();
+    if(!sample||sample->address.account!=account||(scope=="Bags"&&sample->address.name!=character)||
+       !CurrentPublishedIdentity(view,sample->address))return {};
+    const auto domain=scope=="Bags"?LiveStorage::Domain::Bags:scope=="Bank"?LiveStorage::Domain::Bank:LiveStorage::Domain::Shared;
+    const auto bit=LiveStorage::Capability(domain);
+    if(!LiveHost::HasCapability(bit))return {};
+    const auto admission=InventorySource::PublishedItemAdmission(view,sample->address,sample->wire,bit,std::chrono::steady_clock::now());
+    if(InventorySource::StorageApiRemainder(view,admission,account,scope,character))return {};
+    return admission.receipts.at(scope)/1000000;
+}
 // Same eligibility and access evidence for automatic admission and footer
 // projection. The inspection is read-only; only admission owns dispatch.
 RefreshStatus::Scope InspectStorageScope(const std::string& account,const std::string& scope,
     const std::string& character,const ScopeState* state,bool permitted,int64_t now,
-    RefreshStatus::Phase phase=RefreshStatus::Phase::Idle){
+    RefreshStatus::Phase phase=RefreshStatus::Phase::Idle,std::optional<int64_t> liveCoverage={}){
     namespace R=RefreshStatus;
     R::Scope result;
     const auto status=state?state->status:"Not retrieved";
     result.success=state?state->success:0;result.attempt=state?state->attempted:0;
     result.automatic=AutoScope(scope);result.access=permitted?R::Access::Allowed:R::Access::Denied;
     result.phase=phase;
+    if(liveCoverage){
+        result.success=*liveCoverage;result.fresh=true;result.access=R::Access::Allowed;
+        result.eligibility={R::WaitReason::Current,0,false};return result;
+    }
     const auto unresolved=state&&status!="Ready"?state->attempted:0;
     if(ActivityScope(scope)){
         namespace A=CharacterActivity;
@@ -794,7 +813,8 @@ bool ScopeDue(const View& v,const std::string& account,const std::string& scope,
     }
     const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const Account& row){return row.id==account;});
     if(a==v.accounts.end()||!ScopePermitted(*a,scope))return false;
-    return InspectStorageScope(account,scope,character,it==v.scopes.end()?nullptr:&it->second,true,Now()).eligibility.due;
+    return InspectStorageScope(account,scope,character,it==v.scopes.end()?nullptr:&it->second,true,Now(),
+        RefreshStatus::Phase::Idle,CurrentStorageApiCoverage(v,account,scope,character)).eligibility.due;
 }
 // This is the only account-storage planner for the UI trigger and worker admission.
 std::set<std::string> AccountStoragePlan(const View& v,const Account& a,const std::string& requested,bool includeWallet,int64_t now){
@@ -807,8 +827,10 @@ std::set<std::string> AccountStoragePlan(const View& v,const Account& a,const st
         if(scope=="Wallet"&&requested=="Items"&&!includeWallet)continue;
         const bool seed=requested==scope||requested=="Items"||(stats&&RefreshEngine::StatisticsAccountScope(scope));
         const auto it=v.scopes.find({a.id,scope,{}});
-        auto inspected=InspectStorageScope(a.id,scope,{},it==v.scopes.end()?nullptr:&it->second,ScopePermitted(a,scope),now);
-        rows.push_back({scope,inspected.automatic&&inspected.access==RefreshStatus::Access::Allowed,
+        const auto coverage=CurrentStorageApiCoverage(v,a.id,scope,{});
+        auto inspected=InspectStorageScope(a.id,scope,{},it==v.scopes.end()?nullptr:&it->second,ScopePermitted(a,scope),now,
+            RefreshStatus::Phase::Idle,coverage);
+        rows.push_back({scope,!coverage&&inspected.automatic&&inspected.access==RefreshStatus::Access::Allowed,
             seed,inspected.success>0&&inspected.success<=now,inspected.eligibility});
     }
     return RefreshEngine::PlanAccountStorage(rows,now);
@@ -1077,6 +1099,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 const bool characterScope=bags||name=="Equipment";
                 const auto address=characterScope?EnsureCharacterAddress(linked,character):std::optional<CharacterIdentity::Address>{};
                 if(characterScope&&(!address||!characterFilter.Accepts(*address)))return;
+                if(automatic&&CurrentStorageApiCoverage(*Snapshot(),a.id,name,character))return;
                 ScopeState state{a.id,name,character,"Ready",Now(),0};
                 BeginScope(state,(accounts.size()>1?a.name+" / ":"")+name+(character.empty()?"":" / "+character));
                 const bool permitted=ScopePermitted(a,name);
@@ -1107,7 +1130,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         auto physical=bags?RequestCharacterBags(linked,*address,!automatic):RequestPhysicalEquipment(linked,*address,!automatic);
                         checkCurrent();
                         // The physical owner alone records success AND failure.
-                        if(physical.response.Neutral()){EndScope(state,true);return;}
+                        if(physical.coveredByLive||physical.response.Neutral()){EndScope(state,true);return;}
                         if(!physical.started)throw Background::Cancelled{};
                         state.attempted=physical.started;
                         if(physical.response&&physical.inventoryCommitted){
@@ -1124,6 +1147,9 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                             if(!CommitIfCharacterCurrent(linked,*address,[&]{ticket=attempts.BeginScope(name);return true;}))
                                 throw Background::Cancelled{};
                         }else ticket=attempts.BeginScope(name);
+                    }
+                    if(automatic&&CurrentStorageApiCoverage(*Snapshot(),a.id,name,character)){
+                        EndScope(state,true);return;
                     }
                     const auto observedUs=Cache::ObservationTime();
                     auto j=fetchAccount(path);
@@ -2031,6 +2057,9 @@ static PhysicalEquipmentResult RequestCharacterStorage(const LinkedAccount& a,co
     while(!lock.try_lock()){if(Background::Workers().Stopping())return {{0,{},"Cancelled"},0,0};std::this_thread::sleep_for(std::chrono::milliseconds(25));}
     if(Background::Workers().Stopping()||!Current(a))return {{0,{},"Account changed"},0,0};
     if(!CommitIfCharacterCurrent(a,address,[]{return true;}))return {{0,{},"Character roster changed"},0,0};
+    if(!manual&&bags&&CurrentStorageApiCoverage(*Snapshot(),a.id,scope,character)){
+        PhysicalEquipmentResult result;result.coveredByLive=true;return result;
+    }
     const CharacterActivity::Key k{a.id,character};
     auto& cache=bags?bagCache:physicalCache;
     const auto e=cache.find(k);
@@ -2055,6 +2084,11 @@ PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& a,const Ch
 }
 PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& a,const CharacterIdentity::Address& address,bool manual){
     return RequestCharacterStorage(a,address,manual,true);
+}
+bool CharacterBagsApiDue(const CharacterIdentity::Address& address){
+    const auto view=Snapshot();
+    if(!CurrentPublishedIdentity(*view,address))return false;
+    return ScopeDue(*view,address.account,"Bags",address.name);
 }
 CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const std::vector<CharacterIdentity::Address>& addresses,
         const std::set<std::string>& originalDemand,bool requireOriginal,
@@ -2811,7 +2845,9 @@ bool IsGuildFresh(const NativeInventory::GuildRow& g){return GuildFresh(g);}
 RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,const std::string& character,const NativeInventory::ScopeState* state,bool permitted,int64_t now,RefreshStatus::Phase phase){return InspectStorageScope(account,scope,character,state,permitted,now,phase);}
 RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std::string& scope,const std::string& character,
     const NativeInventory::ScopeState* stored,const NativeInventory::ScopeState* live,bool permitted,int64_t now,RefreshStatus::Phase phase){
-    auto retained=InspectStorageScope(account,scope,character,stored,permitted,now,phase);
+    const auto coverage=CurrentStorageApiCoverage(*Snapshot(),account,scope,character);
+    auto retained=InspectStorageScope(account,scope,character,stored,permitted,now,phase,coverage);
+    if(coverage)return retained;
     // A live terminal result must be demonstrably newer than the stored
     // evidence. Equal-second ambiguous results wait for publication.
     if(phase==RefreshStatus::Phase::Idle&&live&&live->status!="Refreshing"&&

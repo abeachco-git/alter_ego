@@ -1003,10 +1003,12 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 // A successful full refresh also satisfies bags. Repair only
                 // a missing storage field, never a failed whole transport.
                 if(combined&&combined->bagPersistenceFailed)partial=true;
-                if(demand==S::All&&a.permissions.count("inventories")&&(!combined||(!combined->bagsCommitted&&!combined->bagPersistenceFailed))){
+                if(demand==S::All&&a.permissions.count("inventories")&&(!combined||(!combined->bagsCommitted&&!combined->bagPersistenceFailed))&&
+                   (manual||NativeAccounts::CharacterBagsApiDue(*address))){
                     stage("Character bags");
                     const auto bags=NativeAccounts::RequestCharacterBags(a,*address,manual);
-                    if(bags.response.Neutral())deferred=true;
+                    if(bags.coveredByLive){}
+                    else if(bags.response.Neutral())deferred=true;
                     else if(!bags.inventoryCommitted)partial=true;
                     else try{
                         const auto snapshot=NativeInventory::ParseBags(bags.response.data,a.id,name);

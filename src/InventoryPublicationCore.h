@@ -36,6 +36,36 @@ inline NativeInventory::LiveItemAdmission PublishedItemAdmission(const ReadModel
     admission.account=address.account;admission.character=address.name;
     return admission;
 }
+// Storage extent, quantity, binding and API-only instance attributes are
+// distinct. An empty position needs no optional instance fields; equipped
+// bag containers require their observed capacity, not content-item fields.
+// The current bound-item operation does not observe charges, stat choices,
+// skins or installed components of ordinary storage items.
+enum StorageApiField : uint64_t { StoragePositions=1,StorageQuantities=2,StorageBinding=4,StorageInstanceDetails=8 };
+inline uint64_t StorageApiRemainder(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
+    const std::string& account,const std::string& scope,const std::string& character){
+    using namespace NativeInventory;
+    constexpr uint64_t required=StoragePositions|StorageQuantities|StorageBinding|StorageInstanceDetails;
+    if(account!=admission.account||(scope=="Bags"?character!=admission.character:!character.empty())||
+       !admission.receipts.count(scope))return required;
+    uint64_t covered=0;
+    if(admission.CompleteScope(v.inventory.liveItems,account,scope,character)){
+        covered|=StoragePositions;
+        if(admission.CompleteQuantities(v.inventory.liveItems,account,scope,character))covered|=StorageQuantities;
+        bool binding=true,details=true;
+        for(const auto& row:v.inventory.liveItems){
+            const auto& s=row.slot;
+            if(s.account!=account||s.scope!=scope||s.character!=character||!admission.Matches(row)||!s.id)continue;
+            if(EquippedBagObservation(s)){if(!s.bagCapacity)details=false;continue;}
+            if(!s.liveBinding||!s.liveBinding->accountBound.has_value()||!s.liveBinding->characterBound.has_value()||
+               (s.liveBinding->characterBound==true&&!s.liveBinding->owner))binding=false;
+            details=false; // API-only instance attributes are independently retrievable
+        }
+        if(binding)covered|=StorageBinding;
+        if(details)covered|=StorageInstanceDetails;
+    }
+    return RefreshEngine::LiveApiRemainder(required,covered,0,true);
+}
 // The current configuration receipt is already admitted by the existing
 // Live watcher. Associate only an exact, unique active physical position;
 // an Armory entry, installed component or inactive template is not another
