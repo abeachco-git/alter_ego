@@ -10,7 +10,12 @@ Audited parent: efb6a39056066df3551f0188c2f456b8a2207ef7 (#1936, owner baseline)
 - Characters Build/Equipment/Pets and Compare use DisplayConfiguration and the same selected-template accessors. Inventory active/inactive browsing uses RetainedConfigurationForDisplay and retains accepted ABI 1.7 location/instance projection. Current capture/action paths still use current evidence.
 - Regression sources extend build_compare_core (per-template history, explicit empties, omissions, receipt coverage and recognition separation), section_refresh (actual Due/Fresh, physical remainder, coverage change, reconciliation, full versus narrow summary) and native_inventory (API refresh must not erase admitted equipment references).
 
+## Qualification correction
+- #1937 failed at native regression compilation: missing aggregate default initializers for retained history and bodies. The correction retains warning-as-error and the existing fixture.
+- The follow-up candidate also drives public metadata for every independently acquired ALL-template row and limits opportunistic summary candidates to an original seed with full remaining demand.
+- Inventory browsing projects the shared retained typed fields for every qualified tab. Raw instance rows supplement unobserved coordinates and supply only observation-local equivalence counts; projection identity is separate from original field ages. Added native inventory regression for omitted inactive weapon/socket observations, explicit empty replacement, and no synthetic group/physical counts.
+
 ## Remaining qualification and audit
 - Exact GCC/UCRT CI and artifact verification required. No claim that the new tests have passed until CI completes.
-- Audit all Library browsing, character tooltip/health callers and selectors for Live-only inactive Build tabs without retrieved metadata. Inventory still needs field-level coverage admission and integration of historical per-coordinate facts into the instance-location projection; physical ownership remains a separate demand. Unsupported Revenant skill ordering and unobserved fields/metadata can legitimately retain API demand.
+- Audit all Library browsing, character tooltip/health callers and selectors for Live-only inactive Build tabs without retrieved metadata. Inventory automatic API demand still needs independent field-level admission; physical ownership remains a separate demand. Unsupported Revenant skill ordering and unobserved fields/metadata can legitimately retain API demand.
 - All fourteen owner scenarios must be exercised through production integration, including actual dispatch changes and account/session transitions. No isolated helper result establishes runtime acceptance.

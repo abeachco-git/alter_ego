@@ -191,6 +191,58 @@ int case_native_inventory(int,char**){
         assert(model.inventory.liveItems.size()==5);
     }
     {
+        // The shared configuration browsing owner retains qualified inactive
+        // positions and sockets omitted by the next raw instance response.
+        namespace S=AlterEgo::NativeAccounts::InventorySource;
+        namespace P=AlterEgo::Live::Configuration::Persistence;
+        S::ReadModel model;
+        CharacterIdentity::Address address{"a","Hero",{17,{},3},model.credentialEpoch};
+        address.binding.evidence.profession="Warrior";
+        model.bindings["a"]["Hero"]=address.binding;
+        model.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+        Character gear;gear.profession="Warrior";gear.active_equipment_tab=2;
+        EquipmentItem item;item.id=42;item.slot="WeaponA1";item.tab=2;
+        item.upgrades={55};item.upgrades_observed=true;
+        item.upgrade_positions[0]={SocketPositionState::Installed,55};
+        item.upgrade_positions[1]={SocketPositionState::Unused,0};
+        gear.equipment={item};
+        P::BrowsingHistory history;
+        history.Observe(P::Receipt{P::EquipmentFields(2,&gear)},100000000);
+        // Later observation knows the active marker and another location,
+        // but does not observe the inactive weapon or its sockets.
+        Character active;active.profession="Warrior";active.active_equipment_tab=1;
+        EquipmentItem relic;relic.id=90;relic.slot="Relic";relic.tab=1;
+        active.equipment={relic};
+        history.Observe(P::Receipt{P::EquipmentFields(1,&active)},105000000);
+        auto bodies=history.Project("Warrior",[](uint32_t){return std::string{};});
+        S::ProjectBrowsingEquipmentReferences(model,address,bodies,history,nullptr,0,105000000);
+        LiveItemAdmission admission;admission.equipmentReferences=model.displayEquipmentReferences;
+        assert(model.inventory.liveItems.size()==3);
+        for(const auto& row:model.inventory.liveItems){
+            assert(admission.Matches(row)&&!row.slot.count);
+            assert(row.equipmentPublicationUs==105000000);
+            assert(row.observedUs==(row.slot.id==90?105000000:100000000));
+            assert(row.slot.equipmentTemplate==(row.slot.id==90?1u:2u));
+            assert(row.slot.equipmentTemplateActive==(row.slot.id==90));
+        }
+        assert(model.inventory.equipmentInstanceCounts.empty()); // no fabricated physical/group counts
+        // An explicitly observed empty replaces the earlier weapon and all
+        // of its dependent installed component references.
+        gear.equipment[0]={};gear.equipment[0].slot="WeaponA1";gear.equipment[0].tab=2;
+        gear.equipment[0].explicitly_empty=true;
+        history.Observe(P::Receipt{P::EquipmentFields(2,&gear,false)},106000000);
+        bodies=history.Project("Warrior",[](uint32_t){return std::string{};});
+        model.inventory.liveItems.clear();model.displayEquipmentReferences.clear();
+        S::ProjectBrowsingEquipmentReferences(model,address,bodies,history,nullptr,0,106000000);
+        assert(model.inventory.liveItems.size()==2);
+        assert(std::none_of(model.inventory.liveItems.begin(),model.inventory.liveItems.end(),[](const auto& row){
+            return row.slot.id==42||row.slot.id==55;
+        }));
+        assert(std::any_of(model.inventory.liveItems.begin(),model.inventory.liveItems.end(),[](const auto& row){
+            return !row.slot.id&&row.slot.equipmentTemplate==2&&row.observedUs==106000000;
+        }));
+    }
+    {
         // One observation, multiple templates: shared instance references
         // are distinct from independent physical ownership and deduped.
         namespace S=AlterEgo::NativeAccounts::InventorySource;
