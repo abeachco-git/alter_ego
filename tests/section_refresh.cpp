@@ -1,6 +1,8 @@
 #include "../src/SectionRefresh.h"
 #include "../src/ClearsReset.h"
 #include "../src/LiveVaultPolicy.h"
+#include "../src/VaultAssistance.h"
+#include "../src/VaultAutoAlarmCore.h"
 #include "../src/LiveGameplayContext.h"
 #include "../src/LiveDemandCadence.h"
 #include "../src/CharacterActivity.h"
@@ -305,6 +307,83 @@ int case_section_refresh(int, char**) {
         assert(retainedGroup&&retainedGroup->rows.empty()&&V::IndependentComplete(*retainedGroup,observed+20));
         V::ReconcileIndependent(projected,matching,*retainedGroup,cold,0,observed+20,true,[](auto&){});
         assert(projected.verifiedEmpty&&projected.objectives.empty()&&projected.chestUnknown);
+        // A structurally qualified empty list is a positive observation.
+        auto emptyCoverage=V::ProjectDisplay(projected,matching,*retainedGroup,cold,0,observed+20,true,true,[](auto&){});
+        assert(emptyCoverage.admitted&&emptyCoverage.complete&&emptyCoverage.liveDeadline);
+        assert(projected.verifiedEmpty&&projected.objectives.empty());
+        // Deadline-only evidence has its own lease and does not renew old rows.
+        auto deadlineSummary=dailySummary;deadlineSummary.membership=GWL_VAULT_MEMBERSHIP_UNKNOWN;
+        deadlineSummary.objective_count=0;
+        auto deadlines=V::QualifiedIndependent({deadlineSummary,weeklySummary,specialSummary,specialRow},cold,observed);
+        assert(deadlines[0]&&deadlines[0]->rows.empty()&&!V::IndependentComplete(*deadlines[0],observed));
+        V::IndependentGroupState deadlineOwner;
+        assert(deadlineOwner.Accept(*deadlines[0],cold,0,observed,vaultReceipt,vaultStart));
+        auto deadlineOnly=deadlineOwner.Current(cold,0,observed,ctx,vaultStart);
+        assert(deadlineOnly&&deadlineOnly->summary.membership==GWL_VAULT_MEMBERSHIP_UNKNOWN);
+        V::ReconcileIndependent(projected,matching,*deadlineOnly,cold,0,observed,false,[](auto&){});
+        assert(projected.objectives.empty()&&!projected.verifiedEmpty&&projected.membershipPartial&&projected.chestUnknown&&!projected.liveMembership);
+        auto compatibleApi=matching;compatibleApi.meta_reward_claimed=true;
+        V::ReconcileIndependent(projected,compatibleApi,*deadlineOnly,cold,0,observed,true,[](auto&){});
+        assert(projected.objectives.size()==compatibleApi.objectives.size()&&projected.meta_reward_claimed&&!projected.liveMembership);
+        assert(deadlineOwner.Accept(fullGroup,cold,0,observed,vaultReceipt,vaultStart));
+        auto renewedDeadline=vaultReceipt;renewedDeadline.received=vaultStart+std::chrono::seconds(vaultInterval);renewedDeadline.stamp=2;
+        assert(deadlineOwner.Accept(*deadlines[0],cold,0,observed+vaultInterval,renewedDeadline,renewedDeadline.received));
+        auto stillFull=deadlineOwner.Current(cold,0,observed+vaultInterval,ctx,renewedDeadline.received);
+        assert(stillFull&&V::IndependentComplete(*stillFull,observed+vaultInterval)&&stillFull->rows.size()==2);
+        deadlineOnly=deadlineOwner.Current(cold,0,observed+20,ctx,vaultExpired);
+        assert(deadlineOnly&&deadlineOnly->rows.empty()&&deadlineOnly->summary.membership==GWL_VAULT_MEMBERSHIP_UNKNOWN);
+        auto changedPeriod=*deadlines[0];changedPeriod.summary.period_end_unix_ms.value+=86400000ull;
+        assert(deadlineOwner.Accept(changedPeriod,cold,0,observed+20,renewedDeadline,vaultExpired));
+        deadlineOnly=deadlineOwner.Current(cold,0,observed+20,ctx,vaultExpired);
+        assert(deadlineOnly&&deadlineOnly->rows.empty()&&V::IndependentEnd(*deadlineOnly,cold,0)==V::IndependentEnd(changedPeriod,cold,0));
+        assert(!deadlineOwner.Current(cold,0,V::IndependentEnd(changedPeriod,cold,0),ctx,vaultExpired));
+        V::IndependentGroupState transitionOwner;
+        assert(transitionOwner.Accept(fullGroup,cold,0,observed,vaultReceipt,vaultStart));
+        assert(transitionOwner.Accept(changedPeriod,cold,0,observed+vaultInterval,renewedDeadline,renewedDeadline.received));
+        auto transitioned=transitionOwner.Current(cold,0,observed+vaultInterval,ctx,renewedDeadline.received);
+        assert(transitioned&&transitioned->rows.empty()&&transitioned->summary.membership==GWL_VAULT_MEMBERSHIP_UNKNOWN);
+        assert(!transitionOwner.Current(cold,0,observed+40,ctx,renewedDeadline.received+std::chrono::seconds(F::LiveObservationSeconds(F::LiveReadScope::Vault))));
+        // Exercise the actual display projection and named automatic schedule
+        // path without legacy expected-ID admission. The API-only, Live-only
+        // and mixed cases all produce the same qualified objective occurrence.
+        namespace VA=AlterEgo::VaultAssist;
+        namespace AA=AlterEgo::VaultAutoAlarm;
+        namespace ER=AlterEgo::EventReminder;
+        auto scheduledApi=matching;
+        auto& scheduled=scheduledApi.objectives.front();
+        scheduled.title="Defeat the Fire Elemental World Boss";scheduled.track="PvE";
+        scheduled.metadataKnown=true;scheduled.progress_current=0;scheduled.claimed=false;
+        auto resolveSchedule=[&](auto& o){o.title=scheduled.title;o.track=scheduled.track;o.metadataKnown=true;};
+        auto noLegacy=cold;noLegacy.success[0]=observed;
+        assert(!noLegacy.eligible[0]&&V::ApiDisplayCurrent(noLegacy,0,observed,false));
+        auto apiCoverage=V::ProjectDisplay(projected,scheduledApi,std::nullopt,noLegacy,0,observed,true,true,resolveSchedule);
+        assert(apiCoverage.admitted&&apiCoverage.complete&&!apiCoverage.liveDeadline&&V::ReminderObjective(projected.objectives.front()));
+        const auto options=VA::ResolveOptions(VA::MatchRaw(scheduled.title,scheduled.track),AlterEgo::WikiEvents::Embedded());
+        auto apiAlarm=VA::AutomaticOccurrence(scheduled.title,options,observed,apiCoverage.end);
+        assert(apiAlarm&&apiAlarm->label=="Fire Elemental");
+        assert(VA::QualifiedReminderStart(options.front(),observed)==apiAlarm->start);
+        assert(!VA::AutomaticOccurrence(scheduled.title,options,observed,apiAlarm->start));
+        auto nativeCoverage=V::ProjectDisplay(projected,Period{},*independent[0],cold,0,observed,false,false,resolveSchedule);
+        assert(nativeCoverage.admitted&&nativeCoverage.complete&&nativeCoverage.liveDeadline&&V::ReminderObjective(projected.objectives.front()));
+        auto nativeAlarm=VA::AutomaticOccurrence(projected.objectives.front().title,options,observed,nativeCoverage.end);
+        assert(nativeAlarm&&nativeAlarm->start==apiAlarm->start);
+        auto mixedCoverage=V::ProjectDisplay(projected,scheduledApi,*deadlines[0],noLegacy,0,observed,true,true,resolveSchedule);
+        assert(mixedCoverage.admitted&&mixedCoverage.complete&&mixedCoverage.liveDeadline&&!projected.liveMembership);
+        assert(projected.objectives.front().metadataKnown&&V::ReminderObjective(projected.objectives.front()));
+        auto deadlineCoverage=V::ProjectDisplay(projected,Period{},*deadlines[0],cold,0,observed,false,false,resolveSchedule);
+        assert(deadlineCoverage.liveDeadline&&!deadlineCoverage.admitted&&!deadlineCoverage.complete&&projected.objectives.empty());
+        auto deniedCoverage=V::ProjectDisplay(projected,scheduledApi,*deadlines[0],noLegacy,0,observed,true,false,resolveSchedule);
+        assert(!deniedCoverage.admitted&&deniedCoverage.liveDeadline&&!projected.objectives.empty());
+        ER::State reminders;AA::Policy alarms;alarms.enabled=true;
+        AA::Candidate alarm{{noLegacy.account,apiAlarm->label,scheduled.id,0,mixedCoverage.end},*apiAlarm};
+        alarms.Sync(reminders,{alarm},observed,noLegacy.account,true);
+        assert(reminders.Has(apiAlarm->label,apiAlarm->start));
+        alarms.Sync(reminders,{},observed,noLegacy.account,deadlineCoverage.complete);
+        assert(reminders.Has(apiAlarm->label,apiAlarm->start)&&!reminders.Records().front().autoAdmitted);
+        alarms.Sync(reminders,{alarm},observed,noLegacy.account,true);
+        assert(reminders.Records().front().autoAdmitted);
+        alarms.SetSuppressed(apiAlarm->label,true);alarms.Sync(reminders,{alarm},observed,noLegacy.account,true);
+        assert(!reminders.Has(apiAlarm->label,apiAlarm->start));
         // Weekly and special are independently qualified; a daily reset
         // cannot invalidate the unaffected groups.
         weeklySummary.membership=GWL_VAULT_MEMBERSHIP_COMPLETE;weeklySummary.objective_count=1;
@@ -419,6 +498,13 @@ int case_section_refresh(int, char**) {
         assert(V::Overlay(period,GWL_VAULT_DAILY,claimValues));
         assert(period.objectives[0].claimed&&period.objectives[0].progress_current==10);
         assert(!period.meta_reward_claimed&&period.meta_progress_current==1);
+        auto falseClaim=claim;falseClaim.claimed=known(0);
+        assert(V::Overlay(period,GWL_VAULT_DAILY,V::Qualified({falseClaim},f,observed)));
+        assert(period.objectives[0].progress_current==10&&period.objectives[0].claimKnown&&!period.objectives[0].claimed);
+        auto unknownClaim=claim;unknownClaim.claimed={};
+        assert(!V::Overlay(period,GWL_VAULT_DAILY,V::Qualified({unknownClaim},f,observed)));
+        assert(period.objectives[0].claimKnown&&!period.objectives[0].claimed);
+        assert(V::Overlay(period,GWL_VAULT_DAILY,claimValues)&&period.objectives[0].claimed);
         // Controlled Daily claim: a completed unclaimed objective does not
         // advance the group counter; a qualified positive claim does.
         auto dailyCounter=period;
@@ -443,7 +529,17 @@ int case_section_refresh(int, char**) {
         dailyCounter.meta_progress_current=0;dailyCounter.meta_reward_claimed=true;
         assert(!DailyClaimProgressLowerBound(dailyCounter));
         assert(VaultChest(dailyCounter)==VaultChestState::Claimed);
-        assert(!V::Overlay(period,GWL_VAULT_DAILY,values));
+        // A current lower progress replaces the older positive claim, but
+        // the legacy reply has no known claim bit: do not invent false.
+        assert(V::Overlay(period,GWL_VAULT_DAILY,values));
+        assert(period.objectives[0].progress_current==7&&!period.objectives[0].claimed&&!period.objectives[0].claimKnown);
+        auto zero=row;zero.progress=known(0);zero.claimed=known(0);
+        assert(V::Overlay(period,GWL_VAULT_DAILY,V::Qualified({zero},f,observed)));
+        assert(period.objectives[0].progress_current==0&&period.objectives[0].claimKnown&&!period.objectives[0].claimed);
+        assert(V::ReminderObjective(period.objectives[0]));
+        assert(V::ReminderPeriodCurrent(true,V::ExpectedEnd(f,0),observed));
+        assert(!V::ReminderPeriodCurrent(false,V::ExpectedEnd(f,0),observed));
+        assert(!V::ReminderPeriodCurrent(true,observed,observed));
         period.objectives[0]=o;
         period.objectives[0].progress_complete=20;
         assert(!V::Overlay(period,GWL_VAULT_DAILY,values));

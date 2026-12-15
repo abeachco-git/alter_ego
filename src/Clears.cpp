@@ -192,7 +192,7 @@ static std::array<LV::IndependentGroupState,3> g_IndependentVaultEvidence;
 struct VaultDisplayCoverage {
     std::string account;
     std::array<int64_t,3> ends{};
-    std::array<bool,3> complete{},admitted{};
+    std::array<bool,3> complete{},admitted{},liveDeadline{};
 };
 
 // =========================================================================
@@ -1364,28 +1364,15 @@ static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeri
         for(size_t i=0;i<3;++i){
             const bool apiDisplay=LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i)));
             const bool apiCurrent=apiDisplay&&!g_VaultApiAccess.Denied(i);
-            // Preserve the existing API-only cache display on access failure.
-            // Authorization still gates automatic alarm candidates.
-            if(!apiDisplay)*periods[i]={};
-            else periods[i]->verifiedEmpty=periods[i]->objectives.empty();
+            const auto evidence=independent?g_IndependentVaultEvidence[i].Current(fence,i,now,liveSample->wire,steady):std::nullopt;
+            const auto scope=LV::ProjectDisplay(*periods[i],*api[i],evidence,fence,i,now,apiDisplay,apiCurrent,resolve);
             if(coverage){
-                coverage->ends[i]=LV::ExpectedEnd(fence,i);
-                coverage->admitted[i]=apiCurrent&&(fence.eligible[i]||periods[i]->verifiedEmpty);
-                coverage->complete[i]=coverage->admitted[i];
+                coverage->ends[i]=scope.end;
+                coverage->admitted[i]=scope.admitted;
+                coverage->complete[i]=scope.complete;
+                coverage->liveDeadline[i]=scope.liveDeadline;
             }
-            if(independent){
-                const auto evidence=g_IndependentVaultEvidence[i].Current(fence,i,now,liveSample->wire,steady);
-                if(evidence){
-                    LV::ReconcileIndependent(*periods[i],*api[i],*evidence,fence,i,now,apiCurrent,resolve);
-                    if(coverage){
-                        coverage->ends[i]=LV::IndependentEnd(*evidence,fence,i);
-                        coverage->admitted[i]=true;
-                        coverage->complete[i]=!periods[i]->membershipPartial;
-                    }
-                    if(i==2)seasonEnd=std::chrono::system_clock::from_time_t(static_cast<std::time_t>(LV::IndependentEnd(*evidence,fence,i)));
-                }
-            }
-            for(auto& objective:periods[i]->objectives)resolve(objective);
+            if(i==2&&scope.liveDeadline)seasonEnd=std::chrono::system_clock::from_time_t(static_cast<std::time_t>(scope.end));
         }
         if(!independent&&liveSample&&liveSample->address.account==g_VaultCacheAccount&&
            g_LiveVaultEvidence.fence==fence&&
@@ -1426,13 +1413,13 @@ static void RenderVaultTab(const std::string& dailyResetStr,const std::string& w
     std::chrono::system_clock::time_point seasonEnd;
     VaultDisplayCoverage coverage;
     CaptureVaultDisplay(daily,weekly,special,seasonEnd,&coverage);
-    const auto countdown=[&](size_t index,const VaultPeriod& period,const std::string& fallback){
-        if(!period.liveMembership||coverage.ends[index]<=0)return fallback;
+    const auto countdown=[&](size_t index,const std::string& fallback){
+        if(!coverage.liveDeadline[index]||coverage.ends[index]<=0)return fallback;
         const auto end=std::chrono::system_clock::from_time_t(static_cast<std::time_t>(coverage.ends[index]));
         return FormatTimeUntilReset(end,std::chrono::hours(0));
     };
-    AlterEgo::CompletionViews::RenderVaultPeriods(countdown(0,daily,dailyResetStr),
-        countdown(1,weekly,weeklyResetStr),daily,weekly,special,seasonEnd);
+    AlterEgo::CompletionViews::RenderVaultPeriods(countdown(0,dailyResetStr),
+        countdown(1,weeklyResetStr),daily,weekly,special,seasonEnd);
     ImGui::EndChild();
 }
 
@@ -1550,18 +1537,13 @@ void MaintainVaultAutoAlarms(){
         if(coverage.account==account)for(uint32_t i=0;i<3;++i){
             const auto end=coverage.ends[i];
             if(!coverage.complete[i])complete=false;
-            if(!coverage.admitted[i]||end<=now){complete=false;continue;}
+            if(!LV::ReminderPeriodCurrent(coverage.admitted[i],end,now)){complete=false;continue;}
             for(const auto& obj:periods[i]->objectives){
-                if(obj.claimed||obj.isDone())continue;
-                if(!obj.metadataKnown||!obj.claimKnown||!obj.progressKnown||!obj.requiredKnown){complete=false;continue;}
-                if(!obj.id)continue;
-                auto specific=AlterEgo::VaultAssist::SpecificScheduled(obj.title,AlterEgo::VaultView::VaultOptions(obj,true));
-                if(specific.empty())continue;
-                const auto& d=specific.front();
-                const auto start=AlterEgo::VaultAssist::QualifiedReminderStart(d,now);
-                if(!start||start>=end)continue;
-                candidates.push_back({{account,d.label,obj.id,i,end},
-                    {d.label,d.map,AlterEgo::WikiEvents::DecodeLocation(d.link)?d.link:std::string{},start,d.scheduleVerified}});
+                if((obj.claimKnown&&obj.claimed)||obj.isDone())continue;
+                if(!LV::ReminderObjective(obj)){complete=false;continue;}
+                auto occurrence=AlterEgo::VaultAssist::AutomaticOccurrence(obj.title,AlterEgo::VaultView::VaultOptions(obj,true),now,end);
+                if(!occurrence)continue;
+                candidates.push_back({{account,occurrence->label,obj.id,i,end},std::move(*occurrence)});
             }
         }
     }
@@ -1848,7 +1830,8 @@ void RenderVaultStatusRow() {
         for(uint8_t i=0;i<3;++i){
             if(independentRefresh){
                 const auto evidence=g_IndependentVaultEvidence[i].Current(fence,i,now,independentSample->wire,steady);
-                liveMembership[i]=!evidence?"Not confirmed":LV::IndependentComplete(*evidence,now)?"Current":"Partial";
+                liveMembership[i]=!evidence||evidence->summary.membership==GWL_VAULT_MEMBERSHIP_UNKNOWN?
+                    "Not confirmed":LV::IndependentComplete(*evidence,now)?"Current":"Partial";
             }
             auto& scope=scopes[i];scope=InspectVaultSectionLocked(i,now,tick);
             retryDetails[i]=g_VaultSectionRetry[i].Describe(tick);

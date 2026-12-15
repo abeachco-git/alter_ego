@@ -5,6 +5,7 @@
 #include "SectionRefresh.h"
 #include <array>
 #include <map>
+#include <tuple>
 
 namespace AlterEgo::NativeProgress::LiveVault {
 using Cadence=LiveDemand::Cadence<RefreshEngine::LiveReadScope::Vault>;
@@ -129,7 +130,6 @@ inline bool IndependentDeadline(const GWL_U64& deadline,const Fence&,size_t inde
 }
 inline bool IndependentCurrent(const IndependentGroup& g,const Fence& fence,size_t index,int64_t now){
     return index<3&&g.summary.group==GWL_VAULT_DAILY+index&&
-        g.summary.membership!=GWL_VAULT_MEMBERSHIP_UNKNOWN&&
         IndependentDeadline(g.summary.period_end_unix_ms,fence,index,now);
 }
 inline bool IndependentComplete(const IndependentGroup& g,int64_t now){
@@ -166,7 +166,7 @@ class IndependentGroupState {
     using Clock=std::chrono::steady_clock;
     struct RowReceipt {GWL_VaultObservation row;LiveDemand::Receipt receipt;};
     std::map<uint32_t,RowReceipt> rows_;
-    std::optional<RowReceipt> complete_;
+    std::optional<RowReceipt> deadline_,complete_;
     int64_t end_=0;
     bool RowCurrent(const RowReceipt& row,const Fence& fence,size_t index,int64_t now,
                     const GWL_Context& context,Clock::time_point steady)const{
@@ -183,6 +183,8 @@ public:
         const auto end=IndependentEnd(group,fence,index);
         if(next.end_!=end)next={};
         next.end_=end;
+        // A period receipt does not renew membership or objective receipts.
+        next.deadline_=RowReceipt{group.summary,receipt};
         if(next.complete_&&!next.RowCurrent(*next.complete_,fence,index,now,receipt.context,steady))next.complete_.reset();
         for(auto it=next.rows_.begin();it!=next.rows_.end();){
             if(!next.RowCurrent(it->second,fence,index,now,receipt.context,steady))it=next.rows_.erase(it);
@@ -208,11 +210,12 @@ public:
         for(const auto& [id,row]:rows_)
             if(RowCurrent(row,fence,index,now,context,steady))out.rows.push_back(row.row);
         if(!complete||out.rows.size()!=out.summary.objective_count){
-            if(out.rows.empty())return {};
+            const bool deadline=deadline_&&RowCurrent(*deadline_,fence,index,now,context,steady);
+            if(out.rows.empty()&&!deadline)return {};
             out.summary={};
             out.summary.group=GWL_VAULT_DAILY+static_cast<uint32_t>(index);
-            out.summary.membership=GWL_VAULT_MEMBERSHIP_PARTIAL;
-            out.summary.period_end_unix_ms=out.rows.front().period_end_unix_ms;
+            out.summary.membership=out.rows.empty()?GWL_VAULT_MEMBERSHIP_UNKNOWN:GWL_VAULT_MEMBERSHIP_PARTIAL;
+            out.summary.period_end_unix_ms=deadline?deadline_->row.period_end_unix_ms:out.rows.front().period_end_unix_ms;
         }
         out.summary.objective_count=static_cast<uint32_t>(out.rows.size());
         return out;
@@ -235,6 +238,27 @@ inline bool SameMembership(const IndependentGroup& group,const Period& api){
 inline bool ApiPeriodCompatible(const IndependentGroup& group,const Fence& fence,size_t index){
     return index<2|| (ExpectedEnd(fence,index)>0&&ExpectedEnd(fence,index)==IndependentEnd(group,fence,index));
 }
+// Known current fields replace older evidence in either direction. An unknown
+// claim cannot manufacture a false claim; contradictory older positive claim
+// evidence is retired only when current observed progress disproves it.
+inline bool ReconcileProgress(Objective& o,std::optional<uint32_t> progress,std::optional<bool> claimed){
+    const auto before=std::make_tuple(o.progress_current,o.progressKnown,o.claimed,o.claimKnown,o.liveProgress,o.liveClaim);
+    if(progress){o.progress_current=*progress;o.progressKnown=true;o.liveProgress=true;}
+    if(claimed){o.claimed=*claimed;o.claimKnown=true;o.liveClaim=true;}
+    else if(progress&&o.claimed&&o.requiredKnown&&!o.isDone()){
+        o.claimed=false;o.claimKnown=false;o.liveClaim=false;
+    }
+    return before!=std::make_tuple(o.progress_current,o.progressKnown,o.claimed,o.claimKnown,o.liveProgress,o.liveClaim);
+}
+// API display validity is not legacy expected-objective overlay admission.
+// The caller retains API authorization and rollover qualification.
+inline bool ReminderPeriodCurrent(bool admitted,int64_t end,int64_t now){
+    return admitted&&end>now;
+}
+inline bool ReminderObjective(const Objective& o){
+    return o.id&&o.metadataKnown&&o.progressKnown&&o.requiredKnown&&
+        o.progress_complete>0&&!(o.claimKnown&&o.claimed)&&!o.isDone();
+}
 // Metadata can be obtained from the exact public ID even when private API
 // membership is obsolete. Account progress and chest never use that shortcut.
 template<class Resolve>
@@ -243,6 +267,13 @@ void ReconcileIndependent(Period& display,const Period& api,const IndependentGro
     if(!IndependentCurrent(group,fence,index,now))return;
     const bool complete=IndependentComplete(group,now);
     const bool periodCompatible=apiCurrent&&ApiPeriodCompatible(group,fence,index);
+    if(group.summary.membership==GWL_VAULT_MEMBERSHIP_UNKNOWN){
+        // Deadline-only evidence neither supplies nor contradicts membership.
+        display=periodCompatible?api:Period{};
+        if(periodCompatible)display.verifiedEmpty=display.objectives.empty();
+        else {display.membershipPartial=true;display.chestUnknown=index<2;}
+        return;
+    }
     const bool compatible=periodCompatible&&(complete?SameMembership(group,api):IsSubsetOfApi(group,api));
     // Complete Live membership owns the display list. API group-level
     // chest evidence requires compatible membership; matching row fields
@@ -276,15 +307,7 @@ void ReconcileIndependent(Period& display,const Period& api,const IndependentGro
             o.claimKnown=meta->claimKnown;o.claimed=meta->claimed;
         }else{o.requiredKnown=false;o.progressKnown=false;o.claimKnown=false;}
         if(target){o.progress_complete=*target;o.requiredKnown=true;}
-        if(const auto progress=Live::ObservedValue(row.progress)){
-            o.progress_current=*progress;o.progressKnown=true;o.liveProgress=true;
-        }
-        if(const auto claimed=Live::ObservedFlag(row.claimed)){
-            o.claimed=*claimed;o.claimKnown=true;o.liveClaim=true;
-        }else if(o.claimed&&o.progressKnown&&o.requiredKnown&&!o.isDone()){
-            // An older positive API claim contradicts current observed progress.
-            o.claimed=false;o.claimKnown=false;
-        }
+        ReconcileProgress(o,Live::ObservedValue(row.progress),Live::ObservedFlag(row.claimed));
         o.liveOnly=!fieldFallback;o.liveObserved=true;
         resolve(o);
         auto existing=std::find_if(display.objectives.begin(),display.objectives.end(),[&](const auto& x){return x.id==o.id;});
@@ -300,6 +323,35 @@ void ReconcileIndependent(Period& display,const Period& api,const IndependentGro
         };
         std::sort(display.objectives.begin(),display.objectives.end(),[&](const auto& a,const auto& b){return order(a.id)<order(b.id);});
     }
+}
+// Shared display and reminder coverage. A deadline contributes a countdown,
+// never membership or automatic alarm admission by itself. API display and
+// API authorization remain separate (a retained denied snapshot may display).
+struct GroupDisplayCoverage {
+    int64_t end=0;
+    bool admitted=false,complete=false,liveDeadline=false;
+};
+template<class Resolve>
+GroupDisplayCoverage ProjectDisplay(Period& display,const Period& api,
+        const std::optional<IndependentGroup>& group,const Fence& fence,size_t index,
+        int64_t now,bool apiDisplay,bool apiCurrent,Resolve&& resolve){
+    display=apiDisplay?api:Period{};
+    if(apiDisplay)display.verifiedEmpty=display.objectives.empty();
+    GroupDisplayCoverage out;
+    out.end=ExpectedEnd(fence,index);
+    out.admitted=ReminderPeriodCurrent(apiDisplay&&apiCurrent,out.end,now);
+    out.complete=out.admitted;
+    if(group&&IndependentCurrent(*group,fence,index,now)){
+        const bool membership=group->summary.membership!=GWL_VAULT_MEMBERSHIP_UNKNOWN;
+        ReconcileIndependent(display,api,*group,fence,index,now,
+            membership?apiCurrent:apiDisplay,resolve);
+        out.end=IndependentEnd(*group,fence,index);
+        out.liveDeadline=true;
+        out.admitted=membership||(apiDisplay&&apiCurrent&&ApiPeriodCompatible(*group,fence,index));
+        out.complete=out.admitted&&!display.membershipPartial;
+    }
+    for(auto& objective:display.objectives)resolve(objective);
+    return out;
 }
 struct ProgressValue {uint32_t required{},current{};bool claimed{},claimKnown{};};
 using Progress=std::map<std::pair<uint32_t,uint32_t>,ProgressValue>;
@@ -338,15 +390,11 @@ inline bool Overlay(Period& period,uint32_t group,const Progress& progress){
     bool changed=false;
     for(auto& objective:period.objectives){
         const auto it=progress.find({group,objective.id});
-        if(it==progress.end()||counts[objective.id]!=1||objective.claimed||
-           objective.progress_complete<=0||objective.progress_current<0||
-           it->second.required!=objective.progress_complete)continue;
-        if(it->second.current>objective.progress_current){
-            objective.progress_current=it->second.current;changed=true;
-        }
-        if(it->second.claimed&&it->second.current==it->second.required&&objective.isDone()){
-            objective.claimed=true;changed=true;
-        }
+        if(it==progress.end()||counts[objective.id]!=1||!objective.requiredKnown||
+           objective.progress_complete<=0||it->second.required!=objective.progress_complete)continue;
+        const auto& value=it->second;
+        changed=ReconcileProgress(objective,value.current,
+            value.claimKnown?std::optional<bool>(value.claimed):std::nullopt)||changed;
     }
     return changed;
 }
@@ -370,8 +418,9 @@ bool AppendUnresolved(Period& period,uint32_t group,const Progress& progress,Res
            (value.claimed&&value.current!=value.required))continue;
         Objective o;
         o.id=key.second;o.progress_complete=value.required;
-        o.progress_current=value.current;o.claimed=value.claimed;
-        o.liveOnly=true;o.rewardKnown=false;o.metadataKnown=false;
+        o.progressKnown=false;o.claimKnown=false;
+        ReconcileProgress(o,value.current,std::optional<bool>(value.claimed));
+        o.liveOnly=true;o.liveObserved=true;o.rewardKnown=false;o.metadataKnown=false;
         o.title="Objective "+std::to_string(o.id)+" - ID not resolved by API yet";
         resolve(o);
         period.objectives.push_back(std::move(o));ids.insert(key.second);changed=true;

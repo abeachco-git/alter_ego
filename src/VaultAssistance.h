@@ -12,6 +12,7 @@
 #include "WikiEventCore.h"
 #include "EventReminderCore.h"
 #include <limits>
+#include <optional>
 
 namespace AlterEgo { namespace VaultAssist {
 struct Destination {
@@ -297,5 +298,16 @@ inline Options SpecificScheduled(const std::string& title,Options options){
            (namedBoss||Has(normalized,Normalize(d.label))))
             selected.push_back(std::move(d));
     return selected.size()==1?std::move(selected):Options{};
+}
+// Use the same named-event matching and schedule qualification as manual
+// controls; an automatic occurrence must additionally precede the objective's
+// applicable period end. No API or Live source condition belongs here.
+inline std::optional<EventReminder::Occurrence> AutomaticOccurrence(const std::string& title,Options options,int64_t utc,int64_t end){
+    auto specific=SpecificScheduled(title,std::move(options));
+    if(specific.empty())return {};
+    const auto& d=specific.front();
+    const auto start=QualifiedReminderStart(d,utc);
+    if(!start||start>=end)return {};
+    return EventReminder::Occurrence{d.label,d.map,WikiEvents::DecodeLocation(d.link)?d.link:std::string{},start,d.scheduleVerified};
 }
 } }
