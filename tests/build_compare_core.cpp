@@ -447,6 +447,25 @@ int case_build_compare_core(int, char**) {
         next.name="Other";stable=CompatibleRetrievedConfiguration(&prior,next,conflicts);
         assert(!stable.build&&!stable.equipment);
         assert(!CompatibleRetrievedConfiguration(nullptr,prior,conflicts).build);
+        // Current receipt comparison uses observed fields, not API revision
+        // or request chronology. Recompute against the actual new API body.
+        auto live=prior;live.build_tabs[0].terrestrial_skills.heal=0;
+        live.build_tabs[0].terrestrial_skills.empty_slots=1;
+        live.equipment[0].id=0;live.equipment[0].explicitly_empty=true;
+        next=prior;next.api_build_revision=next.api_equipment_revision=2;
+        next.active_build_tab=next.active_equipment_tab=1;
+        BuildConflicts currentBuild;
+        Persistence::CompareCurrentBuild(currentBuild,next,2,&live.build_tabs[0],nullptr);
+        assert(currentBuild.selection.Conflict()&&(currentBuild.BodyMask(2)&(1u<<13)));
+        EquipmentConflicts currentEquipment;
+        Persistence::CompareCurrentEquipment(currentEquipment,next,2,&live,nullptr);
+        assert(currentEquipment.selection.Conflict()&&currentEquipment.BodyConflict(2));
+        next.active_build_tab=next.active_equipment_tab=2;
+        next.build_tabs=live.build_tabs;next.equipment=live.equipment;
+        currentBuild={};currentEquipment={};
+        Persistence::CompareCurrentBuild(currentBuild,next,2,&live.build_tabs[0],nullptr);
+        Persistence::CompareCurrentEquipment(currentEquipment,next,2,&live,nullptr);
+        assert(!currentBuild.Conflict()&&!currentEquipment.Conflict());
     }
     {
         using namespace AlterEgo;

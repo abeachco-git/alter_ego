@@ -418,11 +418,11 @@ void CompareExtendedBuild(Differences& diff,const Character& retrieved,const Bui
 // establish a fresh marker, trait, body or skill.
 template<class LegendCode=decltype(&OriginalLegendCode)>
 inline void RetainBuildProtection(BuildConflicts& owner,const Character& retrieved,
-    const std::vector<Cache::LiveConfigurationStore::Retained>& history,LegendCode code=OriginalLegendCode){
+    const std::vector<Cache::LiveConfigurationStore::Retained>& history,LegendCode code=OriginalLegendCode,bool currentReceipt=false){
     using namespace Cache::LiveConfigurationStore;
     for(const auto& saved:history){
         const auto& f=saved.field;
-        if(!Build(f.kind)||!Valid(f)||saved.observedUs<=saved.apiUs||saved.observedUs<=0)continue;
+        if(!Build(f.kind)||!Valid(f)||(!currentReceipt&&(saved.observedUs<=saved.apiUs||saved.observedUs<=0)))continue;
         if(f.kind==Kind::BuildSelection){
             if(retrieved.active_build_tab>0&&static_cast<uint32_t>(retrieved.active_build_tab)!=f.values[0])
                 owner.selection.Compare(0,true);
@@ -443,11 +443,11 @@ inline void RetainBuildProtection(BuildConflicts& owner,const Character& retriev
             for(unsigned i=0;i<3;++i){
                 // Newer anonymous evidence of this coordinate supersedes
                 // older tier evidence without changing the parent's age.
-                const bool newerAnonymous=f.values[0]&&std::any_of(history.begin(),history.end(),[&](const auto& row){
+                const bool newerAnonymous=!currentReceipt&&f.values[0]&&std::any_of(history.begin(),history.end(),[&](const auto& row){
                     return AnonymousSpecialization(row.field)&&row.field.tab==f.tab&&row.field.position==f.position&&
                         row.traitUs[i]>saved.traitUs[i]&&row.traitUs[i]>row.apiUs;
                 });
-                if(!newerAnonymous&&saved.traitUs[i]>saved.apiUs&&f.TraitKnown(i)&&
+                if(!newerAnonymous&&(currentReceipt||saved.traitUs[i]>saved.apiUs)&&f.TraitKnown(i)&&
                    (old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&(1u<<i))))&&
                    static_cast<uint32_t>(old.traits[i])!=f.values[i+1])
                     diff.Compare(base+i+1,true);
@@ -464,6 +464,21 @@ inline void RetainBuildProtection(BuildConflicts& owner,const Character& retriev
             if((skills[i]||(bar.empty_slots&(1u<<i)))&&skills[i]!=f.values[0])diff.Compare(13+i,true);
         }
     }
+}
+// Reconcile current admitted build fields against the latest retrieved body.
+// This comparison has no historical timestamp eligibility test; it is not
+// a persistence operation and cannot extend a receipt's lifetime.
+template<class LegendCode=decltype(&OriginalLegendCode)>
+inline void CompareCurrentBuild(BuildConflicts& owner,const Character& retrieved,
+    int selection,const BuildTemplate* active,const BuildTemplate* inactive,LegendCode code=OriginalLegendCode){
+    std::vector<Cache::LiveConfigurationStore::Retained> fields;
+    const auto add=[&](const std::vector<Field>& values){
+        for(const auto& f:values)fields.push_back({f});
+    };
+    if(selection>0)add(BuildFields(selection,nullptr,true));
+    if(active)add(BuildFields(active->tab,active,false));
+    if(inactive)add(BuildFields(inactive->tab,inactive,false));
+    RetainBuildProtection(owner,retrieved,fields,code,true);
 }
 // A retained admitted base newer than the authoritative retrieved body
 // may protect an exact slot after a revision change or reload. It must
@@ -585,6 +600,21 @@ public:
         return it==history_.end()?nullptr:&*it;
     }
 };
+// Compare independent current equipment fields without consulting an API clock.
+template<class EffectiveSkin=decltype(&ExplicitRetrievedSkin)>
+inline void CompareCurrentEquipment(EquipmentConflicts& owner,const Character& retrieved,
+    int selection,const Character* active,const Character* inactive,EffectiveSkin effectiveSkin=ExplicitRetrievedSkin){
+    if(selection>0&&retrieved.active_equipment_tab>0)
+        owner.selection.Compare(0,selection!=retrieved.active_equipment_tab);
+    const auto compare=[&](const Character* body,bool isActive){
+        if(!body)return;
+        const int tab=body->active_equipment_tab;
+        const Receipt receipt{EquipmentFields(tab,body,false,true)};
+        const auto diff=PrepareEquipmentReceipt(retrieved,{},receipt,tab,isActive,body,effectiveSkin);
+        owner.Reconcile(tab,diff.body);
+    };
+    compare(active,true);compare(inactive,false);
+}
 // Rebuild protective exclusions from durable history after a cache reload
 // or unrelated API revision. Never use saved values as a current receipt.
 // Only newer-than-authoritative-API records with the same retained base,

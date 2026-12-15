@@ -36,6 +36,7 @@ struct Owner {
     uint64_t configurationRevision=0,configurationVersion=0,compatibilityVersion=0;
     std::shared_ptr<const Character> configurationBaseline;
     Configuration::RetrievedCompatibility compatibility;
+    std::shared_ptr<const Character> compatibilityTarget;
     bool configurationPending=false;
     Configuration::Conflicts configurationConflicts;
     std::shared_ptr<const BuildTemplate> activeBuild,inactiveBuild;
@@ -312,7 +313,7 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
     state.configurationContext=expected;state.configurationRevision=revision;
     if(!same){
         ClearBuildEvidence(state);ClearEquipmentEvidence(state);state.configurationBaseline.reset();
-        state.configurationVersion=state.compatibilityVersion=0;
+        state.configurationVersion=state.compatibilityVersion=0;state.compatibilityTarget.reset();
     }
     return ConfigurationWork{expected,bits,revision,
         state.inactiveDemand.Issue(!manualTarget,expected,revision,now),
@@ -329,14 +330,21 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     if(!sample||!gwl_contract::same_context(expected,sample->wire))return;
     const auto& address=sample->address;
     const auto access=NativeAccounts::InspectCharacterAccess(address.account,address.name);
-    if(!access.linked||!access.verified||!access.characters||!access.builds||
+    if(!access.linked||!access.verified||
        access.generation!=address.credentialGeneration)return;
     uint64_t version=0;
     const auto characters=GW2API::GetCharactersWithRevision(version);
-    const auto ch=std::find_if(characters->begin(),characters->end(),[&](const auto& row){
-        return row.name==address.name&&row.account_name==address.account;
+    const auto retrieved=std::find_if(characters->begin(),characters->end(),[&](const auto& row){
+        return row.name==address.name&&row.account_name==address.account&&
+            row.profession==address.binding.evidence.profession;
     });
-    if(ch==characters->end()||ch->profession!=address.binding.evidence.profession)return;
+    // The verified gameplay address supplies the independent identity.
+    // Retrieved fields are optional supplementation, not a prerequisite.
+    Character identity;
+    identity.name=address.name;identity.account_name=address.account;
+    identity.profession=address.binding.evidence.profession;
+    identity.race=address.binding.evidence.race;identity.created=address.binding.evidence.created;
+    const auto* ch=retrieved==characters->end()?&identity:&*retrieved;
     const auto current=[]()->std::optional<GWL_Context>{
         const auto fresh=CurrentGameplay();
         return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
@@ -476,8 +484,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         }
     }
     const auto latest=current();
-    if((!observed&&!buildAttempted&&!equipmentAttempted)||!latest||!gwl_contract::same_context(*latest,expected)||
-       version!=GW2API::GetCharacterDataRevision())return;
+    if((!observed&&!buildAttempted&&!equipmentAttempted)||!latest||!gwl_contract::same_context(*latest,expected))return;
     // Persist under the existing credential/identity gate, without
     // holding the Live owner mutex across SQLite. Each domain uses
     // its actual read-start watermark. A stale or rejected receipt
@@ -493,7 +500,6 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         NativeAccounts::LinkedAccount linked;
         linked.id=address.account;linked.generation=address.credentialGeneration;
         const auto stillCurrent=[&]{
-            if(version!=GW2API::GetCharacterDataRevision())return false;
             const auto fresh=current();
             return fresh&&gwl_contract::same_context(*fresh,expected);
         };
@@ -526,11 +532,10 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         auto admitted=Configuration::Persistence::AdmittedEquipment(*projectedInactive,equipmentReceipt);
         projectedInactive=admitted?std::make_shared<const Character>(std::move(*admitted)):nullptr;
     }
-    if(version!=GW2API::GetCharacterDataRevision())return;
     // Catalog resolution and historical reconstruction happen outside
     // the publication mutex. Only immutable resolved identities enter it.
     std::map<const EquipmentItem*,uint32_t> resolvedSkins;
-    if(equipmentAttempted||!configurationHistory.empty())
+    if(equipmentAttempted||!configurationHistory.empty()||recoverHistory)
         for(const auto& item:ch->equipment)
             if(item.tab>0&&!item.physical_supplement)
                 resolvedSkins.emplace(&item,Configuration::EffectiveRetrievedSkin(item,EquipmentCatalog::GetItemInfo));
@@ -558,20 +563,42 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         differences=Configuration::Persistence::PrepareEquipmentReceipt(*ch,differences,equipmentReceipt,activeTab,true,projectedEquipment.get(),effectiveSkin);
         inactiveDifferences=Configuration::Persistence::PrepareEquipmentReceipt(*ch,inactiveDifferences,equipmentReceipt,inactiveTab,false,projectedInactive.get(),effectiveSkin);
     }
-    if(version!=GW2API::GetCharacterDataRevision())return;
     auto baseline=std::make_shared<const Character>(*ch);
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto check=state.gameplay.Current(Clock::now());
-    if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision||
-       version!=GW2API::GetCharacterDataRevision())return;
+    if(!check||!gwl_contract::same_context(check->wire,expected)||state.managementRevision!=revision)return;
     if(state.configurationVersion!=version){
         const auto compatible=Configuration::CompatibleRetrievedConfiguration(state.configurationBaseline.get(),*baseline,state.configurationConflicts);
-        if(!compatible.build)ClearBuildEvidence(state);
-        if(!compatible.equipment)ClearEquipmentEvidence(state);
+        // Only comparison-derived protection belongs to the retrieved baseline.
+        // An API publication must not clear a provider receipt or its age.
+        const auto now=Clock::now();
+        if(!compatible.build){
+            state.configurationConflicts.build={};
+            const bool activeFresh=RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::ActiveBuild,state.buildReceived,now);
+            const bool inactiveFresh=RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::InactiveBuild,state.inactiveBuildReceived,now);
+            // The other domain may be the only scheduled read, or this read
+            // may be deferred. Reconcile already-current evidence rather
+            // than waiting for another acquisition to restore its comparisons.
+            if(!buildAttempted||buildDeferred)
+                Configuration::Persistence::CompareCurrentBuild(state.configurationConflicts.build,*ch,
+                    activeFresh?state.buildSelection:0,activeFresh?state.activeBuild.get():nullptr,
+                    inactiveFresh?state.inactiveBuild.get():nullptr,[&](const std::string& id){
+                        return PublicCatalog::LegendCode(companionCatalog->legends,id);
+                    });
+        }
+        if(!compatible.equipment){
+            state.configurationConflicts.equipment={};
+            const bool activeFresh=RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::ActiveEquipment,state.equipmentReceived,now);
+            const bool inactiveFresh=RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::InactiveEquipment,state.inactiveReceived,now);
+            if(!equipmentAttempted||equipmentDeferred)
+                Configuration::Persistence::CompareCurrentEquipment(state.configurationConflicts.equipment,*ch,
+                    activeFresh?state.equipmentSelection:0,activeFresh?state.activeEquipment.get():nullptr,
+                    inactiveFresh?state.inactiveEquipment.get():nullptr,effectiveSkin);
+        }
         state.configurationBaseline=std::move(baseline);
         state.configurationVersion=version;
     }
-    state.compatibilityVersion=0; // new receipt/protection may affect a later compatibility check
+    state.compatibilityVersion=0;state.compatibilityTarget.reset(); // comparison cache only
     // History only adds protection. Current receipt agreements and
     // dependency retirement below can settle the exact observed fields.
     state.configurationConflicts.build.selection.Reconcile(historicalBuildProtection.selection);
@@ -795,15 +822,19 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     Configuration::RetrievedCompatibility compatible{true,true};
     if(version!=state->configurationVersion){
         if(version!=state->compatibilityVersion){
-            if(!characters||snapshotVersion!=version)return result;
-            const auto target=std::find_if(characters->begin(),characters->end(),[&](const Character& row){
-                return row.account_name==account&&row.name==name;
-            });
-            state->compatibility=target==characters->end()?Configuration::RetrievedCompatibility{}:
-                Configuration::CompatibleRetrievedConfiguration(state->configurationBaseline.get(),*target,state->configurationConflicts);
-            state->compatibilityVersion=version;
+            if(characters&&snapshotVersion==version){
+                const auto target=std::find_if(characters->begin(),characters->end(),[&](const Character& row){
+                    return row.account_name==account&&row.name==name;
+                });
+                state->compatibilityTarget=target==characters->end()?nullptr:std::shared_ptr<const Character>(characters,&*target);
+                state->compatibility=target==characters->end()?Configuration::RetrievedCompatibility{}:
+                    Configuration::CompatibleRetrievedConfiguration(state->configurationBaseline.get(),*target,state->configurationConflicts);
+                state->compatibilityVersion=version;
+            }
         }
-        compatible=state->compatibility;
+        // If the API generation has already advanced again, the caller still
+        // receives current Live facts. Do not reuse comparisons to another body.
+        compatible=version==state->compatibilityVersion?state->compatibility:Configuration::RetrievedCompatibility{};
     }
     const auto& conflicts=state->configurationConflicts;
     result.profession=sample->address.binding.evidence.profession;
@@ -814,16 +845,34 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
         RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::InactiveBuild,state->inactiveBuildReceived,now);
     const bool demandedBuild=state->inactiveBuildTab>0&&state->inactiveBuildTab==state->inactiveBuildDemand.tab&&
         state->inactiveBuildDemand.Matches(sample->wire,state->managementRevision,now);
-    if(compatible.build)result.PublishBuild(freshBuild,freshInactiveBuild,demandedBuild,state->buildSerial,state->inactiveBuildSerial,
-        state->buildSelection,state->activeBuild,state->inactiveBuildTab,state->inactiveBuild,conflicts.build);
+    result.PublishBuild(freshBuild,freshInactiveBuild,demandedBuild,state->buildSerial,state->inactiveBuildSerial,
+        state->buildSelection,state->activeBuild,state->inactiveBuildTab,state->inactiveBuild,
+        compatible.build?conflicts.build:Configuration::BuildConflicts{});
     const bool freshEquipment=!(suspended&GWL_CAP_EQUIPMENT)&&
         RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::ActiveEquipment,state->equipmentReceived,now);
     const bool freshInactive=!(suspended&GWL_CAP_EQUIPMENT)&&
         RefreshEngine::LiveObservationFresh(RefreshEngine::LiveReadScope::InactiveEquipment,state->inactiveReceived,now);
     const bool demanded=state->inactiveTab>0&&state->inactiveTab==state->inactiveDemand.tab&&
         state->inactiveDemand.Matches(sample->wire,state->managementRevision,now);
-    if(compatible.equipment)result.PublishEquipment(freshEquipment,freshInactive,demanded,state->equipmentSerial,state->equipmentSelection,
-        state->activeEquipment,state->inactiveTab,state->inactiveEquipment,conflicts.equipment);
+    result.PublishEquipment(freshEquipment,freshInactive,demanded,state->equipmentSerial,state->equipmentSelection,
+        state->activeEquipment,state->inactiveTab,state->inactiveEquipment,
+        compatible.equipment?conflicts.equipment:Configuration::EquipmentConflicts{});
+    const auto target=version==state->compatibilityVersion?state->compatibilityTarget:nullptr;
+    lock.unlock();
+    // Only derived comparison protection is recomputed against changed API
+    // inputs. Immutable current receipts, serials and expiry stay untouched.
+    if(target&&target->profession==result.profession){
+        if(!compatible.build&&(result.activeBuild||result.inactiveBuild||result.buildSelection)){
+            const auto catalog=PublicCatalog::Get();
+            Configuration::Persistence::CompareCurrentBuild(result.buildConflicts,*target,
+                result.buildSelection,result.activeBuild.get(),result.inactiveBuild.get(),
+                [&](const std::string& id){return PublicCatalog::LegendCode(catalog->legends,id);});
+        }
+        if(!compatible.equipment&&(result.activeEquipment||result.inactiveEquipment||result.equipmentSelection))
+            Configuration::Persistence::CompareCurrentEquipment(result.equipmentConflicts,*target,
+                result.equipmentSelection,result.activeEquipment.get(),result.inactiveEquipment.get(),
+                [](const EquipmentItem& item){return Configuration::EffectiveRetrievedSkin(item,EquipmentCatalog::GetItemInfo);});
+    }
     return result;
 }
 void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept{
