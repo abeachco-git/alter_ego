@@ -6,8 +6,8 @@
 #include <unordered_map>
 #include "RefreshStatusCore.h"
 #include "StartupCoordinator.h"
-namespace AlterEgo::NativeInventory {struct LiveItemAdmission;}
-namespace AlterEgo::NativeAccounts::InventorySource {struct ReadModel;struct LiveStockSelection;}
+namespace AlterEgo::NativeInventory {struct LiveItemAdmission;struct LiveStockSelection;}
+namespace AlterEgo::NativeAccounts::InventorySource {struct ReadModel;}
 namespace AlterEgo::Acquisition {
 struct Inspection {
     bool selected=false,busy=false,queued=false,canRefresh=false,partial=false;
@@ -40,7 +40,7 @@ AcquisitionStock SkinStock(uint32_t skin,const std::string& account,const SkinCa
 class PurchaseEvaluation {
     std::string account_;
     std::shared_ptr<const NativeAccounts::InventorySource::ReadModel> view_;
-    std::shared_ptr<const NativeAccounts::InventorySource::LiveStockSelection> liveStock_;
+    std::shared_ptr<const NativeInventory::LiveStockSelection> liveStock_;
     std::map<ScopeIdentity,StockProgress> resources_;
 public:
     explicit PurchaseEvaluation(std::string account);
