@@ -126,7 +126,7 @@ struct LiveItemAdmission {
             const auto it=completeRows.find(scope);
             if(it!=completeRows.end())expected=it->second;
         }
-        if(!expected)return false;
+        if(!expected&&!retainedExtent)return false;
         size_t found=0;
         std::set<std::string> positions;
         for(const auto& row:rows){

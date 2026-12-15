@@ -353,6 +353,8 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     Cache::LiveMaterialsStore::AddConflicts(db,out.materialConflicts);
     Cache::LiveStorageStore::AppendItemEvidence(db,out.liveItems);
     Cache::LiveStorageStore::AppendBagExtents(db,out.liveBagExtents);
+    for(const auto& [key,extent]:out.liveBagExtents)if(!extent.second)
+        out.liveBagLatest[key]={extent.first,Cache::LiveStorageStore::ApiWatermark(db,key.first,"Bags",key.second)};
     for(const auto& row:out.liveItems)if(row.slot.scope=="Bags"){
         auto& latest=out.liveBagLatest[{row.slot.account,row.slot.character}];
         if(row.observedUs>latest.first)latest={row.observedUs,row.apiUs};

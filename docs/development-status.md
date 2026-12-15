@@ -1,5 +1,11 @@
 # Development status
 
+## Owner correction — retained Live bag display across logout (candidate; qualification pending)
+
+Preserve independently observed bag positions and quantities from the same verified local character session after logout. Display selection is account/character qualified and uses the existing persisted extent and independent field evidence; explicit empty survives, unknown quantity does not qualify a complete numeric scope. An API observation made before existing logout reconciliation covers the session cannot displace these Live facts by timestamp alone. A covered newer API observation and a newer login restore the appropriate existing source boundaries. Footer and physical/list/group/item-detail selection consume actual retained evidence, not a manufactured API success or changed propagation clock. No API retrieval, grace, cadence, batching, provider, ABI or schema changes. Transaction/usable stock admission remains separately current-only. Exact CI and independent artifact delivery pending.
+
+Equipment configuration-to-physical ownership integration and retained equipment display remain open. The currently negotiated wire qualifies individual template positions but does not export physical-instance equivalence or Legendary Armory provenance across templates. Do not convert template references into additional owned copies. Existing provider native instance evidence must be evaluated before any wire-contract change; no new owner capture campaign is authorized.
+
 ## D14.1 — independent Vault evidence and reconciliation (engineering qualified; lead audit pending)
 
 [Implementation and qualification ledger](package-d14-1-vault.md). Independent deadlines, membership/chest evidence, bidirectional legacy zero/false reconciliation and source-neutral alarm admission are qualified; the 15-second Vault cadence, R4 shared acquisition, original API rollover guards and existing reminder interactions remain unchanged.

@@ -532,6 +532,8 @@ int case_native_inventory(int,char**){
         LiveItemAdmission retained;
         retained.retainedBags[{"a","Hero"}]={100,105000000,2};
         assert(retained.RetainedBagStamp(p.liveItems,"a","Hero")==105);
+        auto zeroExtent=retained;zeroExtent.retainedBags[{"a","Hero"}].extentRows=0;
+        assert(zeroExtent.RetainedBagStamp({},"a","Hero")==105);
         auto selected=LiveStockSelection::From(p.liveItems,retained,p.rows);
         assert(selected.Supersedes(api.slot)&&selected.Replaces("a","Bags","Hero"));
         auto other=api.slot;other.account="b";
@@ -2072,7 +2074,12 @@ INSERT INTO character_identity_pending VALUES('A',1);
         const CI::Binding binding{1,e,1};
         CA::Tracker tracker;tracker.FenceBindings("A",{{"Hero",binding}});
         tracker.ObserveBound(CI::Address{"A","Hero",binding,1},34,true,1000);
+        assert(!tracker.InactiveLiveSession(key,binding));
         tracker.Finish(1010);
+        assert(tracker.InactiveLiveSession(key,binding)==1000);
+        assert(!tracker.Fresh(key,"Bags",1000,1011)); // API-only coverage unchanged
+        auto different=binding;different.revision++;
+        assert(!tracker.InactiveLiveSession(key,different));
         auto ticket=tracker.Begin(key,"Bags",1610);
         tracker.Success(key,"Bags",ticket,1611);
         auto bank=tracker.Begin(account,"Bank",1610);

@@ -319,7 +319,7 @@ inline void AppendBagExtents(Database::Connection& db,std::map<NativeInventory::
         "WHERE e.scope='Bags'");
     while(q.Step()){
         const auto stamp=q.Integer(2),count=q.Integer(3);
-        if(stamp<=0||count<=0||count>GWL_MAX_ITEMS)continue;
+        if(stamp<=0||count<0||count>GWL_MAX_ITEMS)continue;
         out.emplace(NativeInventory::BagOwner{q.Text(0),q.Text(1)},std::make_pair(stamp,static_cast<size_t>(count)));
     }
 }
