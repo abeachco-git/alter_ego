@@ -743,6 +743,7 @@ bool ScopeFresh(const std::string& account,const std::string& scope,const std::s
     if(ActivityScope(scope))return CharacterActivity::Fresh({account,character},scope,success,scope=="Equipment"&&CharacterActivity::SpecSignal().load());
     return RefreshEngine::TimedFresh(success,Now(),FreshSeconds(scope));
 }
+namespace LiveHost=AlterEgo::Live::RuntimeHost;
 // Only the current immutable receipt can cover API storage demand. The
 // physical equipment endpoint remains independent from configuration references.
 std::optional<int64_t> CurrentStorageApiCoverage(const InventorySource::ReadModel& view,const std::string& account,
@@ -841,7 +842,7 @@ bool Fresh(const ReadModel& v,const Row& row){
     return !InventorySource::HasStorageConflict(v,s)&&
         InventorySource::IsStoredScopeUsable(v,s.account,s.scope,s.character,row.captured);
 }
-namespace LiveHost=AlterEgo::Live::RuntimeHost;
+
 bool CurrentLiveContext(const GWL_Context& expected){
     const auto sample=LiveHost::CurrentGameplay();
     return sample&&gwl_contract::same_context(expected,sample->wire);
