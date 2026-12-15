@@ -61,6 +61,9 @@ struct LiveItemEvidence {
     // A semantic Live balance cannot replace multiple reported API material
     // coordinates unless their relationship is independently qualified.
     bool materialComparable=true;
+    // Independent API observation stamp, for historical fallback protection
+    // only. It never qualifies or disqualifies a current Live receipt.
+    int64_t apiUs=0;
 };
 struct LiveItemAdmission {
     std::string account,character;
@@ -84,8 +87,8 @@ struct LiveItemAdmission {
             stamp->second>0&&e.observedUs==stamp->second;
     }
     // Confirm that the immutable publication contains the exact current
-    // committed extent. A newer API watermark, delayed publication or
-    // missing position invalidates completeness rather than implying zero.
+    // committed extent. Delayed publication or missing positions invalidate
+    // completeness rather than implying zero; API chronology is independent.
     bool CompleteScope(const std::vector<LiveItemEvidence>& rows,const std::string& owner,
         const std::string& scope,const std::string& name)const{
         if(owner!=account||owner.empty()||

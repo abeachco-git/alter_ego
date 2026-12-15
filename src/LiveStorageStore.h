@@ -86,7 +86,7 @@ struct Retained {
     Field field;
     int64_t observedUs=0,apiUs=0;
     bool Eligible(int64_t currentReceipt)const{
-        return currentReceipt>0&&observedUs==currentReceipt&&observedUs>apiUs;
+        return currentReceipt>0&&observedUs==currentReceipt;
     }
 };
 struct Receipt {
@@ -111,7 +111,6 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
         return f.kind==GWL_ITEM_POSITION&&f.item&&!f.quantity;
     }))completePositions=false;
     const auto apiStamp=ApiWatermark(db,domain,a);
-    if(apiStamp>=stamp)return true; // API wins ties
     const bool bags=domain==L::Domain::Bags;
     const int64_t binding=bags?a.binding.id:0,revision=bags?a.binding.revision:0;
     {
@@ -291,7 +290,6 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
     while(q.Step()){
         const auto stamp=q.Integer(9);
         const auto api=ApiWatermark(q.IsNull(10)?0:q.Integer(10),q.IsNull(11)?std::nullopt:std::optional<int64_t>(q.Integer(11)));
-        if(stamp<=api)continue;
         NativeInventory::Slot slot;
         slot.account=q.Text(0);slot.scope=q.Text(1);slot.character=q.Text(2);
         Field f{static_cast<uint32_t>(q.Integer(3)),static_cast<uint32_t>(q.Integer(4)),static_cast<uint32_t>(q.Integer(5)),
@@ -310,7 +308,9 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
             slot.id=f.item;slot.count=f.quantity;
         }
         if(f.binding)NativeInventory::ApplyBinding(slot,*f.binding);
-        out.push_back({std::move(slot),stamp});
+        NativeInventory::LiveItemEvidence evidence{std::move(slot),stamp};
+        evidence.apiUs=api;
+        out.push_back(std::move(evidence));
     }
 }
 // Protective evidence is not current Live coverage. A newer verified

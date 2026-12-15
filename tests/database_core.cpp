@@ -2928,7 +2928,7 @@ int case_database_core(int, char**) {
         bound.binding.owner_state=GWL_OWNER_KNOWN;std::memcpy(bound.binding.bound_character,"Other",5);
         const auto bank=L::QualifyBoundReply(L::Domain::Bank,"A","",GWL_PARTIAL,{bound,{empty,{}}},{11},{},true);assert(bank);
         const auto bankFields=LS::Fields(L::Domain::Bank,address,*bank);assert(bankFields&&bankFields->size()==2);
-        assert(LS::Capture(root,L::Domain::Bank,address,100000001,*bank,[]{return true;}).fields.empty());
+        assert(LS::Capture(root,L::Domain::Bank,address,100000001,*bank,[]{return true;}).Complete(2));
         auto receipt=LS::Capture(root,L::Domain::Bank,address,100000002,*bank,[]{return true;});
         assert(receipt.Complete(2));
         auto rows=LS::Read(db,L::Domain::Bank,address);
@@ -2983,10 +2983,15 @@ int case_database_core(int, char**) {
         assert(LS::Capture(root,L::Domain::Bank,wrong,100000004,*bank,[]{return true;}).fields.empty());
         db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000004");
         rows=LS::Read(db,L::Domain::Bank,address);
-        assert(!rows[0].Eligible(100000004)&&rows[0].apiUs==100000004);
+        assert(rows[0].Eligible(100000004)&&rows[0].apiUs==100000004);
         projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
-        assert(!projection.states[0].liveConflict&&projection.liveItems.empty());
-        assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;}).fields.empty());
+        assert(!projection.states[0].liveConflict&&projection.liveItems.size()==2);
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& row){
+            return row.slot.id==11&&row.slot.count==7&&row.observedUs==100000004&&row.apiUs==100000004;
+        }));
+        const auto equalReceipt=LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;});
+        assert(equalReceipt.fields.size()==1&&equalReceipt.fields.front().item==0); // independent empty coordinate
+        assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;}).fields.empty()); // same-source replay
         db.Exec("DELETE FROM native_inventory_slot_stamps");
         assert(LS::ApiWatermark(db,L::Domain::Bank,address)==100999999);
         // A complete extent removes obsolete coordinates without
@@ -3052,13 +3057,16 @@ int case_database_core(int, char**) {
         assert(LS::Read(db,L::Domain::Bags,address).size()==2);
         assert(LS::Read(db,L::Domain::Shared,address).size()==1);
         projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
-        assert(projection.liveItems.size()==3);
-        assert(projection.liveItems[0].slot.scope=="Shared inventory"&&projection.liveItems[0].slot.id==0&&
-            projection.liveItems[0].slot.count==0&&projection.liveItems[0].slot.position=="1"&&
-            projection.liveItems[0].slot.character.empty());
-        assert(projection.liveItems[1].slot.character=="Hero"&&projection.liveItems[1].slot.id==11);
-        assert(AlterEgo::NativeInventory::EquippedBagObservation(projection.liveItems[2].slot)&&
-            projection.liveItems[2].slot.character=="Hero"&&projection.liveItems[2].slot.id==99);
+        assert(projection.liveItems.size()==5);
+        const auto hasLive=[&](const auto& predicate){
+            return std::any_of(projection.liveItems.begin(),projection.liveItems.end(),predicate);
+        };
+        assert(hasLive([](const auto& row){return row.slot.scope=="Shared inventory"&&row.slot.id==0&&
+            row.slot.count==0&&row.slot.position=="1"&&row.slot.character.empty();}));
+        assert(hasLive([](const auto& row){return row.slot.character=="Hero"&&row.slot.id==11;}));
+        assert(hasLive([](const auto& row){return AlterEgo::NativeInventory::EquippedBagObservation(row.slot)&&
+            row.slot.character=="Hero"&&row.slot.id==99;}));
+        assert(hasLive([](const auto& row){return row.slot.scope=="Bank"&&row.slot.id==12&&row.apiUs>row.observedUs;}));
         assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==1);
         // Parent replacement retires incomparable historical child
         // evidence, not the API snapshot or an inferred empty slot.
@@ -3373,7 +3381,7 @@ int case_database_core(int, char**) {
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
         const I::Address address{"A","Hero",{1,*evidence,1},1};
         const auto current=[] {return true;};
-        assert(!M::Capture(root,address,100000001,{{11,0}},current));
+        assert(M::Capture(root,address,100000001,{{11,0}},current));
         assert(M::Capture(root,address,100000002,{{11,0},{12,0},{13,INT64_C(4294967296)}},current));
         assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==INT64_C(4294967296));
         auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
@@ -3401,8 +3409,14 @@ int case_database_core(int, char**) {
         int fences=0;
         assert(!M::Capture(root,address,100000005,{{12,0}},[&]{return ++fences<3;}));
         assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=12")==1);
-        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000004");
+        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000006");
         assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).materialConflicts.empty());
+        assert(M::Capture(root,address,100000005,{{12,0}},current));
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& row){
+            return row.slot.scope=="Materials"&&row.slot.id==12&&row.slot.count==0&&row.observedUs==100000005&&row.apiUs==100000006;
+        }));
+        assert(!M::Capture(root,address,100000005,{{12,99}},current));
         S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Characters);
         assert(db.Scalar("SELECT count(*) FROM private_live_material_values")==3);
         S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Inventory);
@@ -3523,8 +3537,8 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots")==0);
         assert(P::CaptureBuildTabs(root,address,J::array(),125));
         assert(writeLive(address,124,{heal}));
-        assert(LC::Read(db,address)[2].observedUs==110&&LC::Read(db,address)[2].apiUs==125);
-        assert(!LC::Read(db,address)[2].Eligible(110));
+        assert(LC::Read(db,address)[2].observedUs==124&&LC::Read(db,address)[2].apiUs==125);
+        assert(LC::Read(db,address)[2].Eligible(124)&&!LC::Read(db,address)[2].Eligible(110));
         assert(writeLive(address,126,{heal}));
         assert(LC::Read(db,address)[2].observedUs==126);
         // An omitted dependency is historical, not associated with a
@@ -3640,7 +3654,7 @@ int case_database_core(int, char**) {
             auto changed=skin;changed.values[0]=9002;
             assert(LC::Store(db,address,136,{item,changed},&winners)&&winners.empty());
             assert(P::StoreEquipment(db,address,true,137,P::ProjectEquipment(J::array(),true)));
-            assert(LC::Store(db,address,137,{item,changed},&winners)&&winners.empty());
+            assert(LC::Store(db,address,137,{item,changed},&winners)&&winners.size()==2);
             assert(LC::Store(db,address,138,{item,changed},&winners)&&winners.size()==2);
             const LC::Field dye{LC::Kind::Dye1,1,GWL_EQUIP_HELM,51,3,{9002,2,42}},
                 absent{LC::Kind::Dye2,1,GWL_EQUIP_HELM,51,2,{9002,1}},
@@ -3706,8 +3720,8 @@ int case_database_core(int, char**) {
             assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 12 AND 15")==0);
             // Rolled back to preserve subsequent historical fixture counts.
         }
-        // Exact endpoint body and newer API selection watermarks arbitrate
-        // independently, including equality. Roll back the fixture afterward.
+        // API body and selection watermarks do not veto current Live fields,
+        // including equality. Roll back the fixture afterward.
         {
             DB::Transaction tx(db);
             assert(P::StoreEquipment(db,address,true,138,P::ProjectEquipment(J::array(),true)));
@@ -3720,12 +3734,12 @@ int case_database_core(int, char**) {
             std::vector<LC::Field> winners;
             assert(LC::Store(db,address,139,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners));
             LC::Receipt receipt{winners};
-            assert(receipt.fields.size()==3&&!receipt.Selection(LC::Kind::EquipmentSelection)&&
+            assert(receipt.fields.size()==4&&receipt.Selection(LC::Kind::EquipmentSelection)==1&&
                 receipt.Find(LC::Kind::Item,2,GWL_EQUIP_HELM)&&receipt.Find(LC::Kind::Infusions,2,GWL_EQUIP_HELM)->partial);
             assert(LC::Store(db,address,140,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners));
-            assert(winners.size()==3&&!LC::Receipt{winners}.Selection(LC::Kind::EquipmentSelection));
+            assert(winners.size()==4&&LC::Receipt{winners}.Selection(LC::Kind::EquipmentSelection)==1);
             assert(P::StoreEquipment(db,address,true,141,P::ProjectEquipment(J::array(),true)));
-            assert(LC::Store(db,address,141,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners)&&winners.empty());
+            assert(LC::Store(db,address,141,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners)&&winners.size()==4);
             assert(LC::Store(db,address,142,{gearSelection,item,partialInfusions},&winners));
             assert(winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::EquipmentSelection)==1);
         }

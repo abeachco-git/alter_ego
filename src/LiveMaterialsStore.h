@@ -10,7 +10,6 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& add
     if(changed)*changed=false;
     if(stamp<=0||values.empty()||values.size()>GWL_MAX_ITEMS||!MatchesCharacterBinding(db,address))return false;
     for(const auto& [id,quantity]:values)if(!id||quantity<0)return false;
-    if(S::ApiWatermark(db,address.account,"Materials","")>=stamp)return true;
     auto put=db.Prepare("INSERT INTO private_live_material_values VALUES(?,?,?,?) "
         "ON CONFLICT(account,item_id) DO UPDATE SET quantity=excluded.quantity,observed_us=excluded.observed_us "
         "WHERE excluded.observed_us>private_live_material_values.observed_us");
@@ -51,12 +50,12 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
     while(q.Step()){
         const auto stamp=q.Integer(3);
         const auto api=S::ApiWatermark(q.IsNull(4)?0:q.Integer(4),q.IsNull(5)?std::nullopt:std::optional<int64_t>(q.Integer(5)));
-        if(stamp<=api)continue;
         NativeInventory::Slot slot;slot.account=q.Text(0);slot.scope="Materials";
         slot.id=static_cast<uint32_t>(q.Integer(1));slot.count=q.Integer(2);
         slot.position=std::to_string(slot.id);
         NativeInventory::LiveItemEvidence evidence{std::move(slot),stamp};
         evidence.materialComparable=q.Integer(6)<=1;
+        evidence.apiUs=api;
         out.push_back(std::move(evidence));
     }
 }

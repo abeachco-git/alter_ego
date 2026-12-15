@@ -151,7 +151,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
             if(!current){
                 // A retained positive absent from the older API snapshot is
                 // not usable stock, but it cannot prove a shortage either.
-                if(checkCoverage&&LiveDisplayItem(s)&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
+                if(checkCoverage&&it->observedUs>it->apiUs&&LiveDisplayItem(s)&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
                    !completePosition(s.scope,s.character)){
                     bool comparable=false;
                     if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){

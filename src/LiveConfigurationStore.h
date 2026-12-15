@@ -59,7 +59,7 @@ struct Retained {
     bool Eligible(int64_t currentReceipt,uint32_t currentBase=0,uint32_t currentSkin=0)const{
         if(field.kind==Kind::Specialization)
             for(unsigned i=0;i<3;++i)if(field.TraitKnown(i)&&traitUs[i]!=currentReceipt)return false;
-        return currentReceipt>0&&observedUs==currentReceipt&&observedUs>apiUs&&
+        return currentReceipt>0&&observedUs==currentReceipt&&
             (!field.dependency||field.dependency==currentBase)&&
             (!DyeKind(field.kind)||(currentSkin&&field.values[0]==currentSkin));
     }
@@ -153,8 +153,6 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
         });
     };
     for(const auto& f:fields)if(DyeKind(f.kind)&&!matchingSkin(fields,f))return false;
-    const auto builds=ApiWatermark(db,a,Kind::Specialization),equipment=ApiWatermark(db,a,Kind::Item);
-    const auto activeBuild=ApiWatermark(db,a,Kind::BuildSelection),activeEquipment=ApiWatermark(db,a,Kind::EquipmentSelection);
     auto prior=db.Prepare("SELECT binding_id,binding_revision,observed_us,kind,value_count,value1,trait1_us,trait2_us,trait3_us "
         "FROM private_live_configuration_values WHERE account=? AND character=? AND kind IN (?,?) AND tab=? AND position=?");
     auto retireAnonymous=db.Prepare("DELETE FROM private_live_configuration_values WHERE account=? AND character=? AND binding_id=? AND binding_revision=? AND kind=16 AND tab=? AND position=? AND observed_us<?");
@@ -182,8 +180,6 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
     for(int pass=0;pass<3;++pass)for(const auto& f:fields){
         if(pass!=(DyeKind(f.kind)?2:f.dependency?1:0))continue;
         if(DyeKind(f.kind)&&!matchingSkin(winners,f))continue;
-        const auto api=f.kind==Kind::BuildSelection?activeBuild:f.kind==Kind::EquipmentSelection?activeEquipment:Build(f.kind)?builds:equipment;
-        if(api>=stamp)continue;
         if(f.dependency&&std::none_of(winners.begin(),winners.end(),[&](const auto& item){
             return item.kind==Kind::Item&&item.tab==f.tab&&item.position==f.position&&item.values[0]==f.dependency;
         }))continue;
@@ -204,7 +200,7 @@ inline bool Store(Database::Connection& db,const CharacterIdentity::Address& a,i
             }
         }
         prior.Reset();if(stale)continue;
-        // Partial positives cross the same API, prior-field, base and
+        // Partial positives cross the same prior-field, base and
         // transaction fences but do not replace durable complete facts.
         // Their admitted base advances the current receipt watermark.
         if(!f.partial){
