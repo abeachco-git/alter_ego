@@ -20,7 +20,7 @@ inline constexpr int64_t SpecializationDebounceSeconds=8;
 enum class LiveReadScope { ActiveBuild, ActiveEquipment, InactiveBuild, InactiveEquipment,
     Inventory, SharedInventory, Wallet, Bank, Materials, Vault, PetCollection, SecondaryCollections };
 inline constexpr int64_t LiveConfigurationSeconds=5, LiveInventorySeconds=10,
-    LiveStorageSeconds=15, LiveVaultSeconds=5, LivePetCollectionSeconds=30;
+    LiveStorageSeconds=15, LivePetCollectionSeconds=30;
 inline constexpr bool LiveBackgroundScope(LiveReadScope scope){
     return scope==LiveReadScope::ActiveBuild||scope==LiveReadScope::ActiveEquipment;
 }
@@ -29,8 +29,7 @@ inline constexpr int64_t LiveReadSeconds(LiveReadScope scope){
     switch(scope){
     case LiveReadScope::ActiveBuild:case LiveReadScope::ActiveEquipment:return LiveConfigurationSeconds;
     case LiveReadScope::Inventory:case LiveReadScope::SharedInventory:case LiveReadScope::Wallet:return LiveInventorySeconds;
-    case LiveReadScope::Bank:case LiveReadScope::Materials:return LiveStorageSeconds;
-    case LiveReadScope::Vault:return LiveVaultSeconds;
+    case LiveReadScope::Bank:case LiveReadScope::Materials:case LiveReadScope::Vault:return LiveStorageSeconds;
     case LiveReadScope::PetCollection:return LivePetCollectionSeconds;
     case LiveReadScope::InactiveBuild:case LiveReadScope::InactiveEquipment:case LiveReadScope::SecondaryCollections:return 0;
     }

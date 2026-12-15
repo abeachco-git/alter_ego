@@ -219,7 +219,7 @@ int case_section_refresh(int, char**) {
         partialGroup.rows.front().completed=known(1);
         auto newerVaultReceipt=vaultReceipt;
         const auto vaultInterval=F::LiveReadSeconds(F::LiveReadScope::Vault);
-        assert(vaultInterval==5);
+        assert(vaultInterval==15);
         newerVaultReceipt.received=vaultStart+std::chrono::seconds(vaultInterval);newerVaultReceipt.stamp=2;
         assert(independentOwner.Accept(partialGroup,cold,0,observed+vaultInterval,newerVaultReceipt,newerVaultReceipt.received));
         auto retainedGroup=independentOwner.Current(cold,0,observed+vaultInterval,ctx,newerVaultReceipt.received);
