@@ -222,7 +222,7 @@ struct RetainedConfigurationObservation {
     // Browsing-only projection of independently admitted equipment facts.
     // Physical retrieval and configuration API timestamps do not retire them.
     int64_t InventoryDisplayStamp()const{
-        return instances?instanceObservedUs:body?observedUs:0;
+        return std::max({instances?instanceObservedUs:0,body?observedUs:0,bodies?bodies->equipmentStamp:0});
     }
     bool Eligible(const CharacterIdentity::Address& current,int64_t login)const{
         return CharacterIdentity::SameAddress(address,current)&&

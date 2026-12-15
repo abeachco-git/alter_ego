@@ -1,6 +1,7 @@
 #pragma once
 #include "InventorySource.h"
 #include "LiveConfiguration.h"
+#include "LiveConfigurationPersistence.h"
 #include <utility>
 
 namespace AlterEgo::NativeAccounts::InventorySource {
@@ -73,13 +74,14 @@ void AdmitEquipmentBindings(const ReadModel& v,const CharacterIdentity::Address&
     }
 }
 inline void AppendEquipmentReference(ReadModel& v,const CharacterIdentity::Address& address,int64_t stamp,
-    uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding,uint32_t equipmentTemplate=0,bool equipmentTemplateActive=false){
+    uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding,uint32_t equipmentTemplate=0,bool equipmentTemplateActive=false,int64_t publicationUs=0){
     using namespace NativeInventory;
         Slot slot;slot.account=address.account;slot.character=address.name;slot.scope="Equipment";
         slot.id=id;slot.position=std::move(position);slot.equipmentReference=true;slot.equipmentTemplate=equipmentTemplate;
         slot.equipmentTemplateActive=equipmentTemplateActive;
         if(binding&&id)ApplyBinding(slot,*binding);
         LiveItemEvidence row{std::move(slot),stamp};
+        row.equipmentPublicationUs=publicationUs;
         if(const auto found=v.index.find(id);found!=v.index.end())
             for(auto index:found->second){
                 if(index>=v.inventory.rows.size())continue;
@@ -98,14 +100,18 @@ inline void AppendEquipmentReference(ReadModel& v,const CharacterIdentity::Addre
 // template reference, or erase prior independently retrieved ownership.
 template<class Equipment>
 void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& address,
-    const Equipment& current,int64_t stamp){
+    const Equipment& current,int64_t stamp,bool active=true,
+    const Live::Configuration::Persistence::BrowsingHistory* history=nullptr,int64_t publicationUs=0){
     using namespace NativeInventory;
     if(stamp<=0||current.active_equipment_tab<=0||v.inventory.privateReadFailed||
        !CurrentPublishedIdentity(v,address)||current.profession!=address.binding.evidence.profession)return;
     const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==address.account;});
     if(account==v.accounts.end())return;
-    const auto append=[&](uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding){
-        AppendEquipmentReference(v,address,stamp,id,std::move(position),binding,static_cast<uint32_t>(current.active_equipment_tab),true);
+    using namespace Cache::LiveConfigurationStore;
+    if(!publicationUs)publicationUs=stamp;
+    const auto append=[&](uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding,int64_t observed){
+        AppendEquipmentReference(v,address,observed,std::move(position),binding,
+            static_cast<uint32_t>(current.active_equipment_tab),active,publicationUs);
     };
     for(const auto& item:current.equipment){
         if(item.tab!=current.active_equipment_tab||item.physical_supplement||
@@ -113,9 +119,20 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
         if(std::count_if(current.equipment.begin(),current.equipment.end(),[&](const auto& other){
             return other.tab==item.tab&&other.slot==item.slot;
         })!=1)continue;
-        std::string position="@equipped/"+item.slot;
+        const std::string prefix=active?"@equipped/":"@equipped/Template "+std::to_string(item.tab)+"/";
+        std::string position=prefix+item.slot;
+        int wirePosition=0;
+        for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos)
+            if(item.slot==Live::Configuration::EquipmentSlot(pos)){wirePosition=static_cast<int>(pos);break;}
+        const auto fieldStamp=[&](Kind kind){
+            if(history)for(const auto& row:history->rows)
+                if(row.field.kind==kind&&row.field.tab==item.tab&&row.field.position==wirePosition)return row.observedUs;
+            return int64_t{0};
+        };
+        const auto baseStamp=fieldStamp(Kind::Item);
+        const auto observed=baseStamp?baseStamp:stamp;
         const Slot* match=nullptr;bool ambiguous=false;
-        for(auto& row:v.inventory.rows){
+        if(active)for(auto& row:v.inventory.rows){
             auto& slot=row.slot;
             if(slot.account!=address.account||slot.character!=address.name||slot.scope!="Equipment"||
                InstalledObservation(slot))continue;
@@ -128,18 +145,30 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
             else match=&slot;
         }
         if(match&&!ambiguous)position=match->position;
-        append(item.id,std::move(position),item.liveBinding);
-        auto& observed=v.inventory.liveItems.back().slot;
-        if(item.stat_id||item.stat_explicitly_empty)observed.stat=item.stat_id;
-        observed.upgrades=item.upgrades;observed.infusions=item.infusions;
-        v.displayEquipmentReferences[{address.account,address.name}]=stamp;
+        append(item.id,std::move(position),item.liveBinding,observed);
+        auto& projected=v.inventory.liveItems.back().slot;
+        if(item.stat_id||item.stat_explicitly_empty)projected.stat=item.stat_id;
+        projected.upgrades=item.upgrades;projected.infusions=item.infusions;
+        v.displayEquipmentReferences[{address.account,address.name}]=publicationUs;
         if(!item.id)continue;
         // Installed component references describe their actual parent slot;
         // the API's aggregate installed counts are separate ownership evidence.
-        for(size_t i=0;i<item.upgrades.size();++i)
-            if(item.upgrades[i])append(item.upgrades[i],"@equipped/"+item.slot+"/Installed upgrade "+std::to_string(i+1),{});
-        for(size_t i=0;i<item.infusions.size();++i)
-            if(item.infusions[i])append(item.infusions[i],"@equipped/"+item.slot+"/Installed infusion "+std::to_string(i+1),{});
+        const auto components=[&](bool infusion,const auto& ids,const auto& positions){
+            std::array<bool,3> used{};
+            for(size_t i=0;i<ids.size();++i)if(ids[i]){
+                size_t coordinate=i;
+                int64_t age=fieldStamp(infusion?Kind::Infusions:Kind::Upgrades);
+                for(size_t j=0;j<positions.size();++j)
+                    if(!used[j]&&positions[j].state==SocketPositionState::Installed&&positions[j].id==ids[i]){
+                        used[j]=true;coordinate=j;
+                        if(const auto exact=fieldStamp(SocketAt(infusion,j)))age=exact;
+                        break;
+                    }
+                append(ids[i],prefix+item.slot+(infusion?"/Installed infusion ":"/Installed upgrade ")+std::to_string(coordinate+1),{},age?age:observed);
+            }
+        };
+        components(false,item.upgrades,item.upgrade_positions);
+        components(true,item.infusions,item.infusion_positions);
     }
 }
 // One response owns every equivalence group. Do not merge group numbers
@@ -147,12 +176,21 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
 // Retain all independently qualified references; repeated groups contribute
 // one observed instance, not one copy per template.
 inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdentity::Address& address,
-    const std::vector<GWL_EquipmentInstanceRow>& rows,int64_t stamp){
+    const std::vector<GWL_EquipmentInstanceRow>& rows,int64_t stamp,
+    const Live::Configuration::Persistence::BrowsingBodies* bodies=nullptr,int64_t publicationUs=0){
     using namespace NativeInventory;
     namespace C=Live::Configuration;
     if(stamp<=0||v.inventory.privateReadFailed||!CurrentPublishedIdentity(v,address)||
        !gwl_contract::scoped_equipment_instances(GWL_CONFIGURATION_ALL,rows.data(),
            static_cast<uint32_t>(rows.size()),GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS))return;
+    if(!publicationUs)publicationUs=stamp;
+    const auto covered=[&](const GWL_EquipmentRow& row){
+        const auto tab=static_cast<int>(row.template_index)+1;
+        if(!bodies||!bodies->equipment[tab])return false;
+        const auto* slot=C::EquipmentSlot(row.slot);
+        return slot&&std::any_of(bodies->equipment[tab]->equipment.begin(),bodies->equipment[tab]->equipment.end(),
+            [&](const auto& item){return item.slot==slot&&(item.id||item.explicitly_empty);});
+    };
     const auto before=v.inventory.liveItems.size();
     Character active;active.profession=address.binding.evidence.profession;
     using SocketKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
@@ -160,7 +198,7 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
     // contradiction handling and the existing API position association.
     for(const auto& instance:rows){
         const auto& row=instance.equipment.appearance.equipment;
-        if(!row.active.value)continue;
+        if(!row.active.value||covered(row))continue;
         active.active_equipment_tab=static_cast<int>(row.template_index)+1;
         const auto* slot=C::EquipmentSlot(row.slot);
         if(!slot)continue;
@@ -181,7 +219,7 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
         }
         if(item.id||item.explicitly_empty)active.equipment.push_back(std::move(item));
     }
-    ProjectEquipmentReferences(v,address,active,stamp);
+    ProjectEquipmentReferences(v,address,active,stamp,true,nullptr,publicationUs);
     // Counts are independently observed instance equivalence, not a claim
     // of physical stock or Armory provenance. Count groups once even when
     // an item occupies several positions in the active template.
@@ -195,11 +233,11 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
         const auto* slot=C::EquipmentSlot(row.slot);
         if(!slot)continue;
         const auto position="@equipped/Template "+std::to_string(row.template_index+1)+"/"+slot;
-        if(!row.active.value){
+        if(!row.active.value&&!covered(row)){
             std::optional<ItemBinding::Facts> binding;
             if(const auto decoded=Live::DecodeBinding(instance.equipment.binding))
                 binding=ItemBinding::FromDecoded(*decoded);
-            AppendEquipmentReference(v,address,stamp,row.item_id.value,position,binding,row.template_index+1);
+            AppendEquipmentReference(v,address,stamp,row.item_id.value,position,binding,row.template_index+1,false,publicationUs);
             auto& observed=v.inventory.liveItems.back().slot;
             if(C::Positive(row.stat_id)||C::EmptySelection(row.stat_id))observed.stat=row.stat_id.value;
             for(const auto& socket:row.upgrades)if(C::Positive(socket))observed.upgrades.push_back(socket.value);
@@ -210,8 +248,8 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
                 const auto id=sockets[i].value;
                 const SocketKey key{group,kind,i,id};
                 if(group)componentsByItem[id].insert(key);
-                if(!row.active.value)
-                    AppendEquipmentReference(v,address,stamp,id,position+"/Installed "+label+" "+std::to_string(i+1),{},row.template_index+1);
+                if(!row.active.value&&!covered(row))
+                    AppendEquipmentReference(v,address,stamp,id,position+"/Installed "+label+" "+std::to_string(i+1),{},row.template_index+1,false,publicationUs);
             }
         };
         components(row.upgrades,0,"upgrade");components(row.infusions,1,"infusion");
@@ -219,11 +257,24 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
     // A selection-only response does not establish any displayed location.
     // Active explicit empty rows count as observations, even with zero items.
     if(v.inventory.liveItems.size()>before)
-        v.displayEquipmentReferences[{address.account,address.name}]=stamp;
+        v.displayEquipmentReferences[{address.account,address.name}]=publicationUs;
     for(const auto& [id,groups]:groupsByItem)
         v.inventory.equipmentInstanceCounts[{address.account,address.name,id}].first=groups.size();
     for(const auto& [id,components]:componentsByItem)
         v.inventory.equipmentInstanceCounts[{address.account,address.name,id}].second=components.size();
+}
+// Browsing references come from the same immutable typed bodies as
+// Characters/Compare. Raw instance rows supplement only missing coordinates;
+// their equivalence groups still belong exclusively to their original read.
+inline void ProjectBrowsingEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& address,
+    const Live::Configuration::Persistence::BrowsingBodies& bodies,
+    const Live::Configuration::Persistence::BrowsingHistory& history,
+    const std::vector<GWL_EquipmentInstanceRow>* instances,int64_t instanceStamp,int64_t publicationUs){
+    if(instances)ProjectEquipmentInstanceReferences(v,address,*instances,instanceStamp,&bodies,publicationUs);
+    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
+        if(bodies.equipment[tab])
+            ProjectEquipmentReferences(v,address,*bodies.equipment[tab],bodies.equipmentStamp,
+                tab==bodies.equipmentSelection,&history,publicationUs);
 }
 // Freshness of displayed equipment facts is independent of the API's
 // physical ownership, optional field fallback and propagation clock.

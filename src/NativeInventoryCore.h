@@ -70,6 +70,9 @@ struct LiveItemEvidence {
     // Independent API observation stamp, for historical fallback protection
     // only. It never qualifies or disqualifies a current Live receipt.
     int64_t apiUs=0;
+    // Immutable derived configuration publication identity, separate from
+    // the original field observation stamp. Zero keeps legacy receipts.
+    int64_t equipmentPublicationUs=0;
 };
 // Historical bag display evidence is not an active gameplay receipt.
 using BagOwner=std::pair<std::string,std::string>;
@@ -113,7 +116,7 @@ struct LiveItemAdmission {
         if(s.equipmentReference){
             const auto it=equipmentReferences.find({s.account,s.character});
             return s.scope=="Equipment"&&it!=equipmentReferences.end()&&it->second>0&&
-                e.observedUs==it->second&&s.count==0;
+                (e.equipmentPublicationUs?e.equipmentPublicationUs:e.observedUs)==it->second&&s.count==0;
         }
         const auto stamp=receipts.find(s.scope);
         const bool explicitEmpty=!s.id&&s.count==0&&(s.scope=="Bags"||s.scope=="Bank"||s.scope=="Shared inventory");

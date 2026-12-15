@@ -2624,7 +2624,10 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
     // Rebuild only when the immutable base or actual equipment receipt changes.
     using Key=std::tuple<std::string,std::string,int64_t,uint64_t,bool>;
     struct Entry {CharacterIdentity::Address address;int64_t stamp;std::shared_ptr<const Character> body;
-        std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances;};
+        std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances;
+        std::shared_ptr<const Live::Configuration::Persistence::BrowsingBodies> bodies;
+        std::shared_ptr<const Live::Configuration::Persistence::BrowsingHistory> history;
+        int64_t instanceStamp;};
     static std::weak_ptr<const ReadModel> prior;
     static std::shared_ptr<const ReadModel> display;
     static std::vector<Key> previous;
@@ -2650,18 +2653,21 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
                 if(it!=characters->end())ch=&*it;
             }
             const auto retained=LiveHost::RetainedConfigurationForDisplay(*ch);
-            if(!retained||(!retained->body&&!retained->instances)||!CharacterIdentity::SameAddress(retained->address,address))continue;
+            if(!retained||(!retained->body&&!retained->instances&&(!retained->bodies||!retained->bodies->equipmentStamp))||
+               !CharacterIdentity::SameAddress(retained->address,address))continue;
             const auto stamp=retained->InventoryDisplayStamp();
             if(stamp<=0)continue;
             keys.emplace_back(account.id,name,stamp,retained->serial,true);
-            entries.push_back({address,stamp,retained->body,retained->instances});
+            entries.push_back({address,stamp,retained->body,retained->instances,retained->bodies,retained->history,retained->instanceObservedUs});
         }
     }
     if(entries.empty()){prior.reset();display.reset();previous.clear();return base;}
     if(prior.lock()==base&&previous==keys&&display)return display;
     auto next=std::make_shared<ReadModel>(*base);
     for(const auto& entry:entries){
-        if(entry.instances)ProjectEquipmentInstanceReferences(*next,entry.address,*entry.instances,entry.stamp);
+        if(entry.bodies&&entry.history&&entry.bodies->equipmentStamp)
+            ProjectBrowsingEquipmentReferences(*next,entry.address,*entry.bodies,*entry.history,entry.instances.get(),entry.instanceStamp,entry.stamp);
+        else if(entry.instances)ProjectEquipmentInstanceReferences(*next,entry.address,*entry.instances,entry.instanceStamp,nullptr,entry.stamp);
         else if(entry.body)ProjectEquipmentReferences(*next,entry.address,*entry.body,entry.stamp);
     }
     for(auto& row:next->inventory.liveItems)if(row.slot.equipmentReference&&row.slot.id){
