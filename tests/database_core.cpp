@@ -3876,7 +3876,7 @@ int case_database_core(int, char**) {
             assert(!replaced.BodyMask(2));
         }
         // Isolate inactive-build receipts from the earlier equipment fixture:
-        // selection and bodies arbitrate independently, equality favors API,
+        // selection and bodies arbitrate independently of API chronology,
         // and an aborted transaction cannot expose any staged winners.
         const LC::Field inactiveHeal{LC::Kind::Heal,1,0,0,1,{44}},
             inactiveSpec{LC::Kind::Specialization,3,0,0,4,{8,12,23,34}};
@@ -3893,13 +3893,13 @@ int case_database_core(int, char**) {
             std::vector<LC::Field> winners;
             assert(LC::Store(db,address,139,{selection,spec,heal,inactiveHeal,inactiveSpec},&winners));
             LC::Receipt receipt{winners};
-            assert(receipt.fields.size()==4&&!receipt.Selection(LC::Kind::BuildSelection)&&
+            assert(receipt.fields.size()==5&&receipt.Selection(LC::Kind::BuildSelection)==2&&
                 receipt.Find(LC::Kind::Heal,1)&&receipt.Find(LC::Kind::Specialization,3,0));
             assert(LC::Store(db,address,140,{selection,spec,heal,inactiveHeal,inactiveSpec},&winners));
-            assert(winners.size()==4&&!LC::Receipt{winners}.Selection(LC::Kind::BuildSelection));
+            assert(winners.size()==5&&LC::Receipt{winners}.Selection(LC::Kind::BuildSelection)==2);
             assert(LC::Store(db,address,139,{inactiveHeal,inactiveSpec},&winners)&&winners.empty());
             assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",141,P::ProjectBuildTabs(J::array())));
-            assert(LC::Store(db,address,141,{selection,inactiveHeal,inactiveSpec},&winners)&&winners.empty());
+            assert(LC::Store(db,address,141,{selection,inactiveHeal,inactiveSpec},&winners)&&winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::BuildSelection)==2);
             assert(LC::Store(db,address,142,{selection,inactiveHeal,inactiveSpec},&winners));
             assert(winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::BuildSelection)==2);
             for(const auto& retained:LC::Read(db,address))if(retained.field.tab==3)
