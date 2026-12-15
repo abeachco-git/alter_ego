@@ -319,6 +319,21 @@ void SharedConfigurationBrowsingRegression(){
     assert(evidence.BuildFor(identity,2)->terrestrial_skills.empty_slots==31);
     assert(evidence.EquipmentFor(identity,2)->equipment.size()==GWL_EQUIP_RELIC);
     assert(!evidence.ActiveRecognition().BuildFor(identity,1)&&!evidence.ActiveRecognition().EquipmentFor(identity,2));
+    // A newer complete empty socket collection may arrive without exact
+    // coordinates. It cannot preserve an older installed coordinate.
+    Character occupied;occupied.profession=identity.profession;occupied.active_equipment_tab=2;
+    EquipmentItem weapon;weapon.tab=2;weapon.slot="WeaponA1";weapon.id=101;
+    weapon.upgrades={77};weapon.upgrades_observed=true;
+    weapon.upgrade_positions[0]={SocketPositionState::Installed,77};
+    occupied.equipment={weapon};
+    history.Observe(P::Receipt{P::EquipmentFields(2,&occupied,false)},105000000);
+    occupied.equipment[0].upgrades.clear();occupied.equipment[0].upgrade_positions={};
+    history.Observe(P::Receipt{P::EquipmentFields(2,&occupied,false)},106000000);
+    const auto after=history.Project(identity.profession,[](uint32_t){return std::string{};});
+    const auto& equipment=after.equipment[2]->equipment;
+    const auto found=std::find_if(equipment.begin(),equipment.end(),[](const auto& item){return item.slot=="WeaponA1";});
+    assert(found!=equipment.end()&&found->upgrades_observed&&found->upgrades.empty());
+    assert(found->upgrade_positions[0].state!=SocketPositionState::Installed);
 }
 void ExtendedSocketRegression(){
     using namespace AlterEgo;

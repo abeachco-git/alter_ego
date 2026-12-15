@@ -335,6 +335,21 @@ struct BrowsingHistory {
                     return r.field.tab==field.tab&&r.field.position==field.position&&DyeKind(r.field.kind)&&
                         r.field.values[0]!=field.values[0]&&r.observedUs<stamp;
                 }),rows.end());
+            }else if((field.kind==Kind::Upgrades||field.kind==Kind::Infusions)&&!field.partial){
+                // A qualified complete multiset, including zero entries,
+                // supersedes contradictory older exact socket contents.
+                // Its aggregate does not establish new positional contents.
+                const bool changed=old==rows.end()||old->field.partial||
+                    old->field.dependency!=field.dependency||old->field.count!=field.count||old->field.values!=field.values;
+                if(changed)rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
+                    if(!SocketKind(r.field.kind)||r.field.tab!=field.tab||r.field.position!=field.position||
+                       r.field.dependency!=field.dependency||r.observedUs>=stamp)return false;
+                    const bool upgrade=r.field.kind<=Kind::Upgrade2;
+                    if(upgrade!=(field.kind==Kind::Upgrades))return false;
+                    const auto state=static_cast<SocketPositionState>(r.field.values[0]);
+                    return state==SocketPositionState::Installed||
+                        (field.count>0&&state==SocketPositionState::Unused);
+                }),rows.end());
             }else if(SocketKind(field.kind)){
                 // Applicability without an installed/empty observation is
                 // not replacement evidence for a previously known socket.

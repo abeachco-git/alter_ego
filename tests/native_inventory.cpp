@@ -969,6 +969,29 @@ int case_native_inventory(int,char**){
         assert(wholeGrid.size()==1&&wholeGrid[0].cells.size()==2&&wholeGrid[0].LiveAt(1));
         assert(wholeGrid[0].ItemAt(1)==0);
         assert(whole.CompleteQuantities(complete.liveItems,"a","Bank",""));
+        {
+            namespace S=AlterEgo::NativeAccounts::InventorySource;
+            S::ReadModel view;view.inventory=complete;
+            // All positions and quantities known: only independent
+            // instance details and binding remain API demand.
+            auto& item=view.inventory.liveItems[0].slot;
+            item.liveBinding.reset();
+            assert(S::StorageApiRemainder(view,whole,"a","Bank","")==
+                (S::StorageBinding|S::StorageInstanceDetails));
+            ItemBinding::Facts facts;facts.accountBound=false;facts.characterBound=false;
+            ApplyBinding(item,facts);
+            assert(S::StorageApiRemainder(view,whole,"a","Bank","")==S::StorageInstanceDetails);
+            item.count=0;
+            assert(S::StorageApiRemainder(view,whole,"a","Bank","")==
+                (S::StorageQuantities|S::StorageInstanceDetails));
+            item.id=0; // independently observed empty, no optional fields needed
+            assert(S::StorageApiRemainder(view,whole,"a","Bank","")==0);
+            assert(S::StorageApiRemainder(view,{},"a","Bank","")==
+                (S::StoragePositions|S::StorageQuantities|S::StorageBinding|S::StorageInstanceDetails));
+            assert(S::StorageApiRemainder(view,whole,"other","Bank","")!=0);
+            view.inventory.liveItems.pop_back();
+            assert(S::StorageApiRemainder(view,whole,"a","Bank","")!=0);
+        }
         complete.liveItems[0].slot.count=0;
         assert(whole.CompleteScope(complete.liveItems,"a","Bank",""));
         assert(!whole.CompleteQuantities(complete.liveItems,"a","Bank",""));
