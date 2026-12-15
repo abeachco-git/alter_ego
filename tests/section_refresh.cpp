@@ -232,8 +232,13 @@ int case_section_refresh(int, char**) {
             projected.chestUnknown&&!projected.meta_reward_claimed&&!projected.objectives[0].rewardKnown);
         V::ReconcileIndependent(projected,stale,*independent[0],cold,0,observed,true,[](auto&){});
         assert(projected.objectives.size()==1&&projected.objectives[0].id==215&&projected.chestUnknown);
-        auto matching=projected;matching.objectives[0].claimed=true;matching.objectives[0].progress_current=1;
-        matching.objectives[0].rewardKnown=true;matching.objectives[0].acclaim=10;
+        // Independent API evidence must not inherit transient Live provenance.
+        Period matching;
+        AlterEgo::NativeProgress::Objective matchingApiRow;
+        matchingApiRow.id=dailyRow.objective_id;matchingApiRow.title="Defeat the Fire Elemental World Boss";
+        matchingApiRow.track="PvE";matchingApiRow.progress_complete=1;matchingApiRow.progress_current=1;
+        matchingApiRow.claimed=true;matchingApiRow.acclaim=10;
+        matching.objectives.push_back(matchingApiRow);
         V::ReconcileIndependent(projected,matching,*independent[0],cold,0,observed,true,[](auto&){});
         assert(projected.objectives[0].claimKnown&&!projected.objectives[0].claimed&&
             projected.objectives[0].progress_current==0&&projected.objectives[0].rewardKnown);
@@ -533,8 +538,8 @@ int case_section_refresh(int, char**) {
         // the legacy reply has no known claim bit: do not invent false.
         assert(V::Overlay(period,GWL_VAULT_DAILY,values));
         assert(period.objectives[0].progress_current==7&&!period.objectives[0].claimed&&!period.objectives[0].claimKnown);
-        auto zero=row;zero.progress=known(0);zero.claimed=known(0);
-        assert(V::Overlay(period,GWL_VAULT_DAILY,V::Qualified({zero},f,observed)));
+        auto legacyZeroRow=row;legacyZeroRow.progress=known(0);legacyZeroRow.claimed=known(0);
+        assert(V::Overlay(period,GWL_VAULT_DAILY,V::Qualified({legacyZeroRow},f,observed)));
         assert(period.objectives[0].progress_current==0&&period.objectives[0].claimKnown&&!period.objectives[0].claimed);
         assert(V::ReminderObjective(period.objectives[0]));
         assert(V::ReminderPeriodCurrent(true,V::ExpectedEnd(f,0),observed));
