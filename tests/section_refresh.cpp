@@ -572,6 +572,20 @@ int case_section_refresh(int, char**) {
         corrected.Accepted(zoned,100,t+seconds(66));
         auto switched=zoned;switched.character_generation++;
         assert(!corrected.CurrentStamp(switched,t+seconds(67)));
+        // A qualified receipt is evidence independently of the number of rows.
+        // Zero complete rows must neither invalidate a committed receipt nor
+        // manufacture completeness for an unqualified/omitted observation.
+        Bags emptyExtent;
+        emptyExtent.ObserveDemand(ctx,1,t);
+        assert(emptyExtent.Claim(ctx,false,t));
+        assert(!emptyExtent.CurrentStamp(ctx,t));
+        emptyExtent.Accepted(ctx,101,t,0);
+        assert(emptyExtent.CurrentStamp(ctx,t)==101&&emptyExtent.CurrentCompleteRows(ctx,t)==0);
+        emptyExtent.ObserveDemand(ctx,2,t+seconds(10));
+        assert(emptyExtent.Claim(ctx,false,t+seconds(10)));
+        emptyExtent.Deferred(ctx,t+seconds(10));
+        assert(emptyExtent.CurrentStamp(ctx,t+seconds(14))==101);
+        assert(!emptyExtent.CurrentStamp(ctx,t+seconds(15)));
         F::ActiveConfigurationCadence active;
         auto first=active.Claim(true,true,false,t);assert(first.build&&first.equipment);
         active.Deferred(true,t);auto paced=active.Claim(true,true,false,t+seconds(1));

@@ -2539,7 +2539,8 @@ Live::Continuity LiveObservationStatus(const GWL_Context& context,const Characte
     }
     {
         std::lock_guard<std::mutex> lock(livePetsMutex);
-        const bool committed=!livePetRows.empty()&&livePetsCadence.CurrentStamp(context,now).has_value();
+        // Receipt validity is independent of the number or truth of observed ownership facts.
+        const bool committed=livePetsCadence.CurrentStamp(context,now).has_value();
         result.Add(GWL_CAP_RANGER_PETS,livePetsCadence.Demanded(context)&&AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Characters),
             committed,committed&&identity&&(permitted&GWL_CAP_RANGER_PETS),livePetsCadence.DemandOverdue(context,now));
     }
