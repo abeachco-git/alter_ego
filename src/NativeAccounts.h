@@ -63,6 +63,8 @@ CharacterLoadout::Choice ExpectedLoadout(const CharacterIdentity::Ref& ref);
 uint64_t LoadoutPreferenceRevision();
 bool SetExpectedLoadout(const CharacterIdentity::Address& address,const CharacterLoadout::Choice& choice);
 PetOwnership::Collection CharacterPets(const CharacterIdentity::Ref& ref);
+// Overlay only a context-qualified fresh roster, after historical membership.
+void OverlayCurrentPetOwnership(const CharacterIdentity::Address& address,PetOwnership::Collection& collection);
 bool SetCharacterPetOwnership(const CharacterIdentity::Address& address,uint32_t pet,PetOwnership::Manual manual);
 // Worker-only: caller already holds the verified character commit gate.
 // Do not reacquire credentialMutex or issue HTTP from this helper.

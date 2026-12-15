@@ -93,6 +93,7 @@ std::mutex liveStorageMutex;
 LiveStorage::Cadences liveStorageCadences; // no items; independent managed acquisition
 std::mutex livePetsMutex;
 PetOwnership::LiveEvidence::Cadence livePetsCadence;
+PetOwnership::LiveEvidence::Observations livePetRows;
 // Render-owner only; idle frames never take the cadence mutexes.
 bool liveDemandSeen=false,liveDemandPrevious=false;
 std::mutex physicalMutex,rosterMutex;
@@ -1511,6 +1512,14 @@ PetOwnership::Collection CharacterPets(const CharacterIdentity::Ref& ref){
     const auto snapshot=PetSnapshot();const auto found=snapshot->find(ref);
     return found==snapshot->end()?PetOwnership::Collection{}:found->second;
 }
+void OverlayCurrentPetOwnership(const CharacterIdentity::Address& address,PetOwnership::Collection& collection){
+    if(!LiveHost::HasCapability(GWL_CAP_RANGER_PETS))return;
+    const auto sample=LiveHost::CurrentGameplay();
+    if(!sample||!CharacterIdentity::SameAddress(address,sample->address))return;
+    std::lock_guard<std::mutex> lock(livePetsMutex);
+    if(!livePetsCadence.CurrentStamp(sample->wire,std::chrono::steady_clock::now()))return;
+    for(const auto& [id,owned]:livePetRows)collection[id].live=owned;
+}
 bool StagePetOwnership(const PetOwnership::PortablePets& records){
     if(records.empty())return true;
     try{
@@ -2288,7 +2297,7 @@ void Shutdown(){
     startupPublication.reset();startupIdentityPrepared=false;
     {std::lock_guard<std::mutex> lock(liveWalletMutex);liveWalletCadence={};}
     {std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences={};}
-    {std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence={};}
+    {std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence={};livePetRows.clear();}
     liveDemandSeen=liveDemandPrevious=false;
     registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
     identityStates.clear();identityRosterBlocked.clear();credentialBlocked.clear();verifiedRosters.clear();identityProofs.clear();identityConfirmation.clear();identityRecoveryAttempts.clear();
@@ -2513,7 +2522,7 @@ void PollPetDemand(const CharacterIdentity::Address& address){
                 if(!livePetsCadence.DemandCurrent(context,ticket)||!livePetsCadence.Claim(context,false,std::chrono::steady_clock::now()))return;
             }
             const auto catalog=PublicCatalog::Get();
-
+            const auto stamp=Cache::ObservationTime();
             const auto demanded=[&]{
                 std::lock_guard<std::mutex> lock(livePetsMutex);
                 return livePetsCadence.DemandCurrent(context,ticket);
@@ -2523,7 +2532,8 @@ void PollPetDemand(const CharacterIdentity::Address& address){
                 return fresh&&demanded()?std::optional<GWL_Context>(fresh->wire):std::nullopt;
             });
             if(result.disposition!=Live::ReadDisposition::Accepted)return;
-            const auto pets=PetOwnership::LiveEvidence::Qualified(result.rows,
+            const auto received=std::chrono::steady_clock::now();
+            const auto pets=PetOwnership::LiveEvidence::QualifiedRoster(result.rows,
                 (result.extensionCapabilities&GWL_CAP_RANGER_OWNERSHIP)!=0);
             if(std::any_of(result.rows.begin(),result.rows.end(),[&](const auto& row){
                 return row.pet_id.state==GWL_VALUE_KNOWN&&row.pet_id.value&&!PublicCatalog::FindPet(catalog->pets,row.pet_id.value);
@@ -2532,7 +2542,18 @@ void PollPetDemand(const CharacterIdentity::Address& address){
             if(pets.empty()){LiveHost::ReportAdmission(GWL_CAP_RANGER_PETS,*request,H::NoFacts);return;}
             const auto stillCurrent=[&]{return CurrentLiveContext(context)&&demanded();};
             const bool committed=CommitIfCharacterCurrent(account,address,[&]{
-                return RecordCommittedPets(address,pets,stillCurrent);
+                if(!stillCurrent())return false;
+                const auto positives=PetOwnership::LiveEvidence::PositiveOwnership(pets);
+                // Historical ownership is separate from current roster facts.
+                // A persistence failure cannot erase independently observed false.
+                const bool saved=RecordCommittedPets(address,positives,stillCurrent);
+                if(!stillCurrent())return false;
+                std::lock_guard<std::mutex> lock(livePetsMutex);
+                if(!livePetsCadence.DemandCurrent(context,ticket))return false;
+                livePetRows=pets;
+                livePetsCadence.Accepted(context,stamp,received);
+                (void)saved;
+                return true;
             });
             LiveHost::ReportAdmission(GWL_CAP_RANGER_PETS,*request,committed?H::Admitted:H::Withheld);
         });

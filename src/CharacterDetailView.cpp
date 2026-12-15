@@ -1091,9 +1091,10 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     // evidence. The existing retrieved historical positives and qualified
     // roster registry remain ownership evidence; Live selections alone do
     // not assert a roster observation or the currently summoned pet.
-    const auto ownership=PO::WithVerifiedMembership(
+    auto ownership=PO::WithVerifiedMembership(
         address?NativeAccounts::CharacterPets(address->Reference()):PO::Collection{},
         buildsVerified?PO::BuildMemberships(ch.build_tabs):PO::Memberships{});
+    if(address){NativeAccounts::PollPetDemand(*address);NativeAccounts::OverlayCurrentPetOwnership(*address,ownership);}
     const auto configuration=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
     const int observed=configuration.ObservedBuildTab(ch);
     const int activeTab=observed>0?observed:
@@ -1129,8 +1130,14 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     };
     GW2API::FetchPetsAsync();
     const auto catalog=PublicCatalog::Get();
-    if(catalog->pets.empty()){RenderSpinner("Loading pet catalog...");return;}
-    if(address)NativeAccounts::PollPetDemand(*address);
+    // Missing definitions cannot block the visible Live demand or hide an
+    // independently observed pet. Use a presentation-only fallback row.
+    auto petRows=catalog->pets;
+    std::set<uint32_t> unresolved;
+    for(const auto& [id,evidence]:ownership)if(!PublicCatalog::FindPet(catalog->pets,id))unresolved.insert(id);
+    for(const auto& [id,slots]:membership)if(!PublicCatalog::FindPet(catalog->pets,id))unresolved.insert(id);
+    for(auto id:unresolved){PublicCatalog::Pet pet;pet.id=id;pet.name="Pet #"+std::to_string(id);petRows.push_back(std::move(pet));}
+    if(petRows.empty()){RenderSpinner("Loading pet catalog...");return;}
     auto& search=state.petSearch;
     auto& filter=state.petFilter;
     auto& mode=state.petMode;
@@ -1149,15 +1156,15 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     const auto words=Search::Words(search);
     std::vector<const PublicCatalog::Pet*> visible;
     PO::Counts counts;
-    for(const auto& pet:catalog->pets){
+    for(const auto& pet:petRows){
         const auto evidence=PO::Get(ownership,pet.id);
         counts.Add(evidence);
         if(!PO::Matches(static_cast<PO::Filter>(filter),evidence,active(pet.id),membership.count(pet.id)!=0))continue;
         if(!Search::Matches(pet.name,words))continue;
         visible.push_back(&pet);
     }
-    ImGui::TextDisabled("%zu / %zu confirmed or observed | %zu shown",counts.confirmed,catalog->pets.size(),visible.size());
-    const float progress=catalog->pets.empty()?0.f:static_cast<float>(counts.confirmed)/catalog->pets.size();
+    ImGui::TextDisabled("%zu / %zu confirmed or observed | %zu shown",counts.confirmed,petRows.size(),visible.size());
+    const float progress=petRows.empty()?0.f:static_cast<float>(counts.confirmed)/petRows.size();
     ImGui::ProgressBar(progress,ImVec2(-1,6),"");
     if(ImGui::IsItemHovered()){
         const std::string details=std::to_string(counts.observed)+" observed; "+std::to_string(counts.manualOwned)+
@@ -1165,7 +1172,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
             std::to_string(counts.unknown)+" unknown. Progress is not an API unlock total.";
         UI::DetailTooltip("Collection evidence",details.c_str());
     }
-    if(const auto* pet=PublicCatalog::FindPet(catalog->pets,selected)){
+    if(const auto* pet=PublicCatalog::FindPet(petRows,selected)){
         ImGui::Separator();
         const auto choice=ResolveProfessionChoice(false,pet->id);
         ImGui::TextUnformatted(choice.name.c_str());

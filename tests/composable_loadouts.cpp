@@ -2052,6 +2052,14 @@ int case_composable_loadouts(int, char**) {
         auto malformed=unknown;malformed.unlocked={GWL_VALUE_UNKNOWN,1};
         assert(P::Qualified({owned,malformed}).empty());
         assert(P::Qualified({unknown,negative,equipped}).empty());
+        const auto roster=P::QualifiedRoster({owned,unknown,negative,equipped,absentCatalog});
+        assert(roster.size()==3&&roster.at(11)&&!roster.at(13)&&roster.at(15)&&!roster.count(12));
+        namespace PO=AlterEgo::PetOwnership;
+        PO::Evidence historical{true,PO::Manual::Owned};
+        historical.live=false;
+        assert(historical.State()==PO::Status::NotOwned&&!PO::Matches(PO::Filter::Confirmed,historical,false,false));
+        assert(historical.observed&&historical.manual==PO::Manual::Owned);
+        historical.live.reset();assert(historical.State()==PO::Status::Owned);
         GWL_Context c{};c.size=sizeof(c);c.map_id=1;c.profession=4;
         c.session_generation=c.account_generation=c.character_generation=c.credential_generation=1;
         std::memcpy(c.character,"Hero",4);

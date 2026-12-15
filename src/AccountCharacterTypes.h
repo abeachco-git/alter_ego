@@ -40,7 +40,11 @@ enum class Status { Unknown, Observed, Owned, NotOwned };
 struct Evidence {
     bool observed=false;
     Manual manual=Manual::Unknown;
+    // Transient, exact current Live roster observation. Never serialized
+    // into historical positive ownership or the user's manual choice.
+    std::optional<bool> live{};
     Status State()const{
+        if(live)return *live?Status::Observed:Status::NotOwned;
         if(manual==Manual::Owned)return Status::Owned;
         if(observed)return Status::Observed;
         return manual==Manual::NotOwned?Status::NotOwned:Status::Unknown;
