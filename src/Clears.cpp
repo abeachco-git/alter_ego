@@ -402,7 +402,8 @@ static void PollLiveVault(){
                 AlterEgo::Background::Checkpoint();
                 if(!manual&&!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
                 const auto account=AlterEgo::NativeAccounts::FindLinked(sample.address.account);
-                if(account.generation!=sample.address.credentialGeneration||!account.permissions.count("progression"))return;
+                if(account.generation!=sample.address.credentialGeneration||
+                   !LV::SourceAccessAllowed(independent,account.permissions.count("progression")!=0))return;
                 const auto request=LH::NewGameplayRequest(sample);
                 if(!request)return;
                 {
@@ -417,17 +418,21 @@ static void PollLiveVault(){
                 });
                 const auto received=std::chrono::steady_clock::now();
                 if(result.disposition!=AlterEgo::Live::ReadDisposition::Accepted)return;
-                if(bool(result.extensionCapabilities&GWL_CAP_INDEPENDENT_VAULT)!=independent)return;
+                using Admission=AlterEgo::Live::FailurePolicy::HostAdmission;
+                const auto report=[&](Admission outcome){LH::ReportAdmission(GWL_CAP_VAULT,*request,outcome);};
+                if(bool(result.extensionCapabilities&GWL_CAP_INDEPENDENT_VAULT)!=independent){report(Admission::Withheld);return;}
                 LV::Progress progress;
                 if(!independent){
                     std::vector<GWL_VaultRow> rows;
                     for(const auto& item:result.rows){
-                        const auto* row=std::get_if<GWL_VaultRow>(&item);if(!row)return;rows.push_back(*row);
+                        const auto* row=std::get_if<GWL_VaultRow>(&item);
+                        if(!row){report(Admission::Withheld);return;}rows.push_back(*row);
                     }
                     progress=LV::Qualified(rows,fence,std::time(nullptr));
-                    if(progress.empty())return;
+                    if(progress.empty()){report(Admission::NoFacts);return;}
                 }
-                (void)AlterEgo::NativeAccounts::CommitIfCharacterCurrent(account,sample.address,[&]{
+                bool noFacts=false;
+                const auto committed=AlterEgo::NativeAccounts::CommitIfCharacterCurrent(account,sample.address,[&]{
                     const auto fresh=LH::CurrentGameplay();
                     if(!fresh||!gwl_contract::same_context(fresh->wire,request->context))return false;
                     std::lock_guard<std::mutex> lock(g_ClearsMutex);
@@ -443,13 +448,17 @@ static void PollLiveVault(){
                         bool accepted=false;
                         for(size_t i=0;i<groups.size();++i)if(groups[i])
                             accepted=g_IndependentVaultEvidence[i].Accept(*groups[i],current,i,now,receipt,steady)||accepted;
-                        if(!accepted)return false;
+                        if(!accepted){
+                            noFacts=std::none_of(groups.begin(),groups.end(),[](const auto& group){return group.has_value();});
+                            return false;
+                        }
                     }else{
                         g_LiveVaultEvidence={fence,request->context,stamp,std::move(progress)};
                     }
                     g_LiveVaultCadence.Accepted(request->context,stamp,received);
                     return true;
                 });
+                report(committed?Admission::Admitted:noFacts?Admission::NoFacts:Admission::Withheld);
             };
             run();finish();
         },finish);

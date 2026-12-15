@@ -158,6 +158,8 @@ int case_section_refresh(int, char**) {
         assert(values.size()==2&&V::Qualified({row,row},f,observed).empty());
         // The selected independent path has no API eligibility or objective keys.
         auto cold=f;cold.eligible={};cold.success={};cold.epochs[2]=0;
+        assert(V::SourceAccessAllowed(true,false)&&V::SourceAccessAllowed(true,true));
+        assert(!V::SourceAccessAllowed(false,false)&&V::SourceAccessAllowed(false,true));
         assert(V::AcquisitionAllowed(true,false,cold)&&V::AcquisitionAllowed(true,true,cold));
         assert(!V::AcquisitionAllowed(false,false,cold)&&!V::AcquisitionAllowed(false,true,f));
         assert(V::AcquisitionAllowed(false,false,f));

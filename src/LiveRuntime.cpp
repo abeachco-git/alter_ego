@@ -239,7 +239,7 @@ Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,cons
              result.disposition==ReadDisposition::ProviderStatus)?result.status:GWL_BUSY;
         state->failures.Finish(capability,outcome,Clock::now(),result.malformedReply);
         constexpr uint64_t tracked=GWL_CAP_BUILD|GWL_CAP_EQUIPMENT|GWL_CAP_INVENTORY|
-            GWL_CAP_BANK|GWL_CAP_SHARED_INVENTORY|GWL_CAP_MATERIALS|GWL_CAP_WALLET|GWL_CAP_RANGER_PETS;
+            GWL_CAP_BANK|GWL_CAP_SHARED_INVENTORY|GWL_CAP_MATERIALS|GWL_CAP_WALLET|GWL_CAP_RANGER_PETS|GWL_CAP_VAULT;
         if((capability&tracked)&&result.disposition==ReadDisposition::Accepted)
             state->failures.AwaitAdmission(capability,issued.request_id);
         finish.pending=false;

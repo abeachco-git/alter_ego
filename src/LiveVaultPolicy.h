@@ -100,6 +100,12 @@ inline std::vector<GWL_VaultExpected> Expected(const Fence& fence,const std::arr
     if(!gwl_contract::vault_expected(out.data(),static_cast<uint32_t>(out.size())))return {};
     return out;
 }
+// Endpoint permission belongs to API acquisition and the legacy expected-
+// objective ABI only. The independent ABI still uses the caller's verified
+// linked-account/character context and existing commit fences.
+inline bool SourceAccessAllowed(bool independent,bool apiProgression){
+    return independent||apiProgression;
+}
 inline bool AcquisitionAllowed(bool independent,bool apiFetching,const Fence& fence){
     return independent||(!apiFetching&&std::any_of(fence.eligible.begin(),fence.eligible.end(),[](bool v){return v;}));
 }
