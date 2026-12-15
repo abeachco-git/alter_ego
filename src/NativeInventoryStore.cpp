@@ -267,63 +267,6 @@ bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t
         tx.Commit();return changed;
     });
 }
-std::set<uint32_t> QualifiedCurrencyIds(const std::string& root,const std::set<uint32_t>& candidates){
-    std::set<uint32_t> out;
-    if(candidates.empty())return out;
-    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
-    const auto path=Storage::Paths(root).PublicCache();
-    if(!std::filesystem::exists(path))return out;
-    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-        auto q=db.Prepare("SELECT id FROM native_currencies WHERE id=?");
-        for(auto id:candidates){q.Bind(1,id);if(q.Step())out.insert(id);q.Reset();}
-        return out;
-    });
-}
-
-QualifiedStorageItems QualifiedStorageIds(const std::string& root,const std::set<uint32_t>& candidates){
-    QualifiedStorageItems out;
-    if(candidates.empty())return out;
-    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
-    const auto path=Storage::Paths(root).PublicCache();
-    if(!std::filesystem::exists(path))return out;
-    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-        auto q=db.Prepare("SELECT type FROM reference_items WHERE id=? AND verified_at>0 AND complete=1");
-        for(auto id:candidates){
-            q.Bind(1,id);
-            if(q.Step()){out.items.insert(id);if(q.Text(0)=="Bag")out.bags.insert(id);}
-            q.Reset();
-        }
-        return out;
-    });
-}
-
-std::set<uint32_t> QualifiedMaterialIds(const std::string& root,const std::set<uint32_t>& candidates){
-    std::set<uint32_t> out;
-    if(candidates.empty())return out;
-    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
-    const auto path=Storage::Paths(root).PublicCache();
-    if(!std::filesystem::exists(path))return out;
-    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-        const auto catalog=AdditionalCatalog::Read(db,"materials");
-        std::map<uint32_t,size_t> occurrences;
-        for(const auto& def:catalog.definitions){
-            const auto stamp=catalog.recordStamps.find(def.id);
-            if(stamp==catalog.recordStamps.end()||stamp->second<=0)continue;
-            const auto row=AdditionalCatalog::Decode("materials",def);
-            if(!row.contains("items"))continue;
-            for(const auto& value:row.at("items")){
-                const auto id=value.get<uint32_t>();
-                if(candidates.count(id))++occurrences[id];
-            }
-        }
-        auto q=db.Prepare("SELECT 1 FROM reference_items WHERE id=? AND verified_at>0 AND complete=1");
-        for(const auto& [id,count]:occurrences)if(id&&count==1){
-            q.Bind(1,id);if(q.Step())out.insert(id);q.Reset();
-        }
-        return out;
-    });
-}
-
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids) {
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();
@@ -579,8 +522,8 @@ PublicProjection ReadPublicProjection(Database::Connection& db,const Projection&
         ids.insert(r.slot.infusions.begin(),r.slot.infusions.end());
     };
     for(const auto& r:privateRows.rows)collect(r);
-    // Live-only item definitions use the same local catalogue. Never create
-    // network item demand or ownership just to display a retained observation.
+    // Live-only item definitions use the same public catalogue. Metadata
+    // demand is owned by the acquisition path, never by a retained row.
     for(const auto& r:privateRows.liveItems)if(r.slot.id)ids.insert(r.slot.id);
     // Local-only metadata lookup for reported zero-count items. They never
     // participate in the separate network item-ID demand or ownership index.
@@ -671,7 +614,8 @@ void EnrichProjection(Projection& out,PublicProjection definitions) {
     for(auto& [id,p]:definitions.items)out.metadata.emplace(id,std::move(p.presentation));
     out.flags=std::move(definitions.flags);
     for(auto& w:out.wallet){
-        const auto i=definitions.currencies.find(w.id);if(i==definitions.currencies.end())continue;
+        const auto i=definitions.currencies.find(w.id);
+        if(i==definitions.currencies.end()){w.name="Currency #"+std::to_string(w.id);continue;}
         w.name=i->second.name;w.description=i->second.description;w.order=i->second.order;
         w.icon=i->second.icon;w.iconKnown=i->second.iconKnown;
     }

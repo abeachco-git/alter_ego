@@ -487,7 +487,7 @@ bool ProjectSocketCollection(const GWL_U32 (&positions)[N],const uint32_t* appli
     const char* kind,int limit,bool verifiedCapacity,bool fullBound,std::vector<uint32_t>& dest,
     std::array<SocketPositionObservation,N>* exact=nullptr){
     using State=SocketPositionState;
-    bool allObserved=true,qualified=true,invalidKind=false;
+    bool allObserved=true,invalidKind=false;
     int positives=0,knownSockets=0,provenSockets=0;
     for(size_t i=0;i<N;++i){
         const auto id=positions[i];
@@ -505,16 +505,18 @@ bool ProjectSocketCollection(const GWL_U32 (&positions)[N],const uint32_t* appli
         if(!Positive(id))continue;
         ++positives;
         const auto component=Catalog::GetItemInfo(id.value);
-        if(!component||component->id!=id.value||component->verified_at<=0){qualified=false;continue;}
-        if(Catalog::UpgradeKind(*component)!=kind){invalidKind=true;continue;}
+        // The wire already supplies a qualified public item ID at this
+        // coordinate. Definitions supplement kind, not installed identity.
+        if(kind&&component&&component->id==id.value&&component->verified_at>0&&
+           Catalog::UpgradeKind(*component)!=kind)invalidKind=true;
         dest.push_back(id.value);
         if(exact)(*exact)[i]={State::Installed,id.value};
     }
     // An impossible positive extent cannot identify which component belongs
     // to the physical item. An independent unknown child is not such a case.
-    if(positives>limit||invalidKind){dest.clear();if(exact)*exact={};return false;}
-    if(provenSockets>limit){if(exact)*exact={};return false;}
-    if(!qualified)return false;
+    // Metadata-derived kind/capacity disagreement limits derived
+    // completeness, not the independently observed installed positions.
+    if(positives>limit||invalidKind||provenSockets>limit)return false;
     return allObserved||(limit>0&&(knownSockets==limit||(fullBound&&positives==limit)))||
         (applicability&&verifiedCapacity&&limit==0);
 }
@@ -539,33 +541,33 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
             out.equipment.push_back(std::move(empty));continue;
         }
         if(row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id))continue;
+        EquipmentItem item;item.tab=out.active_equipment_tab;item.slot=slot;item.id=row.item_id.value;
+        if(Positive(row.stat_id))item.stat_id=row.stat_id.value;
+        item.stat_explicitly_empty=EmptySelection(row.stat_id);
+        if(Positive(row.skin_id))item.skin=row.skin_id.value;
         const auto definition=Catalog::GetItemInfo(row.item_id.value);
-        if(!definition||definition->id!=row.item_id.value||definition->verified_at<=0)continue;
-        const auto weapon=definition->type=="Weapon"&&definition->details.is_object()&&
+        const bool defined=definition&&definition->id==row.item_id.value&&definition->verified_at>0;
+        const auto weapon=defined&&definition->type=="Weapon"&&definition->details.is_object()&&
             definition->details.contains("type")&&definition->details["type"].is_string()
             ?definition->details["type"].template get<std::string>():std::string{};
-        if(std::string(slot)=="Relic"?definition->type!="Relic":
-            !EquipmentChoice::ExactItemDefinitionMatchesSlot(slot,weapon,profession,*definition))continue;
+        const bool physical=defined&&(std::string(slot)=="Relic"?definition->type=="Relic":
+            EquipmentChoice::ExactItemDefinitionMatchesSlot(slot,weapon,profession,*definition));
+        if(!physical){
+            // Unknown or differing metadata cannot erase the observed item,
+            // stat, skin or independently typed socket coordinates.
+            item.upgrades_observed=ProjectSocketCollection<Catalog>(row.upgrades,
+                applicability?applicability->upgrades:nullptr,nullptr,2,false,false,item.upgrades,
+                applicability?&item.upgrade_positions:nullptr);
+            item.infusions_observed=ProjectSocketCollection<Catalog>(row.infusions,
+                applicability?applicability->infusions:nullptr,nullptr,3,false,false,item.infusions,
+                applicability?&item.infusion_positions:nullptr);
+            out.equipment.push_back(std::move(item));continue;
+        }
         bool twoHanded=false;
         if(!weapon.empty()){
             // ExactItemDefinitionMatchesSlot already qualified the family.
             twoHanded=EquipmentChoice::FindPhysicalWeaponType(weapon)->twoHanded;
         }
-        EquipmentItem item;item.tab=out.active_equipment_tab;item.slot=slot;item.id=row.item_id.value;
-        // A public catalog entry must match both the exact slot and the
-        // base item's physical type. Ownership and default skin are not
-        // evidence of applied appearance.
-        if(Positive(row.skin_id)&&(definition->type=="Armor"||definition->type=="Back"||definition->type=="Weapon")){
-            const auto skin=Catalog::GetSkinInfo(row.skin_id.value);
-            if(skin&&skin->id==row.skin_id.value&&skin->type==definition->type&&
-                EquipmentChoice::ExactSkinMatchesSlot(slot,weapon,profession,skin->type,skin->subtype,skin->weight_class))
-                item.skin=row.skin_id.value;
-        }
-        if(Positive(row.stat_id)){
-            const auto stat=Catalog::GetItemStatInfo(row.stat_id.value);
-            if(stat&&stat->id==row.stat_id.value)item.stat_id=row.stat_id.value;
-        }
-        item.stat_explicitly_empty=EmptySelection(row.stat_id)&&TooltipCore::HasSelectableStats(definition->details);
         const auto upgradeCapacity=definition->type=="Armor"?1:GearEdit::SigilCapacity(slot,twoHanded);
         if(upgradeCapacity>0)
             item.upgrades_observed=ProjectSocketCollection<Catalog>(row.upgrades,
@@ -635,7 +637,7 @@ std::optional<Character> ProjectAppearanceTab(const std::vector<GWL_EquipmentApp
                      wire.dye_id.value<=static_cast<uint32_t>((std::numeric_limits<int>::max)())){
                 const auto id=static_cast<int>(wire.dye_id.value);
                 if(id==1)qualified[i]=id;
-                else if(const auto color=Catalog::GetDyeColor(id);color&&color->id==id)qualified[i]=id;
+                else qualified[i]=id; // known public color; definition is display metadata
             }
         }
         if(std::any_of(qualified.begin(),qualified.end(),[](int v){return v!=DyeChannels::Unknown;}))

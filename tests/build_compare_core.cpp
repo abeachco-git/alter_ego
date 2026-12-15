@@ -323,7 +323,17 @@ void ExtendedSocketRegression(){
     verify(empty,unknown,{},false);
     verify(unknown,empty,{},false);
     verify(unknown,rage,{77},false);
-    verify({GWL_VALUE_KNOWN,999},rage,{77},false);
+    verify({GWL_VALUE_KNOWN,999},rage,{999,77},true);
+    // A new item absent from reference_items still carries public identity,
+    // stat selection, binding and exact socket evidence through persistence.
+    row.item_id={GWL_VALUE_KNOWN,123456};row.stat_id={GWL_VALUE_KNOWN,987};
+    row.upgrades[0]=rage;row.upgrades[1]=empty;
+    auto missing=C::ProjectExtendedEquipmentTab<SocketCatalog>({extended},GWL_CAP_EQUIPMENT_SOCKETS|GWL_CAP_EQUIPMENT_BINDING,owner,GWL_CONFIGURATION_ACTIVE,1);
+    assert(missing&&missing->equipment.front().id==123456&&missing->equipment.front().stat_id==987);
+    auto retained=P::AdmittedEquipment(*missing,Cache::LiveConfigurationStore::Receipt{P::EquipmentFields(1,&*missing,true,true)});
+    assert(retained&&retained->equipment.front().id==123456&&retained->equipment.front().stat_id==987);
+    assert(retained->equipment.front().bound_to=="Other"&&retained->equipment.front().upgrade_positions[1].state==SocketPositionState::Unused);
+    row.item_id={GWL_VALUE_KNOWN,100};row.stat_id={};
     extended.sockets.upgrades[1]=GWL_INAPPLICABLE;
     verify(rage,unknown,{77},true);
     extended.sockets.upgrades[1]=GWL_APPLICABILITY_UNKNOWN;

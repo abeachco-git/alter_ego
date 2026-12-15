@@ -85,7 +85,7 @@ std::atomic<uint64_t> loadoutPreferenceRevision{0};
 std::shared_ptr<const CharacterOrder::OrderProjection> customOrder=std::make_shared<CharacterOrder::OrderProjection>();
 std::atomic<uint64_t> customOrderRevision{0};
 std::atomic<bool> busy{false}; // API/account operations only
-LiveDemand::Flight liveWalletFlight,liveStorageFlight,livePetsFlight;
+LiveDemand::Flight liveWalletFlight,liveStorageFlight,livePetsFlight,liveCurrencyMetadataFlight;
 std::atomic<bool> metadataPublicationPending{false};
 std::mutex liveWalletMutex;
 LiveWallet::Cadence liveWalletCadence; // no balances; independent managed acquisition
@@ -856,7 +856,7 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
         const auto rows=LiveWallet::Qualified(result.rows);
         if(rows.empty())return false;
         const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
-        return CommitIfCharacterCurrent(account,sample->address,[&]{
+        const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
             if(!stillCurrent()||!RecordLiveWallet(root,account.id,observedUs,rows,stillCurrent))return false;
             // A successful historical write is not necessarily a current
             // receipt if gameplay changed during the SQLite commit.
@@ -867,6 +867,16 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
             }
             return true;
         });
+        if(committed){
+            std::set<uint32_t> ids;
+            for(const auto& row:rows)ids.insert(row.id);
+            // The public owner may wait on HTTP; never occupy the Live lane
+            // or hold the credential gate while resolving display metadata.
+            (void)LaunchLive(liveCurrencyMetadataFlight,[ids=std::move(ids)]{
+                RefreshCurrencyDefinitions(root,ids);
+            });
+        }
+        return committed;
     }catch(const Background::Cancelled&){throw;}
     catch(...){Background::Checkpoint();return false;}
 }
@@ -911,7 +921,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             const auto values=LiveMaterials::Qualified(result.rows);
             if(values.empty())return false;
             const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
-            return CommitIfCharacterCurrent(account,sample->address,[&]{
+            const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
                 if(!Cache::LiveMaterialsStore::Capture(root,sample->address,observedUs,values,stillCurrent))return false;
                 if(stillCurrent()){
                     std::lock_guard<std::mutex> lock(liveStorageMutex);
@@ -920,6 +930,12 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
                 }
                 return true;
             });
+            if(committed){
+                std::vector<uint32_t> ids;
+                for(const auto& [id,quantity]:values)ids.push_back(id);
+                GW2API::FetchMissingItemDetailsAsync(ids);
+            }
+            return committed;
         }
         const auto read=bags?LiveHost::ReadBoundInventory:domain==LiveStorage::Domain::Bank?LiveHost::ReadBoundBank:LiveHost::ReadBoundSharedInventory;
         const auto result=read(*request,GWL_MAX_ITEMS,current);
@@ -930,7 +946,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             result.status,result.rows,(result.extensionCapabilities&bindingBit)!=0);
         if(!qualified)return false;
         const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
-        return CommitIfCharacterCurrent(account,sample->address,[&]{
+        const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
             const auto receipt=Cache::LiveStorageStore::Capture(root,domain,sample->address,observedUs,*qualified,stillCurrent);
             if(receipt.fields.empty())return false;
             if(stillCurrent()){
@@ -942,6 +958,13 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
             }
             return true;
         });
+        if(committed){
+            std::set<uint32_t> ids;
+            for(const auto& slot:qualified->values.slots)if(slot.id)ids.insert(slot.id);
+            for(const auto& bag:qualified->values.containers)if(bag.item)ids.insert(bag.item);
+            GW2API::FetchMissingItemDetailsAsync(std::vector<uint32_t>(ids.begin(),ids.end()));
+        }
+        return committed;
     }catch(const Background::Cancelled&){throw;}
     catch(...){Background::Checkpoint();return false;}
 }
@@ -988,18 +1011,18 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
             // account. Keep the ordinary API reconciliation until complete
             // provider coverage and reconciliation are independently proven.
             const bool walletDemand=RefreshEngine::WalletDemand(onlyScope,includeWallet);
-            if(!automatic&&walletDemand)
-                (void)liveWalletFlight.Run([&]{return TryLiveWallet(linked,true);});
+            if(!automatic&&walletDemand&&liveWalletFlight.Run([&]{return TryLiveWallet(linked,true);}))
+                (void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
             // Manual acquisition is narrow and shares the visible-domain
             // claim. Opportunistic automatic API batching never creates new
             // Live storage demand outside the visible consumer.
-            if(!automatic)(void)liveStorageFlight.Run([&]{
+            if(!automatic&&liveStorageFlight.Run([&]{
                 bool changed=false;
                 for(const auto domain:LiveStorage::Domains)
                     if(RefreshEngine::LiveStorageDemand(onlyScope,LiveStorage::Scope(domain),characterFilter.restricted))
                         changed=TryLiveStorage(linked,domain,true,{},onlyCharacter,characterFilter)||changed;
                 return changed;
-            });
+            })) (void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
             std::unique_lock<std::mutex> credentialLock(credentialMutex);
             checkCurrent();
             Secret key(Key(a.id));credentialLock.unlock();
@@ -2297,7 +2320,7 @@ void RenderOptions(){
 // from the existing local stores on visible demand, even with API refresh
 // disabled. This is not a retrieval request and never changes scope stamps.
 static void PollPublicProjection(){
-    if(!Ready()||busy.load())return;
+    if(!Ready())return;
     const auto current=Snapshot();
     if(current->accounts.empty()||!current->inventory.NeedsLocalProjection(Cache::InventoryPublicGeneration()))return;
     static auto last=std::chrono::steady_clock::time_point{};
@@ -2313,7 +2336,7 @@ static void PollPublicProjection(){
     },[]{metadataPublicationPending=false;});
 }
 // Called from the existing visible-demand owner, not a new polling loop.
-// The same global account-worker admission coalesces manual and visible work.
+// The independent local lane coalesces manual and visible work.
 static bool PollLiveWallet(const View& v,const std::vector<Account>& accounts,bool launch){
     if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Wallet))return false;
     try{
