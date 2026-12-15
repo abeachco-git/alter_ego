@@ -27,7 +27,6 @@ inline bool ApiEvidence(const WalletRow& row){
 // cannot borrow API coverage, and a missing legacy fallback is not zero.
 inline bool HasApiFallback(const WalletRow& row){
     return row.source==WalletEvidence::Live&&row.apiFallback&&row.apiFallback->observedUs>0&&
-        row.apiFallback->observedUs<row.observedUs&&
         (row.apiFallback->source==WalletEvidence::Api||row.apiFallback->source==WalletEvidence::LegacyApi);
 }
 // Display the exact API row when Live is no longer current. An omitted API
