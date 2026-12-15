@@ -412,7 +412,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                 // Drive the established coalesced public reference owners
                 // before projection. Never require an already visible ID
                 // to request the definitions needed to qualify it.
-                const auto metadata=Configuration::BuildMetadata(extendedBuild.rows,extendedBuild.extensionCapabilities,scope,activeBuildTab,inactiveBuildTab);
+                const auto metadata=Configuration::BuildMetadata(extendedBuild.rows,extendedBuild.extensionCapabilities,scope,activeBuildTab,inactiveBuildTab,true);
                 if(metadata.specializations){
                     GW2API::FetchProfessionInfoAsync(ch->profession);
                     const auto ids=GW2API::GetProfessionSpecIds(ch->profession);
@@ -522,7 +522,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
                 // from ever becoming visible enough to request its metadata.
                 // Existing coalesced public owners handle all requests; the
                 // next ordinary configuration poll re-evaluates the row.
-                const auto metadata=Configuration::EquipmentMetadata(gear.rows,scope,tab,inactiveTab);
+                const auto metadata=Configuration::EquipmentMetadata(gear.rows,scope,tab,inactiveTab,true);
                 GW2API::FetchMissingItemDetailsAsync(metadata.items);
                 if(!metadata.stats.empty())GW2API::FetchItemStatDetailsAsync(metadata.stats);
                 if(!metadata.skins.empty())GW2API::FetchSkinDetailsAsync(metadata.skins);

@@ -461,11 +461,14 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 std::stable_sort(targets.begin(),targets.end(),[&](const auto& x,const auto& y){
                     return rank.at({x.first.id,x.second})<rank.at({y.first.id,y.second});
                 });
-                std::set<std::string> triggered;
+                std::set<std::string> summarySeeds;
                 for(const auto& [owner,name]:targets)
-                    if(automaticSeeds.count({owner.id,name})&&automaticDue(owner,name))triggered.insert(owner.id);
+                    if(automaticSeeds.count({owner.id,name})&&CharacterScopes::OpportunisticSummary(automaticDue(owner,name)))
+                        summarySeeds.insert(owner.id);
                 targets.erase(std::remove_if(targets.begin(),targets.end(),[&](const auto& x){
-                    return !triggered.count(x.first.id)||!automaticDue(x.first,x.second);
+                    const auto due=automaticDue(x.first,x.second);
+                    if(automaticSeeds.count({x.first.id,x.second}))return !due;
+                    return !summarySeeds.count(x.first.id)||!CharacterScopes::OpportunisticSummary(due);
                 }),targets.end());
             }
             if(std::any_of(accounts.begin(),accounts.end(),[](const auto& a){return !NativeAccounts::Current(a);})){fail("Account configuration changed; refresh again.");return;}

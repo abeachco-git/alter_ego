@@ -213,8 +213,8 @@ struct RetainedConfigurationObservation {
     GWL_Context instanceContext{};
     std::chrono::steady_clock::time_point instanceReceived{};
     std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances{};
-    std::shared_ptr<const Configuration::Persistence::BrowsingHistory> history;
-    std::shared_ptr<const Configuration::Persistence::BrowsingBodies> bodies;
+    std::shared_ptr<const Configuration::Persistence::BrowsingHistory> history{};
+    std::shared_ptr<const Configuration::Persistence::BrowsingBodies> bodies{};
     int64_t sessionLogin=0;
     static bool StampEligible(int64_t stamp,int64_t login){
         return login>0&&stamp>0&&stamp/1000000>=login;

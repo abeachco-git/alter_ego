@@ -201,14 +201,14 @@ struct BuildMetadataDemand {
     std::vector<uint32_t> pets,legends;
 };
 inline BuildMetadataDemand BuildMetadata(const std::vector<GWL_BuildRow>& rows,GWL_ConfigurationScope scope,
-    int activeTab,int inactiveTab){
+    int activeTab,int inactiveTab,bool allRows=false){
     BuildMetadataDemand out;
     if(activeTab<=0||activeTab>static_cast<int>(GWL_MAX_TEMPLATES)||
        rows.size()>GWL_MAX_TEMPLATES||!gwl_contract::scoped_build(scope,rows.data(),static_cast<uint32_t>(rows.size())))return out;
     std::set<uint32_t> skills;
     for(const auto& row:rows){
         const int tab=static_cast<int>(row.index)+1;
-        if(row.active.value?tab!=activeTab:tab!=inactiveTab)continue;
+        if(!(allRows&&scope==GWL_CONFIGURATION_ALL)&&(row.active.value?tab!=activeTab:tab!=inactiveTab))continue;
         for(unsigned line=0;line<3;++line){
             out.specializations=out.specializations||Positive(row.specializations[line]);
             for(auto trait:row.traits[line])out.specializations=out.specializations||Positive(trait);
@@ -220,18 +220,18 @@ inline BuildMetadataDemand BuildMetadata(const std::vector<GWL_BuildRow>& rows,G
 // The selected extension can request missing public identities before its
 // children qualify. Only the same active and demanded inactive rows count.
 inline BuildMetadataDemand BuildMetadata(const std::vector<GWL_ExtendedBuildRow>& rows,
-    uint64_t capabilities,GWL_ConfigurationScope scope,int activeTab,int inactiveTab){
+    uint64_t capabilities,GWL_ConfigurationScope scope,int activeTab,int inactiveTab,bool allRows=false){
     if(activeTab<=0||activeTab>static_cast<int>(GWL_MAX_TEMPLATES)||
        !gwl_contract::scoped_extended_build(scope,rows.data(),static_cast<uint32_t>(rows.size()),capabilities))return {};
     std::vector<GWL_BuildRow> base;
     base.reserve(rows.size());
     for(const auto& row:rows)base.push_back(row.build);
-    auto out=BuildMetadata(base,scope,activeTab,inactiveTab);
+    auto out=BuildMetadata(base,scope,activeTab,inactiveTab,allRows);
     std::set<uint32_t> skills(out.skills.begin(),out.skills.end()),pets,legends;
     const auto add=[](auto& ids,GWL_U32 id){if(Positive(id))ids.insert(id.value);};
     for(const auto& row:rows){
         const int tab=static_cast<int>(row.build.index)+1;
-        if(row.build.active.value?tab!=activeTab:tab!=inactiveTab)continue;
+        if(!(allRows&&scope==GWL_CONFIGURATION_ALL)&&(row.build.active.value?tab!=activeTab:tab!=inactiveTab))continue;
         if(row.aquatic.applicability==GWL_APPLICABLE)
             for(const auto& id:row.aquatic.skills)add(skills,id);
         if(row.ranger.applicability==GWL_APPLICABLE)
@@ -455,7 +455,7 @@ struct EquipmentMetadataDemand {
     std::vector<uint32_t> items,stats,skins;
 };
 inline EquipmentMetadataDemand EquipmentMetadata(const std::vector<GWL_EquipmentAppearanceRow>& rows,
-    GWL_ConfigurationScope scope,int activeTab,int inactiveTab){
+    GWL_ConfigurationScope scope,int activeTab,int inactiveTab,bool allRows=false){
     EquipmentMetadataDemand out;
     if(activeTab<=0||activeTab>static_cast<int>(GWL_MAX_TEMPLATES)||
        rows.size()>GWL_MAX_EQUIPMENT_ROWS||
@@ -465,7 +465,7 @@ inline EquipmentMetadataDemand EquipmentMetadata(const std::vector<GWL_Equipment
     for(const auto& appearance:rows){
         const auto& row=appearance.equipment;
         const int tab=static_cast<int>(row.template_index)+1;
-        if((tab!=activeTab&&tab!=inactiveTab)||row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id))continue;
+        if((!(allRows&&scope==GWL_CONFIGURATION_ALL)&&tab!=activeTab&&tab!=inactiveTab)||row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id))continue;
         add(items,row.item_id);add(stats,row.stat_id);add(skins,row.skin_id);
         for(auto id:row.upgrades)add(items,id);
         for(auto id:row.infusions)add(items,id);
