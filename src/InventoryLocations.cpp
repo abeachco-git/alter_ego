@@ -57,6 +57,21 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     RenderSectionHeader("Locations",UI::SectionGold);
     std::vector<uint32_t> definitionDemand{itemId},statDemand;
     const auto professionFor=[&](const Slot& slot){return professionForKey(slot.account,slot.character);};
+    // Match the item information summary: only suppress binding when all
+    // physical instances have the same independently established state.
+    std::optional<std::pair<Binding,std::string>> commonBinding;
+    bool uniform=true;
+    for(const auto& location:detail.locations)for(auto i:location.rows){
+        const auto& slot=detail.RowAt(v->inventory,i).slot;
+        if(InstalledObservation(slot)||slot.equipmentReference)continue;
+        if(slot.binding==Binding::Unknown){uniform=false;continue;}
+        const auto value=std::make_pair(slot.binding,slot.boundTo);
+        if(!commonBinding)commonBinding=value;
+        else if(*commonBinding!=value)uniform=false;
+    }
+    const bool summarizedBinding=uniform&&commonBinding&&
+        (commonBinding->first==Binding::Account||commonBinding->first==Binding::Character);
+    const float detailIndent=ImGui::GetFontSize()+ImGui::GetStyle().ItemInnerSpacing.x;
     const auto renderBinding=[](const LocationBindingEvidence& binding){
         if(binding.binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(binding.binding));
         if(binding.binding==Binding::Character&&!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
@@ -80,6 +95,10 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             const auto marker=" / "+slot.character;
             const auto offset=slot.scope.size();
             if(label.compare(offset,marker.size(),marker)==0)label.erase(offset,marker.size());
+        }
+        if(slot.scope=="Equipment"){
+            const auto suffix=label.rfind("/ FishingRod");
+            if(suffix!=std::string::npos&&suffix+12==label.size())label.replace(suffix,12,"/ Fishing Rod");
         }
         if(groupedCharacter)if(const auto p=CharacterStorageStack(slot))
             label=(groupedBag?std::string{}:"Bag "+std::to_string(p->first)+" / ")+"Slot "+std::to_string(p->second);
@@ -157,7 +176,8 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             ImGui::EndPopup();
         }
         const auto warning=warningFor(idx);
-        if(!hideBinding&&slot.scope!="Legendary Armory"&&!(row.rarity=="Legendary"&&slot.scope=="Equipment")){
+        ImGui::Indent(detailIndent);
+        if(!summarizedBinding&&!hideBinding&&slot.scope!="Legendary Armory"&&!(row.rarity=="Legendary"&&slot.scope=="Equipment")){
             const std::string binding=InstalledObservation(slot)?"" :
                 BindingName(slot.binding);
             if(binding!="Unknown"&&binding!="")ImGui::TextDisabled("%s%s%s",binding.c_str(),*warning?" | ":"",warning);
@@ -190,6 +210,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             for(size_t i=0;i<slot.upgrades.size();++i)socket(glyph?"Glyph":"Upgrade",slot.upgrades[i],static_cast<int>(i));
             for(size_t i=0;i<slot.infusions.size();++i)socket("Infusion",slot.infusions[i],static_cast<int>(i));
         }
+        ImGui::Unindent(detailIndent);
         ImGui::Separator();ImGui::PopID();
     };
     // Stable location grouping and binding summaries are prepared once.
@@ -267,7 +288,9 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
             const auto warnings=PrepareWarningInputs(rows,[&](size_t i)->const Row&{return detail.RowAt(v->inventory,i);});
             if(heading("###armory",title,amountFor(rows),{},false,false,characterGroup.summary,warnings)){
+                ImGui::Indent(detailIndent);
                 for(auto idx:rows)renderLocation(idx,false,true);
+                ImGui::Unindent(detailIndent);
                 ImGui::TreePop();
             }
             ImGui::PopID();ImGui::PopID();continue;
@@ -289,8 +312,8 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             professionFor(slot),false,false,summary,characterGroup.warningInputs);
         UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
         if(open){
-            if(summary.commonBinding&&!legendaryEquipment)renderBinding(*summary.commonBinding);
-            if(rows.size()==1)renderLocation(rows.front(),true,false);
+            ImGui::Indent(detailIndent);
+            if(!summarizedBinding&&summary.commonBinding&&!legendaryEquipment)renderBinding(*summary.commonBinding);
             for(const auto& bagGroup:characterGroup.bags){
                 const auto& bagRows=bagGroup.rows;
                 if(bagRows.size()==1){
@@ -303,12 +326,13 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
                 const bool bagOpen=heading("###bag_locations",bagTitle,amountFor(bagRows),
                     {},bagRows.size()<=3,true,bagSummary,bagGroup.warningInputs);
                 if(bagOpen){
-                    if(!legendaryEquipment&&!summary.commonBinding&&bagSummary.commonBinding)renderBinding(*bagSummary.commonBinding);
+                    if(!summarizedBinding&&!legendaryEquipment&&!summary.commonBinding&&bagSummary.commonBinding)renderBinding(*bagSummary.commonBinding);
                     for(auto idx:bagRows)renderLocation(idx,true,summary.commonBinding.has_value()||bagSummary.commonBinding.has_value(),true);
                     ImGui::TreePop();
                 }
                 ImGui::PopID();
             }
+            ImGui::Unindent(detailIndent);
             ImGui::TreePop();
         }
         ImGui::PopID();ImGui::PopID();
