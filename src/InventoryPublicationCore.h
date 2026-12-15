@@ -140,7 +140,7 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
     using namespace Cache::LiveConfigurationStore;
     if(!publicationUs)publicationUs=stamp;
     const auto append=[&](uint32_t id,std::string position,const std::optional<ItemBinding::Facts>& binding,int64_t observed){
-        AppendEquipmentReference(v,address,observed,std::move(position),binding,
+        AppendEquipmentReference(v,address,observed,id,std::move(position),binding,
             static_cast<uint32_t>(current.active_equipment_tab),active,publicationUs);
     };
     for(const auto& item:current.equipment){
