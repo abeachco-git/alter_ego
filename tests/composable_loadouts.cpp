@@ -161,7 +161,7 @@ void CheckIndependentSpecializationEvidence(){
             row.traits[0][0]=known(10101);row.traits[0][1]={};
             body=ProjectQualifiedBuild<EngineerBuildCatalog>(row,"Engineer");
             assert(body&&body->specializations[0].spec_id==101&&
-                body->specializations[0].traits[0]==(count==9?10101:0)&&
+                body->specializations[0].traits[0]==10101&&
                 !body->specializations[0].traits[1]&&body->specializations[0].empty_traits==4);
             row.specializations[0]={};
             assert(ResolveLine<EngineerBuildCatalog>(row,0,"Engineer")== (count==9?101u:0u));
@@ -171,23 +171,25 @@ void CheckIndependentSpecializationEvidence(){
     row.active=known(1);
     EngineerBuildCatalog::majorTraitCount=0;
     assert(BuildMetadata({row},GWL_CONFIGURATION_ACTIVE,3,0).specializations);
-    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Warrior"));
+    // The host supplies the independently verified profession/context.
+    // Direct wire identities are not inferred from that profession's catalog.
+    assert(ResolveLine<EngineerBuildCatalog>(row,0,"Warrior")==101);
     row.specializations[0]=known(999);
-    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Engineer"));
+    assert(ResolveLine<EngineerBuildCatalog>(row,0,"Engineer")==999);
     row.specializations[0]=known(103);
-    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Engineer"));
+    assert(ResolveLine<EngineerBuildCatalog>(row,0,"Engineer")==103);
     row.specializations[2]=known(103);
     assert(ResolveLine<EngineerBuildCatalog>(row,2,"Engineer")==103);
     row.specializations[0]=known(101);
     EngineerBuildCatalog::metadataAvailable=false;
-    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Engineer"));
+    assert(ResolveLine<EngineerBuildCatalog>(row,0,"Engineer")==101);
     EngineerBuildCatalog::metadataAvailable=true;
     EngineerBuildCatalog::majorTraitCount=9;
     row.traits[0][0]=known(10201);
     auto rejected=ProjectLine<EngineerBuildCatalog>(row,0,"Engineer");
-    assert(!rejected.spec_id&&!rejected.traits[0]&&rejected.empty_traits==4);
-    row.traits[0][0]=known(10104); // correct parent, wrong tier
-    assert(!ResolveLine<EngineerBuildCatalog>(row,0,"Engineer"));
+    assert(rejected.spec_id==101&&rejected.traits[0]==10201&&rejected.empty_traits==4);
+    row.traits[0][0]=known(10104); // explicit public ID, not a catalog-inferred coordinate
+    assert(ResolveLine<EngineerBuildCatalog>(row,0,"Engineer")==101);
     row.traits[0][0]=known(0);
     row.specializations[0]=known(0);
     assert(ProjectLine<EngineerBuildCatalog>(row,0,"Engineer").explicitly_empty);
@@ -240,13 +242,13 @@ void CheckEngineerBuildTransitions(){
     auto identityOnly=admit();assert(identityOnly&&identityOnly->specializations[0].spec_id==101&&
         !identityOnly->specializations[0].traits[0]);
     EngineerBuildCatalog::metadataAvailable=false;
-    auto delayed=admit();assert(delayed&&delayed->terrestrial_skills.heal==202&&!delayed->specializations[0].spec_id);
+    auto delayed=admit();assert(delayed&&delayed->terrestrial_skills.heal==202&&delayed->specializations[0].spec_id==101);
     const auto demand=BuildMetadata({wire},GWL_CONFIGURATION_ACTIVE,3,0);
     assert(demand.specializations&&demand.skills==std::vector<uint32_t>{202});
     EngineerBuildCatalog::metadataAvailable=true;
     setLine(0,101,3);auto restored=admit();assert(restored&&restored->specializations[0].spec_id==101);
     old=*restored;auto settled=admit();assert(settled&&!conflicts.Conflict());
-    auto wrong=ProjectActiveBuild<EngineerBuildCatalog>(wire,"Warrior");assert(!wrong);
+    auto wrong=ProjectActiveBuild<EngineerBuildCatalog>(wire,"Warrior");assert(wrong&&wrong->terrestrial_skills.heal==202);
     // Owner-directed zero semantics: the same coordinates transition from
     // positive to observed empty and back, independently of other lines.
     wire.specializations[0]=known(101);
@@ -312,7 +314,7 @@ void CheckConfiguration(){
         wire.specializations[0]={GWL_VALUE_KNOWN,7};
         assert(ResolveLine<ConfigurationCatalog>(wire,0,ch.profession)==7);
         wire.specializations[0].value=8;
-        assert(!ResolveLine<ConfigurationCatalog>(wire,0,ch.profession));
+        assert(ResolveLine<ConfigurationCatalog>(wire,0,ch.profession)==8);
         wire.specializations[0].value=0;
         assert(gwl_contract::row(wire));
         assert(!ResolveLine<ConfigurationCatalog>(wire,0,ch.profession));
@@ -2041,16 +2043,15 @@ int case_composable_loadouts(int, char**) {
         GWL_PetRow negative{GWL_PET_ROSTER,2,known(13),known(0)};
         GWL_PetRow equipped{GWL_PET_EQUIPPED,0,known(14),known(1)};
         GWL_PetRow absentCatalog{GWL_PET_ROSTER,3,known(15),known(1)};
-        const std::set<uint32_t> catalog{11,12,13,14};
-        assert(P::Qualified({owned,unknown,negative,equipped,absentCatalog},catalog)==std::set<uint32_t>{11});
-        assert(P::Qualified({owned,owned},catalog).empty());
+        assert((P::Qualified({owned,unknown,negative,equipped,absentCatalog})==std::set<uint32_t>{11,15}));
+        assert(P::Qualified({owned,owned}).empty());
         auto duplicate=owned;duplicate.position=4;
-        assert(P::Qualified({owned,duplicate},catalog).empty());
+        assert(P::Qualified({owned,duplicate}).empty());
         auto contradictory=equipped;contradictory.pet_id=known(11);contradictory.unlocked=known(0);
-        assert(P::Qualified({owned,contradictory},catalog).empty());
+        assert(P::Qualified({owned,contradictory}).empty());
         auto malformed=unknown;malformed.unlocked={GWL_VALUE_UNKNOWN,1};
-        assert(P::Qualified({owned,malformed},catalog).empty());
-        assert(P::Qualified({unknown,negative,equipped},catalog).empty());
+        assert(P::Qualified({owned,malformed}).empty());
+        assert(P::Qualified({unknown,negative,equipped}).empty());
         GWL_Context c{};c.size=sizeof(c);c.map_id=1;c.profession=4;
         c.session_generation=c.account_generation=c.character_generation=c.credential_generation=1;
         std::memcpy(c.character,"Hero",4);

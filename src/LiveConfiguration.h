@@ -34,7 +34,8 @@ ResolvedLine ResolveLineEvidence(const GWL_BuildRow& row,unsigned line,const std
         if(id.value>static_cast<uint32_t>((std::numeric_limits<int>::max)()))return {};
         hasTrait=true;
     }
-    if(!direct&&!hasTrait)return {};
+    if(direct)return {declared.value,true};
+    if(!hasTrait)return {};
     ResolvedLine resolved;
     for(auto id:Catalog::GetProfessionSpecIds(profession)){
         const auto spec=Catalog::GetSpecInfo(id);
@@ -77,25 +78,23 @@ SpecLine ProjectLine(const GWL_BuildRow& row,unsigned line,const std::string& pr
     }
     const auto resolved=ResolveLineEvidence<Catalog>(row,line,profession);
     out.spec_id=resolved.id;
-    // Only verified tier membership admits a positive trait. The empty
-    // tier observations and directly qualified parent remain independent.
+    // A directly observed parent and its public trait coordinates do
+    // not require the catalogue. Inferred parents still require verified
+    // tier membership. Known empty tiers remain independent.
     for(unsigned tier=0;tier<3;++tier){
         if(resolved.traitsQualified&&Positive(traits[tier]))out.traits[tier]=static_cast<int>(traits[tier].value);
         else if(EmptySelection(traits[tier]))out.empty_traits|=static_cast<uint8_t>(1u<<tier);
     }
     return out;
 }
-// Qualification is shared by comparison and projection. Positive IDs
-// require catalog qualification; known empty selections do not.
+// Qualification is shared by comparison and projection. The provider
+// supplies public skill IDs at the observed semantic positions.
 template<class Catalog>
 uint32_t ResolveSkill(GWL_U32 id,unsigned position,const std::string& profession){
     // Stance-dependent skill semantics are not qualified by direct IDs.
     // Both projection and contradiction checks must use the same boundary.
     if(position>=5||!Positive(id)||profession.empty()||profession=="Revenant")return 0;
-    const auto info=Catalog::GetSkillInfo(id.value);
-    return info&&info->id==id.value&&info->verified_at>0&&
-        info->type==(position==0?"Heal":position==4?"Elite":"Utility")&&
-        std::find(info->professions.begin(),info->professions.end(),profession)!=info->professions.end()?id.value:0;
+    return id.value;
 }
 template<class Catalog>
 std::optional<uint32_t> ResolveSkillSelection(GWL_U32 id,unsigned position,const std::string& profession){
@@ -166,7 +165,6 @@ std::optional<BuildTemplate> ProjectExtendedBuildTab(const std::vector<GWL_Exten
             known=ProjectSkillBar<Catalog>(row.aquatic.skills,profession,out.aquatic_skills)||known;
         if(profession=="Ranger"&&row.ranger.applicability==GWL_APPLICABLE){
             for(size_t i=0;i<4;++i)if(const auto id=ObservedValue(row.ranger.pets[i])){
-                if(*id&&!petKnown(*id))continue;
                 auto& dst=i<2?out.pets.terrestrial[i]:out.pets.aquatic[i-2];
                 dst=*id;
                 if(!*id)out.pets_empty_slots|=static_cast<uint8_t>(1u<<i);
@@ -181,7 +179,6 @@ std::optional<BuildTemplate> ProjectExtendedBuildTab(const std::vector<GWL_Exten
                 for(size_t i=0;i<2;++i)if(const auto id=ObservedValue(pair.legends[i].legend_id)){
                     if(*id){
                         const auto identifier=legendIdentifier(*id);
-                        if(identifier.empty())continue;
                         dst[i]=identifier;out.configured_legend_codes[env*2+i]=*id;
                     }else out.legends_empty_slots|=static_cast<uint8_t>(1u<<(env*2+i));
                     out.configured_legend_pairs|=static_cast<uint8_t>(1u<<env);

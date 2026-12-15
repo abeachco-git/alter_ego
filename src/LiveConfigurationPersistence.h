@@ -151,7 +151,7 @@ inline std::optional<BuildTemplate> AdmittedBuild(const BuildTemplate& build,con
             for(int i=0;i<2;++i)if(pair->values[0]&(1u<<i)){
                 const size_t pos=env*2+i;const auto code=pair->values[i+1]-1;
                 if(code){
-                    if(build.configured_legend_codes[pos]!=code||src[i].empty())continue;
+                    if(build.configured_legend_codes[pos]!=code)continue;
                     dst[i]=src[i];out.configured_legend_codes[pos]=code;
                 }else out.legends_empty_slots|=static_cast<uint8_t>(1u<<pos);
                 out.configured_legend_pairs|=static_cast<uint8_t>(1u<<env);out.legends_known=true;known=true;

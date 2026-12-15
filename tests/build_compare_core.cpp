@@ -81,9 +81,9 @@ void ExtendedBuildRegression(){
     assert((all.pets==std::vector<uint32_t>{7,8,999}));
     auto ranger=project(caps,"Ranger");
     assert(ranger&&ranger->aquatic_skills.empty_slots==1&&ranger->aquatic_skills.utilities[0]==42);
-    assert(!ranger->aquatic_skills.utilities[2]&&!(ranger->aquatic_skills.empty_slots&8));
+    assert(ranger->aquatic_skills.utilities[2]==999&&!(ranger->aquatic_skills.empty_slots&8));
     assert(ranger->pets_known&&ranger->pets.terrestrial[0]==7&&ranger->pets_empty_slots==2);
-    assert(!ranger->pets.aquatic[0]&&!ranger->pets.aquatic[1]);
+    assert(!ranger->pets.aquatic[0]&&ranger->pets.aquatic[1]==999);
     const auto rangerReceipt=Cache::LiveConfigurationStore::Receipt{C::Persistence::BuildFields(1,&*ranger)};
     const auto admittedRanger=C::Persistence::AdmittedBuild(*ranger,rangerReceipt);
     assert(admittedRanger&&admittedRanger->pets_known&&admittedRanger->pets_empty_slots==2&&
@@ -93,7 +93,7 @@ void ExtendedBuildRegression(){
         {ranger->pets.terrestrial[0],ranger->pets.terrestrial[1],ranger->pets.aquatic[0],ranger->pets.aquatic[1]},
         {},false,[](const std::string&){return 0u;},0,ranger->pets_empty_slots);
     const auto slots=SE::JsonCompanionSlots(payload,UINT32_MAX);
-    assert(slots.Known(0)&&slots.values[0]==7&&slots.Known(1)&&!slots.values[1]&&!slots.Known(2)&&!slots.Known(3));
+    assert(slots.Known(0)&&slots.values[0]==7&&slots.Known(1)&&!slots.values[1]&&!slots.Known(2)&&slots.Known(3)&&slots.values[3]==999);
     Character owner;owner.profession="Ranger";
     owner.scope_stamps[CharacterScopes::Index(CharacterScopes::Builds)]=1;
     auto retrieved=*ranger;
@@ -146,6 +146,12 @@ void ExtendedBuildRegression(){
     const auto revReceipt=Cache::LiveConfigurationStore::Receipt{C::Persistence::BuildFields(1,&*rev)};
     const auto admittedRev=C::Persistence::AdmittedBuild(*rev,revReceipt);
     assert(admittedRev&&admittedRev->legends.terrestrial[0]=="Legend2"&&admittedRev->legends.terrestrial[1]=="Legend1");
+    row.terrestrial_legends.legends[0].legend_id.value=3;
+    auto uncatalogued=project(GWL_CAP_REVENANT_LEGENDS,"Revenant");
+    assert(uncatalogued&&uncatalogued->configured_legend_codes[0]==3&&!uncatalogued->legends_empty_slots);
+    auto preserved=C::Persistence::AdmittedBuild(*uncatalogued,Cache::LiveConfigurationStore::Receipt{C::Persistence::BuildFields(1,&*uncatalogued)});
+    assert(preserved&&preserved->configured_legend_codes[0]==3&&!preserved->legends_empty_slots);
+    row.terrestrial_legends.legends[0].legend_id.value=2;
     auto apiRev=*rev;std::swap(apiRev.legends.terrestrial[0],apiRev.legends.terrestrial[1]);
     C::Differences diff;
     const auto* pair=revReceipt.Find(Cache::LiveConfigurationStore::Kind::LegendPair,1,0);assert(pair);

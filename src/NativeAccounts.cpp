@@ -2507,9 +2507,7 @@ void PollPetDemand(const CharacterIdentity::Address& address){
                 if(!livePetsCadence.DemandCurrent(context,ticket)||!livePetsCadence.Claim(context,false,std::chrono::steady_clock::now()))return;
             }
             const auto catalog=PublicCatalog::Get();
-            std::set<uint32_t> publicIds;
-            for(const auto& pet:catalog->pets)if(pet.id)publicIds.insert(pet.id);
-            if(publicIds.empty())return;
+
             const auto demanded=[&]{
                 std::lock_guard<std::mutex> lock(livePetsMutex);
                 return livePetsCadence.DemandCurrent(context,ticket);
@@ -2519,8 +2517,11 @@ void PollPetDemand(const CharacterIdentity::Address& address){
                 return fresh&&demanded()?std::optional<GWL_Context>(fresh->wire):std::nullopt;
             });
             if(result.disposition!=Live::ReadDisposition::Accepted)return;
-            const auto pets=PetOwnership::LiveEvidence::Qualified(result.rows,publicIds,
+            const auto pets=PetOwnership::LiveEvidence::Qualified(result.rows,
                 (result.extensionCapabilities&GWL_CAP_RANGER_OWNERSHIP)!=0);
+            if(std::any_of(result.rows.begin(),result.rows.end(),[&](const auto& row){
+                return row.pet_id.state==GWL_VALUE_KNOWN&&row.pet_id.value&&!PublicCatalog::FindPet(catalog->pets,row.pet_id.value);
+            }))GW2API::FetchPetsAsync();
             if(pets.empty())return;
             const auto stillCurrent=[&]{return CurrentLiveContext(context)&&demanded();};
             (void)CommitIfCharacterCurrent(account,address,[&]{
