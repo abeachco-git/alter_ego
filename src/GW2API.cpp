@@ -310,7 +310,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             const auto now=CharacterActivity::Now();const auto spec=CharacterActivity::SpecSignal().load();
             std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
             for(const auto& [key,candidate]:candidates)
-                if(S::Due(CharacterActivity::State(),key,candidate.second,S::All,now,spec)){
+                if(S::OpportunisticSummary(S::Due(CharacterActivity::State(),key,candidate.second,S::All,now,spec))){
                     eligible.push_back(key);exact.emplace(key,candidate.first);
                 }
         }
@@ -422,12 +422,12 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             if(!expected.empty()&&targets.size()!=expected.size())partial=true;
             if(!priority.empty())std::stable_partition(targets.begin(),targets.end(),[&](const auto& x){return x.second==priority;});
             const auto automaticDue=[&](const NativeAccounts::LinkedAccount& owner,const std::string& name,
-                    std::array<CharacterActivity::Ticket,5>* tickets=nullptr){
+                    std::array<CharacterActivity::Ticket,5>* tickets=nullptr)->CharacterScopes::Mask{
                 namespace S=CharacterScopes;
                 const CharacterActivity::Key key{owner.id,name};
                 const auto address=NativeAccounts::ResolveCharacterAddress(owner.id,name);
                 if(!address||address->credentialGeneration!=owner.generation||
-                   !CharacterIdentity::AdmittedBinding(owner.bindings,name,address->binding))return false;
+                   !CharacterIdentity::AdmittedBinding(owner.bindings,name,address->binding))return 0;
                 S::Stamps stamps{};
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
@@ -440,11 +440,14 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
                 const auto now=CharacterActivity::Now();
                 auto& tracker=CharacterActivity::State();
-                const bool due=S::Due(tracker,key,stamps,
+                const auto due=S::Due(tracker,key,stamps,
                     demand&S::Permitted(owner.permissions.count("characters"),owner.permissions.count("builds"),
                         owner.permissions.count("inventories")),
-                    now,CharacterActivity::SpecSignal().load())!=0;
-                if(due&&tickets)for(auto s:S::Ordered)if(demand&s)(*tickets)[S::Index(s)]=tracker.Begin(key,S::Name(s),now);
+                    now,CharacterActivity::SpecSignal().load());
+                // A combined request covers every detail scope. Only reserve
+                // its tickets when the entire automatic demand is still due.
+                if(tickets&&S::OpportunisticSummary(due))
+                    for(auto s:S::Ordered)(*tickets)[S::Index(s)]=tracker.Begin(key,S::Name(s),now);
                 return due;
             };
             if(!manual&&!automaticSeeds.empty()){
@@ -532,16 +535,17 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     const auto& [owner,name]=targets[i];
                     if(owner.id!=account.id||owner.generation!=account.generation)continue;
                     const CharacterActivity::Key key{owner.id,name};
-                    if(!combinedAttempted.insert(key).second)continue;
+                    if(combinedAttempted.count(key))continue;
                     const auto address=NativeAccounts::ResolveCharacterAddress(owner.id,name);
                     if(!address||!CharacterIdentity::AdmittedBinding(owner.bindings,name,address->binding)||
                        address->credentialGeneration!=owner.generation)continue;
-                    if(!manual&&!automaticDue(owner,name))continue;
+                    if(!manual&&!BS::OpportunisticSummary(automaticDue(owner,name)))continue;
                     auto row=std::make_unique<CombinedRow>();
                     row->key=key;row->address=*address;
                     names.push_back(name);admitted.emplace(name,std::move(row));
                 }
-                if(names.empty())return;
+                if(names.empty()||(restrictedAutomatic&&std::none_of(names.begin(),names.end(),
+                    [&](const auto& name){return automaticSeeds.count({account.id,name})!=0;})))return;
                 std::function<void(const std::vector<std::string>&)> send;
                 send=[&](const std::vector<std::string>& batch){
                     std::vector<CharacterIdentity::Address> addresses;
@@ -558,13 +562,16 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     auto response=NativeAccounts::RequestCharacterSummaries(account,addresses,original,restrictedAutomatic,
                         [&](const auto& address){
                             auto& row=*admitted.at(address.name);
-                            if(!manual)return automaticDue(account,address.name,&row.tickets);
+                            if(!manual)return BS::OpportunisticSummary(automaticDue(account,address.name,&row.tickets));
                             for(auto s:BS::Ordered)row.tickets[BS::Index(s)]=CharacterActivity::Begin(row.key,BS::Name(s));
                             return true;
                         });
                     Background::Checkpoint();
                     std::vector<std::string> dispatched;
-                    for(const auto& name:batch)if(response.dispatched.count(name))dispatched.push_back(name);
+                    for(const auto& name:batch)if(response.dispatched.count(name)){
+                        dispatched.push_back(name);
+                        combinedAttempted.insert({account.id,name});
+                    }
                     // The owner may decline some queued candidates after
                     // rechecking identity or demand. Unsent is not failed.
                     {std::lock_guard<std::mutex> lock(s_mutex);

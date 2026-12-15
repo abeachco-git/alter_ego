@@ -1236,10 +1236,19 @@ int case_section_refresh(int, char**) {
     scoped.Observe(key.first,key.second,34,true,now);
     assert(S::Due(scoped,key,stamps,S::Visible(1),now+1,false)==S::Visible(1));
     assert(S::Due(scoped,key,stamps,S::All,now+1,false)==S::All);
+    assert(S::OpportunisticSummary(S::Due(scoped,key,stamps,S::All,now+1,false)));
     stamps.fill(now-100);
     assert(!S::Due(scoped,key,stamps,S::All,now+10,true));
     scoped.Observe(key.first,key.second,35,true,now+20);
     assert(S::Due(scoped,key,stamps,S::All,now+28,true)==(S::Builds|S::Tabs|S::Physical));
+    assert(!S::OpportunisticSummary(S::Due(scoped,key,stamps,S::All,now+28,true)));
+    // An unrelated stale API scope is narrow demand, even when the
+    // visible page originally requested all scopes.
+    auto unrelated=stamps;
+    unrelated.fill(now+28);
+    unrelated[S::Index(S::Crafting)]=now-1000;
+    const auto narrow=S::Due(scoped,key,unrelated,S::All,now+28,false);
+    assert(narrow==S::Crafting&&!S::OpportunisticSummary(narrow));
     assert(!S::Due(scoped,key,stamps,S::Visible(1),now+28,false));
     assert(S::Due(scoped,key,stamps,S::Visible(1),now+28,true)==S::Builds);
     assert(!S::Fresh(scoped,key,stamps,S::Visible(1),now+28,true));
