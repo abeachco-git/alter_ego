@@ -1,5 +1,11 @@
 # Development status
 
+## D13-R4 — acquisition starvation and source continuity (engineering qualified; lead audit pending)
+
+[Implementation, observation semantics audit and qualification ledger](package-d13-r4-acquisition.md). Final R4 runtime [`1f1714a332f76b7da5556393fa3c29fab5b7a41f`](https://github.com/abeachco-git/alter_ego/commit/1f1714a332f76b7da5556393fa3c29fab5b7a41f), [GCC/UCRT #1922](https://github.com/abeachco-git/alter_ego/actions/runs/49594037160), passed 52 offline regressions, ASan/UBSan, SQLite benchmark, Windows DLL and distribution verification; auxiliary lifecycle #321, dependency #1967, public seed #1130 and Wiki #747 passed. The original #1921 implementation also passed. Independent download verified archive digest, six member CRCs, DLL SHA-256 `274c95bd6e1ca32eec752be1bf393c58ebc39e5bf913f247ceb2d6621523885b`, PE32+ x64, export/imports, embedded 1.1.2.1922 and exact commit/run, and notices/reference blobs.
+
+Shared FIFO native capture admission and paced one-second busy retry preserve the normal 5/10/15/30-second schedules and original hard receipt ages. Local acquisition is independent of API transport/global automatic API switch; explicit per-dataset exclusions retained pending owner interpretation. Cooldown restricts acquisition, not otherwise valid current evidence. Diagnostics distinguish historical acceptance, latest attempt, host admission, demanded/current publication and starvation. The owner semantics audit removes a redundant nonempty pet diagnostic gate and covers zero-row receipt freshness; qualified empty, zero and false are evidence, omitted fields are not. Cross-owner zero-extent and quantity issues are recorded in the ledger, not claimed resolved here. Independent lead audit and exact-runtime owner checks remain separate from engineering delivery; no provider changes or documentation-only runtime rebuild.
+
 ## D13-R2 follow-up — dependent storage observations (engineering qualified; lead re-audit pending)
 
 The independent lead accepted principal R2 at #1919 and independently verified its DLL. Two independently reproduced dependent-coordinate defects remain separate from that accepted baseline: installed sockets survived parent replacement/empty and retained bag stacks survived explicit container absence or confirmed capacity exclusion.
