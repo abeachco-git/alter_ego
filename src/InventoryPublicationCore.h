@@ -46,7 +46,7 @@ void AdmitEquipmentBindings(const ReadModel& v,const CharacterIdentity::Address&
        current.profession!=address.binding.evidence.profession||
        (!admission.account.empty()&&(admission.account!=address.account||admission.character!=address.name)))return;
     const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==address.account;});
-    if(account==v.accounts.end()||!ScopePermitted(*account,"Equipment"))return;
+    if(account==v.accounts.end())return;
     for(const auto& item:current.equipment){
         if(!item.liveBinding||!item.id||item.tab!=current.active_equipment_tab||item.physical_supplement||item.explicitly_empty)continue;
         if(std::count_if(current.equipment.begin(),current.equipment.end(),[&](const auto& other){
@@ -78,7 +78,6 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
     if(account==v.accounts.end())return out;
     out.admission=std::move(admission);
     for(const auto* scope:{"Bank","Shared inventory","Bags"}){
-        if(!ScopePermitted(*account,scope))continue;
         const std::string name=std::string(scope)=="Bags"?out.admission.character:std::string{};
         if(out.admission.CompleteScope(v.inventory.liveItems,out.admission.account,scope,name))
             out.fullScopes.emplace(scope,name);
@@ -88,12 +87,11 @@ inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::Li
     for(const auto& row:v.inventory.liveItems){
         const auto& s=row.slot;
         if(!NativeInventory::LivePositionScope(s)||!s.id||(!s.liveBinding&&s.count<=0)||
-           !ScopePermitted(*account,s.scope)||!out.admission.Matches(row))continue;
+           !out.admission.Matches(row))continue;
         auto [it,inserted]=out.positions.emplace(std::make_tuple(s.scope,s.character,s.position),&row);
         if(!inserted)it->second=nullptr;
     }
-    if(ScopePermitted(*account,"Materials"))
-        for(const auto& row:v.inventory.liveItems){
+    for(const auto& row:v.inventory.liveItems){
             const auto& s=row.slot;
             if(s.scope!="Materials"||!s.character.empty()||!s.id||!row.materialComparable||!out.admission.Matches(row))continue;
             auto [it,inserted]=out.materials.emplace(s.id,&row);
@@ -130,7 +128,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
     const auto f=flags==v.inventory.flags.end()?ItemFlags{}:flags->second;
     const bool active=live.admission.account==account;
     const auto completePosition=[&](const std::string& scope,const std::string& name){
-        return active&&ScopePermitted(*a,scope)&&live.Replaces(scope,name);
+        return active&&live.Replaces(scope,name);
     };
     const auto scopeFresh=[&](const std::string& scope,const std::string& name={},std::optional<int64_t> stamp={}){
         return ScopePermitted(*a,scope)&&
@@ -145,8 +143,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
         const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
         for(auto it=first;it!=rows.end()&&it->slot.id==id;++it){
             const auto& s=it->slot;
-            if(s.account!=account||!ScopePermitted(*a,s.scope)||
-               (s.scope=="Materials"&&!it->materialComparable))continue;
+            if(s.account!=account||(s.scope=="Materials"&&!it->materialComparable))continue;
             const bool current=active&&live.admission.Matches(*it);
             if(!current){
                 // A retained positive absent from the older API snapshot is

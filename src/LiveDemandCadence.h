@@ -1,8 +1,22 @@
 #pragma once
 #include "RefreshPolicy.h"
+#include <atomic>
 #include "../include/gw2live_validation.hpp"
 
 namespace AlterEgo::LiveDemand {
+// Scheduling ownership only: independent single-flight lanes do not
+// consume another source's attempt clock or wait for its transport.
+class Flight {
+    std::atomic<bool> busy_{false};
+public:
+    bool Claim(){return !busy_.exchange(true);}
+    void Release(){busy_=false;}
+    template<class Job> bool Run(Job job){
+        if(!Claim())return false;
+        struct Exit {Flight& owner;~Exit(){owner.Release();}} exit{*this};
+        return job();
+    }
+};
 // Immutable receipt metadata can travel with the rows it admits. It is
 // still subject to the original monotonic age and exact gameplay context.
 struct Receipt {

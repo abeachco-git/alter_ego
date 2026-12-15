@@ -504,6 +504,18 @@ int case_native_inventory(int,char**){
         std::memcpy(c.character,"Hero",4);
         using Clock=std::chrono::steady_clock;
         const auto now=Clock::time_point{}+std::chrono::seconds(10);
+        // Independent production lane admission: long API work cannot
+        // occupy local flights, and repeated frames/manual requests coalesce.
+        LiveDemand::Flight apiFlight,walletFlight,storageFlight,petsFlight;
+        assert(apiFlight.Claim());
+        assert(walletFlight.Run([&]{
+            assert(!walletFlight.Claim());
+            assert(storageFlight.Run([&]{return petsFlight.Run([]{return true;});}));
+            return true;
+        }));
+        assert(!apiFlight.Claim());
+        assert(walletFlight.Claim());walletFlight.Release();
+        apiFlight.Release();
         LiveWallet::Cadence gate;
         assert(gate.Claim(c,false,now));
         assert(!gate.Claim(c,false,now+std::chrono::seconds(9)));
