@@ -60,10 +60,6 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     const auto renderBinding=[](const LocationBindingEvidence& binding){
         if(binding.binding!=Binding::Unknown)ImGui::TextDisabled("%s",BindingName(binding.binding));
         if(binding.binding==Binding::Character&&!binding.boundTo.empty())ImGui::TextWrapped("Bound to %s",binding.boundTo.c_str());
-        if(binding.liveBinding){
-            const auto policy=ItemBinding::PolicySummary(*binding.liveBinding);
-            if(!policy.empty())ImGui::TextDisabled("%s",policy.c_str());
-        }
     };
     const auto warningFor=[&](size_t idx){
         if(detail.IsLive(v->inventory,idx)||detail.currentQuantity.count(idx))return "";
@@ -161,16 +157,12 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             ImGui::EndPopup();
         }
         const auto warning=warningFor(idx);
-        if(!hideBinding){
+        if(!hideBinding&&slot.scope!="Legendary Armory"&&!(row.rarity=="Legendary"&&slot.scope=="Equipment")){
             const std::string binding=InstalledObservation(slot)?"" :
                 BindingName(slot.binding);
             if(binding!="Unknown"&&binding!="")ImGui::TextDisabled("%s%s%s",binding.c_str(),*warning?" | ":"",warning);
             else if(*warning)ImGui::TextDisabled("%s",warning);
             if(slot.binding==Binding::Character&&!slot.boundTo.empty())ImGui::TextWrapped("Bound to %s",slot.boundTo.c_str());
-            if(slot.liveBinding){
-                const auto policy=ItemBinding::PolicySummary(*slot.liveBinding);
-                if(!policy.empty())ImGui::TextDisabled("%s",policy.c_str());
-            }
         }else if(*warning)ImGui::TextDisabled("%s",warning);
         if(slot.charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(slot.charges));
         if(!templateLocation&&slot.stat>0&&slot.stat<=UINT32_MAX){
@@ -268,9 +260,21 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
     ImGui::PushID(static_cast<int>(itemId));
     for(const auto& characterGroup:detail.locations){
         const auto& rows=characterGroup.rows;
-        if(rows.size()==1){renderLocation(rows.front(),false);continue;}
         const auto& slot=detail.RowAt(v->inventory,rows.front()).slot;
+        if(slot.scope=="Legendary Armory"){
+            ImGui::PushID(slot.account.c_str());ImGui::PushID("armory_locations");
+            auto title=std::string("Legendary Armory");
+            if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
+            const auto warnings=PrepareWarningInputs(rows,[&](size_t i)->const Row&{return detail.RowAt(v->inventory,i);});
+            if(heading("###armory",title,amountFor(rows),{},false,false,characterGroup.summary,warnings)){
+                for(auto idx:rows)renderLocation(idx,false,true);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();ImGui::PopID();continue;
+        }
+        if(rows.size()==1&&slot.character.empty()){renderLocation(rows.front(),false);continue;}
         const auto& summary=characterGroup.summary;
+        const bool legendaryEquipment=std::all_of(rows.begin(),rows.end(),[&](size_t i){const auto& row=detail.RowAt(v->inventory,i);return row.rarity=="Legendary"&&row.slot.scope=="Equipment";});
         ImGui::PushID(slot.account.c_str());ImGui::PushID(slot.character.c_str());
         auto title=slot.character;
         if(summary.stacks)title+=" · "+stackLabel(summary.stacks);
@@ -282,10 +286,11 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             (other==1?" other location":" other locations");
         if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}
         const bool open=heading("###character_locations",title,amountFor(rows),
-            professionFor(slot),rows.size()<=3,false,summary,characterGroup.warningInputs);
+            professionFor(slot),false,false,summary,characterGroup.warningInputs);
         UI::EntityContext("##storage_character",[&]{RenderCharacterIdentityMenuActions(slot.character,slot.account);});
         if(open){
-            if(summary.commonBinding)renderBinding(*summary.commonBinding);
+            if(summary.commonBinding&&!legendaryEquipment)renderBinding(*summary.commonBinding);
+            if(rows.size()==1)renderLocation(rows.front(),true,false);
             for(const auto& bagGroup:characterGroup.bags){
                 const auto& bagRows=bagGroup.rows;
                 if(bagRows.size()==1){
@@ -298,7 +303,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
                 const bool bagOpen=heading("###bag_locations",bagTitle,amountFor(bagRows),
                     {},bagRows.size()<=3,true,bagSummary,bagGroup.warningInputs);
                 if(bagOpen){
-                    if(!summary.commonBinding&&bagSummary.commonBinding)renderBinding(*bagSummary.commonBinding);
+                    if(!legendaryEquipment&&!summary.commonBinding&&bagSummary.commonBinding)renderBinding(*bagSummary.commonBinding);
                     for(auto idx:bagRows)renderLocation(idx,true,summary.commonBinding.has_value()||bagSummary.commonBinding.has_value(),true);
                     ImGui::TreePop();
                 }
