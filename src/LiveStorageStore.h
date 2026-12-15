@@ -309,6 +309,20 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
         out.push_back(std::move(evidence));
     }
 }
+// Durable positional coverage, independently identity-qualified in the
+// same transaction as the actual observations. API activity is separate.
+inline void AppendBagExtents(Database::Connection& db,std::map<NativeInventory::BagOwner,std::pair<int64_t,size_t>>& out){
+    auto q=db.Prepare(
+        "SELECT e.account,e.character,e.observed_us,e.positions "
+        "FROM private_live_storage_coverage e JOIN cache_character_bindings c "
+        "ON c.account=e.account AND c.name=e.character AND c.local_id=e.binding_id AND c.binding_revision=e.binding_revision "
+        "WHERE e.scope='Bags'");
+    while(q.Step()){
+        const auto stamp=q.Integer(2),count=q.Integer(3);
+        if(stamp<=0||count<=0||count>GWL_MAX_ITEMS)continue;
+        out.emplace(NativeInventory::BagOwner{q.Text(0),q.Text(1)},std::make_pair(stamp,static_cast<size_t>(count)));
+    }
+}
 // Protective evidence is not current Live coverage. A newer verified
 // contradiction to retained API stock remains relevant until a newer API
 // snapshot or newer comparable Live observation resolves it. Never mix

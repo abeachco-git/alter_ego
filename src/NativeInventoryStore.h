@@ -67,6 +67,9 @@ struct Projection {
     std::set<std::tuple<std::string,std::string,std::string,uint32_t>> positionConflicts;
     // Exact affected coordinates; aggregate keys remain for coverage/status.
     std::map<std::tuple<std::string,std::string,std::string,uint32_t>,std::set<std::string>> positionConflictRows;
+    // Persisted qualified bag extents and latest observations from this publication.
+    std::map<BagOwner,std::pair<int64_t,size_t>> liveBagExtents{};
+    std::map<BagOwner,std::pair<int64_t,int64_t>> liveBagLatest{};
     bool NeedsLocalProjection(uint64_t generation)const{
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }

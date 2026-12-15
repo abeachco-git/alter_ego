@@ -132,7 +132,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
             if(!allowed(s.account)||!itemMatches(row,s))continue;
             if(!selectedCharacters.Matches(s.account,s.character))continue;
             const bool fresh=(freshness!=0||transfer)&&((agreement&&LiveQuantityKnown(agreement->slot)&&
-                (!transfer||agreement->slot.liveBinding.has_value()))||itemFresh(row));
+                (!transfer||(!live.Retained(*agreement)&&agreement->slot.liveBinding.has_value())))||itemFresh(row));
             if(!freshnessMatches(fresh))continue;
             if(transfer){auto f=projection.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
             addItem(row,false);
@@ -145,7 +145,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         }
         // Use qualified Live quantities at their independently known
         // coordinates. Unknown quantity is not a zero or a stock grant.
-        if(showResults&&freshness!=2&&!live.receipts.empty())
+        if(showResults&&freshness!=2&&live.HasReceipts())
             for(const auto& row:projection.liveItems){
                 const auto& s=row.slot;
                 // Explicit semantic material zero remains inspectable in the
@@ -154,7 +154,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
                     physical;
                 if((!LiveDisplayItem(s)&&!materialZero)||!live.Matches(row)||!display.DisplayLive(row)||
                     !allowed(s.account)||!itemMatches(row,s)||!selectedCharacters.Matches(s.account,s.character))continue;
-                if(transfer){auto f=projection.flags.find(s.id);if(!LiveQuantityKnown(s)||s.count<=0||EquippedBagObservation(s)||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
+                if(transfer){auto f=projection.flags.find(s.id);if(live.Retained(row)||!LiveQuantityKnown(s)||s.count<=0||EquippedBagObservation(s)||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
                 auto& group=itemGroup(row);
                 group.liveLocations.push_back(&row);
                 if(LiveQuantityKnown(s))group.count+=s.count;

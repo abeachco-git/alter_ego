@@ -56,13 +56,13 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         const auto it=materialPlacements.find(row.slot.id);
         return row.materialComparable&&it!=materialPlacements.end()&&it->second==1;
     };
-    if(!admission.receipts.empty())for(const auto& row:p.liveItems){
+    if(admission.HasReceipts())for(const auto& row:p.liveItems){
         const auto& s=row.slot;
         if(!selection.Selected(row)||s.account!=path.account||s.scope!=path.storage||s.character!=path.character)continue;
         if(EquippedBagObservation(s))liveContainers.push_back(&row);
         else liveRows.push_back(&row);
     }
-    const bool complete=path.account==admission.account&&selection.Replaces(path.storage,path.character);
+    const bool complete=selection.Replaces(path.account,path.storage,path.character);
     // Preserve independently retrieved quantity for a matching unknown-count
     // occupant without allowing API rows to extend complete Live geometry.
     std::map<std::string,const Row*> quantityFallback;

@@ -2656,6 +2656,36 @@ NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,c
         return admission;
     }catch(...){return {};}
 }
+NativeInventory::LiveItemAdmission DisplayLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount){
+    auto admission=CurrentLiveItemAdmission(v,selectedAccount);
+    if(v.inventory.privateReadFailed||!LiveHost::Status().enabled)return admission;
+    std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
+    const auto& activity=CharacterActivity::State();
+    const auto now=Now();
+    for(const auto& account:SelectedAccounts(v,selectedAccount)){
+        if(v.blockedCredentials.count(account.id))continue;
+        const auto bindings=v.bindings.find(account.id);
+        if(bindings==v.bindings.end())continue;
+        for(const auto& [name,binding]:bindings->second){
+            if(account.id==admission.account&&name==admission.character)continue;
+            const NativeInventory::BagOwner key{account.id,name};
+            const auto login=activity.InactiveLiveSession(key,binding);
+            if(login<=0)continue;
+            const auto latest=v.inventory.liveBagLatest.find(key);
+            if(latest==v.inventory.liveBagLatest.end()||latest->second.first/1000000<login)continue;
+            const auto state=v.scopes.find({account.id,"Bags",name});
+            const bool apiCovered=state!=v.scopes.end()&&activity.Fresh(key,"Bags",state->second.success,now,false);
+            if(apiCovered&&latest->second.first<=latest->second.second)continue;
+            NativeInventory::RetainedBagAdmission retained{login,0,0,apiCovered};
+            const auto extent=v.inventory.liveBagExtents.find(key);
+            if(extent!=v.inventory.liveBagExtents.end()&&extent->second.first/1000000>=login){
+                retained.extentUs=extent->second.first;retained.extentRows=extent->second.second;
+            }
+            admission.retainedBags.emplace(key,retained);
+        }
+    }
+    return admission;
+}
 std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount){
     return CurrentItemLocations(v,id,CurrentLiveItemAdmission(v,selectedAccount));
 }

@@ -236,6 +236,12 @@ inline void FilterIdentityView(ReadModel& next,bool existingIndex=false){
     filterRows(next.inventory.rows);
     filterRows(next.inventory.nonStock);
     filterRows(next.inventory.liveItems);
+    const auto filterBags=[&](auto& values){
+        for(auto it=values.begin();it!=values.end();)
+            if(!safe(it->first.first,it->first.second))it=values.erase(it);
+            else ++it;
+    };
+    filterBags(next.inventory.liveBagExtents);filterBags(next.inventory.liveBagLatest);
     for(auto it=next.inventory.positionConflicts.begin();it!=next.inventory.positionConflicts.end();)
         if(std::get<1>(*it)=="Bags"&&!safe(std::get<0>(*it),std::get<2>(*it)))
             it=next.inventory.positionConflicts.erase(it);

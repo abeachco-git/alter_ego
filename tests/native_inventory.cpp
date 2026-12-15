@@ -518,6 +518,38 @@ int case_native_inventory(int,char**){
         publish({observed(container,201)});checkBags(16,10,restored);
     }
     {
+        // A qualified last-session Live observation remains independently
+        // usable for display after logout. API propagation does not stale it.
+        Projection p;
+        Row api;api.slot.account="a";api.slot.character="Hero";api.slot.scope="Bags";
+        api.slot.position="0/0";api.slot.id=42;api.slot.count=3;
+        p.rows.push_back(api);
+        LiveItemEvidence row;row.slot=api.slot;row.slot.id=43;row.slot.count=2;
+        row.observedUs=105000000;row.apiUs=90000000;
+        p.liveItems.push_back(row);
+        auto empty=row;empty.slot.position="0/1";empty.slot.id=0;empty.slot.count=0;
+        p.liveItems.push_back(empty);
+        LiveItemAdmission retained;
+        retained.retainedBags[{"a","Hero"}]={100,105000000,2};
+        assert(retained.RetainedBagStamp(p.liveItems,"a","Hero")==105);
+        auto selected=LiveStockSelection::From(p.liveItems,retained,p.rows);
+        assert(selected.Supersedes(api.slot)&&selected.Replaces("a","Bags","Hero"));
+        auto other=api.slot;other.account="b";
+        assert(!selected.Supersedes(other));
+        assert(!LiveStockSelection::From(p.liveItems,{},p.rows).Supersedes(api.slot));
+        auto partial=retained;partial.retainedBags[{"a","Hero"}].extentRows=0;
+        assert(!partial.RetainedBagStamp(p.liveItems,"a","Hero"));
+        assert(LiveStockSelection::From(p.liveItems,partial,p.rows).Supersedes(api.slot));
+        p.liveItems.front().slot.count=0; // unknown occupied quantity
+        assert(!retained.RetainedBagStamp(p.liveItems,"a","Hero"));
+        p.liveItems.front().apiUs=106000000; // early API response is not covered
+        assert(retained.Matches(p.liveItems.front()));
+        auto covered=retained;covered.retainedBags[{"a","Hero"}].apiCovered=true;
+        assert(!covered.Matches(p.liveItems.front()));
+        auto later=retained;later.retainedBags[{"a","Hero"}].login=110;
+        assert(!later.Matches(p.liveItems.back())&&!later.RetainedBagStamp(p.liveItems,"a","Hero"));
+    }
+    {
         Projection p;
         Row api;api.slot.account="a";api.slot.scope="Bank";api.slot.id=42;api.slot.count=3;api.slot.position="0";api.name="Example";
         p.rows.push_back(api);

@@ -84,6 +84,16 @@ public:
     void Finish(int64_t now){End(missingSince_?std::min(now,missingSince_):now);missingSince_=0;suspended_={};}
     Key ActiveKey()const{return active_;}
     uint64_t LoginRevision()const{return loginRevision_;}
+    // A suspended identity is not a logout. A later known login retires
+    // retained observations from an earlier session.
+    int64_t InactiveLiveSession(const Key& k,const CharacterIdentity::Binding& binding)const{
+        const auto it=rows_.find(k);
+        if(k.second.empty()||Active(k)||it==rows_.end())return 0;
+        const auto& e=it->second;
+        if(e.bindingId!=binding.id||e.bindingRevision!=binding.revision||!(e.evidence==binding.evidence))return 0;
+        if(suspended_.Valid()&&suspended_.account==k.first&&suspended_.id==e.bindingId)return 0;
+        return e.login>0&&e.historicalLogin<=e.login?e.login:0;
+    }
     int64_t LastLogin(const Key& k)const{auto i=rows_.find(k);return i==rows_.end()?0:std::max(i->second.login,i->second.historicalLogin);}
     std::map<Key,int64_t> LoginTimes()const;
     // A portable login is historical only. Preserve distinct owners even

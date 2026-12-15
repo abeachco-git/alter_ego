@@ -72,6 +72,9 @@ bool IsFresh(const ReadModel& v,const NativeInventory::Row& row);
 // Current receipt selection for the same immutable publication. No
 // per-item runtime calls are required while building the search projection.
 NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount);
+// Browsing can retain qualified last-session bag facts. Gameplay and
+// transaction eligibility still use the explicitly current admission.
+NativeInventory::LiveItemAdmission DisplayLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount);
 // Exact current receipt and newer than API; display only, never stock.
 std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount);
 // Exact known currency evidence: fresh qualified Live row or API coverage.

@@ -352,6 +352,11 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     auto conflicts=Cache::LiveStorageStore::ReadConflicts(db,&out.positionConflicts,&structuralConflicts,&out.positionConflictRows);
     Cache::LiveMaterialsStore::AddConflicts(db,out.materialConflicts);
     Cache::LiveStorageStore::AppendItemEvidence(db,out.liveItems);
+    Cache::LiveStorageStore::AppendBagExtents(db,out.liveBagExtents);
+    for(const auto& row:out.liveItems)if(row.slot.scope=="Bags"){
+        auto& latest=out.liveBagLatest[{row.slot.account,row.slot.character}];
+        if(row.observedUs>latest.first)latest={row.observedUs,row.apiUs};
+    }
     Cache::LiveMaterialsStore::AppendItemEvidence(db,out.liveItems);
     std::sort(out.liveItems.begin(),out.liveItems.end(),[](const auto& a,const auto& b){
         return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);

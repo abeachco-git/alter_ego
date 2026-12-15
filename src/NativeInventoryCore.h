@@ -66,6 +66,16 @@ struct LiveItemEvidence {
     // only. It never qualifies or disqualifies a current Live receipt.
     int64_t apiUs=0;
 };
+// Historical bag display evidence is not an active gameplay receipt.
+using BagOwner=std::pair<std::string,std::string>;
+struct RetainedBagAdmission {
+    int64_t login=0,extentUs=0;
+    size_t extentRows=0;
+    bool apiCovered=false;
+    bool operator==(const RetainedBagAdmission& o)const{
+        return login==o.login&&extentUs==o.extentUs&&extentRows==o.extentRows&&apiCovered==o.apiCovered;
+    }
+};
 struct LiveItemAdmission {
     std::string account,character;
     std::map<std::string,int64_t> receipts;
@@ -73,6 +83,18 @@ struct LiveItemAdmission {
     // Exact active physical API coordinates corroborated by the current
     // admitted Live equipment template. Binding only, not stock rows.
     std::map<std::string,std::pair<uint32_t,ItemBinding::Facts>> equipmentBindings{};
+    std::map<BagOwner,RetainedBagAdmission> retainedBags{};
+    bool HasReceipts()const{return !receipts.empty()||!retainedBags.empty();}
+    bool HasScope(const std::string& owner,const std::string& scope,const std::string& name)const{
+        if(scope=="Bags"&&retainedBags.count({owner,name}))return true;
+        return owner==account&&!owner.empty()&&(name.empty()||name==character)&&receipts.count(scope);
+    }
+    bool Retained(const LiveItemEvidence& e)const{
+        const auto& s=e.slot;
+        if(s.scope!="Bags"||s.character.empty())return false;
+        const auto it=retainedBags.find({s.account,s.character});
+        return it!=retainedBags.end()&&e.observedUs>0&&e.observedUs/1000000>=it->second.login&&(!it->second.apiCovered||e.observedUs>e.apiUs);
+    }
     std::optional<Slot> EquipmentBindingFor(const Slot& s)const{
         if(s.scope!="Equipment"||s.account!=account||s.character!=character||s.count!=1||!s.id)return {};
         const auto it=equipmentBindings.find(s.position);
@@ -83,29 +105,37 @@ struct LiveItemAdmission {
         const auto& s=e.slot;
         const auto stamp=receipts.find(s.scope);
         const bool explicitEmpty=!s.id&&s.count==0&&(s.scope=="Bags"||s.scope=="Bank"||s.scope=="Shared inventory");
-        return !account.empty()&&s.account==account&&(s.id||explicitEmpty)&&s.count>=0&&
+        if(!(s.id||explicitEmpty)||s.count<0)return false;
+        return Retained(e)||(!account.empty()&&s.account==account&&
             (s.character.empty()||s.character==character)&&stamp!=receipts.end()&&
-            stamp->second>0&&e.observedUs==stamp->second;
+            stamp->second>0&&e.observedUs==stamp->second);
     }
     // Confirm that the immutable publication contains the exact current
     // committed extent. Delayed publication or missing positions invalidate
     // completeness rather than implying zero; API chronology is independent.
     bool CompleteScope(const std::vector<LiveItemEvidence>& rows,const std::string& owner,
         const std::string& scope,const std::string& name)const{
-        if(owner!=account||owner.empty()||
-           (scope=="Bags"?name.empty()||name!=character:!name.empty())||
-           (scope!="Bags"&&scope!="Bank"&&scope!="Shared inventory"))return false;
-        const auto expected=completeRows.find(scope);
-        if(expected==completeRows.end()||!expected->second)return false;
+        if(owner.empty()||(scope!="Bags"&&scope!="Bank"&&scope!="Shared inventory"))return false;
+        size_t expected=0;int64_t retainedExtent=0;
+        const auto historical=retainedBags.find({owner,name});
+        if(scope=="Bags"&&historical!=retainedBags.end()){
+            expected=historical->second.extentRows;retainedExtent=historical->second.extentUs;
+            if(!retainedExtent)return false;
+        }else{
+            if(owner!=account||(scope=="Bags"?name.empty()||name!=character:!name.empty()))return false;
+            const auto it=completeRows.find(scope);
+            if(it!=completeRows.end())expected=it->second;
+        }
+        if(!expected)return false;
         size_t found=0;
         std::set<std::string> positions;
         for(const auto& row:rows){
             const auto& s=row.slot;
             if(s.account!=owner||s.scope!=scope||s.character!=name||!Matches(row))continue;
-            if(s.position.empty()||!positions.insert(s.position).second)return false;
+            if((retainedExtent&&row.observedUs!=retainedExtent)||s.position.empty()||!positions.insert(s.position).second)return false;
             ++found;
         }
-        return found==expected->second;
+        return found==expected;
     }
     // Complete quantities require complete positions AND every admitted
     // occupied position's quantity. Neither proves binding or usable stock.
@@ -117,8 +147,13 @@ struct LiveItemAdmission {
             return s.account==owner&&s.scope==scope&&s.character==name&&Matches(row)&&!LiveQuantityKnown(s);
         });
     }
+    std::optional<int64_t> RetainedBagStamp(const std::vector<LiveItemEvidence>& rows,const std::string& owner,const std::string& name)const{
+        const auto it=retainedBags.find({owner,name});
+        if(it==retainedBags.end()||!CompleteQuantities(rows,owner,"Bags",name))return {};
+        return it->second.extentUs/1000000;
+    }
     bool operator==(const LiveItemAdmission& o)const{
-        return account==o.account&&character==o.character&&receipts==o.receipts&&completeRows==o.completeRows&&equipmentBindings==o.equipmentBindings;
+        return account==o.account&&character==o.character&&receipts==o.receipts&&completeRows==o.completeRows&&equipmentBindings==o.equipmentBindings&&retainedBags==o.retainedBags;
     }
     bool operator!=(const LiveItemAdmission& o)const{return !(*this==o);}
 };
@@ -196,64 +231,67 @@ inline bool BagExcludesPosition(std::string_view position,uint32_t bag,uint32_t 
 // semantic material quantities are independent of physical placement.
 struct LiveStockSelection {
     LiveItemAdmission admission;
-    std::set<std::pair<std::string,std::string>> fullScopes; // positional only
-    std::set<std::pair<std::string,std::string>> quantityScopes;
+    using ScopeKey=std::tuple<std::string,std::string,std::string>;
+    std::set<ScopeKey> fullScopes; // positional only
+    std::set<ScopeKey> quantityScopes;
     // References belong to the same immutable publication. A duplicate
     // material ID invalidates only the Live quantity; it cannot supersede
     // independently qualified API evidence.
     std::map<uint32_t,const LiveItemEvidence*> materials;
-    using PositionKey=std::tuple<std::string,std::string,std::string>;
+    using PositionKey=std::tuple<std::string,std::string,std::string,std::string>;
     std::map<PositionKey,const LiveItemEvidence*> positions;
     std::set<PositionKey> replacedParents; // identity, never quantity, contradicts a socket parent
-    const LiveItemEvidence* At(const std::string& scope,const std::string& character,std::string_view position)const{
-        const auto it=positions.find({scope,character,std::string(position)});
+    const LiveItemEvidence* At(const std::string& owner,const std::string& scope,const std::string& character,std::string_view position)const{
+        const auto it=positions.find({owner,scope,character,std::string(position)});
         return it==positions.end()?nullptr:it->second;
     }
     const LiveItemEvidence* Position(const Slot& slot)const{
-        if(slot.account!=admission.account||!LivePositionScope(slot)||InstalledObservation(slot))return nullptr;
-        return At(slot.scope,slot.character,slot.position);
+        if(!LivePositionScope(slot)||InstalledObservation(slot))return nullptr;
+        return At(slot.account,slot.scope,slot.character,slot.position);
     }
     // Independently observed contents take precedence over inferred geometry.
     // Unknown or omitted containers/capacities do not retire any coordinates.
     bool RetiresDependency(const Slot& slot)const{
-        if(admission.account.empty()||slot.account!=admission.account||
+        if(!admission.HasScope(slot.account,slot.scope,slot.character)||
            (slot.scope!="Bags"&&!InstalledObservation(slot)))return false;
         const auto parent=StorageParentPosition(slot);
         if(!parent)return false;
-        const auto* observed=At(slot.scope,slot.character,*parent);
+        const auto* observed=At(slot.account,slot.scope,slot.character,*parent);
         if(InstalledObservation(slot)){
             if(observed)return !observed->slot.id||
-                replacedParents.count({slot.scope,slot.character,std::string(*parent)})!=0;
-            if(Replaces(slot.scope,slot.character))return true;
+                replacedParents.count({slot.account,slot.scope,slot.character,std::string(*parent)})!=0;
+            if(Replaces(slot.account,slot.scope,slot.character))return true;
         }else if(observed&&observed->slot.id)return false;
         if(slot.scope!="Bags")return false;
         const auto coord=BagContentCoordinate(*parent);
         if(!coord)return false;
-        const auto* container=At(slot.scope,slot.character,std::string(EquippedBagPrefix)+std::to_string(coord->first));
+        const auto* container=At(slot.account,slot.scope,slot.character,std::string(EquippedBagPrefix)+std::to_string(coord->first));
         if(!container)return false;
         return !container->slot.id||(container->slot.bagCapacity&&
             BagExcludesPosition(*parent,coord->first,*container->slot.bagCapacity));
     }
     bool Selected(const LiveItemEvidence& row)const{
         const auto& slot=row.slot;
-        return slot.account==admission.account&&(slot.scope=="Materials"&&slot.character.empty()?Material(slot.id):Position(slot))==&row;
+        return (slot.scope=="Materials"&&slot.character.empty()?(slot.account==admission.account?Material(slot.id):nullptr):Position(slot))==&row;
     }
     template<class RetainedRows>
     static LiveStockSelection From(const std::vector<LiveItemEvidence>& rows,LiveItemAdmission admission,
         const RetainedRows& retained){
         LiveStockSelection out;
         out.admission=std::move(admission);
-        if(out.admission.receipts.empty())return out;
-        for(const auto* scope:{"Bank","Shared inventory","Bags"}){
-            const std::string name=std::string(scope)=="Bags"?out.admission.character:std::string{};
-            if(out.admission.CompleteScope(rows,out.admission.account,scope,name))out.fullScopes.emplace(scope,name);
-            if(out.admission.CompleteQuantities(rows,out.admission.account,scope,name))out.quantityScopes.emplace(scope,name);
-        }
+        if(!out.admission.HasReceipts())return out;
+        const auto qualify=[&](const std::string& owner,const std::string& scope,const std::string& name){
+            if(out.admission.CompleteScope(rows,owner,scope,name))out.fullScopes.emplace(owner,scope,name);
+            if(out.admission.CompleteQuantities(rows,owner,scope,name))out.quantityScopes.emplace(owner,scope,name);
+        };
+        for(const auto* scope:{"Bank","Shared inventory","Bags"})
+            qualify(out.admission.account,scope,std::string(scope)=="Bags"?out.admission.character:std::string{});
+        for(const auto& [key,evidence]:out.admission.retainedBags)qualify(key.first,"Bags",key.second);
         for(const auto& row:rows){
             const auto& slot=row.slot;
             if(!out.admission.Matches(row)||InstalledObservation(slot))continue;
             if(LivePositionScope(slot)&&!slot.position.empty()){
-                auto [it,inserted]=out.positions.emplace(std::make_tuple(slot.scope,slot.character,slot.position),&row);
+                auto [it,inserted]=out.positions.emplace(std::make_tuple(slot.account,slot.scope,slot.character,slot.position),&row);
                 if(!inserted)it->second=nullptr;
             }else if(slot.scope=="Materials"&&slot.character.empty()&&slot.id){
                 auto [it,inserted]=out.materials.emplace(slot.id,&row);
@@ -265,29 +303,32 @@ struct LiveStockSelection {
             if(!slot.id||EquippedBagObservation(slot)||InstalledObservation(slot))continue;
             const auto* observed=out.Position(slot);
             if(observed&&observed->slot.id!=slot.id)
-                out.replacedParents.emplace(slot.scope,slot.character,slot.position);
+                out.replacedParents.emplace(slot.account,slot.scope,slot.character,slot.position);
         }
         return out;
     }
     bool Agrees(const Slot& slot)const{
-        const auto it=positions.find({slot.scope,slot.character,slot.position});
-        return slot.account==admission.account&&slot.count>0&&it!=positions.end()&&it->second&&
+        const auto it=positions.find({slot.account,slot.scope,slot.character,slot.position});
+        return slot.count>0&&it!=positions.end()&&it->second&&
             it->second->slot.id==slot.id&&it->second->slot.count==slot.count;
     }
     std::optional<Slot> BindingFor(const Slot& slot)const{
         if(auto equipment=admission.EquipmentBindingFor(slot))return equipment;
-        const auto it=positions.find({slot.scope,slot.character,slot.position});
-        return slot.account==admission.account&&it!=positions.end()&&it->second?
+        const auto it=positions.find({slot.account,slot.scope,slot.character,slot.position});
+        return it!=positions.end()&&it->second?
             BindingOverride(slot,it->second->slot):std::nullopt;
     }
+    bool Replaces(const std::string& owner,const std::string& scope,const std::string& character)const{
+        return fullScopes.count({owner,scope,character})!=0;
+    }
     bool Replaces(const std::string& scope,const std::string& character)const{
-        return fullScopes.count({scope,character})!=0;
+        return Replaces(admission.account,scope,character);
     }
     bool CompleteQuantities(const std::string& scope,const std::string& character)const{
-        return quantityScopes.count({scope,character})!=0;
+        return quantityScopes.count({admission.account,scope,character})!=0;
     }
     bool Supersedes(const Slot& slot)const{
-        if(admission.account.empty()||slot.account!=admission.account)return false;
+        if(!admission.HasScope(slot.account,slot.scope,slot.character))return false;
         if(RetiresDependency(slot))return true;
         if(InstalledObservation(slot))return false;
         if(slot.scope=="Materials"&&slot.character.empty())return Material(slot.id)!=nullptr;
@@ -300,7 +341,7 @@ struct LiveStockSelection {
             if(!LiveQuantityKnown(current))return false;
             return current.count!=slot.count;
         }
-        return Replaces(slot.scope,slot.character);
+        return Replaces(slot.account,slot.scope,slot.character);
     }
     const LiveItemEvidence* Material(uint32_t id)const{
         const auto it=materials.find(id);return it==materials.end()?nullptr:it->second;
