@@ -1,4 +1,4 @@
-# D14.4 — shared configuration ownership (qualification candidate)
+# D14.4 — shared configuration ownership (qualified build, production acceptance pending)
 
 Audited parent: efb6a39056066df3551f0188c2f456b8a2207ef7 (#1936, owner baseline). Host only. No provider, Probe, cadence, ABI, or UI layout changes.
 
@@ -31,7 +31,36 @@ Audited parent: efb6a39056066df3551f0188c2f456b8a2207ef7 (#1936, owner baseline)
 - Inventory footer now receives the same frame-admitted storage remainder as the visible immutable row publication, rather than resampling a newer Snapshot. Retained complete bag quantities remain independently presented, without disguising outstanding API instance attributes as completed retrieval.
 - Independent artifact verification of the earlier #1938 baseline: ZIP SHA-256 1118a48bd11a8f889ae354f7ebfc9494cfe7ff4585b3dca05915c6f0fdfb2a10 matched GitHub; DLL SHA-256 ccaaa9715fe223e1dd6497f55563574683932a13e079cab7ab2552c96ffdbccb; embedded commit 07c03e9df33d358834a2bf36f64d9610a26dc0f7, PE32+ x64, GetAddonDef export and UCRT imports verified. This is not final delivery.
 
-## Remaining qualification and audit
-- Exact GCC/UCRT CI and artifact verification required. No claim that the new tests have passed until CI completes.
-- Roster actions, Library selectors, snapshots, browsing comparison and character weapon/pet context are migrated. Active gameplay recognition remains separate. Navigation and source presentation are integrated; exact-commit qualification remains required. Inventory API remainder is integrated for Bags, Bank and Shared inventory; populated ordinary items retain API-only instance detail demand. Physical ownership remains separate. Unsupported Revenant skill ordering and unobserved fields/metadata can legitimately retain API demand.
-- All fourteen owner scenarios must be exercised through production integration, including actual dispatch changes and account/session transitions. No isolated helper result establishes runtime acceptance.
+## Exact runtime qualification and independent delivery
+
+Runtime `2673b54bb134ef3461c14231022a0a5ec3285934`, [GCC/UCRT build #1944](https://github.com/abeachco-git/alter_ego/actions/runs/49657771414), attempt 1, [DLL artifact 16935636146](https://github.com/abeachco-git/alter_ego/actions/runs/49657771414/artifacts/16935636146). All 52 required offline native regressions, ASan/UBSan parser checks, SQLite benchmark, GCC 16.2.1 UCRT compile, embedded assets and build identity, Windows x64 UCRT and distribution gates passed. Lifecycle #342, dependency inventory #1991, public seed verification #1154 and Wiki verification #771 also passed at the same commit. No new provider build, additional native Windows/MSVC/VM qualification or public release was requested or performed by this assignment.
+
+Independently retrieved archive: 7,180,235 bytes, SHA-256 `84e86da680257882213b1253e001c773b0593d4092ae1d77baa05a639b3fbadf` matches GitHub; all six members pass CRC verification. Extracted DLL: 11,017,216 bytes, SHA-256 `b73ec259abb5dde69663d32e3d0f2282f2761eafc6c8609f77a0b567a9483ba3`. Verified PE32+ x64 DLL, GetAddonDef export, system/UCRT imports, embedded version 1.1.2.1944, exact runtime commit and run 49657771414. LICENSE, THIRD_PARTY_NOTICES.txt and assets/reference/wiki/rotations.json match committed Git blob identities. The verified runtime artifact is the delivery candidate; a documentation-only checkpoint is not a different runtime.
+
+## Required scenarios — evidence and remaining acceptance
+
+The following ledger records the executed compiled production helpers, reviewed adapters and outstanding actual runtime observations separately. A passing helper fixture, code inspection or linked host DLL is not an end-to-end in-game/network-dispatch result. The fixture suite ran at the exact delivered commit.
+
+| # | Required scenario | Executed regression / reviewed production integration | Remaining qualification |
+|---|---|---|---|
+| 1 | Complete current Live, stale API, no configuration API demand | section_refresh: real CharacterScopes::Due/Fresh, Builds/Tabs excluded; LiveRuntime::CurrentConfigurationCoverage and GW2API automatic admission reviewed | Actual outgoing endpoint trace with covered configuration and cached public metadata |
+| 2 | Partial Live retains only genuine API remainder | build_compare_core: independent ScopeReceipt extent/fields; section_refresh: partial coverage mask; native_inventory: StorageApiRemainder and missing independent attributes | Actual partial configuration and storage dispatch; unsupported/API-only metadata remains genuine demand |
+| 3 | Unrelated due scope cannot authorize configuration retrieval | section_refresh: Crafting-only narrow remainder and OpportunisticSummary false; GW2API candidate/seed and combined selection reviewed | Observe actual narrow transport request with unrelated due scope |
+| 4 | Coverage changes between initial scheduling and dispatch | section_refresh: recomputed masks after coverage changes; GW2API worker, broker callback and narrow endpoint reevaluation reviewed | Controlled change while a real request is queued |
+| 5 | Logout followed by API retrieval preserves admitted Live facts | native_inventory: retained session eligibility and publication; build_compare_core: retained raw instance projection; LiveRuntime::RetainedConfigurationForDisplay removes API timestamp veto | Actual logout, grace, subsequent API response and revisit |
+| 6 | Active and inactive templates retain independent observations | build_compare_core: SharedConfigurationBrowsingRegression; native_inventory: omitted inactive weapon/socket and exact-tab reference projection | Switch multiple templates, logout and revisit on real host |
+| 7 | Characters, Inventory, Compare, Library, tooltips, health and footers agree | Shared BuildFor/EquipmentFor and semantic selectors, ConfigurationComparison, InventoryPublicationCore and source-specific footer inspection; navigation and capture adapters reviewed | Cross-page inspection of one exact character/template, including current-only actions |
+| 8 | Observed empty/zero/false supersedes older positive | build_compare_core: explicit empty skill, stat and sockets, binding false; native_inventory: empty parent and installed-group contradiction | Naturally occurring equipped/selection clear with prior conflicting API evidence |
+| 9 | Omitted optional fields retain qualified independent facts | build_compare_core: omitted build field and empty receipt; native_inventory: omitted inactive weapon/socket references | Real partial receipt while changing a neighboring field |
+| 10 | Busy preserves original observation age | build_compare_core: no-receipt age preservation; section_refresh: existing Live demand and failure timing; RunConfiguration retains original per-field receipt stamps | Actual busy/expiry/recovery with displayed age and unchanged retained facts |
+| 11 | Physical ownership remains independently retrievable | section_refresh: Physical remains in remainder; native_inventory: zero fabricated stock, independent retrieved and Armory counts | Inspect actual independent physical retrieval and displayed quantity |
+| 12 | Manual behavior and established API propagation protections unchanged | section_refresh: tracker retries, logout grace and joined-ticket propagation; manual versus automatic dispatch reviewed | Manual endpoint trace and logout propagation on actual host |
+| 13 | Account/character identity isolation | native_inventory: address, binding and credential mismatch; CharacterIdentity and retained session admission reviewed | Real account/character transition including same-name/recreated identity where available |
+| 14 | Disabled Live restores API fallback | section_refresh: empty current Live coverage restores API demand; ActiveRecognition removes browsing bodies; DisplayConfiguration/DisplayLiveItemAdmission enabled gate reviewed | Disable Live during ordinary use, then re-enable and compare sources |
+
+## Handoff and limitations
+
+- Source candidate is committed, exact CI has passed and DLL delivery is verified. No known remaining implementation defect from the audited consumers; not a claim of complete production acceptance or independent lead approval.
+- Actual game/Nexus execution, controlled transport dispatch and account/session transition observations above remain unperformed by this implementation agent. In particular, the current offline suite does not establish end-to-end dispatch behavior by itself. Retain this qualification requirement; do not mark the fourteen scenarios accepted based solely on helper coverage.
+- Inventory API remainder is integrated for Bags, Bank and Shared inventory. Occupied ordinary items may retain API-only instance detail demand. Physical ownership remains separate. Unsupported Revenant skill ordering and unobserved fields/metadata legitimately retain API demand.
+- No provider or ABI changes, new acquisition campaign, polling changes, speculative source safeguards or publication. Independent lead audit and actual host acceptance are outstanding. See [live acceptance](live-acceptance.md).
