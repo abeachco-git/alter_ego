@@ -372,6 +372,7 @@ static void PollLiveVault(){
             return;
         }
         const bool independent=LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT);
+        const bool canAcquire=LH::CanAcquire(GWL_CAP_VAULT);
         LV::Fence fence;
         uint64_t demand=0;
         bool manual=false;
@@ -381,11 +382,11 @@ static void PollLiveVault(){
             fence=LiveVaultFenceLocked();
             if(fence.account!=sample->address.account){g_LiveVaultDemand.ConsumeManual();return;}
             manual=g_LiveVaultDemand.Manual(sample->wire);
-            if(!manual&&!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
-            demand=g_LiveVaultDemand.Begin();
+            if(!manual&&!AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
+            demand=g_LiveVaultDemand.Begin();g_LiveVaultDemand.Observe(sample->wire,std::chrono::steady_clock::now());
             // DemandEpoch and departure retirement already own the demand edge.
             // Auto alarms call once per second, not every ImGui frame.
-            if(g_LiveVaultPending||(!independent&&g_VaultFetching.load()))return;
+            if(!canAcquire||g_LiveVaultPending||(!independent&&g_VaultFetching.load()))return;
             if(!LV::AcquisitionAllowed(independent,g_VaultFetching.load(),fence)){
                 g_LiveVaultDemand.ConsumeManual();return;
             }
@@ -400,7 +401,7 @@ static void PollLiveVault(){
         AlterEgo::Background::Workers().Launch([sample=*sample,fence,demand,manual,independent,expected=std::move(expected),finish]{
             const auto run=[&]{
                 AlterEgo::Background::Checkpoint();
-                if(!manual&&!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
+                if(!manual&&!AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
                 const auto account=AlterEgo::NativeAccounts::FindLinked(sample.address.account);
                 if(account.generation!=sample.address.credentialGeneration||
                    !LV::SourceAccessAllowed(independent,account.permissions.count("progression")!=0))return;
@@ -412,11 +413,19 @@ static void PollLiveVault(){
                         LiveVaultFenceLocked(),g_VaultFetching.load()))return;
                 }
                 const auto stamp=AlterEgo::Cache::ObservationTime();
-                const auto result=LH::ReadVaultSelected(*request,expected,[]()->std::optional<GWL_Context>{
+                const auto result=LH::ReadVaultSelected(*request,expected,[&]()->std::optional<GWL_Context>{
                     const auto fresh=LH::CurrentGameplay();
-                    return fresh?std::optional<GWL_Context>(fresh->wire):std::nullopt;
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    return fresh&&LV::PublicationAllowed(independent,g_LiveVaultDemand.Current(demand),fence,LiveVaultFenceLocked(),g_VaultFetching.load())?std::optional<GWL_Context>(fresh->wire):std::nullopt;
                 });
                 const auto received=std::chrono::steady_clock::now();
+                if(AlterEgo::Live::CaptureDeferred(result)){
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    if(g_LiveVaultDemand.Current(demand)){
+                        g_LiveVaultCadence.Deferred(request->context,received);
+                        if(manual)g_LiveVaultDemand.RequestManual(request->context);
+                    }
+                }
                 if(result.disposition!=AlterEgo::Live::ReadDisposition::Accepted)return;
                 using Admission=AlterEgo::Live::FailurePolicy::HostAdmission;
                 const auto report=[&](Admission outcome){LH::ReportAdmission(GWL_CAP_VAULT,*request,outcome);};
@@ -1392,6 +1401,21 @@ static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeri
 
 }
 
+AlterEgo::Live::Continuity VaultLiveObservationStatus(const GWL_Context& context,const std::string& account,bool independent,bool permitted,std::chrono::steady_clock::time_point steady){
+    AlterEgo::Live::Continuity result;
+    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+    const auto now=std::time(nullptr);
+    const auto fence=LiveVaultFenceLocked(now);
+    const bool demand=fence.account==account&&g_LiveVaultDemand.Demanded(context)&&AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault);
+    const bool committed=g_LiveVaultCadence.CurrentStamp(context,steady).has_value();
+    bool published=false;
+    if(permitted&&fence.account==account){
+        if(independent){for(size_t i=0;i<3;++i)if(g_IndependentVaultEvidence[i].Current(fence,i,now,context,steady))published=true;}
+        else published=g_LiveVaultEvidence.fence==fence&&g_LiveVaultCadence.Current(context,g_LiveVaultEvidence.stamp,steady);
+    }
+    result.Add(GWL_CAP_VAULT,demand,committed,published,g_LiveVaultDemand.Overdue(context,steady));
+    return result;
+}
 static void RenderVaultTab(const std::string& dailyResetStr,const std::string& weeklyResetStr){
     MaintainVaultDemand();
     LoadClearUiSettings();

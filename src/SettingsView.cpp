@@ -304,13 +304,15 @@ const char* HealthLabel(const Snapshot& live){
     if(!live.active)return live.activationFailure.empty()?"Waiting for activation":"Activation failed";
     if(live.degradedOperations)return "Reduced functionality";
     if(!live.gameplayReady)return "Waiting for gameplay";
+    if(live.continuity.starved)return "Current Live observations missing";
+    if(live.continuity.demanded&~live.continuity.published)return "Waiting for current observations";
     if(!live.acceptedOperations)return "Waiting for observations";
     return "No detected Live failures";
 }
 ImVec4 HealthColor(const Snapshot& live){
     if(live.enabled&&(live.sharedLayoutSuspended||(!live.active&&!live.activationFailure.empty())))return UI::DestructiveText;
-    if(live.enabled&&live.active&&live.degradedOperations)return UI::WarningText;
-    if(live.enabled&&live.active&&live.gameplayReady&&live.acceptedOperations)return UI::SuccessText;
+    if(live.enabled&&live.active&&(live.degradedOperations||live.continuity.starved))return UI::WarningText;
+    if(live.enabled&&live.active&&live.gameplayReady&&live.acceptedOperations&&!(live.continuity.demanded&~live.continuity.published))return UI::SuccessText;
     return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
 }
 const char* DomainLabel(const Snapshot& live,const Domain& domain){
@@ -318,6 +320,7 @@ const char* DomainLabel(const Snapshot& live,const Domain& domain){
     if(!(live.capabilities&domain.bit))return "Not advertised";
     if(live.sharedLayoutSuspended||e.suspended)return domain.apiAlternative?"Suspended; API alternative":"Suspended; Live-only unavailable";
     if(live.degradedOperations&domain.bit)return domain.apiAlternative?"Degraded; API alternative":"Degraded; Live-only affected";
+    if(const auto label=ContinuityLabel(live.continuity,domain.bit,live.captureWaiting,e))return label;
     switch(Classify(e,live.sharedLayoutSuspended,(live.degradedOperations&domain.bit)!=0)){
     case OperationHealth::Operational:return HostAdmissionLabel(e);
     case OperationHealth::NotChecked:return domain.bit==GWL_CAP_FAST_LOAD?"Not tested":"Not checked";
@@ -358,7 +361,13 @@ std::string Report(const Snapshot& live){
         out<<domain.name<<": "<<DomainLabel(live,domain);
         if(live.capabilities&domain.bit){
             if(e.sampled)out<<"; last result "<<Result(e)<<" ("<<e.lastStatus<<")";
-            out<<"; consecutive failures "<<e.consecutive;
+            if(e.attempted)out<<"; last host read attempt "<<std::chrono::duration_cast<std::chrono::seconds>(now-e.lastAttempt).count()<<"s ago; outcome "<<(e.inFlight?"in flight":std::to_string(e.lastAttemptOutcome));
+            if(live.captureWaiting&domain.bit)out<<"; queued for capture";
+            if(live.continuity.tracked&domain.bit){
+                out<<"; demanded "<<bool(live.continuity.demanded&domain.bit)<<"; committed current "<<bool(live.continuity.committed&domain.bit)<<"; published current "<<bool(live.continuity.published&domain.bit);
+                if(live.continuity.Missing(domain.bit)&&domain.apiAlternative)out<<"; no current Live receipt, API alternative where available";
+            }
+            out<<"; host admission "<<HostAdmissionLabel(e)<<"; consecutive failures "<<e.consecutive;
             if(e.lastSuccess!=Clock::time_point{})out<<"; last accepted "<<std::chrono::duration_cast<std::chrono::seconds>(now-e.lastSuccess).count()<<"s ago";
             if(e.lastFailure!=Clock::time_point{})out<<"; last failure "<<std::chrono::duration_cast<std::chrono::seconds>(now-e.lastFailure).count()<<"s ago";
             if(e.retry>now)out<<"; retry in "<<std::chrono::duration_cast<std::chrono::seconds>(e.retry-now).count()<<"s";
@@ -385,7 +394,7 @@ void RenderLiveSettings(const Snapshot& live){
                 if(!(live.capabilities&domain.bit))continue;
                 const auto health=Classify(Entry(live.operationHealth,domain.bit),
                     live.sharedLayoutSuspended,(live.degradedOperations&domain.bit)!=0);
-                const bool ok=health==OperationHealth::Operational&&HostAdmissionOperational(Entry(live.operationHealth,domain.bit));
+                const bool ok=health==OperationHealth::Operational&&HostAdmissionOperational(Entry(live.operationHealth,domain.bit))&&!live.continuity.Missing(domain.bit);
                 const char* label=DomainLabel(live,domain);
                 const float width=ok?mark:ImGui::CalcTextSize(label).x;
                 const float start=ImGui::GetCursorScreenPos().x;
@@ -435,7 +444,7 @@ void RenderLiveSettings(const Snapshot& live){
 }
 }
 void RenderLiveHeader(){
-    const auto live=Live::RuntimeHost::Status();
+    const auto live=Live::RuntimeHost::DiagnosticStatus();
     auto* window=ImGui::GetCurrentWindow();
     const auto title=window->TitleBarRect();
     const auto& style=ImGui::GetStyle();
@@ -460,7 +469,7 @@ void RenderLiveHeader(){
     const float textLeft=title.Min.x+padLeft+std::max(0.f,(title.GetWidth()-padLeft-padRight-titleWidth)*align);
     const float left=textLeft+titleWidth+style.ItemSpacing.x;
     const auto source=HeaderSource(live.enabled,live.active,live.sharedLayoutSuspended,
-        !live.activationFailure.empty(),live.capabilities,live.degradedOperations);
+        !live.activationFailure.empty(),live.capabilities,live.degradedOperations|live.continuity.starved);
     const auto size=ImGui::CalcTextSize(source.text);
     const ImRect bounds(ImVec2(left,title.Min.y),ImVec2(left+size.x,title.Max.y));
     bool hovered=false;
@@ -477,9 +486,9 @@ void RenderLiveHeader(){
     if(hovered){
         std::string tip=HealthLabel(live);
         if(source.problem)tip+="\nAffected Live functions may require API alternatives where available.";
-        if(live.active&&live.enabled&&(live.degradedOperations||live.sharedLayoutSuspended))
+        if(live.active&&live.enabled&&(live.degradedOperations||live.continuity.starved||live.sharedLayoutSuspended))
             for(const auto& domain:Domains)if((live.capabilities&domain.bit)&&
-                (live.sharedLayoutSuspended||(live.degradedOperations&domain.bit))){
+                (live.sharedLayoutSuspended||((live.degradedOperations|live.continuity.starved)&domain.bit))){
                 tip+="\n";tip+=domain.name;tip+=": ";tip+=DomainLabel(live,domain);
             }
         UI::Hint(tip.c_str());
@@ -558,7 +567,7 @@ void Render(const Context& view) {
     if(ImGui::Checkbox("Auto alarm",&view.vaultAutoAlarm))view.savePreferences();
     if(ImGui::IsItemHovered())UI::Hint("Automatically remind for specific scheduled, unfinished Vault objectives. Dismiss or switch off a bell to mute that event until its objective resets.");
     ImGui::Unindent();}
-    if(Section("GW2 Live",liveOpen)){RenderLiveSettings(Live::RuntimeHost::Status());ImGui::Unindent();}
+    if(Section("GW2 Live",liveOpen)){RenderLiveSettings(Live::RuntimeHost::DiagnosticStatus());ImGui::Unindent();}
     if(Section("Appearance",appearanceOpen)){
     if(UI::WindowTransparencyControl())view.savePreferences();
     ImGui::Spacing();
@@ -642,6 +651,7 @@ void Render(const Context& view) {
     if(ImGui::TreeNode("Included datasets")){
         using namespace AlterEgo::AutoRefreshPolicy;
         ImGui::TextDisabled("Excluded datasets can still be refreshed manually.");
+        ImGui::TextWrapped("Dataset exclusions also apply to demand-driven Live reads; the global API auto-refresh switch does not.");
         for(uint32_t i=0;i<static_cast<uint32_t>(Dataset::Count);++i){
             const auto dataset=static_cast<Dataset>(i);
             if(i==0||i==1||i==3||i==4||i==6){
@@ -677,7 +687,7 @@ void Render(const Context& view) {
         ImGui::TextDisabled("CI values of 0 indicate a local build.");
         ImGui::Spacing();
         ImGui::TextUnformatted("GW2 Live");
-        const auto live=AlterEgo::Live::RuntimeHost::Status();
+        const auto live=AlterEgo::Live::RuntimeHost::DiagnosticStatus();
         if(live.active&&live.runningInfo&&live.mappedIdentity){
             const auto& info=*live.runningInfo;
             const auto& id=*live.mappedIdentity;

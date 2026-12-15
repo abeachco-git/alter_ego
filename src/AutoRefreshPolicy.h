@@ -40,6 +40,9 @@ inline void SetIncluded(Dataset d,bool included){
     const auto bit=1u<<static_cast<uint32_t>(d);
     if(included)Mask().fetch_or(bit);else Mask().fetch_and(~bit);
 }
+// Preserve explicit dataset exclusions for local demand; the global API switch and
+// API credential availability do not control local acquisition.
+inline bool LiveIncluded(Dataset d){return Included(d);}
 inline bool Enabled(Dataset d){return Enabled()&&Included(d);}
 inline bool AllowRequest(bool userInitiated,Dataset d){return userInitiated||Enabled(d);}
 inline bool AllowRequest(bool userInitiated) {

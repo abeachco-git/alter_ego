@@ -1,4 +1,6 @@
 #include "LiveRuntime.h"
+#include "LiveAcquisition.h"
+#include "Clears.h"
 #include "GW2API.h"
 #include "SkinCache.h"
 #include "LiveConfigurationPersistence.h"
@@ -28,11 +30,12 @@ struct Owner {
     std::unique_ptr<Manager> manager;
     std::string storageRoot; // immutable after startup
     Snapshot snapshot;
+    CaptureQueue capture;
     FailurePolicy failures; // lifetime of the current activated provider
     GameplayContext gameplay;
     GWL_Context configurationContext{};
     RefreshEngine::ActiveConfigurationCadence configurationCadence;
-    Clock::time_point buildReceived{},equipmentReceived{},inactiveReceived{},inactiveBuildReceived{};
+    Clock::time_point buildReceived{},equipmentReceived{},inactiveReceived{},inactiveBuildReceived{},configurationDemandSince{};
     uint64_t configurationRevision=0,configurationVersion=0,compatibilityVersion=0;
     std::shared_ptr<const Character> configurationBaseline;
     Configuration::RetrievedCompatibility compatibility;
@@ -49,7 +52,7 @@ struct Owner {
     int inactiveTab=0;
     ConfigurationDemand inactiveDemand;
     LocationDemand location;
-    bool locationPending=false,locationAcquiring=false,manualPending=false;
+    bool locationPending=false,locationAcquiring=false,manualPending=false,mapMetadataPending=false;
     LocationMapNames mapNames;
     uint64_t managementRevision=0;
     std::optional<StartupSchedule> schedule;
@@ -199,6 +202,8 @@ template<class Row,class Read>
 Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,const CurrentContext& current,Read&& read){
     if(!current||Background::Workers().Stopping())return {};
     auto* state=owner.Peek();if(!state)return {};
+    CaptureQueue::Lease capture(state->capture,capability);
+    if(Background::Workers().Stopping())return {};
     // No provider claim while character selection or loading prevents a
     // fresh gameplay sample; the established account alone is insufficient.
     const auto before=current();
@@ -220,7 +225,7 @@ Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,cons
     struct Finish {
         Owner& state;uint64_t bit,revision;bool pending=true;
         ~Finish(){if(pending){std::lock_guard<std::mutex> lock(state.mutex);
-            if(state.managementRevision==revision)state.failures.Finish(bit,GWL_BUSY,Clock::now());}}
+            if(state.managementRevision==revision)state.failures.Finish(bit,GWL_BUSY,Clock::now(),false,GWL_CONTEXT_CHANGED);}}
     } finish{*state,capability,managementRevision};
     auto result=read(*manager);
     if(Background::Workers().Stopping())return {};
@@ -237,7 +242,7 @@ Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,cons
         const auto outcome=result.malformedReply?GWL_UNAVAILABLE:
             (result.disposition==ReadDisposition::Accepted||
              result.disposition==ReadDisposition::ProviderStatus)?result.status:GWL_BUSY;
-        state->failures.Finish(capability,outcome,Clock::now(),result.malformedReply);
+        state->failures.Finish(capability,outcome,Clock::now(),result.malformedReply,result.status);
         constexpr uint64_t tracked=GWL_CAP_BUILD|GWL_CAP_EQUIPMENT|GWL_CAP_INVENTORY|
             GWL_CAP_BANK|GWL_CAP_SHARED_INVENTORY|GWL_CAP_MATERIALS|GWL_CAP_WALLET|GWL_CAP_RANGER_PETS|GWL_CAP_VAULT;
         if((capability&tracked)&&result.disposition==ReadDisposition::Accepted)
@@ -301,14 +306,14 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
     std::lock_guard<std::mutex> lock(state.mutex);
     const auto available=state.failures.Available(state.snapshot.capabilities&requested,now);
     if(!available||!state.snapshot.enabled||!state.snapshot.active||state.snapshot.BlocksGameplay()||
-       state.loadingCharacter||state.locationAcquiring||state.configurationPending)return {};
+       state.loadingCharacter||state.configurationPending)return {};
     const auto sample=state.gameplay.Current(now);
     if(!sample||(manualTarget&&!CharacterIdentity::SameAddress(sample->address,*manualTarget)))return {};
     const auto expected=sample->wire;
     const auto revision=state.managementRevision;
     const bool same=state.configurationRevision==revision&&
         gwl_contract::same_context(expected,state.configurationContext);
-    if(!same)state.configurationCadence={};
+    if(!same){state.configurationCadence={};state.configurationDemandSince=now;}
     const auto due=state.configurationCadence.Claim((available&GWL_CAP_BUILD)!=0,
         (available&GWL_CAP_EQUIPMENT)!=0,manualTarget!=nullptr,now);
     const uint64_t bits=(due.build?GWL_CAP_BUILD:0)|(due.equipment?GWL_CAP_EQUIPMENT:0);
@@ -378,6 +383,11 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         const auto extendedBuild=ReadExtendedBuild(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_TEMPLATES:1,current);
         buildReceived=Clock::now(); // read completion, not queue admission or later database publication
         buildDeferred=ConfigurationReadDeferred(extendedBuild);
+        if(CaptureDeferred(extendedBuild)){
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if(state.configurationRevision==revision&&state.managementRevision==revision&&gwl_contract::same_context(state.configurationContext,expected))
+                state.configurationCadence.Deferred(true,buildReceived);
+        }
         if(extendedBuild.disposition==ReadDisposition::Accepted)buildAdmissionRequest=request->request_id;
         const auto build=ProjectObservation<GWL_BuildRow>(extendedBuild,[](const auto& row){return row.build;});
         inactiveBuildTab=issued.tab;
@@ -449,6 +459,11 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         const auto extendedGear=ReadExtendedEquipment(*request,scope,scope==GWL_CONFIGURATION_ALL?GWL_MAX_EQUIPMENT_ROWS:GWL_MAX_EQUIPMENT_ROWS/GWL_MAX_TEMPLATES,current);
         equipmentReceived=Clock::now();
         equipmentDeferred=ConfigurationReadDeferred(extendedGear);
+        if(CaptureDeferred(extendedGear)){
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if(state.configurationRevision==revision&&state.managementRevision==revision&&gwl_contract::same_context(state.configurationContext,expected))
+                state.configurationCadence.Deferred(false,equipmentReceived);
+        }
         if(extendedGear.disposition==ReadDisposition::Accepted)equipmentAdmissionRequest=request->request_id;
         const auto gear=ProjectObservation<GWL_EquipmentAppearanceRow>(extendedGear,[](const auto& row){return row.appearance;});
         inactiveTab=issued.tab;
@@ -722,7 +737,7 @@ void ScheduleLocation(Owner& state){
     std::set<uint32_t> metadata;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
-        if(state.locationPending||state.configurationPending||state.loadingCharacter||state.manualPending||
+        if(state.locationPending||state.loadingCharacter||state.manualPending||
            state.snapshot.BlocksGameplay()||!state.snapshot.active||!state.snapshot.enabled||
            !(state.snapshot.capabilities&GWL_CAP_CHARACTER_LOCATION))return;
         const auto sample=state.gameplay.Current(now);
@@ -732,7 +747,7 @@ void ScheduleLocation(Owner& state){
         if(admission==GWL_OK)work=state.location.Issue(*sample,state.managementRevision,now);
         // Cached maps may need metadata even when the five-second provider
         // cadence does not admit another roster read.
-        if(!work)metadata=state.mapNames.Claim(state.location.KnownMaps(*sample,state.managementRevision,now),now);
+        if(!work&&!state.mapMetadataPending)metadata=state.mapNames.Claim(state.location.KnownMaps(*sample,state.managementRevision,now),now);
         if(!work&&metadata.empty())return;
         state.locationPending=true;
     }
@@ -760,7 +775,7 @@ void ScheduleLocation(Owner& state){
             bool admitted=false;
             {
                 std::lock_guard<std::mutex> lock(state.mutex);
-                if(!state.manualPending&&!state.loadingCharacter&&!state.configurationPending&&
+                if(!state.manualPending&&!state.loadingCharacter&&
                    state.location.Admits(*work,*sample,state.managementRevision,Clock::now())){
                     state.locationAcquiring=true;admitted=true;
                 }
@@ -779,14 +794,19 @@ void ScheduleLocation(Owner& state){
                 if(latest&&revision==bindingRevision&&revision.ready&&revision.credentials==latest->address.credentialGeneration&&
                    !state.manualPending&&!state.loadingCharacter&&!state.snapshot.BlocksGameplay()&&state.snapshot.enabled&&state.snapshot.active&&
                    !state.failures.SharedSuspended()&&state.location.Admits(*work,*latest,state.managementRevision,observed)){
-                    state.location.Publish(*work,*latest,state.managementRevision,
+                    if(CaptureDeferred(result))state.location.Deferred(*work,*latest,state.managementRevision,observed);
+                    else state.location.Publish(*work,*latest,state.managementRevision,
                         result.disposition==ReadDisposition::Accepted?result.rows:std::vector<GWL_LocationRow>{},
                         bindings,currentBindings,observed);
-                    metadata=state.mapNames.Claim(state.location.KnownMaps(*latest,state.managementRevision,observed),observed);
+                    if(!state.mapMetadataPending)metadata=state.mapNames.Claim(state.location.KnownMaps(*latest,state.managementRevision,observed),observed);
                 }
             }
         }
-        if(!metadata.empty())ResolveMapNames(state,metadata);
+        if(!metadata.empty()){
+            {std::lock_guard<std::mutex> lock(state.mutex);state.mapMetadataPending=true;}
+            const auto done=[&state]{std::lock_guard<std::mutex> lock(state.mutex);state.mapMetadataPending=false;};
+            Background::Workers().Launch([&state,metadata=std::move(metadata),done]{ResolveMapNames(state,metadata);done();},done);
+        }
         finish();
     },finish);
 }
@@ -1046,9 +1066,17 @@ bool HasCapability(uint64_t capability) noexcept{
         std::lock_guard<std::mutex> lock(state->mutex);
         // Fast Load stays routed to the advertised provider even when
         // suspended: a blocked manual action must not fall through to legacy.
-        const auto blocked=FailurePolicy::WithExtensions(state->failures.Suspended()|state->failures.Cooling(Clock::now()))&~GWL_CAP_FAST_LOAD;
+        const auto blocked=FailurePolicy::WithExtensions(state->failures.Suspended())&~GWL_CAP_FAST_LOAD;
         return capability&&state->snapshot.active&&state->snapshot.enabled&&!state->snapshot.BlocksGameplay()&&
             (state->snapshot.capabilities&capability)==capability&&!(blocked&capability);
+    }}catch(...){}
+    return false;
+}
+bool CanAcquire(uint64_t capability) noexcept{
+    try{if(auto* state=owner.Peek()){
+        std::lock_guard<std::mutex> lock(state->mutex);
+        return capability&&state->snapshot.active&&state->snapshot.enabled&&!state->snapshot.BlocksGameplay()&&
+            (state->failures.Available(state->snapshot.capabilities,Clock::now())&capability)==capability;
     }}catch(...){}
     return false;
 }
@@ -1062,6 +1090,8 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
         std::lock_guard<std::mutex> lock(state->mutex);
         if(state->failures.SharedSuspended())return GWL_INCOMPATIBLE_SHARED_LAYOUT;
     }
+    CaptureQueue::Lease capture(state->capture,GWL_CAP_FAST_LOAD,false);
+    if(!capture)return GWL_BUSY;
     const auto roster=NewGameplayRequest(approved);
     const auto action=NewGameplayRequest(approved);
     if(!roster||!action)return GWL_CONTEXT_CHANGED;
@@ -1127,6 +1157,29 @@ Snapshot Status(){
         return view;
     }
     Snapshot view;view.message="Companion storage unavailable.";return view;
+}
+Snapshot DiagnosticStatus(){
+    auto view=Status();
+    auto* state=owner.Peek();if(!state||!view.enabled||!view.active||!view.gameplayReady)return view;
+    const auto sample=CurrentGameplay();if(!sample)return view;
+    const auto now=Clock::now();
+    const auto permitted=view.capabilities&~view.suspendedCapabilities;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if(!state->gameplay.Matches(sample->wire,now))return view;
+        const bool same=state->configurationRevision==state->managementRevision&&gwl_contract::same_context(state->configurationContext,sample->wire);
+        const auto add=[&](uint64_t bit,RefreshEngine::LiveReadScope scope,Clock::time_point received,bool body){
+            const bool current=same&&body&&RefreshEngine::LiveObservationFresh(scope,received,now);
+            view.continuity.Add(bit,(view.capabilities&bit)!=0,current,current&&(permitted&bit),same&&now-state->configurationDemandSince>=std::chrono::seconds(RefreshEngine::LiveObservationSeconds(scope)));
+        };
+        add(GWL_CAP_BUILD,RefreshEngine::LiveReadScope::ActiveBuild,state->buildReceived,state->buildSelection>0||bool(state->activeBuild));
+        add(GWL_CAP_EQUIPMENT,RefreshEngine::LiveReadScope::ActiveEquipment,state->equipmentReceived,state->equipmentSelection>0||bool(state->activeEquipment));
+        if(view.capabilities&GWL_CAP_CHARACTER_LOCATION)view.continuity.Merge(state->location.Diagnostic(*sample,state->managementRevision,now));
+    }
+    view.captureWaiting=state->capture.WaitingMask();
+    view.continuity.Merge(NativeAccounts::LiveObservationStatus(sample->wire,sample->address,permitted,now));
+    view.continuity.Merge(VaultLiveObservationStatus(sample->wire,sample->address.account,(permitted&GWL_CAP_INDEPENDENT_VAULT)!=0,(permitted&GWL_CAP_VAULT)!=0,now));
+    return view;
 }
 bool Submit(Action action,const Approval& approved) noexcept{
     try{

@@ -1,6 +1,7 @@
 #pragma once
 #include "LiveInterface.h"
 #include "LiveFailurePolicy.h"
+#include "LiveAcquisition.h"
 #include "LiveGameplayContext.h"
 #include "CharacterBuildTypes.h"
 #include "LiveConfiguration.h"
@@ -22,7 +23,8 @@ struct Snapshot {
     bool enabled=false,sharedLayoutSuspended=false;
     bool accountEstablished=false,gameplayReady=false;
     uint64_t capabilities=0,suspendedCapabilities=0,coolingCapabilities=0;
-    uint64_t degradedOperations=0,acceptedOperations=0;
+    uint64_t degradedOperations=0,acceptedOperations=0,captureWaiting=0;
+    Continuity continuity;
     std::array<FailurePolicy::Entry,14> operationHealth{};
     std::optional<uint32_t> abiMinor;
     std::optional<ReleaseOffer> candidate;
@@ -34,9 +36,13 @@ struct Snapshot {
 void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept;
 void Tick() noexcept;
 Snapshot Status();
+Snapshot DiagnosticStatus();
 // Diagnostics only, separate from provider operation health and source authority.
 void ReportAdmission(uint64_t capability,const GWL_Request& request,FailurePolicy::HostAdmission outcome) noexcept;
+// Evidence eligibility (not a permission to initiate a read). Cooldown is
+// deliberately excluded; callers still qualify context, receipt age and rows.
 bool HasCapability(uint64_t capability) noexcept;
+bool CanAcquire(uint64_t capability) noexcept;
 bool Submit(Action action,const Approval& approved={}) noexcept;
 // The existing render-owned one-second gameplay sampler is the sole
 // publisher; identity events can only invalidate. No new polling is started.

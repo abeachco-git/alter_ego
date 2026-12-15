@@ -13,9 +13,13 @@ using Cadence=LiveDemand::Cadence<RefreshEngine::LiveReadScope::Vault>;
 struct DemandEpoch {
     uint64_t generation=0;
     bool active=false;
-    std::optional<GWL_Context> manualContext;
+    std::optional<GWL_Context> manualContext,observedContext;
+    std::chrono::steady_clock::time_point observedSince{};
+    void Observe(const GWL_Context& ctx,std::chrono::steady_clock::time_point now){if(!observedContext||!gwl_contract::same_context(*observedContext,ctx)){observedSince=now;observedContext=ctx;}}
+    bool Demanded(const GWL_Context& ctx)const{return active&&observedContext&&gwl_contract::same_context(*observedContext,ctx);}
+    bool Overdue(const GWL_Context& ctx,std::chrono::steady_clock::time_point now)const{return Demanded(ctx)&&now-observedSince>=std::chrono::seconds(RefreshEngine::LiveObservationSeconds(RefreshEngine::LiveReadScope::Vault));}
     uint64_t Begin(){if(!active){++generation;active=true;}return generation;}
-    void End(){if(active){++generation;active=false;}manualContext.reset();}
+    void End(){if(active){++generation;active=false;}manualContext.reset();observedContext.reset();}
     bool Current(uint64_t token)const{return active&&token==generation;}
     void RequestManual(const GWL_Context& context){
         if(!gwl_contract::context(context))return;

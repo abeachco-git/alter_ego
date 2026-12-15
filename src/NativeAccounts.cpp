@@ -722,19 +722,20 @@ void Remove(const std::string& id){
         Publish(removed?"Account unlinked. Library unchanged.":"Account unlinked; remove its remaining credential in Windows Credential Manager.",true,removed?RefreshUI::State::Success:RefreshUI::State::Error);
     });
 }
-bool AutoScope(const std::string& scope){
+bool AutoScope(const std::string& scope,bool local=false){
     using D=AutoRefreshPolicy::Dataset;
-    if(scope==RefreshEngine::AccountProfile)return AutoRefreshPolicy::Enabled(D::Characters);
-    if(scope=="Bank")return AutoRefreshPolicy::Enabled(D::Bank);
-    if(scope=="Shared inventory")return AutoRefreshPolicy::Enabled(D::SharedInventory);
-    if(scope=="Materials")return AutoRefreshPolicy::Enabled(D::Materials);
-    if(scope=="Bags")return AutoRefreshPolicy::Enabled(D::Bags);
-    if(scope=="Equipment")return AutoRefreshPolicy::Enabled(D::Equipment);
-    if(scope=="Legendary Armory")return AutoRefreshPolicy::Enabled(D::Armory);
-    if(scope=="Delivery box")return AutoRefreshPolicy::Enabled(D::Delivery);
-    if(scope=="Wallet")return AutoRefreshPolicy::Enabled(D::Wallet);
-    if(scope=="Guild bank"||scope=="Guild access")return AutoRefreshPolicy::Enabled(D::Guild);
-    if(scope=="Roster")return AutoScope("Bags")||AutoScope("Equipment");
+    const auto enabled=[&](D d){return local?AutoRefreshPolicy::LiveIncluded(d):AutoRefreshPolicy::Enabled(d);};
+    if(scope==RefreshEngine::AccountProfile)return enabled(D::Characters);
+    if(scope=="Bank")return enabled(D::Bank);
+    if(scope=="Shared inventory")return enabled(D::SharedInventory);
+    if(scope=="Materials")return enabled(D::Materials);
+    if(scope=="Bags")return enabled(D::Bags);
+    if(scope=="Equipment")return enabled(D::Equipment);
+    if(scope=="Legendary Armory")return enabled(D::Armory);
+    if(scope=="Delivery box")return enabled(D::Delivery);
+    if(scope=="Wallet")return enabled(D::Wallet);
+    if(scope=="Guild bank"||scope=="Guild access")return enabled(D::Guild);
+    if(scope=="Roster")return AutoScope("Bags",local)||AutoScope("Equipment",local);
     return false;
 }
 bool ActivityScope(const std::string& scope){return RefreshEngine::ActivityInventoryScope(scope);}
@@ -829,8 +830,8 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
     const std::optional<GWL_Context>& admitted={},uint64_t ticket=0){
     try{
         Background::Checkpoint();
-        if((!manual&&!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Wallet))||
-           !LiveHost::HasCapability(GWL_CAP_WALLET))return false;
+        if((!manual&&!AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Wallet))||
+           !LiveHost::CanAcquire(GWL_CAP_WALLET))return false;
         const auto sample=LiveHost::CurrentGameplay();
         if(!sample||sample->address.account!=account.id||
            sample->address.credentialGeneration!=account.generation||
@@ -853,6 +854,9 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
             return current&&demanded()?std::optional<GWL_Context>(current->wire):std::nullopt;
         });
         const auto received=std::chrono::steady_clock::now();
+        if(Live::CaptureDeferred(result)){
+            std::lock_guard<std::mutex> lock(liveWalletMutex);liveWalletCadence.Deferred(request->context,received);
+        }
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;
         using H=Live::FailurePolicy::HostAdmission;
         const auto rows=LiveWallet::Qualified(result.rows);
@@ -892,7 +896,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
     try{
         Background::Checkpoint();
         const std::string scope=LiveStorage::Scope(domain);
-        if((!manual&&!AutoScope(scope))||!LiveHost::HasCapability(LiveStorage::Capability(domain)))return false;
+        if((!manual&&!AutoScope(scope,true))||!LiveHost::CanAcquire(LiveStorage::Capability(domain)))return false;
         const auto sample=LiveHost::CurrentGameplay();
         if(!sample||sample->address.account!=account.id||
            sample->address.credentialGeneration!=account.generation||
@@ -922,6 +926,9 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
         if(domain==LiveStorage::Domain::Materials){
             const auto result=LiveHost::ReadMaterials(*request,GWL_MAX_ITEMS,current);
             const auto received=std::chrono::steady_clock::now();
+            if(Live::CaptureDeferred(result)){
+                std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences.Deferred(domain,request->context,received);
+            }
             if(result.disposition!=Live::ReadDisposition::Accepted)return false;
             const auto values=LiveMaterials::Qualified(result.rows);
             if(values.empty()){LiveHost::ReportAdmission(capability,*request,H::NoFacts);return false;}
@@ -946,6 +953,9 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
         const auto read=bags?LiveHost::ReadBoundInventory:domain==LiveStorage::Domain::Bank?LiveHost::ReadBoundBank:LiveHost::ReadBoundSharedInventory;
         const auto result=read(*request,GWL_MAX_ITEMS,current);
         const auto received=std::chrono::steady_clock::now();
+        if(Live::CaptureDeferred(result)){
+            std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences.Deferred(domain,request->context,received);
+        }
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;
         const auto bindingBit=bags?GWL_CAP_INVENTORY_BINDING:domain==LiveStorage::Domain::Bank?GWL_CAP_BANK_BINDING:GWL_CAP_SHARED_BINDING;
         const auto qualified=LiveStorage::QualifyBoundReply(domain,account.id,bags?sample->address.name:std::string{},
@@ -2363,7 +2373,7 @@ static void PollPublicProjection(){
 // Called from the existing visible-demand owner, not a new polling loop.
 // The independent local lane coalesces manual and visible work.
 static bool PollLiveWallet(const View& v,const std::vector<Account>& accounts,bool launch){
-    if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Wallet))return false;
+    if(!AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Wallet))return false;
     try{
         if(!LiveHost::HasCapability(GWL_CAP_WALLET))return false;
         const auto sample=LiveHost::CurrentGameplay();
@@ -2377,6 +2387,7 @@ static bool PollLiveWallet(const View& v,const std::vector<Account>& accounts,bo
             liveDemandSeen=liveDemandSeen||ticket!=0;
             if(!launch||!ticket||!liveWalletCadence.Due(sample->wire,false,std::chrono::steady_clock::now()))return false;
         }
+        if(!LiveHost::CanAcquire(GWL_CAP_WALLET))return false;
         LinkedAccount linked;linked.id=a->id;linked.generation=v.credentialEpoch;
         return LaunchLive(liveWalletFlight,[linked,context=sample->wire,ticket]{
             if(TryLiveWallet(linked,false,context,ticket))
@@ -2389,7 +2400,7 @@ static uint64_t LiveStorageDemandMask(const std::string& requested,const Charact
     for(const auto domain:LiveStorage::Domains){
         const std::string scope=LiveStorage::Scope(domain);
         const auto capability=LiveStorage::Capability(domain);
-        if(RefreshEngine::LiveStorageDemand(requested,scope,characters.restricted)&&AutoScope(scope)&&LiveHost::HasCapability(capability))
+        if(RefreshEngine::LiveStorageDemand(requested,scope,characters.restricted)&&AutoScope(scope,true)&&LiveHost::HasCapability(capability))
             bits|=capability;
     }
     return bits;
@@ -2417,6 +2428,8 @@ static bool PollLiveStorage(const View& v,const std::vector<Account>& accounts,u
                 }
             }
         }
+        // Observe demand during cooldown, but do not launch a cooling read.
+        for(auto domain:LiveStorage::Domains)if((due&LiveStorage::Capability(domain))&&!LiveHost::CanAcquire(LiveStorage::Capability(domain)))due&=~LiveStorage::Capability(domain);
         if(!due)return false;
         LinkedAccount linked;linked.id=a->id;linked.generation=v.credentialEpoch;linked.permissions=a->permissions;
         return LaunchLive(liveStorageFlight,[linked,context=sample->wire,due,characters,tickets]{
@@ -2430,14 +2443,15 @@ static bool PollLiveStorage(const View& v,const std::vector<Account>& accounts,u
 static void PollDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet=false,bool includeGuild=false,
     const std::string& liveScope={},const CharacterFilter& liveCharacters={},bool observeOnly=false){
     if(!observeOnly)PollPublicProjection();
-    if(!AutoRefreshPolicy::Enabled()||!Ready())return;
+    if(!Ready())return;
+    const bool apiEnabled=AutoRefreshPolicy::Enabled();
     static auto last=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
     const bool apiDue=now-last>=std::chrono::seconds(5);
     const bool localWallet=RefreshEngine::WalletDemand(requested,includeWallet)&&
-        AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Wallet)&&LiveHost::HasCapability(GWL_CAP_WALLET);
+        AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Wallet)&&LiveHost::HasCapability(GWL_CAP_WALLET);
     const auto localStorage=LiveStorageDemandMask(liveScope.empty()?requested:liveScope,liveCharacters);
-    if(!localWallet&&!localStorage&&(observeOnly||!apiDue||busy.load()))return; // preserve dormant/API-only render pacing
+    if(!localWallet&&!localStorage&&(!apiEnabled||observeOnly||!apiDue||busy.load()))return; // preserve dormant/API-only render pacing
     auto v=Snapshot();auto active=CharacterActivity::ActiveKey();
     auto selected=selectedAccount;
     const bool stats=requested==RefreshEngine::StatisticsDemand;
@@ -2447,7 +2461,7 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
     // Visible demand, single-flight and existing cadence remain unchanged.
     if(localStorage)PollLiveStorage(*v,accounts,localStorage,liveCharacters,!observeOnly);
     if(localWallet)PollLiveWallet(*v,accounts,!observeOnly);
-    if(observeOnly||busy.load()||!apiDue)return;
+    if(!apiEnabled||observeOnly||busy.load()||!apiDue)return;
     for(const auto& a:accounts){
         if(v->blockedCredentials.count(a.id))continue;
         auto run=[&](const std::string& scope,const std::string& ch={}){
@@ -2501,12 +2515,42 @@ LiveDemandFrame::~LiveDemandFrame(){
     {std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences.RetireUnseen(frame);}
     {std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence.RetireUnseen(frame);}
 }
+Live::Continuity LiveObservationStatus(const GWL_Context& context,const CharacterIdentity::Address& address,uint64_t permitted,std::chrono::steady_clock::time_point now){
+    Live::Continuity result;
+    const auto view=Snapshot();
+    const bool identity=CurrentPublishedIdentity(*view,address)&&!view->inventory.privateReadFailed;
+    const auto admission=InventorySource::PublishedItemAdmission(*view,address,context,permitted,now);
+    {
+        std::lock_guard<std::mutex> lock(liveStorageMutex);
+        for(auto domain:LiveStorage::Domains){
+            const auto bit=LiveStorage::Capability(domain);
+            result.Add(bit,liveStorageCadences.Demanded(domain,context)&&AutoScope(LiveStorage::Scope(domain),true),
+                liveStorageCadences.CurrentStamp(domain,context,now).has_value(),
+                identity&&admission.receipts.count(LiveStorage::Scope(domain))!=0,
+                liveStorageCadences.DemandOverdue(domain,context,now));
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(liveWalletMutex);
+        result.Add(GWL_CAP_WALLET,liveWalletCadence.Demanded(context)&&AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Wallet),
+            liveWalletCadence.CurrentStamp(context,now).has_value(),
+            identity&&(permitted&GWL_CAP_WALLET)&&view->liveWalletReceipt.CurrentStamp(context,now).has_value(),
+            liveWalletCadence.DemandOverdue(context,now));
+    }
+    {
+        std::lock_guard<std::mutex> lock(livePetsMutex);
+        const bool committed=!livePetRows.empty()&&livePetsCadence.CurrentStamp(context,now).has_value();
+        result.Add(GWL_CAP_RANGER_PETS,livePetsCadence.Demanded(context)&&AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Characters),
+            committed,committed&&identity&&(permitted&GWL_CAP_RANGER_PETS),livePetsCadence.DemandOverdue(context,now));
+    }
+    return result;
+}
 void PollItemDemand(const std::string& selectedAccount){PollDemand(selectedAccount,"Items");}
 // Actual visible Pets demand only. A managed independent local lane and
 // exact character publication gate own the operation; no new timer or HTTP.
 void PollPetDemand(const CharacterIdentity::Address& address){
     try{
-        if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters)||
+        if(!AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Characters)||
            !Ready()||address.binding.evidence.profession!="Ranger"||
            !LiveHost::HasCapability(GWL_CAP_RANGER_PETS))return;
         const auto sample=LiveHost::CurrentGameplay();
@@ -2518,10 +2562,11 @@ void PollPetDemand(const CharacterIdentity::Address& address){
             liveDemandSeen=liveDemandSeen||ticket!=0;
             if(!ticket||!livePetsCadence.Due(sample->wire,false,std::chrono::steady_clock::now()))return;
         }
+        if(!LiveHost::CanAcquire(GWL_CAP_RANGER_PETS))return;
         LinkedAccount account;account.id=address.account;account.generation=address.credentialGeneration;
         (void)LaunchLive(livePetsFlight,[account,address,context=sample->wire,ticket]{
             Background::Checkpoint();
-            if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters))return;
+            if(!AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Characters)||!LiveHost::CanAcquire(GWL_CAP_RANGER_PETS))return;
             const auto current=LiveHost::CurrentGameplay();
             if(!current||!CharacterIdentity::SameAddress(address,current->address)||
                !gwl_contract::same_context(context,current->wire))return;
@@ -2541,8 +2586,9 @@ void PollPetDemand(const CharacterIdentity::Address& address){
                 const auto fresh=LiveHost::CurrentGameplay();
                 return fresh&&demanded()?std::optional<GWL_Context>(fresh->wire):std::nullopt;
             });
-            if(result.disposition!=Live::ReadDisposition::Accepted)return;
             const auto received=std::chrono::steady_clock::now();
+            if(Live::CaptureDeferred(result)){std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence.Deferred(context,received);}
+            if(result.disposition!=Live::ReadDisposition::Accepted)return;
             const auto pets=PetOwnership::LiveEvidence::QualifiedRoster(result.rows,
                 (result.extensionCapabilities&GWL_CAP_RANGER_OWNERSHIP)!=0);
             if(std::any_of(result.rows.begin(),result.rows.end(),[&](const auto& row){

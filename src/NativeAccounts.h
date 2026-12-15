@@ -16,6 +16,8 @@
 #include "HttpClient.h"
 #include "InventoryNavigationTypes.h"
 #include "RefreshStatusCore.h"
+#include "LiveAcquisition.h"
+#include "../include/gw2live.h"
 namespace AlterEgo::PrivateAccountAcquisition {enum class Start;struct CollectionRun;}
 namespace AlterEgo::NativeAccounts {
 struct LinkedAccount {
@@ -73,6 +75,7 @@ bool RecordCommittedPets(const CharacterIdentity::Address& address,const std::se
 void PollPetDemand(const CharacterIdentity::Address& address);
 // Retire local read demand at the end of the actual rendered frame.
 struct LiveDemandFrame {~LiveDemandFrame();};
+Live::Continuity LiveObservationStatus(const GWL_Context& context,const CharacterIdentity::Address& address,uint64_t permitted,std::chrono::steady_clock::time_point now);
 bool StagePetOwnership(const PetOwnership::PortablePets& records);
 bool StageLoadoutPreferences(const CharacterLoadout::PortableChoices& records);
 CharacterLoadout::PortableChoices RecoverableLoadoutPreferences(const CharacterIdentity::Address& address);

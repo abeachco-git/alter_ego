@@ -1,5 +1,7 @@
 #pragma once
 #include "LiveGameplayContext.h"
+#include "RefreshPolicy.h"
+#include "LiveAcquisition.h"
 #include <map>
 #include <set>
 #include <vector>
@@ -17,7 +19,7 @@ private:
     std::optional<CharacterIdentity::Address> active_,target_;
     GWL_Context context_{};
     uint64_t revision_=0,serial_=0,pending_=0;
-    Clock::time_point seen_{},received_{},nextAttempt_{};
+    Clock::time_point seen_{},received_{},nextAttempt_{},demandSince_{};
     std::map<std::string,Entry> rows_;
     bool SameScope(const GameplayContext::Sample& sample,uint64_t revision)const{
         return active_&&revision_==revision&&CharacterIdentity::SameAddress(*active_,sample.address)&&
@@ -50,6 +52,7 @@ public:
         Reconcile(sample,revision,now);
         if(!Eligible(target,sample)){Retire();return;}
         if(!active_){active_=sample.address;context_=sample.wire;revision_=revision;}
+        if(!target_||!CharacterIdentity::SameAddress(*target_,target))demandSince_=now;
         target_=target;seen_=now;
     }
     std::optional<Issued> Issue(const GameplayContext::Sample& sample,uint64_t revision,Clock::time_point now){
@@ -60,6 +63,10 @@ public:
     }
     bool Admits(const Issued& issued,const GameplayContext::Sample& sample,uint64_t revision,Clock::time_point now)const{
         return issued.serial&&pending_==issued.serial&&Demanded(sample,revision,now);
+    }
+    void Deferred(const Issued& issued,const GameplayContext::Sample& sample,uint64_t revision,Clock::time_point now){
+        if(!Admits(issued,sample,revision,now))return;
+        pending_=0;nextAttempt_=now+RefreshEngine::LiveBusyRetry;
     }
     // Both binding projections must agree with the acquisition's active
     // address. A removed/rebound/ambiguous row cannot gain authority from a
@@ -86,6 +93,11 @@ public:
         const auto it=rows_.find(target.name);
         if(it==rows_.end()||it->second.binding!=target.binding)return {};
         return it->second.row;
+    }
+    Continuity Diagnostic(const GameplayContext::Sample& sample,uint64_t revision,Clock::time_point now)const{
+        Continuity result;const bool demand=Demanded(sample,revision,now);
+        const bool published=target_&&Lookup(*target_,sample,revision,now).has_value();
+        result.Add(GWL_CAP_CHARACTER_LOCATION,demand,published,published,demand&&now-demandSince_>=std::chrono::seconds(10));return result;
     }
     uint32_t Map(const CharacterIdentity::Address& target,const GameplayContext::Sample& sample,uint64_t revision,Clock::time_point now)const{
         const auto row=Lookup(target,sample,revision,now);

@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 
 namespace AlterEgo::Live {
 // Serialized by the existing runtime owner. No threads, I/O or retries.
@@ -17,7 +18,9 @@ public:
         bool suspended=false,inFlight=false;
         bool sampled=false,malformed=false;
         GWL_Status lastStatus=GWL_OK;
-        Clock::time_point lastSuccess{},lastFailure{};
+        Clock::time_point lastSuccess{},lastFailure{},lastAttempt{};
+        GWL_Status lastAttemptOutcome=GWL_OK;
+        bool attempted=false;
         uint64_t admissionRequest=0;
         HostAdmission hostAdmission=HostAdmission::NotTracked;
     };
@@ -102,6 +105,9 @@ public:
         for(unsigned i=1;i<entries_.size();++i)if(entries_[i].suspended)bits|=uint64_t{1}<<i;
         return bits;
     }
+    // Cooldown governs attempts only; existing independently qualified receipts
+    // remain eligible until their ordinary context/age checks fail.
+    uint64_t EvidenceMask(uint64_t advertised)const{return advertised&~WithExtensions(Suspended());}
     uint64_t Cooling(Clock::time_point now)const{
         if(sharedSuspended_)return 0;
         uint64_t bits=0;
@@ -110,7 +116,7 @@ public:
     }
     // Retire in-flight claims at a host management revision boundary without
     // discarding actual capability failures unless a new provider initializes.
-    void RetireClaims(){for(auto& entry:entries_){entry.inFlight=false;entry.admissionRequest=0;entry.hostAdmission=HostAdmission::NotTracked;}}
+    void RetireClaims(){for(auto& entry:entries_){if(entry.inFlight)entry.lastAttemptOutcome=GWL_CONTEXT_CHANGED;entry.inFlight=false;entry.admissionRequest=0;entry.hostAdmission=HostAdmission::NotTracked;}}
     // Pure diagnostic tracking. Never changes provider cooldown, receipt
     // validity or any source decision. Stale completion cannot label a later read.
     void AwaitAdmission(uint64_t bit,uint64_t request){
@@ -126,12 +132,12 @@ public:
     }
     GWL_Status Claim(uint64_t bit,Clock::time_point now){
         const auto status=Admission(bit,now);
-        if(status==GWL_OK)Find(bit)->inFlight=true;
+        if(status==GWL_OK){auto* e=Find(bit);e->inFlight=true;e->attempted=true;e->lastAttempt=now;}
         return status;
     }
-    void Finish(uint64_t bit,GWL_Status status,Clock::time_point now,bool malformed=false){
+    void Finish(uint64_t bit,GWL_Status status,Clock::time_point now,bool malformed=false,std::optional<GWL_Status> diagnosticOutcome={}){
         auto* e=Find(bit);if(!e||!e->inFlight)return;
-        e->inFlight=false;
+        e->inFlight=false;e->lastAttemptOutcome=diagnosticOutcome.value_or(status);
         if(sharedSuspended_)return;
         // Record only the same admitted outcomes that drive the failure policy.
         if(status==GWL_OK||status==GWL_PARTIAL||status==GWL_UNAVAILABLE||

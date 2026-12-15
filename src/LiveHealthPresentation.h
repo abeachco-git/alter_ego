@@ -1,5 +1,6 @@
 #pragma once
 #include "LiveFailurePolicy.h"
+#include "LiveAcquisition.h"
 
 namespace AlterEgo::Live::Health {
 // Base-operation health, not a claim of per-field coverage or freshness.
@@ -59,6 +60,13 @@ inline const char* HostAdmissionLabel(const FailurePolicy::Entry& e){
 inline bool HostAdmissionOperational(const FailurePolicy::Entry& e){
     using H=FailurePolicy::HostAdmission;
     return e.hostAdmission==H::Admitted||e.hostAdmission==H::NotTracked;
+}
+inline const char* ContinuityLabel(const Continuity& c,uint64_t bit,uint64_t waiting,const FailurePolicy::Entry& e){
+    if(!c.Missing(bit))return nullptr;
+    if(c.committed&bit)return "Current receipt awaiting publication";
+    if((waiting&bit)||e.inFlight||e.lastAttemptOutcome==GWL_BUSY)return c.starved&bit?"Current receipt missing; capture deferred":"Waiting for capture";
+    if(!HostAdmissionOperational(e))return HostAdmissionLabel(e);
+    return c.starved&bit?"Current receipt missing":"Waiting for observation";
 }
 enum class Notice {None,Reduced,Unavailable,Restored};
 // Render-owned presentation only. Cooldown expiry cannot restore a warning;

@@ -21,6 +21,7 @@ enum class LiveReadScope { ActiveBuild, ActiveEquipment, InactiveBuild, Inactive
     Inventory, SharedInventory, Wallet, Bank, Materials, Vault, PetCollection, SecondaryCollections };
 inline constexpr int64_t LiveConfigurationSeconds=5, LiveInventorySeconds=10,
     LiveStorageSeconds=15, LivePetCollectionSeconds=30;
+inline constexpr auto LiveBusyRetry=std::chrono::seconds(1);
 inline constexpr bool LiveBackgroundScope(LiveReadScope scope){
     return scope==LiveReadScope::ActiveBuild||scope==LiveReadScope::ActiveEquipment;
 }
@@ -72,14 +73,15 @@ inline bool LiveReadDue(LiveReadScope scope,const LiveReadDemand& d,
 // must not consume the other domain's background admission interval.
 struct ActiveConfigurationCadence {
     using Clock=std::chrono::steady_clock;
-    std::optional<Clock::time_point> build,equipment;
+    std::optional<Clock::time_point> build,equipment,buildRetry,equipmentRetry;
+    void Deferred(bool isBuild,Clock::time_point now){(isBuild?buildRetry:equipmentRetry)=now+LiveBusyRetry;}
     struct Due {bool build=false,equipment=false;};
     Due Claim(bool wantsBuild,bool wantsEquipment,bool manual,Clock::time_point now){
         const LiveReadDemand demand{true,false,manual,false,false,true};
-        Due due{wantsBuild&&LiveReadDue(LiveReadScope::ActiveBuild,demand,build,now),
-            wantsEquipment&&LiveReadDue(LiveReadScope::ActiveEquipment,demand,equipment,now)};
-        if(due.build)build=now;
-        if(due.equipment)equipment=now;
+        Due due{wantsBuild&&(buildRetry?now>=*buildRetry:LiveReadDue(LiveReadScope::ActiveBuild,demand,build,now)),
+            wantsEquipment&&(equipmentRetry?now>=*equipmentRetry:LiveReadDue(LiveReadScope::ActiveEquipment,demand,equipment,now))};
+        if(due.build){build=now;buildRetry.reset();}
+        if(due.equipment){equipment=now;equipmentRetry.reset();}
         return due;
     }
 };

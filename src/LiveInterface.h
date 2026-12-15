@@ -170,6 +170,10 @@ inline bool CurrentCompleteVaultMembership(const GWL_VaultObservation& summary,u
 // A busy or temporarily unavailable read supplies no replacement evidence.
 // A malformed payload, changed context or incompatible layout is not a deferral.
 // The owner must retain the original receipt time and all other admission fences.
+template<class Row> bool CaptureDeferred(const Observation<Row>& observation){
+    return !observation.malformedReply&&observation.status==GWL_BUSY&&
+        (observation.disposition==ReadDisposition::Unavailable||observation.disposition==ReadDisposition::ProviderStatus);
+}
 template<class Row> bool ConfigurationReadDeferred(const Observation<Row>& observation){
     return !observation.malformedReply&&
         (observation.disposition==ReadDisposition::Unavailable||observation.disposition==ReadDisposition::ProviderStatus)&&

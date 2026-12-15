@@ -39,7 +39,8 @@ struct Receipt {
 template<RefreshEngine::LiveReadScope Scope> class Cadence {
     using Clock=std::chrono::steady_clock;
     GWL_Context attemptContext_{},demandContext_{};
-    Clock::time_point started_{};
+    Clock::time_point started_{},demandSince_{};
+    std::optional<Clock::time_point> retryAt_;
     Receipt receipt_{Scope};
     bool attempted_=false,newDemand_=false;
     std::optional<uint64_t> lastDemandFrame_;
@@ -48,12 +49,12 @@ public:
     // Render frame identity, not wall-clock gaps: a low frame rate is
     // continuous demand. Multiple consumers in one frame coalesce. A
     // pending edge survives account-worker contention until a real claim.
-    uint64_t ObserveDemand(const GWL_Context& context,uint64_t frame){
+    uint64_t ObserveDemand(const GWL_Context& context,uint64_t frame,Clock::time_point now=Clock::now()){
         if(!gwl_contract::context(context))return 0;
         const bool same=lastDemandFrame_&&gwl_contract::same_context(demandContext_,context);
         if(!same||frame<*lastDemandFrame_||frame-*lastDemandFrame_>1){
             if(demandGeneration_==UINT64_MAX){lastDemandFrame_.reset();newDemand_=false;return 0;}
-            ++demandGeneration_;newDemand_=true;
+            ++demandGeneration_;newDemand_=true;demandSince_=now;
         }
         demandContext_=context;lastDemandFrame_=frame;
         return demandGeneration_;
@@ -69,16 +70,24 @@ public:
         return ticket&&lastDemandFrame_&&ticket==demandGeneration_&&
             gwl_contract::same_context(demandContext_,context);
     }
+    bool Demanded(const GWL_Context& context)const{return lastDemandFrame_&&gwl_contract::same_context(demandContext_,context);}
+    bool DemandOverdue(const GWL_Context& context,Clock::time_point now)const{
+        return Demanded(context)&&(now-demandSince_>=std::chrono::seconds(RefreshEngine::LiveObservationSeconds(Scope))||(receipt_.stamp>0&&gwl_contract::same_context(receipt_.context,context)&&!CurrentStamp(context,now)));
+    }
+    void Deferred(const GWL_Context& context,Clock::time_point now){
+        if(attempted_&&gwl_contract::same_context(attemptContext_,context))retryAt_=now+RefreshEngine::LiveBusyRetry;
+    }
     bool Due(const GWL_Context& context,bool manual,Clock::time_point now)const{
         if(!gwl_contract::context(context))return false;
         const bool same=attempted_&&gwl_contract::same_context(attemptContext_,context);
+        if(same&&retryAt_)return now>=*retryAt_;
         const bool edge=newDemand_&&gwl_contract::same_context(demandContext_,context);
         return RefreshEngine::LiveReadDue(Scope,
             {true,true,manual,false,edge,true},same?std::optional<Clock::time_point>(started_):std::nullopt,now);
     }
     bool Claim(const GWL_Context& context,bool manual,Clock::time_point now){
         if(!Due(context,manual,now))return false;
-        attemptContext_=context;started_=now;attempted_=true;
+        attemptContext_=context;started_=now;attempted_=true;retryAt_.reset();
         if(gwl_contract::same_context(demandContext_,context))newDemand_=false;
         return true;
     }

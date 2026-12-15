@@ -251,6 +251,33 @@ struct Cadences {
         const auto current=CurrentStamp(domain,context,now);
         return current&&*current==stamp;
     }
+    void Deferred(Domain domain,const GWL_Context& context,Clock::time_point now){
+        switch(domain){
+        case Domain::Bags:return bags.Deferred(context,now);
+        case Domain::Bank:return bank.Deferred(context,now);
+        case Domain::Shared:return shared.Deferred(context,now);
+        case Domain::Materials:return materials.Deferred(context,now);
+        }
+        
+    }
+    bool Demanded(Domain domain,const GWL_Context& context)const{
+        switch(domain){
+        case Domain::Bags:return bags.Demanded(context);
+        case Domain::Bank:return bank.Demanded(context);
+        case Domain::Shared:return shared.Demanded(context);
+        case Domain::Materials:return materials.Demanded(context);
+        }
+        return false;
+    }
+    bool DemandOverdue(Domain domain,const GWL_Context& context,Clock::time_point now)const{
+        switch(domain){
+        case Domain::Bags:return bags.DemandOverdue(context,now);
+        case Domain::Bank:return bank.DemandOverdue(context,now);
+        case Domain::Shared:return shared.DemandOverdue(context,now);
+        case Domain::Materials:return materials.DemandOverdue(context,now);
+        }
+        return false;
+    }
     bool Claim(Domain domain,const GWL_Context& context,bool manual,Clock::time_point now){
         switch(domain){
         case Domain::Bags:return bags.Claim(context,manual,now);

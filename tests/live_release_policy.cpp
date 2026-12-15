@@ -11,6 +11,8 @@
 #include <filesystem>
 #include <cassert>
 #include <iostream>
+#include <thread>
+#include <atomic>
 using namespace AlterEgo::Live;
 namespace {
 template<class F>void Reject(const char* expected,F f){
@@ -657,6 +659,56 @@ void QualifyInterface(){
 }
 } // namespace
 int case_live_release_policy(int,char**){
+    {
+        using namespace std::chrono;
+        CaptureQueue queue;
+        std::mutex orderMutex;
+        std::vector<uint64_t> order;
+        std::vector<std::thread> workers;
+        std::atomic<unsigned> inside{0};
+        const std::vector<uint64_t> domains{GWL_CAP_INVENTORY,GWL_CAP_WALLET,GWL_CAP_BUILD,GWL_CAP_EQUIPMENT,GWL_CAP_VAULT,GWL_CAP_RANGER_PETS,GWL_CAP_SHARED_INVENTORY,GWL_CAP_MATERIALS,GWL_CAP_CHARACTER_LOCATION};
+        {
+            CaptureQueue::Lease held(queue,GWL_CAP_BANK);
+            uint64_t waiting=0;
+            for(const auto bit:domains){
+                workers.emplace_back([&,bit]{
+                    CaptureQueue::Lease lease(queue,bit);
+                    assert(++inside==1);
+                    {std::lock_guard lock(orderMutex);order.push_back(bit);}
+                    assert(--inside==0);
+                });
+                waiting|=bit;
+                const auto deadline=steady_clock::now()+seconds(5);
+                while(queue.WaitingMask()!=waiting&&steady_clock::now()<deadline)std::this_thread::yield();
+                assert(queue.WaitingMask()==waiting);
+            }
+            CaptureQueue::Lease render(queue,GWL_CAP_FAST_LOAD,false);assert(!render);
+        }
+        for(auto& worker:workers)worker.join();
+        assert(order==domains&&queue.WaitingMask()==0);
+        FailurePolicy failure;
+        const auto t=steady_clock::time_point{}+seconds(100);
+        const auto bit=GWL_CAP_INVENTORY;
+        assert(failure.Claim(bit,t)==GWL_OK);failure.Finish(bit,GWL_PARTIAL,t);
+        for(int i=1;i<=6;++i){assert(failure.Claim(bit,t+seconds(i*10))==GWL_OK);failure.Finish(bit,GWL_BUSY,t+seconds(i*10));}
+        const auto& e=Health::Entry(failure.Entries(),bit);
+        assert(e.lastSuccess==t&&e.lastAttempt==t+seconds(60)&&e.lastAttemptOutcome==GWL_BUSY&&e.consecutive==0);
+        assert(!failure.Degraded()&&!failure.Suspended()&&Health::Classify(e,false,false)==Health::OperationHealth::Operational);
+        Continuity c;c.Add(bit,true,false,false,true);
+        assert(c.starved==bit&&std::string_view(Health::ContinuityLabel(c,bit,0,e))=="Current receipt missing; capture deferred");
+        Continuity idle;idle.Add(bit,false,false,false,true);assert(!idle.starved&&!Health::ContinuityLabel(idle,bit,0,e));
+        // Cooling is not evidence invalidation, including capability extensions.
+        const uint64_t mask=bit|GWL_CAP_INVENTORY_BINDING;
+        for(int i=1;i<=3;++i){const auto at=t+seconds(66+i);assert(failure.Claim(bit,at)==GWL_OK);failure.Finish(bit,GWL_UNAVAILABLE,at);}
+        const auto cooling=t+seconds(70);
+        assert(failure.Cooling(cooling)&bit);
+        assert(!(failure.Available(mask,cooling)&mask));
+        assert(failure.EvidenceMask(mask)==mask);
+        assert(failure.Available(mask,t+seconds(100))==mask);
+        assert(failure.Claim(bit,t+seconds(100))==GWL_OK);failure.Finish(bit,GWL_INCOMPATIBLE_LAYOUT,t+seconds(100));
+        assert(!failure.EvidenceMask(mask));
+        Continuity recovered;recovered.Add(bit,true,true,true,true);assert(!recovered.starved&&!Health::ContinuityLabel(recovered,bit,0,e));
+    }
     {
         using namespace std::chrono;
         const auto launch=StartupSchedule::Clock::time_point{};

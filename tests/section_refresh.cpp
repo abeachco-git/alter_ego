@@ -532,6 +532,50 @@ int case_section_refresh(int, char**) {
         GWL_Context ctx{};ctx.size=sizeof(ctx);ctx.map_id=1;ctx.profession=1;
         ctx.session_generation=ctx.account_generation=ctx.character_generation=ctx.credential_generation=1;
         std::memcpy(ctx.character,"Fixture",8);
+        // R4: reproduce the previous 65-second starvation signature, then
+        // run the same production cadence with paced busy retry and recovery.
+        using Bags=AlterEgo::LiveDemand::Cadence<F::LiveReadScope::Inventory>;
+        Bags previous,corrected;
+        previous.ObserveDemand(ctx,1,t);corrected.ObserveDemand(ctx,1,t);
+        assert(previous.Claim(ctx,false,t)&&corrected.Claim(ctx,false,t));
+        previous.Accepted(ctx,1,t);corrected.Accepted(ctx,1,t);
+        for(unsigned i=1;i<=6;++i){
+            previous.ObserveDemand(ctx,i+1,t+seconds(i*10));
+            assert(previous.Claim(ctx,false,t+seconds(i*10)));
+        }
+        assert(!previous.CurrentStamp(ctx,t+seconds(65))&&previous.DemandOverdue(ctx,t+seconds(65)));
+        corrected.ObserveDemand(ctx,2,t+seconds(10));
+        assert(corrected.Claim(ctx,false,t+seconds(10)));
+        for(int i=10;i<13;++i){
+            corrected.Deferred(ctx,t+seconds(i));
+            assert(!corrected.Due(ctx,false,t+seconds(i)+milliseconds(999)));
+            assert(corrected.Claim(ctx,false,t+seconds(i+1)));
+            assert(corrected.CurrentStamp(ctx,t+seconds(i+1))==1);
+        }
+        corrected.Accepted(ctx,2,t+seconds(13));
+        assert(corrected.CurrentStamp(ctx,t+seconds(25))==2);
+        assert(!corrected.CurrentStamp(ctx,t+seconds(28)));
+        for(int i=23;i<=63;i+=10){
+            assert(corrected.Claim(ctx,false,t+seconds(i)));
+            corrected.Accepted(ctx,i,t+seconds(i));
+            assert(corrected.CurrentStamp(ctx,t+seconds(i+10))==i);
+        }
+        auto zoned=ctx;zoned.map_id=2;
+        assert(!corrected.CurrentStamp(zoned,t+seconds(65)));
+        corrected.ObserveDemand(zoned,3,t+seconds(65));
+        assert(corrected.Claim(zoned,false,t+seconds(65)));
+        corrected.Deferred(zoned,t+seconds(65));
+        corrected.RetireUnseen(4);
+        assert(!corrected.Demanded(zoned));
+        corrected.ObserveDemand(zoned,5,t+seconds(66));
+        assert(corrected.Claim(zoned,false,t+seconds(66)));
+        corrected.Accepted(zoned,100,t+seconds(66));
+        auto switched=zoned;switched.character_generation++;
+        assert(!corrected.CurrentStamp(switched,t+seconds(67)));
+        F::ActiveConfigurationCadence active;
+        auto first=active.Claim(true,true,false,t);assert(first.build&&first.equipment);
+        active.Deferred(true,t);auto paced=active.Claim(true,true,false,t+seconds(1));
+        assert(paced.build&&!paced.equipment);
         C wallet;
         const auto old=wallet.ObserveDemand(ctx,10);
         assert(old&&wallet.DemandCurrent(ctx,old)&&wallet.Claim(ctx,false,t));
@@ -626,6 +670,9 @@ int case_section_refresh(int, char**) {
     {
         namespace P=AlterEgo::AutoRefreshPolicy;
         const auto oldEnabled=P::PreferenceEnabled();const auto oldAccount=P::AccountAvailable();const auto oldMask=P::GetMask();
+        P::SetAccountAvailable(false);P::SetEnabled(false);P::SetMask(P::AllMask);
+        assert(!P::Enabled(P::Dataset::Bags)&&P::LiveIncluded(P::Dataset::Bags));
+        P::SetIncluded(P::Dataset::Bags,false);assert(!P::LiveIncluded(P::Dataset::Bags));
         P::SetAccountAvailable(true);P::SetEnabled(true);P::SetMask(P::AllMask);
         P::RetryIntent automatic,manual{true};
         assert(automatic.Allowed(true,P::Dataset::Vault));
