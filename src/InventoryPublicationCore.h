@@ -207,7 +207,8 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
 // one observed instance, not one copy per template.
 inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdentity::Address& address,
     const std::vector<GWL_EquipmentInstanceRow>& rows,int64_t stamp,
-    const Live::Configuration::Persistence::BrowsingBodies* bodies=nullptr,int64_t publicationUs=0){
+    const Live::Configuration::Persistence::BrowsingBodies* bodies=nullptr,int64_t publicationUs=0,
+    const Live::Configuration::Persistence::BrowsingHistory* history=nullptr){
     using namespace NativeInventory;
     namespace C=Live::Configuration;
     if(stamp<=0||v.inventory.privateReadFailed||!CurrentPublishedIdentity(v,address)||
@@ -221,6 +222,32 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
         return slot&&std::any_of(bodies->equipment[tab]->equipment.begin(),bodies->equipment[tab]->equipment.end(),
             [&](const auto& item){return item.slot==slot&&(item.id||item.explicitly_empty);});
     };
+    using namespace Cache::LiveConfigurationStore;
+    const auto newerField=[&](const GWL_EquipmentRow& row,Kind kind)->const Field*{
+        if(history)for(const auto& retained:history->rows)
+            if(retained.field.kind==kind&&retained.field.tab==static_cast<int>(row.template_index)+1&&
+               retained.field.position==static_cast<int>(row.slot)&&retained.observedUs>stamp)return &retained.field;
+        return nullptr;
+    };
+    const auto activeRow=[&](const GWL_EquipmentRow& row){
+        return bodies&&bodies->equipmentSelection>0?
+            static_cast<int>(row.template_index)+1==bodies->equipmentSelection:row.active.value!=0;
+    };
+    const auto contradictedParent=[&](const GWL_EquipmentRow& row){
+        const auto* base=newerField(row,Kind::Item);
+        return base&&base->values[0]!=row.item_id.value;
+    };
+    const auto contradictedSocket=[&](const GWL_EquipmentRow& row,bool infusion,size_t index,uint32_t id){
+        if(const auto* exact=newerField(row,SocketAt(infusion,index))){
+            const auto state=static_cast<SocketPositionState>(exact->values[0]);
+            if(state==SocketPositionState::Installed)return exact->values[1]!=id;
+            if(state==SocketPositionState::Unused||state==SocketPositionState::Inapplicable)return true;
+        }
+        if(const auto* aggregate=newerField(row,infusion?Kind::Infusions:Kind::Upgrades))
+            if(!aggregate->partial)return std::find(aggregate->values.begin(),aggregate->values.begin()+aggregate->count,id)==
+                aggregate->values.begin()+aggregate->count;
+        return false;
+    };
     const auto before=v.inventory.liveItems.size();
     Character active;active.profession=address.binding.evidence.profession;
     using SocketKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
@@ -228,7 +255,7 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
     // contradiction handling and the existing API position association.
     for(const auto& instance:rows){
         const auto& row=instance.equipment.appearance.equipment;
-        if(!row.active.value||covered(row))continue;
+        if(!activeRow(row)||covered(row))continue;
         active.active_equipment_tab=static_cast<int>(row.template_index)+1;
         const auto* slot=C::EquipmentSlot(row.slot);
         if(!slot)continue;
@@ -257,13 +284,17 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
     std::map<uint32_t,std::set<SocketKey>> componentsByItem;
     for(const auto& instance:rows){
         const auto& row=instance.equipment.appearance.equipment;
-        if(row.state!=GWL_SLOT_OCCUPIED||!C::Positive(row.item_id))continue;
+        if(row.state==GWL_SLOT_EMPTY&&!activeRow(row)&&!covered(row)){
+            if(const auto* slot=C::EquipmentSlot(row.slot))
+                AppendEquipmentReference(v,address,stamp,0,"@equipped/Template "+std::to_string(row.template_index+1)+"/"+slot,{},row.template_index+1,false,publicationUs);
+        }
+        if(row.state!=GWL_SLOT_OCCUPIED||!C::Positive(row.item_id)||contradictedParent(row))continue;
         const auto group=instance.instance_group.value;
         if(group)groupsByItem[row.item_id.value].insert(group);
         const auto* slot=C::EquipmentSlot(row.slot);
         if(!slot)continue;
         const auto position="@equipped/Template "+std::to_string(row.template_index+1)+"/"+slot;
-        if(!row.active.value&&!covered(row)){
+        if(!activeRow(row)&&!covered(row)){
             std::optional<ItemBinding::Facts> binding;
             if(const auto decoded=Live::DecodeBinding(instance.equipment.binding))
                 binding=ItemBinding::FromDecoded(*decoded);
@@ -276,9 +307,10 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
         const auto components=[&](const auto& sockets,uint32_t kind,const char* label){
             for(uint32_t i=0;i<std::size(sockets);++i)if(C::Positive(sockets[i])){
                 const auto id=sockets[i].value;
+                if(contradictedSocket(row,kind!=0,i,id))continue;
                 const SocketKey key{group,kind,i,id};
                 if(group)componentsByItem[id].insert(key);
-                if(!row.active.value&&!covered(row))
+                if(!activeRow(row)&&!covered(row))
                     AppendEquipmentReference(v,address,stamp,id,position+"/Installed "+label+" "+std::to_string(i+1),{},row.template_index+1,false,publicationUs);
             }
         };
@@ -300,7 +332,7 @@ inline void ProjectBrowsingEquipmentReferences(ReadModel& v,const CharacterIdent
     const Live::Configuration::Persistence::BrowsingBodies& bodies,
     const Live::Configuration::Persistence::BrowsingHistory& history,
     const std::vector<GWL_EquipmentInstanceRow>* instances,int64_t instanceStamp,int64_t publicationUs){
-    if(instances)ProjectEquipmentInstanceReferences(v,address,*instances,instanceStamp,&bodies,publicationUs);
+    if(instances)ProjectEquipmentInstanceReferences(v,address,*instances,instanceStamp,&bodies,publicationUs,&history);
     for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
         if(bodies.equipment[tab])
             ProjectEquipmentReferences(v,address,*bodies.equipment[tab],bodies.equipmentStamp,

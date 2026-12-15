@@ -333,8 +333,10 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
             {
                 MenuSection characterSection("character",loadout?characterHeading.c_str():nullptr);
                 RenderCharacterIdentityMenuActions(ch.name,ch.account_name);
-                const int activeBuild = ActiveBuildIndex(ch);
-                const int activeEquip = ActiveEquipmentTab(ch);
+                const auto browsing=Live::RuntimeHost::DisplayConfiguration(ch,GW2API::GetCharacterDataRevision());
+                const int activeBuild=Live::RuntimeHost::BrowsingBuildIndex(ch,-1,browsing);
+                const auto* build=Live::RuntimeHost::BrowsingBuildSource(ch,activeBuild,browsing);
+                const int activeEquip=ComparisonSelection::EquipmentTab(0,ActiveEquipmentTab(ch),browsing.ObservedEquipmentTab(ch));
                 const auto refreshAddress=CharacterAddressFor(ch);
                 const bool refreshBusy=AlterEgo::GW2API::GetFetchStatus()==AlterEgo::FetchStatus::InProgress;
                 const bool refreshReady=AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready;
@@ -346,11 +348,11 @@ void Render(const std::shared_ptr<const std::vector<Character>>& charactersSnaps
                     AlterEgo::GW2API::RequestCharacterRefreshAddresses({*refreshAddress});
                     if(MatchesSelection(selection,ch))actions.invalidateDetails();
                 }
-                if(MenuAction("Save to Library...",MenuIcon::Save,activeBuild>=0||!ch.equipment.empty(),
-                    "No retrieved build or equipment available."))
-                    OpenSaveLiveBuildDialog(ch,activeBuild>=0?ch.build_tabs[activeBuild]:AlterEgo::BuildTemplate{},
-                        activeEquip,activeBuild>=0?-1:AlterEgo::CharacterDetailView::SaveEntireEquipmentSet);
-                if(BeginActionMenu("Share",MenuIcon::Share,activeBuild>=0,"No retrieved build available.")){
+                if(MenuAction("Save to Library...",MenuIcon::Save,build||browsing.EquipmentFor(ch,activeEquip)||CaptureSource::HasRetrievedEquipmentBody(ch,activeEquip),
+                    "No recorded build or equipment available."))
+                    OpenSaveLiveBuildDialog(ch,build?*build:AlterEgo::BuildTemplate{},
+                        activeEquip,build?-1:AlterEgo::CharacterDetailView::SaveEntireEquipmentSet);
+                if(BeginActionMenu("Share",MenuIcon::Share,build!=nullptr,"No recorded build available.")){
                     static AlterEgo::SavedBuild contextSnapshot;
                     static std::optional<AlterEgo::Character> contextSource;
                     static int contextBuild=-1,contextEquip=0;

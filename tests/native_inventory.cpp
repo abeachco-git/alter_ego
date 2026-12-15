@@ -226,6 +226,15 @@ int case_native_inventory(int,char**){
             assert(row.slot.equipmentTemplateActive==(row.slot.id==90));
         }
         assert(model.inventory.equipmentInstanceCounts.empty()); // no fabricated physical/group counts
+        // An older ABI 1.7 instance receipt cannot restore a retired item
+        // or count its components after newer typed contradictions.
+        GWL_EquipmentInstanceRow old{};
+        auto& base=old.equipment.appearance.equipment;
+        base.template_index=1;base.active={GWL_VALUE_KNOWN,1};
+        base.slot=GWL_EQUIP_WEAPON_A_MAIN;base.state=GWL_SLOT_OCCUPIED;
+        base.item_id={GWL_VALUE_KNOWN,42};base.upgrades[0]={GWL_VALUE_KNOWN,55};
+        old.instance_group={GWL_VALUE_KNOWN,1};
+        const std::vector<GWL_EquipmentInstanceRow> oldInstances{old};
         // An explicitly observed empty replaces the earlier weapon and all
         // of its dependent installed component references.
         gear.equipment[0]={};gear.equipment[0].slot="WeaponA1";gear.equipment[0].tab=2;
@@ -233,7 +242,8 @@ int case_native_inventory(int,char**){
         history.Observe(P::Receipt{P::EquipmentFields(2,&gear,false)},106000000);
         bodies=history.Project("Warrior",[](uint32_t){return std::string{};});
         model.inventory.liveItems.clear();model.displayEquipmentReferences.clear();
-        S::ProjectBrowsingEquipmentReferences(model,address,bodies,history,nullptr,0,106000000);
+        S::ProjectBrowsingEquipmentReferences(model,address,bodies,history,&oldInstances,100000000,106000000);
+        assert(model.inventory.equipmentInstanceCounts.empty());
         assert(model.inventory.liveItems.size()==2);
         assert(std::none_of(model.inventory.liveItems.begin(),model.inventory.liveItems.end(),[](const auto& row){
             return row.slot.id==42||row.slot.id==55;
