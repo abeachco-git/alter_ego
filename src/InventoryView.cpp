@@ -910,11 +910,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(multi)for(const auto& a:accounts)if(a.id==balance.account){label=Display(a)+" / "+label;break;}
             ImGui::TextUnformatted(label.c_str());ImGui::SameLine();
             if(group.id==1)RenderCoins(balance.value);else ImGui::Text("%lld",static_cast<long long>(balance.value));
+            ImGui::SameLine();
             if(balance.source==WalletEvidence::Live)
-                Live::SourceUI::Text({walletFresh(balance)?"Live":"Live (retained)",false});
+                Live::SourceUI::Text({walletFresh(balance)?"Live":"Live (retained)",false},"| ");
             else{
                 Live::SourceUI::Text(Live::SourceUI::Label(Live::RuntimeHost::Status(),GWL_CAP_WALLET,
-                    Live::SourceUI::CurrentAccount(balance.account),false,true));
+                    Live::SourceUI::CurrentAccount(balance.account),false,true),"| ");
                 const auto warning=InventorySource::RetainedWarning(*v,balance.account,"Wallet");
                 if(*warning)ImGui::TextDisabled("%s",warning);
             }
