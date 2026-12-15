@@ -979,7 +979,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     }
     InventoryLocations::Render(*v,detail,group.id,name,group.chat,multi,guildEligible,professionForKey);
     auto flags=v->inventory.flags.find(group.id);
-    constexpr unsigned detailParts=TooltipCore::ItemAll&~TooltipCore::ItemType;
+    constexpr unsigned detailParts=TooltipCore::ItemAll;
     const bool bound=flags!=v->inventory.flags.end()&&(flags->second.accountBound||flags->second.soulbound||flags->second.bindOnUse);
     ItemInfo prior;
     const bool fallback=!definition&&meta&&meta->complete;
@@ -987,18 +987,38 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const bool info=definition?HasItemDefinitionDetails(*definition,detailParts,true)||TooltipCore::VendorValue(definition->optional_metadata).has_value():
         fallback?HasItemDefinitionDetails(prior,detailParts,true):true;
     if(bound||info)RenderSectionHeader("Item Information",UI::SectionGold);
-    if(flags!=v->inventory.flags.end()){
-        if(flags->second.accountBound)ImGui::TextUnformatted("Account bound on acquire");
-        if(flags->second.soulbound)ImGui::TextUnformatted("Character bound on acquire");
-        if(flags->second.bindOnUse)ImGui::TextUnformatted("Binds on use");
+    std::string bindingText;
+    const auto appendBinding=[&](const std::string& text){
+        if(!bindingText.empty())bindingText+=" · ";
+        bindingText+=text;
+    };
+    // Only summarize actual binding when every displayed instance agrees.
+    std::optional<std::pair<Binding,std::string>> commonBinding;
+    bool uniform=true;
+    for(const auto& location:detail.locations)for(auto i:location.rows){
+        const auto& slot=detail.RowAt(v->inventory,i).slot;
+        if(InstalledObservation(slot)||slot.equipmentReference)continue;
+        if(slot.binding==Binding::Unknown){uniform=false;continue;}
+        const auto value=std::make_pair(slot.binding,slot.boundTo);
+        if(!commonBinding)commonBinding=value;
+        else if(*commonBinding!=value)uniform=false;
     }
+    if(uniform&&commonBinding&&commonBinding->first==Binding::Character)
+        appendBinding(commonBinding->second.empty()?"Soulbound":"Soulbound to "+commonBinding->second);
+    else if(uniform&&commonBinding&&commonBinding->first==Binding::Account)
+        appendBinding("Account bound");
+    else if(flags!=v->inventory.flags.end()){
+        if(flags->second.accountBound)appendBinding("Account bound on acquire");
+        if(flags->second.soulbound)appendBinding("Character bound on acquire");
+        if(flags->second.bindOnUse)appendBinding("Binds on use");
+    }
+    if(!bindingText.empty())ImGui::TextWrapped("%s",bindingText.c_str());
     if(definition){
-        RenderItemDefinitionDetails(*definition,detailParts,false,true);
-        RenderItemVendorValue(*definition);
+        RenderCompactItemInformation(*definition);
     }
     else if(fallback){
         // Retain a verified snapshot fallback without making it a competing owner.
-        RenderItemDefinitionDetails(prior,detailParts,false,true);
+        RenderCompactItemInformation(prior);
     }else ImGui::TextDisabled("Detailed metadata not retrieved.");
     {
         using Skinventory::Commerce;

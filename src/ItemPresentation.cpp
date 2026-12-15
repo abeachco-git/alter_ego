@@ -172,6 +172,56 @@ static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info
 void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,bool omitZeroLevel,std::optional<uint32_t> observedBagCapacity){
     RenderItemDefinitionDetailsForContext(info,parts,tooltip,AlterEgo::TooltipCore::ItemContext::Standalone,false,omitZeroLevel,false,observedBagCapacity);
 }
+void RenderCompactItemInformation(const AlterEgo::ItemInfo& info){
+    using namespace AlterEgo;
+    using namespace TooltipCore;
+    auto lines=DefinitionPresentationLines(info,ItemAll,ItemContext::Standalone,true);
+    const bool selectable=HasSelectableStats(info.details);
+    std::vector<std::string> basic,combat,attributes;
+    const auto draw=[](const std::string& text,ImVec4 color){
+        ImGui::PushStyleColor(ImGuiCol_Text,color);
+        ImGui::TextWrapped("%s",text.c_str());
+        ImGui::PopStyleColor();
+    };
+    const auto join=[](const std::vector<std::string>& fields){
+        std::string out;
+        for(const auto& field:fields){if(!out.empty())out+=" · ";out+=field;}
+        return out;
+    };
+    for(const auto& line:lines){
+        auto text=PlainItemDescription(line.text);
+        if(text.empty())continue;
+        if(line.part==ItemType){
+            if(text!=info.type)draw(text,UI::TooltipBody);
+        }else if(line.part==ItemCombat){
+            if(text.rfind("Damage type: ",0)==0)text=text.substr(13);
+            if(text.rfind("Defense: ",0)==0)basic.push_back(text);
+            else combat.push_back(text);
+        }else if(line.part==ItemUtility)basic.push_back(text);
+        else if(line.part==ItemAcquisition&&text.rfind("Item level: ",0)==0)
+            basic.insert(basic.begin(),"Level: "+text.substr(12));
+        else if(line.part==ItemAttributes&&!selectable&&text!="Fixed definition attributes")attributes.push_back(text);
+    }
+    if(!combat.empty())draw(join(combat),UI::TooltipBody);
+    if(!basic.empty())draw(join(basic),UI::TooltipBody);
+    const ImVec4 green(.4f,.9f,.4f,1.f);
+    if(selectable)draw("Selectable attributes",green);
+    float widest=0.f;
+    for(const auto& attr:attributes)widest=std::max(widest,ImGui::CalcTextSize(attr.c_str()).x);
+    if(attributes.size()>1&&ImGui::GetContentRegionAvail().x>=2.f*widest+4.f*ImGui::GetStyle().CellPadding.x&&
+       ImGui::BeginTable("##compact_attributes",2,ImGuiTableFlags_SizingStretchSame)){
+        for(const auto& attr:attributes){ImGui::TableNextColumn();draw(attr,green);}
+        ImGui::EndTable();
+    }else for(const auto& attr:attributes)draw(attr,green);
+    for(const auto& line:lines){
+        const auto text=PlainItemDescription(line.text);
+        if(text.empty())continue;
+        if(line.part==ItemEffects)draw(text,ImVec4(.4f,.7f,.9f,1.f));
+        else if(line.part==ItemDescription)draw(text,ImVec4(.6f,.8f,.6f,1.f));
+        else if(line.part==ItemAcquisition&&text.rfind("Item level: ",0)!=0)draw(text,UI::TooltipBody);
+    }
+    RenderItemVendorValue(info);
+}
 void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info){
     using namespace AlterEgo::TooltipCore;
     RenderItemDefinitionDetailsForContext(info,ItemAttributes|ItemEffects|ItemDescription,true,ItemContext::InstalledUpgrade);

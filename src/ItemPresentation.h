@@ -43,3 +43,6 @@ bool RenderGearEntityMenu(const MenuEntity& item,const MenuEntity& skin,
     const std::function<void()>& itemActions={},bool configuration=false);
 bool RenderSavedGearEntityMenu(const AlterEgo::BuildGearSlot* gear,
     bool relic,uint32_t relicId,const std::string& relicName,bool configuration=false);
+
+// Compact standalone inventory definition; instance evidence stays with Inventory.
+void RenderCompactItemInformation(const AlterEgo::ItemInfo& info);
