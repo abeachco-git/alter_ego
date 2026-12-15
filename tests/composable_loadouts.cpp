@@ -873,7 +873,7 @@ void CheckConfiguration(){
     comparison.MarkPartialLiveEquipment();assert(!comparison.EquipmentCovered()&&AlterEgo::Recognize(comparison).partialLiveEquipment);
     gear={};gear.template_index=1;gear.slot=GWL_EQUIP_HELM;gear.active={GWL_VALUE_KNOWN,1};
     gear.state=GWL_SLOT_OCCUPIED;gear.item_id={GWL_VALUE_KNOWN,15};gear.stat_id={GWL_VALUE_KNOWN,3};
-    gear.infusions[1]={GWL_VALUE_KNOWN,42};gear.upgrades[0]={GWL_VALUE_KNOWN,43};gear.skin_id={GWL_VALUE_KNOWN,15};
+    gear.infusions[1]={GWL_VALUE_KNOWN,42};gear.upgrades[0]={GWL_VALUE_KNOWN,43};gear.skin_id={};
     GWL_EquipmentRow back=gear;back.slot=GWL_EQUIP_BACK;back.item_id={GWL_VALUE_KNOWN,16};back.infusions[1]={};back.upgrades[0]={};
     auto equipment=ProjectActiveEquipment<ConfigurationCatalog>({gear,back},"Necromancer");
     assert(equipment&&equipment->active_equipment_tab==2&&equipment->equipment.size()==2);
@@ -926,7 +926,7 @@ void CheckConfiguration(){
             assert(projected&&projected->equipment.front().dyes.empty());
             owner.gender="Male";ext.dyes[0].dye_id.value=99999;
             projected=ProjectAppearanceTab<ConfigurationCatalog>({ext},owner,GWL_CONFIGURATION_ACTIVE,2);
-            assert(projected&&projected->equipment.front().dyes==std::vector<int>({-1,-2,42,1}));
+            assert(projected&&projected->equipment.front().dyes==std::vector<int>({99999,-2,42,1}));
         }
         auto retrieved=*admitted;retrieved.equipment.front().dyes={10,20,30,40};
         const auto effectiveSkin=[](const AlterEgo::EquipmentItem& item){return item.skin;};
@@ -1014,8 +1014,8 @@ void CheckConfiguration(){
         assert(!(owner.BodyMask(2)[GWL_EQUIP_HELM]&32u));
         for(auto id:{9002u,9003u,9004u,9005u,9999u}){
             wire.skin_id.value=id;
-            auto rejected=ProjectActiveEquipment<ConfigurationCatalog>({wire},"Necromancer");
-            assert(rejected&&!rejected->equipment.front().skin);
+            auto observed=ProjectActiveEquipment<ConfigurationCatalog>({wire},"Necromancer");
+            assert(observed&&observed->equipment.front().skin==id);
         }
         auto wireBack=back;wireBack.skin_id={GWL_VALUE_KNOWN,9004};
         auto backSkin=ProjectActiveEquipment<ConfigurationCatalog>({wireBack},"Necromancer");
@@ -1237,8 +1237,9 @@ void CheckConfiguration(){
     assert(protective.Rows()[0].source==AlterEgo::ComparisonSource::RetrievedApi&&!AlterEgo::Recognize(protective).Full());
     gear.infusions[1]={};gear.upgrades[0]={};gear.stat_id={GWL_VALUE_KNOWN,99};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer");
-    assert(equipment&&!equipment->equipment.front().stat_id&&!equipment->equipment.front().upgrades_observed&&!equipment->equipment.front().infusions_observed);
-    gear.item_id={GWL_VALUE_KNOWN,16};assert(!ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer"));
+    assert(equipment&&equipment->equipment.front().stat_id==99&&!equipment->equipment.front().upgrades_observed&&!equipment->equipment.front().infusions_observed);
+    gear.item_id={GWL_VALUE_KNOWN,16};
+    assert(ProjectActiveEquipment<ConfigurationCatalog>({gear},"Necromancer")->equipment.front().id==16);
     GWL_EquipmentRow ring=back;ring.slot=GWL_EQUIP_RING_1;ring.item_id={GWL_VALUE_KNOWN,17};
     ring.infusions[0]={GWL_VALUE_KNOWN,42};ring.infusions[2]={GWL_VALUE_KNOWN,42};
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
@@ -1279,7 +1280,7 @@ void CheckConfiguration(){
     assert(equipment&&equipment->equipment.front().infusions.size()==3&&equipment->equipment.front().infusions_observed);
     ring.infusions[1]={GWL_VALUE_KNOWN,43}; // a Rune is not an infusion
     equipment=ProjectActiveEquipment<ConfigurationCatalog>({ring},"Necromancer");
-    assert(equipment&&equipment->equipment.front().infusions.empty()&&!equipment->equipment.front().infusions_observed);
+    assert(equipment&&equipment->equipment.front().infusions==std::vector<uint32_t>({42,43,42})&&!equipment->equipment.front().infusions_observed);
     // Representative ordinary equipment with a fully populated two-handed
     // weapon and aquatic armor. Reuse the same projection and receipt path.
     {
@@ -1313,7 +1314,7 @@ void CheckConfiguration(){
         assert(withSkins->equipment[0].infusions==sword.infusions&&withSkins->equipment[1].upgrades==helm.upgrades);
         weapon.skin_id=known(9007); // wrong physical weapon family
         auto wrongSkin=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
-        assert(wrongSkin&&!wrongSkin->equipment.front().skin&&wrongSkin->equipment.front().infusions==sword.infusions);
+        assert(wrongSkin&&wrongSkin->equipment.front().skin==9007&&wrongSkin->equipment.front().infusions==sword.infusions);
         weapon.skin_id={};breather.skin_id={};
         weapon.infusions[1]={};
         ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
@@ -1333,7 +1334,7 @@ void CheckConfiguration(){
         assert(fallback.value.equipment[0].upgrades==std::vector<uint32_t>{24618}&&!fallback.value.equipment[0].upgrades_observed);
         weapon.upgrades[1]=known(999999);
         ordinary=ProjectActiveEquipment<ConfigurationCatalog>({weapon},"Necromancer");
-        assert(ordinary&&ordinary->equipment[0].upgrades==std::vector<uint32_t>{24618}&&!ordinary->equipment[0].upgrades_observed);
+        assert(ordinary&&ordinary->equipment[0].upgrades==std::vector<uint32_t>({24618,999999})&&ordinary->equipment[0].upgrades_observed);
     }
     // D10.5.3: every public semantic equipment coordinate must support
     // occupied/empty/unavailable transitions and exact receipt isolation.
@@ -1372,7 +1373,8 @@ void CheckConfiguration(){
             auto unavailable=rows;auto& partial=unavailable[slot-1];partial.stat_id=known(999999);
             partial.skin_id=known(999999);
             auto partialBody=admit(unavailable);assert(partialBody&&at(*partialBody,slot)->id==ids[slot]);
-            assert(!at(*partialBody,slot)->stat_id&&!at(*partialBody,slot)->skin);
+            assert(at(*partialBody,slot)->stat_id==999999);
+            assert(at(*partialBody,slot)->skin==(AlterEgo::Cache::LiveConfigurationStore::SkinPosition(slot)?999999u:0u));
             // Explicit removal wins over stale positives. Unknown is not removal.
             auto cleared=rows;auto& empty=cleared[slot-1];empty={};empty.slot=slot;
             empty.template_index=1;empty.active=known(1);empty.state=GWL_SLOT_EMPTY;
@@ -1408,10 +1410,10 @@ void CheckConfiguration(){
         for(auto invalid:{100018u,100019u,100020u,999999u,17u}){
             auto wrong=rows;wrong[GWL_EQUIP_HELM-1].item_id=known(invalid);
             auto body=admit(wrong);
-            assert(body&&!at(*body,GWL_EQUIP_HELM)&&body->equipment.size()==GWL_EQUIP_RELIC-1);
+            assert(body&&at(*body,GWL_EQUIP_HELM)->id==invalid&&body->equipment.size()==GWL_EQUIP_RELIC);
         }
-        // New skin identity remains protected until metadata and a matching
-        // receipt arrive; the underlying item and unrelated slots stay Live.
+        // New skin identity is independently observed before its metadata;
+        // the underlying item and unrelated slots stay Live.
         auto changed=rows;auto& helm=changed[GWL_EQUIP_HELM-1];helm.skin_id=known(999999);
         auto body=admit(changed);EquipmentObservation delta;
         EquipmentDifferences(api,helm,delta);
@@ -1421,7 +1423,7 @@ void CheckConfiguration(){
         Persistence::ReconcileEquipmentReceipt(conflicts,api,delta,receipt,2,true,&*body);
         assert(conflicts.BodyMask(2)[GWL_EQUIP_HELM]&32u);
         const auto overlay=liveEquipment(api,*body);
-        assert(at(overlay.value,GWL_EQUIP_HELM)->id==15&&!at(overlay.value,GWL_EQUIP_HELM)->skin);
+        assert(at(overlay.value,GWL_EQUIP_HELM)->id==15&&at(overlay.value,GWL_EQUIP_HELM)->skin==999999);
         assert(at(overlay.value,GWL_EQUIP_BACK)->skin==9004);
         helm.skin_id=known(9001);body=admit(changed);delta={};
         EquipmentDifferences(api,helm,delta);ProtectChangedEquipmentSkin(api,helm,delta,true,ExplicitRetrievedSkin);
@@ -1471,7 +1473,7 @@ void CheckConfiguration(){
         auto helmet=make(GWL_EQUIP_HELM,15);helmet.skin_id=known(9009);
         auto clothing=ProjectActiveEquipment<ConfigurationCatalog>({helmet},"Necromancer");
         assert(clothing&&clothing->equipment.front().skin==9009);
-        assert(!ProjectActiveEquipment<ConfigurationCatalog>({helmet},"Engineer"));
+        assert(ProjectActiveEquipment<ConfigurationCatalog>({helmet},"Engineer")->equipment.front().id==15);
         auto old=*initial;old.scope_stamps[AlterEgo::CharacterScopes::Index(AlterEgo::CharacterScopes::Tabs)]=1;
         auto removed=admit(make(GWL_EQUIP_WEAPON_B_MAIN,0));assert(removed);
         auto removal=liveEquipment(old,*removed);
@@ -1543,11 +1545,11 @@ void CheckConfiguration(){
             same.upgrades[0]=known(24615);same.upgrades[1]=known(999999);
             auto instance=observe(old,{main,off,same,vacant},2,true);
             assert(at(instance.value,"WeaponB1")->stat_id==3);
-            assert(at(instance.value,"WeaponB1")->upgrades==std::vector<uint32_t>{24615});
-            assert(!at(instance.value,"WeaponB1")->upgrades_observed);
+            assert(at(instance.value,"WeaponB1")->upgrades==std::vector<uint32_t>({24615,999999}));
+            assert(at(instance.value,"WeaponB1")->upgrades_observed);
             auto unknown=make(GWL_EQUIP_WEAPON_B_MAIN,999999);
             auto unresolved=observe(old,{main,off,unknown,vacant},2,true);
-            assert(!at(unresolved.value,"WeaponB1"));
+            assert(at(unresolved.value,"WeaponB1")->id==999999);
             // Identical base definitions across two templates remain
             // independent: no cross-template stat or socket inference.
             auto other=same;other.template_index=2;other.active=known(0);other.stat_id=known(161);
@@ -1568,9 +1570,9 @@ void CheckConfiguration(){
         auto water=spear;water.slot=GWL_EQUIP_WEAPON_AQUATIC_A;
         assert(ProjectActiveEquipment<ConfigurationCatalog>({water},"Engineer"));
         spear.item_id=known(100003);
-        assert(!ProjectActiveEquipment<ConfigurationCatalog>({spear},"Engineer"));
+        assert(ProjectActiveEquipment<ConfigurationCatalog>({spear},"Engineer")->equipment.front().id==spear.item_id.value);
         spear.item_id=known(108468);spear.slot=GWL_EQUIP_WEAPON_B_OFF;
-        assert(!ProjectActiveEquipment<ConfigurationCatalog>({spear},"Engineer"));
+        assert(ProjectActiveEquipment<ConfigurationCatalog>({spear},"Engineer")->equipment.front().id==spear.item_id.value);
     }
     assert(!ProjectActiveEquipment<ConfigurationCatalog>({back,back},"Necromancer"));
     gear={};gear.slot=GWL_EQUIP_HELM;gear.active={GWL_VALUE_KNOWN,1};gear.state=GWL_SLOT_EMPTY;

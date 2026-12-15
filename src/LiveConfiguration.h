@@ -544,7 +544,8 @@ std::optional<Character> ProjectEquipmentTab(const std::vector<GWL_EquipmentRow>
         EquipmentItem item;item.tab=out.active_equipment_tab;item.slot=slot;item.id=row.item_id.value;
         if(Positive(row.stat_id))item.stat_id=row.stat_id.value;
         item.stat_explicitly_empty=EmptySelection(row.stat_id);
-        if(Positive(row.skin_id))item.skin=row.skin_id.value;
+        if(Positive(row.skin_id)&&(row.slot<=GWL_EQUIP_SHOULDERS||
+            (row.slot>=GWL_EQUIP_WEAPON_A_MAIN&&row.slot<=GWL_EQUIP_WEAPON_AQUATIC_B)))item.skin=row.skin_id.value;
         const auto definition=Catalog::GetItemInfo(row.item_id.value);
         const bool defined=definition&&definition->id==row.item_id.value&&definition->verified_at>0;
         const auto weapon=defined&&definition->type=="Weapon"&&definition->details.is_object()&&
