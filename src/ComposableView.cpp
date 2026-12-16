@@ -1769,11 +1769,11 @@ void RenderLoadoutSaveReview(){
             AlterEgo::LibraryRuntime::Draft().MarkDirty();
             if(APIDefs)APIDefs->GUI_SendAlert("Newly verified incompatible skills cleared before review.");
         }
-        if(AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft)SourceReviewChanges(AlterEgo::LibraryRuntime::Draft().baseline,GW2API::EditorBuildSnapshot(AlterEgo::LibraryRuntime::Draft().draft),"",sourceChanges);
-        if(!GW2API::ReviewUnifiedLoadout(AlterEgo::LibraryRuntime::Draft().draft,AlterEgo::LibraryRuntime::Draft().setId,AlterEgo::LibraryRuntime::Draft().fashionId,AlterEgo::LibraryRuntime::Draft().refs,AlterEgo::LibraryRuntime::Draft().draftRevision,review,error,AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft,AlterEgo::LibraryRuntime::Draft().inheritedRefs,&AlterEgo::LibraryRuntime::Draft().reviewedSkillPlan)){
+        if(AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft||AlterEgo::LibraryRuntime::Draft().captureUpdateDraft)SourceReviewChanges(AlterEgo::LibraryRuntime::Draft().baseline,GW2API::EditorBuildSnapshot(AlterEgo::LibraryRuntime::Draft().draft),"",sourceChanges);
+        if(!GW2API::ReviewUnifiedLoadout(AlterEgo::LibraryRuntime::Draft().draft,AlterEgo::LibraryRuntime::Draft().setId,AlterEgo::LibraryRuntime::Draft().fashionId,AlterEgo::LibraryRuntime::Draft().refs,AlterEgo::LibraryRuntime::Draft().draftRevision,review,error,(AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft||AlterEgo::LibraryRuntime::Draft().captureUpdateDraft),AlterEgo::LibraryRuntime::Draft().inheritedRefs,&AlterEgo::LibraryRuntime::Draft().reviewedSkillPlan)){
             if(error.empty())error="Could not review the Loadout draft.";
             ImGui::OpenPopup("Review Loadout changes##ae_unified_review");
-        }else if(review.empty()&&!AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft)AlterEgo::LibraryRuntime::Draft().savePending=true;
+        }else if(review.empty()&&!AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft&&!AlterEgo::LibraryRuntime::Draft().captureUpdateDraft)AlterEgo::LibraryRuntime::Draft().savePending=true;
         else ImGui::OpenPopup("Review Loadout changes##ae_unified_review");
     }
     if(ImGui::IsPopupOpen("Review Loadout changes##ae_unified_review"))UI::ContentSizedWindow(std::max(580.f,ImGui::GetFontSize()*40.f));
@@ -1783,8 +1783,8 @@ void RenderLoadoutSaveReview(){
     if(!error.empty())ImGui::TextWrapped("%s",error.c_str());
     else if(!valid)ImGui::TextWrapped("Library changed. Cancel this review and reopen the Loadout editor.");
     else{
-        if(AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft){
-            ImGui::TextWrapped("Confirm the staged source refresh. Omitted fields are retained; no data has been saved yet.");
+        if(AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft||AlterEgo::LibraryRuntime::Draft().captureUpdateDraft){
+            ImGui::TextWrapped("%s",AlterEgo::LibraryRuntime::Draft().captureUpdateDraft?"Confirm the captured configuration. No data has been saved yet.":"Confirm the staged source refresh. Omitted fields are retained; no data has been saved yet.");
             ImGui::Text("%zu changed fields",sourceChanges.size());
             if(AlterEgo::UI::BeginChild("##source_review_diff",ImVec2(0,std::max(ImGui::GetTextLineHeightWithSpacing(),std::min(180.f,ImGui::GetIO().DisplaySize.y*.3f))),true)){
                 for(const auto& row:sourceChanges){

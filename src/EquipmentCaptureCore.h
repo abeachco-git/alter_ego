@@ -107,4 +107,57 @@ std::string SocketCaptureFailure(const Character& source,int tab,const std::set<
     }
     return {};
 }
+
+// Stage, never persist, the same qualified capture used for Complete
+// Loadout. Keep the destination's identity and user metadata; the unified
+// editor owns reference reuse, shared consent, and revision-checked commit.
+// The caller has already admitted the exact selected build/equipment bodies.
+template<class Saved,class Build,class Character>
+Saved StageLoadoutCapture(const Saved& previous,const Saved& captured,const Build& observed,
+                         const Character& equipment,int tab){
+    Saved next=previous;
+    for(size_t i=0;i<3;++i)next.specializations[i]=captured.specializations[i];
+    next.terrestrial_skills=captured.terrestrial_skills;
+    next.aquatic_skills=captured.aquatic_skills;
+    next.pets=captured.pets;next.pets_recorded=captured.pets_recorded;
+    next.pets_source_slots=captured.pets_source_slots;
+    for(size_t i=0;i<4;++i)next.legend_codes[i]=captured.legend_codes[i];
+    next.legends_recorded=captured.legends_recorded;next.legends_source_slots=captured.legends_source_slots;
+    const bool sameStanceContext=previous.specializations[2].spec_id==captured.specializations[2].spec_id&&
+        previous.CompanionValues(true)==captured.CompanionValues(true);
+    if(!sameStanceContext||captured.inactive_rev_skills){
+        next.inactive_rev_skills=captured.inactive_rev_skills;
+        next.rev_inactive_context=captured.rev_inactive_context;
+    }
+    next.rev_active_palettes=captured.rev_active_palettes;
+    next.rev_stance_source=captured.rev_stance_source;
+    next.staged_stance_selection.reset();
+    if(observed.weapons_known||!captured.weapons.empty())next.weapons=captured.weapons;
+    next.gear=captured.gear;
+    // Missing optional metadata does not clear a requirement for the same
+    // identified item. A qualified zero is a real replacement.
+    for(auto& [slot,row]:next.gear){
+        const auto old=std::find_if(previous.gear.begin(),previous.gear.end(),[&](const auto& entry){
+            return CanonicalComparisonSlot(entry.first)==CanonicalComparisonSlot(slot);
+        });
+        if(old==previous.gear.end()||!row.item_id||old->second.item_id!=row.item_id)continue;
+        const auto source=ResolveExactEquipmentRow(equipment.equipment,slot,tab,true);
+        if(!row.stat_id&&row.stat_name.empty()&&source.item&&!source.item->stat_explicitly_empty){
+            row.stat_id=old->second.stat_id;row.stat_name=old->second.stat_name;
+        }
+        if(row.stat_id&&row.stat_id==old->second.stat_id&&row.stat_name.empty())row.stat_name=old->second.stat_name;
+        if(row.weapon_type.empty())row.weapon_type=old->second.weapon_type;
+        if(row.rune_id&&row.rune_id==old->second.rune_id&&row.rune.empty())row.rune=old->second.rune;
+        if(row.sigil_id&&row.sigil_id==old->second.sigil_id&&row.sigil.empty())row.sigil=old->second.sigil;
+        if(row.sigil2_id&&row.sigil2_id==old->second.sigil2_id&&row.sigil2.empty())row.sigil2=old->second.sigil2;
+    }
+    next.rune_id=captured.rune_id;next.rune_name=captured.rune_name;
+    next.relic_id=captured.relic_id;next.relic_name=captured.relic_name;
+    next.infusion_totals=captured.infusion_totals;
+    next.infusion_summary_present=captured.infusion_summary_present;
+    next.infusion_ar_total=captured.infusion_ar_total;
+    next.infusion_stat_totals=captured.infusion_stat_totals;
+    next.chat_link=captured.chat_link;next.ae2_code.clear();
+    return next;
+}
 }

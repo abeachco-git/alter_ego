@@ -6,7 +6,7 @@ namespace AlterEgo::LibraryRuntime {
 LoadoutDraft& Draft(){static LoadoutDraft draft;return draft;}
 void LoadoutDraft::Begin(const AlterEgo::SavedBuild& build) {
     infusionSlotDraft.reset();infusionTotalsDraft.reset();
-    sourceRefreshDraft=false;sourceRefreshSkillEvidence.clear();sourceRefreshNotes.clear();sourceInfusionOffer.reset();
+    sourceRefreshDraft=false;captureUpdateDraft=false;sourceRefreshSkillEvidence.clear();sourceRefreshNotes.clear();sourceInfusionOffer.reset();
     draft = build;
     automaticSkillPruning={};
     draftId = build.id;

@@ -27,7 +27,7 @@ struct LoadoutDraft {
     bool isNewBuild = false;      // true while editing a freshly-created build (cancel discards it)
     std::string discardNewBuildId;    // deferred: id of a new build to delete after the render pass
     bool mode = false;
-    bool sourceRefreshDraft=false;
+    bool sourceRefreshDraft=false,captureUpdateDraft=false;
     nlohmann::json sourceRefreshSkillEvidence;
     std::vector<std::string> sourceRefreshNotes;
     std::optional<std::vector<AlterEgo::SnowCrows::InfusionTotal>> sourceInfusionOffer;

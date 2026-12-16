@@ -670,6 +670,32 @@ int case_build_compare_core(int, char**) {
             AlterEgo::CharacterScopes::Stamps scope_stamps{};
         };
         Character ch{{{1},{4}},{{100,"Helm",2},{101,"Relic",0},{102,"Coat",3,true}},{},2};
+        for(int kind=0;kind<=12;++kind){
+            const auto update=Required(UpdateLoadoutTarget,kind);
+            assert(update.build&&update.equipment);
+        }
+        {
+        // Complete update stages only configuration, never metadata/identity.
+        AlterEgo::SavedBuild prior,captured;
+        prior.id="saved";prior.name="Existing";prior.notes="Keep";prior.game_mode=AlterEgo::GameMode::Raid;
+        prior.game_modes={AlterEgo::GameMode::Raid,AlterEgo::GameMode::PvE};
+        prior.profession="Engineer";prior.created=123;prior.original_chat_link="original";
+        prior.weapons={42};prior.gear["Helm"].item_id=7;prior.gear["Helm"].stat_id=9;
+        prior.gear["WeaponA1"].item_id=8;prior.relic_id=5;
+        captured.name="New name";captured.profession="Engineer";
+        captured.gear["Helm"].item_id=7;captured.terrestrial_skills.empty_slots=31;
+        captured.aquatic_skills.heal=12;captured.relic_id=0;
+        AlterEgo::BuildTemplate observed;AlterEgo::Character equipment;
+        AlterEgo::EquipmentItem helm;helm.id=7;helm.slot="Helm";helm.tab=2;equipment.equipment.push_back(helm);
+        auto staged=StageLoadoutCapture(prior,captured,observed,equipment,2);
+        assert(staged.id==prior.id&&staged.name==prior.name&&staged.notes==prior.notes&&
+            staged.created==prior.created&&staged.game_modes==prior.game_modes&&staged.original_chat_link==prior.original_chat_link);
+        assert(staged.gear.at("Helm").stat_id==9&&!staged.gear.count("WeaponA1")&&
+            !staged.relic_id&&staged.terrestrial_skills.empty_slots==31&&staged.aquatic_skills.heal==12&&staged.weapons==prior.weapons);
+        equipment.equipment.front().stat_explicitly_empty=true;observed.weapons_known=true;
+        staged=StageLoadoutCapture(prior,captured,observed,equipment,2);
+        assert(!staged.gear.at("Helm").stat_id&&staged.weapons.empty());
+        }
         const auto full=Required(0,0),build=Required(1,0),skills=Required(1,1),pet=Required(1,10),
             legends=Required(1,11),gear=Required(1,4),set=Required(1,12),fashion=Required(3,0);
         assert(full.build&&full.equipment&&build.build&&!build.equipment);

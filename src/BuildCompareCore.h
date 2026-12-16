@@ -150,11 +150,13 @@ SharedRuneEvidence UniformArmorRune(const Gear& gear){
     if(nameConflict)result.name.clear();
     return result;
 }
+inline constexpr int UpdateLoadoutTarget=4;
 struct Requirements {bool build=false,equipment=false;};
 inline Requirements Required(int target,int componentKind){
     const bool fashion=target==3;
     const bool buildComponent=componentKind==0||componentKind==1||componentKind==10||componentKind==11;
-    return {!fashion&&(target==0||buildComponent),fashion||target==0||!buildComponent};
+    const bool full=target==0||target==UpdateLoadoutTarget;
+    return {!fashion&&(full||buildComponent),fashion||full||!buildComponent};
 }
 template<class Character>
 auto FindBuild(const Character& source,int tab)->decltype(&source.build_tabs.front()){

@@ -36,6 +36,7 @@
 #include "BuildCompareCore.h"
 #include "EquipmentCaptureCore.h"
 #include "CharacterLoadoutExpectation.h"
+#include "CharacterLoadoutRuntime.h"
 #include "ComposableSemantics.h"
 #include "NativeLibraryEditing.h"
 #include "InfusionMatchCore.h"
@@ -152,6 +153,7 @@ static bool g_SaveLibNameManuallyEdited = false;
 static constexpr int kSaveEntireEquipmentSet = AlterEgo::CharacterDetailView::SaveEntireEquipmentSet;
 static std::string g_SaveLibAccount;
 static constexpr int kSaveFashionTarget=3;
+static constexpr int kUpdateLoadoutTarget=CaptureSource::UpdateLoadoutTarget;
 static int g_SaveLibEquipmentMode=0; // offer exact match, independent, new named set
 static std::string g_SaveLibSetName;
 static std::set<std::string> g_SaveLibSetKinds;
@@ -640,7 +642,7 @@ void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, AlterEgo::Characte
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Save selected build + gear to Library...\n"
-            "Save a complete Loadout, equipment set, individual component, or Fashion.");
+            "Save or update a complete Loadout, equipment set, individual component, or Fashion.");
 
     if (!stacked) ImGui::SameLine();
     if (RenderActionButton("Share##live_share", ImVec2(buttonWidth, 0))) {
@@ -1038,10 +1040,14 @@ static void RenderSaveToLibraryDialog() {
     };
     auto width=[](){return ImMax(1.0f,ImGui::GetContentRegionAvail().x);};
     field("Save as");
-    const char* targets[]={"Complete Loadout","New component","Update existing component","Fashion"};
+    const char* targets[]={"Complete Loadout","New component","Update existing component","Fashion","Update existing loadout"};
     if(RenderThemedCombo("##save_target",targets[g_SaveLibTarget],width())) {
         for(int i=0;i<IM_ARRAYSIZE(targets);++i)if(UI::SelectableOption(targets[i],g_SaveLibTarget==i)) {
-            if(g_SaveLibTarget!=i){g_SaveLibUpdateId.clear();g_SaveLibFashionError.clear();}
+            if(g_SaveLibTarget!=i){
+                g_SaveLibUpdateId.clear();g_SaveLibFashionError.clear();g_SaveLibError.clear();
+                if(i==kUpdateLoadoutTarget&&sourceChar)
+                    g_SaveLibUpdateId=CharacterLoadoutRuntime::GetLoggedInSavedBuildMatch(*sourceChar).id;
+            }
             g_SaveLibTarget=i;
             if(i==2&&g_SaveLibComponentKind==kSaveEntireEquipmentSet)g_SaveLibComponentKind=0;
         }
@@ -1052,7 +1058,9 @@ static void RenderSaveToLibraryDialog() {
     static const char* keys[]={"base_build","skills","weapons","sigils","armor","runes",
         "trinkets","relic","infusions","aquatic","pets","legends"};
     const bool fashion=g_SaveLibTarget==kSaveFashionTarget;
-    if(g_SaveLibTarget!=0&&!fashion) {
+    const bool updateLoadout=g_SaveLibTarget==kUpdateLoadoutTarget;
+    const bool fullLoadout=g_SaveLibTarget==0||updateLoadout;
+    if(!fullLoadout&&!fashion) {
         if(sourceChar&&sourceChar->profession=="Revenant"&&g_SaveLibComponentKind==1){
             g_SaveLibComponentKind=11;g_SaveLibUpdateId.clear();
         }
@@ -1191,6 +1199,25 @@ static void RenderSaveToLibraryDialog() {
             ImGui::TextColored(ImVec4(.95f,.78f,.40f,1),"Affects %d Loadout%s.",existingComponentUses,existingComponentUses==1?"":"s");
         else if(existingDirectOwners>0)
             ImGui::TextDisabled("Used by an Equipment Set; no linked Loadouts.");
+    } else if(updateLoadout){
+        const auto* selected=sourceChar?CharacterLoadoutRuntime::FindCompatibleLoadout(*sourceChar,g_SaveLibUpdateId):nullptr;
+        if(selected)existingComponentName=selected->name;
+        field("Replace");
+        if(BeginProfessionIdentityCombo("##replace_saved_loadout",selected?selected->name:"(select Loadout)",
+            selected?selected->profession:std::string{},selected?IdentityEliteIcon(SavedBuildIdentityElite(*selected)):0,width(),UI::ComboRole::Gold)){
+            if(sourceChar)for(const auto& saved:GW2API::GetSavedBuilds()){
+                if(saved.profession!=sourceChar->profession)continue;
+                ImGui::PushID(saved.id.c_str());
+                if(SelectProfessionIdentityEntry("##capture_loadout",saved.id==g_SaveLibUpdateId,saved.profession,
+                    saved.name,IdentityEliteIcon(SavedBuildIdentityElite(saved)),ImGuiSelectableFlags_None,{},true)){
+                    g_SaveLibUpdateId=saved.id;existingComponentName=saved.name;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
+            "Updates the selected Loadout without changing its name or ID.");
     } else {
         if(sourceChar&&!g_SaveLibNameManuallyEdited) {
             const auto* bt=currentBuild();
@@ -1279,8 +1306,8 @@ static void RenderSaveToLibraryDialog() {
         !CaptureSource::EquipmentRows(*selectedGear.value,g_SaveLibEquipTab);
     std::string socketFailure,buildFailure;
     if(sourceChar&&needsEquipment&&!fashion&&!ambiguousGear){
-        const auto kindsToCapture=g_SaveLibTarget==0?
-            (g_SaveLibEquipmentMode==2?g_SaveLibSetKinds:CaptureSource::AllEquipmentKinds()):
+        const auto kindsToCapture=fullLoadout?
+            (!updateLoadout&&g_SaveLibEquipmentMode==2?g_SaveLibSetKinds:CaptureSource::AllEquipmentKinds()):
             entireSet?g_SaveLibSetKinds:std::set<std::string>{keys[g_SaveLibComponentKind]};
         socketFailure=CaptureEquipmentFailure(selectedGear,g_SaveLibEquipTab,kindsToCapture);
     }
@@ -1288,20 +1315,28 @@ static void RenderSaveToLibraryDialog() {
         currentBuild();
         // Full loadouts own the ordinary skill or Revenant stance
         // component. Independent base and companion edits do not.
-        buildFailure=CaptureBuildFailure(selectedBuild,g_SaveLibTarget==0||g_SaveLibComponentKind==0,
-            g_SaveLibTarget==0||g_SaveLibComponentKind==1);
+        buildFailure=CaptureBuildFailure(selectedBuild,fullLoadout||g_SaveLibComponentKind==0,
+            fullLoadout||g_SaveLibComponentKind==1);
+        if(updateLoadout&&buildFailure.empty()&&selectedBuild.value){
+            buildFailure=SkillEdit::RetrievedBuildCaptureFailure(*selectedBuild.value,true,true);
+            const auto& bt=*selectedBuild.value;
+            const bool legend=bt.profession=="Revenant";
+            if(buildFailure.empty()&&(legend||bt.profession=="Ranger")&&
+                !SkillEdit::RetrievedCompanionsComplete(SkillEdit::JsonCompanionSlots(LiveCompanionPayload(bt,legend),legend?255u:UINT32_MAX)))
+                buildFailure="Companion selections are not fully recorded.";
+        }
         if(buildFailure.empty()&&selectedBuild.live&&selectedBuild.value&&
-           (g_SaveLibComponentKind==10||g_SaveLibComponentKind==11)&&g_SaveLibTarget!=0&&
+           (g_SaveLibComponentKind==10||g_SaveLibComponentKind==11)&&!fullLoadout&&
            !ConfigurationComparison::KnownCompanionPositions(*selectedBuild.value,g_SaveLibComponentKind==11))
             buildFailure="No recorded selections for this companion component.";
     }
     // A valid empty equipment template can be saved as either a loadout
     // or a named set of empty requirement components.
-    const bool emptyLoadoutEquipment=sourceChar&&g_SaveLibTarget==0&&hasEquipment(g_SaveLibEquipTab)&&
+    const bool emptyLoadoutEquipment=sourceChar&&fullLoadout&&hasEquipment(g_SaveLibEquipTab)&&
         selectedGear.value&&!CaptureSource::HasEquipment(*selectedGear.value,g_SaveLibEquipTab);
     const bool ready=sourceChar&&!ambiguousGear&&socketFailure.empty()&&buildFailure.empty()&&
         (!needsBuild||selectedBuild.value.has_value())&&(!needsEquipment||(fashion?CaptureSource::HasRetrievedEquipmentBody(*sourceChar,g_SaveLibEquipTab):selectedGear.value!=nullptr))&&
-        (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
+        ((g_SaveLibTarget==2||updateLoadout)?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
         (g_SaveLibTarget!=0||g_SaveLibEquipmentMode!=2||!Composable::ComponentNameKey(g_SaveLibSetName).empty())&&
         (!(entireSet||(g_SaveLibTarget==0&&g_SaveLibEquipmentMode==2))||!g_SaveLibSetKinds.empty());
     if(!sourceChar)UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Character source changed or is unavailable. Cancel and reopen capture.");
@@ -1315,7 +1350,7 @@ static void RenderSaveToLibraryDialog() {
     ImGui::Separator();
     ImGui::Spacing();
 
-    const auto captureAction=UI::SaveCancel("capture",ready,g_SaveLibTarget==2?"Review Update":"Save",
+    const auto captureAction=UI::SaveCancel("capture",ready,(g_SaveLibTarget==2||updateLoadout)?"Review Update":"Save",
         "Complete the required capture fields.",false,g_SaveLibError.c_str());
     const bool saveClicked=captureAction==UI::EditAction::Save;
     if(saveClicked&&ready&&fashion) {
@@ -1341,7 +1376,30 @@ static void RenderSaveToLibraryDialog() {
                 g_SaveLibEquipTab,needsEquipment?selectedGear:CaptureEquipmentSelection{},name,g_SaveLibModes.front(),chatLink);
             sb.game_modes = g_SaveLibModes;
 
-            if (g_SaveLibTarget == 2) {
+            if(updateLoadout){
+                const auto revision=GW2API::GetBuildLibraryRevision();
+                const auto* target=CharacterLoadoutRuntime::FindCompatibleLoadout(*sourceChar,g_SaveLibUpdateId);
+                if(!target)g_SaveLibError="Selected Loadout no longer exists.";
+                else{
+                    const auto prior=*target;
+                    auto merged=CaptureSource::StageLoadoutCapture(prior,sb,*capturedTab,*selectedGear.value,g_SaveLibEquipTab);
+                    if(GW2API::EditorBuildSnapshot(prior)==GW2API::EditorBuildSnapshot(merged)){
+                        g_SaveLibError="The selected configuration has no changes to save.";
+                    }else{
+                        auto& draft=LibraryRuntime::Draft();
+                        EnterBuildEditMode(prior);
+                        if(!draft.refsReady||draft.draftRevision!=revision){
+                            draft.Close();g_SaveLibError="Library changed; select the Loadout and review again.";
+                        }else{
+                            Browse().selectedId=prior.id;Browse().revealId=prior.id;draft.buildId=prior.id;draft.isNewBuild=false;
+                            draft.draft=std::move(merged);draft.captureUpdateDraft=true;
+                            draft.sourceRefreshSkillEvidence=GW2API::EditorBuildSnapshot(draft.draft);
+                            draft.MarkDirty();draft.reviewPending=true;
+                            g_SaveLibDialogOpen=false;Browse().detailsFetched=false;NavigateToLibraryCollection(0);
+                        }
+                    }
+                }
+            } else if (g_SaveLibTarget == 2) {
                 if (g_SaveLibUpdateId.empty()) {
                     if (APIDefs) APIDefs->GUI_SendAlert("Select a component to update.");
                 } else {
@@ -2784,6 +2842,8 @@ static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& bui
         // section below has a scroll bar.
         if(!selectedMatches)ImGui::TextDisabled("Selected Loadout is outside current filters.");
         RenderSavedBuildHeader(build, /*showEditButton=*/true);
+        if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().captureUpdateDraft)
+            ImGui::TextWrapped("Captured configuration: review this draft before Save.");
         if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft){
             ImGui::TextWrapped("Source refresh: proposed changes only. Review this draft before Save.");
             if(AlterEgo::UI::ChevronHeader("Source refresh details"))for(const auto& note:AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes)ImGui::BulletText("%s",note.c_str());
