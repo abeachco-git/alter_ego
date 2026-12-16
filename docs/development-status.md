@@ -1,4 +1,8 @@
 # Development status
+## D15 installed component reconciliation
+
+[Ownership audit and regression matrix](package-d15-equipment-ownership.md) covers the shared Inventory publication, retained Live sockets and physical stock. Runtime `5260c414f91cf4b389360be3234cd99e7ebc1b92` passed all five same-commit workflows including offline regressions, parser sanitizers and SQLite benchmark. [GCC/UCRT #1953](https://github.com/abeachco-git/alter_ego/actions/runs/49895170430), attempt 1, [artifact 17045785764](https://github.com/abeachco-git/alter_ego/actions/runs/49895170430/artifacts/17045785764). Verified downloaded archive SHA-256 `5c856e6b38fdc92427062af89a3d90fb7af39d542ef3be5f3a596edca0a7a3a6`, notices and 11,048,960-byte DLL SHA-256 `511551cdca7a258ea08313136a119c96a56a16d1910a9c2516debada77301f07`, PE32+ x64 UCRT, GetAddonDef and embedded version 1.1.2.1953 with exact run and commit. In-game acceptance remains separate.
+
 
 ## Complete Loadout capture update — #1952 engineering qualified
 
