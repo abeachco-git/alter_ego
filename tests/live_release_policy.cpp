@@ -775,6 +775,49 @@ int case_live_release_policy(int,char**){
         assert(Health::Classify(Health::Entry(failures.Entries(),bank),true,false)==Health::OperationHealth::Suspended);
         FailurePolicy::Entry complete;complete.sampled=true;complete.lastStatus=GWL_OK;
         assert(Health::Classify(complete,false,false)==Health::OperationHealth::Operational);
+        // Exercise the same presentation selection used by every diagnostic row.
+        for(const auto& domain:Health::Domains){
+            const auto bit=domain.bit;
+            using H=FailurePolicy::HostAdmission;
+            FailurePolicy policy;
+            Continuity missing,current,expired,unpublished;
+            missing.Add(bit,true,false,false,false);
+            current.Add(bit,true,true,true,false);
+            expired.Add(bit,true,false,false,true);
+            unpublished.Add(bit,true,true,false,true);
+            auto read=[&](uint64_t request){
+                assert(policy.Claim(bit,now)==GWL_OK);
+                policy.Finish(bit,GWL_OK,now);
+                policy.AwaitAdmission(bit,request);
+            };
+            auto entry=[&]()->const FailurePolicy::Entry&{return Health::Entry(policy.Entries(),bit);};
+            auto ok=[&](const Continuity& c){return Health::DiagnosticOperational(entry(),policy.SharedSuspended(),(policy.Degraded()&bit)!=0,c,bit);};
+            read(1);
+            assert(!ok(missing));
+            assert(std::string_view(Health::HostAdmissionLabel(entry()))=="Accepted; host pending");
+            policy.ReportAdmission(bit,1,H::Admitted);
+            assert(ok(current));
+            read(2);
+            assert(ok(current)&&!ok(expired)&&!ok(unpublished));
+            assert(entry().hostAdmission==H::Pending);
+            assert(std::string_view(Health::HostAdmissionLabel(entry()))=="Accepted; host pending");
+            policy.ReportAdmission(bit,2,H::Admitted);
+            assert(ok(current));
+            read(3);
+            policy.ReportAdmission(bit,3,H::Withheld);
+            assert(!ok(current));
+            read(4);
+            policy.ReportAdmission(bit,4,H::NoFacts);
+            assert(!ok(current));
+            assert(policy.Claim(bit,now)==GWL_OK);
+            policy.Finish(bit,GWL_INCOMPATIBLE_LAYOUT,now);
+            assert(!ok(current));
+            policy=FailurePolicy{};
+            read(5);
+            assert(!ok(missing));
+            policy.ReportAdmission(bit,5,H::Admitted);
+            assert(ok(current));
+        }
         using Admission=FailurePolicy::HostAdmission;
         failures.AwaitAdmission(bank,100);
         auto entry=Health::Entry(failures.Entries(),bank);

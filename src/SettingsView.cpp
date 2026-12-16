@@ -322,7 +322,7 @@ const char* DomainLabel(const Snapshot& live,const Domain& domain){
     if(live.degradedOperations&domain.bit)return domain.apiAlternative?"Degraded; API alternative":"Degraded; Live-only affected";
     if(const auto label=ContinuityLabel(live.continuity,domain.bit,live.captureWaiting,e))return label;
     switch(Classify(e,live.sharedLayoutSuspended,(live.degradedOperations&domain.bit)!=0)){
-    case OperationHealth::Operational:return HostAdmissionLabel(e);
+    case OperationHealth::Operational:return DiagnosticOperational(e,live.sharedLayoutSuspended,(live.degradedOperations&domain.bit)!=0,live.continuity,domain.bit)?"Operational":HostAdmissionLabel(e);
     case OperationHealth::NotChecked:return domain.bit==GWL_CAP_FAST_LOAD?"Not tested":"Not checked";
     case OperationHealth::TemporaryFailure:return "Temporary read failure";
     default:return Result(e);
@@ -394,7 +394,8 @@ void RenderLiveSettings(const Snapshot& live){
                 if(!(live.capabilities&domain.bit))continue;
                 const auto health=Classify(Entry(live.operationHealth,domain.bit),
                     live.sharedLayoutSuspended,(live.degradedOperations&domain.bit)!=0);
-                const bool ok=health==OperationHealth::Operational&&HostAdmissionOperational(Entry(live.operationHealth,domain.bit))&&!live.continuity.Missing(domain.bit);
+                const bool ok=DiagnosticOperational(Entry(live.operationHealth,domain.bit),live.sharedLayoutSuspended,
+                    (live.degradedOperations&domain.bit)!=0,live.continuity,domain.bit);
                 const char* label=DomainLabel(live,domain);
                 const float width=ok?mark:ImGui::CalcTextSize(label).x;
                 const float start=ImGui::GetCursorScreenPos().x;

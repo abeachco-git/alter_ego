@@ -61,6 +61,11 @@ inline bool HostAdmissionOperational(const FailurePolicy::Entry& e){
     using H=FailurePolicy::HostAdmission;
     return e.hostAdmission==H::Admitted||e.hostAdmission==H::NotTracked;
 }
+// Pending is a latest-request state, not a loss of already published evidence.
+inline bool DiagnosticOperational(const FailurePolicy::Entry& e,bool shared,bool degraded,const Continuity& c,uint64_t bit){
+    return Classify(e,shared,degraded)==OperationHealth::Operational&&!c.Missing(bit)&&!(c.starved&bit)&&
+        (HostAdmissionOperational(e)||(e.hostAdmission==FailurePolicy::HostAdmission::Pending&&(c.committed&bit)&&(c.published&bit)));
+}
 inline const char* ContinuityLabel(const Continuity& c,uint64_t bit,uint64_t waiting,const FailurePolicy::Entry& e){
     if(!c.Missing(bit))return nullptr;
     if(c.committed&bit)return "Current receipt awaiting publication";
