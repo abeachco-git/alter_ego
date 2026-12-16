@@ -184,6 +184,8 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
         auto& projected=v.inventory.liveItems.back().slot;
         if(item.stat_id||item.stat_explicitly_empty)projected.stat=item.stat_id;
         projected.upgrades=item.upgrades;projected.infusions=item.infusions;
+        v.inventory.liveItems.back().upgradesComplete=item.upgrades_observed;
+        v.inventory.liveItems.back().infusionsComplete=item.infusions_observed;
         v.displayEquipmentReferences[{address.account,address.name}]=publicationUs;
         if(!item.id)continue;
         // Installed component references describe their actual parent slot;
@@ -272,12 +274,19 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
             item.stat_explicitly_empty=C::EmptySelection(row.stat_id);
             if(const auto binding=Live::DecodeBinding(instance.equipment.binding))
                 ApplyEquipmentBinding(item,ItemBinding::FromDecoded(*binding));
-            const auto components=[&](const auto& sockets,auto& ids){
-                for(uint32_t i=0;i<std::size(sockets);++i)if(C::Positive(sockets[i])){
-                    ids.push_back(sockets[i].value);
+            const auto components=[](const auto& sockets,const auto& applicability,auto& ids,auto& positions){
+                bool complete=true;
+                for(size_t i=0;i<std::size(sockets);++i){
+                    const auto state=Live::InterpretSocket(applicability[i],sockets[i]);
+                    if(C::Positive(sockets[i])){
+                        ids.push_back(sockets[i].value);
+                        positions[i]={SocketPositionState::Installed,sockets[i].value};
+                    }else if(state!=Live::SocketEvidence::Unused&&state!=Live::SocketEvidence::Inapplicable)complete=false;
                 }
+                return complete;
             };
-            components(row.upgrades,item.upgrades);components(row.infusions,item.infusions);
+            item.upgrades_observed=components(row.upgrades,instance.equipment.sockets.upgrades,item.upgrades,item.upgrade_positions);
+            item.infusions_observed=components(row.infusions,instance.equipment.sockets.infusions,item.infusions,item.infusion_positions);
         }
         if(item.id||item.explicitly_empty)active.equipment.push_back(std::move(item));
     }
@@ -505,6 +514,15 @@ inline void ReindexView(ReadModel& next){
         return LocationLess(next.inventory.rows[a].slot,next.inventory.rows[b].slot);
     });
     for(const auto& s:next.inventory.states)next.scopes[{s.account,s.scope,s.character}]=s;
+}
+// Finalize the derived browsing copy, never the stored API snapshot. The API
+// supplies a pool per component. Split out only contributions attributable to
+// a physical parent. A Live reference cannot create another owned copy.
+inline void ReconcileInstalledEquipment(ReadModel& v){
+    using namespace NativeInventory;
+    if(v.displayEquipmentReferences.empty())return;
+    LiveItemAdmission admission;admission.equipmentReferences=v.displayEquipmentReferences;
+    if(ReconcileInstalledPools(v.inventory,admission))ReindexView(v);
 }
 inline void FilterIdentityView(ReadModel& next,bool existingIndex=false){
     const auto safe=[&](const std::string& account,const std::string& name){

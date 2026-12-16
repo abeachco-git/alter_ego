@@ -122,6 +122,8 @@ struct SelectedItemProjection {
         LocationAmount amount;
         for(auto i:rows){
             if(UsageOnlyAt(source,i)){++amount.usageLocations;continue;}
+            const auto& s=RowAt(source,i).slot;
+            if(s.equipmentTemplate&&corroborated.count(i))++amount.usageLocations;
             amount.hasQuantity=true;
             if(UnknownAt(source,i))amount.unknown=true;
             else amount.quantity+=RowAt(source,i).slot.count;

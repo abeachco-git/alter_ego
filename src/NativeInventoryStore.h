@@ -80,6 +80,8 @@ struct Projection {
 // Guild leadership is account-qualified. A retained but failed membership
 // observation cannot authorize access. Permission/credential qualification is
 // supplied by the registry owner, never inferred from cached guild stock.
+// Finalize a derived projection once. Returns whether row indexes must be rebuilt.
+bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admission);
 std::set<std::string> VerifiedGuildIds(const Projection& p,const std::set<std::string>& permittedAccounts);
 // Unknown ownership differs from a verified empty roster.
 std::optional<std::set<std::string>> ReadRoster(Database::Connection& db,const std::string& account);

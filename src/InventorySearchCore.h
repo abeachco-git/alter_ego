@@ -42,6 +42,17 @@ struct InventorySearchGroup{uint32_t id=0;int64_t count=0;std::string name;std::
         std::string rarity{},type{},chat{};
         std::vector<const LiveItemEvidence*> corroboratingLocations{};
 };
+// Group the same selected rows as search and detail. Usage contributes
+// locations without manufacturing quantities, including in another group.
+template<class Path>
+std::map<GroupPath,int64_t> InventoryGroupCounts(const InventorySearchGroup& g,Path path){
+    std::map<GroupPath,int64_t> counts;
+    for(const auto* r:g.locations)counts[path(r->slot)]+=r->slot.count;
+    for(const auto* r:g.liveLocations)counts[path(r->slot)]+=LiveQuantityKnown(r->slot)?r->slot.count:0;
+    for(const auto* w:g.balances)counts[{w->account,{},"Wallet"}]+=w->value;
+    for(const auto* r:g.guildLocations)counts[GuildGroupPath(r->slot.account)]+=r->slot.count;
+    return counts;
+}
 // Pair retained instance metadata only where the common current selection
 // has not superseded that occupant/quantity. Materials are semantic balances.
 class InventoryDisplaySelection {

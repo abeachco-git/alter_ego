@@ -1,0 +1,226 @@
+#pragma once
+namespace {
+#include "SocketCatalog.h"
+void EquipmentOwnershipRegression(){
+    using namespace AlterEgo;
+    using namespace NativeInventory;
+    namespace S=NativeAccounts::InventorySource;
+    namespace P=Live::Configuration::Persistence;
+    S::ReadModel base;
+    CharacterIdentity::Address address{"a","Nuly",{17,{},3},base.credentialEpoch};
+    address.binding.evidence.profession="Warrior";
+    base.bindings["a"]["Nuly"]=address.binding;
+    base.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+    const auto add=[&](S::ReadModel& v,const std::string& name,const Json& equipment){
+        for(auto slot:ParseEquipment(Json{{"equipment",equipment}},"a",name)){
+            Row row;row.slot=slot;row.name=std::to_string(slot.id);row.captured=120;
+            v.inventory.rows.push_back(row);
+        }
+    };
+    const auto api=Json::parse(R"([{"id":101,"slot":"WeaponA1","location":"Equipped","upgrades":[77],"infusions":[80]}])");
+    for(const auto* other:{"Second","Third","Fourth"})add(base,other,api);
+    Row loose;loose.slot=ParseSlot(Json{{"id",77},{"count",1}},"a","Bank","","0",true);
+    base.inventory.rows.push_back(loose);
+    const auto check=[&](S::ReadModel& v,uint32_t id,int64_t total,int64_t installed,size_t locations,int64_t local=0,size_t templateLocations=0){
+        LiveItemAdmission admission;admission.equipmentReferences=v.displayEquipmentReferences;
+        auto allow=[](const auto&){return true;};
+        const auto detail=PrepareSelectedItem(v.inventory,v.index[id],id,{},false,allow,admission);
+        const auto groups=SearchInventory(v.inventory,{},{}, "",{},{},{},{},0,0,false,true,false,
+            allow,allow,allow,allow,{},{},admission);
+        const auto found=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.id==id;});
+        size_t n=0,uses=0;
+        int64_t localCount=0;
+        const GroupPath path{"a","Nuly","Equipment"};
+        for(const auto& group:detail.locations)for(auto i:group.rows){
+            const auto& slot=detail.RowAt(v.inventory,i).slot;
+            if(slot.character!="Nuly")continue;
+            ++n;
+            if(slot.equipmentTemplate)assert(LocationLabel(slot).find("Template ")!=std::string::npos);
+        }
+        for(const auto& group:detail.locations){
+            if(group.rows.empty()||detail.RowAt(v.inventory,group.rows[0]).slot.character!="Nuly")continue;
+            auto amount=detail.LocationAmounts(v.inventory,group.rows);
+            localCount+=amount.quantity;uses+=amount.usageLocations;
+        }
+        assert(localCount==local&&uses==templateLocations);
+        int64_t grid=0;size_t cells=0;
+        for(const auto& part:PhysicalSections(v.inventory,path,false,false,admission))
+            for(size_t i=0;i<part.cells.size();++i)if(part.ItemAt(i)==id){
+                ++cells;
+                if(const auto* entry=part.EquipmentAt(i))grid+=entry->RetrievedQuantity().value_or(0);
+            }
+        assert(grid==local&&cells==(locations?1u:0u));
+        if(detail.personalTotal!=total||detail.observedTotal!=installed||n!=locations)std::cerr<<"component "<<id<<" totals "<<detail.personalTotal<<" installed "<<detail.observedTotal<<" locations "<<n<<" expected "<<total<<","<<installed<<","<<locations<<"\n";
+        assert(detail.personalTotal==total&&detail.observedTotal==installed&&n==locations);
+        assert((found!=groups.end())==(total>0||locations>0));
+        if(found!=groups.end()){
+            assert(found->count==total);
+            auto counts=InventoryGroupCounts(*found,[](const Slot& slot){
+                return GroupPath{slot.account,slot.character,slot.scope};
+            });
+            assert(counts[path]==local);
+        }
+    };
+    const auto snapshot=[&](const std::vector<GWL_EquipmentInstanceRow>& rows){
+        constexpr auto caps=GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS;
+        assert(gwl_contract::scoped_equipment_instances(GWL_CONFIGURATION_ALL,rows.data(),static_cast<uint32_t>(rows.size()),caps));
+        Character ch;ch.profession="Warrior";
+        P::BrowsingHistory history;
+        std::vector<GWL_ExtendedEquipmentRow> fields;
+        std::set<int> tabs;
+        for(const auto& r:rows){fields.push_back(r.equipment);tabs.insert(r.equipment.appearance.equipment.template_index+1);}
+        for(int tab:tabs){
+            const auto body=Live::Configuration::ProjectExtendedEquipmentTab<SocketCatalog>(fields,caps,ch,GWL_CONFIGURATION_ALL,tab);
+            assert(body);
+            history.Observe(P::Receipt{P::EquipmentFields(tab,&*body,tab==1,true)},100000000);
+        }
+        return history;
+    };
+    const auto apply=[&](S::ReadModel v,const P::BrowsingHistory& history,const std::vector<GWL_EquipmentInstanceRow>& rows){
+        S::ReindexView(v);
+        const auto bodies=history.Project("Warrior",[](uint32_t){return std::string{};});
+        S::ProjectBrowsingEquipmentReferences(v,address,bodies,history,&rows,100000000,100000000);
+        S::ReconcileInstalledEquipment(v);
+        return v;
+    };
+    for(uint32_t sigil:{77u,78u,0u}){
+        auto v=base;add(v,"Nuly",api);
+        GWL_EquipmentInstanceRow r{};
+        auto& row=r.equipment.appearance.equipment;
+        row.slot=GWL_EQUIP_WEAPON_A_MAIN;row.active={GWL_VALUE_KNOWN,1};row.state=GWL_SLOT_OCCUPIED;
+        row.item_id={GWL_VALUE_KNOWN,101};row.upgrades[0]={GWL_VALUE_KNOWN,sigil};
+        r.equipment.sockets.upgrades[0]=GWL_APPLICABLE;r.equipment.sockets.upgrades[1]=GWL_INAPPLICABLE;
+        r.instance_group={GWL_VALUE_KNOWN,1};
+        v=apply(v,snapshot({r}),{r});
+        check(v,77,sigil==77?5:4,sigil==77?4:3,sigil==77?1:0,sigil==77?1:0,sigil==77?1:0);
+        check(v,80,4,4,1,1);
+        if(sigil==78)check(v,78,0,0,1,0,1);
+    }
+    auto empty=base;empty.inventory.rows.clear();
+    const auto gear=[](uint32_t slot,uint32_t item,uint32_t tab,uint32_t group){
+        GWL_EquipmentInstanceRow r{};
+        auto& row=r.equipment.appearance.equipment;
+        row.slot=slot;row.active={GWL_VALUE_KNOWN,tab==1?1u:0u};row.template_index=tab-1;
+        row.state=item?GWL_SLOT_OCCUPIED:GWL_SLOT_EMPTY;
+        if(item)row.item_id={GWL_VALUE_KNOWN,item};
+        if(group)r.instance_group={GWL_VALUE_KNOWN,group};
+        return r;
+    };
+    // Nine installed copies, seventeen uses. Distinct parent groups are
+    // deliberately insufficient evidence of distinct component ownership.
+    auto nine=empty;
+    Json equipped=Json::array();
+    std::vector<GWL_EquipmentInstanceRow> all;
+    const auto equipInfusions=[&](uint32_t tab,uint32_t slot,int count){
+        const auto id=200+slot;
+        auto r=gear(slot,id,tab,static_cast<uint32_t>(all.size()+1));
+        for(int i=0;i<3;++i){
+            r.equipment.sockets.infusions[i]=i<count?GWL_APPLICABLE:GWL_INAPPLICABLE;
+            if(i<count)r.equipment.appearance.equipment.infusions[i]={GWL_VALUE_KNOWN,80};
+        }
+        all.push_back(r);
+        if(tab==1)equipped.push_back({{"id",id},{"location",slot==GWL_EQUIP_BACK?"EquippedFromLegendaryArmory":"Equipped"},
+            {"slot",Live::Configuration::EquipmentSlot(slot)},{"infusions",std::vector<int>(count,80)}});
+    };
+    for(int tab=1;tab<=2;++tab){
+        equipInfusions(tab,GWL_EQUIP_BACK,2);equipInfusions(tab,GWL_EQUIP_HELM,1);
+        equipInfusions(tab,GWL_EQUIP_LEGGINGS,1);
+        equipInfusions(tab,tab==1?GWL_EQUIP_COAT:GWL_EQUIP_ACCESSORY_1,1);
+        equipInfusions(tab,tab==1?GWL_EQUIP_GLOVES:GWL_EQUIP_ACCESSORY_2,1);
+        equipInfusions(tab,tab==1?GWL_EQUIP_RING_2:GWL_EQUIP_RING_1,tab==1?3:2);
+    }
+    add(nine,"Nuly",equipped);
+    auto shared=snapshot(all);
+    auto mixed=apply(nine,shared,all);
+    check(mixed,80,9,9,17,9,17);
+    // Same physical parent across two templates, plus an independent one.
+    auto rune=gear(GWL_EQUIP_HELM,102,1,1);
+    rune.equipment.appearance.equipment.upgrades[0]={GWL_VALUE_KNOWN,79};
+    rune.equipment.sockets.upgrades[0]=GWL_APPLICABLE;rune.equipment.sockets.upgrades[1]=GWL_INAPPLICABLE;
+    auto second=rune;second.equipment.appearance.equipment.slot=GWL_EQUIP_COAT;
+    second.equipment.appearance.equipment.item_id.value=202;second.instance_group.value=2;
+    auto reused=rune;reused.equipment.appearance.equipment.active.value=0;reused.equipment.appearance.equipment.template_index=1;
+    std::vector<GWL_EquipmentInstanceRow> runes{rune,second,reused};
+    auto armor=empty;
+    add(armor,"Nuly",Json::parse(R"([{"id":102,"slot":"Helm","location":"Equipped","upgrades":[79]},{"id":202,"slot":"Coat","location":"Equipped","upgrades":[79]}])"));
+    auto two=apply(armor,snapshot(runes),runes);check(two,79,2,2,3,2,3);
+    rune.instance_group={};rune.equipment.appearance.equipment.upgrades[0].value=0;
+    auto cleared=apply(armor,snapshot({rune}),{rune});check(cleared,79,1,1,1,1);
+    auto amulet=gear(GWL_EQUIP_AMULET,103,1,0);
+    amulet.equipment.appearance.equipment.infusions[0]={GWL_VALUE_KNOWN,81};
+    amulet.equipment.sockets.infusions[0]=GWL_APPLICABLE;
+    for(int i=1;i<3;++i)amulet.equipment.sockets.infusions[i]=GWL_INAPPLICABLE;
+    auto trinket=empty;
+    add(trinket,"Nuly",Json::parse(R"([{"id":103,"slot":"Amulet","location":"Equipped","infusions":[81]}])"));
+    auto enriched=apply(trinket,snapshot({amulet}),{amulet});check(enriched,81,1,1,1,1,1);
+    amulet.equipment.appearance.equipment.infusions[0].value=0;
+    auto removed=apply(trinket,snapshot({amulet}),{amulet});check(removed,81,0,0,0);
+    auto stale=empty;add(stale,"Nuly",api);
+    for(auto id:{0u,999u}){
+        auto changed=gear(GWL_EQUIP_WEAPON_A_MAIN,id,1,0);
+        auto replacement=apply(stale,snapshot({changed}),{changed});
+        check(replacement,77,0,0,0);check(replacement,80,0,0,0);
+    }
+    auto unknown=gear(GWL_EQUIP_WEAPON_A_MAIN,101,1,0);
+    unknown.equipment.sockets.upgrades[0]=GWL_APPLICABLE;
+    auto partial=apply(stale,snapshot({unknown}),{unknown});
+    check(partial,77,1,1,1,1);check(partial,80,1,1,1,1);
+    // A new API publication and an inactive character reuse the same
+    // independently admitted browsing snapshot without renewing it.
+    unknown.equipment.appearance.equipment.upgrades[0]={GWL_VALUE_KNOWN,0};
+    unknown.equipment.sockets.upgrades[1]=GWL_INAPPLICABLE;
+    auto history=snapshot({unknown});
+    auto newer=empty;add(newer,"Nuly",api);
+    for(auto& row:newer.inventory.rows)row.captured=200;
+    auto refreshed=apply(newer,history,{unknown});check(refreshed,77,0,0,0);
+    assert(history.Project("Warrior",[](uint32_t){return std::string{};}).equipmentStamp==100000000);
+    auto other=newer;++other.bindings["a"]["Nuly"].revision;
+    auto unrelated=apply(other,history,{unknown});assert(unrelated.displayEquipmentReferences.empty());
+    // Reopen the real private cache after two API publications. Only a
+    // session-qualified receipt may select the independently stored fields.
+    {
+        TestSupport::ScratchDirectory scratch("ae-installed");
+        const auto root=scratch.path("data");
+        const Storage::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
+        address.binding.evidence={"2021-02-03T04:05:06Z","Warrior","Human"};
+        empty.bindings["a"]["Nuly"]=address.binding;
+        {
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),Database::Connection::OpenMode::Create);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('a',3);"
+                "INSERT INTO cache_character_bindings VALUES('a','Nuly',17,'2021-02-03T04:05:06Z','Warrior','Human',3);");
+        }
+        const auto physical=ParseEquipment(Json{{"equipment",equipped}},"a","Nuly");
+        assert(Record(root,{"a","Equipment","Nuly","Ready",90,90},&physical));
+        std::vector<P::Field> fields;
+        for(const auto& entry:shared.rows)fields.push_back(entry.field);
+        const auto receipt=Cache::LiveConfigurationStore::CaptureFields(root,address,100000000,fields,[]{return true;});
+        assert(receipt.fields.size()==fields.size());
+        P::BrowsingHistory admitted;admitted.Observe(receipt,100000000);
+        Live::RuntimeHost::RetainedConfigurationObservation retained;
+        retained.address=address;
+        retained.bodies=std::make_shared<const P::BrowsingBodies>(admitted.Project("Warrior",[](uint32_t){return std::string{};}));
+        CharacterActivity::Tracker activity;
+        activity.FenceBindings("a",{{"Nuly",address.binding}});
+        activity.ObserveBound(address,34,true,95);activity.Finish(110);
+        assert(retained.Eligible(address,activity.InactiveLiveSession({"a","Nuly"},address.binding)));
+        assert(!retained.Eligible(address,120));
+        for(int stamp:{120,180}){
+            assert(Record(root,{"a","Equipment","Nuly","Ready",stamp,stamp},&physical));
+            auto disk=empty;disk.inventory=ReadPrivate(root);
+            assert(!disk.inventory.privateReadFailed);
+            {
+                Cache::AccountCacheConnection db(paths.AccountCache().u8string(),Database::Connection::OpenMode::Existing);
+                const auto stored=Cache::LiveConfigurationStore::Read(db,address);
+                assert(!stored.empty()&&std::all_of(stored.begin(),stored.end(),[](const auto& entry){return entry.observedUs==100000000;}));
+            }
+            auto restored=apply(disk,admitted,all);check(restored,80,9,9,17,9,17);
+            if(stamp!=180)continue;
+            const auto unlock=ParseArmory(Json::array({Json{{"id",80},{"count",6}}}),"a");
+            assert(Record(root,{"a","Legendary Armory","","Ready",stamp,stamp},&unlock));
+            disk.inventory=ReadPrivate(root);EnrichProjection(disk.inventory,{});
+            auto reusable=apply(disk,admitted,all);check(reusable,80,6,0,17,0,17);
+        }
+    }
+}
+}

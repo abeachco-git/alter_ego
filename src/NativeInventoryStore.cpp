@@ -4,6 +4,130 @@
 #include "LiveMaterialsStore.h"
 
 namespace AlterEgo::NativeInventory {
+bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admission){
+    const auto selection=LiveStockSelection::From(inventory.liveItems,admission,inventory.rows);
+    using Pool=std::tuple<std::string,std::string,uint32_t>;
+    using Parent=std::tuple<std::string,std::string,std::string>;
+    using Socket=std::tuple<std::string,std::string,std::string,bool,uint32_t>;
+    auto& rows=inventory.rows;
+    std::map<Pool,size_t> pools;
+    std::map<Parent,Slot*> parents;
+    std::map<Socket,std::vector<const Slot*>> uses;
+    std::map<Pool,std::map<uint32_t,int64_t>> perTab;
+    for(const auto& e:inventory.liveItems){
+        const auto& s=e.slot;
+        if(!s.equipmentReference||!s.id||!selection.Selected(e))continue;
+        const auto sep=s.position.find("/Installed ");
+        if(sep==std::string::npos)continue;
+        ++perTab[{s.account,s.character,s.id}][s.equipmentTemplate];
+        if(s.equipmentTemplateActive)uses[{s.account,s.character,s.position.substr(0,sep),
+            s.position.find("/Installed infusion ")!=std::string::npos,s.id}].push_back(&s);
+    }
+    const auto relevant=[&](const Slot& s){
+        return s.scope=="Equipment"&&admission.equipmentReferences.count({s.account,s.character});
+    };
+    for(size_t i=0;i<rows.size();++i){
+        auto& s=rows[i].slot;
+        if(!relevant(s))continue;
+        if(InstalledObservation(s)){
+            if(s.position=="@installed/equipment/"+std::to_string(s.id))pools[{s.account,s.character,s.id}]=i;
+            continue;
+        }
+        const auto slash=s.position.find('/');
+        if(slash==std::string::npos||!PositionIndex(std::string_view(s.position).substr(0,slash)))continue;
+        auto [it,unique]=parents.emplace(Parent{s.account,s.character,s.position.substr(slash+1)},&s);
+        if(!unique)it->second=nullptr;
+    }
+    std::vector<Row> paired;
+    std::map<Pool,int64_t> original;
+    std::map<Pool,std::vector<size_t>> displaced;
+    const auto reconcile=[&](size_t index,const std::string& slot,uint32_t parent,bool infusion){
+        auto& source=rows[index];auto& s=source.slot;
+        if(!s.count)return;
+        const auto* current=selection.At(s.account,s.scope,s.character,"@equipped/"+slot);
+        // A matching physical slot is published at its API coordinate.
+        const auto physical=parents.find({s.account,s.character,slot});
+        if(physical!=parents.end()){
+            if(!physical->second)return;
+            if(!current)current=selection.Position(*physical->second);
+        }
+        if(!current||!current->slot.equipmentTemplateActive)return;
+        const auto& live=current->slot;
+        if(live.id==parent){
+            auto& available=uses[{s.account,s.character,"@equipped/"+slot,infusion,s.id}];
+            if(!available.empty()){
+                const auto& use=*available.back();available.pop_back();
+                auto part=source;
+                part.slot.count=1;
+                part.slot.position=std::string(InstalledPrefix)+use.position.substr(use.position.find('/')+1);
+                part.slot.equipmentTemplate=use.equipmentTemplate;
+                part.slot.equipmentTemplateActive=true;
+                paired.push_back(std::move(part));--s.count;return;
+            }
+            if(!(infusion?current->infusionsComplete:current->upgradesComplete))return;
+        }
+        // Different or explicitly empty parent, or a complete list that
+        // excludes this occurrence. Preserve independently supported reuse.
+        displaced[{s.account,s.character,s.id}].push_back(index);--s.count;
+    };
+    for(const auto& row:rows){
+        const auto& s=row.slot;
+        if(relevant(s)&&InstalledObservation(s))original[{s.account,s.character,s.id}]+=s.count;
+    }
+    for(const auto& [key,parent]:parents){
+        if(!parent||parent->count!=1)continue;
+        for(int kind=0;kind<2;++kind){
+            auto& ids=kind?parent->infusions:parent->upgrades;
+            for(auto id:ids){
+                const auto pool=pools.find({parent->account,parent->character,id});
+                if(pool!=pools.end())reconcile(pool->second,std::get<2>(key),parent->id,kind!=0);
+            }
+            // The parent detail and hover must show the same selected
+            // components as its installed children. Never copy a new
+            // parent's sockets into a displaced API item.
+            if(parent->priorEquipmentLocation){ids.clear();continue;}
+            const auto* observed=selection.Position(*parent);
+            if(!observed||observed->slot.id!=parent->id)continue;
+            const auto& live=kind?observed->slot.infusions:observed->slot.upgrades;
+            if(kind?observed->infusionsComplete:observed->upgradesComplete)ids=live;
+            else{
+                // Merge positive occurrences one-to-one. A partial list
+                // cannot establish which other installed IDs disappeared.
+                auto remaining=ids;
+                for(auto id:live){
+                    const auto found=std::find(remaining.begin(),remaining.end(),id);
+                    if(found==remaining.end())ids.push_back(id);else remaining.erase(found);
+                }
+            }
+        }
+    }
+    for(size_t i=0;i<rows.size();++i){
+        const auto& s=rows[i].slot;
+        if(!relevant(s)||s.position.rfind(ArmorySocketPrefix,0)!=0)continue;
+        std::string_view tail(s.position);tail.remove_prefix(ArmorySocketPrefix.size());
+        const auto cut=tail.find('/');
+        if(cut==std::string_view::npos)continue;
+        const auto parent=PositionIndex(tail.substr(0,cut));
+        tail.remove_prefix(cut+1);
+        if(!parent||tail.size()<3||tail[1]!='/'||(tail[0]!='0'&&tail[0]!='1'))continue;
+        reconcile(i,s.position.substr(s.position.rfind('/')+1),*parent,tail[0]=='1');
+    }
+    // A change on one template cannot disprove copies still used elsewhere.
+    // Bound retained quantities by the API pool, never add template counts.
+    for(const auto& [key,removed]:displaced){
+        int64_t peak=0;
+        for(const auto& usage:perTab[key])peak=std::max(peak,usage.second);
+        auto keep=std::min(original[key],peak)-(original[key]-static_cast<int64_t>(removed.size()));
+        for(auto index:removed)if(keep>0){++rows[index].slot.count;--keep;}
+    }
+    if(paired.empty()&&displaced.empty())return false;
+    rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const Row& row){
+        return relevant(row.slot)&&InstalledObservation(row.slot)&&!row.slot.count;
+    }),rows.end());
+    for(auto& row:paired)rows.push_back(std::move(row));
+    return true;
+}
+
 std::set<std::string> VerifiedGuildIds(const Projection& p,const std::set<std::string>& permittedAccounts) {
     std::set<std::string> result;
     for(const auto& state:p.states){

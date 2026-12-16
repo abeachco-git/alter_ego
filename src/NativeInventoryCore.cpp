@@ -133,7 +133,8 @@ std::vector<Slot> ParseEquipment(const Json& j,const std::string& account,const 
     const auto& equipment=j.at("equipment");
     if(!equipment.is_array())throw std::runtime_error("Invalid equipment response");
     std::vector<Slot> out;size_t i=0;
-    SocketCounts ordinary,standalone,activeLegendary,unqualified;
+    SocketCounts ordinary,standalone,activeLegendary,unqualified,attributed;
+    std::vector<Slot> activeSockets;
     std::map<uint32_t,SocketCounts> legendaryTabs;
     for(const auto& raw:equipment){
         if(!raw.is_object())throw std::runtime_error("Invalid equipment row");
@@ -162,6 +163,17 @@ std::vector<Slot> ParseEquipment(const Json& j,const std::string& account,const 
             }
             if(location=="EquippedFromLegendaryArmory"){
                 for(const auto& [id,n]:counts)AddSocketCount(activeLegendary,id,n);
+                // Keep the existing cross-template pool calculation. Split
+                // only independently located contributions out of its result.
+                if(!slot.empty())for(int kind=0;kind<2;++kind){
+                    const auto& ids=kind?parsed.infusions:parsed.upgrades;
+                    for(size_t index=0;index<ids.size();++index){
+                        auto part=InstalledSlot(parsed,ids[index],1,"active/"+std::to_string(parsed.id)+"/"+
+                            std::to_string(kind)+"/"+std::to_string(index)+"/"+pos);
+                        activeSockets.push_back(std::move(part));
+                        AddSocketCount(attributed,ids[index],1);
+                    }
+                }
                 continue;
             }
             if(tabs.empty()){
@@ -189,7 +201,8 @@ std::vector<Slot> ParseEquipment(const Json& j,const std::string& account,const 
         const auto separate=standalone[id];
         if(remaining>separate)AddSocketCount(ordinary,id,remaining-separate);
     }
-    for(const auto& [id,n]:activeLegendary)AddSocketCount(ordinary,id,n);
+    for(const auto& [id,n]:activeLegendary)AddSocketCount(ordinary,id,n-attributed[id]);
+    out.insert(out.end(),activeSockets.begin(),activeSockets.end());
     Slot parent;parent.account=account;parent.scope="Equipment";parent.character=character;
     for(const auto& [id,n]:ordinary){
         if(n>0)out.push_back(InstalledSlot(parent,id,n,"equipment/"+std::to_string(id)));

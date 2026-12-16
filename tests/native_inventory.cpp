@@ -49,7 +49,9 @@
 #include "../src/LiveMaterialsPolicy.h"
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
+#include "EquipmentOwnership.h"
 int case_native_inventory(int,char**){
+    EquipmentOwnershipRegression();
     {
         namespace Source=AlterEgo::NativeAccounts::InventorySource;
         Source::ReadModel published;

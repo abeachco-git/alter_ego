@@ -78,6 +78,8 @@ struct LiveItemEvidence {
     // Immutable derived configuration publication identity, separate from
     // the original field observation stamp. Zero keeps legacy receipts.
     int64_t equipmentPublicationUs=0;
+    // A positive list can be partial. Only complete collections establish absence.
+    bool upgradesComplete=false,infusionsComplete=false;
 };
 // Historical bag display evidence is not an active gameplay receipt.
 using BagOwner=std::pair<std::string,std::string>;
@@ -207,6 +209,9 @@ inline constexpr std::string_view InstalledPrefix="@installed/";
 inline bool InstalledObservation(const Slot& s){
     return std::string_view(s.position).substr(0,InstalledPrefix.size())==InstalledPrefix;
 }
+// Active legendary parents are not physical inventory rows. Preserve the
+// component's parent separately without creating a second Armory item.
+inline constexpr std::string_view ArmorySocketPrefix="@installed/active/";
 inline Slot InstalledSlot(const Slot& parent,uint32_t id,int64_t count,std::string position){
     Slot s;s.account=parent.account;s.scope=parent.scope;s.character=parent.character;
     s.position=std::string(InstalledPrefix)+std::move(position);s.id=id;s.count=count;
@@ -266,7 +271,13 @@ struct LiveStockSelection {
         return it==positions.end()?nullptr:it->second;
     }
     const LiveItemEvidence* Position(const Slot& slot)const{
-        if((!LivePositionScope(slot)&&slot.scope!="Equipment")||InstalledObservation(slot))return nullptr;
+        if(InstalledObservation(slot)){
+            // Only the derived publication can pair an API contribution to
+            // one exact active Live usage. Other installed lists are unordered.
+            if(slot.scope!="Equipment"||!slot.equipmentTemplateActive)return nullptr;
+            return At(slot.account,slot.scope,slot.character,"@equipped/"+slot.position.substr(InstalledPrefix.size()));
+        }
+        if(!LivePositionScope(slot)&&slot.scope!="Equipment")return nullptr;
         return At(slot.account,slot.scope,slot.character,slot.position);
     }
     // Independently observed contents take precedence over inferred geometry.

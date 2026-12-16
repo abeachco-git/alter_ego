@@ -502,11 +502,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             visibleLines.clear();tree.Clear();groupCounts.clear();firstGroup.clear();physicalPaths.clear();storageOrder.clear();
             std::map<GroupPath,std::vector<GroupLeaf>> buckets;
             for(size_t i=0;i<groups.size();++i){
-                const auto& g=groups[i];std::map<GroupPath,int64_t> counts;
-                for(const auto* r:g.locations){const auto& s=r->slot;counts[IdentityGroupPath(*v,s.account,s.character,s.scope)]+=s.count;}
-                for(const auto* r:g.liveLocations){const auto& s=r->slot;counts[IdentityGroupPath(*v,s.account,s.character,s.scope)]+=LiveQuantityKnown(s)?s.count:0;}
-                for(const auto* w:g.balances)counts[{w->account,{},"Wallet"}]+=w->value;
-                for(const auto* r:g.guildLocations)counts[GuildGroupPath(r->slot.account)]+=r->slot.count;
+                const auto& g=groups[i];
+                const auto counts=InventoryGroupCounts(g,[&](const Slot& s){
+                    return IdentityGroupPath(*v,s.account,s.character,s.scope);
+                });
                 for(const auto& [path,count]:counts){
                     const bool unknown=HasUnknownItemQuantity(g,[&](const Slot& s){return GroupKey(IdentityGroupPath(*v,s.account,s.character,s.scope))==GroupKey(path);});
                     if(InventoryQuantityVisible(!physical&&hideZero,count,0,unknown))buckets[path].push_back({i,count});
