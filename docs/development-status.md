@@ -1,4 +1,9 @@
 # Development status
+
+## D15.1 fixed installations across equipment templates
+
+[Evidence and regression matrix](package-d15-equipment-ownership.md) supersedes the build 1953 assumption about ordinary equipment. Runtime `213821a67ac6c3968a737d151db047a5d917fa4f`, [GCC/UCRT #1955](https://github.com/abeachco-git/alter_ego/actions/runs/49902364231), attempt 1, [artifact 17047237926](https://github.com/abeachco-git/alter_ego/actions/runs/49902364231/artifacts/17047237926). All five workflows passed, including offline regression, ASan/UBSan and SQLite benchmark. Independently verified archive SHA-256 `cebce8d87da1413fcebf1f2a12158b7ee592c3decb1d85043c9c5a3241730bf8`, notices, PE32+ x64 UCRT, GetAddonDef, linked 1.1.2.1955 and exact commit/run. DLL 11,057,664 bytes, SHA-256 `0f9cf8da08ffad84c3ab55321305add1ad0a3a0ee2d8a0eb97c258ef7c2a1a6e`. Game acceptance pending.
+
 ## D15 installed component reconciliation
 
 [Ownership audit and regression matrix](package-d15-equipment-ownership.md) covers the shared Inventory publication, retained Live sockets and physical stock. Runtime `5260c414f91cf4b389360be3234cd99e7ebc1b92` passed all five same-commit workflows including offline regressions, parser sanitizers and SQLite benchmark. [GCC/UCRT #1953](https://github.com/abeachco-git/alter_ego/actions/runs/49895170430), attempt 1, [artifact 17045785764](https://github.com/abeachco-git/alter_ego/actions/runs/49895170430/artifacts/17045785764). Verified downloaded archive SHA-256 `5c856e6b38fdc92427062af89a3d90fb7af39d542ef3be5f3a596edca0a7a3a6`, notices and 11,048,960-byte DLL SHA-256 `511551cdca7a258ea08313136a119c96a56a16d1910a9c2516debada77301f07`, PE32+ x64 UCRT, GetAddonDef and embedded version 1.1.2.1953 with exact run and commit. In-game acceptance remains separate.

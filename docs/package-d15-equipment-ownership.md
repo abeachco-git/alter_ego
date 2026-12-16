@@ -2,11 +2,35 @@
 
 The owner confirmed nine installed red infusions and seventeen template uses. These are separate measurements. A usage can identify an exact socket without identifying a transferable copy. The sigil report alone cannot establish the provenance of any particular row or the exact contents of the account.
 
-## Evidence and limits
+## D15.1 correction after build 1953
+
+The earlier reasoning treated all installed components as potentially reusable. The owner then confirmed six +10 infusions on distinct ascended weapons across two tabs, and three Accuracy sigils across four uses including one shared aquatic weapon. Build 1953 could show six generic and specific contributions combined, then three generic copies with all six uses still visible. The screenshots establish the display transition. They do not identify the network request, raw instance groups or returned payload.
+
+The production fixture reproduced the extra generic row with six supplied contributions and the shortfall with three. The earlier implementation retained grouped counts for diagnostics but discarded the relationship from the physical parent to the individual template socket during stock selection. The original regression had no ordinary multi-tab case where the API pool was smaller than independently observed fixed stock.
+
+### Common rule for all supported sockets
+
+* Join an admitted component coordinate back to the parent in the same qualified ABI 1.7 observation. Use account, character, template coordinate and component ID. Consume only selected evidence after retained-field contradiction handling. Resolve the cached item definitions before reconciliation.
+* For ordinary gear and ordinary components, use the parent instance group, socket family and socket index. Count a fixed installation once even if several tabs reference it. Distinct groups can distinguish identical item IDs. Never compare group numbers across responses. Without groups, different parent item IDs establish different gear. Equal definitions only establish simultaneous occurrences within a tab or independently supported physical counts. The observed minimum cannot establish unobserved extra copies.
+* Live supplies physical contributions where established. Reuse matched API contributions, absorb overlapping character/component pool quantities once and retain residual API evidence. Preserve separate loose stock, other characters, other accounts, and other storage. Search, grid, location totals and freshness use the selected contribution. A Live physical contribution is installed and cannot be spent as loose stock.
+* Unknown classifications, legendary parents and reusable components do not gain copies from this rule. Armory unlocks remain authoritative for reusable items. The change affects the common upgrade and infusion collections including typed enrichments. It cannot establish tool sockets outside the ABI slot set or other facts the provider did not observe.
+
+### Regression matrix
+
+| Observation | Expected physical and usage result |
+|---|---|
+| Two sets of ordinary weapons, including two instances of one definition, API supplies six then three then zero installed contributions | Six installed across six locations, three separate loose, nine account total on each publication |
+| Shared aquatic weapon plus two terrestrial sockets | Three installed, four locations. Changing only the aquatic group gives four. Omitting that group supplies no extra copy. |
+| Rune, sigil, ring infusion, amulet enrichment, generic accessory upgrade | Each exercised with two, one and zero retrieved contributions. Two distinct ordinary parents give two. A shared parent gives one when no additional API copy is evidenced. An Armory unlock gives one account copy and no duplicate installed stock. |
+| Reusable parent fixture with 17 references | Nine installed across both tabs, including after private cache reread |
+
+These are host regression inputs. In-game verification of the owner's actual groups, classifications and refresh event remains separate. No provider change, API agreement requirement, new polling interval or refresh trigger.
+
+## Original D15 evidence and limits (build 1953)
 
 Reviewed GW2 Live 49ac2642 (ABI 1.7) and Configuration Probe 746a2fe7 including the capture baselines, field catalogue, extended observations and storage research. The provider can publish active and inactive equipment, explicit empty selections, applicability, binding and scoped equipment instance groups. Those groups relate parents within one observation. They do not identify physical installed components across templates, accounts or captures. Binding identifies a restriction. It supplies no multiplicity. The existing contract supports this host change. A Live-only exact count when no physical source exists would require independent evidence of component identity or a physical count. Counting socket references, distinct parent groups or the largest template cannot establish that count.
 
-## Reproduction and correction
+## Original reproduction and correction
 
 Against host bd9d61f9, the production parser and browsing projection gave the test character one generic installed contribution and one usage reference for the same matching sigil. Search correctly counted five including one loose. After a complete replacement or explicit clear it still counted five. The generic installed contribution survived without a matching usage. No original account capture was reconstructed. The regression uses representative item IDs and real production helpers.
 
@@ -22,7 +46,7 @@ D13-R2 localized installed dependency checks for positional stock. Equipment use
 
 | Domain | Evidence owner and production path | Fallback and consequence | Regression |
 |---|---|---|---|
-| Installed upgrades, infusions and enrichments | ReadDisplay, ReconcileInstalledPools, InventoryDisplaySelection, InventoryGroupCounts, PrepareSelectedItem, PhysicalSections and InventoryLocations | API supplies physical counts. Live determines known usage. A paired location reports Live location and API quantity. Usage alone adds no stock. | EquipmentOwnershipRegression inside native_inventory |
+| Installed upgrades, infusions and enrichments | ReadDisplay, ReconcileInstalledPools, InventoryDisplaySelection, InventoryGroupCounts, PrepareSelectedItem, PhysicalSections and InventoryLocations | Live establishes fixed installations under D15.1. API supplies unresolved physical counts. A paired location reports Live location and API quantity. Usage alone adds no stock. | EquipmentOwnershipRegression inside native_inventory |
 | Equipment and build tabs including stats, skills and empty selections | LiveConfiguration, BrowsingHistory and DisplayConfiguration for Characters and browsing. CurrentConfiguration for current recognition. | API supplies unobserved fields. A physical quantity cannot veto a qualified socket. Active recognition stays current-only. | build_compare_core and native_inventory |
 | Automatic retrieval | CharacterScopes::LiveCoverage::Remainder and RefreshEngine::LiveApiRemainder | API may still be needed for physical ownership even with full tab coverage. No new demand or cadence. | section_refresh and auto_refresh_policy |
 | Bags, bank and shared inventory | LiveStorage::QualifyReply, PublishedItemAdmission and LiveStockSelection | Qualified coordinates replace contradictory occupants and dependent children. Unknown stack quantity supplies no number. Independent positions survive. | native_inventory |
@@ -40,7 +64,7 @@ The fixture goes through API parsing, ABI row validation, typed configuration pr
 | Case | Expected selected evidence |
 |---|---|
 | Same sigil on one character, three installed elsewhere and one loose | Five owned, four installed, one matching template location on the first character |
-| Different sigil or explicit clear | Four old copies supported, three installed. New usage alone has unknown physical quantity. Independent infusion unchanged. |
+| Different sigil or explicit clear | Four old copies supported, three installed. Usage without established physical evidence has unknown quantity. Independent infusion unchanged. |
 | Empty or different parent | Attributed old upgrades and infusions leave installed stock |
 | Missing socket evidence | Preserve independent API contributions |
 | Two armor items sharing a rune ID, one repeated in another tab | Two owned across three uses. Clearing one without a group leaves one. |
