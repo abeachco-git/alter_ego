@@ -39,6 +39,7 @@ struct Slot {
     // owned physical copy, and a changed API location is historical.
     bool equipmentReference=false,priorEquipmentLocation=false,armoryReference=false;
     uint32_t equipmentTemplate=0; // one-based, display only
+    bool physicalLiveSocket=false; // derived installed contribution, never loose
     bool equipmentTemplateActive=false; // active at the observation, not a gameplay lease
 };
 inline void ApplyBinding(Slot& s,const ItemBinding::Facts& f){
@@ -272,9 +273,8 @@ struct LiveStockSelection {
     }
     const LiveItemEvidence* Position(const Slot& slot)const{
         if(InstalledObservation(slot)){
-            // Only the derived publication can pair an API contribution to
-            // one exact active Live usage. Other installed lists are unordered.
-            if(slot.scope!="Equipment"||!slot.equipmentTemplateActive)return nullptr;
+            // Only derived contributions have a selected template coordinate.
+            if(slot.scope!="Equipment"||!slot.equipmentTemplate)return nullptr;
             return At(slot.account,slot.scope,slot.character,"@equipped/"+slot.position.substr(InstalledPrefix.size()));
         }
         if(!LivePositionScope(slot)&&slot.scope!="Equipment")return nullptr;

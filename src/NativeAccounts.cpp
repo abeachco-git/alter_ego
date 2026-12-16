@@ -2712,7 +2712,6 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
         else if(entry.instances)ProjectEquipmentInstanceReferences(*next,entry.address,*entry.instances,entry.instanceStamp,nullptr,entry.stamp);
         else if(entry.body)ProjectEquipmentReferences(*next,entry.address,*entry.body,entry.stamp);
     }
-    ReconcileInstalledEquipment(*next);
     for(auto& row:next->inventory.liveItems)if(row.slot.equipmentReference&&row.slot.id){
         if(const auto definition=GW2API::GetItemInfo(row.slot.id)){
             row.name=definition->name;row.rarity=definition->rarity;row.type=definition->type;row.chat=definition->chat_link;
@@ -2724,6 +2723,7 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
             }
         }
     }
+    ReconcileInstalledEquipment(*next);
     std::sort(next->inventory.liveItems.begin(),next->inventory.liveItems.end(),[](const auto& a,const auto& b){
         return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
     });

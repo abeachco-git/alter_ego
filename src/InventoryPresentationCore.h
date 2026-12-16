@@ -147,7 +147,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         if(!allowed(slot.account)||display.Replaced(source.rows[idx]))continue;
         rows.push_back(idx);
         const auto* match=display.Corroboration(source.rows[idx]);
-        if(match){out.corroborated.insert(idx);if(LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);}
+        if(match){out.corroborated.insert(idx);if(slot.physicalLiveSocket||LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);}
         auto effective=match?BindingOverride(slot,match->slot):admission.EquipmentBindingFor(slot);
         if(effective||(match&&match->slot.equipmentReference)){
             auto row=source.rows[idx];if(effective)row.slot=std::move(*effective);

@@ -146,7 +146,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
             const auto& s=override?*override:row.slot;
             if(!allowed(s.account)||!itemMatches(row,s))continue;
             if(!selectedCharacters.Matches(s.account,s.character))continue;
-            const bool fresh=(freshness!=0||transfer)&&((agreement&&LiveQuantityKnown(agreement->slot)&&
+            const bool fresh=(freshness!=0||transfer)&&((agreement&&(s.physicalLiveSocket||LiveQuantityKnown(agreement->slot))&&
                 (!transfer||(!live.Retained(*agreement)&&agreement->slot.liveBinding.has_value())))||itemFresh(row));
             if(!freshnessMatches(fresh))continue;
             if(transfer){auto f=projection.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}

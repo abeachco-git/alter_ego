@@ -4,12 +4,21 @@
 #include <iterator>
 namespace AlterEgo::NativeInventory {
 // A character equipment grid groups definitions, not template references.
-// The underlying API quantities and all displayed Live locations remain
+// The reconciled physical quantities and all displayed Live locations remain
 // independent. Neither a group nor a reference adds an owned copy.
 struct EquipmentGridEvidence {
     std::vector<const Row*> retrieved{};
     std::vector<const LiveItemEvidence*> observed{};
     std::optional<int64_t> armoryOwned{};
+    bool HasApiQuantity()const{
+        return std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return !r->slot.physicalLiveSocket;});
+    }
+    const char* QuantitySource(bool location=false)const{
+        const bool api=HasApiQuantity();
+        const bool live=std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return r->slot.physicalLiveSocket;});
+        if(location)return live?(api?"Live location; Live + API quantity":"Live"):"Live location; API quantity";
+        return live?(api?"Live + API":"Live"):"API";
+    }
     std::optional<int64_t> RetrievedQuantity()const{
         if(retrieved.empty())return {};
         int64_t count=0;

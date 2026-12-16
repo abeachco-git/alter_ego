@@ -73,6 +73,9 @@ struct Projection {
     // Derived browsing evidence only: distinct observed base groups and
     // installed group/socket references, not additional owned quantities.
     std::map<std::tuple<std::string,std::string,uint32_t>,std::pair<size_t,size_t>> equipmentInstanceCounts;
+    // A group belongs only to one admitted ALL read for this character.
+    struct SocketParent {uint32_t item,group,kind,index;};
+    std::map<std::tuple<std::string,std::string,std::string,uint32_t>,SocketParent> socketParents{};
     bool NeedsLocalProjection(uint64_t generation)const{
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }

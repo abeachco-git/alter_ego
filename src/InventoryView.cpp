@@ -164,7 +164,7 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
             status=observed&&(UsableLoose(observed->slot,account,character,f,true,stat)||
                 UsableLoose(s,account,character,f,InventorySource::IsFresh(*v,r),stat))?"In loose stock (Live)":"Live observation";
         }else if(const auto* observed=display.Corroboration(r);observed&&observed->slot.equipmentReference)
-            status="Equipped observation (Live); API quantity";
+            status=s.physicalLiveSocket?"Installed (Live)":"Equipped observation (Live); API quantity";
         else if(*warning)status=warning;
         else if(InventorySource::HasStorageConflict(*v,s))status="Storage changed since API retrieval";
         else if(!InventorySource::IsFresh(*v,r))status="Stock eligibility unverified";
@@ -784,7 +784,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     if(equipmentCell){
                         if(equipmentCell->armoryOwned)
                             ImGui::Text("Legendary Armory: %lld owned",static_cast<long long>(*equipmentCell->armoryOwned));
-                        if(count)ImGui::Text("API quantity: %lld",static_cast<long long>(*count));
+                        if(count)ImGui::Text("%s quantity: %lld",equipmentCell->QuantitySource(),static_cast<long long>(*count));
                         else if(!equipmentCell->armoryOwned)ImGui::TextUnformatted("Observed equipment; quantity not established");
                         for(size_t i=0;i<equipmentCell->observed.size()&&i<8;++i)
                             ImGui::TextDisabled("%s",LocationLabel(equipmentCell->observed[i]->slot).c_str());
@@ -807,8 +807,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                         const bool applicable=accountScope?Live::SourceUI::CurrentAccount(slot.account):
                             Live::SourceUI::CurrentCharacter(slot.account,slot.character);
                         auto source=Live::SourceUI::Label(Live::RuntimeHost::Status(),capability,
-                            applicable,live!=nullptr,!live||(!LiveQuantityKnown(slot)&&count.has_value()));
-                        if(live&&!LiveQuantityKnown(slot)&&count)source.text="Live location; API quantity";
+                            applicable,live!=nullptr,!live||(!LiveQuantityKnown(slot)&&count.has_value()&&
+                                (!equipmentCell||equipmentCell->HasApiQuantity())));
+                        if(live&&!LiveQuantityKnown(slot)&&count)
+                            source.text=equipmentCell?equipmentCell->QuantitySource(true):"Live location; API quantity";
                         Live::SourceUI::Text(source);
                     }
                     const auto equipmentBinding=live?std::nullopt:liveAdmission.EquipmentBindingFor(slot);

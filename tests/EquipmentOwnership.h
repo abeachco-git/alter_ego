@@ -80,6 +80,12 @@ void EquipmentOwnershipRegression(){
         S::ReindexView(v);
         const auto bodies=history.Project("Warrior",[](uint32_t){return std::string{};});
         S::ProjectBrowsingEquipmentReferences(v,address,bodies,history,&rows,100000000,100000000);
+        for(auto& e:v.inventory.liveItems){
+            const auto id=e.slot.id;
+            if((id>=401&&id<=406)||id==80||id==81||id==102||id==103)e.rarity="Ascended";
+            if(id==77||id==79||id==82)e.rarity="Exotic";
+            if(id>=200&&id<250)e.rarity="Legendary";
+        }
         S::ReconcileInstalledEquipment(v);
         return v;
     };
@@ -106,6 +112,106 @@ void EquipmentOwnershipRegression(){
         if(group)r.instance_group={GWL_VALUE_KNOWN,group};
         return r;
     };
+    // Two disjoint sets of ascended weapons, three installed on each.
+    // Keep the same qualified snapshot across physical API publications.
+    std::vector<GWL_EquipmentInstanceRow> weapons;
+    const auto weapon=[&](uint32_t tab,uint32_t slot,uint32_t id,int n){
+        auto r=gear(slot,id,tab,static_cast<uint32_t>(weapons.size()+1));
+        for(int i=0;i<3;++i){
+            r.equipment.sockets.infusions[i]=i<n?GWL_APPLICABLE:GWL_INAPPLICABLE;
+            if(i<n)r.equipment.appearance.equipment.infusions[i]={GWL_VALUE_KNOWN,80};
+        }
+        weapons.push_back(r);
+    };
+    weapon(1,GWL_EQUIP_WEAPON_A_MAIN,401,2);
+    weapon(1,GWL_EQUIP_WEAPON_B_MAIN,402,1);
+    weapon(2,GWL_EQUIP_WEAPON_A_MAIN,403,1);
+    weapon(2,GWL_EQUIP_WEAPON_A_OFF,404,1);
+    weapon(2,GWL_EQUIP_WEAPON_B_MAIN,402,1);
+    auto six=snapshot(weapons);
+    auto stock=empty;
+    auto separate=loose;separate.slot.id=80;separate.slot.count=3;stock.inventory.rows.push_back(separate);
+    for(int copies:{6,3,0}){
+        auto view=stock;
+        Json items=Json::array();
+        if(copies==6){
+            items.push_back({{"id",401},{"location","Equipped"},{"slot","WeaponA1"},{"infusions",{80,80}}});
+            items.push_back({{"id",402},{"location","Equipped"},{"slot","WeaponB1"},{"infusions",{80}}});
+        }
+        if(copies)for(int id:{403,404,402})items.push_back({{"id",id},{"location","Armory"},{"infusions",{80}}});
+        add(view,"Nuly",items);
+        auto result=apply(view,six,weapons);
+        check(result,80,9,6,6,6,6);
+        assert(std::count_if(result.inventory.rows.begin(),result.inventory.rows.end(),
+            [](const Row& r){return r.slot.physicalLiveSocket;})==6);
+    }
+    // Four Accuracy locations, three fixed sockets. The second aquatic
+    // reference reuses a parent even though the template is different.
+    const auto accuracy=[&](uint32_t tab,uint32_t slot,uint32_t id,uint32_t group,int index){
+        auto r=gear(slot,id,tab,group);
+        r.equipment.appearance.equipment.upgrades[index]={GWL_VALUE_KNOWN,77};
+        r.equipment.sockets.upgrades[0]=r.equipment.sockets.upgrades[1]=GWL_APPLICABLE;
+        r.equipment.appearance.equipment.upgrades[1-index]={GWL_VALUE_KNOWN,0};
+        return r;
+    };
+    std::vector<GWL_EquipmentInstanceRow> sigils{
+        accuracy(1,GWL_EQUIP_WEAPON_A_MAIN,401,1,0),
+        accuracy(1,GWL_EQUIP_WEAPON_AQUATIC_A,402,2,0),
+        accuracy(1,GWL_EQUIP_WEAPON_B_OFF,403,3,1),
+        accuracy(2,GWL_EQUIP_WEAPON_AQUATIC_A,402,2,0)};
+    auto sharedSigil=apply(empty,snapshot(sigils),sigils);
+    check(sharedSigil,77,3,3,4,3,4);
+    sigils.back().instance_group.value=4;
+    auto distinct=apply(empty,snapshot(sigils),sigils);
+    check(distinct,77,4,4,4,4,4);
+    sigils.back().instance_group={};
+    auto ambiguous=apply(empty,snapshot(sigils),sigils);
+    check(ambiguous,77,3,3,4,3,4);
+    // The same ownership transitions apply to every physical socket family.
+    // Two templates can share one ordinary parent or contain two distinct
+    // copies of the very same item definition. API retrieval may omit either.
+    const auto transition=[&](uint32_t slot,uint32_t item,uint32_t component,bool infusion){
+        std::vector<GWL_EquipmentInstanceRow> refs;
+        for(uint32_t tab:{1u,2u}){
+            auto r=gear(slot,item,tab,tab);
+            auto& row=r.equipment.appearance.equipment;
+            if(infusion){
+                row.infusions[0]={GWL_VALUE_KNOWN,component};
+                r.equipment.sockets.infusions[0]=GWL_APPLICABLE;
+                r.equipment.sockets.infusions[1]=r.equipment.sockets.infusions[2]=GWL_INAPPLICABLE;
+            }else{
+                row.upgrades[0]={GWL_VALUE_KNOWN,component};
+                r.equipment.sockets.upgrades[0]=GWL_APPLICABLE;
+                r.equipment.sockets.upgrades[1]=GWL_INAPPLICABLE;
+            }
+            refs.push_back(r);
+        }
+        const auto history=snapshot(refs);
+        const auto key=infusion?"infusions":"upgrades";
+        for(int copies:{2,1,0}){
+            auto view=empty;Json items=Json::array();
+            if(copies)items.push_back({{"id",item},{"location","Equipped"},
+                {"slot",Live::Configuration::EquipmentSlot(slot)},{key,{component}}});
+            if(copies==2)items.push_back({{"id",item},{"location","Armory"},{key,{component}}});
+            add(view,"Nuly",items);
+            auto result=apply(view,history,refs);
+            check(result,component,2,2,2,2,2);
+            if(copies<2){
+                auto same=refs;same.back().instance_group.value=1;
+                auto reused=apply(view,history,same);check(reused,component,1,1,2,1,2);
+            }
+        }
+        auto armory=empty;
+        for(auto& slotRow:ParseArmory(Json::array({Json{{"id",component},{"count",1}}}),"a")){
+            Row row;row.slot=slotRow;armory.inventory.rows.push_back(row);
+        }
+        auto reusable=apply(armory,history,refs);check(reusable,component,1,0,2,0,2);
+    };
+    transition(GWL_EQUIP_HELM,102,79,false);
+    transition(GWL_EQUIP_WEAPON_A_MAIN,401,77,false);
+    transition(GWL_EQUIP_RING_1,405,80,true);
+    transition(GWL_EQUIP_AMULET,103,81,true);
+    transition(GWL_EQUIP_ACCESSORY_1,406,82,false);
     // Nine installed copies, seventeen uses. Distinct parent groups are
     // deliberately insufficient evidence of distinct component ownership.
     auto nine=empty;

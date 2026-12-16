@@ -324,8 +324,11 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
                 if(contradictedSocket(row,kind!=0,i,id))continue;
                 const SocketKey key{group,kind,i,id};
                 if(group)componentsByItem[id].insert(key);
+                const auto coordinate=(activeRow(row)?"@equipped/"+std::string(slot):position)+
+                    "/Installed "+label+" "+std::to_string(i+1);
+                v.inventory.socketParents[{address.account,address.name,coordinate,id}]={row.item_id.value,group,kind,i};
                 if(!activeRow(row)&&!covered(row))
-                    AppendEquipmentReference(v,address,stamp,id,position+"/Installed "+label+" "+std::to_string(i+1),{},row.template_index+1,false,publicationUs);
+                    AppendEquipmentReference(v,address,stamp,id,coordinate,{},row.template_index+1,false,publicationUs);
             }
         };
         components(row.upgrades,0,"upgrade");components(row.infusions,1,"infusion");

@@ -120,6 +120,85 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
         auto keep=std::min(original[key],peak)-(original[key]-static_cast<int64_t>(removed.size()));
         for(auto index:removed)if(keep>0){++rows[index].slot.count;--keep;}
     }
+    // A non-reusable component fixed to ordinary gear belongs to that
+    // physical parent, including when only an inactive tab references it.
+    // Distinct groups are meaningful within one response. Without groups
+    // distinct item IDs still prove disjoint parents, but equal IDs can
+    // only prove the simultaneous occurrences on one tab.
+    using Physical=std::tuple<uint32_t,uint32_t,uint32_t>;
+    struct Evidence {
+        std::map<Physical,const LiveItemEvidence*> grouped;
+        std::map<uint32_t,std::vector<const LiveItemEvidence*>> tabs;
+    };
+    std::map<std::pair<Pool,uint32_t>,Evidence> ordinary;
+    std::set<Pool> fixedParents;
+    const auto fixed=[](const LiveItemEvidence& e){
+        return !e.slot.armoryReference&&(e.rarity=="Ascended"||e.rarity=="Exotic"||
+            e.rarity=="Rare"||e.rarity=="Masterwork"||e.rarity=="Fine"||e.rarity=="Basic"||e.rarity=="Junk");
+    };
+    for(const auto& e:inventory.liveItems){
+        const auto& s=e.slot;
+        if(s.equipmentReference&&s.id&&selection.Selected(e)&&fixed(e)&&s.position.find("/Installed ")==std::string::npos)
+            fixedParents.emplace(s.account,s.character,s.id);
+    }
+    for(const auto& e:inventory.liveItems){
+        const auto& s=e.slot;
+        if(!s.equipmentReference||!selection.Selected(e)||!fixed(e))continue;
+        const auto it=inventory.socketParents.find({s.account,s.character,s.position,s.id});
+        if(it==inventory.socketParents.end())continue;
+        const auto& parent=it->second;
+        if(!fixedParents.count({s.account,s.character,parent.item}))continue;
+        auto& proof=ordinary[{{s.account,s.character,s.id},parent.item}];
+        proof.tabs[s.equipmentTemplate].push_back(&e);
+        if(parent.group){
+            auto& selected=proof.grouped[{parent.group,parent.kind,parent.index}];
+            if(!selected||s.equipmentTemplateActive)selected=&e;
+        }
+    }
+    // Pair one usage with one physical unit. Consume overlapping API stock
+    // before contributing Live-only units, keeping any independent surplus.
+    const auto contribute=[&](const LiveItemEvidence& e){
+        const auto& s=e.slot;
+        const auto position=std::string(InstalledPrefix)+s.position.substr(s.position.find('/')+1);
+        for(auto& row:paired)if(row.slot.account==s.account&&row.slot.character==s.character&&
+            row.slot.id==s.id&&row.slot.position==position){
+            row.slot.physicalLiveSocket=true;row.captured=e.observedUs/1000000;return;
+        }
+        auto pool=pools.find({s.account,s.character,s.id});
+        if(pool!=pools.end()&&rows[pool->second].slot.count>0)--rows[pool->second].slot.count;
+        Row part;
+        part.slot=InstalledSlot(s,s.id,1,position.substr(InstalledPrefix.size()));
+        part.slot.equipmentTemplate=s.equipmentTemplate;
+        part.slot.equipmentTemplateActive=s.equipmentTemplateActive;
+        part.slot.physicalLiveSocket=true;
+        part.captured=e.observedUs/1000000;
+        part.name=e.name;part.rarity=e.rarity;part.type=e.type;part.chat=e.chat;
+        part.subtype=e.subtype;part.armorWeight=e.armorWeight;
+        paired.push_back(std::move(part));
+    };
+    for(const auto& entry:ordinary){
+        const auto& proof=entry.second;
+        const std::vector<const LiveItemEvidence*>* strongest=nullptr;
+        for(const auto& tab:proof.tabs)
+            if(!strongest||tab.second.size()>strongest->size()||
+               (tab.second.size()==strongest->size()&&tab.second.front()->slot.equipmentTemplateActive))
+                strongest=&tab.second;
+        // When group evidence is partial, prefer active occurrences already
+        // paired to physical rows. Never stack the two lower bounds.
+        const auto target=std::max(proof.grouped.size(),strongest->size());
+        size_t credited=0;
+        for(const auto& tab:proof.tabs)for(const auto* e:tab.second)
+            if(e->slot.equipmentTemplateActive){contribute(*e);++credited;}
+        for(const auto& group:proof.grouped)if(credited<target&&!group.second->slot.equipmentTemplateActive){
+            contribute(*group.second);++credited;
+        }
+        for(const auto* e:*strongest)if(credited<target&&!e->slot.equipmentTemplateActive){
+            const auto& s=e->slot;
+            if(!inventory.socketParents.at({s.account,s.character,s.position,s.id}).group){
+                contribute(*e);++credited;
+            }
+        }
+    }
     if(paired.empty()&&displaced.empty())return false;
     rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const Row& row){
         return relevant(row.slot)&&InstalledObservation(row.slot)&&!row.slot.count;
