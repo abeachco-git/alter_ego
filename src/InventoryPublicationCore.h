@@ -70,10 +70,13 @@ enum StorageApiField : uint64_t {
 inline constexpr uint64_t InventoryFields=StoragePositions|StorageQuantities|StorageBinding|StorageInstanceDetails;
 struct StorageDemand {
     uint64_t remainder=0;
-    int64_t observed=0;
+    // Qualify in the receipt's native units. Whole seconds are presentation
+    // and activity provenance only, never a second admission condition.
+    int64_t observedUs=0;
+    int64_t ObservedSeconds()const{return observedUs/1000000;}
     std::optional<int64_t> Covered()const{
-        if(remainder||observed<=0)return {};
-        return observed;
+        if(remainder||observedUs<=0)return {};
+        return ObservedSeconds();
     }
 };
 inline StorageDemand InspectStorageDemand(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
@@ -102,7 +105,7 @@ inline StorageDemand InspectStorageDemand(const ReadModel& v,const NativeInvento
         if(row.type!="CraftingMaterial"&&row.type!="Trophy"&&row.type!="UpgradeComponent")
             covered&=~StorageInstanceDetails;
     }
-    return {RefreshEngine::LiveApiRemainder(required,covered,0,true),stamp/1000000};
+    return {RefreshEngine::LiveApiRemainder(required,covered,0,true),stamp};
 }
 inline RefreshStatus::Scope InspectActivityStorage(const CharacterActivity::Tracker& activity,
     const CharacterActivity::Key& key,const std::string& scope,const NativeInventory::ScopeState* state,

@@ -700,7 +700,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const auto warning=guild?InventorySource::RetainedWarning(*guildRow):InventorySource::RetainedWarning(*v,path.account,path.storage,path.character);
         const auto demand=InventorySource::InspectStorageDemand(*v,liveAdmission,path.account,path.storage,path.character);
         if(*warning&&!demand.Covered()&&(!liveObserved||std::string_view(warning)!="Storage changed since API retrieval")){
-            const auto prefix=liveObserved&&(path.storage=="Equipment"||demand.observed)?
+            const auto prefix=liveObserved&&(path.storage=="Equipment"||demand.ObservedSeconds())?
                 "API "+InventorySource::StorageApiFields(demand.remainder)+": ":std::string{};
             ImGui::TextDisabled("%s%s",prefix.c_str(),warning);
         }
@@ -1155,9 +1155,9 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
                 if(dataset=="Equipment"){
                     if(const auto equipment=InventorySource::EquipmentDisplayScope(displayAdmission,a.id,ch))
                         summary["Equipment (Live)"].Add(*equipment,now);
-                }else if(dataset=="Bags"&&!coverage&&demand.observed>0&&
+                }else if(dataset=="Bags"&&!coverage&&demand.ObservedSeconds()>0&&
                     !(demand.remainder&(InventorySource::StoragePositions|InventorySource::StorageQuantities))){
-                    summary["Bags (Live quantities)"].Add(R::Observed(demand.observed,true),now);
+                    summary["Bags (Live quantities)"].Add(R::Observed(demand.ObservedSeconds(),true),now);
                 }
             }
             if(waits&&waits->size()<12&&R::Project(inspected,now)==R::Kind::Sync){
