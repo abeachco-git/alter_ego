@@ -55,3 +55,13 @@ Positive evidence: NativeInventoryCore.h:287–302, 336–337, 360–364 retains
 **Status:** candidate; downstream use requires verification. **Priority:** medium.
 
 LiveStorageStore.h:371–395 sets conflict for either occupant identity difference or known quantity difference (including prior comparable quantity evidence), then inserts the coordinate into affectedParents for any item-position conflict. NativeInventoryCore.h:268 and 336–337 explicitly distinguish parent identity replacement from quantity disagreement. Inspect the downstream affectedParents consumers and whether quantity-only changes incorrectly suppress historical installed components after receipt expiry. Do not preserve a component when its parent is actually empty or replaced; do not infer same physical instance solely from matching item ID. Verify applicable stackable/socket-bearing representations and original protective fallback contract before changing anything.
+
+## Retained configuration audit
+
+Positive static evidence: LiveRuntime.cpp:1118–1167, LiveRuntime.h:264–288 and CharacterActivity.h:89–97 retain exact binding, credential and session eligibility without an API watermark veto. LiveConfigurationPersistence.h ApplyCoverage checks actual receipt completeness and outstanding template metadata. BrowsingHistory::Observe preserves independent fields and retires changed dependencies. LiveRuntime.cpp:710–738 retains admitted receipts separately from gameplay. No compiled tests or full caller audit.
+
+## F6 — Retained browsing session eligibility asymmetry
+
+**Status:** candidate; session transition reachability required. **Priority:** medium.
+
+LiveRuntime.cpp:962–1000 clears history/bodies on a sessionLogin mismatch but separately admits body, selection and instances using second-resolution StampEligible. For active characters with no login it returns the retained result before those checks. LiveRuntime.h:264–288 rejects mismatched sessionLogin for retrieval coverage. Publication at LiveRuntime.cpp:710–738 resets retained owner when both session login values are positive and differ. Verify whether active/no-login can occur after a new gameplay identity or unresolved login, and whether an earlier session's retained equipment or marker can then be presented before new capture. Also test same-second transitions; do not add a timer or invalidate a suspended identity as logout. This is a possible browsing/retrieval asymmetry, not a demonstrated stale display.
