@@ -45,7 +45,7 @@ Sigil position regression: `equipment.gear_edit_core` covers possible unknown ma
 
 - Create an armor-only set and a set that excludes relics, sigils and infusions; verify omitted categories remain independently selectable on linked Loadouts.
 - Removing membership preserves the effective selection on all linked Loadouts; including a category prompts before replacing independent selections. Switching sets preserves categories not included in the new set. Copy & Edit Set preserves the current membership by default; detach preserves every effective reference.
-- Verify mixed ownership after a database reopen, portable Loadout round-trip and shared membership changes. Conflicting owners and empty sets are rejected. Compare, share and infusion totals resolve the complete effective equipment.
+- Verify mixed ownership after a database reopen, portable Loadout round-trip and shared membership changes. Conflicting owners are rejected. Qualified empty equipment configurations are valid; distinguish explicit emptiness from missing required evidence. Compare, share and infusion totals resolve the complete effective equipment.
 
 ### Collection preparation regression
 
@@ -64,7 +64,7 @@ Contextual tooltip polish: composable_gear_presentation checks the three context
 
 ### Reference edit transactions
 
-- Verify Base Build/Skills, Equipment Set/equipment and Fashion display groups in both read-only and aggregate edit mode. Open Edit Components or Edit Equipment Set, change multiple categories and name/Fashion, Cancel, and verify identical graph and revision. Save applies all changes together; invalid refs, empty sets, overlapping owners and stale revisions fail closed. Replace a linked category only after explicit confirmation. Check Assign to Loadout and Apply to Loadout from other collections use the same draft. Open component payload editor, edit nested fields, Cancel, and verify no shared change. Verify mouse Back and row switching cannot silently discard an open draft.
+- Verify Base Build/Skills, Equipment Set/equipment and Fashion display groups in both read-only and aggregate edit mode. Open Edit Components or Edit Equipment Set, change multiple categories and name/Fashion, Cancel, and verify identical graph and revision. Save applies all changes together; invalid refs, overlapping owners and stale revisions fail closed. Qualified empty equipment configurations remain valid. Replace a linked category only after explicit confirmation. Check Assign to Loadout and Apply to Loadout from other collections use the same draft. Open component payload editor, edit nested fields, Cancel, and verify no shared change. Verify mouse Back and row switching cannot silently discard an open draft.
 
 - Test gear customization Cancel/close after changing a two-handed weapon, infusions, relic or copying to several slots. No parent draft fields should change. Save applies the child to the parent only; parent Cancel still discards everything. Verify Fashion stale draft rejection and unchanged stable ID after edit.
 
