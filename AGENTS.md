@@ -36,6 +36,10 @@
 - Maintain a task-specific checklist of original approved requirements, scope limits, established contracts, outstanding work and delivery gates. Carry it across context transitions and handoffs; reconcile it against the original request and subsequent owner decisions, not just the latest plan or summary.
 - A partial implementation, commit or passing build does not close outstanding requirements. Continue feasible approved work through delivery without requiring owner reminders.
 
+## Canonical documentation ownership
+
+Keep one current policy per contract. AGENTS owns fundamental engineering and independent source authority; freshness.md owns source selection, observation validity, scheduling, API remainder, manual sync and reset policy; live-companion-integration.md owns provider interface and domain interpretation; storage.md owns persistence and physical stock; live-companion-distribution.md owns installation/lifecycle; ui-components.md owns presentation. Reference the owning contract instead of copying policy. When changing a contract, reconcile affected references and archive superseded instructions in Git history; historical checkpoints are evidence, not active guidance.
+
 ## Startup reading and task references
 
 Read this file, [Roadmap](docs/roadmap.md) and [Development status](docs/development-status.md) at assignment start. Consult the repository workflow when establishing access or performing delivery. Retrieve only relevant sections of other references and historical evidence; inspect source and actual callers.

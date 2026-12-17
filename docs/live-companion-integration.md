@@ -4,12 +4,7 @@ Read [AGENTS](../AGENTS.md) first. This reference replaces the incremental Packa
 
 ## Source authority and observation semantics
 
-- Live independently establishes applicable observed facts. API supplies independently retrieved facts, genuinely outstanding fields and compatible fallback. Neither API disagreement, newer API request/publication, missing endpoint permission nor missing public definitions invalidates qualified Live evidence.
-- Empty collections, empty positions, explicit null, zero and false are valid when observed in their qualified representation. Omission is no new evidence. Do not manufacture emptiness, quantity, selection, binding or ownership. A qualified empty replaces older positive evidence within its scope. Localize genuine failures; do not invalidate neighboring independent facts.
-- Preserve actual structural/namespace/identity, lifecycle, authorization, transaction and parent dependencies and within-source ordering. Do not introduce speculative plausibility, confidence, timestamp tolerances or cross-source agreement gates. A missing initial observation, routine expiry, busy operation or pending metadata is not structural failure.
-- Keep separate source histories, original observation stamps and provenance. API success cannot restamp Live, retire admitted session evidence or manufacture coverage. Historical conflict protection and fallback reconciliation are not admission gates on current Live. Comparison disagreement is a result, not a rejection condition.
-- Public metadata supplies names, interpretation, applicability and compatibility where needed; it cannot veto independently observed IDs. Fetch missing definitions through existing public owners, not new private requests.
-- Current gameplay/action evidence, retained session browsing, durable history, complete positional coverage, complete field coverage and usable physical stock are distinct. Never promote disk history alone into a current receipt. Follow [D15.2 validity and demand](freshness.md#d152--live-validity-demand-and-observation-age), [D14.4 configuration](package-d14-4-configuration.md) and [D15 physical ownership](package-d15-equipment-ownership.md).
+[AGENTS](../AGENTS.md#independent-source-authority-owner-directive-2026-12-14) owns independent source authority and valid empty/zero/false/null. [Freshness](freshness.md#d152--live-validity-demand-and-observation-age) owns source selection, retention, fallback and demand. Preserve original provenance and exact structural, namespace, identity and parent dependencies. Partial wire observations retain independent qualified fields; omission is not emptiness. Metadata interpretation is separate from observed identity. Current action evidence, retained browsing, positional extent and usable stock are distinct.
 
 ## Distribution, lifecycle and ABI
 
@@ -19,17 +14,11 @@ Negotiate highest supported ABI, downgrade only on explicit incompatibility. Cur
 
 The shared gameplay sampler establishes verified address/context; identity events invalidate but do not establish it. Account GUID, character binding, credential generation, management revision and relevant context fence publication. Character screen is not gameplay admission. Keep identity and capability readiness separate; do not impose unrelated endpoint permissions. Preserve original approved sampling and context fences, not new timing rules.
 
-Disabling Live closes gameplay admission and removes current and retained API-backed precedence and demand suppression. Keep private history intact; wallet falls back to independently stamped API or omits Live-only balance. Ranger positive roster ownership survives as historical evidence; current negatives and configured membership require their own evidence. Re-enable does not revive an obsolete in-flight receipt.
+Disablement, session retention and API fallback follow [freshness policy](freshness.md#d152--live-validity-demand-and-observation-age).
 
 ## Acquisition and scheduling
 
-Use existing RefreshPolicy, RefreshEngine, LiveRuntime, LiveLocationDemand and domain workers. Established cadence: active build/equipment 5s, inventory/shared/wallet 10s, bank/materials/Vault 15s, pets 30s; inactive templates and secondary collections on demand. Active configuration monitoring independent of main window. Do not add polling or alter approved cadence. Use actual visible demand/explicit action, not search/filter/render side effects.
-
-[D13-R4](package-d13-r4-acquisition.md) owns shared FIFO native capture admission, nonblocking Fast Load and one-second busy retry (not a full ordinary cadence, no receipt restamp). API transport and map-name metadata do not hold capture gate. HasCapability is evidence eligibility; CanAcquire and final Claim/Available enforce acquisition cooldown. Independent local jobs coalesce with manual preflight; API busy flag or global automatic API switch must not block independently demanded Live. Preserve explicit dataset policy as authorized; unresolved policy interpretation belongs on roadmap.
-
-Use operation-specific field requirements and shared LiveApiRemainder at planning, opportunistic selection, worker admission, combined broker and actual narrow repair dispatch. Revalidate late coverage; retire unused reservations/activity tickets neutrally, restoring prior activity rather than introducing failure/retry. API eligibility or old API timestamp alone cannot create demand. Full automatic summaries require genuine full remaining demand. Manual refresh remains explicit; Nexus Full API sync covers all linked accounts without changing selection or automatic preferences. Manual API results cannot become Live observations or displace applicable qualified Live while enabled.
-
-Session-bound group status reflects completeness/validity, not the oldest historical timestamp of an inactive character. Preserve exact individual timestamps for provenance. Shared storage requires its own active receipt. Individual wallet/material/pet/Vault observations do not establish full API endpoint coverage. Physical equipment/tools/Armory and API-only instance attributes remain independent.
+Use existing domain workers and shared FIFO capture admission; see [D13-R4](package-d13-r4-acquisition.md). RuntimeHost/Manager own provider call admission; HasCapability is evidence eligibility, CanAcquire and Claim/Available enforce pacing. All cadence, demand, retry, API remainder and receipt validity rules are owned by [freshness](freshness.md#live-acquisition-and-scheduling). Do not implement a parallel policy.
 
 ## Configuration, equipment and capture
 
