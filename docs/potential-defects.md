@@ -65,3 +65,13 @@ Positive static evidence: LiveRuntime.cpp:1118–1167, LiveRuntime.h:264–288 a
 **Status:** candidate; session transition reachability required. **Priority:** medium.
 
 LiveRuntime.cpp:962–1000 clears history/bodies on a sessionLogin mismatch but separately admits body, selection and instances using second-resolution StampEligible. For active characters with no login it returns the retained result before those checks. LiveRuntime.h:264–288 rejects mismatched sessionLogin for retrieval coverage. Publication at LiveRuntime.cpp:710–738 resets retained owner when both session login values are positive and differ. Verify whether active/no-login can occur after a new gameplay identity or unresolved login, and whether an earlier session's retained equipment or marker can then be presented before new capture. Also test same-second transitions; do not add a timer or invalidate a suspended identity as logout. This is a possible browsing/retrieval asymmetry, not a demonstrated stale display.
+
+## Retained bags and final dispatch audit
+
+Positive static evidence: NativeAccounts.cpp:752–773 separates retained bag browsing/capacity admission from usable stock, checks Live enabled, and delegates to shared coverage. RequestCharacterStorage at 2080–2116 rechecks coverage after broker acquisition and again after identity verification; covered unsent activity is cancelled. RequestCharacterSummaries at 2162–2185 rechecks original demand and cancels incidental bag reservations before transport. Manual requests bypass automatic coverage suppression. No compiled tests.
+
+## F7 — Manual storage refresh may reuse an already-running request
+
+**Status:** candidate; manual full-sync contract and broker timing need verification. **Priority:** medium.
+
+NativeAccounts.cpp:2084–2098 records queued before acquiring physicalMutex. A successful committed cache result with matching credential generation and binding is reused if finished>=queued, even for manual requests. Manual bypasses only the 15-second reuse branch. A transport started before manual invocation but completed after it may therefore satisfy manual refresh. Verify whether full manual sync promises a new request-start observation or permits coalescing overlapping in-flight work, and whether the sync epoch independently verifies this. Do not remove normal concurrent coalescing without establishing a contract violation.
