@@ -141,3 +141,14 @@ Clears.cpp:1253–1262 initializes failures=0, reads the ordinary retry count on
 ## Shared configuration consumer audit
 
 Positive static evidence: CharacterDetailView.cpp:851–900,1002–1066 uses DisplayConfiguration, visible equipment resolution and ConfigurationComparison projections. CompareView.cpp:597–615 resolves a single frame evidence snapshot for ranking and detailed comparison; CharacterLoadoutRuntime.cpp:33–38,62–64,121–140 uses the same projections and separates active recognition via CurrentConfiguration().ActiveRecognition(). CharacterCoordination.cpp:139–142,198–202 uses ConfigurationCoverage and Required before automatic eligibility. Inventory uses the retained owner through its separate physical projection (see F8/F11). No new defect established in these principal rendering paths. Capture/share actions in CharacterDetailView.cpp:737–747 intentionally request current evidence; verify action-specific requirements and consistency with browsing menu admission before treating the distinction as a defect. Next pass should validate existing candidates against provider contracts rather than add speculative findings.
+
+## Provider contract verification
+
+Read-only inspection of current ABI 1.7 provider. Private implementation details remain outside this public repository.
+
+- F1: current provider does not admit zero total bank/shared positional extent or zero bag count. Host zero-extent rejection is not established as a defect for the current contract. Defer pending native evidence that a zero extent is structurally qualified; explicit empty positions remain valid.
+- F10: provider contract permits explicit false roster observations and independently unknown roster entries. Host negative retention and wholesale partial replacement are therefore reachable at the contract level. Durable negative ownership policy still requires reconciliation with the explicit Ranger exception and monotonic unlock semantics.
+- F12: provider contract permits independent optional objective fields, including omitted claim state. Whole-row replacement is a genuine contract-level field retention gap when successive same-period observations omit previously qualified fields. Runtime reproduction remains outstanding.
+- Vault zero membership: host can represent complete empty membership, but current provider does not establish readiness of zero-count lists. Do not manufacture complete empty evidence from an unqualified list; consult existing research before proposing any change.
+
+No private provider source copied, no runtime changes, no compiled tests. F3 and F8 provider applicability remain open.
