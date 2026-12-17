@@ -85,12 +85,11 @@ struct ActiveConfigurationCadence {
         return due;
     }
 };
-// Domain-local field masks are derived only after identity, wire, semantic,
-// and freshness checks. Retained observations never qualify as current Live.
-// Reconciliation and API-only fields cannot be suppressed by a Live read.
-inline constexpr uint64_t LiveApiRemainder(uint64_t required,uint64_t qualifiedCurrentLive,
+// Callers qualify evidence for the operation (including session-qualified
+// browsing). A remainder is demand, never eligibility or permission to act.
+inline constexpr uint64_t LiveApiRemainder(uint64_t required,uint64_t applicable,
     uint64_t reconciliation,bool liveEligible){
-    return required&(~(liveEligible?qualifiedCurrentLive:UINT64_C(0))|reconciliation);
+    return required&(~(liveEligible?applicable:UINT64_C(0))|reconciliation);
 }
 namespace ScopeName {
 inline constexpr char Core[]="Core", Builds[]="BuildTabs", Tabs[]="EquipmentTabs",
@@ -102,6 +101,7 @@ inline bool SharedActivityStorage(const std::string& scope){
     using namespace ScopeName;
     return scope==Bank||scope==Shared||scope==Materials||scope==Armory;
 }
+enum class StorageUse { Inventory, Capacity, UsableStock };
 inline bool ActivityInventoryScope(const std::string& scope){
     using namespace ScopeName;
     return scope==Bags||scope==Equipment||SharedActivityStorage(scope);

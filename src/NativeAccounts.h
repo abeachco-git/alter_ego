@@ -116,7 +116,7 @@ void RecordVerifiedWardrobe(const std::string& account,const nlohmann::json& dat
 bool RefreshRoster(const LinkedAccount& account,std::set<std::string>& names,bool verifyAll=false,bool* deferred=nullptr);
 struct PhysicalEquipmentResult {Result response;int64_t started=0,success=0;bool inventoryCommitted=false;bool persistenceFailed=false;bool coveredByLive=false;};
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
-PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
+PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual,RefreshEngine::StorageUse use=RefreshEngine::StorageUse::Inventory);
 bool CharacterBagsApiDue(const CharacterIdentity::Address& address);
 struct CharacterSummaryResult {
     int status=0;
@@ -133,7 +133,7 @@ struct CharacterSummaryResult {
 // Only exact admitted rows can satisfy Inventory; no credential lock spans HTTP.
 CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& account,
     const std::vector<CharacterIdentity::Address>& addresses,
-    const std::set<std::string>& originalDemand,bool requireOriginal,
+    const std::set<std::string>& originalDemand,bool requireOriginal,bool manual,
     const std::function<bool(const CharacterIdentity::Address&)>& admitDetails);
 void PollItemDemand(const std::string& selectedAccount);
 struct Location {std::string account,scope,character,position,binding;int64_t count=0;};

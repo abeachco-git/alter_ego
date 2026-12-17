@@ -49,9 +49,133 @@
 #include "../src/LiveMaterialsPolicy.h"
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
+#include "../src/CharacterBatchCore.h"
 #include "EquipmentOwnership.h"
+static void RetainedDemandRegression(){
+    namespace A=CharacterActivity;
+    namespace R=RefreshStatus;
+    namespace S=CharacterScopes;
+    namespace I=NativeAccounts::InventorySource;
+    namespace P=Live::Configuration::Persistence;
+    I::ReadModel v;
+    const CharacterIdentity::Evidence identity{"2020-01-01T01:02:03Z","Warrior","Human"};
+    const CharacterIdentity::Address a{"account","First",{1,identity,1},v.credentialEpoch};
+    const CharacterIdentity::Address b{"account","Second",{2,identity,1},v.credentialEpoch};
+    v.bindings[a.account]={{a.name,a.binding},{b.name,b.binding}};
+    const A::Key key{a.account,a.name};
+    A::Tracker activity;activity.FenceBindings(a.account,v.bindings.at(a.account));
+    activity.ObserveBound(a,1,true,100);
+    const auto login=[&]{return activity.InactiveLiveSession(key,a.binding);};
+    Character ch;ch.account_name=a.account;ch.name=a.name;ch.profession=identity.profession;
+    ch.created=identity.created;ch.race=identity.race;ch.scope_stamps.fill(90);
+    BuildTemplate build;build.tab=1;build.is_active=true;build.profession=ch.profession;
+    for(auto& spec:build.specializations)spec.explicitly_empty=true;
+    build.terrestrial_skills.empty_slots=31;build.aquatic_skills.empty_slots=31;
+    ch.build_tabs.push_back(build);ch.equipment_tab_names[1]="";
+    Character gear;gear.profession=ch.profession;gear.active_equipment_tab=1;
+    for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos){
+        EquipmentItem item;item.tab=1;item.slot=Live::Configuration::EquipmentSlot(pos);item.explicitly_empty=true;
+        gear.equipment.push_back(item);
+    }
+    const P::Receipt builds{P::BuildFields(1,&build)},tabs{P::EquipmentFields(1,&gear)};
+    Live::RuntimeHost::RetainedConfigurationObservation retained;
+    retained.address=a;retained.sessionLogin=100;
+    P::BrowsingHistory history;history.Observe(builds,105000000);history.Observe(tabs,106000000);
+    retained.bodies=std::make_shared<const P::BrowsingBodies>(history.Project(ch.profession,[](uint32_t){return std::string{};}));
+    retained.buildScope={1,P::CompleteBuildFields(builds,1,ch.profession)?1u:0u,true,true,105000000,{}};
+    retained.equipmentScope={1,P::CompleteEquipmentFields<SocketCatalog>(tabs,ch,1)?1u:0u,true,true,106000000,{}};
+    constexpr auto config=S::Builds|S::Tabs;
+    S::LiveCoverage current;
+    P::ApplyCoverage(current,ch,S::Builds,retained.buildScope,false);
+    P::ApplyCoverage(current,ch,S::Tabs,retained.equipmentScope,false);
+    assert(!login()&&current.current==config&&!current.retained);
+    assert(!S::Due(activity,key,{},config,107,false,current));
+    auto partial=retained;partial.equipmentScope.complete=0;
+    LiveItemEvidence item;
+    item.slot.account=a.account;item.slot.character=a.name;item.slot.scope="Bags";item.slot.position="0/0";
+    item.slot.id=42;item.slot.count=3;item.type="CraftingMaterial";item.observedUs=105000000;
+    ItemBinding::Facts binding;binding.accountBound=false;binding.characterBound=false;ApplyBinding(item.slot,binding);
+    auto bag=item;bag.slot.position=std::string(EquippedBagPrefix)+"0";bag.slot.id=101;bag.slot.count=1;bag.slot.bagCapacity=1;
+    v.inventory.liveItems={bag,item};v.inventory.liveBagExtents[key]={item.observedUs,2};
+    v.inventory.liveBagLatest[key]={item.observedUs,0};
+    LiveItemAdmission active{a.account,a.name,{{"Bags",item.observedUs}}};active.completeRows["Bags"]=2;
+    const auto stamp=[&](const LiveItemAdmission& admission){
+        return I::StorageApiCoverageStamp(v,admission,a.account,"Bags",a.name);
+    };
+    assert(stamp(active)==105);
+    activity.Finish(110);
+    const auto admit=[&](const A::Tracker& tracker){
+        LiveItemAdmission admission;I::AdmitRetainedBags(v,admission,tracker,a.account,a.name);return admission;
+    };
+    const auto held=admit(activity);
+    assert(login()==100&&stamp(held)==105&&held.receipts.empty());
+    const ScopeState api{a.account,"Bags",a.name,"Ready",0,90};
+    const auto inspect=[&](int64_t now,R::Phase phase=R::Phase::Idle){
+        return I::InspectActivityStorage(activity,key,"Bags",&api,true,true,false,now,phase,stamp(held));
+    };
+    assert(R::Project(inspect(111,R::Phase::Working),111)==R::Kind::Ready);
+    v.inventory.liveItems.back().slot.count=0;
+    assert(!stamp(held)&&R::Project(inspect(111),111)==R::Kind::Sync);
+    assert(inspect(111).eligibility.at==710&&!inspect(709).eligibility.due&&inspect(710).eligibility.due);
+    assert(I::StorageApiCoverageStamp(v,held,a.account,"Bags",a.name,I::StoragePositions)==105);
+    v.inventory.liveItems.back().slot.count=3;v.inventory.liveItems.back().type="Weapon";
+    assert(I::StorageApiRemainder(v,held,a.account,"Bags",a.name)==I::StorageInstanceDetails);
+    auto reserved=activity.Begin(key,"Bags",710);
+    v.inventory.liveItems.back().type=item.type;
+    assert(A::CancelCoveredUnsent(false,reserved,[&]{return stamp(held).has_value();},
+        [&](const auto& ticket){activity.Cancel(key,"Bags",ticket);}));
+    assert(!reserved.serial&&activity.Inspect(key,"Bags",90,711).attempt==0);
+    auto manual=activity.Begin(key,"Bags",712);
+    assert(!A::CancelCoveredUnsent(true,manual,[&]{return stamp(held).has_value();},[](const auto&){assert(false);}));
+    activity.Success(key,"Bags",manual,713);
+    v.inventory.liveBagLatest[key].second=713000000;
+    for(auto& row:v.inventory.liveItems)row.apiUs=713000000;
+    assert(activity.Fresh(key,"Bags",713,714)&&stamp(admit(activity))==105);
+    A::Tracker restored;restored.Restore(activity.Capture());
+    assert(stamp(admit(restored))==105);
+    activity.ObserveBound(b,1,true,720);
+    assert(stamp(admit(activity))==105);
+    for(int64_t now:{721,20000,90000}){
+        const auto coverage=retained.Coverage(a,login(),ch);
+        assert(!coverage.current&&coverage.retained==config&&coverage.observed[S::Index(S::Tabs)]==106);
+        assert((S::Required(S::Compare,coverage)&S::Physical)==0);
+        assert(S::Required(S::Visible(2),coverage)&S::Physical);
+        assert(S::Required(S::All,coverage)&S::Physical);
+        assert(S::Required(S::Compare,partial.Coverage(a,login(),ch))&S::Physical);
+        assert(S::Fresh(activity,key,ch.scope_stamps,config,now,false,coverage));
+        assert(!S::Due(activity,key,ch.scope_stamps,config,now,false,coverage));
+        assert(!S::OpportunisticSummary(S::Due(activity,key,ch.scope_stamps,S::All,now,false,coverage)));
+        assert(partial.Coverage(a,login(),ch).Remainder(config)==S::Tabs);
+        auto missing=ch;missing.equipment_tab_names.clear();
+        assert(retained.Coverage(a,login(),missing).Remainder(config)==S::Tabs);
+        auto repair=activity.Begin(key,S::Name(S::Tabs),now);
+        assert(!CharacterBatch::AdmitScopeRequest(nullptr,false,S::Tabs,repair,[&]{return coverage;},
+            [&](const auto& ticket){activity.Cancel(key,S::Name(S::Tabs),ticket);}));
+        assert(!repair.serial&&activity.Inspect(key,S::Name(S::Tabs),90,now).attempt==0);
+        auto display=held;display.equipmentReferences[key]=106000000;
+        display.equipmentReferences[{b.account,b.name}]=720000000;
+        assert(I::StorageApiRemainder(v,display,a.account,"Equipment",a.name)==I::StoragePhysical);
+        R::Aggregate aggregate;
+        aggregate.Add(inspect(now),now);
+        for(const auto* address:{&a,&b})aggregate.Add(*I::EquipmentDisplayScope(display,address->account,address->name),now);
+        assert(aggregate.Timestamp()==105&&aggregate.newest==720&&aggregate.Status()==R::Kind::Ready);
+        assert(R::GroupRow("Inventory",aggregate,now).value=="Up to date");
+        assert(!inspect(now).eligibility.due&&inspect(now).success==105);
+    }
+    auto replacement=a;++replacement.binding.id;
+    assert(!retained.Coverage(replacement,login(),ch).retained);
+    auto changed=a;++changed.credentialGeneration;
+    assert(!retained.Coverage(changed,login(),ch).retained);
+    v.blockedCredentials.insert(a.account);assert(!stamp(admit(activity)));v.blockedCredentials.clear();
+    activity.ObserveBound(a,1,true,90001);
+    assert(!login()&&!stamp(admit(activity))&&!retained.Coverage(a,login(),ch).retained);
+    activity.Finish(90002);
+    assert(login()==90001&&!stamp(admit(activity))&&!retained.Coverage(a,login(),ch).retained);
+}
+
 int case_native_inventory(int,char**){
     EquipmentOwnershipRegression();
+    RetainedDemandRegression();
     {
         namespace Source=AlterEgo::NativeAccounts::InventorySource;
         Source::ReadModel published;
@@ -825,8 +949,9 @@ int case_native_inventory(int,char**){
         assert(!retained.RetainedBagStamp(p.liveItems,"a","Hero"));
         p.liveItems.front().apiUs=106000000; // early API response is not covered
         assert(retained.Matches(p.liveItems.front()));
-        auto covered=retained;covered.retainedBags[{"a","Hero"}].apiCovered=true;
-        assert(!covered.Matches(p.liveItems.front()));
+        // D15.2 supersedes the old post-grace timestamp veto. A covered
+        // API retrieval cannot replace a qualified occupant (see lifecycle above).
+        assert(LiveStockSelection::From(p.liveItems,retained,p.rows).Supersedes(api.slot));
         auto later=retained;later.retainedBags[{"a","Hero"}].login=110;
         assert(!later.Matches(p.liveItems.back())&&!later.RetainedBagStamp(p.liveItems,"a","Hero"));
     }

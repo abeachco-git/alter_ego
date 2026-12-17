@@ -136,7 +136,8 @@ CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,co
     const auto& work=request.work;out.busy=request.busy;
     S::LiveCoverage live;
     if(qualified)if(const auto address=AlterEgo::NativeAccounts::ResolveCharacterAddress(account,name))
-        live=AlterEgo::Live::RuntimeHost::CurrentConfigurationCoverage(*address);
+        live=AlterEgo::Live::RuntimeHost::ConfigurationCoverage(*address);
+    demand=S::Required(demand,live);
     std::array<A::Inspection,5> rows{};
     {
         std::lock_guard<std::mutex> lock(A::Mutex());
@@ -161,13 +162,13 @@ CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,co
         R::Scope scope;scope.success=row.success;scope.attempt=row.attempt;scope.fresh=row.fresh;
         scope.automatic=enabled;scope.access=scopeAccess(s);scope.eligibility=row.eligibility;
         scope.error=row.error;scope.failed=!scope.error.empty();
+        scope.sessionBound=!row.active;
         if(live.Covers(s)){
-            scope.success=live.observed[S::Index(s)];scope.fresh=true;scope.failed=false;scope.error.clear();
-            scope.access=R::Access::Allowed;scope.eligibility={AlterEgo::RefreshEngine::WaitReason::Current,0,false};
+            scope=R::Observed(live.observed[S::Index(s)],true,enabled);
         }else if((work.failed&s)&&work.finished>=scope.success){
             scope.failed=true;if(scope.error.empty())scope.error=work.detail.empty()?"Scope did not complete":work.detail;
         }
-        if(work.requested&s){
+        if(!live.Covers(s)&&(work.requested&s)){
             if(work.phase==R::Phase::Working)scope.phase=(work.active&s)?R::Phase::Working:R::Phase::Queued;
             else scope.phase=work.phase;
         }
@@ -194,9 +195,9 @@ std::optional<AlterEgo::CharacterIdentity::Address> DueCharacterAddress(const st
     if(!access.linked||!access.verified||AlterEgo::NativeAccounts::VerifiedAccountForCharacter(name)!=account)return std::nullopt;
     const auto address=AlterEgo::NativeAccounts::ResolveCharacterAddress(account,name);
     if(!address)return std::nullopt;
-    const auto live=AlterEgo::Live::RuntimeHost::CurrentConfigurationCoverage(*address);
+    const auto live=AlterEgo::Live::RuntimeHost::ConfigurationCoverage(*address);
     std::lock_guard<std::mutex> lock(A::Mutex());
-    if(!S::Due(A::State(),{account,name},stamps,demand&S::Permitted(access.characters,access.builds,access.inventories),
+    if(!S::Due(A::State(),{account,name},stamps,S::Required(demand,live)&S::Permitted(access.characters,access.builds,access.inventories),
         A::Now(),autoOnSpec,live))return std::nullopt;
     return address;
 }

@@ -53,9 +53,12 @@ inline bool NarrowRepairAllowed(bool restrictedAutomatic,bool original,bool atte
 // field would initiate transport; reconsider coverage at that boundary.
 template<class Coverage,class CancelTicket>
 bool AdmitScopeRequest(const Json* combinedField,bool manual,CharacterScopes::Scope scope,
-    CharacterActivity::Ticket& ticket,Coverage coverage,CancelTicket cancel){
+    CharacterActivity::Ticket& ticket,Coverage coverage,CancelTicket cancel,CharacterScopes::Mask operation=CharacterScopes::All){
     return combinedField||!CharacterActivity::CancelCoveredUnsent(manual,ticket,
-        [&]{return coverage().Covers(scope);},cancel);
+        [&]{
+            const auto live=coverage();
+            return live.Covers(scope)||((operation&scope)&&!(CharacterScopes::Required(operation,live)&scope));
+        },cancel);
 }
 inline constexpr const char* Schema="2024-04-01T00:00:00.000Z";
 template<class Encode>

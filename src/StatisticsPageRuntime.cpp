@@ -14,7 +14,7 @@
 #include "GW2API.h"
 #include "NativeAccounts.h"
 #include "PrivateAccountAcquisition.h"
-#include "InventorySource.h"
+#include "InventoryPublicationCore.h"
 #include "AutoRefreshPolicy.h"
 #include "RefreshUI.h"
 #include "LibraryHost.h"
@@ -98,15 +98,34 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
     std::map<InvKey,BagEvidence> bags;
     std::map<InvKey,R::SlotEvidence> accountStorage;
     std::map<std::string,std::map<uint32_t,int64_t>> armory;
+    namespace I=NativeAccounts::InventorySource;
+    const auto admission=I::DisplayLiveItemAdmission(*inventory,selectedAccount);
+    const auto selection=NativeInventory::LiveStockSelection::From(inventory->inventory.liveItems,admission,inventory->inventory.rows);
+    const auto capacityStamp=[&](const std::string& account,const std::string& scope,const std::string& name){
+        const auto live=I::StorageApiCoverageStamp(*inventory,admission,account,scope,name,I::StoragePositions);
+        if(live)return *live;
+        const auto state=inventory->scopes.find({account,scope,name});
+        return state==inventory->scopes.end()?int64_t{0}:state->second.success;
+    };
     for(const auto& bag:inventory->inventory.bags){
+        if(selection.Replaces(bag.account,"Bags",bag.character)||selection.At(bag.account,"Bags",bag.character,
+            std::string(NativeInventory::EquippedBagPrefix)+std::to_string(bag.container.position)))continue;
         auto& evidence=bags[{bag.account,bag.character}];
         evidence.containers.Add(bag.container.position,!bag.container.item);
         if(bag.container.item)evidence.equipped.emplace(bag.container.position,bag.container.capacity);
     }
-    const auto recordSlots=[&](const auto& source){
+    const auto recordSlots=[&](const auto& source,auto include){
         for(const auto& raw:source){
             const auto& slot=raw.slot;
-            if(NativeInventory::EquippedBagObservation(slot)||NativeInventory::InstalledObservation(slot))continue;
+            if(!include(raw)||NativeInventory::InstalledObservation(slot))continue;
+            if(NativeInventory::EquippedBagObservation(slot)){
+                const auto index=NativeInventory::PositionIndex(std::string_view(slot.position).substr(NativeInventory::EquippedBagPrefix.size()));
+                auto& evidence=bags[{slot.account,slot.character}];
+                if(!index){evidence.containers.valid=false;continue;}
+                evidence.containers.Add(*index,!slot.id);
+                if(slot.id)evidence.equipped.emplace(*index,slot.bagCapacity);
+                continue;
+            }
             if(slot.character.empty()){
                 if(slot.scope=="Bank"||slot.scope=="Shared inventory"){
                     auto& evidence=accountStorage[{slot.account,slot.scope}];
@@ -122,7 +141,16 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
             evidence.contents[position->first-1].Add(position->second-1,slot.id==0);
         }
     };
-    recordSlots(inventory->inventory.rows);recordSlots(inventory->inventory.nonStock);
+    // Unknown quantity still establishes an occupied position. Explicit
+    // empties override only their coordinates unless extent is complete.
+    const auto fallback=[&](const auto& row){
+        const auto& s=row.slot;
+        return !NativeInventory::EquippedBagObservation(s)&&!selection.Replaces(s.account,s.scope,s.character)&&
+            !selection.Position(s)&&!selection.RetiresDependency(s);
+    };
+    recordSlots(inventory->inventory.rows,fallback);
+    recordSlots(inventory->inventory.nonStock,fallback);
+    recordSlots(inventory->inventory.liveItems,[&](const auto& row){return selection.Selected(row);});
     for(const auto& account:accounts){
         if(!selectedAccount.empty()&&account.id!=selectedAccount)continue;
         if(inventory->blockedCredentials.count(account.id))continue;
@@ -138,9 +166,8 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
                 if(stamp>0&&stamp<=now)profile.facts.emplace(field,R::AccountValue{stamp,value.number,value.text});
             }
             for(const char* scope:{"Bank","Shared inventory","Legendary Armory"}){
-                const auto state=inventory->scopes.find({account.id,scope,{}});
-                if(state==inventory->scopes.end()||state->second.success<=0||state->second.success>now)continue;
-                const auto stamp=state->second.success;
+                const auto stamp=capacityStamp(account.id,scope,{});
+                if(stamp<=0||stamp>now)continue;
                 if(std::string(scope)=="Legendary Armory"){
                     const auto entries=armory.find(account.id);
                     int64_t types=0,copies=0;bool valid=true;
@@ -193,10 +220,10 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
                 }
             }
             if(binding!=bindings.end()){
-                const auto state=inventory->scopes.find({account.id,"Bags",name});
+                const auto stamp=capacityStamp(account.id,"Bags",name);
                 const auto b=bags.find({account.id,name});
                 if(CharacterIdentity::AdmittedBinding(bindings,name,binding->second)&&
-                   state!=inventory->scopes.end()&&state->second.success>0&&state->second.success<=now&&b!=bags.end()){
+                   stamp>0&&stamp<=now&&b!=bags.end()){
                     const auto& evidence=b->second;
                     const auto [count,empty]=evidence.containers.Counts();
                     if(count>=0){
@@ -300,6 +327,7 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
     const auto inspect=[&]{
         StatisticsStatusSample sample;
         const auto storageWork=I::ReadProgress(inventory->credentialEpoch);
+        const auto admission=I::DisplayLiveItemAdmission(*inventory,selectedAccount);
         const auto storageInspection=[&](const I::Account& account,const std::string& scope,const std::string& name,bool qualified){
             const I::ScopeKey key{account.id,scope,name};
             // Use retained evidence from the same snapshot as the Statistics cards.
@@ -308,7 +336,8 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
             if(phase==RefreshStatus::Phase::Idle)phase=storageWork.active&&*storageWork.active==key?RefreshStatus::Phase::Working:
                 storageWork.pending&&*storageWork.pending==key?RefreshStatus::Phase::Queued:RefreshStatus::Phase::Idle;
             auto inspected=I::InspectPublishedScope(account.id,scope,name,stored!=inventory->scopes.end()?&stored->second:nullptr,
-                live!=storageWork.scopes.end()?&live->second:nullptr,RefreshEngine::InventoryPermitted(account.permissions,scope),now,phase);
+                live!=storageWork.scopes.end()?&live->second:nullptr,RefreshEngine::InventoryPermitted(account.permissions,scope),now,phase,
+                I::StorageApiCoverageStamp(*inventory,admission,account.id,scope,name,I::StoragePositions));
             if(!ready)inspected.access=RefreshStatus::Access::NoAPI;
             else if(!qualified){inspected.access=RefreshStatus::Access::Unverified;inspected.success=0;inspected.fresh=false;}
             sample.aggregate.Add(inspected,now);

@@ -139,8 +139,7 @@ void RevealItem(uint32_t id){inventoryView.revealItem=id;}
 void RenderItemAvailability(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
     auto v=InventorySource::ReadDisplay();if(account.empty()){ImGui::TextDisabled("Target account not verified");return;}
     const auto f=v->inventory.flags.count(id)?v->inventory.flags.at(id):ItemFlags{};
-    auto admission=InventorySource::CurrentLiveItemAdmission(*v,account);
-    admission.equipmentReferences=v->displayEquipmentReferences;
+    const auto admission=InventorySource::DisplayLiveItemAdmission(*v,account);
     const auto liveStock=LiveStockSelection::From(v->inventory.liveItems,admission,v->inventory.rows);
     const InventoryDisplaySelection display(v->inventory,liveStock.admission);
     const auto& current=v->inventory.liveItems;
@@ -161,7 +160,7 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         const auto warning=InventorySource::RetainedWarning(*v,s.account,s.scope,s.character,r.captured,s.id);
         if(liveStock.Agrees(s)){
             const auto* observed=liveStock.Position(s);
-            status=observed&&(UsableLoose(observed->slot,account,character,f,true,stat)||
+            status=observed&&!admission.Retained(*observed)&&(UsableLoose(observed->slot,account,character,f,true,stat)||
                 UsableLoose(s,account,character,f,InventorySource::IsFresh(*v,r),stat))?"In loose stock (Live)":"Live observation";
         }else if(const auto* observed=display.Corroboration(r);observed&&observed->slot.equipmentReference)
             status=s.physicalLiveSocket?"Installed (Live)":"Equipped observation (Live); API quantity";
@@ -190,7 +189,7 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         const auto& slot=it->slot;
         const auto label=LocationLabel(slot);
         if(LiveQuantityKnown(slot))ImGui::TextWrapped("%s x%s - %s",label.c_str(),UI::GroupDigits(std::to_string(slot.count)).c_str(),
-            slot.count>0&&UsableLoose(slot,account,character,f,true,stat)?"In loose stock (Live)":"Live observation");
+            slot.count>0&&!admission.Retained(*it)&&UsableLoose(slot,account,character,f,true,stat)?"In loose stock (Live)":"Live observation");
         else ImGui::TextWrapped("%s - Live observation",label.c_str());
     }
 }
@@ -311,7 +310,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto liveAdmission=InventorySource::DisplayLiveItemAdmission(*v,selectedAccount);
     if(scope=="Guild bank"&&accessibleGuilds.empty())scope.clear();
     const auto liveCharacters=ProjectCharacters(characterFilter,v->bindings,v->credentialEpoch);
-    InventorySource::PollVisibleDemand(selectedAccount,scope=="Guild bank"?"Guild bank":"Items",
+    InventorySource::PollVisibleDemand(selectedAccount,scope.empty()?"Items":scope,
         WalletMatchesSelection(scope,!characterFilter.empty(),binding,rarity,type,transfer!=0)&&equipment.Matches(type,"Currency"),
         GuildMatchesSelection(scope,!characterFilter.empty(),transfer!=0),scope,liveCharacters);
     const UI::SplitPanel split(listWidth,420.f,200.f,240.f);
@@ -699,12 +698,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             liveAdmission.HasScope(path.account,path.storage,path.character));
         if(!observed&&!liveObserved){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
         const auto warning=guild?InventorySource::RetainedWarning(*guildRow):InventorySource::RetainedWarning(*v,path.account,path.storage,path.character);
-        const bool retainedFresh=path.storage=="Bags"&&liveAdmission.RetainedBagStamp(v->inventory.liveItems,path.account,path.character).has_value();
-        if(*warning&&!(retainedFresh&&(std::string_view(warning)=="Refresh due"||std::string_view(warning)=="Unverified data"))&&
-           (!liveObserved||std::string_view(warning)!="Storage changed since API retrieval"))
-            ImGui::TextDisabled("%s%s",path.storage=="Equipment"&&
-                InventorySource::EquipmentDisplayScope(liveAdmission,path.account,path.character)?
-                "API ownership / fallback: ":"",warning);
+        const auto demand=InventorySource::InspectStorageDemand(*v,liveAdmission,path.account,path.storage,path.character);
+        if(*warning&&!demand.Covered()&&(!liveObserved||std::string_view(warning)!="Storage changed since API retrieval")){
+            const auto prefix=liveObserved&&(path.storage=="Equipment"||demand.observed)?
+                "API "+InventorySource::StorageApiFields(demand.remainder)+": ":std::string{};
+            ImGui::TextDisabled("%s%s",prefix.c_str(),warning);
+        }
         if(guild){ImGui::TextUnformatted("Shared coins:");ImGui::SameLine();RenderCoins(guildRow->coins);}
         // Filter matches reuse the same aggregate as List/Groups. All reported
         // physical slots remain present, including nonmatching items.
@@ -1136,7 +1135,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     };
     // Live coverage and hover-only group rows use the same immutable scope
     // projection. No diagnostic text or group aggregation on ordinary frames.
-    const auto inspect=[&](R::DisplayRows* summaries=nullptr,R::DisplayRows* failures=nullptr){
+    const auto inspect=[&](R::DisplayRows* summaries=nullptr,R::DisplayRows* failures=nullptr,R::DisplayRows* waits=nullptr){
         R::Aggregate aggregate;
         std::map<std::string,R::Aggregate> summary;
         const auto mark=[&](const Account& a,const std::string& dataset,const std::string& ch={}){
@@ -1144,33 +1143,28 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             // Coverage and rows must describe the same immutable publication.
             // Live activity is supplied independently by phaseFor.
             const auto it=v->scopes.find(key),live=work.scopes.find(key);
-            const auto coverage=InventorySource::StorageApiCoverageStamp(*v,displayAdmission,a.id,dataset,ch);
+            const auto demand=InventorySource::InspectStorageDemand(*v,displayAdmission,a.id,dataset,ch);
+            const auto coverage=demand.Covered();
             auto inspected=InventorySource::InspectPublishedScope(a.id,dataset,ch,it!=v->scopes.end()?&it->second:nullptr,
                 live!=work.scopes.end()?&live->second:nullptr,ScopePermitted(a,dataset),now,phaseFor(key),coverage);
-            // Retained quantity coverage describes the displayed location
-            // evidence, not completion of the independent API remainder.
-            std::optional<R::Scope> bagObservation;
-            if(summaries&&dataset=="Bags"&&!coverage){
-                auto stamp=displayAdmission.RetainedBagStamp(v->inventory.liveItems,a.id,ch);
-                if(!stamp&&displayAdmission.CompleteQuantities(v->inventory.liveItems,a.id,dataset,ch)){
-                    const auto receipt=displayAdmission.receipts.find(dataset);
-                    if(receipt!=displayAdmission.receipts.end())stamp=receipt->second/1000000;
-                }
-                if(stamp&&*stamp>0&&*stamp<=now){
-                    bagObservation.emplace();bagObservation->success=*stamp;bagObservation->fresh=true;
-                }
-            }
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
             aggregate.Add(inspected,now);
-            const auto equipment=dataset=="Equipment"?
-                InventorySource::EquipmentDisplayScope(displayAdmission,a.id,ch):std::nullopt;
-            // The API still owns independent physical quantities and any
-            // missing fields. Its status must not classify Live observations.
             const auto label=dataset=="Equipment"?std::string("Equipment (API)"):dataset;
             if(summaries){
-                summary[label].Add(inspected,now);
-                if(equipment)summary["Equipment (Live)"].Add(*equipment,now);
-                if(bagObservation)summary["Bags (Live quantities)"].Add(*bagObservation,now);
+                summary[coverage?dataset+" (Live)":label].Add(inspected,now);
+                if(dataset=="Equipment"){
+                    if(const auto equipment=InventorySource::EquipmentDisplayScope(displayAdmission,a.id,ch))
+                        summary["Equipment (Live)"].Add(*equipment,now);
+                }else if(dataset=="Bags"&&!coverage&&demand.observed>0&&
+                    !(demand.remainder&(InventorySource::StoragePositions|InventorySource::StorageQuantities))){
+                    summary["Bags (Live quantities)"].Add(R::Observed(demand.observed,true),now);
+                }
+            }
+            if(waits&&waits->size()<12&&R::Project(inspected,now)==R::Kind::Sync){
+                const auto owner=Display(a)+(ch.empty()?std::string{}:" / "+ch);
+                const auto fields=dataset=="Bags"||dataset=="Equipment"||dataset=="Bank"||dataset=="Shared inventory"?
+                    " / "+InventorySource::StorageApiFields(demand.remainder):std::string{};
+                waits->push_back({owner+" / "+dataset+fields,"API eligible in "+R::Duration(inspected.eligibility.at-now)});
             }
             if(failures&&inspected.failed&&failures->size()<12){
                 auto row=R::ScopeActivityRow(label,inspected,now);
@@ -1247,7 +1241,8 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         rows.insert(rows.end(),detail.freshness.begin(),detail.freshness.end());return rows;};
     const auto activityProvider=[&]{
         auto rows=R::ActivityRows(aggregate,now,kind==R::Kind::Ready);
-        R::DisplayRows failures;inspect(nullptr,&failures);
+        R::DisplayRows failures,waits;inspect(nullptr,&failures,&waits);
+        rows.insert(rows.end(),waits.begin(),waits.end());
         rows.insert(rows.end(),failures.begin(),failures.end());
         if(aggregate.failed>failures.size())
             rows.push_back({"Additional failures",std::to_string(aggregate.failed-failures.size()),R::Tone::Warning});

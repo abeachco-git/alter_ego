@@ -213,13 +213,18 @@ inline std::optional<Character> AdmittedEquipment(const Character& equipment,con
 // The ALL provider projections enumerate the independently qualified native
 // template extent, including selection-only/unknown-body rows. A complete
 // scope is a coverage decision, never an admission requirement for its rows.
-// The exact current receipt (not historical browsing fields) owns this mask.
+// Only admitted receipts can establish extent. A body alone cannot.
 struct ScopeReceipt {
     uint32_t members=0,complete=0;
     bool all=false,selection=false;
     int64_t stamp=0;
     std::chrono::steady_clock::time_point received{};
     bool Covers()const{return all&&selection&&members&&members==complete;}
+    void Observe(const ScopeReceipt& next){
+        // Active reads cannot renew ALL membership or its observation age.
+        if(next.all||!next.selection||!all||(next.members&~members)){*this=next;return;}
+        complete=(complete&~next.members)|(next.complete&next.members);
+    }
 };
 inline bool CompleteBuildFields(const Receipt& receipt,int tab,const std::string& profession){
     for(int pos=0;pos<3;++pos){
@@ -285,6 +290,14 @@ inline bool HasTemplateMetadata(const Character& retrieved,uint32_t members,bool
         }else if(!retrieved.equipment_tab_names.count(tab))return false;
     }
     return true;
+}
+
+inline void ApplyCoverage(CharacterScopes::LiveCoverage& out,const Character& retrieved,
+    CharacterScopes::Scope scope,const ScopeReceipt& receipt,bool retained){
+    if(!receipt.Covers()||receipt.stamp<=0||
+       !HasTemplateMetadata(retrieved,receipt.members,scope==CharacterScopes::Builds))return;
+    (retained?out.retained:out.current)|=scope;
+    out.observed[CharacterScopes::Index(scope)]=receipt.stamp/1000000;
 }
 
 // Browsing uses admitted facts, not a synthetic current receipt. Keep the

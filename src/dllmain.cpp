@@ -2051,7 +2051,7 @@ static void RenderCharactersStatusRow() {
     if(!due.empty())AlterEgo::GW2API::RequestCharacterActivityRefreshAddresses(due);
     const bool ready=AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready;
     CharacterFooterInspection inspection;
-    if(selected)inspection=DescribeCharacterRefresh(*selected,S::All,now,g_AutoRefreshOnSpecialization);
+    if(selected)inspection=DescribeCharacterRefresh(*selected,demand,now,g_AutoRefreshOnSpecialization);
     else{
         const auto fetch=AlterEgo::GW2API::GetFetchStatus();
         inspection.busy=fetch==AlterEgo::FetchStatus::InProgress;
@@ -2071,7 +2071,7 @@ static void RenderCharactersStatusRow() {
     const auto detailProvider=[&]() -> std::string {
         return rosterPresentation.label&&inspection.kind==R::Kind::Failed?g_RosterNotice.notice:std::string{};
     };
-    const auto freshnessProvider=[&]{return selected?DescribeCharacterRefresh(*selected,S::All,now,g_AutoRefreshOnSpecialization,true).freshness:R::DisplayRows{};};
+    const auto freshnessProvider=[&]{return selected?DescribeCharacterRefresh(*selected,demand,now,g_AutoRefreshOnSpecialization,true).freshness:R::DisplayRows{};};
     const auto activityProvider=[&]{auto rows=R::ActivityRows(inspection.aggregate,now,inspection.kind==R::Kind::Ready);
         R::AppendRosterActivity(rows,g_RosterNotice,rosterScope,now);return rows;};
     bool more=false;
@@ -2167,10 +2167,10 @@ static void PollActiveLoadoutShortcut(bool gameplay,const std::optional<AlterEgo
         GW2API::RequestCharacterActivityRefreshAddresses({*due},S::All);
     bool fresh=false;
     if(ch){
-        const auto coverage=Live::RuntimeHost::CurrentConfigurationCoverage(*address,ch);
+        const auto coverage=Live::RuntimeHost::ConfigurationCoverage(*address,ch,Live::RuntimeHost::CoverageUse::Gameplay);
         std::lock_guard<std::mutex> lock(A::Mutex());
         fresh=S::Fresh(A::State(),{address->account,address->name},stamps,
-            S::Compare&S::Permitted(access.characters,access.builds,access.inventories),
+            S::Required(S::Compare,coverage)&S::Permitted(access.characters,access.builds,access.inventories),
             A::Now(),g_AutoRefreshOnSpecialization,coverage);
     }
     auto observation=automatic&&!fresh?L::Observation::Awaiting:L::Observation::Unavailable;

@@ -80,7 +80,13 @@ struct Scope {
     Eligibility eligibility;
     std::string error;
     bool periodComplete=false;
+    bool sessionBound=false; // age is provenance, not an aggregate freshness clock
 };
+inline Scope Observed(int64_t stamp,bool sessionBound,bool automatic=false){
+    Scope s;s.success=stamp;s.fresh=stamp>0;s.sessionBound=sessionBound;s.automatic=automatic;
+    s.eligibility={WaitReason::Current,0,false};
+    return s;
+}
 std::string Duration(int64_t seconds);
 std::string Age(int64_t stamp,int64_t now);
 const char* Reason(WaitReason reason);
@@ -146,14 +152,14 @@ inline int Priority(Kind k){
 }
 struct Aggregate {
     unsigned count=0;
-    bool missing=false;
+    bool missing=false,sessionBound=false;
     unsigned confirmed=0,current=0,failed=0,restricted=0,automatic=0,working=0,queued=0;
     int64_t nextEligible=0;
     int64_t oldest=0,newest=0,retryAt=0,retryDeadline=0;
     Kind kind=Kind::Ready;
     std::string firstError;
     void Add(const Scope& s,int64_t now){
-        ++count;
+        ++count;sessionBound|=s.sessionBound;
         if(s.success<=0||s.success>now)missing=true;
         else {
             if(!oldest||s.success<oldest)oldest=s.success;
@@ -183,7 +189,7 @@ struct Aggregate {
     // observations or allowing a newer retrieval to mask an older one.
     void Merge(const Aggregate& other){
         if(!other.count)return;
-        count+=other.count;missing=missing||other.missing;
+        count+=other.count;missing=missing||other.missing;sessionBound|=other.sessionBound;
         confirmed+=other.confirmed;current+=other.current;failed+=other.failed;restricted+=other.restricted;
         automatic+=other.automatic;working+=other.working;queued+=other.queued;
         if(firstError.empty())firstError=other.firstError;

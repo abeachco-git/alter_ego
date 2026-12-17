@@ -720,6 +720,8 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         if(sessionLogin>0)retained.sessionLogin=sessionLogin;
         if(!buildReceipt.fields.empty()||!equipmentReceipt.fields.empty()){
             auto history=retained.history?*retained.history:Configuration::Persistence::BrowsingHistory{};
+            if(!buildReceipt.fields.empty())retained.buildScope.Observe(buildScope);
+            if(!equipmentReceipt.fields.empty())retained.equipmentScope.Observe(equipmentScope);
             history.Observe(buildReceipt,buildStamp);
             history.Observe(equipmentReceipt,equipmentStamp);
             auto bodies=history.Project(ch->profession,[&](uint32_t code){
@@ -731,15 +733,8 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         }
         retainedOwner=&retained;
     }
-    // An active-only read never renews the age of an ALL observation.
-    // A new incomplete active body leaves API demand for that template.
-    const auto publishCoverage=[](auto& prior,const auto& next){
-        if(next.all||!next.selection){prior=next;return;}
-        if(!prior.all||(next.members&~prior.members)){prior=next;return;}
-        prior.complete&=~(next.members&~next.complete);
-    };
     if(buildAttempted&&!buildDeferred){
-        publishCoverage(state.buildScope,buildScope);
+        state.buildScope.Observe(buildScope);
         state.configurationConflicts.build.Reconcile(activeBuildTab,activeBuildDifferences,true);
         state.activeBuild=std::move(projected);state.buildReceived=buildReceived;++state.buildSerial;
         state.buildSelection=buildReceipt.Selection(Cache::LiveConfigurationStore::Kind::BuildSelection);
@@ -751,7 +746,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         }
     }
     if(equipmentAttempted&&!equipmentDeferred){
-        publishCoverage(state.equipmentScope,equipmentScope);
+        state.equipmentScope.Observe(equipmentScope);
         state.configurationConflicts.equipment.Reconcile(activeTab,differences.body,differences.equipmentTab);
         state.activeEquipment=std::move(projectedEquipment);state.equipmentReceived=equipmentReceived;++state.equipmentSerial;
         state.equipmentSelection=equipmentReceipt.Selection(Cache::LiveConfigurationStore::Kind::EquipmentSelection);
@@ -1119,7 +1114,8 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     }
     return result;
 }
-CharacterScopes::LiveCoverage CurrentConfigurationCoverage(const CharacterIdentity::Address& address,const Character* retrieved){
+CharacterScopes::LiveCoverage ConfigurationCoverage(const CharacterIdentity::Address& address,
+    const Character* retrieved,CoverageUse use){
     namespace S=CharacterScopes;
     S::LiveCoverage result;
     std::shared_ptr<const std::vector<Character>> characters;
@@ -1132,9 +1128,25 @@ CharacterScopes::LiveCoverage CurrentConfigurationCoverage(const CharacterIdenti
     const auto identity=CharacterIdentity::Normalize({retrieved->created,retrieved->profession,retrieved->race});
     if(retrieved->account_name!=address.account||retrieved->name!=address.name||
        !identity||!(*identity==address.binding.evidence))return result;
+    // Never hold activity and provider locks together. The same identity,
+    // binding, credential and session fences govern browsing and scheduling.
+    int64_t inactiveLogin=0;
+    if(use==CoverageUse::Retrieval){
+        std::lock_guard<std::mutex> activityLock(CharacterActivity::Mutex());
+        inactiveLogin=CharacterActivity::State().InactiveLiveSession({address.account,address.name},address.binding);
+    }
     auto* state=owner.Peek();if(!state)return result;
     std::lock_guard<std::mutex> lock(state->mutex);
     const auto now=Clock::now();
+    if(inactiveLogin&&state->snapshot.enabled){
+        const auto credentials=NativeAccounts::SelectionRevision();
+        const auto active=state->gameplay.Current(now);
+        if(credentials.ready&&credentials.credentials==address.credentialGeneration&&
+           (!active||!CharacterIdentity::SameAddress(active->address,address))){
+            const auto it=state->retainedConfiguration.find(address.Reference());
+            if(it!=state->retainedConfiguration.end())return it->second.Coverage(address,inactiveLogin,*retrieved);
+        }
+    }
     if(state->failures.SharedSuspended()||state->snapshot.BlocksGameplay()||
        !state->snapshot.active||!state->snapshot.enabled)return result;
     const auto sample=state->gameplay.Current(now);
@@ -1144,13 +1156,12 @@ CharacterScopes::LiveCoverage CurrentConfigurationCoverage(const CharacterIdenti
         state->configurationContext,state->managementRevision,state->configurationRevision))return result;
     const auto suspended=state->failures.Suspended();
     const auto qualify=[&](S::Scope scope,uint64_t capability,const Configuration::Persistence::ScopeReceipt& receipt,
-        RefreshEngine::LiveReadScope readScope,bool builds){
-        if((suspended&capability)||!receipt.Covers()||!RefreshEngine::LiveObservationFresh(readScope,receipt.received,now))return;
-        if(!Configuration::Persistence::HasTemplateMetadata(*retrieved,receipt.members,builds))return;
-        result.current|=scope;result.observed[S::Index(scope)]=receipt.stamp/1000000;
+        RefreshEngine::LiveReadScope readScope){
+        if((suspended&capability)||!RefreshEngine::LiveObservationFresh(readScope,receipt.received,now))return;
+        Configuration::Persistence::ApplyCoverage(result,*retrieved,scope,receipt,false);
     };
-    qualify(S::Builds,GWL_CAP_BUILD,state->buildScope,RefreshEngine::LiveReadScope::ActiveBuild,true);
-    qualify(S::Tabs,GWL_CAP_EQUIPMENT,state->equipmentScope,RefreshEngine::LiveReadScope::ActiveEquipment,false);
+    qualify(S::Builds,GWL_CAP_BUILD,state->buildScope,RefreshEngine::LiveReadScope::ActiveBuild);
+    qualify(S::Tabs,GWL_CAP_EQUIPMENT,state->equipmentScope,RefreshEngine::LiveReadScope::ActiveEquipment);
     // Physical ownership and the other independently retrieved character
     // scopes are not supplied by configuration receipts.
     return result;

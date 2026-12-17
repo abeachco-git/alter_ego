@@ -87,9 +87,8 @@ using BagOwner=std::pair<std::string,std::string>;
 struct RetainedBagAdmission {
     int64_t login=0,extentUs=0;
     size_t extentRows=0;
-    bool apiCovered=false;
     bool operator==(const RetainedBagAdmission& o)const{
-        return login==o.login&&extentUs==o.extentUs&&extentRows==o.extentRows&&apiCovered==o.apiCovered;
+        return login==o.login&&extentUs==o.extentUs&&extentRows==o.extentRows;
     }
 };
 struct LiveItemAdmission {
@@ -111,7 +110,7 @@ struct LiveItemAdmission {
         const auto& s=e.slot;
         if(s.scope!="Bags"||s.character.empty())return false;
         const auto it=retainedBags.find({s.account,s.character});
-        return it!=retainedBags.end()&&e.observedUs>0&&e.observedUs/1000000>=it->second.login&&(!it->second.apiCovered||e.observedUs>e.apiUs);
+        return it!=retainedBags.end()&&e.observedUs>0&&e.observedUs/1000000>=it->second.login;
     }
     std::optional<Slot> EquipmentBindingFor(const Slot& s)const{
         if(s.scope!="Equipment"||s.account!=account||s.character!=character||s.count!=1||!s.id)return {};

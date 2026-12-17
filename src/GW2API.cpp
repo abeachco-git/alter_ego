@@ -310,7 +310,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             const auto now=CharacterActivity::Now();const auto spec=CharacterActivity::SpecSignal().load();
             std::map<Key,S::LiveCoverage> coverage;
             for(const auto& [key,candidate]:candidates)
-                coverage.emplace(key,Live::RuntimeHost::CurrentConfigurationCoverage(candidate.first));
+                coverage.emplace(key,Live::RuntimeHost::ConfigurationCoverage(candidate.first));
             std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
             for(const auto& [key,candidate]:candidates)
                 if(S::OpportunisticSummary(S::Due(CharacterActivity::State(),key,candidate.second,S::All,now,spec,coverage.at(key)))){
@@ -440,12 +440,12 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         break;
                     }
                 }
-                const auto coverage=Live::RuntimeHost::CurrentConfigurationCoverage(*address);
+                const auto coverage=Live::RuntimeHost::ConfigurationCoverage(*address);
                 std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
                 const auto now=CharacterActivity::Now();
                 auto& tracker=CharacterActivity::State();
                 const auto due=S::Due(tracker,key,stamps,
-                    demand&S::Permitted(owner.permissions.count("characters"),owner.permissions.count("builds"),
+                    S::Required(demand,coverage)&S::Permitted(owner.permissions.count("characters"),owner.permissions.count("builds"),
                         owner.permissions.count("inventories")),
                     now,CharacterActivity::SpecSignal().load(),coverage);
                 // A combined request covers every detail scope. Only reserve
@@ -566,7 +566,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         s_fetch_message="Retrieving combined character data ("+std::to_string(batch.size())+")";}
                     std::set<std::string> original;
                     for(const auto& name:batch)if(automaticSeeds.count({account.id,name}))original.insert(name);
-                    auto response=NativeAccounts::RequestCharacterSummaries(account,addresses,original,restrictedAutomatic,
+                    auto response=NativeAccounts::RequestCharacterSummaries(account,addresses,original,restrictedAutomatic,manual,
                         [&](const auto& address){
                             auto& row=*admitted.at(address.name);
                             if(!manual)return BS::OpportunisticSummary(automaticDue(account,address.name,&row.tickets));
@@ -689,9 +689,9 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 if(needsIdentity)requested|=S::Core;
                 if(!refreshCrafting&&ch.crafting_cached)requested&=~S::Crafting;
                 if(!manual&&!combined){
-                    const auto coverage=Live::RuntimeHost::CurrentConfigurationCoverage(*address,&ch);
+                    const auto coverage=Live::RuntimeHost::ConfigurationCoverage(*address,&ch);
                     std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
-                    requested=S::Due(CharacterActivity::State(),key,ch.scope_stamps,requested&
+                    requested=S::Due(CharacterActivity::State(),key,ch.scope_stamps,requested&(S::Required(demand,coverage)|S::Core)&
                         S::Permitted(a.permissions.count("characters"),a.permissions.count("builds"),a.permissions.count("inventories")),
                         CharacterActivity::Now(),CharacterActivity::SpecSignal().load(),coverage);
                 }
@@ -743,6 +743,15 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 Skinventory::HttpDisposition identityDisposition{};
                 std::string identityFailure;
                 if(!(requested&S::Core)&&!NativeAccounts::VerifyCharacterAddress(a,*address,&identityDisposition,&identityFailure)){
+                    if(!manual){
+                        const auto live=Live::RuntimeHost::ConfigurationCoverage(*address,&ch);
+                        neutralMask=requested&~live.Remainder(S::Required(demand,live));
+                        requested&=~neutralMask;
+                        if(!requested){
+                            std::lock_guard<std::mutex> lock(s_mutex);
+                            s_character_work.Finish(key,0,CharacterActivity::Now(),{},neutralMask);continue;
+                        }
+                    }
                     if(Skinventory::NeutralHttpDisposition(identityDisposition)){
                         deferred=true;
                         NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
@@ -753,7 +762,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                             return true;
                         });
                         std::lock_guard<std::mutex> lock(s_mutex);
-                        s_character_work.Finish(key,0,CharacterActivity::Now(),{},requested);continue;
+                        s_character_work.Finish(key,0,CharacterActivity::Now(),{},requested|neutralMask);continue;
                     }
                     partial=true;
                     // Apply the ordinary per-scope retry policy rather than
@@ -768,7 +777,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         return true;
                     });
                     std::lock_guard<std::mutex> lock(s_mutex);
-                    s_character_work.Finish(key,0,CharacterActivity::Now(),identityFailure);continue;
+                    s_character_work.Finish(key,0,CharacterActivity::Now(),identityFailure,neutralMask);continue;
                 }
                 for(auto scope:S::Ordered){
                     if(!(requested&scope))continue;
@@ -823,8 +832,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     // combined fields on every pass through the repair loop.
                     // Any unused combined reservation was retired above.
                     if(!CharacterBatch::AdmitScopeRequest(combinedField,manual,scope,ticket,
-                        [&]{return Live::RuntimeHost::CurrentConfigurationCoverage(*address,&ch);},
-                        [&](const auto& unsent){CharacterActivity::Cancel(key,S::Name(scope),unsent);})){
+                        [&]{return Live::RuntimeHost::ConfigurationCoverage(*address,&ch);},
+                        [&](const auto& unsent){CharacterActivity::Cancel(key,S::Name(scope),unsent);},demand)){
                         neutralMask|=scope;break;
                     }
                     bool specVerified=true;

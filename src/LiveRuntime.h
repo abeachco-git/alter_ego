@@ -241,7 +241,9 @@ inline const BuildTemplate* BrowsingBuildSource(const Character& ch,int index,co
     return ComparisonSelection::BuildSource(ch,index,observed,evidence.BuildFor(ch,observed));
 }
 ConfigurationEvidence CurrentConfiguration(const std::string& account,const std::string& name,uint64_t version);
-CharacterScopes::LiveCoverage CurrentConfigurationCoverage(const CharacterIdentity::Address& address,const Character* retrieved=nullptr);
+enum class CoverageUse { Retrieval, Gameplay };
+CharacterScopes::LiveCoverage ConfigurationCoverage(const CharacterIdentity::Address& address,
+    const Character* retrieved=nullptr,CoverageUse use=CoverageUse::Retrieval);
 // Browsing only: never grant a current gameplay/capture receipt to an
 // inactive character. The observation retains its original session identity.
 struct RetainedConfigurationObservation {
@@ -258,6 +260,17 @@ struct RetainedConfigurationObservation {
     std::shared_ptr<const Configuration::Persistence::BrowsingHistory> history{};
     std::shared_ptr<const Configuration::Persistence::BrowsingBodies> bodies{};
     int64_t sessionLogin=0;
+    Configuration::Persistence::ScopeReceipt buildScope{},equipmentScope{};
+    CharacterScopes::LiveCoverage Coverage(const CharacterIdentity::Address& current,int64_t login,
+        const Character& retrieved)const{
+        CharacterScopes::LiveCoverage result;
+        if(!bodies||!Eligible(current,login)||(sessionLogin>0&&sessionLogin!=login))return result;
+        if(StampEligible(buildScope.stamp,login))
+            Configuration::Persistence::ApplyCoverage(result,retrieved,CharacterScopes::Builds,buildScope,true);
+        if(StampEligible(equipmentScope.stamp,login))
+            Configuration::Persistence::ApplyCoverage(result,retrieved,CharacterScopes::Tabs,equipmentScope,true);
+        return result;
+    }
     static bool StampEligible(int64_t stamp,int64_t login){
         return login>0&&stamp>0&&stamp/1000000>=login;
     }

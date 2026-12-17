@@ -1,5 +1,6 @@
 #pragma once
 #include "InventorySource.h"
+#include "CharacterActivity.h"
 #include "LiveConfiguration.h"
 #include "LiveConfigurationPersistence.h"
 #include <utility>
@@ -36,40 +37,109 @@ inline NativeInventory::LiveItemAdmission PublishedItemAdmission(const ReadModel
     admission.account=address.account;admission.character=address.name;
     return admission;
 }
-// Storage extent, quantity, binding and API-only instance attributes are
-// distinct. An empty position needs no optional instance fields; equipped
-// bag containers require their observed capacity, not content-item fields.
-// The current bound-item operation does not observe charges, stat choices,
-// skins or installed components of ordinary storage items.
-enum StorageApiField : uint64_t { StoragePositions=1,StorageQuantities=2,StorageBinding=4,StorageInstanceDetails=8 };
+// Call with the activity owner locked (or a private tracker). The immutable
+// rows and extent were binding-qualified together at private publication.
+// API activity never ends a character session.
+inline void AdmitRetainedBags(const ReadModel& v,NativeInventory::LiveItemAdmission& admission,
+    const CharacterActivity::Tracker& activity,const std::string& account,const std::string& name){
+    if(v.inventory.privateReadFailed||v.blockedCredentials.count(account)||
+       (admission.account==account&&admission.character==name))return;
+    const auto bindings=v.bindings.find(account);
+    if(bindings==v.bindings.end())return;
+    const auto binding=bindings->second.find(name);
+    if(binding==bindings->second.end())return;
+    const NativeInventory::BagOwner key{account,name};
+    const auto login=activity.InactiveLiveSession(key,binding->second);
+    const auto latest=v.inventory.liveBagLatest.find(key);
+    if(!login||latest==v.inventory.liveBagLatest.end()||latest->second.first/1000000<login)return;
+    NativeInventory::RetainedBagAdmission retained{login,0,0};
+    const auto extent=v.inventory.liveBagExtents.find(key);
+    if(extent!=v.inventory.liveBagExtents.end()&&extent->second.first/1000000>=login){
+        retained.extentUs=extent->second.first;retained.extentRows=extent->second.second;
+    }
+    admission.retainedBags.emplace(key,retained);
+}
+
+// Capacity needs the positional extent only. Inventory also consumes
+// quantities, bindings and applicable instance data. ABI 1.7 template
+// equivalence cannot enumerate tools or standalone physical Armory stacks.
+enum StorageApiField : uint64_t {
+    StoragePositions=1,StorageQuantities=2,StorageBinding=4,StorageInstanceDetails=8,
+    StoragePhysical=16
+};
+inline constexpr uint64_t InventoryFields=StoragePositions|StorageQuantities|StorageBinding|StorageInstanceDetails;
+struct StorageDemand {
+    uint64_t remainder=0;
+    int64_t observed=0;
+    std::optional<int64_t> Covered()const{
+        if(remainder||observed<=0)return {};
+        return observed;
+    }
+};
+inline StorageDemand InspectStorageDemand(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
+    const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
+    using namespace NativeInventory;
+    if(scope=="Equipment")return {StoragePhysical,0};
+    if(v.inventory.privateReadFailed||v.blockedCredentials.count(account)||
+       !admission.HasScope(account,scope,character)||
+       !admission.CompleteScope(v.inventory.liveItems,account,scope,character))return {required,0};
+    const auto retained=admission.retainedBags.find({account,character});
+    const auto stamp=scope=="Bags"&&retained!=admission.retainedBags.end()?
+        retained->second.extentUs:admission.receipts.at(scope);
+    uint64_t covered=InventoryFields;
+    for(const auto& row:v.inventory.liveItems){
+        const auto& s=row.slot;
+        if(s.account!=account||s.scope!=scope||s.character!=character||!s.id||!admission.Matches(row))continue;
+        if(!LiveQuantityKnown(s))covered&=~StorageQuantities;
+        if(EquippedBagObservation(s)){
+            if(!s.bagCapacity)covered&=~(StoragePositions|StorageInstanceDetails);
+            continue;
+        }
+        if(!s.liveBinding||!s.liveBinding->accountBound.has_value()||!s.liveBinding->characterBound.has_value()||
+           (s.liveBinding->characterBound==true&&!s.liveBinding->owner))covered&=~StorageBinding;
+        // These loose definitions have no selected stats, charges or
+        // installed sockets. Unknown definitions retain the full fallback.
+        if(row.type!="CraftingMaterial"&&row.type!="Trophy"&&row.type!="UpgradeComponent")
+            covered&=~StorageInstanceDetails;
+    }
+    return {RefreshEngine::LiveApiRemainder(required,covered,0,true),stamp/1000000};
+}
+inline RefreshStatus::Scope InspectActivityStorage(const CharacterActivity::Tracker& activity,
+    const CharacterActivity::Key& key,const std::string& scope,const NativeInventory::ScopeState* state,
+    bool automatic,bool permitted,bool specSignal,int64_t now,RefreshStatus::Phase phase,std::optional<int64_t> coverage){
+    namespace R=RefreshStatus;
+    if(coverage)return R::Observed(*coverage,!key.second.empty(),automatic);
+    R::Scope result;
+    result.phase=phase;result.automatic=automatic;result.access=permitted?R::Access::Allowed:R::Access::Denied;
+    const auto status=state?state->status:"Not retrieved";
+    result.success=state?state->success:0;
+    const auto inspection=activity.Inspect(key,scope,result.success,now,scope=="Equipment"&&specSignal,
+        state&&status!="Ready"?state->attempted:0);
+    result.fresh=inspection.fresh&&!(state&&state->liveConflict);
+    result.sessionBound=!key.second.empty()&&!inspection.active;
+    result.eligibility=inspection.eligibility;
+    result.attempt=std::max(state?state->attempted:int64_t{0},inspection.attempt);
+    result.error=status!="Ready"&&status!="Not retrieved"&&status!="Refreshing"?status:inspection.error;
+    result.failed=!result.error.empty();
+    return result;
+}
+inline std::string StorageApiFields(uint64_t remainder){
+    if(remainder&StoragePhysical)return "physical stock and tools";
+    std::string fields;
+    const auto add=[&](const char* name){if(!fields.empty())fields+=", ";fields+=name;};
+    if(remainder&StoragePositions)add("positions");
+    if(remainder&StorageQuantities)add("quantities");
+    if(remainder&StorageBinding)add("binding");
+    if(remainder&StorageInstanceDetails)add("instance details");
+    return fields;
+}
 inline uint64_t StorageApiRemainder(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
     const std::string& account,const std::string& scope,const std::string& character){
-    using namespace NativeInventory;
-    constexpr uint64_t required=StoragePositions|StorageQuantities|StorageBinding|StorageInstanceDetails;
-    if(account!=admission.account||(scope=="Bags"?character!=admission.character:!character.empty())||
-       !admission.receipts.count(scope))return required;
-    uint64_t covered=0;
-    if(admission.CompleteScope(v.inventory.liveItems,account,scope,character)){
-        covered|=StoragePositions;
-        if(admission.CompleteQuantities(v.inventory.liveItems,account,scope,character))covered|=StorageQuantities;
-        bool binding=true,details=true;
-        for(const auto& row:v.inventory.liveItems){
-            const auto& s=row.slot;
-            if(s.account!=account||s.scope!=scope||s.character!=character||!admission.Matches(row)||!s.id)continue;
-            if(EquippedBagObservation(s)){if(!s.bagCapacity)details=false;continue;}
-            if(!s.liveBinding||!s.liveBinding->accountBound.has_value()||!s.liveBinding->characterBound.has_value()||
-               (s.liveBinding->characterBound==true&&!s.liveBinding->owner))binding=false;
-            details=false; // API-only instance attributes are independently retrievable
-        }
-        if(binding)covered|=StorageBinding;
-        if(details)covered|=StorageInstanceDetails;
-    }
-    return RefreshEngine::LiveApiRemainder(required,covered,0,true);
+    return InspectStorageDemand(v,admission,account,scope,character).remainder;
 }
 inline std::optional<int64_t> StorageApiCoverageStamp(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
-    const std::string& account,const std::string& scope,const std::string& character){
-    if(StorageApiRemainder(v,admission,account,scope,character))return {};
-    return admission.receipts.at(scope)/1000000;
+    const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
+    return InspectStorageDemand(v,admission,account,scope,character,required).Covered();
 }
 // The current configuration receipt is already admitted by the existing
 // Live watcher. Associate only an exact, unique active physical position;
@@ -363,10 +433,7 @@ inline std::optional<RefreshStatus::Scope> EquipmentDisplayScope(
     const std::string& character){
     const auto it=admission.equipmentReferences.find({account,character});
     if(it==admission.equipmentReferences.end()||it->second<=0)return {};
-    RefreshStatus::Scope observed;
-    observed.success=it->second/1000000;
-    observed.fresh=true;
-    return observed;
+    return RefreshStatus::Observed(it->second/1000000,true);
 }
 inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::LiveItemAdmission admission){
     LiveStockSelection out;
