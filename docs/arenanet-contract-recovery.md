@@ -1,5 +1,7 @@
 # Independent ArenaNet contract recovery — open
 
+**Historical engineering evidence — Package D owner-closed 2026-12-17.** This ledger preserves the original checkpoint, not active assignments or current source-selection rules. See [development status](development-status.md), [freshness](freshness.md) and [AGENTS](../AGENTS.md). Later independent-source and retained-session contracts supersede conflicting historical instructions; API disagreement or chronology does not invalidate qualified Live evidence. Do not reopen this package or revert subsequent work on the basis of this ledger.
+
 Owner-directed audit, 2026-12-13. Preserve concurrent D10.5.5/D10.5.6 and application-wide semantic work. No main changes or publication.
 
 | Dataset / path | Previously qualified behavior | Introducing change | Disposition / correction | Qualification |

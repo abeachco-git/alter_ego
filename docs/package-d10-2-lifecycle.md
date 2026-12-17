@@ -1,6 +1,8 @@
 # Package D10.2 — lifecycle evidence checkpoint
 
-Status: open; diagnostic and visible-demand lifecycle corrections. No ABI, distribution or Fast Load change.
+**Historical engineering evidence — Package D owner-closed 2026-12-17.** This ledger preserves the original checkpoint, not active assignments or current source-selection rules. See [development status](development-status.md), [freshness](freshness.md) and [AGENTS](../AGENTS.md). Later independent-source and retained-session contracts supersede conflicting historical instructions; API disagreement or chronology does not invalidate qualified Live evidence. Do not reopen this package or revert subsequent work on the basis of this ledger.
+
+Historical checkpoint status: open; diagnostic and visible-demand lifecycle corrections. No ABI, distribution or Fast Load change.
 
 ## Recovered failure
 
