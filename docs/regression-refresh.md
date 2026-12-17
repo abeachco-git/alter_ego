@@ -2,7 +2,20 @@
 
 Use for objective resets, public/private retrieval, account freshness, character batching, companion configuration and presentation regressions. General commands are in [regression testing](regression-testing.md).
 
-See [Architecture](freshness.md#unified-freshness-engine) for the current reset request/acceptance policy.
+See [freshness](freshness.md) for current source selection, demand, reset and retry policy. [Historical regression reference](https://github.com/abeachco-git/alter_ego/blob/03b212752b131cf693fcbd91ea784e897d7913da/docs/regression-refresh.md) preserves earlier qualification narratives.
+
+## Current cross-source regression requirements
+
+Apply AGENTS independent-source authority and the current freshness/storage contracts to every relevant fixture. Historical fixtures are not authority to restore superseded behavior. Do not weaken existing valid assertions or modify tests merely to pass CI.
+
+- Qualified explicit empty, zero, false and null must supersede older contradictory positive evidence; omitted or unreadable optional fields are not explicit emptiness. Missing public metadata and API disagreement do not invalidate independently qualified facts.
+- Exercise independent source histories in both arrival orders, including equal/later API timestamps, API omissions, failed API requests and stale same-source replays. API timestamps are fallback provenance, not Live admission gates. Preserve genuine structural, identity, authorization, lifecycle and same-source ordering fences.
+- Exercise complete positional extent with empty slots and occupied unknown quantity; partial extent, optional binding and quantity are independent. Changed/empty parent retires installed components, without duplicate physical stock. Distinguish usable stock from capacity and historical configuration.
+- Exercise current gameplay receipt expiry separately from retained inactive-session evidence, including long-inactive characters and mixed field ages. A later API refresh must not retire independently admitted retained evidence. Check actual automatic request remainder at dispatch and narrow repair, neutral cancellation and prior retry restoration.
+- Exercise manual full API sync independently of automatic suppression; disabling Live removes API-backed Live precedence while preserving durable Ranger pet ownership. Keep current pet membership distinct from historical ownership.
+- Preserve original API-only Vault reset safeguards and approved 15-second Live polling. Test independent deadline, membership, progress and claim evidence, including zero/false and qualified empty membership. Do not require API agreement for Live.
+
+These are required regression scenarios, not claims that every scenario already has a passing production fixture. See D15.2 below and the owning regression suites for existing coverage.
 
 ## Objective rollover, inventory and presentation
 
@@ -246,7 +259,7 @@ The section refresh regression now exercises the shared roster completion classi
 
 ### D15.2 — cross-session demand
 
-Run native_inventory (RetainedDemandRegression and EquipmentOwnershipRegression), character_request, build_compare_core and section_refresh together. The lifecycle regression uses real activity binding, logout, persisted tracker restoration, configuration field admission and history, inventory remainder, projected status, narrow repair and ticket rollback. It advances through 90,000 seconds with an inactive character, mixed observation ages and a later API response. Check the original stamps, restored demand after a new login, partial quantities versus capacity, genuine ten-minute wait, physical stock independence and unchanged D15.1 totals. Compare with the original retained bag fixture, whose API timestamp veto D15.2 supersedes.
+Run native_inventory (RetainedDemandRegression and EquipmentOwnershipRegression), character_request, build_compare_core and section_refresh together. The lifecycle regression uses real activity binding, logout, persisted tracker restoration, configuration field admission and history, inventory remainder, projected status, narrow repair and ticket rollback. It advances through 90,000 seconds with an inactive character, mixed observation ages and a later API response. Check the original stamps, restored demand after a new login, partial quantities versus capacity, genuine ten-minute wait, physical stock independence and unchanged D15.1 totals. The original retained-bag API timestamp veto is superseded; retain the fixture's valid identity, extent and lifecycle checks without restoring cross-source chronology admission.
 
 In the host, check logout and switching with filtered and all-character Inventory, Statistics capacity on a new visit, a manual refresh and a later automatic reconciliation. Hover activity to identify remaining API fields. Verify the three D15.1 usage and physical counts before and after the refresh. Check active recognition, network dispatch and source labels separately. Offline tests do not perform these game or network actions.
 
