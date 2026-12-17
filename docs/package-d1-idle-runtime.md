@@ -1,5 +1,7 @@
 # D1 — Idle runtime and hidden-window efficiency
 
+**Historical engineering checkpoint — Package D owner-closed 2026-12-17.** Original qualification and pending-status statements record the checkpoint only; they do not reopen assignments or override current contracts. See [development status](development-status.md), [AGENTS](../AGENTS.md), [freshness](freshness.md) and [storage](storage.md). Preserve subsequent corrections, independent Live authority and valid empty/zero/false/null observations. Use current regression requirements for new defects.
+
 ## Scope and disposition
 
 Owner-approved D1-01 through D1-07. Lead baseline: 609c199fd12e71278da74e290c132431877d324d. Source implementation reconciled with concurrent C3.1 checkpoint d0eea382ab43976a70fe6c3d64f4ae37bc7f3549; retain its dead-code removals and disabled-tab helper. No main promotion, public retrieval, seed rebuild, schema migration or new worker. Exact-commit qualification and DLL delivery are closed; see the final qualification below. Live Nexus testing remains a separate gate.

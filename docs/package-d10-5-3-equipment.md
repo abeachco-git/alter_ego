@@ -1,5 +1,7 @@
 # D10.5.3 — equipment admission correction checkpoint
 
+**Historical engineering checkpoint — Package D owner-closed 2026-12-17.** Original qualification and pending-status statements record the checkpoint only; they do not reopen assignments or override current contracts. See [development status](development-status.md), [AGENTS](../AGENTS.md), [freshness](freshness.md) and [storage](storage.md). Preserve subsequent corrections, independent Live authority and valid empty/zero/false/null observations. Use current regression requirements for new defects.
+
 Status: source candidate; qualification and independent acceptance pending.
 
 Owner report: terrestrial Set II spear was removed correctly but disappeared after re-equipping until retrieved API reconciliation.
