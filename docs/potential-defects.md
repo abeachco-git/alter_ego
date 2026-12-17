@@ -97,3 +97,13 @@ Positive static evidence: SettingsView.cpp:516–560 owns four sequential stages
 NativeAccounts.cpp:1264–1271 fetches guild metadata and calls CaptureGuild with discarded return value; non-cancellation exceptions are swallowed. Stash retrieval at 1272–1277 can succeed independently and leave complete=true. Full sync completion at 1392 can therefore report success despite failed guild metadata retrieval or persistence. Determine whether guild metadata is within the promised full-sync scope or intentionally best-effort public enrichment. Preserve independently qualified stash data regardless; do not turn optional enrichment into a stock failure.
 
 Pet policy preliminary inspection: LivePetPolicy.h QualifiedRoster returns explicit false for qualified negative roster rows, unlike its outdated introductory positive-only comment. PetOwnership.h has separate durable positive/manual ownership and live overlay. Trace actual overlay persistence and disable path before drawing conclusions; do not assume positive-only comment describes current behavior.
+
+## Live disable and Ranger ownership audit
+
+Positive static evidence: LiveRuntime.cpp:125–129,154–159 increments management revision, clears retained configuration and invalidates gameplay when disabling or changing companion management. NativeAccounts.cpp:1580–1589 separates durable pet ownership from current overlay. Remaining API-backed domain consumers still need verification.
+
+## F10 — Qualified negative Ranger ownership is not retained when Live is disabled
+
+**Status:** source-level evidence of loss of negative observations; provider reachability and owner exception scope to verify. **Priority:** high.
+
+NativeAccounts.cpp:2679–2698 obtains qualified roster booleans, persists only PositiveOwnership(pets) via RecordCommittedPets, then replaces the transient livePetRows map. OverlayCurrentPetOwnership at 1584–1589 requires current capability, matching gameplay and current cadence stamp. PetOwnership.h Read/Observe stores positive observed and manual state only. Thus a qualified false is not durably represented and disappears from the overlay when Live is disabled, gameplay changes or the receipt expires. Older durable positive/manual evidence can reappear, or an otherwise unknown pet becomes unknown again. Owner exception preserves Ranger ownership because no equivalent API roster exists; explicit false is evidence. Verify native unlock monotonicity, identity and actual negative roster qualification; distinguish manual intent from observed facts. Preserve positive ownership and portable backup semantics, and do not infer negative from omitted rows. Also inspect partial roster replacement (livePetRows=pets) for loss of independently observed neighbors. No runtime reproduction yet.
