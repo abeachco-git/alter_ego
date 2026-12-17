@@ -62,3 +62,7 @@ Shared reference presentation now consumes the canonical ordinary/conditional/bu
 ## Owner closure and bounded refinements
 
 The owner accepted Packages A/B and the subsequent presentation corrections. Windows #1231 (`360ee78`) verified environment-level Shroud/bundle placement and shared click-through flip/chain previews; seed #241 correctly skipped generator work. The preview cycles source-linked forward identities without changing saved equipment or simulating combat. Remaining live acceptance and documented source limitations are not new implementation packages; revisit only demonstrated defects or positively qualified relationships.
+
+### Weapon skill presentation
+
+**Weapon skill presentation (Package B):** runtime-only projection helpers in `WeaponSkillPresentation.h` and shared renderer in `LibraryEditorPresentation.cpp` consume `WeaponSkills::Resolve`, `ResolveConditional`, `ResolveBundle`, and the existing cache/demand interfaces. Selection state is ImGui-only and scoped to record, profession, specialization and weapon configuration. Exact selected traits are admitted only with complete verified specialization/choice evidence; bundle candidates require explicit recorded parent skill IDs and qualified source membership. No new source interpretation, schema, seed dependency, persistence, combat-state observation or worker ownership.
