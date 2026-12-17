@@ -33,6 +33,7 @@ Package D accepted D1, D2.2, D3.1, D4.8, D5.1, D6.1, D7.1, D8.1 and D9 within qu
 
 ## Other qualified and closed work
 
+- Editable saved Fashion appearance is partially delivered per owner assessment 2026-12-17; exact feature coverage, qualification and owner testing remain incomplete. Reconcile existing implementation before completing confirmed gaps; see [roadmap](roadmap.md).
 - Library inline editing #1582 delivered; compact flyout intermediate #1590 delivered. Follow-up header actions, Infusions names, popup containment and remaining polish retain their own roadmap scope. Statistics Collections delivered; owner acceptance separate.
 - Architecture E modularization #1566 closed; broader architecture/reliability investigation remains open. Runtime performance D and consistency C engineering closed. Consistency A architectural closure accepted at #1470; acquisition/Commerce B closed.
 - Startup efficiency A/A1, B/B1/B2 and C/C1, production seed integration and Statistics dashboard owner closed. P0 shutdown owner closed without asserting actual-unmap qualification. GCC reload memory limitation owner accepted; see historical evidence.
