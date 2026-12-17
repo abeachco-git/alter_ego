@@ -152,3 +152,10 @@ Read-only inspection of current ABI 1.7 provider. Private implementation details
 - Vault zero membership: host can represent complete empty membership, but current provider does not establish readiness of zero-count lists. Do not manufacture complete empty evidence from an unqualified list; consult existing research before proposing any change.
 
 No private provider source copied, no runtime changes, no compiled tests. F3 and F8 provider applicability remain open.
+
+## Binding and component verification follow-up
+
+- F3: downgrade to unsubstantiated under current provider contract. Independent unavailable binding fields are encoded as unknown, including independent owner omission; known false remains known. Host rejects malformed wire/capability violations, not ordinary unknown fields. Preserve structural checks unless a legitimate rejected provider record is demonstrated.
+- F8: provider supports repeated installed IDs and complete component collections. Host InventoryPublicationCore.h:320–329 tests only membership against newer complete aggregates, whereas 394–416 counts distinct older socket keys. LiveConfigurationPersistence.h:352–369 also handles aggregate-to-exact retirement; inspect multiplicity across both paths and actual instance retention before final disposition. Do not invent positional identity from aggregate evidence. Provider reachability of complete aggregate without independently usable exact coordinates remains to be established.
+
+No private source copied; no runtime changes or compiled tests. Existing Probe research review remains outstanding.
