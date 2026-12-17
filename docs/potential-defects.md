@@ -159,3 +159,9 @@ No private provider source copied, no runtime changes, no compiled tests. F3 and
 - F8: provider supports repeated installed IDs and complete component collections. Host InventoryPublicationCore.h:320–329 tests only membership against newer complete aggregates, whereas 394–416 counts distinct older socket keys. LiveConfigurationPersistence.h:352–369 also handles aggregate-to-exact retirement; inspect multiplicity across both paths and actual instance retention before final disposition. Do not invent positional identity from aggregate evidence. Provider reachability of complete aggregate without independently usable exact coordinates remains to be established.
 
 No private source copied; no runtime changes or compiled tests. Existing Probe research review remains outstanding.
+
+## F11 production publication verification
+
+NativeInventoryStore.cpp:549–581 reconstructs position/material conflicts and scope liveConflict flags unconditionally from durable Live evidence in ReadPrivateProjection. InventorySource.h:44–69 consumes those flags without enabled-state gating. NativeAccounts.cpp:845–849 uses HasStorageConflict for stock freshness; 2720–2722 returns the base publication unchanged when Live is disabled; 2862–2871 uses conflict flags for retained warnings. Thus rebuilding the base alone cannot remove the flags. This establishes a production source-level path for historical Live conflict veto after disable, subject to an existing conflict and otherwise eligible API evidence. Prioritize correction via shared effective conflict admission, preserving durable evidence and original API safeguards. Verify disable/re-enable without API refresh, materials and physical positions, scoped and structural conflicts, stock and warnings. No runtime reproduction.
+
+Existing Probe research review corroborated F1 deferral and unresolved Vault zero-list readiness; no new capture requested. Private research details not copied.
