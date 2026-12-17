@@ -75,3 +75,13 @@ Positive static evidence: NativeAccounts.cpp:752–773 separates retained bag br
 **Status:** candidate; manual full-sync contract and broker timing need verification. **Priority:** medium.
 
 NativeAccounts.cpp:2084–2098 records queued before acquiring physicalMutex. A successful committed cache result with matching credential generation and binding is reused if finished>=queued, even for manual requests. Manual bypasses only the 15-second reuse branch. A transport started before manual invocation but completed after it may therefore satisfy manual refresh. Verify whether full manual sync promises a new request-start observation or permits coalescing overlapping in-flight work, and whether the sync epoch independently verifies this. Do not remove normal concurrent coalescing without establishing a contract violation.
+
+## Equipment instance projection audit
+
+Positive static evidence: InventoryPublicationCore.h:284–289, 368–416 groups equipment by receipt-local instance identity and installed components by (group, socket kind, index, item ID). Template references are not physical ownership rows. ProjectEquipmentReferences at 235–241 and 266–277 uses original field observation stamps when available. Preserve these distinctions.
+
+## F8 — Newer complete socket multiset may not retire excess repeated components
+
+**Status:** candidate with concrete helper-level scenario; provider applicability and count consumers need verification. **Priority:** high.
+
+InventoryPublicationCore.h:320–332 contradictedSocket checks a newer exact socket observation, then tests only whether the old component ID occurs anywhere in a newer complete aggregate. Lines 394–416 count old distinct socket keys. Example: older instance group has two infusions of ID X in different sockets; newer complete aggregate contains one X, without independently observed exact socket positions. Both older socket keys pass the membership test, so the old instance count projection can still report two X. A complete aggregate establishes multiplicity but not which socket remains. Verify whether production BrowsingHistory retains this aggregate and older instance rows concurrently, how equipmentInstanceCounts is consumed, and whether another projection corrects the count. Test repeated IDs, empty aggregate, exact position overrides, shared groups across templates and distinct groups. Do not invent positional identity or merge group numbers across receipts; do not equate reference counts with physical ownership.
