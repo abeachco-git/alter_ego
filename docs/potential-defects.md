@@ -31,3 +31,15 @@ Read-only audit of runtime source at `2a46b04a7c15337f17d386c74ffd884c6dd75f91`,
 ## Audit continuation
 
 Next: wallet UI and dispatch callers, provider storage extent and binding contracts, combined/narrow API remainder, session retention, dependent installed stock, full manual sync and disable-Live paths. Record evidence and disposition even when a candidate is disproved.
+
+## Request arbitration — inspected safeguards retained
+
+- GW2API.cpp:829–852, 999–1008: combined-field repair retires the prior reservation and calls CharacterBatch::AdmitScopeRequest on each narrow iteration; newly covered work cancels the unsent ticket and sets neutralMask. This is positive static evidence for the earlier D14.4.1 correction, not a compiled regression result.
+- NativeAccounts.cpp:1153–1163: account storage calls CancelCoveredUnsent after opening an activity ticket and before fetchAccount; the cancellation callback and neutral EndScope remain present.
+- GW2API.cpp:1029–1043: bags repair checks CharacterBagsApiDue and calls RequestCharacterBags with manual flag. The latter's final dispatch still needs inspection.
+
+## F4 — Potential neutral completion accounting mismatch
+
+**Status:** candidate; reachability and UI/receipt semantics required. **Priority:** medium.
+
+GW2API.cpp:1024–1027 exits when verified is empty, marking partial only for outstanding non-neutral requests or changed credentials. Lines 1078–1087 increment s_chars_fetched only after saving verified scopes, and ordinary completion reports Success when neither partial nor deferred, with updated based on s_chars_fetched>0. A fully neutral automatic job may therefore report zero refreshed and no update despite successful retirement of all demand. Verify consumers of receiptEnd.updated, progress counters and ordinary completion; neutral retirement is not a failed request or new observation. Manual full sync uses separate accounting and is not demonstrated affected. This may be intentional presentation, not a defect.
