@@ -127,3 +127,13 @@ Positive static evidence: LiveVaultPolicy.h:193–196 retires older membership o
 **Status:** concrete source-level replacement behavior; provider field omission reachability and receipt policy require verification. **Priority:** high.
 
 LiveVaultPolicy.h:167–200 stores a single RowReceipt per objective. Accept clears rows for complete membership and assigns next.rows_[row.objective_id]={row,receipt} for every returned row, including partial membership. A newer same-period row with known progress but omitted claim or required value replaces the older entire row, losing those independent fields even while their original receipt remains current. ReconcileIndependent at 294–310 then uses API fallback or unknown for omitted values. Example: current qualified claim=false, followed by same-objective progress=0 with claim omitted, may restore older API claim=true or lose known false (depending on target and progress reconciliation). Verify provider optional-field combinations and actual callers. Complete membership is not complete field coverage; retire removed IDs and changed period/identity, retain independently current fields with original timestamps, never renew omitted facts. Test both arrival orders, explicit false/zero, complete/partial membership, changed required target, expiry and reset. No new API agreement or timing safeguards.
+
+## API Vault rollover audit
+
+Positive static evidence: Clears.cpp:822–847 ordinary refresh and 1223–1272 manual all-account path use ClearsReset::AdmitVaultResponse and HoldVault; ClearsReset.h:13,28 retains 60-second grace. Preserve these original API-only protections.
+
+## F13 — Manual all-account Vault rollover cannot accumulate retry qualification
+
+**Status:** concrete source-level asymmetry; verify account-switch and repeated manual sync reachability. **Priority:** medium.
+
+Clears.cpp:1253–1262 initializes failures=0, reads the ordinary retry count only for the selected Vault account, and returns false on HoldVault without recording a rollover failure. ClearsReset.h:175–178 permits unchanged reset-shaped objectives only after elapsed>=900 and failures>=3. For an unselected linked account with a cached previous-period reset-shaped response, repeated manual syncs therefore cannot satisfy that existing retry qualification; selected accounts also depend on ordinary refresh to advance failures. Preserve the original 900-second/three-failure safeguard and stale claimed carryover rejection; investigate account/period-specific retry ownership rather than relaxing admission. No runtime reproduction.
