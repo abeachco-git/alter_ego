@@ -43,3 +43,15 @@ Next: wallet UI and dispatch callers, provider storage extent and binding contra
 **Status:** candidate; reachability and UI/receipt semantics required. **Priority:** medium.
 
 GW2API.cpp:1024–1027 exits when verified is empty, marking partial only for outstanding non-neutral requests or changed credentials. Lines 1078–1087 increment s_chars_fetched only after saving verified scopes, and ordinary completion reports Success when neither partial nor deferred, with updated based on s_chars_fetched>0. A fully neutral automatic job may therefore report zero refreshed and no update despite successful retirement of all demand. Verify consumers of receiptEnd.updated, progress counters and ordinary completion; neutral retirement is not a failed request or new observation. Manual full sync uses separate accounting and is not demonstrated affected. This may be intentional presentation, not a defect.
+
+## Physical storage persistence audit
+
+F1 additional evidence: LiveStorageStore.h:92–107 requires submitted>0 for Receipt::Complete and rejects empty fields in Store; Capture at 234–239 independently rejects empty fields. Complete extent retirement at 214–224 is therefore unreachable for a zero-position observation. AppendBagExtents at 314–324 accepts count zero from durable coverage. If provider semantics establish a legitimate zero extent, qualification, persistence, receipt publication and downstream admission all need coordinated review. Do not infer extent from an unqualified empty reply.
+
+Positive evidence: NativeInventoryCore.h:287–302, 336–337, 360–364 retains parent dependency retirement for installed storage components; LiveStorageStore.h:170–180 and 210–224 retains transactional parent-first pruning and complete extent retirement. No compiled reproduction or all-consumer verification yet.
+
+## F5 — Quantity-only contradiction may mark installed parent as affected
+
+**Status:** candidate; downstream use requires verification. **Priority:** medium.
+
+LiveStorageStore.h:371–395 sets conflict for either occupant identity difference or known quantity difference (including prior comparable quantity evidence), then inserts the coordinate into affectedParents for any item-position conflict. NativeInventoryCore.h:268 and 336–337 explicitly distinguish parent identity replacement from quantity disagreement. Inspect the downstream affectedParents consumers and whether quantity-only changes incorrectly suppress historical installed components after receipt expiry. Do not preserve a component when its parent is actually empty or replaced; do not infer same physical instance solely from matching item ID. Verify applicable stackable/socket-bearing representations and original protective fallback contract before changing anything.
