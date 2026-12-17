@@ -85,3 +85,15 @@ Positive static evidence: InventoryPublicationCore.h:284–289, 368–416 groups
 **Status:** candidate with concrete helper-level scenario; provider applicability and count consumers need verification. **Priority:** high.
 
 InventoryPublicationCore.h:320–332 contradictedSocket checks a newer exact socket observation, then tests only whether the old component ID occurs anywhere in a newer complete aggregate. Lines 394–416 count old distinct socket keys. Example: older instance group has two infusions of ID X in different sockets; newer complete aggregate contains one X, without independently observed exact socket positions. Both older socket keys pass the membership test, so the old instance count projection can still report two X. A complete aggregate establishes multiplicity but not which socket remains. Verify whether production BrowsingHistory retains this aggregate and older instance rows concurrently, how equipmentInstanceCounts is consumed, and whether another projection corrects the count. Test repeated IDs, empty aggregate, exact position overrides, shared groups across templates and distinct groups. Do not invent positional identity or merge group numbers across receipts; do not equate reference counts with physical ownership.
+
+## Full manual API sync audit
+
+Positive static evidence: SettingsView.cpp:516–560 owns four sequential stages (characters, storage, collections, progress), independent of options visibility, with credential generation cancellation and incomplete stage reporting. RefreshStatusCore.h FullSync advances only after a terminal receipt. GW2API.cpp:261–263 requests all character scopes with manual authority; NativeAccounts.cpp:1415–1420 passes all linked accounts into fullSync storage, bypassing automatic coverage and ordinary local acquisition (1026). Storage skips unpermitted scopes and records blocked credentials, missing keys and failed stash requests as incomplete. Remaining character/progress/collection completion paths need tracing.
+
+## F9 — Full sync guild metadata failure not reflected in stage completion
+
+**Status:** candidate; scope of promised metadata refresh needs verification. **Priority:** low.
+
+NativeAccounts.cpp:1264–1271 fetches guild metadata and calls CaptureGuild with discarded return value; non-cancellation exceptions are swallowed. Stash retrieval at 1272–1277 can succeed independently and leave complete=true. Full sync completion at 1392 can therefore report success despite failed guild metadata retrieval or persistence. Determine whether guild metadata is within the promised full-sync scope or intentionally best-effort public enrichment. Preserve independently qualified stash data regardless; do not turn optional enrichment into a stock failure.
+
+Pet policy preliminary inspection: LivePetPolicy.h QualifiedRoster returns explicit false for qualified negative roster rows, unlike its outdated introductory positive-only comment. PetOwnership.h has separate durable positive/manual ownership and live overlay. Trace actual overlay persistence and disable path before drawing conclusions; do not assume positive-only comment describes current behavior.
