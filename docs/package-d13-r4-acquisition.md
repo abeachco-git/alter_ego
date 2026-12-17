@@ -1,5 +1,7 @@
 # D13-R4 — acquisition starvation and continuity
 
+**Historical engineering checkpoint — Package D owner-closed 2026-12-17.** Original qualification and pending-status statements record the checkpoint only; they do not reopen assignments or override current contracts. See [development status](development-status.md), [AGENTS](../AGENTS.md), [freshness](freshness.md) and [storage](storage.md). Preserve subsequent corrections, independent Live authority and valid empty/zero/false/null observations. Use current regression requirements for new defects.
+
 Engineering qualified and independently verified at GCC/UCRT #1922; ready for independent lead audit. Owner gameplay confirmation remains separate.
 
 ## Reproduction and causes

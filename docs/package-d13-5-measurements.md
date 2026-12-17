@@ -1,6 +1,8 @@
 # D13.5 — numeric measurement and progress consistency
 
-**Closed — independent lead accepted, 2026-12-14.** Engineering qualification and delivery are complete. Owner in-game verification remains separate; see [live acceptance](live-acceptance.md#outstanding-owner-checks).
+**Historical engineering checkpoint — Package D owner-closed 2026-12-17.** Original qualification and pending-status statements record the checkpoint only; they do not reopen assignments or override current contracts. See [development status](development-status.md), [AGENTS](../AGENTS.md), [freshness](freshness.md) and [storage](storage.md). Preserve subsequent corrections, independent Live authority and valid empty/zero/false/null observations. Use current regression requirements for new defects.
+
+**Closed — independent lead accepted, 2026-12-14.** Engineering qualification and delivery are complete. Owner in-game verification remains separate; see [live acceptance](live-acceptance.md#package-d--owner-closed-regression-scenarios).
 
 ## Accepted runtime baseline
 

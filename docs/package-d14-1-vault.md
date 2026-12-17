@@ -1,5 +1,7 @@
 # D14.1 — Vault independent evidence and reconciliation
 
+**Historical engineering checkpoint — Package D owner-closed 2026-12-17.** Original qualification and pending-status statements record the checkpoint only; they do not reopen assignments or override current contracts. See [development status](development-status.md), [AGENTS](../AGENTS.md), [freshness](freshness.md) and [storage](storage.md). Preserve subsequent corrections, independent Live authority and valid empty/zero/false/null observations. Use current regression requirements for new defects.
+
 Engineering qualified and delivered; independent lead acceptance pending. Original implementation parent: 1f1714a332f76b7da5556393fa3c29fab5b7a41f.
 
 - Independent current period deadlines have their own context/monotonic receipt. Unknown membership does not establish empty membership, completeness, objective or chest facts. A same-period deadline renews only its own receipt; a changed period retires older Live membership. Compatible current API membership/chest remains fallback. No calendar deadline equality is added for independent daily/weekly observations.
