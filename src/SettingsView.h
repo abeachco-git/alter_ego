@@ -8,7 +8,9 @@ namespace AlterEgo::Storage {
 enum class CacheOperation;
 struct MaintenanceResult;
 }
+namespace AlterEgo::AchievementRuntime {class Coordinator;}
 namespace AlterEgo::SettingsView {
+void PollFullSync(AchievementRuntime::Coordinator& achievements);
 struct StorageContext {
     const Storage::MaintenanceResult& result;
     const bool& pending;

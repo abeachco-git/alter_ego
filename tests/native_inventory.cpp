@@ -175,6 +175,25 @@ static void RetainedDemandRegression(){
 
 int case_native_inventory(int,char**){
     EquipmentOwnershipRegression();
+    {
+        namespace R=AlterEgo::RefreshStatus;
+        R::FullSync sync;
+        assert(sync.Start(17)&&!sync.Start(17));
+        for(const auto stage:{R::FullSync::Characters,R::FullSync::Storage,R::FullSync::Collections,R::FullSync::Progress}){
+            assert(sync.stage==stage);
+            auto ticket=sync.Reserve();
+            assert(ticket&&!sync.Reserve());
+            R::Finish(R::NewReceipt(),true);sync.Advance(17);
+            assert(sync.stage==stage);
+            R::Finish(ticket,stage!=R::FullSync::Storage);sync.Advance(17);
+        }
+        assert(sync.stage==R::FullSync::Finished&&sync.incomplete==(1u<<R::FullSync::Storage));
+        assert(sync.Start(18));
+        auto old=sync.Reserve();sync.Advance(19);
+        assert(sync.stage==R::FullSync::Changed&&!sync.Reserve());
+        assert(sync.Start(19));R::Finish(old,true);sync.Advance(19);
+        assert(sync.stage==R::FullSync::Characters&&sync.incomplete==0);
+    }
     RetainedDemandRegression();
     {
         namespace Source=AlterEgo::NativeAccounts::InventorySource;
@@ -1274,6 +1293,7 @@ int case_native_inventory(int,char**){
         assert(LiveWallet::Qualified(duplicate).empty());
         WalletRow balance;balance.value=0;balance.source=WalletEvidence::Live;balance.observedUs=100;
         assert(LiveWallet::SelectBalance(&balance,false,true)==0);
+        assert(!LiveWallet::DisplayRow(balance,true,false));
         assert(!LiveWallet::SelectBalance(&balance,true,false));
         balance.apiFallback=WalletApiFallback{50,99,WalletEvidence::Api};
         assert(LiveWallet::SelectBalance(&balance,true,false)==50);
@@ -1282,7 +1302,9 @@ int case_native_inventory(int,char**){
         auto restored=LiveWallet::DisplayRow(balance,false);
         assert(restored&&restored->value==50&&restored->source==WalletEvidence::Api&&restored->observedUs==99);
         assert(LiveWallet::DisplayRow(balance,true)->value==0);
+        assert(LiveWallet::DisplayRow(balance,true,false)->value==50);
         balance.apiFallback->value=0;
+        assert(LiveWallet::DisplayRow(balance,true,false)->value==0);
         assert(LiveWallet::SelectBalance(&balance,true,false)==0);
         assert(LiveWallet::DisplayRow(balance,false)->value==0);
         balance.apiFallback->value.reset();

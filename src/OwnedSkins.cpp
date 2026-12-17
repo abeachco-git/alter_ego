@@ -52,6 +52,24 @@ namespace Skinventory {
         catch(...){return false;}
     }
     }
+    bool OwnedSkins::PublishVerified(const std::string& root,const std::string& account,
+            std::unordered_set<uint32_t> ids,int64_t observedUs){
+        std::lock_guard<std::mutex> saving(ownershipSaveMutex);
+        AlterEgo::Cache::OwnershipSnapshot snapshot;
+        snapshot.fetchedAt=observedUs/1000000;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            if(account==s_account_name){
+                if(s_last_success_time>snapshot.fetchedAt)return true;
+                ids.insert(s_locally_marked.begin(),s_locally_marked.end());
+                s_owned_skins=ids;s_last_success_time=snapshot.fetchedAt;s_has_data=true;++s_generation;
+                s_status_message="Owned: "+std::to_string(ids.size());
+                if(!s_querying)attempts.erase(account);
+            }
+        }
+        snapshot.ids.insert(ids.begin(),ids.end());
+        return PersistOwnership(root,account,snapshot);
+    }
     void OwnedSkins::Tick(){}
     void OwnedSkins::SetDataDirectory(const std::string& dir){s_data_dir=dir;}
     void OwnedSkins::Initialize(AddonAPI_t* api){s_API=api;}

@@ -40,6 +40,7 @@ namespace AlterEgo {
 
         // --- native API integration ---
         static AccountStatus GetAccountStatus();
+        static void SyncAllCharacters(uint64_t epoch,RefreshStatus::Receipt receipt);
         static void RequestCharacterList(const std::string& account={},RefreshStatus::Receipt receipt={}); // Verify roster identities in the requested account scope
         static void RequestCharacterRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,
             CharacterScopes::Mask demand=CharacterScopes::All,bool refreshCrafting=true,RefreshStatus::Receipt receipt={});
@@ -382,7 +383,7 @@ namespace AlterEgo {
         // Sub-endpoint fetch for current character (phase 0/1/2)
         static void RequestNativeCharacters(const std::vector<std::string>& names,bool listOnly,bool refreshCrafting,const std::string& priority,const std::string& accountOnly={},CharacterScopes::Mask demand=CharacterScopes::All,bool manual=true,
             const std::vector<CharacterIdentity::Address>& expected={},
-            const std::set<CharacterActivity::Key>& automaticSeeds={},RefreshStatus::Receipt receipt={});
+            const std::set<CharacterActivity::Key>& automaticSeeds={},RefreshStatus::Receipt receipt={},uint64_t syncEpoch=0);
     };
 
 }

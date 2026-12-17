@@ -55,6 +55,40 @@ inline bool ConsumeUpdated(std::vector<Receipt>& receipts){
     const bool updated=std::any_of(receipts.begin(),receipts.end(),[](const auto& r){return r->load()==Completion::Updated;});
     receipts.clear();return updated;
 }
+// Render-owned explicit command. Advance only from our own receipts.
+// A terminal stage with no verified result never masquerades as success.
+struct FullSync {
+    enum Stage { Idle, Characters, Storage, Collections, Progress, Finished, Changed };
+    Stage stage=Idle;
+    uint64_t generation=0;
+    Receipt pending{};
+    unsigned incomplete=0;
+    bool Running()const{return stage>=Characters&&stage<=Progress;}
+    bool Start(uint64_t epoch){
+        if(!epoch||Running())return false;
+        generation=epoch;stage=Characters;pending.reset();incomplete=0;return true;
+    }
+    void Advance(uint64_t epoch){
+        if(!Running())return;
+        if(epoch!=generation){stage=Changed;pending.reset();return;}
+        if(!pending||pending->load()==Completion::Pending)return;
+        if(pending->load()!=Completion::Updated)incomplete|=1u<<stage;
+        pending.reset();stage=static_cast<Stage>(stage+1);
+    }
+    Receipt Reserve(){
+        if(!Running()||pending)return {};
+        pending=NewReceipt();return pending;
+    }
+    static const char* Label(Stage step){
+        switch(step){
+        case Characters:return "characters and bags";
+        case Storage:return "account storage and wallet";
+        case Collections:return "collections";
+        case Progress:return "achievements and Wizard's Vault";
+        default:return "";
+        }
+    }
+};
 // Short-lived presentation sample, separate from the data projection and
 // refresh owners. The key includes scheduler time and relevant state changes.
 // The caller must still use canonical admission when dispatching requests.

@@ -25,6 +25,7 @@
 #include <nlohmann/json.hpp>
 #include "GW2API.h"
 #include "NativeProgress.h"
+#include "AchievementRuntime.h"
 #include "LiveVaultPolicy.h"
 #include "PublicCatalog.h"
 #include "LiveRuntime.h"
@@ -203,7 +204,9 @@ struct VaultDisplayCoverage {
 static nlohmann::json CaptureClearsCacheLocked();
 static bool PersistClearsCache(const std::string& account,const nlohmann::json& snapshot);
 static void FetchClears(bool manual=false);
-static void SendClearsAchQuery(bool skipCompletedSections = false,bool manual=false);
+static void SendClearsAchQuery(bool skipCompletedSections = false,bool manual=false,
+    const AlterEgo::NativeAccounts::LinkedAccount* owner=nullptr,
+    std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> verified={});
 static std::atomic<bool> g_ClearsPendingManual{false};
 static void FetchVaultData(bool skipClaimedSections = false);
 // Sorted IDs are used for a conservative post-reset freshness check.
@@ -509,10 +512,12 @@ static bool ClearsProgressDueLocked(int64_t now,long long tick){
 }
 // Query incomplete sections only when opportunistically refreshing.
 // Manual Refresh and reset fetching continue querying every achievement.
-static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
+static void SendClearsAchQuery(bool skipCompletedSections,bool manual,
+    const AlterEgo::NativeAccounts::LinkedAccount* owner,
+    std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> verified) {
     if (!APIDefs || g_ClearsCompletionInFlight.load()) return;
-    const std::string acctName=GetEffectiveAccountName();
-    const auto credential=AlterEgo::NativeAccounts::FindLinked(acctName);
+    const std::string acctName=owner?owner->id:GetEffectiveAccountName();
+    const auto credential=owner?*owner:AlterEgo::NativeAccounts::FindLinked(acctName);
     std::vector<uint32_t> allIds;
     std::array<bool,4> requestedSections{};
     std::array<int64_t,4> epochs{};
@@ -544,9 +549,10 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
             ? "Refreshing incomplete sections..." : "Querying completion...";
     }
 
-    AlterEgo::Background::Workers().Launch([acctName,credential,allIds,generation,force,minimumEpoch,requestedSections,epochs]{
+    AlterEgo::Background::Workers().Launch([acctName,credential,allIds,generation,force,minimumEpoch,requestedSections,epochs,verified]{
         const auto cancelled=[&]{return generation!=g_ClearsGeneration.load()||!g_ClearsCompletionInFlight.load()||!AlterEgo::NativeAccounts::Current(credential);};
-        auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,force,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimumEpoch,cancelled);
+        auto result=verified?AlterEgo::NativeProgress::AchievementResult{200,{},verified}:
+            AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,force,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimumEpoch,cancelled);
         AlterEgo::Background::Checkpoint();
         const bool accepted=AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
         std::lock_guard<std::mutex> saving(g_ClearsSaveMutex);
@@ -631,21 +637,35 @@ static const char* VaultSectionName(uint8_t type) {
     static const char* names[] = {"daily", "weekly", "special"};
     return type < 3 ? names[type] : "unknown";
 }
+static void AdoptVaultPeriodLocked(uint8_t type,VaultPeriod period,int64_t stamp){
+            if(type==0){g_VaultDaily=std::move(period);g_VaultDailyRolloverPending=false;g_VaultPriorDaily={};}
+            else if(type==1){g_VaultWeekly=std::move(period);g_VaultWeeklyRolloverPending=false;g_VaultPriorWeekly={};}
+            else {g_VaultSpecial=std::move(period);g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;}
+            g_VaultSectionRetry[type].Reset();
+            g_VaultApiAccess.Verified(type);
+            g_VaultSectionSuccess[type]=static_cast<std::time_t>(stamp);
+}
 static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error={});
-static void RequestVaultSection(uint8_t type,const std::string& account,const AlterEgo::NativeAccounts::LinkedAccount& credential,uint64_t generation,bool manual){
-    AlterEgo::Background::Workers().Launch([type,account,credential,generation,manual]{
-        AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
+static AlterEgo::NativeAccounts::Result ReadVaultPeriod(uint8_t type,
+        const AlterEgo::NativeAccounts::LinkedAccount& credential,
+        const Skinventory::HttpClient::Cancellation& cancelled,VaultPeriod& period){
         const auto path=std::string("/v2/account/wizardsvault/")+VaultSectionName(type);
-        const auto cancelled=[&]{return generation!=g_VaultGeneration.load()||!g_VaultFetching.load()||!AlterEgo::NativeAccounts::Current(credential);};
         auto r=AlterEgo::NativeAccounts::Request(credential,ClearsReset::FreshPath(path,ClearsReset::RequestToken()),{"progression"},ClearsReset::NoCacheHeaders,false,cancelled);
         // Authenticated Vault has no documented alternate bulk route. Preserve
         // the canonical route if the service rejects an extra query parameter.
         if(r.status==400||r.status==404)
             r=AlterEgo::NativeAccounts::Request(credential,path,{"progression"},ClearsReset::NoCacheHeaders,false,cancelled);
         if(r.timedOut)r.error="Request timed out";
-        VaultPeriod period;
         if(r){try{period=AlterEgo::NativeProgress::ParseVault(r.data,type==2);}
             catch(...){r.status=0;r.error="Invalid Vault objective response";}}
+        return r;
+}
+static void RequestVaultSection(uint8_t type,const std::string& account,const AlterEgo::NativeAccounts::LinkedAccount& credential,uint64_t generation,bool manual){
+    AlterEgo::Background::Workers().Launch([type,account,credential,generation,manual]{
+        AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
+        const auto cancelled=[&]{return generation!=g_VaultGeneration.load()||!g_VaultFetching.load()||!AlterEgo::NativeAccounts::Current(credential);};
+        VaultPeriod period;
+        auto r=ReadVaultPeriod(type,credential,cancelled,period);
         if(!AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
             ApplyVaultSection(type,account,generation,r.status,std::move(period),r.error);return true;
         }))ApplyVaultSection(type,account,generation,0,{},"Account changed or cancelled");
@@ -817,13 +837,7 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
         const bool held=admission.Successful()&&VaultRolloverPending(type)&&
             ClearsReset::HoldVault(prior,period,admission.Elapsed(),g_VaultSectionRetry[type].failures,type==2);
         if(admission.Successful()&&!held){
-            if(type==0){g_VaultDaily=std::move(period);g_VaultDailyRolloverPending=false;g_VaultPriorDaily={};}
-            else if(type==1){g_VaultWeekly=std::move(period);g_VaultWeeklyRolloverPending=false;g_VaultPriorWeekly={};}
-            else {g_VaultSpecial=std::move(period);g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;}
-            g_VaultSectionRetry[type].Reset();
-            g_VaultApiAccess.Verified(type);
-            g_VaultSectionSuccess[type]=static_cast<std::time_t>(admission.now);
-            
+            AdoptVaultPeriodLocked(type,std::move(period),admission.now);
             g_VaultResponsesOK[type]=true;UpdateVaultFreshness();save=true;
         }else{
             g_VaultBatchFailed=true;
@@ -1136,9 +1150,7 @@ void LoadClearsCache() {
 // =========================================================================
 
 // Caller owns g_ClearsMutex and the dataset save lock.
-static nlohmann::json CaptureVaultCacheLocked() {
-
-    auto serializePeriod = [](const VaultPeriod& p) -> nlohmann::json {
+static nlohmann::json SerializeVaultPeriod(const VaultPeriod& p){
         nlohmann::json j;
         j["meta_progress_current"]  = p.meta_progress_current;
         j["meta_progress_complete"] = p.meta_progress_complete;
@@ -1158,14 +1170,17 @@ static nlohmann::json CaptureVaultCacheLocked() {
         }
         j["objectives"] = std::move(objs);
         return j;
-    };
+}
+static nlohmann::json CaptureVaultCacheLocked() {
+
+
 
     nlohmann::json j;
     {
         j["account"]=g_VaultCacheAccount;
         const VaultPeriod* periods[]={&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial};
         for(uint8_t i=0;i<3;++i)if(g_VaultSectionSuccess[i]>0){
-            auto row=serializePeriod(*periods[i]);row["fetched_at"]=static_cast<int64_t>(g_VaultSectionSuccess[i]);
+            auto row=SerializeVaultPeriod(*periods[i]);row["fetched_at"]=static_cast<int64_t>(g_VaultSectionSuccess[i]);
             j[VaultSectionName(i)]=std::move(row);
         }
         j["season_end"] = std::chrono::duration_cast<std::chrono::seconds>(
@@ -1176,6 +1191,117 @@ static nlohmann::json CaptureVaultCacheLocked() {
 }
 static bool PersistVaultCache(const std::string& account,const nlohmann::json& snapshot){
     return AlterEgo::Cache::WriteVaultPeriods(AlterEgo::GW2API::GetDataDirectory(),account,snapshot);
+}
+
+// Manual all-account acquisition never switches the selected account. The
+// section owner still validates each response, including the prior fingerprint.
+static bool SyncVaultPeriod(const AlterEgo::NativeAccounts::LinkedAccount& owner,uint8_t type){
+    namespace N=AlterEgo::NativeAccounts;
+    namespace C=AlterEgo::Cache;
+    using Clock=std::chrono::system_clock;
+    const auto root=AlterEgo::GW2API::GetDataDirectory();
+    const auto saved=C::ReadCompletion(root,C::CompletionDataset::Vault,owner.id);
+    const auto key=VaultSectionName(type);
+    const auto epochs=[](Clock::time_point t){
+        return std::array<int64_t,2>{ResetEpoch(CalcLastDailyReset(t)),ResetEpoch(CalcLastWeeklyReset(t))};
+    };
+    const auto start=Clock::now();
+    const auto requested=epochs(start);
+    const auto storedEnd=saved?saved->value("season_end",int64_t{0}):0;
+    int64_t end=storedEnd,reset=type<2?requested[type]:0;
+    uint64_t revision=0;
+    {
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        revision=g_VaultSeasonRevision;
+        end=std::max(end,ResetEpoch(g_PublicVaultSeasonEnd));
+        if(owner.id==g_VaultCacheAccount){
+            if(g_VaultFetching)return false;
+            end=std::max(end,ResetEpoch(g_VaultSeasonEnd));
+            if(type==2)reset=g_VaultSpecialResetEpoch;
+        }
+    }
+    if(type==2&&storedEnd>0&&end>storedEnd)reset=std::max(reset,storedEnd);
+    if((reset>0&&!ClearsReset::GracePassed(reset,ResetEpoch(start)))||
+       (type==2&&end>0&&ResetEpoch(start)>=end))return false;
+    VaultPeriod prior;bool rollover=false;
+    if(saved&&saved->contains(key)){
+        const auto& previous=saved->at(key);
+        const auto stamp=previous.value("fetched_at",int64_t{0});
+        const auto old=epochs(Clock::from_time_t(static_cast<std::time_t>(stamp)));
+        rollover=stamp>0&&(type<2?old[type]+(type?604800:86400)==reset:stamp<reset);
+        if(rollover)
+            prior=AlterEgo::NativeProgress::ParseVault(previous,type==2);
+    }
+    const auto cancelled=[&]{return !N::Current(owner)||AlterEgo::Background::Workers().Stopping();};
+    VaultPeriod period;
+    auto response=ReadVaultPeriod(type,owner,cancelled,period);
+    for(int retry=0;response.status==429&&retry<3&&!cancelled();++retry){
+        AlterEgo::Background::Workers().WaitFor(std::chrono::seconds(5));
+        if(cancelled())return false;
+        response=ReadVaultPeriod(type,owner,cancelled,period);
+    }
+    if(!response)return false;
+    return N::CommitIfCurrent(owner,[&]{
+        std::lock_guard<std::mutex> saving(g_VaultSaveMutex);
+        int64_t stamp=0;
+        {
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            const auto wall=Clock::now();
+            const auto fence=ClearsReset::AdmitVaultResponse(type,response.status,ResetEpoch(wall),requested,
+                epochs(wall),revision,g_VaultSeasonRevision,end,reset);
+            if(!fence.Successful())return false;
+            int failures=0;
+            if(g_VaultCacheAccount==owner.id){
+                if(g_VaultFetching||g_VaultSectionSuccess[type]>ResetEpoch(start))return false;
+                if(VaultRolloverPending(type)){
+                    rollover=true;
+                    prior=type==0?g_VaultPriorDaily:type==1?g_VaultPriorWeekly:g_VaultPriorSpecial;
+                    failures=g_VaultSectionRetry[type].failures;
+                }
+            }
+            if(rollover&&ClearsReset::HoldVault(prior,period,fence.Elapsed(),failures,type==2))return false;
+            stamp=fence.now;
+        }
+        auto row=SerializeVaultPeriod(period);row["fetched_at"]=stamp;
+        if(!PersistVaultCache(owner.id,{{"account",owner.id},{"season_end",end},{key,std::move(row)}}))return false;
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        if(g_VaultCacheAccount==owner.id&&!g_VaultFetching&&g_VaultSectionSuccess[type]<=stamp){
+            const auto wall=Clock::now();
+            if(!ClearsReset::AdmitVaultResponse(type,200,ResetEpoch(wall),requested,epochs(wall),
+                revision,g_VaultSeasonRevision,end,reset).Successful())return false;
+            AdoptVaultPeriodLocked(type,std::move(period),stamp);
+            UpdateVaultFreshness();
+        }
+        return true;
+    });
+}
+void SyncAccountProgress(uint64_t epoch,AlterEgo::AchievementRuntime::Coordinator& achievements,
+        AlterEgo::RefreshStatus::Receipt receipt){
+    namespace N=AlterEgo::NativeAccounts;
+    namespace R=AlterEgo::RefreshStatus;
+    RefreshVaultSeason(true);
+    const auto accounts=N::Linked();
+    AlterEgo::Background::Workers().Launch([accounts,epoch,&achievements,receipt]{
+        AlterEgo::ApiActivity::ReasonScope reason(AlterEgo::ApiActivity::Reason::Manual);
+        bool complete=!accounts.empty();
+        for(const auto& owner:accounts){
+            if(owner.generation!=epoch||!N::Current(owner)){complete=false;break;}
+            if(!owner.permissions.count("progression"))continue;
+            const auto wall=std::chrono::system_clock::now();
+            const auto minimum=ResetEpoch(CalcLastDailyReset(wall))+ClearsReset::kResetBufferSeconds;
+            const auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),
+                owner,true,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimum);
+            if(result.snapshot&&N::CommitIfCurrent(owner,[&]{
+                achievements.AdoptVerified(owner.id,result.snapshot);return true;
+            }))SendClearsAchQuery(false,true,&owner,result.snapshot);
+            else complete=false;
+            for(uint8_t type=0;type<3;++type){
+                AlterEgo::Background::Checkpoint();
+                if(!SyncVaultPeriod(owner,type))complete=false;
+            }
+        }
+        R::Finish(receipt,complete);
+    },[receipt]{R::Finish(receipt,false);});
 }
 
 void LoadVaultCache() {

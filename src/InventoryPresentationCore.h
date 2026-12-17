@@ -250,7 +250,7 @@ struct InventoryPresentationState {
     // Rebuilt on source or receipt changes, never by copying item storage.
     std::map<std::string,int64_t> walletReceipts;
     std::vector<WalletRow> walletRows;
-    bool walletRowsInitialized=false;
+    bool walletRowsInitialized=false,walletLiveEnabled=false;
     std::vector<InventorySearchGroup> groups;
     uint64_t projectionRevision=0,lastVisit=0;
     GroupTree tree;

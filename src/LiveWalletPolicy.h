@@ -29,7 +29,11 @@ inline bool HasApiFallback(const WalletRow& row){
 }
 // Display the exact API row when Live is no longer current. An omitted API
 // currency has no reported display row; retained Live-only data is labelled.
-inline std::optional<WalletRow> DisplayRow(const WalletRow& row,bool liveCurrent){
+inline std::optional<WalletRow> DisplayRow(const WalletRow& row,bool liveCurrent,bool enabled=true){
+    if(!enabled&&row.source==WalletEvidence::Live){
+        if(!HasApiFallback(row))return {};
+        liveCurrent=false;
+    }
     if(liveCurrent||!HasApiFallback(row))return row;
     const auto& f=*row.apiFallback;
     if(!f.value)return {};

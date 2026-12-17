@@ -3,6 +3,9 @@
 #include <chrono>
 #include <string>
 #include "LiveAcquisition.h"
+#include "RefreshStatusCore.h"
+namespace AlterEgo::AchievementRuntime {class Coordinator;}
+void SyncAccountProgress(uint64_t epoch,AlterEgo::AchievementRuntime::Coordinator& achievements,AlterEgo::RefreshStatus::Receipt receipt);
 #include "../include/gw2live.h"
 
 // UI-only identities, separate from persistent navigation and completion keys.

@@ -407,15 +407,16 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         if(w.source==WalletEvidence::Live&&allowed(w.account))walletAccounts.insert(w.account);
     for(const auto& account:walletAccounts)
         if(auto stamp=InventorySource::CurrentLiveWalletStamp(*v,account))walletReceipts.emplace(account,*stamp);
-    const bool walletChanged=!prepared.walletRowsInitialized||prepared.walletReceipts!=walletReceipts;
+    const bool walletEnabled=Live::RuntimeHost::Status().enabled;
+    const bool walletChanged=!prepared.walletRowsInitialized||prepared.walletLiveEnabled!=walletEnabled||prepared.walletReceipts!=walletReceipts;
     if(walletChanged){
-        prepared.walletReceipts=std::move(walletReceipts);
+        prepared.walletLiveEnabled=walletEnabled;prepared.walletReceipts=std::move(walletReceipts);
         prepared.walletRows.clear();
         prepared.walletRows.reserve(v->inventory.wallet.size());
         for(const auto& w:v->inventory.wallet){
             const auto stamp=prepared.walletReceipts.find(w.account);
             const bool current=w.source==WalletEvidence::Live&&stamp!=prepared.walletReceipts.end()&&stamp->second==w.observedUs;
-            if(auto row=LiveWallet::DisplayRow(w,current))prepared.walletRows.push_back(std::move(*row));
+            if(auto row=LiveWallet::DisplayRow(w,current,walletEnabled))prepared.walletRows.push_back(std::move(*row));
         }
         prepared.walletRowsInitialized=true;
         prepared.selectedCurrency=0;

@@ -144,6 +144,7 @@ void FinishStartupPersonal(const std::string& root);
 void Initialize(const std::string& root);
 void Shutdown();
 void RenderOptions();
+void SyncAccountStorage(uint64_t epoch,RefreshStatus::Receipt receipt);
 bool HasLinkedAccounts();
 std::string VerifiedAccountForCharacter(const std::string& character);
 struct CharacterAccessInspection {

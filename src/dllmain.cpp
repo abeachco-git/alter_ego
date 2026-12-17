@@ -2649,6 +2649,7 @@ void AddonRender() {
     if(toggles&2){g_AchView.popoutVisible=!g_AchView.popoutVisible;SaveAchTrackerState();}
     AlterEgo::RuntimeFrame::Maintain(g_Startup,g_AccountNormalizer,g_SelectedAccountFilter,g_CurrentCharName,
         g_ChatBuildDetection,g_Achievements,achievementsAvailable,ObserveCharacterActivity,PollAchievementCachePersistence);
+    AlterEgo::SettingsView::PollFullSync(g_Achievements);
     AlterEgo::SettingsView::NotifyLiveHealth();
 
     // Establish host scopes lazily, after nonvisual work can open a surface.

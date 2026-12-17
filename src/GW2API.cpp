@@ -256,6 +256,9 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     bool GW2API::HasSkinUnlockData(uint32_t){return Skinventory::OwnedSkins::HasDataForAccount(GetCurrentAccountName());}
     bool GW2API::IsSkinUnlocked(uint32_t id){return Skinventory::OwnedSkins::IsOwnedForAccount(GetCurrentAccountName(),id);}
     void GW2API::MarkSkinUnlocked(uint32_t){ /* The shared alert handler calls OwnedSkins::MarkOwned. */ }
+    void GW2API::SyncAllCharacters(uint64_t epoch,RefreshStatus::Receipt receipt){
+        RequestNativeCharacters({},false,true,{},{},CharacterScopes::All,true,{},{},receipt,epoch);
+    }
     void GW2API::RequestCharacterList(const std::string& account,RefreshStatus::Receipt receipt){RequestNativeCharacters({},true,true,{},account,CharacterScopes::All,true,{},{},receipt);}
     void GW2API::RequestCharacterRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,
             CharacterScopes::Mask demand,bool refreshCrafting,RefreshStatus::Receipt receipt){
@@ -356,8 +359,15 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     }
 
 
-    void GW2API::RequestNativeCharacters(const std::vector<std::string>& selected,bool listOnly,bool refreshCrafting,const std::string& priority,const std::string& accountOnly,CharacterScopes::Mask demand,bool manual,const std::vector<CharacterIdentity::Address>& expected,const std::set<CharacterActivity::Key>& automaticSeeds,RefreshStatus::Receipt receipt){
+    void GW2API::RequestNativeCharacters(const std::vector<std::string>& selected,bool listOnly,bool refreshCrafting,const std::string& priority,const std::string& accountOnly,CharacterScopes::Mask demand,bool manual,const std::vector<CharacterIdentity::Address>& expected,const std::set<CharacterActivity::Key>& automaticSeeds,RefreshStatus::Receipt receipt,uint64_t syncEpoch){
         auto accounts=NativeAccounts::Linked();
+        if(syncEpoch){
+            if(NativeAccounts::SelectionRevision().credentials!=syncEpoch){RefreshStatus::Finish(receipt,false);return;}
+            accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[&](const auto& a){
+                return a.generation!=syncEpoch||!a.permissions.count("characters");
+            }),accounts.end());
+            if(accounts.empty()){RefreshStatus::Finish(receipt,true);return;}
+        }
         if(!accountOnly.empty())accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[&](const auto& a){return a.id!=accountOnly;}),accounts.end());
         if(listOnly)accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[](const auto& a){return !a.permissions.count("characters");}),accounts.end());
         if(!expected.empty()){
@@ -390,7 +400,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 for(const auto& n:selected)if(a.rosterKnown&&a.characters.count(n))
                     s_character_work.Queue({a.id,n},a.generation,demand);
         }
-        Background::Workers().Launch([accounts,selected,listOnly,refreshCrafting,priority,accountOnly,demand,manual,expected,automaticSeeds,receipt]{
+        Background::Workers().Launch([accounts,selected,listOnly,refreshCrafting,priority,accountOnly,demand,manual,expected,automaticSeeds,receipt,syncEpoch]{
             // All early exits, including cancelled/failed admission, resolve the exact receipt.
             struct ReceiptEnd {RefreshStatus::Receipt receipt;bool updated=false;~ReceiptEnd(){RefreshStatus::Finish(receipt,updated);}} receiptEnd{receipt};
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
@@ -413,7 +423,10 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     }
                     // A whole-roster operation targets the newly verified roster;
                     // an individual selection must retain its admitted binding.
-                    if(selected.empty())targetAccount=NativeAccounts::FindLinked(a.id);
+                    if(selected.empty()){
+                        targetAccount=NativeAccounts::FindLinked(a.id);
+                        if(targetAccount.generation!=a.generation){partial=true;continue;}
+                    }
                 }
                 for(const auto& n:names)if((selected.empty()||std::find(selected.begin(),selected.end(),n)!=selected.end())&&
                     (expected.empty()||targetAccount.bindings.count(n)))
@@ -489,7 +502,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             // Before the combined or narrow API acquisition, attempt the
             // eligible active target once through the existing Live owner.
             // Full API endpoints still reconcile inactive and missing fields.
-            if(manual&&(demand&(BS::Builds|BS::Tabs))){
+            if(manual&&!syncEpoch&&(demand&(BS::Builds|BS::Tabs))){
                 try{
                     if(const auto sample=Live::RuntimeHost::CurrentGameplay()){
                         const auto& address=sample->address;
@@ -686,6 +699,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 const bool needsIdentity=!old;
                 ch.name=name;ch.account_name=a.id;
                 auto requested=demand;
+                if(syncEpoch)requested&=S::Permitted(true,a.permissions.count("builds"),a.permissions.count("inventories"));
                 if(needsIdentity)requested|=S::Core;
                 if(!refreshCrafting&&ch.crafting_cached)requested&=~S::Crafting;
                 if(!manual&&!combined){
@@ -1069,7 +1083,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 std::lock_guard<std::mutex> lock(s_mutex);s_current_char={};
                 s_character_work.Stop(CharacterActivity::Now(),"Refresh stopped before completion");
                 s_fetch_status=partial?FetchStatus::Error:deferred?FetchStatus::Idle:FetchStatus::Success;
-                receiptEnd.updated=s_chars_fetched>0;
+                receiptEnd.updated=syncEpoch?(!partial&&!deferred&&s_chars_fetched==s_chars_total):s_chars_fetched>0;
                 s_fetch_message=std::to_string(s_chars_fetched)+"/"+std::to_string(s_chars_total)+(partial?" characters refreshed; failed data retained":deferred?" characters refreshed; remaining requests deferred":" characters refreshed");
             }
             // Collect across all admitted characters. The canonical item

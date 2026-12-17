@@ -70,6 +70,8 @@ public:
     RefreshStatus::Aggregate InspectDefinitions(uint32_t category,int64_t now,bool pins=false);
     void FetchAchNameIndex(bool full=false);
     void FetchAchCategoryDefs(AccountProvider getAccount,uint32_t catId,bool automatic=false);
+    void AdoptVerified(const std::string& account,const std::shared_ptr<const Cache::AchievementSnapshot>& snapshot,
+        const std::vector<uint32_t>& ids={});
     void SendAchProgressQuery(AccountProvider getAccount,uint32_t selectedCategory,const std::vector<uint32_t>& ids,bool automatic=false,uint32_t categoryId=0,const AchievementNames::CategoryDemand* demand=nullptr);
     void PollBrowser(AccountProvider getAccount,uint32_t selectedCategory,int64_t resetEpoch);
     void ObserveBrowserSelection(AccountProvider getAccount,AccountProvider getCacheAccount,uint32_t selectedCategory,bool searchEmpty);

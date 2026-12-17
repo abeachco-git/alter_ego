@@ -89,6 +89,7 @@ inline bool Due(const Endpoint& e,const std::string& account,P::AccountObservati
 enum class Outcome { Skipped, Cancelled, Failed, Committed, Deferred };
 enum class Start { Unavailable, Deferred, Started };
 struct CollectionRun {
+    bool fullSync=false; // immutable after submission
     std::atomic<bool> visible{true},deferred{false};
     std::atomic<unsigned> failures{0};
 };

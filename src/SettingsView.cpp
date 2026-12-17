@@ -10,6 +10,9 @@
 #include "UIControls.h"
 #include "GW2API.h"
 #include "NativeAccounts.h"
+#include "InventorySource.h"
+#include "PrivateAccountAcquisition.h"
+#include "Clears.h"
 #include "AutoRefreshPolicy.h"
 #include "CharacterActivity.h"
 #include "RefreshEngine.h"
@@ -508,6 +511,55 @@ void NotifyLiveHealth(){
     }
 }
 
+// UI authority is one explicit click. Only the ordinary frame pump advances
+// the finite command, so closing Nexus options cannot interrupt the job.
+static RefreshStatus::FullSync fullSync;
+void PollFullSync(AchievementRuntime::Coordinator& achievements){
+    using S=RefreshStatus::FullSync;
+    if(!fullSync.Running())return;
+    const auto registry=NativeAccounts::SelectionRevision();
+    fullSync.Advance(registry.credentials);
+    if(!fullSync.Running()||fullSync.pending||!registry.ready||NativeAccounts::InventorySource::Busy()||
+        GW2API::GetFetchStatus()==FetchStatus::InProgress)return;
+    const auto receipt=fullSync.Reserve();
+    const auto epoch=fullSync.generation;
+    switch(fullSync.stage){
+    case S::Characters:GW2API::SyncAllCharacters(epoch,receipt);break;
+    case S::Storage:NativeAccounts::SyncAccountStorage(epoch,receipt);break;
+    case S::Collections:{
+        namespace P=PrivateAccountAcquisition;
+        auto run=std::make_shared<P::CollectionRun>();run->fullSync=true;
+        const auto result=NativeAccounts::RequestPrivateAccountData({},epoch,true,run,receipt);
+        if(result==P::Start::Deferred)fullSync.pending.reset();
+        else if(result==P::Start::Unavailable)RefreshStatus::Finish(receipt,false);
+        break;
+    }
+    case S::Progress:SyncAccountProgress(epoch,achievements,receipt);break;
+    default:break;
+    }
+}
+static void RenderFullSync(){
+    using S=RefreshStatus::FullSync;
+    const auto revision=NativeAccounts::SelectionRevision();
+    const bool ready=revision.ready&&NativeAccounts::Ready()&&NativeAccounts::HasLinkedAccounts();
+    if(UI::AvailableActionButton("Full API sync",UI::ButtonRole::Standard,ready&&!fullSync.Running(),
+        !ready?"Link a verified account first.":"A full sync is already running."))
+        fullSync.Start(revision.credentials);
+    ImGui::SameLine();
+    ImGui::TextDisabled("All linked accounts");
+    if(ImGui::IsItemHovered())UI::Hint("Refresh all permitted character, storage, collection, achievement and Vault data. This may make many requests. Live remains primary while enabled.");
+    if(fullSync.Running())ImGui::TextWrapped("Syncing %s (%d/4)",S::Label(fullSync.stage),int(fullSync.stage));
+    if(fullSync.stage==S::Changed)ImGui::TextWrapped("Account configuration changed. Sync stopped.");
+    if(fullSync.stage==S::Finished){
+        if(!fullSync.incomplete)ImGui::TextDisabled("Full API sync finished.");
+        else{
+            std::string issues;
+            for(const auto stage:{S::Characters,S::Storage,S::Collections,S::Progress})
+                if(fullSync.incomplete&(1u<<stage)){if(!issues.empty())issues+=", ";issues+=S::Label(stage);}
+            ImGui::TextWrapped("Some data could not be refreshed (%s). Previous results retained.",issues.c_str());
+        }
+    }
+}
 void Render(const Context& view) {
     static bool accountsOpen=!NativeAccounts::HasLinkedAccounts(),generalOpen=true,appearanceOpen=true,charactersOpen=true,refreshOpen=true,maintenanceOpen=false;
     static bool catalogsOpen=false,storageOpen=false,apiOpen=false,buildOpen=false,liveOpen=false;
@@ -625,6 +677,7 @@ void Render(const Context& view) {
         view.showAge,view.showPlaytime,view.showLastLogin,view.birthdayMode}))view.savePreferences();
     ImGui::Unindent();}
     if(Section("Data Refresh",refreshOpen)){
+    RenderFullSync();
     if (ImGui::Checkbox("Automatic refresh##ae_auto", &view.autoRefreshEnabled)) {
         AlterEgo::AutoRefreshPolicy::SetEnabled(view.autoRefreshEnabled);
         view.tickPublicCatalogs();

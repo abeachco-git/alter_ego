@@ -838,6 +838,52 @@ void Coordinator::FetchAchCategoryDefs(AccountProvider getAccount,uint32_t catId
     RequestCategoryDefinitions(catId,!automatic);
 }
 
+void Coordinator::AdoptVerified(const std::string& account,
+        const std::shared_ptr<const Cache::AchievementSnapshot>& snapshot,const std::vector<uint32_t>& ids){
+        std::lock_guard<std::recursive_mutex> lock(progress.mutex);
+        if(!snapshot||progress.cachedAccount!=account||
+           (progress.verifiedProgress&&progress.verifiedProgress->observedUs>snapshot->observedUs))return;
+        std::unordered_map<uint32_t,AchProgress> next;
+        for(const auto& [id,source]:snapshot->entries){
+            auto p=source;
+            if(p.done&&p.max>0&&p.current<p.max){
+                auto def=definitions_.find(id);
+                if(def!=definitions_.end()){
+                    const auto& flags=def->second->flags;
+                    if(std::find(flags.begin(),flags.end(),"Repeatable")!=flags.end()&&
+                       !AchievementPresentation::Recurring(*def->second))p.done=false;
+                }
+            }
+            next.emplace(id,std::move(p));
+        }
+        for(auto it=progress.optimisticTime.begin();it!=progress.optimisticTime.end();){
+            auto old=progress.progress.find(it->first);auto incoming=next.find(it->first);
+            const AchProgress empty;
+            const auto& source=incoming==next.end()?empty:incoming->second;
+            if(old!=progress.progress.end()&&std::chrono::steady_clock::now()-it->second.received<std::chrono::minutes(10)&&
+               AchievementPresentation::RetainLocalProgress(it->second.observedUs,snapshot->observedUs,
+                   old->second.repeated,old->second.current,old->second.done,
+                   source.repeated,source.current,source.done)){
+                auto p=old->second;
+                if(incoming!=next.end()&&source.repeated==p.repeated)
+                    p.completed_bits.insert(source.completed_bits.begin(),source.completed_bits.end());
+                next[it->first]=std::move(p);++it;
+            }else it=progress.optimisticTime.erase(it);
+        }
+        const auto zero=[&](uint32_t id){if(!next.count(id)){AchProgress p;p.id=id;p.sourceFields=Cache::AchievementProgress::Current|Cache::AchievementProgress::Repeated|Cache::AchievementProgress::Bits;next.emplace(id,p);}};
+        for(auto id:ids)zero(id);
+        for(const auto& [catId,cat]:categories_){(void)catId;for(auto id:cat.achievements)zero(id);}
+        for(auto id:pinned)zero(id);
+        const bool newlyVerified=snapshot->observedUs>0&&(!progress.verifiedProgress||
+            snapshot->observedUs>progress.verifiedProgress->observedUs);
+        progress.verifiedProgress=snapshot;
+        progress.progress=std::move(next);progress.needsInitialFullLoad=false;progress.manualInitialScan=false;
+        progress.cacheSavedAt=snapshot->fetchedAt;progress.loadedSnapshotAt=snapshot->fetchedAt;
+        progress.lastQuery=std::chrono::steady_clock::now();
+        if(newlyVerified){progress.refreshSuccessUntil=progress.lastQuery+std::chrono::seconds(4);progress.refreshError.clear();}
+        ++progress.generation;progress.dirty=true;
+}
+
 void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selectedCategory,const std::vector<uint32_t>& ids,bool automatic,uint32_t categoryId,const AlterEgo::AchievementNames::CategoryDemand* demand){
     if(!APIDefs||(automatic&&!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements)))return;
     const std::string account=getAccount();
@@ -870,45 +916,7 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
             // Do not copy its error into the coordinator's local watchdog state.
             return true;
         }
-        std::unordered_map<uint32_t,AchProgress> next;
-        for(const auto& [id,source]:result.snapshot->entries){
-            auto p=source;
-            if(p.done&&p.max>0&&p.current<p.max){
-                auto def=definitions_.find(id);
-                if(def!=definitions_.end()){
-                    const auto& flags=def->second->flags;
-                    if(std::find(flags.begin(),flags.end(),"Repeatable")!=flags.end()&&
-                       !AchievementPresentation::Recurring(*def->second))p.done=false;
-                }
-            }
-            next.emplace(id,std::move(p));
-        }
-        for(auto it=progress.optimisticTime.begin();it!=progress.optimisticTime.end();){
-            auto old=progress.progress.find(it->first);auto incoming=next.find(it->first);
-            const AchProgress empty;
-            const auto& source=incoming==next.end()?empty:incoming->second;
-            if(old!=progress.progress.end()&&std::chrono::steady_clock::now()-it->second.received<std::chrono::minutes(10)&&
-               AchievementPresentation::RetainLocalProgress(it->second.observedUs,result.snapshot->observedUs,
-                   old->second.repeated,old->second.current,old->second.done,
-                   source.repeated,source.current,source.done)){
-                auto p=old->second;
-                if(incoming!=next.end()&&source.repeated==p.repeated)
-                    p.completed_bits.insert(source.completed_bits.begin(),source.completed_bits.end());
-                next[it->first]=std::move(p);++it;
-            }else it=progress.optimisticTime.erase(it);
-        }
-        const auto zero=[&](uint32_t id){if(!next.count(id)){AchProgress p;p.id=id;p.sourceFields=Cache::AchievementProgress::Current|Cache::AchievementProgress::Repeated|Cache::AchievementProgress::Bits;next.emplace(id,p);}};
-        for(auto id:ids)zero(id);
-        for(const auto& [catId,cat]:categories_){(void)catId;for(auto id:cat.achievements)zero(id);}
-        for(auto id:pinned)zero(id);
-        const bool newlyVerified=result.snapshot->observedUs>0&&(!progress.verifiedProgress||
-            result.snapshot->observedUs>progress.verifiedProgress->observedUs);
-        progress.verifiedProgress=result.snapshot;
-        progress.progress=std::move(next);progress.needsInitialFullLoad=false;progress.manualInitialScan=false;
-        progress.cacheSavedAt=result.snapshot->fetchedAt;progress.loadedSnapshotAt=result.snapshot->fetchedAt;
-        progress.lastQuery=std::chrono::steady_clock::now();
-        if(newlyVerified){progress.refreshSuccessUntil=progress.lastQuery+std::chrono::seconds(4);progress.refreshError.clear();}
-        ++progress.generation;progress.dirty=true;
+        AdoptVerified(account,result.snapshot,ids);
         return true;
         });
         if(!accepted){std::lock_guard<std::recursive_mutex> lock(progress.mutex);if(generation==progress.requestGeneration&&progress.cachedAccount==account){progress.fetching=false;progress.queryStartMs=0;}}

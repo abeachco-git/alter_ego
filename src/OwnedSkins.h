@@ -22,6 +22,9 @@ namespace Skinventory {
 
         // Call once per frame to send deferred batch queries
         static void Tick();
+        // Caller has verified the collection and holds the credential fence.
+        static bool PublishVerified(const std::string& root,const std::string& account,
+            std::unordered_set<uint32_t> ids,int64_t observedUs);
 
         // Set the canonical application data root (not a legacy cache folder)
         static void SetDataDirectory(const std::string& dir);
