@@ -172,3 +172,12 @@ Existing Probe research review corroborated F1 deferral and unresolved Vault zer
 - F5: LiveStorageStore.h:371–395 marks affectedParents for any item-position conflict, including quantity-only conflicts; 449–458 propagates these to installed component coordinates. NativeInventoryCore.h RetiresDependency separately tests parent identity/absence in current admission. Historical conflict propagation is therefore broader than current dependency retirement. Reachability requires a qualified quantity-only contradiction on a socket-bearing storage parent; verify actual representation and avoid assuming same ID establishes instance identity. No blanket removal of protective conflict handling.
 
 No compiled tests or runtime changes.
+
+## Remaining lifecycle and completion candidate dispositions
+
+- F4: downgrade. GW2API.cpp:1024–1027 neutral scopes retire without counting committed API observations; 1083–1087 separates full-sync completion (all expected characters, no partial/deferred) from ordinary update receipts. No demonstrated correctness defect; possible presentation ambiguity only.
+- F6: open conditional. LiveRuntime.cpp:962–1000 active/no-login bypass is real; establish actual lifecycle reachability with prior-session retained evidence before changing admission. Do not reject independently qualified current observations during initialization.
+- F7: downgrade. NativeAccounts.cpp:2084–2098 manual requests bypass ordinary 15-second reuse, but coalesce a successful same-binding/credential request completed after queue entry. No demonstrated violation of full-sync contract; preserve legitimate in-flight coalescing.
+- F9: downgrade to metadata completeness clarification. NativeAccounts.cpp:1264–1277 independently attempts guild metadata and stash; metadata failures are best-effort while stash failure marks full sync incomplete. Full sync promises accessible stashes and account data, not exhaustive public enrichment. Do not invalidate qualified stash because metadata failed. Whether private guild metadata capture is a separately required deliverable remains unestablished.
+
+Static review only; no compiled tests or runtime changes.
