@@ -89,6 +89,7 @@ Snapshot FromManager(const Manager& manager){
     view.activationFailure=status.activationFailure;
     return view;
 }
+void ScheduleConfiguration(Owner& state);
 enum class Work { Prepare,Activate,Check,Install,ImportManual,OpenFolder,Remove,Enable,Disable };
 std::optional<bool> Publish(Owner& state,Work work,bool failed,const std::string& message={}){
     auto view=FromManager(*state.manager);
@@ -194,6 +195,7 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
             case Work::Disable:state.manager->SetEnabled(false);break;
             }
             finish(false);
+            if(work==Work::Activate)ScheduleConfiguration(state);
         }catch(const std::exception& e){
             LifecycleLog::Mark("Live companion operation failed; ordinary addon unaffected");
             finish(true,e.what());
@@ -1136,10 +1138,23 @@ ConfigurationEvidence CurrentConfiguration(const std::string& account,const std:
     }
     return result;
 }
+bool InitializingFor(const std::string& account,const std::string& character){
+    auto* state=owner.Peek();if(!state)return false;
+    const auto credentials=NativeAccounts::SelectionRevision();
+    if(!credentials.ready)return false;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    const bool initializing=!state->activationFinished&&!state->loadingCharacter&&
+        ((!state->prepared&&state->snapshot.busy)||(state->prepared&&state->snapshot.enabled&&state->snapshot.installed));
+    return state->gameplay.AwaitingActivation(account,character,credentials.credentials,initializing,Clock::now());
+}
 CharacterScopes::LiveCoverage ConfigurationCoverage(const CharacterIdentity::Address& address,
     const Character* retrieved,CoverageUse use){
     namespace S=CharacterScopes;
     S::LiveCoverage result;
+    if(use==CoverageUse::Retrieval&&InitializingFor(address.account,address.name)){
+        result.pending=S::Builds|S::Tabs;
+        return result;
+    }
     std::shared_ptr<const std::vector<Character>> characters;
     if(!retrieved){
         uint64_t version=0;characters=GW2API::GetCharactersWithRevision(version);

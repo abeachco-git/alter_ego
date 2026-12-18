@@ -47,6 +47,17 @@ int case_section_refresh(int, char**) {
         AlterEgo::CharacterActivity::Tracker activity;
         const AlterEgo::CharacterActivity::Key hero{"account","active"},alt{"account","other"};
         activity.Observe(hero.first,hero.second,34,true,now);
+        AlterEgo::Live::GameplayContext gameplay;
+        const AlterEgo::CharacterIdentity::Address address{"account","active",{1,{"created","Warrior","Human"},1},9};
+        const auto tick=std::chrono::steady_clock::now();
+        assert(gameplay.Observe(address,"active",1,2,1,0,tick));
+        assert(gameplay.AwaitingActivation("account","active",9,true,tick));
+        assert(!gameplay.AwaitingActivation("account","other",9,true,tick));
+        assert(!gameplay.AwaitingActivation("account","",8,true,tick));
+        assert(!gameplay.AwaitingActivation("other","",9,true,tick));
+        assert(!gameplay.AwaitingActivation("account","",9,false,tick));
+        gameplay.Invalidate();
+        assert(!gameplay.AwaitingActivation("account","",9,true,tick));
         C::Stamps api{};api.fill(now-7*86400);
         C::LiveCoverage coverage;coverage.pending=C::Builds;
         assert(C::Due(activity,hero,api,C::Compare,now,false,coverage)==(C::Compare&~C::Builds));
@@ -321,6 +332,25 @@ int case_section_refresh(int, char**) {
         using VaultClock=std::chrono::steady_clock;
         const auto vaultStart=VaultClock::time_point{}+std::chrono::seconds(100);
         const AlterEgo::LiveDemand::Receipt vaultReceipt{F::LiveReadScope::Vault,ctx,vaultStart,1,0};
+        {
+            V::IndependentGroupState special;
+            auto receipt=vaultReceipt;receipt.stamp=observed*F::MicrosPerSecond;
+            auto group=festival;
+            for(auto& objective:group.rows){
+                objective.progress=known(0);objective.required=known(1);
+                objective.claimed=known(0);objective.completed=known(0);
+            }
+            assert(special.Accept(group,festivalFence,2,observed,receipt,vaultStart));
+            auto qualified=festivalFence;qualified.eligible[2]=true;
+            assert(!special.SpecialCoverage(qualified,Period{},observed,ctx.credential_generation));
+            assert(!special.SpecialCoverage(qualified,festivalApi,observed,ctx.credential_generation)); // missing metadata for 215
+            auto supplemented=festivalApi;
+            auto metadata=previousObjective;metadata.id=215;supplemented.objectives.push_back(metadata);
+            assert(special.SpecialCoverage(qualified,supplemented,observed+599,ctx.credential_generation)==observed);
+            assert(!special.SpecialCoverage(qualified,supplemented,observed+600,ctx.credential_generation));
+            assert(!special.SpecialCoverage(qualified,supplemented,observed,ctx.credential_generation+1));
+            assert(!special.SpecialCoverage(wrongSeason,supplemented,observed,ctx.credential_generation));
+        }
         V::IndependentGroupState independentOwner;
         assert(!independentOwner.Current(cold,0,observed,ctx,vaultStart));
         auto fullGroup=*independent[0];auto secondRow=fullGroup.rows.front();secondRow.objective_id=216;

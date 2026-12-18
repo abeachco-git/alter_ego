@@ -36,6 +36,8 @@ struct Snapshot {
 // Prepare local selection independently of remote discovery.
 void Begin(const std::string& storageRoot,std::chrono::steady_clock::time_point launched) noexcept;
 void Tick() noexcept;
+// Only verified gameplay with local preparation or activation underway.
+bool InitializingFor(const std::string& account,const std::string& character={});
 Snapshot Status();
 Snapshot DiagnosticStatus();
 // Diagnostics only, separate from provider operation health and source authority.

@@ -253,6 +253,27 @@ public:
             for(auto& field:entry.second.fields)field.context={};
         }
     }
+    // Daily and weekly chests require the account endpoint. For Special,
+    // exact metadata and rewards may already be present for every member.
+    std::optional<int64_t> SpecialCoverage(const Fence& fence,const Period& api,int64_t now,uint64_t credentials)const{
+        if(!complete_||!deadline_||credentials_!=credentials||account_!=fence.account||
+           end_<=now||end_!=fence.epochs[2]||complete_->row.group!=GWL_VAULT_SPECIAL||
+           complete_->row.objective_count!=rows_.size())return {};
+        auto oldest=now;
+        const auto fresh=[&](const LiveDemand::Receipt& receipt){
+            const auto stamp=receipt.stamp/RefreshEngine::MicrosPerSecond;
+            oldest=std::min(oldest,stamp);
+            return RefreshEngine::InGameFresh(stamp,now);
+        };
+        if(!fresh(complete_->receipt)||!fresh(deadline_->receipt))return {};
+        for(const auto& [id,row]:rows_){
+            if(!fresh(row.receipt)||!std::all_of(row.fields.begin(),row.fields.end(),fresh))return {};
+            if(!fence.eligible[2]||std::none_of(api.objectives.begin(),api.objectives.end(),[&](const auto& o){
+                return o.id==id&&o.rewardKnown&&o.metadataKnown;
+            }))return {};
+        }
+        return oldest;
+    }
     // Called after period and credential qualification. A newer API
     // membership may replace the list without erasing newer row fields.
     std::optional<IndependentGroup> Select(std::optional<IndependentGroup> group,const Period& api)const{

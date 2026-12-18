@@ -765,6 +765,7 @@ bool InGamePending(const std::string& account,const std::string& scope,const std
     for(const auto domain:LiveStorage::Domains)
         if(scope==LiveStorage::Scope(domain))bit=LiveStorage::Capability(domain);
     if(!bit)return false;
+    if(LiveHost::InitializingFor(account,character))return true;
     const auto sample=LiveHost::CurrentGameplay();
     if(!sample||sample->address.account!=account||
        (!character.empty()&&sample->address.name!=character))return false;

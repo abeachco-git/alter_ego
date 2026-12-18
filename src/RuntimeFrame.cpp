@@ -111,6 +111,9 @@ void Maintain(Startup::Coordinator& startup,AccountScope::Normalizer& accountNor
     accountNormalizer.Update(accountRevision,selectedAccount,
         []{return AlterEgo::NativeAccounts::BrowsingRegistry();},
         []{return AlterEgo::GW2API::GetCurrentAccountName();});
+    // Activation fences the previous context. Sample gameplay afterwards,
+    // before hidden recognition or visible pages can submit automatic work.
+    AlterEgo::Live::RuntimeHost::Tick();
     observeCharacter(); // local activity plus approved active-shortcut demand while hidden
     for(const auto& notice:AlterEgo::NativeAccounts::TakeRenameNotices())
         if(APIDefs&&notice.before!=notice.after){
@@ -122,7 +125,6 @@ void Maintain(Startup::Coordinator& startup,AccountScope::Normalizer& accountNor
     // Active-character and explicit inbox work has first admission opportunity.
     // Remaining public startup maintenance is paced and keeps its normal consent.
     TickAutomaticPublicCatalogs(startup);
-    AlterEgo::Live::RuntimeHost::Tick();
     if(achievementsAvailable)pollAchievementPersistence(); // load/save progress even while hidden
     SyncCompletionAccountCaches(true); // selected-account Clears/Vault snapshots, even with UI hidden
     Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());

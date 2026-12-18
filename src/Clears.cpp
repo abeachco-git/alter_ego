@@ -328,6 +328,7 @@ static long long NowMs() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+static LV::Fence LiveVaultFenceLocked(std::time_t now);
 // Caller owns g_ClearsMutex. The same section inspection feeds automatic
 // entry/recurring demand and the shared footer; reset validation stays separate.
 static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_t now,long long tick,bool manual=false){
@@ -345,8 +346,14 @@ static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_
         i==2?F::BrowseSeconds:F::ObjectiveSeconds(),F::Offset(g_VaultCacheAccount+"/vault/"+std::to_string(i)),
         readyAt,readyAt,complete,VaultRolloverPending(i)||retry.at!=0,retry.Remaining(tick),
         AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault),manual,i==2&&expired);
-    if(!manual&&scope.eligibility.due&&g_LiveVaultPending&&g_VaultPendingAccount==g_VaultCacheAccount&&
-       g_LiveVaultDemand.Current(g_VaultPendingDemand)){
+    if(!manual&&i==2&&!expired&&!VaultRolloverPending(i)&&!retry.at&&LH::Status().enabled){
+        if(const auto observed=g_IndependentVaultEvidence[i].SpecialCoverage(LiveVaultFenceLocked(now),*periods[i],
+            now,AlterEgo::NativeAccounts::SelectionRevision().credentials))
+            return AlterEgo::RefreshStatus::Observed(*observed,false,scope.automatic);
+    }
+    if(!manual&&scope.eligibility.due&&AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault)&&
+       (LH::InitializingFor(g_VaultCacheAccount)||(g_LiveVaultPending&&g_VaultPendingAccount==g_VaultCacheAccount&&
+        g_LiveVaultDemand.Current(g_VaultPendingDemand)))){
         scope.eligibility={};scope.phase=AlterEgo::RefreshStatus::Phase::Working;
     }
     if(g_VaultApiAccess.Denied(i))scope.access=AlterEgo::RefreshStatus::Access::Denied;

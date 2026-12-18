@@ -24,3 +24,11 @@ Audit base `28a35611948bb04c2db1cd51d2ca9b6d3674325e`. Read with [freshness](fre
 ## Audit findings at base
 
 PollDemand launched local and HTTP lanes in one frame. MaintainVaultDemand checked HTTP first. ConfigurationCoverage, CharacterScopes and the offline activity watermark allowed unbounded suppression, including RetainedDemandRegression at 90000. CurrentStorageApiCoverage omitted Wallet and Materials. PlanAccountStorage admitted peers before due. Quick Access requests All even with the main window hidden. D15.3 already separates historical display, current receipts and spending. Preserve those distinctions when changing the decision points above.
+
+## Dispatch checks
+
+RuntimeFrame starts local activation before sampling the character and polling Quick Access. During preparation and activation only a verified matching gameplay sample can defer overlapping requests. Activation hands configuration to the existing watcher. Invalidation, failed preparation, disabled or missing installation and completed activation release startup ownership. No timeout is used as an observation.
+
+ArenaNetTransport checks AutoRefreshPolicy::Dispatch during admission, pacing and completion. BeforeSend checks current coverage once after pacing for batched characters, narrow repairs and storage. Account linking is explicit. Its follow-up roster work is automatic. A forced rollover read still belongs to its original Clears demand. Master and dataset revocation are separate from consumer departure.
+
+Daily and weekly Vault chests remain independent HTTP requirements. Special coverage requires the period, complete membership, independently fresh objective fields and any needed supplemental rewards and metadata. Partial memberships, stale fields and missing metadata leave the endpoint eligible. Existing rollover and retry rules take priority.

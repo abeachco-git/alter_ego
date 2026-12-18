@@ -143,6 +143,11 @@ public:
         if(!Ready(now))return {};
         return sample_;
     }
+    bool AwaitingActivation(const std::string& account,const std::string& character,
+        uint64_t credentials,bool initializing,Clock::time_point now)const{
+        return initializing&&Ready(now)&&sample_.address.credentialGeneration==credentials&&
+            sample_.address.account==account&&(character.empty()||sample_.address.name==character);
+    }
     bool Matches(const GWL_Context& expected,Clock::time_point now)const{
         return Ready(now)&&gwl_contract::same_context(sample_.wire,expected);
     }

@@ -2985,10 +2985,20 @@ int case_database_core(int, char**) {
         rows=LS::Read(db,L::Domain::Bank,address);
         assert(rows[0].Eligible(100000004)&&rows[0].apiUs==100000004);
         projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
-        assert(!projection.states[0].liveConflict&&projection.liveItems.size()==2);
+        assert(projection.states[0].liveConflict&&projection.liveItems.size()==2); // equal request start preserves the conflict
         assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& row){
             return row.slot.id==11&&row.slot.count==7&&row.observedUs==100000004&&row.apiUs==100000004;
         }));
+        const auto setBankStart=[&](int64_t stamp){
+            auto q=db.Prepare("UPDATE native_inventory_slot_stamps SET observed_us=? WHERE scope='Bank'");
+            q.Bind(1,stamp);q.Execute();
+        };
+        constexpr auto buffer=AlterEgo::RefreshEngine::PrecedenceUs;
+        setBankStart(100000004+buffer-1);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(100000004+buffer);
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(100000004);
         const auto equalReceipt=LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;});
         assert(equalReceipt.fields.size()==1&&equalReceipt.fields.front().item==0); // independent empty coordinate
         assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;}).fields.empty()); // same-source replay
@@ -3023,10 +3033,12 @@ int case_database_core(int, char**) {
         receipt=LS::Capture(root,L::Domain::Bank,address,101000005,*whole,[]{return true;});
         assert(receipt.Complete(2)&&receipt.completePositions);
         assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
-        // The fixture had deleted its API stamp earlier; restore exact
-        // reconciliation without changing the retained API data.
+        // Restore the API start, then test the exact extent boundary.
         db.Exec("INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',101000006) ON CONFLICT(account,scope,character) DO UPDATE SET observed_us=excluded.observed_us");
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(101000005+buffer);
         assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(101000006); // independent fixture for the next observation
         // Occupied unknown quantities survive retention and do not erase a
         // comparable API count. A different item still contradicts occupancy.
         auto unknownQuantity=occupied;unknownQuantity.quantity={};
@@ -3052,7 +3064,9 @@ int case_database_core(int, char**) {
         unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{unknownQuantity,empty});
         assert(unknownBank&&LS::Capture(root,L::Domain::Bank,address,101000008,*unknownBank,[]{return true;}).Complete(2));
         assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
-        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=101000009 WHERE scope='Bank'");
+        setBankStart(101000009);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(101000008+buffer);
         assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
         // Character-scoped and shared account observations remain independent.
         const GWL_ItemRow bagRow{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(1)};
@@ -3186,9 +3200,13 @@ int case_database_core(int, char**) {
             save(100000005,{field(11,10)});assert(!conflict(db));
             save(100000006,{field(11,4)});save(100000008,{field(11,0)});assert(conflict(db));
             api(100000007,4);assert(!conflict(db)); // quantity watermark, not latest unknown
-            api(100000009,10);assert(!conflict(db));
+            api(100000009,10);assert(conflict(db));
+            api(100000006+AlterEgo::RefreshEngine::PrecedenceUs,10);assert(!conflict(db));
+            api(100000009,10);
             save(100000010,{field(11,4)});save(100000011,{field(11,0)});assert(conflict(db));
-            api(100000012,10);assert(!conflict(db));
+            api(100000012,10);assert(conflict(db));
+            api(100000010+AlterEgo::RefreshEngine::PrecedenceUs,10);assert(!conflict(db));
+            api(100000012,10);
             save(100000013,{field(0,0)});assert(conflict(db));
             save(100000014,{field(11,0)});assert(conflict(db)); // replacement not quantity agreement
             save(100000015,{field(11,10)});assert(!conflict(db));
@@ -3438,7 +3456,11 @@ int case_database_core(int, char**) {
         assert(!M::Capture(root,address,100000005,{{12,0}},[&]{return ++fences<3;}));
         assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=12")==1);
         db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000006");
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).materialConflicts.count({"A",12}));
+        auto reconcileMaterial=db.Prepare("UPDATE native_inventory_slot_stamps SET observed_us=?");
+        reconcileMaterial.Bind(1,100000004+AlterEgo::RefreshEngine::PrecedenceUs);reconcileMaterial.Execute();
         assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).materialConflicts.empty());
+        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000006");
         assert(M::Capture(root,address,100000005,{{12,0}},current));
         projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
         assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& row){
@@ -3637,7 +3659,7 @@ int case_database_core(int, char**) {
             staleEmpty.equipment.front().explicitly_empty=true;
             C::Persistence::RetainEquipmentBaseProtection(reloaded,staleEmpty,LC::Read(db,address));
             assert(reloaded.BodyMask(1)[GWL_EQUIP_HELM]==3u);
-            assert(P::StoreEquipment(db,address,true,136,P::ProjectEquipment(J::array(),true)));
+            assert(P::StoreEquipment(db,address,true,136+AlterEgo::RefreshEngine::PrecedenceUs,P::ProjectEquipment(J::array(),true)));
             C::EquipmentConflicts apiWon;
             C::Persistence::RetainEquipmentBaseProtection(apiWon,staleEmpty,LC::Read(db,address));
             assert(!apiWon.BodyProtected(1));
@@ -3736,7 +3758,7 @@ int case_database_core(int, char**) {
             assert(!C::ProjectRetrievedWardrobe(retrieved,1,&*body,restored.BodyMask(1),effective));
             assert(!C::ProjectRetrievedWardrobe(retrieved,1,nullptr,restored.BodyMask(1),effective));
             assert(LC::Store(db,address,139,{item,changed,dye},&winners)&&winners.empty());
-            assert(P::StoreEquipment(db,address,true,141,P::ProjectEquipment(J::array(),true)));
+            assert(P::StoreEquipment(db,address,true,141+AlterEgo::RefreshEngine::PrecedenceUs,P::ProjectEquipment(J::array(),true)));
             C::EquipmentConflicts authoritative;
             C::Persistence::RetainDyeProtection(authoritative,retrieved,LC::Read(db,address),effective);
             assert(!authoritative.BodyProtected(1));
@@ -3790,7 +3812,12 @@ int case_database_core(int, char**) {
             build.specializations[0].traits[1]=22;build.specializations[0].traits[2]=99;
             C::BuildConflicts history;
             C::Persistence::RetainBuildProtection(history,api,read);
-            assert(history.BodyMask(2)==(1u<<3)); // old tiers predate API watermark
+            assert(history.BodyMask(2)==((1u<<2)|(1u<<3)|(1u<<4)));
+            auto separated=read;
+            for(auto& r:separated)r.apiUs=100+AlterEgo::RefreshEngine::PrecedenceUs;
+            C::BuildConflicts splitAges;
+            C::Persistence::RetainBuildProtection(splitAges,api,separated);
+            assert(splitAges.BodyMask(2)==(1u<<3)); // only the middle tier remains preferred
             sparse.values={8,0,25,0};
             assert(LC::Store(db,address,151,{sparse},&winners)&&winners.size()==1);
             read=LC::Read(db,address);
@@ -3850,7 +3877,7 @@ int case_database_core(int, char**) {
             C::Persistence::RetainBuildProtection(lineProtection,api,read);
             assert(lineProtection.BodyMask(2)&(1u<<1));
             assert(LC::Store(db,address,157,{sparse,heal},&winners)&&winners.size()==2);
-            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",157,P::ProjectBuildTabs(J::array())));
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",157+AlterEgo::RefreshEngine::PrecedenceUs,P::ProjectBuildTabs(J::array())));
             C::BuildConflicts retired;
             C::Persistence::RetainBuildProtection(retired,api,LC::Read(db,address));
             assert(!retired.BodyMask(2));
@@ -3900,7 +3927,7 @@ int case_database_core(int, char**) {
             assert(retained(false)->field.count==0&&retained(false)->observedUs==164&&retained(true)->observedUs==165);
             C::BuildConflicts emptyProtection;C::Persistence::RetainBuildProtection(emptyProtection,api,read);
             assert(emptyProtection.BodyMask(2)&(1u<<1));
-            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",166,P::ProjectBuildTabs(J::array())));
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",166+AlterEgo::RefreshEngine::PrecedenceUs,P::ProjectBuildTabs(J::array())));
             C::BuildConflicts replaced;C::Persistence::RetainBuildProtection(replaced,api,LC::Read(db,address));
             assert(!replaced.BodyMask(2));
         }
