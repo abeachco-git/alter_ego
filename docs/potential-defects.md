@@ -181,3 +181,7 @@ No compiled tests or runtime changes.
 - F9: downgrade to metadata completeness clarification. NativeAccounts.cpp:1264–1277 independently attempts guild metadata and stash; metadata failures are best-effort while stash failure marks full sync incomplete. Full sync promises accessible stashes and account data, not exhaustive public enrichment. Do not invalidate qualified stash because metadata failed. Whether private guild metadata capture is a separately required deliverable remains unestablished.
 
 Static review only; no compiled tests or runtime changes.
+
+## F13 verification — manual rollover retry ownership
+
+Clears.cpp:1226–1262 derives prior-period evidence from the target account's saved cache, but initializes failures to zero and only reads the selected account's ordinary retry state. A held manual response returns false without recording retry evidence. Ordinary completion at 836–847 records held attempts through FailVault. ClearsReset.h:175–178 requires elapsed >=900 and failures >=3 for the reset-shaped unchanged-period exception. Therefore repeated full manual syncs for an unselected account cannot independently qualify that exception while the saved prior period remains unchanged. This is a production source-level defect in retry ownership, conditional on that response shape. Preserve all existing API reset safeguards, account/period isolation, cancellation and Live independence; share retry policy rather than reducing thresholds. Compiled two-account regression and runtime reproduction outstanding.
