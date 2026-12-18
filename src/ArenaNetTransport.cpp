@@ -36,9 +36,8 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
     const auto stopped=[&] {return Background::Workers().Stopping()||(cancelled&&cancelled());};
     if(path.rfind("/v2/",0)!=0||path.find_first_of("\r\n\\#")!=std::string::npos||
        key.find_first_of("\r\n")!=std::string::npos)return local(D::SetupFailure);
-    // Credential validation and authenticated transport remain independently
-    // owned. Recheck queued unkeyed public work before network admission.
-    const auto allowed=[&]{return !key.empty()||AutoRefreshPolicy::PublicNetworkAllowed(ApiActivity::CurrentReason()==ApiActivity::Reason::Manual);};
+    // Recheck the originating user action and dataset through queue and pacing.
+    const auto allowed=[] {return AutoRefreshPolicy::Dispatch::Allowed(ApiActivity::CurrentReason()==ApiActivity::Reason::Manual);};
     if(stopped()||!allowed())return local(stopped()?D::Cancelled:D::Deferred);
     // Interactive/objective work overtakes background discovery before
     // admission; FIFO within priority and aging prevent starvation.
@@ -52,6 +51,7 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
         [&]{return stopped()||!allowed();},[]{return Background::Workers().WaitFor(std::chrono::milliseconds(25));}))
         return local(stopped()?D::Cancelled:D::Deferred);
     if(stopped()||!allowed())return local(stopped()?D::Cancelled:D::Deferred);
+    if(!AutoRefreshPolicy::BeforeSend::Needed())return local(D::Deferred);
     next=Clock::now()+std::chrono::milliseconds(250);
     const auto deadline=HttpSafety::BeginRequest();
     Handle session(InternetOpenA("AlterEgo/1.0",key.empty()?INTERNET_OPEN_TYPE_PRECONFIG:INTERNET_OPEN_TYPE_DIRECT,nullptr,nullptr,0));
@@ -81,12 +81,12 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
     const auto sendError=sent?0:GetLastError();
     if(!headers.empty())SecureZeroMemory(&headers[0],headers.size());
     if(!sent){
-        if(stopped())return cancel();
+        if(stopped()||!allowed())return cancel();
         result.timedOut=Clock::now()>=deadline||sendError==ERROR_INTERNET_TIMEOUT;return result.Incomplete();
     }
     DWORD code=0,size=sizeof(code);
     if(!HttpQueryInfoA(request.value,HTTP_QUERY_STATUS_CODE|HTTP_QUERY_FLAG_NUMBER,&code,&size,nullptr)){
-        if(stopped())return cancel();
+        if(stopped()||!allowed())return cancel();
         result.timedOut=Clock::now()>=deadline;return result.Incomplete();
     }
     activity->Status(static_cast<int>(code));
@@ -99,12 +99,12 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
         rateLimit=Clock::now()+std::chrono::seconds(seconds);
     }
     result.status_code=static_cast<int>(code);
-    if(stopped())return cancel();
+    if(stopped()||!allowed())return cancel();
     if(!HttpSafety::Ready(deadline)){result.timedOut=Clock::now()>=deadline;return result.Incomplete();}
     const bool complete=HttpSafety::ReadBody(request.value,[&](const char* data,DWORD count){result.body.append(data,count);},
         64u*1024u*1024u,deadline,&result.timedOut,cancelled);
     if(complete)activity->Complete();
-    if(stopped())return cancel();
+    if(stopped()||!allowed())return cancel();
     return complete?std::move(result):result.Incomplete();
 }
 }

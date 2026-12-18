@@ -4,6 +4,10 @@ Current qualified checkpoints, not a development log. Active development: `exper
 
 [Full historical evidence through 2026-12-17](https://github.com/abeachco-git/alter_ego/blob/7f16677eea9b99d31f48ada9b5319fd8b11459c0/docs/development-status.md) preserves every previous checkpoint, exact artifact identity, hash, qualification limitation and historical evidence link. Consult only relevant sections.
 
+## D16 observation policy
+
+See the [acquisition matrix](d16-acquisition.md) and [current decision contract](freshness.md). The historical checkpoints below retain their tested scope. D16 replaces their indefinite precedence and polling interpretations. Host acceptance remains separate.
+
 ## GW2 Live Package D — owner-closed 2026-12-17
 
 The owner closes the GW2 Live engineering program, including D1–D15.2, D13 R-series, related ArenaNet recovery and historical lead/paired qualification follow-ups. Ongoing owner gameplay testing will identify concrete defects for separately scoped corrections. Do not reopen historical assignments merely because a ledger contains a pending qualification label. This is an owner disposition, not retroactive proof of unperformed CI, artifact verification, lead review or gameplay acceptance. Preserve current independent-source, freshness, storage, ABI and lifecycle contracts. Unsupported companion fields, speculative instance fields and unresolved native representations remain limitations/deferred research, not authorized implementation. See [pre-closure roadmap](https://github.com/abeachco-git/alter_ego/blob/80dadf85ddb53501cd6cc41d5194d4f3bfd7f887/docs/roadmap.md) for exact former scope and [live acceptance](live-acceptance.md) for gameplay scenarios. Separately approved UI corrections and release gates remain independent.

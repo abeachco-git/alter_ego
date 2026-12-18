@@ -30,7 +30,10 @@ inline bool HasApiFallback(const WalletRow& row){
 // The durable currency winner owns browsing. Receipt age is evaluated
 // separately by IsWalletFresh and SelectBalance.
 inline std::optional<WalletRow> DisplayRow(const WalletRow& row,bool /*liveCurrent*/,bool enabled=true){
-    if(enabled||row.source!=WalletEvidence::Live)return row;
+    if(row.source!=WalletEvidence::Live)return row;
+    const auto apiUs=HasApiFallback(row)&&row.apiFallback->source==WalletEvidence::Api?
+        row.apiFallback->observedUs:0;
+    if(RefreshEngine::PreferInGame(row.observedUs,apiUs,enabled))return row;
     if(!HasApiFallback(row))return {};
     const auto& f=*row.apiFallback;
     if(!f.value)return {};
@@ -41,7 +44,9 @@ inline std::optional<WalletRow> DisplayRow(const WalletRow& row,bool /*liveCurre
 // the established affordability policy; lost or unqualified evidence does not.
 inline std::optional<int64_t> SelectBalance(const WalletRow* row,bool apiUsable,bool liveCurrent){
     if(row&&row->source==WalletEvidence::Live){
-        if(liveCurrent&&row->observedUs>0)return row->value;
+        if(liveCurrent&&RefreshEngine::PreferInGame(row->observedUs,
+            apiUsable&&HasApiFallback(*row)&&row->apiFallback->source==WalletEvidence::Api?
+                row->apiFallback->observedUs:0))return row->value;
         if(apiUsable&&HasApiFallback(*row))return row->apiFallback->value.value_or(0);
         return {};
     }

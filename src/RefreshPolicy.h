@@ -12,7 +12,7 @@ namespace AlterEgo::RefreshEngine {
 // Ordinary wall-clock policy; specialized metadata/transport/reset backoffs
 // retain their own owners and timing.
 inline constexpr int64_t BrowseSeconds=1800, DefaultObjectiveSeconds=900;
-inline constexpr int64_t CharacterSeconds=600, LogoutGraceSeconds=600, SkinOwnershipSeconds=900;
+inline constexpr int64_t CharacterSeconds=PropagationSeconds, LogoutGraceSeconds=PropagationSeconds, SkinOwnershipSeconds=900;
 inline constexpr int64_t RosterSeconds=86400, SeasonSeconds=86400;
 inline constexpr int64_t SpecializationDebounceSeconds=8;
 // Live observation policy belongs to the same refresh decision engine as
@@ -87,9 +87,9 @@ struct ActiveConfigurationCadence {
 };
 // Callers qualify evidence for the operation (including session-qualified
 // browsing). A remainder is demand, never eligibility or permission to act.
-inline constexpr uint64_t LiveApiRemainder(uint64_t required,uint64_t applicable,
+inline constexpr uint64_t ArenaNetApiRemainder(uint64_t required,uint64_t applicable,
     uint64_t reconciliation,bool liveEligible){
-    return required&(~(liveEligible?applicable:UINT64_C(0))|reconciliation);
+    return Outstanding(required,liveEligible?(applicable&~reconciliation):0,0);
 }
 namespace ScopeName {
 inline constexpr char Core[]="Core", Builds[]="BuildTabs", Tabs[]="EquipmentTabs",
@@ -101,6 +101,9 @@ inline bool SharedActivityStorage(const std::string& scope){
     using namespace ScopeName;
     return scope==Bank||scope==Shared||scope==Materials||scope==Armory;
 }
+struct BalanceDemand {
+    std::set<uint32_t> currencies,materials;
+};
 enum class StorageUse { Inventory, Capacity, UsableStock };
 inline bool ActivityInventoryScope(const std::string& scope){
     using namespace ScopeName;
@@ -159,9 +162,8 @@ struct AccountStorageCandidate {
     bool allowed=false,seed=false,previouslyRetrieved=false;
     Eligibility eligibility;
 };
-// One visible, actually due seed is required. Existing cached peers may join
-// within the ordinary stagger window, never during propagation or retry waits.
-inline std::set<std::string> PlanAccountStorage(const std::vector<AccountStorageCandidate>& rows,int64_t now){
+// A due seed can share dispatch with eligible cached peers only.
+inline std::set<std::string> PlanAccountStorage(const std::vector<AccountStorageCandidate>& rows,int64_t){
     std::set<std::string> out;
     const bool triggered=std::any_of(rows.begin(),rows.end(),[](const auto& r){
         return SharedAccountStorage(r.scope)&&r.allowed&&r.seed&&r.eligibility.due;
@@ -169,10 +171,7 @@ inline std::set<std::string> PlanAccountStorage(const std::vector<AccountStorage
     if(!triggered)return out;
     for(const auto& r:rows){
         if(!SharedAccountStorage(r.scope)||!r.allowed||(!r.seed&&!r.previouslyRetrieved))continue;
-        const auto& q=r.eligibility;
-        const bool nearDue=(q.reason==WaitReason::Current||q.reason==WaitReason::ActiveInterval||q.reason==WaitReason::Stagger)&&
-            q.at>now&&q.at-now<=StaggerMaxSeconds;
-        if(q.due||nearDue)out.insert(r.scope);
+        if(r.eligibility.due)out.insert(r.scope);
     }
     return out;
 }

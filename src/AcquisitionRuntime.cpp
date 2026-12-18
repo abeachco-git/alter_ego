@@ -720,9 +720,9 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
     }
     if(snapshot->unavailable)ImGui::TextColored(UI::WarningText,"%s",snapshot->missingWiki?"Wiki database missing":"Wiki database unavailable");
     bool changed=false,opening=false;
-    bool walletDemand=false;
+    F::BalanceDemand balances;
     const auto inspectResource=[&](const Target& resource,std::optional<int64_t> needed){
-        walletDemand|=resource.identity.type==EntityType::Currency;
+        if(resource.identity.type==EntityType::Currency)balances.currencies.insert(resource.identity.id);
         return ResourceProgress(resource,needed,s.account,*view);
     };
     View::DrawNode(*snapshot->tree,s.expansion,snapshot->wiki,inspectResource,
@@ -779,7 +779,7 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
                  !snapshot->unavailable&&!s.busy&&!s.pending){
             Skinventory::WikiImage::RequestSupplementalMetadata(id,target.label,skinWeight);
         }
-        if(walletDemand&&!s.account.empty())I::PollVisibleDemand(s.account,"Wallet",false,false);
+        if(!balances.currencies.empty()&&!s.account.empty())I::PollVisibleDemand(s.account,"Wallet",false,false,{},{},balances);
     }
     if(changed)Queue(s,false,opening);
 }
@@ -862,10 +862,13 @@ PurchaseOffer PurchaseEvaluation::Evaluate(const MethodEvidence& m,uint32_t item
         return prior.available?CompareStock(*prior.available,needed,prior.coverageComplete):StockProgress{};
     });
 }
-bool PurchaseEvaluation::NeedsWallet()const{
-    return !account_.empty()&&std::any_of(resources_.begin(),resources_.end(),[](const auto& entry){
-        return entry.first.type==EntityType::Currency;
-    });
+RefreshEngine::BalanceDemand PurchaseEvaluation::Balances()const{
+    RefreshEngine::BalanceDemand out;
+    if(!account_.empty())for(const auto& entry:resources_){
+        if(entry.first.type==EntityType::Currency)out.currencies.insert(entry.first.id);
+        if(entry.first.type==EntityType::Item)out.materials.insert(entry.first.id);
+    }
+    return out;
 }
 Inspection Inspect(Surface surface,bool details){
     if(surface==Surface::Shopping){

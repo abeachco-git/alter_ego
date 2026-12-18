@@ -165,6 +165,9 @@ CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,co
         scope.sessionBound=!row.active;
         if(live.Covers(s)){
             scope=R::Observed(live.observed[S::Index(s)],true,enabled);
+        }else if(live.pending&s){
+            scope.eligibility={};
+            scope.phase=R::Phase::Working;
         }else if((work.failed&s)&&work.finished>=scope.success){
             scope.failed=true;if(scope.error.empty())scope.error=work.detail.empty()?"Scope did not complete":work.detail;
         }

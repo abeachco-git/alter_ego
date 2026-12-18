@@ -253,6 +253,36 @@ public:
             for(auto& field:entry.second.fields)field.context={};
         }
     }
+    // Called after period and credential qualification. A newer API
+    // membership may replace the list without erasing newer row fields.
+    std::optional<IndependentGroup> Select(std::optional<IndependentGroup> group,const Period& api)const{
+        if(!group||api.apiObservedUs<=0)return group;
+        const auto wins=[&](const auto& receipt){
+            return !RefreshEngine::PreferInGame(receipt.stamp,api.apiObservedUs);
+        };
+        const bool replace=complete_&&wins(complete_->receipt);
+        auto& rows=group->rows;
+        rows.erase(std::remove_if(rows.begin(),rows.end(),[&](auto& row){
+            const auto& evidence=rows_.at(row.objective_id);
+            const auto match=std::find_if(api.objectives.begin(),api.objectives.end(),
+                [&](const auto& o){return row.objective_id==o.id;});
+            if(match==api.objectives.end())return wins(evidence.receipt);
+            const auto& stamps=evidence.fields;
+            if(match->requiredKnown&&wins(stamps[0])){
+                if(row.required.state==GWL_VALUE_KNOWN&&match->progress_complete!=row.required.value)return true;
+                row.required={};
+            }
+            if(match->progressKnown&&wins(stamps[1]))row.progress={};
+            if(match->requiredKnown&&match->progressKnown&&wins(stamps[2]))row.completed={};
+            if(match->claimKnown&&wins(stamps[3]))row.claimed={};
+            return replace&&wins(evidence.receipt);
+        }),rows.end());
+        if(replace||rows.size()!=group->summary.objective_count)
+            group->summary.membership=rows.empty()?GWL_VAULT_MEMBERSHIP_UNKNOWN:GWL_VAULT_MEMBERSHIP_PARTIAL;
+        group->summary.objective_count=static_cast<uint32_t>(rows.size());
+        if(rows.empty()&&deadline_&&wins(deadline_->receipt))return {};
+        return group;
+    }
     std::optional<IndependentGroup> Display(const Fence& fence,size_t index,int64_t now,uint64_t credentials)const{
         if(!deadline_||account_!=fence.account||credentials_!=credentials||index>=3||end_<=now||
            deadline_->row.group!=GWL_VAULT_DAILY+index)return {};
@@ -370,6 +400,7 @@ void ReconcileIndependent(Period& display,const Period& api,const IndependentGro
         }else{o.requiredKnown=false;o.progressKnown=false;o.claimKnown=false;}
         if(target){o.progress_complete=*target;o.requiredKnown=true;}
         ReconcileProgress(o,Live::ObservedValue(row.progress),Live::ObservedFlag(row.claimed));
+        o.observedCompletion=Live::ObservedFlag(row.completed);
         o.liveOnly=!fieldFallback;o.liveObserved=true;
         resolve(o);
         auto existing=std::find_if(display.objectives.begin(),display.objectives.end(),[&](const auto& x){return x.id==o.id;});

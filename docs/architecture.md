@@ -4,7 +4,7 @@ Locate the owning module and current contract before changing code. Read only re
 
 ## Independent source authority
 
-Qualified Live observations take precedence for applicable fields independently of API agreement or cross-source request chronology. API retains independent retrieval, fallback and supplementation history. Reconcile matching identities without retiring qualified facts. Separate receipt age, durable evidence and derived metadata. Empty, zero, false and explicit null are valid observations; omitted fields are not observations. Reject only evidence-backed structural/identity/lifecycle failures. See [freshness](freshness.md) and the owner directive in AGENTS.md.
+InGame and ArenaNetApi qualify independently. The [shared engine](freshness.md) selects equivalent evidence using original timestamps and evaluates polling separately. See the [production acquisition map](d16-acquisition.md). API retains independent retrieval, fallback and supplementation history. Reconcile matching identities without retiring qualified facts. Separate receipt age, durable evidence and derived metadata. Empty, zero, false and explicit null are valid observations; omitted fields are not observations. Reject only evidence-backed structural/identity/lifecycle failures. See [freshness](freshness.md) and the owner directive in AGENTS.md.
 
 ## Find the owner
 

@@ -340,7 +340,7 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
                 storageWork.pending&&*storageWork.pending==key?RefreshStatus::Phase::Queued:RefreshStatus::Phase::Idle;
             auto inspected=I::InspectPublishedScope(account.id,scope,name,stored!=inventory->scopes.end()?&stored->second:nullptr,
                 live!=storageWork.scopes.end()?&live->second:nullptr,RefreshEngine::InventoryPermitted(account.permissions,scope),now,phase,
-                I::StorageApiCoverageStamp(*inventory,admission,account.id,scope,name,I::StoragePositions));
+                I::PollingDemand(*inventory,admission,account.id,scope,name,I::StoragePositions).Covered());
             if(!ready)inspected.access=RefreshStatus::Access::NoAPI;
             else if(!qualified){inspected.access=RefreshStatus::Access::Unverified;inspected.success=0;inspected.fresh=false;}
             sample.aggregate.Add(inspected,now);

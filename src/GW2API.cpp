@@ -400,7 +400,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 for(const auto& n:selected)if(a.rosterKnown&&a.characters.count(n))
                     s_character_work.Queue({a.id,n},a.generation,demand);
         }
-        Background::Workers().Launch([accounts,selected,listOnly,refreshCrafting,priority,accountOnly,demand,manual,expected,automaticSeeds,receipt,syncEpoch]{
+        Background::Workers().Launch([accounts,selected,listOnly,refreshCrafting,priority,accountOnly,demand,manual,expected,automaticSeeds,receipt,syncEpoch,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+            const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Characters);
             // All early exits, including cancelled/failed admission, resolve the exact receipt.
             struct ReceiptEnd {RefreshStatus::Receipt receipt;bool updated=false;~ReceiptEnd(){RefreshStatus::Finish(receipt,updated);}} receiptEnd{receipt};
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
@@ -440,6 +441,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             const auto automaticDue=[&](const NativeAccounts::LinkedAccount& owner,const std::string& name,
                     std::array<CharacterActivity::Ticket,5>* tickets=nullptr)->CharacterScopes::Mask{
                 namespace S=CharacterScopes;
+                if(!AutoRefreshPolicy::Dispatch::Allowed())return 0;
                 const CharacterActivity::Key key{owner.id,name};
                 const auto address=NativeAccounts::ResolveCharacterAddress(owner.id,name);
                 if(!address||address->credentialGeneration!=owner.generation||
@@ -759,7 +761,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 if(!(requested&S::Core)&&!NativeAccounts::VerifyCharacterAddress(a,*address,&identityDisposition,&identityFailure)){
                     if(!manual){
                         const auto live=Live::RuntimeHost::ConfigurationCoverage(*address,&ch);
-                        neutralMask=requested&~live.Remainder(S::Required(demand,live));
+                        neutralMask=requested&~live.Automatic(S::Required(demand,live));
                         requested&=~neutralMask;
                         if(!requested){
                             std::lock_guard<std::mutex> lock(s_mutex);
@@ -845,11 +847,18 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     // Applies to original narrow requests AND missing/invalid
                     // combined fields on every pass through the repair loop.
                     // Any unused combined reservation was retired above.
+                    if(!combinedField&&!AutoRefreshPolicy::Dispatch::Allowed()){
+                        CharacterActivity::Cancel(key,S::Name(scope),ticket);neutralMask|=scope;break;
+                    }
                     if(!CharacterBatch::AdmitScopeRequest(combinedField,manual,scope,ticket,
                         [&]{return Live::RuntimeHost::ConfigurationCoverage(*address,&ch);},
                         [&](const auto& unsent){CharacterActivity::Cancel(key,S::Name(scope),unsent);},demand)){
                         neutralMask|=scope;break;
                     }
+                    const AutoRefreshPolicy::BeforeSend needed([&]{
+                        return manual||combinedField||!CharacterBatch::Covered(scope,demand,
+                            Live::RuntimeHost::ConfigurationCoverage(*address,&ch));
+                    });
                     bool specVerified=true;
                     scopeError.clear();scopeDeferred=false;
                     try{
@@ -990,13 +999,19 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         }
                         }
                         if(scope==S::Physical)break;
-                        const auto stamp=combinedField?combined->stamp:CharacterActivity::Now();
+                        const auto observedUs=combinedField?combined->observedUs:narrowObservationUs;
+                        const auto stamp=observedUs/RefreshEngine::MicrosPerSecond;
+                        if(stamp<=0||stamp<ch.scope_stamps[si])throw std::runtime_error("Obsolete character observation");
+                        next.api_observed_us[si]=observedUs;
                         next.scope_stamps[S::Index(scope)]=stamp;
                         verified.push_back({scope,ticket,stamp,specVerified});
                         ch=std::move(next);
                         if(scope==S::Core)identityVerified=true;
                         break;
                     }catch(const Background::Cancelled&){throw;}catch(...){
+                        if(needed.Retired()||!AutoRefreshPolicy::Dispatch::Allowed()){
+                            CharacterActivity::Cancel(key,S::Name(scope),ticket);neutralMask|=scope;break;
+                        }
                         if(scopeDeferred){
                             deferred=true;neutralMask|=scope;
                             CharacterActivity::Defer(key,S::Name(scope),ticket);break;
@@ -1521,6 +1536,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     ch.active_build_tab = cj.value("active_build_tab", 0);
                     ch.active_equipment_tab = cj.value("active_equipment_tab", 0);
 
+                    ch.api_observed_us[CharacterScopes::Index(CharacterScopes::Builds)]=cj.value("build_request_us",int64_t{});
+                    ch.api_observed_us[CharacterScopes::Index(CharacterScopes::Tabs)]=cj.value("equipment_request_us",int64_t{});
                     if (cj.contains("equipment_tab_names") && cj["equipment_tab_names"].is_object()) {
                         for (auto it = cj["equipment_tab_names"].begin(); it != cj["equipment_tab_names"].end(); ++it) {
                             ch.equipment_tab_names[std::stoi(it.key())] = it.value().get<std::string>();

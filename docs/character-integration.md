@@ -46,6 +46,8 @@ Live gameplay with an unresolved character binding suspends active coverage inst
 
 ### Character summary retrieval and batching
 
+D16 uses ConfigurationCoverage for visible characters, Compare and the hidden Quick Access indicator. Pending active work affects overlapping scopes only. Inactive login and binding evidence allows browsing, while the original field times govern automatic coverage. Combined responses and narrow repairs retain separate request starts. See [acquisition paths](d16-acquisition.md).
+
 **Principle:** [Freshness](freshness.md) is authoritative for source arbitration and request eligibility. The following API request shapes apply only to independently outstanding automatic demand after qualified current or retained Live coverage; explicit manual requests retain their own policy. Revalidate at actual dispatch and narrow repair, retiring unused tickets neutrally. Batch already-eligible work when doing so reduces requests. Automatic full-character retrieval is independent of the selected subtab. Manual actions retain their explicit scope. Never create an automatic job solely for opportunistic targets.
 
 | Trigger | Retrieval and target selection |

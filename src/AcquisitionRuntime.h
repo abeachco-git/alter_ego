@@ -2,6 +2,7 @@
 // Selected-entity runtime adapter. The existing background group, reference
 // scope registry, connection owners and status controls remain authoritative.
 #include "AcquisitionGraph.h"
+#include "RefreshPolicy.h"
 #include "ShoppingAcquisitionCore.h"
 #include <unordered_map>
 #include "RefreshStatusCore.h"
@@ -48,7 +49,7 @@ public:
         const NativeInventory::LiveItemAdmission& admission);
     AcquisitionStock Stock(uint32_t skin,const SkinCandidateMap& candidates)const;
     PurchaseOffer Evaluate(const MethodEvidence&,uint32_t,PurchaseSource,bool fresh);
-    bool NeedsWallet()const;
+    RefreshEngine::BalanceDemand Balances()const;
     ResourceCoverage Coverage()const{ResourceCoverage out;for(const auto& entry:resources_)out.Add(entry.second);return out;}
 };
 // Reuse the same complete-coverage and usable-loose-stock qualifier for

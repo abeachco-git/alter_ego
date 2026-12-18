@@ -32,6 +32,41 @@ int case_section_refresh(int, char**) {
     const std::time_t now = 2000000;
     namespace F=AlterEgo::RefreshEngine;
     {
+        using Source=F::ObservationSource;
+        constexpr int64_t us=F::MicrosPerSecond,start=now*us;
+        static_assert(F::PropagationSeconds==600&&F::PrecedenceSeconds==1200);
+        for(auto delta:{60*us,600*us,1200*us-1})
+            assert(F::PreferredSource(start,start+delta)==Source::InGame);
+        assert(F::PreferredSource(start,start+1200*us)==Source::ArenaNetApi);
+        assert(F::PreferredSource(start+1199*us,start+1200*us)==Source::InGame);
+        assert(F::PreferredSource(start,start-1)==Source::InGame);
+        assert(F::PreferredSource(start,start-1,false)==Source::ArenaNetApi);
+        assert(!F::PreferredSource(start,0,false)&&!F::PreferredSource(0,0));
+        assert(F::PreferInGame(INT64_MAX-1,INT64_MAX));
+        namespace C=AlterEgo::CharacterScopes;
+        AlterEgo::CharacterActivity::Tracker activity;
+        const AlterEgo::CharacterActivity::Key hero{"account","active"},alt{"account","other"};
+        activity.Observe(hero.first,hero.second,34,true,now);
+        C::Stamps api{};api.fill(now-7*86400);
+        C::LiveCoverage coverage;coverage.pending=C::Builds;
+        assert(C::Due(activity,hero,api,C::Compare,now,false,coverage)==(C::Compare&~C::Builds));
+        assert(!C::Fresh(activity,hero,api,C::Builds,now,false,coverage));
+        assert(C::Due(activity,alt,api,C::All,now,false)==C::All);
+        coverage.pending=0;coverage.current=C::Builds;
+        int dispatches=0;
+        for(int elapsed=0;elapsed<=86400;elapsed+=5){
+            coverage.observed[C::Index(C::Builds)]=now+elapsed;
+            if(C::Due(activity,hero,api,C::Builds,now+elapsed,false,coverage))++dispatches;
+        }
+        assert(dispatches==0);
+        const auto last=now+86400;
+        assert(!C::Due(activity,hero,api,C::Builds,last+599,false,coverage));
+        assert(C::Due(activity,hero,api,C::Builds,last+600,false,coverage)==C::Builds);
+        api[C::Index(C::Builds)]=last+600;
+        assert(!C::Due(activity,hero,api,C::Builds,last+601,false,coverage));
+        assert(F::PreferInGame(last*us,api[C::Index(C::Builds)]*us));
+    }
+    {
         namespace V=AlterEgo::NativeProgress::LiveVault;
         V::ApiAccess access;
         assert(!access.Denied(0)&&!access.Denied(1)&&!access.Denied(2));
@@ -341,6 +376,15 @@ int case_section_refresh(int, char**) {
             V::ProjectDisplay(projected,prior,display,cold,0,observed+20,true,true,[](auto&){});
             const auto& first=projected.objectives.front();
             assert(first.claimKnown&&!first.claimed&&first.progressKnown&&!first.progress_current&&first.requiredKnown);
+            prior.apiObservedUs=F::PrecedenceUs;
+            auto before=history.Select(display,prior);
+            assert(before&&before->rows.size()==2);
+            ++prior.apiObservedUs;
+            auto after=history.Select(display,prior);
+            assert(after&&!V::IndependentComplete(*after,observed+20));
+            assert(after->rows.size()==1&&after->rows.front().claimed.state!=GWL_VALUE_KNOWN);
+            ++prior.apiObservedUs;
+            assert(!history.Select(display,prior));
             assert(!history.Display(otherAccount,0,observed+20,ctx.credential_generation));
             assert(!history.Display(cold,0,observed+20,ctx.credential_generation+1));
             assert(!history.Display(cold,0,V::IndependentEnd(*display,cold,0),ctx.credential_generation));
@@ -586,7 +630,7 @@ int case_section_refresh(int, char**) {
         using S=F::LiveReadScope;
         using Clock=std::chrono::steady_clock;
         using namespace std::chrono;
-        using F::LiveReadDue;using F::LiveReadSeconds;using F::LiveApiRemainder;
+        using F::LiveReadDue;using F::LiveReadSeconds;using F::ArenaNetApiRemainder;
         const auto sample=Clock::time_point{}+seconds(100);
         F::LiveReadDemand d;d.eligible=true;
         for(auto scope:{S::ActiveBuild,S::ActiveEquipment}){
@@ -622,11 +666,11 @@ int case_section_refresh(int, char**) {
         configuration={}; // exact context change resets independent pacing
         due=configuration.Claim(true,true,false,sample+seconds(7));
         assert(due.build&&due.equipment);
-        assert(LiveApiRemainder(15,3,0,true)==12);
-        assert(LiveApiRemainder(15,15,0,true)==0);
-        assert(LiveApiRemainder(15,15,4,true)==4);
-        assert(LiveApiRemainder(15,15,0,false)==15);
-        assert(LiveApiRemainder(1,0,8,true)==1);
+        assert(ArenaNetApiRemainder(15,3,0,true)==12);
+        assert(ArenaNetApiRemainder(15,15,0,true)==0);
+        assert(ArenaNetApiRemainder(15,15,4,true)==4);
+        assert(ArenaNetApiRemainder(15,15,0,false)==15);
+        assert(ArenaNetApiRemainder(1,0,8,true)==1);
         // The active watcher retains its five-second claims. Independently
         // age each positive receipt from its read completion, not its claim.
         configuration={};
@@ -817,6 +861,26 @@ int case_section_refresh(int, char**) {
         assert(!P::Enabled(P::Dataset::Bags)&&P::LiveIncluded(P::Dataset::Bags));
         P::SetIncluded(P::Dataset::Bags,false);assert(!P::LiveIncluded(P::Dataset::Bags));
         P::SetAccountAvailable(true);P::SetEnabled(true);P::SetMask(P::AllMask);
+        {
+            bool outstanding=true;
+            const P::BeforeSend narrow([&]{return outstanding;});
+            assert(P::BeforeSend::Needed());
+            outstanding=false;
+            {const P::BeforeSend manual([]{return true;});assert(P::BeforeSend::Needed());}
+            assert(!P::BeforeSend::Needed()&&narrow.Retired());
+            const P::Admission queued;
+            const P::Dispatch owner(queued,false,P::Dataset::Vault);
+            assert(P::Dispatch::Allowed());
+            P::SetIncluded(P::Dataset::Vault,false);
+            P::SetIncluded(P::Dataset::Vault,true);
+            assert(!P::Dispatch::Allowed(true)&&queued.Allows(P::Dataset::Characters));
+            P::SetEnabled(false);
+            {const P::Dispatch fullSync(queued,true);assert(P::Dispatch::Allowed());}
+            P::SetEnabled(true);
+            assert(!queued.Allows(P::Dataset::Characters)&&!P::Dispatch::Allowed());
+            const P::Admission fresh;
+            assert(fresh.Allows(P::Dataset::Vault));
+        }
         P::RetryIntent automatic,manual{true};
         assert(automatic.Allowed(true,P::Dataset::Vault));
         assert(!automatic.Allowed(false,P::Dataset::Vault));
@@ -1045,7 +1109,7 @@ int case_section_refresh(int, char**) {
         batch.Start(b,2,4);batch.Stop(now+1,"Cancelled");
         assert(batch.Get(b,2).phase==R::Phase::Idle&&batch.Get(b,2).failed==4&&batch.Get(b,1).requested==0);
     }
-    assert(!F::CharacterDue(false,0,now-100000,now-90000,0,now));
+    assert(F::CharacterDue(false,0,now-100000,now-90000,0,now));
     assert(F::CharacterDue(true,now-10,now,now-100000,0,now));
     static_assert(F::CharacterSeconds==600);
     assert(F::CharacterDue(true,now-599,now,0,0,now));
@@ -1117,8 +1181,8 @@ int case_section_refresh(int, char**) {
             assert(storage.Eligible(account,scope,recent,0,now+1,false).at==recent+interval+offset);
             assert(!storage.Fresh(account,scope,recent,now+100,false));
             const A::Key otherAccount{"account-b",{}};
-            assert(storage.Fresh(otherAccount,scope,old,now+1,false));
-            assert(!storage.Due(otherAccount,scope,old,0,now+1,false));
+            assert(!storage.Fresh(otherAccount,scope,old,now+1,false));
+            assert(storage.Due(otherAccount,scope,old,0,now+1,false));
             assert(storage.Fresh(account,scope,now,now+interval-1,false));
             assert(!storage.Fresh(account,scope,now,now+interval,false));
             const auto eligible=storage.Eligible(account,scope,now,0,now+interval,false);
@@ -1137,13 +1201,13 @@ int case_section_refresh(int, char**) {
             assert(storage.Due(account,scope,now,0,now+800,false));
             const auto ticket=storage.Begin(account,scope,now+800);
             storage.Success(account,scope,ticket,now+801);
-            assert(storage.Fresh(account,scope,now+801,now+99999,false));
-            assert(!storage.Due(account,scope,now+801,0,now+99999,false));
+            assert(!storage.Fresh(account,scope,now+801,now+99999,false));
+            assert(storage.Due(account,scope,now+801,0,now+99999,false));
         }
     }
     assert(tracker.Due(key,"Bags",now-90000,0,now+10));
     assert(tracker.Due(key,"Bags",now-90000,0,now+646));
-    assert(tracker.Fresh(other,"Bags",now-90000,now+646));
+    assert(!tracker.Fresh(other,"Bags",now-90000,now+646));
     tracker.Observe(key.first,key.second,35,true,now+20);
     assert(!tracker.Due(key,"Character",now-100,0,now+27));
     assert(tracker.Due(key,"Character",now-100,0,now+28));
@@ -1160,11 +1224,11 @@ int case_section_refresh(int, char**) {
     assert(!tracker.Fresh(key,"Bags",now+301,now+660));
     assert(tracker.Due(key,"Bags",now+301,0,now+660));
     auto late=tracker.Begin(key,"Bags",now+660);tracker.Success(key,"Bags",late,now+661);
-    assert(tracker.Fresh(key,"Bags",now+661,now+999999));
-    assert(!tracker.Due(key,"Bags",now+661,0,now+999999));
+    assert(!tracker.Fresh(key,"Bags",now+661,now+999999));
+    assert(tracker.Due(key,"Bags",now+661,0,now+999999));
     assert(tracker.Due(key,"Equipment",now-100,0,now+999999));
     A::Tracker restored;restored.Restore(tracker.Capture());
-    assert(restored.Fresh(key,"Bags",now+661,now+999999));
+    assert(!restored.Fresh(key,"Bags",now+661,now+999999));
     assert(restored.Due(key,"Equipment",now-100,0,now+999999));
     // A snapshot timestamp that advanced without its matching verification
     // ledger must never be treated as a verified legacy snapshot.
@@ -1256,7 +1320,7 @@ int case_section_refresh(int, char**) {
         assert(explain.Due(hero,"Core",now+603,0,now+1220));
         auto finalPull=explain.Begin(hero,"Core",now+1220);
         explain.Success(hero,"Core",finalPull,now+1221);
-        assert(explain.Inspect(hero,"Core",now+1221,now+99999).eligibility.reason==W::Current);
+        assert(explain.Inspect(hero,"Core",now+1221,now+99999).eligibility.due);
     }
     A::Tracker scoped;S::Stamps stamps{};
     assert(S::Visible(1)==(S::Core|S::Crafting|S::Builds));
@@ -1711,7 +1775,9 @@ int case_section_refresh(int, char**) {
             {"Delivery box",true,false,false,{F::WaitReason::Due,now,true}},
             {"Legendary Armory",true,false,true,{F::WaitReason::Current,now+1000,false}},
             {"Bags",true,true,true,{F::WaitReason::Due,now,true}}};
-        assert((F::PlanAccountStorage(candidates,now)==std::set<std::string>{"Bank","Wallet","Shared inventory"}));
+        assert((F::PlanAccountStorage(candidates,now)==std::set<std::string>{"Bank"}));
+        candidates[1].eligibility={F::WaitReason::Due,now,true};
+        assert((F::PlanAccountStorage(candidates,now)==std::set<std::string>{"Bank","Wallet"}));
         candidates[0].eligibility={F::WaitReason::Current,now+1,false};
         assert(F::PlanAccountStorage(candidates,now).empty());
         for(const auto* scope:{"Core","BuildTabs","EquipmentTabs","PhysicalSupplement","Crafting","Bags","Equipment"}){

@@ -226,7 +226,10 @@ void SocketHistoryProtectionRegression(){
     auto newer=base;newer.observedUs=201;
     protection={};P::RetainEquipmentAttributeProtection(protection,old,{newer,complete});
     assert(!protection.BodyProtected(1)); // no new base/old socket blending
-    auto newerApi=complete;newerApi.apiUs=200;
+    auto newerApi=complete;newerApi.apiUs=200+RefreshEngine::PrecedenceUs-1;
+    protection={};P::RetainEquipmentAttributeProtection(protection,old,{base,newerApi});
+    assert(protection.BodyProtected(1));
+    ++newerApi.apiUs;
     protection={};P::RetainEquipmentAttributeProtection(protection,old,{base,newerApi});
     assert(!protection.BodyProtected(1));
     S::Retained unknown{{S::Kind::Upgrade1,1,slot,100,1,{4}},200,100};

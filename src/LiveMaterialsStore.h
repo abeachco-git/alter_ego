@@ -55,7 +55,7 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
         slot.position=std::to_string(slot.id);
         NativeInventory::LiveItemEvidence evidence{std::move(slot),stamp};
         evidence.materialComparable=q.Integer(6)<=1;
-        evidence.apiUs=api;
+        evidence.apiUs=q.Integer(6)==1?api:0;
         out.push_back(std::move(evidence));
     }
 }
@@ -72,7 +72,7 @@ inline void AddConflicts(Database::Connection& db,std::set<std::pair<std::string
         "WHERE m.success>0 GROUP BY l.account,l.item_id HAVING count(*)=1");
     while(q.Step()){
         const auto api=S::ApiWatermark(q.Integer(4),q.IsNull(5)?std::nullopt:std::optional<int64_t>(q.Integer(5)));
-        if(q.Integer(3)>api&&q.Integer(2)!=q.Integer(6))
+        if(RefreshEngine::PreferInGame(q.Integer(3),api)&&q.Integer(2)!=q.Integer(6))
             conflicts.emplace(q.Text(0),static_cast<uint32_t>(q.Integer(1)));
     }
 }

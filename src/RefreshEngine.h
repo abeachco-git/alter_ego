@@ -46,7 +46,7 @@ inline bool CharacterDue(bool active,int64_t activeSince,int64_t lastSeen,int64_
     if(!LogoutReady(lastSeen,now))return false;
     if(success<=0)return true;
     const auto covered=reconciledThrough>=0?reconciledThrough:success;
-    return lastSeen>covered;
+    return lastSeen>covered||!TimedFresh(success,now,CharacterSeconds);
 }
 // Exact typed scopes share the existing metadata registry. Legacy numeric
 // ArenaNet claims keep their key semantics. New reference scopes never

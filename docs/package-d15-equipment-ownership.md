@@ -1,5 +1,8 @@
 # D15 equipment ownership audit
 
+Historical checkpoint. [D16 freshness](freshness.md) supersedes earlier source precedence and polling guidance. Keep independent evidence, ownership and identity requirements.
+
+
 **Historical engineering checkpoint — Package D owner-closed 2026-12-17.** Original qualification and pending-status statements record the checkpoint only; they do not reopen assignments or override current contracts. See [development status](development-status.md), [AGENTS](../AGENTS.md), [freshness](freshness.md) and [storage](storage.md). Preserve subsequent corrections, independent Live authority and valid empty/zero/false/null observations. Use current regression requirements for new defects. The D15.1 physical multiplicity contract below remains applicable; closure does not retire it.
 
 The owner confirmed nine installed red infusions and seventeen template uses. These are separate measurements. A usage can identify an exact socket without identifying a transferable copy. The sigil report alone cannot establish the provenance of any particular row or the exact contents of the account.

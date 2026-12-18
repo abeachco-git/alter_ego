@@ -902,7 +902,8 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
         if(categoryId)progress.categoryRefreshAt[categoryId]=std::chrono::steady_clock::now();
     }
     const auto interval=AchievementRefreshInterval();
-    AlterEgo::Background::Workers().Launch([this,account,credential,generation,automatic,ids,interval]{
+    AlterEgo::Background::Workers().Launch([this,account,credential,generation,automatic,ids,interval,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,!automatic,AlterEgo::AutoRefreshPolicy::Dataset::Achievements);
         try{
         auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,!automatic,interval);
         const bool accepted=AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{

@@ -6,6 +6,8 @@
 #include "SkinCache.h"
 #include "NativeAccounts.h"
 #include "RefreshPolicy.h"
+#include "AutoRefreshPolicy.h"
+#include "ApiActivity.h"
 #include <map>
 
 #include <algorithm>
@@ -137,7 +139,9 @@ namespace Skinventory {
                 F::SkinOwnershipSeconds,manual),attempt.deferredUntil,now,manual).due){R::Finish(receipt,false);return;}
             epoch=++accountEpoch;s_querying=true;
         }
-        AlterEgo::Background::Workers().Launch([account,epoch,credential,receipt]{
+        AlterEgo::Background::Workers().Launch([account,epoch,credential,receipt,manual,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+            const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::SkinOwnership);
+            AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
             auto result=AlterEgo::NativeAccounts::Request(credential,"/v2/account/skins",{"unlocks"});
             AlterEgo::Background::Checkpoint();
             std::unordered_set<uint32_t> parsed;bool valid=false;

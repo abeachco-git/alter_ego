@@ -91,6 +91,15 @@ static void RetainedDemandRegression(){
     P::ApplyCoverage(current,ch,S::Tabs,retained.equipmentScope,false);
     assert(!login()&&current.current==config&&!current.retained);
     assert(!S::Due(activity,key,{},config,107,false,current));
+    {
+        auto copy=history;
+        auto api=ch;
+        api.api_observed_us[S::Index(S::Builds)]=105000000+RefreshEngine::PrecedenceUs-1;
+        assert(!copy.Select(api));
+        ++api.api_observed_us[S::Index(S::Builds)];
+        assert(copy.Select(api)&&!copy.rows.empty()&&copy.rows.size()<history.rows.size());
+        assert(std::all_of(copy.rows.begin(),copy.rows.end(),[](const auto& r){return r.observedUs==106000000;}));
+    }
     auto partial=retained;partial.equipmentScope.complete=0;
     LiveItemEvidence item;
     item.slot.account=a.account;item.slot.character=a.name;item.slot.scope="Bags";item.slot.position="0/0";
@@ -171,25 +180,30 @@ static void RetainedDemandRegression(){
         assert(S::Required(S::Visible(2),coverage)&S::Physical);
         assert(S::Required(S::All,coverage)&S::Physical);
         assert(S::Required(S::Compare,partial.Coverage(a,login(),ch))&S::Physical);
-        assert(S::Fresh(activity,key,ch.scope_stamps,config,now,false,coverage));
-        assert(!S::Due(activity,key,ch.scope_stamps,config,now,false,coverage));
-        assert(!S::OpportunisticSummary(S::Due(activity,key,ch.scope_stamps,S::All,now,false,coverage)));
+        assert(!S::Fresh(activity,key,ch.scope_stamps,config,now,false,coverage));
+        assert(S::Due(activity,key,ch.scope_stamps,config,now,false,coverage)==config);
+        assert(S::OpportunisticSummary(S::Due(activity,key,ch.scope_stamps,S::All,now,false,coverage)));
+        assert(coverage.At(now).Remainder(config)==config);
+        assert(coverage.At(704).Remainder(config)==0);
+        assert(coverage.At(705).Remainder(config)==S::Builds);
         assert(partial.Coverage(a,login(),ch).Remainder(config)==S::Tabs);
         auto missing=ch;missing.equipment_tab_names.clear();
         assert(retained.Coverage(a,login(),missing).Remainder(config)==S::Tabs);
         auto repair=activity.Begin(key,S::Name(S::Tabs),now);
-        assert(!CharacterBatch::AdmitScopeRequest(nullptr,false,S::Tabs,repair,[&]{return coverage;},
+        assert(!CharacterBatch::AdmitScopeRequest(nullptr,false,S::Tabs,repair,[&]{return coverage.At(704);},
             [&](const auto& ticket){activity.Cancel(key,S::Name(S::Tabs),ticket);}));
         assert(!repair.serial&&activity.Inspect(key,S::Name(S::Tabs),90,now).attempt==0);
         auto display=held;display.equipmentReferences[key]=106000000;
         display.equipmentReferences[{b.account,b.name}]=720000000;
         assert(I::StorageApiRemainder(v,display,a.account,"Equipment",a.name)==I::StoragePhysical);
         R::Aggregate aggregate;
-        aggregate.Add(inspect(now),now);
+        assert(!inspect(704).eligibility.due&&inspect(704).success==105);
+        assert(inspect(now).eligibility.due&&inspect(now).success==90);
         for(const auto* address:{&a,&b})aggregate.Add(*I::EquipmentDisplayScope(display,address->account,address->name),now);
-        assert(aggregate.Timestamp()==105&&aggregate.newest==720&&aggregate.Status()==R::Kind::Ready);
+        assert(aggregate.Timestamp()==106&&aggregate.newest==720&&aggregate.Status()==R::Kind::Ready);
         assert(R::GroupRow("Inventory",aggregate,now).value=="Up to date");
-        assert(!inspect(now).eligibility.due&&inspect(now).success==105);
+        aggregate.Add(inspect(now),now);
+        assert(aggregate.Status()!=R::Kind::Ready);
     }
     auto replacement=a;++replacement.binding.id;
     assert(!retained.Coverage(replacement,login(),ch).retained);
@@ -1352,6 +1366,11 @@ int case_native_inventory(int,char**){
         assert(!apiFlight.Claim());
         assert(walletFlight.Claim());walletFlight.Release();
         apiFlight.Release();
+        assert(walletFlight.Claim(c,GWL_CAP_WALLET));
+        assert(walletFlight.Pending(c,GWL_CAP_WALLET)&&!walletFlight.Pending(c,GWL_CAP_BUILD));
+        auto zoned=c;++zoned.map_id;assert(!walletFlight.Pending(zoned,GWL_CAP_WALLET));
+        auto switched=c;++switched.credential_generation;assert(!walletFlight.Pending(switched,GWL_CAP_WALLET));
+        walletFlight.Release();assert(!walletFlight.Pending(c,GWL_CAP_WALLET));
         LiveWallet::Cadence gate;
         assert(gate.Claim(c,false,now));
         assert(!gate.Claim(c,false,now+std::chrono::seconds(9)));
@@ -1407,6 +1426,28 @@ int case_native_inventory(int,char**){
         assert(restored&&restored->value==50&&restored->source==WalletEvidence::Api&&restored->observedUs==99);
         assert(LiveWallet::DisplayRow(balance,true)->value==0);
         assert(LiveWallet::DisplayRow(balance,true,false)->value==50);
+        {
+            auto row=balance;
+            row.apiFallback->observedUs=row.observedUs+RefreshEngine::PrecedenceUs-1;
+            assert(LiveWallet::DisplayRow(row,false)->value==0);
+            ++row.apiFallback->observedUs;
+            assert(LiveWallet::DisplayRow(row,false)->value==50&&LiveWallet::SelectBalance(&row,true,true)==50);
+            ++row.observedUs;
+            assert(LiveWallet::DisplayRow(row,false)->value==0);
+            namespace I=NativeAccounts::InventorySource;
+            I::ReadModel view;row.id=1;row.account="A";row.observedUs=100000000;
+            view.inventory.wallet.push_back(row);
+            RefreshEngine::BalanceDemand wanted;wanted.currencies.insert(1);
+            assert(I::BalanceCoverage(view,"A","Wallet",wanted,699)==100);
+            assert(!I::BalanceCoverage(view,"A","Wallet",wanted,700));
+            wanted.currencies.insert(2);
+            assert(!I::BalanceCoverage(view,"A","Wallet",wanted,101));
+            LiveItemEvidence material;material.slot.scope="Materials";material.slot.account="A";
+            material.slot.id=42;material.observedUs=100000000;
+            view.inventory.liveItems.push_back(material);wanted.materials.insert(42);
+            assert(I::BalanceCoverage(view,"A","Materials",wanted,101)==100);
+            assert(!I::BalanceCoverage(view,"B","Materials",wanted,101));
+        }
         balance.apiFallback->value=0;
         assert(LiveWallet::DisplayRow(balance,true,false)->value==0);
         assert(LiveWallet::SelectBalance(&balance,true,false)==0);

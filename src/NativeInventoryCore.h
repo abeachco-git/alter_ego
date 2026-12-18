@@ -75,8 +75,7 @@ struct LiveItemEvidence {
     // Physical placement only: a semantic Live balance supersedes the item
     // quantity independently of whether an API coordinate can be identified.
     bool materialComparable=true;
-    // Independent API observation stamp, for historical fallback protection
-    // only. It never qualifies or disqualifies a current Live receipt.
+    // Exact ArenaNetApi request start for equivalent evidence, independent of receipt lifetime.
     int64_t apiUs=0;
     // Immutable derived configuration publication identity, separate from
     // the original field observation stamp. Zero keeps legacy receipts.
@@ -150,6 +149,7 @@ struct LiveItemAdmission {
         auto out=s;ApplyBinding(out,it->second.second);return out;
     }
     bool Matches(const LiveItemEvidence& e)const{
+        if(e.observedUs>0&&!RefreshEngine::PreferInGame(e.observedUs,e.apiUs))return false;
         const auto& s=e.slot;
         if(s.equipmentReference){
             const auto it=equipmentReferences.find({s.account,s.character});

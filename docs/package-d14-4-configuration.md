@@ -1,5 +1,8 @@
 # D14.4 — shared configuration ownership (historical qualified build)
 
+Historical checkpoint. [D16 freshness](freshness.md) supersedes earlier source precedence and polling guidance. Keep independent evidence, ownership and identity requirements.
+
+
 **Historical engineering evidence — Package D owner-closed 2026-12-17.** This ledger preserves the original checkpoint, not active assignments or current source-selection rules. See [development status](development-status.md), [freshness](freshness.md) and [AGENTS](../AGENTS.md). Later independent-source and retained-session contracts supersede conflicting historical instructions; API disagreement or chronology does not invalidate qualified Live evidence. Do not reopen this package or revert subsequent work on the basis of this ledger.
 
 Audited parent: efb6a39056066df3551f0188c2f456b8a2207ef7 (#1936, owner baseline). Host only. No provider, Probe, cadence, ABI, or UI layout changes.

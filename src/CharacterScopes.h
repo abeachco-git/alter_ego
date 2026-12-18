@@ -23,9 +23,20 @@ using Stamps=std::array<int64_t,5>;
 struct LiveCoverage {
     Mask current=0,reconciliation=0;
     Stamps observed{};
-    Mask retained=0;
+    Mask retained=0,pending=0;
+    LiveCoverage At(int64_t now)const{
+        auto qualified=*this;
+        for(auto scope:Ordered)if(!RefreshEngine::InGameFresh(observed[Index(scope)],now)){
+            qualified.current&=~scope;
+            qualified.retained&=~scope;
+        }
+        return qualified;
+    }
+    Mask Automatic(Mask required)const{
+        return static_cast<Mask>(RefreshEngine::Outstanding(Remainder(required),0,pending));
+    }
     Mask Remainder(Mask required)const{
-        return static_cast<Mask>(RefreshEngine::LiveApiRemainder(required,current|retained,reconciliation,true));
+        return static_cast<Mask>(RefreshEngine::ArenaNetApiRemainder(required,current|retained,reconciliation,true));
     }
     bool Covers(Scope scope)const{return !Remainder(scope);}
 };
@@ -47,14 +58,14 @@ inline int64_t Oldest(const Stamps& stamps,Mask demand){
 }
 inline Mask Due(const CharacterActivity::Tracker& tracker,const CharacterActivity::Key& key,
     const Stamps& stamps,Mask demand,int64_t now,bool specSignal,const LiveCoverage& live={}){
-    demand=live.Remainder(demand);
+    demand=live.At(now).Automatic(demand);
     Mask result=0;
     for(auto s:Ordered)if((demand&s)&&tracker.Due(key,Name(s),stamps[Index(s)],0,now,specSignal&&SpecSensitive(s)))result|=s;
     return result;
 }
 inline bool Fresh(const CharacterActivity::Tracker& tracker,const CharacterActivity::Key& key,
     const Stamps& stamps,Mask demand,int64_t now,bool specSignal,const LiveCoverage& live={}){
-    demand=live.Remainder(demand);
+    demand=live.At(now).Remainder(demand);
     for(auto s:Ordered)if((demand&s)&&!tracker.Fresh(key,Name(s),stamps[Index(s)],now,specSignal&&SpecSensitive(s)))return false;
     return true;
 }

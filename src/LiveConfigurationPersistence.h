@@ -302,7 +302,7 @@ inline void ApplyCoverage(CharacterScopes::LiveCoverage& out,const Character& re
 
 // Browsing uses admitted facts, not a synthetic current receipt. Keep the
 // same semantic coordinates as the durable store; omitted fields never
-// advance their age. No API watermark participates in this projection.
+// advance their age. Select filters a copy before projection.
 struct BrowsingBodies {
     std::array<std::shared_ptr<const BuildTemplate>,GWL_MAX_TEMPLATES+1> builds{};
     std::array<std::shared_ptr<const Character>,GWL_MAX_TEMPLATES+1> equipment{};
@@ -422,6 +422,50 @@ struct BrowsingHistory {
             old=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return SameCoordinate(r.field,field);});
             if(old==rows.end())rows.push_back(std::move(next));else *old=std::move(next);
         }
+    }
+    // Filter a copy of the admitted rows. An endpoint date by itself
+    // cannot retire an omitted optional field or create a template.
+    bool Select(const Character& api){
+        using namespace Cache::LiveConfigurationStore;
+        const auto builds=api.api_observed_us[CharacterScopes::Index(CharacterScopes::Builds)];
+        const auto tabs=api.api_observed_us[CharacterScopes::Index(CharacterScopes::Tabs)];
+        const auto superseded=[&](const Retained& r){
+            return !RefreshEngine::PreferInGame(r.observedUs,Build(r.field.kind)?builds:tabs);
+        };
+        if(std::none_of(rows.begin(),rows.end(),superseded))return false;
+        Receipt supplied;
+        const auto append=[&](const auto& fields){
+            supplied.fields.insert(supplied.fields.end(),fields.begin(),fields.end());
+        };
+        for(const auto& build:api.build_tabs)append(BuildFields(build.tab,&build,build.is_active));
+        for(const auto& entry:api.equipment_tab_names){
+            Character body;body.active_equipment_tab=entry.first;
+            for(const auto& item:api.equipment)if(item.tab==entry.first)body.equipment.push_back(item);
+            append(EquipmentFields(entry.first,&body,entry.first==api.active_equipment_tab));
+        }
+        rows.erase(std::remove_if(rows.begin(),rows.end(),[&](Retained& r){
+            auto& f=r.field;
+            const auto* replacement=supplied.Find(f.kind,f.tab,f.position);
+            if(f.kind==Kind::Specialization&&replacement&&replacement->count&&
+               replacement->values[0]==f.values[0]){
+                for(unsigned i=0;i<3;++i)
+                    if(replacement->TraitKnown(i)&&!RefreshEngine::PreferInGame(r.traitUs[i],builds)){
+                        f.values[i+1]=0;f.empty_traits&=static_cast<uint8_t>(~(1u<<i));r.traitUs[i]=0;
+                    }
+                if(f.TraitKnown(0)||f.TraitKnown(1)||f.TraitKnown(2))return false;
+            }
+            if(!superseded(r))return false;
+            if(Build(f.kind))return replacement!=nullptr;
+            if(f.kind==Kind::EquipmentSelection)return api.active_equipment_tab>0;
+            if(!api.equipment_tab_names.count(f.tab))return false;
+            const auto* base=supplied.Find(Kind::Item,f.tab,f.position);
+            // An admitted complete equipment tab establishes empty slots.
+            if(!base||base->values[0]!=(f.kind==Kind::Item?f.values[0]:f.dependency))return true;
+            if(f.kind==Kind::Item)return !f.count;
+            if(SocketKind(f.kind)&&supplied.Find(f.kind>=Kind::Infusion1?Kind::Infusions:Kind::Upgrades,f.tab,f.position))return true;
+            return replacement!=nullptr;
+        }),rows.end());
+        return true;
     }
     template<class LegendIdentifier>
     BrowsingBodies Project(const std::string& profession,LegendIdentifier legendIdentifier)const{
@@ -684,7 +728,7 @@ inline void RetainBuildProtection(BuildConflicts& owner,const Character& retriev
     using namespace Cache::LiveConfigurationStore;
     for(const auto& saved:history){
         const auto& f=saved.field;
-        if(!Build(f.kind)||!Valid(f)||(!currentReceipt&&(saved.observedUs<=saved.apiUs||saved.observedUs<=0)))continue;
+        if(!Build(f.kind)||!Valid(f)||(!currentReceipt&&(!RefreshEngine::PreferInGame(saved.observedUs,saved.apiUs)||saved.observedUs<=0)))continue;
         if(f.kind==Kind::BuildSelection){
             if(retrieved.active_build_tab>0&&static_cast<uint32_t>(retrieved.active_build_tab)!=f.values[0])
                 owner.selection.Compare(0,true);
@@ -707,9 +751,9 @@ inline void RetainBuildProtection(BuildConflicts& owner,const Character& retriev
                 // older tier evidence without changing the parent's age.
                 const bool newerAnonymous=!currentReceipt&&f.values[0]&&std::any_of(history.begin(),history.end(),[&](const auto& row){
                     return AnonymousSpecialization(row.field)&&row.field.tab==f.tab&&row.field.position==f.position&&
-                        row.traitUs[i]>saved.traitUs[i]&&row.traitUs[i]>row.apiUs;
+                        row.traitUs[i]>saved.traitUs[i]&&RefreshEngine::PreferInGame(row.traitUs[i],row.apiUs);
                 });
-                if(!newerAnonymous&&(currentReceipt||saved.traitUs[i]>saved.apiUs)&&f.TraitKnown(i)&&
+                if(!newerAnonymous&&(currentReceipt||RefreshEngine::PreferInGame(saved.traitUs[i],saved.apiUs))&&f.TraitKnown(i)&&
                    (old.traits[i]>0||(old.traits[i]==0&&(old.empty_traits&(1u<<i))))&&
                    static_cast<uint32_t>(old.traits[i])!=f.values[i+1])
                     diff.Compare(base+i+1,true);
@@ -752,7 +796,7 @@ inline void RetainEquipmentBaseProtection(EquipmentConflicts& owner,const Charac
     using namespace Cache::LiveConfigurationStore;
     for(const auto& saved:history){
         const auto& f=saved.field;
-        if(f.kind!=Kind::Item||!Valid(f)||saved.observedUs<=0||saved.observedUs<=saved.apiUs)continue;
+        if(f.kind!=Kind::Item||!Valid(f)||saved.observedUs<=0||!RefreshEngine::PreferInGame(saved.observedUs,saved.apiUs))continue;
         const auto* old=ComparableEquipment(retrieved,EquipmentSlot(static_cast<uint32_t>(f.position)),f.tab);
         if(!old||(!old->id&&!old->explicitly_empty)||old->id==f.values[0])continue;
         EquipmentBodyConflicts protection;
@@ -782,7 +826,7 @@ inline void RetainEquipmentAttributeProtection(EquipmentConflicts& owner,const C
     for(const auto& saved:history){
         const auto& f=saved.field;
         if((f.kind!=Kind::Item&&f.kind!=Kind::Stat&&f.kind!=Kind::Upgrades&&f.kind!=Kind::Infusions&&!SocketKind(f.kind))||
-           !Valid(f)||saved.observedUs<=0||saved.observedUs<=saved.apiUs)continue;
+           !Valid(f)||saved.observedUs<=0||!RefreshEngine::PreferInGame(saved.observedUs,saved.apiUs))continue;
         auto& slot=slots[f.tab][f.position];
         auto& entry=f.kind==Kind::Item?slot.base:f.kind==Kind::Stat?slot.stat:f.kind==Kind::Upgrades?slot.complete[0]:
             f.kind==Kind::Infusions?slot.complete[1]:slot.positions[static_cast<int>(f.kind)-static_cast<int>(Kind::Upgrade1)];
@@ -886,12 +930,12 @@ void RetainDyeProtection(EquipmentConflicts& owner,const Character& retrieved,
     const std::vector<Cache::LiveConfigurationStore::Retained>& history,EffectiveSkin effectiveSkin){
     using namespace Cache::LiveConfigurationStore;
     if(std::none_of(history.begin(),history.end(),[](const auto& saved){
-        return DyeKind(saved.field.kind)&&Valid(saved.field)&&saved.observedUs>saved.apiUs&&saved.observedUs>0;
+        return DyeKind(saved.field.kind)&&Valid(saved.field)&&RefreshEngine::PreferInGame(saved.observedUs,saved.apiUs)&&saved.observedUs>0;
     }))return;
     const DyeHistoryDependencies dependencies(history);
     for(const auto& saved:history){
         const auto& f=saved.field;
-        if(!DyeKind(f.kind)||!Valid(f)||saved.observedUs<=saved.apiUs||saved.observedUs<=0)continue;
+        if(!DyeKind(f.kind)||!Valid(f)||!RefreshEngine::PreferInGame(saved.observedUs,saved.apiUs)||saved.observedUs<=0)continue;
         const auto* base=dependencies.Find(Kind::Item,saved);
         const auto* skin=dependencies.Find(Kind::Skin,saved);
         if(!base||!skin||base->field.values[0]!=f.dependency||

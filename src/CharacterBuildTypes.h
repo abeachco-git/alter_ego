@@ -173,6 +173,8 @@ namespace AlterEgo {
         std::string last_modified;  // ISO date — last login/modification
         time_t data_refreshed = 0; // Latest committed scope (not proof of complete freshness)
         CharacterScopes::Stamps scope_stamps{};
+        // Exact request starts accompany the current parsed API publication.
+        CharacterScopes::Stamps api_observed_us{};
         int deaths = -1;            // Negative means unobserved
         std::vector<std::string> crafting;      // Crafting disciplines (active first)
         std::vector<int> crafting_levels;

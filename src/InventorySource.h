@@ -109,7 +109,8 @@ RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std:
     const std::string& character,const NativeInventory::ScopeState* stored,const NativeInventory::ScopeState* live,
     bool permitted,int64_t now,RefreshStatus::Phase phase,std::optional<int64_t> coverage={});
 void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild,
-    const std::string& liveScope={},const NativeInventory::CharacterFilter& liveCharacters={});
+    const std::string& liveScope={},const NativeInventory::CharacterFilter& liveCharacters={},
+    const RefreshEngine::BalanceDemand& balances={});
 // Observe the actual visible frame without dispatching API or Live work.
 void ObserveVisibleLiveDemand(const std::string& selectedAccount,const std::string& requested);
 void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,

@@ -182,6 +182,8 @@ namespace LH=AlterEgo::Live::RuntimeHost;
 static LV::Cadence g_LiveVaultCadence;
 static LV::DemandEpoch g_LiveVaultDemand;
 static bool g_LiveVaultPending=false;
+static std::string g_VaultPendingAccount;
+static uint64_t g_VaultPendingDemand=0;
 struct LiveVaultEvidence {
     LV::Fence fence;
     GWL_Context context{};
@@ -343,6 +345,10 @@ static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_
         i==2?F::BrowseSeconds:F::ObjectiveSeconds(),F::Offset(g_VaultCacheAccount+"/vault/"+std::to_string(i)),
         readyAt,readyAt,complete,VaultRolloverPending(i)||retry.at!=0,retry.Remaining(tick),
         AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault),manual,i==2&&expired);
+    if(!manual&&scope.eligibility.due&&g_LiveVaultPending&&g_VaultPendingAccount==g_VaultCacheAccount&&
+       g_LiveVaultDemand.Current(g_VaultPendingDemand)){
+        scope.eligibility={};scope.phase=AlterEgo::RefreshStatus::Phase::Working;
+    }
     if(g_VaultApiAccess.Denied(i))scope.access=AlterEgo::RefreshStatus::Access::Denied;
     return scope;
 }
@@ -398,6 +404,7 @@ static void PollLiveVault(){
             if(!independent)expected=LV::Expected(fence,{&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial});
             g_LiveVaultDemand.ConsumeManual();
             if(!independent&&expected.empty())return;
+            g_VaultPendingAccount=fence.account;g_VaultPendingDemand=demand;
             g_LiveVaultPending=true;claimed=true;
         }
         const auto finish=[] {std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;};
@@ -549,7 +556,8 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual,
             ? "Refreshing incomplete sections..." : "Querying completion...";
     }
 
-    AlterEgo::Background::Workers().Launch([acctName,credential,allIds,generation,force,minimumEpoch,requestedSections,epochs,verified]{
+    AlterEgo::Background::Workers().Launch([acctName,credential,allIds,generation,force,minimumEpoch,requestedSections,epochs,verified,manual,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Clears);
         const auto cancelled=[&]{return generation!=g_ClearsGeneration.load()||!g_ClearsCompletionInFlight.load()||!AlterEgo::NativeAccounts::Current(credential);};
         auto result=verified?AlterEgo::NativeProgress::AchievementResult{200,{},verified}:
             AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,force,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimumEpoch,cancelled);
@@ -645,7 +653,7 @@ static void AdoptVaultPeriodLocked(uint8_t type,VaultPeriod period,int64_t stamp
             g_VaultApiAccess.Verified(type);
             g_VaultSectionSuccess[type]=static_cast<std::time_t>(stamp);
 }
-static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error={});
+static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error={},bool abandoned=false);
 static AlterEgo::NativeAccounts::Result ReadVaultPeriod(uint8_t type,
         const AlterEgo::NativeAccounts::LinkedAccount& credential,
         const Skinventory::HttpClient::Cancellation& cancelled,VaultPeriod& period){
@@ -656,18 +664,19 @@ static AlterEgo::NativeAccounts::Result ReadVaultPeriod(uint8_t type,
         if(r.status==400||r.status==404)
             r=AlterEgo::NativeAccounts::Request(credential,path,{"progression"},ClearsReset::NoCacheHeaders,false,cancelled);
         if(r.timedOut)r.error="Request timed out";
-        if(r){try{period=AlterEgo::NativeProgress::ParseVault(r.data,type==2);}
+        if(r){try{period=AlterEgo::NativeProgress::ParseVault(r.data,type==2);period.apiObservedUs=r.observedUs;}
             catch(...){r.status=0;r.error="Invalid Vault objective response";}}
         return r;
 }
 static void RequestVaultSection(uint8_t type,const std::string& account,const AlterEgo::NativeAccounts::LinkedAccount& credential,uint64_t generation,bool manual){
-    AlterEgo::Background::Workers().Launch([type,account,credential,generation,manual]{
+    AlterEgo::Background::Workers().Launch([type,account,credential,generation,manual,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Vault);
         AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
         const auto cancelled=[&]{return generation!=g_VaultGeneration.load()||!g_VaultFetching.load()||!AlterEgo::NativeAccounts::Current(credential);};
         VaultPeriod period;
         auto r=ReadVaultPeriod(type,credential,cancelled,period);
         if(!AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
-            ApplyVaultSection(type,account,generation,r.status,std::move(period),r.error);return true;
+            ApplyVaultSection(type,account,generation,r.status,std::move(period),r.error,!AlterEgo::AutoRefreshPolicy::Dispatch::Allowed());return true;
         }))ApplyVaultSection(type,account,generation,0,{},"Account changed or cancelled");
     },[type,account,generation]{ApplyVaultSection(type,account,generation,0,{});});
 }
@@ -687,7 +696,8 @@ static void RefreshVaultSeason(bool manual){
             manual,end>0&&now>=end?end:0);
         if(fetchSeason){g_PublicVaultSeasonPending=true;g_PublicVaultSeasonAttempt=now;}
     }
-    if(fetchSeason)AlterEgo::Background::Workers().Launch([manual]{
+    if(fetchSeason)AlterEgo::Background::Workers().Launch([manual,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Vault);
         AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
         const auto root=AlterEgo::GW2API::GetDataDirectory();
         const auto apply=[](const AlterEgo::Cache::VaultSeasonSnapshot& season){
@@ -749,6 +759,11 @@ static void RefreshVaultSeason(bool manual){
 }
 
 static void FetchVaultData(bool skipClaimedSections) {
+    // Covers entry, alarms, rollover and ordinary visible demand.
+    if(skipClaimedSections){
+        PollLiveVault();
+        if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
+    }
     RefreshVaultSeason(!skipClaimedSections);
     if (!APIDefs || g_VaultFetching.load()) return;
     const std::string account = GetEffectiveAccountName();
@@ -803,7 +818,7 @@ static void FetchVaultData(bool skipClaimedSections) {
 
 }
 
-static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error){
+static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error,bool abandoned){
     // API admission is source-specific; Live membership is reconciled only
     // in the display projection. The caller owns the credential gate.
     std::lock_guard<std::mutex> saving(g_VaultSaveMutex);
@@ -813,7 +828,7 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if(type>2||generation!=g_VaultGeneration||!g_VaultFetching.load()||
             account!=g_VaultRequestAccount||account!=g_VaultCacheAccount||g_VaultTerminal[type])return;
-        if(AlterEgo::Background::Workers().Stopping()){
+        if(abandoned||AlterEgo::Background::Workers().Stopping()){
             g_VaultTerminal[type]=true;g_VaultRetryNeeded[type]=false;
             if(std::all_of(std::begin(g_VaultTerminal),std::end(g_VaultTerminal),[](bool x){return x;}))g_VaultFetching=false;
             return;
@@ -893,7 +908,8 @@ static void FetchClears(bool manual) {
         generation=++g_ClearsGeneration;g_ClearsFetching=true;
         g_ClearsStatusMsg="Fetching achievement data...";
     }
-    AlterEgo::Background::Workers().Launch([manual,account,generation,request,forcePublic,epochs,prior]{
+    AlterEgo::Background::Workers().Launch([manual,account,generation,request,forcePublic,epochs,prior,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Clears);
         AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
         bool any=false;
         auto publish=[&](size_t section,std::vector<ClearEntry> entries,const std::string& error){
@@ -1450,6 +1466,7 @@ static void MaintainVaultDemand()
         g_VaultStatusMessage.clear();
     }
 
+    PollLiveVault();
     {
         static auto lastCheck=std::chrono::steady_clock::time_point{};
         const auto now=std::chrono::steady_clock::now();
@@ -1459,7 +1476,6 @@ static void MaintainVaultDemand()
         }
     }
 
-    PollLiveVault();
 }
 
 static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeriod& special,
@@ -1492,9 +1508,14 @@ static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeri
         for(size_t i=0;i<3;++i){
             const bool apiDisplay=LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i)));
             const bool apiCurrent=apiDisplay&&!g_VaultApiAccess.Denied(i);
-            const auto history=enabled?g_IndependentVaultEvidence[i].Display(fence,i,now,credentials):std::nullopt;
+            const auto& source=g_IndependentVaultEvidence[i];
+            const auto select=[&](auto raw){
+                if(!raw||!apiCurrent||!LV::ApiPeriodCompatible(*raw,fence,i))return raw;
+                return source.Select(std::move(raw),*api[i]);
+            };
+            const auto history=enabled?select(source.Display(fence,i,now,credentials)):std::nullopt;
             const auto evidence=reminders?(independent?
-                g_IndependentVaultEvidence[i].Current(fence,i,now,liveSample->wire,steady):std::nullopt):history;
+                select(source.Current(fence,i,now,liveSample->wire,steady)):std::nullopt):history;
             const auto scope=LV::ProjectDisplay(*periods[i],*api[i],evidence,fence,i,now,apiDisplay,apiCurrent,resolve);
             if(reminders&&history){
                 // History cannot create a candidate. Do not revive removed
@@ -1522,6 +1543,7 @@ static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeri
            g_LiveVaultCadence.Current(liveSample->wire,g_LiveVaultEvidence.stamp,std::chrono::steady_clock::now())){
             for(size_t i=0;i<3;++i)if(g_LiveVaultEvidence.fence.eligible[i]){
                 const auto group=static_cast<uint32_t>(i)+GWL_VAULT_DAILY;
+                if(!AlterEgo::RefreshEngine::PreferInGame(g_LiveVaultEvidence.stamp,api[i]->apiObservedUs))continue;
                 LV::Overlay(*periods[i],group,g_LiveVaultEvidence.progress);
                 LV::AppendUnresolved(*periods[i],group,g_LiveVaultEvidence.progress,resolve);
             }

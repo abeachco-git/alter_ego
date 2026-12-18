@@ -118,7 +118,8 @@ struct Objective {
     // Independent Live rows may carry membership without these measurements.
     bool requiredKnown=true,progressKnown=true,claimKnown=true,metadataKnown=true,liveObserved=false;
     bool liveProgress=false,liveClaim=false;
-    bool isDone() const {return requiredKnown&&progressKnown&&progress_complete>0&&progress_current>=progress_complete;}
+    std::optional<bool> observedCompletion{};
+    bool isDone() const {return observedCompletion.value_or(requiredKnown&&progressKnown&&progress_complete>0&&progress_current>=progress_complete);}
 };
 struct Period {
     int32_t meta_progress_current=0,meta_progress_complete=0,meta_reward_astral=0;
@@ -126,6 +127,9 @@ struct Period {
     // Display-only: a verified empty response is distinct from missing data.
     bool verifiedEmpty=false;
     bool membershipPartial=false,chestUnknown=false,liveMembership=false;
+    // Exact for this process. Restored API-only periods have no competing
+    // InGame receipts until the next provider observation.
+    int64_t apiObservedUs=0;
 };
 struct VaultSummary {
     size_t claimed=0,completed=0;

@@ -6,13 +6,15 @@ See [freshness](freshness.md) for current source selection, demand, reset and re
 
 ## Current cross-source regression requirements
 
+D16 qualification combines section_refresh, native_inventory, build_compare_core and character_request. Exercise the 24-hour renewed configuration loop against a seven-day-old snapshot, loss of coverage at 600 seconds, exact 1200-second source boundary, renewed unchanged data, independent Vault fields, queued settings revocation, scoped flight release and per-key zero balances. In the host, separately observe startup, zoning, pending cancellation, account switches, manual and all-account sync, traffic and footer parity. See the [acquisition matrix](d16-acquisition.md).
+
 Apply AGENTS independent-source authority and the current freshness/storage contracts to every relevant fixture. Historical fixtures are not authority to restore superseded behavior. Do not weaken existing valid assertions or modify tests merely to pass CI.
 
 - Qualified explicit empty, zero, false and null must supersede older contradictory positive evidence; omitted or unreadable optional fields are not explicit emptiness. Missing public metadata and API disagreement do not invalidate independently qualified facts.
 - Exercise independent source histories in both arrival orders, including equal/later API timestamps, API omissions, failed API requests and stale same-source replays. API timestamps are fallback provenance, not Live admission gates. Preserve genuine structural, identity, authorization, lifecycle and same-source ordering fences.
 - Exercise complete positional extent with empty slots and occupied unknown quantity; partial extent, optional binding and quantity are independent. Changed/empty parent retires installed components, without duplicate physical stock. Distinguish usable stock from capacity and historical configuration.
-- Exercise current gameplay receipt expiry separately from retained inactive-session evidence, including long-inactive characters and mixed field ages. A later API refresh must not retire independently admitted retained evidence. Check actual automatic request remainder at dispatch and narrow repair, neutral cancellation and prior retry restoration.
-- Exercise manual full API sync independently of automatic suppression; disabling Live removes API-backed Live precedence while preserving durable Ranger pet ownership. Keep current pet membership distinct from historical ownership.
+- Exercise current gameplay receipt expiry separately from retained inactive-session evidence, including long-inactive characters and mixed field ages. Retained evidence ages out of polling coverage and loses selection only under the D16 comparison. Check actual automatic request remainder at dispatch and narrow repair, neutral cancellation and prior retry restoration.
+- Exercise manual full API sync independently of automatic suppression; disabling Live removes InGame precedence while preserving durable Ranger pet ownership. Keep current pet membership distinct from historical ownership.
 - Preserve original API-only Vault reset safeguards and approved 15-second Live polling. Test independent deadline, membership, progress and claim evidence, including zero/false and qualified empty membership. Do not require API agreement for Live.
 
 These are required regression scenarios, not claims that every scenario already has a passing production fixture. See D15.2 below and the owning regression suites for existing coverage.

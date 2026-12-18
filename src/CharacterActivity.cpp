@@ -181,7 +181,8 @@ bool Tracker::ImportLogin(const Key& k,int64_t stamp) {
 
 bool Tracker::Fresh(const Key& k,const std::string& scope,int64_t success,int64_t now,bool specSignal)const {
     if(success<=0||success>now)return false;
-    auto i=rows_.find(k);if(i==rows_.end())return true;
+    const bool timely=RefreshEngine::TimedFresh(success,now,RefreshEngine::ActivitySeconds(k.second.empty(),scope));
+    auto i=rows_.find(k);if(i==rows_.end())return timely;
     const auto& e=i->second;auto it=e.scopes.find(scope);const Scope s=it==e.scopes.end()?Scope{}:it->second;
     if(Active(k)){
         const auto interval=RefreshEngine::ActivitySeconds(k.second.empty(),scope);
@@ -189,7 +190,7 @@ bool Tracker::Fresh(const Key& k,const std::string& scope,int64_t success,int64_
         const bool specDue=!shared&&specSignal&&e.specChanged>s.specCovered&&e.specChanged>=e.login;
         return !specDue&&RefreshEngine::TimedFresh(success,now,interval);
     }
-    return e.lastSeen<=Covered(e,s,success);
+    return timely&&e.lastSeen<=Covered(e,s,success);
 }
 
 Eligibility Tracker::Eligible(const Key& k,const std::string& scope,int64_t success,int64_t externalAttempt,int64_t now,
@@ -220,8 +221,12 @@ Eligibility Tracker::Eligible(const Key& k,const std::string& scope,int64_t succ
         return paced(RefreshEngine::ActiveEligibility(success,attempt,now,e.login,interval,
             RefreshEngine::Offset(k.first+"/"+k.second+"/"+scope),specAt));
     }else if(success<=0||success>now||e.lastSeen>Covered(e,s,success)){
-        const auto at=e.lastSeen>0?e.lastSeen+RefreshEngine::LogoutGraceSeconds:now;
+        const auto at=e.lastSeen>0?RefreshEngine::AddSeconds(e.lastSeen,RefreshEngine::LogoutGraceSeconds):now;
         result={WaitReason::LogoutGrace,at,now>=at};
+    }else{
+        // Logout coverage is a watermark, never a permanent freshness grant.
+        return paced(RefreshEngine::TimedEligibility(success,attempt,now,
+            RefreshEngine::ActivitySeconds(k.second.empty(),scope)));
     }
     if(result.reason==WaitReason::Current)return result;
     if(const auto retryAt=RefreshEngine::RetryUntil(success,attempt,now)){

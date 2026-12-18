@@ -1,16 +1,31 @@
 #pragma once
 #include "RefreshPolicy.h"
-#include <atomic>
+#include <mutex>
 #include "../include/gw2live_validation.hpp"
 
 namespace AlterEgo::LiveDemand {
 // Scheduling ownership only: independent single-flight lanes do not
 // consume another source's attempt clock or wait for its transport.
 class Flight {
-    std::atomic<bool> busy_{false};
+    mutable std::mutex mutex_;
+    bool busy_=false;
+    GWL_Context context_{};
+    uint64_t capabilities_=0;
 public:
-    bool Claim(){return !busy_.exchange(true);}
-    void Release(){busy_=false;}
+    bool Claim(GWL_Context context={},uint64_t capabilities=0){
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(busy_)return false;
+        context_=context;capabilities_=capabilities;busy_=true;
+        return true;
+    }
+    bool Pending(const GWL_Context& context,uint64_t capability)const{
+        std::lock_guard<std::mutex> lock(mutex_);
+        return busy_&&(capabilities_&capability)&&gwl_contract::same_context(context_,context);
+    }
+    void Release(){
+        std::lock_guard<std::mutex> lock(mutex_);
+        busy_=false;capabilities_=0;
+    }
     template<class Job> bool Run(Job job){
         if(!Claim())return false;
         struct Exit {Flight& owner;~Exit(){owner.Release();}} exit{*this};

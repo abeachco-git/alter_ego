@@ -108,7 +108,7 @@ inline void RetainStorageDetails(ReadModel& next,const ReadModel& previous){
 }
 inline void ProjectStorageDetails(NativeInventory::LiveItemEvidence& row,int64_t login){
     auto& s=row.slot;
-    if(row.priorCountUs>0&&row.priorCountUs/1000000>=login)s.count=row.priorCount;
+    if(RefreshEngine::PreferInGame(row.priorCountUs,row.apiUs)&&row.priorCountUs/1000000>=login)s.count=row.priorCount;
     if(!row.priorDetails)return;
     const auto& prior=*row.priorDetails;
     auto facts=s.liveBinding.value_or(ItemBinding::Facts{});
@@ -161,6 +161,29 @@ inline void RemoveLiveConflicts(ReadModel& v){
     for(auto& state:v.inventory.states)state.liveConflict=state.liveConflictScoped=false;
 }
 
+// A provider subset covers only explicitly requested semantic keys. Empty
+// requirements here mean the caller needs the whole endpoint.
+inline std::optional<int64_t> BalanceCoverage(const ReadModel& view,const std::string& account,
+    const std::string& scope,const RefreshEngine::BalanceDemand& demand,int64_t now){
+    if(view.inventory.privateReadFailed||view.blockedCredentials.count(account))return {};
+    const bool wallet=scope=="Wallet";
+    auto remaining=wallet?demand.currencies:demand.materials;
+    if(remaining.empty())return {};
+    int64_t oldest=now;
+    const auto observe=[&](uint32_t id,int64_t stamp){
+        const auto seconds=stamp/RefreshEngine::MicrosPerSecond;
+        if(RefreshEngine::InGameFresh(seconds,now)&&remaining.erase(id))
+            oldest=std::min(oldest,seconds);
+    };
+    if(wallet){
+        for(const auto& row:view.inventory.wallet)
+            if(row.account==account&&row.source==NativeInventory::WalletEvidence::Live)observe(row.id,row.observedUs);
+    }else if(scope=="Materials"){
+        for(const auto& row:view.inventory.liveItems)
+            if(row.slot.account==account&&row.slot.scope==scope)observe(row.slot.id,row.observedUs);
+    }
+    return remaining.empty()?std::optional<int64_t>(oldest):std::nullopt;
+}
 // Capacity needs the positional extent only. Inventory also consumes
 // quantities, bindings and applicable instance data. ABI 1.7 template
 // equivalence cannot enumerate tools or standalone physical Armory stacks.
@@ -211,13 +234,28 @@ inline StorageDemand InspectStorageDemand(const ReadModel& v,const NativeInvento
         if(row.type!="CraftingMaterial"&&row.type!="Trophy"&&row.type!="UpgradeComponent")
             covered&=~StorageInstanceDetails;
     }
-    return {RefreshEngine::LiveApiRemainder(required,covered,0,true),stamp};
+    return {RefreshEngine::ArenaNetApiRemainder(required,covered,0,true),stamp};
+}
+inline StorageDemand PollingDemand(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
+    const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
+    auto operational=admission;
+    // Historical positions may establish polling coverage. Recheck the
+    // original extent against the unmodified publication, never promote
+    // historical details or a partial set to operational stock.
+    const auto extent=admission.history.find({account,scope,character});
+    if(extent!=admission.history.end()&&extent->second.first>0){
+        operational={};operational.account=account;operational.character=character;
+        operational.receipts[scope]=extent->second.first;
+        operational.completeRows[scope]=extent->second.second;
+    }
+    operational.history.clear();
+    return InspectStorageDemand(v.operational?*v.operational:v,operational,account,scope,character,required);
 }
 inline RefreshStatus::Scope InspectActivityStorage(const CharacterActivity::Tracker& activity,
     const CharacterActivity::Key& key,const std::string& scope,const NativeInventory::ScopeState* state,
     bool automatic,bool permitted,bool specSignal,int64_t now,RefreshStatus::Phase phase,std::optional<int64_t> coverage){
     namespace R=RefreshStatus;
-    if(coverage)return R::Observed(*coverage,!key.second.empty(),automatic);
+    if(coverage&&RefreshEngine::InGameFresh(*coverage,now))return R::Observed(*coverage,!key.second.empty(),automatic);
     R::Scope result;
     result.phase=phase;result.automatic=automatic;result.access=permitted?R::Access::Allowed:R::Access::Denied;
     const auto status=state?state->status:"Not retrieved";
@@ -624,7 +662,7 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
             if(!current){
                 // A retained positive absent from the older API snapshot is
                 // not usable stock, but it cannot prove a shortage either.
-                if(checkCoverage&&it->observedUs>it->apiUs&&LiveDisplayItem(s)&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
+                if(checkCoverage&&RefreshEngine::PreferInGame(it->observedUs,it->apiUs)&&LiveDisplayItem(s)&&!EquippedBagObservation(s)&&!InstalledObservation(s)&&
                    !completePosition(s.scope,s.character)&&!live.Supersedes(s)){
                     bool comparable=false;
                     if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){

@@ -40,7 +40,7 @@ struct Owner {
     std::shared_ptr<const Character> configurationBaseline;
     Configuration::RetrievedCompatibility compatibility;
     std::shared_ptr<const Character> compatibilityTarget;
-    bool configurationPending=false;
+    uint64_t configurationPending=0;
     Configuration::Conflicts configurationConflicts;
     Configuration::Persistence::ScopeReceipt buildScope,equipmentScope;
     std::shared_ptr<const BuildTemplate> activeBuild,inactiveBuild;
@@ -323,7 +323,7 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
         (available&GWL_CAP_EQUIPMENT)!=0,manualTarget!=nullptr,now);
     const uint64_t bits=(due.build?GWL_CAP_BUILD:0)|(due.equipment?GWL_CAP_EQUIPMENT:0);
     if(!bits)return {};
-    state.configurationPending=true;
+    state.configurationPending=bits;
     state.configurationContext=expected;state.configurationRevision=revision;
     if(!same){
         ClearBuildEvidence(state);ClearEquipmentEvidence(state);state.configurationBaseline.reset();
@@ -335,7 +335,7 @@ std::optional<ConfigurationWork> ClaimConfiguration(Owner& state,uint64_t reques
 }
 void FinishConfiguration(Owner& state){
     std::lock_guard<std::mutex> lock(state.mutex);
-    state.configurationPending=false;
+    state.configurationPending=0;
 }
 void RunConfiguration(Owner& state,const ConfigurationWork& work){
     const auto& expected=work.expected;
@@ -975,26 +975,48 @@ std::optional<RetainedConfigurationObservation> RetainedConfigurationForDisplay(
         if(!active&&!login)return {};
     }
     auto* state=owner.Peek();if(!state)return {};
-    std::lock_guard<std::mutex> lock(state->mutex);
+    std::unique_lock<std::mutex> lock(state->mutex);
     if(!state->snapshot.enabled)return {};
     const auto it=state->retainedConfiguration.find(address->Reference());
     if(it==state->retainedConfiguration.end()||
        !CharacterIdentity::SameAddress(it->second.address,*address)||
        (!active&&!it->second.Eligible(*address,login)))return {};
     auto result=it->second;
-    if(active&&!login)return result;
-    if(result.sessionLogin>0&&result.sessionLogin!=login){
+    lock.unlock();
+    if(result.sessionLogin>0&&login>0&&result.sessionLogin!=login){
         result.history.reset();result.bodies.reset();
     }
-    if(!RetainedConfigurationObservation::StampEligible(result.observedUs,login)){
+    const auto apiUs=ch.api_observed_us[CharacterScopes::Index(CharacterScopes::Tabs)];
+    if(result.history){
+        const auto builds=ch.api_observed_us[CharacterScopes::Index(CharacterScopes::Builds)];
+        const auto& rows=result.history->rows;
+        if(std::any_of(rows.begin(),rows.end(),[&](const auto& r){
+            return !RefreshEngine::PreferInGame(r.observedUs,Cache::LiveConfigurationStore::Build(r.field.kind)?builds:apiUs);
+        })){
+            auto selected=std::make_shared<Configuration::Persistence::BrowsingHistory>(*result.history);
+            selected->Select(ch);
+            const auto catalog=PublicCatalog::Get();
+            auto projection=selected->Project(ch.profession,[&](uint32_t code){
+                const auto* legend=PublicCatalog::FindLegend(catalog->legends,code);
+                return legend&&legend->code==code?legend->apiId:std::string{};
+            });
+            result.history=selected;
+            result.bodies=std::make_shared<const Configuration::Persistence::BrowsingBodies>(std::move(projection));
+        }
+    }
+    const auto eligible=[&](int64_t stamp){
+        return (!login||RetainedConfigurationObservation::StampEligible(stamp,login))&&
+            RefreshEngine::PreferInGame(stamp,apiUs);
+    };
+    if(!eligible(result.observedUs)){
         result.body.reset();result.observedUs=0;
     }
-    if(!RetainedConfigurationObservation::StampEligible(result.selectionObservedUs,login)){
+    if(!eligible(result.selectionObservedUs)){
         result.selection=0;result.selectionObservedUs=0;
     }
     // All independent configuration facts use the same session admission.
     // Inventory reconciles physical ownership separately.
-    if(!RetainedConfigurationObservation::StampEligible(result.instanceObservedUs,login)){
+    if(!eligible(result.instanceObservedUs)){
         result.instances.reset();result.instanceObservedUs=0;
     }
     return result;
@@ -1124,7 +1146,12 @@ CharacterScopes::LiveCoverage ConfigurationCoverage(const CharacterIdentity::Add
         if(characters)for(const auto& row:*characters)
             if(row.account_name==address.account&&row.name==address.name){retrieved=&row;break;}
     }
-    if(!retrieved)return result;
+    Character seed;
+    if(!retrieved){
+        seed.account_name=address.account;seed.name=address.name;
+        seed.created=address.binding.evidence.created;seed.profession=address.binding.evidence.profession;
+        seed.race=address.binding.evidence.race;retrieved=&seed;
+    }
     const auto identity=CharacterIdentity::Normalize({retrieved->created,retrieved->profession,retrieved->race});
     if(retrieved->account_name!=address.account||retrieved->name!=address.name||
        !identity||!(*identity==address.binding.evidence))return result;
@@ -1144,7 +1171,7 @@ CharacterScopes::LiveCoverage ConfigurationCoverage(const CharacterIdentity::Add
         if(credentials.ready&&credentials.credentials==address.credentialGeneration&&
            (!active||!CharacterIdentity::SameAddress(active->address,address))){
             const auto it=state->retainedConfiguration.find(address.Reference());
-            if(it!=state->retainedConfiguration.end())return it->second.Coverage(address,inactiveLogin,*retrieved);
+            if(it!=state->retainedConfiguration.end())return it->second.Coverage(address,inactiveLogin,*retrieved).At(CharacterActivity::Now());
         }
     }
     if(state->failures.SharedSuspended()||state->snapshot.BlocksGameplay()||
@@ -1157,14 +1184,16 @@ CharacterScopes::LiveCoverage ConfigurationCoverage(const CharacterIdentity::Add
     const auto suspended=state->failures.Suspended();
     const auto qualify=[&](S::Scope scope,uint64_t capability,const Configuration::Persistence::ScopeReceipt& receipt,
         RefreshEngine::LiveReadScope readScope){
-        if((suspended&capability)||!RefreshEngine::LiveObservationFresh(readScope,receipt.received,now))return;
+        if(suspended&capability)return;
+        if(use==CoverageUse::Gameplay&&!RefreshEngine::LiveObservationFresh(readScope,receipt.received,now))return;
+        if(use==CoverageUse::Retrieval&&(state->configurationPending&capability))result.pending|=scope;
         Configuration::Persistence::ApplyCoverage(result,*retrieved,scope,receipt,false);
     };
     qualify(S::Builds,GWL_CAP_BUILD,state->buildScope,RefreshEngine::LiveReadScope::ActiveBuild);
     qualify(S::Tabs,GWL_CAP_EQUIPMENT,state->equipmentScope,RefreshEngine::LiveReadScope::ActiveEquipment);
     // Physical ownership and the other independently retrieved character
     // scopes are not supplied by configuration receipts.
-    return result;
+    return result.At(CharacterActivity::Now());
 }
 void DemandInactiveEquipment(const std::string& account,const std::string& name,int tab) noexcept{
     if(tab<=0||tab>static_cast<int>(GWL_MAX_TEMPLATES))return;

@@ -1145,8 +1145,9 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             // Coverage and rows must describe the same immutable publication.
             // Live activity is supplied independently by phaseFor.
             const auto it=v->scopes.find(key),live=work.scopes.find(key);
-            const auto demand=InventorySource::InspectStorageDemand(*v,displayAdmission,a.id,dataset,ch);
-            const auto coverage=demand.Covered();
+            const auto demand=InventorySource::PollingDemand(*v,displayAdmission,a.id,dataset,ch);
+            auto coverage=demand.Covered();
+            if(coverage&&!RefreshEngine::InGameFresh(*coverage,now))coverage.reset();
             auto inspected=InventorySource::InspectPublishedScope(a.id,dataset,ch,it!=v->scopes.end()?&it->second:nullptr,
                 live!=work.scopes.end()?&live->second:nullptr,ScopePermitted(a,dataset),now,phaseFor(key),coverage);
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);

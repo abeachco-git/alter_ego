@@ -433,6 +433,12 @@ inline std::optional<Json> Read(Database::Connection& db) {
     auto equipment=db.Prepare("SELECT ordinal,item_id,slot,skin,tab,stat_id,binding,bound_to,charges,physical_supplement,upgrades_observed,infusions_observed FROM character_equipment WHERE character_id=? ORDER BY ordinal");
     auto values=db.Prepare("SELECT kind,value FROM character_equipment_values WHERE character_id=? AND equipment_ordinal=? ORDER BY kind,ordinal");
     auto attrs=db.Prepare("SELECT attribute,value FROM character_equipment_attributes WHERE character_id=? AND equipment_ordinal=? ORDER BY attribute");
+    // Rejoin request starts to the exact persisted publication. Older
+    // completion-only rows have no comparable cross-source watermark.
+    auto chronology=db.Prepare(
+        "SELECT h.field,h.observed_us FROM private_observation_snapshots h JOIN cache_character_bindings b "
+        "ON b.account=h.account AND b.name=h.character AND b.local_id=h.binding_id AND b.binding_revision=h.binding_revision "
+        "WHERE h.account=? AND h.character=? AND h.field IN ('build_tabs','equipment_tabs')");
     auto socketEvidence=db.Prepare(
         "SELECT v.tab,v.row_ordinal,v.key,v.ordinal,v.kind,v.number_value,v.text_value "
         "FROM private_observation_snapshots h JOIN cache_character_bindings b "
@@ -456,6 +462,15 @@ inline std::optional<Json> Read(Database::Connection& db) {
     while(chars.Step()) {
         const auto id=chars.Integer(0);
         auto ch=ReadFields(chars,1,kCharacter);
+        chronology.Bind(1,ch.at("account_name").get<std::string>());
+        chronology.Bind(2,ch.at("name").get<std::string>());
+        while(chronology.Step()){
+            const bool build=chronology.Text(0)=="build_tabs";
+            const auto us=chronology.Integer(1);
+            if(us>0&&us/1000000==ch.value(build?"builds_verified":"tabs_verified",int64_t{}))
+                ch[build?"build_request_us":"equipment_request_us"]=us;
+        }
+        chronology.Reset();
         // Zero means no independently verified timestamp. Preserve legacy
         // codec omission; the database itself always stores explicit zero.
         for(const char* key:{"core_verified","builds_verified","tabs_verified","physical_verified","crafting_verified"})

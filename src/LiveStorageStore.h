@@ -371,7 +371,7 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
         "WHERE m.success>0 AND (l.scope<>'Bags' OR (c.local_id=l.binding_id AND c.binding_revision=l.binding_revision))");
     while(q.Step()){
         const auto api=ApiWatermark(q.Integer(8),q.IsNull(9)?std::nullopt:std::optional<int64_t>(q.Integer(9)));
-        if(q.Integer(7)<=api)continue;
+        if(!RefreshEngine::PreferInGame(q.Integer(7),api))continue;
         const auto kind=q.Integer(3),item=q.Integer(4),quantity=q.Integer(5),capacity=q.Integer(6);
         bool conflict=false;
         if(kind==GWL_ITEM_POSITION&&!q.IsNull(10)){
@@ -383,7 +383,7 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
                 // Only protective evidence newer than the API watermark
                 // survives. A current unknown cannot resolve it. NULL means
                 // a new occupant with no comparable quantity after a change.
-                if(!conflict&&item>0&&!quantity&&!q.IsNull(17)&&q.Integer(17)>api)
+                if(!conflict&&item>0&&!quantity&&!q.IsNull(17)&&RefreshEngine::PreferInGame(q.Integer(17),api))
                     conflict=q.IsNull(16)||q.Integer(16)!=apiQuantity;
             }
         }else if(kind==GWL_BAG_POSITION&&!q.IsNull(13)){
@@ -419,7 +419,7 @@ inline std::set<ConflictKey> ReadConflicts(Database::Connection& db,
     auto bags=db.Prepare("SELECT position,item_id FROM native_character_bags WHERE account=? AND character=? AND item_id IS NOT NULL");
     while(extents.Step()){
         const auto api=ApiWatermark(extents.Integer(7),extents.IsNull(8)?std::nullopt:std::optional<int64_t>(extents.Integer(8)));
-        if(extents.Integer(5)<=api)continue;
+        if(!RefreshEngine::PreferInGame(extents.Integer(5),api))continue;
         const auto account=extents.Text(0),scope=extents.Text(1),character=extents.Text(2);
         const ConflictKey key{account,scope,character};
         const auto bindScope=[&](Database::Statement& q){q.Bind(1,account);q.Bind(2,scope);q.Bind(3,character);};

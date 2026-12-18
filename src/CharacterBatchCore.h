@@ -49,16 +49,16 @@ inline std::vector<std::string> AdmitDispatch(const std::vector<std::string>& ca
 inline bool NarrowRepairAllowed(bool restrictedAutomatic,bool original,bool attempted,bool repairable){
     return !restrictedAutomatic||repairable||(original&&!attempted);
 }
+inline bool Covered(CharacterScopes::Scope scope,CharacterScopes::Mask operation,const CharacterScopes::LiveCoverage& live){
+    return !live.Automatic(scope)||((operation&scope)&&!(CharacterScopes::Required(operation,live)&scope));
+}
 // Existing combined data is parsed independently. Only a missing/rejected
 // field would initiate transport; reconsider coverage at that boundary.
 template<class Coverage,class CancelTicket>
 bool AdmitScopeRequest(const Json* combinedField,bool manual,CharacterScopes::Scope scope,
     CharacterActivity::Ticket& ticket,Coverage coverage,CancelTicket cancel,CharacterScopes::Mask operation=CharacterScopes::All){
     return combinedField||!CharacterActivity::CancelCoveredUnsent(manual,ticket,
-        [&]{
-            const auto live=coverage();
-            return live.Covers(scope)||((operation&scope)&&!(CharacterScopes::Required(operation,live)&scope));
-        },cancel);
+        [&]{return Covered(scope,operation,coverage());},cancel);
 }
 inline constexpr const char* Schema="2024-04-01T00:00:00.000Z";
 template<class Encode>

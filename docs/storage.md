@@ -2,6 +2,10 @@
 
 Read for persistence, database revisions, cache maintenance, and recovery. [Historical full reference](https://github.com/abeachco-git/alter_ego/blob/02760cd53547ae2587fc99aac3ffea1d6b528658/docs/storage.md). Current source selection and receipt validity belong to [freshness](freshness.md); historical schema descriptions do not authorize obsolete admission rules. See [architecture overview](architecture.md).
 
+## D16 source chronology
+
+The character codec restores exact build and equipment request starts from matching private snapshots by account, name, binding ID, revision, field and committed scope second. Legacy scope success alone supplies no precise character comparison. Inventory uses existing observation watermarks, per-coordinate evidence and the independent Wallet fallback. Vault keeps the request start on the accepted in-memory period alongside the existing durable API period. Provider Vault receipts are process-local. No schema migration or ABI change. See [freshness](freshness.md) for selection, polling and operation-specific use.
+
 ## Historical storage projection (D15.3)
 
 The immutable private projection carries independently stamped wallet winners and API fallback, positional values, qualified complete extents and material balances. Display selection uses account and character coordinates, including the account in material keys. Exact empty positions retire older occupants and dependent contributions. The existing quantity sidecar can supply an earlier same-coordinate Live count for browsing when the latest occupant quantity is unknown. A replacement marker with no comparable count supplies nothing. The publication carries omitted binding predicates, owner, policies and bag capacity as volatile historical fields with individual stamps. They are confined to the same credential epoch, character binding, coordinate and occupant. Explicit replacement or empty retires them. No prior binding is written into the current instance or back to disk. Restart restores only the existing durable data. Neither item ID alone nor historical quantity establishes a transferable instance.
