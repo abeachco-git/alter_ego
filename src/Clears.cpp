@@ -1463,7 +1463,9 @@ static void MaintainVaultDemand()
 }
 
 static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeriod& special,
-        std::chrono::system_clock::time_point& seasonEnd,VaultDisplayCoverage* coverage=nullptr){
+        std::chrono::system_clock::time_point& seasonEnd,VaultDisplayCoverage* coverage=nullptr,bool reminders=false){
+    const auto enabled=LH::Status().enabled;
+    const auto credentials=AlterEgo::NativeAccounts::SelectionRevision().credentials;
 
     const auto liveSample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
     const bool hasIndependent=LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT);
@@ -1490,8 +1492,22 @@ static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeri
         for(size_t i=0;i<3;++i){
             const bool apiDisplay=LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i)));
             const bool apiCurrent=apiDisplay&&!g_VaultApiAccess.Denied(i);
-            const auto evidence=independent?g_IndependentVaultEvidence[i].Current(fence,i,now,liveSample->wire,steady):std::nullopt;
+            const auto history=enabled?g_IndependentVaultEvidence[i].Display(fence,i,now,credentials):std::nullopt;
+            const auto evidence=reminders?(independent?
+                g_IndependentVaultEvidence[i].Current(fence,i,now,liveSample->wire,steady):std::nullopt):history;
             const auto scope=LV::ProjectDisplay(*periods[i],*api[i],evidence,fence,i,now,apiDisplay,apiCurrent,resolve);
+            if(reminders&&history){
+                // History cannot create a candidate. Do not revive removed
+                // or completed objectives through independent API fallback.
+                VaultPeriod visible;
+                LV::ProjectDisplay(visible,*api[i],history,fence,i,now,apiDisplay,apiCurrent,resolve);
+                auto& rows=periods[i]->objectives;
+                rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& row){
+                    const auto it=std::find_if(visible.objectives.begin(),visible.objectives.end(),
+                        [&](const auto& item){return item.id==row.id;});
+                    return it==visible.objectives.end()||it->isDone()||(it->claimKnown&&it->claimed);
+                }),rows.end());
+            }
             if(coverage){
                 coverage->ends[i]=scope.end;
                 coverage->admitted[i]=scope.admitted;
@@ -1655,7 +1671,7 @@ void MaintainVaultAutoAlarms(){
         VaultPeriod daily,weekly,special;
         std::chrono::system_clock::time_point seasonEnd;
         VaultDisplayCoverage coverage;
-        CaptureVaultDisplay(daily,weekly,special,seasonEnd,&coverage);
+        CaptureVaultDisplay(daily,weekly,special,seasonEnd,&coverage,true);
         const VaultPeriod* periods[]={&daily,&weekly,&special};
         // A verified empty Special period is also positive coverage. When
         // a period is unavailable, retain but suspend old automatic records.
@@ -1826,7 +1842,8 @@ void EndVaultViewDemand() {
     if(AlterEgo::VaultReminderUI::AutoEnabled()&&AlterEgo::VaultReminderUI::Persistence().qualified)return; // independent alarm demand
     std::lock_guard<std::mutex> lock(g_ClearsMutex);
     g_VaultRetryIntent.EndDemand();
-    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_IndependentVaultEvidence={};g_LiveVaultCadence={};
+    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
+    for(auto& group:g_IndependentVaultEvidence)group.EndDemand();
     // The in-flight worker alone releases its pending claim.
 }
 

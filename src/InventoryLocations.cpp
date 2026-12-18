@@ -145,7 +145,8 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
             if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){locationLabel=Display(a)+" / "+locationLabel;break;}
             auto provenance=usage?std::string("Equipment usage; not an additional owned copy"):amount;
             // The selected projection is the sole source of display provenance.
-            if(selectedLive||detail.currentQuantity.count(idx))provenance+="\nLive observation";
+            if(detail.retainedLive.count(idx))provenance+="\nRetained Live observation";
+            else if(selectedLive||detail.currentQuantity.count(idx))provenance+="\nLive observation";
             else if(selectedCorroborated)provenance+="\nLive location; API quantity";
             else if(slot.liveBinding)provenance+="\nAPI location / Live binding";
             else provenance+="\nArenaNet API";

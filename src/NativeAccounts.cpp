@@ -96,7 +96,7 @@ std::mutex liveStorageMutex;
 LiveStorage::Cadences liveStorageCadences; // no items; independent managed acquisition
 std::mutex livePetsMutex;
 PetOwnership::LiveEvidence::Cadence livePetsCadence;
-PetOwnership::LiveEvidence::Observations livePetRows;
+PetOwnership::LiveEvidence::Roster livePetRows;
 // Render-owner only; idle frames never take the cadence mutexes.
 bool liveDemandSeen=false,liveDemandPrevious=false;
 std::mutex physicalMutex,rosterMutex;
@@ -386,6 +386,9 @@ void CommitPublication(PublicationCandidate& candidate,Projection inventory,cons
     next->inventory=std::move(inventory);
     QualifyRosters(*next);
     FilterIdentityView(*next);
+    std::shared_ptr<const View> previous;
+    {std::lock_guard<std::mutex> lock(viewMutex);previous=view;}
+    if(previous)InventorySource::RetainStorageDetails(*next,*previous);
     // The account worker and credential/publication gates serialize row
     // commits. Pair receipt metadata with this generation before exchange.
     // Renderers of the preceding generation keep its own still-fresh receipt.
@@ -1584,8 +1587,7 @@ void OverlayCurrentPetOwnership(const CharacterIdentity::Address& address,PetOwn
     const auto sample=LiveHost::CurrentGameplay();
     if(!sample||!CharacterIdentity::SameAddress(address,sample->address))return;
     std::lock_guard<std::mutex> lock(livePetsMutex);
-    if(!livePetsCadence.CurrentStamp(sample->wire,std::chrono::steady_clock::now()))return;
-    for(const auto& [id,owned]:livePetRows)collection[id].live=owned;
+    livePetRows.Overlay(collection,sample->wire,std::chrono::steady_clock::now());
 }
 bool StagePetOwnership(const PetOwnership::PortablePets& records){
     if(records.empty())return true;
@@ -2287,7 +2289,7 @@ std::vector<Location> Locations(uint32_t id){
     }
     return out;
 }
-uint64_t InventoryGeneration(){return inventoryGeneration.load();}
+uint64_t InventoryGeneration(){return inventoryGeneration.load()*2+static_cast<uint64_t>(LiveHost::Status().enabled);}
 InventorySource::LiveStockSelection InventorySource::CurrentLiveStockSelection(const ReadModel& v,const std::string& account){
     if(account.empty())return {};
     auto admission=CurrentLiveItemAdmission(v,account);
@@ -2306,7 +2308,7 @@ int64_t InventorySource::LooseCount(const ReadModel& v,uint32_t id,const std::st
     return AssessLooseStock(v,id,account,character,stat,nullptr,false).count;
 }
 int64_t LooseCount(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
-    return InventorySource::LooseCount(*Snapshot(),id,account,character,stat);
+    return InventorySource::LooseCount(*InventorySource::Read(),id,account,character,stat);
 }
 static void RestoreIdentityLocked(){
     for(const auto& account:Accounts()){
@@ -2400,7 +2402,7 @@ void Shutdown(){
     startupPublication.reset();startupIdentityPrepared=false;
     {std::lock_guard<std::mutex> lock(liveWalletMutex);liveWalletCadence={};}
     {std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences={};}
-    {std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence={};livePetRows.clear();}
+    {std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence={};livePetRows={};}
     liveDemandSeen=liveDemandPrevious=false;
     registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
     identityStates.clear();identityRosterBlocked.clear();credentialBlocked.clear();verifiedRosters.clear();identityProofs.clear();identityConfirmation.clear();identityRecoveryAttempts.clear();
@@ -2693,8 +2695,8 @@ void PollPetDemand(const CharacterIdentity::Address& address){
                 if(!stillCurrent())return false;
                 std::lock_guard<std::mutex> lock(livePetsMutex);
                 if(!livePetsCadence.DemandCurrent(context,ticket))return false;
-                livePetRows=pets;
                 livePetsCadence.Accepted(context,stamp,received);
+                livePetRows.Accept(pets,livePetsCadence.PublishedReceipt());
                 (void)saved;
                 return true;
             });
@@ -2703,7 +2705,20 @@ void PollPetDemand(const CharacterIdentity::Address& address){
     }catch(...){}
 }
 namespace InventorySource {
-std::shared_ptr<const ReadModel> Read(){return Snapshot();}
+std::shared_ptr<const ReadModel> Read(){
+    const auto base=Snapshot();
+    if(LiveHost::Status().enabled)return base;
+    static std::mutex mutex;
+    static std::weak_ptr<const ReadModel> previous;
+    static std::shared_ptr<const ReadModel> api;
+    std::lock_guard<std::mutex> lock(mutex);
+    if(previous.lock()!=base||!api){
+        auto next=std::make_shared<ReadModel>(*base);
+        RemoveLiveConflicts(*next);
+        previous=base;api=std::move(next);
+    }
+    return api;
+}
 std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount){
     const auto base=Read();
     // Render-owned derived publication. No private IO or new acquisition.
@@ -2747,9 +2762,23 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
             entries.push_back({address,stamp,retained->body,retained->instances,retained->bodies,retained->history,retained->instanceObservedUs});
         }
     }
-    if(entries.empty()){prior.reset();display.reset();previous.clear();return base;}
+    const bool priorFields=std::any_of(base->inventory.liveItems.begin(),base->inventory.liveItems.end(),
+        [](const auto& row){return row.priorCountUs>0||row.priorDetails;});
+    std::map<NativeInventory::BagOwner,int64_t> logins;
+    if(priorFields){
+        std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
+        for(const auto& entry:base->inventory.liveBagLatest){
+            const auto login=CharacterActivity::State().LastLogin(entry.first);
+            logins.emplace(entry.first,login);
+            keys.emplace_back(entry.first.first,entry.first.second,login,0,false);
+        }
+    }
+    if(entries.empty()&&!priorFields){prior.reset();display.reset();previous.clear();return base;}
     if(prior.lock()==base&&previous==keys&&display)return display;
     auto next=std::make_shared<ReadModel>(*base);
+    if(priorFields)next->operational=base;
+    if(priorFields)for(auto& row:next->inventory.liveItems)
+        ProjectStorageDetails(row,row.slot.scope=="Bags"?logins[{row.slot.account,row.slot.character}]:0);
     for(const auto& entry:entries){
         if(entry.bodies&&entry.history&&entry.bodies->equipmentStamp)
             ProjectBrowsingEquipmentReferences(*next,entry.address,*entry.bodies,*entry.history,entry.instances.get(),entry.instanceStamp,entry.stamp);
@@ -2813,14 +2842,15 @@ NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,c
 }
 NativeInventory::LiveItemAdmission DisplayLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount){
     auto admission=CurrentLiveItemAdmission(v,selectedAccount);
-    if(v.inventory.privateReadFailed||!LiveHost::Status().enabled)return admission;
+    if(v.inventory.privateReadFailed||!LiveHost::Status().enabled)return {};
     admission.equipmentReferences=v.displayEquipmentReferences;
     std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
     const auto& activity=CharacterActivity::State();
     for(const auto& account:SelectedAccounts(v,selectedAccount)){
         const auto bindings=v.bindings.find(account.id);
-        if(bindings==v.bindings.end())continue;
-        for(const auto& entry:bindings->second)AdmitRetainedBags(v,admission,activity,account.id,entry.first);
+        if(bindings!=v.bindings.end())
+            for(const auto& entry:bindings->second)AdmitRetainedBags(v,admission,activity,account.id,entry.first);
+        AdmitStorageHistory(v,admission,activity,account.id);
     }
     return admission;
 }

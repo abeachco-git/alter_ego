@@ -2,6 +2,12 @@
 
 Read for persistence, database revisions, cache maintenance, and recovery. [Historical full reference](https://github.com/abeachco-git/alter_ego/blob/02760cd53547ae2587fc99aac3ffea1d6b528658/docs/storage.md). Current source selection and receipt validity belong to [freshness](freshness.md); historical schema descriptions do not authorize obsolete admission rules. See [architecture overview](architecture.md).
 
+## Historical storage projection (D15.3)
+
+The immutable private projection carries independently stamped wallet winners and API fallback, positional values, qualified complete extents and material balances. Display selection uses account and character coordinates, including the account in material keys. Exact empty positions retire older occupants and dependent contributions. The existing quantity sidecar can supply an earlier same-coordinate Live count for browsing when the latest occupant quantity is unknown. A replacement marker with no comparable count supplies nothing. The publication carries omitted binding predicates, owner, policies and bag capacity as volatile historical fields with individual stamps. They are confined to the same credential epoch, character binding, coordinate and occupant. Explicit replacement or empty retires them. No prior binding is written into the current instance or back to disk. Restart restores only the existing durable data. Neither item ID alone nor historical quantity establishes a transferable instance.
+
+The API-only projection removes aggregate, structural, coordinate and material conflicts from the effective view. Private observations, access, API status, timestamps and fallback omission remain intact. Re-enabling uses the latest immutable publication. No schema or provider change. See [freshness](freshness.md) for eligibility.
+
 ## Storage invariants and native repository
 
 - Durable library: `library/library.db`, direct Storage Rev 1 schema (`AE1L`, user_version=1). Reject incompatible experimental or foreign files before writable journal configuration; original v2 import retains verified staging, archives and no-replacement publication. Foreign keys and triggers prevent mixed direct/linked equipment ownership. No monolithic disk mirror.

@@ -104,6 +104,9 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
     const auto capacityStamp=[&](const std::string& account,const std::string& scope,const std::string& name){
         const auto live=I::StorageApiCoverageStamp(*inventory,admission,account,scope,name,I::StoragePositions);
         if(live)return *live;
+        const auto historical=admission.history.find({account,scope,name});
+        if(historical!=admission.history.end()&&selection.Replaces(account,scope,name))
+            return historical->second.first/1000000;
         const auto state=inventory->scopes.find({account,scope,name});
         return state==inventory->scopes.end()?int64_t{0}:state->second.success;
     };
@@ -260,7 +263,7 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
     // Otherwise completion could race an earlier, obsolete source capture.
     bool refreshed=RefreshStatus::ConsumeUpdated(g_StatisticsPage.receipts);
     const auto snapshot=GW2API::GetCharacters();
-    const auto inventory=NativeAccounts::InventorySource::Read();
+    const auto inventory=NativeAccounts::InventorySource::ReadDisplay(selectedAccount);
     const auto& accounts=inventory->accounts;
     const auto now=CharacterActivity::Now();
     const auto roster=GW2API::InspectRosterRefresh();

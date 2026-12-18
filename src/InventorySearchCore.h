@@ -142,12 +142,12 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         if(showResults)for(const auto& row:projection.rows){
             if(display.Replaced(row))continue;
             const auto* agreement=display.Corroboration(row);
-            auto override=agreement?BindingOverride(row.slot,agreement->slot):live.EquipmentBindingFor(row.slot);
+            auto override=agreement&&!(transfer&&live.Retained(*agreement))?BindingOverride(row.slot,agreement->slot):live.EquipmentBindingFor(row.slot);
             const auto& s=override?*override:row.slot;
             if(!allowed(s.account)||!itemMatches(row,s))continue;
             if(!selectedCharacters.Matches(s.account,s.character))continue;
-            const bool fresh=(freshness!=0||transfer)&&((agreement&&(s.physicalLiveSocket||LiveQuantityKnown(agreement->slot))&&
-                (!transfer||(!live.Retained(*agreement)&&agreement->slot.liveBinding.has_value())))||itemFresh(row));
+            const bool fresh=(freshness!=0||transfer)&&((agreement&&!live.Retained(*agreement)&&(s.physicalLiveSocket||LiveQuantityKnown(agreement->slot))&&
+                (!transfer||agreement->slot.liveBinding.has_value()))||itemFresh(row));
             if(!freshnessMatches(fresh))continue;
             if(transfer){auto f=projection.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
             addItem(row,false);
@@ -160,7 +160,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         }
         // Use qualified Live quantities at their independently known
         // coordinates. Unknown quantity is not a zero or a stock grant.
-        if(showResults&&freshness!=2&&live.HasReceipts())
+        if(showResults&&live.HasReceipts())
             for(const auto& row:projection.liveItems){
                 const auto& s=row.slot;
                 // Explicit semantic material zero remains inspectable in the
@@ -168,6 +168,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
                 const bool materialZero=s.scope=="Materials"&&s.id&&s.count==0&&
                     physical;
                 if((!LiveDisplayItem(s)&&!materialZero)||!live.Matches(row)||!display.DisplayLive(row)||
+                    !freshnessMatches(!live.Retained(row))||
                     !allowed(s.account)||!itemMatches(row,s)||!selectedCharacters.Matches(s.account,s.character))continue;
                 if(transfer){auto f=projection.flags.find(s.id);if(live.Retained(row)||!LiveQuantityKnown(s)||s.count<=0||EquippedBagObservation(s)||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
                 auto& group=itemGroup(row);

@@ -416,7 +416,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         for(const auto& w:v->inventory.wallet){
             const auto stamp=prepared.walletReceipts.find(w.account);
             const bool current=w.source==WalletEvidence::Live&&stamp!=prepared.walletReceipts.end()&&stamp->second==w.observedUs;
-            if(auto row=LiveWallet::DisplayRow(w,current,walletEnabled))prepared.walletRows.push_back(std::move(*row));
+            if(auto row=LiveWallet::DisplayRow(w,current,walletEnabled&&!v->blockedCredentials.count(w.account)))prepared.walletRows.push_back(std::move(*row));
         }
         prepared.walletRowsInitialized=true;
         prepared.selectedCurrency=0;
@@ -695,7 +695,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const bool observed=guild?guildRow->success>0:state!=v->scopes.end()&&state->second.success>0;
         const auto walletReceipt=prepared.walletReceipts.find(path.account);
         const auto walletStamp=path.storage=="Wallet"&&walletReceipt!=prepared.walletReceipts.end()?std::optional<int64_t>(walletReceipt->second):std::nullopt;
-        const bool liveObserved=!guild&&(walletStamp.has_value()||
+        const bool liveObserved=!guild&&((path.storage=="Wallet"&&walletEnabled&&walletAccounts.count(path.account))||
             liveAdmission.HasScope(path.account,path.storage,path.character));
         if(!observed&&!liveObserved){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
         const auto warning=guild?InventorySource::RetainedWarning(*guildRow):InventorySource::RetainedWarning(*v,path.account,path.storage,path.character);
@@ -811,6 +811,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                                 (!equipmentCell||equipmentCell->HasApiQuantity())));
                         if(live&&!LiveQuantityKnown(slot)&&count)
                             source.text=equipmentCell?equipmentCell->QuantitySource(true):"Live location; API quantity";
+                        if(live&&liveAdmission.Retained(*live))source.text=count&&!LiveQuantityKnown(slot)?"Live (retained) location; API quantity":"Live (retained)";
                         Live::SourceUI::Text(source);
                     }
                     const auto equipmentBinding=live?std::nullopt:liveAdmission.EquipmentBindingFor(slot);
@@ -1060,7 +1061,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                         const auto binding=prepared.liveStock.BindingFor(row.slot);
                         const auto* current=prepared.liveStock.Position(row.slot);
                         const bool currentBinding=current&&!liveAdmission.Retained(*current)&&prepared.liveStock.Agrees(row.slot)&&current->slot.liveBinding.has_value();
-                        quantity.Add(binding?*binding:row.slot,f->second,currentBinding||InventorySource::IsFresh(*v,row),allowed(row.slot.account));
+                        quantity.Add(binding&&(!current||!liveAdmission.Retained(*current))?*binding:row.slot,f->second,currentBinding||InventorySource::IsFresh(*v,row),allowed(row.slot.account));
                     }
                 };
                 if(locations!=v->index.end())for(auto idx:locations->second)

@@ -69,6 +69,7 @@ struct Projection {
     std::map<std::tuple<std::string,std::string,std::string,uint32_t>,std::set<std::string>> positionConflictRows;
     // Persisted qualified bag extents and latest observations from this publication.
     std::map<BagOwner,std::pair<int64_t,size_t>> liveBagExtents{};
+    std::map<std::pair<std::string,std::string>,std::pair<int64_t,size_t>> liveAccountExtents{};
     std::map<BagOwner,std::pair<int64_t,int64_t>> liveBagLatest{};
     // Derived browsing evidence only: distinct observed base groups and
     // installed group/socket references, not additional owned quantities.

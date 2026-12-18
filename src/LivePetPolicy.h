@@ -11,6 +11,21 @@ using Cadence=LiveDemand::Cadence<RefreshEngine::LiveReadScope::PetCollection>;
 // equipped row is not itself an unlock roster, and a negative/unknown flag
 // never authorizes clearing previously observed ownership or manual choices.
 using Observations=std::map<uint32_t,bool>;
+// One volatile receipt per roster identity. Omission leaves both the flag
+// and its original monotonic age alone. Durable ownership stays positive-only.
+class Roster {
+    struct Entry {bool owned;LiveDemand::Receipt receipt;};
+    std::map<uint32_t,Entry> rows_;
+public:
+    void Accept(const Observations& rows,const LiveDemand::Receipt& receipt){
+        for(const auto& [id,owned]:rows)rows_[id]={owned,receipt};
+    }
+    template<class Collection>
+    void Overlay(Collection& collection,const GWL_Context& context,LiveDemand::Receipt::Clock::time_point now)const{
+        for(const auto& [id,row]:rows_)
+            if(row.receipt.CurrentStamp(context,now))collection[id].live=row.owned;
+    }
+};
 inline Observations QualifiedRoster(const std::vector<GWL_PetRow>& rows,
     bool extended=false){
     if(rows.size()>GWL_MAX_PETS||

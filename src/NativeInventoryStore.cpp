@@ -556,6 +556,13 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     Cache::LiveMaterialsStore::AddConflicts(db,out.materialConflicts);
     Cache::LiveStorageStore::AppendItemEvidence(db,out.liveItems);
     Cache::LiveStorageStore::AppendBagExtents(db,out.liveBagExtents);
+    auto extents=db.Prepare("SELECT account,scope,observed_us,positions FROM private_live_storage_coverage "
+        "WHERE character='' AND scope IN ('Bank','Shared inventory') AND binding_id=0 AND binding_revision=0");
+    while(extents.Step()){
+        const auto stamp=extents.Integer(2),count=extents.Integer(3);
+        if(stamp>0&&count>0&&count<=GWL_MAX_ITEMS)
+            out.liveAccountExtents[{extents.Text(0),extents.Text(1)}]={stamp,static_cast<size_t>(count)};
+    }
     for(const auto& [key,extent]:out.liveBagExtents)if(!extent.second)
         out.liveBagLatest[key]={extent.first,Cache::LiveStorageStore::ApiWatermark(db,key.first,"Bags",key.second)};
     for(const auto& row:out.liveItems)if(row.slot.scope=="Bags"){

@@ -321,6 +321,34 @@ int case_section_refresh(int, char**) {
         deadlineSummary.objective_count=0;
         auto deadlines=V::QualifiedIndependent({deadlineSummary,weeklySummary,specialSummary,specialRow},cold,observed);
         assert(deadlines[0]&&deadlines[0]->rows.empty()&&!V::IndependentComplete(*deadlines[0],observed));
+        {
+            V::IndependentGroupState history;
+            assert(history.Accept(fullGroup,cold,0,observed,vaultReceipt,vaultStart));
+            auto omitted=partialGroup;
+            omitted.rows.front().claimed={};omitted.rows.front().progress={};
+            omitted.rows.front().required={};omitted.rows.front().completed={};
+            auto update=vaultReceipt;update.received+=std::chrono::seconds(10);update.stamp=2;
+            assert(history.Accept(omitted,cold,0,observed+10,update,update.received));
+            auto current=history.Current(cold,0,observed+10,ctx,update.received);
+            assert(current&&current->rows.front().claimed.state==GWL_VALUE_KNOWN&&!current->rows.front().claimed.value);
+            current=history.Current(cold,0,observed+20,ctx,vaultExpired);
+            assert(current&&current->rows.front().claimed.state!=GWL_VALUE_KNOWN);
+            history.EndDemand();
+            assert(!history.Current(cold,0,observed+20,ctx,vaultExpired));
+            auto display=history.Display(cold,0,observed+20,ctx.credential_generation);
+            assert(display&&display->rows.size()==2&&V::IndependentComplete(*display,observed+20));
+            auto prior=matching;prior.objectives.front().claimed=true;
+            V::ProjectDisplay(projected,prior,display,cold,0,observed+20,true,true,[](auto&){});
+            const auto& first=projected.objectives.front();
+            assert(first.claimKnown&&!first.claimed&&first.progressKnown&&!first.progress_current&&first.requiredKnown);
+            assert(!history.Display(otherAccount,0,observed+20,ctx.credential_generation));
+            assert(!history.Display(cold,0,observed+20,ctx.credential_generation+1));
+            assert(!history.Display(cold,0,V::IndependentEnd(*display,cold,0),ctx.credential_generation));
+            assert(history.Accept(emptyGroup,cold,0,observed+20,newerVaultReceipt,vaultExpired));
+            display=history.Display(cold,0,observed+41,ctx.credential_generation);
+            V::ProjectDisplay(projected,prior,display,cold,0,observed+41,true,true,[](auto&){});
+            assert(projected.verifiedEmpty&&projected.objectives.empty());
+        }
         V::IndependentGroupState deadlineOwner;
         assert(deadlineOwner.Accept(*deadlines[0],cold,0,observed,vaultReceipt,vaultStart));
         auto deadlineOnly=deadlineOwner.Current(cold,0,observed,ctx,vaultStart);

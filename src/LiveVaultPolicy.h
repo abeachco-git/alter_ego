@@ -4,6 +4,7 @@
 #include "LiveInterface.h"
 #include "SectionRefresh.h"
 #include <array>
+#include <set>
 #include <map>
 #include <tuple>
 
@@ -164,7 +165,46 @@ inline IndependentGroups QualifiedIndependent(const std::vector<Live::VaultReadR
 // additional ID retires the older complete-membership assertion, not the rows.
 class IndependentGroupState {
     using Clock=std::chrono::steady_clock;
-    struct RowReceipt {GWL_VaultObservation row;LiveDemand::Receipt receipt;};
+    struct RowReceipt {
+        GWL_VaultObservation row{};
+        LiveDemand::Receipt receipt{};
+        std::array<LiveDemand::Receipt,4> fields{};
+        void Merge(const GWL_VaultObservation& incoming,const LiveDemand::Receipt& observed){
+            if(incoming.required.state==GWL_VALUE_KNOWN&&row.required.state==GWL_VALUE_KNOWN&&
+               incoming.required.value!=row.required.value)*this={};
+            const auto previous=row;
+            row=incoming;receipt=observed;
+            const auto field=[&](GWL_U32& value,const GWL_U32& old,size_t i){
+                if(value.state==GWL_VALUE_KNOWN)fields[i]=observed;
+                else value=old;
+            };
+            field(row.required,previous.required,0);
+            field(row.progress,previous.progress,1);
+            field(row.completed,previous.completed,2);
+            field(row.claimed,previous.claimed,3);
+            if(incoming.claimed.state==GWL_VALUE_KNOWN&&incoming.claimed.value&&
+               incoming.progress.state!=GWL_VALUE_KNOWN&&row.progress.state==GWL_VALUE_KNOWN&&
+               row.progress.value<row.required.value){
+                row.progress={};row.completed={};
+            }
+            if(incoming.progress.state==GWL_VALUE_KNOWN){
+                const bool done=incoming.progress.value==incoming.required.value;
+                if(incoming.completed.state!=GWL_VALUE_KNOWN&&row.completed.state==GWL_VALUE_KNOWN&&
+                   bool(row.completed.value)!=done)row.completed={};
+                if(!done&&incoming.claimed.state!=GWL_VALUE_KNOWN&&row.claimed.value)row.claimed={};
+            }
+        }
+        GWL_VaultObservation CurrentFields(const GWL_Context& context,Clock::time_point steady)const{
+            auto result=row;
+            if(!fields[0].CurrentStamp(context,steady))result.required={};
+            if(!fields[1].CurrentStamp(context,steady))result.progress={};
+            if(!fields[2].CurrentStamp(context,steady))result.completed={};
+            if(!fields[3].CurrentStamp(context,steady))result.claimed={};
+            return result;
+        }
+    };
+    std::string account_;
+    uint64_t credentials_=0;
     std::map<uint32_t,RowReceipt> rows_;
     std::optional<RowReceipt> deadline_,complete_;
     int64_t end_=0;
@@ -181,34 +221,56 @@ public:
            !receipt.CurrentStamp(receipt.context,steady))return false;
         IndependentGroupState next=*this;
         const auto end=IndependentEnd(group,fence,index);
-        if(next.end_!=end)next={};
+        if(next.end_!=end||next.account_!=fence.account||
+           next.credentials_!=receipt.context.credential_generation)next={};
+        next.account_=fence.account;
+        next.credentials_=receipt.context.credential_generation;
         next.end_=end;
         // A period receipt does not renew membership or objective receipts.
         next.deadline_=RowReceipt{group.summary,receipt};
-        if(next.complete_&&!next.RowCurrent(*next.complete_,fence,index,now,receipt.context,steady))next.complete_.reset();
-        for(auto it=next.rows_.begin();it!=next.rows_.end();){
-            if(!next.RowCurrent(it->second,fence,index,now,receipt.context,steady))it=next.rows_.erase(it);
-            else ++it;
-        }
         const bool complete=IndependentComplete(group,now);
         if(complete){
-            next.rows_.clear();next.complete_=RowReceipt{group.summary,receipt};
+            std::set<uint32_t> present;
+            for(const auto& row:group.rows)present.insert(row.objective_id);
+            for(auto it=next.rows_.begin();it!=next.rows_.end();){
+                if(!present.count(it->first))it=next.rows_.erase(it);
+                else ++it;
+            }
+            next.complete_=RowReceipt{group.summary,receipt};
         }
         for(const auto& row:group.rows){
             if(!complete&&next.complete_&&!next.rows_.count(row.objective_id))next.complete_.reset();
-            next.rows_[row.objective_id]={row,receipt};
+            next.rows_[row.objective_id].Merge(row,receipt);
         }
         if(next.rows_.size()>GWL_MAX_OBJECTIVES)return false;
         *this=std::move(next);return true;
     }
+    void EndDemand(){
+        if(deadline_)deadline_->receipt.context={};
+        if(complete_)complete_->receipt.context={};
+        for(auto& entry:rows_){
+            entry.second.receipt.context={};
+            for(auto& field:entry.second.fields)field.context={};
+        }
+    }
+    std::optional<IndependentGroup> Display(const Fence& fence,size_t index,int64_t now,uint64_t credentials)const{
+        if(!deadline_||account_!=fence.account||credentials_!=credentials||index>=3||end_<=now||
+           deadline_->row.group!=GWL_VAULT_DAILY+index)return {};
+        IndependentGroup out;
+        out.summary=complete_?complete_->row:deadline_->row;
+        for(const auto& entry:rows_)out.rows.push_back(entry.second.row);
+        if(!complete_)out.summary.membership=out.rows.empty()?GWL_VAULT_MEMBERSHIP_UNKNOWN:GWL_VAULT_MEMBERSHIP_PARTIAL;
+        out.summary.objective_count=static_cast<uint32_t>(out.rows.size());
+        return out;
+    }
     std::optional<IndependentGroup> Current(const Fence& fence,size_t index,int64_t now,
                     const GWL_Context& context,Clock::time_point steady)const{
-        if(index>=3||!end_)return {};
+        if(index>=3||!end_||account_!=fence.account||credentials_!=context.credential_generation)return {};
         IndependentGroup out;
         const bool complete=complete_&&RowCurrent(*complete_,fence,index,now,context,steady);
         if(complete)out.summary=complete_->row;
         for(const auto& [id,row]:rows_)
-            if(RowCurrent(row,fence,index,now,context,steady))out.rows.push_back(row.row);
+            if(RowCurrent(row,fence,index,now,context,steady))out.rows.push_back(row.CurrentFields(context,steady));
         if(!complete||out.rows.size()!=out.summary.objective_count){
             const bool deadline=deadline_&&RowCurrent(*deadline_,fence,index,now,context,steady);
             if(out.rows.empty()&&!deadline)return {};

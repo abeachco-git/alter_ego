@@ -191,8 +191,8 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         for(const auto& row:source){
             const auto& s=row.slot;
             if(s.account!=path.account||s.character!=path.character||s.scope!=path.storage)continue;
-            if(path.storage=="Materials"&&path.account==admission.account){
-                const auto* material=selection.Material(s.id);
+            if(path.storage=="Materials"){
+                const auto* material=selection.Material(path.account,s.id);
                 if(material&&!materialPlaced(*material))continue; // superseded quantity, no unique physical placement
             }
             if(selection.RetiresDependency(s))continue;

@@ -26,6 +26,9 @@ struct ReadModel {
     // publication boundary as the committed rows. Never persisted.
     NativeInventory::LiveStorage::PublishedReceipts liveStorageReceipts{};
     LiveDemand::Receipt liveWalletReceipt{};
+    // When optional historical fields are materialized for browsing, retain
+    // their unmodified publication for coverage and transaction consumers.
+    std::shared_ptr<const ReadModel> operational{};
     // Derived only for browsing; never part of physical stock.
     std::map<NativeInventory::BagOwner,int64_t> displayEquipmentReferences{};
 };

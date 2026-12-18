@@ -2,6 +2,14 @@
 
 Read-only audit of runtime source at `2a46b04a7c15337f17d386c74ffd884c6dd75f91`, 2026-12-17. This is an investigation ledger, not the roadmap or implementation authorization. Preserve accepted behavior; confirm actual production reachability and provider semantics before proposing corrections. No runtime changes or compiled tests performed. Contracts: [AGENTS](../AGENTS.md), [freshness](freshness.md), [storage](storage.md).
 
+## D15.3 disposition (supersedes the audit notes below)
+
+- F2 confirmed. Wallet display selected displaced API rows on expiration. Enabled display keeps the currency winner. Disabled fallback and independent spending cases remain in native_inventory.
+- F10 partial replacement confirmed. The roster now updates qualified IDs independently with original receipts. Negative persistence across disable or restart remains an owner decision.
+- F11 confirmed. Durable conflicts flowed through the API view even after disable. The effective API publication clears all conflict forms while keeping independent stock checks. Tests cover the four storage scopes and stale API rejection.
+- F12 confirmed. Same-ID replacement lost optional fields. The independent Vault owner merges compatible fields and retains period history separately from alarm eligibility. section_refresh covers omission, expiry, closure, empty membership, account, credentials and deadline.
+- F1 remains unestablished. F8 final physical reconciliation and F13 manual rollover retry are unchanged. These dispositions describe code and regression cases. In-game verification remains outstanding.
+
 ## F1 — Qualified empty storage extent
 
 **Status:** candidate; provider evidence required. **Priority:** high.

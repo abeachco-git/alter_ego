@@ -193,7 +193,7 @@ inline bool Store(Database::Connection& db,L::Domain domain,const CharacterIdent
         if(f.kind==GWL_ITEM_POSITION){
             // Known quantity and explicit empty/replacement retire the
             // old dependency. Same-occupant unknown preserves only the
-            // last comparable quantity, never a displayable count.
+            // last comparable quantity with its own age for historical display.
             if(f.quantity||!f.item||priorItem!=f.item){
                 key(forgetQuantity,f,0);forgetQuantity.Execute();forgetQuantity.Reset();
             }
@@ -276,7 +276,10 @@ inline std::vector<Retained> Read(Database::Connection& db,L::Domain domain,cons
 inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInventory::LiveItemEvidence>& out){
     auto q=db.Prepare(
         "SELECT l.account,l.scope,l.character,l.kind,l.container,l.position,l.item_id,l.quantity,l.capacity,l.observed_us,"
-        "m.success,t.observed_us,b.observed_us,b.account_bound,b.character_bound,b.acquire_policy,b.use_policy,b.owner FROM private_live_storage_values l "
+        "m.success,t.observed_us,b.observed_us,b.account_bound,b.character_bound,b.acquire_policy,b.use_policy,b.owner,"
+        "e.quantity,e.observed_us FROM private_live_storage_values l "
+        "LEFT JOIN private_live_storage_quantity_evidence e ON e.account=l.account AND e.scope=l.scope AND e.character=l.character "
+        "AND e.kind=l.kind AND e.container=l.container AND e.position=l.position AND e.item_id=l.item_id AND e.observed_us<l.observed_us "
         "LEFT JOIN private_live_storage_binding b ON b.account=l.account AND b.scope=l.scope AND b.character=l.character "
         "AND b.kind=l.kind AND b.container=l.container AND b.position=l.position AND b.item_id=l.item_id AND b.observed_us=l.observed_us "
         "LEFT JOIN native_inventory_scopes m ON m.account=l.account AND m.scope=l.scope AND m.character=l.character "
@@ -306,6 +309,9 @@ inline void AppendItemEvidence(Database::Connection& db,std::vector<NativeInvent
         if(f.binding)NativeInventory::ApplyBinding(slot,*f.binding);
         NativeInventory::LiveItemEvidence evidence{std::move(slot),stamp};
         evidence.apiUs=api;
+        if(f.kind==GWL_ITEM_POSITION&&f.item&&!f.quantity&&!q.IsNull(18)){
+            evidence.priorCount=q.Integer(18);evidence.priorCountUs=q.Integer(19);
+        }
         out.push_back(std::move(evidence));
     }
 }

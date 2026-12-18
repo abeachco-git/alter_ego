@@ -95,7 +95,7 @@ using SelectedItemKey=std::tuple<uint32_t,std::string,uint64_t,bool>;
 struct SelectedItemProjection {
     std::vector<PreparedCharacterLocations> locations;
     std::vector<Row> liveRows; // presentation-only adapter, never a stock row
-    std::set<size_t> corroborated;
+    std::set<size_t> corroborated,retainedLive;
     std::set<size_t> currentQuantity; // matched API row, but its amount is independently current
     std::map<size_t,Row> bindingOverrides;
     bool unknownQuantity=false;
@@ -147,7 +147,11 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         if(!allowed(slot.account)||display.Replaced(source.rows[idx]))continue;
         rows.push_back(idx);
         const auto* match=display.Corroboration(source.rows[idx]);
-        if(match){out.corroborated.insert(idx);if(slot.physicalLiveSocket||LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);}
+        if(match){
+            out.corroborated.insert(idx);
+            if(admission.Retained(*match))out.retainedLive.insert(idx);
+            else if(slot.physicalLiveSocket||LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);
+        }
         auto effective=match?BindingOverride(slot,match->slot):admission.EquipmentBindingFor(slot);
         if(effective||(match&&match->slot.equipmentReference)){
             auto row=source.rows[idx];if(effective)row.slot=std::move(*effective);
@@ -170,6 +174,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         visual.slot=slot;visual.name=row.name;visual.rarity=row.rarity;visual.type=row.type;visual.chat=row.chat;
         visual.subtype=row.subtype;visual.armorWeight=row.armorWeight;
         rows.push_back(source.rows.size()+out.liveRows.size());
+        if(admission.Retained(row))out.retainedLive.insert(rows.back());
         out.liveRows.push_back(std::move(visual));
         if(LiveQuantityKnown(slot)){
             out.personalTotal+=slot.count;

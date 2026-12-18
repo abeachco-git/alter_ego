@@ -44,6 +44,7 @@
 #include <chrono>
 #include <thread>
 #include "../src/LiveWalletPolicy.h"
+#include "../src/LivePetPolicy.h"
 #include "../src/LiveRuntime.h"
 #include "../src/LiveStoragePolicy.h"
 #include "../src/LiveMaterialsPolicy.h"
@@ -103,6 +104,34 @@ static void RetainedDemandRegression(){
         return I::StorageApiCoverageStamp(v,admission,a.account,"Bags",a.name);
     };
     assert(stamp(active)==105);
+    {
+        auto next=v;
+        auto& container=next.inventory.liveItems.front();
+        auto& child=next.inventory.liveItems.back();
+        container.observedUs=child.observedUs=106000000;
+        container.slot.bagCapacity.reset();
+        child.slot.liveBinding->accountBound.reset();
+        child.slot.count=0;child.priorCount=3;child.priorCountUs=item.observedUs;
+        I::RetainStorageDetails(next,v);
+        assert(child.priorDetails&&child.priorDetails->ages[0]==item.observedUs);
+        assert(!container.slot.bagCapacity&&!child.slot.liveBinding->accountBound&&!child.slot.count);
+        auto display=next;
+        for(auto& row:display.inventory.liveItems)I::ProjectStorageDetails(row,100);
+        assert(display.inventory.liveItems.front().slot.bagCapacity==1);
+        const auto& seen=display.inventory.liveItems.back();
+        assert(seen.slot.count==3&&seen.slot.liveBinding->accountBound==false&&seen.UsingHistory());
+        assert(!active.Matches(seen));
+        auto replaced=v;replaced.inventory.liveItems.back().slot.id++;
+        I::RetainStorageDetails(replaced,next);
+        assert(!replaced.inventory.liveItems.back().priorDetails);
+    }
+    {
+        LiveItemAdmission expired;
+        I::AdmitStorageHistory(v,expired,activity,a.account);
+        assert(expired.Matches(item)&&expired.Retained(item)&&!stamp(expired));
+        assert(expired.CompleteScope(v.inventory.liveItems,a.account,"Bags",a.name));
+        assert(I::CurrentItemLocations(v,42,expired).empty());
+    }
     activity.Finish(110);
     const auto admit=[&](const A::Tracker& tracker){
         LiveItemAdmission admission;I::AdmitRetainedBags(v,admission,tracker,a.account,a.name);return admission;
@@ -552,6 +581,79 @@ int case_native_inventory(int,char**){
             return S::CurrentItemLocations(v,42,S::PublishedItemAdmission(v,address,context,caps,now));
         };
         assert(read(old,c,t).size()==1);
+        {
+            namespace P=PetOwnership::LiveEvidence;
+            P::Roster roster;
+            P::Cadence pets;
+            assert(pets.Claim(c,false,t));
+            pets.Accepted(c,100,t);
+            roster.Accept({{1,false},{2,true}},pets.PublishedReceipt());
+            assert(pets.Claim(c,true,t+seconds(10)));
+            pets.Accepted(c,101,t+seconds(10));
+            roster.Accept({{2,false}},pets.PublishedReceipt());
+            PetOwnership::Collection ownership;
+            ownership[1].manual=PetOwnership::Manual::Owned;
+            roster.Overlay(ownership,c,t+seconds(10));
+            assert(ownership[1].State()==PetOwnership::Status::NotOwned&&ownership[2].live==false);
+            ownership[1].live.reset();ownership[2].live.reset();
+            roster.Overlay(ownership,c,t+seconds(35));
+            assert(ownership[1].State()==PetOwnership::Status::Owned&&ownership[2].live==false);
+        }
+        for(auto domain:L::Domains){
+            auto v=old;
+            auto& projection=v.inventory;
+            const std::string scope=L::Scope(domain);
+            const std::string name=scope=="Bags"?"Hero":"";
+            CharacterActivity::Tracker activity;
+            activity.FenceBindings("a",v.bindings.at("a"));activity.ObserveBound(address,1,true,1);
+            Row api;api.slot=row.slot;api.slot.scope=scope;api.slot.character=name;
+            api.slot.position=name.empty()?"0":"0/0";api.slot.count=5;api.slot.binding=Binding::Unbound;
+            projection.rows={api};projection.flags[42]=ItemFlags{true,false,false,false};
+            LiveItemEvidence measured{api.slot,2000000};measured.slot.count=2;
+            auto neighbor=measured;neighbor.slot.id=43;neighbor.slot.position=name.empty()?"1":"0/1";neighbor.observedUs=3000000;
+            projection.liveItems={measured,neighbor};
+            L::Cadences reads;
+            assert(reads.Claim(domain,c,false,t));
+            reads.Accepted(domain,c,neighbor.observedUs,t);
+            v.liveStorageReceipts=reads.Receipts();
+            S::ReindexView(v);
+            const auto total=[&](const LiveItemAdmission& admission){
+                return PrepareSelectedItem(projection,{0},42,{},false,[](const auto&){return true;},admission).personalTotal;
+            };
+            for(const auto when:{t,t+seconds(20)}){
+                auto display=S::PublishedItemAdmission(v,address,c,L::Capability(domain),when);
+                assert(total(display)==5);
+                S::AdmitStorageHistory(v,display,activity,"a");
+                assert(total(display)==2&&display.Retained(measured)&&display.Matches(measured));
+                const auto results=SearchInventory(projection,{},{},scope,{},{},{},{},0,0,false,true,false,
+                    [](const auto&){return true;},[](const Row&){return true;},
+                    [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},display);
+                assert(std::any_of(results.begin(),results.end(),[](const auto& g){return g.id==42&&g.count==2;}));
+                const auto layout=PhysicalSections(projection,{"a",name,scope},false,false,display);
+                bool visible=false;
+                for(const auto& section:layout)for(const auto& cell:section.liveCells)
+                    if(cell.second->slot.id==42&&cell.second->slot.count==2)visible=true;
+                assert(visible);
+                assert(!S::StorageApiCoverageStamp(v,display,"a",scope,name));
+                assert(projection.liveItems.front().observedUs==2000000);
+                auto& slot=projection.liveItems.front().slot;
+                slot.count=0;
+                if(scope!="Materials")slot.id=0;
+                assert(total(display)==0);
+                slot=measured.slot;
+            }
+            projection.positionConflicts.emplace("a",scope,name,42);
+            projection.positionConflictRows[{"a",scope,name,42}].insert(api.slot.position);
+            projection.materialConflicts.emplace("a",42);
+            v.scopes[{"a",scope,name}]={"a",scope,name,"Ready",1,1,true,false};
+            assert(S::HasStorageConflict(v,api.slot));
+            auto disabled=v;S::RemoveLiveConflicts(disabled);
+            assert(!S::HasStorageConflict(disabled,api.slot)&&S::HasStorageConflict(v,api.slot));
+            const auto stock=[&](bool fresh){
+                return S::EvaluateLooseStock(disabled,42,"a","Hero",-1,{},[&](const auto&,const auto&,auto){return fresh;},false).count;
+            };
+            assert(stock(true)==5&&stock(false)==0);
+        }
         const auto nextTime=t+seconds(10);
         assert(gate.Claim(L::Domain::Bags,c,false,nextTime));
         gate.Accepted(L::Domain::Bags,c,101,nextTime,1);
@@ -1299,7 +1401,9 @@ int case_native_inventory(int,char**){
         assert(LiveWallet::SelectBalance(&balance,true,false)==50);
         assert(LiveWallet::SelectBalance(&balance,true,true)==0);
         assert(!LiveWallet::SelectBalance(&balance,false,false));
-        auto restored=LiveWallet::DisplayRow(balance,false);
+        auto retainedZero=LiveWallet::DisplayRow(balance,false);
+        assert(retainedZero&&retainedZero->value==0&&retainedZero->observedUs==100&&retainedZero->source==WalletEvidence::Live);
+        auto restored=LiveWallet::DisplayRow(balance,false,false);
         assert(restored&&restored->value==50&&restored->source==WalletEvidence::Api&&restored->observedUs==99);
         assert(LiveWallet::DisplayRow(balance,true)->value==0);
         assert(LiveWallet::DisplayRow(balance,true,false)->value==50);
@@ -1309,7 +1413,8 @@ int case_native_inventory(int,char**){
         assert(LiveWallet::DisplayRow(balance,false)->value==0);
         balance.apiFallback->value.reset();
         assert(LiveWallet::SelectBalance(&balance,true,false)==0); // established complete API absence
-        assert(!LiveWallet::DisplayRow(balance,false)); // not a reported zero row
+        assert(LiveWallet::DisplayRow(balance,false)->value==0);
+        assert(!LiveWallet::DisplayRow(balance,false,false)); // not a reported zero row
         balance.apiFallback.reset();
         assert(!LiveWallet::SelectBalance(nullptr,false,true));
         assert(LiveWallet::SelectBalance(nullptr,true,false)==0);
@@ -3829,7 +3934,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(balances.at({"B",1}).value==50);
         assert(LiveWallet::SelectBalance(&balances.at({"A",1}),true,false)==50);
         assert(LiveWallet::SelectBalance(&balances.at({"A",4}),true,false)==0);
-        assert(!LiveWallet::DisplayRow(balances.at({"A",4}),false));
+        assert(LiveWallet::DisplayRow(balances.at({"A",4}),false)->value==8);
+        assert(!LiveWallet::DisplayRow(balances.at({"A",4}),false,false));
         assert(!balances.at({"B",1}).apiFallback);
         assert(RecordLiveWallet(r,"A",101000002,{{1,7}}));
         assert(snapshot().at({"A",1}).value==7);
@@ -3843,10 +3949,11 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(balances.at({"A",2}).value==21&&balances.count({"A",3})==0);
         assert(LiveWallet::SelectBalance(&balances.at({"A",1}),true,false)==77);
         assert(balances.at({"A",1}).apiFallback->observedUs==100500000);
-        assert(!LiveWallet::DisplayRow(balances.at({"A",4}),false));
+        assert(LiveWallet::DisplayRow(balances.at({"A",4}),false)->value==8);
+        assert(!LiveWallet::DisplayRow(balances.at({"A",4}),false,false));
         // The same immutable effective rows drive List/Groups and Physical.
         Projection p=Read(r);std::vector<WalletRow> selectedRows;
-        for(const auto& winner:p.wallet)if(auto row=LiveWallet::DisplayRow(winner,false))selectedRows.push_back(*row);
+        for(const auto& winner:p.wallet)if(auto row=LiveWallet::DisplayRow(winner,false,false))selectedRows.push_back(*row);
         const auto groups=SearchInventory(p,{},{},"Wallet",{},{},{},{},0,0,false,true,true,
             [](const std::string& a){return a=="A";},[](const Row&){return true;},
             [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},{},&selectedRows);
@@ -3856,7 +3963,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
         RecordWallet(r,{"A","Wallet","","Failed",103,0});
         balances=snapshot();assert(balances.at({"A",1}).observedUs==101000003);
         assert(!LiveWallet::SelectBalance(&balances.at({"A",1}),false,false));
-        assert(LiveWallet::DisplayRow(balances.at({"A",1}),false)->value==77);
+        assert(LiveWallet::DisplayRow(balances.at({"A",1}),false)->value==0);
+        assert(LiveWallet::DisplayRow(balances.at({"A",1}),false,false)->value==77);
         const auto path=AlterEgo::Storage::Paths(r).AccountCache().u8string();
         {
             Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
@@ -3877,9 +3985,11 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(balances.at({"A",1}).apiFallback->observedUs==104000000);
         assert(LiveWallet::SelectBalance(&balances.at({"A",1}),true,true)==0);
         assert(LiveWallet::SelectBalance(&balances.at({"A",1}),true,false)==19);
-        assert(LiveWallet::DisplayRow(balances.at({"A",1}),false)->value==19);
+        assert(LiveWallet::DisplayRow(balances.at({"A",1}),false)->value==0);
+        assert(LiveWallet::DisplayRow(balances.at({"A",1}),false,false)->value==19);
         assert(balances.count({"A",2})==0&&balances.at({"A",4}).value==8);
-        assert(!LiveWallet::DisplayRow(balances.at({"A",4}),false));
+        assert(LiveWallet::DisplayRow(balances.at({"A",4}),false)->value==8);
+        assert(!LiveWallet::DisplayRow(balances.at({"A",4}),false,false));
         assert(RecordLiveWallet(r,"A",103999999,{{4,6},{5,0}}));
         balances=snapshot();
         assert(balances.at({"A",4}).value==6&&balances.at({"A",5}).value==0);

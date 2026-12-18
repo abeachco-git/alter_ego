@@ -27,14 +27,11 @@ inline bool HasApiFallback(const WalletRow& row){
     return row.source==WalletEvidence::Live&&row.apiFallback&&row.apiFallback->observedUs>0&&
         (row.apiFallback->source==WalletEvidence::Api||row.apiFallback->source==WalletEvidence::LegacyApi);
 }
-// Display the exact API row when Live is no longer current. An omitted API
-// currency has no reported display row; retained Live-only data is labelled.
-inline std::optional<WalletRow> DisplayRow(const WalletRow& row,bool liveCurrent,bool enabled=true){
-    if(!enabled&&row.source==WalletEvidence::Live){
-        if(!HasApiFallback(row))return {};
-        liveCurrent=false;
-    }
-    if(liveCurrent||!HasApiFallback(row))return row;
+// The durable currency winner owns browsing. Receipt age is evaluated
+// separately by IsWalletFresh and SelectBalance.
+inline std::optional<WalletRow> DisplayRow(const WalletRow& row,bool /*liveCurrent*/,bool enabled=true){
+    if(enabled||row.source!=WalletEvidence::Live)return row;
+    if(!HasApiFallback(row))return {};
     const auto& f=*row.apiFallback;
     if(!f.value)return {};
     auto result=row;result.value=*f.value;result.source=f.source;result.observedUs=f.observedUs;result.apiFallback.reset();

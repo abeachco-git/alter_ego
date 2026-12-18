@@ -60,6 +60,107 @@ inline void AdmitRetainedBags(const ReadModel& v,NativeInventory::LiveItemAdmiss
     admission.retainedBags.emplace(key,retained);
 }
 
+// Carry optional facts between immutable publications, without changing
+// the operational slot. A replacement or changed character binding breaks
+// continuity. The storage ABI has no durable instance identifier.
+inline void RetainStorageDetails(ReadModel& next,const ReadModel& previous){
+    using namespace NativeInventory;
+    if(next.credentialEpoch!=previous.credentialEpoch||previous.inventory.privateReadFailed)return;
+    std::map<LiveStockSelection::PositionKey,const LiveItemEvidence*> prior;
+    for(const auto& row:previous.inventory.liveItems){
+        const auto& s=row.slot;
+        if(s.id&&LivePositionScope(s))prior[{s.account,s.scope,s.character,s.position}]=&row;
+    }
+    for(auto& row:next.inventory.liveItems){
+        const auto& s=row.slot;
+        if(!s.id||!LivePositionScope(s)||next.blockedCredentials.count(s.account)||previous.blockedCredentials.count(s.account))continue;
+        const auto found=prior.find({s.account,s.scope,s.character,s.position});
+        if(found==prior.end())continue;
+        const auto& old=*found->second;
+        if(old.slot.id!=s.id||old.observedUs>row.observedUs)continue;
+        if(s.scope=="Bags"){
+            const auto before=previous.bindings.find(s.account);
+            const auto after=next.bindings.find(s.account);
+            if(before==previous.bindings.end()||after==next.bindings.end()||!after->second.count(s.character)||
+               !CharacterIdentity::AdmittedBinding(before->second,s.character,after->second.at(s.character)))continue;
+        }
+        if(row.observedUs==old.observedUs){row.priorDetails=old.priorDetails;continue;}
+        LiveItemEvidence::Details d;
+        const auto current=s.liveBinding.value_or(ItemBinding::Facts{});
+        const auto previousFacts=old.slot.liveBinding.value_or(ItemBinding::Facts{});
+        const auto priorFields=old.priorDetails?*old.priorDetails:LiveItemEvidence::Details{};
+        const auto carry=[&](auto& target,const auto& value,const auto& earlier,const auto& retained,size_t index){
+            if(value)return;
+            target=earlier?earlier:retained;
+            if(target)d.ages[index]=earlier?old.observedUs:priorFields.ages[index];
+        };
+        auto& f=d.binding;
+        carry(f.accountBound,current.accountBound,previousFacts.accountBound,priorFields.binding.accountBound,0);
+        carry(f.characterBound,current.characterBound,previousFacts.characterBound,priorFields.binding.characterBound,1);
+        carry(f.acquirePolicy,current.acquirePolicy,previousFacts.acquirePolicy,priorFields.binding.acquirePolicy,2);
+        carry(f.usePolicy,current.usePolicy,previousFacts.usePolicy,priorFields.binding.usePolicy,3);
+        if(current.characterBound!=false)
+            carry(f.owner,current.owner,previousFacts.owner,priorFields.binding.owner,4);
+        carry(d.capacity,s.bagCapacity,old.slot.bagCapacity,priorFields.capacity,5);
+        if(std::any_of(d.ages.begin(),d.ages.end(),[](auto age){return age>0;}))
+            row.priorDetails=std::make_shared<const LiveItemEvidence::Details>(std::move(d));
+    }
+}
+inline void ProjectStorageDetails(NativeInventory::LiveItemEvidence& row,int64_t login){
+    auto& s=row.slot;
+    if(row.priorCountUs>0&&row.priorCountUs/1000000>=login)s.count=row.priorCount;
+    if(!row.priorDetails)return;
+    const auto& prior=*row.priorDetails;
+    auto facts=s.liveBinding.value_or(ItemBinding::Facts{});
+    const auto apply=[&](auto& target,const auto& field,size_t index){
+        if(!target&&field&&prior.ages[index]/1000000>=login){target=field;row.browsingDetails=true;}
+    };
+    apply(facts.accountBound,prior.binding.accountBound,0);
+    apply(facts.characterBound,prior.binding.characterBound,1);
+    apply(facts.acquirePolicy,prior.binding.acquirePolicy,2);
+    apply(facts.usePolicy,prior.binding.usePolicy,3);
+    if(facts.characterBound==true)apply(facts.owner,prior.binding.owner,4);
+    if(row.browsingDetails)NativeInventory::ApplyBinding(s,facts);
+    apply(s.bagCapacity,prior.capacity,5);
+}
+// Only durable, identity-joined coordinates enter the browsing selection.
+// No receipt is issued here. Account storage follows the account even while
+// another character is active. Inactive bag eligibility remains session-owned.
+inline void AdmitStorageHistory(const ReadModel& v,NativeInventory::LiveItemAdmission& admission,
+    const CharacterActivity::Tracker& activity,const std::string& account){
+    if(v.inventory.privateReadFailed||v.blockedCredentials.count(account)||account.empty())return;
+    for(const auto& row:v.inventory.liveItems){
+        const auto& s=row.slot;
+        if(s.account!=account||row.observedUs<=0)continue;
+        const ScopeKey key{account,s.scope,s.character};
+        if(s.scope=="Bags"){
+            const NativeInventory::BagOwner owner{account,s.character};
+            const auto bindings=v.bindings.find(account);
+            if(bindings==v.bindings.end()||!bindings->second.count(s.character))continue;
+            const auto login=activity.BrowsingLiveSession(owner,bindings->second.at(s.character));
+            if(!login&&!(admission.account==account&&admission.character==s.character))continue;
+            if(row.observedUs/1000000<login)continue;
+            admission.historyLogin[owner]=login;
+            auto& extent=admission.history[key];
+            const auto it=v.inventory.liveBagExtents.find(owner);
+            if(it!=v.inventory.liveBagExtents.end()&&it->second.first/1000000>=login)extent=it->second;
+        }else if(s.character.empty()&&(s.scope=="Bank"||s.scope=="Shared inventory"||s.scope=="Materials")){
+            auto& extent=admission.history[key];
+            const auto it=v.inventory.liveAccountExtents.find({account,s.scope});
+            if(it!=v.inventory.liveAccountExtents.end())extent=it->second;
+        }
+    }
+}
+// Build the effective API publication without mutating private observations
+// or changing any API success, access, failure or retry evidence.
+inline void RemoveLiveConflicts(ReadModel& v){
+    v.inventory.materialConflicts.clear();
+    v.inventory.positionConflicts.clear();
+    v.inventory.positionConflictRows.clear();
+    for(auto& entry:v.scopes)entry.second.liveConflict=entry.second.liveConflictScoped=false;
+    for(auto& state:v.inventory.states)state.liveConflict=state.liveConflictScoped=false;
+}
+
 // Capacity needs the positional extent only. Inventory also consumes
 // quantities, bindings and applicable instance data. ABI 1.7 template
 // equivalence cannot enumerate tools or standalone physical Armory stacks.
@@ -83,6 +184,11 @@ inline StorageDemand InspectStorageDemand(const ReadModel& v,const NativeInvento
     const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
     using namespace NativeInventory;
     if(scope=="Equipment")return {StoragePhysical,0};
+    if(!admission.history.empty()){
+        auto operational=admission;
+        operational.history.clear();
+        return InspectStorageDemand(v.operational?*v.operational:v,operational,account,scope,character,required);
+    }
     if(v.inventory.privateReadFailed||v.blockedCredentials.count(account)||
        !admission.HasScope(account,scope,character)||
        !admission.CompleteScope(v.inventory.liveItems,account,scope,character))return {required,0};
@@ -440,10 +546,12 @@ inline std::optional<RefreshStatus::Scope> EquipmentDisplayScope(
 }
 inline LiveStockSelection SelectLiveStock(const ReadModel& v,NativeInventory::LiveItemAdmission admission){
     LiveStockSelection out;
+    admission.history.clear();admission.historyLogin.clear();admission.retainedBags.clear();
     if(v.inventory.privateReadFailed||admission.account.empty()||v.blockedCredentials.count(admission.account))return out;
     const auto account=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==admission.account;});
     if(account==v.accounts.end())return out;
-    return NativeInventory::LiveStockSelection::From(v.inventory.liveItems,std::move(admission),v.inventory.rows);
+    const auto& source=v.operational?v.operational->inventory:v.inventory;
+    return NativeInventory::LiveStockSelection::From(source.liveItems,std::move(admission),source.rows);
 }
 // Shared immutable receipt lookup for item detail, including known zero
 // material quantities. Never resample context midway through a page render.
@@ -452,7 +560,7 @@ inline std::vector<NativeInventory::Slot> CurrentItemLocations(const ReadModel& 
     std::vector<NativeInventory::Slot> out;
     if(!id||admission.receipts.empty())return out;
     const auto selection=SelectLiveStock(v,admission);
-    const auto& rows=v.inventory.liveItems;
+    const auto& rows=v.operational?v.operational->inventory.liveItems:v.inventory.liveItems;
     const auto first=std::lower_bound(rows.begin(),rows.end(),id,[](const auto& row,uint32_t wanted){return row.slot.id<wanted;});
     for(auto it=first;it!=rows.end()&&it->slot.id==id;++it)
         if(selection.Selected(*it))out.push_back(it->slot);
@@ -467,6 +575,9 @@ template<class ScopeFresh>
 StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::string& account,
     const std::string& character,int64_t stat,const LiveStockSelection& live,ScopeFresh fresh,bool checkCoverage=true){
     using namespace NativeInventory;
+    if(v.operational)return EvaluateLooseStock(*v.operational,id,account,character,stat,live,fresh,checkCoverage);
+    if(!live.admission.history.empty()||!live.admission.retainedBags.empty())
+        return EvaluateLooseStock(v,id,account,character,stat,SelectLiveStock(v,live.admission),fresh,checkCoverage);
     StockAssessment out;
     if(!id||account.empty()||v.inventory.privateReadFailed||v.blockedCredentials.count(account))return out;
     const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==account;});
