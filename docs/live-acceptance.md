@@ -1,5 +1,11 @@
 # Live acceptance and regression scenarios
 
+## D16 — pending in-game verification on #1961
+
+- Check a stale cache on login with Quick Access visible and the main window closed. Compare the first provider read, API Activity and the footer. Repeat with a different character, while zoning and after credentials change. Pending work should defer only overlapping requests.
+- Keep a covered field under continuous observation. Stop observing, switch characters and compare the first eligible request after ten minutes with the preferred value. Use the original request starts to check the twenty-minute selection boundary. Include an unchanged observation and a manual sync while the value still differs.
+- Exercise revoked automatic and per-dataset settings during queued work. Repeat with explicit all-account sync. Check the [D16 contract](freshness.md) against the earlier scenarios below, including the independent Vault alarm, complete Special membership and missing reward data.
+
 ## D15.3 — pending in-game verification on #1959
 
 - Browse Inventory, selected item locations and Statistics after zoning and reopening the page. Check active and inactive bags, Bank, Shared inventory, Materials and a wallet balance spent to zero. Compare partial updates, a full API sync, disabling and re-enabling Live, and a restart. Check transfer, sale and spending eligibility separately.
