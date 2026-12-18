@@ -1,5 +1,11 @@
 # Live acceptance and regression scenarios
 
+## D15.3 — pending in-game verification on #1959
+
+- Browse Inventory, selected item locations and Statistics after zoning and reopening the page. Check active and inactive bags, Bank, Shared inventory, Materials and a wallet balance spent to zero. Compare partial updates, a full API sync, disabling and re-enabling Live, and a restart. Check transfer, sale and spending eligibility separately.
+- Verify same-period Vault display, reset, reminder suspension and removal. Check Ranger roster changes with unknown flags, manual choices and retained positives after disable. Confirm unchanged character browsing, Compare, Edit, Templates and active recognition.
+
+
 **Owner acceptance — 2026-12-10:** 64 of 66 presented functional checks accepted; no exceptions reported. This records the owner's actual stated scope, not exact DLL identity, independent host measurement, exhaustive edge-case verification, or a waiver of engineering/release gates. Previously accepted startup/seed integration and P0 closure remain accepted. See [roadmap](roadmap.md) for engineering and [release checklist](release-checklist.md) for distribution.
 
 ## Outstanding owner checks
