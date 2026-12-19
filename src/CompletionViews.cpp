@@ -388,7 +388,8 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
         }
         for (int tier = 0; tier < slots; ++tier) {
             const ClearEntry* entry = card.entries[tier];
-            const bool done = fetched && entry && entry->done;
+            const bool known = entry&&(fetched||entry->completionKnown);
+            const bool done = known && entry->done;
             const float x = chipStart + tier * (actualWidth + actualGap);
             const ImVec2 slotMin(x, centerY - chipHeight * 0.5f);
             const ImVec2 slotMax(x + actualWidth, centerY + chipHeight * 0.5f);
@@ -401,11 +402,11 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
             AlterEgo::CompletionTheme::DrawCompleteMark(
                 draw, ImVec2(x + std::min(7.0f * scale, actualWidth * 0.5f), centerY), done,
                 std::min(3.0f * scale, actualWidth * 0.4f));
-            if (!entry || !fetched) draw->AddText(ImVec2(x+3.0f*scale,centerY-lineH*0.5f),
+            if (!known) draw->AddText(ImVec2(x+3.0f*scale,centerY-lineH*0.5f),
                 AlterEgo::CompletionTheme::kUnknownText,"?");
             const std::string& text = card.labels[tier];
             const ImU32 ink = !entry ? AlterEgo::CompletionTheme::kUnknownText
-                : !fetched ? AlterEgo::CompletionTheme::kUnknownText
+                : !known ? AlterEgo::CompletionTheme::kUnknownText
                 : AlterEgo::CompletionTheme::Text(done);
             draw->PushClipRect(slotMin, slotMax, true);
             draw->AddText(ImVec2(x + 15.0f * scale, centerY - lineH * 0.5f),
@@ -437,7 +438,7 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
                 const auto split=info.find('\n');
                 UI::TooltipLine(info.substr(0,split).c_str(),UI::TooltipTitle);
                 if(split!=std::string::npos)UI::TooltipLine(info.c_str()+split+1);
-                UI::CompletionEvidenceLine(!entry||!fetched?UI::CompletionEvidence::Unverified:
+                UI::CompletionEvidenceLine(!known?UI::CompletionEvidence::Unverified:
                     done?UI::CompletionEvidence::Complete:UI::CompletionEvidence::Remaining,!entry?"No objective data":nullptr);
                 ImGui::EndTooltip();
             }
@@ -892,7 +893,7 @@ static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label,
 }
 
 static std::string ClearCompletionSummary(bool verified,size_t done,size_t total){
-    if(!verified || !total) return "Unverified";
+    if(!verified) return "Unverified";
     return std::to_string(done)+" / "+std::to_string(total)+" completed";
 }
 static bool RenderClearSectionToggle(int index, const char* title,
@@ -957,7 +958,8 @@ static void RenderDailyFractalSection(const std::string& dailyResetStr, const st
     }
 
     if (dailyFractals.empty()) {
-        if (rolloverPending) {
+        if (fractalVerified) ImGui::TextDisabled("  No current objectives");
+        else if (rolloverPending) {
             // The hard-coded date anchor can drift. Only derive a forecast
             // from yesterday's verified three T4 objectives, if available.
             const auto* forecast = ClearsRotation::NextFractalsFromLive(
@@ -1032,11 +1034,11 @@ static void RenderDailyFractalSection(const std::string& dailyResetStr, const st
 
         // Uncategorized fractals (no tier) — show as plain rows
         for (const auto& e : dailyFractals) {
-            if (!e.tier.empty() || (g_ClearsHideComplete && fractalVerified && e.done)) continue;
+            if (!e.tier.empty() || (g_ClearsHideComplete && (fractalVerified||e.completionKnown) && e.done)) continue;
             ImGui::Text("  ");
             ImGui::SameLine();
             ImGui::PushID(static_cast<int>(e.id));
-            RenderClearStatus(fractalVerified, e.done, e.name.c_str());
+            RenderClearStatus(fractalVerified||e.completionKnown, e.done, e.name.c_str());
             AlterEgo::UI::EntityContext("##fractal_other_actions",[&]{AchievementReferenceActions(e.name,e.id);});
             ImGui::PopID();
         }
@@ -1074,7 +1076,8 @@ static void RenderDailyBountySection(const std::string& dailyResetStr, const std
     }
 
     if (dailyBounties.empty()) {
-        if (rolloverPending) {
+        if (bountyVerified) ImGui::TextDisabled("  No current objectives");
+        else if (rolloverPending) {
             const int rotation = ClearsRotation::BountySet(utcNow);
             RenderBountyForecast(rotation,g_ClearLayouts[1],"Rotation forecast (unverified)");
         } else {
@@ -1086,7 +1089,7 @@ static void RenderDailyBountySection(const std::string& dailyResetStr, const std
         float gapBnty = 6.0f;
         float minBounty=125.0f*ImGui::GetFontSize()/13.0f;
         for(const auto& entry:dailyBounties){
-            if(g_ClearsHideComplete&&bountyVerified&&entry.done)continue;
+            if(g_ClearsHideComplete&&(bountyVerified||entry.completionKnown)&&entry.done)continue;
             std::string name=entry.name;
             if(name.rfind("Raid Bounty: ",0)==0)name=name.substr(13);
             if(BountyBossToWing(name))name=AlterEgo::RaidEncounterCatalog::Display(name);
@@ -1097,10 +1100,10 @@ static void RenderDailyBountySection(const std::string& dailyResetStr, const std
         float halfWBnty = std::max(1.0f,(availW-gapBnty*(bountyColumns-1))/bountyColumns);
         size_t visibleCount = 0;
         for (const auto& e : dailyBounties)
-            if (!g_ClearsHideComplete || !bountyVerified || !e.done) ++visibleCount;
+            if (!g_ClearsHideComplete || !(bountyVerified||e.completionKnown) || !e.done) ++visibleCount;
         std::vector<SL::Card> measures;
         for(size_t i=0;i<dailyBounties.size();++i)
-            if(!g_ClearsHideComplete||!bountyVerified||!dailyBounties[i].done)
+            if(!g_ClearsHideComplete||!(bountyVerified||dailyBounties[i].completionKnown)||!dailyBounties[i].done)
                 measures.push_back({i,halfWBnty,true,true});
         const auto packed=SL::Pack(measures,availW,gapBnty,bountyColumns);
         AlterEgo::CompletionTheme::RenderPackedRows(packed,
@@ -1133,7 +1136,7 @@ static void RenderDailyBountySection(const std::string& dailyResetStr, const std
 
             ImGui::PushID(static_cast<int>(e.id));
             RenderClearBanner(display, subtitle,
-                bountyVerified, e.done,
+                bountyVerified||e.completionKnown, e.done,
                 /*tooltip*/ nullptr, /*widthOverride*/ cell.width,
                 "",e.name.c_str(),false,e.id,wingId?BountyWingShortName(wingId):"");
             ImGui::PopID();
@@ -1155,6 +1158,7 @@ static void RenderWeeklyStrikeSection(const std::string& weeklyResetStr, const C
     const std::vector<ClearEntry>& dailyBounties, int64_t utcNow,
     int64_t weeklyEndUtc, bool bountyVerified, bool strikesVerified) {
     // ---- Weekly Strikes ----
+    strikesVerified=strikesVerified||weeklyStrikes.completionKnown;
     {
         char suffix[64];
         snprintf(suffix, sizeof(suffix), "(resets in %s)", weeklyResetStr.c_str());
@@ -1168,7 +1172,8 @@ static void RenderWeeklyStrikeSection(const std::string& weeklyResetStr, const C
     }
 
     if (weeklyStrikes.id == 0) {
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  No data");
+        if(strikesVerified)ImGui::TextDisabled("  No current objectives");
+        else ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  No data");
     } else {
         ImGui::Indent(4.0f);
         // Use the same native measured grid as the daily bounty cells.
@@ -1279,7 +1284,8 @@ static void RenderWeeklyRaidSection(const std::string& weeklyResetStr, const std
     }
 
     if (weeklyWings.empty()) {
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  No data");
+        if(raidsVerified)ImGui::TextDisabled("  No current objectives");
+        else ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  No data");
     } else {
         ImGui::Indent(4.0f);
         uint32_t embWingId = CurrentEmboldenedWingId();
@@ -1298,13 +1304,13 @@ static void RenderWeeklyRaidSection(const std::string& weeklyResetStr, const std
                 bool bitDone = (i < wing.bitDone.size()) ? wing.bitDone[i] : false;
                 ++totalCount;
                 if (bitDone) ++doneCount;
-                if (g_ClearsHideComplete && raidsVerified && bitDone) continue;
+                if (g_ClearsHideComplete && (raidsVerified||wing.completionKnown) && bitDone) continue;
                 WingEncChip c;
                 c.label = g_ClearLayouts[3]==SL::Mode::Narrow?AlterEgo::RaidEncounterCatalog::Display(wing.bitNames[i],false):shortEnc;
                 c.fullName = wing.bitNames[i];
                 if(const auto* encounter=AlterEgo::RaidEncounterCatalog::Find(c.fullName))c.canonicalName=encounter->canonical;
                 c.done = bitDone;
-                c.verified = raidsVerified && i < wing.bitDone.size();
+                c.verified = (raidsVerified||wing.completionKnown) && i < wing.bitDone.size();
                 c.bitIndex = i;
                 c.parentAchievement = wing.id;
                 c.secondary = IsSecondaryRaidEncounter(shortEnc);
@@ -1314,7 +1320,7 @@ static void RenderWeeklyRaidSection(const std::string& weeklyResetStr, const std
                 chips.push_back(c);
             }
 
-            const bool wingVerified=raidsVerified && wing.bitDone.size()==wing.bitNames.size();
+            const bool wingVerified=(raidsVerified||wing.completionKnown) && wing.bitDone.size()==wing.bitNames.size();
             if (g_ClearsHideComplete && wingVerified && totalCount>0 && chips.empty()) continue;
             ++visibleWings;
             ImGui::PushID((int)wing.id);

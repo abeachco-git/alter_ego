@@ -3,6 +3,7 @@
 // Both producer and consumer must independently check identity and semantics.
 #include "gw2live.h"
 #include <cstddef>
+#include <bit>
 #include <cstring>
 #include <type_traits>
 
@@ -86,6 +87,13 @@ inline bool capabilities(const GWL_ApiV1_7& a,uint64_t expected) noexcept {
     common.extended.location.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_EQUIPMENT_INSTANCES;
     return capabilities(common,expected&~GWL_CAP_EQUIPMENT_INSTANCES);
 }
+inline bool capabilities(const GWL_ApiV1_8& a,uint64_t expected) noexcept {
+    const auto bits=a.instances.vault.extended.location.appearance.scoped.observation.base.info.capabilities;
+    if(bits!=expected||bool(bits&GWL_CAP_ACHIEVEMENTS)!=(a.read_achievements!=nullptr))return false;
+    auto common=a.instances;
+    common.vault.extended.location.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_ACHIEVEMENTS;
+    return capabilities(common,expected&~GWL_CAP_ACHIEVEMENTS);
+}
 inline bool configuration_scope(GWL_ConfigurationScope scope) noexcept {
     return scope==GWL_CONFIGURATION_ACTIVE||scope==GWL_CONFIGURATION_ALL;
 }
@@ -131,6 +139,43 @@ inline bool optional_id(const GWL_U32& v) noexcept {return value(v);}
 template<class T,std::size_t N,class Check>
 inline bool all(const T (&a)[N],Check check) noexcept {
     for(const auto& v:a)if(!check(v))return false;
+    return true;
+}
+inline bool achievement_query(const GWL_AchievementQuery& q) noexcept {
+    return q.size==sizeof(q)&&q.limit&&q.limit<=GWL_MAX_ACHIEVEMENT_PAGE;
+}
+inline bool row(const GWL_AchievementRow& r) noexcept {
+    if(!slot(r.position_state)||r.reserved||!value(r.achievement_id)||!value(r.required)||!value(r.progress)||!flag(r.completed)||
+       !value(r.definition_extent)||!value(r.objective_word_count))return false;
+    if(r.position_state!=GWL_SLOT_OCCUPIED){
+        if(r.achievement_id.state||r.required.state||r.progress.state||r.completed.state||r.definition_extent.state||r.objective_word_count.state)return false;
+    }else if(!r.achievement_id.state||!r.achievement_id.value)return false;
+    if(r.completed.state&&(!r.required.state||!r.required.value||!r.progress.state||
+       r.completed.value!=uint32_t(r.progress.value>=r.required.value)))return false;
+    if(r.objective_word_count.value>GWL_MAX_ACHIEVEMENT_WORDS)return false;
+    uint32_t set=0;
+    for(uint32_t i=0;i<GWL_MAX_ACHIEVEMENT_WORDS;++i){
+        if(i>=r.objective_word_count.value){if(r.objective_bits[i])return false;}
+        else set+=std::popcount(r.objective_bits[i]);
+    }
+    if(r.objective_word_count.state&&r.progress.state&&set!=r.progress.value)return false;
+    return true;
+}
+inline bool row(const GWL_AchievementPage& p) noexcept {
+    if(p.size!=sizeof(p)||p.reserved||p.count>GWL_MAX_ACHIEVEMENT_PAGE||
+       p.count>(p.start<p.total?p.total-p.start:0u)||!value(p.rotation)||
+       (!p.category_id&&p.rotation.state))return false;
+    for(uint32_t i=0;i<GWL_MAX_ACHIEVEMENT_PAGE;++i){
+        if(!row(p.rows[i])||(i>=p.count&&p.rows[i].position_state!=GWL_SLOT_UNKNOWN))return false;
+    }
+    return true;
+}
+inline bool achievement_reply(const GWL_AchievementQuery& q,const GWL_AchievementPage& p,GWL_Status status) noexcept {
+    if(!achievement_query(q)||!row(p)||q.category_id!=p.category_id||q.start!=p.start)return false;
+    const auto remaining=p.start<p.total?p.total-p.start:0u;
+    const auto expected=remaining<q.limit?remaining:q.limit;
+    if(p.count!=expected||!successful_read(status))return false;
+    if(status==GWL_OK)for(uint32_t i=0;i<p.count;++i)if(p.rows[i].position_state==GWL_SLOT_UNKNOWN)return false;
     return true;
 }
 inline bool row(const GWL_BuildRow& r) noexcept {

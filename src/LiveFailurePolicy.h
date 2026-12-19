@@ -25,7 +25,7 @@ public:
         HostAdmission hostAdmission=HostAdmission::NotTracked;
     };
 private:
-    std::array<Entry,14> entries_{};
+    std::array<Entry,26> entries_{};
     bool sharedSuspended_=false;
     // Extensions share the owning operation's admission/cooldown; they
     // never create a competing acquisition, retry or freshness domain.
@@ -42,9 +42,9 @@ private:
         }
     }
     static constexpr uint64_t BaseOperation(uint64_t bit){
-        for(unsigned i=1;i<14;++i){
+        for(unsigned i=1;i<26;++i){
             const auto base=uint64_t{1}<<i;
-            if(base!=GWL_CAP_EQUIPMENT_DYES&&(OperationBits(base)&bit)==bit&&bit)return base;
+            if((i<14||base==GWL_CAP_ACHIEVEMENTS)&&base!=GWL_CAP_EQUIPMENT_DYES&&(OperationBits(base)&bit)==bit&&bit)return base;
         }
         return 0;
     }
@@ -71,12 +71,12 @@ public:
         auto result=advertised;
         for(unsigned i=1;i<entries_.size();++i){
             const auto bit=uint64_t{1}<<i;
-            if(bit!=GWL_CAP_EQUIPMENT_DYES&&Admission(bit,now)!=GWL_OK)result&=~OperationBits(bit);
+            if((i<14||bit==GWL_CAP_ACHIEVEMENTS)&&bit!=GWL_CAP_EQUIPMENT_DYES&&Admission(bit,now)!=GWL_OK)result&=~OperationBits(bit);
         }
         return result;
     }
     bool SharedSuspended()const{return sharedSuspended_;}
-    const std::array<Entry,14>& Entries()const{return entries_;}
+    const std::array<Entry,26>& Entries()const{return entries_;}
     uint64_t Degraded()const{
         uint64_t bits=0;
         for(unsigned i=1;i<entries_.size();++i){
@@ -96,11 +96,11 @@ public:
     }
     static constexpr uint64_t WithExtensions(uint64_t mask){
         uint64_t result=mask;
-        for(unsigned i=1;i<14;++i)if(mask&(uint64_t{1}<<i))result|=OperationBits(uint64_t{1}<<i);
+        for(unsigned i=1;i<26;++i)if((i<14||i==25)&&(mask&(uint64_t{1}<<i)))result|=OperationBits(uint64_t{1}<<i);
         return result;
     }
     uint64_t Suspended()const{
-        if(sharedSuspended_)return (GWL_CAP_KNOWN_V1_1|GWL_CAP_CHARACTER_LOCATION|GWL_CAP_EQUIPMENT_DYES|GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT|GWL_CAP_EQUIPMENT_INSTANCES)&~GWL_CAP_BENIGN_ECHO;
+        if(sharedSuspended_)return (GWL_CAP_KNOWN_V1_1|GWL_CAP_CHARACTER_LOCATION|GWL_CAP_EQUIPMENT_DYES|GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT|GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_ACHIEVEMENTS)&~GWL_CAP_BENIGN_ECHO;
         uint64_t bits=0;
         for(unsigned i=1;i<entries_.size();++i)if(entries_[i].suspended)bits|=uint64_t{1}<<i;
         return bits;

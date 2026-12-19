@@ -251,7 +251,7 @@ Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,cons
              result.disposition==ReadDisposition::ProviderStatus)?result.status:GWL_BUSY;
         state->failures.Finish(capability,outcome,Clock::now(),result.malformedReply,result.status);
         constexpr uint64_t tracked=GWL_CAP_BUILD|GWL_CAP_EQUIPMENT|GWL_CAP_INVENTORY|
-            GWL_CAP_BANK|GWL_CAP_SHARED_INVENTORY|GWL_CAP_MATERIALS|GWL_CAP_WALLET|GWL_CAP_RANGER_PETS|GWL_CAP_VAULT;
+            GWL_CAP_BANK|GWL_CAP_SHARED_INVENTORY|GWL_CAP_MATERIALS|GWL_CAP_WALLET|GWL_CAP_RANGER_PETS|GWL_CAP_VAULT|GWL_CAP_ACHIEVEMENTS;
         if((capability&tracked)&&result.disposition==ReadDisposition::Accepted)
             state->failures.AwaitAdmission(capability,issued.request_id);
         finish.pending=false;
@@ -1515,6 +1515,9 @@ Observation<GWL_BoundItemRow> ReadBoundSharedInventory(const GWL_Request& issued
 }
 Observation<GWL_BoundItemRow> ReadBoundBank(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current){
     return ReadOnWorker<GWL_BoundItemRow>(GWL_CAP_BANK,issued,current,[&](Manager& manager){return manager.ReadBoundBank(issued,capacity,current);});
+}
+Observation<GWL_AchievementPage> ReadAchievements(const GWL_Request& issued,const GWL_AchievementQuery& query,const CurrentContext& current){
+    return ReadOnWorker<GWL_AchievementPage>(GWL_CAP_ACHIEVEMENTS,issued,current,[&](Manager& manager){return manager.ReadAchievements(issued,query,current);});
 }
 Observation<VaultReadRow> ReadVaultSelected(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,const CurrentContext& current){
     return ReadOnWorker<VaultReadRow>(GWL_CAP_VAULT,issued,current,[&](Manager& manager){return manager.ReadVaultSelected(issued,expected,current);});

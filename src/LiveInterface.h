@@ -29,6 +29,7 @@ static_assert(sizeof(GWL_ApiV1_2)==224&&sizeof(GWL_ApiV1_3)==232&&
 static_assert(sizeof(GWL_ApiV1_4)==240&&offsetof(GWL_ApiV1_4,read_locations)==232);
 static_assert(sizeof(GWL_ApiV1_5)==288&&offsetof(GWL_ApiV1_5,read_extended_build)==240);
 static_assert(sizeof(GWL_ApiV1_6)==296&&offsetof(GWL_ApiV1_6,read_independent_vault)==288);
+static_assert(sizeof(GWL_ApiV1_8)==312&&offsetof(GWL_ApiV1_8,read_achievements)==304);
 static_assert(sizeof(GWL_ApiV1_7)==304&&offsetof(GWL_ApiV1_7,read_equipment_instances)==296);
 static_assert(sizeof(GWL_EquipmentRow)==88&&sizeof(GWL_EquipmentAppearanceRow)==152&&
               offsetof(GWL_EquipmentAppearanceRow,dyes)==88);
@@ -45,19 +46,21 @@ inline void ValidateInterfacePrefix(const GWL_Api& api,
 // Both installation sources negotiate the exported interface. Probe the highest
 // supported minor first, then older reviewed revisions ONLY on explicit ABI
 // incompatibility. A malformed success or any other failure is terminal.
-inline GWL_ApiV1_7 NegotiateEquipmentInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_EQUIPMENT_INSTANCES_MINOR){
-    Require(maxMinor<=GWL_ABI_EQUIPMENT_INSTANCES_MINOR,"interface_abi");
+inline GWL_ApiV1_8 NegotiateAchievementInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_ACHIEVEMENTS_MINOR){
+    Require(maxMinor<=GWL_ABI_ACHIEVEMENTS_MINOR,"interface_abi");
     Require(discover!=nullptr,"interface_export");
     for(std::uint32_t minor=maxMinor;;--minor){
-        GWL_ApiV1_7 api{};
-        std::memset(&api,0,sizeof(api));
+        GWL_ApiV1_8 full{};
+        auto& api=full.instances;
+        std::memset(&full,0,sizeof(full));
         auto& extended=api.vault.extended;
         auto& location=extended.location;
         auto& appearance=location.appearance;
         auto& scoped=appearance.scoped;
         auto& observation=scoped.observation;
         auto& base=observation.base;
-        const std::uint32_t size=minor==GWL_ABI_EQUIPMENT_INSTANCES_MINOR?sizeof(api):
+        const std::uint32_t size=minor==GWL_ABI_ACHIEVEMENTS_MINOR?sizeof(full):
+            minor==GWL_ABI_EQUIPMENT_INSTANCES_MINOR?sizeof(api):
             minor==GWL_ABI_INDEPENDENT_VAULT_MINOR?sizeof(api.vault):
             minor==GWL_ABI_EXTENDED_MINOR?sizeof(extended):
             minor==GWL_ABI_LOCATION_MINOR?sizeof(location):
@@ -74,6 +77,9 @@ inline GWL_ApiV1_7 NegotiateEquipmentInterface(GWL_Discover discover,std::uint32
         ValidateInterfacePrefix(base,size,minor,mask);
         bool valid=false;
         switch(minor){
+        case GWL_ABI_ACHIEVEMENTS_MINOR:
+            valid=(mask&~(GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT|GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_ACHIEVEMENTS))==LocationMask&&
+                gwl_contract::capabilities(full,mask);break;
         case GWL_ABI_EQUIPMENT_INSTANCES_MINOR:
             valid=(mask&~(GWL_CAP_EXTENDED_FIELDS|GWL_CAP_INDEPENDENT_VAULT|GWL_CAP_EQUIPMENT_INSTANCES))==LocationMask&&
                 gwl_contract::capabilities(api,mask);break;
@@ -96,10 +102,14 @@ inline GWL_ApiV1_7 NegotiateEquipmentInterface(GWL_Discover discover,std::uint32
         }
         Require(valid,"interface_capabilities");
         // Reject a provider that populated bytes outside the negotiated extent.
-        const auto* raw=reinterpret_cast<const unsigned char*>(&api);
-        Require(std::all_of(raw+size,raw+sizeof(api),[](unsigned char c){return c==0;}),"interface_extent");
-        return api;
+        const auto* raw=reinterpret_cast<const unsigned char*>(&full);
+        Require(std::all_of(raw+size,raw+sizeof(full),[](unsigned char c){return c==0;}),"interface_extent");
+        return full;
     }
+}
+inline GWL_ApiV1_7 NegotiateEquipmentInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_EQUIPMENT_INSTANCES_MINOR){
+    Require(maxMinor<=GWL_ABI_EQUIPMENT_INSTANCES_MINOR,"interface_abi");
+    return NegotiateAchievementInterface(discover,maxMinor).instances;
 }
 inline GWL_ApiV1_6 NegotiateHostInterface(GWL_Discover discover,std::uint32_t maxMinor=GWL_ABI_INDEPENDENT_VAULT_MINOR){
     Require(maxMinor<=GWL_ABI_INDEPENDENT_VAULT_MINOR,"interface_abi");
@@ -278,6 +288,27 @@ Observation<GWL_LocationRow> InvokeLocationRead(GWL_ReadLocations reader,uint32_
     if(result.disposition==ReadDisposition::Accepted&&result.status!=GWL_PARTIAL)
         return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{},true};
     return result;
+}
+template<class Current>
+Observation<GWL_AchievementPage> InvokeAchievementRead(GWL_ReadAchievements reader,uint32_t token,
+    GWL_Request issued,const GWL_AchievementQuery& query,Current&& current){
+    if(!reader||!token)return {};
+    if(!gwl_contract::request(issued)||!gwl_contract::achievement_query(query))
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{}};
+    const auto before=current();
+    if(!before||!gwl_contract::same_context(issued.context,*before))
+        return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
+    std::vector<GWL_AchievementPage> pages(1);
+    GWL_Result received{};
+    const auto status=reader(token,&issued,&query,&received,pages.data(),sizeof(GWL_AchievementPage));
+    const auto after=current();
+    if(!after||!gwl_contract::same_context(issued.context,*after))
+        return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
+    if(!gwl_contract::successful_read(status))return {ReadDisposition::ProviderStatus,status,{},{}};
+    if(!gwl_contract::result(status,issued,*after,received,1,1)||received.count!=1||
+       !gwl_contract::achievement_reply(query,pages.front(),status))
+        return {ReadDisposition::InvalidPayload,GWL_INVALID_ARGUMENT,{},{},true};
+    return {ReadDisposition::Accepted,status,received,std::move(pages)};
 }
 template<class Current>
 Observation<GWL_VaultRow> InvokeVaultRead(GWL_ReadVault reader,uint32_t token,GWL_Request issued,

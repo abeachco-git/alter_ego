@@ -411,6 +411,46 @@ typedef struct GWL_ApiV1_7 {
     GWL_ApiV1_6 vault;
     GWL_ReadEquipmentInstances read_equipment_instances;
 } GWL_ApiV1_7;
+/* ABI 1.8: one bounded achievement definition/member page. Query category 0
+ * selects the global definition index; positive IDs select current native
+ * category membership (not UI visibility or entitlement). Positions are
+ * implicit: start + row index. Position state uses GWL_SLOT_*: EMPTY is a
+ * successfully read null definition reference, not uncompleted achievement;
+ * UNKNOWN is unresolved/unreadable. Only OCCUPIED carries an achievement ID.
+ * Progress is observed accumulated credit, not the displayed current tier.
+ * Completed means the qualified final target is met, not reward claim,
+ * repeat exhaustion, or visibility.
+ * The bitfield reports observed zero-based credit indices; definition_extent
+ * is not necessarily its length or the UI checklist length. Do not truncate
+ * words to extent or infer completion of an omitted position. Rotation is
+ * an observed sequence token, not a reset deadline or persistent period ID.
+ * GWL_OK means complete identified/empty positional coverage for this page alone.
+ * Optional absent progress does not downgrade identified membership.
+ * Pages are distinct observations, not an atomic whole-account snapshot. */
+#define GWL_ABI_ACHIEVEMENTS_MINOR 8u
+#define GWL_CAP_ACHIEVEMENTS (UINT64_C(1)<<25)
+#define GWL_MAX_ACHIEVEMENT_PAGE 64u
+#define GWL_MAX_ACHIEVEMENT_WORDS 64u
+typedef struct GWL_AchievementQuery {
+    uint32_t size, category_id, start, limit;
+} GWL_AchievementQuery;
+typedef struct GWL_AchievementRow {
+    uint32_t position_state, reserved;
+    GWL_U32 achievement_id, required, progress, completed, definition_extent, objective_word_count;
+    uint32_t objective_bits[GWL_MAX_ACHIEVEMENT_WORDS];
+} GWL_AchievementRow;
+typedef struct GWL_AchievementPage {
+    uint32_t size, category_id, start, total, count, reserved;
+    GWL_U32 rotation;
+    GWL_AchievementRow rows[GWL_MAX_ACHIEVEMENT_PAGE];
+} GWL_AchievementPage;
+/* Result.count is one page, including a qualified zero-row page.
+ * page_bytes is writable capacity; no caller storage changes on failure. */
+typedef GWL_Status (GWL_CALL *GWL_ReadAchievements)(uint32_t,const GWL_Request*,const GWL_AchievementQuery*,GWL_Result*,GWL_AchievementPage*,uint32_t);
+typedef struct GWL_ApiV1_8 {
+    GWL_ApiV1_7 instances;
+    GWL_ReadAchievements read_achievements;
+} GWL_ApiV1_8;
 typedef GWL_Status (GWL_CALL *GWL_Discover)(uint32_t,uint32_t,uint32_t,GWL_Api*);
 GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* output);
 #ifdef __cplusplus

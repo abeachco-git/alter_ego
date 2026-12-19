@@ -18,7 +18,7 @@ inline constexpr int64_t SpecializationDebounceSeconds=8;
 // Live observation policy belongs to the same refresh decision engine as
 // ArenaNet. These intervals are monotonic attempt pacing, not API clocks.
 enum class LiveReadScope { ActiveBuild, ActiveEquipment, InactiveBuild, InactiveEquipment,
-    Inventory, SharedInventory, Wallet, Bank, Materials, Vault, PetCollection, SecondaryCollections };
+    Inventory, SharedInventory, Wallet, Bank, Materials, Vault, PetCollection, SecondaryCollections, Clears };
 inline constexpr int64_t LiveConfigurationSeconds=5, LiveInventorySeconds=10,
     LiveStorageSeconds=15, LivePetCollectionSeconds=30;
 inline constexpr auto LiveBusyRetry=std::chrono::seconds(1);
@@ -30,7 +30,7 @@ inline constexpr int64_t LiveReadSeconds(LiveReadScope scope){
     switch(scope){
     case LiveReadScope::ActiveBuild:case LiveReadScope::ActiveEquipment:return LiveConfigurationSeconds;
     case LiveReadScope::Inventory:case LiveReadScope::SharedInventory:case LiveReadScope::Wallet:return LiveInventorySeconds;
-    case LiveReadScope::Bank:case LiveReadScope::Materials:case LiveReadScope::Vault:return LiveStorageSeconds;
+    case LiveReadScope::Bank:case LiveReadScope::Materials:case LiveReadScope::Vault:case LiveReadScope::Clears:return LiveStorageSeconds;
     case LiveReadScope::PetCollection:return LivePetCollectionSeconds;
     case LiveReadScope::InactiveBuild:case LiveReadScope::InactiveEquipment:case LiveReadScope::SecondaryCollections:return 0;
     }

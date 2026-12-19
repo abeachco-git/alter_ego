@@ -132,6 +132,9 @@ public:
     template<class Current> Observation<GWL_BoundItemRow> ReadBoundBank(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return module_.ReadBoundBank(issued,capacity,std::forward<Current>(current));
     }
+    template<class Current> Observation<GWL_AchievementPage> ReadAchievements(const GWL_Request& issued,const GWL_AchievementQuery& query,Current&& current){
+        return module_.ReadAchievements(issued,query,std::forward<Current>(current));
+    }
     template<class Current> Observation<VaultReadRow> ReadVaultSelected(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,Current&& current){
         return module_.ReadVaultSelected(issued,expected,std::forward<Current>(current));
     }

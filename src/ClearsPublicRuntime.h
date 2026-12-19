@@ -14,6 +14,7 @@ struct ClearEntry {
     int32_t max = 0;
     std::vector<std::string> bitNames;
     std::vector<bool> bitDone;
+    bool completionKnown = false; // display-only independent row evidence
 };
 
 
@@ -28,6 +29,7 @@ ClearCategoryResult AcquireClearCategory(size_t category,int64_t epoch,const std
 std::vector<ClearEntry> FetchAchievementDetails(size_t section,const ClearsPublicEpoch::Category& category,
     const std::vector<uint32_t>& ids,bool force);
 // Account snapshots contribute only previously qualified public fingerprints.
+std::vector<ClearEntry> ResolveLiveDefinitions(const std::vector<uint32_t>& ids,bool allowFetch);
 void RememberDailyFingerprint(size_t category,int64_t epoch,const std::vector<uint32_t>& ids);
 void Reset();
 WikiConsumers::Anchor RaidAnchor();

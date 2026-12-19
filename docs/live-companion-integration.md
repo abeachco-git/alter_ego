@@ -265,3 +265,7 @@ These links are archival evidence, not active instructions. The original full le
 
 <a id="d13-r4--capture-arbitration-and-current-evidence-continuity"></a>[Evidence](https://github.com/abeachco-git/alter_ego/blob/b677c719f8ff71cd1e901a7f86b214f74e56c871/docs/live-companion-integration.md#d13-r4--capture-arbitration-and-current-evidence-continuity)
 
+
+## Clears — ABI 1.8 source candidate
+
+The host negotiates the additive achievements interface with explicit incompatibility fallback to earlier reviewed ABI revisions. Only visible Clears demand reads category 88, 475 and 477 at the existing 15-second storage/Vault cadence. Independent positional membership and fields are retained in memory within the account credential and UTC daily/weekly epoch; never persisted into the API cache. Public definitions resolve IDs and encounter labels; they do not validate native progress. Complete zero membership replaces prior membership; unknown positions or fields preserve qualified neighbors. Weekly bit projection requires the published definition extent to match the current public objective list; unsupported geometry stays unverified or uses independently reset-qualified API evidence. The general achievement browser is unchanged. See [freshness](freshness.md) for precedence, propagation eligibility, and reset contracts.

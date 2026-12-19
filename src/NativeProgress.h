@@ -5,6 +5,7 @@
 #include "RefreshEngine.h"
 #include "ApiActivity.h"
 #include "ClearsReset.h"
+#include "AutoRefreshPolicy.h"
 #include <chrono>
 #include <ctime>
 #include <memory>
@@ -88,8 +89,10 @@ inline AchievementResult FetchAchievements(const std::string& root,const NativeA
     const auto path=std::string("/v2/account/achievements");
     auto r=NativeAccounts::Request(a,resetRefresh?ClearsReset::FreshPath(path,ClearsReset::RequestToken()):path,
         {"progression"},resetRefresh?ClearsReset::NoCacheHeaders:"",false,cancelled);
+    if(AutoRefreshPolicy::BeforeSend::RetiredCurrent())return {0,{}, {},true};
     if(resetRefresh&&(r.status==400||r.status==404))
         r=NativeAccounts::Request(a,path,{"progression"},ClearsReset::NoCacheHeaders,false,cancelled);
+    if(AutoRefreshPolicy::BeforeSend::RetiredCurrent())return {0,{}, {},true};
     if(stopped())return {0,"Cancelled",{}};
     if(!NativeAccounts::Current(a))return {0,"Account changed",{}};
     if(!resetRefresh&&r.Neutral()){

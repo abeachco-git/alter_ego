@@ -170,6 +170,26 @@ std::vector<ClearEntry> FetchAchievementDetails(size_t section,const ClearsPubli
 }
 
 
+std::vector<ClearEntry> ResolveLiveDefinitions(const std::vector<uint32_t>& ids,bool allowFetch){
+    namespace D=AlterEgo::AchievementDefinitions;
+    if(allowFetch){
+        auto missing=D::MakePlan(ids,false,true);
+        if(!missing.empty())(void)D::AcquirePlanned(ids,missing,false);
+    }
+    auto& owner=D::Owner();
+    std::lock_guard<std::mutex> lock(owner.mutex);
+    std::vector<ClearEntry> entries;
+    for(auto id:ids){
+        auto it=owner.records.find(id);
+        if(it==owner.records.end()||!it->second.def)continue;
+        const auto& def=*it->second.def;
+        ClearEntry e;e.id=id;e.name=def.name;e.max=def.max_count;
+        for(const auto& bit:def.bits)e.bitNames.push_back(bit.text);
+        entries.push_back(std::move(e));
+    }
+    return entries;
+}
+
 void RememberDailyFingerprint(size_t category,int64_t epoch,const std::vector<uint32_t>& ids){g_ClearsPublicEpochs.RememberDailyFingerprint(category,epoch,ids);}
 void Reset(){g_ClearsPublicEpochs.Reset();}
 AlterEgo::WikiConsumers::Anchor RaidAnchor(){

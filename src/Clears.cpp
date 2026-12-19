@@ -27,6 +27,7 @@
 #include "NativeProgress.h"
 #include "AchievementRuntime.h"
 #include "LiveVaultPolicy.h"
+#include "LiveClearsPolicy.h"
 #include "PublicCatalog.h"
 #include "LiveRuntime.h"
 #include "ObservationTime.h"
@@ -192,6 +193,16 @@ struct LiveVaultEvidence {
 };
 static LiveVaultEvidence g_LiveVaultEvidence;
 static std::array<LV::IndependentGroupState,3> g_IndependentVaultEvidence;
+namespace LC=AlterEgo::LiveClears;
+static std::array<LC::Category,3> g_LiveClearCategories;
+static std::array<int64_t,4> g_ClearApiObservedUs{},g_ClearApiMembershipUs{};
+static uint64_t g_LiveClearCredential=0;
+static LV::DemandEpoch g_LiveClearDemand;
+static AlterEgo::LiveDemand::Cadence<AlterEgo::RefreshEngine::LiveReadScope::Clears> g_LiveClearCadence;
+static bool g_LiveClearPending=false;
+static std::array<bool,3> g_LiveClearPendingCategories{};
+static uint64_t g_LiveClearPendingDemand=0;
+static std::string g_LiveClearAccount;
 struct VaultDisplayCoverage {
     std::string account;
     std::array<int64_t,3> ends{};
@@ -490,10 +501,174 @@ static void PollLiveVault(){
         },finish);
     }catch(...){if(claimed){std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;}}
 }
+static int64_t ClearEpoch(size_t section,int64_t now){
+    const auto wall=std::chrono::system_clock::from_time_t(static_cast<std::time_t>(now));
+    return ResetEpoch(section<2?CalcLastDailyReset(wall):CalcLastWeeklyReset(wall));
+}
+static bool ClearLiveEligibleLocked(size_t section,int64_t now){
+    return LH::Status().enabled&&g_LiveClearAccount==g_ClearsCacheAccount&&
+        g_LiveClearCredential==AlterEgo::NativeAccounts::SelectionRevision().credentials&&
+        g_LiveClearCategories[std::min(section,size_t(2))].epoch==ClearEpoch(section,now);
+}
+static bool ClearLiveCoveredLocked(size_t section,int64_t now){
+    return ClearLiveEligibleLocked(section,now)&&LC::Covered(g_LiveClearCategories[std::min(section,size_t(2))],section,now);
+}
+static bool ClearLivePendingLocked(size_t section){
+    return AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Clears)&&
+        (LH::InitializingFor(g_ClearsCacheAccount)||(g_LiveClearPending&&g_LiveClearAccount==g_ClearsCacheAccount&&
+            g_LiveClearDemand.Current(g_LiveClearPendingDemand)&&g_LiveClearPendingCategories[std::min(section,size_t(2))]));
+}
+static void SortClearWings(std::vector<ClearEntry>& entries){
+    static const std::unordered_map<uint32_t,int> order={{9128,1},{9147,2},{9182,3},{9144,4},{9111,5},{9120,6},{9156,7},{9181,8}};
+    std::sort(entries.begin(),entries.end(),[](const auto& x,const auto& y){
+        const auto a=order.find(x.id),b=order.find(y.id);
+        return (a==order.end()?99:a->second)<(b==order.end()?99:b->second);
+    });
+}
+static void PollLiveClears(bool manual=false){
+    namespace A=AlterEgo::AutoRefreshPolicy;
+    const auto sample=LH::HasCapability(GWL_CAP_ACHIEVEMENTS)?LH::CurrentGameplay():std::nullopt;
+    if(!sample)return;
+    uint64_t ticket=0;
+    const bool canAcquire=LH::CanAcquire(GWL_CAP_ACHIEVEMENTS);
+    {
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        if(sample->address.account!=g_ClearsCacheAccount)return;
+        if(manual)g_LiveClearDemand.RequestManual(sample->wire);
+        manual=g_LiveClearDemand.Manual(sample->wire);
+        if(!manual&&!A::LiveIncluded(A::Dataset::Clears))return;
+        ticket=g_LiveClearDemand.Begin();
+        if(g_LiveClearAccount!=sample->address.account||g_LiveClearCredential!=sample->address.credentialGeneration){
+            g_LiveClearCategories={};g_LiveClearCadence={};
+            g_LiveClearAccount=sample->address.account;g_LiveClearCredential=sample->address.credentialGeneration;
+        }
+        if(!canAcquire||g_LiveClearPending||!g_LiveClearCadence.Claim(sample->wire,manual,std::chrono::steady_clock::now()))return;
+        g_LiveClearDemand.ConsumeManual();g_LiveClearPending=true;g_LiveClearPendingDemand=ticket;g_LiveClearPendingCategories.fill(true);
+    }
+    const auto finish=[] {std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveClearPending=false;g_LiveClearPendingCategories={};};
+    try{
+        AlterEgo::Background::Workers().Launch([sample=*sample,ticket,manual,finish,authorization=A::Admission{}]{
+            const auto run=[&]{
+                const auto owner=AlterEgo::NativeAccounts::FindLinked(sample.address.account);
+                if(owner.generation!=sample.address.credentialGeneration)return;
+                const auto current=[&]()->std::optional<GWL_Context>{
+                    if(!manual&&!A::LiveIncluded(A::Dataset::Clears))return {};
+                    const auto fresh=LH::CurrentGameplay();
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    if(!fresh||!g_LiveClearDemand.Current(ticket)||g_ClearsCacheAccount!=sample.address.account||
+                       !gwl_contract::same_context(fresh->wire,sample.wire))return {};
+                    return fresh->wire;
+                };
+                for(size_t i=0;i<LC::Categories.size();++i){
+                    AlterEgo::Background::Checkpoint();
+                    struct RetireCategory{
+                        size_t index;
+                        ~RetireCategory(){std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveClearPendingCategories[index]=false;}
+                    } retire{i};
+                    if(!current())return;
+                    const auto request=LH::NewGameplayRequest(sample);if(!request)return;
+                    const auto stamp=AlterEgo::Cache::ObservationTime();
+                    const auto epoch=ClearEpoch(i,stamp/1000000);
+                    if(!ClearsReset::GracePassed(epoch,stamp/1000000))continue;
+                    const GWL_AchievementQuery query{sizeof(GWL_AchievementQuery),LC::Categories[i],0,GWL_MAX_ACHIEVEMENT_PAGE};
+                    const auto reply=LH::ReadAchievements(*request,query,current);
+                    const auto received=std::chrono::steady_clock::now();
+                    if(AlterEgo::Live::CaptureDeferred(reply)){
+                        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                        if(g_LiveClearDemand.Current(ticket)){
+                            g_LiveClearCadence.Deferred(request->context,received);
+                            if(manual)g_LiveClearDemand.RequestManual(request->context);
+                        }
+                        return;
+                    }
+                    if(reply.disposition!=AlterEgo::Live::ReadDisposition::Accepted)continue;
+                    using Admission=AlterEgo::Live::FailurePolicy::HostAdmission;
+                    std::vector<uint32_t> ids;
+                    const bool admitted=AlterEgo::NativeAccounts::CommitIfCharacterCurrent(owner,sample.address,[&]{
+                        if(!current())return false;
+                        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                        if(!g_LiveClearDemand.Current(ticket)||g_ClearsCacheAccount!=sample.address.account||
+                           ClearEpoch(i,std::time(nullptr))!=epoch)return false;
+                        auto& cat=g_LiveClearCategories[i];
+                        if(!cat.Accept(reply.rows.front(),reply.status,epoch,stamp))return false;
+                        for(const auto& [id,row]:cat.rows){(void)row;ids.push_back(id);}
+                        g_LiveClearCadence.Accepted(request->context,stamp,received);
+                        return true;
+                    });
+                    LH::ReportAdmission(GWL_CAP_ACHIEVEMENTS,*request,admitted?Admission::Admitted:Admission::Withheld);
+                    if(!admitted)continue;
+                    // Public metadata is not a precondition of native evidence.
+                    // Resolve on this worker after the shared capture lease has ended.
+                    const A::Dispatch dispatch(authorization,manual,A::Dataset::PublicCatalog);
+                    auto definitions=ResolveLiveDefinitions(ids,manual||authorization.Allows(A::Dataset::PublicCatalog));
+                    if(!current())return;
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    if(!g_LiveClearDemand.Current(ticket)||ClearEpoch(i,std::time(nullptr))!=epoch||
+                        g_ClearsCacheAccount!=sample.address.account)continue;
+                    for(auto& e:definitions){
+                        if(i==0)e.tier=ParseFractalTier(e.name);
+                        g_LiveClearCategories[i].definitions[e.id]=std::move(e);
+                    }
+                }
+            };
+            run();finish();
+        },finish);
+    }catch(...){finish();}
+}
+static bool ClearSectionProjectedLocked(size_t section,std::vector<ClearEntry>& entries,int64_t now,int64_t& displayStamp){
+    if(!ClearLiveEligibleLocked(section,now))return false;
+    const auto& cat=g_LiveClearCategories[std::min(section,size_t(2))];
+    const auto apiStamp=g_ClearApiObservedUs[section];
+    const bool apiQualified=AlterEgo::SectionRefresh::VerifiedPeriod(g_ClearsSectionSuccess[section],now,
+        ClearEpoch(section,now)+ClearsReset::kResetBufferSeconds);
+    const auto prior=entries;
+    const bool useMembership=cat.membership.stamp&&
+        AlterEgo::RefreshEngine::PreferInGame(cat.membership.stamp,g_ClearApiMembershipUs[section]);
+    if(useMembership){
+        entries.clear();
+        for(auto id:cat.membership.value){
+            const auto it=cat.definitions.find(id);
+            if(!LC::InSection(section,id))continue;
+            if(it==cat.definitions.end()&&section>=2)continue;
+            if(it!=cat.definitions.end()&&!LC::Rendered(section,it->second))continue;
+            ClearEntry e;
+            if(it!=cat.definitions.end())e=it->second;
+            else{e.id=id;e.name="Achievement "+std::to_string(id);}
+
+            if(const auto old=std::find_if(prior.begin(),prior.end(),[&](const auto& x){return x.id==id;});old!=prior.end()&&apiQualified){
+                e.done=old->done;e.current=old->current;
+                if(e.bitNames==old->bitNames)e.bitDone=old->bitDone;
+            }
+            entries.push_back(std::move(e));
+        }
+        if(section==2)SortClearWings(entries);
+    }
+    bool complete=useMembership?LC::MetadataComplete(cat,section):apiQualified,any=useMembership;
+    for(auto& e:entries){
+        const bool apiKnown=apiQualified&&std::any_of(prior.begin(),prior.end(),[&](const auto& old){
+            return old.id==e.id&&(section<2||old.bitNames==e.bitNames);
+        });
+        auto row=cat.rows.find(e.id);
+        const bool known=row==cat.rows.end()?apiKnown:LC::Overlay(e,row->second,apiStamp,apiKnown,section);
+        e.completionKnown=known;
+        complete=complete&&known;
+        if(row!=cat.rows.end()&&known)any=true;
+    }
+    if(complete){displayStamp=std::max<int64_t>(g_ClearsSectionSuccess[section],cat.membership.stamp/1000000);}
+    else if(any)displayStamp=0;
+    return any;
+}
 static bool ClearSectionCompleteLocked(size_t i){
-    return i==0?AlterEgo::SectionRefresh::ClearsDone(g_DailyFractals):
+    const bool apiComplete=i==0?AlterEgo::SectionRefresh::ClearsDone(g_DailyFractals):
         i==1?AlterEgo::SectionRefresh::ClearsDone(g_DailyBounties):
         i==2?AlterEgo::SectionRefresh::ClearsDone(g_WeeklyWings):g_WeeklyStrikes.id!=0&&g_WeeklyStrikes.done;
+    if(!apiComplete||!ClearLiveEligibleLocked(i,std::time(nullptr)))return apiComplete;
+    // A newer selected native negative must not permanently stop the
+    // ordinary API scheduler just because its own older snapshot was done.
+    auto rows=i==0?g_DailyFractals:i==1?g_DailyBounties:i==2?g_WeeklyWings:std::vector<ClearEntry>{g_WeeklyStrikes};
+    int64_t stamp=g_ClearsSectionSuccess[i];
+    if(!ClearSectionProjectedLocked(i,rows,std::time(nullptr),stamp))return apiComplete;
+    return stamp>0&&AlterEgo::SectionRefresh::ClearsDone(rows);
 }
 static AlterEgo::RefreshStatus::Scope InspectClearSectionLocked(size_t i,int64_t now,long long tick,bool inspectShared=true,bool includeDefinitionRetry=true){
     namespace F=AlterEgo::RefreshEngine;
@@ -507,6 +682,14 @@ static AlterEgo::RefreshStatus::Scope InspectClearSectionLocked(size_t i,int64_t
         !missing&&ClearSectionCompleteLocked(i),missing||(includeDefinitionRetry&&defs.at!=0)||progress.at!=0,
         std::max(includeDefinitionRetry?defs.Remaining(tick):int64_t(0),progress.Remaining(tick)),
         AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears));
+    if(ClearLiveCoveredLocked(i,now)){
+        const auto& cat=g_LiveClearCategories[std::min(i,size_t(2))];
+        const auto stamp=LC::CoverageStamp(cat,i,now);
+        return AlterEgo::RefreshStatus::Observed(*stamp/1000000,false,out.automatic);
+    }
+    if(ClearLivePendingLocked(i)&&out.eligibility.due){
+        out.eligibility={};out.phase=AlterEgo::RefreshStatus::Phase::Working;return out;
+    }
     // Ordinary progress uses the existing shared broker's eligibility. Local
     // rollover/definition retries stay independently owned; do not bypass them.
     if(inspectShared&&!missing&&!out.periodComplete&&(!includeDefinitionRetry||defs.at==0)&&progress.at==0&&now>=readyAt){
@@ -547,7 +730,8 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual,
             const auto reset=i<2?daily:weekly;epochs[i]=reset;
             if(ClearDefinitionsMissing(i)||!ClearsReset::GracePassed(reset,ResetEpoch(now))||
                !g_ClearsProgressRetry[i].Ready(NowMs(),manual))continue;
-            requestedSections[i]=!skipCompletedSections||!InspectClearSectionLocked(i,ResetEpoch(now),NowMs(),false,false).periodComplete;
+            if(!manual&&(ClearLiveCoveredLocked(i,ResetEpoch(now))||ClearLivePendingLocked(i)))continue;
+            requestedSections[i]=!skipCompletedSections||InspectClearSectionLocked(i,ResetEpoch(now),NowMs(),false,false).eligibility.due;
             if(!requestedSections[i])continue;
             minimumEpoch=std::max(minimumEpoch,reset+ClearsReset::kResetBufferSeconds);
             if(i>=2&&g_ClearsProgressRetry[i].reason=="Rollover unverified: API returned matching prior weekly progress")force=true;
@@ -566,6 +750,20 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual,
     AlterEgo::Background::Workers().Launch([acctName,credential,allIds,generation,force,minimumEpoch,requestedSections,epochs,verified,manual,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
         const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Clears);
         const auto cancelled=[&]{return generation!=g_ClearsGeneration.load()||!g_ClearsCompletionInFlight.load()||!AlterEgo::NativeAccounts::Current(credential);};
+        const auto needed=[&]{
+            if(manual||verified)return true;
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            if(generation!=g_ClearsGeneration||acctName!=g_ClearsCacheAccount)return false;
+            const auto now=std::time(nullptr);
+            for(size_t i=0;i<4;++i)if(requestedSections[i]&&!ClearLiveCoveredLocked(i,now)&&!ClearLivePendingLocked(i))return true;
+            return false;
+        };
+        const AlterEgo::AutoRefreshPolicy::BeforeSend remainder(needed);
+        if(!needed()){
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            if(generation==g_ClearsGeneration){g_ClearsCompletionInFlight=false;g_ClearsStatusMsg.clear();}
+            return;
+        }
         auto result=verified?AlterEgo::NativeProgress::AchievementResult{200,{},verified}:
             AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,force,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimumEpoch,cancelled);
         AlterEgo::Background::Checkpoint();
@@ -576,6 +774,7 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual,
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             if(generation!=g_ClearsGeneration||!g_ClearsCompletionInFlight||acctName!=g_ClearsCacheAccount)return true;
             g_ClearsCompletionInFlight=false;g_ClearsFetching=false;
+            if(remainder.Retired()||result.deferred){g_ClearsStatusMsg.clear();return true;}
             if(!result.snapshot){
                 g_ClearsStatusMsg=result.error;
                 for(size_t i=0;i<4;++i)if(requestedSections[i]){
@@ -619,7 +818,7 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual,
                     g_ClearsProgressRetry[section].Fail(NowMs(),"Rollover unverified: API returned matching prior weekly progress");
                     return;
                 }
-                rows=std::move(next);g_ClearsSectionSuccess[section]=result.snapshot->fetchedAt;
+                rows=std::move(next);g_ClearsSectionSuccess[section]=result.snapshot->fetchedAt;g_ClearApiObservedUs[section]=result.snapshot->observedUs;
                 g_ClearsProgressRetry[section].Reset();
                 if(section>=2)g_ClearsPriorWeekly[section-2].clear();
             };
@@ -907,7 +1106,7 @@ static void FetchClears(bool manual) {
             const auto reset=ResetEpoch(i<2?CalcLastDailyReset(now):CalcLastWeeklyReset(now));
             epochs[i]=reset;
             forcePublic[i]=manual||g_ClearsSectionRetry[i].at!=0;
-            request[i]=ClearsReset::GracePassed(reset,ResetEpoch(now))&&
+            request[i]=(manual||(!ClearLiveCoveredLocked(i,ResetEpoch(now))&&!ClearLivePendingLocked(i)))&&ClearsReset::GracePassed(reset,ResetEpoch(now))&&
                 (manual||((ClearDefinitionsMissing(i)||g_ClearsSectionRetry[i].at!=0)&&g_ClearsSectionRetry[i].Ready(NowMs())));
         }
         if(std::none_of(request.begin(),request.end(),[](bool x){return x;}))return;
@@ -919,7 +1118,7 @@ static void FetchClears(bool manual) {
         const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Clears);
         AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
         bool any=false;
-        auto publish=[&](size_t section,std::vector<ClearEntry> entries,const std::string& error){
+        auto publish=[&](size_t section,std::vector<ClearEntry> entries,const std::string& error,int64_t observed=0){
             AlterEgo::Background::Checkpoint();
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             if(generation!=g_ClearsGeneration||account!=g_ClearsCacheAccount||!g_ClearsFetching)return false;
@@ -956,9 +1155,15 @@ static void FetchClears(bool manual) {
                 else g_ClearsSectionSuccess[3]=0;
                 g_WeeklyStrikes=std::move(e);
             }
-            g_ClearsSectionRetry[section].Reset();UpdateClearsRetryLocked();any=true;return true;
+            g_ClearApiMembershipUs[section]=observed*1000000;g_ClearsSectionRetry[section].Reset();UpdateClearsRetryLocked();any=true;return true;
         };
-        for(size_t i=0;i<2;++i)if(request[i]){
+        const auto needed=[&](size_t i){
+            if(manual)return true;
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            return generation==g_ClearsGeneration&&account==g_ClearsCacheAccount&&
+                !ClearLiveCoveredLocked(i,std::time(nullptr))&&!ClearLivePendingLocked(i);
+        };
+        for(size_t i=0;i<2;++i)if(request[i]&&needed(i)){
             AlterEgo::Background::Checkpoint();
             const auto result=AcquireClearCategory(i,epochs[i],prior[i],forcePublic[i]);
             if(!result.category){
@@ -971,14 +1176,14 @@ static void FetchClears(bool manual) {
                 if(!publish(i,{},"Incomplete achievement definitions"))return;continue;
             }
             if(i==0)for(auto& e:entries)e.tier=ParseFractalTier(e.name);
-            if(!publish(i,std::move(entries),{}))return;
+            if(!publish(i,std::move(entries),{},result.category->started))return;
         }
-        if(request[2]||request[3]){
+        if((request[2]&&needed(2))||(request[3]&&needed(3))){
             AlterEgo::Background::Checkpoint();
             // Weekly raids and strikes share category 477, but neither
             // depends on the other's detail request succeeding.
             const auto result=AcquireClearCategory(2,epochs[2],{},(request[2]&&forcePublic[2])||(request[3]&&forcePublic[3]));
-            for(size_t i=2;i<4;++i)if(request[i]){
+            for(size_t i=2;i<4;++i)if(request[i]&&needed(i)){
                 if(!result.category){if(!publish(i,{},"Missing weekly category IDs: "+result.error))return;continue;}
                 std::vector<uint32_t> wanted;
                 for(auto id:result.category->ids)if((id==ACH_WEEKLY_STRIKES)==(i==3))wanted.push_back(id);
@@ -989,14 +1194,10 @@ static void FetchClears(bool manual) {
                 }
                 if(i==2){
                     entries.erase(std::remove_if(entries.begin(),entries.end(),[](const auto& e){return e.bitNames.empty();}),entries.end());
-                    static const std::unordered_map<uint32_t,int> wingOrder={{9128,1},{9147,2},{9182,3},{9144,4},{9111,5},{9120,6},{9156,7},{9181,8}};
-                    std::sort(entries.begin(),entries.end(),[](const auto& x,const auto& y){
-                        const auto a=wingOrder.find(x.id),b=wingOrder.find(y.id);
-                        return (a==wingOrder.end()?99:a->second)<(b==wingOrder.end()?99:b->second);
-                    });
+                    SortClearWings(entries);
                 }
                 if(entries.empty()){if(!publish(i,{},"Missing weekly encounter definitions"))return;continue;}
-                if(!publish(i,std::move(entries),{}))return;
+                if(!publish(i,std::move(entries),{},result.category->started))return;
             }
         }
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
@@ -1108,7 +1309,7 @@ void LoadClearsCache() {
         const auto weeklyGrace=weeklyReset+std::chrono::seconds(ClearsReset::kResetBufferSeconds);
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if(g_ClearsCacheAccount!=account)return;
-        g_ClearsLastSuccessTime=static_cast<std::time_t>(fetchEpoch);g_ClearsSectionSuccess={};
+        g_ClearsLastSuccessTime=static_cast<std::time_t>(fetchEpoch);g_ClearsSectionSuccess={};g_ClearApiObservedUs={};g_ClearApiMembershipUs={};
         g_DailyFractals.clear();g_DailyBounties.clear();g_WeeklyWings.clear();g_WeeklyStrikes={};
         g_ClearsPriorDailyFractalIds.clear();g_ClearsPriorDailyBountyIds.clear();g_ClearsPriorDailyT4Names.clear();
         g_ClearsSectionRetry={};g_ClearsProgressRetry={};g_ClearsPriorWeekly={};
@@ -1618,6 +1819,16 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         weeklyWings=g_WeeklyWings;weeklyStrikes=g_WeeklyStrikes;
         priorT4Names=g_ClearsPriorDailyT4Names;
         sectionSuccess=g_ClearsSectionSuccess;rolloverPending=g_ClearsDailyRolloverPending;
+        const auto now=std::time(nullptr);
+        int64_t stamp=0;
+        for(size_t i=0;i<3;++i){
+            auto& rows=i==0?dailyFractals:i==1?dailyBounties:weeklyWings;
+            stamp=sectionSuccess[i];ClearSectionProjectedLocked(i,rows,now,stamp);sectionSuccess[i]=stamp;
+        }
+        std::vector<ClearEntry> strikes;if(weeklyStrikes.id)strikes.push_back(weeklyStrikes);
+        stamp=sectionSuccess[3];ClearSectionProjectedLocked(3,strikes,now,stamp);sectionSuccess[3]=stamp;
+        weeklyStrikes=strikes.empty()?ClearEntry{}:std::move(strikes.front());
+
     }
     const auto wallNow = std::chrono::system_clock::now();
     const int64_t utcNow = ResetEpoch(wallNow);
@@ -1765,7 +1976,7 @@ static void RenderClearsShared(bool showVault) {
         }
         g_ClearsSectionRetry[0].Reset();g_ClearsSectionRetry[1].Reset();
         g_ClearsProgressRetry[0].Reset();g_ClearsProgressRetry[1].Reset();
-        g_ClearsSectionSuccess[0]=0;g_ClearsSectionSuccess[1]=0;
+        g_ClearsSectionSuccess[0]=0;g_ClearsSectionSuccess[1]=0;g_ClearApiObservedUs[0]=g_ClearApiObservedUs[1]=0;g_ClearApiMembershipUs[0]=g_ClearApiMembershipUs[1]=0;
         g_DailyFractals.clear();
         g_DailyBounties.clear();UpdateClearsRetryLocked();
         // Preserve the existing weekly state and its completion colors.
@@ -1787,13 +1998,14 @@ static void RenderClearsShared(bool showVault) {
         g_WeeklyStrikes = ClearEntry{};
         g_ClearsSectionRetry[2].Reset();g_ClearsSectionRetry[3].Reset();
         g_ClearsProgressRetry[2].Reset();g_ClearsProgressRetry[3].Reset();
-        g_ClearsSectionSuccess[2]=0;g_ClearsSectionSuccess[3]=0;UpdateClearsRetryLocked();
+        g_ClearsSectionSuccess[2]=0;g_ClearsSectionSuccess[3]=0;g_ClearApiObservedUs[2]=g_ClearApiObservedUs[3]=0;g_ClearApiMembershipUs[2]=g_ClearApiMembershipUs[3]=0;UpdateClearsRetryLocked();
         g_ClearsFetched = !g_DailyFractals.empty() || !g_DailyBounties.empty();
         g_ClearsQueryPending = false;
         g_ClearsCompletionInFlight = false;
         g_LastWeeklyReset = weeklyReset;
         resetTriggered = true;
     }
+    if(!showVault)PollLiveClears();
     if (!showVault && AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears) &&
         resetTriggered && !g_ClearsFetching)
         FetchClears();
@@ -1819,7 +2031,7 @@ static void RenderClearsShared(bool showVault) {
             g_WeeklyStrikes.bitDone.assign(g_WeeklyStrikes.bitDone.size(), false);
             // Never display completion counts from the previous account,
             // even if the global automatic API refresh option is disabled.
-            g_ClearsLastSuccessTime = 0;g_ClearsSectionSuccess={};
+            g_ClearsLastSuccessTime = 0;g_ClearsSectionSuccess={};g_ClearApiObservedUs={};g_ClearApiMembershipUs={};
             g_ClearsStatusMsg = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears)
                 ? "Refreshing completion for new account..."
                 : "Account changed - click Refresh to update completions";
@@ -1842,6 +2054,7 @@ static void RenderClearsShared(bool showVault) {
         bool missing=false,progressDue=false;
         {std::lock_guard<std::mutex> lock(g_ClearsMutex);
             for(size_t i=0;i<4;++i){
+                if(ClearLiveCoveredLocked(i,std::time(nullptr))||ClearLivePendingLocked(i))continue;
                 if((ClearDefinitionsMissing(i)||g_ClearsSectionRetry[i].at!=0)&&g_ClearsSectionRetry[i].Ready(NowMs()))missing=true;
                 if(!ClearDefinitionsMissing(i)&&(g_ClearsSectionSuccess[i]==0||g_ClearsProgressRetry[i].at!=0)&&g_ClearsProgressRetry[i].Ready(NowMs()))progressDue=true;
             }}
@@ -1876,6 +2089,11 @@ void EndVaultViewDemand() {
     // The in-flight worker alone releases its pending claim.
 }
 
+void EndClearsViewDemand(){
+    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+    g_LiveClearDemand.End();g_LiveClearCadence={};
+}
+
 void RenderVault() { RenderClearsShared(true); }
 void RenderClears() { RenderClearsShared(false); }
 // Called only after workers have joined during addon shutdown.
@@ -1883,6 +2101,7 @@ void ResetClearsPublicEpochCache(){
     AlterEgo::ClearsPublicRuntime::Reset();
     std::lock_guard<std::mutex> lock(g_ClearsMutex);
     g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_IndependentVaultEvidence={};g_LiveVaultCadence={};g_LiveVaultPending=false;
+    g_LiveClearDemand.End();g_LiveClearCategories={};g_LiveClearCadence={};g_LiveClearPending=false;g_LiveClearAccount.clear();g_ClearApiObservedUs={};g_ClearApiMembershipUs={};
 }
 
 // Called globally on startup and whenever the selected account changes, not
@@ -1917,6 +2136,7 @@ void SyncCompletionAccountCaches(bool render) {
         T::TimedLock lock(g_ClearsMutex,"Private","completion scope fence wait","completion scope fence hold");
         ++g_ClearsGeneration;++g_VaultGeneration;
         g_ClearsCacheAccount = account;
+        g_LiveClearDemand.End();g_LiveClearCategories={};g_LiveClearCadence={};g_LiveClearAccount.clear();g_ClearApiObservedUs={};g_ClearApiMembershipUs={};
         g_VaultCacheAccount = account;
         g_ClearsNeedRequery = false;
         g_VaultNeedRequery = false;
@@ -2048,7 +2268,7 @@ void RenderVaultStatusRow() {
 }
 
 void RenderClearsStatusRow() {
-    const bool fetching = g_ClearsFetching || g_ClearsQueryPending.load() ||
+    bool fetching = g_ClearsFetching || g_ClearsQueryPending.load() ||
         g_ClearsCompletionInFlight.load();
     namespace R=AlterEgo::RefreshStatus;
     namespace U=AlterEgo::RefreshUI;
@@ -2064,23 +2284,27 @@ void RenderClearsStatusRow() {
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         status = g_ClearsStatusMsg;failed=!status.empty();
-        retryAt=g_ClearsRetryAtMs.load();
+        fetching=fetching||(g_LiveClearPending&&g_LiveClearDemand.Current(g_LiveClearPendingDemand));
+        retryAt=0;bool allLive=true;
         for(size_t i=0;i<4;++i){
             const auto& defs=g_ClearsSectionRetry[i];const auto& progress=g_ClearsProgressRetry[i];
+            if(ClearLiveCoveredLocked(i,now)){scopes[i]=InspectClearSectionLocked(i,now,tick);coverage.Add(scopes[i],now);continue;}
+            allLive=false;
             retryDetails[i]=defs.Describe(tick);
             if(!progress.reason.empty()){
                 if(!retryDetails[i].empty())retryDetails[i]+="; ";
                 retryDetails[i]+=progress.Describe(tick);
             }
-            if(retryAt!=0&&!retrySection&&(defs.at==retryAt||progress.at==retryAt)){
-                retrySection=ClearLabels[i];retryDetail=(defs.at==retryAt?defs:progress).Describe(tick);
+            for(const auto* retry:{&defs,&progress})if(retry->at>0&&(!retryAt||retry->at<retryAt)){
+                retryAt=retry->at;retrySection=ClearLabels[i];retryDetail=retry->Describe(tick);
             }
             auto& scope=scopes[i];scope=InspectClearSectionLocked(i,now,tick);
             coverage.Add(scope,now);
         }
+        if(allLive)failed=false;
         successUntil = g_ClearsSuccessUntil;
     }
-    const bool waitingForRetry=retryAt!=0;
+    const bool waitingForRetry=retryAt!=0&&retrySection!=nullptr;
     const bool recentSuccess=std::chrono::steady_clock::now()<successUntil;
     U::State state = U::State::Ready;
     if(fetching)state=U::State::Working;
@@ -2103,6 +2327,7 @@ void RenderClearsStatusRow() {
         !fetching&&waitingForRetry?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
         AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),true,RaidAnchor());
+        PollLiveClears(true);
         FetchClears(true);
     }
 }
@@ -2128,6 +2353,7 @@ void RefreshVaultOnEntry() {
 }
 
 void RefreshClearsOnEntry() {
+    PollLiveClears();
     AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),false,RaidAnchor());
     if (!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears)) return;
     if (g_ClearsNeedRequery || g_ClearsFetching ||

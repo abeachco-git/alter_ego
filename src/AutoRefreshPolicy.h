@@ -104,6 +104,7 @@ public:
     BeforeSend(const BeforeSend&)=delete;
     BeforeSend& operator=(const BeforeSend&)=delete;
     bool Retired()const{return retired_;}
+    static bool RetiredCurrent(){const auto* owner=Current();return owner&&owner->Retired();}
     static bool Needed(){
         auto* owner=Current();
         if(!owner||owner->needed_())return true;

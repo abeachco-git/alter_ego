@@ -26,7 +26,7 @@ struct Snapshot {
     uint64_t capabilities=0,suspendedCapabilities=0,coolingCapabilities=0;
     uint64_t degradedOperations=0,acceptedOperations=0,captureWaiting=0;
     Continuity continuity;
-    std::array<FailurePolicy::Entry,14> operationHealth{};
+    std::array<FailurePolicy::Entry,26> operationHealth{};
     std::optional<uint32_t> abiMinor;
     std::optional<ReleaseOffer> candidate;
     std::optional<Identity> selectedIdentity,mappedIdentity;
@@ -479,6 +479,7 @@ Observation<GWL_ExtendedEquipmentRow> ReadExtendedEquipment(const GWL_Request& i
 Observation<GWL_BoundItemRow> ReadBoundInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_BoundItemRow> ReadBoundSharedInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_BoundItemRow> ReadBoundBank(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_AchievementPage> ReadAchievements(const GWL_Request& issued,const GWL_AchievementQuery& query,const CurrentContext& current);
 Observation<VaultReadRow> ReadVaultSelected(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,const CurrentContext& current);
 Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,const CurrentContext& current);

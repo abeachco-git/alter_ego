@@ -38,6 +38,7 @@ void LoadVaultCache();
 void RenderVault();
 // Render-thread view transition only; no HTTP, no cancellation of in-flight work.
 void EndVaultViewDemand();
+void EndClearsViewDemand();
 AlterEgo::Live::Continuity VaultLiveObservationStatus(const GWL_Context& context,const std::string& account,bool independent,bool permitted,std::chrono::steady_clock::time_point now);
 // Explicit Auto alarm demand, independent of the visible Vault page.
 void MaintainVaultAutoAlarms();

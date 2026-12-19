@@ -81,6 +81,10 @@ MainPageFrame::~MainPageFrame(){
     if(statisticsTouched&&(!visible||page!=StatisticsPage))AlterEgo::StatisticsPageRuntime::Reset();
     if(inventoryTouched&&(!visible||page!=7))AlterEgo::NativeAccounts::ResetInventoryPresentation();
     if(completionTouched&&(!visible||(page!=3&&page!=6)))ResetCompletionMeasurements();
+    static bool clearsVisible=false;
+    const bool clearsNow=visible&&page==6;
+    if(clearsVisible&&!clearsNow)EndClearsViewDemand();
+    clearsVisible=clearsNow;
     AlterEgo::WikiConsumers::SetDemand(windowVisible&&admitted?page:-1);
     startup.RequestOptional(Demand(windowVisible?page:-1));
     visit.EndFrame(windowVisible&&admitted);

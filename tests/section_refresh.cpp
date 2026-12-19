@@ -1,6 +1,8 @@
 #include "../src/SectionRefresh.h"
 #include "../src/ClearsReset.h"
 #include "../src/LiveVaultPolicy.h"
+#include "../src/LiveClearsPolicy.h"
+#include "../src/LiveFailurePolicy.h"
 #include "../src/VaultAssistance.h"
 #include "../src/VaultAutoAlarmCore.h"
 #include "../src/LiveGameplayContext.h"
@@ -1847,6 +1849,52 @@ int case_section_refresh(int, char**) {
             assert(!tr.Due(key,scope,now-2040,0,now+11));
             assert(tr.Due(key,scope,now-2040,0,now+610));
         }
+    }
+    {
+        namespace L=AlterEgo::LiveClears;
+        constexpr int64_t us=F::MicrosPerSecond,start=now*us;
+        L::Category cat;
+        GWL_AchievementPage page{};page.size=sizeof(page);page.category_id=88;page.count=page.total=2;
+        const GWL_AchievementQuery query{sizeof(query),88,0,GWL_MAX_ACHIEVEMENT_PAGE};
+        auto& tier=page.rows[0];tier.position_state=GWL_SLOT_OCCUPIED;tier.achievement_id={1,6953};
+        tier.required={1,1};tier.progress={1,4};tier.completed={1,1};
+        tier.definition_extent={1,1};tier.objective_word_count={1,1};tier.objective_bits[0]=15;
+        auto& rec=page.rows[1];rec.position_state=GWL_SLOT_OCCUPIED;rec.achievement_id={1,2329};
+        rec.required={1,1};rec.progress={1,0};rec.completed={1,0};
+        assert(gwl_contract::achievement_reply(query,page,GWL_OK));
+        assert(cat.Accept(page,GWL_OK,now-100,start));
+        for(auto id:{6953u,2329u}){L::Entry e;e.id=id;e.name="Known";cat.definitions[id]=e;}
+        assert(L::Covered(cat,0,now));
+        assert(!L::Covered(cat,0,now+600));
+        L::Entry t=cat.definitions[6953];assert(L::Overlay(t,cat.rows[6953],start+60*us,true,0)&&t.done&&t.current==4);
+        t.done=false;t.current=0;assert(L::Overlay(t,cat.rows[6953],start+1200*us,true,0)&&!t.done);
+        L::Entry r=cat.definitions[2329];r.done=true;assert(L::Overlay(r,cat.rows[2329],start+us,true,0)&&!r.done);
+        rec={};tier.progress={};tier.completed={};tier.definition_extent={};tier.objective_word_count={};tier.objective_bits[0]=0;
+        assert(gwl_contract::achievement_reply(query,page,GWL_PARTIAL));
+        assert(cat.Accept(page,GWL_PARTIAL,now-100,start+us));
+        assert(cat.membership.value.size()==2&&cat.membership.stamp==start);
+        assert(cat.rows[6953].completed.stamp==start&&cat.rows[2329].completed.value==0);
+        // Explicit empty, not unknown, retires prior membership and rows.
+        tier={};page.total=page.count=0;
+        assert(cat.Accept(page,GWL_OK,now-100,start+2*us)&&cat.rows.empty()&&cat.membership.value.empty());
+        assert(L::Covered(cat,0,now+2));
+        // Weekly encounter 11/13 from the owner capture.
+        page.category_id=477;page.count=page.total=1;
+        tier.position_state=GWL_SLOT_OCCUPIED;tier.achievement_id={1,9125};tier.required={1,13};
+        tier.progress={1,11};tier.completed={1,0};tier.definition_extent={1,13};
+        tier.objective_word_count={1,1};tier.objective_bits[0]=2047;
+        assert(cat.Accept(page,GWL_OK,now,start+3*us));
+        L::Entry w;w.id=9125;w.name="Weekly Raid Encounters";w.bitNames.resize(13);
+        cat.definitions[w.id]=w;
+        assert(L::Covered(cat,3,now+3)&&L::Overlay(w,cat.rows[9125],0,false,3));
+        assert(w.bitDone.size()==13&&w.bitDone[10]&&!w.bitDone[11]&&!w.done);
+        w.bitNames.resize(14);assert(!L::Overlay(w,cat.rows[9125],0,false,3));
+        // Independent capability admission must not affect Vault.
+        AlterEgo::Live::FailurePolicy failures;
+        const auto tick=AlterEgo::Live::FailurePolicy::Clock::now();
+        assert(failures.Claim(GWL_CAP_ACHIEVEMENTS,tick)==GWL_OK);
+        assert(failures.Admission(GWL_CAP_VAULT,tick)==GWL_OK);
+        assert(!(failures.Available(GWL_CAP_ACHIEVEMENTS,tick)&GWL_CAP_ACHIEVEMENTS));
     }
     Vault vault;
     assert(!VaultClaimed(vault)); // missing response must refresh
