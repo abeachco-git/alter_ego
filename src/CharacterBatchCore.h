@@ -112,10 +112,22 @@ inline bool IdentityRepairAllowed(int status,bool malformed,IdentityCheck check,
 }
 inline bool SplitRequired(int status){return status==413||status==414;}
 inline bool NarrowFallback(int status){return status==403||status==404||status==501;}
-// Full manual Inventory refresh can reuse the same combined storage
-// owner, but a narrow or automatic request must not expand its scope.
-inline bool FullStorageBatch(bool automatic,bool fullScope,bool exactAll,bool permissions,size_t count){
-    return !automatic&&fullScope&&exactAll&&permissions&&count>1;
+// Inventory summaries are compatible only when both storage scopes are
+// independently demanded. No change to either scope's eligibility.
+inline bool StorageSummaryEligible(bool fullScope,bool permissions,bool bagsDue,bool equipmentDue){
+    return fullScope&&permissions&&bagsDue&&equipmentDue;
+}
+// Explicit full storage requests may use the combined owner for multiple
+// exact admitted targets, including a restricted character selection.
+inline bool FullManualStorageBatch(bool fullScope,bool permissions,size_t admittedCount){
+    return StorageSummaryEligible(fullScope,permissions,true,true)&&admittedCount>1;
+}
+// The named URL is already formed by this point. If a member loses its
+// required storage demand, retire the unsent request neutrally; the ordinary
+// scheduler can reconsider any remaining original demand on its next pass.
+template<class Needed>
+inline bool StorageSummaryStillNeeded(const std::vector<std::string>& names,bool authorized,Needed&& needed){
+    return authorized&&!names.empty()&&std::all_of(names.begin(),names.end(),needed);
 }
 inline bool RepairStorageField(int status,bool deferred,bool dispatched,bool terminal){
     return !deferred&&dispatched&&!terminal&&(status==200||NarrowFallback(status)||SplitRequired(status));

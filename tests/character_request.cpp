@@ -131,12 +131,36 @@ int case_character_request(int,char**) {
         assert(B::NarrowRepairAllowed(false,false,true,false)); // manual behavior
         assert(B::Path(std::vector<std::string>(B::Limit+1,"Other"),encode).empty());
         assert(B::SplitRequired(413)&&B::SplitRequired(414)&&!B::SplitRequired(429));
-        assert(B::FullStorageBatch(false,true,true,true,10));
-        assert(!B::FullStorageBatch(true,true,true,true,10)); // automatic remains narrow
-        assert(!B::FullStorageBatch(false,false,true,true,10)); // Bags/Equipment only
-        assert(!B::FullStorageBatch(false,true,false,true,10)); // exact character filter
-        assert(!B::FullStorageBatch(false,true,true,false,10)); // insufficient permissions
-        assert(!B::FullStorageBatch(false,true,true,true,1));
+        // Inventory summary compatibility is independent of ordinary freshness:
+        // both scopes must have actual due demand, with exact permitted targets.
+        assert(B::StorageSummaryEligible(true,true,true,true));
+        assert(!B::StorageSummaryEligible(true,true,false,true)); // Live/fresh Bags
+        assert(!B::StorageSummaryEligible(true,true,true,false)); // Equipment not due
+        assert(!B::StorageSummaryEligible(true,true,false,false));
+        assert(!B::StorageSummaryEligible(false,true,true,true)); // narrow facet
+        assert(!B::StorageSummaryEligible(true,false,true,true)); // insufficient permission
+        // A second ordinary scope activates eight seconds later. No rounding,
+        // lookahead, artificial delay or early admission.
+        namespace E=AlterEgo::RefreshEngine;
+        const auto bags=E::TimedEligibility(1000,0,1600,E::PropagationSeconds);
+        const auto equipment=E::TimedEligibility(1000,0,1600,E::PropagationSeconds,false,0,8);
+        assert(bags.due&&!equipment.due);
+        assert(!B::StorageSummaryEligible(true,true,bags.due,equipment.due));
+        assert(B::StorageSummaryEligible(true,true,
+            E::TimedEligibility(1000,0,1608,E::PropagationSeconds).due,
+            E::TimedEligibility(1000,0,1608,E::PropagationSeconds,false,0,8).due));
+        assert(B::FullManualStorageBatch(true,true,10)); // admitted exact targets, any filter
+        assert(!B::FullManualStorageBatch(false,true,10));
+        assert(!B::FullManualStorageBatch(true,false,10));
+        assert(!B::FullManualStorageBatch(true,true,1));
+        // Once a named request is formed, late coverage or a revoked scope
+        // retires it, not just its affected row. No extras-only dispatch.
+        const std::vector<std::string> storageNames{"Selected","Extra"};
+        assert(B::StorageSummaryStillNeeded(storageNames,true,[](const auto&){return true;}));
+        assert(!B::StorageSummaryStillNeeded(storageNames,true,[](const auto& n){return n!="Selected";}));
+        assert(!B::StorageSummaryStillNeeded(storageNames,true,[](const auto& n){return n!="Extra";}));
+        assert(!B::StorageSummaryStillNeeded(storageNames,false,[](const auto&){return true;}));
+        assert(!B::StorageSummaryStillNeeded({},true,[](const auto&){return true;}));
         assert(B::RepairStorageField(200,false,true,false));
         assert(B::RepairStorageField(403,false,true,false));
         assert(B::RepairStorageField(413,false,true,false));

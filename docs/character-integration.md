@@ -60,7 +60,7 @@ D16 uses ConfigurationCoverage for visible characters, Compare and the hidden Qu
 | Row Refresh Character | One complete character, no opportunistic expansion. |
 | Refresh Selected / explicit full refresh | Only explicitly selected/admitted targets, grouped by account and split into batches of at most 20. |
 | Refresh Character List | Separate authoritative name roster and identity verification; not a general character-data refresh. |
-| Inventory bags/equipment refresh | Targeted character storage request; reuse an overlapping successful summary or targeted observation when available. |
+| Inventory bags/equipment refresh | Targeted when only one scope is due or selected. Visible Items demand can combine up to 20 already-due same-account characters with both scopes outstanding; explicit full Items refresh batches exact selected targets. Reuse the shared storage owner. |
 
 The documented [character summary API](https://wiki.guildwars2.com/wiki/API:2/characters) supports explicit percent-encoded names using `/v2/characters?ids=...` with schema `2024-04-01T00:00:00.000Z`. A single complete character uses the same summary path with one ID. Twenty is an application limit, not a claimed API limit. No accumulation delay, new timer, hidden-window sweep, unrelated account or overflow batch solely for extras. The enabled primary shortcut may originate one verified active-character full-summary demand while hidden; the same eligibility and opportunistic limits apply. Accounts without the required characters/builds/inventories permissions keep permitted narrow retrieval; do not add opportunistic targets to them.
 

@@ -1061,7 +1061,7 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
     }catch(const Background::Cancelled&){throw;}
     catch(...){Background::Checkpoint();return false;}
 }
-void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& onlyScope,bool automatic=false,const std::string& onlyCharacter={},const CharacterFilter& characterFilter={},bool includeWallet=false,bool accountBatch=false,bool includeGuild=false,RefreshStatus::Receipt receipt={},StorageUse use=StorageUse::Inventory,bool fullSync=false,const BalanceDemand& balances={}){
+void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& onlyScope,bool automatic=false,const std::string& onlyCharacter={},const CharacterFilter& characterFilter={},bool includeWallet=false,bool accountBatch=false,bool includeGuild=false,RefreshStatus::Receipt receipt={},StorageUse use=StorageUse::Inventory,bool fullSync=false,const BalanceDemand& balances={},const std::string& storageSeed={}){
     std::optional<ScopeKey> pending;
     const bool singleKnown=onlyScope=="Wallet"||onlyScope=="Bank"||onlyScope=="Shared inventory"||
         onlyScope=="Materials"||onlyScope=="Legendary Armory"||onlyScope=="Delivery box"||onlyScope=="Roster"||onlyScope=="Guild bank";
@@ -1090,7 +1090,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
             });
         }
     }
-    Launch([accounts,epoch,onlyScope,automatic,onlyCharacter,characterFilter,includeWallet,accountBatch,includeGuild,admitted,receipt,use,fullSync,balances,authorization=AutoRefreshPolicy::Admission{}]{
+    Launch([accounts,epoch,onlyScope,automatic,onlyCharacter,characterFilter,includeWallet,accountBatch,includeGuild,admitted,receipt,use,fullSync,balances,storageSeed,authorization=AutoRefreshPolicy::Admission{}]{
         bool statisticsCommitted=false,complete=true;
         ApiActivity::ReasonScope reason(automatic?ApiActivity::Reason::Visible:ApiActivity::Reason::Manual);
         const auto previous=Snapshot();
@@ -1151,7 +1151,8 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         name!=RefreshEngine::AccountProfile&&MatchesStorageView(onlyScope,{},name,character);
                     if(!matches||!characterFilter.Matches(a.id,character))return;
                     if(!onlyCharacter.empty()&&character!=onlyCharacter)return;
-                    if(automatic&&!ScopeDue(*previous,a.id,name,character,use))return;
+                    if(automatic&&!ScopeDue(*(storageSeed.empty()?previous:Snapshot()),a.id,name,character,use))return;
+                    if(!storageSeed.empty()&&!authorization.Allows(ScopeDataset(name)))return;
                 }
                 checkCurrent();
                 const bool characterScope=bags||name=="Equipment";
@@ -1276,6 +1277,91 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 }else EndScope(state);
                 publishProgress();
             };
+            // Do not relabel later bag/equipment failures as roster failures.
+            const auto targeted=[&](const std::string& ch,bool bags){
+                const auto path="/v2/characters/"+Encode(ch);
+                scope(bags?"Bags":"Equipment",ch,
+                    path+(bags?"/inventory":"/equipment?v=2024-04-01T00:00:00.000Z"),bags);
+            };
+            const bool summaryPermissions=a.permissions.count("characters")&&
+                a.permissions.count("inventories")&&a.permissions.count("builds");
+            const auto storageAuthorized=[&]{
+                return authorization.Allows(AutoRefreshPolicy::Dataset::Bags)&&
+                    authorization.Allows(AutoRefreshPolicy::Dataset::Equipment);
+            };
+            const auto storageDue=[&](const View& current,const std::string& name){
+                return characterFilter.Matches(a.id,name)&&CharacterBatch::StorageSummaryEligible(
+                    onlyScope=="Items",summaryPermissions,
+                    ScopeDue(current,a.id,"Bags",name,use),ScopeDue(current,a.id,"Equipment",name,use));
+            };
+            const StorageSummaryAdmission storageAdmission{storageAuthorized,[&](const auto& address){
+                return CurrentPublishedIdentity(*Snapshot(),address)&&characterFilter.Accepts(address)&&
+                    !RetireAutomatic(a.id,"Bags",address.name,use);
+            }};
+            std::function<void(const std::vector<CharacterIdentity::Address>&,const std::set<std::string>&)> retrieve;
+            retrieve=[&](const auto& batch,const auto& originals){
+                if(batch.empty())return;
+                checkCurrent();
+                SetActiveScope("Character storage / "+std::to_string(batch.size())+
+                    (batch.size()==1?" character":" characters"));
+                const AutoRefreshPolicy::Dispatch dispatch(authorization,!automatic,
+                    AutoRefreshPolicy::Dataset::Bags,AutoRefreshPolicy::Dataset::Equipment);
+                auto result=RequestCharacterSummaries(linked,batch,originals,automatic,!automatic,
+                    [&](const auto& address){
+                        return !automatic||(storageAuthorized()&&storageDue(*Snapshot(),address.name)&&
+                            characterFilter.Accepts(address));
+                    },automatic?&storageAdmission:nullptr);
+                checkCurrent();
+                ids.insert(result.itemIds.begin(),result.itemIds.end());
+                std::vector<CharacterIdentity::Address> dispatched;
+                for(const auto& address:batch)if(result.dispatched.count(address.name))dispatched.push_back(address);
+                if(!result.deferred&&CharacterBatch::SplitRequired(result.status)&&dispatched.size()>1){
+                    const auto mid=dispatched.begin()+dispatched.size()/2;
+                    // After a real size rejection, all actually dispatched
+                    // targets had visible independent demand. Re-admit each.
+                    retrieve(std::vector<CharacterIdentity::Address>(dispatched.begin(),mid),result.dispatched);
+                    retrieve(std::vector<CharacterIdentity::Address>(mid,dispatched.end()),result.dispatched);
+                    return;
+                }
+                for(const auto& address:dispatched){
+                    const auto& name=address.name;
+                    const bool bagsDone=result.bags.count(name)||result.bagPersistenceFailures.count(name);
+                    const bool equipmentDone=result.physical.count(name);
+                    // No burst of targeted requests after timeout, rate limit
+                    // or cancellation. Automatic narrow repair rechecks its
+                    // scope's current eligibility, coverage and authorization.
+                    if(CharacterBatch::RepairStorageField(result.status,result.deferred,true,bagsDone))
+                        targeted(name,true);
+                    if(CharacterBatch::RepairStorageField(result.status,result.deferred,true,equipmentDone))
+                        targeted(name,false);
+                }
+                SetActiveScope("");publishProgress();
+            };
+            if(!storageSeed.empty()){
+                // This job is exclusively an already-triggered Items storage
+                // summary. Do not broaden to roster or account-wide demand.
+                if(!storageAuthorized()||!storageDue(*Snapshot(),storageSeed))continue;
+                const auto roster=previous->inventory.rosters.find(a.id);
+                if(roster==previous->inventory.rosters.end()||!roster->second.count(storageSeed))continue;
+                const auto seed=EnsureCharacterAddress(linked,storageSeed);
+                if(!seed||!characterFilter.Accepts(*seed))continue;
+                std::vector<CharacterActivity::Key> eligible;
+                const auto current=Snapshot();
+                for(const auto& name:roster->second){
+                    if(eligible.size()>=CharacterBatch::Limit-1)break;
+                    if(name!=storageSeed&&storageDue(*current,name))eligible.emplace_back(a.id,name);
+                }
+                const auto targets=CharacterBatch::OpportunisticTargets({{a.id,storageSeed}},eligible,{a.id});
+                std::vector<CharacterIdentity::Address> addresses{*seed};
+                for(const auto& key:targets){
+                    if(key.second==storageSeed)continue;
+                    checkCurrent();
+                    if(auto address=EnsureCharacterAddress(linked,key.second);address&&characterFilter.Accepts(*address))
+                        addresses.push_back(*address);
+                }
+                retrieve(addresses,{storageSeed});
+                continue;
+            }
             if((accountBatch?accountPlan.count("Wallet")!=0:
                 walletDemand&&(!automatic||ScopeDue(*previous,a.id,"Wallet",{},use,balances)))&&
                 (!automatic||!RetireAutomatic(a.id,"Wallet",{},use,balances))){
@@ -1366,56 +1452,23 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     names=std::move(result.names);
                     if(onlyCharacter.empty()&&characterFilter.empty())linked.bindings=FindLinked(a.id).bindings;
                 }
-                // Do not relabel later bag/equipment failures as roster failures.
-                const auto targeted=[&](const std::string& ch,bool bags){
-                    const auto path="/v2/characters/"+Encode(ch);
-                    scope(bags?"Bags":"Equipment",ch,
-                        path+(bags?"/inventory":"/equipment?v=2024-04-01T00:00:00.000Z"),bags);
-                };
-                if(CharacterBatch::FullStorageBatch(automatic,onlyScope.empty()||onlyScope=="Items",
-                    onlyCharacter.empty()&&characterFilter.empty(),a.permissions.count("characters")&&
-                    a.permissions.count("inventories")&&a.permissions.count("builds"),names.size())){
-                    // Reuse the qualified combined owner, exact binding gates,
-                    // endpoint parsers and cache. No extra character demand.
-                    std::vector<CharacterIdentity::Address> addresses;
+                // Only exact admitted targets enter a manual combined request.
+                // A filtered Items refresh is still full storage demand for
+                // those targets, not consent to retrieve any other character.
+                std::vector<CharacterIdentity::Address> addresses;
+                if(!automatic&&(onlyScope.empty()||onlyScope=="Items")&&summaryPermissions){
                     for(const auto& name:names){
+                        if((!onlyCharacter.empty()&&onlyCharacter!=name)||!characterFilter.Matches(a.id,name))continue;
                         checkCurrent();
                         if(auto address=EnsureCharacterAddress(linked,name);address&&characterFilter.Accepts(*address))
                             addresses.push_back(*address);
                     }
-                    std::function<void(const std::vector<CharacterIdentity::Address>&)> retrieve;
-                    retrieve=[&](const auto& batch){
-                        if(batch.empty())return;
-                        checkCurrent();
-                        SetActiveScope("Character storage / "+std::to_string(batch.size())+
-                            (batch.size()==1?" character":" characters"));
-                        auto result=RequestCharacterSummaries(linked,batch,{},false,true,[](const auto&){return true;});
-                        checkCurrent();
-                        ids.insert(result.itemIds.begin(),result.itemIds.end());
-                        std::vector<CharacterIdentity::Address> dispatched;
-                        for(const auto& address:batch)if(result.dispatched.count(address.name))dispatched.push_back(address);
-                        if(!result.deferred&&CharacterBatch::SplitRequired(result.status)&&dispatched.size()>1){
-                            const auto mid=dispatched.begin()+dispatched.size()/2;
-                            retrieve(std::vector<CharacterIdentity::Address>(dispatched.begin(),mid));
-                            retrieve(std::vector<CharacterIdentity::Address>(mid,dispatched.end()));
-                            return;
-                        }
-                        for(const auto& address:dispatched){
-                            const auto& name=address.name;
-                            const bool bagsDone=result.bags.count(name)||result.bagPersistenceFailures.count(name);
-                            const bool equipmentDone=result.physical.count(name);
-                            // No burst of targeted requests after timeout,
-                            // rate limit, cancellation or other transport failure.
-                            if(CharacterBatch::RepairStorageField(result.status,result.deferred,true,bagsDone))
-                                targeted(name,true);
-                            if(CharacterBatch::RepairStorageField(result.status,result.deferred,true,equipmentDone))
-                                targeted(name,false);
-                        }
-                        SetActiveScope("");publishProgress();
-                    };
+                }
+                if(!automatic&&CharacterBatch::FullManualStorageBatch(onlyScope.empty()||onlyScope=="Items",
+                    summaryPermissions,addresses.size())){
                     for(size_t i=0;i<addresses.size();i+=CharacterBatch::Limit){
                         const auto end=std::min(i+CharacterBatch::Limit,addresses.size());
-                        retrieve(std::vector<CharacterIdentity::Address>(addresses.begin()+i,addresses.begin()+end));
+                        retrieve(std::vector<CharacterIdentity::Address>(addresses.begin()+i,addresses.begin()+end),{});
                     }
                 }else for(const auto& ch:names){
                     targeted(ch,true);targeted(ch,false);
@@ -2194,8 +2247,10 @@ bool CharacterBagsApiDue(const CharacterIdentity::Address& address){
 }
 CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const std::vector<CharacterIdentity::Address>& addresses,
         const std::set<std::string>& originalDemand,bool requireOriginal,bool manual,
-        const std::function<bool(const CharacterIdentity::Address&)>& admitDetails){
+        const std::function<bool(const CharacterIdentity::Address&)>& admitDetails,
+        const StorageSummaryAdmission* storage){
     CharacterSummaryResult out;
+    if(storage&&!storage->authorized())return out;
     using Clock=std::chrono::steady_clock;
     struct Admission {
         CharacterIdentity::Address address;
@@ -2228,11 +2283,12 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     const auto names=CharacterBatch::AdmitDispatch(candidates,originalDemand,requireOriginal,[&](const auto& name){
         auto& row=*admitted.at(name);
         return CommitIfCharacterCurrent(a,row.address,[&]{
+            if(storage&&(!storage->authorized()||!storage->stillNeeded(row.address)))return false;
             if(!admitDetails(row.address))return false;
             const CharacterActivity::Key key{a.id,name};
             // Incidental bags in a full character response are not an
             // automatic reservation, success or failure for a covered scope.
-            if(manual||CharacterBagsApiDue(row.address)){
+            if(manual||storage||CharacterBagsApiDue(row.address)){
                 row.bagWork=std::make_unique<BrokerWork>(a.generation,ScopeKey{a.id,"Bags",name});
                 row.bags=CharacterActivity::Begin(key,"Bags");
             }
@@ -2243,7 +2299,7 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     if(path.empty())return out;
     for(const auto& name:names){
         auto& row=*admitted.at(name);
-        if(row.bags.serial&&CharacterActivity::CancelCoveredUnsent(manual,row.bags,
+        if(!storage&&row.bags.serial&&CharacterActivity::CancelCoveredUnsent(manual,row.bags,
             [&]{return RetireAutomatic(a.id,"Bags",name);},
             [&](const auto& ticket){CharacterActivity::Cancel({a.id,name},"Bags",ticket);}))row.bagWork.reset();
         if(row.bagWork)row.bagWork->Start();
@@ -2252,14 +2308,18 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     out.dispatched.insert(names.begin(),names.end());
     const AutoRefreshPolicy::BeforeSend needed([&]{
         if(manual)return true;
+        if(storage)return CharacterBatch::StorageSummaryStillNeeded(names,storage->authorized(),
+            [&](const auto& name){return storage->stillNeeded(admitted.at(name)->address);});
         for(const auto& name:names){
             const auto coverage=LiveHost::ConfigurationCoverage(admitted.at(name)->address);
             if(!CharacterScopes::OpportunisticSummary(coverage.Automatic(CharacterScopes::All)))return false;
         }
         return true;
     });
-    auto response=Request(a,path,{"characters","builds","inventories"},"Cache-Control: no-cache\r\n",true);
-    if(needed.Retired()){out.dispatched.clear();return out;}
+    const Skinventory::HttpClient::Cancellation cancelled=storage?
+        Skinventory::HttpClient::Cancellation([&]{return !storage->authorized();}):Skinventory::HttpClient::Cancellation{};
+    auto response=Request(a,path,{"characters","builds","inventories"},"Cache-Control: no-cache\r\n",true,cancelled);
+    if(needed.Retired()||(storage&&!storage->authorized())){out.dispatched.clear();return out;}
     out.status=response.status;out.error=response.error;out.stamp=response.observedUs/RefreshEngine::MicrosPerSecond;out.observedUs=response.observedUs;out.received=Clock::now();
     if(response.Neutral()){
         out.deferred=true;
@@ -2627,8 +2687,16 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
         auto run=[&](const std::string& scope,const std::string& ch={}){
             if(!ch.empty()&&!liveCharacters.Matches(a.id,ch))return false;
             if(!ScopeDue(*v,a.id,scope,ch,use,balances))return false;
-            last=now;Refresh({a},v->credentialEpoch,scope=="Guild access"?"Guild bank":scope,true,ch,
-                ch.empty()?CharacterFilter{}:liveCharacters,false,false,false,{},use,false,balances);return true;
+            last=now;
+            if(requested=="Items"&&!ch.empty()&&(scope=="Bags"||scope=="Equipment")&&
+                CharacterBatch::StorageSummaryEligible(true,a.permissions.count("characters")&&
+                    a.permissions.count("inventories")&&a.permissions.count("builds"),
+                    scope=="Bags"||ScopeDue(*v,a.id,"Bags",ch,use,balances),
+                    scope=="Equipment"||ScopeDue(*v,a.id,"Equipment",ch,use,balances))){
+                Refresh({a},v->credentialEpoch,"Items",true,{},liveCharacters,false,false,false,{},use,false,balances,ch);
+            }else Refresh({a},v->credentialEpoch,scope=="Guild access"?"Guild bank":scope,true,ch,
+                ch.empty()?CharacterFilter{}:liveCharacters,false,false,false,{},use,false,balances);
+            return true;
         };
         const auto runAccount=[&]{
             if(liveCharacters.restricted||AccountStoragePlan(*v,a,requested,includeWallet,Now(),use,balances).empty())return false;

@@ -129,12 +129,20 @@ struct CharacterSummaryResult {
     std::set<uint32_t> itemIds;
     bool deferred=false;
 };
+// The Inventory-only automatic summary has independently due bags and
+// physical equipment, not a full character configuration demand. Both
+// authorization and remaining coverage are checked again at dispatch.
+struct StorageSummaryAdmission {
+    std::function<bool()> authorized;
+    std::function<bool(const CharacterIdentity::Address&)> stillNeeded;
+};
 // Holds the same storage owner as targeted bags/equipment until publication.
 // Only exact admitted rows can satisfy Inventory; no credential lock spans HTTP.
 CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& account,
     const std::vector<CharacterIdentity::Address>& addresses,
     const std::set<std::string>& originalDemand,bool requireOriginal,bool manual,
-    const std::function<bool(const CharacterIdentity::Address&)>& admitDetails);
+    const std::function<bool(const CharacterIdentity::Address&)>& admitDetails,
+    const StorageSummaryAdmission* storage=nullptr);
 void PollItemDemand(const std::string& selectedAccount);
 struct Location {std::string account,scope,character,position,binding;int64_t count=0;};
 std::vector<Location> Locations(uint32_t id);
