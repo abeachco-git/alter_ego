@@ -435,7 +435,7 @@ void Check(GWL_ApiV1_4 legacy,GWL_Request q){
     auto build=[&](const auto& a){return Detail::ReadBuildSelected(a,1,q,GWL_CONFIGURATION_ACTIVE,2,current);};
     calls=0;auto b=build(api);assert(calls==1&&b.disposition==ReadDisposition::Accepted&&b.rows.size()==1);
     assert(ObservedValue(b.rows[0].aquatic.skills[0])==std::optional<uint32_t>{0});
-    assert(!ObservedValue(b.rows[0].aquatic.skills[1])&&ObservedValue(b.rows[0].build.skills[0])==42);
+    assert(!ObservedValue(b.rows[0].aquatic.skills[1])&&ObservedValue(b.rows[0].build.skills[0])==uint32_t{42});
     auto prior=build(old);assert(calls==1&&prior.disposition==ReadDisposition::Accepted&&!prior.extensionCapabilities);
     assert(!ObservedValue(prior.rows[0].aquatic.skills[0]));
     q.request_id=2;assert(build(api).malformedReply);q.request_id=4;assert(build(api).status==GWL_BUSY&&calls==3);
