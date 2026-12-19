@@ -1,5 +1,6 @@
 #pragma once
 #include "GroupBrowseCore.h"
+#include "NativeInventoryCore.h"
 #include "CharacterSelectionCore.h"
 #include <algorithm>
 #include <cstdint>
@@ -59,7 +60,7 @@ inline std::string GroupIdentity(const CharacterIdentity::Binding& b){
     return GroupBrowse::PathKey({std::to_string(b.id),b.evidence.created,b.evidence.profession,b.evidence.race});
 }
 inline int StorageRank(const std::string& s){
-    const std::vector<std::string> order={"Bank","Shared inventory","Materials","Legendary Armory","Delivery box","Wallet","Equipment","Bags"};
+    static const std::vector<std::string> order={"Bank","Shared inventory","Materials","Legendary Armory","Delivery box","Wallet","Equipment","Bags"};
     auto it=std::find(order.begin(),order.end(),s);
     return static_cast<int>(it-order.begin());
 }
@@ -68,6 +69,52 @@ inline std::string StorageGroupLabel(const std::string& s){
     if(s=="Shared inventory")return "Shared Inventory";
     if(s=="Delivery box")return "Trading Post Delivery";
     return s;
+}
+// Selected-item presentation only: one physical bag row is one stack,
+// regardless of quantity. Equipped containers and installed observations
+// must never become bag-stack counts or be grouped as physical bag slots.
+inline std::optional<PhysicalPosition> CharacterStorageStack(const Slot& s){
+    if(s.character.empty()||s.scope!="Bags"||s.count<=0||!s.id||
+        InstalledObservation(s)||EquippedBagObservation(s))return std::nullopt;
+    return DecodePhysicalPosition(s);
+}
+struct LocationBindingEvidence {
+    Binding binding=Binding::Unknown;
+    std::string boundTo;
+    std::optional<ItemBinding::Facts> liveBinding{};
+    bool operator==(const LocationBindingEvidence& b)const{
+        return binding==b.binding&&boundTo==b.boundTo&&liveBinding==b.liveBinding;
+    }
+};
+struct LocationPresentationSummary {
+    size_t stacks=0,otherLocations=0;
+    int64_t quantity=0;
+    bool includesInstalled=false;
+    std::optional<LocationBindingEvidence> commonBinding;
+};
+inline LocationPresentationSummary SummarizeLocations(const std::vector<const Slot*>& slots){
+    LocationPresentationSummary out;
+    bool uniform=!slots.empty();
+    for(const auto* s:slots){
+        out.quantity+=s->count;
+        if(CharacterStorageStack(*s))++out.stacks;else ++out.otherLocations;
+        if(InstalledObservation(*s)){out.includesInstalled=true;uniform=false;continue;}
+        const LocationBindingEvidence binding{s->binding,s->boundTo,s->liveBinding};
+        if(!out.commonBinding)out.commonBinding=binding;
+        else if(!(*out.commonBinding==binding))uniform=false;
+    }
+    if(!uniform)out.commonBinding.reset();
+    return out;
+}
+// Aggregate existing per-observation presentation reasons; no freshness policy.
+template<class Rows,class Warning>
+inline std::map<std::string,size_t> SummarizeLocationWarnings(const Rows& rows,Warning warning){
+    std::map<std::string,size_t> counts;
+    for(const auto& row:rows){
+        const auto* reason=warning(row);
+        if(reason&&*reason)++counts[reason];
+    }
+    return counts;
 }
 struct GroupLeaf {size_t item=0;int64_t count=0;};
 struct GroupNode {

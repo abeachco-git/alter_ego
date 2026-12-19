@@ -10,6 +10,18 @@
 #include <cassert>
 int case_skin_search(int, char**) {
     {
+        namespace C=AlterEgo::CatalogEquipment;
+        assert(C::CategoryDisplayLabel("CraftingMaterial")=="Crafting Material");
+        assert(C::CategoryDisplayLabel("UpgradeComponent")=="Upgrade Component");
+        assert(C::CategoryDisplayLabel("Back")=="Back Item");
+        assert(C::SubtypeDisplayLabel("Armor","HelmAquatic")=="Aquatic Headgear");
+        assert(C::SubtypeDisplayLabel("Weapon","ShortBow")=="Short Bow");
+        assert(C::CategoryDisplayLabel("FutureKind")=="FutureKind");
+        assert(C::TypeKey("Armor","HelmAquatic")=="HelmAquatic");
+        assert(C::Allows({"CraftingMaterial"},"CraftingMaterial"));
+        assert(!C::Allows({"CraftingMaterial"},"Crafting Material"));
+    }
+    {
         using AlterEgo::GroupBrowse::SetBranch;
         using AlterEgo::GroupBrowse::SetTree;
         using AlterEgo::GroupBrowse::SetExpanded;
@@ -210,6 +222,35 @@ int case_skin_search(int, char**) {
  assert(ParseCommercePrices(429,"[]",{1},100).empty());
  assert(ParseCommercePrices(404,R"({"text":"Not found"})",{1},100).empty());
  assert(!ParseCommercePrices(404,R"({"text":"all ids provided are invalid"})",{1},100).at(1).tradeable);
+ {
+     using D=HttpDisposition;using O=PriceRetrievalOutcome;
+     const HttpResponse deferred{0,{},false,D::Deferred};
+     const HttpResponse cancelledBefore{0,{},false,D::Cancelled};
+     const HttpResponse cancelledAfter{0,{},true,D::Cancelled};
+     const HttpResponse setup{0,{},false,D::SetupFailure};
+     const HttpResponse failed{503,{},true,D::Attempted};
+     const HttpResponse successful{200,"["+record+"]",true,D::Attempted};
+     for(const auto& neutral:{HttpResponse{},deferred,cancelledBefore,cancelledAfter}){
+         assert(ClassifyPriceRetrieval(neutral,false,true)==O::Neutral);
+         assert(!neutral.CompletedTransportAttempt()&&!neutral.HasFailureEvidence());
+     }
+     assert(ClassifyPriceRetrieval(setup,false,true)==O::Failed&&!setup.CompletedTransportAttempt());
+     assert(ClassifyPriceRetrieval(failed,false,true)==O::Failed&&failed.CompletedTransportAttempt());
+     assert(ClassifyPriceRetrieval(successful,false,true)==O::Failed);
+     assert(ClassifyPriceRetrieval(successful,true,false)==O::Failed);
+     assert(ClassifyPriceRetrieval(successful,true,true)==O::Published);
+     PriceRefreshProgress progress;
+     progress.Begin(2,true);progress.Begin(1,false);
+     progress.Batch(2,1,1);progress.Finish(false,false);
+     progress.Batch(1,0,0);progress.Finish(false,true);
+     assert(progress.retainedFailure&&progress.done==3&&progress.failed==1);
+     progress.Begin(1,true);progress.Finish(false,true); // launch rejected
+     assert(progress.retainedFailure);
+     progress.Begin(2,true);progress.Batch(2,1,0);progress.Finish(false,true);
+     assert(progress.retainedFailure);
+     progress.Begin(2,true);progress.Batch(2,2,0);progress.Finish(false,true);
+     assert(!progress.retainedFailure);
+ }
  assert(EstimateInstantSale(250,3420)==726750);
  assert(EstimateInstantSale(1,1)==0);
   {
@@ -217,6 +258,30 @@ int case_skin_search(int, char**) {
       const auto q=ProjectItemMarketQuote(p,42,160,3600);
       assert(q&&q->buyFromTP==2000&&q->sellToTP==1000&&q->netInstantSale==850&&q->age=="Updated 1m ago");
       assert(!ProjectItemMarketQuote(p,41,160,3600));
+      const auto listing=ProjectMarketListing(p,42,160,3600);
+      assert(listing&&listing->item==42&&listing->observed==100&&!listing->stale&&listing->buyFromTP==q->buyFromTP&&listing->sellToTP==q->sellToTP);
+      assert(ProjectMarketListing(p,42,3700,3600)->stale);
+      assert(ProjectMarketListing(p,42,99,3600)->future&&ProjectItemMarketQuote(p,42,99,3600)->age=="Price age unknown (stale)");
+      auto invalid=p;invalid.fetched_at_unix=0;
+      assert(!ProjectItemMarketQuote(invalid,42,160,3600)&&!ProjectMarketListing(invalid,42,160,3600));
+      invalid=p;invalid.sell_quantity=0;
+      assert(!ProjectMarketListing(invalid,42,160,3600)->buyFromTP&&ProjectMarketListing(invalid,42,160,3600)->sellToTP==1000);
+      invalid=p;invalid.sell_price=0;invalid.buy_price=0;
+      assert(!ProjectMarketListing(invalid,42,160,3600)->buyFromTP&&!ProjectMarketListing(invalid,42,160,3600)->sellToTP);
+      auto other=p;other.item_id=43;other.sell_price=2500;other.fetched_at_unix=50;
+      const auto mapped=SelectSkinPrice({42,43},{{42,p},{43,other}});
+      assert(mapped&&mapped->item_id==42&&mapped->fetched_at_unix==50);
+      assert(ProjectMarketListing(*mapped,42,3650,3600)->stale);
+      assert(!SelectSkinPrice({42,43},{{42,p}}));
+      auto mismatch=other;mismatch.item_id=44;
+      assert(!SelectSkinPrice({42,43},{{42,p},{43,mismatch}}));
+      other.fetched_at_unix=200;
+      const auto mixedClock=SelectSkinPrice({42,43},{{42,p},{43,other}});
+      assert(mixedClock&&mixedClock->item_id==42&&mixedClock->fetched_at_unix==100&&mixedClock->newest_candidate_at_unix==200);
+      assert(ClassifySkinQuote(mixedClock,160,3600)==SkinQuoteCoverage::Stale);
+      assert(ProjectMarketListing(*mixedClock,42,160,3600)->future);
+      assert(ProjectItemMarketQuote(*mixedClock,42,160,3600)->age=="Price age unknown (stale)");
+      assert(ClassifySkinQuote(mixedClock,200,3600)==SkinQuoteCoverage::Current);
       assert(ProjectItemMarketQuote(p,42,3700,3600)->age=="Updated 1h ago (stale)");
       p.buy_quantity=0;
       assert(!ProjectItemMarketQuote(p,42,160,3600)->sellToTP&&!ProjectItemMarketQuote(p,42,160,3600)->netInstantSale);

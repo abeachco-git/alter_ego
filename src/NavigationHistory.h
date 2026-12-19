@@ -5,6 +5,12 @@
 #include <utility>
 
 namespace AlterEgo::Navigation {
+inline const char* MoveUnavailableReason(bool restoring,bool blocked,bool hasHistory,int direction){
+    if(restoring)return "Navigation restoration is in progress.";
+    if(blocked)return "Finish or cancel the current edit/dialog first.";
+    if(!hasHistory)return direction<0?"No previous navigation history.":"No subsequent navigation history.";
+    return nullptr;
+}
 // Render-thread visit lifetime, independent of retained navigation selection.
 // Observe only actual rendered pages; EndFrame also runs on hidden/early returns.
 class VisiblePageVisit {
@@ -18,6 +24,7 @@ public:
         page_=page;++generation_;return true;
     }
     uint64_t Generation()const{return generation_;}
+    int Page()const noexcept{return page_;}
     void EndFrame(bool visible=true){
         if(!visible||!rendered_)page_=-1;
         rendered_=false;

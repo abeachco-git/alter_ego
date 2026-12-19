@@ -1,4 +1,5 @@
 #include "ChatLink.h"
+#include "WhisperSelfValidation.h"
 #include <cstring>
 #include <algorithm>
 
@@ -90,6 +91,20 @@ ChatLinkType ChatLink::DetectType(const std::string& link) {
     auto bytes = Base64Decode(payload);
     if (bytes.empty()) return (ChatLinkType)0;
     return (ChatLinkType)bytes[0];
+}
+
+std::string WhisperSelfRecipientCommand(const std::string& character,const std::string& link) {
+    if(character.empty()||character.size()>76||character.front()==' '||character.back()==' '||
+       link.size()<4||link.size()>200||link.compare(0,2,"[&")!=0||link.back()!=']')return {};
+    bool hasLetter=false;
+    for(unsigned char c:character){
+        if((c>='A'&&c<='Z')||(c>='a'&&c<='z')||c>=0x80){hasLetter=true;continue;}
+        if(c!=' '&&c!='-')return {};
+    }
+    if(!hasLetter)return {};
+    const auto bytes=ChatLink::Base64Decode(link.substr(2,link.size()-3));
+    if(bytes.empty()||bytes.front()<LINK_COIN||bytes.front()>LINK_WARDROBE_TMPL)return {};
+    return "/tell "+character;
 }
 
 // --- Item encoding ---
@@ -302,7 +317,7 @@ bool ChatLink::DecodeItem(const std::string& link, DecodedItemLink& out) {
     return true;
 }
 
-bool ChatLink::DecodeCatalogIdentity(const std::string& link,ChatLinkType& type,uint32_t& id){
+bool ChatLink::DecodeCatalogIdentity(const std::string& link,ChatLinkType& type,uint32_t& id,bool allowOutfit){
     type=static_cast<ChatLinkType>(0);id=0;
     if(link.size()<4||link.size()>4100||link.compare(0,2,"[&")!=0||
         link.find(']')!=link.size()-1)return false;
@@ -315,7 +330,7 @@ bool ChatLink::DecodeCatalogIdentity(const std::string& link,ChatLinkType& type,
     auto unpadded=canonical;while(!unpadded.empty()&&unpadded.back()=='=')unpadded.pop_back();
     if(payload!=canonical&&payload!=unpadded)return false;
     uint32_t candidate=0;
-    if(bytes[0]==LINK_SKIN){
+    if(bytes[0]==LINK_SKIN||(allowOutfit&&bytes[0]==LINK_OUTFIT)){
         if(bytes.size()!=5||bytes[4]!=0)return false;
         candidate=ReadU24LE(&bytes[1]);
     }else if(bytes[0]==LINK_ITEM){

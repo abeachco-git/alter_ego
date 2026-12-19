@@ -23,11 +23,15 @@ std::vector<InfusionConfig> LiveInfusionConfigurations(const AlterEgo::Character
 AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b,InfusionConfig config);
 AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b);
 AlterEgo::InfusionSummary GetSavedInfusionSummary(const AlterEgo::SavedBuild& b);
-AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab,InfusionConfig config);
+// Exact public definition only; absence of a definition/array is unknown.
+bool HasVerifiedNoInfusionSockets(const AlterEgo::EquipmentItem& item);
+std::optional<std::size_t> VerifiedRetrievedInfusionCapacity(const AlterEgo::EquipmentItem& item);
+std::optional<std::size_t> VerifiedRetrievedUpgradeCapacity(const AlterEgo::EquipmentItem& item);
+AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab,InfusionConfig config,bool partial=false);
 AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab);
 void RenderInfusionTotals(const AlterEgo::InfusionSummary& total,
     const std::function<void(const AlterEgo::InfusionSummary&)>& update = {},
-    const std::function<void()>& headerAction = {}, const char* title="Infusion Totals");
+    const std::function<void()>& headerAction = {}, const char* title="Infusion Totals",bool stableEditorGeometry=false);
 void RenderSlotInfusionSummaries(const AlterEgo::SavedBuild& b);
-void RenderLiveInfusionTotals(const AlterEgo::Character& ch,int tab,const std::function<void()>& headerAction={});
+void RenderLiveInfusionTotals(const AlterEgo::Character& ch,int tab,const std::function<void()>& headerAction={},bool partial=false);
 void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBuild* edit,const InfusionEditContext& context);

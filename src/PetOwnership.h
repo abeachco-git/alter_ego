@@ -80,8 +80,8 @@ template<class Tabs> std::set<uint32_t> Selected(const Tabs& tabs,int activeTab=
 enum class Filter { All, Confirmed, Observed, ManualOwned, NotOwned, Unknown, Active, AnyBuild };
 inline bool Matches(Filter filter,const Evidence& evidence,bool active,bool inBuild){
     switch(filter){
-    case Filter::Confirmed:return evidence.observed||evidence.manual==Manual::Owned;
-    case Filter::Observed:return evidence.observed;
+    case Filter::Confirmed:return evidence.State()==Status::Observed||evidence.State()==Status::Owned;
+    case Filter::Observed:return evidence.live.value_or(evidence.observed);
     case Filter::ManualOwned:return evidence.manual==Manual::Owned;
     case Filter::NotOwned:return evidence.State()==Status::NotOwned;
     case Filter::Unknown:return evidence.State()==Status::Unknown;
@@ -94,7 +94,7 @@ struct Counts {
     size_t confirmed=0,observed=0,manualOwned=0,notOwned=0,unknown=0;
     void Add(const Evidence& e){
         if(Matches(Filter::Confirmed,e,false,false))++confirmed;
-        if(e.observed)++observed;
+        if(e.live.value_or(e.observed))++observed;
         if(e.manual==Manual::Owned)++manualOwned;
         if(e.State()==Status::NotOwned)++notOwned;
         if(e.State()==Status::Unknown)++unknown;

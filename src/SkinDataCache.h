@@ -1,5 +1,6 @@
 #pragma once
 #include "ReferenceMetadataCache.h"
+#include "DyeChannelCore.h"
 #include <chrono>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -134,6 +135,37 @@ inline SkinJson ReadSkinExtras(Database::Connection& db,uint32_t id){
     }
     return out;
 }
+// Layout geometry is admitted only from one coherent verified metadata snapshot.
+template<class Checkpoint>
+inline std::map<uint32_t,DyeChannels::Geometry> ReadSkinGeometries(Database::Connection& db,
+    std::optional<uint32_t> id,Checkpoint checkpoint){
+    std::string sql="SELECT l.skin_id,l.field,l.variant,s.ordinal,s.usable FROM skin_dye_layouts l "
+        "JOIN skin_extra_snapshots d ON d.skin_id=l.skin_id AND d.field='default_dyes' "
+        "JOIN skin_extra_snapshots o ON o.skin_id=l.skin_id AND o.field='dye_overrides' AND o.observed_at=d.observed_at "
+        "LEFT JOIN skin_dye_slots s ON s.skin_id=l.skin_id AND s.field=l.field AND s.variant=l.variant";
+    if(id)sql+=" WHERE l.skin_id=?";
+    sql+=" ORDER BY l.skin_id,l.field,l.variant,s.ordinal";
+    auto q=db.Prepare(sql.c_str());
+    if(id)q.Bind(1,*id);
+    std::map<uint32_t,DyeChannels::Geometry> out;
+    while(q.Step()){
+        checkpoint();
+        auto& g=out[static_cast<uint32_t>(q.Integer(0))];
+        DyeChannels::Layout* layout=nullptr;
+        if(q.Text(1)=="default_dyes"){
+            if(!g.defaults)g.defaults=DyeChannels::UnknownLayout;
+            layout=&*g.defaults;
+        }else if(q.Text(1)=="dye_overrides"){
+            layout=&g.overrides.try_emplace(q.Text(2),DyeChannels::UnknownLayout).first->second;
+        }
+        if(!layout||q.IsNull(3))continue;
+        const auto pos=q.Integer(3),usable=q.Integer(4);
+        if(pos<0||pos>=static_cast<int64_t>(DyeChannels::PositionCount)||(usable!=0&&usable!=1))
+            throw std::runtime_error("Invalid stored skin geometry");
+        (*layout)[static_cast<size_t>(pos)]=static_cast<int>(usable);
+    }
+    return out;
+}
 // Return canonical values, including fields owned by the other projection.
 inline SkinJson CommittedSkin(Database::Connection& db,uint32_t id){
     auto q=db.Prepare("SELECT name,type,subtype,weight_class,rarity,icon,dye_slot_count,catalog,fashion FROM skins WHERE id=?");
@@ -149,6 +181,9 @@ inline SkinJson CommittedSkin(Database::Connection& db,uint32_t id){
     if(row.at("catalog").get<bool>()){
         children("SELECT value FROM skin_flags WHERE skin_id=? ORDER BY ordinal","flags");
         children("SELECT value FROM skin_restrictions WHERE skin_id=? ORDER BY ordinal","restrictions");
+        const auto geometries=ReadSkinGeometries(db,id,[]{});
+        const auto g=geometries.find(id);
+        if(g!=geometries.end()&&g->second.defaults)row["dye_geometry"]=DyeChannels::GeometryJson(g->second);
     }
     if(row.contains("dye_slot_count"))
         children("SELECT value FROM skin_dye_materials WHERE skin_id=? ORDER BY ordinal","dye_slot_materials");
@@ -183,6 +218,18 @@ inline void StoreSkinRows(Database::Connection& db,SkinProjection projection,con
      common_verified_at=MAX(skins.common_verified_at,excluded.common_verified_at),
      catalog_verified_at=MAX(skins.catalog_verified_at,excluded.catalog_verified_at),
      dye_verified_at=MAX(skins.dye_verified_at,excluded.dye_verified_at)
+    WHERE excluded.common_verified_at>skins.common_verified_at
+       OR excluded.catalog_verified_at>skins.catalog_verified_at
+       OR excluded.dye_verified_at>skins.dye_verified_at
+       OR excluded.catalog>skins.catalog OR excluded.fashion>skins.fashion
+       OR (skins.common_verified_at=0 AND excluded.name IS NOT skins.name)
+       OR (excluded.type<>'' AND (skins.type='' OR skins.common_verified_at=0) AND excluded.type IS NOT skins.type)
+       OR (excluded.subtype<>'' AND (skins.subtype='' OR skins.common_verified_at=0) AND excluded.subtype IS NOT skins.subtype)
+       OR (excluded.weight_class<>'' AND (skins.weight_class='' OR skins.common_verified_at=0) AND excluded.weight_class IS NOT skins.weight_class)
+       OR (excluded.rarity<>'' AND (skins.rarity='' OR skins.common_verified_at=0) AND excluded.rarity IS NOT skins.rarity)
+       OR (excluded.icon<>'' AND (skins.icon='' OR skins.common_verified_at=0) AND excluded.icon IS NOT skins.icon)
+       OR (excluded.dye_slot_count IS NOT NULL AND (skins.dye_slot_count IS NULL OR skins.dye_verified_at=0)
+           AND excluded.dye_slot_count IS NOT skins.dye_slot_count)
     )SQL");
     auto flagsDelete=db.Prepare("DELETE FROM skin_flags WHERE skin_id=?");
     auto flagsInsert=db.Prepare("INSERT INTO skin_flags VALUES(?,?,?)");
@@ -269,8 +316,11 @@ struct StoredSkin {
     std::string name,type,subtype,weightClass,rarity,icon;
     std::optional<int64_t> dyeSlotCount;
     std::vector<std::string> flags,restrictions,dyeMaterials;
+    DyeChannels::Geometry dyeGeometry;
 };
-inline std::optional<std::vector<StoredSkin>> ReadStoredSkins(Database::Connection& db,SkinProjection projection) {
+template<class Checkpoint>
+inline std::optional<std::vector<StoredSkin>> ReadStoredSkins(Database::Connection& db,SkinProjection projection,Checkpoint checkpoint) {
+    checkpoint();
     auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
     fresh.Bind(1,SkinDataset(projection));
     if(!fresh.Step())return std::nullopt;
@@ -282,6 +332,7 @@ inline std::optional<std::vector<StoredSkin>> ReadStoredSkins(Database::Connecti
             "SELECT id,name,type,subtype,weight_class,rarity,icon,dye_slot_count FROM skins WHERE catalog=1":
             "SELECT id,name,type,subtype,weight_class,rarity,icon,dye_slot_count FROM skins WHERE fashion=1");
         while(q.Step()) {
+            checkpoint();
             StoredSkin r;r.id=q.Integer(0);r.name=q.Text(1);r.type=q.Text(2);
             r.subtype=q.Text(3);r.weightClass=q.Text(4);r.rarity=q.Text(5);r.icon=q.Text(6);
             if(!q.IsNull(7))r.dyeSlotCount=q.Integer(7);
@@ -291,6 +342,7 @@ inline std::optional<std::vector<StoredSkin>> ReadStoredSkins(Database::Connecti
     auto children=[&](const char* sql,std::vector<std::string> StoredSkin::*field) {
         auto q=db.Prepare(sql);
         while(q.Step()) {
+            checkpoint();
             auto it=indexes.find(q.Integer(0));
             if(it!=indexes.end())(out.at(it->second).*field).push_back(q.Text(1));
         }
@@ -298,7 +350,28 @@ inline std::optional<std::vector<StoredSkin>> ReadStoredSkins(Database::Connecti
     if(catalog) {
         children("SELECT skin_id,value FROM skin_flags ORDER BY skin_id,ordinal",&StoredSkin::flags);
         children("SELECT skin_id,value FROM skin_restrictions ORDER BY skin_id,ordinal",&StoredSkin::restrictions);
+        auto geometries=ReadSkinGeometries(db,std::nullopt,checkpoint);
+        for(auto& [id,g]:geometries){const auto it=indexes.find(id);if(it!=indexes.end())out.at(it->second).dyeGeometry=std::move(g); }
     } else children("SELECT skin_id,value FROM skin_dye_materials ORDER BY skin_id,ordinal",&StoredSkin::dyeMaterials);
+    checkpoint();return out;
+}
+inline std::optional<std::vector<StoredSkin>> ReadStoredSkins(Database::Connection& db,SkinProjection projection) {
+    return ReadStoredSkins(db,projection,[]{});
+}
+inline std::optional<SkinJson> ReadSkinRows(Database::Connection& db,SkinProjection projection) {
+    auto stored=ReadStoredSkins(db,projection);
+    if(!stored)return std::nullopt;
+    SkinJson out=SkinJson::array();
+    for(auto& r:*stored) {
+        SkinJson row={{"id",r.id},{"name",std::move(r.name)},{"type",std::move(r.type)},
+            {"subtype",std::move(r.subtype)},{"weight_class",std::move(r.weightClass)},
+            {"rarity",std::move(r.rarity)},{"icon",std::move(r.icon)}};
+        if(r.dyeSlotCount)row["dye_slot_count"]=*r.dyeSlotCount;
+        if(!r.flags.empty())row["flags"]=std::move(r.flags);
+        if(!r.restrictions.empty())row["restrictions"]=std::move(r.restrictions);
+        if(!r.dyeMaterials.empty())row["dye_slot_materials"]=std::move(r.dyeMaterials);
+        out.push_back(std::move(row));
+    }
     return out;
 }
 inline std::optional<SkinJson> ReadSkins(const std::string& root,SkinProjection projection) {
@@ -308,19 +381,8 @@ inline std::optional<SkinJson> ReadSkins(const std::string& root,SkinProjection 
     if(!std::filesystem::exists(path))return std::nullopt;
     return WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<SkinJson>{
         Database::Transaction tx(db,Database::Transaction::Mode::Read);
-        auto stored=ReadStoredSkins(db,projection);
-        if(!stored)return std::nullopt;
-        SkinJson out=SkinJson::array();
-        for(auto& r:*stored) {
-            SkinJson row={{"id",r.id},{"name",std::move(r.name)},{"type",std::move(r.type)},
-                {"subtype",std::move(r.subtype)},{"weight_class",std::move(r.weightClass)},
-                {"rarity",std::move(r.rarity)},{"icon",std::move(r.icon)}};
-            if(r.dyeSlotCount)row["dye_slot_count"]=*r.dyeSlotCount;
-            if(!r.flags.empty())row["flags"]=std::move(r.flags);
-            if(!r.restrictions.empty())row["restrictions"]=std::move(r.restrictions);
-            if(!r.dyeMaterials.empty())row["dye_slot_materials"]=std::move(r.dyeMaterials);
-            out.push_back(std::move(row));
-        }
+        auto out=ReadSkinRows(db,projection);
+        if(!out)return std::nullopt;
         tx.Commit();return out;
     });
 }

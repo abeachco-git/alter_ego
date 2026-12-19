@@ -13,8 +13,28 @@
 #include <map>
 namespace AlterEgo::TooltipCore {
 // Pure, display-only helpers. Never infer exact identities or empty slots.
+struct CoinDisplayParts {int64_t gold=0,silver=0,copper=0;bool showSilver=false,showCopper=true;};
+inline CoinDisplayParts CoinDisplay(int64_t amount,bool omitCopper=false){
+    const auto value=std::max<int64_t>(0,amount);
+    return {value/10000,(value%10000)/100,value%100,omitCopper||value>=100,!omitCopper};
+}
 std::string EntityName(const std::string& known,const std::string& stored={});
 enum class ItemContext { Standalone, InstalledUpgrade, ConfiguredEquipment };
+// Compact only known definition fields, preserving restrictions as distinct
+// lines. Do not treat a missing level or subtype as zero or a known value.
+inline std::string EquipmentIdentityLine(const std::string& rarity,const std::vector<ItemDefinitionLine>& lines){
+    std::string result=rarity;
+    for(const auto& line:lines){
+        std::string field;
+        if(line.part==ItemType)field=line.text;
+        else if(line.part==ItemAcquisition&&line.text.rfind("Item level: ",0)==0)
+            field="Lv"+line.text.substr(12);
+        if(field.empty())continue;
+        if(!result.empty())result+=line.part==ItemType?" ":" | ";
+        result+=field;
+    }
+    return result;
+}
 std::string StripGW2Markup(const std::string& text);
 // Remove explicitly marked flavor spans only in an equipment description.
 // Malformed markup and unidentified prose are not evidence of flavor.
@@ -30,6 +50,8 @@ std::string ConfiguredEquipmentDescription(const std::string& raw);
 // and ordered tier bonuses; only identical lines from distinct source fields
 // are redundant. Keep identical rows within one source (unknown semantics).
 std::string TrimLine(const std::string& s);
+bool BagNameStatesCapacity(const std::string& name,uint32_t capacity);
+std::string BagDescriptionWithoutCapacity(const std::string& raw,uint32_t capacity);
 std::vector<ItemDefinitionLine> CompactInstalledLines(const std::vector<ItemDefinitionLine>& lines);
 enum class UpgradeKind { Rune, Sigil, Infusion, Enrichment, Other };
 struct UpgradeEntry {UpgradeKind kind;uint32_t id=0;std::string name,attribute;};
@@ -50,6 +72,40 @@ template<class Json> std::optional<size_t> DefinitionInfusionSlots(const Json& d
     }
     return slots->size();
 }
+// A public amulet definition must explicitly identify enrichment sockets.
+template<class Json> std::optional<size_t> DefinitionEnrichmentSlots(const Json& details){
+    if(!details.is_object())return std::nullopt;
+    const auto slots=details.find("infusion_slots");
+    if(slots==details.end()||!slots->is_array()||slots->size()>128)return std::nullopt;
+    for(const auto& slot:*slots){
+        if(!slot.is_object())return std::nullopt;
+        const auto flags=slot.find("flags");
+        if(flags==slot.end()||!flags->is_array()||flags->size()!=1||!(*flags)[0].is_string()||(*flags)[0]!="Enrichment")return std::nullopt;
+    }
+    return slots->size();
+}
+// Never turn missing or incomplete observations into vacant sockets.
+inline size_t UnusedSocketCount(std::optional<size_t> capacity,size_t installed,bool complete){
+    return complete&&capacity&&installed<=*capacity?*capacity-installed:0;
+}
+// Installed count is exact only with complete observation evidence.
+inline std::string InfusionCountLabel(size_t count,std::optional<size_t> slots,bool observed){
+    std::string label="Infusions (";
+    if(!observed){
+        if(!count){
+            label+="not reported";
+            if(slots)label+="; "+std::to_string(*slots)+(*slots==1?" socket":" sockets");
+        }else{
+            label+=std::to_string(count)+" recorded";
+            if(slots)label+=" / "+std::to_string(*slots);
+        }
+    }else{
+        label+=std::to_string(count);
+        if(slots)label+=" / "+std::to_string(*slots);
+        else label+=" recorded";
+    }
+    return label+")";
+}
 // Only flat positive, explicitly displayed attribute bonuses participate in
 // the tooltip subtotal; never infer bonuses from the item name or conditional text.
 std::optional<std::pair<std::string,int64_t>> FlatBonus(const std::string& line);
@@ -62,6 +118,12 @@ template<class Json> uint32_t PositiveId(const Json& value){
 template<class Json> uint32_t FieldId(const Json& value,const char* field){
     if(!value.is_object())return 0;
     auto it=value.find(field);return it==value.end()?0:PositiveId(*it);
+}
+template<class Json> bool HasSelectableStats(const Json& details){
+    if(!details.is_object())return false;
+    const auto choices=details.find("stat_choices");
+    return choices!=details.end()&&choices->is_array()&&!choices->empty()&&
+        std::all_of(choices->begin(),choices->end(),[](const auto& id){return PositiveId(id)!=0;});
 }
 template<class Json> uint32_t FixedStatId(const Json& details){
     if(!details.is_object())return 0;
@@ -106,12 +168,26 @@ template<class Json> std::vector<std::string> CalculatedStatLines(const Json& de
 }
 template<class Json> std::vector<ItemDefinitionLine> ItemDefinitionLines(
     const std::string& type,const std::string& rarity,const std::string& description,
-    const Json& details,unsigned parts=ItemAll,ItemContext context=ItemContext::Standalone){
+    const Json& details,unsigned parts=ItemAll,ItemContext context=ItemContext::Standalone,bool resolvedRelicEffect=false,
+    const std::string& name={},std::optional<uint32_t> observedBagCapacity=std::nullopt){
     const bool installed=context==ItemContext::InstalledUpgrade;
     const bool configured=context==ItemContext::ConfiguredEquipment;
-    const auto text=configured?ConfiguredEquipmentDescription(description):
+    auto text=configured?ConfiguredEquipmentDescription(description):
         installed?InstalledUpgradeDescription(description):description;
-    auto out=DefinitionLines(type,rarity,text,details,parts,!installed);
+    const auto definitionCapacity=type=="Bag"?BagDefinitionCapacity(details):std::nullopt;
+    const auto capacity=type=="Bag"?(definitionCapacity?definitionCapacity:observedBagCapacity):std::nullopt;
+    const bool capacityInName=capacity&&BagNameStatesCapacity(name,*capacity);
+    if(capacity&&(capacityInName||(parts&ItemUtility)))text=BagDescriptionWithoutCapacity(text,*capacity);
+    auto out=DefinitionLines(type,rarity,text,details,parts,!installed,resolvedRelicEffect);
+    if(capacity){
+        if(capacityInName)out.erase(std::remove_if(out.begin(),out.end(),[&](const auto& line){
+            return line.part==ItemUtility&&line.text==BagCapacityLabel(*capacity);
+        }),out.end());
+        else if(!definitionCapacity&&(parts&ItemUtility)){
+            const auto at=std::find_if(out.begin(),out.end(),[](const auto& line){return line.part==ItemDescription;});
+            out.insert(at,ItemDefinitionLine{ItemUtility,BagCapacityLabel(*capacity)});
+        }
+    }
     if(!installed&&!configured)return out;
     // Filter identified nonfunctional sentences from structured effects too:
     // some cosmetic infusions expose them through infix_upgrade.buff.
@@ -128,14 +204,15 @@ template<class Json> std::optional<uint32_t> VendorValue(const Json& extras,bool
 }
 // These are definition facts, not market value, sellability or proof that
 // a particular character can equip or acquire the item.
-template<class Json> std::vector<ItemDefinitionLine> ItemAcquisitionLines(const Json& extras){
+template<class Json> std::vector<ItemDefinitionLine> ItemAcquisitionLines(const Json& extras,bool omitZeroLevel=false){
     std::vector<ItemDefinitionLine> out;
     if(!extras.is_object())return out;
     auto number=[&](const char* key,const char* label,const char* unit){
         auto it=extras.find(key);if(it==extras.end()||!it->is_number_unsigned()||it->template get<uint64_t>()>UINT32_MAX)return;
         out.push_back({ItemAcquisition,std::string(label)+it->dump()+unit});
     };
-    number("level","Item level: ","");
+    if(!omitZeroLevel||!extras.contains("level")||!extras.at("level").is_number_unsigned()||extras.at("level").template get<uint64_t>()!=0)
+        number("level","Item level: ","");
     auto restrictions=extras.find("restrictions");
     if(restrictions!=extras.end()&&restrictions->is_array()&&!restrictions->empty()){
         std::string line;

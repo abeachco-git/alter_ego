@@ -435,7 +435,7 @@ ItemImportReport ImportAdditional(Database::Connection& source,Database::Connect
     ItemImportReport report;
     if(!DatasetV1(source,key.c_str())||!TablesV1(source,{"public_additional_snapshots","public_additional_definitions","public_additional_values"}))return report;
     report.supported=true;
-    Json index=Json::array(),rows=Json::array();
+    std::vector<AdditionalCatalog::Definition> rows;
     std::map<std::string,int64_t> stamps;
     int64_t observed=0,priorCoverage=0,sourceCoverage=0;
     bool complete=false;
@@ -449,33 +449,38 @@ ItemImportReport ImportAdditional(Database::Connection& source,Database::Connect
         priorCoverage=AdditionalCatalog::Stamp(dest,key);
         observed=snap.observed;sourceCoverage=snap.stamp;
         complete=sourceCoverage==observed&&!report.rejected;
-        // Read already strictly qualifies all local definitions. Keep only an
-        // identity index here; decode one matched local row at a time.
-        std::map<std::string,const AdditionalCatalog::Definition*> prior;
-        for(const auto& def:local.definitions)prior.emplace(def.id,&def);
-        for(const auto& def:snap.definitions){
-            cancel.Checkpoint();auto row=AdditionalCatalog::Decode(key,def);
+        // Read validates exact typed round trips. Move canonical definitions
+        // into the selected set; only project overlapping identities to JSON
+        // when the existing richer-evidence comparison actually needs it.
+        std::map<std::string,AdditionalCatalog::Definition*> prior;
+        for(auto& def:local.definitions)prior.emplace(def.id,&def);
+        rows.reserve(snap.definitions.size());
+        for(auto& def:snap.definitions){
+            cancel.Checkpoint();
             const auto at=snap.recordStamps.at(def.id);
-            index.push_back(row.at("id"));
             auto old=local.recordStamps.find(def.id);
             if(old!=local.recordStamps.end()){
-                auto localRow=AdditionalCatalog::Decode(key,*prior.at(def.id));
-                const bool missing=(refresh||old->second<at)&&LosesPresent(localRow,row);
+                auto& localDef=*prior.at(def.id);
+                const bool missing=(refresh||old->second<at)&&LosesPresent(
+                    AdditionalCatalog::Decode(key,localDef),AdditionalCatalog::Decode(key,def));
                 if(old->second>=at||missing){
                     ++report.retained;
                     if(refresh&&missing)complete=false;
                     if(refresh&&old->second>observed){complete=false;continue;}
-                    // Retain richer/newer local evidence; still include the
-                    // incoming identity in completeness evidence.
-                    row=std::move(localRow);
+                    // The selected record retains the original identity and
+                    // evidence. Existing Store's timestamp guard still applies.
                     stamps.emplace(def.id,old->second<=observed?old->second:at);
-                }else {++report.updated;stamps.emplace(def.id,at);}
-            }else {++report.inserted;stamps.emplace(def.id,at);}
-            rows.push_back(std::move(row));
+                    rows.push_back(std::move(localDef));
+                    continue;
+                }
+                ++report.updated;
+            }else ++report.inserted;
+            stamps.emplace(def.id,at);
+            rows.push_back(std::move(def));
         }
-    } // Release both typed snapshots and the identity index before Store normalizes.
+    } // Release unselected snapshots before the persistence pass.
     if(!rows.empty()){
-        AdditionalCatalog::Store(dest,key,index,rows,observed,complete,&stamps,true);
+        AdditionalCatalog::StoreImportedDefinitions(dest,key,rows,observed,complete,stamps);
         AdditionalCatalog::RememberImportedCoverage(dest,key,std::max(priorCoverage,complete?sourceCoverage:int64_t(0)));
     }
     return report;
@@ -742,11 +747,14 @@ ItemImportReport ImportGeography(Database::Connection& source,Database::Connecti
                 }
             }
         }
-        if(Geography::Store(dest,scope,evidence.projection,evidence.state.observed,&evidence)){
+        if(Geography::Store(dest,scope,evidence.projection,evidence.state.observed,&evidence,Geography::OrphanPrune::DeferWithinTransaction)){
             if(old.observed)++report.updated;else ++report.inserted;
         }else ++report.retained;
         accepted.insert(scope.Key());
     }
+    // The dataset savepoint encloses every scope and this final cleanup.
+    // Unchanged imports do not scan or write the facts table.
+    if(report.inserted||report.updated){cancel.Checkpoint();Geography::PruneOrphanFacts(dest);}
     auto marker=source.Prepare("SELECT observed_us,stable FROM geography_catalog WHERE singleton=1");
     if(marker.Step()){
         const auto at=marker.Integer(0),stable=marker.Integer(1);
@@ -779,10 +787,14 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         &&destination.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign destination identity");
     if(timings)timings->Record("source_validation",sourceStarted);
     const auto mergeStarted=ImportTimings::Clock::now();
+    const auto before=timings?destination.Scalar("SELECT total_changes()"):0;
+    const auto inventory=timings?Cache::InventoryPublicGeneration():0;
+    const auto acquisition=timings?Cache::AcquisitionPublicGeneration():0;
     Database::Transaction write(destination);
     ImportReport report;
     auto run=[&](const std::string& key,auto import){
         const auto started=ImportTimings::Clock::now();
+        const auto prior=timings?destination.Scalar("SELECT total_changes()"):0;
         cancel.Checkpoint();
         destination.Exec("SAVEPOINT seed_dataset");
         try{report[key]=import();destination.Exec("RELEASE seed_dataset");}
@@ -790,7 +802,10 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         catch(const std::runtime_error&){cancel.Checkpoint();destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         catch(const Json::exception&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         catch(const std::logic_error&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
-        if(timings)timings->Record("dataset:"+key,started);
+        if(timings){
+            timings->Record("dataset:"+key,started);
+            timings->datasetChanges[key]=destination.Scalar("SELECT total_changes()")-prior;
+        }
     };
     run("item_details",[&]{return ImportItems(source,destination,cancel,refresh);});
     if(!itemsOnly){
@@ -822,7 +837,12 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         &&DigestFile(stagedSource,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Seed changed during import");
     if(!itemsOnly&&!HasQualifiedImport(report))return report;
     destination.Verify();read.Commit();cancel.Checkpoint();write.Commit();
-    if(timings)timings->Record("final_verification_and_commit",verificationStarted);
+    if(timings){
+        timings->Record("final_verification_and_commit",verificationStarted);
+        timings->rowChanges=destination.Scalar("SELECT total_changes()")-before;
+        timings->inventoryInvalidations=Cache::InventoryPublicGeneration()-inventory;
+        timings->acquisitionInvalidations=Cache::AcquisitionPublicGeneration()-acquisition;
+    }
     return report;
 }
 }

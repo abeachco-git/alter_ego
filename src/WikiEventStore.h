@@ -41,6 +41,9 @@ PhaseEvidence BaselineEvidence(const PhaseIdentity& phase,int64_t stamp,
 Snapshot Select(const Snapshot& baseline,const Snapshot& cached,bool preferCachedOnTie=true);
 Snapshot Merge(const Snapshot& prior,const EventProjection& projection,int64_t stamp);
 Snapshot ReadStored(Database::Connection& db,int64_t now);
+// Exact canonical persisted snapshot equality; attempt is independently owned.
+// Legacy projection is never sufficient evidence to skip a repair.
+bool SamePersistedSnapshot(const Snapshot& a,const Snapshot& b);
 // Caller owns the transaction and the Wiki cache owner.
 void StoreSnapshot(Database::Connection& db,const Snapshot& value,int64_t now);
 // Unclassified observations remain source-qualified discovery, never timers in UI.

@@ -1292,8 +1292,20 @@ int main(int argc,char** argv){
             Check(WikiSeed::Initialize(home,&fallback)==PublicSeed::InstallResult::Installed,
                 "The actual startup entry point consumes the generated Wiki seed");
             Check(!fs::exists(home/"cache"/"public_anet.db")&&!fs::exists(stage),"Wiki startup isolates and cleans staging");
-            Cache::WikiCacheConnection db((home/"cache"/"public_wiki.db").string(),Mode::ReadOnly);
+            Cache::WikiCacheConnection db((home/"cache"/"public_wiki.db").string(),Mode::Existing);
             const auto imported=WikiEvents::ReadStored(db,WikiSeed::Now());
+            const auto changes=db.Scalar("SELECT total_changes()");
+            const auto generation=Cache::WikiRelationshipGeneration();
+            WikiSeed::Import(db,candidate/"public_wiki.db",{},&fallback);
+            Check(db.Scalar("SELECT total_changes()")==changes&&Cache::WikiRelationshipGeneration()==generation,
+                "Repeating classified partial event seed writes no rows or relationship invalidations");
+            Check(WikiEvents::SamePersistedSnapshot(imported,WikiEvents::ReadStored(db,WikiSeed::Now())),
+                "Repeat retained every event field and original timestamp");
+            auto changed=imported;changed.timers.begin()->second={1};
+            if(changed.timers==imported.timers)changed.timers.begin()->second={2};
+            Check(!WikiEvents::SamePersistedSnapshot(imported,changed),"Equal-age changed schedule must not skip persistence");
+            changed=imported;changed.legacy=true;
+            Check(!WikiEvents::SamePersistedSnapshot(imported,changed),"Legacy evidence must be repaired");
             const auto& fire=imported.evidence.at("Fire Elemental");
             Check(db.Scalar(("SELECT count(*) FROM wiki_event_discovery WHERE source_name='Fire Elemental' AND destination_at="+
                 std::to_string(newer)).c_str())==1,"Raw discovery survives a malformed duplicate identity");

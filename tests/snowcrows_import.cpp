@@ -1,5 +1,6 @@
 #include "../src/SnowCrowsImport.h"
 #include "../src/SourceRefreshCore.h"
+#include "../src/CharacterBuildTypes.h"
 #include <cassert>
 #include <string>
 #include <fstream>
@@ -177,8 +178,8 @@ int case_snowcrows_import(int argc, char** argv) {
         std::string slot,stat_name,weapon_type,rune,sigil,sigil2,infusion;
         bool infusion_snapshot=false;
         std::vector<uint32_t> infusion_ids;std::vector<std::string> infusion_attributes; };
-    struct SpecLine {uint32_t spec_id=0;int traits[3]={};};
-    struct Bar {uint32_t heal=0,utilities[3]={},elite=0;};
+    using SpecLine=AlterEgo::SpecLine;
+    using Bar=AlterEgo::SkillBar;
     struct Requirement {uint32_t item_id;int count;std::string attribute;};
     struct Build {std::string profession,source_url,import_warning,name,notes,chat_link,rune_name,relic_name;
         uint32_t rune_id=0,relic_id=0;SpecLine specializations[3];Bar terrestrial_skills,aquatic_skills;
@@ -197,6 +198,19 @@ int case_snowcrows_import(int argc, char** argv) {
     old.gear["WeaponA2"].item_id=222;old.gear["WeaponA1"].weapon_type="Sword";
     old.gear["Ring1"].infusion_attributes={"Power"};old.relic_id=12;
     auto patch=SR::FromPage(out,[](uint32_t,uint32_t id){return id==1995?0:id==1913?2:-1;});
+    {
+        // Use the application's actual evidence-bearing types, not a second
+        // approximation of the production layout.
+        Bar bar;bar.empty_slots=31;
+        std::array<SR::Field<uint32_t>,5> supplied{};
+        supplied[0]=123;supplied[2]=456;
+        SR::Report guideReport;
+        assert(SR::ApplyGuideBar(bar,supplied,guideReport)==5);
+        assert(bar.heal==123&&bar.utilities[1]==456&&bar.empty_slots==26);
+        assert(SR::ApplyGuideBar(bar,{},guideReport)==0&&bar.empty_slots==26);
+        supplied={};supplied[0]=0;
+        assert(SR::ApplyGuideBar(bar,supplied,guideReport)==1&&bar.heal==0&&bar.empty_slots==27);
+    }
     Build merged;SR::Report report;
     auto two=[](const auto& s){return s=="Staff"||s=="Spear"||s=="Greatsword";};
     assert(SR::Apply(old,patch,merged,report,error,two));

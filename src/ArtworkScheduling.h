@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <iterator>
@@ -28,20 +29,46 @@ template<class T> T PopFair(std::vector<T>& queue,unsigned& urgent){
     else urgent=0;
     T item=std::move(*next);queue.erase(next);return item;
 }
+// The owner mutex still protects all entries and their identity/order checks.
+// The pending hint is updated only under that same lock; a publication racing
+// an empty observation is eligible on the next frame, just as before.
+template<class T> class ReadyQueue {
+    std::vector<T> entries_;
+    std::atomic<bool> pending_{false};
+public:
+    bool Pending() const noexcept {return pending_.load(std::memory_order_acquire);}
+    // All other operations require the existing owner mutex.
+    bool empty() const noexcept {return entries_.empty();}
+    std::size_t size() const noexcept {return entries_.size();}
+    auto begin() const {return entries_.cbegin();}
+    auto end() const {return entries_.cend();}
+    template<class... Args> void emplace_back(Args&&... args){
+        entries_.emplace_back(std::forward<Args>(args)...);
+        pending_.store(true,std::memory_order_release);
+    }
+    void push_back(T value){emplace_back(std::move(value));}
+    void clear(){entries_.clear();pending_.store(false,std::memory_order_release);}
+    void PopFront(std::optional<T>& entry){
+        if(entries_.empty())return;
+        entry.emplace(std::move(entries_.front()));entries_.erase(entries_.begin());
+        if(entries_.empty())pending_.store(false,std::memory_order_release);
+    }
+};
 // Time is checked between host calls; one host call cannot be interrupted.
 // The count cap still applies when host calls complete very quickly.
 template<class T,class Mutex,class Stop,class Publish,class Now>
-std::size_t PublishFrame(std::vector<T>& queue,Mutex& mutex,std::size_t limit,
+std::size_t PublishFrame(ReadyQueue<T>& queue,Mutex& mutex,std::size_t limit,
     std::chrono::milliseconds budget,Stop stop,Publish publish,Now now){
+    if(!queue.Pending())return 0;
     const auto start=now();
     std::size_t count=0;
-    while(count<limit&&!stop()&&(count==0||now()-start<budget)){
+    while(count<limit&&!stop()&&queue.Pending()&&(count==0||now()-start<budget)){
         std::optional<T> entry;
         {
             std::lock_guard<Mutex> lock(mutex);
-            if(queue.empty())break;
-            entry.emplace(std::move(queue.front()));queue.erase(queue.begin());
+            queue.PopFront(entry);
         }
+        if(!entry)break;
         publish(*entry);++count;
     }
     return count;

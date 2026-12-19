@@ -1531,7 +1531,11 @@ static float CalcMaxPopupHeightFromItemCount(int items_count)
     return (g.FontSize + g.Style.ItemSpacing.y) * items_count - g.Style.ItemSpacing.y + (g.Style.WindowPadding.y * 2);
 }
 
-bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboFlags flags)
+// Alter Ego: opt-in bounds for ordinary application dropdowns. Keep the
+// upstream public entry point, native input semantics and shared context ABI.
+namespace ImGui
+{
+static bool BeginComboImpl(const char* label, const char* preview_value, ImGuiComboFlags flags, const ImRect* bounds)
 {
     // Always consume the SetNextWindowSizeConstraint() call in our early return paths
     ImGuiContext& g = *GImGui;
@@ -1608,24 +1612,50 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
         SetNextWindowSizeConstraints(ImVec2(w, 0.0f), ImVec2(FLT_MAX, CalcMaxPopupHeightFromItemCount(popup_max_height_in_items)));
     }
 
+    if (bounds)
+    {
+        const ImVec2 limit(bounds->GetWidth(), bounds->GetHeight());
+        if (limit.x < 1.0f || limit.y < 1.0f)
+        {
+            g.NextWindowData.ClearFlags();
+            return false;
+        }
+        ImRect& constraint = g.NextWindowData.SizeConstraintRect;
+        constraint.Max.x = constraint.Max.x >= 0.0f ? ImMin(constraint.Max.x, limit.x) : limit.x;
+        constraint.Max.y = constraint.Max.y >= 0.0f ? ImMin(constraint.Max.y, limit.y) : limit.y;
+        constraint.Min = ImClamp(constraint.Min, ImVec2(0, 0), constraint.Max);
+    }
+
     char name[16];
     ImFormatString(name, IM_ARRAYSIZE(name), "##Combo_%02d", g.BeginPopupStack.Size); // Recycle windows based on depth
 
     // Position the window given a custom constraint (peak into expected window size so we can position it)
     // This might be easier to express with an hypothetical SetNextWindowPosConstraints() function.
-    if (ImGuiWindow* popup_window = FindWindowByName(name))
-        if (popup_window->WasActive)
-        {
-            // Always override 'AutoPosLastDirection' to not leave a chance for a past value to affect us.
-            ImVec2 size_expected = CalcWindowNextAutoFitSize(popup_window);
-            if (flags & ImGuiComboFlags_PopupAlignLeft)
-                popup_window->AutoPosLastDirection = ImGuiDir_Left; // "Below, Toward Left"
-            else
-                popup_window->AutoPosLastDirection = ImGuiDir_Down; // "Below, Toward Right (default)"
-            ImRect r_outer = GetWindowAllowedExtentRect(popup_window);
-            ImVec2 pos = FindBestWindowPosForPopupEx(frame_bb.GetBL(), size_expected, &popup_window->AutoPosLastDirection, r_outer, frame_bb, ImGuiPopupPositionPolicy_ComboBox);
-            SetNextWindowPos(pos);
-        }
+    ImGuiWindow* popup_window = FindWindowByName(name);
+    if (popup_window && popup_window->WasActive)
+    {
+        // Always override 'AutoPosLastDirection' to not leave a chance for a past value to affect us.
+        ImVec2 size_expected = CalcWindowNextAutoFitSize(popup_window);
+        if (flags & ImGuiComboFlags_PopupAlignLeft)
+            popup_window->AutoPosLastDirection = ImGuiDir_Left; // "Below, Toward Left"
+        else
+            popup_window->AutoPosLastDirection = ImGuiDir_Down; // "Below, Toward Right (default)"
+        ImRect r_outer = bounds ? *bounds : GetWindowAllowedExtentRect(popup_window);
+        if (bounds)
+            size_expected = ImMin(size_expected, ImVec2(bounds->GetWidth(), bounds->GetHeight()));
+        ImVec2 pos = FindBestWindowPosForPopupEx(frame_bb.GetBL(), size_expected, &popup_window->AutoPosLastDirection, r_outer, frame_bb, ImGuiPopupPositionPolicy_ComboBox);
+        if (bounds)
+            pos = ImClamp(pos, r_outer.Min, r_outer.Max - size_expected);
+        SetNextWindowPos(pos);
+    }
+    else if (bounds)
+    {
+        // A new auto-resize combo is measured in an invisible first frame.
+        // Keep that initial placement in the same bounds, then use the
+        // native auto-fit calculation above on visible frames.
+        const ImVec2 minimum = g.NextWindowData.SizeConstraintRect.Min;
+        SetNextWindowPos(ImClamp(frame_bb.GetBL(), bounds->Min, bounds->Max - minimum));
+    }
 
     // We don't use BeginPopupEx() solely because we have a custom name string, which we could make an argument to BeginPopupEx()
     ImGuiWindowFlags window_flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_Popup | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
@@ -1642,6 +1672,17 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     }
     return true;
 }
+
+bool BeginCombo(const char* label, const char* preview_value, ImGuiComboFlags flags)
+{
+    return BeginComboImpl(label, preview_value, flags, NULL);
+}
+
+bool BeginComboWithin(const char* label, const char* preview_value, ImGuiComboFlags flags, const ImRect& bounds)
+{
+    return BeginComboImpl(label, preview_value, flags, &bounds);
+}
+} // namespace ImGui
 
 void ImGui::EndCombo()
 {
@@ -1679,7 +1720,9 @@ static bool Items_SingleStringGetter(void* data, int idx, const char** out_text)
 }
 
 // Old API, prefer using BeginCombo() nowadays if you can.
-bool ImGui::Combo(const char* label, int* current_item, bool (*items_getter)(void*, int, const char**), void* data, int items_count, int popup_max_height_in_items)
+namespace ImGui
+{
+static bool ComboImpl(const char* label, int* current_item, bool (*items_getter)(void*, int, const char**), void* data, int items_count, int popup_max_height_in_items, const ImRect* bounds)
 {
     ImGuiContext& g = *GImGui;
 
@@ -1692,7 +1735,7 @@ bool ImGui::Combo(const char* label, int* current_item, bool (*items_getter)(voi
     if (popup_max_height_in_items != -1 && !(g.NextWindowData.Flags & ImGuiNextWindowDataFlags_HasSizeConstraint))
         SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, CalcMaxPopupHeightFromItemCount(popup_max_height_in_items)));
 
-    if (!BeginCombo(label, preview_value, ImGuiComboFlags_None))
+    if (!BeginComboImpl(label, preview_value, ImGuiComboFlags_None, bounds))
         return false;
 
     // Display items
@@ -1721,6 +1764,17 @@ bool ImGui::Combo(const char* label, int* current_item, bool (*items_getter)(voi
 
     return value_changed;
 }
+
+bool Combo(const char* label, int* current_item, bool (*items_getter)(void*, int, const char**), void* data, int items_count, int popup_max_height_in_items)
+{
+    return ComboImpl(label, current_item, items_getter, data, items_count, popup_max_height_in_items, NULL);
+}
+
+bool ComboWithin(const char* label, int* current_item, const char* const items[], int items_count, int height_in_items, const ImRect& bounds)
+{
+    return ComboImpl(label, current_item, Items_ArrayGetter, (void*)items, items_count, height_in_items, &bounds);
+}
+} // namespace ImGui
 
 // Combo box helper allowing to pass an array of strings.
 bool ImGui::Combo(const char* label, int* current_item, const char* const items[], int items_count, int height_in_items)

@@ -4,9 +4,12 @@
 #include "imgui_internal.h"
 #include "AddonShared.h"
 #include "UIControls.h"
+#include "AddonTheme.h"
+#include "ChatBridge.h"
+#include <vector>
 
 // Use one height for every compact mode chip, including the editor header.
-static float CompactGameModeChipHeight() {
+float CompactGameModeChipHeight() {
     return ImMax(22.0f, ImGui::GetTextLineHeight() + 4.0f);
 }
 
@@ -50,6 +53,25 @@ void RenderSectionHeader(const char* label, ImVec4 color, const char* suffix) {
     }
     ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + h + 3.0f));
 }
+
+// Same established heading, with a single native compact action in its
+// reserved right region. On very narrow panes put the action below.
+void RenderSectionHeaderAction(const char* label,ImVec4 color,const std::function<void()>& action){
+    const auto p=ImGui::GetCursorScreenPos();
+    const auto width=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float height=std::max(kAlterEgoActionButtonHeight,ImGui::GetTextLineHeightWithSpacing()+8.f);
+    const float size=ImGui::GetFrameHeight(),gap=ImGui::GetStyle().ItemSpacing.x;
+    RenderSectionHeader(label,color);
+    if(!action)return;
+    const auto after=ImGui::GetCursorScreenPos();
+    if(width>=ImGui::CalcTextSize(label).x+10.f+size+gap&&height>=size){
+        ImGui::SetCursorScreenPos(ImVec2(p.x+width-size,p.y+(height-size)*.5f));
+        action();
+        ImGui::SetCursorScreenPos(after);
+    }else action();
+}
+
+float CompactGameModeChipWidth(const char* label){return ImGui::CalcTextSize(label,nullptr,true).x+16.f;}
 
 // Standard action button: font-responsive height and centered label.
 bool RenderActionButton(const char* label, ImVec2 size) {
@@ -128,92 +150,6 @@ bool RenderThemedCombo(const char* id, const char* current, float width) {
     return AlterEgo::UI::BeginCombo(id, current, 0, width, AlterEgo::UI::ComboRole::Gold);
 }
 
-// Centered themed empty-state / first-run card.
-// iconTex:        optional Nexus texture. Pass nullptr to skip the icon row.
-// headline:       bold title text (gold).
-// body:           multi-line body text (wraps inside the card).
-// primaryLabel /  primary action button (gold). Pass nullptr to omit.
-//   primaryCB
-// secondaryLabel/ secondary action button (chip). Pass nullptr to omit.
-//   secondaryCB
-void RenderEmptyCard(Texture_t* iconTex,
-                     const char* headline,
-                     const char* body,
-                     const char* primaryLabel, std::function<void()> primaryCB,
-                     const char* secondaryLabel, std::function<void()> secondaryCB) {
-    const float cardW = 420.0f;
-    const float cardH = 260.0f;
-
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    float offsetX = (avail.x - cardW) * 0.5f;
-    float offsetY = (avail.y - cardH) * 0.5f;
-    if (offsetX < 0) offsetX = 0;
-    if (offsetY < 0) offsetY = 0;
-
-    ImGui::Dummy(ImVec2(0, offsetY));
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offsetX);
-
-    ImVec2 cardOrigin = ImGui::GetCursorScreenPos();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-
-    dl->AddRectFilled(cardOrigin, ImVec2(cardOrigin.x + cardW, cardOrigin.y + cardH),
-                      IM_COL32(20, 17, 11, 235), 6.0f);
-    dl->AddRect(cardOrigin, ImVec2(cardOrigin.x + cardW, cardOrigin.y + cardH),
-                IM_COL32(178, 148, 51, 255), 6.0f, 0, 1.5f);
-
-    AlterEgo::UI::BeginChild("##empty_card_inner", ImVec2(cardW, cardH), false,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::Dummy(ImVec2(0, 12));
-
-    if (iconTex && iconTex->Resource) {
-        float iconSize = 64.0f;
-        ImGui::SetCursorPosX((cardW - iconSize) * 0.5f);
-        ImGui::Image(iconTex->Resource, ImVec2(iconSize, iconSize));
-        ImGui::Dummy(ImVec2(0, 8));
-    }
-
-    if (headline && *headline) {
-        ImVec2 sz = ImGui::CalcTextSize(headline);
-        ImGui::SetCursorPosX((cardW - sz.x) * 0.5f);
-        ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.55f, 1.0f), "%s", headline);
-        ImGui::Dummy(ImVec2(0, 6));
-    }
-
-    if (body && *body) {
-        float bodyW = cardW - 40.0f;
-        ImGui::SetCursorPosX((cardW - bodyW) * 0.5f);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + bodyW);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.78f, 0.76f, 0.66f, 1.0f));
-        ImGui::TextWrapped("%s", body);
-        ImGui::PopStyleColor();
-        ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, 14));
-    }
-
-    bool hasPrimary   = primaryLabel   && *primaryLabel;
-    bool hasSecondary = secondaryLabel && *secondaryLabel;
-    if (hasPrimary || hasSecondary) {
-        float pW = hasPrimary   ? ImGui::CalcTextSize(primaryLabel).x   + 24.0f : 0;
-        float sW = hasSecondary ? ImGui::CalcTextSize(secondaryLabel).x + 16.0f : 0;
-        float gap = (hasPrimary && hasSecondary) ? 10.0f : 0.0f;
-        float totalW = pW + sW + gap;
-        ImGui::SetCursorPosX((cardW - totalW) * 0.5f);
-
-        if (hasPrimary) {
-            if (RenderGoldButton(primaryLabel, ImVec2(pW, 0))) {
-                if (primaryCB) primaryCB();
-            }
-            if (hasSecondary) ImGui::SameLine(0, gap);
-        }
-        if (hasSecondary) {
-            if (RenderChipButton(secondaryLabel, false)) {
-                if (secondaryCB) secondaryCB();
-            }
-        }
-    }
-
-    ImGui::EndChild();
-}
 
 // Small inline loading spinner: rotating partial arc + label.
 // Used in place of plain "Loading..." text to signal active work.
@@ -240,8 +176,20 @@ void CopyNameMenuItem(const std::string& name,const char* label,bool icon) {
     if(!name.empty()&&(icon?AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Copy):ImGui::MenuItem(label)))CopyToClipboard(name);
 }
 
+void WhisperSelfMenuItem(const std::string& link) {
+    if(link.empty())return;
+    const auto* reason=AlterEgo::ChatBridge::WhisperSelfUnavailable(link);
+    ImGui::PushID(link.c_str());
+    if(AlterEgo::UI::MenuAction("Whisper Self",AlterEgo::UI::MenuIcon::Share,reason==nullptr,reason,
+       "Send this link to your active character through native game chat."))
+        AlterEgo::ChatBridge::QueueWhisperSelf(link);
+    ImGui::PopID();
+}
 void CopyNativeLinkMenuItem(const std::string& link,const char* label) {
     if(!link.empty()&&AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Link))CopyToClipboard(link);
+    ImGui::PushID(label);
+    WhisperSelfMenuItem(link);
+    ImGui::PopID();
 }
 
 void CopyEntityChatLink(AlterEgo::ChatLinkType kind,uint32_t id,const char* label,
@@ -273,4 +221,140 @@ void RenderCharacterIdentityMenuActions(const std::string& character,const std::
         if(separateLoad&&!character.empty())ImGui::Separator();
         RenderCharacterLoadMenu("Load Character",character,account);
     }
+}
+
+namespace AlterEgo::UI {
+// --- GW2-Themed UI Style ---
+
+static ImGuiStyle g_GW2Style;
+static std::vector<ImGuiStyle> g_StyleStack;
+
+static void PushGW2Theme() {
+    g_StyleStack.push_back(ImGui::GetStyle());
+    ImGui::GetStyle() = g_GW2Style;
+}
+
+static void PopGW2Theme() {
+    if (!g_StyleStack.empty()) {
+        ImGui::GetStyle() = g_StyleStack.back();
+        g_StyleStack.pop_back();
+    }
+}
+
+void BuildGW2Theme() {
+    // Start from the current (Nexus default) style so we inherit base values
+    g_GW2Style = ImGui::GetStyle();
+    ImGuiStyle& s = g_GW2Style;
+
+    // Rounding
+    s.WindowRounding    = 6.0f;
+    s.ChildRounding     = 4.0f;
+    s.FrameRounding     = 4.0f;
+    s.PopupRounding     = 5.0f;
+    s.ScrollbarRounding = 6.0f;
+    s.GrabRounding      = 3.0f;
+    s.TabRounding       = 4.0f;
+
+    // Spacing & padding
+    s.WindowPadding     = ImVec2(10, 10);
+    // Tabs, buttons and combos share a font-responsive baseline.
+    // Toolbars use RenderActionButton instead of SmallButton (which drops Y padding).
+    s.FramePadding      = ImVec2(8, 7);
+    s.ItemSpacing       = ImVec2(8, 6);
+    s.ItemInnerSpacing  = ImVec2(6, 4);
+    s.ScrollbarSize     = 12.0f;
+    s.GrabMinSize       = 8.0f;
+    s.WindowBorderSize  = 1.0f;
+    s.ChildBorderSize   = 1.0f;
+    s.PopupBorderSize   = 1.5f;
+    s.FrameBorderSize   = 0.0f;
+    s.TabBorderSize     = 0.0f;
+
+    // Colors — dark slate base with warm gold accents
+    ImVec4* c = s.Colors;
+
+    // Backgrounds
+    c[ImGuiCol_WindowBg]             = ImVec4(0.08f, 0.08f, 0.10f, 0.96f);
+    c[ImGuiCol_ChildBg]              = ImVec4(0.07f, 0.07f, 0.09f, 0.80f);
+    c[ImGuiCol_PopupBg]              = ImVec4(0.085f, 0.075f, 0.06f, 0.97f);
+
+    // Borders
+    c[ImGuiCol_Border]               = ImVec4(0.28f, 0.25f, 0.18f, 0.50f);
+    c[ImGuiCol_BorderShadow]         = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+
+    // Frames (input boxes, combos)
+    c[ImGuiCol_FrameBg]              = ImVec4(0.14f, 0.13f, 0.11f, 0.80f);
+    c[ImGuiCol_FrameBgHovered]       = ImVec4(0.22f, 0.20f, 0.14f, 0.80f);
+    c[ImGuiCol_FrameBgActive]        = ImVec4(0.28f, 0.25f, 0.16f, 0.90f);
+
+    // Title bar
+    c[ImGuiCol_TitleBg]              = ImVec4(0.10f, 0.09f, 0.07f, 1.00f);
+    c[ImGuiCol_TitleBgActive]        = ImVec4(0.16f, 0.14f, 0.08f, 1.00f);
+    c[ImGuiCol_TitleBgCollapsed]     = ImVec4(0.08f, 0.07f, 0.05f, 0.75f);
+
+    // Menu bar
+    c[ImGuiCol_MenuBarBg]            = ImVec4(0.12f, 0.11f, 0.09f, 1.00f);
+
+    // Scrollbar
+    c[ImGuiCol_ScrollbarBg]          = ImVec4(0.06f, 0.06f, 0.07f, 0.60f);
+    c[ImGuiCol_ScrollbarGrab]        = ImVec4(0.30f, 0.27f, 0.18f, 0.80f);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.40f, 0.36f, 0.22f, 0.90f);
+    c[ImGuiCol_ScrollbarGrabActive]  = ImVec4(0.50f, 0.44f, 0.26f, 1.00f);
+
+    // Checkmark, slider
+    c[ImGuiCol_CheckMark]            = ImVec4(0.90f, 0.75f, 0.25f, 1.00f);
+    c[ImGuiCol_SliderGrab]           = ImVec4(0.70f, 0.58f, 0.20f, 1.00f);
+    c[ImGuiCol_SliderGrabActive]     = ImVec4(0.85f, 0.70f, 0.25f, 1.00f);
+
+    // Buttons — warm gold
+    c[ImGuiCol_Button]               = ImVec4(0.22f, 0.20f, 0.12f, 0.80f);
+    c[ImGuiCol_ButtonHovered]        = ImVec4(0.35f, 0.30f, 0.14f, 0.90f);
+    c[ImGuiCol_ButtonActive]         = ImVec4(0.45f, 0.38f, 0.16f, 1.00f);
+
+    // Headers (selectables, collapsing headers)
+    c[ImGuiCol_Header]               = ImVec4(0.18f, 0.16f, 0.10f, 0.70f);
+    c[ImGuiCol_HeaderHovered]        = ImVec4(0.28f, 0.24f, 0.12f, 0.80f);
+    c[ImGuiCol_HeaderActive]         = ImVec4(0.35f, 0.30f, 0.14f, 0.90f);
+
+    // Separator
+    c[ImGuiCol_Separator]            = ImVec4(0.28f, 0.25f, 0.18f, 0.40f);
+    c[ImGuiCol_SeparatorHovered]     = ImVec4(0.50f, 0.42f, 0.20f, 0.70f);
+    c[ImGuiCol_SeparatorActive]      = ImVec4(0.65f, 0.55f, 0.25f, 1.00f);
+
+    // Resize grip
+    c[ImGuiCol_ResizeGrip]           = ImVec4(0.30f, 0.27f, 0.18f, 0.30f);
+    c[ImGuiCol_ResizeGripHovered]    = ImVec4(0.50f, 0.44f, 0.26f, 0.60f);
+    c[ImGuiCol_ResizeGripActive]     = ImVec4(0.65f, 0.55f, 0.25f, 0.90f);
+
+    // Tabs — gold accent for active
+    c[ImGuiCol_Tab]                  = ImVec4(0.14f, 0.13f, 0.10f, 0.86f);
+    c[ImGuiCol_TabHovered]           = ImVec4(0.35f, 0.30f, 0.14f, 0.90f);
+    c[ImGuiCol_TabActive]            = ImVec4(0.28f, 0.24f, 0.10f, 1.00f);
+    c[ImGuiCol_TabUnfocused]         = ImVec4(0.10f, 0.09f, 0.07f, 0.97f);
+    c[ImGuiCol_TabUnfocusedActive]   = ImVec4(0.18f, 0.16f, 0.10f, 1.00f);
+
+    // Text
+    c[ImGuiCol_Text]                 = ImVec4(0.90f, 0.87f, 0.78f, 1.00f);
+    c[ImGuiCol_TextDisabled]         = ImVec4(0.50f, 0.47f, 0.40f, 1.00f);
+
+    // Modal dim background
+    c[ImGuiCol_ModalWindowDimBg]     = ImVec4(0.00f, 0.00f, 0.00f, 0.60f);
+
+    // Nav highlight
+    c[ImGuiCol_NavHighlight]         = ImVec4(0.70f, 0.58f, 0.20f, 1.00f);
+
+    // Table
+    c[ImGuiCol_TableHeaderBg]        = ImVec4(0.14f, 0.13f, 0.10f, 1.00f);
+    c[ImGuiCol_TableBorderStrong]    = ImVec4(0.28f, 0.25f, 0.18f, 0.60f);
+    c[ImGuiCol_TableBorderLight]     = ImVec4(0.22f, 0.20f, 0.15f, 0.40f);
+    c[ImGuiCol_TableRowBg]           = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+    c[ImGuiCol_TableRowBgAlt]        = ImVec4(0.10f, 0.10f, 0.08f, 0.30f);
+
+    // Plot (progress bars)
+    c[ImGuiCol_PlotHistogram]        = ImVec4(0.65f, 0.55f, 0.15f, 1.00f);
+    c[ImGuiCol_PlotHistogramHovered] = ImVec4(0.80f, 0.68f, 0.20f, 1.00f);
+}
+
+ThemeGuard::ThemeGuard(){PushGW2Theme();}
+ThemeGuard::~ThemeGuard(){PopGW2Theme();}
 }

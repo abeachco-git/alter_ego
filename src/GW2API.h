@@ -12,6 +12,7 @@
 #include <optional>
 #include <nlohmann/json.hpp>
 #include "nexus/Nexus.h"
+#include "CharacterBuildTypes.h"
 #include "CharacterScopes.h"
 #include "ComponentNameOrigin.h"
 #include "CharacterProvenance.h"
@@ -26,246 +27,7 @@ namespace AlterEgo {
 
     namespace Composable { struct Document; struct StagedRevenantReference; }
     namespace RefreshEngine { struct IdBatch; }
-
-    enum class FetchStatus {
-        Idle,
-        InProgress,
-        Success,
-        Error
-    };
-
-    // Native account configuration status
-    enum class AccountStatus { Unknown, Unavailable, Ready };
-
-    // Equipment slot on a character
-    struct EquipmentItem {
-        uint32_t id = 0;
-        std::string slot;           // "Helm", "Shoulders", "Coat", etc.
-        uint32_t skin = 0;          // Skin ID (transmuted appearance)
-        std::vector<uint32_t> upgrades;    // Sigil/Rune IDs
-        std::vector<uint32_t> infusions;
-        // Live response explicitly contained the array, including empty.
-        // Legacy cached defaults do not establish this provenance.
-        bool upgrades_observed=false,infusions_observed=false;
-        std::vector<int> dyes;      // Dye color IDs (up to 4)
-        std::string binding;        // "Character" or "Account"
-        std::string bound_to;       // Character name if character-bound
-        bool binding_known = false;
-        bool bound_to_known = false;
-        int tab = 0;                // Equipment tab number
-        uint32_t stat_id = 0;       // Selected itemstat ID (for legendary/ascended)
-        std::map<std::string, int> attributes; // e.g. {"Power": 251, "Precision": 179}
-        int64_t charges = -1; // absent/unknown, distinct from zero remaining
-        bool physical_supplement=false; // fallback provenance, not an equipment-tab row
-    };
-
-
-    // A gear slot in a saved build (user-entered stats/upgrades)
-    struct BuildGearSlot {
-        std::string slot;           // "Helm", "Shoulders", "Coat", etc.
-        uint32_t item_id = 0;      // Original live item ID (optional; older saves omit this)
-        std::vector<uint32_t> infusion_ids; // Original infusions (optional)
-        std::vector<std::string> infusion_attributes; // Optional per-position stat override; blank = exact ID
-        bool infusion_snapshot = false; // True even if captured with no infusions
-        uint32_t stat_id = 0;       // /v2/itemstats ID
-        std::string stat_name;      // "Berserker's", etc.
-        std::string rune;           // Rune name (armor only)
-        uint32_t rune_id = 0;       // Rune item ID (for compact encoding)
-        std::string sigil;          // Sigil name (weapon only)
-        uint32_t sigil_id = 0;      // Sigil item ID (for compact encoding)
-        std::string sigil2;         // Second sigil name (two-handed weapons)
-        uint32_t sigil2_id = 0;     // Second sigil item ID
-        std::string infusion;       // Infusion name
-        std::string weapon_type;    // "Axe", "Sword", etc. (weapon slots only)
-    };
-
-    // Weapon skills for a profession+weapon combination
-    // A build template specialization line
-    struct SpecLine {
-        uint32_t spec_id = 0;       // /v2/specializations ID
-        int traits[3] = {0, 0, 0};  // Selected major trait indices (0=none, 1=top, 2=mid, 3=bottom)
-        bool explicitly_empty=false;
-        uint8_t empty_traits=0;
-    };
-
-    // A build template's skill loadout
-    struct SkillBar {
-        uint32_t heal = 0;
-        uint32_t utilities[3] = {0, 0, 0};
-        uint32_t elite = 0;
-        uint8_t empty_slots=0; // live explicit nulls: heal=1, utilities=2/4/8, elite=16
-    };
-
-    // Ranger pets
-    struct RangerPets {
-        uint32_t terrestrial[2] = {0, 0};
-        uint32_t aquatic[2] = {0, 0};
-    };
-
-    // Revenant legends
-    struct RevenantLegends {
-        std::string terrestrial[2];
-        std::string aquatic[2];
-    };
-
-    // A single build template
-    struct BuildTemplate {
-        int tab = 0;
-        bool is_active = false;
-        std::string name;
-        std::string profession;     // Profession name from API
-        SpecLine specializations[3];
-        SkillBar terrestrial_skills;
-        SkillBar aquatic_skills;
-        RangerPets pets;
-        RevenantLegends legends;
-        std::vector<uint32_t> weapons; // Weapon type IDs
-        bool pets_known = false;
-        bool legends_known = false;
-        uint8_t legends_empty_slots = 0; // observed API nulls; legacy cached empty strings are unknown
-        bool weapons_known = false;
-        nlohmann::json CompanionPayload(bool legend,const std::function<uint32_t(const std::string&)>& code)const;
-    };
-
-
-
-
-
-
-    // Cached profession info from /v2/professions (public, no auth)
-    // Ranger pet info from /v2/pets (public, no auth). The build-template pet
-    // byte is the /v2/pets id directly.
-    struct PetInfo {
-        uint32_t id = 0;
-        std::string name;
-        std::string icon_url;
-    };
-
-
-    // A character on the account
-    struct Character {
-        std::string name;
-        std::string race;
-        std::string gender;
-        std::string profession;
-        int level = 0;
-        int age = 0;                // Seconds played
-        std::string created;        // ISO date
-        std::string last_modified;  // ISO date — last login/modification
-        time_t data_refreshed = 0; // Latest committed scope (not proof of complete freshness)
-        CharacterScopes::Stamps scope_stamps{};
-        int deaths = 0;
-        std::vector<std::string> crafting;      // Crafting disciplines (active first)
-        std::vector<int> crafting_levels;
-        std::vector<bool> crafting_active;      // Whether each discipline is active
-        bool crafting_cached = false;          // Fetched once (even if no disciplines)
-        std::vector<EquipmentItem> equipment;
-        std::vector<BuildTemplate> build_tabs;
-        std::map<int, std::string> equipment_tab_names; // tab number -> name
-        int active_build_tab = 0;
-        int active_equipment_tab = 0;
-            std::string account_name;              // Native account GUID; legacy name/unknown rows remain readable
-    };
-
-    // Item location result from native API cache query
-    struct ItemLocationEntry {
-        std::string location;       // e.g. "Bank", character name
-        std::string sublocation;    // e.g. "Bag", "Equipped"
-        int count = 0;
-        std::string account_name;   // Which account this location belongs to
-    };
-
-    // Native account projection
-    struct AccountInfo {
-        std::string name;           // Stable native account GUID
-        std::string label;          // User-assigned friendly name (e.g. "Main")
-        std::string display_name;   // label if non-empty, else name
-        int64_t last_updated = 0;
-        bool validated = false;
-        std::vector<std::string> characters; // Character names on this account
-    };
-
-    struct ItemLocationResult {
-        uint32_t item_id = 0;
-        std::string name;
-        int total_count = 0;
-        std::vector<ItemLocationEntry> locations;
-    };
-
-    // Game mode tags for saved builds
-    enum class GameMode {
-        PvE,
-        WvW,
-        PvP,
-        Raid,
-        Fractal,
-        Other
-    };
-
-    // Source-wide infusion requirements; unlike captured equipment infusions,
-    // these can be installed in any eligible gear slot.
-    struct BuildInfusionTotal {
-        uint32_t item_id = 0;
-        int count = 0;
-        std::string attribute; // Optional stat-family override; exact ID by default.
-    };
-
-    // A saved build in the build library
-    struct SavedBuild {
-        std::string id;             // Unique ID (timestamp-based)
-        std::string name;           // User-given name
-        std::string source_character; // Origin character, empty for legacy/imported builds
-        std::string source_url;     // Snow Crows page, empty for local/other imports
-        std::string import_warning; // Source fields missing or not resolved during import
-        std::string chat_link;      // Current shareable chat link [&...]
-        std::string original_chat_link; // exact imported native/guide packet, never regenerated
-        std::string original_ae2_code;  // exact imported external packet, independent of current code
-        std::string profession;     // Profession name (decoded)
-        GameMode game_mode = GameMode::PvE; // Primary/legacy mode for existing integrations
-        std::vector<GameMode> game_modes; // Additional classification tags; empty means legacy primary only
-        std::string notes;          // User notes
-        time_t created = 0;
-        // Decoded build data (populated on import)
-        SpecLine specializations[3];
-        SkillBar terrestrial_skills; // Skill IDs (resolved from palette)
-        SkillBar aquatic_skills;
-        RangerPets pets;
-        uint8_t legend_codes[4] = {0}; // Revenant legend codes
-        bool pets_recorded=false, legends_recorded=false; // explicit saved/link array presence, not live unlock evidence
-        // Transient exact source projection, not a second persistent owner.
-        // Typed edits overlay only changed slots; native arrays remain authoritative.
-        nlohmann::json pets_source_slots, legends_source_slots;
-        std::array<uint32_t,4> CompanionValues(bool legend)const {
-            if(legend)return {legend_codes[0],legend_codes[1],legend_codes[2],legend_codes[3]};
-            return {pets.terrestrial[0],pets.terrestrial[1],pets.aquatic[0],pets.aquatic[1]};
-        }
-        nlohmann::json CompanionPayload(bool legend)const;
-        SkillEdit::CompanionProjection CompanionSlots(bool legend)const;
-        std::optional<InactiveLegendPalettes> inactive_rev_skills; // exact wire order; absent if not reported
-        std::optional<InactiveLegendContext> rev_inactive_context; // independent original environment contexts
-        std::optional<RevenantActivePaletteEvidence> rev_active_palettes; // conditional imported wire evidence
-        // Exact transient Stances projection including archived source contexts.
-        nlohmann::json rev_stance_source;
-        std::optional<SkillEdit::StanceReferenceContext> staged_stance_selection; // editor only; never serialized
-        std::vector<uint32_t> weapons;
-        // Gear (user-entered)
-        std::map<std::string, BuildGearSlot> gear; // slot name -> gear data
-        std::vector<BuildInfusionTotal> infusion_totals; // aggregate item requirements, no slot assignment
-        // Optional manually edited or calculated totals. Absence means unknown,
-        // not zero. Legacy/imported builds derive totals from their item IDs.
-        bool infusion_summary_present = false;
-        int infusion_ar_total = 0;
-        std::map<std::string, int> infusion_stat_totals;
-        std::string rune_name;      // Shared rune for all armor pieces
-        uint32_t rune_id = 0;       // Shared rune item ID
-        std::string relic_name;     // Relic name
-        uint32_t relic_id = 0;      // Relic item ID
-        // Original AE2 code preserved at import time. Lets us re-resolve
-        // names and palette data later if the GW2 API was unavailable or
-        // rate-limited at import. Empty for plain chat-link imports.
-        std::string ae2_code;
-        std::optional<CharacterIdentity::Provenance> source_identity{};
-    };
+    namespace PublicCatalog { class DatasetAttempt; }
 
     class GW2API {
     public:
@@ -278,10 +40,8 @@ namespace AlterEgo {
 
         // --- native API integration ---
         static AccountStatus GetAccountStatus();
-        static void RequestCharacterRefresh(const std::string& priorityChar = ""); // Fetch all characters via native API
+        static void SyncAllCharacters(uint64_t epoch,RefreshStatus::Receipt receipt);
         static void RequestCharacterList(const std::string& account={},RefreshStatus::Receipt receipt={}); // Verify roster identities in the requested account scope
-        static void RequestCharacterRefreshSelected(
-            const std::vector<std::string>& names, bool refreshCrafting = true);
         static void RequestCharacterRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,
             CharacterScopes::Mask demand=CharacterScopes::All,bool refreshCrafting=true,RefreshStatus::Receipt receipt={});
         static void RequestCharacterActivityRefresh(const std::string& account,const std::string& name,CharacterScopes::Mask demand,bool manual=false);
@@ -290,17 +50,16 @@ namespace AlterEgo {
 
         // native API cached queries (synchronous, from native API in-memory cache)
         static void QuerySkinUnlocks(const std::vector<uint32_t>& skin_ids);
-        static void QueryItemLocation(uint32_t item_id);
 
         // --- Multi-account ---
         static uint32_t GetAccountCount();               // Number of configured accounts (0 = unknown)
-        static std::vector<AccountInfo> GetAccounts();
+        static std::vector<AccountInfo> GetAccounts(bool includeCharacters=true);
         static std::string GetCurrentAccountName(); // Account for the logged-in character
+        static bool IsCurrentCharacter(const std::string& account,const std::string& name);
         static uint64_t ActiveCharacterRevision();
         static void SetCurrentAccountFromCharacter(const std::string& charName); // Map character to account
         static bool IsMultiAccount();                    // account_count > 1
         static bool HasAccountsData();                   // true if accounts have been queried
-        static std::vector<std::string> GetAllCharacterNamesFromAccounts(const std::string& accountFilter = "");
         static std::string GetAccountForCharacter(const std::string& charName);
 
         // --- Fetch state ---
@@ -309,18 +68,15 @@ namespace AlterEgo {
         static RosterRefreshInspection InspectRosterRefresh();
         struct CharacterRefreshInspection { bool busy=false; RefreshStatus::CharacterWork work; std::string message; };
         static CharacterRefreshInspection InspectCharacterRefresh(const std::string& account,const std::string& name,uint64_t generation);
-        static std::string GetFetchStatusMessage();
         static std::string GetCurrentFetchCharName();
 
         // --- Query ---
-        static bool HasCharacterData();
-        static time_t GetLastUpdated();
         static uint64_t GetCharacterDataRevision();
         static uint64_t GetBuildLibraryRevision();
 
         // Character access
         static std::shared_ptr<const std::vector<Character>> GetCharacters();
-        static std::optional<Character> GetCharacter(const std::string& name);
+        static std::shared_ptr<const std::vector<Character>> GetCharactersWithRevision(uint64_t& revision);
         static std::vector<std::string> GetPendingCharNames();
         // Cache adoption already committed on disk; discard only affected in-memory rows.
         static void DiscardIdentityCache(const std::string& account,const std::set<std::string>& names,bool all=false);
@@ -333,12 +89,13 @@ namespace AlterEgo {
         static bool HasSkinUnlockData(uint32_t skin_id); // true if we've queried this skin
         static void MarkSkinUnlocked(uint32_t skin_id);  // mark a skin as unlocked (e.g. from Events: Alerts)
 
-        // Item location (from native API cache)
-        static const ItemLocationResult* GetItemLocation(uint32_t item_id);
-
         // Item/Skin/Spec/Trait/Skill/Color caches (public endpoints, fetched directly)
         static std::shared_ptr<const ItemInfo> GetItemInfo(uint32_t item_id);
         static uint32_t FindItemIdByName(const std::string& name); // searches item cache + name cache
+        // Local complete item definitions only. Keep duplicate names as
+        // separate IDs, with no network demand or name-to-ID inference.
+        static std::vector<std::pair<std::string,uint32_t>> SearchKnownEquipment(const std::string& query,
+            const std::string& slot,const std::string& profession,const std::string& weapon);
         static std::vector<std::pair<std::string, uint32_t>> SearchKnownInfusions(
             const std::string& query, size_t maxResults = 100, bool enrichment = false);
         static void CacheItemNameId(const std::string& name, uint32_t id); // add to persistent name→ID cache
@@ -356,9 +113,10 @@ namespace AlterEgo {
             return skill->professions;
         }
         static std::shared_ptr<const DyeColor> GetDyeColor(int color_id);
+        static std::vector<std::shared_ptr<const DyeColor>> GetDyeCatalogSnapshot();
         static std::shared_ptr<const ItemStatInfo> GetItemStatInfo(uint32_t stat_id);
         static std::unordered_map<uint32_t, std::shared_ptr<const ItemStatInfo>> GetAllItemStats();
-        static void FetchAllItemStatsAsync(bool manual=false);
+        static bool FetchAllItemStatsAsync(bool manual=false);
         static void AdoptPublicItems(const nlohmann::json& rows,bool recordAliases=false);
         static std::shared_ptr<const ProfessionInfo> GetProfessionInfo(const std::string& profession);
         static void FetchProfessionInfoAsync(const std::string& profession,bool manual=false);
@@ -374,21 +132,22 @@ namespace AlterEgo {
         // Worker-only shared item consumers. Catalog batches require exact raw
         // coverage; Inventory may retain verified partial metadata.
         static void EnrichInventoryItems(const std::vector<uint32_t>& ids,bool manual);
-        static nlohmann::json AcquireCatalogItemBatch(const std::vector<uint32_t>& ids,bool incremental,std::map<uint32_t,int64_t>& stamps);
+        static nlohmann::json AcquireCatalogItemBatch(const std::vector<uint32_t>& ids,bool incremental,std::map<uint32_t,int64_t>& stamps,std::map<uint32_t,int64_t>* attempts=nullptr);
         static void FetchSkinDetailsAsync(const std::vector<uint32_t>& skin_ids);
         static void RetryFailedPublicMetadataAsync();
         static void FetchSpecDetailsAsync(const std::vector<uint32_t>& spec_ids);
         static void FetchTraitDetailsAsync(const std::vector<uint32_t>& trait_ids);
         static void FetchSkillDetailsAsync(const std::vector<uint32_t>& skill_ids, bool requireEnvironmentMetadata=false);
         // Worker-only complete legend enrichment; joins the existing skill owner.
-        static nlohmann::json AcquireLegendSwapSkills(const std::vector<uint32_t>& skillIds,bool manual);
+        static nlohmann::json AcquireLegendSwapSkills(const std::vector<uint32_t>& skillIds,bool manual,PublicCatalog::DatasetAttempt* attempt=nullptr);
         static void FetchItemStatDetailsAsync(const std::vector<uint32_t>& stat_ids);
-        static void FetchDyeColorsAsync(bool manual=false);
+        static bool FetchDyeColorsAsync(bool manual=false);
 
         // Persistence
         static bool LoadCharacterData();
         static bool SaveCharacterData(const std::string& account = {}, const std::string& name = {},
-            const Character* replacement=nullptr,const std::string& legacyAccount={},const std::function<bool()>& current={});
+            const Character* replacement=nullptr,const std::string& legacyAccount={},const std::function<bool()>& current={},
+            CharacterScopes::Mask verifiedScopes=CharacterScopes::All);
 
         // Reference-data caches (items, skins, specs, traits, skills,
         // itemstats, dye colors). Persisted to disk so a refreshed character's
@@ -406,12 +165,9 @@ namespace AlterEgo {
         // or -1 if persistence failed.
         static int AddSavedBuild(SavedBuild build,const std::string& setId={},const std::string& newSetName={},const std::set<std::string>& kinds={});
         static bool RemoveSavedBuild(const std::string& id,uint64_t expectedRevision=0);
-        static bool UpdateSavedBuild(const std::string& id, const std::string& name, const std::string& notes);
         static bool RenameSavedLoadout(const std::string& id,const std::string& name,uint64_t expectedRevision);
         static bool DuplicateSavedLoadout(const std::string& id,const std::string& name,uint64_t expectedRevision,std::string* savedId);
-        static bool SetSavedBuildGameMode(const std::string& id, GameMode mode);
         static bool SetSavedBuildGameModes(const std::string& id, const std::vector<GameMode>& modes);
-        static bool ReorderSavedBuild(int fromIdx, int toIdx);
         // Move a whole profession block, or an individual build within its own group.
         static bool ReorderSavedBuildGroup(const std::string& movedProfession,
                                            const std::string& targetProfession,
@@ -419,17 +175,17 @@ namespace AlterEgo {
         static bool ReorderSavedBuildInGroup(const std::string& movedId,
                                              const std::string& targetId,
                                              bool after);
-        static bool LoadBuildLibrary();
+        static bool LoadBuildLibrary(std::string* deferredAlert=nullptr);
         // Native component commands. SavedBuild is a resolved presentation/edit value.
         // Kinds: base_build, skills, weapons, armor, trinkets, runes,
         // sigils, infusions, relic. IDs are stable and names are independent.
         static bool GetComposableLoadouts(nlohmann::json& snapshot);
+        // Narrow, revision-qualified presentation facts from the authoritative typed graph.
+        static bool GetLoadoutComponentSources(const std::string& id,uint64_t revision,
+            std::map<std::string,std::pair<std::string,std::string>>& sources);
         static bool AssignLoadoutComponent(const std::string& loadoutId,
                                            const std::string& kind,
                                            const std::string& componentId);
-        static bool CopyLoadoutComponent(const std::string& loadoutId,
-                                         const std::string& kind,
-                                         const std::string& newComponentName);
     static bool CopyEditedLoadoutComponent(const std::string& loadoutId,
         const std::string& kind, const std::string& sourceComponentId,
         const std::string& name, const nlohmann::json& data,uint64_t expectedRevision=0,
@@ -438,9 +194,6 @@ namespace AlterEgo {
             const std::string& kind, const std::string& sourceId,
             const std::string& candidateId, const nlohmann::json& draft,
             uint64_t expectedRevision,const nlohmann::json* reviewedBaseStances=nullptr);
-        static bool EditSharedLoadoutComponent(const std::string& kind,
-                                                const std::string& componentId,
-                                                const nlohmann::json& data);
     static bool EditAndRenameLoadoutComponent(const std::string& kind,
         const std::string& componentId, const std::string& name,
         const nlohmann::json& data,uint64_t expectedRevision=0,
@@ -463,13 +216,13 @@ namespace AlterEgo {
                                            Composable::NameOrigin nameOrigin=Composable::NameOrigin::Manual);
         static bool DeleteUnusedLoadoutComponent(const std::string& kind,
                                                  const std::string& componentId,uint64_t expectedRevision=0);
+        static bool DeleteUnusedLoadoutComponents(const std::vector<std::pair<std::string,std::string>>& targets,
+                                                  uint64_t expectedRevision);
         // Capture an independent component from live or imported SavedBuild
         // data, without creating a new Loadout or mutating existing ones.
         static std::string SuggestLibraryComponentName(const std::string& kind,
                                                          const nlohmann::json& data,bool requestMissing=false);
         static void RepairPendingLibraryNames();
-        static std::string SuggestCapturedComponentName(const SavedBuild& capture,
-                                                        const std::string& kind);
         static bool SaveCapturedLoadoutComponent(const SavedBuild& capture,
                                                   const std::string& kind,
                                                   const std::string& name,
@@ -496,18 +249,17 @@ namespace AlterEgo {
 
         // --- Build editor support ---
         // Encode a SavedBuild's definition (traits/skills/pets/legends/weapons) to a GW2 chat link.
-        static std::string EncodeSavedBuildToChatLink(const SavedBuild& b);
+        static std::string EncodeSavedBuildToChatLink(const SavedBuild& b,std::string* failure=nullptr);
+        // Cache-only exact trait identity to native tier position; saved imports opt into retained wire choices.
+        static std::optional<int> ResolveBuildTraitChoice(uint32_t specId,int tier,int traitId,bool allowImportedChoice=false);
         // List of specialization IDs (core + elite) for a profession, from /v2/professions.
         static std::vector<uint32_t> GetProfessionSpecIds(const std::string& profession);
         // All slottable skill IDs for a profession (from the palette map). Empty until
         // FetchProfessionPaletteAsync has run for that profession.
         static std::vector<uint32_t> GetProfessionSkillIds(const std::string& profession);
-        // Ranger pets (for the build editor's pet picker). Empty until fetched.
-        static std::vector<PetInfo> GetPets();
+        // Ranger pet catalog refresh.
         static void FetchPetsAsync();
-        // Revenant legend swap-skill icons. Maps AE legend byte code (13..19) -> the
-        // legend's swap skill id (its icon is the legend emblem). 0 if unknown.
-        static uint32_t GetLegendSwapSkill(uint8_t code);
+        // Revenant legend catalog refresh.
         static void FetchLegendsAsync();
         // Make an in-memory blank build (id assigned on AddSavedBuild).
         static SavedBuild CreateBlankBuild(const std::string& profession, GameMode mode);
@@ -538,16 +290,6 @@ namespace AlterEgo {
             const nlohmann::json& recordedSource={},const std::map<std::string,std::string>& recordedSourceRefs={},std::string* editError=nullptr,
             const nlohmann::json* reviewedSkillPlan=nullptr);
         static bool ConsolidateLoadoutComponent(const std::string& kind, const std::string& source, const std::string& survivor, uint64_t expectedRevision);
-        static bool ReplaceSavedBuildDefinition(const std::string& id, const SavedBuild& def);
-        // Write the whole library to an arbitrary path as JSON.
-        static bool ExportBuildLibraryToFile(const std::string& path);
-        // Load a previously exported library file. If replaceAll is true the
-        // current library is wiped first; otherwise builds are appended,
-        // skipping any whose id already exists. Returns false (and sets
-        // errOut) only if the file can't be opened or contains nothing valid.
-        static bool ImportBuildLibraryFromFile(const std::string& path, bool replaceAll,
-                                               int& addedOut, int& skippedOut,
-                                               std::string& errOut);
 
         // --- Palette ID mapping ---
         static uint32_t GetSkillIdFromPalette(const std::string& profession, uint16_t palette_id);
@@ -581,7 +323,6 @@ namespace AlterEgo {
         static std::string s_active_character;
 
         static std::vector<Character> s_characters;
-        static bool s_has_character_data;
         static time_t s_last_updated;
 
         // Pending character fetch state
@@ -642,7 +383,7 @@ namespace AlterEgo {
         // Sub-endpoint fetch for current character (phase 0/1/2)
         static void RequestNativeCharacters(const std::vector<std::string>& names,bool listOnly,bool refreshCrafting,const std::string& priority,const std::string& accountOnly={},CharacterScopes::Mask demand=CharacterScopes::All,bool manual=true,
             const std::vector<CharacterIdentity::Address>& expected={},
-            const std::set<CharacterActivity::Key>& automaticSeeds={},RefreshStatus::Receipt receipt={});
+            const std::set<CharacterActivity::Key>& automaticSeeds={},RefreshStatus::Receipt receipt={},uint64_t syncEpoch=0);
     };
 
 }

@@ -208,9 +208,9 @@ InstallResult ConsumeOwned(const fs::path& root,OwnerPolicy policy,Install insta
         return InstallResult::Rejected;
     }
 }
-inline InstallResult Consume(const fs::path& root,const SeedCancellation& cancel={},ImportReport* report=nullptr){
+inline InstallResult Consume(const fs::path& root,const SeedCancellation& cancel={},ImportReport* report=nullptr,ImportTimings* timings=nullptr){
     return ConsumeOwned(root,ArenaNetPolicy,[&](const auto& base,const auto& relative,const auto& token,const auto& digest){
-        return InstallSeedFile(base,relative,token,report,nullptr,digest,false);
+        return InstallSeedFile(base,relative,token,report,timings,digest,false);
     },cancel);
 }
 }

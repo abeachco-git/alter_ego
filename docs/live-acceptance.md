@@ -1,53 +1,193 @@
-# Outstanding live acceptance
+# Live acceptance and regression scenarios
 
-User-led live testing is deferred. These are acceptance scenarios, not new implementation approvals. Use the [regression testing guide](regression-testing.md) for detailed procedures, the [roadmap](roadmap.md) for actual outstanding implementation, and the [release checklist](release-checklist.md) for distribution gates. CI does not establish host-contract guarantees, antivirus clearance or real-world performance. No intermediate experimental database migration testing is required.
 
-### Core acceptance
+## Live Clears — pending gameplay verification on #1966 with ABI 1.8 foundation #178
 
-- [ ] **Package A public database foundation.** Use verified DLL #1378 and the [unloaded reset procedure](storage.md#clean-public-cache-reset-and-rollback). Confirm both new owners open and reopen independently. Exercise current and offline Wiki skin acquisition and vendor details, artwork fallback, special-event dates, and Clears/Vault/Settings timer behavior with available and unavailable ArenaNet geography. Check selective maintenance and game shutdown with pending Wiki work. The three production archives now use AE1N/AE1K Rev 1. The earlier AE1P pair is retained only for rollback. [Package E delivery](development-status.md#package-e--production-publication-and-integrated-delivery) verifies the published archives; live adoption is D3.
+- With public definitions available, compare daily fractal tier and recommendation clears, current raid bounties, weekly raid-wing progress and weekly encounters with the Hero panel. Complete one outstanding recommendation or encounter with automatic API acquisition disabled and check the next visible-demand native observation. Re-enable automatic retrieval and compare source/coverage, zero versus unknown, and an explicit manual refresh. Retain independent API fallback for unmatched weekly objective geometry; a label/geometry gap must not fabricate completion. Switch account or zone and check identity isolation. Owner already confirmed native reset transitions; no additional reset capture requested. General Achievements UI is deferred.
 
-- [ ] **Achievement presentation.** Verify Tropical Explorer (4/4, completed), Restless Captain's Couture (partial), Fishy Barrage (0/25, 7 AP remaining), Bee's-Eye View (0/1, 3 AP remaining), Skimming the Seas (3/20, 1 AP remaining, count marks), completed subset/optional objectives, missing bit evidence, repeatable and recurring achievements, all browser/search/pinned/tracker surfaces, tier and objective disclosure, item artwork, context menus, navigation, pinning, scroll reveal and narrow widths. No new account refresh or storage mutation from expanding details.
+## Shared refresh footer — pending in-game verification on #1962
 
-- [ ] **Refresh footer presentation.** Exercise all eight main footers, both Skins subviews, Inventory filters and multi-account selections, inactive and active Characters, Vault/Clears reset and retry, no API/permission, partial coverage, manual work with current retained data, failure with retained data, narrow windows, font scaling, and hover diagnostics and unchanged right-click action menus. Confirm activity is on the left, retained-data coverage on the right, only the appropriate compact rows are generated on each hover, with no duplicate diagnostic block and a bounded reason on the activity side for exceptions, content-sized columns and right-aligned values (including long reasons and scaled fonts), and no extra API requests are admitted. Preserve existing roster actions, price refresh and page interactions.
+- During a Clears rollover, compare quick and sustained refreshes against the [footer behavior](ui-components.md#refresh-footer-diagnostics). Check the hover reason and retry countdown while the activity label is held. Switch pages and accounts and verify immediate initial display.
 
-- [ ] **Typed public reference startup (B1).** Use #1257 or later verified DLL with clean and existing mixed-freshness public stores, both published seed profiles and no network/API key. Verify eager item names/tooltips, aliases, equipped gear and stats, skin/Fashion dye channels, skill/trait/spec details and professions, ordered children, optional facts, dye colors, stale/missing data fallback and later live refresh; close/unload during initialization and verify no partial/obsolete publication. Compare cold/warm startup time and process working set/commit at consistent checkpoints against a pre-B1 DLL with identical cache and game state; report host noise and allocator retention separately from live allocations. Native Debug item projection and synthetic/seed parity passed, but no Windows/GW2 performance or live acceptance claim.
+## D16 — pending in-game verification on #1961
 
-- [ ] **Retired and transient directories.** Verify `public-seed/` disappears after successful local/remote import and remains absent on ordinary restart; pending/rejected inputs remain when required. Verify an empty legacy `Skinventory/` is removed and browsing, ownership and Commerce refresh never recreate it; nonempty historical folders remain untouched.
-- [ ] **Manual public seed adoption.** Exercise both published Full and Standard profiles with the shared Wiki seed, in clean and mixed-freshness installations; verify successful consumption of unchanged supplied file, failure/cancellation preservation, staging cleanup, retained original timestamps and normal API fallback. Offline compatibility is verified; live Windows/Nexus startup and first-install behavior are still acceptance requirements. Independent hybrid bootstrap is integrated; exercise clean/reset startup with automatic on/off, Standard/Full, offline failure, corrupted ZIP/checksum, interrupted download, manual replacement of pending candidate, restart, settings persistence, and no automatic download on healthy existing caches. Verify selected source files remain intact and managed stages are cleaned.
+- Check a stale cache on login with Quick Access visible and the main window closed. Compare the first provider read, API Activity and the footer. Repeat with a different character, while zoning and after credentials change. Pending work should defer only overlapping requests.
+- Keep a covered field under continuous observation. Stop observing, switch characters and compare the first eligible request after ten minutes with the preferred value. Use the original request starts to check the twenty-minute selection boundary. Include an unchanged observation and a manual sync while the value still differs.
+- Exercise revoked automatic and per-dataset settings during queued work. Repeat with explicit all-account sync. Check the [D16 contract](freshness.md) against the earlier scenarios below, including the independent Vault alarm, complete Special membership and missing reward data.
 
-- [ ] **Storage and recovery.** With the addon unloaded, use a separate clean installation for intermediate testing; the owner performs the final reset explicitly. Verify all eight paths, save/reopen/restart, original Pie or Cake v2 import, current portable backup/restore, exact saved graph and preferences, incompatible-file rejection without replacement, committed WAL/checkpoint recovery, interrupted writes, restore compensation, registry/activity replay, and selective/full quarantine. Confirm durable data, manual/observed pet history and settings survive cache resets. Test malformed imports, Unicode backup filenames through the native Windows picker, and custom portrait/font loading; Unicode backup path round-trips and local asset validation passed exact-commit CI; live host acceptance remains pending.
-- [ ] **Automatic refresh activation.** Verify fresh keyless account refresh is network-dormant (public seed bootstrap is a separate opt-out public request), invalid key stays dormant, valid first link activates included datasets, saved off/exclusions survive restart, last unlink closes automatic admission, policy pauses do not impose artificial failure backoff, and manual public retrieval/local seed admission remain available.
-- [ ] **Accounts, identity and Fast Load.** Test single/multi-account permissions, credential replacement and compensation, unlink/relink, A→B→A with pending requests, rename/repeated rename/name reuse/swaps, roster deletion, partial identity evidence, interrupted adoption, and restart. Verify no cross-account or obsolete-binding publication; preserve assignments, order, login history, portraits/Fashion associations, guild permissions, exact scope status and qualified Fast Load. Exercise all three Fast Load modes, confirmation cancellation, active-character refusal, character location and unknown fallback; no changes to memory scanning are implied.
-- [ ] **Library, Equipment Sets and interchange.** Exercise all twelve categories, exact reuse versus functional matching, partial sets and optional Aquatic, inheritance, reference selection/rebase/detach, shared/private choices, copy/edit/use existing, capture and original-v2/current portable round-trips, Fashion and source refresh from Snow Crows and MetaBattle. Test stale/deleted references, competing drafts, failed writes, late metadata, reviewed deletion, Save/Cancel and backup import protection. Check generated/manual names, collision suffixes, explicit regeneration, component usage counts and unused-set protection. MetaBattle is intentionally excluded from automated tests; runtime acceptance remains manual.
-- [ ] **Skills, Base Build and Stances integrity.** Test profession/elite and slot-role guards for manual selections (including Scourge→Reaper), explicit clear, unknown aquatic eligibility, retained imported anomalies, qualified standalone ownership, context-aware reference choices and authoritative live capture. For Revenant, configure either position first, both environments, utility permutations, change pair/elite and return, combined shared Base Build/Stances propagation, archive replay, private fork, incompatible owner refusal, late metadata and cancellation. Verify exact current/original link provenance, unresolved/contradictory guide refresh, sparse bars, and exact native round-trip; GW2/AE2 cannot encode the entire native Stances archive or second-position heal/elite IDs. Compare only supported recorded evidence; no inferred inactive order or exceptional palette aliases.
-- [ ] **Character retrieval and refresh.** Exercise [summary/batching scenarios](regression-refresh.md#character-summary-and-opportunistic-batching): exact named payloads, selected/active demand priority, cached same-account candidates, partial 206/size/failure repair, independent detail/storage scopes, logout/spec propagation, manual masks and coalescing. Authenticated parity was checked for two characters and named coverage through 12; 20-character coverage is not live verified. Final automatic batch admission correction passed exact-commit CI; verify the live broker-wait/partial-repair scenarios before marking acceptance complete. Test stale data immediately due on login, fresh remaining age, independent Wallet/Delivery/Bank/Shared/Materials/Armory cadence, Wardrobe A→B→A retry, hidden/visible demand and restart. No extra request from local filtering, sorting, hover or account cache sync.
-- [ ] **Inventory, ownership and Compare.** Check actual sparse bag/bank/shared/guild slots, equipped bag containers, wallet/currency and material IDs, loose vs installed stock, guild permission/deduplication, binding and unknown stats, grouping, filters and exact acquisition hints. Exercise List, Groups and Inventory, fixed alphabetical ordering, independently persisted presentation and contextual bag/bank/Wallet layout preferences, unknown versus reported empty slots, shared quantities, account-qualified empty guild banks, search highlighting without slot movement, and item reveal/Back/Forward across modes. With real legendary rune/sigil unlocks, verify selected effect IDs, ordinary/active sockets vs inactive references and slotless Armory quantities (including shared aquatic gear); count only supported physical evidence and retain unknown socket fields. Validate Compare locations, loose/TP exclusions, independent exact/functional verdicts, Automatic/None/explicit expected Loadouts, wrong active tab, account-scoped intent, active-character-only grouped warnings, and late metadata without changing authenticated quantities or scope timestamps.
-- [ ] **Objectives and achievement progress.** Verify daily fractal/raid/Vault, weekly raid/strike/Vault and special-season rollover, reset grace, claimed/completed suppression, independent period commits and failed-section recovery. Switch accounts within/across reset with pending definition requests; test restart, absent/conflicting prior fingerprints, stale nonzero and identical zero responses, no cross-account/epoch progress publication. Test category/pin/manual/Clears shared definition admission, 30-day verified freshness, separate 24-hour name-index discovery, malformed group/category rollback, and progress reuse. API reset periods are inferred conservatively, not server-supplied IDs. Retain the [isolated Vault rollover guide](temp-vault-daily-rollover-rollback.md) until live acceptance.
-- [ ] **Public metadata, Commerce and Skins.** Check missing/stale per-ID definitions, opt-in/off/manual refresh, seven-day catalog and per-profession checks, 24-hour failure retry, independent item/upgrade/skin completeness and shared Inventory/Commerce/reference publication. Verify exact item 63366 recovery, blank names retained but excluded from named pickers, stat coefficient precision, known zero versus missing, canonical skills/professions/pets/legends and legend enrichment, cache-only Inventory re-enrichment, and no unrelated HTTP. Test complete/incomplete pricing mappings, absent/no-listings vs missing quote, TTL/fees and filtered sale totals, manual mapping recovery after failed startup with automatic refresh disabled, large Shopping batches, Short Bow/Harpoon Gun filters, and ownership isolation. Verify item and skin chat-link search in each respective presentation, exact base ID for skinned/upgraded items, wrong-type/malformed links, equal item/currency IDs, filters and account scope. Verify Browser Groups default for new preferences, retained List/Grid preferences, dropdown order/separator, List minimum query or active filter, unrestricted Groups/Grid, category/subtype hierarchy and counts, clipped shared rows, explicit reveal and Back/Forward, temporary search expansion and persisted manual expansion, unknown ownership, narrow windows, unchanged Shopping List and context actions. Check Wiki preview revision/failure/offline recovery (including Accursed preview and Short Bow skin 3860: typed Wiki identity, explicit gallery artwork fallback, retained direct and armor gallery discovery, correct Open/Copy/Search Wiki links, visible Try again now, per-skin five-minute manual cooldown, seven-day automatic backoff and one-time old negative-cache recovery), currency artwork, texture publication, prior-artwork retention and selective maintenance.
-- [ ] **Shutdown and host safety.** Unload during HTTP, artwork, queued operations and account switching; verify bounded cooperative cancellation, no freshness advancement on cancelled work, drained callbacks, owner checkpoint and join. Confirm Nexus cannot invoke retired DLL callbacks or access retired Escape pointers, host-owned font/atlas/texture lifetime and non-reentrant unload contract. Exercise native clipboard and nested Escape handling. Host guarantees and real unload latency remain unverified; investigate Defender only if reproduced, with no claim of antivirus clearance.
+## D15.3 — pending in-game verification on #1959
 
-### UI and presentation acceptance
+- Browse Inventory, selected item locations and Statistics after zoning and reopening the page. Check active and inactive bags, Bank, Shared inventory, Materials and a wallet balance spent to zero. Compare partial updates, a full API sync, disabling and re-enabling Live, and a restart. Check transfer, sale and spending eligibility separately.
+- Verify same-period Vault display, reset, reminder suspension and removal. Check Ranger roster changes with unknown flags, manual choices and retained positives after disable. Confirm unchanged character browsing, Compare, Edit, Templates and active recognition.
 
-- [ ] **Weapon skill references.** Packages A/B and placement/flip refinements are closed for implementation. Owner positively checked ordinary Elementalist and Thief dagger/dagger previews and identified Reaper Shroud placement. Verify #1231 or a later build across Characters, Library view/edit and qualified components; ordinary and elite variants, Weaver pairs, Untamed, aquatic sets, weapon-scoped ambush/stealth, environment-scoped shroud/bundles, ambiguous candidates, click-through flip/chain stages, normal tooltips/actions, narrow/medium/wide layouts and independent draft/selection state. Confirm no saved mutations, Compare/matching or freshness changes. Preserve documented unsupported parent relationships and Harbinger underwater ambiguity; revisit only concrete defects or positive evidence.
-- [ ] **Statistics, completion filters and installed tooltips.** Check sortable measured columns, compact/narrow fallback, Profile/Progression/Storage & Armory/Collections disclosures, account scope and manual/automatic refresh; verify three Hide toggles and the eight anchored achievement filters, independent chips/reset and pinned entries; compare configured gear and installed upgrade text against standalone inspection, qualified infusion ratios and functional effects. Verify visit-scoped Statistics values remain stable while viewing, renew on re-entry/reopening and qualified explicit refresh, and keep sampled status/age and page-specific hover diagnostics live. Verify canonical Reset filters/Close footer and Achievements Properties multi-select AND/chip semantics. Detailed scenarios remain in the regression guide; no additional implementation approved.
-- [ ] **Nexus shortcuts and settings.** Check that the enlarged lower-right red `!` is readable in both idle and hover states over light and dark game backgrounds. Test main icon normal/alert/hover transitions, persistent confirmed mismatch across clicks/refresh, verified match/unverified/None, account and character switching, hidden-window 10-minute eligibility, partial failures, shortcut suppression/keybinds, inventory palette, matching Wizard's Vault tone and neighboring icon height, subtle same-size hover highlight, host-owned tooltip and navigation, editor guards and settings persistence. Verify idle artwork queues resume when notified, completed workers retire, and browsing-account normalization follows registry/identity changes without disrupting hidden-window indicator publication. Exercise Alt+F4 with active refresh, main window open/closed and indicator on/off; verify Gw2-64.exe exits and releases the DLL. The earlier intermittent hang was not consistently reproducible; the retirement fix passed automated gates but is not a confirmed live resolution.
 
-- [ ] **Shared navigation and controls.** Test narrow/wide windows, custom fonts, transparency (0%, intermediate, 80%), protected popups/editors/footer/toasts and main-only collapse. Check anchored toolbars, scrolling, splitters, token/typo/exact-ID/UTF-8 searches, groups, reveal, persisted vs temporary expansion, sort and custom character drag, Loadout record/group reorder and insertion indicators, drag edge scrolling, selection outside filters, late metadata and renamed-character search updates, page re-entry, Back/Forward, independent selector context/keyboard targets, clipping/full-name hover and effective Loadout counts. Confirm right-click copy exact chat links/names/configuration, Unicode clipboard, context menu grouping, no selection on right-click, stable entity IDs and missing/duplicate names. Check aggregate status/age labels, retry vs spinner, exact account/character attribution and empty/denied/failed states. Reproduce missed Inventory/Skins rows with ArcDPS moved/hidden before attributing defects.
-- [ ] **Editor lifecycle and gear presentation.** Exercise modeless parent/child/reference/rename forms, protected drafts on tab/navigation changes, X/Cancel/Escape, one discard, Keep editing, pending-save ownership, stale revision/destination rejection, Apply vs Save, failure retention, and main hidden/collapsed. Inspect all categories, inherited rows, variable owner warnings, focused catalog scrolling, compact companion sections, independent terrestrial/aquatic sigil/infusion positions, exact slot context actions, two-handed displacement/blocking, typed paste/clear and compatible bulk actions. Test verified versus unknown capacities, excess/legacy positions, Fill This Item versus Copy to Other Slots, Totals/Slots switching and Cancel. Check shared labels/icons/tooltips, reference and native component parity, no mutation in read-only previews. UI Package A implementation and #1260 automated verification are complete; host interaction acceptance remains outstanding.
-- [ ] **Companion presentation and ownership.** Verify Ranger-only Pets collection, filters/list/grid, current observed membership across active/inactive tabs and both environments, manual ownership independence, duplicates counted once, positive history after restart/rename/reset, account isolation, observed/owned conflict handling and local build navigation. Authenticated Ranger arrays included `[7,74]`, `[7,null]` and `[null,null]`; corroborate actual empty selections before assigning null semantics, never infer historical emptiness from zero or omitted arrays. Check both Stances rows, exact utility order, unknown/exceptional states, profession/elite art, aquatic availability and consistent tooltips/context actions across Characters, Library and Compare. With Pie UI present/absent test all optional Preview in Game entry points without applying changes.
-- [ ] **Achievement browser.** Inspect selected category highlight without the gold side bar, preserved splitters and tracker bars, compact and expanded rows, long text and artwork loading, prerequisites and exact item/skin navigation, rewards and missing title/miniature metadata, verified AP tiers and capped repeats, incomplete category totals, local filters and history restoration. Confirm unknown progress remains unknown across restart/account changes, collection bit completion is independent of Inventory availability, and browser/popout share objective resolution without additional refresh demand. Check narrow and wide layouts in Nexus.
-- [ ] **Clears, Vault and trackers.** Check consistent disclosure chevrons, independently persisted Narrow/Medium/Wide views, section grouping and Hide Complete, exact daily/recommended fractal chips, next-reset visibility/expansion, scroll routing, raid wings/encounter and bounty/strike names/links/colors, forecast with missing private progress and independent partial retrieval. Verify Vault rewards/assistance, pins, no fabricated achievement IDs, correct tooltips/actions and tracker readability; no layout-driven API requests.
+**Owner acceptance — 2026-12-10:** 64 of 66 presented functional checks accepted; no exceptions reported. This records the owner's actual stated scope, not exact DLL identity, independent host measurement, exhaustive edge-case verification, or a waiver of engineering/release gates. Previously accepted startup/seed integration and P0 closure remain accepted. See [roadmap](roadmap.md) for engineering and [release checklist](release-checklist.md) for distribution.
 
-## Conditional acceptance and optional measurements
+## Outstanding owner checks
 
-- [ ] **D3 — integrated live seed acceptance.** Use the verified matching Package E main DLL and all three current production archives. Confirm clean/reset/mixed/absent or failed owner startup, independent preferences and staging, normal eligible ArenaNet retrieval and offline embedded Wiki fallback. Check achievement sentinel/Fractal Incursion, mini/title and selected acquisition, Skins/Inventory/Shopping, Vault and Clears consumers. Measure actual Windows/Nexus startup and first Shopping visit versus cached interaction; verify zero Shopping Wiki requests and retained account/TP refresh, artwork, navigation and interactions, shutdown/reopen and rollback. Include an upgrade from #1297 using the [unloaded reset procedure](storage.md#clean-public-cache-reset-and-rollback): move aside only the retired public owner and retired seed inputs, retain other database files and artwork, replace the DLL, verify persisted account/API credentials, Library, settings/profile/automatic-download preference and cache retention. Check default-on and saved-off bootstrap separately; record first startup and first Shopping visit separately from repeat startup/interaction. Verify manual ArenaNet extracted DB placement, Wiki ZIP placement, both import pickers and failed-download recovery via manual staging/restart. Native host, source compatibility and production archive verification do not substitute for live acceptance.
-- [ ] **Additional endpoint qualification — deferred.** Only for actual consumer demand, qualify live payloads, permissions/identity and coverage for the existing 20 public and 22 private adapters before activation; daily crafting additionally requires real completion, reset/propagation and empty evidence. No new polling or UI merely to exercise stored data.
-- [ ] **Optional performance and tooling.** Measure native cold/warm startup, request counts/latency, contention, working set, search/database/DLL size only where useful (routine DLL-size reporting is not required). Synthetic SQLite CI benchmark remains mandatory. After real seed acceptance, review startup/settings retrieval, direct-fallback cost/coverage and curated upgrade fallback; consider resumable staging or connection reuse only on measured need. Build-time Wiki/reference snapshot dependency is separate. Optional full native TSan and stock CI toolchain fallback remain unverified; focused worker/callback TSan previously passed. The main GHCR image was published and smoke-tested; test the restored main build path after authorized integration. Explicit stock fallback after job separation remains unverified. Extend regression coverage or reopen metadata/security/lifecycle audits only for concrete defects or related approved changes.
+- [ ] **Whole Loadout capture update — qualified DLL #1952:** From Characters, select Save → Update existing loadout, choose an existing compatible Loadout and the source build/equipment tabs. Verify recognition/explicit assignment preselection, changed build/equipment and aquatic selections, retained name/notes/modes/Fashion, private versus explicitly shared component/set changes, exact reuse, cancellation and missing required observations. Reopen after saving to verify the same stable Loadout identity. No new acquisition or public release authorized.
 
-The implementation roadmap and verified current checkpoints are separate: [roadmap](roadmap.md), [development status](development-status.md). Detailed historical results are preserved in [Git](https://github.com/abeachco-git/alter_ego/blob/b29a710d41e261c2881688005fcdce04eebb90c2/docs/development-status.md).
+- [ ] Inline Library editing — DLL #1582: Components, New/Edit Equipment Sets and saved Fashion. Verify narrow/wide layout and anchored actions, same-list selection and filter retention, clean/dirty navigation, Cancel/Escape and hide/reopen, stale/rejected Save, component private/shared and nested slot editing, linked-set replacement consent, Fashion metadata and associations with unchanged wardrobe payload, and retained secondary forms. See [UI regression scenarios](regression-ui-library.md).
 
-- [ ] **Protected import, wardrobe entry and separate Equipment Set forms.** Verify independent modeless windows, protected opacity, no collapse, native close/Escape, dirty discard/Keep editing, navigation guards, competing launch refusal, narrow display/custom-font content, hide/collapse/reopen and addon shutdown. Edit or cancel a pending URL/palette submission and reopen with identical input; old results must not save or modify the new form. Invalid input and rejected saves retain work. Verify separate-set target/revision and existing component sharing on success, and existing collection reveal behavior. Verify Fashion Rename/Duplicate while the main window is hidden or another collection is selected, compact Pets versus unchanged Stances, and bounded owner/match lists. See the UI regression guide.
+- [ ] Statistics collection counts and account attribution — owner explicitly confirms not yet tested (2026-12-10). In the expanded Collections card, verify automatic demand, manual Refresh, collapse and hide behavior, per-account scope, verified zero versus Unknown, and the Wardrobe and Dyes aligned Owned/Total columns with percentages only on hover. Verify shortened labels, muted totals, blank unavailable totals and narrow-card layout. With Full catalogue data, verify an additional total and hover percentage and a count-only category. See [Statistics collections](statistics-collections.md).
+- [ ] Achievement right-click Search GuildJen.
 
-### Cached artwork loading
+- [ ] Consolidated Inventory item Acquisition: one market summary with exact Buy/Sell, rounded Have and exact affordability, narrow wrapping, missing/stale quotes, account changes, refresh, net sale/filter parity and unchanged alternative disclosures.
 
-With an existing populated artwork cache (approximately 2,138 files in the reported case), restart the game and open Inventory, equipment, Library/Loadouts, Compare, Skinventory, Achievements and Wallet. Cached icons must populate promptly without the previous 100 ms-per-item sequence, without network downloads for qualified local files and without perceptible frame stalls. Revisit the views and verify in-memory texture reuse; exercise cold/missing and mixed local/remote artwork, Wiki preview/currency recovery, and game unload with queued artwork. Confirm no changed UI interactions. Native synthetic readiness and frame-count measurements are not live host acceptance.
+## Package D — owner-closed regression scenarios
+
+Owner closed the engineering program and historical acceptance assignments on 2026-12-17. Ongoing gameplay testing may use these scenarios to identify concrete defects; they are not outstanding assignments or assertions that individual cases passed. Historical DLL numbers identify the original evidence, not required test versions. Use the current compatible build and canonical contracts. [Original acceptance ledger](https://github.com/abeachco-git/alter_ego/blob/67972b49316ca7fd4eaee2b1ce70d137b90e3956/docs/live-acceptance.md) preserves exact historical wording.
+
+- **D15.2, DLL #1958** — Verify a qualified character immediately after logout and after playing another character for hours. Compare selected and all-account Inventory, Characters, Compare and Statistics. Check that waiting details identify the actual account, character and API field groups. Verify physical stock and tools keep their independent ten-minute propagation protection. Use Nexus → Alter Ego → Data Refresh → Full API sync with multiple linked accounts, automatic refresh off and mixed permissions. Check progress after closing options, no account selection change, empty results, credential changes, actual dispatch and Vault rollover. Verify disabled Live uses independent API evidence, preserves recorded Ranger pet ownership and resumes ordinary recognition on re-enable. Check [D15.1 ownership](package-d15-equipment-ownership.md) before and after automated and manual refresh. Expect 6 installed plus 3 loose, 4 sigil locations for 3 copies and 17 infusion locations for 9 copies with none loose.
+
+- **D14.4 — shared configuration and remaining API demand, verified DLL #1944** ([fourteen-scenario qualification ledger](package-d14-4-configuration.md#required-scenarios--evidence-and-remaining-acceptance)): exercise current complete and partial Live, unrelated narrow API demand, changing coverage at dispatch, logout and subsequent API retrieval, active/inactive templates, consistent configuration across consumers, explicit empties/zero/false, omitted fields, busy/age, independent physical ownership, manual refresh/propagation, account/character transitions and disabling Live. Use existing qualified provider ABI 1.7 and normal gameplay/diagnostics; no new Probe captures or forced research. Actual transport dispatch should be inspected independently where required. Exact host CI and independently verified delivery are complete; historical end-to-end and lead acceptance were not asserted.
+
+- **D14.1 — independent Vault evidence and reminders, qualified DLL #1924** ([engineering ledger](package-d14-1-vault.md)): observe current countdowns with independently qualified Live or API membership; check deadline-only evidence does not imply empty or claimed, and current zero/false replaces old positives where naturally observable. With scheduled incomplete objectives, verify manual bells and automatic reminders for API-only, Live-only and mixed display, including hidden page audio, 5-minute sound, dismiss/snooze, reset/new objective and account transitions. No new game-memory research or forced data changes; original API reset protections and 15-second cadence retained. Engineering and DLL verification complete; actual in-game results and independent lead acceptance not asserted.
+
+- **D13.4.3 — binding and ownership, qualified DLL #1875** ([engineering handoff](live-companion-integration.md#d1343--engineering-qualification-and-lead-handoff-2026-12-14)): with a compatible authorized Live provider, observe naturally occurring unbound/account-bound/character-bound items and independently known acquisition/use policies in equipment (active and inspected inactive templates), equipped bags, bag contents, bank and shared inventory. Check exact named owner where reported, missing owner not inferred, Inventory List/Groups/Physical and Find in Inventory, acquisition usability/transfer/sell eligibility and quantities. Exercise movement/replacement, account or character change, refresh/reopen, Live disable and legacy/API fallback without stale owner carryover or duplicated stock. Verify known false versus unknown only where available; do not create new game-memory probes or force binding changes solely for testing. Host engineering and #1875 artifact verified; historical independent lead audit and actual game acceptance were not asserted.
+
+- **D13.5 — numeric measurements and progress, accepted DLL #1856** ([engineering closure](package-d13-5-measurements.md)): observe a repeatable achievement rollover to zero and subsequent advance in browser/tracker, including requirement/acquisition presentation; verify authoritative daily/weekly reset and reconciliation after restart/reopen, including account separation. Confirm real zero versus unavailable values in character playtime/deaths, crafting rating and active state, capacity and Statistics/Collections; verify Vault zero progress and unclaimed state, reward summaries and complete-empty special objectives where available. Existing accepted UI workflows are not reopened; exercise only applicable naturally occurring observations. No additional game-data research, native Windows compilation, MSVC or VM gate is requested. Independent engineering and artifact acceptance are complete; no in-game result claimed.
+
+- **Live management and lifecycle:** use the [current distribution contract](live-companion-distribution.md) for ordinary operation without Live, explicit install/approval, same-session activation, disable, update and removal, process-specific selection, offline/failure isolation, reload and exit during outstanding work. Preserve explicit development DLL handling and release approval boundaries. Historical restart-only and rollback instructions are superseded; no publication or new research authorized.
+
+## Accepted functional scenarios — 2026-12-10
+
+### General operation and performance
+
+- [x] Normal game startup and addon responsiveness
+- [x] Normal game shutdown and restart
+- [x] Hidden/minimized addon operation
+- [x] Account and character switching
+- [x] Responsiveness during background refresh
+- [x] Large Inventory performance
+- [x] Cached artwork loading and icon responsiveness
+
+### Statistics dashboard
+
+- [x] Smart-card drag and drop
+- [x] Responsive mosaic layout and card resizing
+- [x] Hide, collapse and expand cards
+- [x] Layout persistence across restarts
+- [x] Character column sorting and custom ordering
+- [x] Crafting discipline display and character navigation
+- [x] Account profile, progression and storage cards
+
+### Fonts and appearance
+
+- [x] Nexus Default font
+- [x] Windows-installed font selection
+- [x] Adjustable text size and scaling
+- [x] Narrow and wide window layouts
+- [x] Transparency and protected popup windows
+- [x] Font and appearance settings persistence
+
+### Inventory and acquisition
+
+- [x] List, Groups and Physical Inventory views
+- [x] Character and bag grouping, stack counts and quantities
+- [x] Exact storage locations and binding information
+- [x] Inventory search, filters and navigation
+- [x] Find in Inventory from other pages
+- [x] Wallet and currency reverse acquisition paths
+- [x] Vendor acquisition information and Have/shortage indicators
+- [x] Trading Post pricing and Shopping ranking
+- [x] Skins Browser grouping, filtering and ownership
+- [x] Shopping and Inventory context menus
+
+### Refresh and data freshness
+
+- [x] Inventory and Statistics refresh status accuracy
+- [x] Refresh failure with retained valid data
+- [x] Manual refresh and automatic refresh behavior
+- [x] Refresh footer layout and hover diagnostics
+- [x] Selected-item acquisition without false storage failures
+- [x] Account and character refresh isolation
+
+### Wizard’s Vault, Clears and events
+
+- [x] Daily and weekly Vault rollover
+- [x] Clears daily and weekly rollover
+- [x] Vault and Clears progress, rewards and reset timers
+- [x] Event timers and destination information
+- [x] Copy waypoint and chat links
+- [x] Event reminders, sound, popup and snooze
+- [x] Whisper Self native chat action
+
+### Characters, builds and Library
+
+- [x] Fast Load
+- [x] Character ordering, filtering and navigation
+- [x] Active Loadout detection and mismatch indicator
+- [x] Compare equipment and availability
+- [x] Loadout capture, creation and editing
+- [x] Equipment Sets and shared component references
+- [x] Component Used-by information
+- [x] Build imports, exports and sharing
+- [x] Editor Save, Cancel, Escape and discard protection
+- [x] Weapon skills, tooltips and flip-stage previews
+- [x] Ranger pets and Revenant stances
+
+### Achievements
+
+- [x] Achievement browser and search
+- [x] Achievement progress, tiers and objectives
+- [x] Pinned achievements and tracker
+- [x] Achievement completion filters
+- [x] Item and skin navigation from achievements
+
+### Shared controls and integration
+
+- [x] Nexus shortcuts, keybinds and alert icons
+- [x] Back/Forward and Alt+Left/Right navigation
+- [x] Shared context menus and clipboard actions
+- [x] Native dialogs and confirmation sizing
+- [x] Package E modularization — normal use without regressions
+
+## Earlier owner closures
+
+- [x] P0 shutdown corrective package — owner closed 2026-12-10; the previously recorded actual-unmap toolchain failure is not asserted to have passed. [Evidence](p0-shutdown-qualification.md).
+- [x] Production seed integration, D3 startup responsiveness and delivered Statistics dashboard — owner closed 2026-12-07.
+- [x] Startup efficiency A/A1, B/B1/B2 and C/C1 — owner closed 2026-12-08.
+
+## Unverified or conditional detailed scenarios
+
+The owner's functional acceptance supersedes overlapping ordinary-use retest requests. It does not establish every case in the older scenario ledger. Preserve the following for targeted qualification if required by an existing gate, a reproduced defect or separate approval; do not automatically reopen accepted work.
+
+- Specialized interrupted seed download/import, forced unload/reload, destructive cache reset and database recovery, corrupt inputs, offline/mixed owner startup, precise host timings/RSS and actual-unmap guarantees.
+- Detailed credential replacement, permissions, identity races, 20-character batch and partial transport repair, exact freshness/reset edge cases including special-season behavior, and optional endpoint qualification.
+- Unselected individual import, editor, gear/stance, artwork, chat focus/binding/cancellation, reminder timing/focus, navigation and other edge cases beyond the functional acceptance above. Preserve positive-evidence requirements and optional integration limits; no exhaustive test result inferred.
+- Optional performance measurements and release qualification are separate; consult [regression testing](regression-testing.md) and the [release checklist](release-checklist.md).
+
+## Historical detailed regression procedures
+
+The full pre-reconciliation scenario ledger is preserved at the [immutable prior revision](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md). These links are references, not additional active owner assignments or claims of passed individual cases.
+
+<a id="whisper-self--native-chat-acceptance"></a> [Whisper Self — native chat acceptance](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#whisper-self--native-chat-acceptance)
+
+<a id="architecture-package-e--host-acceptance"></a> [Architecture Package E — host acceptance](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#architecture-package-e--host-acceptance)
+
+<a id="runtime-performance-d1--outstanding-host-qualification"></a> [Runtime performance D1 — outstanding host qualification](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#runtime-performance-d1--outstanding-host-qualification)
+
+<a id="runtime-performance-d2--outstanding-host-qualification"></a> [Runtime performance D2 — outstanding host qualification](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#runtime-performance-d2--outstanding-host-qualification)
+
+<a id="core-acceptance"></a> [Core acceptance](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#core-acceptance)
+
+<a id="ui-and-presentation-acceptance"></a> [UI and presentation acceptance](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#ui-and-presentation-acceptance)
+
+<a id="conditional-acceptance-and-optional-measurements"></a> [Conditional acceptance and optional measurements](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#conditional-acceptance-and-optional-measurements)
+
+<a id="cached-artwork-loading"></a> [Cached artwork loading](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#cached-artwork-loading)
+
+<a id="d3-startup-responsiveness-retest"></a> [D3 startup responsiveness retest](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#d3-startup-responsiveness-retest)
+
+<a id="d3-selected-acquisition-diagnostic-retest"></a> [D3 selected acquisition diagnostic retest](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#d3-selected-acquisition-diagnostic-retest)
+
+<a id="statistics-smart-card-dashboard"></a> [Statistics smart-card dashboard](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#statistics-smart-card-dashboard)
+
+<a id="startup-package-b--b2--owner-accepted-historical-regression-scenarios"></a> [Startup Package B / B2 — owner accepted (historical regression scenarios)](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#startup-package-b--b2--owner-accepted-historical-regression-scenarios)
+
+<a id="startup-package-c1--owner-accepted-historical-regression-scenarios"></a> [Startup Package C1 — owner accepted (historical regression scenarios)](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#startup-package-c1--owner-accepted-historical-regression-scenarios)
+
+<a id="acquisition-consistency-package-b11--b2--deferred-live-acceptance"></a> [Acquisition consistency Package B1.1 / B2 — deferred live acceptance](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#acquisition-consistency-package-b11--b2--deferred-live-acceptance)
+
+<a id="ui-consistency-package-c--outstanding-host-qualification"></a> [UI consistency Package C — outstanding host qualification](https://github.com/abeachco-git/alter_ego/blob/92f9f96ebcfe5687724382109ed3f03dd6648320/docs/live-acceptance.md#ui-consistency-package-c--outstanding-host-qualification)

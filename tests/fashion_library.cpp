@@ -1,6 +1,7 @@
 #include "ScratchDirectory.h"
 #include "../src/FashionLibrary.h"
 #include "../src/FashionBrowseCore.h"
+#include "../src/FashionEditCore.h"
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -31,6 +32,79 @@ int case_fashion_library(int, char**) {
     assert(decoded.helm_dyes[1] == 217);
     assert(decoded.outfit_dyes[3] == 42);
     assert(decoded.visibility_flags == 0x14fa);
+    {
+        namespace E=Fashion::Edit;
+        auto working=original;
+        const auto& head=E::Slots[0];const auto& shoulder=E::Slots[1];
+        assert(E::Compatible(head,"Armor","Helm","Heavy","Heavy"));
+        assert(!E::Compatible(head,"Armor","Shoulders","Heavy","Heavy"));
+        assert(!E::Compatible(head,"Armor","Helm","Light","Heavy"));
+        assert(E::Compatible(head,"Armor","Helm","Clothing","Heavy"));
+        assert(!E::Compatible(E::Slots[9],"Weapon","Greatsword","","Unknown"));
+        assert(E::Compatible(E::Slots[13],"Weapon","Harpoon","","Unknown"));
+        assert(E::Compatible(E::Slots[8],"Weapon","Harpoon","","Unknown"));
+        assert(E::Compatible(E::Slots[8],"Weapon","Harpoon","","Unknown","Spear"));
+        assert(!E::Compatible(E::Slots[9],"Weapon","Harpoon","","Unknown"));
+        assert(!E::Compatible(E::Slots[8],"Weapon","Speargun","","Unknown"));
+        assert(E::Compatible(E::Slots[8],"Weapon","LongBow","","Unknown","Longbow"));
+        assert(!E::Compatible(E::Slots[8],"Weapon","Axe","","Unknown","Longbow"));
+        assert(E::LinkIdentity(ChatLink::EncodeSkin(202),LINK_SKIN)==202);
+        assert(!E::LinkIdentity(ChatLink::EncodeItem(202),LINK_SKIN));
+        assert(!E::LinkIdentity(ChatLink::EncodeSkin(65536),LINK_SKIN));
+        const auto outfitLink=ChatLink::EncodeEntity(LINK_OUTFIT,81);
+        assert(E::LinkIdentity(outfitLink,LINK_OUTFIT)==81);
+        assert(!E::LinkIdentity(outfitLink,LINK_SKIN));
+        ChatLinkType type{};uint32_t id=0;
+        assert(!ChatLink::DecodeCatalogIdentity(outfitLink,type,id));
+        assert(!E::LinkIdentity(ChatLink::EncodeSkin(202)+"suffix",LINK_SKIN));
+        assert(E::SetSkin(working,head,202,2,{"metal","","cloth"}));
+        assert(working.helm_skin==202&&working.helm_dyes[0]==1&&working.helm_dyes[1]==0);
+        assert(E::SetDye(working,head,2,217,E::Channel(2,{"metal","","cloth"},2)==1));
+        assert(!E::SetDye(working,head,1,217,false));
+        assert(!E::SetDye(working,shoulder,0,217,true));
+        assert(!E::SetSkin(working,head,65536));
+        auto expected=original;expected.helm_skin=202;expected.helm_dyes[1]=0;expected.helm_dyes[2]=217;
+        assert(ChatLink::EncodeWardrobe(working)==ChatLink::EncodeWardrobe(expected));
+        assert(E::SetSkin(working,head,0));
+        assert(!working.helm_skin&&!working.helm_dyes[0]&&!working.helm_dyes[2]);
+        assert(working.chest_skin==original.chest_skin&&working.outfit_id==original.outfit_id);
+        assert(E::Channel(-1,{},0)==-1&&E::Channel(0,{},0)==0);
+        // Count two with a hole still permits the third position. Retrieved
+        // character-specific positives are separate from default applicability.
+        assert(E::Channel(2,{"metal","","cloth"},2)==1);
+        assert(E::Channel(2,{"metal","","cloth"},1)==0);
+        const std::vector<int> observed{217,0,217,42,999};
+        assert(DyeChannels::PositiveObserved(observed,0)==217);
+        assert(DyeChannels::PositiveObserved(observed,1)==0);
+        assert(DyeChannels::PositiveObserved(observed,2)==217);
+        assert(DyeChannels::PositiveObserved(observed,3)==42);
+        assert(DyeChannels::PositiveObserved(observed,4)==0);
+        assert(DyeChannels::PositiveObserved({217},2)==0);
+        assert(DyeChannels::PositiveObserved({-1},0)==0);
+        using DC=DyeChannels::State;
+        using J=nlohmann::json;
+        const auto parsed=DyeChannels::ParseRetrieved(J::array({217,nullptr,1,217}));
+        assert((parsed==std::vector<int>{217,0,1,217}));
+        assert(DyeChannels::Observe(parsed,0).state==DC::Color);
+        assert(DyeChannels::Observe(parsed,1).state==DC::Ambiguous);
+        assert(DyeChannels::Observe(parsed,2).state==DC::Remover);
+        assert(DyeChannels::Observe(parsed,3).id==217);
+        const auto malformed=DyeChannels::ParseRetrieved(J::array({217,"bad",UINT64_MAX,1}));
+        assert((malformed==std::vector<int>{217,-1,-1,1}));
+        assert(DyeChannels::Observe(malformed,1).state==DC::Unknown);
+        assert(DyeChannels::ParseRetrieved(J(malformed))==malformed);
+        assert(DyeChannels::ParseRetrieved(J(parsed))==parsed);
+        assert(DyeChannels::ParseRetrieved(J::array({1,2,3,4,5})).empty());
+        assert(DyeChannels::ParseRetrieved(J::object()).empty());
+        assert(DyeChannels::ParseRetrieved(J::array({1.5,-2,true,0}))==std::vector<int>({-1,-1,-1,0}));
+        assert(DyeChannels::Observe(DyeChannels::ParseRetrieved(J::array({217})),1).state==DC::Unknown);
+        working=original;
+        assert(E::SetSkin(working,head,204));
+        assert(working.helm_dyes[0]==1&&working.helm_dyes[1]==217); // no invented channel evidence
+        assert(E::SetDye(working,head,0,0,true));
+        assert(E::SetDye(working,head,0,1,true));
+        assert(!E::SetDye(working,head,0,65536,true));
+    }
     assert(!DecodeValid("[&Dw==]", decoded));
     assert(!DecodeValid("[&D1gD***]", decoded));
     assert(CanonicalLink(std::string("Link: ") + link) == link);
@@ -111,6 +185,8 @@ int case_fashion_library(int, char**) {
     assert(reloaded.looks[0].wardrobe_link == link);
     const auto baseline=reloaded.looks[0];
     auto edited=baseline;edited.notes="Saved draft";
+    auto editedWardrobe=original;assert(Fashion::Edit::SetSkin(editedWardrobe,Fashion::Edit::Slots[0],202,1,{"metal"}));
+    edited.wardrobe_link=ChatLink::EncodeWardrobe(editedWardrobe);
     auto abandoned=baseline;abandoned.notes="Cancelled";
     assert(reloaded.looks[0].notes!=abandoned.notes);
     assert(reloaded.UpdateDraft(baseline,edited));
@@ -119,6 +195,8 @@ int case_fashion_library(int, char**) {
     assert(!lib.UpdateDraft(baseline,abandoned));
     Library verified;assert(verified.Load(file));
     assert(verified.looks[0].notes=="Saved draft");
+    assert(verified.looks[0].wardrobe_link==edited.wardrobe_link&&verified.looks[0].id==baseline.id);
+    assert(verified.looks[0].complete==baseline.complete&&verified.looks[0].origin==baseline.origin);
     assert(!verified.RemoveDraft(baseline));
     const auto current=verified.looks[0];
     Look unrelated=look;unrelated.name="Other";assert(lib.Add(unrelated)==1); // stale projection cannot overwrite edited row

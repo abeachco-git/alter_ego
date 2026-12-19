@@ -1,4 +1,6 @@
 #include "../src/VaultAssistance.h"
+#include "../src/EventReminderPersistence.h"
+#include "../src/WindowAttentionCore.h"
 #include "../src/VaultObjectiveFacts.h"
 #include <cassert>
 #include <algorithm>
@@ -9,6 +11,32 @@ int case_vault_assistance(int, char**) {
     assert(F::Description(1,"PvE","Defeat 10 Enemies in the Castora Region",10).empty());
     assert(F::Description(0,"WvW","Defeat 10 Enemies in the Castora Region",10).empty());
     assert(F::Description(0,"PvE","Defeat 10 Enemies in the Castora Region",50).empty());
+    // Unknown reward is not a zero reward. Exact context can resolve an
+    // independent description, but conflicting reward variants cannot.
+    assert(F::Description(0,"PvE","Defeat 10 Enemies in the Castora Region",std::nullopt)==
+        "Requires the Visions of Eternity expansion.");
+    assert(F::Description(0,"PvE","Defeat 10 Enemies in the Castora Region",0).empty());
+    F::Snapshot facts{
+        {0,"PvE","Test objective",10,"End of Dragons",0,1,0,true},
+        {0,"PvE","Test objective",20,"End of Dragons",0,1,0,true}};
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt)=="Requires the End of Dragons expansion.");
+    facts.back().expansion="Janthir Wilds";
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt).empty());
+    assert(F::Description(facts,0,"PvE","Test objective",20)=="Requires the Janthir Wilds expansion.");
+    facts.push_back({0,"PvE","Test objective",30,"Path of Fire",42,1,1,false});
+    facts.push_back({0,"PvE","Test objective",40,"Heart of Thorns",43,1,1,false});
+    // A different unkeyed reward variant remains plausible even with an ID.
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt,42).empty());
+    facts.erase(facts.begin(),facts.begin()+2);
+    // Other exact IDs are not candidates for this objective.
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt,42)=="Requires the Path of Fire expansion.");
+    facts.push_back({0,"PvE","Test objective",30,"End of Dragons",0,1,0,true});
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt,42)=="Requires the Path of Fire expansion.");
+    assert(F::Description(facts,1,"PvE","Test objective",std::nullopt,42).empty());
+    assert(F::Description(facts,0,"WvW","Test objective",std::nullopt,42).empty());
+    facts.push_back({0,"PvE","Test objective",50,"Janthir Wilds",42,1,1,false});
+    assert(F::Description(facts,0,"PvE","Test objective",std::nullopt,42).empty());
+    assert(F::Description(facts,0,"PvE","Test objective",30,42)=="Requires the Path of Fire expansion.");
     auto a = Match("Complete 3 Events","PvE");
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BL8MAAA=]"; }));
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BP8MAAA=]"; }));
@@ -30,6 +58,12 @@ int case_vault_assistance(int, char**) {
     assert(a[3].link=="[&BKIMAAA=]");
     a=Meta("castora");
     assert(a[2].link=="[&BPwPAAA=]");
+    const auto rifts=Match("Participate in 1 Rift Hunt Event","PvE");
+    assert(rifts.size()==1&&rifts.front().label=="Weekly Rift Hunting"&&!rifts.front().note.empty());
+    assert(!HasSuggestedLocations(rifts));
+    assert(HasSuggestedLocations(a));
+    assert(!HasSuggestedLocations({}));
+    assert(HasSuggestedLocations({{"Map only","A map","","Guidance"}}));
     assert(Match("Salvage 10 Items","PvE").empty());
     assert(Match("Complete 10 Events in Queensdale","PvE").empty());
     assert(!Match("Gather 25 Crafting Resources","PvE").empty());
@@ -109,7 +143,8 @@ int case_vault_assistance(int, char**) {
     const auto pinned=W::Get();
     auto modified=W::Merge(W::Embedded(),projection,W::Embedded().observed+1);W::Publish(modified);
     a=Meta("castora");assert(NextSeconds(a[2],70*60)==5*60);
-    assert(a[2].note.find("schedule verified separately")!=std::string::npos);
+    assert(a[2].evidenceNote.find("schedule verified separately")!=std::string::npos);
+    assert(PlayerDetails(a[2]).find("schedule verified separately")==std::string::npos);
     const auto oldOptions=ResolveOptions(MetaRaw("castora"),*pinned);
     for(const auto& option:oldOptions){
         assert(option.starts==pinned->timers.at(option.label));
@@ -125,8 +160,310 @@ int case_vault_assistance(int, char**) {
     raw["events"]["voe-eg"]["sequences"]["pattern"][0]["d"]=0;
     bool rejected=false;try{(void)W::Parse(raw);}catch(...){rejected=true;}
     assert(rejected);
+    Destination detail{"Event","Map","link","Arrive early."};
+    detail.destinationName="Example Waypoint";
+    detail.evidenceNote="Qualified waypoint. Schedule verified separately.";
+    assert(PlayerDetails(detail)=="Example Waypoint. Arrive early.");
+    assert(CopyHint(detail)=="Copy chat link: Example Waypoint");
+    detail.note="Example Waypoint.";
+    assert(PlayerDetails(detail)=="Example Waypoint.");
+    detail.destinationWarning="Map marker, not a teleport waypoint.";
+    assert(PlayerDetails(detail)=="Example Waypoint. Map marker, not a teleport waypoint.");
+    detail.destinationName.clear();detail.note.clear();detail.destinationWarning.clear();
+    assert(PlayerDetails(detail).empty()&&CopyHint(detail)=="Copy chat link");
     assert(Countdown(61) == "in 2m");
     assert(Countdown(0) == "Scheduled now");
     assert(Countdown(-1) == "Variable start");
+    namespace R=AlterEgo::EventReminder;
+    Destination scheduled{"Example event","Map","[&BEcAAAA=]","", -1,0,{120,240}};
+    const int64_t start=7200,now=6000;
+    assert(QualifiedReminderStart(scheduled,now)==0);
+    scheduled.scheduleVerified=100;
+    assert(QualifiedReminderStart(scheduled,now)==start);
+    assert(QualifiedReminderStart(scheduled,start)==0);
+    assert(QualifiedReminderStart(scheduled,start+1)==14400);
+    auto bad=scheduled;bad.starts.clear();assert(!QualifiedReminderStart(bad,now));
+    bad.starts={-1};assert(!QualifiedReminderStart(bad,now));
+    R::State toggled;
+    assert(SetReminder(toggled,scheduled,start,now,true));
+    assert(!scheduled.waypointQualified&&toggled.Records().front().event.waypoint==scheduled.link);
+    const auto revision=toggled.MutationRevision();
+    assert(!SetReminder(toggled,scheduled,start,now,true)&&toggled.MutationRevision()==revision);
+    assert(!SetReminder(toggled,scheduled,start,start+1,true));
+    assert(!SetReminder(toggled,scheduled,start,start+1,false)&&toggled.Has(scheduled.label,start));
+    assert(SetReminder(toggled,scheduled,start,now,false)&&toggled.Empty());
+    assert(!SetReminder(toggled,bad,start,now,true));
+    auto invalidLocation=scheduled;invalidLocation.link="not a location";
+    assert(SetReminder(toggled,invalidLocation,start,now,true)&&toggled.Records().front().event.waypoint.empty());
+    assert(SetReminder(toggled,invalidLocation,start,now,false));
+    // A reminder written before the location-link fix can recover its exact
+    // event's canonical chat link, without changing a recorded destination.
+    const auto& embedded=W::Embedded();
+    const auto fireOptions=ResolveOptions({{"Fire Elemental","","",""}},embedded);
+    const auto& fireOption=fireOptions.front();
+    const auto fireStart=QualifiedReminderStart(fireOption,now);
+    assert(fireStart&&W::DecodeLocation(fireOption.link));
+    R::State legacy;
+    assert(legacy.Add({fireOption.label,fireOption.map,"",fireStart,fireOption.scheduleVerified},now));
+    const auto legacyRevision=legacy.MutationRevision();
+    legacy.Reconcile([&](R::Record& r){return RetainReminder(r,embedded);});
+    assert(legacy.Records().front().event.waypoint==fireOption.link&&legacy.MutationRevision()!=legacyRevision);
+    R::State recovered;
+    assert(!R::Decode(recovered,R::Encode(legacy),now,0));
+    assert(recovered.Records().front().event.waypoint==fireOption.link);
+    const auto recoveredRevision=legacy.MutationRevision();
+    legacy.Reconcile([&](R::Record& r){return RetainReminder(r,embedded);});
+    assert(legacy.MutationRevision()==recoveredRevision);
+    R::State reminders;int sounds=0;
+    auto sound=[&]{++sounds;};auto silent=[]{};auto tick=[&](int64_t utc,int64_t mono){reminders.Tick(utc,mono,sound);};
+    assert(reminders.Add({"Example event","Map","",start,100},now));
+    assert(!reminders.Add({"Example event","Other map","",start,100},now));
+    assert(!reminders.Add({"", "","",start,100},now));
+    assert(!reminders.Add({"Expired","","",now,100},now));
+    assert(!reminders.Add({"Unqualified","","",start,0},now));
+    assert(!reminders.Add({"Invalid","","",start+1,100},now));
+    assert(reminders.Add({"Example event","","",14400,100},now));
+    assert(reminders.Add({"Other event","","",start,100},now));
+    tick(start-601,0);assert(sounds==0);
+    tick(start-600,1);assert(sounds==2);
+    tick(start-599,2);assert(sounds==2);
+    assert(reminders.Snooze("Example event",start,start-599,2));
+    tick(start-500,301);assert(sounds==2);
+    tick(start-299,302);assert(sounds==4); // snooze expiry plus other visible event's urgent warning
+    assert(!reminders.Snooze("Example event",start,start-299,302));
+    assert(!reminders.Snooze("Other event",start,start-300,302));
+    assert(reminders.Cancel("Other event",start));
+    // Clock rollback cannot duplicate a previously delivered occurrence.
+    tick(start-900,303);assert(sounds==4);
+    tick(start,304);assert(!reminders.Has("Example event",start));
+    assert(reminders.Has("Example event",14400));
+    assert(reminders.Add({"Immediate","","",start+60,100},start));
+    reminders.Tick(start,305,silent);
+    assert(reminders.Records().back().phase==R::Phase::Visible);
+    reminders.DismissVisible();assert(!reminders.Has("Immediate",start+60));
+    assert(reminders.Add({"Missed","","",start+60,100},start));
+    tick(start+60,366);assert(sounds==4&&!reminders.Has("Missed",start+60));
+    R::Record rec{{"Example event","","",14400,100}};
+    assert(R::Retain(rec,101,{}));assert(rec.event.verified==100);
+    assert(R::Retain(rec,99,{121}));assert(rec.event.verified==100);
+    assert(R::Retain(rec,101,{240}));assert(rec.event.verified==101);
+    assert(!R::Retain(rec,102,{241}));
+    // Actual snapshot lookup preserves a pending reminder during absence and
+    // invalidates only the positively corrected occurrence, before delivery.
+    W::Snapshot correction;
+    correction.timers["Example event"]={240};
+    correction.evidence["Example event"].verified=101;
+    reminders.Reconcile([&](R::Record& r){return RetainReminder(r,correction);});
+    assert(reminders.Has("Example event",14400));
+    correction.timers.clear();
+    reminders.Reconcile([&](R::Record& r){return RetainReminder(r,correction);});
+    assert(reminders.Has("Example event",14400));
+    correction.timers["Example event"]={241};
+    correction.evidence["Example event"].verified=102;
+    reminders.Reconcile([&](R::Record& r){return RetainReminder(r,correction);});
+    assert(reminders.Empty());
+    assert(reminders.Add({"Failed audio","","",start+120,100},start));
+    int attempts=0;
+    auto failed=[&]{++attempts;return false;};
+    reminders.Tick(start,400,failed);reminders.Tick(start+1,401,failed);
+    assert(attempts==1&&reminders.Records().back().phase==R::Phase::Visible);
+    assert(reminders.Add({"Future","","",start+1200,100},start));
+    reminders.Shutdown();assert(reminders.Empty());
+    assert(!reminders.Add({"New","","",start+120,100},start));
+    reminders.StartSession();assert(reminders.Empty());
+    assert(reminders.Add({"Fresh","","",start+720,100},start));
+    reminders.Tick(start+120,0,silent);
+    assert(reminders.Snooze("Fresh",start+720,start+120,0));
+    reminders.Tick(start+150,300,silent);
+    assert(reminders.Snooze("Fresh",start+720,start+150,300));
+    reminders.Shutdown();assert(reminders.Empty());
+    reminders.StartSession();
+    const auto added=reminders.AddedRevision();
+    assert(reminders.Add({"One","","",start+120,100},start));
+    assert(reminders.AddedRevision()!=added);
+    int sameSecond=0;
+    auto deliver=[&]{++sameSecond;};
+    reminders.Tick(start,10,deliver);reminders.Tick(start,10,deliver);
+    assert(sameSecond==1);
+    assert(reminders.Add({"Two","","",start+120,100},start));
+    reminders.Tick(start,10,deliver);assert(sameSecond==2);
+    reminders.Tick(start-1,10,deliver);assert(sameSecond==2);
+    // Round trip the actual settings codec across independent process clocks.
+    R::State before;assert(before.Add({"Pending","Map","[&BEcAAAA=]",start+1200,100},now));
+    assert(before.Add({"Snoozed","","",start,100},now));
+    assert(before.Add({"Visible","","",start,100},now));
+    assert(before.Add({"Expired","","",start-540,100},now));
+    before.Tick(start-599,10000,silent);
+    assert(before.Snooze("Snoozed",start,start-599,10000));
+    const auto persisted=R::Encode(before);
+    R::State after;assert(R::Decode(after,persisted,start-500,7));
+    assert(after.Has("Pending",start+1200)&&after.Has("Visible",start)&&!after.Has("Expired",start-540));
+    int resumed=0;auto resume=[&]{++resumed;};
+    after.Tick(start-500,7,resume);assert(resumed==0);
+    after.Tick(start-300,207,resume);assert(resumed==1); // visible only, snoozed stays silent
+    after.Tick(start-299,208,resume);assert(resumed==2); // coalesced urgent snooze expiry
+    assert(after.Cancel("Pending",start+1200));
+    after.DismissVisible();assert(after.Empty());
+    R::State cleared;assert(!R::Decode(cleared,R::Encode(after),start-299,0)&&cleared.Empty());
+    R::State pending;assert(pending.Add({"Late","","",start,100},now));
+    R::State late;assert(!R::Decode(late,R::Encode(pending),start-100,0));
+    late.Tick(start-100,0,resume);assert(resumed==3);
+    R::State elapsed;assert(R::Decode(elapsed,persisted,start-200,0));
+    elapsed.Tick(start-200,0,resume);assert(resumed==5); // one due warning and one elapsed snooze
+    auto invalid=persisted;invalid[0]["start"]=-1;
+    bool reminderRestoreRejected=false;try{R::Decode(elapsed,invalid,start-200,0);}catch(...){reminderRestoreRejected=true;}
+    assert(reminderRestoreRejected&&elapsed.Has("Pending",start+1200));
+    // Nonvisual delivery has no page or main-window dependency. Exercise
+    // exact threshold, skipped frames, late admission, mute, failure, snooze,
+    // rollback, persisted urgent delivery and explicit dismissal.
+    {
+        R::State warning;
+        int count=0;
+        auto play=[&]{++count;};
+        assert(warning.Add({"Warning","","",start,100},now));
+        warning.Tick(start-600,10,play);assert(count==1);
+        warning.Tick(start-301,309,play);assert(count==1);
+        warning.Tick(start-300,310,play);assert(count==2);
+        warning.Tick(start-299,311,play);assert(count==2);
+        warning.Tick(start-400,312,play);warning.Tick(start-300,412,play);assert(count==2);
+        R::State restoredWarning;
+        assert(!R::Decode(restoredWarning,R::Encode(warning),start-299,0));
+        restoredWarning.Tick(start-299,0,play);assert(count==2);
+        assert(restoredWarning.Records().front().urgentDelivered);
+        restoredWarning.DismissVisible();restoredWarning.Tick(start-100,199,play);assert(count==2);
+        R::State lateWarning;
+        assert(lateWarning.Add({"Late warning","","",start,100},start-200));
+        lateWarning.Tick(start-200,0,play);assert(count==3);
+        lateWarning.Tick(start-199,1,play);assert(count==3);
+        R::State skipped;
+        assert(skipped.Add({"Skipped","","",start,100},now));
+        skipped.Tick(start-600,0,play);
+        skipped.Tick(start-250,350,play);assert(count==5);
+        R::State muted;
+        assert(muted.Add({"Muted","","",start,100},now));
+        muted.Tick(start-600,0,silent);
+        muted.Tick(start-300,300,silent);
+        muted.Tick(start-299,301,play);assert(count==5);
+        assert(muted.Records().front().urgentDelivered);
+        R::State failedUrgent;
+        assert(failedUrgent.Add({"Failure","","",start,100},now));
+        failedUrgent.Tick(start-600,0,silent);
+        int failedCalls=0;
+        failedUrgent.Tick(start-300,300,[&]{++failedCalls;return false;});
+        failedUrgent.Tick(start-299,301,[&]{++failedCalls;return false;});
+        assert(failedCalls==1&&failedUrgent.Records().front().Visible());
+        auto legacyWarning=R::Encode(warning);
+        legacyWarning[0].erase("urgent_delivered");
+        R::State oldWarning;
+        assert(!R::Decode(oldWarning,legacyWarning,start-200,0));
+        oldWarning.Tick(start-200,0,play);assert(count==6);
+        oldWarning.Tick(start-199,1,play);assert(count==6);
+    }
+    // Auto alarm policy retains exact suppression across recurring events and
+    // restart, while manual records and other accounts/periods are independent.
+    {
+        namespace A=AlterEgo::VaultAutoAlarm;
+        R::State alarms;A::Policy policy;policy.enabled=true;
+        A::Candidate c{{"Account","Named",42,0,start+86400},{"Named","Map","[&BEcAAAA=]",start,100}};
+        assert(alarms.Add({"Manual","","",start,100},now));
+        policy.Sync(alarms,{c},now);
+        assert(alarms.Has("Named",start)&&alarms.Records().back().automaticAccount=="Account");
+        policy.Sync(alarms,{c},now);assert(alarms.Records().size()==2);
+        policy.SetSuppressed("Named",true);assert(alarms.Cancel("Named",start));
+        c.event.start+=600;policy.Sync(alarms,{c},now);
+        assert(!alarms.Has("Named",c.event.start)&&alarms.Has("Manual",start));
+        A::Policy restored;
+        assert(!R::DecodeAuto(restored,R::EncodeAuto(policy),now));
+        restored.Sync(alarms,{c},now);assert(!alarms.Has("Named",c.event.start));
+        restored.SetSuppressed("Named",false);restored.Sync(alarms,{c},now);
+        assert(alarms.Has("Named",c.event.start));
+        R::State decoded;
+        assert(!R::Decode(decoded,R::Encode(alarms),now,0));
+        assert(decoded.Records().back().automaticAccount=="Account"&&!decoded.Records().back().autoAdmitted);
+        // Missing period evidence holds the saved phase without delivering
+        // an unqualified automatic alarm. Qualified evidence re-admits it.
+        restored.Sync(decoded,{},now,"Account",false);
+        assert(decoded.Has("Named",c.event.start)&&!decoded.Records().back().autoAdmitted);
+        int autoDeliveries=0;
+        decoded.Tick(c.event.start-600,1,[&]{++autoDeliveries;});
+        assert(autoDeliveries==0);
+        restored.Sync(decoded,{c},c.event.start-600,"Account",true);
+        decoded.Tick(c.event.start-600,1,[&]{++autoDeliveries;});
+        assert(autoDeliveries==1&&decoded.Records().back().Visible());
+        restored.Sync(decoded,{},c.event.start-599,"Account",false);
+        assert(!decoded.Records().back().Visible());
+        restored.Sync(decoded,{c},c.event.start-599,"Account",true);
+        decoded.Tick(c.event.start-599,2,[&]{++autoDeliveries;});
+        assert(autoDeliveries==1&&decoded.Records().back().Visible());
+        restored.enabled=false;restored.Sync(alarms,{c},now);
+        assert(!alarms.Has("Named",c.event.start)&&alarms.Has("Manual",start));
+        restored.enabled=true;restored.Sync(alarms,{c},now);
+        restored.SetSuppressed("Named",true);restored.Sync(alarms,{c},now);
+        assert(!alarms.Has("Named",c.event.start));
+        c.key.account="Other";restored.Sync(alarms,{c},now);
+        assert(alarms.Has("Named",c.event.start));
+        restored.Sync(alarms,{},now);assert(!alarms.Has("Named",c.event.start));
+        c.key.account="Account";c.key.end+=86400;restored.Sync(alarms,{c},now);
+        assert(alarms.Has("Named",c.event.start)); // fresh reset identity
+        restored.Sync(alarms,{},now);assert(alarms.Has("Manual",start));
+        assert(SpecificScheduled("Complete 3 Events",Match("Complete 3 Events","PvE")).empty());
+        assert(SpecificScheduled("Complete a Meta-Event or Events in Cantha",Match("Complete a Meta-Event or Events in Cantha","PvE")).empty());
+        assert(SpecificScheduled("Defeat the Fire Elemental World Boss",Match("Defeat the Fire Elemental World Boss","PvE")).size()==1);
+    }
+    // Only visible, unexpired occurrences contribute to the shared urgency.
+    R::State urgency;
+    assert(urgency.Add({"Soon","","",start,100},now));
+    assert(urgency.Add({"Later","","",start+600,100},now));
+    assert(!urgency.UrgentVisible(start-300)); // pending is not visible
+    urgency.Tick(start-601,0,silent);
+    urgency.Tick(start-600,1,silent);
+    assert(!urgency.UrgentVisible(start-301));
+    assert(urgency.UrgentVisible(start-300)&&urgency.UrgentVisible(start-1));
+    assert(!urgency.UrgentVisible(start)); // expired cannot control the frame
+    assert(urgency.Snooze("Soon",start,start-599,2));
+    assert(!urgency.UrgentVisible(start-300)); // snoozed is not visible
+    urgency.Tick(start-299,302,silent);
+    assert(urgency.UrgentVisible(start-299));
+    assert(urgency.Cancel("Soon",start)&&!urgency.UrgentVisible(start-299));
+    // Visual pulse timing is independent of event UTC, audio and frame count.
+    namespace A=AlterEgo::WindowAttention;
+    A::Pulse pulse;
+    constexpr double normal=R::NormalAttentionInterval,urgent=R::UrgentAttentionInterval;
+    static_assert(A::Duration==1.6&&normal==35.&&urgent==20.);
+    assert(pulse.Update(100,true,false,normal)==0.f);
+    const float positive=pulse.Update(100+A::OscillationPeriod/4,true,false,normal);
+    const float negative=pulse.Update(100+A::OscillationPeriod*3/4,true,false,normal);
+    assert(positive>0.f&&positive<=A::MaxRadians&&negative<0.f&&negative>=-A::MaxRadians);
+    assert(std::abs(pulse.Update(101.1,true,false,normal))>0.f);
+    assert(pulse.Update(101.61,true,false,normal)==0.f);
+    assert(pulse.Update(134.9,true,false,normal)==0.f);
+    assert(pulse.Update(135,true,false,normal)==0.f);
+    assert(pulse.Update(135.1,true,false,normal)>0.f);
+    assert(pulse.Update(135.2,true,true,normal)==0.f);
+    assert(pulse.Update(136,true,true,normal)==0.f);
+    assert(pulse.Update(137,true,false,normal)==0.f);
+    assert(pulse.Update(137.1,true,false,normal)>0.f);
+    // New delivery/snooze expiry can restart an already visible surface.
+    pulse.Request();assert(pulse.Update(140,true,false,normal)==0.f);
+    assert(pulse.Update(140.1,true,false,normal)>0.f);
+    assert(pulse.Update(142,true,false,normal)==0.f);
+    // Crossing five minutes advances the due pulse without restarting
+    // the frame's animation clock every render.
+    assert(pulse.Update(159.9,true,false,urgent)==0.f);
+    assert(pulse.Update(160,true,false,urgent)==0.f);
+    assert(pulse.Update(160.1,true,false,urgent)>0.f);
+    assert(pulse.Update(162,true,false,urgent)==0.f);
+    assert(pulse.Update(179.9,true,false,urgent)==0.f);
+    assert(pulse.Update(180,true,true,urgent)==0.f);
+    assert(pulse.Update(181,true,false,urgent)==0.f);
+    assert(pulse.Update(181.1,true,false,urgent)>0.f);
+    assert(pulse.Update(182,false,false,urgent)==0.f);
+    assert(pulse.Update(183,true,false,normal)==0.f);
+    assert(pulse.Update(183.1,true,false,normal)>0.f);
+    const auto publication=W::ReadChanged(0);
+    assert(publication.snapshot&&publication.revision!=0);
+    assert(!W::ReadChanged(publication.revision).snapshot);
+    assert(W::ReadChanged(publication.revision,true).snapshot==publication.snapshot);
+    reminders.Shutdown();
     return 0;
 }

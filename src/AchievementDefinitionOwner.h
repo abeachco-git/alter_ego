@@ -9,6 +9,7 @@
 #include "BackgroundWorkers.h"
 #include "HttpClient.h"
 #include "RefreshEngine.h"
+#include "RefreshStatusCore.h"
 #include "UntrustedInput.h"
 #include <ctime>
 #include <functional>
@@ -21,6 +22,7 @@ struct State{
     std::mutex mutex,publication;
     std::string root;
     std::unordered_map<uint32_t,Record> records;
+    std::set<uint32_t> failedIds; // exact unresolved qualified failures
     std::function<void(const Ptr&)> publish;
     std::function<void(const std::string&)> warn;
 };
@@ -30,7 +32,7 @@ inline void Configure(const std::string& root,const std::unordered_map<uint32_t,
     auto& s=Owner();std::map<uint32_t,int64_t> stamps;
     try{stamps=Cache::ReadAchievementWatermarks(root);}catch(...){}
     std::lock_guard<std::mutex> lock(s.mutex);
-    s.root=root;s.publish=std::move(publish);s.warn=std::move(warn);s.records.clear();
+    s.root=root;s.publish=std::move(publish);s.warn=std::move(warn);s.records.clear();s.failedIds.clear();
     for(const auto& [id,def]:initial)if(id&&def)s.records.emplace(id,Record{def,stamps.count(id)?stamps.at(id):0});
 }
 inline Plan MakePlan(const std::vector<uint32_t>& ids,bool force,bool revalidateStale){
@@ -61,9 +63,26 @@ inline bool Pending(const std::vector<uint32_t>& ids){
     for(auto id:ids)if(RefreshEngine::InspectId(Cache::AchievementDefinitionWatermark,id).pending)return true;
     return false;
 }
+// Inspect only the supplied category or pin IDs; a missing definition is
+// not a failed retrieval. No claim, persistence, or transport is performed.
+inline RefreshStatus::Aggregate Inspect(std::vector<uint32_t> ids,int64_t now){
+    std::sort(ids.begin(),ids.end());ids.erase(std::unique(ids.begin(),ids.end()),ids.end());
+    const auto claims=RefreshEngine::InspectIds(Cache::AchievementDefinitionWatermark,ids);
+    const bool automatic=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog);
+    RefreshStatus::Aggregate result;
+    auto& owner=Owner();std::lock_guard<std::mutex> lock(owner.mutex);
+    for(size_t i=0;i<ids.size();++i){
+        if(!ids[i])continue;
+        const auto it=owner.records.find(ids[i]);
+        const auto stamp=it==owner.records.end()?0:it->second.stamp/1000000;
+        result.Add(RefreshStatus::IdScope(stamp,now,AchievementNames::DefinitionFreshness,automatic,
+            claims[i].pending,owner.failedIds.count(ids[i])>0,claims[i].retrySeconds,"Achievement definition retrieval failed"),now);
+    }
+    return result;
+}
 // Every actual producer shares the per-ID claim and durable publication path.
 template<class Send>
-inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>& claim,Send&& send){
+inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>& claim,Send&& send,AchievementNames::RetrievalEvidence* evidence=nullptr){
     auto& s=Owner();
     for(size_t start=0;start<claim->ids.size();start+=AchievementNames::BatchSize){
         Background::Checkpoint();
@@ -83,6 +102,10 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
         const auto stamp=Cache::ReferenceSnapshotTime();
         const auto reply=send("https://api.guildwars2.com/v2/achievements?ids="+idStr);
         Background::Checkpoint();
+        if(reply.Neutral()){
+            claim->ReleaseIds(batch.begin(),batch.end());
+            break;
+        }
         std::set<uint32_t> committed;
         std::vector<std::string> issues;
         try{
@@ -116,7 +139,8 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
         // Only an actual failed transport attempt imposes ordinary cooldown.
         std::vector<uint32_t> failed;for(auto id:batch)if(!committed.count(id))failed.push_back(id);
         // Log only failed observations, after releasing publication/owner locks.
-        if(s.warn&&(reply.attempted||reply.status_code)&&(!failed.empty()||!issues.empty())){
+        if(evidence&&(!failed.empty()||!issues.empty()))evidence->Unqualified(reply);
+        if(s.warn&&reply.HasFailureEvidence()&&(!failed.empty()||!issues.empty())){
             std::string message="Achievement definitions: HTTP "+std::to_string(reply.status_code)+
                 ", requested "+std::to_string(batch.size())+", failed "+std::to_string(failed.size());
             if(!failed.empty()){
@@ -128,9 +152,14 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
                 for(const auto& issue:issues)s.warn(issue.substr(0,256));
             }catch(...){}
         }
-        if(reply.attempted)claim->MarkAttempted(failed.begin(),failed.end());
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            for(auto id:committed)s.failedIds.erase(id);
+            if(reply.HasFailureEvidence())s.failedIds.insert(failed.begin(),failed.end());
+        }
+        if(reply.CompletedTransportAttempt())claim->MarkAttempted(failed.begin(),failed.end());
         claim->ReleaseIds(committed.begin(),committed.end(),true);
-        claim->ReleaseIds(failed.begin(),failed.end(),false);
+        claim->ReleaseIds(failed.begin(),failed.end(),false,reply.HasFailureEvidence());
         if(end<claim->ids.size())Background::Pause(std::chrono::milliseconds(200));
     }
 }
@@ -145,14 +174,23 @@ inline void Request(const std::vector<uint32_t>& ids,bool manual,bool revalidate
 // Synchronous consumers join overlapping requests. A forced observation must
 // be newer than the admission baseline; a cached definition cannot prove rollover.
 template<class Send>
-inline std::vector<Ptr> AcquirePlanned(const std::vector<uint32_t>& ids,const Plan& baseline,bool bypassCooldown,Send&& send){
+inline std::vector<Ptr> AcquirePlanned(const std::vector<uint32_t>& ids,const Plan& baseline,bool bypassCooldown,Send&& send,AchievementNames::RetrievalEvidence* evidence=nullptr){
     Plan plan;for(auto id:ids){auto it=baseline.find(id);if(it!=baseline.end())plan.emplace(*it);}
     const auto wanted=Ids(plan);
+    // The shared claim reports new failure evidence even for local setup
+    // failures that must not establish a transport cooldown.
+    std::map<uint32_t,RefreshEngine::MetadataRegistry::Clock::time_point> priorFailures;
+    if(evidence)for(auto id:wanted)priorFailures.emplace(id,RefreshEngine::IdFailureObservation(Cache::AchievementDefinitionWatermark,id));
     auto claim=RefreshEngine::ClaimIds(Cache::AchievementDefinitionWatermark,wanted,bypassCooldown);
-    if(!claim->ids.empty())Fetch(plan,claim,send);
+    if(!claim->ids.empty())Fetch(plan,claim,send,evidence);
+    // Fetch may have stopped after a neutral batch; release unstarted IDs
+    // before joining to avoid waiting on our own outstanding claim.
+    claim.reset();
     if(!RefreshEngine::WaitForIds(Cache::AchievementDefinitionWatermark,wanted,[]{return Background::Workers().Stopping();}))
         return {};
     Background::Checkpoint();
+    if(evidence)for(const auto& [id,previous]:priorFailures)
+        if(RefreshEngine::IdFailureObservation(Cache::AchievementDefinitionWatermark,id)>previous)evidence->failed=true;
     auto& s=Owner();std::lock_guard<std::mutex> lock(s.mutex);
     std::vector<Ptr> out;out.reserve(ids.size());
     for(auto id:ids){

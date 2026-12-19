@@ -2,6 +2,11 @@
 #include <atomic>
 #include <chrono>
 #include <string>
+#include "LiveAcquisition.h"
+#include "RefreshStatusCore.h"
+namespace AlterEgo::AchievementRuntime {class Coordinator;}
+void SyncAccountProgress(uint64_t epoch,AlterEgo::AchievementRuntime::Coordinator& achievements,AlterEgo::RefreshStatus::Receipt receipt);
+#include "../include/gw2live.h"
 
 // UI-only identities, separate from persistent navigation and completion keys.
 // The visible tab label is unchanged; the main tab and draft-navigation lookup
@@ -33,10 +38,14 @@ void LoadVaultCache();
 void RenderVault();
 // Render-thread view transition only; no HTTP, no cancellation of in-flight work.
 void EndVaultViewDemand();
+void EndClearsViewDemand();
+AlterEgo::Live::Continuity VaultLiveObservationStatus(const GWL_Context& context,const std::string& account,bool independent,bool permitted,std::chrono::steady_clock::time_point now);
+// Explicit Auto alarm demand, independent of the visible Vault page.
+void MaintainVaultAutoAlarms();
 void RenderClears();
 // Render-thread intrinsic metrics only; no completion/freshness state.
 void ResetCompletionMeasurements();
-void SyncCompletionAccountCaches();
+void SyncCompletionAccountCaches(bool render=false);
 void RenderVaultStatusRow();
 void RenderClearsStatusRow();
 bool VaultHideComplete();

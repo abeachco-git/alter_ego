@@ -30,8 +30,10 @@ void RenderInactiveRevenantOrder(const AlterEgo::InactiveLegendPalettes& values,
         std::optional<size_t> onlyEnvironment=std::nullopt);
 AlterEgo::SkillEdit::SavedStanceBarState RenderSavedStancePosition(const nlohmann::json& data,
     size_t env,size_t position,float size,std::optional<uint32_t> third);
+ImVec2 MeasureSpecializationEditor(const AlterEgo::SpecLine* lines);
 void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::string& profession,
-        bool editable,const std::function<void(int,uint32_t)>& specEdit,const std::function<void(int,int,int)>& traitEdit);
+        bool editable,const std::function<void(int,uint32_t)>& specEdit,const std::function<void(int,int,int)>& traitEdit,
+        bool stableEditorGeometry=false,bool observedEvidence=false);
 void RenderSkillSectionHeader(bool aquatic);
 void RenderGearCatalogChoices(const std::string& family,const std::string& filter,
     uint32_t currentId,const std::string& currentName,bool cards,const std::function<void(uint32_t,const std::string&)>& choose);
@@ -50,14 +52,14 @@ std::optional<uint32_t> QualifiedStanceOwnerThird(const std::array<uint32_t,3>& 
     const AlterEgo::SkillEdit::CompanionProjection& slots);
 std::optional<uint32_t> CommonStanceOwnerThird(const std::vector<std::optional<uint32_t>>& thirds);
 bool RenderConfigureStanceBar(nlohmann::json& data,size_t env,size_t position,
-    const std::vector<std::optional<uint32_t>>& ownerThirds);
+    const std::vector<std::optional<uint32_t>>& ownerThirds,bool editable=true);
 bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool inactive,
-    const std::vector<std::optional<uint32_t>>& ownerThirds);
+    const std::vector<std::optional<uint32_t>>& ownerThirds,bool editable=true);
 std::string InfusionPositionLabel(const AlterEgo::GearEdit::InfusionPosition& requirement);
 bool RenderInfusionPositionSelect(const std::string& label,bool selected,const AlterEgo::GearEdit::InfusionPosition& requirement);
 bool RenderInfusionRemoveButton();
 void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requirement,
-        uint32_t& exactInput,const char* query,float resultsHeight,
+        uint32_t& exactInput,const char* query,
         const std::function<void(const AlterEgo::GearEdit::InfusionPosition&)>& apply);
 bool GearGroupIncludes(const std::string& group,const std::string& slot);
 bool RenderInfusionPositionMenu(AlterEgo::BuildGearSlot& value,size_t index,
@@ -69,9 +71,11 @@ bool RenderGearIdentityCard(const char* id,const std::string& label,uint32_t ico
 std::string GearCatalogFieldLabel(const std::string& role,uint32_t id,const std::string& stored);
 std::string GearStatFieldLabel(uint32_t id,const std::string& stored);
 std::string GearWeaponLabel(const std::string& type);
-bool BeginGearCustomizeColumns(float& height);
-void NextGearCustomizeColumn(float height);
-void EndGearCustomizeColumns();
+float MeasureGearCustomizeWidth(const AlterEgo::SavedBuild& build,const std::string& slot,
+    const std::string& componentKind={});
+bool BeginGearFieldPopup(const char* popup,float contentWidth=0.f,bool resultsScroll=false);
+float MeasureGearCatalogWidth(const std::string& family);
+float MeasureGearStatWidth();
 void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool editable,
         const ComponentGearCardActions* component=nullptr);
 std::array<std::string,4> SavedWeaponTypes(const AlterEgo::SavedBuild& build);
@@ -87,7 +91,7 @@ void RenderGearWeaponContext(const std::string& profession,const std::string& sl
 void RenderExactGearField(const std::string& slot,const std::string& profession,
         const std::string& weapon,uint32_t id,uint32_t stat,const std::string& stored,
         uint32_t& candidate,const std::function<void(uint32_t)>& apply);
-void RenderGearPickerList(const char* id,const std::function<void()>& draw,ImVec2 size=ImVec2(0,0));
+void RenderGearPickerRows(const char* id,size_t count,float rowHeight,const std::function<void()>& draw);
 void RenderSkillBarPreview(const std::array<AlterEgo::SkillEdit::DisplaySlot,5>& slots,float size,bool aquatic=false,size_t firstSlot=0);
 void RenderGearPickerSearch(std::string& query);
 const char* WeaponDisplayName(const std::string& apiName);

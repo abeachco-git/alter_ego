@@ -1,4 +1,7 @@
+#include "../src/Geography.h"
 #include "ScratchDirectory.h"
+#include "BoundedWait.h"
+#include <fstream>
 #include "WikiReferenceFixtures.h"
 #include "../src/WikiDatabase.h"
 #include "../src/WikiReferenceStore.h"
@@ -6,8 +9,12 @@
 #include "../src/WikiIdentityQualification.h"
 #include "../src/PublicCacheSchema.h"
 #include "../src/WikiConsumerStore.h"
+#include "../src/WikiStartupReferences.h"
+#include "../src/StartupCoordinator.h"
 #include "../src/AcquisitionSources.h"
 #include "../src/ShoppingAcquisitionCore.h"
+#include "../src/MarketAcquisitionCore.h"
+#include "../src/TooltipCore.h"
 #include "../src/WikiReferenceQuery.h"
 #include "../src/UntrustedInput.h"
 #include "../src/PublicDatabaseIdentity.h"
@@ -582,6 +589,19 @@ void PortableMerge(const std::string& localPath,const std::string& stagePath){
     assert(W::ReadAge(local,Vendor).attempt==200&&W::ReadAge(local,Container).attempt==0);
     assert(W::ReadAge(local,Container).qualified==150);
     assert(W::ByEndpoint(local,K::Container,false,Id(E::Item,85825)).size()==1);
+    // Reusing a transaction's merge statements must not carry pair bindings
+    // or scope ages from a previous group, and older imports are idempotent.
+    const auto count=local.Scalar("SELECT count(*) FROM wiki_relationship");
+    const auto beforeChanges=local.Scalar("SELECT total_changes()");
+    const auto beforeGeneration=AlterEgo::Cache::WikiRelationshipGeneration();
+    W::MergePortable(local,stage,600);
+    assert(local.Scalar("SELECT count(*) FROM wiki_relationship")==count);
+    assert(local.Scalar("SELECT total_changes()")==beforeChanges);
+    assert(AlterEgo::Cache::WikiRelationshipGeneration()==beforeGeneration);
+    assert(Cost(One(local,K::Vendor,false,Id(E::Item,86151)),"Coin").amount==180000);
+    assert(W::ByEndpoint(local,K::Container,false,Id(E::Item,85825)).size()==1);
+    assert(W::ReadAge(local,Vendor).qualified==200&&W::ReadAge(local,Vendor).attempt==200);
+    assert(W::ReadAge(local,Container).qualified==150&&W::ReadAge(local,Container).attempt==0);
     // Source data is typed and verified, not an opaque SQLite copy.
     // A corrupt later group must roll back the entire staged merge.
     auto newer=Parse(Fixture(WikiFixtures::VendorFixture),Vendor,700);
@@ -591,6 +611,34 @@ void PortableMerge(const std::string& localPath,const std::string& stagePath){
     try{W::MergePortable(local,stage,800);}catch(const std::runtime_error&){rejected=true;}
     assert(rejected&&Cost(One(local,K::Vendor,false,Id(E::Item,86151)),"Coin").amount==180000);
     local.Verify();
+    // Repeat-group proof cache must not survive a relationship mutation.
+    // A retained first group caches a valid global proof; the next adds an
+    // independently mapped contradiction; the final unknown must not inherit it.
+    {
+        AlterEgo::Cache::WikiCacheConnection dest(localPath+".token",DB::Connection::OpenMode::Create);
+        AlterEgo::Cache::WikiCacheConnection input(stagePath+".token",DB::Connection::OpenMode::Create);
+        auto observation=Parse(Fixture(WikiFixtures::VendorFixture),Vendor,100);
+        auto group=[&](const std::string& vendor){
+            auto next=observation;auto& r=next.relationships.front();
+            r.subject.page=vendor;r.sourceKey=vendor+"#vendor1";r.object.associationSource=r.sourceKey;
+            for(auto& fact:r.facts)fact.sourceKey=r.sourceKey;
+            for(auto& cost:r.costs)cost.sourceKey=r.sourceKey;
+            for(auto& location:r.locations)location.sourceKey=r.sourceKey;
+            return next;
+        };
+        auto a=group("A token proof"),b=group("B conflicting proof"),c=group("C unknown proof");
+        assert(W::Merge(dest,a,100).merged==1);
+        assert(W::AssociateCostToken(dest,"Coin",Id(E::Currency,1),110,"fixture:cache-proof")==1);
+        for(const auto* o:{&a,&b,&c})assert(W::Merge(input,*o,100).merged==1);
+        const auto conflict=One(input,K::Vendor,true,Page("B conflicting proof"));
+        assert(W::AssociateCost(input,conflict.rowId,"Coin",Id(E::Item,1),120,"fixture:independent-conflict"));
+        W::MergePortable(dest,input,130);
+        const auto unknown=One(dest,K::Vendor,true,Page("C unknown proof"));
+        auto raw=dest.Prepare("SELECT mapped_id FROM wiki_relationship_cost WHERE relationship=? AND reference='Coin'");
+        raw.Bind(1,unknown.rowId);assert(raw.Step()&&raw.IsNull(0));raw.Reset();
+        assert(dest.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE reference='Coin' AND mapped_id IS NOT NULL")==2);
+        dest.Verify();
+    }
 }
 void LegacyAndBenchmark(const std::string& path){
     using Clock=std::chrono::steady_clock;
@@ -743,14 +791,76 @@ void AcquisitionGraphFixtures(){
     assert(partial.available==2&&!partial.shortage&&verified.shortage==3);
     assert(!unknown.available&&!unknown.shortage);
     assert(A::CompareStock(0,5,true).available==0&&A::CompareStock(0,5,true).shortage==5);
+    A::ResourceCoverage balances;balances.Add(partial);balances.Add(verified);balances.Add(unknown);balances.Add(A::CompareStock(0,5,true));
+    assert(balances.complete==2&&balances.partial==1&&balances.unknown==1);
     assert(A::ResourceBalanceText(A::CompareStock(850,600,true),600)=="(Have 850)");
     assert(A::ResourceBalanceText(A::CompareStock(450,600,true),600)=="(Have 450; 150 short)");
     assert(A::ResourceBalanceText(A::CompareStock(0,600,true),600)=="(Have 0; 600 short)");
-    assert(A::ResourceBalanceText(A::CompareStock(0,600,false),600)=="(Balance unknown)");
-    assert(A::ResourceBalanceText(A::CompareStock(450,600,false),600)=="(Have at least 450; total unknown)");
+    assert(A::ResourceBalanceText(A::CompareStock(0,600,false),600).empty());
+    assert(A::ResourceBalanceText(A::CompareStock(450,600,false),600)=="(Have at least 450)");
     assert(A::ResourceBalanceText(A::CompareStock(600,600,true),600)=="(Have 600)");
+    using Balance=A::ResourceAvailability;
+    assert(A::ClassifyResourceAvailability(A::CompareStock(850,600,true),600)==Balance::Sufficient);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(600,600,true),600)==Balance::Sufficient);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(450,600,true),600)==Balance::Shortage);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(0,600,true),600)==Balance::Shortage);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(850,600,false),600)==Balance::Sufficient);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(450,600,false),600)==Balance::Partial);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(0,600,false),600)==Balance::Hidden);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(450,{},true),{})==Balance::Known);
+    assert(A::ClassifyResourceAvailability(A::CompareStock(450,{},false),{})==Balance::Partial);
+    assert(A::ResourceBalanceText(A::CompareStock(450,{},true),{})=="(Have 450)");
+    assert(A::ResourceBalanceText(A::CompareStock(850,600,false),600)=="(Have at least 850)");
     assert(A::VisibleAcquisition(A::Availability::Unknown)&&A::VisibleAcquisition(A::Availability::Current));
     assert(!A::VisibleAcquisition(A::Availability::Historical));
+    {
+        using Method=A::Method;
+        const auto small=A::GroupPresentationSources(std::vector<Method>{Method::Vendor,Method::Vendor,Method::Market});
+        assert(small.size()==3&&small[0].indices==std::vector<size_t>{0}&&small[1].indices==std::vector<size_t>{1});
+        const auto large=A::GroupPresentationSources(std::vector<Method>{Method::Vendor,Method::Market,Method::Vendor,Method::Container});
+        assert(large.size()==3&&(large[0].indices==std::vector<size_t>{0,2})&&large[1].indices==std::vector<size_t>{1});
+        const auto one=A::GroupPresentationSources(std::vector<Method>(4,Method::Vendor));
+        assert(one.size()==1&&one[0].indices.size()==4);
+        assert(A::GroupPresentationSources(std::vector<Method>{}).empty());
+        A::Node node;
+        for(auto method:{Method::Market,Method::Vendor,Method::Container,Method::Vendor,Method::Container}){
+            A::RouteNode entry;entry.evidence.method=method;node.alternatives.push_back(std::move(entry));
+        }
+        const auto separated=A::GroupNodeSources(node,true);
+        assert(separated.size()==2&&separated[0].indices==std::vector<size_t>({1,3})&&separated[1].indices==std::vector<size_t>({2,4}));
+        const auto ordinary=A::GroupNodeSources(node);
+        assert(ordinary.size()==3&&ordinary[0].key==Method::Market&&ordinary[0].indices==std::vector<size_t>{0});
+        node.alternatives.resize(1);assert(A::GroupNodeSources(node,true).empty()&&A::GroupNodeSources(node).size()==1);
+        A::Node vendorNode;
+        for(int i=0;i<5;++i){
+            A::RouteNode r;r.evidence.method=Method::Vendor;r.evidence.key="offer"+std::to_string(i);
+            r.evidence.vendorPage=i==4?"Other page":"Vendor page";
+            r.evidence.vendorLocations=i==2?std::vector<std::string>{"Different location"}:
+                i==1?std::vector<std::string>{"B","A"}:std::vector<std::string>{"A","B"};
+            if(i==3)r.evidence.vendorPage.clear();
+            vendorNode.alternatives.push_back(std::move(r));
+        }
+        const auto grouped=A::GroupVendorSources(vendorNode,{0,1,2,3,4});
+        assert(grouped.size()==4&&(grouped.front().indices==std::vector<size_t>{0,1}));
+        assert(grouped[1].indices==std::vector<size_t>{2}&&grouped[2].indices==std::vector<size_t>{3});
+        A::MethodEvidence offer;offer.method=Method::Vendor;
+        A::Component cost;cost.label="Verified source label";cost.quantity=1;offer.components.push_back(cost);
+        assert(A::ExchangeHeading(offer)=="Verified source label x1");
+        const auto exact=AlterEgo::TooltipCore::CoinDisplay(9785467);
+        const auto compact=AlterEgo::TooltipCore::CoinDisplay(9785467,true);
+        assert(exact.gold==978&&exact.silver==54&&exact.copper==67&&exact.showCopper);
+        assert(compact.gold==978&&compact.silver==54&&compact.showSilver&&!compact.showCopper);
+        const auto smallWallet=AlterEgo::TooltipCore::CoinDisplay(99,true);
+        assert(smallWallet.gold==0&&smallWallet.silver==0&&smallWallet.showSilver&&!smallWallet.showCopper);
+        assert(A::ClassifyResourceAvailability(A::CompareStock(99,98,true),98)==Balance::Sufficient);
+        assert(A::ClassifyResourceAvailability(A::CompareStock(99,100,true),100)==Balance::Shortage);
+        using Group=A::RequiredStockGroup;
+        assert(A::ClassifyRequiredStock(A::CompareStock(5,5,false),5)==Group::Available);
+        assert(A::ClassifyRequiredStock(A::CompareStock(2,5,true),5)==Group::Partial);
+        assert(A::ClassifyRequiredStock(A::CompareStock(0,5,true),5)==Group::NotFound);
+        assert(A::ClassifyRequiredStock(A::CompareStock(0,5,false),5)==Group::Unknown);
+        assert(A::ClassifyRequiredStock(A::CompareStock(2,5,false),5)==Group::Unknown);
+    }
     auto historic=route("obsolete",{});historic.availability=A::Availability::Historical;
     auto unknownRoute=route("unknown",{});unknownRoute.availability=A::Availability::Unknown;
     auto currentRoute=route("current",{});currentRoute.availability=A::Availability::Current;
@@ -781,7 +891,35 @@ void ShoppingOfferFixtures(){
         const auto it=available.find(target.identity);
         return it==available.end()?A::StockProgress{}:A::CompareStock(it->second,needed,true);
     };
+    method.vendorPage="Exact Vendor";method.vendorLocations={"Exact Location"};
+    // No name proximity or unrelated offer matching. The real resolver
+    // supplies a single exact geography identity and observed marker type.
+    const auto qualified=A::ReadVendorLocationFallbacks([](uint32_t id,const std::string&){
+        AlterEgo::Geography::LocationResolution result;
+        AlterEgo::Geography::QualifiedLocation fact;
+        fact.kind="poi";fact.type="waypoint";fact.observedUs=1;
+        if(id==902){fact.map=326;fact.name="Trade Commons Waypoint";}
+        else if(id==937){fact.map=218;fact.name="Wrong Waypoint";}
+        else {fact.map=50;fact.name="Fort Marriner Waypoint";result.ambiguous=true;}
+        result.fact=fact;return result;
+    });
+    assert(qualified.size()==1&&qualified.at("Trade Commons")=="[&BIYDAAA=]");
+    auto locationMethod=method;
+    locationMethod.vendorLocations={"Trade Commons","Trade Commons, Hoelbrak","Fort Marriner"};
+    A::ApplyVendorLocationFallbacks(locationMethod,qualified);
+    assert(locationMethod.vendorWaypoints.size()==1&&locationMethod.vendorWaypoints.count("Trade Commons"));
+    const auto locationOffer=A::PurchaseFromMethod(locationMethod,123,A::PurchaseSource::Vendor,true,stock);
+    assert(locationOffer.vendorWaypoints==locationMethod.vendorWaypoints);
+    A::ApplyVendorLocationFallbacks(method,qualified);
+    assert(method.vendorWaypoints.empty());
+    locationMethod.availability=A::Availability::Historical;
+    A::ApplyVendorLocationFallbacks(locationMethod,qualified);
+    assert(locationMethod.vendorWaypoints.empty());
+    const auto estimate=A::PurchaseFromMethod(A::CulturalArmorEstimate(100),0,A::PurchaseSource::Vendor,false,stock);
+    assert(estimate.gold==100&&estimate.goldOnly&&estimate.availabilityUnknown&&estimate.stale&&estimate.purchaseRestricted);
+    assert(!A::ComparableGold(estimate)&&!A::CanonicalCoinVendor(estimate)&&estimate.vendorPage.empty());
     auto mixed=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(mixed.vendorPage=="Exact Vendor"&&mixed.vendorLocations==method.vendorLocations);
     assert(mixed.gold==12000&&!mixed.goldOnly&&mixed.costs.size()==4&&mixed.affordable==A::Decision::Yes&&mixed.requirements==A::Decision::Unknown);
     available[egg.identity]=3;
     auto shortOffer=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
@@ -792,6 +930,8 @@ void ShoppingOfferFixtures(){
     assert(A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,false,stock).affordable==A::Decision::Unknown);
     method.availability=A::Availability::Historical;
     assert(A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock).requirements==A::Decision::No);
+    const auto hidden=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(hidden.vendorPage.empty()&&hidden.vendorLocations.empty());
     method.availability=A::Availability::Current;
     method.componentsComplete=false;
     assert(!A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock).gold);
@@ -802,9 +942,42 @@ void ShoppingOfferFixtures(){
     auto unresolved=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
     assert(!unresolved.gold&&unresolved.affordable==A::Decision::Unknown);
     method.components={A::Required("coin",coin,13000)};
-    auto tp=A::PurchaseFromMethod(method,123,A::PurchaseSource::TradingPost,true,stock);
+    Skinventory::PriceInfo marketPrice;marketPrice.item_id=123;marketPrice.tradeable=true;
+    marketPrice.fetched_at_unix=100;marketPrice.sell_price=13000;marketPrice.sell_quantity=1;
+    const auto market=A::ProjectMarketPurchase(marketPrice,123,160,3600);
+    assert(market&&market->item==123&&market->fresh&&market->method.availability==A::Availability::Current);
+    assert(market->method.observed==100&&market->method.components.front().observed==100);
+    assert(market->method.components.front().target&&A::SameTarget(*market->method.components.front().target,coin)&&market->method.components.front().quantity==13000);
+    auto tp=A::PurchaseFromMethod(market->method,market->item,A::PurchaseSource::TradingPost,market->fresh,stock);
+    assert(tp.item==123&&tp.observed==100&&A::ComparableGold(tp));
+    const auto retained=A::ProjectMarketPurchase(marketPrice,123,3700,3600);
+    assert(retained&&!retained->fresh&&retained->method.availability==A::Availability::Unknown);
+    const auto staleMarket=A::PurchaseFromMethod(retained->method,retained->item,A::PurchaseSource::TradingPost,retained->fresh,stock);
+    assert(staleMarket.stale&&!A::ComparableGold(staleMarket)&&staleMarket.gold==13000);
+    assert(!A::ProjectMarketPurchase(marketPrice,124,160,3600));
+    assert(!A::ProjectMarketPurchase(marketPrice,123,99,3600));
+    auto futureCandidate=marketPrice;futureCandidate.item_id=124;futureCandidate.sell_price=20000;futureCandidate.fetched_at_unix=200;
+    const auto mixedClock=Skinventory::SelectSkinPrice({123,124},{{123,marketPrice},{124,futureCandidate}});
+    assert(mixedClock&&!A::ProjectMarketPurchase(*mixedClock,123,160,3600));
+    assert(A::ProjectMarketPurchase(*mixedClock,123,200,3600)->fresh);
+    auto invalidMarket=marketPrice;invalidMarket.fetched_at_unix=0;
+    assert(!A::ProjectMarketPurchase(invalidMarket,123,160,3600));
+    invalidMarket=marketPrice;invalidMarket.sell_quantity=0;
+    assert(!A::ProjectMarketPurchase(invalidMarket,123,160,3600));
+    invalidMarket=marketPrice;invalidMarket.sell_price=0;
+    assert(!A::ProjectMarketPurchase(invalidMarket,123,160,3600));
+    invalidMarket=marketPrice;invalidMarket.tradeable=false;
+    assert(!A::ProjectMarketPurchase(invalidMarket,123,160,3600));
     method.components={A::Required("coin",coin,10000)};
     auto vendor=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(A::CanonicalCoinVendor(vendor)&&vendor.vendorPage=="Exact Vendor");
+    assert(!A::PreferGold(estimate,tp)&&A::PreferGold(tp,estimate));
+    auto otherMethod=method;otherMethod.vendorPage="Different Vendor";otherMethod.vendorLocations={"Second Location","Third Location"};
+    const auto other=A::PurchaseFromMethod(otherMethod,456,A::PurchaseSource::Vendor,true,stock);
+    assert(other.vendorPage=="Different Vendor"&&other.vendorLocations==otherMethod.vendorLocations);
+    assert(vendor.vendorPage=="Exact Vendor"&&vendor.vendorLocations==method.vendorLocations);
+    otherMethod.vendorLocations.clear();
+    assert(A::PurchaseFromMethod(otherMethod,456,A::PurchaseSource::Vendor,true,stock).vendorLocations.empty());
     assert(tp.goldOnly&&tp.goldProgress&&tp.goldProgress->available==50000&&tp.costs.empty());
     A::PurchaseFilters coins;coins.resources={"currency:1"};
     assert(A::MatchesOffer(tp,1,2,coins)&&!A::MatchesOffer(nonGold,2,2,coins));
@@ -849,6 +1022,47 @@ void ShoppingOfferFixtures(){
     assert(choose({tp,vendor,owned})==std::make_pair(A::PurchaseSource::Stock,true));
     restricted.requirements=A::Decision::Yes;
     assert(choose({tp,restricted})==std::make_pair(A::PurchaseSource::Vendor,true));
+    // Exercise the same representative classification, summary and price
+    // ordering used by the Shopping renderer, not a test-only counter.
+    using ResultSource=A::ShoppingResultSource;
+    const auto resultFor=[](const std::vector<A::PurchaseOffer>& rows,int source=0){
+        const auto match=A::GroupOffers(rows,source,0,{},[](size_t){return true;});
+        assert(!match.indices.empty());
+        return A::ClassifyShoppingResult(rows[match.representative],match.counted);
+    };
+    const auto estimateResult=resultFor({estimate});
+    const auto tpResult=resultFor({estimate,tp});
+    const auto vendorResult=resultFor({estimate,vendor});
+    const auto stockResult=resultFor({estimate,tp,vendor,owned});
+    assert(estimateResult.source==ResultSource::Estimate&&!estimateResult.comparablePrice);
+    assert(tpResult.source==ResultSource::TradingPost&&tpResult.comparablePrice==13000);
+    assert(vendorResult.source==ResultSource::Vendor&&vendorResult.comparablePrice==10000);
+    assert(stockResult.source==ResultSource::Stock&&stockResult.comparablePrice==0);
+    assert(resultFor({estimate,owned}).source==ResultSource::Stock);
+    assert(resultFor({estimate,tied,tp}).source==ResultSource::TradingPost);
+    assert(resultFor({estimate,tp,vendor}).source==ResultSource::Vendor);
+    assert(std::string(A::ShoppingSourceLabel(estimateResult.source))=="Estimate");
+    A::ShoppingSummary summary;
+    for(const auto& result:{estimateResult,tpResult,vendorResult,stockResult})summary.Add(result);
+    assert(summary.estimateCount==1&&summary.tpCount==1&&summary.vendorCount==1&&summary.stockCount==1);
+    assert(summary.tpTotal==13000&&summary.vendorTotal==10000);
+    assert(!A::ClassifyShoppingResult(estimate,true).comparablePrice);
+    auto higherEstimate=estimate;higherEstimate.gold=500000;
+    for(bool ascending:{true,false}){
+        assert(A::CompareShoppingPrice(tpResult,estimateResult,ascending)<0);
+        assert(A::CompareShoppingPrice(estimateResult,vendorResult,ascending)>0);
+        assert(A::CompareShoppingPrice(estimateResult,resultFor({higherEstimate}),ascending)==0);
+    }
+    assert(A::CompareShoppingPrice(vendorResult,tpResult,true)<0);
+    assert(A::CompareShoppingPrice(vendorResult,tpResult,false)>0);
+    assert(A::MatchesOffer(estimate,0,0,{})&&A::MatchesOffer(estimate,0,1,coins));
+    assert(!A::MatchesOffer(estimate,1,0,{})&&!A::MatchesOffer(estimate,2,0,{})&&!A::MatchesOffer(estimate,3,0,{}));
+    assert(A::GroupOffers(std::vector<A::PurchaseOffer>{estimate,owned},2,0,{},[](size_t){return true;}).indices.empty());
+    assert(resultFor({estimate,tp,owned},1).source==ResultSource::Stock);
+    assert(resultFor({estimate,vendor,owned},2).source==ResultSource::Stock);
+    assert(resultFor({estimate,owned},3).source==ResultSource::Stock);
+    assert(resultFor({estimate,tp},1).source==ResultSource::TradingPost);
+    assert(resultFor({estimate,vendor},2).source==ResultSource::Vendor);
     A::PurchaseFilters filters;
     filters.resources={"item:28"};filters.affordability=1;filters.requirements=3;
     assert(A::MatchesOffer(mixed,2,2,filters)&&!A::MatchesOffer(vendor,2,2,filters)&&!A::MatchesOffer(mixed,2,1,filters));
@@ -1401,6 +1615,101 @@ void ShoppingNoDemandAndBenchmark(){
         <<" projection_vector_bytes="<<bytesNew<<"\n";
 }
 int case_wiki_reference(int,char**){
+    {
+        using namespace AlterEgo;
+        namespace R=WikiReferenceStartup;
+        auto& workers=Background::Workers();
+        assert(workers.Open());
+        TestSupport::ScratchDirectory tmp;
+        const auto root=tmp.dir.u8string();
+        const auto path=Storage::Paths(root).WikiCache();
+        auto& owner=Cache::WikiCacheOwner();
+        assert(owner.Close());
+        assert(owner.Reserve());
+        AutoRefreshPolicy::SetMask(AutoRefreshPolicy::AllMask);
+        AutoRefreshPolicy::SetEnabled(true);AutoRefreshPolicy::SetAccountAvailable(true);
+        auto fallback=[&]{
+            assert(!WikiEvents::Get()->timers.empty());
+            assert(WikiEvents::Get()->embedded);
+            assert(!VaultObjectiveFacts::Get()->empty());
+            assert(WikiRotations::Get()->raid.names==WikiRotations::Embedded().raid.names);
+            assert(WikiRotations::Get()->fractals.scales==WikiRotations::Embedded().fractals.scales);
+            assert(!R::RetrievalAllowed(false)&&!R::RetrievalAllowed(true));
+        };
+        // Missing file and reserved owner: fallback may not create the DB.
+        assert(!R::Restore(root,false));fallback();
+        assert(!std::filesystem::exists(path));
+        // Actual registration rejection and independent qualified recovery.
+        assert(!owner.Start({}));assert(!R::Restore(root,false));fallback();
+        assert(owner.Start(path));
+        Cache::Wiki::WithDb(root,[](auto& db){db.RequireIdle();});
+        assert(R::Restore(root,true));assert(R::RetrievalAllowed(true));
+        AutoRefreshPolicy::SetAccountAvailable(false);
+        assert(!R::RetrievalAllowed(false)&&R::RetrievalAllowed(true));
+        AutoRefreshPolicy::SetAccountAvailable(true);
+        assert(owner.Close());
+        // Deliberately incompatible existing file, retained without writes.
+        std::filesystem::remove(path);
+        {DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+         db.Exec("PRAGMA application_id=12345");db.Exec("PRAGMA user_version=99");}
+        assert(owner.Start(path));
+        bool qualified=true;
+        try{Cache::Wiki::WithDb(root,[](auto& db){db.RequireIdle();});}
+        catch(const std::runtime_error&){qualified=false;}
+        assert(!qualified&&!R::Restore(root,qualified));fallback();
+        assert(owner.Close());
+        {DB::Connection db(path.u8string(),DB::Connection::OpenMode::Existing);
+         assert(db.Scalar("PRAGMA application_id")==12345&&db.Scalar("PRAGMA user_version")==99);}
+        std::filesystem::remove(path);
+        // A malformed SQLite file remains byte-for-byte intact.
+        const std::string bad="not a SQLite database";
+        {std::ofstream f(path,std::ios::binary);f<<bad;}
+        assert(owner.Start(path));
+        qualified=true;
+        try{Cache::Wiki::WithDb(root,[](auto& db){db.RequireIdle();});}
+        catch(const std::runtime_error&){qualified=false;}
+        assert(!qualified&&!R::Restore(root,qualified));fallback();
+        assert(owner.Close());
+        {std::ifstream f(path,std::ios::binary);assert(std::string(std::istreambuf_iterator<char>(f),{})==bad);}
+        std::filesystem::remove(path);
+        assert(owner.Start(path));
+        Cache::Wiki::WithDb(root,[](auto& db){db.RequireIdle();});
+        assert(R::Restore(root,true)&&R::RetrievalAllowed(false));
+        // Exercise the exact coordinator publication used by the addon with
+        // actual persistent restoration, then a terminal optional failure.
+        // In the second scenario the independent artwork lane fails; the
+        // Wiki database/embedded reference publication remains usable.
+        for(bool wikiQualified:{false,true}){
+            Startup::Coordinator coordinator;
+            using D=Startup::Domain;using Q=Startup::Readiness;
+            assert(coordinator.Start(workers,[&]{
+                for(auto domain:{D::Core,D::Personal,D::ArenaNet,D::Achievements,D::Wiki,D::WikiFallback})
+                    assert(coordinator.Begin(domain));
+                for(auto domain:{D::Core,D::Personal,D::ArenaNet,D::Achievements})
+                    assert(coordinator.Publish(domain,Q::Ready));
+                assert(R::RestoreAndPublish(coordinator,root,wikiQualified)==wikiQualified);
+                assert(coordinator.Publish(D::Wiki,wikiQualified?Q::Ready:Q::Unavailable));
+                throw std::runtime_error(wikiQualified?"artwork setup failed":"Wiki owner unavailable");
+            }));
+            TestSupport::WaitUntil([&]{return coordinator.Current()==Startup::Phase::Failed;});
+            assert(!coordinator.CompletionAvailable());
+            assert(coordinator.ActivateCore(workers,[]{}));
+            assert(coordinator.CompletionAvailable()&&coordinator.Available(D::Personal));
+            assert(coordinator.PublicRefreshAvailable(D::ArenaNet));
+            assert(coordinator.PublicRefreshAvailable(D::Wiki)==wikiQualified);
+            assert(R::RetrievalAllowed(false)==wikiQualified);
+            if(!wikiQualified)fallback();
+        }
+        assert(owner.Close());
+        R::Reset();assert(!R::PersistentAvailable());
+        workers.RequestStop();
+        bool cancelled=false;
+        try{R::Restore(root,false);}catch(const Background::Cancelled&){cancelled=true;}
+        assert(cancelled&&!R::PersistentAvailable());
+        workers.JoinAll();
+        AutoRefreshPolicy::SetEnabled(false);AutoRefreshPolicy::SetAccountAvailable(false);
+    }
+
     AcquisitionGraphFixtures();
     ShoppingOfferFixtures();
     ShoppingNoDemandAndBenchmark();

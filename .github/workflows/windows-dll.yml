@@ -38,6 +38,7 @@ on:
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES.txt'
       - '.github/workflows/windows-dll.yml'
+      - '.github/ci/install-native-windows-toolchain.sh'
 
 jobs:
   build:
@@ -69,13 +70,17 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends             cmake make file python3 python3-pil ca-certificates ccache g++ g++-mingw-w64-ucrt64             gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 git
+      - name: Install qualified native Windows thread toolchain
+        if: github.ref_name == 'experiment/composable-loadouts' && !inputs.stock_toolchain
+        shell: bash
+        run: bash .github/ci/install-native-windows-toolchain.sh
       - name: Reject obsolete JavaScript action runtimes
         run: |
           python3 tools/check_action_runtime.py
           python3 -m unittest discover -s tools -p test_check_action_runtime.py
       - name: Verify toolchain and choose safe build parallelism
         run: |
-          x86_64-w64-mingw32ucrt-g++ --version
+          "${AE_WINDOWS_TOOLCHAIN_PREFIX:-x86_64-w64-mingw32ucrt}-g++" --version
           g++ --version
           cmake --version
           python3 -c "import PIL"
@@ -327,6 +332,14 @@ jobs:
           grep -F "artwork_pipeline:" build-tests/Testing/Temporary/LastTest.log
           grep -F "wiki_registry:" build-tests/Testing/Temporary/LastTest.log
           grep -F "wiki_reference:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "dashboard_grid_imgui:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "statistics_mosaic_imgui:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "d2_inventory_prepare:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "d2_publication_lifetime:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "d2_publication_contention:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "d2_memory:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "d10_2_configuration:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "D10.2 dye dependency fixture:" build-tests/Testing/Temporary/LastTest.log
       - name: Probe real Snow Crows markup (optional, no retained source)
         if: steps.runtime_impact.outputs.required != 'false' && ((github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]'))
         continue-on-error: true
@@ -357,8 +370,18 @@ jobs:
         if: steps.runtime_impact.outputs.required != 'false'
         run: ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build-tests/untrusted-fuzz
       - name: Measure existing public seed reference initialization (opt-in)
-        if: steps.runtime_impact.outputs.required != 'false' && github.event_name == 'push' && contains(github.event.head_commit.message, '[reference-init-benchmark]')
-        run: python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence
+        if: steps.runtime_impact.outputs.required != 'false' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[reference-init-benchmark]') || contains(github.event.head_commit.message, '[category-index-benchmark]') || contains(github.event.head_commit.message, '[progressive-startup-benchmark]'))
+        env:
+          PROGRESSIVE: ${{ contains(github.event.head_commit.message, '[progressive-startup-benchmark]') }}
+          CATEGORY_ONLY: ${{ contains(github.event.head_commit.message, '[category-index-benchmark]') && !contains(github.event.head_commit.message, '[reference-init-benchmark]') }}
+        run: |
+          if [ "$PROGRESSIVE" = "true" ]; then
+            python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence --progressive
+          elif [ "$CATEGORY_ONLY" = "true" ]; then
+            python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence --category-only
+          else
+            python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence
+          fi
       - name: Run reproducible SQLite benchmark
         if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/benchmark_sqlite.py --output sqlite-benchmark.json
@@ -380,9 +403,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/alter-ego-ccache-ucrt
-          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ae-ccache-v3-ucrt-${{ env.AE_WINDOWS_TOOLCHAIN_ID || 'debian-posix' }}-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
+            ae-ccache-v3-ucrt-${{ env.AE_WINDOWS_TOOLCHAIN_ID || 'debian-posix' }}-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
       - name: Initialize Windows compiler cache statistics
         if: steps.runtime_impact.outputs.required != 'false'
         run: ccache --zero-stats
@@ -395,7 +418,9 @@ jobs:
           if [ "$AE_PROFILE_COMPILE" = true ]; then
             launcher="python3;$GITHUB_WORKSPACE/tools/build_metrics.py;compile;ccache"
           fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"             -DCMAKE_CXX_FLAGS="-mcrtdll=ucrtbase" -DCMAKE_C_FLAGS="-mcrtdll=ucrtbase"
+          crt=-mcrtdll=ucrtbase
+          if [ "${AE_WINDOWS_NATIVE_THREADS:-0}" = 1 ]; then crt=; fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_FLAGS="$crt" -DCMAKE_C_FLAGS="$crt"
       - name: Probe restored ucrt cache identity
         if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
         run: python3 tools/build_metrics.py cache-identity ucrt build
@@ -433,6 +458,11 @@ jobs:
             echo "Wrong CRT imported (MSVCRT)" >&2
             exit 1
           fi
+          if [ "${AE_WINDOWS_NATIVE_THREADS:-0}" = 1 ]; then
+            x86_64-w64-mingw32ucrt-objdump -p build/AlterEgo.dll > build/AlterEgo.imports.txt
+            if grep -Ei 'DLL Name: (libwinpthread-1.dll|libstdc\+\+-6.dll|libgcc_s_seh-1.dll)' build/AlterEgo.imports.txt; then exit 1; fi
+            if grep -E 'lib(winpthread|pthread)\.a\(' build/AlterEgo.map; then exit 1; fi
+          fi
       - name: Report Windows compiler cache statistics
         id: ucrt_cache_stats
         if: always() && steps.select_ucrt_cache.outcome == 'success'
@@ -466,7 +496,7 @@ jobs:
         continue-on-error: true
         with:
           path: /tmp/alter-ego-ccache-ucrt
-          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ae-ccache-v3-ucrt-${{ env.AE_WINDOWS_TOOLCHAIN_ID || 'debian-posix' }}-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Measure disposable native object rebuild scenarios
         if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
         run: python3 tools/build_scenarios.py native
@@ -496,3 +526,24 @@ jobs:
       image: debian:trixie
     env: *build_env
     steps: *build_steps
+
+  # Offline pinned source comparison, explicitly requested by grid qualification.
+  # No changes to existing native/Windows gates or runtime dependencies.
+  dashboard_grid_reference:
+    if: contains(github.event.head_commit.message, '[dashboard-grid-reference]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Execute pinned upstream geometry reference offline
+        run: |
+          node_bin="$(command -v node || true)"
+          if [ -z "$node_bin" ] || ! "$node_bin" -e "if(typeof require('node:module').stripTypeScriptTypes !== 'function') process.exit(1)"; then
+            node_bin="$(find "$RUNNER_TOOL_CACHE/node" -path '*/x64/bin/node' -type f | sort -V | tail -n 1)"
+          fi
+          test -n "$node_bin"
+          "$node_bin" --version
+          "$node_bin" tools/qualify_dashboard_grid.mjs

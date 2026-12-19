@@ -20,6 +20,8 @@
 #include "RefreshEngine.h"
 #include "HttpClient.h"
 #include "SkillEditCore.h"
+#include "EquipmentChoiceCore.h"
+#include "SearchCore.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -84,10 +86,29 @@ namespace AlterEgo {
         return 0;
     }
 
+    std::vector<std::pair<std::string,uint32_t>> GW2API::SearchKnownEquipment(const std::string& query,
+        const std::string& slot,const std::string& profession,const std::string& weapon){
+        std::vector<std::pair<std::string,uint32_t>> rows;
+        const auto words=Search::Words(query);
+        if(!Search::HasMinimumQuery(words))return rows;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            for(const auto& [id,info]:s_item_cache){
+                if(!info||!id||info->name.empty()||
+                    !Search::MatchesId(info->name,id,words)||
+                    !EquipmentChoice::ExactItemDefinitionMatchesSlot(slot,weapon,profession,*info))continue;
+                rows.emplace_back(info->name,id);
+            }
+        }
+        const auto cap=std::min<size_t>(100,rows.size());
+        std::partial_sort(rows.begin(),rows.begin()+cap,rows.end());
+        rows.resize(cap);
+        return rows;
+    }
     std::vector<std::pair<std::string, uint32_t>> GW2API::SearchKnownInfusions(
         const std::string& query, size_t maxResults, bool enrichment) {
         std::vector<std::pair<std::string, uint32_t>> results;
-        if (query.empty() || maxResults == 0) return results;
+        if (maxResults == 0) return results;
         auto lower = [](std::string str) {
             std::transform(str.begin(), str.end(), str.begin(),
                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -102,6 +123,8 @@ namespace AlterEgo {
             if(results.size()>maxResults)results.resize(maxResults);
             return results;
         }
+        // Blank browsing is restricted to the qualified public catalog.
+        if(query.empty())return results;
         std::lock_guard<std::mutex> lock(s_mutex);
         for (const auto& [name, id] : s_item_name_id_cache) {
             const std::string folded = lower(name);
@@ -132,11 +155,13 @@ namespace AlterEgo {
     }
 
     bool GW2API::LoadItemNameCache() {
-        auto snapshot=Cache::ReadItems(GetDataDirectory(),Cache::ItemDataset::Aliases);
-        if(!snapshot)return false;
+        auto snapshot=ReferenceStartup::Load(GetDataDirectory(),[](auto& db){
+            return ItemStartup::ReadAliases(db,[]{Background::Checkpoint();});
+        });
+        if(!snapshot||Background::Workers().Stopping())return false;
         std::lock_guard<std::mutex> lock(s_mutex);
-        for(const auto& [name,id]:snapshot->items())
-            s_item_name_id_cache.emplace(name,id.get<uint32_t>());
+        s_item_name_id_cache.reserve(s_item_name_id_cache.size()+snapshot->size());
+        s_item_name_id_cache.merge(*snapshot);
         return true;
     }
 
@@ -194,6 +219,13 @@ namespace AlterEgo {
         return (it != s_dye_cache.end()) ? it->second : nullptr;
     }
 
+    std::vector<std::shared_ptr<const DyeColor>> GW2API::GetDyeCatalogSnapshot() {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        std::vector<std::shared_ptr<const DyeColor>> out;out.reserve(s_dye_cache.size());
+        for(const auto& entry:s_dye_cache)out.push_back(entry.second);
+        return out;
+    }
+
     std::shared_ptr<const ItemStatInfo> GW2API::GetItemStatInfo(uint32_t stat_id) {
         std::lock_guard<std::mutex> lock(s_mutex);
         auto it = s_itemstat_cache.find(stat_id);
@@ -205,32 +237,36 @@ namespace AlterEgo {
         return s_itemstat_cache;
     }
 
-    void GW2API::FetchAllItemStatsAsync(bool manual) {
+    bool GW2API::FetchAllItemStatsAsync(bool manual) {
         bool missing;{std::lock_guard<std::mutex> lock(s_mutex);missing=s_itemstat_cache.empty();}
-        if(!PublicCatalog::BeginDataset("public_stats",manual,missing))return;
+        if(!PublicCatalog::BeginDataset("public_stats",manual,missing))return false;
         const auto root=GetDataDirectory();
-        Background::Workers().Launch([root,manual]{
+        return PublicCatalog::LaunchDataset(root,"public_stats",[root,manual](PublicCatalog::DatasetAttempt& attempt){
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
-            PublicCatalog::DatasetAttempt attempt(root,"public_stats");
             const std::string path="/v2/itemstats";
-            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,PublicCatalog::Id);
+            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,PublicCatalog::Id,&attempt);
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            auto normalized=PublicSource::Normalize("itemstats",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all"),
-                PublicCatalog::Id,[](const json& row){return ReferenceObservation(Cache::ReferenceDataset::ItemStats,row);});
-            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,PublicCatalog::Id);
+            const auto raw=PublicCatalog::Fetch(path+"?ids=all",&attempt);
+            PublicSource::Normalized normalized;
+            try{normalized=PublicSource::Normalize("itemstats",index?&*index:nullptr,raw,
+                PublicCatalog::Id,[](const json& row){return ReferenceObservation(Cache::ReferenceDataset::ItemStats,row);});}
+            catch(...){attempt.Unqualified();throw;}
+            if(!normalized.complete)attempt.Unqualified();
+            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,PublicCatalog::Id,&attempt);
             auto& rows=normalized.rows;
             Background::Checkpoint();
             std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
             Background::Checkpoint();auto accepted=json::array();
+            attempt.PublishQualified([&]{
             PublicCatalog::WithDb(root,[&](auto& db){
                 Database::Transaction tx(db);
                 if(!rows.empty())accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::ItemStats,rows,requestStamp);
-                PublicCatalog::CatalogReadiness(db,"public_stats",requestStamp/1000000,complete);tx.Commit();PublicCatalog::Publish(db);
+                PublicCatalog::CatalogReadiness(db,"public_stats",requestStamp/1000000,complete,attempt.RetainCoverage());tx.Commit();PublicCatalog::Publish(db);
+            });
             });
             AdoptReferenceObservations(static_cast<int>(Cache::ReferenceDataset::ItemStats),accepted);
-            attempt.Finish();
-            PublicCatalog::EndDataset("public_stats",complete);
-        },[]{PublicCatalog::EndDataset("public_stats",false);});
+            return complete;
+        });
     }
 
     std::shared_ptr<const ProfessionInfo> GW2API::GetProfessionInfo(const std::string& profession) {
@@ -310,7 +346,7 @@ namespace AlterEgo {
     // =========================================================================
 
     std::string GW2API::HttpGet(const std::string& url,bool* attempted) {
-        auto response=Skinventory::HttpClient::GetEx(url);if(attempted)*attempted=response.attempted;
+        auto response=Skinventory::HttpClient::GetEx(url);if(attempted)*attempted=response.CompletedTransportAttempt();
         return PublicSource::ResponseStatusForRequest(response.status_code,url)?std::move(response.body):std::string{};
     }
 
@@ -378,11 +414,12 @@ namespace AlterEgo {
         FetchOwnedItems(*job);(void)ItemMetadata::Await(*job);
     }
     nlohmann::json GW2API::AcquireCatalogItemBatch(const std::vector<uint32_t>& ids,bool incremental,
-                                                   std::map<uint32_t,int64_t>& stamps){
+                                                   std::map<uint32_t,int64_t>& stamps,std::map<uint32_t,int64_t>* attempts){
         // Catalog cadence already governs this scan. A missing ID must not
         // silently become a completed discovery because a tooltip is cooling down.
         auto job=ItemMetadata::Admit(ids,incremental?ItemMetadata::Demand::Discovery:ItemMetadata::Demand::InitialDiscovery,true);
         FetchOwnedItems(*job);auto result=ItemMetadata::Await(*job);
+        if(attempts)attempts->insert(result.attempts.begin(),result.attempts.end());
         if(result.failure.empty())PublicCatalog::ValidateBatch(result.rows,std::set<uint32_t>(ids.begin(),ids.end()));
         stamps.insert(result.stamps.begin(),result.stamps.end());
         return std::move(result.rows);
@@ -531,9 +568,11 @@ namespace AlterEgo {
             std::string query;
             for(size_t j=i;j<end;++j){if(!query.empty())query+=",";query+=std::to_string(ids[j]);}
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            bool attempted=false;
-            const auto response=HttpGet("https://api.guildwars2.com/v2/"+claim.dataset+"?ids="+query,&attempted);
+            const auto url="https://api.guildwars2.com/v2/"+claim.dataset+"?ids="+query;
+            const auto reply=Skinventory::HttpClient::GetEx(url);
             Background::Checkpoint();
+            const bool attempted=reply.CompletedTransportAttempt();
+            const auto response=PublicSource::ResponseStatusForRequest(reply.status_code,url)?reply.body:std::string{};
             if(attempted)claim.MarkAttempted(ids.begin()+i,ids.begin()+end);
             std::set<uint32_t> successful;
             if(!response.empty())try{
@@ -548,6 +587,8 @@ namespace AlterEgo {
                     }
                 }
             }catch(const Background::Cancelled&){throw;}catch(...){}
+            if(reply.HasFailureEvidence())for(size_t j=i;j<end;++j)
+                if(!successful.count(ids[j]))claim.MarkFailureEvidence(ids[j]);
             if(attempted&&!Background::Workers().Stopping())
                 (void)Cache::PublicRetry::WriteOutcome(GetDataDirectory(),claim.dataset,
                     std::vector<uint32_t>(ids.begin()+i,ids.begin()+end),successful,requestStamp);
@@ -597,7 +638,7 @@ namespace AlterEgo {
     void GW2API::FetchSkillDetailsAsync(const std::vector<uint32_t>& ids,bool environment){
         FetchBalanceReferenceAsync(ids,static_cast<int>(Cache::ReferenceDataset::Skills),environment);
     }
-    nlohmann::json GW2API::AcquireLegendSwapSkills(const std::vector<uint32_t>& skillIds,bool manual){
+    nlohmann::json GW2API::AcquireLegendSwapSkills(const std::vector<uint32_t>& skillIds,bool manual,PublicCatalog::DatasetAttempt* attempt){
         // Read coherent durable verification + immutable skill handles. This
         // method is worker-only, never a getter or a render-path SQL query.
         struct Evidence{int64_t stamp=0;std::shared_ptr<const SkillInfo> skill;};
@@ -617,6 +658,8 @@ namespace AlterEgo {
             return result;
         };
         const auto complete=[](const Evidence& e){return e.skill&&e.stamp>0;};
+        std::map<uint32_t,RefreshEngine::MetadataRegistry::Clock::time_point> failureBaseline;
+        for(auto id:skillIds)failureBaseline[id]=RefreshEngine::IdFailureObservation("skills",id);
         const auto before=capture();const auto now=PublicCatalog::Now();
         std::vector<uint32_t> needed;
         for(const auto& [id,e]:before)
@@ -636,7 +679,13 @@ namespace AlterEgo {
         auto rows=json::array();
         for(const auto& [id,e]:final){
             const bool requested=std::find(needed.begin(),needed.end(),id)!=needed.end();
-            if(!PublicCatalog::LegendSkillUsable(before.at(id).stamp,e.stamp,complete(e),requested))continue;
+            if(!PublicCatalog::LegendSkillUsable(before.at(id).stamp,e.stamp,complete(e),requested)){
+                if(attempt){
+                    if(requested&&RefreshEngine::IdFailureObservation("skills",id)>failureBaseline.at(id))attempt->Unqualified();
+                    else attempt->Deferred();
+                }
+                continue;
+            }
             rows.push_back({{"id",id},{"name",e.skill->name},{"icon",e.skill->icon_url}});
         }
         return rows;
@@ -699,19 +748,22 @@ namespace AlterEgo {
         });
     }
 
-    void GW2API::FetchDyeColorsAsync(bool manual) {
+    bool GW2API::FetchDyeColorsAsync(bool manual) {
         bool missing;{std::lock_guard<std::mutex> lock(s_mutex);missing=s_dye_cache.empty();}
-        if(!PublicCatalog::BeginDataset("public_dyes",manual,missing))return;
+        if(!PublicCatalog::BeginDataset("public_dyes",manual,missing))return false;
         const auto root=GetDataDirectory();
-        Background::Workers().Launch([root,manual]{
+        return PublicCatalog::LaunchDataset(root,"public_dyes",[root,manual](PublicCatalog::DatasetAttempt& attempt){
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
-            PublicCatalog::DatasetAttempt attempt(root,"public_dyes");
             const std::string path="/v2/colors";
-            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,Cache::ReferenceId);
+            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,Cache::ReferenceId,&attempt);
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            auto normalized=PublicSource::Normalize("colors",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all"),
-                Cache::ReferenceId,[](const json& row){return DyeObservation(row);});
-            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,Cache::ReferenceId);
+            const auto raw=PublicCatalog::Fetch(path+"?ids=all",&attempt);
+            PublicSource::Normalized normalized;
+            try{normalized=PublicSource::Normalize("colors",index?&*index:nullptr,raw,
+                Cache::ReferenceId,[](const json& row){return DyeObservation(row);});}
+            catch(...){attempt.Unqualified();throw;}
+            if(!normalized.complete)attempt.Unqualified();
+            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,Cache::ReferenceId,&attempt);
             std::map<int,DyeColor> staged;auto& rows=normalized.rows;
             for(const auto& row:rows){
                 DyeColor dc;dc.id=row.at("id").get<int>();dc.name=row.at("name").get<std::string>();
@@ -727,18 +779,19 @@ namespace AlterEgo {
             Background::Checkpoint();
             std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
             Background::Checkpoint();auto accepted=json::array();
+            attempt.PublishQualified([&]{
             PublicCatalog::WithDb(root,[&](auto& db){
                 Database::Transaction tx(db);
                 if(!rows.empty())accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::Dyes,rows,requestStamp);
-                PublicCatalog::CatalogReadiness(db,"public_dyes",requestStamp/1000000,complete);tx.Commit();PublicCatalog::Publish(db);
+                PublicCatalog::CatalogReadiness(db,"public_dyes",requestStamp/1000000,complete,attempt.RetainCoverage());tx.Commit();PublicCatalog::Publish(db);
+            });
             });
             {std::lock_guard<std::mutex> lock(s_mutex);for(const auto& row:accepted){
                 const auto id=row.at("id").get<int>();
                 s_dye_cache[id]=std::make_shared<const DyeColor>(std::move(staged.at(id)));
             }}
-            attempt.Finish();
-            PublicCatalog::EndDataset("public_dyes",complete);
-        },[]{PublicCatalog::EndDataset("public_dyes",false);});
+            return complete;
+        });
     }
 
     // =========================================================================
@@ -788,7 +841,8 @@ namespace AlterEgo {
                 v.minor_traits=row.at("minor_traits").get<std::vector<uint32_t>>();
                 v.major_traits=row.at("major_traits").get<std::vector<uint32_t>>();
                 const auto prior=s_spec_cache.find(id);
-                const bool changed=prior==s_spec_cache.end()||prior->second->name!=v.name;
+                const bool changed=prior==s_spec_cache.end()||prior->second->name!=v.name||
+                    prior->second->profession!=v.profession||prior->second->elite!=v.elite;
                 s_spec_cache[id]=std::make_shared<const SpecializationInfo>(std::move(v));
                 if(changed)++specializationNameRevision;
                 break;
@@ -877,7 +931,7 @@ namespace AlterEgo {
         };
         const auto unchanged=[](const auto*,const auto&){};
         load(s_spec_cache,D::Specializations,Cache::ReadStoredSpecializations,[](const SpecializationInfo* prior,const SpecializationInfo& next){
-            if(!prior||prior->name!=next.name)++specializationNameRevision;
+            if(!prior||prior->name!=next.name||prior->profession!=next.profession||prior->elite!=next.elite)++specializationNameRevision;
         });
         load(s_trait_cache,D::Traits,Cache::ReadStoredTraits,unchanged);
         load(s_skill_cache,D::Skills,Cache::ReadStoredSkills,unchanged);
@@ -1036,21 +1090,11 @@ namespace AlterEgo {
         return out;
     }
 
-    std::vector<PetInfo> GW2API::GetPets() {
-        auto catalog=PublicCatalog::Get();std::vector<PetInfo> out;
-        for(const auto& p:catalog->pets)out.push_back({p.id,p.name,p.icon});
-        return out;
-    }
 
     void GW2API::FetchPetsAsync() {
         PublicCatalog::RefreshPets(GetDataDirectory(),false,PublicCatalog::Get()->pets.empty());
     }
 
-    uint32_t GW2API::GetLegendSwapSkill(uint8_t code) {
-        auto catalog=PublicCatalog::Get();
-        if(const auto* legend=PublicCatalog::FindLegend(catalog->legends,code))return legend->swap;
-        return 0;
-    }
 
     void GW2API::FetchLegendsAsync() {
         PublicCatalog::RefreshLegends(GetDataDirectory(),false,PublicCatalog::Get()->legends.empty());

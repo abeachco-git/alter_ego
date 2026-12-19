@@ -1,6 +1,7 @@
 #pragma once
 #include "WikiEventStore.h"
 #include <algorithm>
+#include <atomic>
 #include <ctime>
 #include <cstdint>
 #include <map>
@@ -71,10 +72,23 @@ inline std::shared_ptr<const Snapshot>& State(){
 inline std::shared_ptr<const Snapshot> Get(){
     std::lock_guard<std::mutex> lock(StateMutex());return State();
 }
+// Revision and snapshot are captured under the existing publication lock.
+// The unlocked hint is sufficient to skip a stable frame; a publication
+// racing that check is observed on the next frame.
+inline std::atomic<uint64_t>& PublicationRevision(){static std::atomic<uint64_t> revision{1};return revision;}
+struct VersionedSnapshot {uint64_t revision=0;std::shared_ptr<const Snapshot> snapshot;};
+inline VersionedSnapshot ReadChanged(uint64_t previous,bool force=false){
+    if(!force&&PublicationRevision().load(std::memory_order_acquire)==previous)return {};
+    std::lock_guard<std::mutex> lock(StateMutex());
+    const auto revision=PublicationRevision().load(std::memory_order_relaxed);
+    if(!force&&revision==previous)return {};
+    return {revision,State()};
+}
 inline void Publish(Snapshot value){
     // Geography can be newer than the last Wiki attempt. Validate both against the clock.
     ValidateSnapshot(value,static_cast<int64_t>(std::time(nullptr))+300);
     auto next=std::make_shared<const Snapshot>(std::move(value));
     std::lock_guard<std::mutex> lock(StateMutex());State()=std::move(next);
+    PublicationRevision().fetch_add(1,std::memory_order_release);
 }
 } // namespace AlterEgo::WikiEvents

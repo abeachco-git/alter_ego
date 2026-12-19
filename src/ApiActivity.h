@@ -31,8 +31,20 @@ inline Endpoint WikiEndpoint(std::string_view u){
     return Endpoint::WikiOther;
 }
 inline Endpoint ApiEndpoint(std::string_view p){
-    p=p.substr(0,p.find('?'));
-    if(p=="/v2/characters")return Endpoint::Roster;
+    const auto queryAt=p.find('?');
+    auto query=queryAt==std::string_view::npos?std::string_view{}:p.substr(queryAt+1);
+    p=p.substr(0,queryAt);
+    if(p=="/v2/characters"){
+        // A detail batch uses the exact ids key. Never store the query or its values.
+        while(!query.empty()){
+            const auto end=query.find('&');
+            const auto parameter=query.substr(0,end);
+            if(Prefix(parameter,"ids="))return Endpoint::Characters;
+            if(end==std::string_view::npos)break;
+            query.remove_prefix(end+1);
+        }
+        return Endpoint::Roster;
+    }
     if(Prefix(p,"/v2/characters/")){
         const auto tail=p.substr(15); const auto slash=tail.find('/');
         if(slash==std::string_view::npos)return Endpoint::Characters;
@@ -112,9 +124,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         auto& t=session_.endpoints[static_cast<size_t>(e)];
         if(t.active)--t.active;
+        // Rate-limit evidence is independent of terminal cancellation.
+        if(status==429)++t.limited;
         if(cancelled){++t.cancelled;return;}
         if(complete&&status>=200&&status<300)++t.success;else ++t.failed;
-        if(status==429)++t.limited;
     }
     void Shared(bool coalesced){
         std::lock_guard<std::mutex> lock(mutex_);
@@ -152,15 +165,18 @@ inline Recorder& Session(){static Recorder r;return r;}
 // Create immediately before the actual WinINet request call, not before
 // admission, handle setup or a local cache lookup.
 class Attempt {
-    Endpoint endpoint_;bool enabled_;int status_=0;bool complete_=false;
+    Endpoint endpoint_;bool enabled_;int status_=0;bool complete_=false,cancelled_=false;
 public:
     explicit Attempt(Endpoint endpoint,bool enabled=true):endpoint_(endpoint),enabled_(enabled){
         if(enabled_)Session().Start(endpoint_);
     }
-    ~Attempt(){if(enabled_)Session().Finish(endpoint_,status_,complete_,!complete_&&Background::Workers().Stopping());}
+    ~Attempt(){if(enabled_)Session().Finish(endpoint_,status_,complete_,!complete_&&cancelled_);}
     Attempt(const Attempt&)=delete;
     Attempt& operator=(const Attempt&)=delete;
     void Status(int s){status_=s;}
     void Complete(){complete_=true;}
+    // The owning transport explicitly observes cancellation; later global
+    // shutdown must not rewrite an already observed failure.
+    void Cancel(){cancelled_=true;}
 };
 }

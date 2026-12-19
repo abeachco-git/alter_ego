@@ -116,9 +116,9 @@ inline bool HasReferenceSnapshot(Database::Connection& db,ReferenceDataset d,int
     return true;
 }
 inline void MarkReferenceSnapshot(Database::Connection& db,ReferenceDataset d,int64_t captured) {
-    auto q=db.Prepare("INSERT INTO reference_metadata_snapshots VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET captured_at=MAX(reference_metadata_snapshots.captured_at,excluded.captured_at)");
+    auto q=db.Prepare("INSERT INTO reference_metadata_snapshots VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET captured_at=MAX(reference_metadata_snapshots.captured_at,excluded.captured_at) WHERE excluded.captured_at>reference_metadata_snapshots.captured_at");
     q.Bind(1,std::string(ReferenceName(d)));q.Bind(2,captured);q.Execute();
-    auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=MAX(reference_freshness.saved_at,excluded.saved_at)");
+    auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=MAX(reference_freshness.saved_at,excluded.saved_at) WHERE excluded.saved_at>reference_freshness.saved_at");
     fresh.Bind(1,std::string(ReferenceName(d)));fresh.Bind(2,captured/1000000);fresh.Execute();
 }
 inline void StoreReferenceSnapshot(Database::Connection& db,ReferenceDataset d,

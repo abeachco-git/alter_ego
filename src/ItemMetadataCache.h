@@ -97,9 +97,9 @@ RETURNING id,name
             alias.Bind(1,name);alias.Bind(2,id);alias.Execute();alias.Reset();
         }
     }
-    auto mark=db.Prepare("INSERT INTO reference_metadata_snapshots VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET captured_at=MAX(reference_metadata_snapshots.captured_at,excluded.captured_at)");
+    auto mark=db.Prepare("INSERT INTO reference_metadata_snapshots VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET captured_at=MAX(reference_metadata_snapshots.captured_at,excluded.captured_at) WHERE excluded.captured_at>reference_metadata_snapshots.captured_at");
     mark.Bind(1,std::string(ItemDatasetName(d)));mark.Bind(2,stamp);mark.Execute();
-    auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=MAX(reference_freshness.saved_at,excluded.saved_at)");
+    auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=MAX(reference_freshness.saved_at,excluded.saved_at) WHERE excluded.saved_at>reference_freshness.saved_at");
     fresh.Bind(1,std::string(ItemDatasetName(d)));fresh.Bind(2,stamp/1000000);fresh.Execute();
 }
 // Canonical durable item decoder. Keep nullable details distinct from a
@@ -125,15 +125,17 @@ inline void VisitItemDetails(Database::Connection& db,Visit&& visit) {
         visit(std::move(row));
     }
 }
+// Canonical name qualification: explicit aliases override the smallest-ID fallback.
+template<class Visit> inline void VisitItemAliases(Database::Connection& db,Visit visit) {
+    auto names=db.Prepare("SELECT name,MIN(id) FROM reference_items WHERE name<>'' GROUP BY name");
+    while(names.Step())visit(names.Text(0),names.Integer(1));
+    auto aliases=db.Prepare("SELECT name,item_id FROM item_name_aliases");
+    while(aliases.Step())visit(aliases.Text(0),aliases.Integer(1));
+}
 inline ReferenceJson ReadItemRows(Database::Connection& db,ItemDataset d,bool withWatermarks=false) {
     if(d==ItemDataset::Aliases) {
         ReferenceJson out=ReferenceJson::object();
-        // Names can be nonunique. Use the smallest ID as a deterministic
-        // fallback; an explicitly recorded alias retains its selected ID.
-        auto names=db.Prepare("SELECT name,MIN(id) FROM reference_items WHERE name<>'' GROUP BY name");
-        while(names.Step())out[names.Text(0)]=names.Integer(1);
-        auto aliases=db.Prepare("SELECT name,item_id FROM item_name_aliases");
-        while(aliases.Step())out[aliases.Text(0)]=aliases.Integer(1);
+        VisitItemAliases(db,[&](std::string name,int64_t id){out[std::move(name)]=id;});
         return out;
     }
     ReferenceJson out=ReferenceJson::array();

@@ -59,9 +59,13 @@ void ReuseCostAssociation(Database::Connection& db,Cost& c,int64_t max,bool amou
 void BindOptional(Database::Statement& q,int i,const std::optional<uint32_t>& v){if(v)q.Bind(i,*v);else q.BindNull(i);}
 bool HasSchema(Database::Connection& db){return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship'")!=0;}
 void ScopeBind(Database::Statement& q,const Scope& s){q.Bind(1,N(s.dataset));q.Bind(2,N(s.role));q.Bind(3,s.page);}
+constexpr const char* AgeUpsert="INSERT INTO wiki_relationship_age VALUES(?,?,?, ?,0,?) ON CONFLICT(dataset,role,page) DO UPDATE SET qualified=max(qualified,excluded.qualified),attempt=max(attempt,excluded.attempt) WHERE excluded.qualified>wiki_relationship_age.qualified OR excluded.attempt>wiki_relationship_age.attempt";
+void SetAge(Database::Statement& q,const Scope& s,int64_t fact,int64_t attempt){
+    ScopeBind(q,s);q.Bind(4,fact);q.Bind(5,attempt);q.Execute();q.Reset();
+}
 void SetAge(Database::Connection& db,const Scope& s,int64_t fact,int64_t attempt){
-    auto q=db.Prepare("INSERT INTO wiki_relationship_age VALUES(?,?,?, ?,0,?) ON CONFLICT(dataset,role,page) DO UPDATE SET qualified=max(qualified,excluded.qualified),attempt=max(attempt,excluded.attempt)");
-    ScopeBind(q,s);q.Bind(4,fact);q.Bind(5,attempt);q.Execute();
+    auto q=db.Prepare(AgeUpsert);
+    SetAge(q,s,fact,attempt);
 }
 // Reuse the canonical typed row decoder and its prepared queries for a
 // complete local result set. No repeated statement compilation per offer.
@@ -79,7 +83,8 @@ struct RelationshipReader {
              "SELECT reference,amount,observed,mapped_type,mapped_id,mapped_at,source_key,mapping_source,unit_multiplier FROM wiki_relationship_cost WHERE relationship=? ORDER BY reference":
              "SELECT reference,amount,observed,mapped_type,mapped_id,mapped_at,source_key,mapping_source,1 FROM wiki_relationship_cost WHERE relationship=? ORDER BY reference")),
          l(db.Prepare("SELECT page,observed,source_key FROM wiki_relationship_location WHERE relationship=? ORDER BY page")){}
-    std::optional<Relationship> Read(int64_t id){
+    std::optional<Relationship> Read(int64_t id,bool* repaired=nullptr){
+    if(repaired)*repaired=false;
     q.Bind(1,id);if(!q.Step()){q.Reset();return {};}
     Relationship r;r.rowId=id;r.kind=static_cast<Kind>(q.Integer(0));r.sourceKey=q.Text(1);
     const auto read=[&](int n){
@@ -104,7 +109,10 @@ struct RelationshipReader {
     q.Reset();a.Reset();f.Reset();c.Reset();l.Reset();
     // A staged or legacy row may contain valid component facts but an
     // unsupported completeness marker. Never expose that marker as proof.
-    if(r.costsCompleteAt&&!CoherentCompleteCosts(r))r.costsCompleteAt=0;
+    if(r.costsCompleteAt&&!CoherentCompleteCosts(r)){
+        r.costsCompleteAt=0;
+        if(repaired)*repaired=true;
+    }
     return r;
     }
 
@@ -217,12 +225,21 @@ void MergeIdentity(Identity& old,const Identity& incoming,Qualification q){
         if(!old.id){old.association=incoming.association;old.observed=incoming.observed;}
     }
 }
-void MergeFields(Relationship& old,const Relationship& incoming,Qualification q){
+// Compare all durable identity fields, including unresolved candidate ages.
+auto IdentityFields(const Identity& v){
+    return std::tie(v.type,v.page,v.id,v.association,v.observed,v.candidates,
+        v.candidateAt,v.associationSource,v.candidateSource);
+}
+bool MergeFields(Relationship& old,const Relationship& incoming,Qualification q){
+    const Identity subject=old.subject,object=old.object;
+    const auto completeness=old.costsCompleteAt;
     MergeIdentity(old.subject,incoming.subject,q);MergeIdentity(old.object,incoming.object,q);
+    bool changed=IdentityFields(subject)!=IdentityFields(old.subject)||
+        IdentityFields(object)!=IdentityFields(old.object);
     for(const auto& f:incoming.facts){
         auto i=std::find_if(old.facts.begin(),old.facts.end(),[&](const auto& x){return x.field==f.field;});
-        if(i==old.facts.end())old.facts.push_back(f);
-        else if(WikiAcquisition::ApplyFact(q,f.observed,i->observed,true))*i=f;
+        if(i==old.facts.end()){old.facts.push_back(f);changed=true;}
+        else if(WikiAcquisition::ApplyFact(q,f.observed,i->observed,true)){*i=f;changed=true;}
     }
     // A complete cost list is a qualified field, not complete query coverage.
     // Only replace its membership if newer than every retained price.
@@ -235,7 +252,7 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
         old.costs.erase(std::remove_if(old.costs.begin(),old.costs.end(),[&](const auto& c){
             return std::none_of(incoming.costs.begin(),incoming.costs.end(),[&](const auto& v){return v.reference==c.reference;});
         }),old.costs.end());
-        costChanged=priorSize!=old.costs.size();
+        costChanged=priorSize!=old.costs.size();changed|=costChanged;
     }
     for(const auto& c:incoming.costs){
         auto i=std::find_if(old.costs.begin(),old.costs.end(),[&](const auto& x){return x.reference==c.reference;});
@@ -243,12 +260,12 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
             // Defensive: no reconciliation path may manufacture a union
             // of cost components from different incomplete observations.
             if(!replace&&!initiallyEmpty)continue;
-            old.costs.push_back(c);costChanged=true;
+            old.costs.push_back(c);costChanged=true;changed=true;
         }
         else {
             if(WikiAcquisition::ApplyFact(q,c.observed,i->observed,true)){
                 costChanged|=i->amount!=c.amount;
-                i->amount=c.amount;i->observed=c.observed;i->sourceKey=c.sourceKey;
+                i->amount=c.amount;i->observed=c.observed;i->sourceKey=c.sourceKey;changed=true;
             }
             // Direct reviewed proof can supersede a local corroboration.
             // Local inference must not replace independently qualified proof.
@@ -259,7 +276,7 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
                     (i->unitMultiplier==c.unitMultiplier||!ValidCostUnits(i->reference,*i->mapped,i->unitMultiplier)))||replacesLocal)&&
                 (!i->mapped||!TokenProof(c.mappingSource)||TokenProof(i->mappingSource))&&
                 (!i->mapped||!LocalVendorProof(c.mappingSource)||LocalVendorProof(i->mappingSource))){
-                i->mapped=c.mapped;i->mappedAt=c.mappedAt;i->mappingSource=c.mappingSource;i->unitMultiplier=c.unitMultiplier;
+                i->mapped=c.mapped;i->mappedAt=c.mappedAt;i->mappingSource=c.mappingSource;i->unitMultiplier=c.unitMultiplier;changed=true;
             }
         }
     }
@@ -267,11 +284,12 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
     else if(costChanged)old.costsCompleteAt=0;
     for(const auto& l:incoming.locations){
         auto i=std::find_if(old.locations.begin(),old.locations.end(),[&](const auto& x){return x.page==l.page;});
-        if(i==old.locations.end())old.locations.push_back(l);
-        else if(WikiAcquisition::ApplyFact(q,l.observed,i->observed,true))*i=l;
+        if(i==old.locations.end()){old.locations.push_back(l);changed=true;}
+        else if(WikiAcquisition::ApplyFact(q,l.observed,i->observed,true)){*i=l;changed=true;}
     }
-    if(incoming.observed>old.observed){old.sourceKey=incoming.sourceKey;old.observed=incoming.observed;}
+    if(incoming.observed>old.observed){old.sourceKey=incoming.sourceKey;old.observed=incoming.observed;changed=true;}
     if(old.costsCompleteAt&&!CoherentCompleteCosts(old))old.costsCompleteAt=0;
+    return changed||old.costsCompleteAt!=completeness;
 }
 void BindIdentity(Database::Statement& q,int n,const Identity& i){
     q.Bind(n,N(i.type));q.Bind(n+1,i.page);BindOptional(q,n+2,i.id);
@@ -331,19 +349,24 @@ int64_t Save(Database::Connection& db,const Relationship& r){
     return RelationshipWriter(db).Save(r);
 }
 std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q,bool projection=false,
-        size_t limit=std::numeric_limits<size_t>::max(),bool soldOnly=false){
+        size_t limit=std::numeric_limits<size_t>::max(),bool soldOnly=false,std::set<int64_t>* repairs=nullptr,
+        std::unique_ptr<RelationshipReader>* reusable=nullptr){
     std::vector<Relationship> out;
     // Sparse Shopping ID batches often return no rows. Do not prepare the
     // decoder or inspect its schemas until a row actually needs decoding.
     if(!limit||!q.Step())return out;
-    RelationshipReader reader(db);
+    std::unique_ptr<RelationshipReader> local;
+    auto& storage=reusable?*reusable:local;
+    if(!storage)storage=std::make_unique<RelationshipReader>(db);
+    auto& reader=*storage;
     // Only consumer projections suppress contradicted contract-wide proof.
     // Storage/reconciliation retains independent evidence and original ages.
     std::map<std::tuple<std::string,ScopeIdentity,int64_t>,bool> conflicts;
     std::map<std::tuple<std::string,std::string,ScopeIdentity>,bool> contextual;
     std::map<std::string,bool> walletConflicts;
     const bool amountSchema=reader.amountSchema;
-    do {if(auto r=reader.Read(q.Integer(0))){
+    do {bool repaired=false;if(auto r=reader.Read(q.Integer(0),&repaired)){
+        if(repaired&&repairs)repairs->insert(r->rowId);
         if(projection){
             if(soldOnly&&!QualifiedEndpoint(r->object))continue;
         }
@@ -485,8 +508,22 @@ void RecordWalletAttempt(Database::Connection& db,int64_t observed){
     q.Bind(1,observed);q.Execute();
 }
 namespace {
+// Reuse merge statements and the schema probe only for this transaction.
+// No state or evidence cache survives the merge. Reuse cost-token proof
+// results only across groups with no intervening relationship write; a
+// write may introduce/remove a conflicting identity or a stronger proof.
+struct MergeSession {
+    bool amountSchema;
+    Database::Statement pair,age;
+    std::unique_ptr<RelationshipWriter> writer;
+    std::unique_ptr<RelationshipReader> reader;
+    std::map<std::string,std::optional<TokenAssociation>> tokenProofs;
+    explicit MergeSession(Database::Connection& db):amountSchema(HasAmountSchema(db)),
+        pair(db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=? AND object_page=? AND source_context=?")),
+        age(db.Prepare(AgeUpsert)){}
+};
 MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t observed,Origin origin,
-        std::unique_ptr<RelationshipWriter>& writer){
+        std::unique_ptr<MergeSession>& session){
     MergeResult result;
     if(!ValidScope(o.scope)||observed<=0)return result;
     if(origin==Origin::Live&&o.qualification!=Qualification::Cancelled&&o.qualification!=Qualification::Unattempted&&
@@ -496,8 +533,12 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
     // Reserve semantic matches across the batch before using source keys.
     // Swapped ordinals and reordered costs do not manufacture new offers.
     std::map<std::tuple<Kind,std::string,std::string,std::string>,std::vector<Relationship>> groups;
-    const bool amountSchema=HasAmountSchema(db);
-    std::map<std::string,std::optional<TokenAssociation>> tokenProofs;
+    if(!session)session=std::make_unique<MergeSession>(db);
+    const bool amountSchema=session->amountSchema;
+    // Keep the existing pre-write batch semantics. Between portable groups,
+    // retained rows/age-only updates cannot alter any token association.
+    auto& tokenProofs=session->tokenProofs;
+    if(tokenProofs.size()>2048)tokenProofs.clear();
     for(auto r:o.relationships){
         // Scope-wide explicit token evidence may fill missing mappings;
         // never promote the raw string or re-stamp its price. Imported
@@ -510,14 +551,27 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
         groups[{r.kind,r.subject.page,r.object.page,r.sourceContext}].push_back(std::move(r));
     }
     auto save=[&](const Relationship& r){
-        if(!writer)writer=std::make_unique<RelationshipWriter>(db);
-        return writer->Save(r);
+        // The canonical writer may insert, replace or remove cost components.
+        // Invalidate positive, negative and disputed proof results before it
+        // runs, even when a write ultimately rolls back. Age UPSERTs alone
+        // cannot change this evidence. No other cost writer runs in this session.
+        tokenProofs.clear();
+        if(!session->writer)session->writer=std::make_unique<RelationshipWriter>(db);
+        return session->writer->Save(r);
     };
     int64_t accepted=0;
     for(auto& [key,incoming]:groups){
-        auto q=db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=? AND object_page=? AND source_context=?");
+        auto& q=session->pair;
         q.Bind(1,N(std::get<0>(key)));q.Bind(2,std::get<1>(key));q.Bind(3,std::get<2>(key));q.Bind(4,std::get<3>(key));
-        auto prior=Results(db,q);
+        std::set<int64_t> repairs;
+        auto prior=Results(db,q,false,std::numeric_limits<size_t>::max(),false,&repairs,&session->reader);q.Reset();
+        const auto reconcile=[&](Relationship& old,const Relationship& incoming){
+            const bool changed=MergeFields(old,incoming,o.qualification);
+            const bool repair=repairs.erase(old.rowId)!=0;
+            // A decoded legacy completeness downgrade is a real repair,
+            // even if all other incoming facts are already retained.
+            if(changed||repair)save(old);
+        };
         const auto baseline=prior.size();
         std::vector<int64_t> match(incoming.size(),0);
         std::set<int64_t> used;
@@ -558,11 +612,11 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
             if(match[n]){
                 auto it=std::find_if(prior.begin(),prior.end(),[&](const auto& x){return x.rowId==match[n];});
                 if(r.observed<=it->observed)++result.retained;else ++result.merged;
-                MergeFields(*it,r,o.qualification);save(*it);
+                reconcile(*it,r);
             }else{
                 auto identical=std::find_if(prior.begin(),prior.end(),[&](const auto& old){return ExactOffer(old,r);});
                 if(identical!=prior.end()){
-                    MergeFields(*identical,r,o.qualification);save(*identical);++result.retained;
+                    reconcile(*identical,r);++result.retained;
                 }else{
                     const bool ambiguous=std::any_of(prior.begin(),prior.begin()+static_cast<std::ptrdiff_t>(baseline),[&](const auto& old){
                         return (r.kind==Kind::Vendor||!used.count(old.rowId))&&Compatible(old,r);
@@ -581,7 +635,7 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
                                 return f.field!=Field::VendorAvailability;
                             }),shared.facts.end());
                             shared.observed=old.observed;shared.sourceKey=old.sourceKey;shared.sourceContext=old.sourceContext;
-                            MergeFields(old,shared,o.qualification);save(old);
+                            reconcile(old,shared);
                         }
                         ++result.conflicts;continue;
                     }
@@ -596,7 +650,7 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
             accepted=std::max(accepted,r.observed);
         }
     }
-    if(accepted)SetAge(db,o.scope,accepted,origin==Origin::Live?observed:0);
+    if(accepted)SetAge(session->age,o.scope,accepted,origin==Origin::Live?observed:0);
     return result;
 }
 Scope ScopeFor(const Relationship& r){
@@ -608,8 +662,8 @@ Scope ScopeFor(const Relationship& r){
 }
 }
 MergeResult Merge(Database::Connection& db,const Observation& o,int64_t observed,Origin origin){
-    Database::Transaction tx(db);std::unique_ptr<RelationshipWriter> writer;
-    auto result=MergeRows(db,o,observed,origin,writer);writer.reset();tx.Commit();return result;
+    Database::Transaction tx(db);std::unique_ptr<MergeSession> session;
+    auto result=MergeRows(db,o,observed,origin,session);session.reset();tx.Commit();return result;
 }
 MergeResult MergePortable(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved){
     if(&destination==&source||maximumObserved<=0)throw std::invalid_argument("Invalid Wiki merge owners");
@@ -629,10 +683,11 @@ MergeResult MergePortable(Database::Connection& destination,Database::Connection
 }
 namespace {
 template<class Visit>
-void VisitPortableRows(Database::Connection& source,int64_t maximumObserved,Visit visit){
+void VisitPortableRows(Database::Connection& source,int64_t maximumObserved,Visit visit,const std::function<void()>& checkpoint){
     auto rows=source.Prepare("SELECT id,kind,subject_page,object_page FROM wiki_relationship ORDER BY kind,subject_page,object_page,source_context,id");
     RelationshipReader reader(source);
     while(rows.Step()){
+        if(checkpoint)checkpoint();
         auto r=reader.Read(rows.Integer(0));
         if(!r)throw std::runtime_error("Missing staged Wiki relationship");
         const auto scope=ScopeFor(*r);
@@ -661,16 +716,17 @@ struct PortableAges {
     }
 };
 }
-void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved){
+void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved,const std::function<void()>& checkpoint){
     (void)ReadWalletResources(source,maximumObserved);
     PortableAges ages;
     VisitPortableRows(source,maximumObserved,[&](const Relationship& row,const Scope& scope){
         ages.Observe(row,scope);
-    });
+    },checkpoint);
+    if(checkpoint)checkpoint();
     ages.Verify(source);
 }
 MergeResult MergePortableRows(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved,
-        PortableMergeMode mode){
+        PortableMergeMode mode,const std::function<void()>& checkpoint){
     MergeResult total;
     // The caller owns both transactions. Independent class evidence can be
     // merged even when some relationship rows do not resolve.
@@ -679,10 +735,11 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
     std::optional<PortableAges> ages;
     if(mode==PortableMergeMode::StandaloneSeed)ages.emplace();
     std::set<std::string> tokenReferences;
-    std::unique_ptr<RelationshipWriter> writer;
+    std::unique_ptr<MergeSession> session;
     auto flush=[&]{
         if(batch.relationships.empty())return;
-        const auto merged=MergeRows(destination,batch,maximumObserved,Origin::Seed,writer);
+        if(checkpoint)checkpoint();
+        const auto merged=MergeRows(destination,batch,maximumObserved,Origin::Seed,session);
         total.merged+=merged.merged;total.retained+=merged.retained;total.conflicts+=merged.conflicts;
         batch.relationships.clear();
     };
@@ -696,8 +753,9 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
         for(const auto& cost:r.costs)if(cost.mapped&&TokenProof(cost.mappingSource))
             tokenReferences.insert(cost.reference);
         batch.scope=scope;r.rowId=0;batch.relationships.push_back(std::move(r));
-    });
+    },checkpoint);
     flush();
+    session.reset();
     // Standalone age linkage is checked before the caller can commit the
     // destination transaction, including when a late mismatch follows writes.
     if(ages)ages->Verify(source);
@@ -705,6 +763,7 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
     // from the seed, without advancing any economic observation timestamp.
     const bool sourceAmounts=HasAmountSchema(source),destinationAmounts=HasAmountSchema(destination);
     for(const auto& ref:tokenReferences){
+        if(checkpoint)checkpoint();
         auto proof=ReadTokenAssociation(source,ref,sourceAmounts);
         if(!proof||proof->observed>maximumObserved)continue;
         if(const auto local=ReadTokenAssociation(destination,ref,destinationAmounts);local&&local->observed>proof->observed)

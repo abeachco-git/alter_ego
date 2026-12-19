@@ -3,6 +3,7 @@
 // Pure, UI-independent comparison of individual infusion requirements.
 // Existing saved builds use exact item IDs. An optional attribute override
 // allows cosmetic/AR variants (and weaker stat bonuses) to count as equivalent.
+#include "EquipmentSocketEvidence.h"
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -72,5 +73,12 @@ inline InfusionMatchVerdict CompareInfusionRequirements(
     if (HasCompleteInfusionMatching(saved, live, true))
         return InfusionMatchVerdict::NotVerified;
     return InfusionMatchVerdict::Different;
+}
+// The runtime and persistence regression use the same collection policy;
+// transport origin is deliberately not an input.
+template<class Item,class Capacity>
+InfusionMatchVerdict CompareEquipmentInfusions(const std::vector<InfusionRequirement>& saved,
+    const std::vector<ObservedInfusion>& live,const Item& item,Capacity capacity){
+    return CompareInfusionRequirements(saved,live,SocketEvidence::InfusionsComplete(item,capacity));
 }
 } // namespace AlterEgo

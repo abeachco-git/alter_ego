@@ -157,8 +157,8 @@ MergeResult MergePortable(Database::Connection& destination,Database::Connection
 // same pass; the caller must roll back on any validation failure.
 enum class PortableMergeMode { Observations, StandaloneSeed };
 MergeResult MergePortableRows(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved,
-    PortableMergeMode mode=PortableMergeMode::Observations);
-void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved);
+    PortableMergeMode mode=PortableMergeMode::Observations,const std::function<void()>& checkpoint={});
+void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved,const std::function<void()>& checkpoint={});
 Age ReadAge(Database::Connection&,const Scope&);
 void RecordAttempt(Database::Connection&,const Scope&,int64_t observed);
 // Caller supplies separately qualified exact typed cost association; no name join.

@@ -1,5 +1,6 @@
 #pragma once
 #include "GW2API.h"
+#include "BuildInterchange.h"
 #include "CharacterDetailView.h"
 #include "NavigationUI.h"
 #include "PublicCatalog.h"
@@ -36,19 +37,16 @@ void RenderWeaponSkillSection(const std::string& profession,
         const std::array<std::string,6>& types,const SpecLine* lines=nullptr,
         const SkillBar* land=nullptr,const SkillBar* water=nullptr);
 void RenderSkillIcon(uint32_t skill_id, float size);
-bool DecodeBuildLink(const std::string& link, const std::string& name,
-                            AlterEgo::GameMode mode, AlterEgo::SavedBuild& out);
 std::string EncodeBuildTabChatLink(const AlterEgo::BuildTemplate& bt);
+void RenderLiveBuildLinkCopy(const AlterEgo::Character& ch,const AlterEgo::BuildTemplate& bt);
 int ActiveBuildIndex(const AlterEgo::Character& ch);
 int ActiveEquipmentTab(const AlterEgo::Character& ch);
 AlterEgo::SavedBuild MakeLiveShareSnapshot(
-    const AlterEgo::Character& ch, int buildIndex, int equipmentTab);
-void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot,const AlterEgo::Character* source,int buildIndex);
+    const AlterEgo::Character& ch, int buildIndex, int equipmentTab,std::string* equipmentFailure);
+void RenderLiveShareMenuItems(AlterEgo::SavedBuild& snapshot,const AlterEgo::Character* source,int buildIndex,
+    const std::string& equipmentFailure);
 void RenderLiveProfessionPairs(const AlterEgo::BuildTemplate& bt);
-const char* ProfessionFromCode(uint8_t code);
 const char* GameModeLabel(AlterEgo::GameMode m);
-bool ImportBuildFromAE2(const std::string& ae2code, AlterEgo::SavedBuild& out, std::string& error);
-int SaveImportedBuild(AlterEgo::SavedBuild build,std::string& error);
 void DemandBuildReferenceMetadata(const AlterEgo::BuildTemplate& build);
 void DemandSavedGearMetadata(const AlterEgo::SavedBuild& build);
 void SeedItemNameCache();
@@ -56,11 +54,15 @@ const char* GearSlotDisplayName(const std::string& slot);
 ProfessionChoiceDisplay ResolveProfessionChoice(bool legend,uint32_t current);
 void ProfessionChoiceActions(bool legend,const ProfessionChoiceDisplay& value);
 void RenderCompanionTooltip(const ProfessionChoiceDisplay& choice,const std::string& note={});
+// Decorative icon on an existing row; returns the exact horizontal reserve.
+float DrawProfessionCharacterIcon(ImDrawList* draw,ImVec2 min,float height,const std::string& profession,
+    bool compact,float iconSize,float leading,float gap,uint32_t iconOverride=0);
+float ProfessionCharacterEntryReserve(bool compact,bool tableRow);
 bool DrawProfessionCharacterEntry(ImDrawList* draw,
     ImVec2 min, ImVec2 max, const std::string& profession,
     const std::string& name, const char* prefix = nullptr,
     bool preview = false,uint32_t iconOverride=0,
-    bool bounded=false,const std::string& trailing={});
+    bool bounded=false,const std::string& trailing={},bool compact=false,bool tableRow=false);
 std::shared_ptr<const AlterEgo::SpecializationInfo> SavedBuildIdentityElite(const AlterEgo::SavedBuild& build,
     std::optional<uint32_t>* qualification=nullptr);
 uint32_t IdentityEliteIcon(const std::shared_ptr<const AlterEgo::SpecializationInfo>& elite);
@@ -105,9 +107,13 @@ bool CaptureOpen();
 void CaptureLibraryNavigation(NavigationSnapshot& s);
 void RestoreLibraryNavigation(const NavigationSnapshot& s);
 bool LibraryRecordExists(int collection,const std::string& kind,const std::string& id);
-void OpenLibraryRecord(int collection,const std::string& kind,const std::string& id);
+void OpenLibraryRecord(int collection,const std::string& kind,const std::string& id,bool preserveComponentFilters=false);
 void OpenLibraryImport();
+bool LibraryBeforeWindowVisualDemand();
 void RenderLibraryDialogsBeforeWindow();
 void RenderLibraryCollection(uint64_t parentVisit);
+// Immutable durable startup snapshot; no metadata demand, writes or editors.
+std::vector<SavedBuild> CaptureStartupLoadouts(const std::vector<SavedBuild>& builds);
+void RenderStartupLoadouts(const std::vector<SavedBuild>& builds,BrowseState& browse,bool referenceFailed);
 void RenderLibraryEditorsAfterWindow();
 }

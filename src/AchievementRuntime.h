@@ -4,6 +4,7 @@
 #include "AchievementView.h"
 #include "AchievementNamesCore.h"
 #include "RevisionSnapshot.h"
+#include "RefreshStatusCore.h"
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <mutex>
@@ -27,10 +28,12 @@ struct ProgressState {
     std::atomic<bool> manualInitialScan{false};
     std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> categoryRefreshAt;
     std::chrono::steady_clock::time_point refreshSuccessUntil{};
-    std::string refreshError;
+    std::string refreshError; // coordinator-local timeout/publication error only
+    uint64_t refreshCredentialGeneration=0; // request outcome scope, under mutex
     std::chrono::steady_clock::time_point lastSave;
     std::atomic<uint64_t> generation{0};      // incremented when progress updates, triggers popout cache rebuild
-    std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> optimisticTime;
+    struct OptimisticObservation {std::chrono::steady_clock::time_point received;int64_t observedUs=0;};
+    std::unordered_map<uint32_t, OptimisticObservation> optimisticTime;
     std::chrono::steady_clock::time_point lastQuery{};
     void Save(const std::string& account);
     void Load(const std::string& account);
@@ -47,13 +50,12 @@ public:
     ProgressState progress;
     std::vector<uint32_t> pinned; // tracker preferences; protected by progress.mutex
     struct Status {
-        bool working=false,groupsFetched=false;
-        std::string detail,namesError,refreshError;
+        RefreshStatus::Scope account,names,groups,event;
+        bool groupsAvailable=false,definitionsWorking=false,pinnedDefinitionsPending=false,eventWorking=false;
         std::chrono::steady_clock::time_point successUntil{};
-        int64_t verifiedAt=0;
     };
     void Restore();
-    void ResetEventCheck(){activeEventNextCheck_=0;activeEventFetching_=false;}
+    void ResetEventCheck(){activeEventNextCheck_=0;activeEventLastCheck_=0;activeEventLastPolicyEnabled_=false;activeEventFetching_=false;}
     void ObserveCompleted(const std::string& account,uint32_t id){progress.ObserveCompleted(account,id,definitions_);}
     void PollPersistence(const std::string& account){progress.PollPersistence(account,demandRevision_,categoryDemand_);}
     void EndBrowserDemand(){if(categoryDemand_){++demandRevision_;categoryDemand_.reset();}categoryFetching_=false;}
@@ -64,9 +66,12 @@ public:
     const auto& CategoryFetching()const{return categoryFetching_;}
     bool GroupsFetched()const{return groupsFetched_.load();}
     AchievementView::AchFrame CaptureFrame();
-    Status ReadStatus();
+    Status ReadStatus(const std::string& account,int64_t now,int64_t resetEpoch);
+    RefreshStatus::Aggregate InspectDefinitions(uint32_t category,int64_t now,bool pins=false);
     void FetchAchNameIndex(bool full=false);
     void FetchAchCategoryDefs(AccountProvider getAccount,uint32_t catId,bool automatic=false);
+    void AdoptVerified(const std::string& account,const std::shared_ptr<const Cache::AchievementSnapshot>& snapshot,
+        const std::vector<uint32_t>& ids={});
     void SendAchProgressQuery(AccountProvider getAccount,uint32_t selectedCategory,const std::vector<uint32_t>& ids,bool automatic=false,uint32_t categoryId=0,const AchievementNames::CategoryDemand* demand=nullptr);
     void PollBrowser(AccountProvider getAccount,uint32_t selectedCategory,int64_t resetEpoch);
     void ObserveBrowserSelection(AccountProvider getAccount,AccountProvider getCacheAccount,uint32_t selectedCategory,bool searchEmpty);
@@ -89,10 +94,13 @@ private:
     std::atomic<uint64_t> catalogGeneration_{0};
     std::mutex groupPersistMutex_;
     std::string nameIndexStatus_,nameIndexError_,statusMessage_;
+    bool groupsFailed_=false; // typed completion evidence of the existing group owner
     std::vector<uint32_t> activeMain_,activeDaily_;
     std::string activeEvent_;
-    std::atomic<int64_t> activeEventNextCheck_{0};
-    std::atomic<bool> activeEventFetching_{false};
+    std::atomic<int64_t> activeEventNextCheck_{0},activeEventLastCheck_{0};
+    int64_t activeEventSuccess_=0,activeEventAttempt_=0; // under progress.mutex
+    bool activeEventFailed_=false; // explicit session failure, independent of persisted attempt
+    std::atomic<bool> activeEventFetching_{false},activeEventLastPolicyEnabled_{false};
     // Render-thread only demand; public workers cannot initiate private queries.
     std::optional<AchievementNames::CategoryDemand> categoryDemand_;
     uint64_t demandRevision_=0;
@@ -103,7 +111,7 @@ private:
     RevisionSnapshot<AchievementView::AchGroupsFrame> groupsSnapshot_;
     RevisionSnapshot<decltype(ProgressState::progress)> progressSnapshot_;
     void ApplyBonusEventOverrides();
-    bool SaveAchGroupCache(nlohmann::json snapshot,int64_t epochSecs,bool complete,nlohmann::json& committed);
+    bool SaveAchGroupCache(nlohmann::json snapshot,int64_t epochSecs,bool complete,nlohmann::json& committed,bool retainCoverage=false);
     void LoadAchGroupCache();
     void LoadAchDefCache();
     void LoadAchRelatedNames();

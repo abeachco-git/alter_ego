@@ -77,15 +77,17 @@ inline CatalogRowResult CatalogTile(const char* id,float size,uint32_t artwork,
 }
 // Quantity overlay shares the tile's native hit target.
 inline void CatalogTileCount(const std::string& count){
-    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
-    const auto text=ImGui::CalcTextSize(count.c_str());
-    auto* draw=ImGui::GetWindowDrawList();draw->PushClipRect(a,b,true);
-    const ImVec2 p(ImMax(a.x+1.f,b.x-text.x-3.f),b.y-text.y-2.f);
-    draw->AddRectFilled(ImVec2(p.x-2.f,p.y-1.f),b,IM_COL32(0,0,0,190),2.f);
-    draw->AddText(p,IM_COL32_WHITE,count.c_str());draw->PopClipRect();
+    DrawTileBadge(ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),
+        count.c_str(),TileBadgeCorner::BottomRight);
 }
 inline void CatalogScrollToRow(int row,float pitch){
     ImGui::SetScrollY(CatalogCenteredScroll(row,pitch,ImGui::GetWindowHeight()));
+}
+// Intrinsic width of the same icon/name/indicator geometry used by CatalogRow.
+inline float CatalogRowIntrinsicWidth(const std::string& name,float iconSize=16.f,
+    const std::string& trailing={},bool ownership=false){
+    return 8.f+iconSize+6.f+ImGui::CalcTextSize(name.c_str()).x+6.f+
+        (ownership?16.f:trailing.empty()?0.f:ImGui::CalcTextSize(trailing.c_str()).x+12.f);
 }
 inline CatalogRowResult CatalogRow(int row,bool selected,uint32_t iconId,
     const std::string& url,const std::string& name,const std::string& rarity,
@@ -172,22 +174,46 @@ inline bool CatalogBranchRow(int row,bool expanded,const std::string& name,
     ClippedTextHint(hit.hovered,name,end.x-left.x-(decorated?32.f:0.f));
     return hit.clicked;
 }
+// Shared measured identity header: artwork and trailing evidence reserve
+// their own geometry. Long identity text wraps; narrow badges move below.
 inline void CatalogBanner(const std::string& name,const std::string& subtitle,
-                          const std::string& rarity,const std::string& badge={}) {
-    const auto p=ImGui::GetCursorScreenPos();const float w=ImMax(1.f,ImGui::GetContentRegionAvail().x);
-    const float pad=10.f,wrap=ImMax(1.f,w-2*pad-4);
-    const auto rc=GetSkinRarityColor(rarity);
+                          const std::string& rarity,const std::string& badge={},
+                          uint32_t artwork=0,const std::string& url={},
+                          ImVec4 badgeColor=TooltipBody) {
+    const auto p=ImGui::GetCursorScreenPos();const float w=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float font=ImGui::GetFontSize(),pad=std::max(6.f,font*.55f),gap=std::max(4.f,font*.35f);
+    const float inner=std::max(1.f,w-2*pad-4.f);
+    const float icon=artwork&&inner>=font*6.f?std::max(32.f,font*2.f):0.f;
+    const float left=p.x+pad+4.f+(icon>0.f?icon+gap:0.f);
+    const float content=std::max(1.f,inner-(icon>0.f?icon+gap:0.f));
+    const float bw=badge.empty()?0.f:ImGui::CalcTextSize(badge.c_str()).x;
+    const bool side=!badge.empty()&&content>=bw+gap+font*7.f;
+    const float wrap=std::max(1.f,content-(side?bw+gap:0.f));
     const float nh=ImGui::CalcTextSize(name.c_str(),nullptr,false,wrap).y;
-    const float sh=ImGui::CalcTextSize(subtitle.c_str(),nullptr,false,wrap).y;
-    const float bh=badge.empty()?0.f:ImGui::GetTextLineHeight()+4.f;
-    const ImVec2 end(p.x+w,p.y+2*pad+nh+4+sh+bh);
+    const float sh=subtitle.empty()?0.f:ImGui::CalcTextSize(subtitle.c_str(),nullptr,false,wrap).y;
+    const float bh=badge.empty()||side?0.f:ImGui::CalcTextSize(badge.c_str(),nullptr,false,content).y+gap;
+    const float textH=nh+(sh>0.f?gap+sh:0.f)+bh;
+    const float h=2*pad+std::max(icon,textH);
+    const auto rc=GetSkinRarityColor(rarity);
+    const ImVec2 end(p.x+w,p.y+h);
     auto* dl=ImGui::GetWindowDrawList();const auto tint=ImGui::ColorConvertFloat4ToU32(ImVec4(rc.x*.22f,rc.y*.22f,rc.z*.22f,.95f));
     dl->AddRectFilledMultiColor(p,end,tint,IM_COL32(20,20,24,250),IM_COL32(20,20,24,250),tint);
     dl->AddRectFilled(ImVec2(p.x,p.y+3),ImVec2(p.x+3,end.y-3),ImGui::ColorConvertFloat4ToU32(rc));
-    ImGui::Dummy(ImVec2(w,end.y-p.y));
-    const ImVec2 origin(p.x+pad+4,p.y+pad);
-    dl->AddText(ImGui::GetFont(),ImGui::GetFontSize(),origin,ImGui::GetColorU32(ImGuiCol_Text),name.c_str(),nullptr,wrap);
-    dl->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(origin.x,origin.y+nh+4),ImGui::GetColorU32(ImGuiCol_TextDisabled),subtitle.c_str(),nullptr,wrap);
-    if(!badge.empty())dl->AddText(ImVec2(origin.x,origin.y+nh+4+sh+4),ImGui::GetColorU32(ImGuiCol_TextDisabled),badge.c_str());
+    ImGui::Dummy(ImVec2(w,h));
+    dl->PushClipRect(p,end,true);
+    if(icon>0.f){
+        const ImVec2 a(p.x+pad+4.f,p.y+(h-icon)*.5f),b(a.x+icon,a.y+icon);
+        dl->AddRectFilled(a,b,IM_COL32(255,255,255,12),2.f);
+        DrawCatalogIcon(dl,artwork,url,a,b);
+    }
+    const ImVec2 origin(left,p.y+(h-textH)*.5f);
+    dl->AddText(ImGui::GetFont(),font,origin,ImGui::GetColorU32(rarity.empty()?ImGui::GetStyleColorVec4(ImGuiCol_Text):rc),name.c_str(),nullptr,wrap);
+    if(sh>0.f)dl->AddText(ImGui::GetFont(),font,ImVec2(left,origin.y+nh+gap),ImGui::GetColorU32(ImGuiCol_TextDisabled),subtitle.c_str(),nullptr,wrap);
+    if(!badge.empty()){
+        const auto position=side?ImVec2(end.x-pad-bw,p.y+(h-ImGui::GetTextLineHeight())*.5f):
+            ImVec2(std::max(left,end.x-pad-bw),origin.y+nh+(sh>0.f?gap+sh:0.f)+gap);
+        dl->AddText(ImGui::GetFont(),font,position,ImGui::GetColorU32(badgeColor),badge.c_str(),nullptr,side?0.f:content);
+    }
+    dl->PopClipRect();
 }
 }

@@ -11,6 +11,18 @@ template<class Record> struct Projection {
     std::unordered_map<std::string,uint32_t> names;
 };
 
+using Aliases=std::unordered_map<std::string,uint32_t>;
+template<class Checkpoint>
+std::optional<Aliases> ReadAliases(Database::Connection& db,Checkpoint checkpoint) {
+    checkpoint();
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    Aliases out;
+    Cache::VisitItemAliases(db,[&](std::string name,int64_t id){
+        checkpoint();out[std::move(name)]=static_cast<uint32_t>(id);
+    });
+    checkpoint();tx.Commit();return out;
+}
+
 // Build the complete owned projection inside one qualified read transaction.
 // No runtime cache is touched by the repository thread. Cancel or malformed
 // metadata discards the entire staged projection.

@@ -4,9 +4,9 @@ This guide implements the repository access and delivery rules in [AGENTS.md](..
 
 ## Choose an available access method
 
-Use a conventional authenticated local Git checkout when available. Inspect the remote, current branch, HEAD and working tree; preserve existing local changes. Do not assume the checkout is current or that network access and credentials are available.
+Discover and use the authenticated GitHub connector first. Local cloning, credentials, network access and compilers are expected to be unavailable in many agent environments; do not treat this as a blocker or spend time establishing a checkout when authenticated operations suffice. The connector supports source reads, Git object creation, ref updates, Actions inspection and artifact downloads in supported environments. Use established CI for compilation and verification when local tooling is unavailable. A full checkout is not a prerequisite to a coordinated multi-file change. Do not ask the owner to supply credentials or upload the repository merely because cloning fails when equivalent authorized access exists.
 
-If cloning, local Git credentials, network access or a local compiler is unavailable, inspect the authenticated GitHub connector's capabilities. It supports source reads, Git object creation, ref updates, Actions inspection and artifact downloads in supported environments. A full checkout is not a prerequisite to a coordinated multi-file change. Do not ask the owner to supply credentials or upload the repository merely because cloning fails when equivalent authorized access exists.
+A readily available conventional authenticated local checkout may be used where helpful. Inspect the remote, current branch, HEAD and working tree; preserve existing local changes. Do not assume the checkout is current.
 
 Do not put access tokens, private account databases, API keys, logs with private data or local secrets into the repository or tool output. Respect the connection's permissions and branch protections. Do not bypass them.
 

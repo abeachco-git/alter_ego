@@ -186,6 +186,23 @@ Snapshot ReadStored(Database::Connection& db,int64_t now){
     ValidateSnapshot(out,now+300);
     return out;
 }
+bool SamePersistedSnapshot(const Snapshot& a,const Snapshot& b){
+    if(!a.verified||!b.verified||a.legacy||b.legacy||
+       std::tie(a.verified,a.observed,a.complete,a.embedded,a.timers)!=
+       std::tie(b.verified,b.observed,b.complete,b.embedded,b.timers)||
+       a.evidence.size()!=b.evidence.size())return false;
+    for(const auto& [label,x]:a.evidence){
+        const auto it=b.evidence.find(label);if(it==b.evidence.end())return false;
+        const auto& y=it->second;
+        if(std::tie(x.group,x.name,x.segment,x.kind,x.source,x.verified,x.embedded,x.revision,x.chatlink,x.location,x.geography,
+                    x.destinationVerified,x.destinationSegment,x.destinationRevision)!=
+           std::tie(y.group,y.name,y.segment,y.kind,y.source,y.verified,y.embedded,y.revision,y.chatlink,y.location,y.geography,
+                    y.destinationVerified,y.destinationSegment,y.destinationRevision))return false;
+        // Destination origin has no persisted row when there is no link.
+        if(x.chatlink&&x.destinationEmbedded!=y.destinationEmbedded)return false;
+    }
+    return true;
+}
 void StoreSnapshot(Database::Connection& db,const Snapshot& s,int64_t now){
     ValidateSnapshot(s,now+300);
     Require(s.verified>=PublicCatalog::Fresh(db,Dataset),"Older Wiki complete observation");

@@ -1,5 +1,15 @@
 #include "ScratchDirectory.h"
 #include "../src/LibraryBackup.h"
+#include "../src/BackupZip.h"
+#include "../src/CharacterActivityStore.h"
+#include "../src/CharacterIdentityStore.h"
+#include "../src/CharacterPreferenceStore.h"
+#include "../src/NativeLibraryEditing.h"
+#include "../src/ExternalResourceSafety.h"
+#include "../src/NativeLibraryStore.h"
+#include "../src/PetOwnership.h"
+#include "../src/SettingsStore.h"
+#include "../src/StoragePaths.h"
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -44,9 +54,41 @@ int case_library_backup(int, char**) {
     })}};
     Put(FilePath(src,"build_library.json"),builds.dump());
     Put(FilePath(src,"fashion_library.json"),fashion.dump());
-    Settings::Save(src,"settings.json",nlohmann::json::parse(R"({"show_age":true})"));
+    Settings::Save(src,"settings.json",nlohmann::json::parse(R"({"show_age":true,"future_extension":{"keep":17},"show_qa_icon":false,"event_reminder_sound":false,"vault_auto_alarm_v1":{"enabled":true,"suppressed":[{"account":"Example.1234","label":"Example event","objective":42,"period":0,"end":86400}]},"event_reminders_v1":[{"label":"Example event","map":"","waypoint":"","start":7200,"verified":100,"phase":"pending","snooze_utc":0}],"font":{"px":18,"default_scale_percent":125}})"));
+    assert(Settings::SaveShortcutPreferences(src,true,false));
+    const auto shortcuts=Settings::Load(src,"settings.json");
+    assert(shortcuts&&shortcuts->at("show_age")==true&&shortcuts->at("future_extension").at("keep")==17);
+    assert(shortcuts->at("show_qa_icon")==true&&shortcuts->at("show_inventory_qa_icon")==false);
+    assert(shortcuts->at("event_reminder_sound")==false);
+    const auto reminderPreference=shortcuts->at("event_reminders_v1");
+    const auto autoAlarmPreference=shortcuts->at("vault_auto_alarm_v1");
+    assert(autoAlarmPreference.at("enabled")==true&&autoAlarmPreference.at("suppressed").size()==1);
+    assert(reminderPreference.size()==1&&reminderPreference.at(0).at("start")==7200);
     Settings::Save(src,"session.json",nlohmann::json::parse(R"({"main_tab":0,"selected_character_ref":{"account":"A","local_id":42,"name":"Alice"},"compare_character_ref":{"account":"B","local_id":3}})"));
     Settings::Save(src,"ach_tracked.json",nlohmann::json::parse(R"({"pinned":[1,3,5]})"));
+    // The same typed restore and save admission functions serve every
+    // runtime preference group. A partial apply or failed read must not
+    // overwrite the real committed document, including unknown extensions.
+    for(const auto* group:{"session.json","ach_tracked.json","settings.json"}){
+        const auto prior=Settings::Load(src,group);assert(prior);
+        const auto load=[&]{return Settings::Load(src,group);};
+        auto state=Settings::RestoreDocument(load,[](const auto&){throw std::runtime_error("partial application");});
+        assert(state==Settings::RestoreState::Partial);
+        assert(!Settings::SaveRestored(src,group,nlohmann::json::object(),state));
+        assert(Settings::Load(src,group)==prior);
+        state=Settings::RestoreDocument([]()->std::optional<nlohmann::json>{throw std::runtime_error("failed read");},[](const auto&){});
+        assert(state==Settings::RestoreState::Unavailable);
+        assert(!Settings::SaveRestored(src,group,nlohmann::json::object(),state));
+        assert(Settings::Load(src,group)==prior);
+        state=Settings::RestoreDocument(load,[](const auto&){});
+        assert(state==Settings::RestoreState::Restored);
+        assert(Settings::SaveRestored(src,group,*prior,state));
+        auto expected=*prior;
+        if(std::string(group)=="session.json")Settings::PreserveSessionEvidence(expected,*prior);
+        assert(Settings::Load(src,group)==expected);
+        Settings::Replace(src,{{group,prior}});
+    }
+    assert(Settings::RestoreDocument([&]{return Settings::Load(src,"clears_ui.json");},[](const auto&){assert(false);})==Settings::RestoreState::Absent);
     CharacterActivity::Tracker history;
     const CharacterActivity::Key hero{"account-a","Hero"};
     history.Observe(hero.first,hero.second,34,true,2000);
@@ -241,6 +283,10 @@ int case_library_backup(int, char**) {
     assert(Prepare(dst, full, Other, true, plan, err));
     assert(Apply(dst, plan, recovery, err));
     assert(Settings::Load(dst,"settings.json")->at("show_age")==true);
+    assert(Settings::Load(dst,"settings.json")->at("event_reminder_sound")==false);
+    assert(Settings::Load(dst,"settings.json")->at("event_reminders_v1")==reminderPreference);
+    assert(Settings::Load(dst,"settings.json")->at("vault_auto_alarm_v1")==autoAlarmPreference);
+    assert(Settings::Load(dst,"settings.json")->at("font").at("default_scale_percent")==125);
     assert(!Exists(FilePath(dst,"settings.json"))&&!Exists(FilePath(dst,"session.json"))&&!Exists(FilePath(dst,"ach_tracked.json")));
     assert(CharacterActivity::DecodePortableLogins(nlohmann::json::parse(Get(FilePath(dst,"character_logins.json")))).at({hero,{}})==3000);
 

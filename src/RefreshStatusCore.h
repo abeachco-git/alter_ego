@@ -7,9 +7,40 @@
 #include <vector>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <cstdint>
+namespace AlterEgo {
+enum class FetchStatus { Idle, InProgress, Success, Error };
+}
 namespace AlterEgo::RefreshStatus {
+// A neutral completion must never synthesize either a red failure or a
+// green update notice. Both roster footer consumers share this projection.
+enum class RosterCompletion { None, Updated, Failed };
+inline RosterCompletion RosterOutcome(FetchStatus status){
+    return status==FetchStatus::Success?RosterCompletion::Updated:
+        status==FetchStatus::Error?RosterCompletion::Failed:RosterCompletion::None;
+}
+// Session-local activity notice, not roster freshness or proof of retrieval.
+struct RosterNotice {
+    bool fetching=false,failed=false;
+    int64_t finished=0;
+    std::string account,notice;
+    bool Matches(const std::string& visible)const{return account.empty()||visible.empty()||account==visible;}
+    void Begin(const std::string& scope){
+        // A deferred retry must not erase the previous genuine failure for
+        // the same scope or renew an old success notice.
+        if(account!=scope||!failed){finished=0;failed=false;notice.clear();}
+        account=scope;fetching=true;
+    }
+    void Sync(FetchStatus status,const std::string& message,int64_t now){
+        if(!fetching||status==FetchStatus::InProgress)return;
+        fetching=false;
+        const auto outcome=RosterOutcome(status);
+        if(outcome==RosterCompletion::None)return;
+        finished=now;failed=outcome==RosterCompletion::Failed;notice=message;
+    }
+};
 using RefreshEngine::Eligibility;
 using RefreshEngine::WaitReason;
 // Optional request-local receipt: only the admitted worker can mark a
@@ -25,6 +56,40 @@ inline bool ConsumeUpdated(std::vector<Receipt>& receipts){
     const bool updated=std::any_of(receipts.begin(),receipts.end(),[](const auto& r){return r->load()==Completion::Updated;});
     receipts.clear();return updated;
 }
+// Render-owned explicit command. Advance only from our own receipts.
+// A terminal stage with no verified result never masquerades as success.
+struct FullSync {
+    enum Stage { Idle, Characters, Storage, Collections, Progress, Finished, Changed };
+    Stage stage=Idle;
+    uint64_t generation=0;
+    Receipt pending{};
+    unsigned incomplete=0;
+    bool Running()const{return stage>=Characters&&stage<=Progress;}
+    bool Start(uint64_t epoch){
+        if(!epoch||Running())return false;
+        generation=epoch;stage=Characters;pending.reset();incomplete=0;return true;
+    }
+    void Advance(uint64_t epoch){
+        if(!Running())return;
+        if(epoch!=generation){stage=Changed;pending.reset();return;}
+        if(!pending||pending->load()==Completion::Pending)return;
+        if(pending->load()!=Completion::Updated)incomplete|=1u<<stage;
+        pending.reset();stage=static_cast<Stage>(stage+1);
+    }
+    Receipt Reserve(){
+        if(!Running()||pending)return {};
+        pending=NewReceipt();return pending;
+    }
+    static const char* Label(Stage step){
+        switch(step){
+        case Characters:return "characters and bags";
+        case Storage:return "account storage and wallet";
+        case Collections:return "collections";
+        case Progress:return "achievements and Wizard's Vault";
+        default:return "";
+        }
+    }
+};
 // Short-lived presentation sample, separate from the data projection and
 // refresh owners. The key includes scheduler time and relevant state changes.
 // The caller must still use canonical admission when dispatching requests.
@@ -39,6 +104,44 @@ public:
         return *data_;
     }
 };
+// One visible main-tab footer. Only the painted activity is retained.
+// The clock is ImGui's elapsed seconds, independent of API and reset time.
+enum class ActivityState { Ready, Working, Success, Error, Waiting };
+inline constexpr char RetryPrefix[]="Retry in ";
+struct ActivityDisplay {
+    ActivityState state=ActivityState::Ready;
+    std::string label;
+    bool Matches(ActivityState next,std::string_view text)const{
+        return state==next&&(label==text||
+            (label.compare(0,sizeof(RetryPrefix)-1,RetryPrefix)==0&&text.find(RetryPrefix)==0));
+    }
+};
+class FooterActivity {
+    ActivityDisplay shown_,pending_;
+    std::string account_;
+    uint64_t credentials_=0;
+    uint32_t id_=0;
+    int64_t lastFrame_=-1;
+    double since_=0;
+public:
+    void SetAccount(const std::string& account,uint64_t credentials){
+        if(account_==account&&credentials_==credentials)return;
+        account_=account;credentials_=credentials;lastFrame_=-1;
+    }
+    const ActivityDisplay& Observe(uint32_t id,int frame,double now,ActivityState state,const char* label){
+        const bool first=lastFrame_<0||lastFrame_+1!=frame||id_!=id;
+        id_=id;lastFrame_=frame;
+        if(first||shown_.Matches(state,label)){
+            shown_.state=state;shown_.label=label;
+            pending_.label.clear();
+        }else if(!pending_.Matches(state,label)){
+            pending_={state,label};since_=now;
+        }else if(now-since_>=2.0){
+            shown_={state,label};pending_.label.clear();
+        }
+        return shown_;
+    }
+};
 enum class Access { Allowed, NoAPI, Unverified, Denied };
 enum class Phase { Idle, Queued, Working };
 enum class Kind { Ready, NoData, NoScopes, Due, Scheduled, Sync, Disabled, Retry, Failed, NoAPI, Unverified, Denied, Queued, Working, Complete };
@@ -50,40 +153,17 @@ struct Scope {
     Eligibility eligibility;
     std::string error;
     bool periodComplete=false;
+    bool sessionBound=false; // age is provenance, not an aggregate freshness clock
 };
-inline std::string Duration(int64_t seconds){
-    seconds=std::max<int64_t>(0,seconds);
-    return std::to_string(seconds/60)+"m "+std::to_string(seconds%60)+"s";
+inline Scope Observed(int64_t stamp,bool sessionBound,bool automatic=false){
+    Scope s;s.success=stamp;s.fresh=stamp>0;s.sessionBound=sessionBound;s.automatic=automatic;
+    s.eligibility={WaitReason::Current,0,false};
+    return s;
 }
-inline std::string Age(int64_t stamp,int64_t now){
-    if(stamp<=0)return "not available";
-    if(stamp>now)return "future timestamp";
-    const auto seconds=now-stamp;
-    if(seconds<60)return "just now";
-    if(seconds<3600)return std::to_string(seconds/60)+"m ago";
-    if(seconds<86400)return std::to_string(seconds/3600)+"h ago";
-    return std::to_string(seconds/86400)+"d ago";
-}
-inline const char* Reason(WaitReason reason){
-    switch(reason){
-    case WaitReason::Due:return "Refresh due";
-    case WaitReason::ResetGrace:return "Reset propagation grace";
-    case WaitReason::ActiveInterval:return "Active refresh interval";
-    case WaitReason::Stagger:return "Staggered refresh";
-    case WaitReason::LogoutGrace:return "Logout propagation grace";
-    case WaitReason::SpecDebounce:return "Specialization change";
-    case WaitReason::Retry:return "Retry cooldown";
-    default:return "Current";
-    }
-}
-inline const char* AccessLabel(Access access){
-    switch(access){
-    case Access::NoAPI:return "No API account";
-    case Access::Unverified:return "Ownership unverified";
-    case Access::Denied:return "Missing permission";
-    default:return "Allowed";
-    }
-}
+std::string Duration(int64_t seconds);
+std::string Age(int64_t stamp,int64_t now);
+const char* Reason(WaitReason reason);
+const char* AccessLabel(Access access);
 inline bool Transient(const std::string& error){
     return error=="Rate limited; retry later"||error=="Transport failed or cancelled"||
         error=="HTTP 429"||error.rfind("HTTP 5",0)==0;
@@ -108,6 +188,23 @@ inline Kind Project(const Scope& s,int64_t now){
     if(s.eligibility.at>now)return Kind::Scheduled;
     return s.success>0?Kind::Scheduled:Kind::NoData;
 }
+// An independently observed completion may update activity before the full
+// immutable data projection is published. Never substitute its coverage.
+inline Scope WithActivityOutcome(Scope retained,const Scope& activity){
+    retained.attempt=activity.attempt;retained.phase=activity.phase;
+    retained.failed=activity.failed;retained.error=activity.error;
+    retained.eligibility=activity.eligibility;
+    return retained;
+}
+// Ordinary timed observations use the owner's existing success and attempt
+// clocks; coverage does not depend on whether work is pending.
+inline Scope TimedScope(int64_t success,int64_t attempt,int64_t now,int64_t interval,bool automatic){
+    Scope s;s.success=success;s.attempt=attempt;s.automatic=automatic;
+    s.fresh=RefreshEngine::TimedFresh(success,now,interval);
+    s.eligibility=RefreshEngine::TimedEligibility(success,attempt,now,interval);
+    return s;
+}
+const char* RetainedWarning(const Scope& s,int64_t now);
 inline int Priority(Kind k){
     switch(k){
     case Kind::Working:return 100;
@@ -128,14 +225,14 @@ inline int Priority(Kind k){
 }
 struct Aggregate {
     unsigned count=0;
-    bool missing=false;
+    bool missing=false,sessionBound=false;
     unsigned confirmed=0,current=0,failed=0,restricted=0,automatic=0,working=0,queued=0;
     int64_t nextEligible=0;
-    int64_t oldest=0,newest=0,retryAt=0;
+    int64_t oldest=0,newest=0,retryAt=0,retryDeadline=0;
     Kind kind=Kind::Ready;
     std::string firstError;
     void Add(const Scope& s,int64_t now){
-        ++count;
+        ++count;sessionBound|=s.sessionBound;
         if(s.success<=0||s.success>now)missing=true;
         else {
             if(!oldest||s.success<oldest)oldest=s.success;
@@ -158,13 +255,14 @@ struct Aggregate {
         if(s.access!=Access::Allowed)++restricted;
         const auto next=Project(s,now);
         if(next==Kind::Retry&&(!retryAt||s.eligibility.at<retryAt))retryAt=s.eligibility.at;
+        if(s.eligibility.reason==WaitReason::Retry&&s.eligibility.at>now&&(!retryDeadline||s.eligibility.at<retryDeadline))retryDeadline=s.eligibility.at;
         if(Priority(next)>Priority(kind))kind=next;
     }
     // Compose independent scoped inspections without discarding missing
     // observations or allowing a newer retrieval to mask an older one.
     void Merge(const Aggregate& other){
         if(!other.count)return;
-        count+=other.count;missing=missing||other.missing;
+        count+=other.count;missing=missing||other.missing;sessionBound|=other.sessionBound;
         confirmed+=other.confirmed;current+=other.current;failed+=other.failed;restricted+=other.restricted;
         automatic+=other.automatic;working+=other.working;queued+=other.queued;
         if(firstError.empty())firstError=other.firstError;
@@ -172,134 +270,73 @@ struct Aggregate {
         if(other.oldest&&(!oldest||other.oldest<oldest))oldest=other.oldest;
         newest=std::max(newest,other.newest);
         if(other.retryAt&&(!retryAt||other.retryAt<retryAt))retryAt=other.retryAt;
+        if(other.retryDeadline&&(!retryDeadline||other.retryDeadline<retryDeadline))retryDeadline=other.retryDeadline;
         if(Priority(other.kind)>Priority(kind))kind=other.kind;
     }
     int64_t Timestamp()const{return count&&!missing?oldest:0;}
     Kind Status()const{return count?kind:Kind::NoScopes;}
 };
+// Optional activity never adds an observation or hides a primary exception.
+inline Kind IndependentActivity(Kind primary,bool busy,bool queued){
+    if(primary!=Kind::Ready&&primary!=Kind::Complete)return primary;
+    return busy?Kind::Working:queued?Kind::Queued:primary;
+}
+// Roster completion is a separate notice, not proof of selected-character
+// coverage. A matching error is genuine, but a success cannot hide a primary
+// exception. All-account views may include any linked account's roster.
+struct RosterProjection {Kind kind;const char* label=nullptr;bool matching=false;};
+inline RosterProjection ProjectRosterNotice(Kind primary,const RosterNotice& notice,const std::string& visible,int64_t now,bool showSuccess){
+    RosterProjection result{primary,nullptr,notice.Matches(visible)};
+    if(!result.matching)return result;
+    const bool eligible=primary==Kind::Ready||primary==Kind::Complete||primary==Kind::NoData||primary==Kind::NoScopes;
+    const bool recent=notice.finished>0&&now>=notice.finished&&now-notice.finished<5;
+    if(notice.fetching&&eligible){result.kind=Kind::Working;result.label="Refreshing character list";}
+    else if(!notice.fetching&&recent&&notice.failed&&Priority(primary)<Priority(Kind::Failed)){
+        result.kind=Kind::Failed;result.label="Character list failed";
+    }else if(!notice.fetching&&recent&&!notice.failed&&showSuccess&&eligible){
+        result.kind=Kind::Complete;result.label="Character list updated";
+    }
+    return result;
+}
 // Retrieval age is not freshness: an inactive character can remain current
 // indefinitely. Keep the full-coverage timestamp contract for consumers.
-inline std::string CoverageLabel(const Aggregate& a,int64_t now){
-    if(!a.count)return "No retrieval scopes";
-    if(!a.newest)return "Not retrieved";
-    if(a.missing)return "Incomplete retrieval";
-    if(a.Status()==Kind::Ready)return "All scopes current";
-    return "Oldest " + Age(a.oldest,now);
-}
+std::string CoverageLabel(const Aggregate& a,int64_t now);
 // Presentation only: pending work and failed attempts do not erase retained data.
-inline std::string FreshnessLabel(const Aggregate& a){
-    if(!a.count)return "No data selected";
-    if(!a.confirmed)return "Not retrieved";
-    if(a.missing||a.confirmed<a.count)return "Incomplete data";
-    if(a.restricted)return "Data unverified";
-    return a.current==a.count?"Up to date":"Refresh due";
-}
+std::string FreshnessLabel(const Aggregate& a);
 enum class Tone { Normal, Warning };
 struct DisplayRow { std::string label,value; Tone tone=Tone::Normal; };
 using DisplayRows=std::vector<DisplayRow>;
 // A single bounded exception, never a diagnostic transcript.
-inline std::string CompactIssue(const std::string& raw){
-    std::string result;
-    bool space=false;
-    for(unsigned char c:raw){
-        if(c=='\r'||c=='\n'||c=='\t'||c==' '){space=!result.empty();continue;}
-        if(space){result+=' ';space=false;}
-        result+=static_cast<char>(c);
-        if(result.size()>120){
-            size_t end=117;
-            while(end>0&&(static_cast<unsigned char>(result[end])&0xc0)==0x80)--end;
-            result.resize(end);result+="...";break;
-        }
-    }
-    return result;
+std::string CompactIssue(const std::string& raw);
+void AppendRosterActivity(DisplayRows& rows,const RosterNotice& notice,const std::string& visible,int64_t now);
+DisplayRow ScopeRow(const std::string& label,const Scope& s,int64_t now);
+DisplayRow GroupRow(const std::string& label,const Aggregate& a,int64_t now=0);
+DisplayRows ActivityRows(const Aggregate& a,int64_t now,bool idle);
+// One exhaustive label mapping; compact character diagnostics retain their
+// established wording and minute-rounded retry countdown.
+enum class LabelStyle { Activity, Compact };
+std::string StatusLabel(Kind kind,int64_t now,int64_t retryAt,LabelStyle style);
+std::string ActivityLabel(Kind kind,int64_t now=0,int64_t retryAt=0);
+// Independent diagnostics never participate in the required coverage aggregate.
+DisplayRow ScopeActivityRow(const std::string& label,const Scope& s,int64_t now);
+// Derived availability has no retrieval timestamp. Use it only for an
+// independent activity row, never for an aggregate of timed observations.
+DisplayRow AvailabilityActivityRow(const std::string& label,bool available,bool working,bool failed,
+        bool automatic,int64_t eligibleAt,int64_t now,const std::string& error={});
+// Exact ID owners expose claims and independent failure/cooldown evidence.
+inline Scope IdScope(int64_t success,int64_t now,int64_t interval,bool automatic,bool pending,bool failed,int64_t retrySeconds,const char* failure){
+    auto scope=TimedScope(success,0,now,interval,automatic);
+    scope.phase=pending?Phase::Queued:Phase::Idle;
+    scope.failed=failed||retrySeconds>0;
+    if(scope.failed)scope.error=failure;
+    if(retrySeconds>0)scope.eligibility={WaitReason::Retry,RefreshEngine::AddSeconds(now,retrySeconds),false};
+    return scope;
 }
-inline DisplayRow ScopeRow(const std::string& label,const Scope& s,int64_t now){
-    if(s.access!=Access::Allowed)return {label,AccessLabel(s.access),Tone::Warning};
-    if(s.success<=0||s.success>now)return {label,"Not retrieved",Tone::Warning};
-    if(!s.fresh)return {label,Age(s.success,now)+" (due)",Tone::Warning};
-    return {label,s.periodComplete?"Complete":Age(s.success,now)};
-}
-inline DisplayRow GroupRow(const std::string& label,const Aggregate& a,int64_t now=0){
-    const bool current=a.count&&a.current==a.count&&!a.missing;
-    std::string value=FreshnessLabel(a);
-    if(current&&now&&a.oldest)value=a.oldest==a.newest?Age(a.oldest,now):"Oldest "+Age(a.oldest,now);
-    return {label,value,current?Tone::Normal:Tone::Warning};
-}
-inline DisplayRows ActivityRows(const Aggregate& a,int64_t now,bool idle){
-    DisplayRows rows;
-    if(a.count)rows.push_back({"Automatic refresh",a.automatic==a.count?"Enabled":a.automatic?"Partially enabled":"Off"});
-    if(a.working||a.queued){
-        if(a.working)rows.push_back({"Active retrievals",std::to_string(a.working)});
-        if(a.queued)rows.push_back({"Queued retrievals",std::to_string(a.queued)});
-    }else if(idle&&a.nextEligible>now)
-        rows.push_back({"Next eligible",Duration(a.nextEligible-now)});
-    if(a.failed)rows.push_back({"Failed retrievals",std::to_string(a.failed),Tone::Warning});
-    if(a.restricted)rows.push_back({"Unavailable datasets",std::to_string(a.restricted),Tone::Warning});
-    return rows;
-}
-inline std::string ActivityLabel(Kind kind,int64_t now=0,int64_t retryAt=0){
-    switch(kind){
-    case Kind::Working:return "Refreshing";
-    case Kind::Queued:return "Queued";
-    case Kind::Complete:return "Complete";
-    case Kind::Retry:return retryAt>now?"Retry in "+Duration(retryAt-now):"Retry pending";
-    case Kind::Sync:return "Awaiting sync";
-    case Kind::Disabled:return "Auto-refresh off";
-    case Kind::NoAPI:return "API unavailable";
-    case Kind::Denied:return "Permission denied";
-    case Kind::Unverified:return "Unverified";
-    case Kind::Failed:return "Refresh failed";
-    default:return "Ready";
-    }
-}
-inline std::string CoverageDetails(const Aggregate& a,int64_t now){
-    if(!a.count)return "No retrieval scopes";
-    std::string result="Most recent retrieval: "+Age(a.newest,now)+
-        "\nOldest retained retrieval: "+Age(a.oldest,now);
-    if(a.missing)result+="\nComplete retrieval not confirmed for all scopes.";
-    return result;
-}
-inline std::string OldestGroupRetrieval(const Aggregate& a,int64_t now){
-    if(!a.count)return {};
-    if(!a.oldest)return "; no confirmed retrieval";
-    return "; oldest retained: "+Age(a.oldest,now)+(a.missing?" (incomplete)":"");
-}
-inline std::string Label(Kind kind,int64_t now=0,int64_t retryAt=0){
-    switch(kind){
-    case Kind::NoData:return "Not retrieved";
-    case Kind::NoScopes:return "No scopes";
-    case Kind::Due:return "Refresh due";
-    case Kind::Scheduled:return "Scheduled";
-    case Kind::Sync:return "Awaiting sync";
-    case Kind::Disabled:return "Auto disabled";
-    case Kind::Retry:return retryAt>now?"Retry in "+std::to_string((retryAt-now-1)/60+1)+"m":"Retry cooldown";
-    case Kind::Failed:return "Failed";
-    case Kind::NoAPI:return "No API";
-    case Kind::Unverified:return "Unverified";
-    case Kind::Denied:return "Permission denied";
-    case Kind::Queued:return "Queued";
-    case Kind::Working:return "Refreshing";
-    case Kind::Complete:return "Complete";
-    default:return "Ready";
-    }
-}
-inline std::string Describe(const Scope& s,int64_t now,int64_t sharedLogoutAt=0){
-    std::string text=s.success<=0?"Not retrieved":s.success>now?"Unverified timestamp":s.periodComplete?"Complete for period":s.fresh?"Current":"Stale";
-    text+="; last success: "+Age(s.success,now);
-    if(s.attempt>0)text+="; last attempt: "+Age(s.attempt,now);
-    if(s.access!=Access::Allowed)text+="; "+std::string(AccessLabel(s.access));
-    else if(!s.automatic)text+="; automatic refresh disabled";
-    else if(!s.demandAllowed)text+="; awaiting eligible account demand";
-    else if(s.eligibility.reason!=WaitReason::Current&&
-        !(sharedLogoutAt&&s.eligibility.reason==WaitReason::LogoutGrace&&s.eligibility.at==sharedLogoutAt)){
-        text+="; "+std::string(Reason(s.eligibility.reason));
-        if(s.eligibility.at>now)text+=" "+Duration(s.eligibility.at-now);
-    }
-    else if(s.eligibility.reason==WaitReason::Current&&s.eligibility.at>now)text+="; next eligible in "+Duration(s.eligibility.at-now);
-    if(s.phase!=Phase::Idle)text+="; "+Label(s.phase==Phase::Queued?Kind::Queued:Kind::Working);
-    if(!s.error.empty())text+="; "+s.error;
-    return text;
-}
+DisplayRow AggregateActivityRow(const std::string& label,const Aggregate& a,int64_t now);
+std::string CoverageDetails(const Aggregate& a,int64_t now);
+std::string OldestGroupRetrieval(const Aggregate& a,int64_t now);
+std::string Label(Kind kind,int64_t now=0,int64_t retryAt=0);
+std::string Describe(const Scope& s,int64_t now,int64_t sharedLogoutAt=0);
 // Read-only phase registry for shared endpoint owners. Multiple consumers can
 // queue behind one active owner for the same exact key. No admission semantics.
 template<class Key> class WorkPhases {
@@ -348,9 +385,9 @@ public:
     void Activate(const CharacterKey& key,uint32_t mask){
         auto i=rows_.find(key);if(i!=rows_.end())i->second.active=mask&i->second.requested;
     }
-    void Finish(const CharacterKey& key,uint32_t verified,int64_t now,const std::string& detail={}){
+    void Finish(const CharacterKey& key,uint32_t verified,int64_t now,const std::string& detail={},uint32_t deferred=0){
         auto i=rows_.find(key);if(i==rows_.end())return;
-        auto& r=i->second;r.verified=verified&r.requested;r.failed=r.requested&~r.verified;
+        auto& r=i->second;r.verified=verified&r.requested;r.failed=r.requested&~(r.verified|deferred);
         r.phase=Phase::Idle;r.active=0;r.finished=now;r.detail=detail;
     }
     void Stop(int64_t now,const std::string& detail){

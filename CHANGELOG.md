@@ -27,6 +27,8 @@ These entries describe the forthcoming independent DLL release. Main integration
 - Read-only contextual weapon references with attunement/Weaver, specialization variants, aquatic skills, conditional mechanics and clickable flip/chain previews.
 - Optional active-character Loadout mismatch indicator and Inventory quick-access shortcut.
 - Independent ArenaNet Standard/Full and shared Wiki Reference public seeds, optional missing/reset-owner bootstrap and offline startup-only compatible import, preserving fresher observations and original timestamps. Existing healthy databases are never periodically replaced.
+- Selected skin and Inventory acquisition details with expandable alternative paths, typed vendor costs, available stock and explicit unknowns; Wallet reverse offer references.
+- Shopping compares verified stock, Trading Post and cached direct vendor offers, with grouped alternatives, resource and requirement filters, and no Wiki retrieval during Shopping interactions.
 
 ### Changed
 - Group gear, skin, owned-item and Loadout assignment actions by target; share native link/name menus and consistent action icons across viewers and editors.
@@ -55,6 +57,6 @@ These entries describe the forthcoming independent DLL release. Main integration
 ### Known limitations
 - GW2 API snapshots may lag behind the game; some fashion, gathering glyph and companion details may be unavailable.
 - Character loading relies on version-sensitive memory integration.
-- Authenticated multi-account, migration, release packaging and in-game validation remain outstanding.
+- Authenticated multi-account and integrated in-game validation, including D3 live acceptance, and public DLL release packaging remain outstanding.
 
 See the [roadmap](docs/roadmap.md) for internal work, [development status](docs/development-status.md) for validation and the [release checklist](docs/release-checklist.md) for release gates.

@@ -28,6 +28,27 @@ inline F::Eligibility Eligibility(Dataset dataset,EvidenceAge age,int64_t now,bo
     if(!p.interval)return {};
     return F::TimedEligibility(age.qualified,age.failedAttempt,now,p.interval,manual,0,0,p.retry);
 }
+// Selected no-facts results use the existing bounded session retry registry,
+// without manufacturing durable failed-attempt or coverage evidence.
+inline F::Eligibility SelectedEligibility(Dataset dataset,EvidenceAge age,F::ScopedStatus session,int64_t now){
+    auto result=Eligibility(dataset,age,now);
+    if(session.retrySeconds>0){
+        const auto at=F::AddSeconds(now,session.retrySeconds);
+        if(result.due||result.at<at)return {F::WaitReason::Retry,at,false};
+    }
+    return result;
+}
+inline const char* SelectedIssue(EvidenceAge age,F::ScopedStatus session){
+    using O=ApiActivity::ScopeOutcome;
+    if(session.retrySeconds>0){
+        if(session.outcome==O::Failed)return "Wiki retrieval failed";
+        if(session.outcome==O::Invalid)return "Invalid Wiki response";
+        if(session.outcome==O::Partial)return nullptr;
+    }
+    // Historical attempts included unqualified empty responses. Do not
+    // assert an exact failure type without outcome evidence.
+    return age.failedAttempt>age.qualified?"Previous Wiki attempt unverified":nullptr;
+}
 inline bool Meaningful(Demand demand,F::ScopeKind kind){
     switch(demand){
     case Demand::Browsing:return false;
@@ -177,7 +198,7 @@ public:
         claim_->Finish(stop_()?O::Cancelled:O::Failed,true);
     }
     bool& Attempted(){return attempted_;}
-    void Observe(const Skinventory::HttpResponse& response){attempted_=attempted_||response.attempted;}
+    void Observe(const Skinventory::HttpResponse& response){response.AccumulateCompletedAttempt(attempted_);}
     void Complete(ApiActivity::ScopeOutcome outcome,bool retained=false){
         finished_=true;claim_->Finish(outcome,retained);
     }

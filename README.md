@@ -20,6 +20,8 @@ You can link multiple Guild Wars 2 accounts and use the same saved loadouts acro
 4. Open Alter Ego's addon options in Nexus, enter your API key and link your account. You can link additional accounts here as well.
 5. Open Alter Ego using its Nexus quick-access icon. Select a character in **Characters** to view its equipment and build. Use **Refresh** if you need to request updated data.
 
+**First startup:** Alter Ego progressively initializes its local data and public reference databases. Quick Access and available local views can appear before all data is ready; downloads and import may take a minute or longer on a new installation. The game should remain responsive during initialization.
+
 Automatic API refresh is enabled by default after a usable account key is linked. The first retrieval can take time; the addon caches retrieved information so it can be browsed while newer data is being requested.
 
 <details>
@@ -116,18 +118,18 @@ Find items across your linked accounts without switching characters or opening e
 
 - Search character bags, equipped items, bank, shared inventory, material storage, Legendary Armory and accessible guild storage.
 - Browse wallet balances and uncollected Trading Post deliveries.
-- Switch between List, Groups and physical Inventory views. Browse bags with their recorded slot positions, or search and filter by storage, character, binding, rarity and other properties.
-- Inspect quantities, exact reported item locations and available price estimates. Right-click an eligible character-owned item to use **Fast Load** and switch directly to its holder.
+- Switch between List, Groups and physical Inventory views. Browse bags with their recorded slot positions, or search and filter by storage, character, binding, equipment category, armor weight and type, weapon type, rarity and other properties.
+- Inspect quantities, exact reported item locations and available price estimates. Selected item details can show known acquisition routes; wallet details can show known offers using that currency. Right-click an eligible character-owned item to use **Fast Load** and switch directly to its holder.
 - Open Inventory directly from its separate Nexus quick-access shortcut, with the search field ready for use.
 
 Trading Post estimates are based on available cached prices and do not guarantee a sale. An item being owned does not necessarily mean it can be transferred or equipped by another character.
 
-| Find Items and Fast Load | Physical Inventory |
+| Item locations, acquisition and Fast Load | Physical Inventory |
 | --- | --- |
 | [![Find Items and Fast Load](screenshots/inventory-item-locations.png)](screenshots/inventory-item-locations.png) | [![Physical Inventory](screenshots/inventory-physical.png)](screenshots/inventory-physical.png) |
 
 <details>
-<summary>Inventory filter controls</summary>
+<summary>Inventory filters — storage and equipment classification</summary>
 
 [![Inventory Filters](screenshots/inventory-filters.png)](screenshots/inventory-filters.png)
 
@@ -135,11 +137,13 @@ Trading Post estimates are based on available cached prices and do not guarantee
 
 ### Skins
 
-Explore your wardrobe in list or grid view, find unlocked or missing skins, inspect collection progress and keep a shopping list of skins you want to acquire. The item-to-skin catalog matches multiple eligible acquisition items to the same skin and compares available Trading Post listings to find the cheapest known option. Search and filter by armor weight, weapon type, rarity and ownership; inspect available vendor links and cached acquisition prices.
+Explore your wardrobe in Groups, List or Grid view, find unlocked or missing skins, inspect collection progress and keep a shopping list of skins you want to acquire. Search and filter by category, armor weight and type, weapon type, rarity and ownership. Select a skin to explore known acquisition methods, including vendor offers, recipes, containers and achievement rewards where supported. Expand individual paths for more detail; missing information does not mean no route exists.
+
+Shopping compares the items you already own, Trading Post listings and known direct vendor offers. Verified personal stock takes priority; a current, comparable gold-only vendor offer replaces a Trading Post listing only when it is cheaper. Inspect alternative costs, required currencies or materials, resource shortages and purchase requirements; filter by source, currency or material, available resources and requirements. Mixed or unknown costs are not converted into invented gold values. Shopping uses cached reference data rather than querying the Wiki; deeper acquisition exploration is available in the selected skin details.
 
 Native in-game appearance preview is available when the optional compatible [Pie UI](https://github.com/PieOrCake/pie_ui) integration is present.
 
-| Skin Browser | Shopping List |
+| Skin Browser and acquisition paths | Shopping List and purchase filters |
 | --- | --- |
 | [![Skin Browser](screenshots/skins-browser.png)](screenshots/skins-browser.png) | [![Shopping List](screenshots/skins-shopping.png)](screenshots/skins-shopping.png) |
 
@@ -147,15 +151,17 @@ Native in-game appearance preview is available when the optional compatible [Pie
 
 Keep track of your objectives and recurring content:
 
-- **Wizard's Vault:** View daily, weekly and special objectives, reset countdowns, suggested locations, copyable waypoint links and event timers for supported objectives.
+- **Wizard's Vault:** View daily, weekly and special objectives, reset countdowns, suggested locations, copyable waypoint links and event timers for supported objectives. Supported chat-link menus also offer **Whisper Self**, which sends a clickable link to the active character using the game's Chat Command binding; it requires a compatible focused game client and can replace an unfocused chat draft. Right-click a scheduled event to set or cancel a one-time reminder ten minutes before its start. Notifications remain available with the main window closed and support dismissal, a five-minute snooze when time permits, and qualified waypoint copying. The optional Windows sound is enabled by default. Reminders end at the event start or addon unload.
 - **Clears:** Track daily fractals, raid bounties, weekly strikes and raid encounters. Preview upcoming fractal and raid bounty rotations; forecasts are marked unverified until confirmed. Both Clears and Vault support collapsible sections, completion filters and adjustable section layouts.
-- **Achievements:** Search achievements, review saved progress, tier and objective details, earned and remaining achievement points, rewards and category counts. Filter goals and pin them to a compact tracker.
+- **Achievements:** Search achievements, review saved progress, tier and objective details, earned and remaining achievement points, rewards and category counts. Filter goals and pin them to a compact tracker. Right-click an achievement, category or named objective to search GuildJen for community guides.
 
 | Wizard's Vault | Clears |
 | --- | --- |
 | [![Wizard's Vault](screenshots/wizards-vault.png)](screenshots/wizards-vault.png) | [![Clears](screenshots/clears.png)](screenshots/clears.png) |
 
-![Achievements](screenshots/achievements.png)
+**Achievement progress, objectives and rewards**
+
+![Achievement progress, objectives and rewards](screenshots/achievements.png)
 
 ### Statistics
 
@@ -165,6 +171,8 @@ Discover more about your account and how you play, either for one linked account
 - Compare playtime, deaths and deaths per hour, with sortable character statistics and profession summaries.
 - Review bag and template capacity, crafting disciplines, race and gender distribution.
 - Browse available account profile, progression, storage, armory and collection statistics.
+
+Arrange the dashboard's smart cards using the layout editor: drag, resize, hide or collapse cards, with changes saved for later sessions. Character table column order can be customized independently. Collection counts depend on available qualified account and reference data; exact completion percentages are not guaranteed.
 
 Character statistics describe the known current roster. Account lifetime playtime is reported separately where available. Information that has not been retrieved or verified is shown as unknown rather than treated as zero.
 
@@ -180,6 +188,7 @@ Character statistics describe the known current roster. Account lifetime playtim
 | Gear a new character | Import or create a Library loadout, then open Compare. |
 | Check whether my equipment matches my intended build | Assign an Expected Loadout and review Compare. |
 | Find an item I already own | Open Inventory and search for the item. |
+| Find a way to acquire a missing skin | Select it in Skins to explore acquisition paths, or compare direct purchase options in Shopping List. |
 | Complete my daily or weekly objectives | Open Wizard's Vault or Clears. |
 | Work toward a long-term achievement | Find it in Achievements and pin it to the tracker. |
 | Find my most-played character or next birthday | Open Statistics. |
@@ -204,7 +213,7 @@ Optional Nexus event integrations include **Events: Chat** for chat link detecti
 
 Place a PNG or JPEG named exactly after your character (for example, `My Ranger.png`) in `<GW2>/addons/AlterEgo/portraits/` and reselect the character. Rename the file yourself if your character is renamed. Characters with identical names share a portrait.
 
-For custom fonts, place a `.ttf` file in `<GW2>/addons/AlterEgo/fonts/` and select it in Nexus options.
+In Nexus options > Alter Ego > Appearance, select Nexus Default with 100–150% relative text scaling, or an installed Windows font with a native pixel size. Segoe UI Regular (`segoeui.ttf`) is recommended on Windows 10 and 11. Install additional standalone `.ttf` or `.otf` fonts through Windows (right-click Install or Install for all users, normally `C:\Windows\Fonts`), then use Refresh fonts. Per-user Windows font installations are also discovered. Font collections and bitmap fonts are not supported. Alter Ego does not bundle fonts or read its former custom-font folder. Previous addon-folder font selections fall back to Nexus default; existing files are not deleted.
 
 </details>
 
@@ -227,9 +236,11 @@ Alter Ego uses independent public reference caches. Standard (default) and Full 
 | --- | --- |
 | ArenaNet Standard (default) | [Standard ZIP](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-standard.zip) |
 | ArenaNet Full | [Full ZIP](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) |
-| Wiki Reference (shared) | [Wiki ZIP](https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v1/wiki-reference.zip) |
+| Wiki Reference (shared; current reader) | [Wiki ZIP](https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v2/wiki-reference.zip) |
 
-ArenaNet has a weekly release cadence. Wiki bulk generation has an independent 30-day interval from verified publication or the last unchanged/unavailable collection disposition. Both recurring production schedules are maintainer-authorized. Runtime refreshes retain original observation ages and qualified local evidence. Wiki coverage is partial, not proof that an acquisition route does not exist.
+Older preview DLLs that require Wiki reader contract 1 should use the [legacy Wiki ZIP](https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v1/wiki-reference.zip). Current builds use reader contract 2; Storage Rev 1 is unchanged.
+
+On a new installation, Alter Ego can automatically download the Standard and Wiki Reference seeds; Full is optional. The downloads save initial API and Wiki retrieval work. ArenaNet seeds are published on a weekly cycle, while the Wiki seed follows a separate approximately monthly cycle. Existing healthy caches are not periodically replaced; normal retrieval and manual updates preserve newer valid local information. Wiki coverage is partial.
 
 <details>
 <summary>Advanced seed options and offline installation</summary>
@@ -237,16 +248,12 @@ ArenaNet has a weekly release cadence. Wiki bulk generation has an independent 3
 In Nexus > Alter Ego > Maintenance & Diagnostics > Public reference catalogs:
 
 - Choose Standard or Full. **Download Seed** and **Import Local File** stage ArenaNet data; **Download Wiki Seed** and **Import Wiki File** stage the separate Wiki owner.
-- Automatic seed download is on by default for missing or explicitly reset owners. Existing saved preferences (including Full or automatic download off) are retained. Healthy client databases are not periodically replaced.
+- Automatic seed download is on by default for missing or explicitly reset owners. Healthy client databases are not periodically replaced.
 - For offline installation, select the corresponding ZIP or database through its local import action. Alternatively, while the game is closed, extract the selected ArenaNet ZIP's `public_anet.db` and `public_anet.db.sha256` into `AlterEgo/public-seed/`; the ArenaNet ZIP itself is not a direct startup input. Place `wiki-reference.zip` (or its extracted `public_wiki.db` and matching checksum) in that same folder. Do not mix the Standard and Full database files.
 - Seed verification and typed merge run at the next addon startup, preserving newer valid local observations. Original files selected through the file picker are retained; successfully imported manually placed copies are consumed.
 - If a seed is unavailable or rejected, normal eligible API/Wiki retrieval and embedded Wiki fallbacks remain available. Shopping uses cached Wiki evidence, without initiating Wiki requests.
 
-The retired AE1P `cache/public.db` is not used as either new public owner. Follow the [unloaded reset and rollback procedure](docs/storage.md#clean-public-cache-reset-and-rollback); never rename that database to one of the new filenames.
-
 </details>
-
-**Upgrading from #1297 to #1378:** Exit Guild Wars 2 completely, back up your data, move aside the retired `cache/public.db` and any matching SQLite sidecars and retired seed inputs, then replace the DLL and restart. The two new public caches initialize independently, automatically using the selected ArenaNet profile and shared Wiki seed if enabled. No Library, settings, account, private cache, market or artwork reset or API key relink is required for this specific upgrade. The first import may take longer; do not interrupt it merely because startup is slower. See the [exact upgrade and rollback steps](docs/storage.md#clean-public-cache-reset-and-rollback). For other older incompatible experimental builds, use the supported portable exports as appropriate; do not assume the same compatibility.
 
 See [Privacy](PRIVACY.md) for how data and credentials are handled.
 
@@ -261,6 +268,8 @@ Alter Ego is a companion for browsing, planning and tracking, not a system for a
 - Preview builds may have bugs or incomplete features; report problems with the addon version and steps to reproduce.
 
 **Artwork and memory usage:** Nexus manages loaded artwork textures and retains them until Guild Wars 2 is closed. Extended browsing of items, skins and other artwork may gradually increase graphics memory usage. Restarting the game releases these resources.
+
+**Addon reloads:** GCC-built previews may retain approximately 89 KiB of process memory each time Alter Ego is unloaded and reloaded through Nexus while Guild Wars 2 remains running. This is a known potential memory leak associated with DLL reloads, not opening or closing the Alter Ego window. Normal use is not expected to be affected; substantial accumulation would require unusually frequent reloads (thousands in a single game session). Completely closing and restarting Guild Wars 2 releases the retained memory; restarting Windows is not necessary.
 
 ## Help and development
 
@@ -287,3 +296,7 @@ Alter Ego is an unofficial fan project and is not affiliated with or endorsed by
 ## Comparison report
 
 [Original vs. Forked — December 4, 2026 (PDF)](docs/alter-ego-comparison-2026-12-04.pdf)
+
+## Optional GW2 Live companion
+
+In Alter Ego settings, expand GW2 Live and choose **Open companion folder**. Place a trusted compatible Windows x64 `GW2Live.dll` in that folder, enable Live, select **Install local DLL**, then restart the game. For a replacement, repeat with the new DLL. Managed GitHub updates require explicit approval and never silently replace a manual selection. No independent signing setup is required. Local installation works offline. Only install code you trust; ordinary API fallback remains available. See [the companion contract](docs/live-companion-distribution.md).

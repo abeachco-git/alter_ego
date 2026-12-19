@@ -11,9 +11,8 @@ uint32_t Slot::UniqueId() const {
 }
 namespace {
 constexpr uint32_t Weaver=56,Holosmith=57,Virtuoso=66,Untamed=72,Troubadour=73;
-bool Spear(const std::string& t){return t=="Spear"||t=="Harpoon";}
-bool AquaticOnly(const std::string& t){return t=="Speargun"||t=="Trident";}
-std::string Canonical(const std::string& t){return Spear(t)?"Spear":EquipmentChoice::CanonicalWeaponType(t);}
+using EquipmentChoice::IsSpearWeaponType;
+std::string Canonical(const std::string& t){return EquipmentChoice::CanonicalWeaponType(t);}
 bool TwoHanded(const std::string& t,const Weapons& weapons){
     for(const auto& [name,data]:weapons)if(Canonical(name)==Canonical(t)&&data.two_handed)return true;
     for(const auto& e:EquipmentChoice::PhysicalWeaponTypes)if(Canonical(t)==Canonical(e.name))return e.twoHanded;
@@ -133,7 +132,7 @@ Slot ResolveSlot(const WeaponSlotCandidates& groups,const Context& c,const std::
     if(s.candidates.empty())return s;
     // NoUnderwater is not a universal underwater-only indicator. The special
     // shared Spear source family has distinct land/water weapon bars.
-    if(Spear(type)){
+    if(IsSpearWeaponType(type)){
         bool complete=true;
         for(auto& x:s.candidates){
             if(!Verified(defs,x.id,c,type,index)||!defs.at(x.id).noUnderwater.has_value()){complete=false;continue;}
@@ -220,7 +219,7 @@ Bar Resolve(const Weapons& weapons,const Context& c,const Definitions& defs){
     auto fill=[&](const std::string& type,int first,int end){
         if(type.empty())return;
         const bool aquatic=c.environment==Environment::Aquatic;
-        if((aquatic&&!Spear(type)&&!AquaticOnly(type))||(!aquatic&&AquaticOnly(type))){
+        if(!EquipmentChoice::WeaponEnvironmentAllowed(aquatic?"WeaponAquaticA":"WeaponA1",type)){
             for(int i=first;i<end;++i)result[i].evidence=Evidence::Inapplicable;
             return;
         }

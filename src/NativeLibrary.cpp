@@ -75,7 +75,7 @@ Snapshot Repository::ReadUnlocked() {
         while(q.Step()) snapshot.fashion.push_back(ReadFashion(db_,q));
     }
     {
-        auto q=db_.Prepare(("SELECT id,fashion_id,modes_present,equipment_set_id,"+Select(metadataFields)+
+        auto q=db_.Prepare(("SELECT id,fashion_id,modes_present,equipment_set_id,"+LoadoutMetadataColumns()+
             " FROM loadouts ORDER BY ordinal,id").c_str());
         while(q.Step()) snapshot.loadouts.loadouts.push_back(ReadLoadout(db_,q));
     }

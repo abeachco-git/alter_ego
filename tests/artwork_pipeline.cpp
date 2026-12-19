@@ -1,4 +1,6 @@
 #include "../src/ArtworkIndex.h"
+#include "../src/WikiSkinDescription.h"
+#include "../src/ExternalResourceSafety.h"
 #include "../src/ArtworkRequest.h"
 #include "../src/ArtworkScheduling.h"
 #include "../src/BackgroundWorkers.h"
@@ -24,6 +26,13 @@ long long Us(Clock::time_point start){
 }
 }
 int case_artwork_pipeline(int,char**){
+    {
+        const std::string source="{{Skin infobox\n| id = 42\n| acquisition = [[Collection reward]]\n| collection = [[Example collection]]\n| set = [[Example armor]]\n}}\n{{Item infobox\n| acquisition = Wrong item\n}}";
+        const auto desc=AlterEgo::WikiSkinDescription::Read(source,42);
+        assert(desc.acquisition=="Collection reward"&&desc.collection=="Example collection"&&desc.set=="Example armor");
+        assert(AlterEgo::WikiSkinDescription::Read(source,43).acquisition.empty());
+        assert(AlterEgo::WikiSkinDescription::Read("{{Skin infobox\n| acquisition = No identity\n}}",42).acquisition.empty());
+    }
     namespace A=AlterEgo::ArtworkIndex;
     namespace S=AlterEgo::ArtworkScheduling;
     namespace fs=std::filesystem;
@@ -34,6 +43,34 @@ int case_artwork_pipeline(int,char**){
     const unsigned char png[]={
         137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,0,0,0,0,
         0,0,0,1,73,68,65,84,0,0,0,0,0,0,0,0,0,73,69,78,68,0,0,0,0};
+    {
+        namespace R=AlterEgo::ExternalResource;
+        const std::string body(reinterpret_cast<const char*>(png),sizeof(png));
+        const auto path=(scratch.dir/"published.png").u8string();
+        const auto remove=[](const std::string& p){std::error_code ec;fs::remove(p,ec);};
+        const auto keep=[](const std::string&,const std::string&){return false;};
+        const auto running=[]{return false;};
+        bool remoteFailure=false;
+        {std::ofstream previous(path,std::ios::binary);previous<<"previous";}
+        assert(!R::PublishArtwork(200,"bad image",path,&remoteFailure,running,keep,remove)&&remoteFailure);
+        assert(!R::PublishArtwork(503,body,path,&remoteFailure,running,keep,remove)&&remoteFailure);
+        assert(!R::PublishArtwork(200,body,path,&remoteFailure,running,keep,remove)&&!remoteFailure);
+        assert(!fs::exists(path+".part"));
+        std::string retained;
+        assert(R::ReadBoundedFile(path,retained,100)&&retained=="previous");
+        const auto missing=(scratch.dir/"missing"/"image.png").u8string();
+        assert(!R::PublishArtwork(200,body,missing,&remoteFailure,running,keep,remove)&&!remoteFailure);
+        int checks=0;
+        assert(!R::PublishArtwork(200,body,path,&remoteFailure,[&]{
+            if(++checks!=3)return false;
+            assert(fs::exists(path+".part"));return true;
+        },keep,remove)&&!remoteFailure);
+        assert(!fs::exists(path+".part")&&R::ReadBoundedFile(path,retained,100)&&retained=="previous");
+        const auto destination=(scratch.dir/"new.png").u8string();
+        assert(R::PublishArtwork(200,body,destination,&remoteFailure,running,
+            [](const std::string& from,const std::string& to){std::error_code ec;fs::rename(from,to,ec);return !ec;},remove));
+        assert(!remoteFailure&&R::LocalAssetValid(destination)&&!fs::exists(destination+".part"));
+    }
     const auto write=[&](const std::string& key){
         std::ofstream f(cache/"textures"/(key+".png"),std::ios::binary);
         f.write(reinterpret_cast<const char*>(png),sizeof(png));assert(f.good());
@@ -64,7 +101,8 @@ int case_artwork_pipeline(int,char**){
             A::WithDb(dbPath,[&](auto& db){assert(A::StoreIcon(db,key,file.extension().u8string(),true));});
         }
         const auto oldWork=Us(start);
-        std::vector<std::string> pending(keys.begin(),keys.begin()+n),ready;
+        std::vector<std::string> pending(keys.begin(),keys.begin()+n);
+        S::ReadyQueue<std::string> ready;
         std::size_t writes=0,localChecks=0;
         start=Clock::now();
         while(!pending.empty()){
@@ -95,7 +133,7 @@ int case_artwork_pipeline(int,char**){
         start=Clock::now();
         for(uint32_t id=1;id<=n;++id)assert(loaded.count(keys[id-1]));
         const auto revisit=Us(start);
-        assert(S::Take(ready,S::IconFrame).empty());
+        assert(ready.empty()&&!ready.Pending());
         std::cout<<"artwork_pipeline: "<<n<<" cached; baseline_work_us="<<oldWork
             <<"; baseline_fixed_delay_us="<<(n-1)*100000ULL<<"; local_ready_us="<<localWork
             <<"; baseline_writes="<<n<<"; local_writes="<<writes<<"; frames="<<frames
@@ -113,11 +151,33 @@ int case_artwork_pipeline(int,char**){
     unsigned streak=0;
     for(unsigned n=0;n<S::UrgentBurst;++n)assert(S::PopFair(urgent,streak).priority);
     assert(S::PopFair(urgent,streak).order==1);
-    std::vector<int> burst(100,1);std::mutex frameMutex;
+    S::ReadyQueue<int> burst;for(unsigned i=0;i<100;++i)burst.emplace_back(1);std::mutex frameMutex;
     auto fakeNow=Clock::now();unsigned calls=0;
     const auto published=S::PublishFrame(burst,frameMutex,S::IconFrame,S::IconFrameTime,[]{return false;},
         [&](int){++calls;fakeNow+=milliseconds(1);},[&]{return fakeNow;});
     assert(published==2&&calls==2&&burst.size()==98);
+    // The empty production helper does not even read the frame clock.
+    S::ReadyQueue<unsigned> racing;
+    unsigned clockReads=0;
+    assert(S::PublishFrame(racing,frameMutex,S::IconFrame,S::IconFrameTime,[]{return false;},
+        [](unsigned){assert(false);},[&]{++clockReads;return Clock::now();})==0&&clockReads==0);
+    std::atomic<unsigned> received{0};constexpr unsigned total=20000;
+    const auto deadline=Clock::now()+seconds(20);
+    std::thread producer([&]{
+        for(unsigned i=0;i<total;++i){
+            while(i-received.load(std::memory_order_acquire)>=128){
+                assert(Clock::now()<deadline);std::this_thread::yield();
+            }
+            std::lock_guard<std::mutex> guard(frameMutex);racing.emplace_back(i);
+        }
+    });
+    while(received.load()<total){
+        S::PublishFrame(racing,frameMutex,S::IconFrame,S::IconFrameTime,[]{return false;},
+            [&](unsigned value){assert(value==received.load());received.fetch_add(1,std::memory_order_release);},[]{return Clock::now();});
+        assert(Clock::now()<deadline);std::this_thread::yield();
+    }
+    producer.join();assert(racing.empty()&&!racing.Pending());
+    racing.emplace_back(1);assert(racing.Pending());racing.clear();assert(!racing.Pending());
     FakeWait wait;int lock=0;
     assert(S::WaitRemote(wait,lock,S::IconDelay,[]{return false;})&&wait.delay==milliseconds(100));
     assert(S::WaitRemote(wait,lock,S::WikiDelay,[]{return false;})&&wait.delay==milliseconds(500));

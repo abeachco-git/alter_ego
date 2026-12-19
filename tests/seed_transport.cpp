@@ -5,6 +5,7 @@
 #include "WikiReferenceFixtures.h"
 #include "../src/BackupZip.h"
 #include "../src/SettingsStore.h"
+#include "../src/RetrievalPreferences.h"
 #include <cassert>
 #include <fstream>
 #include <iterator>
@@ -39,6 +40,62 @@ void CreateSeed(const fs::path& path,const std::string& name,int64_t stamp){
 }
 }
 int case_seed_transport(int,char**){
+    {
+        using namespace AlterEgo;
+        namespace R=RetrievalPreferences;
+        namespace A=AutoRefreshPolicy;
+        using J=Settings::Json;
+        using State=Settings::RestoreState;
+        bool enabled=true;
+        PublicSeedRuntime::Preferences seed{true,true};
+        int automaticRequests=0,manualRequests=0,arenaDownloads=0;
+        auto transport=[&](bool manual,A::Dataset dataset){
+            if(A::AllowRequest(manual,dataset)){
+                if(manual)++manualRequests;else ++automaticRequests;
+            }
+        };
+        auto restore=[&](auto read){
+            R::ResetAutomatic(enabled);
+            const auto state=Settings::RestoreDocument(read,[&](const J& doc){
+                R::StageAutomatic(R::ReadAutomatic(doc),enabled);
+            });
+            R::FinishAutomatic(state,enabled);
+            R::RestoreSeed(read,seed);
+            return state;
+        };
+        auto absent=[]()->std::optional<J>{return std::nullopt;};
+        auto failed=[]()->std::optional<J>{throw std::runtime_error("settings read failed");};
+        A::SetAccountAvailable(false);
+        assert(restore(absent)==State::Absent&&enabled&&seed.automatic&&!seed.full);
+        assert(A::GetMask()==A::AllMask);
+        transport(false,A::Dataset::PublicCatalog);assert(automaticRequests==0);
+        if(R::BootstrapArenaNet(seed,true,false))++arenaDownloads;
+        assert(arenaDownloads==1&&!R::BootstrapArenaNet(seed,false,false));
+        A::SetAccountAvailable(true);
+        transport(false,A::Dataset::PublicCatalog);assert(automaticRequests==1);
+        auto disabled=[]()->std::optional<J>{return J{{"auto_refresh_enabled",false},{"auto_refresh_datasets",uint32_t(2)},{"auto_refresh_dataset_count",uint32_t(A::Dataset::Count)},{"seed_auto_bootstrap",false},{"seed_profile","full"}};};
+        assert(restore(disabled)==State::Restored&&!enabled&&A::GetMask()==2&&!seed.automatic&&seed.full);
+        assert(!R::BootstrapArenaNet(seed,true,true));transport(false,A::Dataset::Achievements);assert(automaticRequests==1);
+        assert(restore(failed)==State::Unavailable&&!enabled&&!seed.automatic&&A::GetMask()==0);
+        transport(false,A::Dataset::Achievements);transport(true,A::Dataset::Achievements);
+        assert(automaticRequests==1&&manualRequests==1);
+        assert(!R::BootstrapArenaNet(seed,true,true));
+        // A deliberate checkbox action authorizes only selected datasets.
+        A::SetEnabled(true);A::SetIncluded(A::Dataset::Achievements,true);
+        transport(false,A::Dataset::Achievements);transport(false,A::Dataset::PublicCatalog);
+        assert(automaticRequests==2);
+        // Repeated load revokes the previous session's consent.
+        assert(restore(failed)==State::Unavailable&&!A::Enabled()&&A::GetMask()==0);
+        transport(false,A::Dataset::Achievements);assert(automaticRequests==2);
+        auto malformed=[]()->std::optional<J>{return J{{"auto_refresh_enabled","yes"},{"seed_auto_bootstrap","yes"}};};
+        assert(restore(malformed)==State::Partial&&!enabled&&!seed.automatic);
+        auto restored=[]()->std::optional<J>{return J{{"auto_refresh_enabled",true},{"auto_refresh_datasets",uint32_t(2)},{"auto_refresh_dataset_count",uint32_t(A::Dataset::Count)},{"seed_auto_bootstrap",true},{"seed_profile","full"}};};
+        assert(restore(restored)==State::Restored&&enabled&&A::GetMask()==2&&seed.automatic&&seed.full);
+        transport(false,A::Dataset::Achievements);transport(false,A::Dataset::PublicCatalog);
+        assert(automaticRequests==3);
+        R::ResetAutomatic(enabled);A::SetAccountAvailable(false);A::SetMask(A::AllMask);
+    }
+
     TestSupport::ScratchDirectory scratch("ae-seed-transport");
     const auto root=scratch.dir,zip=root/"seed.zip",dest=root/"extracted.db";
     std::string error;
@@ -198,6 +255,32 @@ int case_seed_transport(int,char**){
     }
     assert(S::Stage::Consume(wikiHome)==S::InstallResult::Installed);
     assert(!fs::exists(wikiHome/"public-seed"));
+    // Actual typed settings qualification, with owner rejection and
+    // incompatible recovery evidence. Exercise both seed admission paths.
+    namespace RP=AlterEgo::RetrievalPreferences;
+    namespace PS=AlterEgo::PublicSeedRuntime;
+    namespace ST=AlterEgo::Settings;
+    const auto preferencesRoot=root/"retrieval-preferences";
+    const auto settingsPath=AlterEgo::Storage::Paths(preferencesRoot.u8string()).Settings();
+    auto& settingsOwner=ST::Owner();
+    assert(settingsOwner.Close());
+    PS::Preferences seedConsent{true,true};
+    const auto readSettings=[&]{return ST::Load(preferencesRoot.u8string(),"settings.json");};
+    assert(!settingsOwner.Start({}));
+    assert(RP::RestoreSeed([]()->std::optional<ST::Json>{throw std::runtime_error("settings registration unavailable");},seedConsent)==ST::RestoreState::Unavailable);
+    assert(!seedConsent.automatic&&!RP::BootstrapArenaNet(seedConsent,true,true));
+    assert(settingsOwner.Start(settingsPath));
+    assert(RP::RestoreSeed(readSettings,seedConsent)==ST::RestoreState::Absent&&seedConsent.automatic&&!seedConsent.full);
+    ST::Save(preferencesRoot.u8string(),"settings.json",ST::Json{{"seed_auto_bootstrap",false},{"seed_profile","full"}});
+    assert(RP::RestoreSeed(readSettings,seedConsent)==ST::RestoreState::Restored&&!seedConsent.automatic&&seedConsent.full);
+    assert(settingsOwner.Close());
+    // Existing preferences cannot be read through the closed owner.
+    assert(RP::RestoreSeed(readSettings,seedConsent)==ST::RestoreState::Unavailable&&!seedConsent.automatic);
+    // A qualified staged seed still installs while automatic consent is off.
+    const auto pendingHome=root/"wiki-pending-without-consent";
+    WS::StageFile(pendingHome,wikiSeed,false);
+    int pendingDownloads=0;
+    assert(WS::InitializeWithDownload(pendingHome,nullptr,seedConsent.automatic,[&]{++pendingDownloads;})==S::InstallResult::Installed&&pendingDownloads==0);
     // Automatic Wiki bootstrap admits only a missing owner; manual data,
     // existing data and explicit opt-out never admit network acquisition.
     const auto autoHome=root/"wiki-auto-home";
@@ -206,9 +289,13 @@ int case_seed_transport(int,char**){
         ++downloads;
         WS::StageFile(autoHome,wikiSeed,false);
     };
-    assert(WS::InitializeWithDownload(autoHome,nullptr,false,download)==S::InstallResult::Absent&&downloads==0);
-    assert(WS::InitializeWithDownload(autoHome,nullptr,true,download)==S::InstallResult::Installed&&downloads==1);
-    assert(WS::InitializeWithDownload(autoHome,nullptr,true,download)==S::InstallResult::Existing&&downloads==1);
+    assert(WS::InitializeWithDownload(autoHome,nullptr,seedConsent.automatic,download)==S::InstallResult::Absent&&downloads==0);
+    assert(settingsOwner.Start(settingsPath));
+    ST::Save(preferencesRoot.u8string(),"settings.json",ST::Json{{"seed_auto_bootstrap",true},{"seed_profile","standard"}});
+    assert(RP::RestoreSeed(readSettings,seedConsent)==ST::RestoreState::Restored&&seedConsent.automatic&&!seedConsent.full);
+    assert(WS::InitializeWithDownload(autoHome,nullptr,seedConsent.automatic,download)==S::InstallResult::Installed&&downloads==1);
+    assert(WS::InitializeWithDownload(autoHome,nullptr,seedConsent.automatic,download)==S::InstallResult::Existing&&downloads==1);
+    assert(settingsOwner.Close());
     assert(!S::Stage::HasPending(autoHome,S::Stage::WikiPolicy));
     const auto rejectedHome=root/"wiki-auto-rejected";
     fs::create_directories(rejectedHome/"public-seed");

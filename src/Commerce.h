@@ -8,25 +8,25 @@
 #include <chrono>
 #include <optional>
 #include "CommercePriceCore.h"
+#include "RefreshStatusCore.h"
 
 namespace Skinventory {
-
-    // Format copper value as gold/silver/copper string
-    std::string FormatCoins(int copper);
 
     struct ItemPriceStatus {
         std::optional<PriceInfo> price;
         bool pending=false;
         int64_t retry_at=0;
+        bool failed=false;
     };
     enum class ItemMapState { Missing, Waiting, Building, Ready };
-    struct ItemMapStatus { ItemMapState state; std::string detail; };
+    struct ItemMapStatus { ItemMapState state; std::string detail; bool available=false; bool failed=false; int64_t retry_at=0; };
     struct SkinPriceStatus {
         std::optional<PriceInfo> price;
         bool mapped=false,pending=false;
         SkinQuoteCoverage coverage=SkinQuoteCoverage::NoMapping;
         int64_t retry_at=0;
         std::string detail;
+        bool failed=false;
     };
     class Commerce {
     public:
@@ -53,23 +53,23 @@ namespace Skinventory {
         // Is a price fetch in progress?
         static bool IsFetching();
         static std::string GetFetchStatus();
-        static std::string GetPriceFetchStatus();
+        static std::pair<unsigned,unsigned> PriceProgressCounts();
+        static std::vector<uint32_t> MappedPriceIds(const std::vector<uint32_t>& skin_ids);
+        static AlterEgo::RefreshStatus::Aggregate InspectPriceActivity(const std::vector<uint32_t>& item_ids,int64_t now);
 
         // Item map: skin_id -> candidate item IDs and actual TP item names
         // Must be built once from /v2/items
-        static void BuildItemMapAsync(bool manual=false);
-        static ItemMapStatus GetItemMapStatus();
+        static bool BuildItemMapAsync(bool manual=false);
+        static ItemMapStatus GetItemMapStatus(bool includeDetail=true);
         static uint64_t GetMappingGeneration();
-        static void RefreshUpgradeCatalogAsync(bool manual, bool itemsOnly=false);
+        static bool RefreshUpgradeCatalogAsync(bool manual, bool itemsOnly=false);
         static bool IsItemMapReady();
-        static uint32_t GetItemIdForSkin(uint32_t skin_id);
         static std::unordered_map<uint32_t,std::vector<uint32_t>> UniqueSkinCandidates();
         static std::string GetItemName(uint32_t item_id);
         static uint64_t GetPriceGeneration();
 
         // Persistence for item map
         static bool LoadItemMap();
-        static bool SaveItemMap();
 
         // Persistence for cached prices
         static bool LoadPriceCache();
@@ -77,7 +77,7 @@ namespace Skinventory {
 
     private:
         static void RequestPrices(const std::vector<uint32_t>& ids,bool manual);
-        static void ItemMapWorker(bool incremental=false,bool discover=true,bool refresh=true);
+        static void ItemMapWorker(const std::string& priorStatus,bool incremental=false,bool discover=true,bool refresh=true);
 
         static std::string s_data_dir;
         static std::mutex s_mutex;

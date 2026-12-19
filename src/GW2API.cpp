@@ -8,6 +8,7 @@
 #include "GW2APIMetadataState.h"
 #include "CharacterRequest.h"
 #include "CharacterBatchCore.h"
+#include "CharacterMeasurements.h"
 #include "NativeInventoryCore.h"
 #include "SkinDataCache.h"
 #include "SkinCache.h"
@@ -18,11 +19,14 @@
 #include "PublicCatalog.h"
 #include "ProfessionMetadataCore.h"
 #include "CharacterCache.h"
+#include "DyeChannelCore.h"
 #include "PrivateObservations.h"
 #include "AutoRefreshPolicy.h"
 #include "RefreshEngine.h"
 #include "CharacterActivity.h"
 #include "NativeAccounts.h"
+#include "InventorySource.h"
+#include "LiveRuntime.h"
 #include "PetOwnership.h"
 #include "CharacterToolsCore.h"
 #include "RefreshProgress.h"
@@ -55,7 +59,7 @@ nlohmann::json BuildTemplate::CompanionPayload(bool legend,const std::function<u
         return SkillEdit::CaptureCompanionPayload<nlohmann::json>(
             {pets.terrestrial[0],pets.terrestrial[1],pets.aquatic[0],pets.aquatic[1]},
             {legends.terrestrial[0],legends.terrestrial[1],legends.aquatic[0],legends.aquatic[1]},
-            legend,code,legends_empty_slots);
+            legend,code,legends_empty_slots,pets_empty_slots);
     }
 
 nlohmann::json SavedBuild::CompanionPayload(bool legend)const {
@@ -128,7 +132,6 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     static GW2API::RosterRefreshInspection s_roster_refresh;
     std::string GW2API::s_active_character;
     std::vector<Character> GW2API::s_characters;
-    bool GW2API::s_has_character_data = false;
     time_t GW2API::s_last_updated = 0;
     std::vector<std::string> GW2API::s_pending_char_names;
     int GW2API::s_chars_fetched = 0;
@@ -209,12 +212,25 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         if(!NativeAccounts::Ready())return AccountStatus::Unknown;
         return NativeAccounts::HasLinkedAccounts()?AccountStatus::Ready:AccountStatus::Unavailable;
     }
-    std::vector<AccountInfo> GW2API::GetAccounts(){
+    std::vector<AccountInfo> GW2API::GetAccounts(bool includeCharacters){
+        // Presentation needs labels and optionally roster names, not copied
+        // admission proofs, permission maps or per-character bindings.
+        const auto source=NativeAccounts::InventorySource::Read();
+        const auto epoch=source->credentialEpoch;
         std::vector<AccountInfo> out;
-        for(const auto& a:NativeAccounts::Linked()){
+        if(epoch!=NativeAccounts::SelectionRevision().credentials)return out;
+        out.reserve(source->accounts.size());
+        for(const auto& a:source->accounts){
+            if(source->blockedCredentials.count(a.id))continue;
             AccountInfo row;row.name=a.id;row.label=a.label;row.display_name=a.label.empty()?a.name:a.label;
-            row.validated=true;row.characters.assign(a.characters.begin(),a.characters.end());out.push_back(std::move(row));
+            row.validated=true;
+            if(includeCharacters){
+                const auto roster=source->inventory.rosters.find(a.id);
+                if(roster!=source->inventory.rosters.end())row.characters.assign(roster->second.begin(),roster->second.end());
+            }
+            out.push_back(std::move(row));
         }
+        if(epoch!=NativeAccounts::SelectionRevision().credentials)out.clear();
         return out;
     }
     uint32_t GW2API::GetAccountCount(){return static_cast<uint32_t>(NativeAccounts::LinkedCount());}
@@ -224,39 +240,26 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         std::string ch;{std::lock_guard<std::mutex> lock(s_mutex);ch=s_active_character;}
         return NativeAccounts::VerifiedAccountForCharacter(ch);
     }
+    bool GW2API::IsCurrentCharacter(const std::string& account,const std::string& name){
+        if(account.empty()||name.empty())return false;
+        std::string current;
+        {std::lock_guard<std::mutex> lock(s_mutex);current=s_active_character;}
+        return current==name&&NativeAccounts::VerifiedAccountForCharacter(current)==account;
+    }
     uint64_t GW2API::ActiveCharacterRevision(){return g_activeCharacterRevision.load();}
     void GW2API::SetCurrentAccountFromCharacter(const std::string& name){
         std::lock_guard<std::mutex> lock(s_mutex);
         if(s_active_character!=name){s_active_character=name;++g_activeCharacterRevision;}
     }
     std::string GW2API::GetAccountForCharacter(const std::string& name){return NativeAccounts::VerifiedAccountForCharacter(name);}
-    std::vector<std::string> GW2API::GetAllCharacterNamesFromAccounts(const std::string& filter){
-        std::vector<std::string> out;
-        for(const auto& a:NativeAccounts::Linked())if(filter.empty()||a.id==filter)
-            out.insert(out.end(),a.characters.begin(),a.characters.end());
-        return out;
-    }
     void GW2API::QuerySkinUnlocks(const std::vector<uint32_t>&){ /* OwnedSkins owns the full account snapshot. */ }
     bool GW2API::HasSkinUnlockData(uint32_t){return Skinventory::OwnedSkins::HasDataForAccount(GetCurrentAccountName());}
     bool GW2API::IsSkinUnlocked(uint32_t id){return Skinventory::OwnedSkins::IsOwnedForAccount(GetCurrentAccountName(),id);}
     void GW2API::MarkSkinUnlocked(uint32_t){ /* The shared alert handler calls OwnedSkins::MarkOwned. */ }
-    void GW2API::QueryItemLocation(uint32_t){ /* Inventory locations are local, not network queries. */ }
-    const ItemLocationResult* GW2API::GetItemLocation(uint32_t id){
-        thread_local ItemLocationResult result;result={};result.item_id=id;
-        const auto locations=NativeAccounts::Locations(id);if(locations.empty())return nullptr;
-        for(const auto& x:locations){
-            ItemLocationEntry e;e.location=x.character.empty()?x.scope:x.character;
-            e.sublocation=x.scope+" / "+x.binding;e.account_name=x.account;
-            e.count=static_cast<int>(std::min<int64_t>(x.count,INT_MAX));result.total_count+=e.count;
-            result.locations.push_back(std::move(e));
-        }
-        return &result;
+    void GW2API::SyncAllCharacters(uint64_t epoch,RefreshStatus::Receipt receipt){
+        RequestNativeCharacters({},false,true,{},{},CharacterScopes::All,true,{},{},receipt,epoch);
     }
     void GW2API::RequestCharacterList(const std::string& account,RefreshStatus::Receipt receipt){RequestNativeCharacters({},true,true,{},account,CharacterScopes::All,true,{},{},receipt);}
-    void GW2API::RequestCharacterRefresh(const std::string& priority){RequestNativeCharacters({},false,true,priority);}
-    void GW2API::RequestCharacterRefreshSelected(const std::vector<std::string>& names,bool crafting){
-        if(!names.empty())RequestNativeCharacters(names,false,crafting,{});
-    }
     void GW2API::RequestCharacterRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,
             CharacterScopes::Mask demand,bool refreshCrafting,RefreshStatus::Receipt receipt){
         if(addresses.empty()||!demand){RefreshStatus::Finish(receipt,false);return;}
@@ -308,9 +311,12 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         }
         {
             const auto now=CharacterActivity::Now();const auto spec=CharacterActivity::SpecSignal().load();
+            std::map<Key,S::LiveCoverage> coverage;
+            for(const auto& [key,candidate]:candidates)
+                coverage.emplace(key,Live::RuntimeHost::ConfigurationCoverage(candidate.first));
             std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
             for(const auto& [key,candidate]:candidates)
-                if(S::Due(CharacterActivity::State(),key,candidate.second,S::All,now,spec)){
+                if(S::OpportunisticSummary(S::Due(CharacterActivity::State(),key,candidate.second,S::All,now,spec,coverage.at(key)))){
                     eligible.push_back(key);exact.emplace(key,candidate.first);
                 }
         }
@@ -353,8 +359,15 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     }
 
 
-    void GW2API::RequestNativeCharacters(const std::vector<std::string>& selected,bool listOnly,bool refreshCrafting,const std::string& priority,const std::string& accountOnly,CharacterScopes::Mask demand,bool manual,const std::vector<CharacterIdentity::Address>& expected,const std::set<CharacterActivity::Key>& automaticSeeds,RefreshStatus::Receipt receipt){
+    void GW2API::RequestNativeCharacters(const std::vector<std::string>& selected,bool listOnly,bool refreshCrafting,const std::string& priority,const std::string& accountOnly,CharacterScopes::Mask demand,bool manual,const std::vector<CharacterIdentity::Address>& expected,const std::set<CharacterActivity::Key>& automaticSeeds,RefreshStatus::Receipt receipt,uint64_t syncEpoch){
         auto accounts=NativeAccounts::Linked();
+        if(syncEpoch){
+            if(NativeAccounts::SelectionRevision().credentials!=syncEpoch){RefreshStatus::Finish(receipt,false);return;}
+            accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[&](const auto& a){
+                return a.generation!=syncEpoch||!a.permissions.count("characters");
+            }),accounts.end());
+            if(accounts.empty()){RefreshStatus::Finish(receipt,true);return;}
+        }
         if(!accountOnly.empty())accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[&](const auto& a){return a.id!=accountOnly;}),accounts.end());
         if(listOnly)accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[](const auto& a){return !a.permissions.count("characters");}),accounts.end());
         if(!expected.empty()){
@@ -387,13 +400,14 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 for(const auto& n:selected)if(a.rosterKnown&&a.characters.count(n))
                     s_character_work.Queue({a.id,n},a.generation,demand);
         }
-        Background::Workers().Launch([accounts,selected,listOnly,refreshCrafting,priority,accountOnly,demand,manual,expected,automaticSeeds,receipt]{
+        Background::Workers().Launch([accounts,selected,listOnly,refreshCrafting,priority,accountOnly,demand,manual,expected,automaticSeeds,receipt,syncEpoch,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+            const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Characters);
             // All early exits, including cancelled/failed admission, resolve the exact receipt.
             struct ReceiptEnd {RefreshStatus::Receipt receipt;bool updated=false;~ReceiptEnd(){RefreshStatus::Finish(receipt,updated);}} receiptEnd{receipt};
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
             auto fail=[listOnly](const std::string& message){std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=FetchStatus::Error;s_fetch_message=message;if(listOnly)s_roster_refresh={s_fetch_status,s_fetch_message};s_current_char={};s_character_work.Stop(CharacterActivity::Now(),message);};
             std::vector<std::pair<NativeAccounts::LinkedAccount,std::string>> targets;
-            bool partial=false;
+            bool partial=false,deferred=false;
             // A manual roster fetch verifies every configured account; selective
             // refresh reuses known ownership and never falls back to a random key.
             size_t rosterOrdinal=0;
@@ -403,10 +417,17 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 if(listOnly||selected.empty()||!a.rosterKnown){
                     if(!manual){partial=true;continue;} // automatic demand never discovers unrelated rosters
                     {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_message="Checking roster "+std::to_string(rosterOrdinal)+"/"+std::to_string(accounts.size())+(accounts.size()>1?" - "+a.name:"");if(listOnly)s_roster_refresh={s_fetch_status,s_fetch_message};}
-                    if(!NativeAccounts::RefreshRoster(a,names,listOnly)){partial=true;continue;}
+                    bool rosterDeferred=false;
+                    if(!NativeAccounts::RefreshRoster(a,names,listOnly,&rosterDeferred)){
+                        if(rosterDeferred)deferred=true;else partial=true;
+                        continue;
+                    }
                     // A whole-roster operation targets the newly verified roster;
                     // an individual selection must retain its admitted binding.
-                    if(selected.empty())targetAccount=NativeAccounts::FindLinked(a.id);
+                    if(selected.empty()){
+                        targetAccount=NativeAccounts::FindLinked(a.id);
+                        if(targetAccount.generation!=a.generation){partial=true;continue;}
+                    }
                 }
                 for(const auto& n:names)if((selected.empty()||std::find(selected.begin(),selected.end(),n)!=selected.end())&&
                     (expected.empty()||targetAccount.bindings.count(n)))
@@ -418,12 +439,13 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             if(!expected.empty()&&targets.size()!=expected.size())partial=true;
             if(!priority.empty())std::stable_partition(targets.begin(),targets.end(),[&](const auto& x){return x.second==priority;});
             const auto automaticDue=[&](const NativeAccounts::LinkedAccount& owner,const std::string& name,
-                    std::array<CharacterActivity::Ticket,5>* tickets=nullptr){
+                    std::array<CharacterActivity::Ticket,5>* tickets=nullptr)->CharacterScopes::Mask{
                 namespace S=CharacterScopes;
+                if(!AutoRefreshPolicy::Dispatch::Allowed())return 0;
                 const CharacterActivity::Key key{owner.id,name};
                 const auto address=NativeAccounts::ResolveCharacterAddress(owner.id,name);
                 if(!address||address->credentialGeneration!=owner.generation||
-                   !CharacterIdentity::AdmittedBinding(owner.bindings,name,address->binding))return false;
+                   !CharacterIdentity::AdmittedBinding(owner.bindings,name,address->binding))return 0;
                 S::Stamps stamps{};
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
@@ -433,14 +455,18 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         break;
                     }
                 }
+                const auto coverage=Live::RuntimeHost::ConfigurationCoverage(*address);
                 std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
                 const auto now=CharacterActivity::Now();
                 auto& tracker=CharacterActivity::State();
-                const bool due=S::Due(tracker,key,stamps,
-                    demand&S::Permitted(owner.permissions.count("characters"),owner.permissions.count("builds"),
+                const auto due=S::Due(tracker,key,stamps,
+                    S::Required(demand,coverage)&S::Permitted(owner.permissions.count("characters"),owner.permissions.count("builds"),
                         owner.permissions.count("inventories")),
-                    now,CharacterActivity::SpecSignal().load())!=0;
-                if(due&&tickets)for(auto s:S::Ordered)if(demand&s)(*tickets)[S::Index(s)]=tracker.Begin(key,S::Name(s),now);
+                    now,CharacterActivity::SpecSignal().load(),coverage);
+                // A combined request covers every detail scope. Only reserve
+                // its tickets when the entire automatic demand is still due.
+                if(tickets&&S::OpportunisticSummary(due))
+                    for(auto s:S::Ordered)(*tickets)[S::Index(s)]=tracker.Begin(key,S::Name(s),now);
                 return due;
             };
             if(!manual&&!automaticSeeds.empty()){
@@ -450,11 +476,14 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 std::stable_sort(targets.begin(),targets.end(),[&](const auto& x,const auto& y){
                     return rank.at({x.first.id,x.second})<rank.at({y.first.id,y.second});
                 });
-                std::set<std::string> triggered;
+                std::set<std::string> summarySeeds;
                 for(const auto& [owner,name]:targets)
-                    if(automaticSeeds.count({owner.id,name})&&automaticDue(owner,name))triggered.insert(owner.id);
+                    if(automaticSeeds.count({owner.id,name})&&CharacterScopes::OpportunisticSummary(automaticDue(owner,name)))
+                        summarySeeds.insert(owner.id);
                 targets.erase(std::remove_if(targets.begin(),targets.end(),[&](const auto& x){
-                    return !triggered.count(x.first.id)||!automaticDue(x.first,x.second);
+                    const auto due=automaticDue(x.first,x.second);
+                    if(automaticSeeds.count({x.first.id,x.second}))return !due;
+                    return !summarySeeds.count(x.first.id)||!CharacterScopes::OpportunisticSummary(due);
                 }),targets.end());
             }
             if(std::any_of(accounts.begin(),accounts.end(),[](const auto& a){return !NativeAccounts::Current(a);})){fail("Account configuration changed; refresh again.");return;}
@@ -468,10 +497,28 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             // The shared roster owner adopts both caches before publication.
             // No second name-only pruning pass.
             if(listOnly){
-                {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=partial?FetchStatus::Error:FetchStatus::Success;s_fetch_message=partial?"Some rosters could not be verified or saved":targets.empty()?"Character list received (empty)":"Character list received";s_roster_refresh={s_fetch_status,s_fetch_message};}
-                receiptEnd.updated=!partial;return;
+                {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=partial?FetchStatus::Error:deferred?FetchStatus::Idle:FetchStatus::Success;s_fetch_message=partial?"Some rosters could not be verified or saved":deferred?"Roster request deferred":targets.empty()?"Character list received (empty)":"Character list received";s_roster_refresh={s_fetch_status,s_fetch_message};}
+                receiptEnd.updated=!partial&&!deferred;return;
             }
             namespace BS=CharacterScopes;
+            // Before the combined or narrow API acquisition, attempt the
+            // eligible active target once through the existing Live owner.
+            // Full API endpoints still reconcile inactive and missing fields.
+            if(manual&&!syncEpoch&&(demand&(BS::Builds|BS::Tabs))){
+                try{
+                    if(const auto sample=Live::RuntimeHost::CurrentGameplay()){
+                        const auto& address=sample->address;
+                        const auto admitted=std::find_if(targets.begin(),targets.end(),[&](const auto& target){
+                            return target.first.id==address.account&&target.second==address.name&&
+                                target.first.generation==address.credentialGeneration&&
+                                CharacterIdentity::AdmittedBinding(target.first.bindings,address.name,address.binding);
+                        });
+                        if(admitted!=targets.end())
+                            Live::RuntimeHost::RefreshConfigurationBeforeApi(address,(demand&BS::Builds)!=0,(demand&BS::Tabs)!=0);
+                    }
+                }catch(...){/* optional local acquisition cannot fail API refresh */}
+                Background::Checkpoint();
+            }
             // Complete automatic/manual refreshes share bounded same-account
             // summaries with the Inventory storage owner. Narrow manual
             // requests retain the existing endpoint granularity.
@@ -494,7 +541,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 }
             };
             std::map<CharacterActivity::Key,std::unique_ptr<CombinedRow>> combinedRows;
-            std::set<CharacterActivity::Key> combinedAttempted,narrowRepair;
+            std::set<CharacterActivity::Key> combinedAttempted,narrowRepair,deferredCombined;
             std::set<std::string> combinedUnavailable;
             const bool restrictedAutomatic=!manual&&!automaticSeeds.empty();
             std::set<uint32_t> metadataIds;
@@ -510,16 +557,17 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     const auto& [owner,name]=targets[i];
                     if(owner.id!=account.id||owner.generation!=account.generation)continue;
                     const CharacterActivity::Key key{owner.id,name};
-                    if(!combinedAttempted.insert(key).second)continue;
+                    if(combinedAttempted.count(key))continue;
                     const auto address=NativeAccounts::ResolveCharacterAddress(owner.id,name);
                     if(!address||!CharacterIdentity::AdmittedBinding(owner.bindings,name,address->binding)||
                        address->credentialGeneration!=owner.generation)continue;
-                    if(!manual&&!automaticDue(owner,name))continue;
+                    if(!manual&&!BS::OpportunisticSummary(automaticDue(owner,name)))continue;
                     auto row=std::make_unique<CombinedRow>();
                     row->key=key;row->address=*address;
                     names.push_back(name);admitted.emplace(name,std::move(row));
                 }
-                if(names.empty())return;
+                if(names.empty()||(restrictedAutomatic&&std::none_of(names.begin(),names.end(),
+                    [&](const auto& name){return automaticSeeds.count({account.id,name})!=0;})))return;
                 std::function<void(const std::vector<std::string>&)> send;
                 send=[&](const std::vector<std::string>& batch){
                     std::vector<CharacterIdentity::Address> addresses;
@@ -533,17 +581,39 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         s_fetch_message="Retrieving combined character data ("+std::to_string(batch.size())+")";}
                     std::set<std::string> original;
                     for(const auto& name:batch)if(automaticSeeds.count({account.id,name}))original.insert(name);
-                    auto response=NativeAccounts::RequestCharacterSummaries(account,addresses,original,restrictedAutomatic,
+                    auto response=NativeAccounts::RequestCharacterSummaries(account,addresses,original,restrictedAutomatic,manual,
                         [&](const auto& address){
                             auto& row=*admitted.at(address.name);
-                            if(!manual)return automaticDue(account,address.name,&row.tickets);
+                            if(!manual)return BS::OpportunisticSummary(automaticDue(account,address.name,&row.tickets));
                             for(auto s:BS::Ordered)row.tickets[BS::Index(s)]=CharacterActivity::Begin(row.key,BS::Name(s));
                             return true;
                         });
                     Background::Checkpoint();
                     std::vector<std::string> dispatched;
-                    for(const auto& name:batch)if(response.dispatched.count(name))dispatched.push_back(name);
+                    for(const auto& name:batch)if(response.dispatched.count(name)){
+                        dispatched.push_back(name);
+                        combinedAttempted.insert({account.id,name});
+                    }
+                    // The owner may decline some queued candidates after
+                    // rechecking identity or demand. Unsent is not failed.
+                    {std::lock_guard<std::mutex> lock(s_mutex);
+                        for(const auto& name:batch)if(!response.dispatched.count(name)){
+                            const auto& row=*admitted.at(name);
+                            s_character_work.Start(row.key,row.address.credentialGeneration,0);
+                        }
+                    }
                     if(dispatched.empty())return;
+                    if(response.deferred){
+                        deferred=true;
+                        for(const auto& name:dispatched){
+                            auto& row=*admitted.at(name);
+                            deferredCombined.insert(row.key);
+                            for(auto s:BS::Ordered)CharacterActivity::Defer(row.key,BS::Name(s),row.tickets[BS::Index(s)]);
+                            std::lock_guard<std::mutex> lock(s_mutex);
+                            s_character_work.Finish(row.key,0,CharacterActivity::Now(),{},BS::All);
+                        }
+                        return;
+                    }
                     if(CharacterBatch::SplitRequired(response.status)&&dispatched.size()>1){
                         // Size rejection yielded no usable observations.
                         // Retire only our own unused tickets before rechecking
@@ -600,6 +670,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 namespace S=CharacterScopes;
                 const CharacterActivity::Key key{a.id,name};
                 prepareCombined(ordinal-1);
+                if(deferredCombined.count(key))continue;
                 std::unique_ptr<CombinedRow> combined;
                 if(auto it=combinedRows.find(key);it!=combinedRows.end()){
                     combined=std::move(it->second);combinedRows.erase(it);
@@ -630,13 +701,15 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 const bool needsIdentity=!old;
                 ch.name=name;ch.account_name=a.id;
                 auto requested=demand;
+                if(syncEpoch)requested&=S::Permitted(true,a.permissions.count("builds"),a.permissions.count("inventories"));
                 if(needsIdentity)requested|=S::Core;
                 if(!refreshCrafting&&ch.crafting_cached)requested&=~S::Crafting;
                 if(!manual&&!combined){
+                    const auto coverage=Live::RuntimeHost::ConfigurationCoverage(*address,&ch);
                     std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
-                    requested=S::Due(CharacterActivity::State(),key,ch.scope_stamps,requested&
+                    requested=S::Due(CharacterActivity::State(),key,ch.scope_stamps,requested&(S::Required(demand,coverage)|S::Core)&
                         S::Permitted(a.permissions.count("characters"),a.permissions.count("builds"),a.permissions.count("inventories")),
-                        CharacterActivity::Now(),CharacterActivity::SpecSignal().load());
+                        CharacterActivity::Now(),CharacterActivity::SpecSignal().load(),coverage);
                 }
                 {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Start(key,a.generation,requested);}
                 if(!requested)continue;
@@ -664,6 +737,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     s_fetch_message=RefreshProgress::Character(ordinal,targets.size(),name,label);
                 };
                 std::string scopeError;
+                bool scopeDeferred=false;
+                S::Mask neutralMask=0;
                 const json* combinedField=nullptr;
                 int64_t narrowObservationUs=0;
                 const auto require=[&](const std::string& endpoint,const std::vector<std::string>& perms,const char* label){
@@ -672,6 +747,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     auto r=NativeAccounts::Request(a,endpoint,perms,
                         endpoint==path+"/core"?"Cache-Control: no-cache\r\n":"");
                     if(!r){
+                        scopeDeferred=r.Neutral();
                         if(endpoint==path+"/core"){
                             if(r.status==404)NativeAccounts::RecoverCharacterAddress(a,*address);
                             else if(r.malformed)(void)NativeAccounts::RecordIdentityObservation(a,*address,{},{},{});
@@ -680,7 +756,30 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     }narrowObservationUs=r.observedUs;return std::move(r.data);
                 };
                 bool identityVerified=!needsIdentity;
-                if(!(requested&S::Core)&&!NativeAccounts::VerifyCharacterAddress(a,*address)){
+                Skinventory::HttpDisposition identityDisposition{};
+                std::string identityFailure;
+                if(!(requested&S::Core)&&!NativeAccounts::VerifyCharacterAddress(a,*address,&identityDisposition,&identityFailure)){
+                    if(!manual){
+                        const auto live=Live::RuntimeHost::ConfigurationCoverage(*address,&ch);
+                        neutralMask=requested&~live.Automatic(S::Required(demand,live));
+                        requested&=~neutralMask;
+                        if(!requested){
+                            std::lock_guard<std::mutex> lock(s_mutex);
+                            s_character_work.Finish(key,0,CharacterActivity::Now(),{},neutralMask);continue;
+                        }
+                    }
+                    if(Skinventory::NeutralHttpDisposition(identityDisposition)){
+                        deferred=true;
+                        NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
+                            for(auto scope:S::Ordered)if(requested&scope){
+                                const auto ticket=CharacterActivity::Begin(key,S::Name(scope));
+                                CharacterActivity::Defer(key,S::Name(scope),ticket);
+                            }
+                            return true;
+                        });
+                        std::lock_guard<std::mutex> lock(s_mutex);
+                        s_character_work.Finish(key,0,CharacterActivity::Now(),{},requested|neutralMask);continue;
+                    }
                     partial=true;
                     // Apply the ordinary per-scope retry policy rather than
                     // repeatedly admitting identity-only network requests.
@@ -689,18 +788,27 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         for(auto scope:S::Ordered)if(requested&scope){
                             const auto stamp=CharacterActivity::Now();
                             const auto ticket=CharacterActivity::State().Begin(key,S::Name(scope),stamp);
-                            CharacterActivity::State().Failure(key,S::Name(scope),ticket,"Character identity not verified");
+                            CharacterActivity::State().Failure(key,S::Name(scope),ticket,identityFailure);
                         }
                         return true;
                     });
                     std::lock_guard<std::mutex> lock(s_mutex);
-                    s_character_work.Finish(key,0,CharacterActivity::Now(),"Character identity not verified");continue;
+                    s_character_work.Finish(key,0,CharacterActivity::Now(),identityFailure,neutralMask);continue;
                 }
                 for(auto scope:S::Ordered){
                     if(!(requested&scope))continue;
                     Background::Checkpoint();
                     if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[]{return true;})){partial=true;break;}
-                    if(scope!=S::Core&&!identityVerified){partial=true;continue;}
+                    if(scope!=S::Core&&!identityVerified){
+                        if(neutralMask&S::Core){
+                            NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
+                                const auto ticket=CharacterActivity::Begin(key,S::Name(scope));
+                                CharacterActivity::Defer(key,S::Name(scope),ticket);return true;
+                            });
+                            neutralMask|=scope;
+                        }else partial=true;
+                        continue;
+                    }
                     {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Activate(key,scope);}
                     const auto si=S::Index(scope);
                     // A valid combined storage response already failed to
@@ -724,11 +832,35 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     CharacterActivity::Ticket ticket;
                     if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
                         if(combinedField){ticket=combined->tickets[si];combined->used[si]=true;}
-                        else ticket=attempts.BeginScope(S::Name(scope));
+                        else{
+                            // Retire the unused combined reservation before
+                            // opening the narrow repair. Its destructor cannot
+                            // later overwrite the newer ticket.
+                            if(combined&&combined->tickets[si].serial){
+                                CharacterActivity::Cancel(key,S::Name(scope),combined->tickets[si]);
+                                combined->tickets[si]={};
+                            }
+                            ticket=attempts.BeginScope(S::Name(scope));
+                        }
                         return true;
                     })){partial=true;break;}
+                    // Applies to original narrow requests AND missing/invalid
+                    // combined fields on every pass through the repair loop.
+                    // Any unused combined reservation was retired above.
+                    if(!combinedField&&!AutoRefreshPolicy::Dispatch::Allowed()){
+                        CharacterActivity::Cancel(key,S::Name(scope),ticket);neutralMask|=scope;break;
+                    }
+                    if(!CharacterBatch::AdmitScopeRequest(combinedField,manual,scope,ticket,
+                        [&]{return Live::RuntimeHost::ConfigurationCoverage(*address,&ch);},
+                        [&](const auto& unsent){CharacterActivity::Cancel(key,S::Name(scope),unsent);},demand)){
+                        neutralMask|=scope;break;
+                    }
+                    const AutoRefreshPolicy::BeforeSend needed([&]{
+                        return manual||combinedField||!CharacterBatch::Covered(scope,demand,
+                            Live::RuntimeHost::ConfigurationCoverage(*address,&ch));
+                    });
                     bool specVerified=true;
-                    scopeError.clear();
+                    scopeError.clear();scopeDeferred=false;
                     try{
                         // Stage each scope against the current candidate. A
                         // malformed response cannot erase its previous fields.
@@ -824,7 +956,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                                 }))CharacterActivity::Cancel(key,S::Name(scope),ticket);
                                 break;
                             }
-                            if(!physical.response||!physical.inventoryCommitted){scopeError=physical.response.error;throw std::runtime_error("Physical equipment endpoint failed");}
+                            if(!physical.response||!physical.inventoryCommitted){scopeDeferred=physical.response.Neutral();scopeError=physical.response.error;throw std::runtime_error("Physical equipment endpoint failed");}
                             const auto& supplement=physical.response.data;
                             if(!supplement.at("equipment").is_array())throw std::runtime_error("Invalid supplemental equipment");
                             next.equipment.erase(std::remove_if(next.equipment.begin(),next.equipment.end(),[](const EquipmentItem& e){
@@ -857,27 +989,36 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                         case S::Crafting:{
                             auto craft=require(path+"/crafting",{"characters"},"Crafting");
                             if(craft.is_object())craft=craft.at("crafting").get<json>();
-                            if(!craft.is_array())throw std::runtime_error("Invalid crafting");
-                            for(const auto& row:craft)if(!row.is_object()||!row.contains("discipline")||!row.contains("rating")||!row.contains("active"))
-                                throw std::runtime_error("Incomplete crafting row");
+                            auto c=ParseCharacterJson(json{{"crafting",craft}});
+                            if(!c.crafting_cached)throw std::runtime_error("Incomplete crafting observation");
                             if(!combinedField)NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
                                 (void)Cache::PrivateObservations::CaptureCrafting(GetDataDirectory(),*address,craft,narrowObservationUs);return true;
                             });
-                            auto c=ParseCharacterJson(json{{"crafting",craft}});
                             next.crafting=std::move(c.crafting);next.crafting_levels=std::move(c.crafting_levels);
                             next.crafting_active=std::move(c.crafting_active);next.crafting_cached=true;break;
                         }
                         }
                         if(scope==S::Physical)break;
-                        const auto stamp=combinedField?combined->stamp:CharacterActivity::Now();
+                        const auto observedUs=combinedField?combined->observedUs:narrowObservationUs;
+                        const auto stamp=observedUs/RefreshEngine::MicrosPerSecond;
+                        if(stamp<=0||stamp<ch.scope_stamps[si])throw std::runtime_error("Obsolete character observation");
+                        next.api_observed_us[si]=observedUs;
                         next.scope_stamps[S::Index(scope)]=stamp;
                         verified.push_back({scope,ticket,stamp,specVerified});
                         ch=std::move(next);
                         if(scope==S::Core)identityVerified=true;
                         break;
                     }catch(const Background::Cancelled&){throw;}catch(...){
+                        if(needed.Retired()||!AutoRefreshPolicy::Dispatch::Allowed()){
+                            CharacterActivity::Cancel(key,S::Name(scope),ticket);neutralMask|=scope;break;
+                        }
+                        if(scopeDeferred){
+                            deferred=true;neutralMask|=scope;
+                            CharacterActivity::Defer(key,S::Name(scope),ticket);break;
+                        }
                         if(combinedField){
                             CharacterActivity::Cancel(key,S::Name(scope),ticket);
+                            combined->tickets[si]={}; // retired, not a second pending attempt
                             combinedField=nullptr;
                             continue;
                         }
@@ -896,16 +1037,20 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 }
                 Background::Checkpoint();
                 if(verified.empty()||!identityVerified||!NativeAccounts::Current(a)){
-                    partial=true;
-                    std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Finish(key,0,CharacterActivity::Now(),"No verified scopes committed");continue;
+                    if((requested&~neutralMask)||!NativeAccounts::Current(a))partial=true;
+                    std::lock_guard<std::mutex> lock(s_mutex);
+                    s_character_work.Finish(key,0,CharacterActivity::Now(),(requested&~neutralMask)?"No verified scopes committed":"",neutralMask);continue;
                 }
                 // A successful full refresh also satisfies bags. Repair only
                 // a missing storage field, never a failed whole transport.
                 if(combined&&combined->bagPersistenceFailed)partial=true;
-                if(demand==S::All&&a.permissions.count("inventories")&&(!combined||(!combined->bagsCommitted&&!combined->bagPersistenceFailed))){
+                if(demand==S::All&&a.permissions.count("inventories")&&(!combined||(!combined->bagsCommitted&&!combined->bagPersistenceFailed))&&
+                   (manual||NativeAccounts::CharacterBagsApiDue(*address))){
                     stage("Character bags");
                     const auto bags=NativeAccounts::RequestCharacterBags(a,*address,manual);
-                    if(!bags.inventoryCommitted)partial=true;
+                    if(bags.coveredByLive){}
+                    else if(bags.response.Neutral())deferred=true;
+                    else if(!bags.inventoryCommitted)partial=true;
                     else try{
                         const auto snapshot=NativeInventory::ParseBags(bags.response.data,a.id,name);
                         NativeInventory::CollectItemIds(metadataIds,snapshot);
@@ -916,13 +1061,13 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     metadataIds.insert(item.infusions.begin(),item.infusions.end());
                 }
                 ch.data_refreshed=std::time(nullptr);
-                {std::lock_guard<std::mutex> lock(s_mutex);S::Mask saving=0;
-                    for(const auto& v:verified)saving|=v.scope;s_character_work.Activate(key,saving);}
+                S::Mask saving=0;for(const auto& v:verified)saving|=v.scope;
+                {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Activate(key,saving);}
                 stage("Saving verified scopes");
                 bool petOwnershipSaved=true,persistenceFailed=false;
                 if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
                     bool saved=false;
-                    try{saved=SaveCharacterData(a.id,name,&ch,a.name);}
+                    try{saved=SaveCharacterData(a.id,name,&ch,a.name,{},saving);}
                     catch(const Background::Cancelled&){throw;}catch(...){}
                     if(!saved){
                         if(!Background::Workers().Stopping()){
@@ -941,20 +1086,20 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     partial=true;
                     if(!persistenceFailed)for(const auto& v:verified)CharacterActivity::Cancel(key,S::Name(v.scope),v.ticket);
                     {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Finish(key,0,CharacterActivity::Now(),
-                        persistenceFailed?"Could not save verified data":"Character identity changed or request cancelled");}
+                        persistenceFailed?"Could not save verified data":"Character identity changed or request cancelled",neutralMask);}
                     continue;
                 }
                 if(!petOwnershipSaved&&s_api)s_api->Log(LOGL_WARNING,"AlterEgo","Verified pet selections could not be persisted to the identity registry.");
                 {std::lock_guard<std::mutex> lock(s_mutex);++s_chars_fetched;
                     S::Mask verifiedMask=0;for(const auto& v:verified)verifiedMask|=v.scope;
-                    s_character_work.Finish(key,verifiedMask,CharacterActivity::Now());}
+                    s_character_work.Finish(key,verifiedMask,CharacterActivity::Now(),{},neutralMask);}
             }
             {
                 std::lock_guard<std::mutex> lock(s_mutex);s_current_char={};
                 s_character_work.Stop(CharacterActivity::Now(),"Refresh stopped before completion");
-                s_fetch_status=partial?FetchStatus::Error:FetchStatus::Success;
-                receiptEnd.updated=s_chars_fetched>0;
-                s_fetch_message=std::to_string(s_chars_fetched)+"/"+std::to_string(s_chars_total)+(partial?" characters refreshed; failed data retained":" characters refreshed");
+                s_fetch_status=partial?FetchStatus::Error:deferred?FetchStatus::Idle:FetchStatus::Success;
+                receiptEnd.updated=syncEpoch?(!partial&&!deferred&&s_chars_fetched==s_chars_total):s_chars_fetched>0;
+                s_fetch_message=std::to_string(s_chars_fetched)+"/"+std::to_string(s_chars_total)+(partial?" characters refreshed; failed data retained":deferred?" characters refreshed; remaining requests deferred":" characters refreshed");
             }
             // Collect across all admitted characters. The canonical item
             // owner rechecks durable metadata/binding evidence and coalesces
@@ -972,7 +1117,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         EquipmentItem eq;
         eq.id = SafeUint(item_json, "id");
         eq.slot = SafeStr(item_json, "slot");
-        eq.skin = SafeUint(item_json, "skin");
+        const auto skin=DyeChannels::RetrievedSkin(item_json,true);
+        eq.skin=skin.value_or(0);eq.skin_unavailable=!skin;
         eq.binding = SafeStr(item_json, "binding");
         eq.bound_to = SafeStr(item_json, "bound_to");
         eq.binding_known = item_json.contains("binding");
@@ -991,10 +1137,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             for (const auto& inf : item_json["infusions"])
                 eq.infusions.push_back(inf.get<uint32_t>());
         }
-        if (item_json.contains("dyes") && item_json["dyes"].is_array()) {
-            for (const auto& d : item_json["dyes"])
-                eq.dyes.push_back(d.is_null() ? 0 : d.get<int>());
-        }
+        if(item_json.contains("dyes"))eq.dyes=DyeChannels::ParseRetrieved(item_json.at("dyes"));
 
         if (item_json.contains("tabs") && item_json["tabs"].is_array() && !item_json["tabs"].empty()) {
             eq.tab = item_json["tabs"][0].get<int>();
@@ -1026,48 +1169,15 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             bt.name = SafeStr(build, "name");
             bt.profession = SafeStr(build, "profession");
 
-            if (build.contains("specializations") && build["specializations"].is_array()) {
-                int idx = 0;
-                for (const auto& spec : build["specializations"]) {
-                    if (idx >= 3) break;
-                    if (spec.is_null()) { bt.specializations[idx].explicitly_empty=true;idx++;continue; }
-                    bt.specializations[idx].spec_id = SafeUint(spec, "id");
-                    if (spec.contains("traits") && spec["traits"].is_array()) {
-                        int ti = 0;
-                        for (const auto& t : spec["traits"]) {
-                            if (ti >= 3) break;
-                            if(t.is_null())bt.specializations[idx].empty_traits|=uint8_t(1u<<ti);
-                            bt.specializations[idx].traits[ti] = t.is_null() ? 0 : t.get<int>();
-                            ti++;
-                        }
-                    }
-                    idx++;
-                }
+            if(build.contains("specializations")&&build.at("specializations").is_array()){
+                const auto& lines=build.at("specializations");
+                for(size_t i=0;i<3&&i<lines.size();++i)
+                    bt.specializations[i]=SkillEdit::DecodeRetrievedSpecLine(lines[i]);
             }
-
-            auto parseSkillBar = [](const json& skills_json) -> SkillBar {
-                SkillBar sb;
-                if (skills_json.is_null()) return sb;
-                sb.heal = SafeUint(skills_json, "heal");
-                if(skills_json.contains("heal")&&skills_json["heal"].is_null())sb.empty_slots|=1;
-                if (skills_json.contains("utilities") && skills_json["utilities"].is_array()) {
-                    int i = 0;
-                    for (const auto& u : skills_json["utilities"]) {
-                        if (i >= 3) break;
-                        if(u.is_null())sb.empty_slots|=uint8_t(2u<<i);
-                        sb.utilities[i] = u.is_null() ? 0 : u.get<uint32_t>();
-                        i++;
-                    }
-                }
-                sb.elite = SafeUint(skills_json, "elite");
-                if(skills_json.contains("elite")&&skills_json["elite"].is_null())sb.empty_slots|=16;
-                return sb;
-            };
-
-            if (build.contains("skills"))
-                bt.terrestrial_skills = parseSkillBar(build["skills"]);
-            if (build.contains("aquatic_skills"))
-                bt.aquatic_skills = parseSkillBar(build["aquatic_skills"]);
+            if(build.contains("skills"))
+                bt.terrestrial_skills=SkillEdit::DecodeRetrievedSkillBar(build.at("skills"));
+            if(build.contains("aquatic_skills"))
+                bt.aquatic_skills=SkillEdit::DecodeRetrievedSkillBar(build.at("aquatic_skills"));
 
             if (build.contains("pets") && build["pets"].is_object()) {
                 bt.pets_known = true;
@@ -1131,13 +1241,24 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         Character c;
         c.name=name;c.profession=core.at("profession").get<std::string>();
         c.race=core.at("race").get<std::string>();c.gender=core.at("gender").get<std::string>();
-        c.created=core.at("created").get<std::string>();c.level=core.at("level").get<int>();
-        c.age=core.at("age").get<int>();c.deaths=core.at("deaths").get<int>();
+        c.created=core.at("created").get<std::string>();c.level=CharacterMeasurements::Require(core,"level",1,80);
+        c.age=CharacterMeasurements::Require(core,"age");c.deaths=CharacterMeasurements::Require(core,"deaths");
         c.last_modified=SafeStr(core,"last_modified");
         if(!CharacterIdentity::Normalize({c.created,c.profession,c.race})||
             c.gender.empty()||c.level<1||c.level>80||c.age<0||c.deaths<0)
             throw std::runtime_error("Incomplete character core");
         return c;
+    }
+
+    static bool DecodeCharacterCrafting(Character& ch,const json& rows){
+        const auto decoded=CharacterMeasurements::DecodeCrafting(rows);
+        ch.crafting.clear();ch.crafting_levels.clear();ch.crafting_active.clear();
+        for(const auto& craft:decoded.rows){
+            ch.crafting.push_back(craft.discipline);
+            ch.crafting_levels.push_back(craft.rating.value_or(-1));
+            ch.crafting_active.push_back(craft.active);
+        }
+        return decoded.complete;
     }
 
     Character GW2API::ParseCharacterJson(const json& cj) {
@@ -1146,35 +1267,15 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         ch.race = cj.value("race", "");
         ch.gender = cj.value("gender", "");
         ch.profession = cj.value("profession", "");
-        ch.level = cj.value("level", 0);
-        ch.age = cj.value("age", 0);
+        ch.level = CharacterMeasurements::Read(cj,"level",1,80).value_or(0);
+        ch.age = CharacterMeasurements::Read(cj,"age").value_or(-1);
         ch.created = cj.value("created", "");
-        ch.deaths = cj.value("deaths", 0);
+        ch.deaths = CharacterMeasurements::Read(cj,"deaths").value_or(-1);
         ch.active_build_tab = cj.value("active_build_tab", 0);
         ch.active_equipment_tab = cj.value("active_equipment_tab", 0);
 
-        if (cj.contains("crafting") && cj["crafting"].is_array()) {
-            ch.crafting_cached = true;
-            std::vector<std::tuple<std::string, int, bool>> allCrafts;
-            for (const auto& craft : cj["crafting"]) {
-                int rating = craft.value("rating", 0);
-                if (rating >= 1) {
-                    allCrafts.emplace_back(
-                        craft.value("discipline", ""),
-                        rating,
-                        craft.value("active", false));
-                }
-            }
-            std::sort(allCrafts.begin(), allCrafts.end(),
-                [](const auto& a, const auto& b) {
-                    return std::get<2>(a) > std::get<2>(b);
-                });
-            for (const auto& [disc, lvl, active] : allCrafts) {
-                ch.crafting.push_back(disc);
-                ch.crafting_levels.push_back(lvl);
-                ch.crafting_active.push_back(active);
-            }
-        }
+        if(cj.contains("crafting"))
+            ch.crafting_cached=DecodeCharacterCrafting(ch,cj.at("crafting"));
 
         if (cj.contains("equipment") && cj["equipment"].is_array()) {
             for (const auto& eq_json : cj["equipment"]) {
@@ -1209,9 +1310,6 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         return {s_fetch_status==FetchStatus::InProgress,s_character_work.Get({account,name},generation),s_fetch_message};
     }
 
-    std::string GW2API::GetFetchStatusMessage() {
-        std::lock_guard<std::mutex> lock(s_mutex);return s_fetch_message;
-    }
 
     std::string GW2API::GetCurrentFetchCharName() {
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -1220,15 +1318,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         return "";
     }
 
-    bool GW2API::HasCharacterData() {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        return s_has_character_data;
-    }
 
-    time_t GW2API::GetLastUpdated() {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        return s_last_updated;
-    }
 
     uint64_t GW2API::GetCharacterDataRevision() {
         return g_characterDataRevision.load();
@@ -1239,8 +1329,11 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     }
 
     std::shared_ptr<const std::vector<Character>> GW2API::GetCharacters() {
+        uint64_t revision=0;return GetCharactersWithRevision(revision);
+    }
+    std::shared_ptr<const std::vector<Character>> GW2API::GetCharactersWithRevision(uint64_t& revision) {
         std::lock_guard<std::mutex> lock(s_mutex);
-        const auto revision=g_characterDataRevision.load();
+        revision=g_characterDataRevision.load();
         if(!g_charProjection || g_projectionRevision!=revision) {
             g_charProjection=std::make_shared<const std::vector<Character>>(s_characters);
             g_projectionRevision=revision;
@@ -1248,17 +1341,6 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         return g_charProjection;
     }
 
-    std::optional<Character> GW2API::GetCharacter(const std::string& name) {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        const Character* match=nullptr;
-        for(const auto& c:s_characters) {
-            if(c.name!=name)continue;
-            if(!match || (match->account_name.empty() && !c.account_name.empty()))match=&c;
-            else if(!c.account_name.empty() && !match->account_name.empty() && match->account_name!=c.account_name)
-                return std::nullopt;
-        }
-        return match?std::optional<Character>(*match):std::nullopt;
-    }
 
     std::vector<std::string> GW2API::GetPendingCharNames() {
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -1290,7 +1372,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             return (account.empty()||c.account_name==account)&&(all||names.count(c.name));
         }),s_characters.end());
         if(count!=s_characters.size()){
-            s_has_character_data=!s_characters.empty();++g_characterDataRevision;
+            ++g_characterDataRevision;
         }
     }
 
@@ -1299,7 +1381,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     // =========================================================================
 
     bool GW2API::SaveCharacterData(const std::string& account,const std::string& name,
-        const Character* replacement,const std::string& legacyAccount,const std::function<bool()>& current) {
+        const Character* replacement,const std::string& legacyAccount,const std::function<bool()>& current,
+        CharacterScopes::Mask verifiedScopes) {
         EnsureDataDirectory();
         // Serialize snapshot capture and persistence in the same order. No Nexus calls under this lock.
         std::lock_guard<std::mutex> saveLock(g_characterSaveMutex);
@@ -1335,25 +1418,16 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 cj["gender"] = ch.gender;
                 cj["profession"] = ch.profession;
                 cj["level"] = ch.level;
-                cj["age"] = ch.age;
+                if(ch.age>=0)cj["age"]=ch.age;
                 cj["created"] = ch.created;
                 cj["last_modified"] = ch.last_modified;
                 cj["data_refreshed"] = (int64_t)ch.data_refreshed;
                 static constexpr const char* stamps[]={"core_verified","builds_verified","tabs_verified","physical_verified","crafting_verified"};
                 for(size_t i=0;i<ch.scope_stamps.size();++i)cj[stamps[i]]=ch.scope_stamps[i];
-                cj["deaths"] = ch.deaths;
+                if(ch.deaths>=0)cj["deaths"]=ch.deaths;
                 cj["crafting_cached"] = ch.crafting_cached;
-                if (!ch.crafting.empty()) {
-                    json craft_arr = json::array();
-                    for (size_t ci = 0; ci < ch.crafting.size(); ci++) {
-                        json craft;
-                        craft["discipline"] = ch.crafting[ci];
-                        craft["rating"] = (ci < ch.crafting_levels.size()) ? ch.crafting_levels[ci] : 0;
-                        craft["active"] = (ci < ch.crafting_active.size()) ? ch.crafting_active[ci] : true;
-                        craft_arr.push_back(craft);
-                    }
-                    cj["crafting"] = craft_arr;
-                }
+                if(!ch.crafting.empty()||ch.crafting_cached)
+                    cj["crafting"]=CharacterMeasurements::EncodeCrafting(ch.crafting,ch.crafting_levels,ch.crafting_active);
                 cj["active_build_tab"] = ch.active_build_tab;
                 cj["active_equipment_tab"] = ch.active_equipment_tab;
 
@@ -1362,14 +1436,14 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     json ej;
                     ej["id"] = eq.id;
                     ej["slot"] = eq.slot;
-                    ej["skin"] = eq.skin;
+                    if(eq.skin_unavailable)ej["skin"]=nullptr;
+                    else ej["skin"]=eq.skin;
                     ej["tab"] = eq.tab;
                     if(eq.binding_known||!eq.binding.empty())ej["binding"]=eq.binding;
                     if(eq.bound_to_known||!eq.bound_to.empty())ej["bound_to"]=eq.bound_to;
                     if(eq.charges>=0)ej["charges"]=eq.charges;
                     ej["physical_supplement"]=eq.physical_supplement;
-                    if (!eq.upgrades.empty()) ej["upgrades"] = eq.upgrades;
-                    if (!eq.infusions.empty()) ej["infusions"] = eq.infusions;
+                    Cache::EquipmentSocketCodec::Encode(ej,eq);
                     if (!eq.dyes.empty()) ej["dyes"] = eq.dyes;
                     if (eq.stat_id != 0) ej["stat_id"] = eq.stat_id;
                     if (!eq.attributes.empty()) {
@@ -1390,46 +1464,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 }
 
                 json bt_arr = json::array();
-                for (const auto& bt : ch.build_tabs) {
-                    json bj;
-                    bj["tab"] = bt.tab;
-                    bj["is_active"] = bt.is_active;
-                    bj["name"] = bt.name;
-                    bj["profession"] = bt.profession;
-
-                    json specs = json::array();
-                    for (int i = 0; i < 3; i++) {
-                        json sj;
-                        sj["id"] = bt.specializations[i].spec_id;
-                        sj["traits"] = {bt.specializations[i].traits[0],
-                                        bt.specializations[i].traits[1],
-                                        bt.specializations[i].traits[2]};
-                        specs.push_back(sj);
-                    }
-                    bj["specializations"] = specs;
-
-                    auto skillBarToJson = [](const SkillBar& sb) -> json {
-                        json sj;
-                        sj["heal"] = sb.heal;
-                        sj["utilities"] = {sb.utilities[0], sb.utilities[1], sb.utilities[2]};
-                        sj["elite"] = sb.elite;
-                        return sj;
-                    };
-                    bj["skills"] = skillBarToJson(bt.terrestrial_skills);
-                    bj["aquatic_skills"] = skillBarToJson(bt.aquatic_skills);
-                    if(bt.pets_known)bj["pets"]={bt.pets.terrestrial[0],bt.pets.terrestrial[1],bt.pets.aquatic[0],bt.pets.aquatic[1]};
-                    if(bt.legends_known){
-                        auto values=json::array();
-                        for(int i=0;i<4;++i){
-                            const auto& id=i<2?bt.legends.terrestrial[i]:bt.legends.aquatic[i-2];
-                            values.push_back(SkillEdit::EncodeCachedLegendSlot(id,(bt.legends_empty_slots&(1u<<i))!=0));
-                        }
-                        bj["legends"]=std::move(values);
-                    }
-                    if(bt.weapons_known||!bt.weapons.empty())bj["weapons"]=bt.weapons;
-
-                    bt_arr.push_back(bj);
-                }
+                for (const auto& bt : ch.build_tabs) bt_arr.push_back(Cache::BuildCodec::Encode(bt));
                 cj["build_tabs"] = bt_arr;
 
                 if (!ch.account_name.empty()) {
@@ -1447,7 +1482,19 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         if(current&&!current())return false;
         if(replacement){
             std::lock_guard<std::mutex> lock(s_mutex);
-            s_characters=std::move(candidate);s_has_character_data=!s_characters.empty();
+            const auto revision=g_characterDataRevision.load()+1;
+            const auto previous=std::find_if(s_characters.begin(),s_characters.end(),[&](const Character& c){
+                return c.account_name==account&&c.name==name;
+            });
+            const auto updated=std::find_if(candidate.begin(),candidate.end(),[&](const Character& c){
+                return c.account_name==account&&c.name==name;
+            });
+            if(updated!=candidate.end()){
+                const bool same=previous!=s_characters.end()&&previous->profession==updated->profession&&previous->created==updated->created;
+                updated->api_build_revision=same&&!(verifiedScopes&CharacterScopes::Builds)?previous->api_build_revision:revision;
+                updated->api_equipment_revision=same&&!(verifiedScopes&(CharacterScopes::Tabs|CharacterScopes::Physical))?previous->api_equipment_revision:revision;
+            }
+            s_characters=std::move(candidate);
             s_last_updated=stamp;++g_characterDataRevision;
         }
         return true;
@@ -1471,27 +1518,26 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     ch.race = cj.value("race", "");
                     ch.gender = cj.value("gender", "");
                     ch.profession = cj.value("profession", "");
-                    ch.level = cj.value("level", 0);
-                    ch.age = cj.value("age", 0);
+                    ch.level = CharacterMeasurements::Read(cj,"level",1,80).value_or(0);
+                    ch.age = CharacterMeasurements::Read(cj,"age").value_or(-1);
                     ch.created = cj.value("created", "");
                     ch.last_modified = cj.value("last_modified", "");
                     ch.data_refreshed = (time_t)cj.value("data_refreshed", (int64_t)0);
                     static constexpr const char* stamps[]={"core_verified","builds_verified","tabs_verified","physical_verified","crafting_verified"};
                     for(size_t i=0;i<ch.scope_stamps.size();++i)ch.scope_stamps[i]=cj.value(stamps[i],int64_t(0));
-                    ch.deaths = cj.value("deaths", 0);
+                    ch.deaths = CharacterMeasurements::Read(cj,"deaths").value_or(-1);
                     // Older character caches contain crafting arrays but no
                     // explicit fetched marker. Keep them valid automatically.
                     ch.crafting_cached = cj.value("crafting_cached", cj.contains("crafting"));
-                    if (cj.contains("crafting") && cj["crafting"].is_array()) {
-                        for (const auto& craft : cj["crafting"]) {
-                            ch.crafting.push_back(craft.value("discipline", ""));
-                            ch.crafting_levels.push_back(craft.value("rating", 0));
-                            ch.crafting_active.push_back(craft.value("active", true));
-                        }
+                    if(cj.contains("crafting")){
+                        const bool complete=DecodeCharacterCrafting(ch,cj.at("crafting"));
+                        ch.crafting_cached=ch.crafting_cached&&complete;
                     }
                     ch.active_build_tab = cj.value("active_build_tab", 0);
                     ch.active_equipment_tab = cj.value("active_equipment_tab", 0);
 
+                    ch.api_observed_us[CharacterScopes::Index(CharacterScopes::Builds)]=cj.value("build_request_us",int64_t{});
+                    ch.api_observed_us[CharacterScopes::Index(CharacterScopes::Tabs)]=cj.value("equipment_request_us",int64_t{});
                     if (cj.contains("equipment_tab_names") && cj["equipment_tab_names"].is_object()) {
                         for (auto it = cj["equipment_tab_names"].begin(); it != cj["equipment_tab_names"].end(); ++it) {
                             ch.equipment_tab_names[std::stoi(it.key())] = it.value().get<std::string>();
@@ -1503,7 +1549,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                             EquipmentItem eq;
                             eq.id = ej.value("id", (uint32_t)0);
                             eq.slot = ej.value("slot", "");
-                            eq.skin = ej.value("skin", (uint32_t)0);
+                            const auto skin=DyeChannels::RetrievedSkin(ej,false);
+                            eq.skin=skin.value_or(0);eq.skin_unavailable=!skin;
                             eq.tab = ej.value("tab", 0);
                             eq.binding_known=ej.contains("binding");
                             eq.bound_to_known=ej.contains("bound_to");
@@ -1511,18 +1558,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                             eq.bound_to=ej.value("bound_to",std::string());
                             eq.charges=ej.value("charges",int64_t(-1));
                             eq.physical_supplement=ej.value("physical_supplement",false);
-                            if (ej.contains("upgrades")) {
-                                for (const auto& u : ej["upgrades"])
-                                    eq.upgrades.push_back(u.get<uint32_t>());
-                            }
-                            if (ej.contains("infusions")) {
-                                for (const auto& inf : ej["infusions"])
-                                    eq.infusions.push_back(inf.get<uint32_t>());
-                            }
-                            if (ej.contains("dyes")) {
-                                for (const auto& d : ej["dyes"])
-                                    eq.dyes.push_back(d.get<int>());
-                            }
+                            Cache::EquipmentSocketCodec::Decode(ej,eq);
+                            if(ej.contains("dyes"))eq.dyes=DyeChannels::ParseRetrieved(ej.at("dyes"));
                             eq.stat_id = ej.value("stat_id", (uint32_t)0);
                             if (ej.contains("attributes") && ej["attributes"].is_object()) {
                                 for (auto it = ej["attributes"].begin(); it != ej["attributes"].end(); ++it) {
@@ -1534,71 +1571,8 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     }
 
                     if (cj.contains("build_tabs") && cj["build_tabs"].is_array()) {
-                        for (const auto& bj : cj["build_tabs"]) {
-                            BuildTemplate bt;
-                            bt.tab = bj.value("tab", 0);
-                            bt.is_active = bj.value("is_active", false);
-                            bt.name = bj.value("name", "");
-                            bt.profession = bj.value("profession", "");
-
-                            if (bj.contains("specializations") && bj["specializations"].is_array()) {
-                                int idx = 0;
-                                for (const auto& sj : bj["specializations"]) {
-                                    if (idx >= 3) break;
-                                    bt.specializations[idx].spec_id = sj.value("id", (uint32_t)0);
-                                    if (sj.contains("traits") && sj["traits"].is_array()) {
-                                        int ti = 0;
-                                        for (const auto& t : sj["traits"]) {
-                                            if (ti >= 3) break;
-                                            bt.specializations[idx].traits[ti] = t.get<int>();
-                                            ti++;
-                                        }
-                                    }
-                                    idx++;
-                                }
-                            }
-
-                            auto parseSkillBarJson = [](const json& sj) -> SkillBar {
-                                SkillBar sb;
-                                sb.heal = sj.value("heal", (uint32_t)0);
-                                if (sj.contains("utilities") && sj["utilities"].is_array()) {
-                                    int i = 0;
-                                    for (const auto& u : sj["utilities"]) {
-                                        if (i >= 3) break;
-                                        sb.utilities[i] = u.get<uint32_t>();
-                                        i++;
-                                    }
-                                }
-                                sb.elite = sj.value("elite", (uint32_t)0);
-                                return sb;
-                            };
-
-                            if (bj.contains("skills"))
-                                bt.terrestrial_skills = parseSkillBarJson(bj["skills"]);
-                            if (bj.contains("aquatic_skills"))
-                                bt.aquatic_skills = parseSkillBarJson(bj["aquatic_skills"]);
-
-                            if(bj.contains("pets")&&bj["pets"].is_array()) {
-                                bt.pets_known=true;
-                                for(size_t i=0;i<4&&i<bj["pets"].size();++i){
-                                    const auto slot=SkillEdit::JsonDisplaySlot(bj["pets"][i]);
-                                    if(i<2)bt.pets.terrestrial[i]=slot.id;else bt.pets.aquatic[i-2]=slot.id;
-                                }
-                            }
-                            if(bj.contains("legends")&&bj["legends"].is_array()) {
-                                bt.legends_known=true;
-                                for(size_t i=0;i<4&&i<bj["legends"].size();++i){
-                                    const auto slot=SkillEdit::ReadRetrievedLegendSlot(bj["legends"][i],true);
-                                    auto& id=i<2?bt.legends.terrestrial[i]:bt.legends.aquatic[i-2];
-                                    id=slot.identifier;
-                                    if(slot.explicitlyEmpty)bt.legends_empty_slots|=static_cast<uint8_t>(1u<<i);
-                                }
-                            }
-                            if(bj.contains("weapons")&&bj["weapons"].is_array()) {
-                                bt.weapons_known=true;bt.weapons=bj["weapons"].get<std::vector<uint32_t>>();
-                            }
-                            ch.build_tabs.push_back(bt);
-                        }
+                        for (const auto& bj : cj["build_tabs"])
+                            ch.build_tabs.push_back(Cache::BuildCodec::Decode(bj));
                     }
 
                     ch.account_name = cj.value("account_name", "");
@@ -1610,8 +1584,9 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             // Do not mutate the previous working cache until the entire file
             // parses successfully. Also reconstruct account ownership before
             // H&S sends a fresh accounts response.
+            const auto revision=g_characterDataRevision.load()+1;
+            for(auto& ch:restored)ch.api_build_revision=ch.api_equipment_revision=revision;
             s_characters = std::move(restored);
-            s_has_character_data = !s_characters.empty();
             s_last_updated = loadedAt;
             g_characterDataRevision.fetch_add(1);
             return true;
@@ -1620,21 +1595,5 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         }
     }
 
-    // =========================================================================
-    // Palette ID Mapping
-    // =========================================================================
-
-    static const std::unordered_map<std::string, uint8_t> PROFESSION_CODES = {
-        {"Guardian", 1}, {"Warrior", 2}, {"Engineer", 3}, {"Ranger", 4},
-        {"Thief", 5}, {"Elementalist", 6}, {"Mesmer", 7}, {"Necromancer", 8},
-        {"Revenant", 9}
-    };
-
-    static std::string ProfessionFromCode(uint8_t code) {
-        for (const auto& [name, c] : PROFESSION_CODES) {
-            if (c == code) return name;
-        }
-        return "";
-    }
 
 } // namespace AlterEgo

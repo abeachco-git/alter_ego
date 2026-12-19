@@ -1,3 +1,4 @@
+#include "RuntimeLifetime.h"
 #include "AccountCacheSchema.h"
 
 namespace AlterEgo::Cache {
@@ -251,6 +252,6 @@ CREATE INDEX native_inventory_item_lookup ON native_inventory_slots(item_id,acco
 }
 
 Database::ConnectionOwner<AccountCacheConnection>& AccountCacheOwner(){
-    static Database::ConnectionOwner<AccountCacheConnection> owner;return owner;
+    return AlterEgo::Runtime::Get<&AccountCacheOwner>();
 }
 }

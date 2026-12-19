@@ -1,16 +1,30 @@
 #include <windows.h>
 #include <cstring>
 #include <algorithm>
+#include <filesystem>
+#include <unordered_map>
+#include <unordered_set>
+#include "StoragePaths.h"
+#include "ExternalResourceSafety.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "CharacterDetailView.h"
+#include "LiveRuntime.h"
+#include "LiveSourceUI.h"
+#include "ConfigurationComparisonCore.h"
+#include "CharacterRosterView.h"
+#include <cctype>
+#include <cstdio>
+#include "GW2API.h"
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "ItemPresentation.h"
 #include "TooltipCore.h"
 #include "IconManager.h"
 #include "EquipmentLayout.h"
+#include "DyeChannelCore.h"
 #include "EquipmentTabCore.h"
+#include "EquipmentSocketEvidence.h"
 #include "CharacterToolsCore.h"
 #include "InfusionTotalsView.h"
 #include "NativeAccounts.h"
@@ -19,6 +33,133 @@
 #include "CatalogPresentation.h"
 #include "PetOwnership.h"
 namespace AlterEgo::CharacterDetailView {
+// Portrait cache (for character screenshots in equipment panel)
+struct PortraitEntry {
+    std::string path;
+    int64_t modTime; // file last-write time for cache busting
+};
+static std::unordered_map<std::string, PortraitEntry> s_portraitPathCache;
+static std::unordered_set<std::string> s_portraitMissing;
+
+static int64_t GetFileModTime(const std::string& path) {
+    try {
+        auto ftime = std::filesystem::last_write_time(std::filesystem::u8path(path));
+        return ftime.time_since_epoch().count();
+    } catch (...) { return 0; }
+}
+
+// PNG/JPG/JPEG assets are ordinary user-managed files, not cache records.
+static Texture_t* GetCharacterPortraitTexture(const AlterEgo::Character& ch) {
+    const auto stem=AlterEgo::Storage::PortraitStem(ch.name);
+    if(stem.empty())return nullptr;
+    auto cacheIt = s_portraitPathCache.find(stem);
+    if (cacheIt == s_portraitPathCache.end()) {
+        if (s_portraitMissing.find(stem) != s_portraitMissing.end()) return nullptr;
+        std::string portraitDir = AlterEgo::GW2API::GetDataDirectory() + "/portraits";
+        std::filesystem::create_directories(portraitDir);
+        static const char* exts[] = { ".png", ".jpg", ".jpeg" };
+        bool found = false;
+        for (const char* ext : exts) {
+            std::string path = portraitDir + "/" + stem + ext;
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(std::filesystem::u8path(path), ec)) {
+                int64_t modTime = GetFileModTime(path);
+                s_portraitPathCache[stem] = { path, modTime };
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            s_portraitMissing.insert(stem);
+            return nullptr;
+        }
+        cacheIt = s_portraitPathCache.find(stem);
+    }
+    std::string texId = "AE_PORTRAIT_" + stem + "_" + std::to_string(cacheIt->second.modTime)+"_"+cacheIt->second.path.substr(cacheIt->second.path.find_last_of('.')+1);
+    Texture_t* tex = APIDefs->Textures_Get(texId.c_str());
+    if (!tex || !tex->Resource) {
+        try {
+            std::string bytes;
+            if(AlterEgo::ExternalResource::ReadBoundedFile(std::filesystem::u8path(cacheIt->second.path),bytes,
+                    AlterEgo::ExternalResource::ArtworkBytes)&&AlterEgo::ExternalResource::ImageContainer(bytes)){
+                tex=APIDefs->Textures_GetOrCreateFromMemory(texId.c_str(),bytes.data(),static_cast<uint64_t>(bytes.size()));
+            }else{
+                // Avoid repeated decoding attempts until explicit portrait
+                // rediscovery (selection/reload). Never remove the user's file.
+                s_portraitPathCache.erase(stem);s_portraitMissing.insert(stem);
+                return nullptr;
+            }
+        } catch (...) {}
+    }
+    return (tex && tex->Resource) ? tex : nullptr;
+}
+
+
+// Render a circular character avatar (size px). Uses per-character portrait if available,
+// falls back to the profession icon. Draws a gold ring around it.
+void RenderCharacterAvatar(const AlterEgo::Character& ch, float size) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImVec2 center(pos.x + size * 0.5f, pos.y + size * 0.5f);
+    float r = size * 0.5f;
+
+    // Background
+    dl->AddCircleFilled(center, r, IM_COL32(20, 20, 26, 255), 32);
+
+    Texture_t* tex = GetCharacterPortraitTexture(ch);
+    bool drewImage = false;
+    if (tex && tex->Resource) {
+        // Use AddImageRounded with rounding == radius for circular crop
+        dl->AddImageRounded(tex->Resource,
+            ImVec2(center.x - r, center.y - r),
+            ImVec2(center.x + r, center.y + r),
+            ImVec2(0, 0), ImVec2(1, 1),
+            IM_COL32_WHITE, r, ImDrawCornerFlags_All);
+        drewImage = true;
+    } else {
+        // Fallback: profession icon
+        const auto prof = AlterEgo::GW2API::GetProfessionInfo(ch.profession);
+        if (LibraryView::GetProfessionIconId(ch.profession)) {
+            uint32_t profIconId = LibraryView::GetProfessionIconId(ch.profession);
+            Texture_t* ptex = AlterEgo::IconManager::GetOrRequestIcon(profIconId,prof?prof->icon_url:"");
+            if (ptex && ptex->Resource) {
+                // Tinted, inset slightly so the gold ring shows
+                float ir = r * 0.78f;
+                dl->AddImageRounded(ptex->Resource,
+                    ImVec2(center.x - ir, center.y - ir),
+                    ImVec2(center.x + ir, center.y + ir),
+                    ImVec2(0, 0), ImVec2(1, 1),
+                    IM_COL32(230, 220, 180, 255), ir, ImDrawCornerFlags_All);
+                drewImage = true;
+            }
+        }
+    }
+
+    if (!drewImage) {
+        // Initial placeholder — first letter
+        std::string initial = ch.name.empty() ? "?" : ch.name.substr(0, 1);
+        ImVec2 ts = ImGui::CalcTextSize(initial.c_str());
+        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f),
+            IM_COL32(180, 160, 110, 220), initial.c_str());
+    }
+
+    // Gold ring
+    dl->AddCircle(center, r, IM_COL32(197, 161, 85, 220), 32, 1.5f);
+    dl->AddCircle(center, r - 1.5f, IM_COL32(0, 0, 0, 90), 32, 1.0f);
+
+    ImGui::Dummy(ImVec2(size, size));
+}
+
+void ClearPortraitCache(){
+    s_portraitPathCache.clear();
+    s_portraitMissing.clear();
+}
+void InvalidatePortrait(const std::string& name){
+    if(const auto stem=AlterEgo::Storage::PortraitStem(name);!stem.empty()){
+        s_portraitPathCache.erase(stem);s_portraitMissing.erase(stem);
+    }
+}
+
 static constexpr float ICON_SIZE=40.f;
 static const char* SlotDisplayName(const std::string& slot) {
     if (slot == "Helm") return "Helm";
@@ -59,7 +200,8 @@ static std::string BuildEquipSubtitle(const AlterEgo::EquipmentItem* eq) {
     std::string out;
 
     // Stat name (e.g. "Berserker", from "Berserker's")
-    if (eq->stat_id != 0) {
+    if(eq->stat_explicitly_empty&&!eq->stat_id)out="Stats not selected";
+    else if (eq->stat_id != 0) {
         const auto si = AlterEgo::GW2API::GetItemStatInfo(eq->stat_id);
         if (si && !si->name.empty()) {
             out = si->name;
@@ -285,12 +427,13 @@ static bool RenderChipStrip(const std::vector<std::string>& labels,
                                      stripOrigin.y + chipH + 4.0f));
     return changed;
 }
-static void RenderEquipmentContextActions(const AlterEgo::Character& ch,const AlterEgo::EquipmentItem* eq,const Actions& actions){
+static void RenderEquipmentContextActions(const AlterEgo::Character& ch,const AlterEgo::EquipmentItem* eq,const Actions& actions,bool partial=false){
     if(!eq||!eq->id)return;
     using namespace AlterEgo::UI;
     const auto item_info=AlterEgo::GW2API::GetItemInfo(eq->id);
     const auto skin_info=eq->skin?AlterEgo::GW2API::GetSkinInfo(eq->skin):nullptr;
     MenuEntity item{"Item",item_info?item_info->name:std::string{},
+        partial?AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,eq->id):
         AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,eq->id,eq->skin,
             eq->upgrades.size()>0?eq->upgrades[0]:0,eq->upgrades.size()>1?eq->upgrades[1]:0)};
     MenuEntity skin{"Skin",skin_info?skin_info->name:std::string{},
@@ -299,7 +442,8 @@ static void RenderEquipmentContextActions(const AlterEgo::Character& ch,const Al
     for(auto id:eq->upgrades)AddMenuUpgrade(upgrades,"Upgrade",id);
     for(auto id:eq->infusions)AddMenuUpgrade(upgrades,"Infusion",id);
     RenderGearEntityMenu(item,skin,upgrades,item_info?item_info->chat_link:std::string{},[&]{
-        if(MenuAction("Find in Inventory",MenuIcon::Search))actions.openInventory(eq->id);
+        FindInInventoryMenuAction(eq->id,actions.openInventory);
+        if(partial)return; // no claim about an individual stored instance
         const bool verifiedOwner=!ch.account_name.empty()&&AlterEgo::NativeAccounts::VerifiedAccountForCharacter(ch.name)==ch.account_name;
         if(BeginActionMenu("Item Locations",MenuIcon::Open,verifiedOwner,"Character ownership is not verified.")){
             AlterEgo::NativeAccounts::RenderItemAvailability(eq->id,ch.account_name,ch.name);
@@ -307,8 +451,16 @@ static void RenderEquipmentContextActions(const AlterEgo::Character& ch,const Al
         }
     });
 }
+static std::string EquippedDisplayName(const char* fallback,const EquipmentItem& eq,
+    const auto& info,const auto& skin){
+    if(eq.slot=="Relic")return EquipmentChoice::ResolvedRelicName(
+        info?info->name:std::string{},skin?skin->name:std::string{},info&&info->rarity=="Legendary");
+    if(skin)return skin->name;
+    if(info)return info->name;
+    return fallback;
+}
 static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::EquipmentItem* eq, const char* slotName,
-        const Actions& actions,const AlterEgo::UI::EquipmentText* row=nullptr) {
+        const Actions& actions,const AlterEgo::UI::EquipmentText* row=nullptr,bool partial=false,Live::Health::SourceLabel source={}) {
     ImGui::PushID(slotName);
 
     if (!eq || eq->id == 0) {
@@ -324,7 +476,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
         else ImGui::Dummy(ImVec2(ICON_SIZE, ICON_SIZE));
         if (ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();
-            ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "%s (Empty)", slotName);
+            ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "%s (%s)", slotName,partial?"Not reported":"Empty");
             ImGui::EndTooltip();
         }
     } else {
@@ -335,19 +487,17 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
         // Use offset ID for skin icons to avoid cache collision with item icons
         uint32_t display_id;
         std::string icon_url;
-        std::string display_name = slotName;
+        const auto display_name=EquippedDisplayName(slotName,*eq,item_info,skin_info);
         std::string rarity = "Basic";
 
         if (skin_info) {
             display_id = AlterEgo::ArtworkRequest::SkinKey(eq->skin);
             icon_url = skin_info->icon_url;
-            display_name = skin_info->name;
             rarity = skin_info->rarity;
         } else {
             display_id = eq->id;
             if (item_info) {
                 icon_url = item_info->icon_url;
-                display_name = item_info->name;
                 rarity = item_info->rarity;
             }
         }
@@ -379,17 +529,28 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
 
         // Tooltip
         if (ImGui::IsItemHovered()) {
-            ImGui::BeginTooltip();
-
-            if (tex && tex->Resource) {
-                ImGui::Image(tex->Resource, ImVec2(48, 48));
-                ImGui::SameLine();
+            BeginEquipmentTooltip(display_name,GetRarityColor(rarity),item_info.get(),
+                tex?tex->Resource:nullptr,source.text,source.problem);
+            if(partial){
+                if(!eq->upgrades_observed&&!eq->upgrades.empty())ImGui::TextDisabled("Reported upgrades only; other sockets unknown.");
             }
-            ImGui::BeginGroup();
-            AlterEgo::UI::TooltipLine(display_name.c_str(),GetRarityColor(rarity));
 
-            RenderEquipmentTooltipBody(item_info.get(),!eq->binding.empty(),[&]{
+            const auto binding=AlterEgo::EquipmentBindingState(*eq);
+            RenderEquipmentTooltipBody(item_info.get(),binding==AlterEgo::ItemBinding::State::Character||binding==AlterEgo::ItemBinding::State::Account,[&]{
+            if(binding!=AlterEgo::ItemBinding::State::Unknown){
+                if(binding==AlterEgo::ItemBinding::State::Character&&!eq->bound_to.empty())
+                    ImGui::TextWrapped("Bound to %s",eq->bound_to.c_str());
+                else AlterEgo::UI::TooltipLine(AlterEgo::ItemBinding::Name(binding),AlterEgo::UI::TooltipBody);
+            }
+            if(eq->liveBinding&&binding==AlterEgo::ItemBinding::State::Unknown){
+                const auto policy=AlterEgo::ItemBinding::PolicySummary(*eq->liveBinding);
+                if(!policy.empty())ImGui::TextDisabled("%s",policy.c_str());
+            }
             if(eq->charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(eq->charges));
+
+            // An explicit zero on selectable gear is not a missing stat observation.
+            if(eq->stat_explicitly_empty&&!eq->stat_id)
+                AlterEgo::UI::TooltipLine("Stats not selected",AlterEgo::UI::TooltipBody);
 
             // Stat type name (e.g. "Berserker's", "Minstrel's")
             if (eq->stat_id != 0) {
@@ -397,7 +558,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 if (statInfo && !statInfo->name.empty()) {
                     ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f), "%s", statInfo->name.c_str());
                 }
-            } else if (item_info && item_info->details.is_object() &&
+            } else if (!eq->stat_explicitly_empty&&item_info && item_info->details.is_object() &&
                        item_info->details.contains("infix_upgrade") &&
                        item_info->details["infix_upgrade"].contains("id")) {
                 uint32_t fixedStatId = AlterEgo::TooltipCore::FixedStatId(item_info->details);
@@ -429,12 +590,26 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 const auto kind=CachedUpgradeKind(id);
                 entries.push_back({kind==UpgradeKind::Enrichment?kind:UpgradeKind::Infusion,id,{},{}});
             }
-            RenderInstalledUpgradeGroups(entries,item_info.get(),std::strcmp(slotName,"Amulet")!=0);
+            const bool retrieved=!partial&&!eq->physical_supplement&&eq->tab>0&&RetrievedComparisonTabKnown(ch,eq->tab,false);
+            const auto upgradeCapacity=VerifiedRetrievedUpgradeCapacity(*eq);
+            const auto infusionCapacity=VerifiedRetrievedInfusionCapacity(*eq);
+            const bool upgradesComplete=SocketEvidence::RetrievedListKnown(eq->upgrades,retrieved)||
+                SocketEvidence::UpgradesComplete(*eq,partial?std::nullopt:upgradeCapacity);
+            const bool infusionsComplete=SocketEvidence::RetrievedListKnown(eq->infusions,retrieved)||
+                SocketEvidence::InfusionsComplete(*eq,partial?std::nullopt:infusionCapacity);
+            const bool amulet=CanonicalComparisonSlot(eq->slot)=="Amulet";
+            const auto enrichmentCapacity=amulet&&item_info&&item_info->id==eq->id&&item_info->verified_at>0&&!eq->physical_supplement
+                ?DefinitionEnrichmentSlots(item_info->details):std::nullopt;
+            const auto empty=EmptyEquipmentSockets{
+                SocketEvidence::UnusedPositions(eq->upgrade_positions,upgradeCapacity,eq->upgrades.size(),upgradesComplete&&SocketEvidence::ValidInstalledIds(eq->upgrades)),
+                amulet?0:SocketEvidence::UnusedPositions(eq->infusion_positions,infusionCapacity,eq->infusions.size(),infusionsComplete&&SocketEvidence::ValidInstalledIds(eq->infusions)),
+                amulet?SocketEvidence::UnusedPositions(eq->infusion_positions,enrichmentCapacity,eq->infusions.size(),infusionsComplete&&SocketEvidence::ValidInstalledIds(eq->infusions)):0};
+            RenderInstalledUpgradeGroups(entries,item_info.get(),!amulet,infusionsComplete,empty);
             },[&]{
             // Appearance is a separate lightweight section, only when present.
             bool appearanceHeading=false;
             const auto appearance=[&]{if(!appearanceHeading){ImGui::Separator();AlterEgo::UI::TooltipLine("Appearance",AlterEgo::UI::TooltipBody);appearanceHeading=true;}};
-            if (skin_info && item_info && skin_info->name != item_info->name) {
+            if (skin_info && item_info && item_info->default_skin && eq->skin != item_info->default_skin) {
                 appearance();
                 ImGui::Spacing();
                 ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Transmuted");
@@ -447,40 +622,50 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 appearance();ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Skin Locked");
             }
 
-            // Dyes (limit to skin's actual dye channel count, use material-specific RGB)
+            // Ordered retrieved dye observations can contain holes or differ
+            // from the default skin layout. A channel count is not an index.
             if (!eq->dyes.empty()) {
-                int maxDyes = (int)eq->dyes.size();
-                if (skin_info && skin_info->dye_slot_count >= 0) {
-                    maxDyes = std::min(maxDyes, skin_info->dye_slot_count);
-                }
                 bool hasAny = false;
-                for (int di = 0; di < maxDyes; di++) {
-                    if (eq->dyes[di] == 0) continue;
-                    const auto dye = AlterEgo::GW2API::GetDyeColor(eq->dyes[di]);
+                for (std::size_t di = 0; di < DyeChannels::PositionCount; ++di) {
+                    const auto observed=DyeChannels::Observe(eq->dyes,di);
+                    if(observed.state==DyeChannels::State::Remover){
+                        if(!hasAny){appearance();hasAny=true;}
+                        ImGui::TextDisabled("Dye %d: Dye Remover",static_cast<int>(di+1));
+                        continue;
+                    }
+                    if(observed.state==DyeChannels::State::Inapplicable||observed.state==DyeChannels::State::Unknown){
+                        if(!hasAny){appearance();hasAny=true;}
+                        ImGui::TextDisabled("Dye %d: %s",static_cast<int>(di+1),
+                            observed.state==DyeChannels::State::Inapplicable?"Not applicable":"Not reported");
+                        continue;
+                    }
+                    if(observed.state!=DyeChannels::State::Color)continue;
+                    const auto dye = AlterEgo::GW2API::GetDyeColor(observed.id);
                     if (dye) {
                         if (!hasAny) { appearance(); hasAny = true; }
                         // Pick material-specific RGB; default to cloth when no skin material info
                         int cr = dye->cloth_r, cg = dye->cloth_g, cb = dye->cloth_b;
-                        if (skin_info && di < (int)skin_info->dye_slot_materials.size()) {
+                        if (skin_info && di < skin_info->dye_slot_materials.size()) {
                             const auto& mat = skin_info->dye_slot_materials[di];
                             if (mat == "leather") { cr = dye->leather_r; cg = dye->leather_g; cb = dye->leather_b; }
                             else if (mat == "metal") { cr = dye->metal_r; cg = dye->metal_g; cb = dye->metal_b; }
                         }
                         ImVec4 dyeCol((float)cr / 255.0f, (float)cg / 255.0f,
                                       (float)cb / 255.0f, 1.0f);
+                        ImGui::PushID(static_cast<int>(di));
                         ImGui::ColorButton("##dye", dyeCol, 0, ImVec2(12, 12));
+                        ImGui::PopID();
                         ImGui::SameLine();
-                        ImGui::Text("%s", dye->name.c_str());
+                        ImGui::Text("Dye %d: %s",static_cast<int>(di+1),dye->name.c_str());
                     }
                 }
             }
 
-            },true);
-            ImGui::EndGroup();
-            ImGui::EndTooltip();
+            },true,eq->slot=="Relic"&&EquipmentChoice::SpecificRelicName(display_name));
+            EndEquipmentTooltip();
         }
 
-        ImGui::PushID(static_cast<int>(eq->id));AlterEgo::UI::EntityContext("##eq_ctx",[&]{RenderEquipmentContextActions(ch,eq,actions);});ImGui::PopID();
+        ImGui::PushID(static_cast<int>(eq->id));AlterEgo::UI::EntityContext("##eq_ctx",[&]{RenderEquipmentContextActions(ch,eq,actions,partial);});ImGui::PopID();
     }
 
     ImGui::PopID();
@@ -511,19 +696,12 @@ static void ResolveEquipDisplay(const AlterEgo::EquipmentItem* eq, const char* s
     const auto info = AlterEgo::GW2API::GetItemInfo(eq->id);
     const auto skin = eq->skin ? AlterEgo::GW2API::GetSkinInfo(eq->skin) : nullptr;
     if (info) outRarity = info->rarity;
-    if (std::string(slot) == "Relic" && info && info->rarity == "Legendary") {
-        outName = "Legendary Relic";
-    } else if (skin) {
-        outName = skin->name;
-    } else if (info) {
-        outName = info->name;
-    } else {
-        outName = SlotDisplayName(slot);
-    }
+    outName=EquippedDisplayName(SlotDisplayName(slot),*eq,info,skin);
 }
 // Live data keeps its own icon, tooltip and instance-specific actions, but
 // shares geometry and text wrapping with saved equipment.
-static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int tab,const Actions& actions) {
+static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int tab,const Actions& actions,
+    const ConfigurationComparison::EquipmentProjection* projection=nullptr,Live::Health::SourceLabel source={}) {
     const auto* eq=FindEquipment(ch,slot,tab);
     std::string name,rarity;ResolveEquipDisplay(eq,slot,name,rarity);
     const auto pos=ImGui::GetCursorScreenPos();
@@ -532,9 +710,15 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
     if(eq&&eq->id){
         text.Line(name,ImGui::ColorConvertFloat4ToU32(GetRarityColor(rarity)));
         text.Line(BuildEquipSubtitle(eq),IM_COL32(150,142,120,230));
-    }else text.Line(name,ImGui::GetColorU32(ImGuiCol_TextDisabled));
+    }else text.Line(projection?name+(eq&&eq->explicitly_empty?" (empty)":" (not reported)"):name,ImGui::GetColorU32(ImGuiCol_TextDisabled));
     ImGui::PushID(slot);
-    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot),actions,&text);
+    // A missing current body is not an API or Live observation.
+    // Keep the retrieved row layout, but do not label an unestablished
+    // zero/missing slot as Empty in its tooltip.
+    const bool knownEmpty=KnownEmptyComparisonPosition(ResolveComparisonEquipment(ch.equipment,slot,tab),
+        RetrievedComparisonTabKnown(ch,tab,projection!=nullptr));
+    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot),actions,&text,
+        eq&&eq->id?projection!=nullptr:!knownEmpty,source);
     ImGui::PopID();
 }
 
@@ -547,65 +731,21 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
 std::string BuildWardrobeLink(const AlterEgo::Character& ch, int tab) {
     using namespace AlterEgo;
 
-    auto skinOf = [](const EquipmentItem* eq) -> uint16_t {
-        if (!eq) return 0;
-        if (eq->skin) return (uint16_t)eq->skin;
-        const auto ii = GW2API::GetItemInfo(eq->id);
-        if (ii && ii->default_skin) return (uint16_t)ii->default_skin;
-        return 0;
+    const auto effectiveSkin=[](const EquipmentItem& eq)->uint32_t{
+        return Live::Configuration::EffectiveRetrievedSkin(eq,[](uint32_t id){return GW2API::GetItemInfo(id);});
     };
-    // Per the wiki spec: unused/empty dye channels are 1 (Dye Remover), not 0.
-    auto dyesOf = [](const EquipmentItem* eq, uint16_t out[4]) {
-        for (int i = 0; i < 4; i++)
-            out[i] = (eq && i < (int)eq->dyes.size() && eq->dyes[i] > 0)
-                         ? (uint16_t)eq->dyes[i] : 1;
-    };
-
-    DecodedWardrobeLink w{};
-
-    const EquipmentItem* helm      = FindEquipment(ch, "Helm", tab);
-    const EquipmentItem* shoulders = FindEquipment(ch, "Shoulders", tab);
-    const EquipmentItem* chest     = FindEquipment(ch, "Coat", tab);
-    const EquipmentItem* gloves    = FindEquipment(ch, "Gloves", tab);
-    const EquipmentItem* leggings  = FindEquipment(ch, "Leggings", tab);
-    const EquipmentItem* boots     = FindEquipment(ch, "Boots", tab);
-    const EquipmentItem* backpack  = FindEquipment(ch, "Backpack", tab);
-
-    w.helm_skin      = skinOf(helm);      dyesOf(helm, w.helm_dyes);
-    w.shoulders_skin = skinOf(shoulders); dyesOf(shoulders, w.shoulders_dyes);
-    w.chest_skin     = skinOf(chest);     dyesOf(chest, w.chest_dyes);
-    w.gloves_skin    = skinOf(gloves);    dyesOf(gloves, w.gloves_dyes);
-    w.leggings_skin  = skinOf(leggings);  dyesOf(leggings, w.leggings_dyes);
-    w.boots_skin     = skinOf(boots);     dyesOf(boots, w.boots_dyes);
-    w.backpack_skin  = skinOf(backpack);  dyesOf(backpack, w.backpack_dyes);
-
-    // Unused slots (outfit, underwater) get Dye Remover in their dye channels.
-    for (int i = 0; i < 4; i++) w.outfit_dyes[i] = 1;
-
-    w.weapon_a_main = skinOf(FindEquipment(ch, "WeaponA1", tab));
-    w.weapon_a_off  = skinOf(FindEquipment(ch, "WeaponA2", tab));
-    w.weapon_b_main = skinOf(FindEquipment(ch, "WeaponB1", tab));
-    w.weapon_b_off  = skinOf(FindEquipment(ch, "WeaponB2", tab));
-
-    // Visibility bit flags: which slots the template shows. Chest/shoes/leggings
-    // are always set; other slots are flagged only when populated.
-    uint16_t vis = 0x0004 | 0x0008 | 0x0040;
-    if (w.backpack_skin)  vis |= 0x0002;
-    if (w.gloves_skin)    vis |= 0x0010;
-    if (w.helm_skin)      vis |= 0x0020;
-    if (w.shoulders_skin) vis |= 0x0080;
-    if (w.weapon_a_main)  vis |= 0x0800;
-    if (w.weapon_a_off)   vis |= 0x1000;
-    if (w.weapon_b_main)  vis |= 0x2000;
-    if (w.weapon_b_off)   vis |= 0x4000;
-    w.visibility_flags = vis;
-
-    return ChatLink::EncodeWardrobe(w);
+    const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+    const auto wardrobe=Live::Configuration::ProjectRetrievedWardrobe(ch,tab,evidence.EquipmentFor(ch,tab),
+        evidence.equipmentConflicts.BodyMask(tab),effectiveSkin);
+    return wardrobe?ChatLink::EncodeWardrobe(*wardrobe):std::string{};
 }
 static void RenderLiveComponentSaveMenu(const AlterEgo::Character& ch, int tab,
                                         int kind, const char* label,const Actions& actions) {
     if (ImGui::BeginPopupContextItem(label)) {
-        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,!ch.equipment.empty())) {
+        const auto evidence=Live::RuntimeHost::CurrentConfiguration(ch.account_name,ch.name,GW2API::GetCharacterDataRevision());
+        const bool available=evidence.EquipmentFor(ch,tab)||
+            (!evidence.EquipmentConflictFor(tab,ch.active_equipment_tab)&&CaptureSource::HasRetrievedEquipmentBody(ch,tab));
+        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,available)) {
             int idx = 0;
             for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
                 if (ch.build_tabs[i].is_active) { idx = i; break; }
@@ -617,11 +757,12 @@ static void RenderLiveComponentSaveMenu(const AlterEgo::Character& ch, int tab,
 
 // Explicit visible equipment demand, not an inventory-wide background sweep.
 void DemandVisibleEquipmentMetadata(const AlterEgo::Character& ch,int tab,bool tools){
-    std::vector<uint32_t> ids,stats;
+    std::vector<uint32_t> ids,stats,skins;
     for(const auto& eq:ch.equipment){
         const bool utility=AlterEgo::CharacterTools::Utility(eq.slot);
         if(utility!=tools||(eq.tab!=0&&eq.tab!=tab))continue;
         if(eq.id)ids.push_back(eq.id);
+        if(eq.skin)skins.push_back(eq.skin);
         const auto item=AlterEgo::GW2API::GetItemInfo(eq.id);
         const auto stat=eq.stat_id?eq.stat_id:item?AlterEgo::TooltipCore::FixedStatId(item->details):0;
         if(stat)stats.push_back(stat);
@@ -630,6 +771,7 @@ void DemandVisibleEquipmentMetadata(const AlterEgo::Character& ch,int tab,bool t
     }
     if(!ids.empty())AlterEgo::GW2API::FetchItemDetailsAsync(ids);
     if(!stats.empty())AlterEgo::GW2API::FetchItemStatDetailsAsync(stats);
+    if(!skins.empty())AlterEgo::GW2API::FetchSkinDetailsAsync(skins);
 }
 // Character-wide utility items use the existing equipment icon, tooltip and
 // context menu; no template selector or save-to-loadout action.
@@ -679,7 +821,7 @@ void RenderCharacterToolsPanel(const AlterEgo::Character& ch,const Actions& acti
             }
             if(!reported){
                 ImGui::TextDisabled("Glyph: Unknown");
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("The GW2 API may omit installed glyphs. Unknown does not mean empty.");
+                if(ImGui::IsItemHovered())AlterEgo::UI::Hint("The GW2 API may omit installed glyphs. Unknown does not mean empty.");
             }
         }
         ImGui::EndGroup();
@@ -704,12 +846,14 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Both detail views start at the same origin below the Equipment / Build tabs.
     // Equipment items supply their own padding further down the pane.
 
-    // Equipment tab selector
-    const int maxTab = EquipmentTabCore::Count(ch);
-    int tab = (state.equipmentTab > 0) ? state.equipmentTab : ch.active_equipment_tab;
-    if (tab < 1 || tab > maxTab)
-        tab = (ch.active_equipment_tab >= 1 && ch.active_equipment_tab <= maxTab)
-                ? ch.active_equipment_tab : 1;
+    // Equipment tab selector. Inactive characters keep their last admitted
+    // observation; gameplay actions and capture still use current receipts.
+    auto evidence=Live::RuntimeHost::DisplayConfiguration(ch,GW2API::GetCharacterDataRevision());
+    const int observed=evidence.ObservedEquipmentTab(ch);
+    const int retrievedMax=EquipmentTabCore::Count(ch);
+    const int maxTab=std::max({retrievedMax,observed,Live::RuntimeHost::RetainedEquipmentTabCount(evidence)});
+    const int active=observed>0?observed:ch.active_equipment_tab;
+    int tab=ConfigurationComparison::DetailEquipmentTab(state.equipmentTab,ch.active_equipment_tab,observed,maxTab);
 
     // Equipment tab chips. Always shown (even for a single tab) so the tab is a
     // consistent right-click target for the Fashion menu.
@@ -727,16 +871,17 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
                 label = "Tab " + std::to_string(t);
             }
             labels.push_back(label);
-            activeMarkers.push_back(ch.active_equipment_tab == t);
+            activeMarkers.push_back(active == t);
         }
         int selIdx = tab - 1;
         int fashionChip = -1;
         if (RenderChipStrip(labels, activeMarkers, selIdx, state.equipmentScroll, "##equip_chips",
                             "Right-click for fashion options", &fashionChip)) {
-            state.equipmentTab = selIdx + 1;
+            tab=selIdx+1;
+            state.equipmentTab = tab==active?0:tab;
             actions.equipmentChanged();
         }
-        if (fashionChip >= 0) {
+        if (fashionChip >= 0&&(evidence.EquipmentFor(ch,fashionChip+1)||CaptureSource::HasRetrievedEquipmentBody(ch,fashionChip+1))) {
             state.fashionMenuTab = fashionChip + 1;
             ImGui::OpenPopup("##fashion_menu");
         }
@@ -745,21 +890,39 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
     // Refresh the displayed tab immediately after a chip selection.
     if (state.equipmentTab > 0 && state.equipmentTab <= maxTab)
         tab = state.equipmentTab;
-    DemandVisibleEquipmentMetadata(ch,tab,false);
+    evidence=Live::RuntimeHost::ResolveVisibleEquipmentEvidence(ch,tab,state.equipmentTab>0,
+        GW2API::GetCharacterDataRevision(),std::move(evidence));
+    const auto projection=ConfigurationComparison::Equipment(ch,evidence.EquipmentFor(ch,tab),tab,
+        evidence.MissingSelectedEquipmentBody(ch,tab,
+            [](const Character& owner,int selected){return CaptureSource::HasRetrievedEquipmentBody(owner,selected);}));
+    const auto& display=projection?projection->value:ch;
+    DemandVisibleEquipmentMetadata(display,tab,false);
+    const auto health=Live::RuntimeHost::Status();
+    const auto source=Live::SourceUI::Label(health,GWL_CAP_EQUIPMENT,
+        Live::SourceUI::CurrentCharacter(ch.account_name,ch.name),
+        projection&&!projection->missingBody,!projection&&CaptureSource::HasRetrievedEquipmentBody(ch,tab));
+    if(projection&&projection->missingBody)ImGui::TextDisabled("No current equipment observation");
+    else if(source.text){
+        Live::SourceUI::Text(source,"Equipment: ");
+        if(projection&&ImGui::IsItemHovered())UI::Hint("Only reported configuration fields are shown. Skin and ordered dye observations may be reported by Live. Unavailable channels are not assumed removed. Wardrobe export requires compatible exact-template appearance.");
+    }
+    if(!projection&&evidence.EquipmentConflictFor(tab,ch.active_equipment_tab))
+        ImGui::TextDisabled("Retrieved equipment may not reflect the current configuration.");
 
     // Fashion menu: share the right-clicked tab's look as a wardrobe template chat link.
     if (ImGui::BeginPopup("##fashion_menu")) {
         int fTab = (state.fashionMenuTab > 0) ? state.fashionMenuTab : tab;
+        if(!evidence.EquipmentFor(ch,fTab)&&!CaptureSource::HasRetrievedEquipmentBody(ch,fTab)){
+            ImGui::TextDisabled("No recorded equipment for this tab.");
+            ImGui::EndPopup();
+        }else{
         {
         AlterEgo::UI::MenuSection section("equipment","Equipment");
-        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,!ch.build_tabs.empty()||!ch.equipment.empty())) {
-            int idx = 0;
-            for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
-                if (ch.build_tabs[i].is_active) { idx = i; break; }
-            actions.saveLive(ch,ch.build_tabs.empty()?AlterEgo::BuildTemplate{}:ch.build_tabs[idx],
-                fTab,ch.build_tabs.empty()?SaveEntireEquipmentSet:-1);
-        }
-        if(AlterEgo::UI::MenuAction("Save Equipment Set...",AlterEgo::UI::MenuIcon::Save,!ch.equipment.empty()))
+        const int index=Live::RuntimeHost::BrowsingBuildIndex(ch,-1,evidence);
+        const auto* build=Live::RuntimeHost::BrowsingBuildSource(ch,index,evidence);
+        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save,build||evidence.EquipmentFor(ch,fTab)||CaptureSource::HasRetrievedEquipmentBody(ch,fTab)))
+            actions.saveLive(ch,build?*build:AlterEgo::BuildTemplate{},fTab,build?-1:SaveEntireEquipmentSet);
+        if(AlterEgo::UI::MenuAction("Save Equipment Set...",AlterEgo::UI::MenuIcon::Save,evidence.EquipmentFor(ch,fTab)||CaptureSource::HasRetrievedEquipmentBody(ch,fTab)))
             actions.saveLive(ch,AlterEgo::BuildTemplate{},fTab,SaveEntireEquipmentSet);
         }
         {
@@ -770,29 +933,32 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
                 CopyToClipboard(link);
                 if (APIDefs) APIDefs->GUI_SendAlert("Wardrobe code copied to clipboard! Paste in GW2 chat.");
             } else if (APIDefs) {
-                APIDefs->GUI_SendAlert("Could not build a wardrobe code for this tab.");
+                APIDefs->GUI_SendAlert("Wardrobe code unavailable; refresh retrieved equipment to resolve appearance changes.");
             }
         }
         // Pie UI performs the optional native Wardrobe Template action.
         if (AlterEgo::UI::NativePreviewMenuAction(actions.canPreview())) {
-            actions.preview(BuildWardrobeLink(ch, fTab));
+            const auto link=BuildWardrobeLink(ch,fTab);
+            if(!link.empty())actions.preview(link);
+            else if(APIDefs)APIDefs->GUI_SendAlert("Wardrobe preview unavailable; refresh retrieved equipment.");
         }
         }
         ImGui::EndPopup();
+        }
     }
 
     ImGui::Spacing();
 
     AlterEgo::UI::EquipmentLayout("##live_gear",true,
-        [&](const char* slot){RenderEquipRow(ch,slot,tab,actions);},
+        [&](const char* slot){RenderEquipRow(display,slot,tab,actions,projection?&*projection:nullptr,source);},
         [&](const char* label,int kind){
             RenderSectionHeader(label,AlterEgo::UI::SectionGold);
-            if(kind>=0){ImGui::PushID(label);RenderLiveComponentSaveMenu(ch,tab,kind,"##save_live_section",actions);ImGui::PopID();}
+            if(kind>=0&&(evidence.EquipmentFor(ch,tab)||CaptureSource::HasRetrievedEquipmentBody(ch,tab))){ImGui::PushID(label);RenderLiveComponentSaveMenu(ch,tab,kind,"##save_live_section",actions);ImGui::PopID();}
         },AlterEgo::UI::AllEquipmentSections,[&]{
             std::array<std::string,6> types;
             constexpr const char* slots[]={"WeaponA1","WeaponA2","WeaponB1","WeaponB2","WeaponAquaticA","WeaponAquaticB"};
             for(size_t i=0;i<types.size();++i){
-                const auto* eq=FindEquipment(ch,slots[i],tab);
+                const auto* eq=FindEquipment(display,slots[i],tab);
                 if(!eq||!eq->id)continue;
                 const auto info=AlterEgo::GW2API::GetItemInfo(eq->id);
                 if(info&&info->details.is_object()&&info->details.contains("type")&&info->details["type"].is_string())
@@ -801,10 +967,20 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
             // Equipment tabs do not establish their own specialization. Only
             // the active equipment tab can use the positively active build.
             const AlterEgo::BuildTemplate* active=nullptr;
-            if(tab==ch.active_equipment_tab){
-                bool multiple=false;
-                for(const auto& build:ch.build_tabs)if(build.is_active){if(active)multiple=true;active=&build;}
-                if(multiple||(active&&active->profession!=ch.profession))active=nullptr;
+            std::optional<ConfigurationComparison::BuildFallback> buildProjection;
+            if(tab==(observed>0?observed:ch.active_equipment_tab)){
+                const int buildTab=evidence.ObservedBuildTab(ch);
+                if(const auto* body=evidence.BuildFor(ch,buildTab)){
+                    buildProjection=ConfigurationComparison::Build(ch,*body,
+                        evidence.BuildSelectionConflictFor(buildTab,ch.active_build_tab),evidence.BuildBodyConflictMask(buildTab));
+                    active=&buildProjection->value;
+                }
+                else {
+                    bool multiple=false;
+                    for(const auto& build:ch.build_tabs)if(buildTab>0?build.tab==buildTab:build.is_active){if(active)multiple=true;active=&build;}
+                    if(multiple||(active&&(active->profession!=ch.profession||
+                        evidence.BuildConflictFor(active->tab,ch.active_build_tab))))active=nullptr;
+                }
             }
             ImGui::PushID(ch.name.c_str());ImGui::PushID(ch.created.c_str());ImGui::PushID(tab);
             ImGui::PushID(active?active->tab:-1);
@@ -812,80 +988,103 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
                 active?&active->terrestrial_skills:nullptr,active?&active->aquatic_skills:nullptr);
             ImGui::PopID();ImGui::PopID();ImGui::PopID();ImGui::PopID();
         });
-    RenderLiveInfusionTotals(ch, tab, [&]() {
+    if(!projection)RenderLiveInfusionTotals(ch, tab, [&]() {
         RenderLiveComponentSaveMenu(ch, tab, 8, "##save_live_infusions",actions);
     });
+    else if(!projection->missingBody){
+        RenderLiveInfusionTotals(projection->value,tab,[&]{
+            RenderLiveComponentSaveMenu(ch,tab,8,"##save_live_infusions",actions);
+        },true);
+    }
 }
 void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& actions) {
-    if (ch.build_tabs.empty()) {
-        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "No build tabs available.");
+    const auto revision=GW2API::GetCharacterDataRevision();
+    auto evidence=Live::RuntimeHost::DisplayConfiguration(ch,revision);
+    const int observed=evidence.ObservedBuildTab(ch);
+    const int retrievedCount=static_cast<int>(ch.build_tabs.size());
+    namespace R=Live::RuntimeHost;
+    const auto indices=R::BrowsingBuildIndices(ch,evidence);
+    const int autoIndex=R::BrowsingBuildIndex(ch,-1,evidence);
+    if(indices.empty()){
+        ImGui::TextDisabled("No build tabs available.");
         return;
     }
-
-    // Build tab selector — chip strip
-    {
-        std::vector<std::string> labels;
-        std::vector<bool> activeMarkers;
-        labels.reserve(ch.build_tabs.size());
-        activeMarkers.reserve(ch.build_tabs.size());
-        for (const auto& bt : ch.build_tabs) {
-            labels.push_back(bt.name.empty() ? ("Tab " + std::to_string(bt.tab)) : bt.name);
-            activeMarkers.push_back(bt.is_active);
-        }
-        int buildMenuChip = -1;
-        RenderChipStrip(labels, activeMarkers, state.buildTab, state.buildScroll, "##build_chips",
-                        "Right-click for build options", &buildMenuChip);
-        if (buildMenuChip >= 0) {
-            state.buildMenuTab = buildMenuChip;
-            ImGui::OpenPopup("##build_menu");
+    if(state.buildTab>=0){
+        const int normalized=R::BrowsingBuildIndex(ch,state.buildTab,evidence);
+        state.buildTab=normalized==autoIndex?-1:normalized;
+    }
+    const int selectedIndex=R::BrowsingBuildIndex(ch,state.buildTab,evidence);
+    const auto selectedIt=std::find(indices.begin(),indices.end(),selectedIndex);
+    int selected=selectedIt==indices.end()?-1:static_cast<int>(selectedIt-indices.begin());
+    std::vector<std::string> labels;
+    std::vector<bool> activeMarkers;
+    for(int index:indices){
+        const int tab=R::BuildTabForIndex(ch,index,observed);
+        if(R::IsLiveBuildIndex(index)){
+            labels.push_back("Tab "+std::to_string(tab)+" (Live)");
+            activeMarkers.push_back(tab==observed);
+        }else{
+            const auto& bt=ch.build_tabs[index];
+            labels.push_back(bt.name.empty()?"Tab "+std::to_string(bt.tab):bt.name);
+            activeMarkers.push_back(observed>0?bt.tab==observed:bt.is_active);
         }
     }
-
-    // Build menu: actions for the right-clicked build tab (mirrors the equipment
-    // tab Fashion menu). Acts on the right-clicked chip, not the selected one.
-    if (ImGui::BeginPopup("##build_menu")) {
-        int mTab = (state.buildMenuTab >= 0 && state.buildMenuTab < (int)ch.build_tabs.size())
-                       ? state.buildMenuTab : state.buildTab;
-        if (mTab < 0 || mTab >= (int)ch.build_tabs.size()) mTab = 0;
-        const auto& mbt = ch.build_tabs[mTab];
-        bool hasPalette = AlterEgo::GW2API::HasPaletteData(mbt.profession);
-        if (!hasPalette)
-            AlterEgo::GW2API::FetchProfessionPaletteAsync(mbt.profession);
-
-        const auto link=hasPalette?actions.buildLink(mbt):std::string{};
-        CopyNameMenuItem(mbt.name);
-        if (AlterEgo::UI::MenuAction("Copy Build Chat Link",AlterEgo::UI::MenuIcon::Link,!link.empty())) {
-            CopyToClipboard(link);
-            if (APIDefs) APIDefs->GUI_SendAlert("Build link copied!");
-        }
-        if(link.empty())ImGui::TextDisabled("%s",hasPalette?"Build link unavailable for retrieved data.":"Build-link palette loading.");
-        if (AlterEgo::UI::MenuAction("Save to Library...",AlterEgo::UI::MenuIcon::Save))
-            actions.saveLive(ch, mbt,0,-1);
+    int buildMenuChip=-1;
+    if(RenderChipStrip(labels,activeMarkers,selected,state.buildScroll,"##build_chips",
+                       "Right-click retrieved tabs for build options",&buildMenuChip)&&selected>=0&&selected<static_cast<int>(indices.size()))
+        state.buildTab=indices[selected]==autoIndex?-1:indices[selected];
+    if(buildMenuChip>=0&&buildMenuChip<retrievedCount){
+        state.buildMenuTab=buildMenuChip;
+        ImGui::OpenPopup("##build_menu");
+    }
+    // Capture/export always uses the original retrieved row.
+    if(ImGui::BeginPopup("##build_menu")){
+        const int i=state.buildMenuTab;
+        if(i>=0&&i<retrievedCount){
+            const auto& mbt=ch.build_tabs[i];
+            CopyNameMenuItem(mbt.name);
+            LibraryView::RenderLiveBuildLinkCopy(ch,mbt);
+            if(UI::MenuAction("Save to Library...",UI::MenuIcon::Save))actions.saveLive(ch,mbt,0,-1);
+        }else ImGui::TextDisabled("No retrieved build for this tab.");
         ImGui::EndPopup();
     }
-
-    // Chip selections may change within this frame; use the current selection.
-    const auto& bt = ch.build_tabs[state.buildTab];
-    AlterEgo::GW2API::FetchSpecDetailsAsync({bt.specializations[0].spec_id,bt.specializations[1].spec_id,bt.specializations[2].spec_id});
-    AlterEgo::GW2API::FetchProfessionInfoAsync(bt.profession);
-
-
-    // Small left/right padding so spec hex portraits & trait selection borders
-    // don't sit flush against the scroll-child edges (icon borders extend ~1px).
+    // Renew the exact visible build independently of equipment inspection.
+    // Capture and export use the same exact selected template.
+    const int requestedIndex=selected>=0&&selected<static_cast<int>(indices.size())?indices[selected]:selectedIndex;
+    const int requestedTab=R::BuildTabForIndex(ch,requestedIndex,observed);
+    evidence=R::ResolveVisibleBuildEvidence(ch,requestedTab,state.buildTab>=0,revision,std::move(evidence));
+    const auto* bt=R::BrowsingBuildSource(ch,requestedIndex,evidence);
+    if(!bt){
+        ImGui::TextDisabled("No current build observation.");
+        return;
+    }
+    std::optional<ConfigurationComparison::BuildFallback> projection;
+    if(const auto* current=evidence.BuildFor(ch,bt->tab)){
+        projection=ConfigurationComparison::Build(ch,*current,evidence.BuildSelectionConflictFor(bt->tab,ch.active_build_tab),
+            evidence.BuildBodyConflictMask(bt->tab));
+        bt=&projection->value;
+        Live::SourceUI::Text(Live::SourceUI::Label(Live::RuntimeHost::Status(),GWL_CAP_BUILD,
+            Live::SourceUI::CurrentCharacter(ch.account_name,ch.name),true,projection->Any()),"Build: ");
+        if(ImGui::IsItemHovered())UI::Hint("Save and Share use qualified selected configuration. Unknown requirements are not exported as complete templates.");
+    }else if(evidence.BuildConflictFor(bt->tab,ch.active_build_tab)){
+        // A contradictory retrieved body is not an empty current build.
+        // Without an admitted body, do not reconstruct it from old fields.
+        projection.emplace();projection->value.tab=bt->tab;projection->value.profession=ch.profession;
+        bt=&projection->value;
+        ImGui::TextDisabled("Retrieved build may not reflect the selected configuration.");
+    }else{
+        Live::SourceUI::Text(Live::SourceUI::Label(Live::RuntimeHost::Status(),GWL_CAP_BUILD,
+            Live::SourceUI::CurrentCharacter(ch.account_name,ch.name),false,true),"Build: ");
+    }
+    AlterEgo::GW2API::FetchSpecDetailsAsync({bt->specializations[0].spec_id,bt->specializations[1].spec_id,bt->specializations[2].spec_id});
+    AlterEgo::GW2API::FetchProfessionInfoAsync(bt->profession);
     ImGui::Indent(4.0f);
-
-    // Record start position for profession/elite spec overlay
-    ImVec2 buildPanelStart = ImGui::GetCursorScreenPos();
-
-    actions.specializations(bt);
+    actions.specializations(*bt);
     ImGui::Spacing();
-
-    // Companion choices precede the ordinary skill bars. A missing live
-    // aquatic observation is rendered as Not recorded, not as an empty build.
-    actions.companions(bt);
-    if(bt.profession!="Revenant")for(bool aquatic:{false,true}){
+    actions.companions(*bt);
+    if(bt->profession!="Revenant")for(bool aquatic:{false,true}){
         ImGui::PushID(aquatic?"live_water_skills":"live_land_skills");
-        actions.skills(bt,aquatic);
+        actions.skills(*bt,aquatic);
         ImGui::PopID();
     }
     ImGui::Unindent(4.0f);
@@ -897,18 +1096,40 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     using namespace AlterEgo::LibraryView;
     namespace PO=PetOwnership;
     const bool buildsVerified=address.has_value()&&ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Builds)]>0;
-    const auto membership=buildsVerified?PO::BuildMemberships(ch.build_tabs):PO::Memberships{};
-    const auto ownership=PO::WithVerifiedMembership(
-        address?NativeAccounts::CharacterPets(address->Reference()):PO::Collection{},membership);
-    const auto active=[&](uint32_t id){return PO::InTab(membership,id,ch.active_build_tab);};
-    const int viewedTab=state.buildTab>=0&&state.buildTab<static_cast<int>(ch.build_tabs.size())
-        ?ch.build_tabs[state.buildTab].tab:0;
+    // Permanent ownership and configured membership have independent
+    // evidence. The existing retrieved historical positives and qualified
+    // roster registry remain ownership evidence; Live selections alone do
+    // not assert a roster observation or the currently summoned pet.
+    auto ownership=PO::WithVerifiedMembership(
+        address?NativeAccounts::CharacterPets(address->Reference()):PO::Collection{},
+        buildsVerified?PO::BuildMemberships(ch.build_tabs):PO::Memberships{});
+    if(address){NativeAccounts::PollPetDemand(*address);NativeAccounts::OverlayCurrentPetOwnership(*address,ownership);}
+    const auto configuration=Live::RuntimeHost::DisplayConfiguration(ch,GW2API::GetCharacterDataRevision());
+    const int observed=configuration.ObservedBuildTab(ch);
+    const int activeTab=observed>0?observed:
+        configuration.BuildConflictFor(ch.active_build_tab,ch.active_build_tab)?0:ch.active_build_tab;
+    const int viewedIndex=Live::RuntimeHost::BrowsingBuildIndex(ch,state.buildTab,configuration);
+    const int viewedTab=Live::RuntimeHost::BuildTabForIndex(ch,viewedIndex,observed);
+    const auto selectedTabs=ConfigurationComparison::PetMembership(ch,address.has_value(),buildsVerified,activeTab,viewedTab,
+        [&](int tab){return configuration.BuildFor(ch,tab);},
+        [&](int tab){return configuration.BuildSelectionConflictFor(tab,ch.active_build_tab);},
+        [&](int tab){return configuration.BuildBodyConflictMask(tab);});
+    const auto membership=PO::BuildMemberships(selectedTabs.tabs);
+    // Only admitted template selections describe membership, not the
+    // mere existence of a retrieved build snapshot. Missing observations
+    // are not a collection failure or a negative ownership observation.
+    const bool hasRecordedMembership=std::any_of(selectedTabs.tabs.begin(),selectedTabs.tabs.end(),[](const auto& tab){
+        return ConfigurationComparison::KnownCompanionPositions(tab,false)!=0;
+    });
+    const auto active=[&](uint32_t id){return activeTab>0&&PO::InTab(membership,id,activeTab);};
     auto viewBuild=[&](int tab){
-        if(address&&buildsVerified&&PO::TabIndex(ch.build_tabs,tab)>=0)
+        if(address&&((buildsVerified&&PO::TabIndex(ch.build_tabs,tab)>=0)||configuration.BuildFor(ch,tab)))
             requestView(address->Reference(),tab);
     };
-    auto membershipText=[](const PO::Membership& m){
-        return std::string(m.aquatic?"Aquatic":"Terrestrial")+" "+std::to_string(m.slot);
+    auto membershipText=[&](const PO::Membership& m){
+        const size_t position=(m.aquatic?2u:0u)+static_cast<size_t>(m.slot-1);
+        return std::string(m.aquatic?"Aquatic":"Terrestrial")+" "+std::to_string(m.slot)+
+            (selectedTabs.Live(m.tab,position)?" (Live)":" (API)");
     };
     auto tabName=[&](int tab){
         const int index=PO::TabIndex(ch.build_tabs,tab);
@@ -918,7 +1139,14 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     };
     GW2API::FetchPetsAsync();
     const auto catalog=PublicCatalog::Get();
-    if(catalog->pets.empty()){RenderSpinner("Loading pet catalog...");return;}
+    // Missing definitions cannot block the visible Live demand or hide an
+    // independently observed pet. Use a presentation-only fallback row.
+    auto petRows=catalog->pets;
+    std::set<uint32_t> unresolved;
+    for(const auto& [id,evidence]:ownership)if(!PublicCatalog::FindPet(catalog->pets,id))unresolved.insert(id);
+    for(const auto& [id,slots]:membership)if(!PublicCatalog::FindPet(catalog->pets,id))unresolved.insert(id);
+    for(auto id:unresolved){PublicCatalog::Pet pet;pet.id=id;pet.name="Pet #"+std::to_string(id);petRows.push_back(std::move(pet));}
+    if(petRows.empty()){RenderSpinner("Loading pet catalog...");return;}
     auto& search=state.petSearch;
     auto& filter=state.petFilter;
     auto& mode=state.petMode;
@@ -931,21 +1159,21 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     },[&]{UI::FilterChoice("Ownership",filter,filters,IM_ARRAYSIZE(filters));},[&state]{state.petFilter=0;});
     const char* views[]={"List","Grid"};
     UI::FilterChoice("View",mode,views,IM_ARRAYSIZE(views));
-    ImGui::TextDisabled("Ownership is manual or observed in retrieved builds; not a game unlock list.");
-    if(!buildsVerified)ImGui::TextDisabled("Build membership unavailable until verified character data is retrieved.");
+    ImGui::TextDisabled("Ownership is manual or observed in retrieved builds and qualified Live evidence; not a complete game unlock list.");
+    if(!hasRecordedMembership&&(filter==6||filter==7))ImGui::TextDisabled("No build selections recorded.");
     if(!address)ImGui::TextDisabled("Verified character identity unavailable; ownership edits disabled.");
     const auto words=Search::Words(search);
     std::vector<const PublicCatalog::Pet*> visible;
     PO::Counts counts;
-    for(const auto& pet:catalog->pets){
+    for(const auto& pet:petRows){
         const auto evidence=PO::Get(ownership,pet.id);
         counts.Add(evidence);
         if(!PO::Matches(static_cast<PO::Filter>(filter),evidence,active(pet.id),membership.count(pet.id)!=0))continue;
         if(!Search::Matches(pet.name,words))continue;
         visible.push_back(&pet);
     }
-    ImGui::TextDisabled("%zu / %zu confirmed or observed | %zu shown",counts.confirmed,catalog->pets.size(),visible.size());
-    const float progress=catalog->pets.empty()?0.f:static_cast<float>(counts.confirmed)/catalog->pets.size();
+    ImGui::TextDisabled("%zu / %zu confirmed or observed | %zu shown",counts.confirmed,petRows.size(),visible.size());
+    const float progress=petRows.empty()?0.f:static_cast<float>(counts.confirmed)/petRows.size();
     ImGui::ProgressBar(progress,ImVec2(-1,6),"");
     if(ImGui::IsItemHovered()){
         const std::string details=std::to_string(counts.observed)+" observed; "+std::to_string(counts.manualOwned)+
@@ -953,7 +1181,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
             std::to_string(counts.unknown)+" unknown. Progress is not an API unlock total.";
         UI::DetailTooltip("Collection evidence",details.c_str());
     }
-    if(const auto* pet=PublicCatalog::FindPet(catalog->pets,selected)){
+    if(const auto* pet=PublicCatalog::FindPet(petRows,selected)){
         ImGui::Separator();
         const auto choice=ResolveProfessionChoice(false,pet->id);
         ImGui::TextUnformatted(choice.name.c_str());
@@ -971,7 +1199,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
             for(size_t i=0;i<found->second.size();){
                 const int tab=found->second[i].tab;
                 std::string label=tabName(tab);
-                if(tab==ch.active_build_tab)label+=" [Active build]";
+                if(tab==activeTab)label+=" [Active tab]";
                 if(tab==viewedTab)label+=" [Viewed]";
                 label+=": ";
                 size_t end=i;
@@ -981,20 +1209,20 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
                 }
                 ImGui::PushID(tab);
                 if(UI::SelectableOption((label+"###pet_build_membership").c_str(),false))viewBuild(tab);
-                if(ImGui::IsItemHovered())UI::Hint("View this retrieved build tab in Alter Ego. Does not change the in-game build or summoned pet.");
+                if(ImGui::IsItemHovered())UI::Hint("View the build tab in Alter Ego when available. Does not change the in-game build or summoned pet.");
                 UI::EntityContext("##pet_membership_actions",[&]{
                     const int index=PO::TabIndex(ch.build_tabs,tab);
                     if(index>=0){
                         const auto& bt=ch.build_tabs[index];
                         CopyNameMenuItem(bt.name.empty()?"Tab "+std::to_string(tab):bt.name);
-                        CopyNativeLinkMenuItem(EncodeBuildTabChatLink(bt),"Copy Build Chat Link");
+                        RenderLiveBuildLinkCopy(ch,bt);
                         if(UI::MenuAction("View Build Tab",UI::MenuIcon::Open))viewBuild(tab);
                     }
                 });
                 ImGui::PopID();
                 i=end;
             }
-        }else ImGui::TextDisabled("%s",buildsVerified?"No recorded build membership":"Build membership unavailable");
+        }else if(hasRecordedMembership)ImGui::TextDisabled("No recorded build membership");
         ImGui::Separator();
     }
     auto actions=[&](const PublicCatalog::Pet& pet,const PO::Evidence& evidence){
@@ -1013,7 +1241,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
         if(!ImGui::IsItemHovered())return;
         std::string body=PO::Label(evidence.State());
         if(evidence.observed&&evidence.manual==PO::Manual::Owned)body+=" (also observed)";
-        if(active(pet.id))body+=" | Selected in active build";
+        if(active(pet.id))body+=" | Recorded in active tab";
         if(const auto found=membership.find(pet.id);found!=membership.end()){
             for(const auto& m:found->second)body+="\n"+tabName(m.tab)+" - "+membershipText(m);
         }
@@ -1039,8 +1267,8 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
                 if(hit.clicked)selected=pet.id;
                 const auto state=evidence.State();
                 const char* marker=state==PO::Status::Owned?"O":state==PO::Status::Observed?"V":state==PO::Status::NotOwned?"N":"?";
-                draw->AddRectFilled(ImVec2(pos.x,pos.y+size-14),ImVec2(pos.x+14,end.y),IM_COL32(20,20,20,220));
-                draw->AddText(ImVec2(pos.x+3,pos.y+size-14),IM_COL32(240,240,240,255),marker);
+                UI::DrawTileBadge(draw,pos,end,marker,UI::TileBadgeCorner::BottomLeft,
+                    IM_COL32(240,240,240,255),IM_COL32(20,20,20,220));
                 if(active(pet.id))draw->AddCircleFilled(ImVec2(end.x-5,pos.y+5),4,IM_COL32(111,204,122,255));
                 hover(pet,evidence);UI::EntityContext("##pet_actions",[&]{actions(pet,evidence);});
                 ImGui::PopID();
@@ -1052,7 +1280,7 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
             const auto& pet=*visible[index];const auto evidence=PO::Get(ownership,pet.id);
             ImGui::PushID(static_cast<int>(pet.id));
             const auto choice=ResolveProfessionChoice(false,pet.id);
-            const auto tail=std::string(PO::Label(evidence.State()))+(active(pet.id)?" | Active build":"");
+            const auto tail=std::string(PO::Label(evidence.State()))+(active(pet.id)?" | Active tab":"");
             const auto hit=UI::CatalogRow(index,selected==pet.id,choice.key,choice.icon,pet.name,"",tail,false,-1,
                 [&]{hover(pet,evidence);},iconSize,true);
             if(hit.clicked)selected=pet.id;
@@ -1062,5 +1290,76 @@ void RenderCharacterPetsPanel(const Character& ch,State& state,const std::option
     ImGui::EndChild();
 }
 
+
+static void RenderCharacterHeaderActions(const AlterEgo::Character& ch, State& state,float buttonWidth) {
+    ImGui::PushID("##character_header_actions");
+    // GroupOffset preserves the manually positioned header X across multiple
+    // ImGui::Button calls. Without this, only Save stays right-aligned and the
+    // following Share button jumps to the left margin.
+    ImGui::BeginGroup();
+    LibraryView::RenderSaveLiveBuildAction(ch, state, 0, true, buttonWidth);
+    ImGui::EndGroup();
+    ImGui::PopID();
+}
+
+
+// Character header — avatar + name + meta (no duplicate emblem at right)
+void RenderHeader(const Character& ch,State& state){
+    const float avatarSize = 46.0f;
+    const ImVec2 headerStart = ImGui::GetCursorScreenPos();
+    const float startY = ImGui::GetCursorPosY();
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float actionWidth = ImMax(ImGui::CalcTextSize("Save").x,ImGui::CalcTextSize("Share").x) +
+        2.0f * ImGui::GetStyle().FramePadding.x + 12.0f;
+    const bool actionsOnRight = availW >= avatarSize + actionWidth + 205.0f;
+
+    // Avatar (left)
+    ImGui::BeginGroup();
+    AlterEgo::CharacterDetailView::RenderCharacterAvatar(ch, avatarSize);
+    ImGui::EndGroup();
+    ImGui::SameLine(0, 10);
+
+    // Use the available space; the left avatar already
+    // identifies the profession and makes a second emblem redundant.
+    const float middleW = ImMax(1.0f, availW - avatarSize - 18.0f -
+        (actionsOnRight ? actionWidth + 10.0f : 0.0f));
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + middleW);
+    ImGui::SetCursorPosY(startY + 2.0f);
+    LibraryView::RenderProfessionCharacterName(ch.name, ch.profession);
+    ImGui::PushID(ch.account_name.c_str());ImGui::PushID(ch.name.c_str());
+    AlterEgo::UI::EntityContext("##character_header_actions",[&]{
+        RenderCharacterIdentityMenuActions(ch.name,ch.account_name,true);
+    });
+    ImGui::PopID();ImGui::PopID();
+
+    char meta[160];
+    std::string raceUp = ch.race;
+    std::string profUp = ch.profession;
+    for (auto& c : raceUp) c = (char)toupper((unsigned char)c);
+    for (auto& c : profUp) c = (char)toupper((unsigned char)c);
+    snprintf(meta, sizeof(meta), "LV %d  -  %s  -  %s",
+        ch.level, raceUp.c_str(), profUp.c_str());
+    ImGui::TextColored(ImVec4(0.55f, 0.50f, 0.40f, 1.0f), "%s", meta);
+    AlterEgo::CharacterRosterView::RenderHeaderMetadata(ch, middleW);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+
+    // Position the three actions at the top-right, as marked
+    // in the screenshot. In narrow layouts they fall below
+    // the name instead of overlapping or clipping it.
+    const float textBottom = ImGui::GetCursorScreenPos().y;
+    const float actionX = actionsOnRight
+        ? headerStart.x + availW - actionWidth : headerStart.x;
+    const float actionY = actionsOnRight
+        ? headerStart.y : ImMax(textBottom, headerStart.y + avatarSize) + 4.0f;
+    ImGui::SetCursorScreenPos(ImVec2(actionX, actionY));
+    RenderCharacterHeaderActions(ch,state, actionsOnRight
+        ? actionWidth : ImMin(actionWidth, availW));
+    const float actionsBottom = ImGui::GetCursorScreenPos().y;
+    ImGui::SetCursorScreenPos(ImVec2(headerStart.x,
+        ImMax(ImMax(textBottom, actionsBottom),
+              headerStart.y + avatarSize) + 4.0f));
+}
 
 }

@@ -118,10 +118,37 @@ void Put(Database::Connection& db,const std::string& group,const std::optional<J
 inline std::optional<Json> Load(const std::string& root,const std::string& group){
     if(root.empty())throw std::runtime_error("Missing settings root");
     const auto path=Storage::Paths(root).Settings();
-    if(!std::filesystem::exists(path))return std::nullopt;
+    // A dangling link or an orphaned recovery sidecar is not a verified
+    // absent preference database. Never authorize first-install defaults
+    // from either case; the classified connection also rejects them.
+    const auto status=std::filesystem::symlink_status(path);
+    if(!std::filesystem::exists(status)){
+        for(const auto* suffix:{"-wal","-shm","-journal"}){
+            auto sidecar=path;sidecar+=suffix;
+            if(std::filesystem::exists(std::filesystem::symlink_status(sidecar)))
+                throw std::runtime_error("Settings recovery sidecar retained");
+        }
+        return std::nullopt;
+    }
+    if(!std::filesystem::is_regular_file(status))throw std::runtime_error("Settings database is not a regular file");
     return Owner().Call(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
         Database::Transaction tx(db,Database::Transaction::Mode::Read);auto result=Read(db,group);tx.Commit();return result;
     });
+}
+// A verified absent document permits ordinary default persistence; a failed
+// read or partial application does not. Retrying a full restore requalifies.
+enum class RestoreState { Unavailable, Absent, Restored, Partial };
+inline bool Qualified(RestoreState state) noexcept {
+    return state==RestoreState::Absent||state==RestoreState::Restored;
+}
+template<class Apply> RestoreState RestoreLoaded(const std::optional<Json>& doc,Apply apply) noexcept {
+    if(!doc)return RestoreState::Absent;
+    try{apply(*doc);return RestoreState::Restored;}
+    catch(...){return RestoreState::Partial;}
+}
+template<class ReadDocument,class Apply> RestoreState RestoreDocument(ReadDocument read,Apply apply) noexcept {
+    try{return RestoreLoaded(read(),std::move(apply));}
+    catch(...){return RestoreState::Unavailable;}
 }
 // Normal saves preserve unknown extensions and unconsumed staging; only
 // explicit restore or exact acknowledgement can remove staged evidence.
@@ -134,6 +161,23 @@ inline void Save(const std::string& root,const std::string& group,Json doc){
             if(group=="session.json")PreserveSessionEvidence(doc,*old);
         }
         Put(db,group,doc);tx.Commit();
+    });
+}
+inline bool SaveRestored(const std::string& root,const std::string& group,Json doc,RestoreState state){
+    if(!Qualified(state))return false;
+    Save(root,group,std::move(doc));return true;
+}
+// Update only the two independently qualified shortcut preferences. The
+// transaction reads the latest typed document and preserves every other key.
+inline bool SaveShortcutPreferences(const std::string& root,bool main,bool inventory){
+    if(root.empty())return false;
+    const auto path=Storage::Paths(root).Settings();
+    std::filesystem::create_directories(path.parent_path());
+    return Owner().Call(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+        Database::Transaction tx(db);
+        auto doc=Read(db,"settings.json").value_or(Json::object());
+        doc["show_qa_icon"]=main;doc["show_inventory_qa_icon"]=inventory;
+        Put(db,"settings.json",doc);tx.Commit();return true;
     });
 }
 // The registry transaction is complete before acknowledgement. If the process

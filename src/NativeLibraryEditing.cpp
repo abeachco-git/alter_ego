@@ -1,4 +1,5 @@
 #include "SkillEditCore.h"
+#include "CharacterBuildTypes.h"
 #include "NativeLibraryEditing.h"
 
 namespace AlterEgo::NativeLibrary {
@@ -221,9 +222,43 @@ Json PatchDraft(const Json& stored,const Json& baseline,const Json& edited) {
                         patched[slot]=i.value()[slot];
                     }
                     result[i.key()]=std::move(patched);
+                }else if(existing!=stored.end()&&(i.key()=="specializations"||i.key()=="traits"||i.key()=="utilities")&&
+                    existing->is_array()&&old->is_array()&&i.value().is_array()&&old->size()==i.value().size()){
+                    // Fixed typed coordinates may be padded; untouched sparse
+                    // coordinates and unknown trailing extensions are not edits.
+                    Json patched=*existing;
+                    for(size_t pos=0;pos<i.value().size();++pos){
+                        if(ExactContent((*old)[pos],i.value()[pos]))continue;
+                        while(patched.size()<=pos)patched.push_back(i.key()=="specializations"?Json::object():Json());
+                        patched[pos]=PatchDraft(patched[pos],(*old)[pos],i.value()[pos]);
+                    }
+                    result[i.key()]=std::move(patched);
                 }else result[i.key()]=existing==stored.end()?i.value():PatchDraft(*existing,*old,i.value());
             }
         }
+        // A zero-to-zero edit may change only the evidence mask. Materialize
+        // its exact numeric coordinate, never padding unrelated missing ones.
+        auto recordZero=[&](const char* key,int ordinal){
+            if(ordinal<0){result[key]=0;return;}
+            auto& values=result[key];
+            if(!values.is_array())values=Json::array();
+            while(values.size()<=static_cast<size_t>(ordinal))values.push_back(nullptr);
+            values[ordinal]=0;
+        };
+        auto newlyEmpty=[&](const char* key,unsigned max){
+            const auto mask=[&](const Json& row){
+                return row.contains(key)?SkillEdit::JsonDisplaySlot(row.at(key),max).id:0u;
+            };
+            return mask(edited)&~mask(baseline);
+        };
+        if(edited.contains("explicitly_empty")&&edited.at("explicitly_empty")==true&&
+           (!baseline.contains("explicitly_empty")||baseline.at("explicitly_empty")!=true))
+            result["id"]=0;
+        const auto traits=newlyEmpty("empty_traits",7);
+        for(int i=0;i<3;++i)if(traits&(1u<<i))recordZero("traits",i);
+        const auto skills=newlyEmpty("empty_slots",31);
+        for(int i=0;i<5;++i)if(skills&(1u<<i))
+            recordZero(i==0?"heal":i==4?"elite":"utilities",i==0||i==4?-1:i-1);
         return result;
     }
     if(stored.is_array()&&baseline.is_array()&&edited.is_array()&&
@@ -331,7 +366,7 @@ bool PutEquipmentSet(Composable::Document& doc,const std::string& id,
     const EditIndex index(doc);
     for(const auto& [kind,data]:parts) {
         if(!Composable::IsEquipmentKind(kind)||(!kinds.empty()&&!kinds.count(kind)))continue;
-        if(kind=="aquatic"&&data.empty())continue;
+        if(kind=="aquatic"&&data.empty()&&kinds.empty())continue;
         const auto matches=index.Matches(kind,data);
         if(!matches.empty()) {set.refs[kind]=matches.front().id;continue;}
         std::string componentId=kind+":"+id;
@@ -380,6 +415,15 @@ bool SaveSetFromLoadout(Composable::Document& doc,const std::string& loadoutId,
         l->refs=Composable::EffectiveRefs(next,*l);
         for(const auto& [kind,id]:l->refs)
             if(Composable::IsEquipmentKind(kind)&&(kinds.empty()?(!old||old->refs.count(kind)):kinds.count(kind)))set.refs[kind]=id;
+        // An explicitly selected empty aquatic category is valid even
+        // when the optional component did not previously have a reference.
+        if(kinds.count("aquatic")&&!set.refs.count("aquatic")){
+            std::string id="aquatic:"+newId;
+            for(unsigned n=1;Composable::Find(next,"aquatic",id);++n)
+                id="aquatic:"+newId+":"+std::to_string(n);
+            next.components["aquatic"].push_back(Composable::GeneratedComponent(next,"aquatic",id,Json::object()));
+            set.refs["aquatic"]=id;
+        }
         for(const auto& [kind,id]:set.refs)l->refs.erase(kind);
         next.equipment_sets.push_back(std::move(set));
         l->equipment_set_id=newId;
@@ -538,8 +582,7 @@ bool DiscardAutomaticStanceReplacement(Json& edited,const Json& before,
 
 Json OverlayRecordedStanceBar(const Json& raw,const Json& typed) {
     if(!raw.is_object())return raw;
-    const auto slots=SkillEdit::JsonDisplayBar(raw);
-    const Json baseline={{"heal",slots[0].id},{"utilities",{slots[1].id,slots[2].id,slots[3].id}},{"elite",slots[4].id}};
+    const Json baseline=SkillEdit::EncodeSavedSkillBar(SkillEdit::DecodeSavedSkillBar(raw));
     return PatchDraft(raw,baseline,typed);
 }
 

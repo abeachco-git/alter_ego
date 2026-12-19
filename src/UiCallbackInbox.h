@@ -13,6 +13,7 @@ class UiInbox {
     static_assert(Capacity>0,"Inbox needs capacity");
     std::mutex mutex_;
     std::deque<T> pending_;
+    std::atomic<bool> available_{false};
 public:
     // For transient notifications the newest entries are most relevant.
     // Explicit user actions use their own inbox so chat floods cannot evict them.
@@ -20,11 +21,19 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         pending_.push_back(std::move(value));
         if(pending_.size()>Capacity)pending_.pop_front();
+        available_.store(true,std::memory_order_release);
+    }
+    // Empty render frames do not allocate a deque or acquire the queue lock.
+    // Both publication and retirement update the hint under the same mutex.
+    template<class Consume> void Drain(Consume consume) {
+        if(!available_.load(std::memory_order_acquire))return;
+        for(const auto& value:Take())consume(value);
     }
     std::deque<T> Take() {
         std::deque<T> result;
         std::lock_guard<std::mutex> lock(mutex_);
         result.swap(pending_);
+        available_.store(false,std::memory_order_release);
         return result;
     }
 };

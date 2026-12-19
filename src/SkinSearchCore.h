@@ -35,6 +35,9 @@ struct PriceInfo {
     int buy_price=0, sell_price=0, buy_quantity=0, sell_quantity=0;
     bool tradeable=false;
     int64_t fetched_at_unix=0;
+    // Derived skin quote only; never stored. Oldest stamp controls expiry,
+    // while the newest detects clock rollback anywhere in the mapped set.
+    int64_t newest_candidate_at_unix=0;
 };
 // Positive, available sell listings always win, regardless of rarity.
 // No-listing candidates are retained only for informational buy orders.
@@ -53,14 +56,15 @@ inline bool BetterPrice(const PriceInfo& candidate, const PriceInfo& current) {
 inline std::optional<PriceInfo> SelectSkinPrice(const std::vector<uint32_t>& candidates,
         const std::unordered_map<uint32_t,PriceInfo>& prices){
     if(candidates.empty())return PriceInfo{};
-    PriceInfo best;int64_t oldest=0;
+    PriceInfo best;int64_t oldest=0,newest=0;
     for(auto id:candidates){
         auto it=prices.find(id);if(it==prices.end())return std::nullopt;
         const auto& p=it->second;
-        if(p.fetched_at_unix<=0)return std::nullopt;
+        if(p.item_id!=id||p.fetched_at_unix<=0)return std::nullopt;
         if(!oldest||p.fetched_at_unix<oldest)oldest=p.fetched_at_unix;
+        newest=std::max(newest,p.fetched_at_unix);
         if(BetterPrice(p,best))best=p;
     }
-    best.fetched_at_unix=oldest;return best;
+    best.fetched_at_unix=oldest;best.newest_candidate_at_unix=newest;return best;
 }
 }

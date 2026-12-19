@@ -88,11 +88,11 @@ public:
         if(!CloseUnlocked()||root.empty())return false;
         try{
             path_=Storage::Paths(root).MarketCache();
-            worker_=std::make_unique<Database::RepositoryWorker<Repository>>();
+            worker_=std::make_unique<Database::RepositoryWorker<Repository>>("Market");
             out=worker_->Call([&](auto& db){
-                if(!HasFile(path_)){CheckOrphan(path_);return Prices{};}
+                if(!HasFile(path_)){Database::Timing::Span timing("Market absent; connection deferred");CheckOrphan(path_);return Prices{};}
                 db=std::make_unique<Repository>(path_.u8string(),Mode::Existing);
-                return db->Read();
+                Database::Timing::Span timing("initial Market price projection");return db->Read();
             });
             return true;
         }catch(...){CloseUnlocked();return false;}

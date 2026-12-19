@@ -1,4 +1,5 @@
 #pragma once
+#include "RefreshStatusCore.h"
 // Runtime-only achievement presentation. No acquisition or storage ownership.
 #include "AchievementPresentationCore.h"
 #include "VisibleItemDemand.h"
@@ -11,6 +12,7 @@
 #include <unordered_set>
 #include <vector>
 
+namespace AlterEgo::AchievementRuntime { class Coordinator; }
 namespace AlterEgo::AchievementView {
 struct AchGroupDef {
     std::string id;            // UUID string
@@ -66,23 +68,25 @@ inline AchievementPresentation::Progress ResolvedAchievementProgress(const AchFr
     Progress source,projection;
     const Progress* verified=nullptr;
     const Progress* projected=nullptr;
-    if(frame.verifiedProgress){
-        const auto it=frame.verifiedProgress->entries.find(id);
-        if(it!=frame.verifiedProgress->entries.end()){
-            const auto& p=it->second;source.done=p.done;
-            if(p.sourceFields){
-                if(*p.sourceFields&P::Current)source.current=p.current;
-                if(*p.sourceFields&P::Repeated)source.repeated=p.repeated;
-                if(*p.sourceFields&P::Unlocked)source.unlocked=p.unlocked;
-            }
-            verified=&source;
-        }
+    const auto facts=Cache::AchievementFacts(frame.verifiedProgress.get(),id);
+    if(facts.present){
+        source.done=facts.done;source.current=facts.current;source.repeated=facts.repeated;source.unlocked=facts.unlocked;
+        verified=&source;
     }
     if(frame.progress){
         const auto it=frame.progress->find(id);
         if(it!=frame.progress->end()){
             const auto& p=it->second;
-            projection.done=p.done;projection.current=p.current;projection.repeated=p.repeated;
+            if(p.sourceFields){
+                projection.done=p.done;
+                if(*p.sourceFields&P::Current)projection.current=p.current;
+                if(*p.sourceFields&P::Repeated)projection.repeated=p.repeated;
+            }else if(!frame.verifiedProgress){
+                // Preserve legacy positive display without inventing zero.
+                if(p.done)projection.done=true;
+                if(p.current>0)projection.current=p.current;
+                if(p.repeated>0)projection.repeated=p.repeated;
+            }
             projected=&projection;
         }
     }
@@ -121,9 +125,11 @@ struct Context {
     void (*movePin)(uint32_t,uint32_t);
     void (*popoutDemand)(bool);
     void (*refreshPinned)();
+    RefreshStatus::Scope (*inspectProgress)(int64_t)=nullptr;
 };
 AchievementPresentation::Progress VerifiedAchievementDetails(const AchFrame& frame,uint32_t id);
 bool MatchesFilters(unsigned filters,const AchFrame& frame,uint32_t id);
+void RenderStatusRow(AchievementRuntime::Coordinator& coordinator,const State& state,std::string (*accountProvider)());
 void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit);
 void RenderPopout(const Context& view,const AchFrame& frame);
 void AchievementNameContextMenu(const std::string& name);

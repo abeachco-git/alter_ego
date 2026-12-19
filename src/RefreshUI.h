@@ -10,7 +10,8 @@
 // Compact, consistent refresh/status presentation for Alter Ego tabs.
 namespace AlterEgo::RefreshUI {
 
-enum class State { Ready, Working, Success, Error, Waiting };
+using State=RefreshStatus::ActivityState;
+inline RefreshStatus::FooterActivity footerActivity;
 
 inline State StatusState(RefreshStatus::Kind kind){
     using K=RefreshStatus::Kind;
@@ -63,7 +64,7 @@ inline void Timestamp(std::time_t stamp, const char* source = "data") {
 inline void Status(State state, const std::string& message) {
     const ImVec4 dim(0.58f, 0.58f, 0.58f, 1.0f);
     const ImVec4 warn(0.98f, 0.80f, 0.34f, 1.0f);
-    const ImVec4 good(0.48f, 0.82f, 0.52f, 1.0f);
+    const auto& good=UI::SuccessText;
     const ImVec4 bad(0.98f, 0.42f, 0.40f, 1.0f);
     if (state == State::Working) {
         constexpr char chars[] = "|/-\\";
@@ -199,17 +200,20 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
                               state == State::Error ? "Refresh failed" :
                               state == State::Waiting ? "Waiting for API" : "Ready";
     if(statusOverride&&*statusOverride)shortStatus=statusOverride;
-    std::string statusText(shortStatus);
-    if(state==State::Working){
+    // Actions and both tooltips still use the current sample.
+    const auto& shown=footerActivity.Observe(ImGui::GetID("##activity"),ImGui::GetFrameCount(),
+        ImGui::GetTime(),state,shortStatus);
+    std::string statusText(shown.label);
+    if(shown.state==State::Working){
         constexpr char spinner[]="|/-\\\\";
         statusText=std::string(1,spinner[static_cast<int>(ImGui::GetTime()*8.0)%4])+" "+statusText;
     }
     while (!statusText.empty() &&
            ImGui::CalcTextSize(statusText.c_str()).x > maxStatus)
         statusText.pop_back();
-    const ImVec4 statusColor = (state == State::Working || state == State::Waiting) ? ImVec4(0.98f, 0.80f, 0.34f, 1.0f) :
-        state == State::Success ? ImVec4(0.48f, 0.82f, 0.52f, 1.0f) :
-        state == State::Error ? ImVec4(0.98f, 0.42f, 0.40f, 1.0f) :
+    const ImVec4 statusColor = (shown.state == State::Working || shown.state == State::Waiting) ? ImVec4(0.98f, 0.80f, 0.34f, 1.0f) :
+        shown.state == State::Success ? UI::SuccessText :
+        shown.state == State::Error ? ImVec4(0.98f, 0.42f, 0.40f, 1.0f) :
         UI::ReadableMetadataColor(ImVec4(0.58f, 0.58f, 0.58f, 1.0f),UI::WindowTransparencyPercent);
     UI::AlignTextToActionHeight(buttonH);
     ImGui::TextColored(statusColor, "%s", statusText.c_str());

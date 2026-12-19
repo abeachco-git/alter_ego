@@ -85,6 +85,36 @@ public:
         generation_=generation;words_=words;ready_=true;return true;
     }
 };
+// Index-only selected Used-by preparation. Preserve the document's original
+// iteration order and direct/inherited distinction; no JSON ownership.
+struct ComponentUsers {
+    std::vector<std::pair<size_t,bool>> loadouts;
+    std::vector<size_t> sets;
+    // Direct references remain evidence when effective graph qualification is unavailable.
+    std::vector<size_t> directLoadouts;
+};
+template<class Doc>
+ComponentUsers PrepareComponentUsers(const Doc& doc,const std::string& kind,const std::string& id,
+    const std::vector<std::string>& effectiveIds){
+    ComponentUsers out;
+    const std::set<std::string> effective(effectiveIds.begin(),effectiveIds.end());
+    if(!id.empty()&&doc.contains("loadouts")&&doc.at("loadouts").is_array()) {
+        const auto& loadouts=doc.at("loadouts");
+        for(size_t i=0;i<loadouts.size();++i){
+            const auto& loadout=loadouts[i];
+            if(!loadout.is_object()||!loadout.contains("refs")||!loadout.at("refs").is_object())continue;
+            const bool direct=loadout.at("refs").value(kind,std::string())==id;
+            if(direct)out.directLoadouts.push_back(i);
+            if(effective.count(loadout.value("id",std::string())))out.loadouts.emplace_back(i,!direct);
+        }
+    }
+    if(doc.contains("equipment_sets")){
+        const auto& sets=doc.at("equipment_sets");
+        for(size_t i=0;i<sets.size();++i)
+            if(sets[i].at("refs").value(kind,std::string())==id)out.sets.push_back(i);
+    }
+    return out;
+}
 inline bool MatchesKind(const std::set<std::string>& kinds,const std::string& kind){
     return kinds.empty()||kinds.count(kind)!=0;
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include "CharacterIdentityCore.h"
 #include "CharacterScopes.h"
+#include "CharacterMeasurements.h"
 #include <nlohmann/json.hpp>
 #include <map>
 #include <optional>
@@ -48,6 +49,17 @@ inline std::vector<std::string> AdmitDispatch(const std::vector<std::string>& ca
 inline bool NarrowRepairAllowed(bool restrictedAutomatic,bool original,bool attempted,bool repairable){
     return !restrictedAutomatic||repairable||(original&&!attempted);
 }
+inline bool Covered(CharacterScopes::Scope scope,CharacterScopes::Mask operation,const CharacterScopes::LiveCoverage& live){
+    return !live.Automatic(scope)||((operation&scope)&&!(CharacterScopes::Required(operation,live)&scope));
+}
+// Existing combined data is parsed independently. Only a missing/rejected
+// field would initiate transport; reconsider coverage at that boundary.
+template<class Coverage,class CancelTicket>
+bool AdmitScopeRequest(const Json* combinedField,bool manual,CharacterScopes::Scope scope,
+    CharacterActivity::Ticket& ticket,Coverage coverage,CancelTicket cancel,CharacterScopes::Mask operation=CharacterScopes::All){
+    return combinedField||!CharacterActivity::CancelCoveredUnsent(manual,ticket,
+        [&]{return Covered(scope,operation,coverage());},cancel);
+}
 inline constexpr const char* Schema="2024-04-01T00:00:00.000Z";
 template<class Encode>
 inline std::string Path(const std::vector<std::string>& names,Encode encode){
@@ -80,15 +92,41 @@ inline std::optional<CharacterIdentity::Evidence> Evidence(const Json& row){
         row.at("profession").get<std::string>(),row.at("race").get<std::string>()});}
     catch(...){return std::nullopt;}
 }
+// Identity acquisition alternatives must independently corroborate the
+// exact same name and durable fingerprint. A contradictory positive is
+// not an endpoint-availability problem and must never trigger repair.
+enum class IdentityCheck { Missing, Conflict, Match };
+inline IdentityCheck CheckIdentity(const Json& row,const std::string& name,
+    const CharacterIdentity::Evidence& expected){
+    try{
+        if(!row.is_object()||!row.contains("name")||!row.at("name").is_string())return IdentityCheck::Missing;
+        if(row.at("name").get<std::string>()!=name)return IdentityCheck::Conflict;
+        const auto evidence=Evidence(row);
+        if(!evidence)return IdentityCheck::Missing;
+        return *evidence==expected?IdentityCheck::Match:IdentityCheck::Conflict;
+    }catch(...){return IdentityCheck::Missing;}
+}
+inline bool IdentityRepairAllowed(int status,bool malformed,IdentityCheck check,bool neutral){
+    return !neutral&&check==IdentityCheck::Missing&&
+        (status==403||status==501||malformed||status==200);
+}
 inline bool SplitRequired(int status){return status==413||status==414;}
 inline bool NarrowFallback(int status){return status==403||status==404||status==501;}
+// Full manual Inventory refresh can reuse the same combined storage
+// owner, but a narrow or automatic request must not expand its scope.
+inline bool FullStorageBatch(bool automatic,bool fullScope,bool exactAll,bool permissions,size_t count){
+    return !automatic&&fullScope&&exactAll&&permissions&&count>1;
+}
+inline bool RepairStorageField(int status,bool deferred,bool dispatched,bool terminal){
+    return !deferred&&dispatched&&!terminal&&(status==200||NarrowFallback(status)||SplitRequired(status));
+}
 inline bool AcceptStatus(int status,bool bulk){return status==200||(bulk&&status==206);}
 inline const Json* Field(const Json& row,CharacterScopes::Scope scope){
     using namespace CharacterScopes;
     if(scope==Core)return &row;
     if(scope==Physical)return nullptr; // shared storage broker validates physical rows
     try{
-        if(scope==Crafting){const auto& a=row.at("crafting");return a.is_array()?&a:nullptr;}
+        if(scope==Crafting){const auto& a=row.at("crafting");return CharacterMeasurements::DecodeCrafting(a).complete?&a:nullptr;}
         if(scope!=Builds&&scope!=Tabs)return nullptr;
         const auto& a=row.at(scope==Builds?"build_tabs":"equipment_tabs");
         const auto& count=row.at(scope==Builds?"build_tabs_unlocked":"equipment_tabs_unlocked");

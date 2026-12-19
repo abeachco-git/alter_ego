@@ -1,11 +1,13 @@
 #pragma once
 #include "CharacterCalendar.h"
+#include "CollectionCompletion.h"
 #include <algorithm>
 #include <array>
 #include <string>
 #include <utility>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <tuple>
 #include <vector>
@@ -44,6 +46,7 @@ struct AccountValue {int64_t stamp=0;std::optional<int64_t> number;std::optional
 struct AccountRow {
     std::string id,label;
     std::map<std::string,AccountValue> facts;
+    CollectionCompletion::Results collectionCompletion;
     int64_t bankTabs=-1,bank=-1,bankFree=-1,shared=-1,sharedFree=-1,armoryTypes=-1,armoryCopies=-1;
     int64_t bankStamp=0,sharedStamp=0,armoryStamp=0;
     bool rosterKnown=false;
@@ -125,6 +128,23 @@ struct VisitKey {
         return visit==other.visit&&epoch==other.epoch&&scope==other.scope&&authorized==other.authorized;
     }
 };
+// Source identity is only a key-construction memo, not a projection
+// invalidator. Preserve the visit's existing exact authorization comparison
+// across data publications; do not retain a large private read model.
+template<class Source> class VisitKeyMemo {
+    std::weak_ptr<const Source> source_;
+    std::optional<VisitKey> key_;
+public:
+    const VisitKey& Resolve(uint64_t visit,const std::string& scope,const std::shared_ptr<const Source>& source){
+        if(key_&&source_.lock()==source&&key_->visit==visit&&key_->epoch==source->credentialEpoch&&key_->scope==scope)return *key_;
+        VisitKey next{visit,source->credentialEpoch,scope,{}};
+        for(const auto& a:source->accounts)
+            if((scope.empty()||scope==a.id)&&!source->blockedCredentials.count(a.id))next.authorized.push_back(a.id);
+        std::sort(next.authorized.begin(),next.authorized.end());
+        key_=std::move(next);source_=source;return *key_;
+    }
+    void Reset(){source_.reset();key_.reset();}
+};
 template<class Data> class VisitProjection {
     std::optional<VisitKey> key_;
     std::optional<Data> data_;
@@ -143,8 +163,12 @@ struct Projection {
     bool all=false;
 };
 enum Column {Name,Profession,Age,Playtime,Deaths,DeathRate,LastLogin,Birthday,Level,BagSlots,EquippedBags,InventorySlots,FreeSlots,BuildTabs,EquipmentTabs};
-inline std::optional<double> Value(const Row& r,int column){
-    if(column==LastLogin)return r.login>0?std::optional<double>(double(r.login)):std::nullopt;
+inline std::optional<double> Share(double part,double total){
+    if(part<0||total<=0)return std::nullopt;
+    return part/total;
+}
+inline std::optional<int64_t> CountValue(const Row& r,int column){
+    if(column==LastLogin)return r.login>0?std::optional<int64_t>(r.login):std::nullopt;
     const auto& cap=r.capacity;
     int64_t capacity=-1;
     switch(column){
@@ -153,12 +177,16 @@ inline std::optional<double> Value(const Row& r,int column){
     case BuildTabs:capacity=cap.buildTabs;break;case EquipmentTabs:capacity=cap.equipmentTabs;break;
     default:break;
     }
-    if(column>=BagSlots&&column<=EquipmentTabs)return capacity>=0?std::optional<double>(double(capacity)):std::nullopt;
+    if(column>=BagSlots&&column<=EquipmentTabs)return capacity>=0?std::optional<int64_t>(capacity):std::nullopt;
     if(!r.Core())return std::nullopt;
-    if(column==DeathRate)return Rate(r);
     int64_t n=-1;
-    switch(column){case Age:n=r.birthday.days;break;case Playtime:n=r.seconds;break;case Deaths:n=r.deaths;break;case Birthday:n=r.birthday.until;break;case Level:n=r.level;break;default:break;}
-    return n>=0?std::optional<double>(double(n)):std::nullopt;
+    switch(column){case Age:n=r.birthday.days;break;case Playtime:n=r.seconds;break;case Deaths:n=r.deaths;break;case Birthday:n=r.birthday.until;break;case Level:n=r.level>=1&&r.level<=80?r.level:-1;break;default:break;}
+    return n>=0?std::optional<int64_t>(n):std::nullopt;
+}
+inline std::optional<double> Value(const Row& r,int column){
+    if(column==DeathRate)return Rate(r);
+    const auto n=CountValue(r,column);
+    return n?std::optional<double>(double(*n)):std::nullopt;
 }
 inline bool IdentityLess(const Row& a,const Row& b){return std::tie(a.name,a.account,a.id)<std::tie(b.name,b.account,b.id);}
 inline bool Less(const Row& a,const Row& b,int col,bool asc){

@@ -1,4 +1,5 @@
 #include "../src/ChatLink.h"
+#include "../src/WhisperSelfValidation.h"
 #include "../src/CatalogLinkSearch.h"
 #include <cassert>
 int case_chat_link_entities(int, char**) {
@@ -37,5 +38,13 @@ int case_chat_link_entities(int, char**) {
         assert(q.active&&!q.id&&!q.Matches(LINK_ITEM,3860)&&!q.Matches(LINK_SKIN,3860));
     }
     assert(!Search::ParseCatalogLink("Short Bow").active);
+    const auto waypoint=ChatLink::EncodeEntity(LINK_MAP,123);
+    assert(WhisperSelfRecipientCommand("My Character",waypoint)=="/tell My Character");
+    assert(WhisperSelfRecipientCommand("Jos\xc3\xa9",waypoint)=="/tell Jos\xc3\xa9");
+    for(const auto* name:{""," "," My Character","My Character ","My\nCharacter","My/Character","My,Character","My1Character"})
+        assert(WhisperSelfRecipientCommand(name,waypoint).empty());
+    for(const auto& bad:std::vector<std::string>{"","[&???]","[&AAAA]","[&/wAA]","[&AAAA]\n","prefix "+waypoint,
+        waypoint+" suffix",waypoint+waypoint,"[&"+std::string(201,'A')+"]"})
+        assert(WhisperSelfRecipientCommand("My Character",bad).empty());
     return 0;
 }

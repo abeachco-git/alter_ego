@@ -53,10 +53,7 @@ public:
                currentSpecialization_ != 0 && cachedSpec != 0 &&
                currentSpecialization_ != cachedSpec;
     }
-    uint32_t LiveSpecialization() const { return currentSpecialization_; }
-    const std::string& CurrentCharacter() const { return currentCharacter_; }
     const std::string& PendingCharacter() const { return pendingCharacter_; }
-    void CancelPending() { pendingCharacter_.clear(); }
 
     // Invoked by the render callback, not the Mumble identity callback.
     // Requests wait for H&S to be available and idle, and are rate-limited

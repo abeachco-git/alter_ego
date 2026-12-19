@@ -202,6 +202,21 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             Check(report.at("geography").supported&&!report.at("geography").failed&&report.at("geography").inserted==2,"Geography scopes imported");
             Database::Connection original((dest/"public_anet.db").u8string(),Database::Connection::OpenMode::ReadOnly);
             Check(G::Coverage(imported)==G::Coverage(original),"Geography original scope/occurrence coverage changed");
+            G::Verify(imported,stamp+10);
+            const auto repeat=ImportCompatibleSeed(imported,dest/"public_anet.db");
+            Check(repeat.at("geography").retained==2&&repeat.at("geography").inserted==0&&repeat.at("geography").updated==0,"Repeated geography import wrote scopes");
+            Check(G::Coverage(imported)==G::Coverage(original),"Repeated geography import changed evidence");
+            Database::Connection mixed(":memory:",Database::Connection::OpenMode::Create);
+            Database::Migrate(mixed,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+            {Database::Transaction tx(mixed);
+             G::Store(mixed,first,changed,stamp-2);
+             G::Store(mixed,second,G::Normalize(second,conflicting),stamp-1);
+             tx.Commit();}
+            const auto merged=ImportCompatibleSeed(mixed,dest/"public_anet.db");
+            Check(merged.at("geography").updated==2&&!merged.at("geography").failed,"Mixed geography import did not replace older scopes");
+            G::Verify(mixed,stamp+10);
+            Check(G::Coverage(mixed)==G::Coverage(original),"Mixed geography import changed evidence");
+            Check(mixed.Scalar("SELECT count(*) FROM geography_facts")==original.Scalar("SELECT count(*) FROM geography_facts"),"Deferred geography pruning retained orphan facts");
         }
         // Both current public owners are Rev 1. Reject the retired identity
         // and mixed Wiki DDL even when somebody relabels the file as ArenaNet.
@@ -249,6 +264,18 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Check(metadata.at("flags")==rows[5]["flags"]&&metadata.at("game_types")==rows[5]["game_types"],"Item source fields");
     }
 
+    // The standalone verifier must not admit definitions that the canonical
+    // importer rejects for missing record-level source evidence.
+    {
+        const auto missing=root/"missing-skill-watermark.db";
+        fs::copy_file(output/"public_anet.db",missing);
+        {Sql db(missing,true);db.Exec("DELETE FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=(SELECT min(id) FROM reference_skills)");}
+        Check(Invoke(tool,{"--verify-db",missing.u8string()}).code!=0,"Standalone verifier accepted missing skill evidence");
+        Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        const auto report=ImportCompatibleSeed(target,missing);
+        Check(report.at("skills").rejected==1,"Canonical importer did not isolate missing skill evidence");
+    }
     // Exercise the item-specific adapter independently of coverage.
     {
         const auto candidate=root/"compatible-items.db";
@@ -307,8 +334,25 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Check(mount.stamp>0&&!mount.definitions.empty(),"Missing mount fixture");
         auto localMount=AdditionalCatalog::Decode("mount_types",mount.definitions.front());localMount["name"]="Newer local mount";
         {Database::Transaction tx(target);AdditionalCatalog::Store(target,"mount_types",Json::array({localMount.at("id")}),Json::array({localMount}),mount.observed+100000,false);tx.Commit();}
-        auto repeat=ImportCompatibleSeed(target,output/"public_anet.db");
+        const auto recipesBefore=AdditionalCatalog::Read(target,"recipes");
+        ImportTimings firstRepeat,secondRepeat;
+        auto repeat=ImportCompatibleSeed(target,output/"public_anet.db",{},&firstRepeat);
+        Check(AdditionalCatalog::Stamp(target,"mount_types")==mount.stamp,"Complete coverage was not retained");
+        const auto before=target.Scalar("SELECT total_changes()");
+        (void)ImportCompatibleSeed(target,output/"public_anet.db",{},&secondRepeat);
+        Check(secondRepeat.datasetChanges.at("mount_types")==0&&secondRepeat.datasetChanges.at("recipes")==0,
+            "Unchanged typed catalog coverage wrote rows");
+        Check(secondRepeat.datasetChanges.at("item_details")==0&&secondRepeat.datasetChanges.at("item_coverage")==0&&
+            secondRepeat.datasetChanges.at("skins")==0,"Unchanged item/skin catalog wrote rows");
+        Check(secondRepeat.rowChanges==target.Scalar("SELECT total_changes()")-before,
+            "Import-only change instrumentation does not match SQLite");
         auto after=AdditionalCatalog::Read(target,"mount_types");
+        const auto recipesAfter=AdditionalCatalog::Read(target,"recipes");
+        Check(recipesBefore.stamp==recipesAfter.stamp&&recipesBefore.observed==recipesAfter.observed&&
+            recipesBefore.recordStamps==recipesAfter.recordStamps&&recipesBefore.definitions.size()==recipesAfter.definitions.size(),"Repeated typed catalog changed coverage");
+        for(size_t i=0;i<recipesBefore.definitions.size();++i)
+            Check(recipesBefore.definitions[i].id==recipesAfter.definitions[i].id&&
+                recipesBefore.definitions[i].values==recipesAfter.definitions[i].values,"Repeated typed catalog changed values");
         Check(after.observed==mount.observed+100000&&AdditionalCatalog::Stamp(target,"mount_types")==mount.stamp&&AdditionalCatalog::Decode("mount_types",after.definitions.front()).at("name")=="Newer local mount","Older complete catalog evidence or newer record lost");
         for(const char* key:{"skills","traits","specializations","itemstats","colors","achievements","mount_types","recipes"})
             Check(repeat.at(key).inserted==0&&repeat.at(key).updated==0,std::string("Idempotent import ")+key);
@@ -916,7 +960,12 @@ INSERT INTO fixture_order VALUES(3,0,'second'),(3,1,'first');)SQL");
             Sql input(candidate/"public_anet.db"),target(installed);
             Check(input.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id")==target.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id"),"Imported item identity or timestamp changed");
             Check(input.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id")==target.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id"),"Imported record stamps changed");
-            Check(input.Rows("SELECT count(*) FROM public_additional_definitions")==target.Rows("SELECT count(*) FROM public_additional_definitions"),"Profile content changed");
+            for(const char* query:{
+                "SELECT * FROM public_additional_snapshots ORDER BY dataset",
+                "SELECT * FROM public_additional_definitions ORDER BY dataset,id",
+                "SELECT * FROM public_additional_values ORDER BY dataset,id,field,ordinal"}){
+                Check(input.Rows(query)==target.Rows(query),std::string("Imported typed catalog evidence changed: ")+query);
+            }
         }
         Check(!fs::exists(home/"public-seed")&&!fs::exists(home/"cache"/"public-seed-retained"),"Unexpected retained copy or sidecar");
         // Import an older complete seed into a populated cache, preserving

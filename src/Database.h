@@ -2,6 +2,7 @@
 // SQLite connection, statement and transaction ownership. No Nexus or UI calls.
 // One owning thread per connection; do not share a statement across threads.
 // Statements and transactions must be destroyed before their connection.
+#include "RepositoryTiming.h"
 #include <sqlite3.h>
 #include <cstdint>
 #include <cctype>
@@ -66,7 +67,13 @@ public:
     enum class SyncMode { Normal=1, Full=2 };
     // Opt-in exact schema preflight for clean baseline owners. Check before
     // configuring a writable journal; never adopt an existing blank file.
-    struct ExpectedSchema { int applicationId; int version; bool verify = true; void (*validateLayout)(Connection&) = nullptr; };
+    struct ExpectedSchema {
+        int applicationId; int version; bool verify = true;
+        void (*validateLayout)(Connection&) = nullptr;
+        // Only a specifically migrating owner may admit an older revision.
+        // Read-only opens and all existing exact callers remain exact.
+        int minimumWritableVersion = 0;
+    };
     explicit Connection(const std::string& utf8Path, OpenMode mode,
                         std::optional<ExpectedSchema> expected = std::nullopt,
                         JournalMode journalMode = JournalMode::Delete,
@@ -119,6 +126,7 @@ template<class Upgrade>
 void Migrate(Connection& db, int applicationId, int target, Upgrade upgrade) {
     if (applicationId <= 0 || target <= 0)
         throw Error(SQLITE_MISUSE, "Invalid schema identity/version");
+    Timing::Span timing("schema creation/migration and verification");
     Transaction tx(db);
     const auto id = db.Scalar("PRAGMA application_id");
     auto version = db.Scalar("PRAGMA user_version");

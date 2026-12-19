@@ -1,5 +1,7 @@
 #include "ScratchDirectory.h"
 #include "../src/LibraryBackup.h"
+#include "../src/BackupZip.h"
+#include "../src/NativeLibraryStore.h"
 
 #include <cassert>
 #include <filesystem>

@@ -94,8 +94,19 @@ add_custom_command(
 set(SOURCES
     src/dllmain.cpp
     src/CharacterCoordination.cpp
+    src/CharacterRosterOrder.cpp
+    src/CharacterRosterView.cpp
+    src/CharacterRefreshPicker.cpp
+    src/ChatBridge.cpp
+    src/ShortcutHost.cpp
+    src/StartupPreparation.cpp
+    src/RuntimeFrame.cpp
+    src/LiveRuntime.cpp
+    src/CharacterActivityRuntime.cpp
+    src/StatisticsPageRuntime.cpp
     src/AchievementView.cpp
     src/AchievementRuntime.cpp
+    src/AchievementTrackerPreferences.cpp
     src/SharedPresentation.cpp
     src/UIControls.cpp
     src/ItemPresentation.cpp
@@ -103,16 +114,26 @@ set(SOURCES
     src/InfusionTotalsView.cpp
     src/LibraryBackupUI.cpp
     src/SkinventoryView.cpp
+    src/SkinBrowserPresentation.cpp
+    src/SkinShoppingView.cpp
     src/AcquisitionRuntime.cpp
+    src/AcquisitionView.cpp
     src/NavigationUI.cpp
+    src/EditorNavigationRuntime.cpp
+    src/SessionPreferences.cpp
     src/SettingsView.cpp
     src/ComparisonRuntime.cpp
+    src/CharacterLoadoutRuntime.cpp
     src/CompareView.cpp
     src/FashionUI.cpp
     "${CMAKE_BINARY_DIR}/BuildInfo.cpp"
     "${CMAKE_BINARY_DIR}/BuildVersion.rc"
     "${EMBEDDED_ICONS_RC}"
     src/Clears.cpp
+    src/ClearsPublicRuntime.cpp
+    src/VaultView.cpp
+    src/CompletionPresentation.cpp
+    src/CompletionViews.cpp
     src/GW2API.cpp
     src/GW2APIMetadata.cpp
     src/GW2APILibrary.cpp
@@ -122,14 +143,29 @@ set(SOURCES
     src/PublicSeedRuntime.cpp
     src/ArenaNetTransport.cpp
     src/NativeAccounts.cpp
+    src/AccountSettings.cpp
     src/NativeAccountCredentials.cpp
     src/InventoryView.cpp
+    src/InventoryLocations.cpp
     src/CharacterDetailView.cpp
     src/StatisticsView.cpp
+    src/DashboardGridImGui.cpp
     src/LibraryDraft.cpp
     src/LibraryView.cpp
+    src/BuildInterchange.cpp
+    src/BuildSourceRuntime.cpp
+    src/BuildSourceProjection.cpp
     src/ComposableView.cpp
+    src/ComponentGearPresentation.cpp
+    src/ComponentPreview.cpp
+    src/ComponentGearEditor.cpp
+    src/ComposableCommands.cpp
+    src/ComposableReadProjection.cpp
     src/LibraryEditorPresentation.cpp
+    src/LibraryGearPresentation.cpp
+    src/LibraryCompanionPresentation.cpp
+    src/LoadoutGearEditor.cpp
+    src/WeaponSkillView.cpp
     src/SkinCache.cpp
     src/OwnedSkins.cpp
     src/Commerce.cpp
@@ -166,6 +202,7 @@ target_link_libraries(AlterEgo
     gdi32
     wininet
     advapi32
+    bcrypt
     shell32
     comdlg32
 )

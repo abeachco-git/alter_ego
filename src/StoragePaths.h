@@ -19,6 +19,7 @@ inline constexpr int RetiredPublicApplicationId=0x41453150; // AE1P
 inline constexpr int PublicApplicationId=ArenaNet.applicationId;
 inline constexpr int WikiApplicationId=Wiki.applicationId;
 inline constexpr int AccountCacheApplicationId=0x41453143; // AE1C
+inline constexpr int AccountCacheSchemaVersion=23; // independent private cache revision
 inline constexpr int MarketApplicationId=0x4145314d; // AE1M
 }
 inline constexpr int kAccountRegistryApplicationId=Rev1::AccountsApplicationId;
@@ -27,6 +28,7 @@ struct Paths {
     explicit Paths(const std::string& root) : base(std::filesystem::u8path(root)) {}
     std::filesystem::path base;
     std::filesystem::path ConfigDirectory() const { return base/"config"; }
+    std::filesystem::path LifecycleLog() const { return base/"logs"/"lifecycle.log"; }
     std::filesystem::path LibraryDirectory() const { return base/"library"; }
     std::filesystem::path CacheDirectory() const { return base/"cache"; }
     std::filesystem::path Accounts() const { return ConfigDirectory()/"accounts.db"; }
@@ -37,6 +39,7 @@ struct Paths {
     std::filesystem::path RetiredPublicCache() const { return CacheDirectory()/"public.db"; }
     std::filesystem::path RetiredArtworkReset() const { return CacheDirectory()/"retired-artwork-reset"; }
     std::filesystem::path PublicSeedInput() const { return base/"public-seed"; }
+    std::filesystem::path LiveDirectory() const { return base/"live"; }
     std::filesystem::path AccountCache() const { return CacheDirectory()/"private.db"; }
     std::filesystem::path MarketCache() const { return CacheDirectory()/"market.db"; }
     std::filesystem::path ArtworkCache() const { return CacheDirectory()/"artwork.db"; }

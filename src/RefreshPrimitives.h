@@ -3,8 +3,26 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 namespace AlterEgo::RefreshEngine {
+// Compare qualified evidence in the same identity, period and units.
+// Eligibility uses the observation clock. Selection never reads a clock.
+enum class ObservationSource { InGame, ArenaNetApi };
+inline constexpr int64_t PropagationSeconds=10*60;
+inline constexpr int64_t PrecedenceSeconds=2*PropagationSeconds;
+inline constexpr int64_t MicrosPerSecond=1000000;
+inline constexpr int64_t PrecedenceUs=PrecedenceSeconds*MicrosPerSecond;
+inline constexpr std::optional<ObservationSource> PreferredSource(
+    int64_t inGameUs,int64_t apiUs,bool enabled=true){
+    if(enabled&&inGameUs>0&&(apiUs<inGameUs||apiUs-inGameUs<PrecedenceUs))
+        return ObservationSource::InGame;
+    if(apiUs>0)return ObservationSource::ArenaNetApi;
+    return {};
+}
+inline constexpr bool PreferInGame(int64_t inGameUs,int64_t apiUs,bool enabled=true){
+    return PreferredSource(inGameUs,apiUs,enabled)==ObservationSource::InGame;
+}
 inline constexpr size_t PublicBulkIdLimit=200;
 inline constexpr int64_t FailureSeconds=900, StaggerMaxSeconds=45;
 inline int64_t Offset(const std::string& key){
@@ -22,8 +40,22 @@ inline int64_t RetryUntil(int64_t success,int64_t attempt,int64_t now,
 }
 enum class WaitReason { Current, Due, ActiveInterval, Stagger, LogoutGrace, SpecDebounce, Retry, ResetGrace };
 struct Eligibility { WaitReason reason=WaitReason::Current; int64_t at=0; bool due=false; };
+// Local admission pacing for ordinary consumers; never a failure clock.
+inline Eligibility PaceDeferred(Eligibility ordinary,int64_t deferredUntil,int64_t now,bool manual=false){
+    if(!manual&&deferredUntil>now&&(ordinary.due||(ordinary.at>0&&ordinary.at<deferredUntil))){
+        if(ordinary.reason!=WaitReason::Retry)return {WaitReason::Stagger,deferredUntil,false};
+    }
+    return ordinary;
+}
 inline bool TimedFresh(int64_t success,int64_t now,int64_t interval,int64_t minimumEpoch=0){
     return success>0&&success<=now&&success>=minimumEpoch&&now-success<interval;
+}
+inline bool InGameFresh(int64_t observed,int64_t now){
+    return TimedFresh(observed,now,PropagationSeconds);
+}
+// Pending ownership is transient. It cannot supply data or a success stamp.
+inline constexpr uint64_t Outstanding(uint64_t demand,uint64_t covered,uint64_t pending,bool manual=false){
+    return manual?demand:demand&~(covered|pending);
 }
 inline int64_t AddSeconds(int64_t stamp,int64_t seconds){
     return seconds>0&&stamp>std::numeric_limits<int64_t>::max()-seconds?

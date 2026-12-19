@@ -4,6 +4,7 @@
 #include "BuildCompareCore.h"
 #include "imgui.h"
 
+namespace AlterEgo::Live::RuntimeHost {struct ConfigurationEvidence;}
 namespace AlterEgo::CompareView {
 // Render-thread selection and navigation state; persisted by the existing
 // session owner. The renderer borrows a frame-scoped adapter, never a worker.
@@ -42,9 +43,9 @@ struct Context {
     int (*equipmentTabCount)(const Character&);
     bool (*hasLiveSpecMismatch)(const Character&);
     const char* (*specName)(uint32_t);
-    std::string (*rankCandidate)(const Character&,int,int);
+    std::string (*rankCandidate)(const Character&,int,int,const Live::RuntimeHost::ConfigurationEvidence&);
     void (*demandMetadata)(const SavedBuild&,const Character&,const BuildTemplate&,int);
-    BuildComparison (*calculate)(const SavedBuild&,const Character&,const BuildTemplate&,int,bool);
+    BuildComparison (*calculate)(const SavedBuild&,const Character&,const BuildTemplate&,int,bool,const Live::RuntimeHost::ConfigurationEvidence&);
     void (*savedWarnings)(const SavedBuild&);
     const EquipmentItem* (*findEquipment)(const Character&,const std::string&,int);
     void (*openInventory)(uint32_t);

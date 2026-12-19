@@ -4,7 +4,10 @@
 #include "../src/AchievementBrowserProjection.h"
 #include "../src/ArtworkRequest.h"
 #include "../src/VisibleItemDemand.h"
+#include "../src/CatalogRowCore.h"
 #include <cassert>
+#include <chrono>
+#include <cstdio>
 #include <map>
 #include <set>
 using namespace AlterEgo::AchievementNames;
@@ -13,6 +16,14 @@ template<class F> static bool rejects(F f) {
     try { f(); return false; } catch (const std::exception&) { return true; }
 }
 int case_achievement_names(int,char**) {
+    {
+        using namespace AlterEgo::UI;
+        assert(CatalogGuildJenSearchUrl("").empty());
+        assert(CatalogGuildJenSearchUrl("Up in Arms")=="https://guildjen.com/?s=Up%20in%20Arms");
+        assert(CatalogGuildJenSearchUrl("A&B? #+/%")=="https://guildjen.com/?s=A%26B%3F%20%23%2B%2F%25");
+        assert(CatalogGuildJenSearchUrl("\xC3\xA9")=="https://guildjen.com/?s=%C3%A9");
+        assert(CatalogWikiSearchUrl("A&B")=="https://wiki.guildwars2.com/wiki/Special:Search?search=A%26B");
+    }
     {
         using namespace AlterEgo::AchievementView;
         AchFrame frame;
@@ -46,6 +57,52 @@ int case_achievement_names(int,char**) {
         (*next)[11].done=true;frame.progress=next;++frame.progressRevision;
         assert(membership.Update(frame,1,1,true,1,matches)&&membership.ids.empty());
         assert(tree.Update(frame,2,true));
+    }
+    {
+        using namespace AlterEgo::AchievementView;
+        AchFrame frame;
+        auto catalog=std::make_shared<AchCatalogFrame>();
+        auto groups=std::make_shared<AchGroupsFrame>();
+        frame.catalog=catalog;frame.groups=groups;
+        for(uint32_t id=100;id<10100;++id)catalog->names[id]="A long test of arms "+std::to_string(id);
+        catalog->names[10]="Up in Arms";
+        catalog->names[11]="Up in Arms";
+        catalog->names[12]="Up in Arms Again";
+        catalog->names[13]="Return to Up in Arms";
+        catalog->names[14]="Arms up in the air";
+        catalog->names[15]="Unrelated";
+        catalog->names[16]="Up in Arms";
+        groups->idToCategory[16]=1;groups->hiddenCats.insert(1);
+        auto def=std::make_shared<AchDef>();def->description="Complete Up in Arms";
+        catalog->defs[15]=def;
+        const auto all=[](uint32_t){return true;};
+        const auto words=AlterEgo::Search::Words("  UP   in Arms ");
+        auto result=RankAchievementSearch(frame,words,50,all);
+        assert(result.ids.size()==6&&!result.truncated);
+        assert((result.ids==std::vector<uint32_t>{10,11,12,13,14,15}));
+        auto filtered=RankAchievementSearch(frame,words,2,[](uint32_t id){return id!=10;});
+        assert(filtered.truncated&&(filtered.ids==std::vector<uint32_t>{11,12}));
+        auto broad=RankAchievementSearch(frame,AlterEgo::Search::Words("arms"),50,all);
+        assert(broad.truncated&&broad.ids.size()==50&&broad.ids.front()==14);
+        auto exactLimit=RankAchievementSearch(frame,words,6,all);
+        assert(!exactLimit.truncated&&exactLimit.ids.size()==6);
+        assert(RankAchievementSearch(frame,{},50,all).ids.empty());
+        assert(!RankAchievementSearch(frame,AlterEgo::Search::Words("up"),50,all).ids.empty());
+        auto typo=RankAchievementSearch(frame,AlterEgo::Search::Words("unrealted"),50,all);
+        assert((typo.ids==std::vector<uint32_t>{15}));
+        // A precise result beats every weaker name even beyond the old 50-row cutoff.
+        catalog->names[20000]="Arms";
+        auto late=RankAchievementSearch(frame,AlterEgo::Search::Words("arms"),50,all);
+        assert(late.truncated&&late.ids.front()==20000);
+        const auto started=std::chrono::steady_clock::now();
+        size_t resultCount=0;
+        for(int i=0;i<20;++i){
+            const auto q=AlterEgo::Search::Words(i%2?"up in arms":"arms");
+            resultCount+=RankAchievementSearch(frame,q,50,all).ids.size();
+        }
+        const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();
+        assert(resultCount==560);
+        std::printf("C2 achievement search: %zu synthetic names, 20 queries, %.3f ms/query\n",catalog->names.size(),double(elapsed)/20000.0);
     }
     const auto ids=ParseIds(Json::array({3,1,2}));
     assert(ids==std::vector<uint32_t>({1,2,3}));
@@ -217,6 +274,42 @@ int case_achievement_names(int,char**) {
     assert(AP::ObjectiveState(false,false)==AP::BitState::Unknown);
     assert(AP::ObjectiveState(false,true)==AP::BitState::Incomplete);
     assert(AP::ObjectiveState(true,false)==AP::BitState::Complete);
+    // Shiverpeak Explorer: surplus blank text slots must not become
+    // synthetic remaining objectives. Keep the original account bit ordinals.
+    {
+        auto explorer=ordinary;
+        explorer.max_count=175;
+        explorer.bits.assign(177,Bit{"Text",0,"Named area"});
+        explorer.bits[80]=Bit{"Text",0,""};
+        explorer.bits[159]=Bit{"Text",0,""};
+        explorer.bits[160]=Bit{"Text",0,"De Molish Post"};
+        const auto visible=AP::VisibleObjectives(explorer);
+        assert(visible.count==175&&!visible.Includes(explorer.bits[80])&&!visible.Includes(explorer.bits[159]));
+        size_t complete=0,remaining=0;
+        for(size_t i=0;i<explorer.bits.size();++i){
+            if(!visible.Includes(explorer.bits[i]))continue;
+            const auto state=AP::ObjectiveState(i!=160,true);
+            complete+=state==AP::BitState::Complete;
+            remaining+=state==AP::BitState::Incomplete;
+        }
+        assert(complete==174&&remaining==1&&visible.Includes(explorer.bits[160]));
+        assert(explorer.bits.size()==177&&explorer.bits[160].text=="De Molish Post");
+        explorer.max_count=177;
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.max_count=176;
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.max_count=0;
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.max_count=175;
+        explorer.bits[80]=Bit{"Item",42,""};
+        explorer.bits[159]=Bit{};
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.bits[80]=Bit{"Text",42,""};
+        assert(AP::VisibleObjectives(explorer).count==177);
+        explorer.bits[80]=Bit{"Text",0,""};
+        assert(AP::VisibleObjectives(explorer).count==176);
+        assert(AP::VisibleObjectives(explorer).Includes(explorer.bits[159]));
+    }
     // Tropical Explorer: completed fixed-count achievement may have no bits.
     auto all=ordinary;all.max_count=4;all.bits.resize(4);
     assert(AP::ObjectiveState(all,true,false,false)==AP::BitState::Complete);
@@ -242,7 +335,8 @@ int case_achievement_names(int,char**) {
         assert(unstarted.done==false&&unstarted.current==0&&unstarted.repeated==0&&!unstarted.unlocked);
         const auto noSnapshot=AP::ResolveProgress(false,nullptr,nullptr);
         assert(!noSnapshot.done&&!noSnapshot.current);
-        AP::Progress projection;projection.done=false;projection.current=0;
+        // Unqualified legacy projection supplies no field-presence evidence.
+        AP::Progress projection;
         assert(!AP::ResolveProgress(false,nullptr,&projection).current);
         AP::Progress sparseRow;sparseRow.done=false;
         assert(!AP::ResolveProgress(true,&sparseRow,&projection).current);
@@ -265,6 +359,31 @@ int case_achievement_names(int,char**) {
         projection.current=4;projection.done=true;
         const auto optimistic=AP::ResolveProgress(true,&partialProgress,&projection);
         assert(optimistic.current==4&&optimistic.done==true);
+        AP::Progress prior;prior.current=9;prior.repeated=2;prior.done=true;
+        AP::Progress rollover;rollover.current=0;rollover.repeated=3;rollover.done=false;
+        auto resolved=AP::ResolveProgress(true,&prior,&rollover);
+        assert(resolved.current==0&&resolved.repeated==3&&resolved.done==false);
+        resolved=AP::ResolveProgress(true,&rollover,&prior);
+        assert(resolved.current==0&&resolved.repeated==3&&resolved.done==false);
+        AP::Progress advance=rollover;advance.current=1;
+        resolved=AP::ResolveProgress(true,&rollover,&advance);
+        assert(resolved.current==1&&resolved.repeated==3&&resolved.done==false);
+        assert(AP::RetainLocalProgress(200,100,3,0,false,2,9,true));
+        assert(!AP::RetainLocalProgress(100,200,3,0,false,2,9,true));
+        assert(!AP::RetainLocalProgress(200,100,2,9,true,3,0,false));
+        assert(AP::RetainLocalProgress(200,100,3,1,false,3,0,false));
+        assert(!AP::RetainLocalProgress(100,200,0,9,true,0,0,false));
+        assert(!AP::RetainLocalProgress(100,0,0,9,true,0,0,false));
+        assert(AP::ObservationInPeriod(100000001,101000000,100));
+        assert(!AP::ObservationInPeriod(99999999,100000001,100));
+        assert(!AP::ObservationInPeriod(0,100000001,100));
+        AP::Progress knownZero;knownZero.current=0;knownZero.repeated=0;knownZero.done=false;
+        resolved=AP::ResolveProgress(false,nullptr,&knownZero);
+        assert(resolved.current==0&&resolved.repeated==0&&resolved.done==false);
+        auto older=rollover;older.current=1;older.done=false;
+        auto completed=rollover;completed.current=5;completed.done=true;
+        resolved=AP::ResolveProgress(true,&completed,&older);
+        assert(resolved.current==5&&resolved.done==true);
     }
     using namespace AlterEgo::ArtworkRequest;
     assert(AchievementKey(42)!=MiniatureKey(42)&&MiniatureKey(42)!=SkinKey(42));

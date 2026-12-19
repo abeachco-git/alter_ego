@@ -9,10 +9,12 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <type_traits>
 #include "ChatLink.h"
 #include "SkillEditTypes.h"
 #include "SkillFlagEvidence.h"
 #include <nlohmann/json_fwd.hpp>
+namespace AlterEgo { struct SpecLine; struct SkillBar; }
 namespace AlterEgo::SkillEdit {
 template<class Bar> std::array<DisplaySlot,5> DisplayBar(const Bar& bar,uint8_t emptyMask=0) {
     const std::array<uint32_t,5> ids={bar.heal,bar.utilities[0],bar.utilities[1],bar.utilities[2],bar.elite};
@@ -44,10 +46,64 @@ template<class Bar,class Resolve> RetrievedSkillProjection ProjectRetrievedSkill
     }
     return result;
 }
+// The fixed native packet cannot distinguish an omitted selection from
+// a recorded empty position. Only retrieved-source regeneration needs
+// this guard; original wire packets and authored saved builds retain their
+// existing independent semantics.
+template<class Build> std::string RetrievedSpecializationLinkFailure(const Build& build){
+    for(size_t i=0;i<3;++i){
+        const auto& line=build.specializations[i];
+        const auto label="Specialization line "+std::to_string(i+1);
+        if(!line.spec_id){
+            if(!line.explicitly_empty)return label+" is not recorded.";
+            continue;
+        }
+        for(size_t tier=0;tier<3;++tier)
+            if(!line.traits[tier]&&!(line.empty_traits&(1u<<tier)))
+                return label+", trait "+std::to_string(tier+1)+" is not recorded.";
+    }
+    return {};
+}
+inline std::string RetrievedSkillLinkFailure(const RetrievedSkillProjection& projection,bool aquatic){
+    for(size_t i=0;i<projection.slots.size();++i){
+        const auto evidence=projection.slots[i].evidence;
+        if(evidence==SlotEvidence::Unrecorded||evidence==SlotEvidence::Unresolved)
+            return std::string(aquatic?"Aquatic ":"Terrestrial ")+SlotLabel(i)+
+                (evidence==SlotEvidence::Unrecorded?" selection is not recorded.":" selection is unresolved.");
+    }
+    return {};
+}
+// The existing saved base and skill components serialize zero-valued
+// coordinates without an independent presence bit. Block capture of an
+// incomplete owning component, rather than clearing an unrecorded slot.
+// Raw positive Revenant role evidence remains capturable and is resolved
+// by the existing captured-palette owner; only link regeneration is strict.
+template<class Build> std::string RetrievedBuildCaptureFailure(const Build& build,bool base,bool skills){
+    if(base){
+        const auto failure=RetrievedSpecializationLinkFailure(build);
+        if(!failure.empty())return failure;
+    }
+    if(skills)for(bool aquatic:{false,true}){
+        const auto& bar=aquatic?build.aquatic_skills:build.terrestrial_skills;
+        RetrievedSkillProjection projection;projection.slots=DisplayBar(bar,bar.empty_slots);
+        const auto failure=RetrievedSkillLinkFailure(projection,aquatic);
+        if(!failure.empty())return failure;
+    }
+    return {};
+}
+inline bool RetrievedCompanionsComplete(const CompanionProjection& slots){
+    return slots.recorded==15u&&!slots.unresolved;
+}
+template<class Bar> void ApplyDisplaySlots(Bar& bar,const std::array<DisplaySlot,5>& slots){
+    bar.heal=slots[0].id;
+    for(size_t i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+    bar.elite=slots[4].id;
+    bar.empty_slots=0;
+    for(unsigned i=0;i<slots.size();++i)
+        if(slots[i].evidence==SlotEvidence::Empty)bar.empty_slots|=static_cast<uint8_t>(1u<<i);
+}
 template<class Bar> void ApplyRetrievedSkillProjection(Bar& bar,const RetrievedSkillProjection& projection){
-    bar.heal=projection.slots[0].id;
-    for(size_t i=0;i<3;++i)bar.utilities[i]=projection.slots[i+1].id;
-    bar.elite=projection.slots[4].id;
+    ApplyDisplaySlots(bar,projection.slots);
 }
 // Optional aquatic coverage follows recorded selections, including unresolved
 // nonzero palette evidence, not an empty or retired row.
@@ -60,7 +116,20 @@ template<size_t N> inline std::vector<uint32_t> RecordedSkillIds(const std::arra
     return ids;
 }
 DisplaySlot JsonDisplaySlot(const nlohmann::json& value,uint32_t maximum=std::numeric_limits<uint32_t>::max());
-std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar);
+// Raw coordinate payloads can explicitly encode zero; legacy saved numeric
+// defaults alone do not prove empty evidence. Both use one bounded parser.
+std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar,bool requireEmptyEvidence=false);
+// Native saved selections carry independent empty evidence. Legacy numeric
+// zero alone is not an observed empty selection at the typed boundary.
+nlohmann::json EncodeSavedSpecLine(const SpecLine& line);
+SpecLine DecodeSavedSpecLine(const nlohmann::json& line);
+nlohmann::json EncodeSavedSkillBar(const SkillBar& bar);
+SkillBar DecodeSavedSkillBar(const nlohmann::json& bar);
+// ArenaNet explicitly reports empty selections using null or numeric zero.
+// Missing members and invalid values remain unrecorded.
+SpecLine DecodeRetrievedSpecLine(const nlohmann::json& line);
+SkillBar DecodeRetrievedSkillBar(const nlohmann::json& bar);
+bool SetTrait(SpecLine& line,int tier,int value);
 // Keep the typed skill bar authoritative. Raw wire evidence only describes
 // the original slot; explicit replacement retires it even for zero -> zero.
 inline bool RetainedPaletteRow(const std::array<uint32_t,5>& row){
@@ -78,7 +147,7 @@ inline std::array<DisplaySlot,5> WithPaletteBar(std::array<DisplaySlot,5> slots,
     return slots;
 }
 std::array<DisplaySlot,5> JsonPaletteDisplayBar(const nlohmann::json& bar,
-    const std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic);
+    const std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic,bool requireEmptyEvidence=false);
 std::optional<RevenantActivePaletteEvidence> ReadPaletteEvidence(const nlohmann::json& data);
 std::optional<InactiveLegendContext> ParseInactiveLegendContext(const nlohmann::json& rows);
 std::optional<InactiveLegendContext> ReadInactiveLegendContext(const nlohmann::json& data);
@@ -120,7 +189,7 @@ inline std::string EncodeCachedLegendSlot(const std::string& identifier,bool exp
 // verbatim as unresolved strings, not manufactured numeric protocol codes.
 template<class Json,class LegendCode> Json CaptureCompanionPayload(
     const std::array<uint32_t,4>& pets,const std::array<std::string,4>& legends,
-    bool legend,LegendCode code,uint8_t legendEmpty=0){
+    bool legend,LegendCode code,uint8_t legendEmpty=0,uint8_t petEmpty=0){
     Json result=Json::array();
     for(size_t i=0;i<4;++i){
         if(legend){
@@ -134,8 +203,37 @@ template<class Json,class LegendCode> Json CaptureCompanionPayload(
                 while(result.size()<=i)result.push_back(nullptr);
                 result[i]=legends[i];
             }
-        }else if(pets[i])SetCompanionPayloadSlot(result,i,pets[i]);
+        }else if(pets[i]||(petEmpty&(1u<<i)))SetCompanionPayloadSlot(result,i,pets[i]);
     }
+    return result;
+}
+// Configured legend pair identity is independent of the provider's
+// observed order. Align comparison only, never associated skill bars.
+template<class Canonical>
+CompanionProjection AlignConfiguredLegendPair(const CompanionProjection& expected,
+    const CompanionProjection& observed,size_t env,Canonical canonical){
+    if(env>=2)return observed;
+    const size_t first=env*2;
+    CompanionProjection result=observed;
+    for(size_t i=first;i<first+2;++i){
+        result.values[i]=0;result.recorded&=static_cast<uint8_t>(~(1u<<i));
+        result.unresolved&=static_cast<uint8_t>(~(1u<<i));
+    }
+    const auto known=[&](const CompanionProjection& p,size_t i){
+        return p.Known(i)&&!p.Unresolved(i)&&(!p.values[i]||canonical(p.values[i]));
+    };
+    std::array<bool,2> used{},assigned{};
+    for(size_t i=0;i<2;++i)for(size_t j=0;j<2;++j)
+        if(!assigned[i]&&!used[j]&&known(expected,first+i)&&known(observed,first+j)&&
+            canonical(expected.values[first+i])==canonical(observed.values[first+j])){
+            result.Set(first+i,observed.values[first+j]);assigned[i]=used[j]=true;
+        }
+    // A missing counterpart cannot prove a requested identity absent.
+    if(known(observed,first)&&known(observed,first+1))
+        for(size_t i=0;i<2;++i)for(size_t j=0;j<2;++j)
+            if(!assigned[i]&&!used[j]){
+                result.Set(first+i,observed.values[first+j]);assigned[i]=used[j]=true;
+            }
     return result;
 }
 // The GW2 wire format has no missing-slot marker. Reject a partially
@@ -264,10 +362,7 @@ bool TransitionStanceContext(nlohmann::json& data,const nlohmann::json& nextPair
 template<class Build,class Json> void ApplyStancePayload(Build& build,const Json& payload){
     for(size_t env=0;env<2;++env){
         auto& bar=env?build.aquatic_skills:build.terrestrial_skills;
-        bar={};
-        const auto slots=JsonDisplayBar(payload.value(StanceBarKey(env,0),Json::object()));
-        bar.heal=slots[0].id;bar.elite=slots[4].id;
-        for(size_t i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+        ApplyDisplaySlots(bar,JsonDisplayBar(payload.value(StanceBarKey(env,0),Json::object()),true));
     }
     build.legends_source_slots=payload.value("legend_codes",Json());
     build.legends_recorded=build.legends_source_slots.is_array();
@@ -398,6 +493,18 @@ template<class Value> bool SetPairChoice(Value& current,uint32_t other,uint32_t 
 inline bool TraitSelectionMatches(int value,uint32_t id,int row){
     return value<0?(value>=-3&&value==-(row+1)):(static_cast<uint32_t>(value)==id);
 }
+// API/saved trait identities are not native chat-link positions. Only saved
+// imports may supply an explicitly retained negative wire-choice placeholder.
+inline std::optional<int> BuildTraitChoice(int tier,int traitId,
+    const std::vector<uint32_t>* majorTraits,bool allowImportedChoice=false){
+    if(tier<0||tier>2)return std::nullopt;
+    if(!traitId)return 0;
+    if(traitId<0)return allowImportedChoice&&traitId>=-3?std::optional<int>(-traitId):std::nullopt;
+    if(majorTraits&&majorTraits->size()>=9)
+        for(int row=0;row<3;++row)
+            if(TraitSelectionMatches(traitId,(*majorTraits)[tier*3+row],row))return row+1;
+    return std::nullopt;
+}
 template<class IsElite> std::array<uint32_t,3> PlanSpecializationSelection(
     std::array<uint32_t,3> ids,int slot,uint32_t next,IsElite elite){
     if(slot<0||slot>=3||ids[slot]==next||!SpecializationChoiceAllowed(ids,slot,next,next&&elite(next)))return ids;
@@ -408,8 +515,20 @@ template<class Lines,class IsElite> bool SetSpecialization(Lines& lines,int slot
     std::array<uint32_t,3> before{};
     for(int i=0;i<3;++i)before[i]=lines[i].spec_id;
     const auto after=PlanSpecializationSelection(before,slot,next,elite);
-    for(int i=0;i<3;++i)if(before[i]!=after[i]){lines[i]={};lines[i].spec_id=after[i];}
-    return before!=after;
+    bool changed=before!=after;
+    for(int i=0;i<3;++i)if(before[i]!=after[i]){
+        lines[i]={};lines[i].spec_id=after[i];
+        if constexpr(std::is_same_v<std::decay_t<decltype(lines[i])>,SpecLine>){
+            lines[i].explicitly_empty=!after[i];
+            lines[i].empty_traits=after[i]?7:0;
+        }
+    }
+    if constexpr(std::is_same_v<std::decay_t<decltype(lines[0])>,SpecLine>){
+        if(slot>=0&&slot<3&&!next&&!after[slot]&&!lines[slot].explicitly_empty){
+            lines[slot]={};lines[slot].explicitly_empty=true;changed=true;
+        }
+    }
+    return changed;
 }
 template<class Line,class Json> std::array<Line,3> JsonSpecializationLines(const Json& data){
     std::array<Line,3> result{};
@@ -417,6 +536,9 @@ template<class Line,class Json> std::array<Line,3> JsonSpecializationLines(const
     const auto& lines=data.at("specializations");
     for(size_t i=0;i<3&&i<lines.size();++i){
         if(!lines[i].is_object())continue;
+        if constexpr(std::is_same_v<Line,SpecLine>){
+            result[i]=DecodeSavedSpecLine(lines[i]);continue;
+        }
         if(lines[i].contains("id"))result[i].spec_id=JsonDisplaySlot(lines[i].at("id")).id;
         if(lines[i].contains("traits")&&lines[i].at("traits").is_array()){
             const auto& traits=lines[i].at("traits");
@@ -434,8 +556,11 @@ template<class Json,class IsElite> bool SetJsonSpecialization(Json& data,int slo
     for(size_t i=0;i<before.size()&&i<lines.size();++i)
         if(lines[i].is_object()&&lines[i].contains("id"))before[i]=JsonDisplaySlot(lines[i].at("id")).id;
     auto after=PlanSpecializationSelection(before,slot,next,elite);
-    if(before==after)return false;
-    for(int i=0;i<3;++i)if(before[i]!=after[i]){
+    const bool markEmpty=!next&&!after[slot]&&
+        (lines.size()<=static_cast<size_t>(slot)||!lines[slot].is_object()||
+         !lines[slot].contains("explicitly_empty")||lines[slot].at("explicitly_empty")!=true);
+    if(before==after&&!markEmpty)return false;
+    for(int i=0;i<3;++i)if(before[i]!=after[i]||(i==slot&&markEmpty)){
         while(lines.size()<=static_cast<size_t>(i))lines.push_back(Json::object());
         if(!lines[i].is_object())return false;
         auto& line=lines[i];
@@ -445,24 +570,86 @@ template<class Json,class IsElite> bool SetJsonSpecialization(Json& data,int slo
         while(traits.size()<3)traits.push_back(0);
         for(int t=0;t<3;++t)traits[t]=0;
         line["traits"]=std::move(traits);
+        line["explicitly_empty"]=!after[i];
+        line["empty_traits"]=after[i]?7:0;
     }
     data["specializations"]=std::move(lines);return true;
 }
 bool SetJsonTrait(nlohmann::json& data,int slot,int tier,int value);
 
+// A selection carries its own evidence. Moving an existing utility into a
+// different physical position transfers the replaced position's known
+// selection (or lack of one), rather than treating every zero as a clear.
+// Unresolved native palettes are position-bound; explicit replacement retires
+// them, but does not establish an empty selection at the displaced position.
+struct SkillSlotEdit {
+    std::array<DisplaySlot,5> slots{};
+    uint8_t touched=0;
+};
+inline SkillSlotEdit PlanSkillSlotEdit(const std::array<DisplaySlot,5>& before,
+    const std::array<DisplaySlot,5>& displayed,int slot,uint32_t next){
+    SkillSlotEdit edit{before,0};
+    if(slot<0||slot>=5)return edit;
+    const auto selected=SlotDisplay(next,true);
+    if(before[slot].id==next&&before[slot].evidence==selected.evidence&&
+       displayed[slot].evidence==selected.evidence)return edit;
+    edit.slots[slot]=selected;
+    edit.touched=static_cast<uint8_t>(1u<<slot);
+    if(next&&slot>=1&&slot<=3){
+        const auto displaced=SlotDisplay(before[slot].id,displayed[slot].evidence==SlotEvidence::Empty);
+        for(int i=1;i<=3;++i)if(i!=slot&&before[i].id==next){
+            edit.slots[i]=displaced;
+            edit.touched|=static_cast<uint8_t>(1u<<i);
+        }
+    }
+    return edit;
+}
+inline uint8_t EditedSkillEmptyMask(uint8_t mask,const SkillSlotEdit& edit){
+    for(unsigned i=0;i<edit.slots.size();++i)if(edit.touched&(1u<<i)){
+        const auto bit=static_cast<uint8_t>(1u<<i);
+        if(edit.slots[i].evidence==SlotEvidence::Empty)mask|=bit;
+        else mask&=static_cast<uint8_t>(~bit);
+    }
+    return mask;
+}
+template<class Bar> std::array<DisplaySlot,5> EditableSkillSlots(const Bar& bar){
+    if constexpr(std::is_same_v<std::decay_t<Bar>,SkillBar>)return DisplayBar(bar,bar.empty_slots);
+    else return DisplayBar(bar);
+}
 template<class Utilities> bool SetUtility(Utilities& u,int index,uint32_t next) {
     if(index<0||index>=3)return false;
-    const auto previous=u[index];
-    if(previous==next)return false;
-    if(next)for(int i=0;i<3;++i)if(i!=index&&u[i]==next)u[i]=previous;
-    u[index]=next;return true;
+    std::array<DisplaySlot,5> before{};
+    for(int i=0;i<3;++i)before[i+1]=SlotDisplay(static_cast<uint32_t>(u[i]));
+    const auto edit=PlanSkillSlotEdit(before,before,index+1,next);
+    bool changed=false;
+    for(int i=0;i<3;++i)if((edit.touched&(1u<<(i+1)))&&before[i+1].id!=edit.slots[i+1].id){
+        u[i]=edit.slots[i+1].id;changed=true;
+    }
+    return changed;
 }
-template<class Bar> bool SetSlot(Bar& bar,int slot,uint32_t next) {
-    if(slot>=1&&slot<=3)return SetUtility(bar.utilities,slot-1,next);
-    if(slot!=0&&slot!=4)return false;
-    auto& field=slot==0?bar.heal:bar.elite;
-    if(field==next)return false;
-    field=next;return true;
+template<class Bar> bool ApplySkillSlotEdit(Bar& bar,const SkillSlotEdit& edit){
+    bool changed=false;
+    for(int i=0;i<5;++i)if(edit.touched&(1u<<i)){
+        auto& field=i==0?bar.heal:i==4?bar.elite:bar.utilities[i-1];
+        if(field!=edit.slots[i].id){field=edit.slots[i].id;changed=true;}
+    }
+    if constexpr(std::is_same_v<std::decay_t<Bar>,SkillBar>){
+        const auto mask=EditedSkillEmptyMask(bar.empty_slots,edit);
+        changed|=mask!=bar.empty_slots;
+        bar.empty_slots=mask;
+    }
+    return changed;
+}
+template<class Bar> bool SetSlot(Bar& bar,int slot,uint32_t next){
+    const auto before=EditableSkillSlots(bar);
+    return ApplySkillSlotEdit(bar,PlanSkillSlotEdit(before,before,slot,next));
+}
+// An automatic removal is permitted only for a positively identified
+// incompatible selection. Its removal establishes a vacant draft slot;
+// it must never turn an already unrecorded coordinate into a requirement.
+template<class Bar> bool PruneRecordedSkill(Bar& bar,int slot,uint32_t expected){
+    if(slot<0||slot>=5||!expected||EditableSkillSlots(bar)[slot].id!=expected)return false;
+    return SetSlot(bar,slot,0);
 }
 // The editor owns transient automatic-clearing evidence, never persisted
 // component data. Manual changes (including utility swaps) retire only the
@@ -490,7 +677,7 @@ struct DraftSkillPruning {
         const auto slots=DisplayBar(bar);
         const auto& marks=removed[aquatic?1:0];
         for(size_t i=0;i<marks.size();++i)
-            if(marks[i]&&slots[i].id==marks[i])SetSlot(bar,static_cast<int>(i),0);
+            if(marks[i]&&slots[i].id==marks[i])PruneRecordedSkill(bar,static_cast<int>(i),marks[i]);
     }
 };
 // Only original pending physical slot IDs may be rechecked when metadata
@@ -507,7 +694,7 @@ template<class Bar,class Requirement> unsigned ResolvePendingEliteSkills(Bar& ba
         const auto required=requirement(slots[i].id);
         if(!required)continue;
         pending[i]=0;
-        if(*required&&*required!=*after&&SetSlot(bar,static_cast<int>(i),0))++cleared;
+        if(*required&&*required!=*after&&PruneRecordedSkill(bar,static_cast<int>(i),slots[i].id))++cleared;
     }
     return cleared;
 }
@@ -527,10 +714,10 @@ template<class Bar,class Requirement> unsigned ClearIncompatibleEliteSkills(Bar&
 template<class Bar> bool SetSlotWithPaletteEvidence(Bar& bar,
     std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic,int slot,uint32_t next){
     if(slot<0||slot>=5)return false;
-    const auto before=DisplayBar(bar);
-    const bool changed=SetSlot(bar,slot,next);
-    const bool retired=RetirePaletteEdits(evidence,aquatic,before,DisplayBar(bar),
-        static_cast<uint8_t>(1u<<slot));
+    const auto before=EditableSkillSlots(bar);
+    const auto edit=PlanSkillSlotEdit(before,WithPaletteBar(before,evidence,aquatic,false),slot,next);
+    const bool changed=ApplySkillSlotEdit(bar,edit);
+    const bool retired=RetirePaletteEdits(evidence,aquatic,before,edit.slots,edit.touched);
     return changed||retired;
 }
 // Native JSON adapter: retain sparse and trailing fields; pad only on an

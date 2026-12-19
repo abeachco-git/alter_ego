@@ -63,6 +63,139 @@ def initialize(path, mode, sync, source, application_id):
         db.execute(f"PRAGMA user_version={version}")
 
 
+def migrate_private(db):
+    # Keep the original Rev 1 extraction and validation intact. Apply the
+    # explicit runtime revision to the populated disposable predecessor.
+    version = rev1_constant("AccountCacheSchemaVersion")
+    source = (ROOT / "src/AccountCacheRevision2.cpp").read_text(encoding="utf-8")
+    blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
+    if version != 23 or len(blocks) != 3:
+        raise RuntimeError("Unrecognized private cache migration")
+    # Revision 18 is declared before the revision 2 data backfill in the
+    # C++ translation unit; source order is not migration order.
+    wallet_schema, achievement_projection, wallet_backfill = blocks
+    if ("CREATE TABLE native_wallet_api_observations" not in wallet_schema
+            or "INSERT INTO native_wallet_api_observations" not in wallet_backfill
+            or "ALTER TABLE achievement_snapshots ADD COLUMN observed_us" not in achievement_projection
+            or "ALTER TABLE achievement_progress ADD COLUMN source_fields" not in achievement_projection):
+        raise RuntimeError("Unrecognized private migration block order")
+    revision3 = (ROOT / "src/AccountCacheRevision3.h").read_text(encoding="utf-8")
+    extra = re.findall(r'R"SQL\((.*?)\)SQL"', revision3, re.S)
+    if len(extra) != 1:
+        raise RuntimeError("Unrecognized private configuration revision")
+    revision4 = (ROOT / "src/AccountCacheRevision4.h").read_text(encoding="utf-8")
+    storage = re.findall(r'R"SQL\((.*?)\)SQL"', revision4, re.S)
+    if len(storage) != 1:
+        raise RuntimeError("Unrecognized private storage revision")
+    revision5 = (ROOT / "src/AccountCacheRevision5.h").read_text(encoding="utf-8")
+    materials = re.findall(r'R"SQL\((.*?)\)SQL"', revision5, re.S)
+    if len(materials) != 1:
+        raise RuntimeError("Unrecognized private materials revision")
+    revision6 = (ROOT / "src/AccountCacheRevision6.h").read_text(encoding="utf-8")
+    coverage = re.findall(r'R"SQL\((.*?)\)SQL"', revision6, re.S)
+    if len(coverage) != 1:
+        raise RuntimeError("Unrecognized private storage coverage revision")
+    revision7 = (ROOT / "src/AccountCacheRevision7.h").read_text(encoding="utf-8")
+    optional_quantity = re.findall(r'R"SQL\((.*?)\)SQL"', revision7, re.S)
+    if len(optional_quantity) != 1:
+        raise RuntimeError("Unrecognized private optional quantity revision")
+    revision8 = (ROOT / "src/AccountCacheRevision8.h").read_text(encoding="utf-8")
+    empty_configuration = re.findall(r'R"SQL\((.*?)\)SQL"', revision8, re.S)
+    if len(empty_configuration) != 1:
+        raise RuntimeError("Unrecognized private empty configuration revision")
+    revision9 = (ROOT / "src/AccountCacheRevision9.h").read_text(encoding="utf-8")
+    skin_configuration = re.findall(r'R"SQL\((.*?)\)SQL"', revision9, re.S)
+    if len(skin_configuration) != 1:
+        raise RuntimeError("Unrecognized private skin configuration revision")
+    revision10 = (ROOT / "src/AccountCacheRevision10.h").read_text(encoding="utf-8")
+    quantity_evidence = re.findall(r'R"SQL\((.*?)\)SQL"', revision10, re.S)
+    if len(quantity_evidence) != 1:
+        raise RuntimeError("Unrecognized private quantity evidence revision")
+    revision11 = (ROOT / "src/AccountCacheRevision11.h").read_text(encoding="utf-8")
+    build_evidence = re.findall(r'R"SQL\((.*?)\)SQL"', revision11, re.S)
+    if len(build_evidence) != 1:
+        raise RuntimeError("Unrecognized private build evidence revision")
+    revision12 = (ROOT / "src/AccountCacheRevision12.h").read_text(encoding="utf-8")
+    dye_evidence = re.findall(r'R"SQL\((.*?)\)SQL"', revision12, re.S)
+    if len(dye_evidence) != 1:
+        raise RuntimeError("Unrecognized private dye evidence revision")
+    revision13 = (ROOT / "src/AccountCacheRevision13.h").read_text(encoding="utf-8")
+    socket_evidence = re.findall(r'R"SQL\((.*?)\)SQL"', revision13, re.S)
+    if len(socket_evidence) != 1:
+        raise RuntimeError("Unrecognized private socket evidence revision")
+    revision14 = (ROOT / "src/AccountCacheRevision14.h").read_text(encoding="utf-8")
+    sparse_build = re.findall(r'R"SQL\((.*?)\)SQL"', revision14, re.S)
+    if len(sparse_build) != 1:
+        raise RuntimeError("Unrecognized sparse build evidence revision")
+    revision15 = (ROOT / "src/AccountCacheRevision15.h").read_text(encoding="utf-8")
+    empty_build = re.findall(r'R"SQL\((.*?)\)SQL"', revision15, re.S)
+    if len(empty_build) != 1:
+        raise RuntimeError("Unrecognized explicit-empty build evidence revision")
+    revision16 = (ROOT / "src/AccountCacheRevision16.h").read_text(encoding="utf-8")
+    wallet_fallback = re.findall(r'R"SQL\((.*?)\)SQL"', revision16, re.S)
+    if len(wallet_fallback) != 1:
+        raise RuntimeError("Unrecognized wallet fallback revision")
+    revision17 = (ROOT / "src/AccountCacheRevision17.h").read_text(encoding="utf-8")
+    independent_build = re.findall(r'R"SQL\((.*?)\)SQL"', revision17, re.S)
+    if len(independent_build) != 1:
+        raise RuntimeError("Unrecognized independent build evidence revision")
+    revision19 = (ROOT / "src/AccountCacheRevision19.h").read_text(encoding="utf-8")
+    storage_binding = re.findall(r'R"SQL\((.*?)\)SQL"', revision19, re.S)
+    if len(storage_binding) != 1 or "CREATE TABLE private_live_storage_binding" not in storage_binding[0]:
+        raise RuntimeError("Unrecognized private storage binding revision")
+    revision20 = (ROOT / "src/AccountCacheRevision20.h").read_text(encoding="utf-8")
+    equipment_binding = re.findall(r'R"SQL\((.*?)\)SQL"', revision20, re.S)
+    if len(equipment_binding) != 1 or "CREATE TABLE private_live_equipment_binding" not in equipment_binding[0]:
+        raise RuntimeError("Unrecognized private equipment binding revision")
+    revision21 = (ROOT / "src/AccountCacheRevision21.h").read_text(encoding="utf-8")
+    extended_configuration = re.findall(r'R"SQL\((.*?)\)SQL"', revision21, re.S)
+    if len(extended_configuration) != 1 or "kind BETWEEN 1 AND 24" not in extended_configuration[0]:
+        raise RuntimeError("Unrecognized extended configuration revision")
+    revision22 = (ROOT / "src/AccountCacheRevision22.h").read_text(encoding="utf-8")
+    empty_stat = re.findall(r'R"SQL\((.*?)\)SQL"', revision22, re.S)
+    if len(empty_stat) != 1 or "kind=8 AND tab>0 AND position BETWEEN 1 AND 20 AND dependency>0 AND value_count<=1" not in empty_stat[0]:
+        raise RuntimeError("Unrecognized empty stat revision")
+    revision23 = (ROOT / "src/AccountCacheRevision23.h").read_text(encoding="utf-8")
+    anonymous_traits = re.findall(r'R"SQL\((.*?)\)SQL"', revision23, re.S)
+    if len(anonymous_traits) != 1 or "private_live_configuration_values_v22" not in anonymous_traits[0]:
+        raise RuntimeError("Unrecognized anonymous trait revision")
+    assert db.execute("PRAGMA user_version").fetchone() == (1,)
+    assert db.execute("PRAGMA application_id").fetchone() == (rev1_constant("AccountCacheApplicationId"),)
+    prior = db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall()
+    prior_snapshots = db.execute("SELECT account,fetched_at FROM achievement_snapshots ORDER BY account").fetchall()
+    prior_progress = db.execute("SELECT * FROM achievement_progress ORDER BY account,id").fetchall()
+    prior_bits = db.execute("SELECT * FROM achievement_completed_bits ORDER BY account,achievement_id,bit").fetchall()
+    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join((wallet_schema, wallet_backfill)) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + "\nPRAGMA user_version=9;\n" + quantity_evidence[0] + "\nPRAGMA user_version=10;\n" + build_evidence[0] + "\nPRAGMA user_version=11;\n" + dye_evidence[0] + "\nPRAGMA user_version=12;\n" + socket_evidence[0] + "\nPRAGMA user_version=13;\n" + sparse_build[0] + "\nPRAGMA user_version=14;\n" + empty_build[0] + "\nPRAGMA user_version=15;\n" + wallet_fallback[0] + "\nPRAGMA user_version=16;\n" + independent_build[0] + "\nPRAGMA user_version=17;\n" + achievement_projection + "\nPRAGMA user_version=18;\n" + storage_binding[0] + "\nPRAGMA user_version=19;\n" + equipment_binding[0] + "\nPRAGMA user_version=20;\n" + extended_configuration[0] + "\nPRAGMA user_version=21;\n" + empty_stat[0] + "\nPRAGMA user_version=22;\n" + anonymous_traits[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
+    assert db.execute("SELECT count(*) FROM private_live_configuration_values").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM private_live_storage_values").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM private_live_material_values").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM private_live_storage_coverage").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM private_live_storage_binding").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM private_live_equipment_binding").fetchone() == (0,)
+    assert db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall() == prior
+    assert db.execute("SELECT count(*) FROM native_wallet_provenance WHERE source='api-legacy'").fetchone() == (len(prior),)
+    assert db.execute("SELECT count(*) FROM native_wallet_api_observations").fetchone() == (2,)
+    assert db.execute("SELECT count(*) FROM native_wallet_api_fallback").fetchone() == (0,)
+    assert db.execute("PRAGMA user_version").fetchone() == (version,)
+    assert db.execute("SELECT account,fetched_at,observed_us FROM achievement_snapshots ORDER BY account").fetchall() == [row + (None,) for row in prior_snapshots]
+    assert db.execute("SELECT * FROM achievement_progress ORDER BY account,id").fetchall() == [row + (None,) for row in prior_progress]
+    assert db.execute("SELECT * FROM achievement_completed_bits ORDER BY account,achievement_id,bit").fetchall() == prior_bits
+    assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    # Exercise the new schema with an independently identified positive trait
+    # and an unknown parent. Roll back so benchmark workloads remain unchanged.
+    db.execute("SAVEPOINT revision23_fixture")
+    db.execute("INSERT INTO cache_character_identity_state VALUES(?,1)", ("Revision23.1001",))
+    db.execute("INSERT INTO cache_character_bindings VALUES(?,?,1,?,?,?,1)",
+               ("Revision23.1001", "Hero", "2021-02-03T04:05:06Z", "Warrior", "Human"))
+    db.execute("INSERT INTO private_live_configuration_values VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               ("Revision23.1001", "Hero", 1, 1, 16, 2, 0, 0, 100, 4, 0, 0, 23, 0, 90, 100, 0))
+    assert db.execute("SELECT value1,value3,trait1_us,trait2_us FROM private_live_configuration_values WHERE account=? AND kind=16",
+                      ("Revision23.1001",)).fetchone() == (0, 23, 90, 100)
+    assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    db.execute("ROLLBACK TO revision23_fixture")
+    db.execute("RELEASE revision23_fixture")
+
+
 def seed(cache, public, market, library, mode, sync, scale, durable_sync):
     initialize(cache, mode, sync, "src/AccountCacheSchema.cpp", rev1_constant("AccountCacheApplicationId"))
     initialize(public, mode, sync, "src/PublicCacheSchema.cpp", public_database("ArenaNet")[0])
@@ -92,8 +225,10 @@ def seed(cache, public, market, library, mode, sync, scale, durable_sync):
                 db.execute("INSERT INTO native_inventory_scopes VALUES(?,'Bags',?,'Ready',1,1)", (account,hero))
                 db.executemany("INSERT INTO native_character_bags(account,character,position,item_id,capacity) VALUES(?,?,?,?,?)",
                                ((account,hero,j,10000+j if j<5 else None,20 if j<5 else None) for j in range(6)))
+            db.execute("INSERT INTO native_inventory_scopes VALUES(?,'Wallet','','Ready',1,1)", (account,))
             db.executemany("INSERT INTO native_wallet VALUES(?,?,?)", ((account,n,n*100) for n in range(1,51)))
         db.execute("COMMIT")
+        private_migration_ms = elapsed(lambda: migrate_private(db))
     with closing(connect(public, sync)) as db:
         db.execute("BEGIN IMMEDIATE")
         db.executemany("INSERT INTO reference_items(id,name,complete,verified_at) VALUES(?,?,1,1)",
@@ -131,6 +266,7 @@ def seed(cache, public, market, library, mode, sync, scale, durable_sync):
             db.execute("INSERT INTO loadout_components VALUES(?,'skills','skills-0')", (loadout,))
             db.executemany("INSERT INTO loadout_components VALUES(?,?,?)", ((loadout,kind,kind+"-0") for kind in gear_kinds if not linked or kind == "relic"))
         db.execute("COMMIT")
+    return private_migration_ms
 
 
 def elapsed(action):
@@ -157,7 +293,7 @@ def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
     durable_sync = durable_sync or sync
     cache, public, market, library = (directory/name for name in ("private.db",public_database("ArenaNet")[1],"market.db","library.db"))
     directory.mkdir()
-    seed(cache, public, market, library, mode, sync, scale, durable_sync)
+    private_migration_ms = seed(cache, public, market, library, mode, sync, scale, durable_sync)
 
     def startup():
         with closing(connect(cache, sync)) as c, closing(connect(library, durable_sync)) as l:
@@ -179,7 +315,8 @@ def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
         bags = c.execute("SELECT account,item_id,position,capacity FROM native_character_bags").fetchall()
         slots.extend((account,ident,1) for account,ident,position,capacity in bags if ident is not None)
         assert len(bags)==240*scale
-        wallet = c.execute("SELECT account,currency_id,value FROM native_wallet").fetchall()
+        wallet = c.execute("SELECT w.account,w.currency_id,w.value,coalesce(p.source,''),coalesce(p.observed_us,0) FROM native_wallet w LEFT JOIN native_wallet_provenance p USING(account,currency_id) ORDER BY w.currency_id,w.account").fetchall()
+        assert len(wallet) == 100 and all(row[3] == "api-legacy" and row[4] == 1999999 for row in wallet)
         c.execute("COMMIT")
         p.execute("BEGIN")
         items = {ident:p.execute("SELECT name,rarity,type,chat_link,icon,description,details,complete FROM reference_items WHERE id=?", (ident,)).fetchone()
@@ -232,6 +369,7 @@ def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
 
     result = {"journal": mode, "synchronous": sync if sync==durable_sync else "HYBRID",
               "cache_synchronous": sync, "library_synchronous": durable_sync,
+              "private_rev1_to_rev2_migration_ms": round(private_migration_ms, 3),
               "warm_startup": stats([elapsed(startup) for _ in range(repeats)]),
               "short_connection_character_write": stats([elapsed(lambda: reopen_write(n)) for n in range(repeats)])}
     with closing(connect(cache,sync)) as c, closing(connect(library,durable_sync)) as l, closing(connect(public,sync)) as p, closing(connect(market,sync)) as m:

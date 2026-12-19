@@ -15,14 +15,14 @@ struct CatalogLink {
         return !active||(id&&type==expected&&id==candidate);
     }
 };
-inline CatalogLink ParseCatalogLink(const std::string& text){
+inline CatalogLink ParseCatalogLink(const std::string& text,bool allowOutfit=false){
     CatalogLink out;
     if(text.find("[&")==std::string::npos)return out;
     out.active=true;
     const auto first=text.find_first_not_of(" \t\r\n");
     const auto last=text.find_last_not_of(" \t\r\n");
     if(first!=std::string::npos)
-        ChatLink::DecodeCatalogIdentity(text.substr(first,last-first+1),out.type,out.id);
+        ChatLink::DecodeCatalogIdentity(text.substr(first,last-first+1),out.type,out.id,allowOutfit);
     return out;
 }
 }

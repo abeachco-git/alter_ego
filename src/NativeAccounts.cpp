@@ -4,19 +4,31 @@
 #include "PrivateAccountAcquisition.h"
 #include "CharacterBatchCore.h"
 #include "NativeAccounts.h"
+#include "AccountSettings.h"
 #include "CharacterPreferenceStore.h"
 #include "CharacterOrderStore.h"
 #include "PetOwnership.h"
+#include "LivePetPolicy.h"
+#include "OwnedSkins.h"
+#include <unordered_set>
+#include "PublicCatalog.h"
 #include "InventorySource.h"
+#include "InventoryPublicationCore.h"
+#include "StartupPersonalCore.h"
 #include "UntrustedInput.h"
 #include "AccountCommitGate.h"
 #include "NativeInventoryStore.h"
 #include "PublicCurrencyOwner.h"
+#include "LiveRuntime.h"
+#include "LiveWalletPolicy.h"
+#include "LiveStorageStore.h"
+#include "LiveMaterialsStore.h"
 #include "InventoryGroupCore.h"
 #include "InventoryPhysicalCore.h"
 #include "InventorySearchCore.h"
 #include "CharacterOrderCore.h"
 #include "ArenaNetTransport.h"
+#include "AccountTransportCore.h"
 #include "BackgroundWorkers.h"
 #include "AddonShared.h"
 #include "UIControls.h"
@@ -31,13 +43,14 @@
 #include "ChatLink.h"
 #include <windows.h>
 #include "NativeAccountCredentials.h"
-#include <shellapi.h>
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <memory>
 #include <mutex>
 #include <map>
 #include <sstream>
+#include <utility>
 
 namespace AlterEgo::NativeAccounts {
 namespace {
@@ -46,12 +59,14 @@ using CredentialStore::Key;
 using CredentialStore::DeleteKey;
 using CredentialStore::SaveKey;
 using namespace NativeInventory;
+using RefreshEngine::StorageUse;
 using InventorySource::Account;
 using InventorySource::ReadModel;
 using InventorySource::Now;
 using InventorySource::ScopePermitted;
 using InventorySource::Display;
 using InventorySource::SelectedAccounts;
+using InventorySource::CurrentPublishedIdentity;
 struct View : ReadModel {
     std::map<CharacterIdentity::Ref,std::set<std::string>> aliases;
     struct IdentitySummary {CharacterIdentity::Evidence evidence;std::string name;bool present;};
@@ -61,8 +76,10 @@ std::atomic<uint64_t> inventoryGeneration{0};
 std::string root;
 std::mutex viewMutex,publishMutex,credentialMutex;
 std::vector<CharacterIdentity::RenameNotice> renameNotices; // viewMutex; consumed outside locks on render thread
+std::atomic<bool> renameNoticesPending{false}; // written only under viewMutex
 std::atomic<uint64_t> registryGeneration{1};
 std::atomic<bool> registryReady{false};
+AccountScope::EffectiveSelection effectiveSelection; // viewMutex
 PrivateAccountAcquisition::Admission privateAccountAdmission;
 std::shared_ptr<const View> view=std::make_shared<View>();
 std::shared_ptr<const CharacterLoadout::Projection> loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();
@@ -70,8 +87,18 @@ std::shared_ptr<const PetOwnership::Projection> petOwnership=std::make_shared<Pe
 std::atomic<uint64_t> loadoutPreferenceRevision{0};
 std::shared_ptr<const CharacterOrder::OrderProjection> customOrder=std::make_shared<CharacterOrder::OrderProjection>();
 std::atomic<uint64_t> customOrderRevision{0};
-std::atomic<bool> busy{false};
+std::atomic<bool> busy{false}; // API/account operations only
+LiveDemand::Flight liveWalletFlight,liveStorageFlight,livePetsFlight,liveCurrencyMetadataFlight;
 std::atomic<bool> metadataPublicationPending{false};
+std::mutex liveWalletMutex;
+LiveWallet::Cadence liveWalletCadence; // no balances; independent managed acquisition
+std::mutex liveStorageMutex;
+LiveStorage::Cadences liveStorageCadences; // no items; independent managed acquisition
+std::mutex livePetsMutex;
+PetOwnership::LiveEvidence::Cadence livePetsCadence;
+PetOwnership::LiveEvidence::Roster livePetRows;
+// Render-owner only; idle frames never take the cadence mutexes.
+bool liveDemandSeen=false,liveDemandPrevious=false;
 std::mutex physicalMutex,rosterMutex;
 struct PhysicalEntry {uint64_t epoch=0;PhysicalEquipmentResult value;std::chrono::steady_clock::time_point finished{};CharacterIdentity::Binding binding;};
 std::map<std::pair<std::string,std::string>,PhysicalEntry> physicalCache,bagCache;
@@ -122,12 +149,12 @@ void BeginScope(const ScopeState& state,const std::string& label){
     activeScope=label;activeScopeKey=ScopeKey{state.account,state.scope,state.character};
     if(pendingScopeKey==activeScopeKey)pendingScopeKey.reset();
 }
-void EndScope(ScopeState state){
+void EndScope(ScopeState state,bool deferred=false){
     std::lock_guard<std::mutex> lock(viewMutex);
     auto key=ScopeKey{state.account,state.scope,state.character};
     // Shared endpoint owners already published the authoritative outcome.
     // Do not let a delayed inventory consumer overlay a newer owner result.
-    if(state.scope=="Equipment"||state.scope=="Bags"||state.scope=="Roster"){
+    if(deferred||state.scope=="Equipment"||state.scope=="Bags"||state.scope=="Roster"){
         liveScopes.erase(key);++processedScopes;activeScope.clear();activeScopeKey.reset();return;
     }
     auto prior=liveScopes.find(key);
@@ -212,54 +239,23 @@ std::optional<CharacterIdentity::RosterEvidence> VerifiedRegistryRoster(const st
         [&](Database::Connection& db){return CharacterIdentity::ReadVerifiedRoster(db,account);});
 }
 // Caller holds credentialMutex. Cache adoption is independently replayable.
-void ReindexView(View& next){
-    next.index.clear();next.scopes.clear();
-    for(size_t i=0;i<next.inventory.rows.size();++i)next.index[next.inventory.rows[i].slot.id].push_back(i);
-    for(auto& entry:next.index)std::sort(entry.second.begin(),entry.second.end(),[&](size_t a,size_t b){
-        return LocationLess(next.inventory.rows[a].slot,next.inventory.rows[b].slot);
-    });
-    for(const auto& s:next.inventory.states)next.scopes[{s.account,s.scope,s.character}]=s;
-}
-void FilterIdentityView(View& next){
-    const auto safe=[&](const std::string& account,const std::string& name){
-        if(name.empty())return true;
-        const auto it=next.bindings.find(account);
-        return it!=next.bindings.end()&&it->second.count(name);
-    };
-    const auto filterRows=[&](auto& rows){
-        rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
-            return (r.slot.scope=="Bags"||r.slot.scope=="Equipment")&&!safe(r.slot.account,r.slot.character);
-        }),rows.end());
-    };
-    filterRows(next.inventory.rows);
-    filterRows(next.inventory.nonStock);
-    auto& bags=next.inventory.bags;
-    bags.erase(std::remove_if(bags.begin(),bags.end(),[&](const auto& b){return !safe(b.account,b.character);}),bags.end());
-    auto& states=next.inventory.states;
-    states.erase(std::remove_if(states.begin(),states.end(),[&](const auto& s){
-        return (s.scope=="Bags"||s.scope=="Equipment")&&!safe(s.account,s.character);
-    }),states.end());
-    ReindexView(next);
-}
+using InventorySource::FilterIdentityView;
 void InvalidateIdentityProjection(const std::string& account,const std::set<std::string>& affected,bool all=false,bool rosterChanged=false){
     GW2API::DiscardIdentityCache(account,affected,all);
     for(auto it=identityProofs.begin();it!=identityProofs.end();){
         if(it->first.first==account&&(all||affected.count(it->first.second)))it=identityProofs.erase(it);
         else ++it;
     }
+    // Keep the outgoing publication alive until the reader mutex is released.
+    std::shared_ptr<const View> retired;
     std::lock_guard<std::mutex> lock(viewMutex);
     // Fail closed even if the subsequent disk reread fails.
     if(all||!affected.empty()||rosterChanged){
-        auto next=std::make_shared<View>(*view);
-        auto binding=next->bindings.find(account);
-        if(binding!=next->bindings.end()){
-            if(all)next->bindings.erase(binding);
-            else for(const auto& name:affected)binding->second.erase(name);
-        }
-        // Until the next successful join, the old roster cannot prove a
-        // current gameplay name after identity change or failed adoption.
-        next->inventory.rosters.erase(account);next->inventory.rosterStamps.erase(account);
-        FilterIdentityView(*next);view=std::move(next);++inventoryGeneration;
+        // Preserve the generation signal and live-scope cleanup even when
+        // the affected evidence was already absent from the published view.
+        auto next=InventorySource::PrepareIdentityInvalidation(*view,account,affected,all);
+        if(next)retired=std::exchange(view,std::move(next));
+        ++inventoryGeneration;
     }
     for(auto it=liveScopes.begin();it!=liveScopes.end();){
         if(std::get<0>(it->first)==account&&!std::get<2>(it->first).empty()&&
@@ -295,6 +291,7 @@ bool AdoptIdentity(const CharacterIdentity::State& state,
                 if(queued!=renameNotices.end())queued->after=change.after;
                 else if(renameNotices.size()<CharacterIdentity::MaxRoster)renameNotices.push_back(change);
             }
+            if(!renameNotices.empty())renameNoticesPending.store(true,std::memory_order_release);
         }
         identityStates[account]=state;
         if(roster)verifiedRosters[account]=*roster;
@@ -327,8 +324,13 @@ std::vector<Account> Accounts(std::set<std::string>* pending=nullptr){
         tx.Commit();return out;
     });
 }
-void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State state=RefreshUI::State::Ready){
-    std::lock_guard<std::mutex> serial(publishMutex);
+struct PublicationCandidate {
+    std::shared_ptr<View> next;
+    bool usable=false;
+};
+// All callers hold the credential gate and publication serializer. Registry
+// proof and credential availability are prepared once for the staged startup.
+PublicationCandidate PreparePublication(){
     auto next=std::make_shared<View>();next->credentialEpoch=registryGeneration.load();next->blockedCredentials=credentialBlocked;
     try{
         std::set<std::string> pending;
@@ -337,7 +339,11 @@ void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State st
     }
     catch(...){
         // No registry proof: do not expose the old account/credential view.
-        std::lock_guard<std::mutex> lock(viewMutex);view=std::move(next);++inventoryGeneration;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+        std::shared_ptr<const View> retired;
+        {
+            std::lock_guard<std::mutex> lock(viewMutex);
+            retired=std::exchange(view,std::move(next));++inventoryGeneration;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+        }
         throw;
     }
     // Registry entries are previously validated links. Check actual local key
@@ -358,74 +364,125 @@ void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State st
                 }
             }
         }
-    try{
-        ReadForPublication(root,[&](Projection inventory){
-            next->inventory=std::move(inventory);
-            // Raw names (including unresolved names) remain available to
-            // Fast Load only when the authoritative registry proof matches.
-            auto& rosters=next->inventory.rosters;
-            for(auto it=rosters.begin();it!=rosters.end();){
-                const auto proof=verifiedRosters.find(it->first);
-                const auto stamp=next->inventory.rosterStamps.find(it->first);
-                if(next->blockedCredentials.count(it->first)||identityRosterBlocked.count(it->first)||
-                    proof==verifiedRosters.end()||stamp==next->inventory.rosterStamps.end()||
-                    !CharacterIdentity::RosterMatches(proof->second,it->second,stamp->second)){
-                    next->inventory.rosterStamps.erase(it->first);it=rosters.erase(it);
-                }else ++it;
-            }
-            FilterIdentityView(*next);
-            std::lock_guard<std::mutex> lock(viewMutex);
-            if(replaceMessage){message=msg;messageState=state;}
-            view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(usable);
-        });
-    }catch(...){
-        // A successful link/unlink changes the credential epoch even if the
-        // private owner is unreadable. Never retain the old accounts in that
-        // case. Keep the verified registry available for manual repair.
-        std::lock_guard<std::mutex> lock(viewMutex);
-        if(next&&(view->credentialEpoch!=next->credentialEpoch||!registryReady)){
-            next->bindings.clear();next->aliases.clear();next->identityRecords.clear();
-            next->inventory=Projection{};next->inventory.privateReadFailed=true;
-            view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(usable);
-        }else if(next){
-            auto retained=std::make_shared<View>(*view);
-            retained->inventory.privateReadFailed=true;view=std::move(retained);++inventoryGeneration;AutoRefreshPolicy::SetAccountAvailable(usable);
-        }
-        throw;
+    return {std::move(next),usable};
+}
+void QualifyRosters(View& next){
+    // Raw names (including unresolved names) remain available to
+    // Fast Load only when the authoritative registry proof matches.
+    auto& rosters=next.inventory.rosters;
+    for(auto it=rosters.begin();it!=rosters.end();){
+        const auto proof=verifiedRosters.find(it->first);
+        const auto stamp=next.inventory.rosterStamps.find(it->first);
+        if(next.blockedCredentials.count(it->first)||identityRosterBlocked.count(it->first)||
+            proof==verifiedRosters.end()||stamp==next.inventory.rosterStamps.end()||
+            !CharacterIdentity::RosterMatches(proof->second,it->second,stamp->second)){
+            next.inventory.rosterStamps.erase(it->first);it=rosters.erase(it);
+        }else ++it;
     }
 }
+void CommitPublication(PublicationCandidate& candidate,Projection inventory,const std::string& msg,
+                       bool replaceMessage,RefreshUI::State state){
+    auto& next=candidate.next;
+    next->inventory=std::move(inventory);
+    QualifyRosters(*next);
+    FilterIdentityView(*next);
+    std::shared_ptr<const View> previous;
+    {std::lock_guard<std::mutex> lock(viewMutex);previous=view;}
+    if(previous)InventorySource::RetainStorageDetails(*next,*previous);
+    // The account worker and credential/publication gates serialize row
+    // commits. Pair receipt metadata with this generation before exchange.
+    // Renderers of the preceding generation keep its own still-fresh receipt.
+    {std::lock_guard<std::mutex> lock(liveStorageMutex);next->liveStorageReceipts=liveStorageCadences.Receipts();}
+    {std::lock_guard<std::mutex> lock(liveWalletMutex);next->liveWalletReceipt=liveWalletCadence.PublishedReceipt();}
+    std::shared_ptr<const View> retired;
+    {
+        std::lock_guard<std::mutex> lock(viewMutex);
+        if(replaceMessage){message=msg;messageState=state;}
+        retired=std::exchange(view,std::move(next));++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(candidate.usable);
+    }
+}
+void FailPublication(PublicationCandidate& candidate){
+    auto& next=candidate.next;const bool usable=candidate.usable;
+    // A successful link/unlink changes the credential epoch even if the
+    // private owner is unreadable. Never retain the old accounts in that
+    // case. Keep the verified registry available for manual repair.
+    if(!next)return;
+    // The credential gate and publication serializer exclude other writers.
+    // Capture the current source briefly; copy/clear large projections outside
+    // the reader mutex. Keep the exact source/epoch qualification at commit.
+    std::shared_ptr<const View> before;
+    bool replaceRegistry=false;
+    {
+        std::lock_guard<std::mutex> lock(viewMutex);
+        before=view;
+        replaceRegistry=view->credentialEpoch!=next->credentialEpoch||!registryReady;
+    }
+    if(replaceRegistry){
+        next->bindings.clear();next->aliases.clear();next->identityRecords.clear();
+        next->inventory=Projection{};next->inventory.privateReadFailed=true;
+    }else{
+        next=InventorySource::PrepareRetainedFailure(*before);
+    }
+    {
+        std::lock_guard<std::mutex> lock(viewMutex);
+        if(!InventorySource::CommitRetainedFailure(view,before,next,registryGeneration.load()))return;
+        ++inventoryGeneration;
+        if(replaceRegistry)registryReady=true;
+        AutoRefreshPolicy::SetAccountAvailable(usable);
+    }
+}
+void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State state=RefreshUI::State::Ready){
+    std::lock_guard<std::mutex> serial(publishMutex);
+    auto candidate=PreparePublication();
+    try{
+        ReadForPublication(root,[&](Projection inventory){
+            CommitPublication(candidate,std::move(inventory),msg,replaceMessage,state);
+        });
+    }catch(...){FailPublication(candidate);throw;}
+}
+// Never visible to the normal Inventory/Shopping or identity admission APIs.
+// The same private projection is moved into the normal join after AE1N opens.
+std::optional<PublicationCandidate> startupPublication;
+bool startupIdentityPrepared=false;
 std::shared_ptr<const View> Snapshot(){
     std::lock_guard<std::mutex> lock(viewMutex);
     // A registry mutation can complete before its replacement projection.
     // No caller may treat the outgoing generation as current during that gap.
-    static const auto unavailable=std::make_shared<const View>();
-    return view->credentialEpoch==registryGeneration.load()?view:unavailable;
+    return InventorySource::QualifiedSnapshot(view,registryGeneration.load());
 }
 void Message(const std::string& msg,RefreshUI::State state=RefreshUI::State::Error){std::lock_guard<std::mutex> lock(viewMutex);message=msg;messageState=state;}
 std::string Status(){std::lock_guard<std::mutex> lock(viewMutex);return message;}
-template<class Job> void Launch(Job job,std::optional<ScopeKey> pending={},uint64_t epoch=0,RefreshStatus::Receipt receipt={}){
-    if(busy.exchange(true)){RefreshStatus::Finish(receipt,false);return;}
-    ClearProgress();
-    {std::lock_guard<std::mutex> lock(viewMutex);pendingScopeKey=std::move(pending);progressEpoch=epoch;}
-    Message("Working...",RefreshUI::State::Working);
-    Background::Workers().Launch([job=std::move(job),receipt]{
-        try{job();}catch(const Background::Cancelled&){Message("Operation cancelled.");}catch(...){Message("Operation failed; previous verified data retained.");}
+template<class Job> bool Launch(Job job,std::optional<ScopeKey> pending={},uint64_t epoch=0,RefreshStatus::Receipt receipt={},bool quiet=false){
+    if(busy.exchange(true)){RefreshStatus::Finish(receipt,false);return false;}
+    if(!quiet){
+        ClearProgress();
+        {std::lock_guard<std::mutex> lock(viewMutex);pendingScopeKey=std::move(pending);progressEpoch=epoch;}
+        Message("Working...",RefreshUI::State::Working);
+    }
+    return Background::Workers().Launch([job=std::move(job),receipt,quiet]{
+        try{job();}catch(const Background::Cancelled&){if(!quiet)Message("Operation cancelled.");}catch(...){if(!quiet)Message("Operation failed; previous verified data retained.");}
         if(receipt&&receipt->load()==RefreshStatus::Completion::Pending)RefreshStatus::Finish(receipt,false);
-        ClearProgress();busy=false;
-    },[receipt]{RefreshStatus::Finish(receipt,false);Message("Operation cancelled.");ClearProgress();busy=false;});
+        if(!quiet)ClearProgress();
+        busy=false;
+    },[receipt,quiet]{RefreshStatus::Finish(receipt,false);if(!quiet){Message("Operation cancelled.");ClearProgress();}busy=false;});
 }
-std::string Error(int code){
-    if(code==429)return "Rate limited; retry later";
-    if(code==401||code==403)return "Invalid key or missing permission";
-    if(code==0)return "Transport failed or cancelled";
-    return "HTTP "+std::to_string(code);
+// Same managed worker registry and cancellation lifecycle as API jobs,
+// but no API busy/progress/receipt ownership. Reserve before launching
+// so repeated render frames cannot enqueue duplicate local jobs.
+template<class Job> bool LaunchLive(LiveDemand::Flight& flight,Job job,GWL_Context context={},uint64_t capabilities=0){
+    if(!flight.Claim(context,capabilities))return false;
+    auto* lane=&flight;
+    return Background::Workers().Launch([lane,job=std::move(job)]{
+        job();lane->Release();
+    },[lane]{lane->Release();});
 }
+using AccountTransport::DeferredRequest;
+using AccountTransport::Error;
 Json Fetch(const std::string& path,const std::string& key){
     Background::Checkpoint();
     auto r=ArenaNet::Get(path,key);
-    Background::Checkpoint();
-    if(r.status_code!=200)throw std::runtime_error(Error(r.status_code));
-    return Untrusted::Parse(r.body,Untrusted::PublicApi);
+    if(!r.Neutral())Background::Checkpoint();
+    return AccountTransport::Decode(r);
 }
 std::string Encode(const std::string& s){
     constexpr char hex[]="0123456789ABCDEF";std::string out;
@@ -434,6 +491,7 @@ std::string Encode(const std::string& s){
     return out;
 }
 struct RosterResult {
+    bool deferred=false;
     ScopeState state;
     std::set<std::string> names;
     bool accepted=false;
@@ -471,6 +529,7 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
             before=BootstrapIdentity(a.id);return true;
         }))return result;
         const auto response=Request(a,"/v2/characters",{"characters"},"Cache-Control: no-cache\r\n");
+        if(response.Neutral()){result.deferred=true;return result;}
         if(!response||!response.data.is_array()){
             if(!a.permissions.count("characters"))result.state.status="Missing permissions";
             throw std::runtime_error("Roster request failed");
@@ -593,6 +652,7 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
 void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std::string& expected){
     Launch([key,label,expected]{
         try{
+            ApiActivity::ReasonScope validation(ApiActivity::Reason::Manual);
             const auto token=Fetch("/v2/tokeninfo",key->value);
             const auto accountStamp=Cache::ObservationTime();
             const auto identity=Fetch("/v2/account",key->value);
@@ -638,6 +698,9 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
             // Network admission never runs under the credential gate.
             // RefreshRoster rechecks the newly published epoch before committing.
             if(AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters)&&a.permissions.count("characters")){
+                ApiActivity::ReasonScope automatic(ApiActivity::Reason::Visible);
+                const AutoRefreshPolicy::Admission authorization;
+                const AutoRefreshPolicy::Dispatch dispatch(authorization,false,AutoRefreshPolicy::Dataset::Characters);
                 for(const auto& linked:Linked())if(linked.id==a.id){
                     std::set<std::string> names;(void)RefreshRoster(linked,names);break;
                 }
@@ -669,46 +732,106 @@ void Remove(const std::string& id){
         Publish(removed?"Account unlinked. Library unchanged.":"Account unlinked; remove its remaining credential in Windows Credential Manager.",true,removed?RefreshUI::State::Success:RefreshUI::State::Error);
     });
 }
-bool AutoScope(const std::string& scope){
+AutoRefreshPolicy::Dataset ScopeDataset(const std::string& scope){
     using D=AutoRefreshPolicy::Dataset;
-    if(scope==RefreshEngine::AccountProfile)return AutoRefreshPolicy::Enabled(D::Characters);
-    if(scope=="Bank")return AutoRefreshPolicy::Enabled(D::Bank);
-    if(scope=="Shared inventory")return AutoRefreshPolicy::Enabled(D::SharedInventory);
-    if(scope=="Materials")return AutoRefreshPolicy::Enabled(D::Materials);
-    if(scope=="Bags")return AutoRefreshPolicy::Enabled(D::Bags);
-    if(scope=="Equipment")return AutoRefreshPolicy::Enabled(D::Equipment);
-    if(scope=="Legendary Armory")return AutoRefreshPolicy::Enabled(D::Armory);
-    if(scope=="Delivery box")return AutoRefreshPolicy::Enabled(D::Delivery);
-    if(scope=="Wallet")return AutoRefreshPolicy::Enabled(D::Wallet);
-    if(scope=="Guild bank"||scope=="Guild access")return AutoRefreshPolicy::Enabled(D::Guild);
-    if(scope=="Roster")return AutoScope("Bags")||AutoScope("Equipment");
-    return false;
+    if(scope==RefreshEngine::AccountProfile)return D::Characters;
+    if(scope=="Bank")return D::Bank;
+    if(scope=="Shared inventory")return D::SharedInventory;
+    if(scope=="Materials")return D::Materials;
+    if(scope=="Bags")return D::Bags;
+    if(scope=="Equipment")return D::Equipment;
+    if(scope=="Legendary Armory")return D::Armory;
+    if(scope=="Delivery box")return D::Delivery;
+    if(scope=="Wallet")return D::Wallet;
+    if(scope=="Guild bank"||scope=="Guild access")return D::Guild;
+    return D::Count;
+}
+bool AutoScope(const std::string& scope,bool local=false){
+    if(scope=="Roster")return AutoScope("Bags",local)||AutoScope("Equipment",local);
+    const auto d=ScopeDataset(scope);
+    return d!=AutoRefreshPolicy::Dataset::Count&&(local?AutoRefreshPolicy::LiveIncluded(d):AutoRefreshPolicy::Enabled(d));
 }
 bool ActivityScope(const std::string& scope){return RefreshEngine::ActivityInventoryScope(scope);}
 bool ScopeFresh(const std::string& account,const std::string& scope,const std::string& character,int64_t success){
     if(ActivityScope(scope))return CharacterActivity::Fresh({account,character},scope,success,scope=="Equipment"&&CharacterActivity::SpecSignal().load());
     return RefreshEngine::TimedFresh(success,Now(),FreshSeconds(scope));
 }
+namespace LiveHost=AlterEgo::Live::RuntimeHost;
+using RefreshEngine::BalanceDemand;
+bool InGamePending(const std::string& account,const std::string& scope,const std::string& character){
+    if(!AutoScope(scope,true))return false;
+    const bool wallet=scope=="Wallet";
+    uint64_t bit=wallet?GWL_CAP_WALLET:0;
+    for(const auto domain:LiveStorage::Domains)
+        if(scope==LiveStorage::Scope(domain))bit=LiveStorage::Capability(domain);
+    if(!bit)return false;
+    if(LiveHost::InitializingFor(account,character))return true;
+    const auto sample=LiveHost::CurrentGameplay();
+    if(!sample||sample->address.account!=account||
+       (!character.empty()&&sample->address.name!=character))return false;
+    return (wallet?liveWalletFlight:liveStorageFlight).Pending(sample->wire,bit);
+}
+// Polling may use qualified history after a current-action receipt expires.
+// Never pass this admission to a stock or spending operation.
+std::optional<int64_t> CurrentStorageApiCoverage(const InventorySource::ReadModel& view,const std::string& account,
+    const std::string& scope,const std::string& character,StorageUse use=StorageUse::Inventory,
+    const BalanceDemand& balances={}){
+    namespace I=InventorySource;
+    if(!LiveHost::Status().enabled)return {};
+    if(scope=="Wallet"||scope=="Materials")return I::BalanceCoverage(view,account,scope,balances,Now());
+    if(scope!="Bags"&&scope!="Bank"&&scope!="Shared inventory")return {};
+    LiveItemAdmission admission;
+    if(scope=="Bags"){
+        std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
+        I::AdmitRetainedBags(view,admission,CharacterActivity::State(),account,character);
+        if(admission.retainedBags.empty()){
+            const auto binding=view.bindings.find(account);
+            if(binding==view.bindings.end()||!binding->second.count(character))return {};
+            const auto login=CharacterActivity::State().BrowsingLiveSession({account,character},binding->second.at(character));
+            const auto extent=view.inventory.liveBagExtents.find({account,character});
+            if(!login||extent==view.inventory.liveBagExtents.end()||extent->second.first/1000000<login)return {};
+            admission.history[{account,scope,character}]=extent->second;
+        }
+    }else{
+        const auto extent=view.inventory.liveAccountExtents.find({account,scope});
+        if(extent==view.inventory.liveAccountExtents.end())return {};
+        admission.history[{account,scope,character}]=extent->second;
+    }
+    const auto stamp=I::PollingDemand(view,admission,account,scope,character,
+        use==StorageUse::Capacity?uint64_t(I::StoragePositions):I::InventoryFields).Covered();
+    return stamp&&RefreshEngine::InGameFresh(*stamp,Now())?stamp:std::nullopt;
+}
+bool RetireAutomatic(const std::string& account,const std::string& scope,const std::string& character,
+    StorageUse use=StorageUse::Inventory,const BalanceDemand& balances={}){
+    // A physical supplement can belong to Characters or Equipment. Its
+    // originating worker owns dataset authorization.
+    if(scope=="Equipment")return !AutoRefreshPolicy::Dispatch::Allowed();
+    return !AutoScope(scope)||InGamePending(account,scope,character)||
+        CurrentStorageApiCoverage(*Snapshot(),account,scope,character,use,balances).has_value();
+}
 // Same eligibility and access evidence for automatic admission and footer
 // projection. The inspection is read-only; only admission owns dispatch.
 RefreshStatus::Scope InspectStorageScope(const std::string& account,const std::string& scope,
     const std::string& character,const ScopeState* state,bool permitted,int64_t now,
-    RefreshStatus::Phase phase=RefreshStatus::Phase::Idle){
+    RefreshStatus::Phase phase=RefreshStatus::Phase::Idle,std::optional<int64_t> liveCoverage={}){
     namespace R=RefreshStatus;
     R::Scope result;
     const auto status=state?state->status:"Not retrieved";
     result.success=state?state->success:0;result.attempt=state?state->attempted:0;
     result.automatic=AutoScope(scope);result.access=permitted?R::Access::Allowed:R::Access::Denied;
     result.phase=phase;
+    if(liveCoverage&&RefreshEngine::InGameFresh(*liveCoverage,now))
+        return R::Observed(*liveCoverage,!character.empty(),result.automatic);
+    if(InGamePending(account,scope,character)){
+        result.phase=R::Phase::Working;
+        return result;
+    }
     const auto unresolved=state&&status!="Ready"?state->attempted:0;
     if(ActivityScope(scope)){
         namespace A=CharacterActivity;
         std::lock_guard<std::mutex> lock(A::Mutex());
-        const auto inspection=A::State().Inspect({account,character},scope,result.success,now,
-            scope=="Equipment"&&A::SpecSignal().load(),unresolved);
-        result.fresh=inspection.fresh;result.eligibility=inspection.eligibility;
-        result.attempt=std::max(result.attempt,inspection.attempt);
-        result.error=inspection.error;
+        return InventorySource::InspectActivityStorage(A::State(),{account,character},scope,state,
+            result.automatic,permitted,A::SpecSignal().load(),now,phase,liveCoverage);
     }else{
         result.fresh=RefreshEngine::TimedFresh(result.success,now,FreshSeconds(scope));
         if(RefreshEngine::SharedAccountStorage(scope)){
@@ -726,9 +849,12 @@ RefreshStatus::Scope InspectStorageScope(const std::string& account,const std::s
         result.error=status;result.failed=true;
     }
     if(!result.error.empty())result.failed=true;
+    // A known storage contradiction invalidates API stock freshness without
+    // claiming a failed API attempt or changing the ordinary retry/cadence.
+    if(state&&state->liveConflict)result.fresh=false;
     return result;
 }
-bool ScopeDue(const View& v,const std::string& account,const std::string& scope,const std::string& character={}){
+bool ScopeDue(const View& v,const std::string& account,const std::string& scope,const std::string& character={},StorageUse use=StorageUse::Inventory,const BalanceDemand& balances={}){
     auto it=v.scopes.find({account,scope,character});
     if(!AutoScope(scope))return false;
     if(!character.empty()&&(scope=="Bags"||scope=="Equipment")){
@@ -737,38 +863,235 @@ bool ScopeDue(const View& v,const std::string& account,const std::string& scope,
     }
     const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const Account& row){return row.id==account;});
     if(a==v.accounts.end()||!ScopePermitted(*a,scope))return false;
-    return InspectStorageScope(account,scope,character,it==v.scopes.end()?nullptr:&it->second,true,Now()).eligibility.due;
+    return InspectStorageScope(account,scope,character,it==v.scopes.end()?nullptr:&it->second,true,Now(),
+        RefreshStatus::Phase::Idle,CurrentStorageApiCoverage(v,account,scope,character,use,balances)).eligibility.due;
 }
 // This is the only account-storage planner for the UI trigger and worker admission.
-std::set<std::string> AccountStoragePlan(const View& v,const Account& a,const std::string& requested,bool includeWallet,int64_t now){
+std::set<std::string> AccountStoragePlan(const View& v,const Account& a,const std::string& requested,bool includeWallet,int64_t now,StorageUse use,const BalanceDemand& balances){
     std::vector<RefreshEngine::AccountStorageCandidate> rows;
     const bool stats=requested==RefreshEngine::StatisticsDemand;
     std::vector<std::string> scopes;
     for(const auto* name:RefreshEngine::AccountStorageScopes)scopes.emplace_back(name);
     if(stats)scopes.push_back(RefreshEngine::AccountProfile);
     for(const auto& scope:scopes){
-        const bool seed=requested==scope||(requested=="Items"&&(scope!="Wallet"||includeWallet))||(stats&&RefreshEngine::StatisticsAccountScope(scope));
+        if(scope=="Wallet"&&requested=="Items"&&!includeWallet)continue;
+        const bool seed=requested==scope||requested=="Items"||(stats&&RefreshEngine::StatisticsAccountScope(scope));
         const auto it=v.scopes.find({a.id,scope,{}});
-        auto inspected=InspectStorageScope(a.id,scope,{},it==v.scopes.end()?nullptr:&it->second,ScopePermitted(a,scope),now);
-        rows.push_back({scope,inspected.automatic&&inspected.access==RefreshStatus::Access::Allowed,
+        const auto coverage=CurrentStorageApiCoverage(v,a.id,scope,{},use,balances);
+        auto inspected=InspectStorageScope(a.id,scope,{},it==v.scopes.end()?nullptr:&it->second,ScopePermitted(a,scope),now,
+            RefreshStatus::Phase::Idle,coverage);
+        rows.push_back({scope,!coverage&&inspected.automatic&&inspected.access==RefreshStatus::Access::Allowed,
             seed,inspected.success>0&&inspected.success<=now,inspected.eligibility});
     }
     return RefreshEngine::PlanAccountStorage(rows,now);
 }
 bool GuildFresh(const GuildRow& g){return g.status=="Ready"&&ScopeFresh(g.id,"Guild bank",{},g.success);}
 bool Fresh(const ReadModel& v,const Row& row){
-    const auto& s=row.slot;auto it=v.scopes.find({s.account,s.scope,s.character});
-    return it!=v.scopes.end()&&it->second.status=="Ready"&&ScopeFresh(s.account,s.scope,s.character,row.captured);
+    const auto& s=row.slot;
+    return !InventorySource::HasStorageConflict(v,s)&&
+        InventorySource::IsStoredScopeUsable(v,s.account,s.scope,s.character,row.captured);
 }
-void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& onlyScope,bool automatic=false,const std::string& onlyCharacter={},const CharacterFilter& characterFilter={},bool includeWallet=false,bool accountBatch=false,bool includeGuild=false,RefreshStatus::Receipt receipt={}){
+
+bool CurrentLiveContext(const GWL_Context& expected){
+    const auto sample=LiveHost::CurrentGameplay();
+    return sample&&gwl_contract::same_context(expected,sample->wire);
+}
+// Local wallet acquisition generates no API success/failure or HTTP.
+// The provider is still optional; credential/publication gates are shared.
+bool TryLiveWallet(const LinkedAccount& account,bool manual,
+    const std::optional<GWL_Context>& admitted={},uint64_t ticket=0){
+    try{
+        Background::Checkpoint();
+        if((!manual&&!AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Wallet))||
+           !LiveHost::CanAcquire(GWL_CAP_WALLET))return false;
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||sample->address.account!=account.id||
+           sample->address.credentialGeneration!=account.generation||
+           (admitted&&!gwl_contract::same_context(*admitted,sample->wire)))return false;
+        const auto request=LiveHost::NewGameplayRequest(*sample);
+        if(!request)return false;
+        {
+            std::lock_guard<std::mutex> lock(liveWalletMutex);
+            if(!manual&&!liveWalletCadence.DemandCurrent(request->context,ticket))return false;
+            if(!liveWalletCadence.Claim(request->context,manual,std::chrono::steady_clock::now()))return false;
+        }
+        const auto observedUs=Cache::ObservationTime();
+        const auto demanded=[&]{
+            if(manual)return true;
+            if(!AutoScope("Wallet",true))return false;
+            std::lock_guard<std::mutex> lock(liveWalletMutex);
+            return liveWalletCadence.DemandCurrent(request->context,ticket);
+        };
+        const auto result=LiveHost::ReadWallet(*request,GWL_MAX_CURRENCIES,[&]{
+            const auto current=LiveHost::CurrentGameplay();
+            return current&&demanded()?std::optional<GWL_Context>(current->wire):std::nullopt;
+        });
+        const auto received=std::chrono::steady_clock::now();
+        if(Live::CaptureDeferred(result)){
+            std::lock_guard<std::mutex> lock(liveWalletMutex);liveWalletCadence.Deferred(request->context,received);
+        }
+        if(result.disposition!=Live::ReadDisposition::Accepted)return false;
+        using H=Live::FailurePolicy::HostAdmission;
+        const auto rows=LiveWallet::Qualified(result.rows);
+        if(rows.empty()){LiveHost::ReportAdmission(GWL_CAP_WALLET,*request,H::NoFacts);return false;}
+        const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
+        const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
+            if(!stillCurrent()||!RecordLiveWallet(root,account.id,observedUs,rows,stillCurrent))return false;
+            // A successful historical write is not necessarily a current
+            // receipt if gameplay changed during the SQLite commit.
+            if(stillCurrent()){
+                std::lock_guard<std::mutex> lock(liveWalletMutex);
+                if(manual||liveWalletCadence.DemandCurrent(request->context,ticket))
+                    liveWalletCadence.Accepted(request->context,observedUs,received);
+            }
+            return true;
+        });
+        LiveHost::ReportAdmission(GWL_CAP_WALLET,*request,committed?H::Admitted:H::Withheld);
+        if(committed){
+            std::set<uint32_t> ids;
+            for(const auto& row:rows)ids.insert(row.id);
+            // The public owner may wait on HTTP; never occupy the Live lane
+            // or hold the credential gate while resolving display metadata.
+            (void)LaunchLive(liveCurrencyMetadataFlight,[ids=std::move(ids)]{
+                RefreshCurrencyDefinitions(root,ids);
+            });
+        }
+        return committed;
+    }catch(const Background::Cancelled&){throw;}
+    catch(...){Background::Checkpoint();return false;}
+}
+// The independent local storage lane owns acquisition. Only
+// qualified, independently typed observations enter the private repository;
+// no API success, failure, transport or second physical-stock projection.
+bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool manual,
+    const std::optional<GWL_Context>& admitted={},const std::string& onlyCharacter={},
+    const CharacterFilter& characters={},uint64_t ticket=0){
+    try{
+        Background::Checkpoint();
+        const std::string scope=LiveStorage::Scope(domain);
+        if((!manual&&!AutoScope(scope,true))||!LiveHost::CanAcquire(LiveStorage::Capability(domain)))return false;
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||sample->address.account!=account.id||
+           sample->address.credentialGeneration!=account.generation||
+           (admitted&&!gwl_contract::same_context(*admitted,sample->wire)))return false;
+        const bool bags=domain==LiveStorage::Domain::Bags;
+        if(bags?((!onlyCharacter.empty()&&onlyCharacter!=sample->address.name)||!characters.Accepts(sample->address)):
+            (!onlyCharacter.empty()||characters.restricted))return false;
+        const auto request=LiveHost::NewGameplayRequest(*sample);
+        if(!request)return false;
+        {
+            std::lock_guard<std::mutex> lock(liveStorageMutex);
+            if(!manual&&!liveStorageCadences.DemandCurrent(domain,request->context,ticket))return false;
+            if(!liveStorageCadences.Claim(domain,request->context,manual,std::chrono::steady_clock::now()))return false;
+        }
+        const auto observedUs=Cache::ObservationTime();
+        const auto demanded=[&]{
+            if(manual)return true;
+            if(!AutoScope(scope,true))return false;
+            std::lock_guard<std::mutex> lock(liveStorageMutex);
+            return liveStorageCadences.DemandCurrent(domain,request->context,ticket);
+        };
+        const auto current=[&]()->std::optional<GWL_Context>{
+            const auto fresh=LiveHost::CurrentGameplay();
+            return fresh&&demanded()?std::optional<GWL_Context>(fresh->wire):std::nullopt;
+        };
+        using H=Live::FailurePolicy::HostAdmission;
+        const auto capability=LiveStorage::Capability(domain);
+        if(domain==LiveStorage::Domain::Materials){
+            const auto result=LiveHost::ReadMaterials(*request,GWL_MAX_ITEMS,current);
+            const auto received=std::chrono::steady_clock::now();
+            if(Live::CaptureDeferred(result)){
+                std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences.Deferred(domain,request->context,received);
+            }
+            if(result.disposition!=Live::ReadDisposition::Accepted)return false;
+            const auto values=LiveMaterials::Qualified(result.rows);
+            if(values.empty()){LiveHost::ReportAdmission(capability,*request,H::NoFacts);return false;}
+            const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
+            const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
+                if(!Cache::LiveMaterialsStore::Capture(root,sample->address,observedUs,values,stillCurrent))return false;
+                if(stillCurrent()){
+                    std::lock_guard<std::mutex> lock(liveStorageMutex);
+                    if(manual||liveStorageCadences.DemandCurrent(domain,request->context,ticket))
+                        liveStorageCadences.Accepted(domain,request->context,observedUs,received);
+                }
+                return true;
+            });
+            LiveHost::ReportAdmission(capability,*request,committed?H::Admitted:H::Withheld);
+            if(committed){
+                std::vector<uint32_t> ids;
+                for(const auto& [id,quantity]:values)ids.push_back(id);
+                GW2API::FetchMissingItemDetailsAsync(ids);
+            }
+            return committed;
+        }
+        const auto read=bags?LiveHost::ReadBoundInventory:domain==LiveStorage::Domain::Bank?LiveHost::ReadBoundBank:LiveHost::ReadBoundSharedInventory;
+        const auto result=read(*request,GWL_MAX_ITEMS,current);
+        const auto received=std::chrono::steady_clock::now();
+        if(Live::CaptureDeferred(result)){
+            std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences.Deferred(domain,request->context,received);
+        }
+        if(result.disposition!=Live::ReadDisposition::Accepted)return false;
+        const auto bindingBit=bags?GWL_CAP_INVENTORY_BINDING:domain==LiveStorage::Domain::Bank?GWL_CAP_BANK_BINDING:GWL_CAP_SHARED_BINDING;
+        const auto qualified=LiveStorage::QualifyBoundReply(domain,account.id,bags?sample->address.name:std::string{},
+            result.status,result.rows,(result.extensionCapabilities&bindingBit)!=0);
+        if(!qualified){LiveHost::ReportAdmission(capability,*request,result.rows.empty()?H::NoFacts:H::Withheld);return false;}
+        const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
+        const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
+            const auto receipt=Cache::LiveStorageStore::Capture(root,domain,sample->address,observedUs,*qualified,stillCurrent);
+            if(receipt.fields.empty())return false;
+            if(stillCurrent()){
+                std::lock_guard<std::mutex> lock(liveStorageMutex);
+                const auto submitted=qualified->values.slots.size()+qualified->values.containers.size();
+                // This receipt attests positional extent only; the
+                // publication separately evaluates quantities and eligibility.
+                const auto complete=receipt.completePositions&&receipt.Complete(submitted)?submitted:0;
+                if(manual||liveStorageCadences.DemandCurrent(domain,request->context,ticket))
+                    liveStorageCadences.Accepted(domain,request->context,receipt.stamp,received,complete);
+            }
+            return true;
+        });
+        LiveHost::ReportAdmission(capability,*request,committed?H::Admitted:H::Withheld);
+        if(committed){
+            std::set<uint32_t> ids;
+            for(const auto& slot:qualified->values.slots)if(slot.id)ids.insert(slot.id);
+            for(const auto& bag:qualified->values.containers)if(bag.item&&*bag.item)ids.insert(*bag.item);
+            GW2API::FetchMissingItemDetailsAsync(std::vector<uint32_t>(ids.begin(),ids.end()));
+        }
+        return committed;
+    }catch(const Background::Cancelled&){throw;}
+    catch(...){Background::Checkpoint();return false;}
+}
+void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& onlyScope,bool automatic=false,const std::string& onlyCharacter={},const CharacterFilter& characterFilter={},bool includeWallet=false,bool accountBatch=false,bool includeGuild=false,RefreshStatus::Receipt receipt={},StorageUse use=StorageUse::Inventory,bool fullSync=false,const BalanceDemand& balances={}){
     std::optional<ScopeKey> pending;
     const bool singleKnown=onlyScope=="Wallet"||onlyScope=="Bank"||onlyScope=="Shared inventory"||
         onlyScope=="Materials"||onlyScope=="Legendary Armory"||onlyScope=="Delivery box"||onlyScope=="Roster"||onlyScope=="Guild bank";
     if(!accountBatch&&accounts.size()==1&&(singleKnown||(automatic&&!onlyCharacter.empty()&&(onlyScope=="Bags"||onlyScope=="Equipment"))))
         pending=ScopeKey{accounts.front().id,onlyScope=="Guild bank"?"Guild access":onlyScope,onlyCharacter};
     const auto admitted=Snapshot();
-    Launch([accounts,epoch,onlyScope,automatic,onlyCharacter,characterFilter,includeWallet,accountBatch,includeGuild,admitted,receipt]{
-        bool statisticsCommitted=false;
+    // Explicit Live demand is admitted independently of the API busy flag.
+    // The exact selected gameplay account and the existing lanes coalesce
+    // with visible acquisition; the API request retains its own scheduling.
+    if(!automatic&&!fullSync&&admitted->credentialEpoch==epoch){
+        const auto sample=LiveHost::CurrentGameplay();
+        if(sample&&CurrentPublishedIdentity(*admitted,sample->address)&&
+           std::any_of(accounts.begin(),accounts.end(),[&](const auto& a){return a.id==sample->address.account;})){
+            LinkedAccount linked;linked.id=sample->address.account;linked.generation=epoch;
+            if(RefreshEngine::WalletDemand(onlyScope,includeWallet))
+                (void)LaunchLive(liveWalletFlight,[linked]{
+                    if(TryLiveWallet(linked,true))
+                        (void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
+                });
+            (void)LaunchLive(liveStorageFlight,[linked,onlyScope,onlyCharacter,characterFilter]{
+                bool changed=false;
+                for(const auto domain:LiveStorage::Domains)
+                    if(RefreshEngine::LiveStorageDemand(onlyScope,LiveStorage::Scope(domain),characterFilter.restricted))
+                        changed=TryLiveStorage(linked,domain,true,{},onlyCharacter,characterFilter)||changed;
+                if(changed)(void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
+            });
+        }
+    }
+    Launch([accounts,epoch,onlyScope,automatic,onlyCharacter,characterFilter,includeWallet,accountBatch,includeGuild,admitted,receipt,use,fullSync,balances,authorization=AutoRefreshPolicy::Admission{}]{
+        bool statisticsCommitted=false,complete=true;
         ApiActivity::ReasonScope reason(automatic?ApiActivity::Reason::Visible:ApiActivity::Reason::Manual);
         const auto previous=Snapshot();
         if(previous->credentialEpoch!=epoch)throw Background::Cancelled{};
@@ -785,8 +1108,8 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
             }
         };
         for(const auto& a:accounts){
-            if(admitted->blockedCredentials.count(a.id))continue;
-            const auto accountPlan=accountBatch?AccountStoragePlan(*previous,a,onlyScope,includeWallet,Now()):std::set<std::string>{};
+            if(admitted->blockedCredentials.count(a.id)){complete=false;continue;}
+            const auto accountPlan=accountBatch?AccountStoragePlan(*previous,a,onlyScope,includeWallet,Now(),use,balances):std::set<std::string>{};
             if(accountBatch&&accountPlan.empty())continue;
             // Account selection and permissions came from the same immutable
             // registry view at admission. Never attach a later credential to it.
@@ -799,10 +1122,13 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 if(!Current(linked))throw Background::Cancelled{};
             };
             checkCurrent();
+            // Explicit local acquisition is independently scheduled above.
+            const bool walletDemand=fullSync?ScopePermitted(a,"Wallet"):RefreshEngine::WalletDemand(onlyScope,includeWallet);
             std::unique_lock<std::mutex> credentialLock(credentialMutex);
             checkCurrent();
             Secret key(Key(a.id));credentialLock.unlock();
-            if(key.value.empty()){Message("Stored credential unavailable. Replace it in Account Management.");continue;}
+            if(key.value.empty()){complete=false;Message("Stored credential unavailable. Replace it in Account Management.");continue;}
+            const AutoRefreshPolicy::Dispatch roster(authorization,!automatic,AutoRefreshPolicy::Dataset::Bags,AutoRefreshPolicy::Dataset::Equipment);
             const auto fetchAccount=[&](const std::string& path){
                 checkCurrent();
                 return Fetch(path,key.value);
@@ -811,8 +1137,13 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 if(!CommitIfCurrent(linked,[&]{write();return true;}))
                     throw Background::Cancelled{};
             };
+            std::optional<Json> profileResponse;
+            int64_t profileUs=0;
             auto scope=[&](const std::string& name,const std::string& character,const std::string& path,bool bags){
-                if(accountBatch){
+                const AutoRefreshPolicy::Dispatch dispatch(authorization,!automatic,ScopeDataset(name));
+                if(fullSync){
+                    if(!character.empty()||!ScopePermitted(a,name))return;
+                }else if(accountBatch){
                     if(!character.empty()||!accountPlan.count(name))return;
                 }else{
                     const bool matches=onlyScope==RefreshEngine::StatisticsDemand?
@@ -820,12 +1151,13 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         name!=RefreshEngine::AccountProfile&&MatchesStorageView(onlyScope,{},name,character);
                     if(!matches||!characterFilter.Matches(a.id,character))return;
                     if(!onlyCharacter.empty()&&character!=onlyCharacter)return;
-                    if(automatic&&!ScopeDue(*previous,a.id,name,character))return;
+                    if(automatic&&!ScopeDue(*previous,a.id,name,character,use))return;
                 }
                 checkCurrent();
                 const bool characterScope=bags||name=="Equipment";
                 const auto address=characterScope?EnsureCharacterAddress(linked,character):std::optional<CharacterIdentity::Address>{};
                 if(characterScope&&(!address||!characterFilter.Accepts(*address)))return;
+                if(automatic&&RetireAutomatic(a.id,name,character,use,balances))return;
                 ScopeState state{a.id,name,character,"Ready",Now(),0};
                 BeginScope(state,(accounts.size()>1?a.name+" / ":"")+name+(character.empty()?"":" / "+character));
                 const bool permitted=ScopePermitted(a,name);
@@ -850,11 +1182,16 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         throw;
                     }
                 };
+                const AutoRefreshPolicy::BeforeSend needed([&]{
+                    return !automatic||characterScope||!RetireAutomatic(a.id,name,character,use,balances);
+                });
+                auto stage=AccountTransport::StorageStage::Retrieval;
                 try{
                     if(characterScope){
-                        auto physical=bags?RequestCharacterBags(linked,*address,!automatic):RequestPhysicalEquipment(linked,*address,!automatic);
+                        auto physical=bags?RequestCharacterBags(linked,*address,!automatic,use):RequestPhysicalEquipment(linked,*address,!automatic);
                         checkCurrent();
                         // The physical owner alone records success AND failure.
+                        if(physical.coveredByLive||physical.response.Neutral()){EndScope(state,true);return;}
                         if(!physical.started)throw Background::Cancelled{};
                         state.attempted=physical.started;
                         if(physical.response&&physical.inventoryCommitted){
@@ -872,15 +1209,25 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                                 throw Background::Cancelled{};
                         }else ticket=attempts.BeginScope(name);
                     }
-                    const auto observedUs=Cache::ObservationTime();
-                    auto j=fetchAccount(path);std::vector<Slot> slots;std::optional<DeliveryCoins> deliveryCoins;
+                    if(CharacterActivity::CancelCoveredUnsent(!automatic,ticket,
+                        [&]{return RetireAutomatic(a.id,name,character,use,balances);},
+                        [&](const auto& unsent){CharacterActivity::Cancel({a.id,character},name,unsent);})){
+                        EndScope(state,true);return;
+                    }
+                    const bool reuse=profileResponse&&name==RefreshEngine::AccountProfile;
+                    const auto observedUs=reuse?profileUs:Cache::ObservationTime();
+                    auto j=reuse?std::move(*profileResponse):fetchAccount(path);
+                    stage=AccountTransport::StorageStage::Validation;
+                    std::vector<Slot> slots;std::optional<DeliveryCoins> deliveryCoins;
                     if(name==RefreshEngine::AccountProfile){
                         const auto profile=Cache::PrivateObservations::Account(a.id,j);
                         if(!profile.count("age")||!profile.count("created"))throw std::runtime_error("Incomplete account profile");
                         Background::Checkpoint();state.success=observedUs/1000000;
+                        stage=AccountTransport::StorageStage::Persistence;
                         scopeCommit([&]{
                             if(!Record(root,state,nullptr,nullptr,nullptr,0,nullptr,nullptr,observedUs,&profile))throw Background::Cancelled{};
                         });
+                        stage=AccountTransport::StorageStage::Publication;
                         statisticsCommitted=true;EndScope(state);publishProgress();return;
                     }
                     if(name=="Legendary Armory")slots=ParseArmory(j,a.id);
@@ -889,22 +1236,39 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         deliveryCoins=ParseDeliveryCoins(j,observedUs);
                     }
                     else slots=ParseArray(j,a.id,name,character,{},name!="Materials");
-                    Background::Checkpoint();state.success=Now();
+                    Background::Checkpoint();state.success=observedUs/RefreshEngine::MicrosPerSecond;
+                    stage=AccountTransport::StorageStage::Persistence;
                     scopeCommit([&]{
                         if(!Record(root,state,&slots,nullptr,nullptr,0,nullptr,deliveryCoins?&*deliveryCoins:nullptr,observedUs))throw Background::Cancelled{};
                         if(ActivityScope(name))CharacterActivity::Success({a.id,character},name,ticket,state.success);
                     });
+                    stage=AccountTransport::StorageStage::Publication;
                     if(RefreshEngine::StatisticsAccountScope(name))statisticsCommitted=true;
                     CollectItemIds(ids,slots);
+                }catch(const DeferredRequest&){
+                    complete=false;
+                    if(ticket.serial){
+                        if(needed.Retired()||!AutoRefreshPolicy::Dispatch::Allowed())CharacterActivity::Cancel({a.id,character},name,ticket);
+                        else CharacterActivity::Defer({a.id,character},name,ticket);
+                    }
+                    EndScope(state,true);return;
                 }catch(const Background::Cancelled&){
                     if(ticket.serial)CharacterActivity::Cancel({a.id,character},name,ticket);
                     throw;
                 }catch(const std::exception& e){
                     Background::Checkpoint();
-                    const std::string what=e.what();
-                    state.status=what.rfind("HTTP ",0)==0||what=="Invalid key or missing permission"||what=="Transport failed or cancelled"||what=="Rate limited; retry later"||what=="Character identity not verified"?what:"Invalid or incomplete response";
-                    if(characterScope)throw;
-                    scopeCommit([&]{if(!Record(root,state))throw Background::Cancelled{};});
+                    // Publication failure must not mark a successfully committed
+                    // snapshot as rejected; the publication owner retains its view.
+                    if(characterScope||stage==AccountTransport::StorageStage::Publication)throw;
+                    complete=false;state.status=AccountTransport::StorageFailure(stage,e.what());
+                    state.success=0;
+                    scopeCommit([&]{
+                        if(!Record(root,state))throw Background::Cancelled{};
+                        if(ticket.serial){
+                            std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
+                            CharacterActivity::State().Failure({a.id,character},name,ticket,state.status);
+                        }
+                    });
                 }
                 if(address){
                     if(!CommitIfCharacterCurrent(linked,*address,[&]{EndScope(state);return true;}))
@@ -912,26 +1276,35 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 }else EndScope(state);
                 publishProgress();
             };
-            if(accountBatch?accountPlan.count("Wallet")!=0:
-                (onlyScope.empty()||onlyScope=="Wallet"||(includeWallet&&onlyScope=="Items"))&&(!automatic||ScopeDue(*previous,a.id,"Wallet"))){
+            if((accountBatch?accountPlan.count("Wallet")!=0:
+                walletDemand&&(!automatic||ScopeDue(*previous,a.id,"Wallet",{},use,balances)))&&
+                (!automatic||!RetireAutomatic(a.id,"Wallet",{},use,balances))){
                 checkCurrent();
+                const AutoRefreshPolicy::Dispatch dispatch(authorization,!automatic,AutoRefreshPolicy::Dataset::Wallet);
                 ScopeState state{a.id,"Wallet","","Ready",Now(),0};
                 BeginScope(state,"Wallet");
                 try{
                     if(!a.permissions.count("wallet"))throw std::runtime_error("Missing wallet permission");
-                    auto rows=ParseWallet(fetchAccount("/v2/account/wallet"));state.success=Now();
-                    commit([&]{RecordWallet(root,state,&rows);});currencyMetadataNeeded=true;
-                }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();state.status=a.permissions.count("wallet")?"Wallet request failed":"Missing permissions";commit([&]{RecordWallet(root,state);});}
-                EndScope(state);publishProgress();
+                    const auto observedUs=Cache::ObservationTime();
+                    const AutoRefreshPolicy::BeforeSend needed([&]{return !automatic||!RetireAutomatic(a.id,"Wallet",{},use,balances);});
+                    auto rows=ParseWallet(fetchAccount("/v2/account/wallet"));state.success=observedUs/RefreshEngine::MicrosPerSecond;
+                    commit([&]{RecordWallet(root,state,&rows,observedUs);});currencyMetadataNeeded=true;
+                }catch(const DeferredRequest&){EndScope(state,true);state.attempted=0;}
+                catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();state.status=a.permissions.count("wallet")?"Wallet request failed":"Missing permissions";commit([&]{RecordWallet(root,state);});}
+                if(!state.attempted||state.status!="Ready")complete=false;
+                if(state.attempted){EndScope(state);publishProgress();}
             }
-            if(!accountBatch&&(onlyScope.empty()||onlyScope=="Guild bank"||(includeGuild&&onlyScope=="Items"&&ScopePermitted(a,"Guild access")))&&(!automatic||ScopeDue(*previous,a.id,"Guild access"))){
+
+            if(!accountBatch&&(!fullSync||ScopePermitted(a,"Guild access"))&&(onlyScope.empty()||onlyScope=="Guild bank"||(includeGuild&&onlyScope=="Items"&&ScopePermitted(a,"Guild access")))&&(!automatic||ScopeDue(*previous,a.id,"Guild access"))){
                 checkCurrent();
+                const AutoRefreshPolicy::Dispatch dispatch(authorization,!automatic,AutoRefreshPolicy::Dataset::Guild);
                 SetActiveScope("Guild access",ScopeKey{a.id,"Guild access",{}});
                 try{
                     if(!a.permissions.count("guilds"))throw std::runtime_error("Missing guilds permission");
                     const auto accountStamp=Cache::ObservationTime();
                     auto identity=fetchAccount("/v2/account");
                     if(identity.at("id").get<std::string>()!=a.id)throw std::runtime_error("Account mismatch");
+                    if(fullSync){profileResponse=identity;profileUs=accountStamp;}
                     std::set<std::string> guilds;
                     const auto& leaders=identity.at("guild_leader");
                     if(!leaders.is_array()||leaders.size()>4096)throw std::runtime_error("Invalid guild access list");
@@ -939,7 +1312,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         auto id=raw.get<std::string>();
                         if(!ValidGuid(id)||!guilds.insert(id).second)throw std::runtime_error("Invalid guild ID");
                     }
-                    commit([&]{StoreGuildAccess(root,a.id,guilds,Now());(void)Cache::PrivateObservations::CaptureAccount(root,a.id,identity,accountStamp);});
+                    commit([&]{StoreGuildAccess(root,a.id,guilds,Now());if(!fullSync)(void)Cache::PrivateObservations::CaptureAccount(root,a.id,identity,accountStamp);});
                     for(const auto& id:guilds){
                         checkCurrent();
                         if(fetchedGuilds.count(id))continue;
@@ -960,10 +1333,12 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                             g.status="Ready";g.success=Now();commit([&]{RecordGuild(root,g,&stock,stashStamp);});
                             CollectItemIds(ids,stock.slots);
                             fetchedGuilds.insert(id);
-                        }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();g.status="Guild stash unavailable";commit([&]{RecordGuild(root,g);});}
+                        }catch(const DeferredRequest&){complete=false;continue;}
+                        catch(const Background::Cancelled&){throw;}catch(...){complete=false;Background::Checkpoint();g.status="Guild stash unavailable";commit([&]{RecordGuild(root,g);});}
                         publishProgress(true);
                     }
-                }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();
+                }catch(const DeferredRequest&){complete=false;}
+                catch(const Background::Cancelled&){throw;}catch(...){complete=false;Background::Checkpoint();
                     ScopeState state{a.id,"Guild access","",a.permissions.count("guilds")?"Guild access request failed":"Missing permissions",Now(),0};commit([&]{Record(root,state);});
                 }
                 SetActiveScope("");publishProgress(true);
@@ -974,7 +1349,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
             scope("Materials",{},"/v2/account/materials",false);
             scope("Legendary Armory",{},"/v2/account/legendaryarmory",false);
             scope("Delivery box",{},"/v2/commerce/delivery",false);
-            if(!accountBatch&&(onlyScope.empty()||onlyScope=="Items"||onlyScope=="Bags"||onlyScope=="Equipment"||onlyScope=="Roster")&&(!automatic||AutoScope("Roster"))){
+            if(!fullSync&&!accountBatch&&(onlyScope.empty()||onlyScope=="Items"||onlyScope=="Bags"||onlyScope=="Equipment"||onlyScope=="Roster")&&(!automatic||AutoScope("Roster"))){
                 std::set<std::string> names;
                 auto cached=previous->inventory.rosters.find(a.id);
                 if(!a.permissions.count("characters")&&automatic&&!ScopeDue(*previous,a.id,"Roster"))continue;
@@ -984,6 +1359,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 }else{
                     ScopeState state{a.id,"Roster","","Ready",Now(),0};BeginScope(state,"Roster");
                     auto result=FetchRoster(linked,automatic||onlyScope=="Roster");
+                    if(result.deferred){EndScope(state,true);continue;}
                     if(!result.accepted)throw Background::Cancelled{};
                     EndScope(result.state);publishProgress(true);
                     if(result.state.status!="Ready")continue;
@@ -991,10 +1367,58 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     if(onlyCharacter.empty()&&characterFilter.empty())linked.bindings=FindLinked(a.id).bindings;
                 }
                 // Do not relabel later bag/equipment failures as roster failures.
-                for(const auto& ch:names){
+                const auto targeted=[&](const std::string& ch,bool bags){
                     const auto path="/v2/characters/"+Encode(ch);
-                    scope("Bags",ch,path+"/inventory",true);
-                    scope("Equipment",ch,path+"/equipment?v=2024-04-01T00:00:00.000Z",false);
+                    scope(bags?"Bags":"Equipment",ch,
+                        path+(bags?"/inventory":"/equipment?v=2024-04-01T00:00:00.000Z"),bags);
+                };
+                if(CharacterBatch::FullStorageBatch(automatic,onlyScope.empty()||onlyScope=="Items",
+                    onlyCharacter.empty()&&characterFilter.empty(),a.permissions.count("characters")&&
+                    a.permissions.count("inventories")&&a.permissions.count("builds"),names.size())){
+                    // Reuse the qualified combined owner, exact binding gates,
+                    // endpoint parsers and cache. No extra character demand.
+                    std::vector<CharacterIdentity::Address> addresses;
+                    for(const auto& name:names){
+                        checkCurrent();
+                        if(auto address=EnsureCharacterAddress(linked,name);address&&characterFilter.Accepts(*address))
+                            addresses.push_back(*address);
+                    }
+                    std::function<void(const std::vector<CharacterIdentity::Address>&)> retrieve;
+                    retrieve=[&](const auto& batch){
+                        if(batch.empty())return;
+                        checkCurrent();
+                        SetActiveScope("Character storage / "+std::to_string(batch.size())+
+                            (batch.size()==1?" character":" characters"));
+                        auto result=RequestCharacterSummaries(linked,batch,{},false,true,[](const auto&){return true;});
+                        checkCurrent();
+                        ids.insert(result.itemIds.begin(),result.itemIds.end());
+                        std::vector<CharacterIdentity::Address> dispatched;
+                        for(const auto& address:batch)if(result.dispatched.count(address.name))dispatched.push_back(address);
+                        if(!result.deferred&&CharacterBatch::SplitRequired(result.status)&&dispatched.size()>1){
+                            const auto mid=dispatched.begin()+dispatched.size()/2;
+                            retrieve(std::vector<CharacterIdentity::Address>(dispatched.begin(),mid));
+                            retrieve(std::vector<CharacterIdentity::Address>(mid,dispatched.end()));
+                            return;
+                        }
+                        for(const auto& address:dispatched){
+                            const auto& name=address.name;
+                            const bool bagsDone=result.bags.count(name)||result.bagPersistenceFailures.count(name);
+                            const bool equipmentDone=result.physical.count(name);
+                            // No burst of targeted requests after timeout,
+                            // rate limit, cancellation or other transport failure.
+                            if(CharacterBatch::RepairStorageField(result.status,result.deferred,true,bagsDone))
+                                targeted(name,true);
+                            if(CharacterBatch::RepairStorageField(result.status,result.deferred,true,equipmentDone))
+                                targeted(name,false);
+                        }
+                        SetActiveScope("");publishProgress();
+                    };
+                    for(size_t i=0;i<addresses.size();i+=CharacterBatch::Limit){
+                        const auto end=std::min(i+CharacterBatch::Limit,addresses.size());
+                        retrieve(std::vector<CharacterIdentity::Address>(addresses.begin()+i,addresses.begin()+end));
+                    }
+                }else for(const auto& ch:names){
+                    targeted(ch,true);targeted(ch,false);
                 }
             }
         }
@@ -1023,7 +1447,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
         for(auto id:ids){Background::Checkpoint();if(batch.size()==RefreshEngine::PublicBulkIdLimit)flush();batch.push_back(id);}flush();
         {std::lock_guard<std::mutex> gate(credentialMutex);
         Publish("Refresh finished. Check individual storage status for failures or stale data.");}
-        RefreshStatus::Finish(receipt,statisticsCommitted);
+        RefreshStatus::Finish(receipt,fullSync?complete:statisticsCommitted);
     },std::move(pending),epoch,receipt);
 }
 std::string Active(const View& v,const std::string& ch){
@@ -1047,6 +1471,12 @@ std::vector<LinkedAccount> Linked(){
     }
     return out;
 }
+void SyncAccountStorage(uint64_t epoch,RefreshStatus::Receipt receipt){
+    const auto v=Snapshot();
+    if(v->credentialEpoch!=epoch||v->accounts.empty()){RefreshStatus::Finish(receipt,false);return;}
+    // Character summaries already own both character storage fields.
+    Refresh(v->accounts,epoch,{},false,{},{},true,false,true,receipt,StorageUse::Inventory,true);
+}
 AccountScope::Revision SelectionRevision(){
     return {registryGeneration.load(),inventoryGeneration.load(),0,registryReady.load()};
 }
@@ -1059,6 +1489,17 @@ AccountScope::Registry BrowsingRegistry(){
         result.accounts.push_back({a.id,a.name});
     return result;
 }
+std::vector<std::string> LinkedAccountIds(){
+    const auto source=Snapshot();
+    const auto epoch=source->credentialEpoch;
+    std::vector<std::string> ids;
+    if(epoch!=registryGeneration.load())return ids;
+    ids.reserve(source->accounts.size());
+    for(const auto& account:source->accounts)
+        if(!source->blockedCredentials.count(account.id))ids.push_back(account.id);
+    if(epoch!=registryGeneration.load())ids.clear();
+    return ids;
+}
 std::size_t LinkedCount(){
     const auto v=Snapshot();
     if(v->credentialEpoch!=registryGeneration.load())return 0;
@@ -1066,32 +1507,22 @@ std::size_t LinkedCount(){
         [&](const auto& a){return !v->blockedCredentials.count(a.id);}));
 }
 std::string EffectiveBrowsingAccount(const std::string& selected){
-    const auto v=Snapshot();
-    // Do not reuse an outgoing private scope while its credential publication
-    // is unavailable. A single qualified linked account is the only implicit
-    // scope; All Accounts never resolves to the active character's account.
-    if(!registryReady.load()||v->credentialEpoch!=registryGeneration.load())return {};
-    const Account* sole=nullptr;
-    for(const auto& a:v->accounts){
-        if(v->blockedCredentials.count(a.id))continue;
-        if(!selected.empty()){
-            if(a.id==selected||a.name==selected)return a.id;
-        }else{
-            if(sole)return {};
-            sole=&a;
-        }
-    }
-    return sole?sole->id:std::string{};
+    // Reuse only a result qualified by the same locked publication. A
+    // credential mutation may invalidate the publication independently of
+    // viewMutex, so also check readiness and epoch after obtaining the result.
+    std::lock_guard<std::mutex> lock(viewMutex);
+    const auto epoch=registryGeneration.load();
+    if(!registryReady.load()||view->credentialEpoch!=epoch){effectiveSelection.Reset();return {};}
+    const auto& result=effectiveSelection.Resolve({epoch,inventoryGeneration.load(),0,true},
+        selected,view->accounts,[&](const auto& id){return view->blockedCredentials.count(id)!=0;});
+    if(!registryReady.load()||registryGeneration.load()!=epoch){effectiveSelection.Reset();return {};}
+    return result;
 }
 LinkedAccount FindLinked(const std::string& id){
     for(auto& a:Linked())if(a.id==id)return std::move(a);
     return {};
 }
 bool Ready(){return registryReady.load();}
-bool HasCharacterBinding(const std::string& account,const std::string& name){
-    const auto v=Snapshot();const auto it=v->bindings.find(account);
-    return it!=v->bindings.end()&&it->second.count(name);
-}
 std::optional<CharacterIdentity::Address> ResolveCharacterAddress(const std::string& account,const std::string& name){
     const auto v=Snapshot();const auto it=v->bindings.find(account);
     if(it==v->bindings.end())return std::nullopt;
@@ -1118,6 +1549,25 @@ std::optional<CharacterIdentity::Address> ResolveObservedCharacter(const std::st
     const auto b=it->second.find(name);
     if(b==it->second.end())return std::nullopt;
     return CharacterIdentity::Address{account,name,b->second,v->credentialEpoch};
+}
+CharacterIdentity::Bindings ObservedCharacterBindings(const CharacterIdentity::Address& active,std::size_t maximum){
+    const auto revision=SelectionRevision();
+    const auto v=Snapshot();
+    const auto epoch=revision.credentials;
+    if(!revision.ready||!epoch||v->credentialEpoch!=epoch||active.credentialGeneration!=epoch||
+       Active(*v,active.name)!=active.account)return {};
+    const auto roster=v->inventory.rosters.find(active.account);
+    const auto bindings=v->bindings.find(active.account);
+    if(roster==v->inventory.rosters.end()||bindings==v->bindings.end()||
+       roster->second.size()>maximum||!CharacterIdentity::AdmittedBinding(bindings->second,active.name,active.binding))return {};
+    CharacterIdentity::Bindings result;
+    for(const auto& name:roster->second){
+        const auto binding=bindings->second.find(name);
+        if(binding!=bindings->second.end()&&Active(*v,name)==active.account)
+            result.emplace(name,binding->second);
+    }
+    if(!(SelectionRevision()==revision))return {};
+    return result;
 }
 std::optional<CharacterIdentity::Address> ResolveCharacterEvidence(const std::string& account,const CharacterIdentity::Evidence& evidence){
     const auto v=Snapshot();const View::IdentitySummary* match=nullptr;CharacterIdentity::Id id=0;
@@ -1189,6 +1639,13 @@ PetOwnership::Collection CharacterPets(const CharacterIdentity::Ref& ref){
     const auto snapshot=PetSnapshot();const auto found=snapshot->find(ref);
     return found==snapshot->end()?PetOwnership::Collection{}:found->second;
 }
+void OverlayCurrentPetOwnership(const CharacterIdentity::Address& address,PetOwnership::Collection& collection){
+    if(!LiveHost::HasCapability(GWL_CAP_RANGER_PETS))return;
+    const auto sample=LiveHost::CurrentGameplay();
+    if(!sample||!CharacterIdentity::SameAddress(address,sample->address))return;
+    std::lock_guard<std::mutex> lock(livePetsMutex);
+    livePetRows.Overlay(collection,sample->wire,std::chrono::steady_clock::now());
+}
 bool StagePetOwnership(const PetOwnership::PortablePets& records){
     if(records.empty())return true;
     try{
@@ -1217,15 +1674,17 @@ bool SetCharacterPetOwnership(const CharacterIdentity::Address& address,uint32_t
         PublishPets(std::move(*next));return true;
     });}catch(...){return false;}
 }
-bool RecordCommittedPets(const CharacterIdentity::Address& address,const std::set<uint32_t>& pets){
+bool RecordCommittedPets(const CharacterIdentity::Address& address,const std::set<uint32_t>& pets,const std::function<bool()>& stillCurrent){
+    if(stillCurrent&&!stillCurrent())return false;
     if(address.binding.evidence.profession!="Ranger"||pets.empty())return true;
     const auto existing=CharacterPets(address.Reference());
     if(std::all_of(pets.begin(),pets.end(),[&](uint32_t id){return PetOwnership::Get(existing,id).observed;}))return true;
     try{
         auto next=CharacterIdentity::EditRegistryProjection(AccountPath(),Database::Connection::OpenMode::Existing,
             [&](Database::Connection& db){
+                if(stillCurrent&&!stillCurrent())return false;
                 if(!PetOwnership::Observe(db,address.Reference(),pets))return false;
-                return true;
+                return !stillCurrent||stillCurrent();
             },[](Database::Connection& db){return std::make_shared<PetOwnership::Projection>(PetOwnership::Read(db));});
         if(!next)return false;
         PublishPets(std::move(*next));return true;
@@ -1384,7 +1843,24 @@ void RecoverCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Add
         if(due)(void)FetchRoster(a,false,true);
     }catch(...){}
 }
-bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Address& address){
+bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Address& address,
+    Skinventory::HttpDisposition* disposition,std::string* failure){
+    using D=Skinventory::HttpDisposition;
+    using Check=CharacterBatch::IdentityCheck;
+    if(disposition)*disposition=D::Unspecified;
+    if(failure)*failure="Character identity not verified";
+    const auto fail=[&](const std::string& reason,D outcome){
+        if(failure)*failure=reason;
+        if(disposition)*disposition=outcome;
+        return false;
+    };
+    const auto describe=[&](const Result& r){
+        if(r.Neutral())return std::string("Request deferred");
+        if(r.timedOut)return std::string("Character identity request timed out");
+        if(r.malformed)return std::string("Character identity response decoding failed");
+        if(r.disposition==D::SetupFailure)return std::string("Character identity local transport setup failed");
+        return std::string("Character identity: ")+AccountTransport::Error(r.status);
+    };
     try{
         bool recent=false;
         if(!CommitIfCharacterCurrent(a,address,[&]{
@@ -1393,80 +1869,199 @@ bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Addr
                 it->second.binding==address.binding&&
                 std::chrono::steady_clock::now()-it->second.retrieved<std::chrono::seconds(30);
             return true;
-        }))return false;
+        }))return fail("Character roster changed",D::Cancelled);
         if(recent)return true;
-        const auto response=Request(a,"/v2/characters/"+Encode(address.name)+"/core",{"characters"},"Cache-Control: no-cache\r\n");
-        if(response.status==404){RecoverCharacterAddress(a,address);return false;}
-        if(response.malformed)return RecordIdentityObservation(a,address,{},{},{});
-        if(!response)return false;
-        try{
-            if(!response.data.is_object()||response.data.at("name").get<std::string>()!=address.name)
-                return RecordIdentityObservation(a,address,{},{},{});
-            return RecordIdentityObservation(a,address,response.data.at("created").get<std::string>(),
-                response.data.at("profession").get<std::string>(),response.data.at("race").get<std::string>(),{},&response.data,response.observedUs);
-        }catch(...){return RecordIdentityObservation(a,address,{},{},{});}
-    }catch(...){return false;}
+        auto response=Request(a,"/v2/characters/"+Encode(address.name)+"/core",{"characters"},"Cache-Control: no-cache\r\n");
+        if(disposition)*disposition=response.disposition;
+        if(response.Neutral())return fail("Request deferred",response.disposition);
+        if(response.status==404){
+            RecoverCharacterAddress(a,address);
+            return fail("Character identity: HTTP 404",response.disposition);
+        }
+        const auto check=response?CharacterBatch::CheckIdentity(response.data,address.name,address.binding.evidence):Check::Missing;
+        const auto admit=[&](const Json& row,const Result& source,bool combined){
+            const auto evidence=CharacterBatch::Evidence(row);
+            if(!evidence)return false;
+            return RecordIdentityObservation(a,address,evidence->created,evidence->profession,evidence->race,
+                {},combined?nullptr:&row,source.observedUs,combined);
+        };
+        if(check==Check::Match)
+            return admit(response.data,response,false)||fail("Character roster changed",D::Cancelled);
+        if(check==Check::Conflict){
+            // Preserve the existing conflict fence, including a response for
+            // the wrong name. Only a matching name may supply its fingerprint.
+            const auto named=response.data.value("name",std::string{})==address.name;
+            const auto evidence=named?CharacterBatch::Evidence(response.data):std::nullopt;
+            if(evidence)(void)RecordIdentityObservation(a,address,evidence->created,evidence->profession,evidence->race);
+            else (void)RecordIdentityObservation(a,address,{},{},{});
+            return fail("Character identity evidence changed",response.disposition);
+        }
+        // A bounded alternate already used by roster discovery. Never retry
+        // rate limits, timeouts, cancellation, authentication or server errors.
+        // Both sources must satisfy the identical identity and commit gate.
+        if(a.permissions.count("characters")&&
+           CharacterBatch::IdentityRepairAllowed(response.status,response.malformed,check,response.Neutral())){
+            if(!CommitIfCharacterCurrent(a,address,[]{return true;}))
+                return fail("Character roster changed",D::Cancelled);
+            const auto alternate=Request(a,CharacterBatch::Path({address.name},Encode),{"characters"},
+                "Cache-Control: no-cache\r\n",true);
+            if(alternate.Neutral())return fail("Request deferred",alternate.disposition);
+            if(alternate){
+                const auto indexed=CharacterBatch::Index({address.name},alternate.data);
+                if(indexed&&indexed->count(address.name)){
+                    const auto& row=indexed->at(address.name);
+                    const auto alternativeCheck=CharacterBatch::CheckIdentity(row,address.name,address.binding.evidence);
+                    if(alternativeCheck==Check::Match)
+                        return admit(row,alternate,true)||fail("Character roster changed",D::Cancelled);
+                    if(alternativeCheck==Check::Conflict){
+                        const auto evidence=CharacterBatch::Evidence(row);
+                        if(evidence)(void)RecordIdentityObservation(a,address,evidence->created,evidence->profession,evidence->race);
+                        return fail("Character identity evidence changed",alternate.disposition);
+                    }
+                }
+            }
+            // An incomplete successful primary retains its original
+            // structural rejection when no independently valid repair exists.
+            if(response||response.malformed)(void)RecordIdentityObservation(a,address,{},{},{});
+            if(!alternate)return fail(describe(alternate),alternate.disposition);
+            return fail("Character identity response incomplete",alternate.disposition);
+        }
+        return fail(describe(response),response.disposition);
+    }catch(...){return fail("Character identity verification failed",D::Unspecified);}
 }
-Result Request(const LinkedAccount& a,const std::string& path,const std::vector<std::string>& permissions,const std::string& headers,bool allowPartial){
-    if(!Current(a))return {0,{},"Account changed"};
+Result Request(const LinkedAccount& a,const std::string& path,const std::vector<std::string>& permissions,const std::string& headers,bool allowPartial,const Skinventory::HttpClient::Cancellation& cancelled){
+    using D=Skinventory::HttpDisposition;
+    if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled};
     for(const auto& p:permissions)if(!a.permissions.count(p))return {403,{},"Missing API permission: "+p};
     std::unique_lock<std::mutex> lock(credentialMutex);
-    if(!Current(a))return {0,{},"Account changed"};
+    if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled};
     Secret key(Key(a.id));lock.unlock();
     if(key.value.empty())return {401,{},"API key unavailable"};
     const auto observedUs=Cache::ObservationTime();
-    auto r=ArenaNet::Get(path,key.value,headers);
-    if(Background::Workers().Stopping())return {0,{},"Cancelled"};
-    if(!Current(a))return {0,{},"Account changed"};
-    if(!CharacterBatch::AcceptStatus(r.status_code,allowPartial))return {r.status_code,{},Error(r.status_code)};
+    auto r=ArenaNet::Get(path,key.value,headers,cancelled);
+    if(cancelled&&cancelled())return {0,{},"Cancelled",false,0,D::Cancelled,r.attempted};
+    if(Background::Workers().Stopping())return {0,{},"Cancelled",false,0,D::Cancelled,r.attempted};
+    if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled,r.attempted};
+    if(!CharacterBatch::AcceptStatus(r.status_code,allowPartial))
+        return {r.status_code,{},Error(r),false,0,r.disposition,r.attempted,r.timedOut};
     try{
         auto parsed=Untrusted::Parse(r.body,Untrusted::PublicApi);
-        if(Background::Workers().Stopping())return {0,{},"Cancelled"};
-        if(!Current(a))return {0,{},"Account changed"};
-        return {200,std::move(parsed),{},false,observedUs};
-    }catch(...){return {0,{},"Invalid API response",true};}
+        if(Background::Workers().Stopping())return {0,{},"Cancelled",false,0,D::Cancelled,r.attempted};
+        if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled,r.attempted};
+        return {200,std::move(parsed),{},false,observedUs,r.disposition,r.attempted};
+    }catch(...){return {0,{},"Invalid API response",true,0,r.disposition,r.attempted};}
 }
 Result Request(const std::string& id,const std::string& path,const std::vector<std::string>& permissions){
     for(const auto& a:Linked())if(a.id==id)return Request(a,path,permissions);
     return {401,{},"No linked account"};
 }
-bool RequestPrivateAccountData(const std::string& account,const std::string& field,bool manual,
-        std::shared_ptr<const std::atomic<bool>> visibleDemand){
+void RecordVerifiedWardrobe(const std::string& account,const Json& data,int64_t stamp){
+    namespace P=Cache::PrivateObservations;
+    if(P::CaptureAccountCollection(root,account,P::VerifiedSkinOwnership.field,data,stamp)){
+        try{Publish("",false);}catch(const std::exception&){}
+    }
+}
+PrivateAccountAcquisition::Start RequestPrivateAccountData(const std::string& selectedAccount,uint64_t epoch,bool manual,
+        std::shared_ptr<PrivateAccountAcquisition::CollectionRun> run,RefreshStatus::Receipt receipt){
     namespace A=PrivateAccountAcquisition;
     namespace P=Cache::PrivateObservations;
-    const auto* endpoint=A::Find(field);
-    if(!endpoint||!endpoint->liveQualified||!Ready()||!visibleDemand||!visibleDemand->load()||
-        !AutoRefreshPolicy::AllowRequest(manual)||Background::Workers().Stopping())return false;
-    const auto credential=FindLinked(account);
-    if(credential.id!=account||!Current(credential)||!A::Permitted(*endpoint,credential.permissions))return false;
-    const auto claim=privateAccountAdmission.Claim({credential.id,credential.generation,field},Now());
-    if(!claim)return false;
-    return Background::Workers().Launch([credential,endpoint,claim,manual,visibleDemand]{
+    if(!run||!run->visible.load()||!AutoRefreshPolicy::AllowRequest(manual)||
+        Background::Workers().Stopping())return A::Start::Unavailable;
+    if(!Ready()||busy.load())return A::Start::Deferred;
+    const auto admitted=Snapshot();
+    if(admitted->credentialEpoch!=epoch)return A::Start::Deferred;
+    // Plan only against the immutable account facts, then recheck the exact
+    // durable observation on the worker. No per-endpoint thread or render SQL.
+    using Work=std::pair<LinkedAccount,std::vector<const A::Endpoint*>>;
+    std::vector<Work> work;
+    const auto now=Now();
+    for(const auto& account:admitted->accounts){
+        if((!selectedAccount.empty()&&account.id!=selectedAccount)||admitted->blockedCredentials.count(account.id))continue;
+        LinkedAccount credential;credential.id=account.id;credential.name=account.name;
+        credential.permissions=account.permissions;credential.generation=epoch;
+        std::vector<const A::Endpoint*> endpoints;
+        const auto facts=admitted->inventory.accountFacts.find(account.id);
+        for(const auto& endpoint:A::Endpoints){
+            if(!endpoint.collectionFact||!A::Permitted(endpoint,credential.permissions))continue;
+            P::AccountObservationStamp prior;
+            if(facts!=admitted->inventory.accountFacts.end()){
+                const auto fact=facts->second.find(endpoint.collectionFact);
+                if(fact!=facts->second.end())prior.observedUs=fact->second.observedUs;
+            }
+            if(A::Due(endpoint,account.id,prior,0,now,manual))endpoints.push_back(&endpoint);
+        }
+        if(!endpoints.empty())work.emplace_back(std::move(credential),std::move(endpoints));
+    }
+    if(work.empty()){
+        if(run->fullSync){RefreshStatus::Finish(receipt,true);return A::Start::Started;}
+        return A::Start::Unavailable;
+    }
+    const bool launched=Launch([work=std::move(work),epoch,manual,run,receipt,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual);
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
-        const auto alive=[&]{return !Background::Workers().Stopping()&&Current(credential);};
-        const auto demand=[&]{return visibleDemand->load()&&AutoRefreshPolicy::AllowRequest(manual);};
-        const auto read=[&]{
-            std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
-            const auto path=Storage::Paths(root).AccountCache();
-            if(!std::filesystem::exists(path))return P::AccountObservationStamp{};
-            return Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-                return P::ReadAccountObservationStamp(db,credential.id,endpoint->field,A::Source(*endpoint));
-            });
-        };
-        const auto fetch=[&](const A::Endpoint& e){
-            const auto path=std::string("/v2/account/")+e.path;
-            return Request(credential,path,A::Permissions(e),
-                e.kind==A::Kind::Daily?ClearsReset::NoCacheHeaders:"");
-        };
-        const auto commit=[&](const P::Fields& fields,int64_t stamp,std::optional<P::DailyCraftingEvidence> daily){
-            return CommitIfCurrent(credential,[&]{
-                return P::Write(root,credential.id,"",0,0,A::Source(*endpoint),stamp,fields,daily);
-            });
-        };
-        const auto outcome=A::Execute(*endpoint,endpoint->liveQualified,credential.id,credential.permissions,
-            manual,claim->failure,read,fetch,commit,alive,demand,Cache::ObservationTime);
-        claim->Finish(outcome,Now());
-    });
+        bool changed=false,stop=false;unsigned failures=0;
+        const auto demand=[&]{return run->visible.load()&&AutoRefreshPolicy::AllowRequest(manual);};
+        for(const auto& entry:work){
+            const auto& credential=entry.first;
+            const auto alive=[&]{return !Background::Workers().Stopping()&&Current(credential);};
+            for(const auto* endpoint:entry.second){
+                if(!alive()||!demand()){stop=true;break;}
+                const auto claim=privateAccountAdmission.Claim({credential.id,credential.generation,endpoint->field},Now(),manual);
+                if(!claim){run->deferred=true;continue;}
+                const auto read=[&]{
+                    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+                    const auto path=Storage::Paths(root).AccountCache();
+                    if(!std::filesystem::exists(path))return P::AccountObservationStamp{};
+                    return Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+                        return P::ReadAccountObservationStamp(db,credential.id,endpoint->field,A::Source(*endpoint));
+                    });
+                };
+                int status=0;
+                const auto fetch=[&](const A::Endpoint& e){
+                    SetActiveScope("Collections / "+std::string(e.field));
+                    const auto result=Request(credential,std::string("/v2/account/")+e.path,A::Permissions(e));
+                    status=result.status;return result;
+                };
+                const auto commit=[&](const P::Fields& fields,int64_t stamp,std::optional<P::DailyCraftingEvidence> daily){
+                    return CommitIfCurrent(credential,[&]{
+                        if(!P::Write(root,credential.id,"",0,0,A::Source(*endpoint),stamp,fields,daily))return false;
+                        if(run->fullSync&&std::string(endpoint->field)==P::VerifiedSkinOwnership.field){
+                            std::unordered_set<uint32_t> ids;
+                            for(const auto& value:fields.at(endpoint->field))ids.insert(static_cast<uint32_t>(value.number.value()));
+                            if(!Skinventory::OwnedSkins::PublishVerified(root,credential.id,std::move(ids),stamp))++failures;
+                        }
+                        return true;
+                    });
+                };
+                // Permission to retrieve is not a claim of prior live
+                // qualification. Execute validates the actual authenticated
+                // payload and publishes only a successful typed observation.
+                const auto outcome=A::Execute(*endpoint,endpoint->liveQualified||endpoint->collectionFact!=nullptr,
+                    credential.id,credential.permissions,manual,claim->failure,read,fetch,commit,alive,demand,Cache::ObservationTime);
+                claim->Finish(outcome,Now());
+                changed|=outcome==A::Outcome::Committed;
+                if(outcome==A::Outcome::Failed)++failures;
+                if(outcome==A::Outcome::Deferred)run->deferred=true;
+                // Authentication rejection is scoped to this credential.
+                // Transport cooldown and cancellation halt the batch.
+                if(status==401)break;
+                if(outcome==A::Outcome::Cancelled||outcome==A::Outcome::Deferred||
+                    status==429||status>=500){stop=true;break;}
+            }
+            if(stop)break;
+        }
+        if(changed){
+            std::lock_guard<std::mutex> gate(credentialMutex);
+            if(registryGeneration.load()!=epoch||Background::Workers().Stopping())throw Background::Cancelled{};
+            Publish("",false);
+        }
+        run->failures=failures;
+        Message(failures?"Some collections could not be retrieved; verified data retained.":
+            run->deferred?"Collection retrieval deferred.":"Collection retrieval finished.",
+            failures?RefreshUI::State::Error:RefreshUI::State::Ready);
+        RefreshStatus::Finish(receipt,run->fullSync?(!stop&&!failures&&!run->deferred&&changed):changed);
+    },{},epoch,receipt);
+    return launched?A::Start::Started:A::Start::Deferred;
 }
 // Shared storage publication: caller holds physicalMutex. Both targeted
 // and combined responses go through the identical parsers and durable owner.
@@ -1477,6 +2072,10 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
     const CharacterActivity::Key k{a.id,address.name};
     auto& cache=scope=="Bags"?bagCache:physicalCache;
     PhysicalEquipmentResult result{std::move(response),ticket.started,success};
+    if(result.response.Neutral()){
+        CharacterActivity::Defer(k,scope,ticket);
+        result.started=0;result.success=0;return result;
+    }
     std::vector<Slot> slots;std::vector<BagContainer> bags;bool complete=false;
     std::optional<Cache::PrivateObservations::EquipmentValues> equipmentEvidence;
     if(result.response)try{
@@ -1538,7 +2137,7 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
     else cache.erase(k);
     return result;
 }
-static PhysicalEquipmentResult RequestCharacterStorage(const LinkedAccount& a,const CharacterIdentity::Address& address,bool manual,bool bags){
+static PhysicalEquipmentResult RequestCharacterStorage(const LinkedAccount& a,const CharacterIdentity::Address& address,bool manual,bool bags,StorageUse use=StorageUse::Inventory){
     const std::string scope=bags?"Bags":"Equipment";
     const auto& character=address.name;
     using Clock=std::chrono::steady_clock;
@@ -1548,6 +2147,9 @@ static PhysicalEquipmentResult RequestCharacterStorage(const LinkedAccount& a,co
     while(!lock.try_lock()){if(Background::Workers().Stopping())return {{0,{},"Cancelled"},0,0};std::this_thread::sleep_for(std::chrono::milliseconds(25));}
     if(Background::Workers().Stopping()||!Current(a))return {{0,{},"Account changed"},0,0};
     if(!CommitIfCharacterCurrent(a,address,[]{return true;}))return {{0,{},"Character roster changed"},0,0};
+    if(!manual&&RetireAutomatic(a.id,scope,character,use)){
+        PhysicalEquipmentResult result;result.coveredByLive=true;return result;
+    }
     const CharacterActivity::Key k{a.id,character};
     auto& cache=bags?bagCache:physicalCache;
     const auto e=cache.find(k);
@@ -1560,19 +2162,38 @@ static PhysicalEquipmentResult RequestCharacterStorage(const LinkedAccount& a,co
     CharacterActivity::Ticket ticket;
     if(!CommitIfCharacterCurrent(a,address,[&]{ticket=attempts.BeginScope(scope);return true;}))
         return {{0,{},"Character identity changed"},0,0};
-    auto r=VerifyCharacterAddress(a,address)?
+    Skinventory::HttpDisposition identityDisposition{};
+    std::string identityFailure;
+    const bool verified=VerifyCharacterAddress(a,address,&identityDisposition,&identityFailure);
+    if(verified&&CharacterActivity::CancelCoveredUnsent(manual,ticket,
+        [&]{return RetireAutomatic(a.id,scope,character,use);},
+        [&](const auto& unsent){CharacterActivity::Cancel(k,scope,unsent);})){
+        PhysicalEquipmentResult result;result.coveredByLive=true;return result;
+    }
+    const AutoRefreshPolicy::BeforeSend needed([&]{return manual||!RetireAutomatic(a.id,scope,character,use);});
+    auto r=verified?
         Request(a,"/v2/characters/"+Encode(character)+(bags?"/inventory":"/equipment?v=2024-04-01T00:00:00.000Z"),{"characters","inventories"}):
-        Result{0,{},"Character identity not verified"};
-    return PublishCharacterStorage(a,address,scope,std::move(r),ticket,Now(),true);
+        Result{0,{},identityFailure,false,0,identityDisposition};
+    if(needed.Retired()){
+        CharacterActivity::Cancel(k,scope,ticket);
+        PhysicalEquipmentResult result;result.coveredByLive=true;return result;
+    }
+    const auto started=r.observedUs/RefreshEngine::MicrosPerSecond;
+    return PublishCharacterStorage(a,address,scope,std::move(r),ticket,started,true);
 }
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& a,const CharacterIdentity::Address& address,bool manual){
     return RequestCharacterStorage(a,address,manual,false);
 }
-PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& a,const CharacterIdentity::Address& address,bool manual){
-    return RequestCharacterStorage(a,address,manual,true);
+PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& a,const CharacterIdentity::Address& address,bool manual,StorageUse use){
+    return RequestCharacterStorage(a,address,manual,true,use);
+}
+bool CharacterBagsApiDue(const CharacterIdentity::Address& address){
+    const auto view=Snapshot();
+    if(!CurrentPublishedIdentity(*view,address))return false;
+    return ScopeDue(*view,address.account,"Bags",address.name);
 }
 CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const std::vector<CharacterIdentity::Address>& addresses,
-        const std::set<std::string>& originalDemand,bool requireOriginal,
+        const std::set<std::string>& originalDemand,bool requireOriginal,bool manual,
         const std::function<bool(const CharacterIdentity::Address&)>& admitDetails){
     CharacterSummaryResult out;
     using Clock=std::chrono::steady_clock;
@@ -1591,7 +2212,6 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     for(const auto& address:addresses){
         if(address.account!=a.id||address.credentialGeneration!=a.generation)continue;
         auto row=std::make_unique<Admission>();row->address=address;
-        row->bagWork=std::make_unique<BrokerWork>(a.generation,ScopeKey{a.id,"Bags",address.name});
         row->physicalWork=std::make_unique<BrokerWork>(a.generation,ScopeKey{a.id,"Equipment",address.name});
         admitted.emplace(address.name,std::move(row));
     }
@@ -1610,16 +2230,47 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
         return CommitIfCharacterCurrent(a,row.address,[&]{
             if(!admitDetails(row.address))return false;
             const CharacterActivity::Key key{a.id,name};
-            row.bags=CharacterActivity::Begin(key,"Bags");
+            // Incidental bags in a full character response are not an
+            // automatic reservation, success or failure for a covered scope.
+            if(manual||CharacterBagsApiDue(row.address)){
+                row.bagWork=std::make_unique<BrokerWork>(a.generation,ScopeKey{a.id,"Bags",name});
+                row.bags=CharacterActivity::Begin(key,"Bags");
+            }
             row.physical=CharacterActivity::Begin(key,"Equipment");return true;
         });
     });
     const auto path=CharacterBatch::Path(names,Encode);
     if(path.empty())return out;
-    for(const auto& name:names){auto& row=*admitted.at(name);row.bagWork->Start();row.physicalWork->Start();}
+    for(const auto& name:names){
+        auto& row=*admitted.at(name);
+        if(row.bags.serial&&CharacterActivity::CancelCoveredUnsent(manual,row.bags,
+            [&]{return RetireAutomatic(a.id,"Bags",name);},
+            [&](const auto& ticket){CharacterActivity::Cancel({a.id,name},"Bags",ticket);}))row.bagWork.reset();
+        if(row.bagWork)row.bagWork->Start();
+        row.physicalWork->Start();
+    }
     out.dispatched.insert(names.begin(),names.end());
+    const AutoRefreshPolicy::BeforeSend needed([&]{
+        if(manual)return true;
+        for(const auto& name:names){
+            const auto coverage=LiveHost::ConfigurationCoverage(admitted.at(name)->address);
+            if(!CharacterScopes::OpportunisticSummary(coverage.Automatic(CharacterScopes::All)))return false;
+        }
+        return true;
+    });
     auto response=Request(a,path,{"characters","builds","inventories"},"Cache-Control: no-cache\r\n",true);
-    out.status=response.status;out.error=response.error;out.stamp=Now();out.observedUs=response.observedUs;out.received=Clock::now();
+    if(needed.Retired()){out.dispatched.clear();return out;}
+    out.status=response.status;out.error=response.error;out.stamp=response.observedUs/RefreshEngine::MicrosPerSecond;out.observedUs=response.observedUs;out.received=Clock::now();
+    if(response.Neutral()){
+        out.deferred=true;
+        for(const auto& name:names){
+            auto& row=*admitted.at(name);
+            const CharacterActivity::Key key{a.id,name};
+            if(row.bags.serial)CharacterActivity::Defer(key,"Bags",row.bags);
+            CharacterActivity::Defer(key,"Equipment",row.physical);
+        }
+        return out;
+    }
     if(Background::Workers().Stopping())return out;
     bool changed=false;
     if(!response){
@@ -1628,7 +2279,8 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
         if(!CharacterBatch::SplitRequired(out.status)&&!CharacterBatch::NarrowFallback(out.status))
             for(const auto& name:names){
                 auto& row=*admitted.at(name);
-                auto bags=PublishCharacterStorage(a,row.address,"Bags",response,row.bags,out.stamp,false);
+                PhysicalEquipmentResult bags;
+                if(row.bags.serial)bags=PublishCharacterStorage(a,row.address,"Bags",response,row.bags,out.stamp,false);
                 auto physical=PublishCharacterStorage(a,row.address,"Equipment",response,row.physical,out.stamp,false);
                 row.keepBags=bags.started>0;row.keepPhysical=physical.started>0;changed=true;
             }
@@ -1643,7 +2295,8 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
             // reconciliation outside the storage lock.
             if(!RecordIdentityObservation(a,row.address,evidence->created,evidence->profession,evidence->race,out.received,&data,response.observedUs,true))continue;
             // Only the relevant endpoint-shaped payload lives in each cache.
-            auto bags=PublishCharacterStorage(a,row.address,"Bags",
+            PhysicalEquipmentResult bags;
+            if(row.bags.serial)bags=PublishCharacterStorage(a,row.address,"Bags",
                 {200,Json{{"bags",data.value("bags",Json{})}},{},false,response.observedUs},row.bags,out.stamp,false,&out.itemIds,false);
             auto physical=PublishCharacterStorage(a,row.address,"Equipment",
                 {200,Json{{"equipment",data.value("equipment",Json{})}},{},false,response.observedUs},row.physical,out.stamp,false,&out.itemIds,false);
@@ -1657,14 +2310,17 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     if(changed)CommitIfCurrent(a,[&]{Publish("",false);return true;});
     return out;
 }
-bool RefreshRoster(const LinkedAccount& a,std::set<std::string>& names,bool verifyAll){
+bool RefreshRoster(const LinkedAccount& a,std::set<std::string>& names,bool verifyAll,bool* deferred){
     auto result=FetchRoster(a,verifyAll);
+    if(deferred)*deferred=result.deferred;
     if(!result.accepted||result.state.status!="Ready")return false;
     names=std::move(result.names);return true;
 }
 std::vector<CharacterIdentity::RenameNotice> TakeRenameNotices(){
+    if(!renameNoticesPending.load(std::memory_order_acquire))return {};
     std::lock_guard<std::mutex> lock(viewMutex);
-    std::vector<CharacterIdentity::RenameNotice> out;out.swap(renameNotices);return out;
+    std::vector<CharacterIdentity::RenameNotice> out;out.swap(renameNotices);
+    renameNoticesPending.store(false,std::memory_order_release);return out;
 }
 void PollObservedIdentity(const std::string& name,bool inventory){
     using D=AutoRefreshPolicy::Dataset;
@@ -1682,7 +2338,8 @@ void PollObservedIdentity(const std::string& name,bool inventory){
     accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[](const auto& a){return !a.permissions.count("characters");}),accounts.end());
     if(accounts.empty()||!discovery.Admit(name,false,now))return;
     // Called only from visible demand. The gameplay observer stays local.
-    Launch([accounts]{
+    Launch([accounts,inventory,authorization=AutoRefreshPolicy::Admission{}]{
+        const AutoRefreshPolicy::Dispatch dispatch(authorization,false,inventory?D::Bags:D::Characters,inventory?D::Equipment:D::Count);
         ApiActivity::ReasonScope reason(ApiActivity::Reason::Visible);
         bool complete=true;
         for(const auto& account:accounts){
@@ -1706,59 +2363,124 @@ std::vector<Location> Locations(uint32_t id){
     }
     return out;
 }
-uint64_t InventoryGeneration(){return inventoryGeneration.load();}
+uint64_t InventoryGeneration(){return inventoryGeneration.load()*2+static_cast<uint64_t>(LiveHost::Status().enabled);}
+InventorySource::LiveStockSelection InventorySource::CurrentLiveStockSelection(const ReadModel& v,const std::string& account){
+    if(account.empty())return {};
+    auto admission=CurrentLiveItemAdmission(v,account);
+    if(admission.account!=account)return {};
+    return SelectLiveStock(v,std::move(admission));
+}
+InventorySource::StockAssessment InventorySource::AssessLooseStock(const ReadModel& v,uint32_t id,const std::string& account,
+    const std::string& character,int64_t stat,const LiveStockSelection* current,bool checkCoverage){
+    const auto owned=current?LiveStockSelection{}:CurrentLiveStockSelection(v,account);
+    return EvaluateLooseStock(v,id,account,character,stat,current?*current:owned,
+        [&](const std::string& scope,const std::string& name,std::optional<int64_t> stamp){
+            return IsStoredScopeUsable(v,account,scope,name,stamp);
+        },checkCoverage);
+}
 int64_t InventorySource::LooseCount(const ReadModel& v,uint32_t id,const std::string& account,const std::string& character,int64_t stat){
-    if(account.empty()||v.blockedCredentials.count(account)||std::none_of(v.accounts.begin(),v.accounts.end(),[&](const Account& a){return a.id==account;}))return 0;
-    const auto it=v.index.find(id);if(it==v.index.end())return 0;
-    auto flags=v.inventory.flags.find(id);const auto f=flags==v.inventory.flags.end()?ItemFlags{}:flags->second;
-    int64_t count=0;
-    for(auto i:it->second){const auto& r=v.inventory.rows[i];if(UsableLoose(r.slot,account,character,f,Fresh(v,r),stat))count+=r.slot.count;}
-    return count;
+    return AssessLooseStock(v,id,account,character,stat,nullptr,false).count;
 }
 int64_t LooseCount(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
-    return InventorySource::LooseCount(*Snapshot(),id,account,character,stat);
+    return InventorySource::LooseCount(*InventorySource::Read(),id,account,character,stat);
+}
+static void RestoreIdentityLocked(){
+    for(const auto& account:Accounts()){
+        Background::Checkpoint();
+        try{
+            const auto state=BootstrapIdentity(account.id);
+            if(state.initialized){
+                const auto historical=GW2API::GetCharacters();
+                if(AdoptIdentity(state,VerifiedRegistryRoster(account.id))){
+                    // First adoption invalidates unbound dependent scopes.
+                    // Retain matching historical core fields and their
+                    // original verification stamp, never invent freshness.
+                    for(const auto& ch:*historical){
+                        if(ch.account_name!=account.id||ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Core)]<=0)continue;
+                        const auto* binding=state.Current(ch.name);
+                        const auto evidence=CharacterIdentity::Normalize({ch.created,ch.profession,ch.race});
+                        if(!binding||!evidence||!(binding->evidence==*evidence))continue;
+                        const Json core={{"name",ch.name},{"created",ch.created},{"profession",ch.profession},
+                            {"race",ch.race},{"gender",ch.gender},{"level",ch.level},{"age",ch.age},
+                            {"deaths",ch.deaths},{"last_modified",ch.last_modified}};
+                        (void)GW2API::PublishDiscoveredCore(account.id,ch.name,core,
+                            ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Core)]);
+                    }
+                }
+            }
+            else{identityRosterBlocked.insert(account.id);InvalidateIdentityProjection(account.id,{},true);}
+        }catch(const Background::Cancelled&){throw;}
+        catch(...){identityRosterBlocked.insert(account.id);InvalidateIdentityProjection(account.id,{},true);}
+    }
+    try{RefreshCharacterPreferences();}catch(...){}
+    Background::Checkpoint();
+}
+static void IdentityInitializationFailed(){
+    GW2API::DiscardIdentityCache("",{},true);registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
 }
 void Initialize(const std::string& directory){
     root=directory;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
-    // Startup recovery runs before render callbacks or authenticated workers.
+    // The ordinary backup/repair path retains its complete publication.
     std::lock_guard<std::mutex> gate(credentialMutex);
+    try{RestoreIdentityLocked();Publish("");}
+    catch(...){IdentityInitializationFailed();}
+}
+std::shared_ptr<const StartupPersonalSnapshot> PrepareStartupPersonal(const std::string& directory){
+    root=directory;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+    std::lock_guard<std::mutex> gate(credentialMutex);
+    startupPublication.reset();startupIdentityPrepared=false;
     try{
-        for(const auto& account:Accounts()){
-            try{
-                const auto state=BootstrapIdentity(account.id);
-                if(state.initialized){
-                    const auto historical=GW2API::GetCharacters();
-                    if(AdoptIdentity(state,VerifiedRegistryRoster(account.id))){
-                        // First adoption invalidates unbound dependent scopes.
-                        // Retain matching historical core fields and their
-                        // original verification stamp, never invent freshness.
-                        for(const auto& ch:*historical){
-                            if(ch.account_name!=account.id||ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Core)]<=0)continue;
-                            const auto* binding=state.Current(ch.name);
-                            const auto evidence=CharacterIdentity::Normalize({ch.created,ch.profession,ch.race});
-                            if(!binding||!evidence||!(binding->evidence==*evidence))continue;
-                            const Json core={{"name",ch.name},{"created",ch.created},{"profession",ch.profession},
-                                {"race",ch.race},{"gender",ch.gender},{"level",ch.level},{"age",ch.age},
-                                {"deaths",ch.deaths},{"last_modified",ch.last_modified}};
-                            (void)GW2API::PublishDiscoveredCore(account.id,ch.name,core,
-                                ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Core)]);
-                        }
-                    }
-                }
-                else{identityRosterBlocked.insert(account.id);InvalidateIdentityProjection(account.id,{},true);}
-            }catch(...){identityRosterBlocked.insert(account.id);InvalidateIdentityProjection(account.id,{},true);}
-        }
-        try{RefreshCharacterPreferences();}catch(...){}
-        Publish("");
-    }catch(...){
-        GW2API::DiscardIdentityCache("",{},true);registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+        RestoreIdentityLocked();startupIdentityPrepared=true;
+        std::lock_guard<std::mutex> serial(publishMutex);
+        auto candidate=PreparePublication();
+        candidate.next->inventory=ReadPrivate(root);
+        // Only proof-matched roster names may enter the early projection.
+        QualifyRosters(*candidate.next);
+        startupPublication=std::move(candidate);
+        const auto now=Now();
+        return std::make_shared<const StartupPersonalSnapshot>(CaptureStartupPersonal(*startupPublication->next,now,
+            [&](const ScopeState& scope){
+                const auto evidence=InventorySource::InspectScope(scope.account,scope.scope,scope.character,&scope,true,now);
+                const auto warning=RefreshStatus::RetainedWarning(evidence,now);
+                return warning?std::string(warning):std::string{};
+            },[]{Background::Checkpoint();}));
+    }catch(const Background::Cancelled&){throw;}
+    catch(...){
+        // A failed early read must not erase valid persisted evidence. The
+        // normal boundary retries the original initialization/publication.
+        if(!startupIdentityPrepared)IdentityInitializationFailed();
+        return {};
     }
+}
+void FinishStartupPersonal(const std::string& directory){
+    if(!startupIdentityPrepared){Initialize(directory);return;}
+    std::lock_guard<std::mutex> gate(credentialMutex);
+    startupIdentityPrepared=false;
+    try{
+        Background::Checkpoint();
+        if(!startupPublication){Publish("");return;}
+        std::lock_guard<std::mutex> serial(publishMutex);
+        auto candidate=std::move(*startupPublication);startupPublication.reset();
+        if(candidate.next->credentialEpoch!=registryGeneration.load())
+            throw std::runtime_error("Startup credential epoch changed");
+        try{
+            EnrichForPublication(root,std::move(candidate.next->inventory),[&](Projection inventory){
+                CommitPublication(candidate,std::move(inventory),"",true,RefreshUI::State::Ready);
+            });
+        }catch(...){FailPublication(candidate);throw;}
+    }catch(const Background::Cancelled&){throw;}
+    catch(...){IdentityInitializationFailed();}
 }
 void Shutdown(){
     // Called only after managed workers join.
+    startupPublication.reset();startupIdentityPrepared=false;
+    {std::lock_guard<std::mutex> lock(liveWalletMutex);liveWalletCadence={};}
+    {std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences={};}
+    {std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence={};livePetRows={};}
+    liveDemandSeen=liveDemandPrevious=false;
     registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
     identityStates.clear();identityRosterBlocked.clear();credentialBlocked.clear();verifiedRosters.clear();identityProofs.clear();identityConfirmation.clear();identityRecoveryAttempts.clear();
-    std::lock_guard<std::mutex> lock(viewMutex);view=std::make_shared<View>();loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();++loadoutPreferenceRevision;petOwnership=std::make_shared<PetOwnership::Projection>();customOrder=std::make_shared<CharacterOrder::OrderProjection>();++customOrderRevision;renameNotices.clear();message.clear();root.clear();
+    std::lock_guard<std::mutex> lock(viewMutex);view=std::make_shared<View>();loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();++loadoutPreferenceRevision;petOwnership=std::make_shared<PetOwnership::Projection>();customOrder=std::make_shared<CharacterOrder::OrderProjection>();++customOrderRevision;renameNotices.clear();renameNoticesPending.store(false,std::memory_order_release);effectiveSelection.Reset();message.clear();root.clear();
 }
 bool HasLinkedAccounts(){return !Snapshot()->accounts.empty();}
 std::string VerifiedAccountForCharacter(const std::string& character){return Active(*Snapshot(),character);}
@@ -1773,76 +2495,26 @@ CharacterAccessInspection InspectCharacterAccess(const std::string& account,cons
     }
     return out;
 }
-namespace {
-bool EnabledAction(const char* label,bool enabled,UI::ButtonRole role=UI::ButtonRole::Standard){
-    return UI::AvailableActionButton(label,role,enabled,"Operation unavailable or already in progress.");
-}
-}
 void RenderOptions(){
-    auto v=Snapshot();
-    if(ImGui::TreeNode("Recommended API permissions")){
-        ImGui::TextWrapped("Account, Characters, Inventories, Builds, Progression, Unlocks, Wallet, Guilds, Trading Post.");
-        ImGui::TreePop();
-    }
-    if(RenderActionButton("Create API key"))ShellExecuteA(nullptr,"open","https://account.guildwars2.com/applications",nullptr,nullptr,SW_SHOWNORMAL);
-    static char key[256]{},label[128]{};static std::string editing,removing;
-    if(!editing.empty())ImGui::TextUnformatted("Editing linked account");
-    ImGui::SetNextItemWidth(UI::SettingField("Label (optional)"));
-    UI::InputText("##native_label",label,sizeof(label));
-    ImGui::SetNextItemWidth(UI::SettingField("API key"));
-    UI::InputText("##native_key",key,sizeof(key),ImGuiInputTextFlags_Password);
-    if(EnabledAction(editing.empty()?"Validate & link":"Validate & replace key",!busy.load()&&key[0])){
-        auto secret=std::make_shared<Secret>(std::string(key));SecureZeroMemory(key,sizeof(key));
-        Link(secret,label,editing);editing.clear();label[0]=0;
-    }
-    // Keep credentials only for the current form; do not overwrite a typed
-    // credential or label by opening a different account's edit.
-    if(!editing.empty()||key[0]||label[0]){
-        UI::SameLineIfActionFits("Cancel edit");
-        const bool cancel=UI::AvailableActionButton("Cancel edit",UI::ButtonRole::Standard,!busy.load(),"Validation in progress.");
-        if(UI::DiscardRequested("Discard account input?",cancel,key[0]!=0||label[0]!=0,busy.load(),
-            "Discard the current label and any entered API key?")){
-            editing.clear();label[0]=0;SecureZeroMemory(key,sizeof(key));
+    const auto v=Snapshot();
+    AccountSettings::Render(*v,recommended,{
+        []{return busy.load();},
+        [](char (&key)[256],const std::string& label,const std::string& expected){
+            auto secret=std::make_shared<Secret>(std::string(key));SecureZeroMemory(key,sizeof(key));
+            Link(secret,label,expected);
+        },
+        Remove,
+        []{
+            std::lock_guard<std::mutex> lock(viewMutex);
+            return std::make_pair(messageState,message);
         }
-    }
-    for(const auto& a:v->accounts){
-        ImGui::PushID(a.id.c_str());ImGui::Separator();ImGui::TextUnformatted(Display(a).c_str());
-        if(!a.label.empty())ImGui::TextDisabled("%s",a.name.c_str());
-        std::string missing;for(const auto& p:recommended)if(!a.permissions.count(p)){if(!missing.empty())missing+=", ";missing+=p;}
-        if(v->blockedCredentials.count(a.id))
-            ImGui::TextWrapped("Credential update incomplete; replace the key or unlink this account.");
-        else if(missing.empty())ImGui::TextUnformatted("All recommended permissions granted");
-        else ImGui::TextWrapped("Missing: %s",missing.c_str());
-        const bool canEdit=!busy.load()&&(editing==a.id||(!key[0]&&!label[0]&&editing.empty()));
-        if(UI::AvailableActionButton("Edit",UI::ButtonRole::Standard,canEdit,"Finish or cancel the current account form first.")&&editing!=a.id){
-            editing=a.id;snprintf(label,sizeof(label),"%s",a.label.c_str());SecureZeroMemory(key,sizeof(key));
-        }
-        ImGui::SameLine();if(EnabledAction("Unlink",!busy.load(),UI::ButtonRole::Destructive)){removing=a.id;ImGui::OpenPopup("Unlink account?");}
-        if(UI::BeginConfirmationModal("Unlink account?","Unlink account")){
-            ImGui::TextWrapped("Remove %s and its stored credential? Saved Library data is unaffected.",Display(a).c_str());
-            const bool valid=removing==a.id;
-            const auto action=UI::ConfirmCancel("unlink",valid,"Unlink account","Account changed; review again.",nullptr,busy.load());
-            if(action==UI::EditAction::Save){Remove(removing);removing.clear();ImGui::CloseCurrentPopup();}
-            else if(action==UI::EditAction::Cancel||UI::EditorEscape()){removing.clear();ImGui::CloseCurrentPopup();}
-            ImGui::EndPopup();
-        }
-        ImGui::PopID();
-    }
-    std::string status;RefreshUI::State statusState;
-    {std::lock_guard<std::mutex> lock(viewMutex);status=message;statusState=messageState;}
-    if(busy.load())RefreshUI::Status(RefreshUI::State::Working,"Working...");
-    else if(!status.empty()){
-        ImGui::PushTextWrapPos(0.0f);
-        RefreshUI::Status(statusState,status);
-        ImGui::PopTextWrapPos();
-    }
-    ImGui::TextWrapped("Keys stay in Windows Credential Manager.");
+    });
 }
 // Metadata may be committed by a different public consumer. Reconcile
 // from the existing local stores on visible demand, even with API refresh
 // disabled. This is not a retrieval request and never changes scope stamps.
 static void PollPublicProjection(){
-    if(!Ready()||busy.load())return;
+    if(!Ready())return;
     const auto current=Snapshot();
     if(current->accounts.empty()||!current->inventory.NeedsLocalProjection(Cache::InventoryPublicGeneration()))return;
     static auto last=std::chrono::steady_clock::time_point{};
@@ -1857,28 +2529,112 @@ static void PollPublicProjection(){
         metadataPublicationPending=false;
     },[]{metadataPublicationPending=false;});
 }
-static void PollDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet=false,bool includeGuild=false){
-    PollPublicProjection();
-    if(!AutoRefreshPolicy::Enabled()||!Ready()||busy.load())return;
+// Called from the existing visible-demand owner, not a new polling loop.
+// The independent local lane coalesces manual and visible work.
+static bool PollLiveWallet(const View& v,const std::vector<Account>& accounts,bool launch){
+    if(!AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Wallet))return false;
+    try{
+        if(!LiveHost::HasCapability(GWL_CAP_WALLET))return false;
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||!CurrentPublishedIdentity(v,sample->address))return false;
+        const auto a=std::find_if(accounts.begin(),accounts.end(),[&](const auto& row){return row.id==sample->address.account;});
+        if(a==accounts.end())return false;
+        uint64_t ticket=0;
+        {
+            std::lock_guard<std::mutex> lock(liveWalletMutex);
+            ticket=liveWalletCadence.ObserveDemand(sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
+            liveDemandSeen=liveDemandSeen||ticket!=0;
+            if(!launch||!ticket||!liveWalletCadence.Due(sample->wire,false,std::chrono::steady_clock::now()))return false;
+        }
+        if(!LiveHost::CanAcquire(GWL_CAP_WALLET))return false;
+        LinkedAccount linked;linked.id=a->id;linked.generation=v.credentialEpoch;
+        return LaunchLive(liveWalletFlight,[linked,context=sample->wire,ticket]{
+            if(TryLiveWallet(linked,false,context,ticket))
+                (void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
+        },sample->wire,GWL_CAP_WALLET);
+    }catch(...){return false;}
+}
+static uint64_t LiveStorageDemandMask(const std::string& requested,const CharacterFilter& characters){
+    uint64_t bits=0;
+    for(const auto domain:LiveStorage::Domains){
+        const std::string scope=LiveStorage::Scope(domain);
+        const auto capability=LiveStorage::Capability(domain);
+        if(RefreshEngine::LiveStorageDemand(requested,scope,characters.restricted)&&AutoScope(scope,true)&&LiveHost::HasCapability(capability))
+            bits|=capability;
+    }
+    return bits;
+}
+static bool PollLiveStorage(const View& v,const std::vector<Account>& accounts,uint64_t bits,const CharacterFilter& characters,bool launch){
+    if(!bits)return false;
+    try{
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||!CurrentPublishedIdentity(v,sample->address))return false;
+        const auto a=std::find_if(accounts.begin(),accounts.end(),[&](const auto& row){return row.id==sample->address.account;});
+        if(a==accounts.end())return false;
+        uint64_t due=0;
+        std::array<uint64_t,4> tickets{};
+        {
+            std::lock_guard<std::mutex> lock(liveStorageMutex);
+            const auto now=std::chrono::steady_clock::now();
+            for(const auto domain:LiveStorage::Domains){
+                const auto bit=LiveStorage::Capability(domain);
+                if(!(bits&bit)||
+                   (domain==LiveStorage::Domain::Bags&&!characters.Accepts(sample->address)))continue;
+                const auto ticket=liveStorageCadences.ObserveDemand(domain,sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
+                liveDemandSeen=liveDemandSeen||ticket!=0;
+                if(launch&&ticket&&liveStorageCadences.Due(domain,sample->wire,false,now)){
+                    due|=bit;tickets[static_cast<size_t>(domain)]=ticket;
+                }
+            }
+        }
+        // Observe demand during cooldown, but do not launch a cooling read.
+        for(auto domain:LiveStorage::Domains)if((due&LiveStorage::Capability(domain))&&!LiveHost::CanAcquire(LiveStorage::Capability(domain)))due&=~LiveStorage::Capability(domain);
+        if(!due)return false;
+        LinkedAccount linked;linked.id=a->id;linked.generation=v.credentialEpoch;linked.permissions=a->permissions;
+        return LaunchLive(liveStorageFlight,[linked,context=sample->wire,due,characters,tickets]{
+            bool changed=false;
+            for(const auto domain:LiveStorage::Domains)if(due&LiveStorage::Capability(domain))
+                changed=TryLiveStorage(linked,domain,false,context,{},characters,tickets[static_cast<size_t>(domain)])||changed;
+            if(changed)(void)CommitIfCurrent(linked,[]{Publish("",false);return true;});
+        },sample->wire,due);
+    }catch(...){return false;}
+}
+static void PollDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet=false,bool includeGuild=false,
+    const std::string& liveScope={},const CharacterFilter& liveCharacters={},bool observeOnly=false,StorageUse use=StorageUse::Inventory,const BalanceDemand& balances={}){
+    if(!observeOnly)PollPublicProjection();
+    if(!Ready())return;
+    const bool apiEnabled=AutoRefreshPolicy::Enabled();
     static auto last=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
-    if(now-last<std::chrono::seconds(5))return;
+    const bool apiDue=now-last>=std::chrono::seconds(5);
+    const bool localWallet=RefreshEngine::WalletDemand(requested,includeWallet)&&
+        AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Wallet)&&LiveHost::HasCapability(GWL_CAP_WALLET);
+    const auto localStorage=LiveStorageDemandMask(liveScope.empty()?requested:liveScope,liveCharacters);
+    if(!localWallet&&!localStorage&&(!apiEnabled||observeOnly||!apiDue||busy.load()))return; // preserve dormant/API-only render pacing
     auto v=Snapshot();auto active=CharacterActivity::ActiveKey();
     auto selected=selectedAccount;
     const bool stats=requested==RefreshEngine::StatisticsDemand;
+    if(stats)use=StorageUse::Capacity;
     if(!stats&&selected.empty()&&v->accounts.size()>1){selected=active.first;if(selected.empty())return;}
     const auto accounts=SelectedAccounts(*v,selected);
+    // Claim InGame work before planning. Only the claimed context and
+    // capabilities defer automatic requests until publication or release.
+    if(localStorage)PollLiveStorage(*v,accounts,localStorage,liveCharacters,!observeOnly);
+    if(localWallet)PollLiveWallet(*v,accounts,!observeOnly);
+    if(!apiEnabled||observeOnly||busy.load()||!apiDue)return;
     for(const auto& a:accounts){
         if(v->blockedCredentials.count(a.id))continue;
         auto run=[&](const std::string& scope,const std::string& ch={}){
-            if(!ScopeDue(*v,a.id,scope,ch))return false;
-            last=now;Refresh({a},v->credentialEpoch,scope=="Guild access"?"Guild bank":scope,true,ch);return true;
+            if(!ch.empty()&&!liveCharacters.Matches(a.id,ch))return false;
+            if(!ScopeDue(*v,a.id,scope,ch,use,balances))return false;
+            last=now;Refresh({a},v->credentialEpoch,scope=="Guild access"?"Guild bank":scope,true,ch,
+                ch.empty()?CharacterFilter{}:liveCharacters,false,false,false,{},use,false,balances);return true;
         };
         const auto runAccount=[&]{
-            if(AccountStoragePlan(*v,a,requested,includeWallet,Now()).empty())return false;
-            last=now;Refresh({a},v->credentialEpoch,requested,true,{}, {},includeWallet,true);return true;
+            if(liveCharacters.restricted||AccountStoragePlan(*v,a,requested,includeWallet,Now(),use,balances).empty())return false;
+            last=now;Refresh({a},v->credentialEpoch,requested,true,{}, {},includeWallet,true,false,{},use,false,balances);return true;
         };
-        if(requested=="Wallet"){if(runAccount())return;continue;}
+        if(requested=="Wallet"){if(run("Wallet"))return;continue;}
         if(requested=="Guild bank"){if(run("Guild access"))return;continue;}
         if(stats){
             if(runAccount())return;
@@ -1912,9 +2668,214 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
     }
     last=now;
 }
-void PollItemDemand(const std::string& selectedAccount){PollDemand(selectedAccount,"Items");}
+LiveDemandFrame::~LiveDemandFrame(){
+    const bool seen=std::exchange(liveDemandSeen,false);
+    const bool previous=std::exchange(liveDemandPrevious,seen);
+    if(!seen&&!previous)return;
+    const auto frame=static_cast<uint64_t>(ImGui::GetFrameCount());
+    {std::lock_guard<std::mutex> lock(liveWalletMutex);liveWalletCadence.RetireUnseen(frame);}
+    {std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences.RetireUnseen(frame);}
+    {std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence.RetireUnseen(frame);}
+}
+Live::Continuity LiveObservationStatus(const GWL_Context& context,const CharacterIdentity::Address& address,uint64_t permitted,std::chrono::steady_clock::time_point now){
+    Live::Continuity result;
+    const auto view=Snapshot();
+    const bool identity=CurrentPublishedIdentity(*view,address)&&!view->inventory.privateReadFailed;
+    const auto admission=InventorySource::PublishedItemAdmission(*view,address,context,permitted,now);
+    {
+        std::lock_guard<std::mutex> lock(liveStorageMutex);
+        for(auto domain:LiveStorage::Domains){
+            const auto bit=LiveStorage::Capability(domain);
+            result.Add(bit,liveStorageCadences.Demanded(domain,context)&&AutoScope(LiveStorage::Scope(domain),true),
+                liveStorageCadences.CurrentStamp(domain,context,now).has_value(),
+                identity&&admission.receipts.count(LiveStorage::Scope(domain))!=0,
+                liveStorageCadences.DemandOverdue(domain,context,now));
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(liveWalletMutex);
+        result.Add(GWL_CAP_WALLET,liveWalletCadence.Demanded(context)&&AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Wallet),
+            liveWalletCadence.CurrentStamp(context,now).has_value(),
+            identity&&(permitted&GWL_CAP_WALLET)&&view->liveWalletReceipt.CurrentStamp(context,now).has_value(),
+            liveWalletCadence.DemandOverdue(context,now));
+    }
+    {
+        std::lock_guard<std::mutex> lock(livePetsMutex);
+        // Receipt validity is independent of the number or truth of observed ownership facts.
+        const bool committed=livePetsCadence.CurrentStamp(context,now).has_value();
+        result.Add(GWL_CAP_RANGER_PETS,livePetsCadence.Demanded(context)&&AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Characters),
+            committed,committed&&identity&&(permitted&GWL_CAP_RANGER_PETS),livePetsCadence.DemandOverdue(context,now));
+    }
+    return result;
+}
+void PollItemDemand(const std::string& selectedAccount){PollDemand(selectedAccount,"Items",false,false,{},{},false,StorageUse::UsableStock);}
+// Actual visible Pets demand only. A managed independent local lane and
+// exact character publication gate own the operation; no new timer or HTTP.
+void PollPetDemand(const CharacterIdentity::Address& address){
+    try{
+        if(!AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Characters)||
+           !Ready()||address.binding.evidence.profession!="Ranger"||
+           !LiveHost::HasCapability(GWL_CAP_RANGER_PETS))return;
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||!CharacterIdentity::SameAddress(address,sample->address))return;
+        uint64_t ticket=0;
+        {
+            std::lock_guard<std::mutex> lock(livePetsMutex);
+            ticket=livePetsCadence.ObserveDemand(sample->wire,static_cast<uint64_t>(ImGui::GetFrameCount()));
+            liveDemandSeen=liveDemandSeen||ticket!=0;
+            if(!ticket||!livePetsCadence.Due(sample->wire,false,std::chrono::steady_clock::now()))return;
+        }
+        if(!LiveHost::CanAcquire(GWL_CAP_RANGER_PETS))return;
+        LinkedAccount account;account.id=address.account;account.generation=address.credentialGeneration;
+        (void)LaunchLive(livePetsFlight,[account,address,context=sample->wire,ticket]{
+            Background::Checkpoint();
+            if(!AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Characters)||!LiveHost::CanAcquire(GWL_CAP_RANGER_PETS))return;
+            const auto current=LiveHost::CurrentGameplay();
+            if(!current||!CharacterIdentity::SameAddress(address,current->address)||
+               !gwl_contract::same_context(context,current->wire))return;
+            const auto request=LiveHost::NewGameplayRequest(*current);
+            if(!request)return;
+            {
+                std::lock_guard<std::mutex> lock(livePetsMutex);
+                if(!livePetsCadence.DemandCurrent(context,ticket)||!livePetsCadence.Claim(context,false,std::chrono::steady_clock::now()))return;
+            }
+            const auto catalog=PublicCatalog::Get();
+            const auto stamp=Cache::ObservationTime();
+            const auto demanded=[&]{
+                std::lock_guard<std::mutex> lock(livePetsMutex);
+                return livePetsCadence.DemandCurrent(context,ticket);
+            };
+            const auto result=LiveHost::ReadPets(*request,GWL_MAX_PETS,[&]()->std::optional<GWL_Context>{
+                const auto fresh=LiveHost::CurrentGameplay();
+                return fresh&&demanded()?std::optional<GWL_Context>(fresh->wire):std::nullopt;
+            });
+            const auto received=std::chrono::steady_clock::now();
+            if(Live::CaptureDeferred(result)){std::lock_guard<std::mutex> lock(livePetsMutex);livePetsCadence.Deferred(context,received);}
+            if(result.disposition!=Live::ReadDisposition::Accepted)return;
+            const auto pets=PetOwnership::LiveEvidence::QualifiedRoster(result.rows,
+                (result.extensionCapabilities&GWL_CAP_RANGER_OWNERSHIP)!=0);
+            if(std::any_of(result.rows.begin(),result.rows.end(),[&](const auto& row){
+                return row.pet_id.state==GWL_VALUE_KNOWN&&row.pet_id.value&&!PublicCatalog::FindPet(catalog->pets,row.pet_id.value);
+            }))GW2API::FetchPetsAsync();
+            using H=Live::FailurePolicy::HostAdmission;
+            if(pets.empty()){LiveHost::ReportAdmission(GWL_CAP_RANGER_PETS,*request,H::NoFacts);return;}
+            const auto stillCurrent=[&]{return CurrentLiveContext(context)&&demanded();};
+            const bool committed=CommitIfCharacterCurrent(account,address,[&]{
+                if(!stillCurrent())return false;
+                const auto positives=PetOwnership::LiveEvidence::PositiveOwnership(pets);
+                // Historical ownership is separate from current roster facts.
+                // A persistence failure cannot erase independently observed false.
+                const bool saved=RecordCommittedPets(address,positives,stillCurrent);
+                if(!stillCurrent())return false;
+                std::lock_guard<std::mutex> lock(livePetsMutex);
+                if(!livePetsCadence.DemandCurrent(context,ticket))return false;
+                livePetsCadence.Accepted(context,stamp,received);
+                livePetRows.Accept(pets,livePetsCadence.PublishedReceipt());
+                (void)saved;
+                return true;
+            });
+            LiveHost::ReportAdmission(GWL_CAP_RANGER_PETS,*request,committed?H::Admitted:H::Withheld);
+        });
+    }catch(...){}
+}
 namespace InventorySource {
-std::shared_ptr<const ReadModel> Read(){return Snapshot();}
+std::shared_ptr<const ReadModel> Read(){
+    const auto base=Snapshot();
+    if(LiveHost::Status().enabled)return base;
+    static std::mutex mutex;
+    static std::weak_ptr<const ReadModel> previous;
+    static std::shared_ptr<const ReadModel> api;
+    std::lock_guard<std::mutex> lock(mutex);
+    if(previous.lock()!=base||!api){
+        auto next=std::make_shared<ReadModel>(*base);
+        RemoveLiveConflicts(*next);
+        previous=base;api=std::move(next);
+    }
+    return api;
+}
+std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount){
+    const auto base=Read();
+    // Render-owned derived publication. No private IO or new acquisition.
+    // Rebuild only when the immutable base or actual equipment receipt changes.
+    using Key=std::tuple<std::string,std::string,int64_t,uint64_t,bool,int64_t>;
+    struct Entry {CharacterIdentity::Address address;int64_t stamp;std::shared_ptr<const Character> body;
+        std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances;
+        std::shared_ptr<const Live::Configuration::Persistence::BrowsingBodies> bodies;
+        std::shared_ptr<const Live::Configuration::Persistence::BrowsingHistory> history;
+        int64_t instanceStamp;};
+    static std::weak_ptr<const ReadModel> prior;
+    static std::shared_ptr<const ReadModel> display;
+    static std::vector<Key> previous;
+    if(base->inventory.privateReadFailed||!LiveHost::Status().enabled){
+        prior.reset();display.reset();previous.clear();return base;
+    }
+    std::vector<Key> keys;std::vector<Entry> entries;
+    uint64_t version=0;
+    const auto characters=GW2API::GetCharactersWithRevision(version);
+    for(const auto& account:SelectedAccounts(*base,selectedAccount)){
+        if(base->blockedCredentials.count(account.id))continue;
+        const auto bindings=base->bindings.find(account.id);
+        if(bindings==base->bindings.end())continue;
+        for(const auto& [name,binding]:bindings->second){
+            CharacterIdentity::Address address{account.id,name,binding,base->credentialEpoch};
+            Character identity;identity.account_name=account.id;identity.name=name;identity.profession=binding.evidence.profession;
+            identity.created=binding.evidence.created;identity.race=binding.evidence.race;
+            const Character* ch=&identity;
+            if(characters){
+                const auto it=std::find_if(characters->begin(),characters->end(),[&](const Character& row){
+                    return row.account_name==account.id&&row.name==name;
+                });
+                if(it!=characters->end())ch=&*it;
+            }
+            const auto retained=LiveHost::RetainedConfigurationForDisplay(*ch);
+            if(!retained||(!retained->body&&!retained->instances&&(!retained->bodies||!retained->bodies->equipmentStamp))||
+               !CharacterIdentity::SameAddress(retained->address,address))continue;
+            const auto stamp=retained->InventoryDisplayStamp();
+            if(stamp<=0)continue;
+            keys.emplace_back(account.id,name,stamp,retained->serial,true,ch->api_observed_us[CharacterScopes::Index(CharacterScopes::Tabs)]);
+            entries.push_back({address,stamp,retained->body,retained->instances,retained->bodies,retained->history,retained->instanceObservedUs});
+        }
+    }
+    const bool priorFields=std::any_of(base->inventory.liveItems.begin(),base->inventory.liveItems.end(),
+        [](const auto& row){return row.priorCountUs>0||row.priorDetails;});
+    std::map<NativeInventory::BagOwner,int64_t> logins;
+    if(priorFields){
+        std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
+        for(const auto& entry:base->inventory.liveBagLatest){
+            const auto login=CharacterActivity::State().LastLogin(entry.first);
+            logins.emplace(entry.first,login);
+            keys.emplace_back(entry.first.first,entry.first.second,login,0,false,0);
+        }
+    }
+    if(entries.empty()&&!priorFields){prior.reset();display.reset();previous.clear();return base;}
+    if(prior.lock()==base&&previous==keys&&display)return display;
+    auto next=std::make_shared<ReadModel>(*base);
+    if(priorFields)next->operational=base;
+    if(priorFields)for(auto& row:next->inventory.liveItems)
+        ProjectStorageDetails(row,row.slot.scope=="Bags"?logins[{row.slot.account,row.slot.character}]:0);
+    for(const auto& entry:entries){
+        if(entry.bodies&&entry.history&&entry.bodies->equipmentStamp)
+            ProjectBrowsingEquipmentReferences(*next,entry.address,*entry.bodies,*entry.history,entry.instances.get(),entry.instanceStamp,entry.stamp);
+        else if(entry.instances)ProjectEquipmentInstanceReferences(*next,entry.address,*entry.instances,entry.instanceStamp,nullptr,entry.stamp);
+        else if(entry.body)ProjectEquipmentReferences(*next,entry.address,*entry.body,entry.stamp);
+    }
+    for(auto& row:next->inventory.liveItems)if(row.slot.equipmentReference&&row.slot.id){
+        if(const auto definition=GW2API::GetItemInfo(row.slot.id)){
+            row.name=definition->name;row.rarity=definition->rarity;row.type=definition->type;row.chat=definition->chat_link;
+            if(definition->details.is_object()){
+                const auto field=[&](const char* name){const auto it=definition->details.find(name);
+                    return it!=definition->details.end()&&it->is_string()?it->get<std::string>():std::string{};};
+                if(row.type=="Armor"||row.type=="Weapon")row.subtype=field("type");
+                if(row.type=="Armor")row.armorWeight=field("weight_class");
+            }
+        }
+    }
+    ReconcileInstalledEquipment(*next);
+    std::sort(next->inventory.liveItems.begin(),next->inventory.liveItems.end(),[](const auto& a,const auto& b){
+        return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
+    });
+    prior=base;previous=std::move(keys);display=std::move(next);return display;
+}
 Progress ReadProgress(uint64_t epoch){
     Progress p;
     {std::lock_guard<std::mutex> lock(viewMutex);if(progressEpoch==epoch){
@@ -1924,11 +2885,123 @@ Progress ReadProgress(uint64_t epoch){
     p.busy=busy.load();return p;
 }
 bool Busy(){return busy.load();}
-bool IsScopeFresh(const std::string& account,const std::string& scope,const std::string& character,int64_t success){return ScopeFresh(account,scope,character,success);}
+bool IsStoredScopeUsable(const ReadModel& v,const std::string& account,const std::string& scope,
+    const std::string& character,std::optional<int64_t> observed){
+    const auto it=v.scopes.find({account,scope,character});
+    return StoredScopeReady(v,account,scope,character)&&ScopeFresh(account,scope,character,observed.value_or(it->second.success));
+}
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row){return Fresh(v,row);}
+NativeInventory::LiveItemAdmission CurrentLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount){
+    if(v.inventory.privateReadFailed)return {};
+    try{
+        const auto sample=LiveHost::CurrentGameplay();
+        if(!sample||!CurrentPublishedIdentity(v,sample->address))return {};
+        const auto accounts=SelectedAccounts(v,selectedAccount);
+        const auto account=std::find_if(accounts.begin(),accounts.end(),[&](const auto& a){return a.id==sample->address.account;});
+        if(account==accounts.end())return {};
+        uint64_t permitted=0;
+        for(const auto domain:LiveStorage::Domains){
+            const auto bit=LiveStorage::Capability(domain);
+            if(LiveHost::HasCapability(bit))permitted|=bit;
+        }
+        auto admission=PublishedItemAdmission(v,sample->address,sample->wire,permitted,std::chrono::steady_clock::now());
+        if(LiveHost::HasCapability(GWL_CAP_EQUIPMENT_BINDING)){
+            const auto equipment=LiveHost::CurrentConfiguration(sample->address.account,sample->address.name,GW2API::GetCharacterDataRevision());
+            if(equipment.activeEquipment&&equipment.equipmentSelection>0&&
+               equipment.activeEquipment->active_equipment_tab==equipment.equipmentSelection)
+                AdmitEquipmentBindings(v,sample->address,*equipment.activeEquipment,admission);
+        }
+        return admission;
+    }catch(...){return {};}
+}
+NativeInventory::LiveItemAdmission DisplayLiveItemAdmission(const ReadModel& v,const std::string& selectedAccount){
+    auto admission=CurrentLiveItemAdmission(v,selectedAccount);
+    if(v.inventory.privateReadFailed||!LiveHost::Status().enabled)return {};
+    admission.equipmentReferences=v.displayEquipmentReferences;
+    std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
+    const auto& activity=CharacterActivity::State();
+    for(const auto& account:SelectedAccounts(v,selectedAccount)){
+        const auto bindings=v.bindings.find(account.id);
+        if(bindings!=v.bindings.end())
+            for(const auto& entry:bindings->second)AdmitRetainedBags(v,admission,activity,account.id,entry.first);
+        AdmitStorageHistory(v,admission,activity,account.id);
+    }
+    return admission;
+}
+std::vector<NativeInventory::Slot> CurrentLiveItemLocations(const ReadModel& v,uint32_t id,const std::string& selectedAccount){
+    return CurrentItemLocations(v,id,CurrentLiveItemAdmission(v,selectedAccount));
+}
+std::optional<int64_t> CurrentLiveWalletStamp(const ReadModel& v,const std::string& account){
+    if(account.empty()||v.inventory.privateReadFailed||v.blockedCredentials.count(account))return {};
+    const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==account;});
+    if(a==v.accounts.end())return {};
+    try{
+        if(!LiveHost::HasCapability(GWL_CAP_WALLET))return {};
+        const auto current=LiveHost::CurrentGameplay();
+        if(!current||current->address.account!=account||!CurrentPublishedIdentity(v,current->address))return {};
+        return v.liveWalletReceipt.CurrentStamp(current->wire,std::chrono::steady_clock::now());
+    }catch(...){return {};}
+}
+bool IsWalletFresh(const ReadModel& v,const NativeInventory::WalletRow& row){
+    if(v.inventory.privateReadFailed||v.blockedCredentials.count(row.account))return false;
+    if(row.source!=WalletEvidence::Live)return LiveWallet::ApiEvidence(row)&&IsStoredScopeUsable(v,row.account,"Wallet");
+    const auto stamp=CurrentLiveWalletStamp(v,row.account);
+    return stamp&&*stamp==row.observedUs;
+}
+std::optional<int64_t> WalletBalance(const ReadModel& v,const std::string& account,uint32_t currency){
+    if(v.inventory.privateReadFailed||v.blockedCredentials.count(account))return {};
+    const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const auto& row){return row.id==account;});
+    if(a==v.accounts.end())return {};
+    const auto row=std::find_if(v.inventory.wallet.begin(),v.inventory.wallet.end(),[&](const auto& r){return r.account==account&&r.id==currency;});
+    const bool api=ScopePermitted(*a,"Wallet")&&IsStoredScopeUsable(v,account,"Wallet");
+    return LiveWallet::SelectBalance(row==v.inventory.wallet.end()?nullptr:&*row,api,
+        row!=v.inventory.wallet.end()&&row->source==WalletEvidence::Live&&IsWalletFresh(v,*row));
+}
+const char* RetainedWarning(const ReadModel& v,const std::string& account,const std::string& scope,
+    const std::string& character,std::optional<int64_t> observed,uint32_t item){
+    const auto a=std::find_if(v.accounts.begin(),v.accounts.end(),[&](const Account& row){return row.id==account;});
+    const auto it=v.scopes.find({account,scope,character});
+    const auto now=Now();
+    if(a==v.accounts.end()||v.blockedCredentials.count(account))return RefreshStatus::AccessLabel(RefreshStatus::Access::Unverified);
+    const bool conflict=item?HasStorageConflict(v,account,scope,character,item):it!=v.scopes.end()&&it->second.liveConflict;
+    const ScopeState* state=it==v.scopes.end()?nullptr:&it->second;
+    std::optional<ScopeState> selected;
+    if(state&&state->liveConflict!=conflict){
+        selected=*state;selected->liveConflict=conflict;state=&*selected;
+    }
+    auto evidence=InspectStorageScope(account,scope,character,state,ScopePermitted(*a,scope),now);
+    if(observed&&evidence.success>0&&evidence.success<=now){evidence.success=*observed;evidence.fresh=!conflict&&ScopeFresh(account,scope,character,*observed);}
+    if(conflict&&evidence.access==RefreshStatus::Access::Allowed&&!evidence.failed)
+        return "Storage changed since API retrieval";
+    return RefreshStatus::RetainedWarning(evidence,now);
+}
+const char* RetainedWarning(const NativeInventory::GuildRow& g){
+    const ScopeState state{g.id,"Guild bank",{},g.status,g.success,g.attempted};
+    const auto now=Now();
+    return RefreshStatus::RetainedWarning(InspectStorageScope(g.id,"Guild bank",{},&state,true,now),now);
+}
 bool IsGuildFresh(const NativeInventory::GuildRow& g){return GuildFresh(g);}
 RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,const std::string& character,const NativeInventory::ScopeState* state,bool permitted,int64_t now,RefreshStatus::Phase phase){return InspectStorageScope(account,scope,character,state,permitted,now,phase);}
-void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild){PollDemand(selectedAccount,requested,includeWallet,includeGuild);}
+RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std::string& scope,const std::string& character,
+    const NativeInventory::ScopeState* stored,const NativeInventory::ScopeState* live,bool permitted,int64_t now,RefreshStatus::Phase phase,
+    std::optional<int64_t> coverage){
+    auto retained=InspectStorageScope(account,scope,character,stored,permitted,now,phase,coverage);
+    if((coverage&&RefreshEngine::InGameFresh(*coverage,now))||retained.phase==RefreshStatus::Phase::Working)return retained;
+    // A live terminal result must be demonstrably newer than the stored
+    // evidence. Equal-second ambiguous results wait for publication.
+    if(phase==RefreshStatus::Phase::Idle&&live&&live->status!="Refreshing"&&
+       (!stored||(live->success>=stored->success&&live->attempted>=stored->attempted&&
+         (live->success>stored->success||live->attempted>std::max(stored->attempted,stored->success)))))
+        retained=RefreshStatus::WithActivityOutcome(std::move(retained),InspectStorageScope(account,scope,character,live,permitted,now,phase));
+    return retained;
+}
+void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild,
+    const std::string& liveScope,const CharacterFilter& liveCharacters,const RefreshEngine::BalanceDemand& balances){
+    PollDemand(selectedAccount,requested,includeWallet,includeGuild,liveScope,liveCharacters,false,StorageUse::Inventory,balances);
+}
+void ObserveVisibleLiveDemand(const std::string& selectedAccount,const std::string& requested){
+    PollDemand(selectedAccount,requested,false,false,{},{},true);
+}
 void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild,RefreshStatus::Receipt receipt){Refresh(accounts,epoch,scope,false,{},characters,includeWallet,false,includeGuild,receipt);}
 }
 

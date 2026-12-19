@@ -78,5 +78,32 @@ int case_callback_lifetime(int,char**) {
     AlterEgo::Callbacks::UiInbox<unsigned,2> limited;
     limited.Push(1);limited.Push(2);limited.Push(3);
     auto newest=limited.Take();assert(newest.size()==2&&newest.front()==2&&newest.back()==3);
+    // Drain is the actual render path; shutdown continues to use Take.
+    unsigned consumed=0;
+    limited.Drain([&](unsigned){assert(false);});
+    limited.Push(4);
+    limited.Drain([&](unsigned value){assert(value==4);++consumed;limited.Push(5);});
+    limited.Drain([&](unsigned value){assert(value==5);++consumed;});
+    limited.Drain([&](unsigned){assert(false);});
+    assert(consumed==2&&limited.Take().empty());
+    {
+        AlterEgo::Callbacks::UiInbox<unsigned,256> racing;
+        std::atomic<unsigned> received{0};
+        constexpr unsigned count=20000;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+        std::thread producer([&]{
+            for(unsigned i=0;i<count;++i){
+                while(i-received.load(std::memory_order_acquire)>=128){
+                    assert(std::chrono::steady_clock::now()<deadline);std::this_thread::yield();
+                }
+                racing.Push(i);
+            }
+        });
+        while(received.load()<count){
+            racing.Drain([&](unsigned value){assert(value==received.load());received.fetch_add(1,std::memory_order_release);});
+            assert(std::chrono::steady_clock::now()<deadline);std::this_thread::yield();
+        }
+        producer.join();assert(racing.Take().empty());
+    }
     return 0;
 }

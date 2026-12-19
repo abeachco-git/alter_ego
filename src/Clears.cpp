@@ -1,6 +1,5 @@
-#include "SettingsStore.h"
+#include "RepositoryTiming.h"
 #include "UntrustedInput.h"
-#include "AchievementDefinitionOwner.h"
 #include "AccountIdentity.h"
 #include "CallbackLifetime.h"
 #include "BackgroundWorkers.h"
@@ -26,32 +25,30 @@
 #include <nlohmann/json.hpp>
 #include "GW2API.h"
 #include "NativeProgress.h"
+#include "AchievementRuntime.h"
+#include "LiveVaultPolicy.h"
+#include "LiveClearsPolicy.h"
+#include "PublicCatalog.h"
+#include "LiveRuntime.h"
+#include "ObservationTime.h"
 #include "ArenaNetTransport.h"
 #include "HttpClient.h"
 #include "AddonShared.h"
 #include "UIControls.h"
-#include "UIContentMeasurementImGui.h"
 #include "Clears.h"
+#include "VaultView.h"
+#include "VaultReminderUI.h"
+#include "CompletionPresentation.h"
+#include "CompletionViews.h"
 #include "ClearsRotation.h"
-#include "StrikeDisplayName.h"
-#include "StrikePicker.h"
+#include "WikiRotationCore.h"
 #include "ClearsReset.h"
-#include "ClearsPublicEpoch.h"
+#include "ClearsPublicRuntime.h"
 #include "SectionRefresh.h"
 #include "AutoRefreshPolicy.h"
-#include "FractalScales.h"
-#include "SectionLayout.h"
-#include "FractalCardLayout.h"
-#include "CompletionTheme.h"
-#include "RaidChipWidths.h"
 #include "RefreshUI.h"
-#include "IconManager.h"
-#include "VaultAssistanceUI.h"
-#include "VaultObjectiveFacts.h"
 #include "WikiEventRuntime.h"
 #include "WikiConsumerRuntime.h"
-#include "WeeklyRaidModifiers.h"
-#include "PublicCatalog.h"
 #include "StoragePaths.h"
 #include "CompletionCache.h"
 
@@ -59,24 +56,8 @@
 // Clears - Data types and module-private state
 // =========================================================================
 
-// Achievement category IDs
-static constexpr uint32_t CAT_DAILY_FRACTALS = 88;
-static constexpr uint32_t CAT_DAILY_BOUNTIES = 475;
-static constexpr uint32_t CAT_WEEKLY_RAIDS   = 477;
+using namespace AlterEgo::ClearsPublicRuntime;
 static constexpr uint32_t ACH_WEEKLY_STRIKES = ClearsPublicEpoch::WeeklyStrikeId;
-// Public membership and definitions only; deliberately not persisted with any account.
-static ClearsPublicEpoch::Cache g_ClearsPublicEpochs;
-
-struct ClearEntry {
-    uint32_t id = 0;
-    std::string name;
-    std::string tier;
-    bool done = false;
-    int32_t current = 0;
-    int32_t max = 0;
-    std::vector<std::string> bitNames;
-    std::vector<bool> bitDone;
-};
 
 // Module-private state (not accessible outside this TU)
 static std::vector<ClearEntry> g_DailyFractals;
@@ -99,7 +80,7 @@ static bool g_ClearsDailyRolloverPending = false;
 static std::array<ClearsReset::RetryState,4> g_ClearsSectionRetry,g_ClearsProgressRetry;
 static std::array<std::vector<ClearEntry>,2> g_ClearsPriorWeekly;
 static std::array<std::time_t,4> g_ClearsSectionSuccess{};
-static std::atomic<long long> g_ClearsDailyRolloverRetryAtMs{0};
+static std::atomic<long long> g_ClearsRetryAtMs{0};
 static constexpr const char* ClearKeys[]={"dailyFractals","dailyBounties","weeklyWings","weeklyStrikes"};
 static constexpr const char* ClearLabels[]={"Daily Fractals","Daily Raid Bounties","Weekly Raids","Weekly Strikes"};
 static void UpdateClearsRetryLocked(){
@@ -108,7 +89,7 @@ static void UpdateClearsRetryLocked(){
     long long next=0;
     for(const auto* retries:{&g_ClearsSectionRetry,&g_ClearsProgressRetry})
         for(const auto& retry:*retries)if(retry.at>0&&(next==0||retry.at<next))next=retry.at;
-    g_ClearsDailyRolloverRetryAtMs=next;
+    g_ClearsRetryAtMs=next;
 }
 static bool ClearDefinitionsMissing(size_t i){
     return i==0?g_DailyFractals.empty():i==1?g_DailyBounties.empty():i==2?g_WeeklyWings.empty():!g_WeeklyStrikes.id;
@@ -117,10 +98,9 @@ static std::time_t g_ClearsLastSuccessTime = 0;
 static std::chrono::steady_clock::time_point g_ClearsSuccessUntil{};
 // A completion query can be outstanding even though category fetching is done.
 // Track it separately so navigating between tabs cannot duplicate API queries.
-static uint64_t g_ClearsGeneration=0,g_VaultGeneration=0;
+static std::atomic<uint64_t> g_ClearsGeneration{0},g_VaultGeneration{0};
 static std::atomic<bool> g_ClearsCompletionInFlight{false};
-static std::atomic<long long> g_ClearsQueryStartedAtMs{0};
-static constexpr long long CLEARS_QUERY_TIMEOUT_MS = 120000;
+// The worker/broker/transport owns completion; no render-thread deadline.
 
 // Public globals — declared extern in Clears.h, accessed from dllmain.cpp
 std::atomic<bool> g_ClearsFetched{false};
@@ -142,7 +122,8 @@ static bool g_VaultInitialAttempted = false;
 static bool g_VaultResponsesOK[3] = {};
 static std::array<std::time_t,3> g_VaultSectionSuccess{};
 static bool g_VaultTerminal[3]={};
-static bool g_VaultBatchFailed=false,g_VaultPermissionDenied=false;
+static bool g_VaultBatchFailed=false;
+static AlterEgo::NativeProgress::LiveVault::ApiAccess g_VaultApiAccess;
 static std::time_t g_VaultLastSuccessTime = 0;
 // Protected by g_ClearsMutex; complete only when all periods are verified.
 static void UpdateVaultFreshness(){
@@ -159,7 +140,7 @@ static long long g_VaultRetryAtMs = 0;
 static AlterEgo::AutoRefreshPolicy::RetryIntent g_VaultRetryIntent;
 static bool g_VaultRetryNeeded[3] = {};
 static int g_VaultRetryAttempts[3] = {};
-static long long g_VaultRequestStartMs = 0;
+static std::array<int64_t,2> g_VaultRequestEpochs{};
 // Rollover confirmation is separate from rate-limit/BUSY retries above.
 static VaultPeriod g_VaultPriorDaily;
 static bool g_VaultDailyRolloverPending = false;
@@ -178,7 +159,6 @@ static bool VaultRolloverPending(uint8_t i){
 
 static std::string g_VaultRequestAccount;
 static AlterEgo::NativeAccounts::LinkedAccount g_VaultRequestCredential;
-static constexpr long long VAULT_TIMEOUT_MS = 120000;
 std::atomic<bool> g_VaultNeedRequery{false};
 
 static std::string g_ClearsCacheAccount; // the account represented by current Clears data
@@ -189,22 +169,7 @@ static std::string g_VaultCacheAccount;  // the account represented by current V
 static std::mutex g_ClearsSaveMutex;
 static std::mutex g_VaultSaveMutex;
 
-static bool g_ShowVaultAssistance = true;
-static bool g_VaultHideComplete = false;   // hide claimed vault objectives
-static bool g_ClearsHideComplete = false;  // hide completed clear encounters
-namespace SL = AlterEgo::SectionLayout;
-static std::array<SL::Mode,4> g_ClearLayouts{};
-static std::array<SL::Mode,3> g_VaultLayouts{};
-static bool g_ShowBountyNextReset = true;
-static bool g_FractalForecastOpen=true,g_BountyForecastOpen=true;
-static bool g_ShowFractalNextResets = true; // show upcoming daily fractal forecast
-static bool g_VaultOpen[3] = {true, true, true}; // Daily, Weekly, Special
-static void LoadClearUiSettings();
-static void SaveClearUiSettings();
-static bool RenderVaultSectionToggle(int index, const char* title,
-                                     const char* suffix,
-                                     const char* summary,
-                                     bool summaryComplete,std::chrono::system_clock::time_point seasonEnd);
+using AlterEgo::CompletionViews::LoadClearUiSettings;
 static std::chrono::system_clock::time_point g_VaultLastDailyReset{};
 static std::chrono::system_clock::time_point g_VaultLastWeeklyReset{};
 static std::chrono::system_clock::time_point g_VaultSeasonEnd{};
@@ -212,6 +177,37 @@ static std::chrono::system_clock::time_point g_PublicVaultSeasonEnd{};
 static int64_t g_PublicVaultSeasonSuccess=0,g_PublicVaultSeasonAttempt=0;
 static bool g_PublicVaultSeasonPending=false;
 static uint64_t g_VaultSeasonRevision=0,g_VaultRequestSeasonRevision=0;
+namespace LV=AlterEgo::NativeProgress::LiveVault;
+namespace LH=AlterEgo::Live::RuntimeHost;
+// Protected by the existing completion owner; never persisted as API data.
+static LV::Cadence g_LiveVaultCadence;
+static LV::DemandEpoch g_LiveVaultDemand;
+static bool g_LiveVaultPending=false;
+static std::string g_VaultPendingAccount;
+static uint64_t g_VaultPendingDemand=0;
+struct LiveVaultEvidence {
+    LV::Fence fence;
+    GWL_Context context{};
+    int64_t stamp=0;
+    LV::Progress progress;
+};
+static LiveVaultEvidence g_LiveVaultEvidence;
+static std::array<LV::IndependentGroupState,3> g_IndependentVaultEvidence;
+namespace LC=AlterEgo::LiveClears;
+static std::array<LC::Category,3> g_LiveClearCategories;
+static std::array<int64_t,4> g_ClearApiObservedUs{},g_ClearApiMembershipUs{};
+static uint64_t g_LiveClearCredential=0;
+static LV::DemandEpoch g_LiveClearDemand;
+static AlterEgo::LiveDemand::Cadence<AlterEgo::RefreshEngine::LiveReadScope::Clears> g_LiveClearCadence;
+static bool g_LiveClearPending=false;
+static std::array<bool,3> g_LiveClearPendingCategories{};
+static uint64_t g_LiveClearPendingDemand=0;
+static std::string g_LiveClearAccount;
+struct VaultDisplayCoverage {
+    std::string account;
+    std::array<int64_t,3> ends{};
+    std::array<bool,3> complete{},admitted{},liveDeadline{};
+};
 
 // =========================================================================
 // Clears - Backend (reset calculations, fetch, API response)
@@ -220,9 +216,10 @@ static uint64_t g_VaultSeasonRevision=0,g_VaultRequestSeasonRevision=0;
 // Forward declarations of private helpers
 static nlohmann::json CaptureClearsCacheLocked();
 static bool PersistClearsCache(const std::string& account,const nlohmann::json& snapshot);
-static std::string ShortenFractalName(const std::string& name);
 static void FetchClears(bool manual=false);
-static void SendClearsAchQuery(bool skipCompletedSections = false,bool manual=false);
+static void SendClearsAchQuery(bool skipCompletedSections = false,bool manual=false,
+    const AlterEgo::NativeAccounts::LinkedAccount* owner=nullptr,
+    std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> verified={});
 static std::atomic<bool> g_ClearsPendingManual{false};
 static void FetchVaultData(bool skipClaimedSections = false);
 // Sorted IDs are used for a conservative post-reset freshness check.
@@ -240,8 +237,6 @@ static void RequestVaultSection(uint8_t type,const std::string& account,const Al
 static nlohmann::json CaptureVaultCacheLocked();
 static bool PersistVaultCache(const std::string& account,const nlohmann::json& snapshot);
 static void RenderClearsTabContent(const std::string& dailyResetStr, const std::string& weeklyResetStr);
-static void RenderVaultPeriodSection(int sectionIndex, const char* title, const char* resetLabel,
-                                     const VaultPeriod& period,std::chrono::system_clock::time_point seasonEnd);
 static void RenderVaultTab(const std::string& dailyResetStr, const std::string& weeklyResetStr);
 
 // Calculate the most recent daily reset (00:00 UTC) before 'now'
@@ -344,6 +339,7 @@ static long long NowMs() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+static LV::Fence LiveVaultFenceLocked(std::time_t now);
 // Caller owns g_ClearsMutex. The same section inspection feeds automatic
 // entry/recurring demand and the shared footer; reset validation stays separate.
 static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_t now,long long tick,bool manual=false){
@@ -356,16 +352,326 @@ static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_
     const auto readyAt=reset>0?reset+ClearsReset::kResetBufferSeconds:0;
     const VaultPeriod* periods[]={&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial};
     const auto& retry=g_VaultSectionRetry[i];
-    const bool complete=AlterEgo::SectionRefresh::VaultClaimed(*periods[i])&&(i!=2||(end>now));
-    return AlterEgo::SectionRefresh::Inspect(g_VaultSectionSuccess[i],now,
+    const bool complete=!g_VaultApiAccess.Denied(i)&&AlterEgo::SectionRefresh::VaultClaimed(*periods[i],i<2)&&(i!=2||(end>now));
+    auto scope=AlterEgo::SectionRefresh::Inspect(g_VaultSectionSuccess[i],now,
         i==2?F::BrowseSeconds:F::ObjectiveSeconds(),F::Offset(g_VaultCacheAccount+"/vault/"+std::to_string(i)),
         readyAt,readyAt,complete,VaultRolloverPending(i)||retry.at!=0,retry.Remaining(tick),
         AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault),manual,i==2&&expired);
+    if(!manual&&i==2&&!expired&&!VaultRolloverPending(i)&&!retry.at&&LH::Status().enabled){
+        if(const auto observed=g_IndependentVaultEvidence[i].SpecialCoverage(LiveVaultFenceLocked(now),*periods[i],
+            now,AlterEgo::NativeAccounts::SelectionRevision().credentials))
+            return AlterEgo::RefreshStatus::Observed(*observed,false,scope.automatic);
+    }
+    if(!manual&&scope.eligibility.due&&AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault)&&
+       (LH::InitializingFor(g_VaultCacheAccount)||(g_LiveVaultPending&&g_VaultPendingAccount==g_VaultCacheAccount&&
+        g_LiveVaultDemand.Current(g_VaultPendingDemand)))){
+        scope.eligibility={};scope.phase=AlterEgo::RefreshStatus::Phase::Working;
+    }
+    if(g_VaultApiAccess.Denied(i))scope.access=AlterEgo::RefreshStatus::Access::Denied;
+    return scope;
+}
+// Called only with g_ClearsMutex. Current epoch and API snapshot identity
+// fence a display-only receipt across resets, account switches and refresh.
+static LV::Fence LiveVaultFenceLocked(std::time_t now=std::time(nullptr)){
+    LV::Fence f;f.account=g_VaultCacheAccount;f.generation=g_VaultGeneration.load();
+    f.seasonRevision=g_VaultSeasonRevision;
+    const auto wall=std::chrono::system_clock::from_time_t(now);
+    const auto end=std::chrono::system_clock::to_time_t(g_VaultSeasonEnd);
+    f.epochs={ResetEpoch(CalcLastDailyReset(wall)),ResetEpoch(CalcLastWeeklyReset(wall)),end};
+    const VaultPeriod* periods[]={&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial};
+    for(size_t i=0;i<3;++i){
+        f.success[i]=g_VaultSectionSuccess[i];
+        const auto minimum=i==2?g_VaultSpecialResetEpoch:f.epochs[i];
+        f.eligible[i]=!g_VaultApiAccess.Denied(i)&&!periods[i]->objectives.empty()&&LV::PeriodCurrent(f,i,now)&&
+            !VaultRolloverPending(static_cast<uint8_t>(i))&&
+            (i<2?minimum>0&&now>=minimum+ClearsReset::kResetBufferSeconds:end>now)&&
+            AlterEgo::SectionRefresh::VerifiedPeriod(f.success[i],now,minimum>0?minimum+ClearsReset::kResetBufferSeconds:0);
+    }
+    return f;
+}
+static void PollLiveVault(){
+    bool claimed=false;
+    try{
+        const auto sample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
+        if(!sample){
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            g_LiveVaultDemand.ConsumeManual();
+            return;
+        }
+        const bool independent=LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT);
+        const bool canAcquire=LH::CanAcquire(GWL_CAP_VAULT);
+        LV::Fence fence;
+        uint64_t demand=0;
+        bool manual=false;
+        std::vector<GWL_VaultExpected> expected;
+        {
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            fence=LiveVaultFenceLocked();
+            if(fence.account!=sample->address.account){g_LiveVaultDemand.ConsumeManual();return;}
+            manual=g_LiveVaultDemand.Manual(sample->wire);
+            if(!manual&&!AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
+            demand=g_LiveVaultDemand.Begin();g_LiveVaultDemand.Observe(sample->wire,std::chrono::steady_clock::now());
+            // DemandEpoch and departure retirement already own the demand edge.
+            // Auto alarms call once per second, not every ImGui frame.
+            if(!canAcquire||g_LiveVaultPending||(!independent&&g_VaultFetching.load()))return;
+            if(!LV::AcquisitionAllowed(independent,g_VaultFetching.load(),fence)){
+                g_LiveVaultDemand.ConsumeManual();return;
+            }
+            if(!g_LiveVaultCadence.Claim(sample->wire,manual,std::chrono::steady_clock::now()))return;
+            // Construct the objective list only for an admitted poll, not every frame.
+            if(!independent)expected=LV::Expected(fence,{&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial});
+            g_LiveVaultDemand.ConsumeManual();
+            if(!independent&&expected.empty())return;
+            g_VaultPendingAccount=fence.account;g_VaultPendingDemand=demand;
+            g_LiveVaultPending=true;claimed=true;
+        }
+        const auto finish=[] {std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;};
+        AlterEgo::Background::Workers().Launch([sample=*sample,fence,demand,manual,independent,expected=std::move(expected),finish]{
+            const auto run=[&]{
+                AlterEgo::Background::Checkpoint();
+                if(!manual&&!AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
+                const auto account=AlterEgo::NativeAccounts::FindLinked(sample.address.account);
+                if(account.generation!=sample.address.credentialGeneration||
+                   !LV::SourceAccessAllowed(independent,account.permissions.count("progression")!=0))return;
+                const auto request=LH::NewGameplayRequest(sample);
+                if(!request)return;
+                {
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    if(!LV::PublicationAllowed(independent,g_LiveVaultDemand.Current(demand),fence,
+                        LiveVaultFenceLocked(),g_VaultFetching.load()))return;
+                }
+                const auto stamp=AlterEgo::Cache::ObservationTime();
+                const auto result=LH::ReadVaultSelected(*request,expected,[&]()->std::optional<GWL_Context>{
+                    const auto fresh=LH::CurrentGameplay();
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    return fresh&&LV::PublicationAllowed(independent,g_LiveVaultDemand.Current(demand),fence,LiveVaultFenceLocked(),g_VaultFetching.load())?std::optional<GWL_Context>(fresh->wire):std::nullopt;
+                });
+                const auto received=std::chrono::steady_clock::now();
+                if(AlterEgo::Live::CaptureDeferred(result)){
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    if(g_LiveVaultDemand.Current(demand)){
+                        g_LiveVaultCadence.Deferred(request->context,received);
+                        if(manual)g_LiveVaultDemand.RequestManual(request->context);
+                    }
+                }
+                if(result.disposition!=AlterEgo::Live::ReadDisposition::Accepted)return;
+                using Admission=AlterEgo::Live::FailurePolicy::HostAdmission;
+                const auto report=[&](Admission outcome){LH::ReportAdmission(GWL_CAP_VAULT,*request,outcome);};
+                if(bool(result.extensionCapabilities&GWL_CAP_INDEPENDENT_VAULT)!=independent){report(Admission::Withheld);return;}
+                LV::Progress progress;
+                if(!independent){
+                    std::vector<GWL_VaultRow> rows;
+                    for(const auto& item:result.rows){
+                        const auto* row=std::get_if<GWL_VaultRow>(&item);
+                        if(!row){report(Admission::Withheld);return;}rows.push_back(*row);
+                    }
+                    progress=LV::Qualified(rows,fence,std::time(nullptr));
+                    if(progress.empty()){report(Admission::NoFacts);return;}
+                }
+                bool noFacts=false;
+                const auto committed=AlterEgo::NativeAccounts::CommitIfCharacterCurrent(account,sample.address,[&]{
+                    const auto fresh=LH::CurrentGameplay();
+                    if(!fresh||!gwl_contract::same_context(fresh->wire,request->context))return false;
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    const auto now=std::time(nullptr);
+                    const auto current=LiveVaultFenceLocked(now);
+                    if(!LV::PublicationAllowed(independent,g_LiveVaultDemand.Current(demand),fence,
+                        current,g_VaultFetching.load()))return false;
+                    if(independent){
+                        const auto groups=LV::QualifiedIndependent(result.rows,current,now);
+                        const auto steady=std::chrono::steady_clock::now();
+                        const AlterEgo::LiveDemand::Receipt receipt{
+                            AlterEgo::RefreshEngine::LiveReadScope::Vault,request->context,received,stamp,0};
+                        bool accepted=false;
+                        for(size_t i=0;i<groups.size();++i)if(groups[i])
+                            accepted=g_IndependentVaultEvidence[i].Accept(*groups[i],current,i,now,receipt,steady)||accepted;
+                        if(!accepted){
+                            noFacts=std::none_of(groups.begin(),groups.end(),[](const auto& group){return group.has_value();});
+                            return false;
+                        }
+                    }else{
+                        g_LiveVaultEvidence={fence,request->context,stamp,std::move(progress)};
+                    }
+                    g_LiveVaultCadence.Accepted(request->context,stamp,received);
+                    return true;
+                });
+                report(committed?Admission::Admitted:noFacts?Admission::NoFacts:Admission::Withheld);
+            };
+            run();finish();
+        },finish);
+    }catch(...){if(claimed){std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveVaultPending=false;}}
+}
+static int64_t ClearEpoch(size_t section,int64_t now){
+    const auto wall=std::chrono::system_clock::from_time_t(static_cast<std::time_t>(now));
+    return ResetEpoch(section<2?CalcLastDailyReset(wall):CalcLastWeeklyReset(wall));
+}
+static bool ClearLiveEligibleLocked(size_t section,int64_t now){
+    return LH::Status().enabled&&g_LiveClearAccount==g_ClearsCacheAccount&&
+        g_LiveClearCredential==AlterEgo::NativeAccounts::SelectionRevision().credentials&&
+        g_LiveClearCategories[std::min(section,size_t(2))].epoch==ClearEpoch(section,now);
+}
+static bool ClearLiveCoveredLocked(size_t section,int64_t now){
+    return ClearLiveEligibleLocked(section,now)&&LC::Covered(g_LiveClearCategories[std::min(section,size_t(2))],section,now);
+}
+static bool ClearLivePendingLocked(size_t section){
+    return AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Clears)&&
+        (LH::InitializingFor(g_ClearsCacheAccount)||(g_LiveClearPending&&g_LiveClearAccount==g_ClearsCacheAccount&&
+            g_LiveClearDemand.Current(g_LiveClearPendingDemand)&&g_LiveClearPendingCategories[std::min(section,size_t(2))]));
+}
+static void SortClearWings(std::vector<ClearEntry>& entries){
+    static const std::unordered_map<uint32_t,int> order={{9128,1},{9147,2},{9182,3},{9144,4},{9111,5},{9120,6},{9156,7},{9181,8}};
+    std::sort(entries.begin(),entries.end(),[](const auto& x,const auto& y){
+        const auto a=order.find(x.id),b=order.find(y.id);
+        return (a==order.end()?99:a->second)<(b==order.end()?99:b->second);
+    });
+}
+static void PollLiveClears(bool manual=false){
+    namespace A=AlterEgo::AutoRefreshPolicy;
+    const auto sample=LH::HasCapability(GWL_CAP_ACHIEVEMENTS)?LH::CurrentGameplay():std::nullopt;
+    if(!sample)return;
+    uint64_t ticket=0;
+    const bool canAcquire=LH::CanAcquire(GWL_CAP_ACHIEVEMENTS);
+    {
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        if(sample->address.account!=g_ClearsCacheAccount)return;
+        if(manual)g_LiveClearDemand.RequestManual(sample->wire);
+        manual=g_LiveClearDemand.Manual(sample->wire);
+        if(!manual&&!A::LiveIncluded(A::Dataset::Clears))return;
+        ticket=g_LiveClearDemand.Begin();
+        if(g_LiveClearAccount!=sample->address.account||g_LiveClearCredential!=sample->address.credentialGeneration){
+            g_LiveClearCategories={};g_LiveClearCadence={};
+            g_LiveClearAccount=sample->address.account;g_LiveClearCredential=sample->address.credentialGeneration;
+        }
+        if(!canAcquire||g_LiveClearPending||!g_LiveClearCadence.Claim(sample->wire,manual,std::chrono::steady_clock::now()))return;
+        g_LiveClearDemand.ConsumeManual();g_LiveClearPending=true;g_LiveClearPendingDemand=ticket;g_LiveClearPendingCategories.fill(true);
+    }
+    const auto finish=[] {std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveClearPending=false;g_LiveClearPendingCategories={};};
+    try{
+        AlterEgo::Background::Workers().Launch([sample=*sample,ticket,manual,finish,authorization=A::Admission{}]{
+            const auto run=[&]{
+                const auto owner=AlterEgo::NativeAccounts::FindLinked(sample.address.account);
+                if(owner.generation!=sample.address.credentialGeneration)return;
+                const auto current=[&]()->std::optional<GWL_Context>{
+                    if(!manual&&!A::LiveIncluded(A::Dataset::Clears))return {};
+                    const auto fresh=LH::CurrentGameplay();
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    if(!fresh||!g_LiveClearDemand.Current(ticket)||g_ClearsCacheAccount!=sample.address.account||
+                       !gwl_contract::same_context(fresh->wire,sample.wire))return {};
+                    return fresh->wire;
+                };
+                for(size_t i=0;i<LC::Categories.size();++i){
+                    AlterEgo::Background::Checkpoint();
+                    struct RetireCategory{
+                        size_t index;
+                        ~RetireCategory(){std::lock_guard<std::mutex> lock(g_ClearsMutex);g_LiveClearPendingCategories[index]=false;}
+                    } retire{i};
+                    if(!current())return;
+                    const auto request=LH::NewGameplayRequest(sample);if(!request)return;
+                    const auto stamp=AlterEgo::Cache::ObservationTime();
+                    const auto epoch=ClearEpoch(i,stamp/1000000);
+                    if(!ClearsReset::GracePassed(epoch,stamp/1000000))continue;
+                    const GWL_AchievementQuery query{sizeof(GWL_AchievementQuery),LC::Categories[i],0,GWL_MAX_ACHIEVEMENT_PAGE};
+                    const auto reply=LH::ReadAchievements(*request,query,current);
+                    const auto received=std::chrono::steady_clock::now();
+                    if(AlterEgo::Live::CaptureDeferred(reply)){
+                        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                        if(g_LiveClearDemand.Current(ticket)){
+                            g_LiveClearCadence.Deferred(request->context,received);
+                            if(manual)g_LiveClearDemand.RequestManual(request->context);
+                        }
+                        return;
+                    }
+                    if(reply.disposition!=AlterEgo::Live::ReadDisposition::Accepted)continue;
+                    using Admission=AlterEgo::Live::FailurePolicy::HostAdmission;
+                    std::vector<uint32_t> ids;
+                    const bool admitted=AlterEgo::NativeAccounts::CommitIfCharacterCurrent(owner,sample.address,[&]{
+                        if(!current())return false;
+                        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                        if(!g_LiveClearDemand.Current(ticket)||g_ClearsCacheAccount!=sample.address.account||
+                           ClearEpoch(i,std::time(nullptr))!=epoch)return false;
+                        auto& cat=g_LiveClearCategories[i];
+                        if(!cat.Accept(reply.rows.front(),reply.status,epoch,stamp))return false;
+                        for(const auto& [id,row]:cat.rows){(void)row;ids.push_back(id);}
+                        g_LiveClearCadence.Accepted(request->context,stamp,received);
+                        return true;
+                    });
+                    const auto& page=reply.rows.front();
+                    const bool noFacts=reply.status==GWL_PARTIAL&&std::none_of(page.rows,page.rows+page.count,
+                        [](const auto& row){return row.position_state==GWL_SLOT_OCCUPIED;});
+                    LH::ReportAdmission(GWL_CAP_ACHIEVEMENTS,*request,admitted?Admission::Admitted:noFacts?Admission::NoFacts:Admission::Withheld);
+                    if(!admitted)continue;
+                    // Public metadata is not a precondition of native evidence.
+                    // Read cached definitions and queue missing metadata without
+                    // joining HTTP; the other native categories remain independent.
+                    auto definitions=ResolveLiveDefinitions(ids,manual||authorization.Allows(A::Dataset::PublicCatalog),manual);
+                    if(!current())return;
+                    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+                    if(!g_LiveClearDemand.Current(ticket)||ClearEpoch(i,std::time(nullptr))!=epoch||
+                        g_ClearsCacheAccount!=sample.address.account)continue;
+                    for(auto& e:definitions){
+                        if(i==0)e.tier=ParseFractalTier(e.name);
+                        g_LiveClearCategories[i].definitions[e.id]=std::move(e);
+                    }
+                }
+            };
+            run();finish();
+        },finish);
+    }catch(...){finish();}
+}
+static bool ClearSectionProjectedLocked(size_t section,std::vector<ClearEntry>& entries,int64_t now,int64_t& displayStamp){
+    if(!ClearLiveEligibleLocked(section,now))return false;
+    const auto& cat=g_LiveClearCategories[std::min(section,size_t(2))];
+    const auto apiStamp=g_ClearApiObservedUs[section];
+    const bool apiQualified=AlterEgo::SectionRefresh::VerifiedPeriod(g_ClearsSectionSuccess[section],now,
+        ClearEpoch(section,now)+ClearsReset::kResetBufferSeconds);
+    const auto prior=entries;
+    const bool useMembership=cat.membership.stamp&&
+        AlterEgo::RefreshEngine::PreferInGame(cat.membership.stamp,g_ClearApiMembershipUs[section]);
+    if(useMembership){
+        entries.clear();
+        for(auto id:cat.membership.value){
+            const auto it=cat.definitions.find(id);
+            if(!LC::InSection(section,id))continue;
+            if(it==cat.definitions.end()&&section>=2)continue;
+            if(it!=cat.definitions.end()&&!LC::Rendered(section,it->second))continue;
+            ClearEntry e;
+            if(it!=cat.definitions.end())e=it->second;
+            else{e.id=id;e.name="Achievement "+std::to_string(id);}
+
+            if(const auto old=std::find_if(prior.begin(),prior.end(),[&](const auto& x){return x.id==id;});old!=prior.end()&&apiQualified){
+                e.done=old->done;e.current=old->current;
+                if(e.bitNames==old->bitNames)e.bitDone=old->bitDone;
+            }
+            entries.push_back(std::move(e));
+        }
+        if(section==2)SortClearWings(entries);
+    }
+    bool complete=useMembership?(section<2||LC::MetadataComplete(cat,section)):apiQualified,any=useMembership;
+    for(auto& e:entries){
+        const bool apiKnown=apiQualified&&std::any_of(prior.begin(),prior.end(),[&](const auto& old){
+            return old.id==e.id&&(section<2||old.bitNames==e.bitNames);
+        });
+        auto row=cat.rows.find(e.id);
+        const bool known=row==cat.rows.end()?apiKnown:LC::Overlay(e,row->second,apiStamp,apiKnown,section);
+        e.completionKnown=known;
+        complete=complete&&known;
+        if(row!=cat.rows.end()&&known)any=true;
+    }
+    if(complete){displayStamp=std::max<int64_t>(g_ClearsSectionSuccess[section],cat.membership.stamp/1000000);}
+    else if(any)displayStamp=0;
+    return any;
 }
 static bool ClearSectionCompleteLocked(size_t i){
-    return i==0?AlterEgo::SectionRefresh::ClearsDone(g_DailyFractals):
+    const bool apiComplete=i==0?AlterEgo::SectionRefresh::ClearsDone(g_DailyFractals):
         i==1?AlterEgo::SectionRefresh::ClearsDone(g_DailyBounties):
         i==2?AlterEgo::SectionRefresh::ClearsDone(g_WeeklyWings):g_WeeklyStrikes.id!=0&&g_WeeklyStrikes.done;
+    if(!apiComplete||!ClearLiveEligibleLocked(i,std::time(nullptr)))return apiComplete;
+    // A newer selected native negative must not permanently stop the
+    // ordinary API scheduler just because its own older snapshot was done.
+    auto rows=i==0?g_DailyFractals:i==1?g_DailyBounties:i==2?g_WeeklyWings:std::vector<ClearEntry>{g_WeeklyStrikes};
+    int64_t stamp=g_ClearsSectionSuccess[i];
+    if(!ClearSectionProjectedLocked(i,rows,std::time(nullptr),stamp))return apiComplete;
+    return stamp>0&&AlterEgo::SectionRefresh::ClearsDone(rows);
 }
 static AlterEgo::RefreshStatus::Scope InspectClearSectionLocked(size_t i,int64_t now,long long tick,bool inspectShared=true,bool includeDefinitionRetry=true){
     namespace F=AlterEgo::RefreshEngine;
@@ -379,6 +685,14 @@ static AlterEgo::RefreshStatus::Scope InspectClearSectionLocked(size_t i,int64_t
         !missing&&ClearSectionCompleteLocked(i),missing||(includeDefinitionRetry&&defs.at!=0)||progress.at!=0,
         std::max(includeDefinitionRetry?defs.Remaining(tick):int64_t(0),progress.Remaining(tick)),
         AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears));
+    if(ClearLiveCoveredLocked(i,now)){
+        const auto& cat=g_LiveClearCategories[std::min(i,size_t(2))];
+        const auto stamp=LC::CoverageStamp(cat,i,now);
+        return AlterEgo::RefreshStatus::Observed(*stamp/1000000,false,out.automatic);
+    }
+    if(ClearLivePendingLocked(i)&&out.eligibility.due){
+        out.eligibility={};out.phase=AlterEgo::RefreshStatus::Phase::Working;return out;
+    }
     // Ordinary progress uses the existing shared broker's eligibility. Local
     // rollover/definition retries stay independently owned; do not bypass them.
     if(inspectShared&&!missing&&!out.periodComplete&&(!includeDefinitionRetry||defs.at==0)&&progress.at==0&&now>=readyAt){
@@ -398,12 +712,15 @@ static bool ClearsProgressDueLocked(int64_t now,long long tick){
 }
 // Query incomplete sections only when opportunistically refreshing.
 // Manual Refresh and reset fetching continue querying every achievement.
-static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
+static void SendClearsAchQuery(bool skipCompletedSections,bool manual,
+    const AlterEgo::NativeAccounts::LinkedAccount* owner,
+    std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> verified) {
     if (!APIDefs || g_ClearsCompletionInFlight.load()) return;
-    const std::string acctName=GetEffectiveAccountName();
-    const auto credential=AlterEgo::NativeAccounts::FindLinked(acctName);
+    const std::string acctName=owner?owner->id:GetEffectiveAccountName();
+    const auto credential=owner?*owner:AlterEgo::NativeAccounts::FindLinked(acctName);
     std::vector<uint32_t> allIds;
     std::array<bool,4> requestedSections{};
+    std::array<int64_t,4> epochs{};
     bool force=manual;
     int64_t minimumEpoch=0;
     uint64_t generation=0;
@@ -413,28 +730,50 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
         const auto now=std::chrono::system_clock::now();
         const int64_t daily=ResetEpoch(CalcLastDailyReset(now)),weekly=ResetEpoch(CalcLastWeeklyReset(now));
         for(size_t i=0;i<4;++i){
-            const auto reset=i<2?daily:weekly;
+            const auto reset=i<2?daily:weekly;epochs[i]=reset;
             if(ClearDefinitionsMissing(i)||!ClearsReset::GracePassed(reset,ResetEpoch(now))||
                !g_ClearsProgressRetry[i].Ready(NowMs(),manual))continue;
-            requestedSections[i]=!skipCompletedSections||!InspectClearSectionLocked(i,ResetEpoch(now),NowMs(),false,false).periodComplete;
+            if(!manual&&(ClearLiveCoveredLocked(i,ResetEpoch(now))||ClearLivePendingLocked(i)))continue;
+            requestedSections[i]=!skipCompletedSections||InspectClearSectionLocked(i,ResetEpoch(now),NowMs(),false,false).eligibility.due;
             if(!requestedSections[i])continue;
             minimumEpoch=std::max(minimumEpoch,reset+ClearsReset::kResetBufferSeconds);
-            if(i>=2&&g_ClearsProgressRetry[i].reason=="API returned prior weekly progress")force=true;
+            if(i>=2&&g_ClearsProgressRetry[i].reason=="Rollover unverified: API returned matching prior weekly progress")force=true;
             if(i==0)for(const auto& e:g_DailyFractals)allIds.push_back(e.id);
             if(i==1)for(const auto& e:g_DailyBounties)allIds.push_back(e.id);
             if(i==2)for(const auto& e:g_WeeklyWings)allIds.push_back(e.id);
             if(i==3)allIds.push_back(g_WeeklyStrikes.id);
         }
-        if (allIds.empty()) return; // every known section is done
+        if(allIds.empty()){
+            // A definition follow-through retired by independent coverage is
+            // neutral, not a lingering retrieval/failure message.
+            if(g_ClearsStatusMsg=="Querying completion...")g_ClearsStatusMsg.clear();
+            return;
+        }
         g_ClearsCompletionInFlight = true;
         generation=++g_ClearsGeneration;
-        g_ClearsQueryStartedAtMs = NowMs();
         g_ClearsStatusMsg = skipCompletedSections
             ? "Refreshing incomplete sections..." : "Querying completion...";
     }
 
-    AlterEgo::Background::Workers().Launch([acctName,credential,allIds,generation,force,minimumEpoch,requestedSections]{
-        auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,force,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimumEpoch);
+    AlterEgo::Background::Workers().Launch([acctName,credential,allIds,generation,force,minimumEpoch,requestedSections,epochs,verified,manual,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Clears);
+        const auto cancelled=[&]{return generation!=g_ClearsGeneration.load()||!g_ClearsCompletionInFlight.load()||!AlterEgo::NativeAccounts::Current(credential);};
+        const auto needed=[&]{
+            if(manual||verified)return true;
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            if(generation!=g_ClearsGeneration||acctName!=g_ClearsCacheAccount)return false;
+            const auto now=std::time(nullptr);
+            for(size_t i=0;i<4;++i)if(requestedSections[i]&&!ClearLiveCoveredLocked(i,now)&&!ClearLivePendingLocked(i))return true;
+            return false;
+        };
+        const AlterEgo::AutoRefreshPolicy::BeforeSend remainder(needed);
+        if(!needed()){
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            if(generation==g_ClearsGeneration){g_ClearsCompletionInFlight=false;g_ClearsStatusMsg.clear();}
+            return;
+        }
+        auto result=verified?AlterEgo::NativeProgress::AchievementResult{200,{},verified}:
+            AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,force,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimumEpoch,cancelled);
         AlterEgo::Background::Checkpoint();
         const bool accepted=AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
         std::lock_guard<std::mutex> saving(g_ClearsSaveMutex);
@@ -442,7 +781,8 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
         {
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             if(generation!=g_ClearsGeneration||!g_ClearsCompletionInFlight||acctName!=g_ClearsCacheAccount)return true;
-            g_ClearsCompletionInFlight=false;g_ClearsQueryStartedAtMs=0;g_ClearsFetching=false;
+            g_ClearsCompletionInFlight=false;g_ClearsFetching=false;
+            if(remainder.Retired()||result.deferred){g_ClearsStatusMsg.clear();return true;}
             if(!result.snapshot){
                 g_ClearsStatusMsg=result.error;
                 for(size_t i=0;i<4;++i)if(requestedSections[i]){
@@ -462,15 +802,31 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
                 if(p.done&&e.max>0&&e.current>=e.max)e.bitDone.assign(e.bitNames.size(),true);
                 else for(auto bit:p.completed_bits)if(bit<e.bitDone.size())e.bitDone[bit]=true;
             };
+            const auto wall=std::chrono::system_clock::now();
+            const auto currentEpoch=[&](size_t i){return ResetEpoch(i<2?CalcLastDailyReset(wall):CalcLastWeeklyReset(wall));};
+            const auto qualified=[&](size_t i){return requestedSections[i]&&epochs[i]==currentEpoch(i)&&
+                result.snapshot->observedUs/1000000>=epochs[i]+ClearsReset::kResetBufferSeconds&&
+                result.snapshot->fetchedAt>=epochs[i]+ClearsReset::kResetBufferSeconds;};
+            // Independent proof must come from this same verified full payload,
+            // not a public definition, a different observation, or elapsed time.
+            bool weeklyEvidence=false;
+            for(size_t i=2;i<4;++i)if(qualified(i)){
+                auto next=i==2?g_WeeklyWings:std::vector<ClearEntry>{g_WeeklyStrikes};
+                for(auto& e:next)apply(e);
+                weeklyEvidence=weeklyEvidence||ClearsReset::ClearResetEvidence(g_ClearsPriorWeekly[i-2],next);
+            }
             auto applySection=[&](size_t section,std::vector<ClearEntry>& rows){
                 if(!requestedSections[section]||rows.empty())return;
+                if(!qualified(section)){
+                    g_ClearsProgressRetry[section].Fail(NowMs(),"Observation outside current reset epoch");return;
+                }
                 auto next=rows;
                 for(auto& e:next){if(!requested.count(e.id))return;apply(e);}
-                if(section>=2&&ClearsReset::HoldClearProgress(g_ClearsPriorWeekly[section-2],next)){
-                    g_ClearsProgressRetry[section].Fail(NowMs(),"API returned prior weekly progress");
+                if(section>=2&&ClearsReset::HoldClearProgress(g_ClearsPriorWeekly[section-2],next,weeklyEvidence)){
+                    g_ClearsProgressRetry[section].Fail(NowMs(),"Rollover unverified: API returned matching prior weekly progress");
                     return;
                 }
-                rows=std::move(next);g_ClearsSectionSuccess[section]=result.snapshot->fetchedAt;
+                rows=std::move(next);g_ClearsSectionSuccess[section]=result.snapshot->fetchedAt;g_ClearApiObservedUs[section]=result.snapshot->observedUs;
                 g_ClearsProgressRetry[section].Reset();
                 if(section>=2)g_ClearsPriorWeekly[section-2].clear();
             };
@@ -491,9 +847,9 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
         });
         if(!accepted){
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
-            if(generation==g_ClearsGeneration&&acctName==g_ClearsCacheAccount){g_ClearsCompletionInFlight=false;g_ClearsQueryStartedAtMs=0;g_ClearsStatusMsg="Account changed; refresh again.";}
+            if(generation==g_ClearsGeneration&&acctName==g_ClearsCacheAccount){g_ClearsCompletionInFlight=false;g_ClearsStatusMsg="Account changed; refresh again.";}
         }
-    },[generation]{std::lock_guard<std::mutex> lock(g_ClearsMutex);if(generation==g_ClearsGeneration){g_ClearsCompletionInFlight=false;g_ClearsQueryStartedAtMs=0;g_ClearsStatusMsg="Completion refresh cancelled";}});
+    },[generation]{std::lock_guard<std::mutex> lock(g_ClearsMutex);if(generation==g_ClearsGeneration){g_ClearsCompletionInFlight=false;g_ClearsStatusMsg="Completion refresh cancelled";}});
 }
 
 // =========================================================================
@@ -503,21 +859,38 @@ static const char* VaultSectionName(uint8_t type) {
     static const char* names[] = {"daily", "weekly", "special"};
     return type < 3 ? names[type] : "unknown";
 }
-static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error={});
-static void RequestVaultSection(uint8_t type,const std::string& account,const AlterEgo::NativeAccounts::LinkedAccount& credential,uint64_t generation,bool manual){
-    AlterEgo::Background::Workers().Launch([type,account,credential,generation,manual]{
-        AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
+static void AdoptVaultPeriodLocked(uint8_t type,VaultPeriod period,int64_t stamp){
+            if(type==0){g_VaultDaily=std::move(period);g_VaultDailyRolloverPending=false;g_VaultPriorDaily={};}
+            else if(type==1){g_VaultWeekly=std::move(period);g_VaultWeeklyRolloverPending=false;g_VaultPriorWeekly={};}
+            else {g_VaultSpecial=std::move(period);g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;}
+            g_VaultSectionRetry[type].Reset();
+            g_VaultApiAccess.Verified(type);
+            g_VaultSectionSuccess[type]=static_cast<std::time_t>(stamp);
+}
+static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error={},bool abandoned=false);
+static AlterEgo::NativeAccounts::Result ReadVaultPeriod(uint8_t type,
+        const AlterEgo::NativeAccounts::LinkedAccount& credential,
+        const Skinventory::HttpClient::Cancellation& cancelled,VaultPeriod& period){
         const auto path=std::string("/v2/account/wizardsvault/")+VaultSectionName(type);
-        auto r=AlterEgo::NativeAccounts::Request(credential,ClearsReset::FreshPath(path,ClearsReset::RequestToken()),{"progression"},ClearsReset::NoCacheHeaders);
+        auto r=AlterEgo::NativeAccounts::Request(credential,ClearsReset::FreshPath(path,ClearsReset::RequestToken()),{"progression"},ClearsReset::NoCacheHeaders,false,cancelled);
         // Authenticated Vault has no documented alternate bulk route. Preserve
         // the canonical route if the service rejects an extra query parameter.
         if(r.status==400||r.status==404)
-            r=AlterEgo::NativeAccounts::Request(credential,path,{"progression"},ClearsReset::NoCacheHeaders);
-        VaultPeriod period;
-        if(r){try{period=AlterEgo::NativeProgress::ParseVault(r.data,type==2);}
+            r=AlterEgo::NativeAccounts::Request(credential,path,{"progression"},ClearsReset::NoCacheHeaders,false,cancelled);
+        if(r.timedOut)r.error="Request timed out";
+        if(r){try{period=AlterEgo::NativeProgress::ParseVault(r.data,type==2);period.apiObservedUs=r.observedUs;}
             catch(...){r.status=0;r.error="Invalid Vault objective response";}}
+        return r;
+}
+static void RequestVaultSection(uint8_t type,const std::string& account,const AlterEgo::NativeAccounts::LinkedAccount& credential,uint64_t generation,bool manual){
+    AlterEgo::Background::Workers().Launch([type,account,credential,generation,manual,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Vault);
+        AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
+        const auto cancelled=[&]{return generation!=g_VaultGeneration.load()||!g_VaultFetching.load()||!AlterEgo::NativeAccounts::Current(credential);};
+        VaultPeriod period;
+        auto r=ReadVaultPeriod(type,credential,cancelled,period);
         if(!AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
-            ApplyVaultSection(type,account,generation,r.status,std::move(period),r.error);return true;
+            ApplyVaultSection(type,account,generation,r.status,std::move(period),r.error,!AlterEgo::AutoRefreshPolicy::Dispatch::Allowed());return true;
         }))ApplyVaultSection(type,account,generation,0,{},"Account changed or cancelled");
     },[type,account,generation]{ApplyVaultSection(type,account,generation,0,{});});
 }
@@ -537,7 +910,8 @@ static void RefreshVaultSeason(bool manual){
             manual,end>0&&now>=end?end:0);
         if(fetchSeason){g_PublicVaultSeasonPending=true;g_PublicVaultSeasonAttempt=now;}
     }
-    if(fetchSeason)AlterEgo::Background::Workers().Launch([manual]{
+    if(fetchSeason)AlterEgo::Background::Workers().Launch([manual,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Vault);
         AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
         const auto root=AlterEgo::GW2API::GetDataDirectory();
         const auto apply=[](const AlterEgo::Cache::VaultSeasonSnapshot& season){
@@ -549,10 +923,12 @@ static void RefreshVaultSeason(bool manual){
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             if(season.verifiedAt<g_PublicVaultSeasonSuccess)return;
             const auto previous=g_VaultSeasonEnd;
+            // A changed verified deadline fences an in-flight Special response,
+            // even when metadata arrives before the old deadline expires.
+            if(previous!=tp)++g_VaultSeasonRevision;
             if(previous!=std::chrono::system_clock::time_point{}&&previous<=std::chrono::system_clock::now()&&previous!=tp){
-                ++g_VaultSeasonRevision;
                 if(!g_VaultSpecialRolloverPending){g_VaultPriorSpecial=g_VaultSpecial;g_VaultSpecialResetEpoch=ResetEpoch(previous);}
-                g_VaultSpecialRolloverPending=true;g_VaultSectionRetry[2].Reset();
+                g_VaultSpecialRolloverPending=true;g_VaultSectionRetry[2].ResetVaultPeriod(NowMs());
                 g_VaultSpecial={};g_VaultSectionSuccess[2]=0;
                 UpdateVaultFreshness();
             }
@@ -597,6 +973,11 @@ static void RefreshVaultSeason(bool manual){
 }
 
 static void FetchVaultData(bool skipClaimedSections) {
+    // Covers entry, alarms, rollover and ordinary visible demand.
+    if(skipClaimedSections){
+        PollLiveVault();
+        if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault))return;
+    }
     RefreshVaultSeason(!skipClaimedSections);
     if (!APIDefs || g_VaultFetching.load()) return;
     const std::string account = GetEffectiveAccountName();
@@ -614,7 +995,7 @@ static void FetchVaultData(bool skipClaimedSections) {
         const bool expired=seasonEnd>0&&now>=seasonEnd;
         if(expired&&!g_VaultSpecialRolloverPending){
             g_VaultPriorSpecial=g_VaultSpecial;g_VaultSpecialResetEpoch=seasonEnd;
-            g_VaultSpecialRolloverPending=true;g_VaultSectionRetry[2].Reset();
+            g_VaultSpecialRolloverPending=true;g_VaultSectionRetry[2].ResetVaultPeriod(NowMs());
             g_VaultSpecial={};g_VaultSectionSuccess[2]=0;++g_VaultSeasonRevision;UpdateVaultFreshness();
         }
         const auto tick=NowMs();
@@ -628,10 +1009,11 @@ static void FetchVaultData(bool skipClaimedSections) {
         g_VaultFetching = true;
         g_VaultInitialAttempted = true;
         g_VaultLastAttemptFailed = false;
-        g_VaultBatchFailed=false;g_VaultPermissionDenied=false;
+        g_VaultBatchFailed=false;
         g_VaultStatusMessage = skipClaimedSections
             ? "Refreshing unclaimed Vault sections..." : "Fetching Vault objectives (0/3)...";
-        g_VaultRequestStartMs = NowMs();
+        const auto wall=std::chrono::system_clock::from_time_t(now);
+        g_VaultRequestEpochs={ResetEpoch(CalcLastDailyReset(wall)),ResetEpoch(CalcLastWeeklyReset(wall))};
         g_VaultRequestAccount = account;
         g_VaultRetryAtMs = 0;
         for (int i = 0; i < 3; ++i) {
@@ -650,7 +1032,9 @@ static void FetchVaultData(bool skipClaimedSections) {
 
 }
 
-static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error){
+static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t generation,int status,VaultPeriod period,std::string error,bool abandoned){
+    // API admission is source-specific; Live membership is reconciled only
+    // in the display projection. The caller owns the credential gate.
     std::lock_guard<std::mutex> saving(g_VaultSaveMutex);
     nlohmann::json snapshot;
     bool save=false;
@@ -658,16 +1042,19 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if(type>2||generation!=g_VaultGeneration||!g_VaultFetching.load()||
             account!=g_VaultRequestAccount||account!=g_VaultCacheAccount||g_VaultTerminal[type])return;
-        if(AlterEgo::Background::Workers().Stopping()){
+        if(abandoned||AlterEgo::Background::Workers().Stopping()){
             g_VaultTerminal[type]=true;g_VaultRetryNeeded[type]=false;
             if(std::all_of(std::begin(g_VaultTerminal),std::end(g_VaultTerminal),[](bool x){return x;}))g_VaultFetching=false;
             return;
         }
-        if(type==2&&g_VaultRequestSeasonRevision!=g_VaultSeasonRevision){
-            // Season changed while this batch was in flight. Reject only its
-            // Special response; daily and weekly remain independent.
-            status=0;error="Season changed during request";
-        }
+        // One wall snapshot after acquiring the owner locks; never resample
+        // for rollover age or the committed observation timestamp.
+        const auto wall=std::chrono::system_clock::now();
+        const auto admission=ClearsReset::AdmitVaultResponse(type,status,ResetEpoch(wall),
+            g_VaultRequestEpochs,{ResetEpoch(CalcLastDailyReset(wall)),ResetEpoch(CalcLastWeeklyReset(wall))},
+            g_VaultRequestSeasonRevision,g_VaultSeasonRevision,ResetEpoch(g_VaultSeasonEnd),g_VaultSpecialResetEpoch);
+        status=admission.status;
+        if(admission.periodError)error=admission.periodError;
         if(status==429&&++g_VaultRetryAttempts[type]<=3){
             g_VaultRetryNeeded[type]=true;
             g_VaultRetryAtMs=std::max(g_VaultRetryAtMs,NowMs()+5000LL);
@@ -675,27 +1062,18 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
             return;
         }
         g_VaultTerminal[type]=true;g_VaultRetryNeeded[type]=false;
-        const auto now=std::time(nullptr);
-        const auto reset=type==0?ResetEpoch(CalcLastDailyReset(std::chrono::system_clock::now())):
-                         type==1?ResetEpoch(CalcLastWeeklyReset(std::chrono::system_clock::now())):g_VaultSpecialResetEpoch;
         const auto& prior=type==0?g_VaultPriorDaily:type==1?g_VaultPriorWeekly:g_VaultPriorSpecial;
-        const bool held=status==200&&VaultRolloverPending(type)&&
-            ClearsReset::HoldVault(prior,period,now-reset,g_VaultSectionRetry[type].failures,type==2);
-        if(status==200&&!held){
-            if(type==0){g_VaultDaily=std::move(period);g_VaultDailyRolloverPending=false;g_VaultPriorDaily={};}
-            else if(type==1){g_VaultWeekly=std::move(period);g_VaultWeeklyRolloverPending=false;g_VaultPriorWeekly={};}
-            else {g_VaultSpecial=std::move(period);g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;}
-            g_VaultSectionRetry[type].Reset();
-            g_VaultSectionSuccess[type]=std::time(nullptr);
-            
+        const bool held=admission.Successful()&&VaultRolloverPending(type)&&
+            ClearsReset::HoldVault(prior,period,admission.Elapsed(),g_VaultSectionRetry[type].failures,type==2);
+        if(admission.Successful()&&!held){
+            AdoptVaultPeriodLocked(type,std::move(period),admission.now);
             g_VaultResponsesOK[type]=true;UpdateVaultFreshness();save=true;
         }else{
             g_VaultBatchFailed=true;
-            if(status==401||status==403)g_VaultPermissionDenied=true;
-            const std::string why=held?"API returned unchanged prior period":
+            g_VaultApiAccess.Failed(type,status);
+            const std::string why=held?"Rollover unverified: API returned unchanged prior period":
                 !error.empty()?error:status>0?"HTTP "+std::to_string(status):"Refresh failed";
-            g_VaultSectionRetry[type].Fail(NowMs(),why);
-            if(status==401||status==403)g_VaultSectionRetry[type].at=NowMs()+900000;
+            g_VaultSectionRetry[type].FailVault(NowMs(),admission,why);
             g_VaultStatusMessage=std::string(VaultSectionName(type))+": "+why;
         }
         int terminal=0;for(bool done:g_VaultTerminal)if(done)++terminal;
@@ -719,121 +1097,6 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
     }
 }
 
-// Read public categories with HTTP status and schema/identity validation.
-static std::vector<uint32_t> ReadCategoryIds(const std::string& url,uint32_t catId) {
-    const auto response=Skinventory::HttpClient::GetEx(url,
-        ClearsReset::NoCacheHeaders);
-    if(response.status_code!=200 && response.status_code!=206)return {};
-    try {
-        return ClearsReset::CategoryIds(AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::PublicApi),catId);
-    } catch (...) {return {};}
-}
-
-static std::vector<uint32_t> FetchCategoryIds(uint32_t catId,int64_t requestToken,
-                                            const ClearsPublicEpoch::Baselines& prior) {
-    auto ids=ReadCategoryIds(ClearsReset::FreshCategoryUrl(catId,requestToken),catId);
-    if(!ClearsPublicEpoch::Held(prior,ids))return ids;
-    // Both original routes retain no-cache headers, exact category identity
-    // and rollover fingerprint validation. Never accept unchanged prior IDs.
-    AlterEgo::Background::Checkpoint();
-    auto alternate=ReadCategoryIds(ClearsReset::AlternateCategoryUrl(catId,requestToken),catId);
-    if(!ClearsPublicEpoch::Held(prior,alternate))return alternate;
-    return ids.empty()?alternate:ids;
-}
-
-static int64_t ClearPublicNow(){return ResetEpoch(std::chrono::system_clock::now());}
-struct ClearCategoryResult {
-    std::optional<ClearsPublicEpoch::Category> category;
-    std::string error;
-};
-static ClearCategoryResult AcquireClearCategory(size_t category,int64_t epoch,
-                                                  const std::vector<uint32_t>& prior,bool force){
-    namespace P=ClearsPublicEpoch;
-    namespace R=AlterEgo::RefreshEngine;
-    namespace B=AlterEgo::Background;
-    const uint32_t catId=category==0?CAT_DAILY_FRACTALS:category==1?CAT_DAILY_BOUNTIES:CAT_WEEKLY_RAIDS;
-    const auto key="clears-public-category:"+std::to_string(epoch);
-    const auto initial=g_ClearsPublicEpochs.GetCategory(category,epoch);
-    const auto baseline=initial?initial->token:0;
-    const auto reuse=[&]{
-        return g_ClearsPublicEpochs.ReuseCategory(category,epoch,ClearPublicNow(),prior,force?baseline:0);
-    };
-    if(auto value=reuse())return {std::move(value),{}};
-    // A single claim per category/epoch. Section-specific retry policy owns
-    // failures; the shared metadata claim has no additional retry penalty.
-    auto claim=R::ClaimIds(key,{catId});
-    if(claim->ids.empty()){
-        if(R::WaitForIds(key,{catId},[]{return B::Workers().Stopping();})){
-            if(auto value=reuse())return {std::move(value),{}};
-        }
-        B::Checkpoint();
-        return {{},"Shared category response unavailable or unverified"};
-    }
-    if(auto value=reuse())return {std::move(value),{}};
-    B::Checkpoint();
-    const auto started=ClearPublicNow();
-    if(!P::InWindow(epoch,P::Period(category),started,started))return {{},"Reset window changed"};
-    const auto baselines=g_ClearsPublicEpochs.DailyBaselines(category,epoch,prior);
-    const auto token=ClearsReset::RequestToken();
-    auto ids=FetchCategoryIds(catId,token,baselines);
-    B::Checkpoint();
-    if(P::Held(baselines,ids))return {{},ids.empty()?"Missing category response (both API routes checked)":"API returned prior IDs (both routes checked)"};
-    P::Category value{epoch,started,token,std::move(ids),{}};
-    if(!g_ClearsPublicEpochs.StoreCategory(category,value,prior,ClearPublicNow()))
-        return {{},"Category response no longer verifies the reset window"};
-    // The first live fetch may proceed without a previous fingerprint, as
-    // before. It is not promoted to shared rollover proof on timestamp alone.
-    return {g_ClearsPublicEpochs.GetCategory(category,epoch),{}};
-}
-
-static std::vector<ClearEntry> FetchAchievementDetails(size_t section,const ClearsPublicEpoch::Category& category,
-                                                       const std::vector<uint32_t>& ids,bool force) {
-    namespace P=ClearsPublicEpoch;
-    namespace R=AlterEgo::RefreshEngine;
-    namespace B=AlterEgo::Background;
-    const auto key="clears-public-section:"+std::to_string(category.epoch);
-    const uint32_t sectionId=static_cast<uint32_t>(section+1);
-    const auto initial=g_ClearsPublicEpochs.GetSection(section,category.epoch);
-    const auto baseline=initial?initial->token:0;
-    const auto project=[](const std::vector<P::Definition>& definitions){
-        std::vector<ClearEntry> entries;
-        for(const auto& def:definitions){
-            ClearEntry entry;entry.id=def.id;entry.name=def.name;entry.max=def.max;
-            entry.bitNames=def.bitNames;entries.push_back(std::move(entry));
-        }
-        return entries;
-    };
-    const auto reuse=[&]() -> std::optional<P::Section>{
-        auto candidate=g_ClearsPublicEpochs.GetSection(section,category.epoch);
-        if(!candidate||(force&&candidate->token<=baseline)||
-           !P::SectionUsable(*candidate,section,category,ids,ClearPublicNow()))return {};
-        return candidate;
-    };
-    if(auto value=reuse())return project(value->definitions);
-    auto claim=R::ClaimIds(key,{sectionId});
-    if(claim->ids.empty()){
-        if(R::WaitForIds(key,{sectionId},[]{return B::Workers().Stopping();})){
-            if(auto value=reuse())return project(value->definitions);
-        }
-        B::Checkpoint();return {};
-    }
-    if(auto value=reuse())return project(value->definitions);
-    const auto started=ClearPublicNow();
-    if(!P::InWindow(category.epoch,P::Period(section<2?section:2),started,started))return {};
-    const auto token=ClearsReset::RequestToken();
-    const auto definitions=AlterEgo::AchievementDefinitions::Acquire(ids,true,true);
-    if(definitions.size()!=ids.size())return {};
-    P::Section value{category.epoch,started,token,category.ids,ids,{}};
-    for(const auto& def:definitions){
-        P::Definition entry;entry.id=def->id;entry.name=def->name;entry.max=def->max_count;
-        for(const auto& bit:def->bits)entry.bitNames.push_back(bit.text);
-        value.definitions.push_back(std::move(entry));
-    }
-    B::Checkpoint();
-    if(!g_ClearsPublicEpochs.StoreSection(section,value,category,ClearPublicNow()))return {};
-    return project(value.definitions);
-}
-
 // Fetch all clears data (runs on background thread)
 static void FetchClears(bool manual) {
     if(g_ClearsFetching||g_ClearsCompletionInFlight.load()||g_ClearsQueryPending.load())return;
@@ -851,7 +1114,7 @@ static void FetchClears(bool manual) {
             const auto reset=ResetEpoch(i<2?CalcLastDailyReset(now):CalcLastWeeklyReset(now));
             epochs[i]=reset;
             forcePublic[i]=manual||g_ClearsSectionRetry[i].at!=0;
-            request[i]=ClearsReset::GracePassed(reset,ResetEpoch(now))&&
+            request[i]=(manual||(!ClearLiveCoveredLocked(i,ResetEpoch(now))&&!ClearLivePendingLocked(i)))&&ClearsReset::GracePassed(reset,ResetEpoch(now))&&
                 (manual||((ClearDefinitionsMissing(i)||g_ClearsSectionRetry[i].at!=0)&&g_ClearsSectionRetry[i].Ready(NowMs())));
         }
         if(std::none_of(request.begin(),request.end(),[](bool x){return x;}))return;
@@ -859,10 +1122,11 @@ static void FetchClears(bool manual) {
         generation=++g_ClearsGeneration;g_ClearsFetching=true;
         g_ClearsStatusMsg="Fetching achievement data...";
     }
-    AlterEgo::Background::Workers().Launch([manual,account,generation,request,forcePublic,epochs,prior]{
+    AlterEgo::Background::Workers().Launch([manual,account,generation,request,forcePublic,epochs,prior,authorization=AlterEgo::AutoRefreshPolicy::Admission{}]{
+        const AlterEgo::AutoRefreshPolicy::Dispatch dispatch(authorization,manual,AlterEgo::AutoRefreshPolicy::Dataset::Clears);
         AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
         bool any=false;
-        auto publish=[&](size_t section,std::vector<ClearEntry> entries,const std::string& error){
+        auto publish=[&](size_t section,std::vector<ClearEntry> entries,const std::string& error,int64_t observed=0){
             AlterEgo::Background::Checkpoint();
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             if(generation!=g_ClearsGeneration||account!=g_ClearsCacheAccount||!g_ClearsFetching)return false;
@@ -899,47 +1163,56 @@ static void FetchClears(bool manual) {
                 else g_ClearsSectionSuccess[3]=0;
                 g_WeeklyStrikes=std::move(e);
             }
-            g_ClearsSectionRetry[section].Reset();UpdateClearsRetryLocked();any=true;return true;
+            g_ClearApiMembershipUs[section]=observed*1000000;g_ClearsSectionRetry[section].Reset();UpdateClearsRetryLocked();any=true;return true;
         };
-        for(size_t i=0;i<2;++i)if(request[i]){
+        const auto needed=[&](size_t i){
+            if(manual)return true;
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            return generation==g_ClearsGeneration&&account==g_ClearsCacheAccount&&
+                !ClearLiveCoveredLocked(i,std::time(nullptr))&&!ClearLivePendingLocked(i);
+        };
+        for(size_t i=0;i<2;++i)if(request[i]&&needed(i)){
             AlterEgo::Background::Checkpoint();
+            const AlterEgo::AutoRefreshPolicy::BeforeSend categoryRemainder([&]{return needed(i);});
             const auto result=AcquireClearCategory(i,epochs[i],prior[i],forcePublic[i]);
+            if(categoryRemainder.Retired())continue;
             if(!result.category){
                 if(!publish(i,{},result.error))return;
                 continue;
             }
             const auto& ids=result.category->ids;
+            const AlterEgo::AutoRefreshPolicy::BeforeSend detailRemainder([&]{return needed(i);});
             auto entries=FetchAchievementDetails(i,*result.category,ids,forcePublic[i]);
+            if(detailRemainder.Retired())continue;
             if(!AlterEgo::Identity::ExactIds(ids,DailyIds(entries))){
                 if(!publish(i,{},"Incomplete achievement definitions"))return;continue;
             }
             if(i==0)for(auto& e:entries)e.tier=ParseFractalTier(e.name);
-            if(!publish(i,std::move(entries),{}))return;
+            if(!publish(i,std::move(entries),{},result.category->started))return;
         }
-        if(request[2]||request[3]){
+        if((request[2]&&needed(2))||(request[3]&&needed(3))){
             AlterEgo::Background::Checkpoint();
             // Weekly raids and strikes share category 477, but neither
             // depends on the other's detail request succeeding.
+            const AlterEgo::AutoRefreshPolicy::BeforeSend categoryRemainder([&]{return (request[2]&&needed(2))||(request[3]&&needed(3));});
             const auto result=AcquireClearCategory(2,epochs[2],{},(request[2]&&forcePublic[2])||(request[3]&&forcePublic[3]));
-            for(size_t i=2;i<4;++i)if(request[i]){
+            for(size_t i=2;i<4&&!categoryRemainder.Retired();++i)if(request[i]&&needed(i)){
                 if(!result.category){if(!publish(i,{},"Missing weekly category IDs: "+result.error))return;continue;}
                 std::vector<uint32_t> wanted;
                 for(auto id:result.category->ids)if((id==ACH_WEEKLY_STRIKES)==(i==3))wanted.push_back(id);
                 if(wanted.empty()){if(!publish(i,{},"Missing weekly category IDs"))return;continue;}
+                const AlterEgo::AutoRefreshPolicy::BeforeSend detailRemainder([&]{return needed(i);});
                 auto entries=FetchAchievementDetails(i,*result.category,wanted,forcePublic[i]);
+                if(detailRemainder.Retired())continue;
                 if(!AlterEgo::Identity::ExactIds(wanted,DailyIds(entries))){
                     if(!publish(i,{},"Incomplete achievement definitions"))return;continue;
                 }
                 if(i==2){
                     entries.erase(std::remove_if(entries.begin(),entries.end(),[](const auto& e){return e.bitNames.empty();}),entries.end());
-                    static const std::unordered_map<uint32_t,int> wingOrder={{9128,1},{9147,2},{9182,3},{9144,4},{9111,5},{9120,6},{9156,7},{9181,8}};
-                    std::sort(entries.begin(),entries.end(),[](const auto& x,const auto& y){
-                        const auto a=wingOrder.find(x.id),b=wingOrder.find(y.id);
-                        return (a==wingOrder.end()?99:a->second)<(b==wingOrder.end()?99:b->second);
-                    });
+                    SortClearWings(entries);
                 }
                 if(entries.empty()){if(!publish(i,{},"Missing weekly encounter definitions"))return;continue;}
-                if(!publish(i,std::move(entries),{}))return;
+                if(!publish(i,std::move(entries),{},result.category->started))return;
             }
         }
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
@@ -948,7 +1221,7 @@ static void FetchClears(bool manual) {
         if(any||(manual&&(!g_DailyFractals.empty()||!g_DailyBounties.empty()||!g_WeeklyWings.empty()||g_WeeklyStrikes.id))){
             g_ClearsPendingManual=manual;g_ClearsQueryPending=true;
             g_ClearsStatusMsg="Querying completion...";
-        }
+        }else if(g_ClearsStatusMsg=="Fetching achievement data...")g_ClearsStatusMsg.clear();
     },[account,generation,request]{
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if(generation!=g_ClearsGeneration||account!=g_ClearsCacheAccount)return;
@@ -1013,7 +1286,9 @@ static bool PersistClearsCache(const std::string& account,const nlohmann::json& 
 void LoadClearsCache() {
     const std::string account = GetEffectiveAccountName();
     if (account.empty()) return;
-    std::lock_guard<std::mutex> saving(g_ClearsSaveMutex);
+    namespace T=AlterEgo::Database::Timing;
+    T::Span elapsed("Clears cache restore",T::persistenceTrace?"Private":nullptr);
+    T::TimedLock saving(g_ClearsSaveMutex,"Private","Clears restore ordering wait","Clears restore ordering hold");
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         g_ClearsCacheAccount=account;
@@ -1049,7 +1324,7 @@ void LoadClearsCache() {
         const auto weeklyGrace=weeklyReset+std::chrono::seconds(ClearsReset::kResetBufferSeconds);
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if(g_ClearsCacheAccount!=account)return;
-        g_ClearsLastSuccessTime=static_cast<std::time_t>(fetchEpoch);g_ClearsSectionSuccess={};
+        g_ClearsLastSuccessTime=static_cast<std::time_t>(fetchEpoch);g_ClearsSectionSuccess={};g_ClearApiObservedUs={};g_ClearApiMembershipUs={};
         g_DailyFractals.clear();g_DailyBounties.clear();g_WeeklyWings.clear();g_WeeklyStrikes={};
         g_ClearsPriorDailyFractalIds.clear();g_ClearsPriorDailyBountyIds.clear();g_ClearsPriorDailyT4Names.clear();
         g_ClearsSectionRetry={};g_ClearsProgressRetry={};g_ClearsPriorWeekly={};
@@ -1076,7 +1351,7 @@ void LoadClearsCache() {
                 const auto observedEpoch=ResetEpoch(observedReset);
                 if((observedReset==dailyReset||observedReset+std::chrono::hours(24)==dailyReset)&&
                    ClearsReset::GracePassed(observedEpoch,stamp))
-                    g_ClearsPublicEpochs.RememberDailyFingerprint(i,observedEpoch,DailyIds(entries));
+                    AlterEgo::ClearsPublicRuntime::RememberDailyFingerprint(i,observedEpoch,DailyIds(entries));
             }
             if(stale){
                 // Only the immediately preceding day's fingerprint can prove
@@ -1114,9 +1389,7 @@ void LoadClearsCache() {
 // =========================================================================
 
 // Caller owns g_ClearsMutex and the dataset save lock.
-static nlohmann::json CaptureVaultCacheLocked() {
-
-    auto serializePeriod = [](const VaultPeriod& p) -> nlohmann::json {
+static nlohmann::json SerializeVaultPeriod(const VaultPeriod& p){
         nlohmann::json j;
         j["meta_progress_current"]  = p.meta_progress_current;
         j["meta_progress_complete"] = p.meta_progress_complete;
@@ -1136,14 +1409,17 @@ static nlohmann::json CaptureVaultCacheLocked() {
         }
         j["objectives"] = std::move(objs);
         return j;
-    };
+}
+static nlohmann::json CaptureVaultCacheLocked() {
+
+
 
     nlohmann::json j;
     {
         j["account"]=g_VaultCacheAccount;
         const VaultPeriod* periods[]={&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial};
         for(uint8_t i=0;i<3;++i)if(g_VaultSectionSuccess[i]>0){
-            auto row=serializePeriod(*periods[i]);row["fetched_at"]=static_cast<int64_t>(g_VaultSectionSuccess[i]);
+            auto row=SerializeVaultPeriod(*periods[i]);row["fetched_at"]=static_cast<int64_t>(g_VaultSectionSuccess[i]);
             j[VaultSectionName(i)]=std::move(row);
         }
         j["season_end"] = std::chrono::duration_cast<std::chrono::seconds>(
@@ -1156,10 +1432,123 @@ static bool PersistVaultCache(const std::string& account,const nlohmann::json& s
     return AlterEgo::Cache::WriteVaultPeriods(AlterEgo::GW2API::GetDataDirectory(),account,snapshot);
 }
 
+// Manual all-account acquisition never switches the selected account. The
+// section owner still validates each response, including the prior fingerprint.
+static bool SyncVaultPeriod(const AlterEgo::NativeAccounts::LinkedAccount& owner,uint8_t type){
+    namespace N=AlterEgo::NativeAccounts;
+    namespace C=AlterEgo::Cache;
+    using Clock=std::chrono::system_clock;
+    const auto root=AlterEgo::GW2API::GetDataDirectory();
+    const auto saved=C::ReadCompletion(root,C::CompletionDataset::Vault,owner.id);
+    const auto key=VaultSectionName(type);
+    const auto epochs=[](Clock::time_point t){
+        return std::array<int64_t,2>{ResetEpoch(CalcLastDailyReset(t)),ResetEpoch(CalcLastWeeklyReset(t))};
+    };
+    const auto start=Clock::now();
+    const auto requested=epochs(start);
+    const auto storedEnd=saved?saved->value("season_end",int64_t{0}):0;
+    int64_t end=storedEnd,reset=type<2?requested[type]:0;
+    uint64_t revision=0;
+    {
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        revision=g_VaultSeasonRevision;
+        end=std::max(end,ResetEpoch(g_PublicVaultSeasonEnd));
+        if(owner.id==g_VaultCacheAccount){
+            if(g_VaultFetching)return false;
+            end=std::max(end,ResetEpoch(g_VaultSeasonEnd));
+            if(type==2)reset=g_VaultSpecialResetEpoch;
+        }
+    }
+    if(type==2&&storedEnd>0&&end>storedEnd)reset=std::max(reset,storedEnd);
+    if((reset>0&&!ClearsReset::GracePassed(reset,ResetEpoch(start)))||
+       (type==2&&end>0&&ResetEpoch(start)>=end))return false;
+    VaultPeriod prior;bool rollover=false;
+    if(saved&&saved->contains(key)){
+        const auto& previous=saved->at(key);
+        const auto stamp=previous.value("fetched_at",int64_t{0});
+        const auto old=epochs(Clock::from_time_t(static_cast<std::time_t>(stamp)));
+        rollover=stamp>0&&(type<2?old[type]+(type?604800:86400)==reset:stamp<reset);
+        if(rollover)
+            prior=AlterEgo::NativeProgress::ParseVault(previous,type==2);
+    }
+    const auto cancelled=[&]{return !N::Current(owner)||AlterEgo::Background::Workers().Stopping();};
+    VaultPeriod period;
+    auto response=ReadVaultPeriod(type,owner,cancelled,period);
+    for(int retry=0;response.status==429&&retry<3&&!cancelled();++retry){
+        AlterEgo::Background::Workers().WaitFor(std::chrono::seconds(5));
+        if(cancelled())return false;
+        response=ReadVaultPeriod(type,owner,cancelled,period);
+    }
+    if(!response)return false;
+    return N::CommitIfCurrent(owner,[&]{
+        std::lock_guard<std::mutex> saving(g_VaultSaveMutex);
+        int64_t stamp=0;
+        {
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            const auto wall=Clock::now();
+            const auto fence=ClearsReset::AdmitVaultResponse(type,response.status,ResetEpoch(wall),requested,
+                epochs(wall),revision,g_VaultSeasonRevision,end,reset);
+            if(!fence.Successful())return false;
+            int failures=0;
+            if(g_VaultCacheAccount==owner.id){
+                if(g_VaultFetching||g_VaultSectionSuccess[type]>ResetEpoch(start))return false;
+                if(VaultRolloverPending(type)){
+                    rollover=true;
+                    prior=type==0?g_VaultPriorDaily:type==1?g_VaultPriorWeekly:g_VaultPriorSpecial;
+                    failures=g_VaultSectionRetry[type].failures;
+                }
+            }
+            if(rollover&&ClearsReset::HoldVault(prior,period,fence.Elapsed(),failures,type==2))return false;
+            stamp=fence.now;
+        }
+        auto row=SerializeVaultPeriod(period);row["fetched_at"]=stamp;
+        if(!PersistVaultCache(owner.id,{{"account",owner.id},{"season_end",end},{key,std::move(row)}}))return false;
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        if(g_VaultCacheAccount==owner.id&&!g_VaultFetching&&g_VaultSectionSuccess[type]<=stamp){
+            const auto wall=Clock::now();
+            if(!ClearsReset::AdmitVaultResponse(type,200,ResetEpoch(wall),requested,epochs(wall),
+                revision,g_VaultSeasonRevision,end,reset).Successful())return false;
+            AdoptVaultPeriodLocked(type,std::move(period),stamp);
+            UpdateVaultFreshness();
+        }
+        return true;
+    });
+}
+void SyncAccountProgress(uint64_t epoch,AlterEgo::AchievementRuntime::Coordinator& achievements,
+        AlterEgo::RefreshStatus::Receipt receipt){
+    namespace N=AlterEgo::NativeAccounts;
+    namespace R=AlterEgo::RefreshStatus;
+    RefreshVaultSeason(true);
+    const auto accounts=N::Linked();
+    AlterEgo::Background::Workers().Launch([accounts,epoch,&achievements,receipt]{
+        AlterEgo::ApiActivity::ReasonScope reason(AlterEgo::ApiActivity::Reason::Manual);
+        bool complete=!accounts.empty();
+        for(const auto& owner:accounts){
+            if(owner.generation!=epoch||!N::Current(owner)){complete=false;break;}
+            if(!owner.permissions.count("progression"))continue;
+            const auto wall=std::chrono::system_clock::now();
+            const auto minimum=ResetEpoch(CalcLastDailyReset(wall))+ClearsReset::kResetBufferSeconds;
+            const auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),
+                owner,true,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimum);
+            if(result.snapshot&&N::CommitIfCurrent(owner,[&]{
+                achievements.AdoptVerified(owner.id,result.snapshot);return true;
+            }))SendClearsAchQuery(false,true,&owner,result.snapshot);
+            else complete=false;
+            for(uint8_t type=0;type<3;++type){
+                AlterEgo::Background::Checkpoint();
+                if(!SyncVaultPeriod(owner,type))complete=false;
+            }
+        }
+        R::Finish(receipt,complete);
+    },[receipt]{R::Finish(receipt,false);});
+}
+
 void LoadVaultCache() {
     const std::string account = GetEffectiveAccountName();
     if (account.empty()) return;
-    std::lock_guard<std::mutex> saving(g_VaultSaveMutex);
+    namespace T=AlterEgo::Database::Timing;
+    T::Span elapsed("Vault cache restore",T::persistenceTrace?"Private":nullptr);
+    T::TimedLock saving(g_VaultSaveMutex,"Private","Vault restore ordering wait","Vault restore ordering hold");
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         g_VaultCacheAccount=account;
@@ -1168,26 +1557,10 @@ void LoadVaultCache() {
         AlterEgo::Cache::CompletionDataset::Vault,account);
     if(!snapshot)return;
 
-    auto deserializePeriod = [](const nlohmann::json& j) -> VaultPeriod {
-        VaultPeriod p;
-        p.meta_progress_current  = j.value("meta_progress_current", 0);
-        p.meta_progress_complete = j.value("meta_progress_complete", 0);
-        p.meta_reward_astral     = j.value("meta_reward_astral", 0);
-        p.meta_reward_claimed    = j.value("meta_reward_claimed", false);
-        if (j.contains("objectives") && j["objectives"].is_array()) {
-            for (const auto& oj : j["objectives"]) {
-                VaultObjective o;
-                o.id                = oj.value("id", 0u);
-                o.title             = oj.value("title", "");
-                o.track             = oj.value("track", "");
-                o.acclaim           = oj.value("acclaim", 0);
-                o.progress_current  = oj.value("progress_current", 0);
-                o.progress_complete = oj.value("progress_complete", 0);
-                o.claimed           = oj.value("claimed", false);
-                p.objectives.push_back(std::move(o));
-            }
-        }
-        return p;
+    // The cache reader validates each period independently. Restore with
+    // the same typed decoder as the authenticated API response.
+    const auto deserializePeriod=[](const nlohmann::json& j,bool special=false){
+        return AlterEgo::NativeProgress::ParseVault(j,special);
     };
 
     try {
@@ -1230,7 +1603,7 @@ void LoadVaultCache() {
             }
             if (!dailyStale  && j.contains("daily"))   g_VaultDaily   = deserializePeriod(j["daily"]);
             if (!weeklyStale && j.contains("weekly"))  g_VaultWeekly  = deserializePeriod(j["weekly"]);
-            if (j.contains("special"))                 g_VaultSpecial = deserializePeriod(j["special"]);
+            if (j.contains("special"))                 g_VaultSpecial = deserializePeriod(j["special"],true);
             int64_t seasonEndEpoch = j.value("season_end", (int64_t)0);
             if (seasonEndEpoch > 0)
                 g_VaultSeasonEnd = std::chrono::system_clock::from_time_t((time_t)seasonEndEpoch);
@@ -1252,826 +1625,13 @@ void LoadVaultCache() {
 // Clears - UI rendering helpers
 // =========================================================================
 
-// Shared current 1–100 scale map also powers daily and next-reset tooltips.
-static const char* FractalNameForScale(int scale) {
-    return FractalScales::NameForScale(scale);
-}
-
-// Helper: strip fractal achievement name to short form
-static std::string ShortenFractalName(const std::string& name) {
-    AlterEgo::WikiRotations::ReadScope rotation;
-    // "Daily Recommended Fractal—Swampland" → "Swampland"
-    auto pos = name.find("Fractal");
-    if (pos != std::string::npos && pos + 7 < name.size()) {
-        size_t start = pos + 7;
-        while (start < name.size() && (name[start] == ' ' || (unsigned char)name[start] == 0xe2)) {
-            if ((unsigned char)name[start] == 0xe2 && start + 2 < name.size())
-                start += 3;
-            else
-                start++;
-        }
-        std::string tail = name.substr(start);
-        // "Scale 31" → "Swampland (31)"
-        if (tail.rfind("Scale ", 0) == 0) {
-            int scale = atoi(tail.c_str() + 6);
-            if (const char* mapName = FractalNameForScale(scale)) {
-                char buf[96];
-                snprintf(buf, sizeof(buf), "%s (%d)", mapName, scale);
-                return std::string(buf);
-            }
-        }
-        return tail;
-    }
-    // "Daily Tier 4 Swampland" → "Swampland"
-    auto pos2 = name.find("Tier");
-    if (pos2 != std::string::npos) {
-        size_t afterTier = name.find(' ', pos2 + 5);
-        if (afterTier != std::string::npos && afterTier + 1 < name.size())
-            return name.substr(afterTier + 1);
-    }
-    return name;
-}
-
-// Map verbose API encounter text to readable short names
-static std::string ShortenEncounterName(const std::string& text) {
-    return AlterEgo::RaidEncounterCatalog::Display(text);
-}
-
-// Helper: render a done/not-done/unknown indicator
-static void RenderClearStatus(bool fetched, bool done, const char* label) {
-    if (!fetched)
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "[?] %s", label);
-    else if (done)
-        ImGui::TextColored(ImVec4(0.56f, 0.59f, 0.56f, 1.0f), "[x] %s", label);
-    else
-        ImGui::TextColored(ImVec4(0.94f, 0.92f, 0.87f, 1.0f), "%s", label);
-}
-
-// ============= Banner-row helpers (strikes / raid wings) =============
-
-// Raid/strike rows now use CompletionTheme styling; historical loading-screen
-// JPEG banner resources are unused and deliberately excluded from this DLL.
-
-// Map a bounty boss name to its raid wing id (for banner background + theme).
-// Returns 0 if unknown.
-static const char* BountyWingFullName(uint32_t wingId) {
-    switch (wingId) {
-        case 9128: return "Spirit Vale";
-        case 9147: return "Salvation Pass";
-        case 9182: return "Stronghold of the Faithful";
-        case 9144: return "Bastion of the Penitent";
-        case 9111: return "Hall of Chains";
-        case 9120: return "Mythwright Gambit";
-        case 9156: return "The Key of Ahdashim";
-        case 9181: return "Mount Balrior";
-    }
-    return "";
-}
-
-static const char* BountyWingShortName(uint32_t wingId) {
-    switch (wingId) {
-        case 9128: return "W1";
-        case 9147: return "W2";
-        case 9182: return "W3";
-        case 9144: return "W4";
-        case 9111: return "W5";
-        case 9120: return "W6";
-        case 9156: return "W7";
-        case 9181: return "W8";
-    }
-    return "";
-}
-
-// Map a bounty name to a strike banner key (e.g. "strike:Cold War").
-// Returns empty if no match. Handles bounty names that may be boss names
-// rather than the strike's mission name.
-static std::string BountyToStrikeName(const std::string& name) {
-    static const std::unordered_map<std::string, std::string> map = {
-        // Strike mission name (canonical) → banner key
-        {"Shiverpeaks Pass",                          "Shiverpeaks Pass"},
-        {"Voice of the Fallen and Claw of the Fallen","Voice of the Fallen and Claw of the Fallen"},
-        {"Fraenir of Jormag",                         "Fraenir of Jormag"},
-        {"Boneskinner",                               "Boneskinner"},
-        {"Whisper of Jormag",                         "Whisper of Jormag"},
-        {"Forging Steel",                             "Forging Steel"},
-        {"Cold War",                                  "Cold War"},
-        {"Aetherblade Hideout",                       "Aetherblade Hideout"},
-        {"Xunlai Jade Junkyard",                      "Xunlai Jade Junkyard"},
-        {"Kaineng Overlook",                          "Kaineng Overlook"},
-        {"Harvest Temple",                            "Harvest Temple"},
-        {"Old Lion's Court",                          "Old Lion's Court"},
-        {"Cosmic Observatory",                        "Cosmic Observatory"},
-        {"Temple of Febe",                            "Temple of Febe"},
-        {"Guardian's Glade",                          "Guardian's Glade"},
-        // Common boss-name aliases that resolve to the same banner
-        {"Voice and Claw",                            "Voice of the Fallen and Claw of the Fallen"},
-        {"Voice and Claw of the Fallen",              "Voice of the Fallen and Claw of the Fallen"},
-        {"Bears",                                    "Voice of the Fallen and Claw of the Fallen"},
-        {"Fraenir",                                   "Fraenir of Jormag"},
-        {"Whisper",                                   "Whisper of Jormag"},
-        {"Mai Trin",                                  "Aetherblade Hideout"},
-        {"Ankka",                                     "Xunlai Jade Junkyard"},
-        {"Minister Li",                               "Kaineng Overlook"},
-        {"The Dragonvoid",                            "Harvest Temple"},
-        {"Dragonvoid",                                "Harvest Temple"},
-        {"Dagda",                                     "Cosmic Observatory"},
-        {"Cerus",                                     "Temple of Febe"},
-        {"Eparch",                                    "Guardian's Glade"},
-    };
-    auto it = map.find(name);
-    return (it != map.end()) ? it->second : std::string();
-}
-
-static uint32_t BountyBossToWing(const std::string& bossName) {
-    const auto* encounter=AlterEgo::RaidEncounterCatalog::Find(bossName);
-    return encounter && *encounter->label ? encounter->wing : 0;
-}
-
-static const char* WingExpansion(uint32_t wingId) {
-    switch (wingId) {
-        case 9128: case 9147: case 9182: case 9144: return "Heart of Thorns";
-        case 9111: case 9120: case 9156: return "Path of Fire";
-        case 9181: return "Janthir Wilds";
-    }
-    return "Raid";
-}
-
-static bool IsSecondaryRaidEncounter(const std::string& name) {
-    const auto* encounter=AlterEgo::RaidEncounterCatalog::Find(name);
-    return encounter && encounter->secondary;
-}
-
-// Unified one-line clear cell. Background artwork made the trackers visually
-// inconsistent and obscured labels; raid dates and completion remain visible.
-static ImU32 BountyDateColor(const std::string& date,
-                             bool dailyCompletedToday = false) {
-    // The day's color is determined by GW2's UTC calendar, never by the
-    // WEEKLY encounter checkmark. Today's claimed daily becomes gray;
-    // remaining daily today is orange, future daily is teal.
-    const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    const std::string today = ClearsRotation::BountyDateLabel(
-        ClearsRotation::FloorDay(now) * ClearsRotation::kDay);
-    if (date == today)
-        return dailyCompletedToday ? AlterEgo::CompletionTheme::kCompleteText
-                                   : AlterEgo::CompletionTheme::kBountyToday;
-    return AlterEgo::CompletionTheme::kBountyFuture;
-}
-
-// One bounded, render-thread text cache for the current visible completion
-// page. Actual strings are the content keys; completion data is never cached.
-// The main page lifecycle resets it on entering/leaving Clears or Vault.
-static AlterEgo::UI::TextMeasurementCache<ImVec2> g_CompletionTextMeasurements;
-void ResetCompletionMeasurements(){g_CompletionTextMeasurements.Reset();}
-static ImVec2 MeasureCompletionText(const char* text){
-    return AlterEgo::UI::MeasureIntrinsicText(g_CompletionTextMeasurements,text);
-}
-
-// Shared clear-cell paint: geometry and exact entity actions remain caller-owned.
-static void DrawClearCell(ImDrawList* dl,ImVec2 a,ImVec2 b,const std::string& title,
-                          bool verified,bool done,bool secondary,float rounding,float markRadius,
-                          const std::string& date,bool dailyCompleted,const std::string& metadata=""){
-    namespace CT=AlterEgo::CompletionTheme;
-    const bool complete=verified&&done;
-    CT::DrawRow(dl,a,b,complete,rounding,secondary);
-    const float scale=ImGui::GetFontSize()/13.0f;
-    const float y=(a.y+b.y)*.5f, textY=y-ImGui::GetTextLineHeight()*.5f;
-    CT::DrawCompleteMark(dl,ImVec2(a.x+8.0f*scale,y),complete,markRadius);
-    if(!verified)dl->AddText(ImVec2(a.x+4.0f*scale,textY),CT::kUnknownText,"?");
-    const float x=a.x+19.0f*scale;
-    const float metaW=metadata.empty()?0.0f:MeasureCompletionText(metadata.c_str()).x+9.0f*scale;
-    const bool showMeta=metaW>0&&b.x-x>=metaW+20.0f*scale;
-    if(showMeta)dl->AddText(ImVec2(b.x-metaW+3.0f*scale,textY),CT::kMetaText,metadata.c_str());
-    dl->PushClipRect(ImVec2(x,a.y),ImVec2(std::max(x,b.x-(showMeta?metaW:0.0f)),b.y),true);
-    dl->AddText(ImVec2(x,textY),verified?CT::Text(complete,secondary):CT::kUnknownText,title.c_str());
-    if(!date.empty()){
-        const std::string suffix=" - "+date;
-        dl->AddText(ImVec2(x+MeasureCompletionText(title.c_str()).x,textY),BountyDateColor(date,dailyCompleted),suffix.c_str());
-    }
-    dl->PopClipRect();
-}
-static void RenderClearBanner(const std::string& title, const std::string& subtitle,
-                              bool fetched, bool done,
-                              const char* tooltip = nullptr,
-                              float widthOverride = 0.0f,
-                              const std::string& bountyDate = "",
-                              const char* fullTooltipTitle = nullptr,
-                              bool dailyCompletedToday = false, uint32_t parentAchievement = 0,const std::string& metadata="") {
-    ImDrawList* dl=ImGui::GetWindowDrawList();
-    const ImVec2 pos=ImGui::GetCursorScreenPos();
-    const float width=std::max(1.0f,widthOverride>0.0f?widthOverride:ImGui::GetContentRegionAvail().x);
-    const float height=std::max(24.0f,ImGui::GetTextLineHeight()+6.0f);
-    const ImVec2 end(pos.x+width,pos.y+height);
-    DrawClearCell(dl,pos,end,title,fetched,done,false,2.0f,3.8f,bountyDate,dailyCompletedToday,metadata);
-
-    ImGui::InvisibleButton("##clear", ImVec2(width, height));
-    if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        AlterEgo::UI::TooltipLine(fullTooltipTitle && *fullTooltipTitle ?
-            fullTooltipTitle : title.c_str(),AlterEgo::UI::TooltipTitle);
-        ImGui::TextDisabled("%s", !fetched ? "Unverified" : done ? "Completed" : "Remaining");
-        if (!subtitle.empty()) ImGui::TextDisabled("%s", subtitle.c_str());
-        if (tooltip && *tooltip) ImGui::TextWrapped("%s", tooltip);
-        if (!bountyDate.empty())
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.42f, 1.0f),
-                               "Daily bounty: %s", bountyDate.c_str());
-        ImGui::EndTooltip();
-    }
-    AlterEgo::UI::EntityContext("##clear_actions",[&]{
-        AchievementReferenceActions(fullTooltipTitle && *fullTooltipTitle ? fullTooltipTitle : title,parentAchievement);
-    });
-}
-
-struct WingEncChip {
-    std::string label, fullName, canonicalName;
-    bool done = false;                  // WEEKLY encounter completion
-    bool verified = false;
-    size_t bitIndex = 0;
-    uint32_t parentAchievement = 0;
-    bool secondary = false;
-    std::string bountyDate;             // independent DAILY bounty date
-    bool dailyCompletedToday = false;   // only claimed today's bounty is gray
-};
-
-// Shared drawing only: tier and wing layouts still own their hit areas,
-// hover details, positions, and completion rules.
-static void DrawEncounterChip(ImDrawList* dl,const WingEncChip& chip,ImVec2 a,ImVec2 b,float radius,bool showBountyDate){
-    DrawClearCell(dl,a,b,chip.label,chip.verified,chip.done,chip.secondary,3.0f,radius,
-        showBountyDate?chip.bountyDate:"",chip.dailyCompletedToday);
-}
-
-static void EncounterChipDetails(const WingEncChip& chip) {
-    if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        AlterEgo::UI::TooltipLine(chip.fullName.c_str(),AlterEgo::UI::TooltipTitle);
-        ImGui::TextDisabled("%s",!chip.verified ? "Unverified" : chip.done ? "Completed" : "Remaining");
-        if (!chip.bountyDate.empty()) ImGui::Text("Daily raid bounty: %s",chip.bountyDate.c_str());
-        ImGui::EndTooltip();
-    }
-    AlterEgo::UI::EntityContext("##encounter_actions",[&]{
-        AchievementReferenceActions(chip.canonicalName.empty()?chip.fullName:chip.canonicalName,chip.parentAchievement);
-    });
-}
-
-// Pack visible daily cards by measured content width; Rec has fixed width.
-// Preserve the exact recommended scales and original card IDs.
-struct DailyFractalCard {
-    std::string title;
-    std::array<const ClearEntry*, 4> entries{};
-    std::array<std::string, 4> labels{};
-    bool recommended = false;
-};
-
-static int RecommendedFractalScale(const ClearEntry& entry) {
-    // API names use "Scale 11"; ShortenFractalName can produce
-    // "Deepstone (11)". Accept either form, but never fabricate a scale.
-    const std::size_t pos = entry.name.find("Scale ");
-    if (pos != std::string::npos) {
-        const int scale = std::atoi(entry.name.c_str() + pos + 6);
-        if (scale >= 1 && scale <= 100) return scale;
-    }
-    const std::string shortName = ShortenFractalName(entry.name);
-    const std::size_t open = shortName.rfind('(');
-    if (open != std::string::npos && !shortName.empty() && shortName.back() == ')') {
-        const int scale = std::atoi(shortName.c_str() + open + 1);
-        if (scale >= 1 && scale <= 100) return scale;
-    }
-    return 0;
-}
-
-static bool FractalCardComplete(const DailyFractalCard& card, bool fetched) {
-    if (!fetched) return false;
-    const int count = card.recommended ? 3 : 4;
-    for (int tier = 0; tier < count; ++tier)
-        if (!card.entries[tier] || !card.entries[tier]->done) return false;
-    return true;
-}
-
-static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
-                                    bool fetched, bool hideComplete, SL::Mode mode) {
-    if (cards.empty()) return;
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float width = ImGui::GetContentRegionAvail().x;
-    const float scale = ImGui::GetFontSize() / 13.0f;
-    const float pad = 7.0f * scale, xgap = 6.0f * scale, ygap = 5.0f * scale;
-    const float cardHeight = 27.0f * scale, chipGap = 3.0f * scale;
-    const float chipHeight = 20.0f * scale;
-    const float chipWidth = std::max(MeasureCompletionText("T4").x,
-                                     MeasureCompletionText("100").x) + 19.0f * scale;
-    const char* recLabel=mode==SL::Mode::Narrow?"Recommended":"Rec";
-    std::vector<FractalCardLayout::Card> measures;
-    for (size_t i = 0; i < cards.size(); ++i) {
-        const auto& card = cards[i];
-        const int slots = card.recommended ? 3 : 4;
-        const char* label = card.recommended ? recLabel : card.title.c_str();
-        const float minimum = MeasureCompletionText(label).x + 23.0f * scale
-            + slots * chipWidth + (slots - 1) * chipGap;
-        measures.push_back({i, minimum, card.recommended,
-            !hideComplete || !FractalCardComplete(card, fetched)});
-    }
-    const auto layout = SL::Pack(measures, width - 2.0f * pad, xgap, SL::Limit(mode));
-    if (layout.cards.empty()) {
-        if (std::none_of(measures.begin(), measures.end(), [](const auto& c) { return c.visible; }))
-            ImGui::TextDisabled("  All daily fractals and recommendations completed.");
-        return;
-    }
-    const float height = 2.0f * pad + layout.rows * cardHeight + (layout.rows - 1) * ygap;
-    AlterEgo::CompletionTheme::DrawGroup(
-        draw, origin, ImVec2(origin.x + width, origin.y + height));
-
-    ImGui::BeginGroup();
-    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+pad));
-    AlterEgo::CompletionTheme::RenderPackedRows(layout,
-        std::vector<float>(layout.rows,cardHeight),ygap,pad,
-        [&](const SL::Placement& placement,size_t,float){
-        const size_t i = placement.index;
-        const auto& card = cards[i];
-        const bool complete = FractalCardComplete(card, fetched);
-        const ImVec2 cmin=ImGui::GetCursorScreenPos();
-        const ImVec2 cmax(cmin.x + placement.width, cmin.y + cardHeight);
-        AlterEgo::CompletionTheme::DrawRow(draw, cmin, cmax, complete);
-
-        const int slots = card.recommended ? 3 : 4;
-        // Exceptionally narrow windows may require clipping the name;
-        // keep status hitboxes inside their card and retain full tooltips.
-        const float edge = std::min(6.0f * scale, placement.width * 0.1f);
-        const float actualGap = std::min(chipGap, placement.width / (slots * 4.0f));
-        const float actualWidth = std::max(0.0f, std::min(chipWidth,
-            (placement.width - 2.0f * edge - (slots - 1) * actualGap) / slots));
-        const float chipsWidth = slots * actualWidth + (slots - 1) * actualGap;
-        const float chipStart = cmax.x - edge - chipsWidth;
-        const float centerY = (cmin.y + cmax.y) * 0.5f;
-        const float lineH = ImGui::GetTextLineHeight();
-        // Entire card title dims when all constituent tiers are complete.
-        if (chipStart - 6.0f * scale > cmin.x + 7.0f * scale) {
-            draw->PushClipRect(ImVec2(cmin.x + 7.0f * scale, cmin.y),
-                               ImVec2(chipStart - 6.0f * scale, cmax.y), true);
-            draw->AddText(ImVec2(cmin.x + 7.0f * scale, centerY - lineH * 0.5f),
-                          AlterEgo::CompletionTheme::Text(complete),
-                          card.recommended ? recLabel : card.title.c_str());
-            draw->PopClipRect();
-        }
-
-        ImGui::PushID(static_cast<int>(i));
-        // The card title is a hover target as well as its individual chips.
-        // Keep this hit box entirely to the left of the first tier chip.
-        ImGui::SetCursorScreenPos(ImVec2(cmin.x + 5.0f * scale, cmin.y));
-        const float titleWidth = chipStart - cmin.x - 12.0f * scale;
-        if (titleWidth > 1.0f) {
-            ImGui::InvisibleButton("##fractalCardTitle",
-                ImVec2(titleWidth, cardHeight));
-            if (ImGui::IsItemHovered()) {
-                std::string info;
-                if (!card.recommended) {
-                    info = FractalScales::DailyTooltip(card.title);
-                } else {
-                    info = "Recommended";
-                    for (int tier = 0; tier < 3; ++tier) {
-                        const ClearEntry* rec = card.entries[tier];
-                        if (!rec) continue;
-                        const int scale = RecommendedFractalScale(*rec);
-                        const char* canonical = FractalScales::NameForScale(scale);
-                        const std::string name = canonical ? canonical :
-                            ShortenFractalName(rec->name);
-                        info += "\nT" + std::to_string(tier + 1) +
-                            " (" + (scale > 0 ? std::to_string(scale) : "?") +
-                            ") " + name;
-                    }
-                }
-                AlterEgo::UI::Hint(info.c_str());
-            }
-            if (!card.recommended) AlterEgo::UI::EntityContext("##fractal_title_actions",[&]{AchievementReferenceActions(card.title);});
-        }
-        for (int tier = 0; tier < slots; ++tier) {
-            const ClearEntry* entry = card.entries[tier];
-            const bool done = fetched && entry && entry->done;
-            const float x = chipStart + tier * (actualWidth + actualGap);
-            const ImVec2 slotMin(x, centerY - chipHeight * 0.5f);
-            const ImVec2 slotMax(x + actualWidth, centerY + chipHeight * 0.5f);
-            if (actualWidth <= 0.0f) continue;
-            draw->AddRectFilled(slotMin, slotMax,
-                done ? AlterEgo::CompletionTheme::kCompletedIndicator
-                     : AlterEgo::CompletionTheme::kAvailableIndicator, 2.0f);
-            // Each slot reserves exactly the same space for its check,
-            // whether it is completed or not. Labels never shift.
-            AlterEgo::CompletionTheme::DrawCompleteMark(
-                draw, ImVec2(x + std::min(7.0f * scale, actualWidth * 0.5f), centerY), done,
-                std::min(3.0f * scale, actualWidth * 0.4f));
-            if (!entry || !fetched) draw->AddText(ImVec2(x+3.0f*scale,centerY-lineH*0.5f),
-                AlterEgo::CompletionTheme::kUnknownText,"?");
-            const std::string& text = card.labels[tier];
-            const ImU32 ink = !entry ? AlterEgo::CompletionTheme::kUnknownText
-                : !fetched ? AlterEgo::CompletionTheme::kUnknownText
-                : AlterEgo::CompletionTheme::Text(done);
-            draw->PushClipRect(slotMin, slotMax, true);
-            draw->AddText(ImVec2(x + 15.0f * scale, centerY - lineH * 0.5f),
-                          ink, text.empty() ? "?" : text.c_str());
-            draw->PopClipRect();
-
-            ImGui::SetCursorScreenPos(slotMin);
-            ImGui::PushID(tier);
-            ImGui::InvisibleButton("##fractalStatus", ImVec2(actualWidth, chipHeight));
-            if (ImGui::IsItemHovered()) {
-                // Daily: the map name and every qualifying tier scale.
-                // Recommended: only the exact numbered scale grants credit.
-                std::string info;
-                if (card.recommended) {
-                    const int scale = entry ? RecommendedFractalScale(*entry) : 0;
-                    const char* canonical = FractalScales::NameForScale(scale);
-                    const std::string name = canonical ? canonical :
-                        (entry ? ShortenFractalName(entry->name) : "Unknown");
-                    info = "Recommended\nT" + std::to_string(tier + 1) +
-                        " (" + (scale > 0 ? std::to_string(scale) : "?") +
-                        ") " + name;
-                } else {
-                    info = FractalScales::DailyTooltip(card.title);
-                    info += "\nSelected: " +
-                        FractalScales::TierScales(card.title, tier + 1);
-                }
-                info += !entry ? "\nNo objective data" :
-                    !fetched ? "\nUnverified" :
-                    done ? "\nCompleted" : "\nRemaining";
-                AlterEgo::UI::Hint(info.c_str());
-            }
-            if (entry) AlterEgo::UI::EntityContext("##fractal_actions",[&]{AchievementReferenceActions(entry->name,entry->id);});
-            ImGui::PopID();
-        }
-        ImGui::PopID();
-    });
-    // Reserve only the bottom padding, not a second item over the card grid.
-    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+height));
-    ImGui::Dummy(ImVec2(width,0));
-    ImGui::EndGroup();
-}
-
-// ============================================================
-// Existing weekly modifier fallback (Monday 08:30 UTC).
-static uint32_t CurrentEmboldenedWingId() {
-    return AlterEgo::WeeklyRaidModifiers::Emboldened(ClearPublicNow());
-}
-static uint32_t CurrentCallOfTheMistsWingId() {
-    return AlterEgo::WeeklyRaidModifiers::CallOfTheMists(ClearPublicNow());
-}
-
-static void RenderWingBanner(const std::string& wingShortName,const std::string& wingFullName,
-                             uint32_t wingId,int doneCount,int totalCount,bool fetched,
-                             const std::vector<WingEncChip>& chips,bool isEmboldened,bool isCallOfTheMists,SL::Mode mode){
-    namespace CT=AlterEgo::CompletionTheme;
-    auto* dl=ImGui::GetWindowDrawList();
-    const ImVec2 origin=ImGui::GetCursorScreenPos();
-    const float width=ImGui::GetContentRegionAvail().x;
-    if(width<=2.0f)return;
-    const float scale=ImGui::GetFontSize()/13.0f,pad=6.0f*scale,gap=4.0f*scale;
-    const float rowH=std::max(20.0f*scale,ImGui::GetTextLineHeight()+4.0f*scale),iconSize=16.0f*scale;
-    const std::string fraction=fetched?std::to_string(doneCount)+" / "+std::to_string(totalCount):"Unverified";
-    const float fractionW=MeasureCompletionText(fraction.c_str()).x;
-    const int modifiers=int(isEmboldened)+int(isCallOfTheMists);
-    const float gutter=MeasureCompletionText(wingShortName.c_str()).x+gap+modifiers*(iconSize+gap)+gap;
-    std::vector<SL::Card> measures;
-    for(size_t i=0;i<chips.size();++i){
-        const auto& c=chips[i];
-        const auto label=c.label+(c.bountyDate.empty()?"":" - "+c.bountyDate);
-        float minimum=MeasureCompletionText(label.c_str()).x+24.0f*scale;
-        measures.push_back({i,minimum,false,true});
-    }
-    const float inner=std::max(1.0f,width-2*pad);
-    const float compactWidth=std::max(0.0f,inner-gutter-fractionW-2*gap);
-    bool compact=mode==SL::Mode::Wide&&!chips.empty()&&SL::RequiredWidth(measures,gap)<=compactWidth;
-    auto packed=SL::Pack(measures,compact?compactWidth:inner,gap,mode==SL::Mode::Narrow?1:0);
-    if(compact&&packed.rows!=1){compact=false;packed=SL::Pack(measures,inner,gap);}
-    // Wide retains the original single-row wing table, not a three-column cap.
-    const float height=2*pad+rowH+(compact?0.0f:packed.rows*(rowH+gap));
-    const ImVec2 end(origin.x+width,origin.y+height);
-    CT::DrawGroup(dl,origin,end);
-    const bool complete=fetched&&totalCount>0&&doneCount==totalCount;
-    const float y=origin.y+pad,textY=y+(rowH-ImGui::GetTextLineHeight())*.5f;
-    const float fractionX=std::max(origin.x+pad,end.x-pad-fractionW);
-    const float iconStart=compact?origin.x+pad+MeasureCompletionText(wingShortName.c_str()).x+gap:
-        std::max(origin.x+pad,fractionX-gap-modifiers*(iconSize+gap));
-    const float labelEnd=compact?iconStart:iconStart-gap;
-    const std::string title=compact?wingShortName:wingShortName+"  "+wingFullName;
-    const float labelW=std::max(1.0f,labelEnd-origin.x-pad);
-    dl->PushClipRect(ImVec2(origin.x+pad,y),ImVec2(origin.x+pad+labelW,y+rowH),true);
-    dl->AddText(ImVec2(origin.x+pad,textY),CT::Text(complete),title.c_str());
-    dl->PopClipRect();
-    ImGui::SetCursorScreenPos(ImVec2(origin.x+pad,y));
-    ImGui::InvisibleButton("##wing_label",ImVec2(labelW,rowH));
-    if(ImGui::IsItemHovered())AlterEgo::UI::Hint((wingFullName+"\n"+WingExpansion(wingId)+"\n"+fraction).c_str());
-    AlterEgo::UI::EntityContext("##wing_actions",[&]{AchievementReferenceActions(wingFullName,wingId);});
-    float iconX=iconStart;
-    auto modifier=[&](bool enabled,uint32_t id,const char* tip){
-        if(!enabled)return;
-        const ImVec2 a(iconX,y+(rowH-iconSize)*.5f),b(a.x+iconSize,a.y+iconSize);
-        if(b.x<=fractionX){
-            Texture_t* tex=AlterEgo::IconManager::GetIcon(id);
-            if(tex&&tex->Resource)dl->AddImage(tex->Resource,a,b);else dl->AddText(a,CT::kUnknownText,"?");
-            ImGui::SetCursorScreenPos(a);ImGui::PushID(static_cast<int>(id));
-            ImGui::InvisibleButton("##modifier",ImVec2(iconSize,iconSize));
-            if(ImGui::IsItemHovered())AlterEgo::UI::Hint(tip);ImGui::PopID();
-        }
-        iconX+=iconSize+gap;
-    };
-    modifier(isCallOfTheMists,AlterEgo::kCallOfTheMistsIcon,"Call of the Mists - boss gold and XP are doubled this week.");
-    modifier(isEmboldened,AlterEgo::kEmboldenedIcon,"Emboldened Mode - stacking buff for easier clears this week.");
-    dl->AddText(ImVec2(fractionX,textY),!fetched?CT::kUnknownText:complete?CT::kCompleteText:doneCount>0?CT::kInProgressGold:CT::kAvailableText,fraction.c_str());
-    ImGui::SetCursorScreenPos(ImVec2(origin.x,y+(compact?0.0f:rowH+gap)));
-    CT::RenderPackedRows(packed,std::vector<float>(packed.rows,rowH),gap,
-        pad+(compact?gutter:0.0f),[&](const SL::Placement& pos,size_t,float){
-        const auto& chip=chips[pos.index];
-        const ImVec2 a=ImGui::GetCursorScreenPos();
-        const ImVec2 b(a.x+pos.width,a.y+rowH);
-        DrawEncounterChip(dl,chip,a,b,3.5f*scale,true);
-        ImGui::PushID(static_cast<int>(chip.bitIndex));
-        ImGui::InvisibleButton("##chip",ImVec2(pos.width,rowH));EncounterChipDetails(chip);ImGui::PopID();
-    });
-    ImGui::SetCursorScreenPos(ImVec2(origin.x,end.y));ImGui::Dummy(ImVec2(width,0));
-}
-
-// Get wing short name "W1"-"W8" from wing ID, fallback empty string.
-static const char* WingShortName(uint32_t wingId) {
-    return BountyWingShortName(wingId);
-}
-
-// Get clean wing name with "Weekly " stripped
-static std::string CleanWingName(const std::string& raw) {
-    if (raw.rfind("Weekly ", 0) == 0) return raw.substr(7);
-    return raw;
-}
-
 // =========================================================================
 // Clears - Vault tab rendering
 // =========================================================================
 
-// Per-track accent colour for objective rows
-static ImU32 VaultTrackColor(const std::string& track) {
-    if (track == "PvP") return IM_COL32(204, 84, 84, 255);   // red
-    if (track == "WvW") return IM_COL32(84, 135, 204, 255);  // blue
-    return IM_COL32(84, 186, 84, 255);                       // PvE green
-}
-
-// Assistance is contextual and never changes completion state or starts a query.
-static AlterEgo::VaultAssist::Options VaultOptions(const VaultObjective& obj) {
-    if (!g_ShowVaultAssistance || obj.claimed || obj.isDone()) return {};
-    // The account response remains authoritative for current objective and progress.
-    // Resolve the public definition by exact ID; do not apply stale conflicting definitions.
-    const auto catalog=AlterEgo::PublicCatalog::Get();
-    auto it=catalog->objectives.find(obj.id);
-    if(it!=catalog->objectives.end() &&
-       AlterEgo::VaultAssist::Normalize(it->second.title)==AlterEgo::VaultAssist::Normalize(obj.title) &&
-       AlterEgo::VaultAssist::Normalize(it->second.track)==AlterEgo::VaultAssist::Normalize(obj.track))
-        return AlterEgo::VaultAssist::Match(it->second.title,it->second.track);
-    return AlterEgo::VaultAssist::Match(obj.title,obj.track);
-}
-// All three Vault periods share the same compact row geometry. Only the
-// fixed metadata and a useful title budget constrain grid column count.
-struct VaultRowMetrics {
-    float scale, height, tagWidth, pillWidth, progressWidth;
-    bool done;
-    ImVec2 tagSize,pillSize,progressSize;
-    std::string pill,progress;
-};
-static VaultRowMetrics MeasureVaultRow(const VaultObjective& obj){
-    VaultRowMetrics m{};
-    m.scale=ImGui::GetFontSize()/13.f;
-    m.height=std::max(26.f*m.scale,ImGui::GetTextLineHeight()+8.f*m.scale);
-    m.done=obj.claimed||obj.isDone();
-    if(!obj.track.empty()){
-        m.tagSize=MeasureCompletionText(obj.track.c_str());
-        m.tagWidth=m.tagSize.x+8.f*m.scale;
-    }
-    m.pill="+"+std::to_string(obj.acclaim);
-    m.pillSize=MeasureCompletionText(m.pill.c_str());
-    m.pillWidth=m.pillSize.x+10.f*m.scale;
-    if(!m.done&&obj.progress_complete>1){
-        m.progress=std::to_string(obj.progress_current)+"/"+std::to_string(obj.progress_complete);
-        m.progressSize=MeasureCompletionText(m.progress.c_str());
-        m.progressWidth=m.progressSize.x+6.f*m.scale;
-    }
-    return m;
-}
-static float VaultRowMinimum(const VaultRowMetrics& m){
-    return 36.f*m.scale+m.tagWidth+m.pillWidth+m.progressWidth+100.f*m.scale;
-}
-// Compact single-line objective card, independent of period.
-static void RenderVaultObjectiveRow(int period,const VaultObjective& obj,float width,const VaultRowMetrics& metrics) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 cmin = ImGui::GetCursorScreenPos();
-    const float scale=metrics.scale,h=metrics.height;
-    ImVec2 cmax(cmin.x + width, cmin.y + h);
-
-    // Claimed rewards are complete, including in older snapshots where
-    // progress is absent. Completed entries stay green like Clears.
-    const bool claimed = obj.claimed;
-    const bool done = metrics.done;
-    AlterEgo::CompletionTheme::DrawRow(dl, cmin, cmax, done, 2.0f);
-    const float midY = cmin.y + h * 0.5f;
-    const float dotX = cmin.x + 10.0f*scale;
-    AlterEgo::CompletionTheme::DrawCompleteMark(
-        dl, ImVec2(dotX, midY), done);
-
-    float padX = 8.0f*scale;
-    // Fixed gutter for the completion check: labels do not jump.
-    float tagX = cmin.x + 20.0f*scale;
-    if (!obj.track.empty()) {
-        const ImVec2 tagSz = metrics.tagSize;
-        dl->AddText(ImVec2(tagX, midY - tagSz.y * 0.5f),
-                    done ? IM_COL32(122, 146, 125, 230) : VaultTrackColor(obj.track),
-                    obj.track.c_str());
-        tagX += metrics.tagWidth;
-    }
-
-    // Acclaim pill (right-aligned)
-    const char* pill=metrics.pill.c_str();
-    const ImVec2 pillSz=metrics.pillSize;
-    float pillPadX=5.0f*scale,pillPadY=2.0f*scale;
-    float pillW=metrics.pillWidth;
-    float pillH = pillSz.y + pillPadY * 2;
-    ImVec2 pillMin(cmax.x - padX - pillW, midY - pillH * 0.5f);
-    ImVec2 pillMax(pillMin.x + pillW, pillMin.y + pillH);
-
-    ImU32 pillBg, pillBorder, pillText;
-    if (claimed) {
-        pillBg     = IM_COL32(35, 37, 41, 190);
-        pillBorder = IM_COL32(89, 93, 96, 140);
-        pillText   = AlterEgo::CompletionTheme::kCompleteText;
-    } else if (done) {
-        // earned but unclaimed — the actionable state, brightest
-        pillBg     = IM_COL32(80, 60, 18, 230);
-        pillBorder = IM_COL32(232, 196, 122, 255);
-        pillText   = IM_COL32(245, 220, 150, 255);
-    } else {
-        pillBg     = IM_COL32(32, 28, 18, 200);
-        pillBorder = IM_COL32(140, 116, 60, 200);
-        pillText   = IM_COL32(220, 192, 122, 230);
-    }
-    dl->AddRectFilled(pillMin, pillMax, pillBg, 3.0f);
-    dl->AddRect(pillMin, pillMax, pillBorder, 3.0f, 0, 1.0f);
-    dl->AddText(ImVec2(pillMin.x + pillPadX, pillMin.y + pillPadY), pillText, pill);
-
-    // A dimmed title means already complete; unfinished tasks remain bright.
-    // The gold unclaimed AA pill above is intentionally still prominent.
-    const ImU32 titleCol = AlterEgo::CompletionTheme::Text(done);
-
-    const float titleX=tagX,titleEndX=pillMin.x-8.f*scale;
-    const float titleClipEnd=titleEndX-metrics.progressWidth;
-    const float line=ImGui::GetTextLineHeight();
-    AlterEgo::UI::DrawEllipsizedText(dl,ImVec2(titleX,midY-line*.5f),
-        ImVec2(titleClipEnd,midY+line*.5f),titleCol,obj.title);
-    if(!metrics.progress.empty()){
-        const auto pSz=metrics.progressSize;
-        if(titleEndX-pSz.x>=titleX)
-            dl->AddText(ImVec2(titleEndX-pSz.x,midY-pSz.y*.5f),IM_COL32(150,142,120,230),metrics.progress.c_str());
-    }
-
-    // Hit test (whole row) — tooltip with full title if it was truncated
-    ImGui::InvisibleButton("##vobj", ImVec2(width, h));
-    if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        AlterEgo::UI::TooltipLine(obj.title.c_str(),AlterEgo::UI::TooltipTitle);
-        if (claimed)
-            ImGui::TextColored(ImVec4(0.55f, 0.88f, 0.58f, 1.0f), "Completed - reward claimed");
-        else if (done)
-            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.45f, 1.0f), "Completed - reward unclaimed");
-        else {
-            ImGui::TextDisabled("Not completed");
-            if(!metrics.progress.empty())ImGui::TextDisabled("Progress: %s",metrics.progress.c_str());
-        }
-        const auto description=AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,obj.acclaim,obj.id);
-        if(!description.empty()){
-            ImGui::Separator();
-            AlterEgo::UI::TooltipLine(description.c_str());
-        }
-        ImGui::EndTooltip();
-        // Hover never changes an unfinished row into a bordered cell.
-    }
-}
-
-static void RenderVaultPeriodSection(int sectionIndex, const char* title,
-                                     const char* resetLabel,
-                                     const VaultPeriod& period,std::chrono::system_clock::time_point seasonEnd)
+static void MaintainVaultDemand()
 {
-    // One heading for title, reset, claimed count and Astral Acclaim.
-    // Count progress by completed objectives, independent of claiming rewards.
-    int claimedCount = 0, completedCount = 0, totalAA = 0, earnedAA = 0;
-    for (const auto& o : period.objectives) {
-        if (o.claimed) { ++claimedCount; earnedAA += o.acclaim; }
-        if (o.claimed || o.isDone()) ++completedCount;
-        totalAA += o.acclaim;
-    }
-    totalAA += period.meta_reward_astral;
-    if (period.meta_reward_claimed) earnedAA += period.meta_reward_astral;
-    char suffix[64], summary[96];
-    snprintf(suffix, sizeof(suffix), "(%s)", resetLabel);
-    snprintf(summary, sizeof(summary), "%d/%zu claimed   %d/%d AA",
-             claimedCount, period.objectives.size(), earnedAA, totalAA);
-    // A Vault period is fully claimed only after both its objectives and
-    // all available Astral Acclaim (including its meta reward) are claimed.
-    const bool fullyClaimed = !period.objectives.empty() &&
-        claimedCount == static_cast<int>(period.objectives.size()) &&
-        earnedAA >= totalAA;
-    if (!RenderVaultSectionToggle(sectionIndex, title, suffix,
-                                  summary, fullyClaimed,seasonEnd))
-        return;
-    if (period.objectives.empty()) {
-        ImGui::TextDisabled("  No data");
-        return;
-    }
-
-    ImGui::Indent(4.0f);
-    // Gold while partial; no redundant bar for 0% or 100%.
-    if (completedCount > 0 &&
-        completedCount < static_cast<int>(period.objectives.size())) {
-        AlterEgo::CompletionTheme::RenderPartialProgress(
-            completedCount, static_cast<int>(period.objectives.size()), 4.0f);
-        ImGui::Spacing();
-    }
-
-    // Hide claimed objectives only; completed but unclaimed rewards remain visible.
-    size_t visibleCount = 0;
-    for (const auto& obj : period.objectives)
-        if (!g_VaultHideComplete || !obj.claimed) ++visibleCount;
-    if (visibleCount == 0) {
-        ImGui::TextDisabled("All objectives claimed.");
-        ImGui::Unindent(4.0f);
-        return;
-    }
-
-    // Two useful columns at ordinary widths, three only at generous widths.
-    // Titles ellipsize instead of changing the entire period's geometry.
-    const float scale=ImGui::GetFontSize()/13.f;
-    const float availW=std::max(1.f,ImGui::GetContentRegionAvail().x-4.f*scale);
-    const float gap=6.f*scale;
-    float minimum=280.f*scale;
-    std::vector<size_t> visible;
-    std::vector<VaultRowMetrics> metrics;
-    for(size_t i=0;i<period.objectives.size();++i){
-        const auto& obj=period.objectives[i];
-        if(g_VaultHideComplete&&obj.claimed)continue;
-        visible.push_back(i);metrics.push_back(MeasureVaultRow(obj));
-        minimum=std::max(minimum,VaultRowMinimum(metrics.back()));
-    }
-    const int columns=SL::CompactColumns(g_VaultLayouts[sectionIndex],availW,minimum,400.f*scale,gap);
-    const float cellW=std::max(1.f,(availW-gap*(columns-1))/columns);
-    const int64_t utc=static_cast<int64_t>(std::time(nullptr));
-    const float rowGap=4.f*scale;
-    // Native item advancement already includes spacing; no extra Dummy row.
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(ImGui::GetStyle().ItemSpacing.x,rowGap));
-    for (size_t i = 0; i < visible.size(); i += columns) {
-        const ImVec2 origin = ImGui::GetCursorScreenPos();
-        float bottom = origin.y;
-        for (int column = 0; column < columns && i + column < visible.size(); ++column) {
-            const size_t index = visible[i+column];
-            const auto& obj = period.objectives[index];
-            ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),origin.y));
-            AlterEgo::VaultAssistUI::ObjectiveScope objectiveScope(sectionIndex,obj.id);
-            RenderVaultObjectiveRow(sectionIndex,obj,cellW,metrics[i+column]);
-            auto options = VaultOptions(obj);
-            if (!options.empty()) {
-                AlterEgo::VaultAssist::Sort(options,utc);
-                const auto copy=[](const std::string& link){
-                    CopyToClipboard(link);
-                    if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
-                };
-                AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),copy);
-                ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
-                    ImGui::GetCursorScreenPos().y));
-                AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy);
-            }
-            bottom = ImMax(bottom,ImGui::GetCursorScreenPos().y);
-        }
-        ImGui::SetCursorScreenPos(ImVec2(origin.x,bottom));
-    }
-    ImGui::PopStyleVar();
-
-    ImGui::Unindent(4.0f);
-}
-
-// GW2's daily calendar rolls over at 00:00 UTC, independent of local time.
-// Keep this single helper identical for Vault and Clears.
-static void RenderGw2ServerDay() {
-    const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    const std::string serverDay = ClearsRotation::BountyDateLabel(
-        ClearsRotation::FloorDay(now) * ClearsRotation::kDay);
-    ImGui::TextDisabled("GW2 Today: %s (UTC)", serverDay.c_str());
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Daily reset: 00:00 UTC. Weekly reset: Monday 07:30 UTC. "
-                          "GW2 Today can differ from your local date.");
-}
-
-// Same native content child and footer reservation as Compare, Inventory,
-// Skinventory and Achievements. The day header is an ordinary anchored
-// item in the main tab, not a redundant outer child window.
-static bool BeginCompletionResults(const char* id){
-    RenderGw2ServerDay();
-    ImGui::Separator();
-    return AlterEgo::UI::BeginChild(id,ImVec2(0,-AlterEgo::RefreshUI::RowHeight()),false);
-}
-
-static void RenderVaultTab(const std::string& dailyResetStr, const std::string& weeklyResetStr)
-{
-    // Only the rendered Vault page dispatches deferred rate-limit retries.
+    // The visible Vault page or explicitly enabled Auto alarm dispatches deferred rate-limit retries.
     // A disabled automatic request is settled through the existing failure
     // path, preserving other sections and allowing a subsequent manual click.
     std::vector<uint8_t> dueRetryTypes, suppressedRetryTypes;
@@ -2083,21 +1643,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if (g_VaultFetching.load()) {
             const long long now = NowMs();
-            if (g_VaultRequestStartMs != 0 &&
-                now - g_VaultRequestStartMs >= VAULT_TIMEOUT_MS) {
-                g_VaultFetching = false;
-                g_VaultLastAttemptFailed = true;
-                g_VaultRetryAtMs = 0;
-                std::string missing;
-                for (int i = 0; i < 3; ++i) {
-                    if (!g_VaultTerminal[i]) {
-                        if (!missing.empty()) missing += ", ";
-                        missing += VaultSectionName((uint8_t)i);
-                    }
-                }
-                g_VaultStatusMessage = "Vault refresh timed out waiting for: " + missing;
-                for(uint8_t i=0;i<3;++i)if(!g_VaultTerminal[i])g_VaultSectionRetry[i].Fail(now,"Request timed out");
-            } else if (g_VaultRetryAtMs != 0) {
+            if (g_VaultRetryAtMs != 0) {
                 const bool allowed=g_VaultRetryIntent.Allowed(true,AlterEgo::AutoRefreshPolicy::Dataset::Vault);
                 if (!allowed || now >= g_VaultRetryAtMs) {
                     for (uint8_t i = 0; i < 3; ++i) {
@@ -2129,6 +1675,8 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         g_VaultFetching = false;
         g_VaultRetryAtMs = 0;
         g_VaultDaily = {}; g_VaultWeekly = {}; g_VaultSpecial = {};
+        g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_IndependentVaultEvidence={};g_LiveVaultCadence={};
+        g_VaultApiAccess={};
         g_VaultFetched = false;
         g_VaultSectionSuccess={};UpdateVaultFreshness();
         g_VaultInitialAttempted = false;
@@ -2141,6 +1689,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         g_VaultStatusMessage.clear();
     }
 
+    PollLiveVault();
     {
         static auto lastCheck=std::chrono::steady_clock::time_point{};
         const auto now=std::chrono::steady_clock::now();
@@ -2150,817 +1699,120 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         }
     }
 
-    LoadClearUiSettings();
+}
 
-    if(!BeginCompletionResults("##VaultContentScroll")){
-        ImGui::EndChild();
-        return;
-    }
+static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeriod& special,
+        std::chrono::system_clock::time_point& seasonEnd,VaultDisplayCoverage* coverage=nullptr,bool reminders=false){
+    const auto enabled=LH::Status().enabled;
+    const auto credentials=AlterEgo::NativeAccounts::SelectionRevision().credentials;
 
-    VaultPeriod daily,weekly,special;
-    std::chrono::system_clock::time_point seasonEnd;
+    const auto liveSample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
+    const bool hasIndependent=LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT);
+    const auto catalog=AlterEgo::PublicCatalog::Get();
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         daily=g_VaultDaily;weekly=g_VaultWeekly;special=g_VaultSpecial;seasonEnd=g_VaultSeasonEnd;
-    }
-
-    RenderVaultPeriodSection(0, "Daily Objectives", dailyResetStr.c_str(), daily,seasonEnd);
-
-    ImGui::Spacing();
-    ImGui::Separator();
-
-    RenderVaultPeriodSection(1, "Weekly Objectives", weeklyResetStr.c_str(), weekly,seasonEnd);
-
-    { // Always show Special, including pending/empty seasonal data.
-        ImGui::Spacing();
-        ImGui::Separator();
-        std::string seasonLabel = "seasonal";
-        if (seasonEnd != std::chrono::system_clock::time_point{}) {
-            auto sNow = std::chrono::system_clock::now();
-            if (seasonEnd > sNow) {
-                auto rem = std::chrono::duration_cast<std::chrono::seconds>(seasonEnd - sNow).count();
-                // Count calendar days remaining, consistent with the in-game
-                // Wizard's Vault display; never show 0 while time remains.
-                const int days = static_cast<int>((rem + 86399) / 86400);
-                seasonLabel = std::to_string(days) +
-                    (days == 1 ? " day remaining" : " days remaining");
-            } else {
-                seasonLabel = "ended";
+        const auto now=std::time(nullptr);
+        const auto fence=LiveVaultFenceLocked(now);
+        if(coverage)coverage->account=fence.account;
+        VaultPeriod* periods[]={&daily,&weekly,&special};
+        const VaultPeriod* api[]={&g_VaultDaily,&g_VaultWeekly,&g_VaultSpecial};
+        const bool independent=liveSample&&hasIndependent&&liveSample->address.account==fence.account;
+        const auto steady=std::chrono::steady_clock::now();
+        const auto resolve=[&](auto& o){
+            if(!catalog)return;
+            const auto it=catalog->objectives.find(o.id);
+            if(it==catalog->objectives.end())return;
+            if(!it->second.title.empty()){o.title=it->second.title;o.track=it->second.track;o.metadataKnown=true;}
+            if(it->second.acclaim>=0&&it->second.acclaim<=10000){
+                o.acclaim=static_cast<int32_t>(it->second.acclaim);o.rewardKnown=true;
+            }
+        };
+        for(size_t i=0;i<3;++i){
+            const bool apiDisplay=LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i)));
+            const bool apiCurrent=apiDisplay&&!g_VaultApiAccess.Denied(i);
+            const auto& source=g_IndependentVaultEvidence[i];
+            const auto select=[&](auto raw){
+                if(!raw||!apiCurrent||!LV::ApiPeriodCompatible(*raw,fence,i))return raw;
+                return source.Select(std::move(raw),*api[i]);
+            };
+            const auto history=enabled?select(source.Display(fence,i,now,credentials)):std::nullopt;
+            const auto evidence=reminders?(independent?
+                select(source.Current(fence,i,now,liveSample->wire,steady)):std::nullopt):history;
+            const auto scope=LV::ProjectDisplay(*periods[i],*api[i],evidence,fence,i,now,apiDisplay,apiCurrent,resolve);
+            if(reminders&&history){
+                // History cannot create a candidate. Do not revive removed
+                // or completed objectives through independent API fallback.
+                VaultPeriod visible;
+                LV::ProjectDisplay(visible,*api[i],history,fence,i,now,apiDisplay,apiCurrent,resolve);
+                auto& rows=periods[i]->objectives;
+                rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& row){
+                    const auto it=std::find_if(visible.objectives.begin(),visible.objectives.end(),
+                        [&](const auto& item){return item.id==row.id;});
+                    return it==visible.objectives.end()||it->isDone()||(it->claimKnown&&it->claimed);
+                }),rows.end());
+            }
+            if(coverage){
+                coverage->ends[i]=scope.end;
+                coverage->admitted[i]=scope.admitted;
+                coverage->complete[i]=scope.complete;
+                coverage->liveDeadline[i]=scope.liveDeadline;
+            }
+            if(i==2&&scope.liveDeadline)seasonEnd=std::chrono::system_clock::from_time_t(static_cast<std::time_t>(scope.end));
+        }
+        if(!independent&&liveSample&&liveSample->address.account==g_VaultCacheAccount&&
+           g_LiveVaultEvidence.fence==fence&&
+           gwl_contract::same_context(g_LiveVaultEvidence.context,liveSample->wire)&&
+           g_LiveVaultCadence.Current(liveSample->wire,g_LiveVaultEvidence.stamp,std::chrono::steady_clock::now())){
+            for(size_t i=0;i<3;++i)if(g_LiveVaultEvidence.fence.eligible[i]){
+                const auto group=static_cast<uint32_t>(i)+GWL_VAULT_DAILY;
+                if(!AlterEgo::RefreshEngine::PreferInGame(g_LiveVaultEvidence.stamp,api[i]->apiObservedUs))continue;
+                LV::Overlay(*periods[i],group,g_LiveVaultEvidence.progress);
+                LV::AppendUnresolved(*periods[i],group,g_LiveVaultEvidence.progress,resolve);
             }
         }
-        RenderVaultPeriodSection(2, "Special Objectives", seasonLabel.c_str(), special,seasonEnd);
     }
+
+}
+
+AlterEgo::Live::Continuity VaultLiveObservationStatus(const GWL_Context& context,const std::string& account,bool independent,bool permitted,std::chrono::steady_clock::time_point steady){
+    AlterEgo::Live::Continuity result;
+    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+    const auto now=std::time(nullptr);
+    const auto fence=LiveVaultFenceLocked(now);
+    const bool demand=fence.account==account&&g_LiveVaultDemand.Demanded(context)&&AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault);
+    const bool committed=g_LiveVaultCadence.CurrentStamp(context,steady).has_value();
+    bool published=false;
+    if(permitted&&fence.account==account){
+        if(independent){for(size_t i=0;i<3;++i)if(g_IndependentVaultEvidence[i].Current(fence,i,now,context,steady))published=true;}
+        else published=g_LiveVaultEvidence.fence==fence&&g_LiveVaultCadence.Current(context,g_LiveVaultEvidence.stamp,steady);
+    }
+    result.Add(GWL_CAP_VAULT,demand,committed,published,g_LiveVaultDemand.Overdue(context,steady));
+    return result;
+}
+static void RenderVaultTab(const std::string& dailyResetStr,const std::string& weeklyResetStr){
+    MaintainVaultDemand();
+    LoadClearUiSettings();
+    if(!BeginCompletionResults("##VaultContentScroll")){
+        ImGui::EndChild();return;
+    }
+    VaultPeriod daily,weekly,special;
+    std::chrono::system_clock::time_point seasonEnd;
+    VaultDisplayCoverage coverage;
+    CaptureVaultDisplay(daily,weekly,special,seasonEnd,&coverage);
+    const auto countdown=[&](size_t index,const std::string& fallback){
+        if(!coverage.liveDeadline[index]||coverage.ends[index]<=0)return fallback;
+        const auto end=std::chrono::system_clock::from_time_t(static_cast<std::time_t>(coverage.ends[index]));
+        return FormatTimeUntilReset(end,std::chrono::hours(0));
+    };
+    AlterEgo::CompletionViews::RenderVaultPeriods(countdown(0,dailyResetStr),
+        countdown(1,weeklyResetStr),daily,weekly,special,seasonEnd);
     ImGui::EndChild();
 }
 
 // =========================================================================
 // Clears - Main render function
 // =========================================================================
-
-// UI-only preferences. Completion fetching remains active while collapsed.
-static bool g_ClearOpen[4] = {true, true, true, true};
-static bool g_ClearUiLoaded = false;
-static constexpr const char* kClearLayoutKeys[]={"daily_fractals","daily_bounties","weekly_strikes","weekly_raids"};
-static constexpr const char* kVaultLayoutKeys[]={"daily","weekly","special"};
-template<size_t N>
-static void ReadSectionLayouts(const nlohmann::json& j,const char* key,std::array<SL::Mode,N>& out,const char* const (&keys)[N]){
-    out.fill(SL::Mode::Wide);
-    if(!j.contains(key)||!j[key].is_object())return;
-    for(size_t i=0;i<N;++i)if(j[key].contains(keys[i])&&j[key][keys[i]].is_string())
-        out[i]=SL::Parse(j[key][keys[i]].template get<std::string>());
-}
-template<size_t N>
-static nlohmann::json WriteSectionLayouts(const std::array<SL::Mode,N>& modes,const char* const (&keys)[N]){
-    auto j=nlohmann::json::object();
-    for(size_t i=0;i<N;++i)j[keys[i]]=SL::Name(modes[i]);
-    return j;
-}
-
-static void LoadClearUiSettings() {
-    if (g_ClearUiLoaded) return;
-    g_ClearUiLoaded = true;
-    // Older backups and missing settings keep the original visible default.
-    g_ShowFractalNextResets = true;
-    g_ShowBountyNextReset = true;
-    g_FractalForecastOpen=g_BountyForecastOpen=true;
-    g_ClearLayouts.fill(SL::Mode::Wide);g_VaultLayouts.fill(SL::Mode::Wide);
-    g_ShowVaultAssistance = true;
-    try {
-        auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),"clears_ui.json");
-        if(!doc)return;const auto& j=*doc;
-        if (!j.is_object()) return;
-        ReadSectionLayouts(j,"clears_layouts",g_ClearLayouts,kClearLayoutKeys);
-        ReadSectionLayouts(j,"vault_layouts",g_VaultLayouts,kVaultLayoutKeys);
-        if(j.contains("show_bounty_next_reset")&&j["show_bounty_next_reset"].is_boolean())g_ShowBountyNextReset=j["show_bounty_next_reset"].get<bool>();
-        if(j.contains("fractal_forecast_expanded")&&j["fractal_forecast_expanded"].is_boolean())g_FractalForecastOpen=j["fractal_forecast_expanded"].get<bool>();
-        if(j.contains("bounty_forecast_expanded")&&j["bounty_forecast_expanded"].is_boolean())g_BountyForecastOpen=j["bounty_forecast_expanded"].get<bool>();
-        if (!j.contains("expanded") || !j["expanded"].is_array()) return;
-        const auto& a = j["expanded"];
-        for (size_t i = 0; i < 4 && i < a.size(); ++i)
-            if (a[i].is_boolean()) g_ClearOpen[i] = a[i].get<bool>();
-        if (j.contains("vault_expanded") && j["vault_expanded"].is_array()) {
-            const auto& v = j["vault_expanded"];
-            for (size_t i = 0; i < 3 && i < v.size(); ++i)
-                if (v[i].is_boolean()) g_VaultOpen[i] = v[i].get<bool>();
-        }
-        g_VaultHideComplete = j.value("hide_vault_complete", false);
-        if (j.contains("show_vault_assistance") && j["show_vault_assistance"].is_boolean())
-            g_ShowVaultAssistance = j["show_vault_assistance"].get<bool>();
-        g_ClearsHideComplete = j.value("hide_clears_complete", false);
-        if (j.contains("show_fractal_next_resets") && j["show_fractal_next_resets"].is_boolean())
-            g_ShowFractalNextResets = j["show_fractal_next_resets"].get<bool>();
-    } catch (...) {}
-}
-void ReloadClearUiSettings() {
-    g_ClearUiLoaded = false;
-    LoadClearUiSettings();
-}
-
-static void SaveClearUiSettings() {
-    try {
-        nlohmann::json j;
-        j["expanded"] = {g_ClearOpen[0], g_ClearOpen[1], g_ClearOpen[2], g_ClearOpen[3]};
-        j["vault_expanded"] = {g_VaultOpen[0], g_VaultOpen[1], g_VaultOpen[2]};
-        j["hide_vault_complete"] = g_VaultHideComplete;
-        j["show_vault_assistance"] = g_ShowVaultAssistance;
-        j["hide_clears_complete"] = g_ClearsHideComplete;
-        j["show_fractal_next_resets"] = g_ShowFractalNextResets;
-        j["show_bounty_next_reset"] = g_ShowBountyNextReset;
-        j["fractal_forecast_expanded"]=g_FractalForecastOpen;
-        j["bounty_forecast_expanded"]=g_BountyForecastOpen;
-        j["clears_layouts"]=WriteSectionLayouts(g_ClearLayouts,kClearLayoutKeys);
-        j["vault_layouts"]=WriteSectionLayouts(g_VaultLayouts,kVaultLayoutKeys);
-        AlterEgo::Settings::Save(AlterEgo::GW2API::GetDataDirectory(),"clears_ui.json",std::move(j));
-    } catch (...) {}
-}
-// Shared native heading target: collapse and context menu remain independent.
-enum class LayoutSection { Objectives, Vault, Bounties, Fractals, Wings, All };
-static const char* LayoutDescription(SL::Mode mode,LayoutSection section){
-    if(section==LayoutSection::Wings){
-        if(mode==SL::Mode::Narrow)return "Wing heading above individual encounter rows.";
-        if(mode==SL::Mode::Medium)return "Wing heading above measured encounter chips.";
-        return "Compact single-row wing table when all encounters fit; otherwise wrap below the heading.";
-    }
-    if(section==LayoutSection::Fractals){
-        if(mode==SL::Mode::Narrow)return "One card per row.";
-        if(mode==SL::Mode::Medium)return "Up to two measured cards per row.";
-        return "Fit up to four current cards or three forecast cards per row.";
-    }
-    if(section==LayoutSection::All){
-        if(mode==SL::Mode::Narrow)return "One objective or encounter per row.";
-        if(mode==SL::Mode::Medium)return "Two columns where applicable; grouped raid encounters.";
-        return "Use each section's widest safe layout, including the compact raid wing table.";
-    }
-    if(mode==SL::Mode::Narrow)return "One objective per row.";
-    if(mode==SL::Mode::Medium)return "Prefer two columns; fall back when space is limited.";
-    if(section==LayoutSection::Vault)return "Prefer two compact columns; use three when there is generous space. Long titles show ellipses.";
-    if(section==LayoutSection::Bounties)return "Prefer four columns; fall back when space is limited.";
-    return "Prefer three columns; fall back when space is limited.";
-}
-static bool LayoutChoice(SL::Mode choice,bool selected,LayoutSection section){
-    const bool clicked=ImGui::MenuItem(SL::Name(choice),nullptr,selected);
-    if(ImGui::IsItemHovered())AlterEgo::UI::Hint(LayoutDescription(choice,section));
-    return clicked;
-}
-static bool SectionLayoutMenu(SL::Mode& mode,LayoutSection section){
-    bool changed=false;
-    ImGui::TextDisabled("Section layout");
-    for(auto choice:{SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide})
-        if(LayoutChoice(choice,mode==choice,section)){mode=choice;changed=true;}
-    return changed;
-}
-bool RenderCompletionLayoutMenu(bool vault,bool& mouseOverSubmenu){
-    LoadClearUiSettings();
-    bool changed=false;
-    mouseOverSubmenu=false;
-    if(ImGui::BeginMenu("Set All Section Layouts")){
-        mouseOverSubmenu=AlterEgo::UI::TabDropdownMenuHovered();
-        for(auto mode:{SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide}){
-            const bool selected=vault?std::all_of(g_VaultLayouts.begin(),g_VaultLayouts.end(),[&](auto v){return v==mode;}):
-                std::all_of(g_ClearLayouts.begin(),g_ClearLayouts.end(),[&](auto v){return v==mode;});
-            if(LayoutChoice(mode,selected,vault?LayoutSection::Vault:LayoutSection::All)){
-                if(vault)g_VaultLayouts.fill(mode);else g_ClearLayouts.fill(mode);
-                changed=true;
-            }
-        }
-        ImGui::EndMenu();
-    }
-    if(ImGui::MenuItem("Reset Layout Preferences")){
-        if(vault)g_VaultLayouts.fill(SL::Mode::Wide);else g_ClearLayouts.fill(SL::Mode::Wide);
-        changed=true;
-    }
-    if(changed)SaveClearUiSettings();
-    return changed;
-}
-static void CompletionHeadingInteraction(bool& expanded, SL::Mode& mode,LayoutSection section,const char* extraTip=nullptr){
-    const auto target=AlterEgo::CompletionTheme::BeginHeadingTarget("##section_heading_target");
-    if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){expanded=!expanded;SaveClearUiSettings();}
-    if(ImGui::IsItemHovered()){
-        std::string hint="Right-click to change section layout ("+std::string(SL::Name(mode))+")";
-        if(extraTip&&*extraTip)hint+="\n"+std::string(extraTip);
-        AlterEgo::UI::Hint(hint.c_str());
-    }
-    AlterEgo::UI::EntityContext("##section_layout",[&]{if(SectionLayoutMenu(mode,section))SaveClearUiSettings();});
-    AlterEgo::CompletionTheme::EndHeadingTarget(target);
-}
-static bool RenderVaultSectionToggle(int index, const char* title,
-                                     const char* suffix,
-                                     const char* summary,
-                                     bool summaryComplete,std::chrono::system_clock::time_point seasonEnd) {
-    LoadClearUiSettings();
-    ImGui::PushID("VaultSection");
-    ImGui::PushID(index);
-    if (AlterEgo::CompletionTheme::CenteredSectionToggle(
-            g_VaultOpen[index], title)) {
-        g_VaultOpen[index] = !g_VaultOpen[index];
-        SaveClearUiSettings();
-    }
-    AlterEgo::CompletionTheme::SectionHeading(title, suffix, summary,
-        AlterEgo::CompletionTheme::Text(summaryComplete));
-    // The heading is a single invisible layout item, so the season's exact
-    // end timestamp can be shown on hover without adding visible clutter.
-    std::string seasonTip;
-    if (index == 2 && seasonEnd != std::chrono::system_clock::time_point{}) {
-        const std::time_t tt = std::chrono::system_clock::to_time_t(seasonEnd);
-        std::tm utc{};
-#ifdef _WIN32
-        gmtime_s(&utc, &tt);
-#else
-        gmtime_r(&tt, &utc);
-#endif
-        char when[64]{};
-        if (std::strftime(when, sizeof(when), "%a %b %d, %Y at %H:%M UTC", &utc))
-            seasonTip="Wizard's Vault season ends: "+std::string(when);
-    }
-    CompletionHeadingInteraction(g_VaultOpen[index],g_VaultLayouts[index],LayoutSection::Vault,seasonTip.c_str());
-    ImGui::PopID();
-    ImGui::PopID();
-    return g_VaultOpen[index];
-}
-struct ForecastTile { std::string name,metadata,tooltip; std::vector<std::string> chips; std::string reference; };
-static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& tiles,SL::Mode mode,int maxColumns,float rightPad=0,const char* groupLabel=nullptr,float labelGutter=0){
-    namespace CT=AlterEgo::CompletionTheme;
-    if(tiles.empty())return;
-    ImGui::PushID(id);
-    const float scale=ImGui::GetFontSize()/13.0f,pad=4.0f*scale,gap=3.0f*scale;
-    const float line=ImGui::GetTextLineHeight(),chipH=line+4.0f*scale;
-    const ImVec2 origin=ImGui::GetCursorScreenPos();
-    const float available=ImGui::GetContentRegionAvail().x-rightPad;
-    const float subgroupPad=groupLabel?3.f*scale:0.f;
-    const float gutter=groupLabel?std::min(labelGutter,std::max(0.f,available*.25f)):0.f;
-    const float width=available-gutter-2*subgroupPad;
-    if(width<=1.0f){ImGui::PopID();return;}
-    auto* draw=ImGui::GetWindowDrawList();
-    std::vector<SL::Card> cards;
-    for(size_t i=0;i<tiles.size();++i){
-        const auto& tile=tiles[i];
-        float minimum=MeasureCompletionText(tile.name.c_str()).x+2*pad;
-        if(!tile.metadata.empty())minimum+=gap+MeasureCompletionText(tile.metadata.c_str()).x;
-        // Prefer at least two chips beside the title; remaining chips may
-        // wrap. A single recommended scale keeps its natural width.
-        for(size_t j=0;j<std::min<size_t>(2,tile.chips.size());++j)
-            minimum+=gap+MeasureCompletionText(tile.chips[j].c_str()).x+2*pad;
-        cards.push_back({i,minimum,false,true});
-    }
-    const auto layout=SL::Pack(cards,width,gap,SL::Limit(mode,maxColumns));
-    std::vector<float> rowHeights(layout.rows,0.0f);
-    struct Geometry{SL::Layout chips;float labelWidth,metadataX,inner;};
-    std::vector<Geometry> geoms;
-    for(const auto& item:layout.cards){
-        const auto& tile=tiles[item.index];
-        const float inner=std::max(1.0f,item.width-2*pad);
-        const float nameW=MeasureCompletionText(tile.name.c_str()).x;
-        const float metaW=tile.metadata.empty()?0.0f:MeasureCompletionText(tile.metadata.c_str()).x+gap;
-        std::vector<SL::Card> chipMeasures;
-        for(size_t j=0;j<tile.chips.size();++j)
-            chipMeasures.push_back({j,MeasureCompletionText(tile.chips[j].c_str()).x+2*pad,true,true});
-        const float reserved=std::min(inner,nameW+metaW+(tile.chips.empty()?0.f:gap));
-        auto cp=SL::Pack(chipMeasures,inner,gap,0,true,reserved);
-        float firstChip=inner;
-        for(const auto& chip:cp.cards)if(chip.row==0)firstChip=std::min(firstChip,chip.x-gap);
-        const float metaX=std::max(0.f,firstChip-metaW);
-        const float labelWidth=std::max(0.f,tile.metadata.empty()?firstChip:metaX);
-        const int rows=std::max(1,cp.rows);
-        const float height=2*pad+rows*chipH+(rows-1)*gap;
-        rowHeights[item.row]=std::max(rowHeights[item.row],height);
-        geoms.push_back({std::move(cp),labelWidth,metaX,inner});
-    }
-    float height=0.f;
-    for(float rowHeight:rowHeights)height+=rowHeight;
-    if(layout.rows>1)height+=(layout.rows-1)*gap;
-    if(groupLabel&&gutter>0.f&&height>0.f){
-        draw->AddRectFilled(origin,ImVec2(origin.x+available,origin.y+height+2*subgroupPad),CT::kForecastSubgroup,3.f);
-        const float y=origin.y+subgroupPad+(height-line)*.5f;
-        AlterEgo::UI::DrawEllipsizedText(draw,ImVec2(origin.x+subgroupPad,y),ImVec2(origin.x+subgroupPad+gutter-gap,y+line),CT::kForecastHeading,groupLabel);
-    }
-    ImGui::BeginGroup();
-    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+subgroupPad));
-    CT::RenderPackedRows(layout,rowHeights,gap,gutter+subgroupPad,
-        [&](const SL::Placement& item,size_t i,float rowHeight){
-        const auto& tile=tiles[item.index];const auto& g=geoms[i];
-        const ImVec2 a=ImGui::GetCursorScreenPos(),b(a.x+item.width,a.y+rowHeight);
-        draw->AddRectFilled(a,b,CT::kForecastTile,3.f);
-        draw->PushClipRect(a,b,true);
-        const float textY=a.y+pad+(chipH-line)*.5f;
-        AlterEgo::UI::DrawEllipsizedText(draw,ImVec2(a.x+pad,textY),ImVec2(a.x+pad+g.labelWidth,textY+line),CT::kAvailableText,tile.name);
-        if(!tile.metadata.empty())draw->AddText(ImVec2(a.x+pad+g.metadataX,textY),CT::kMetaText,tile.metadata.c_str());
-        for(const auto& chip:g.chips.cards){
-            const ImVec2 cmin(a.x+pad+chip.x,a.y+pad+chip.row*(chipH+gap)),cmax(cmin.x+chip.width,cmin.y+chipH);
-            draw->AddRectFilled(cmin,cmax,CT::kForecastChip,2.0f);
-            const auto& text=tile.chips[chip.index];
-            draw->PushClipRect(cmin,cmax,true);
-            draw->AddText(ImVec2(cmin.x+std::max(0.0f,(chip.width-MeasureCompletionText(text.c_str()).x)*.5f),cmin.y+(chipH-line)*.5f),CT::kAvailableText,text.c_str());
-            draw->PopClipRect();
-        }
-        draw->PopClipRect();
-        ImGui::PushID(static_cast<int>(item.index));
-        ImGui::InvisibleButton("##forecast",ImVec2(item.width,rowHeight));
-        if(ImGui::IsItemHovered())AlterEgo::UI::Hint(tile.tooltip.c_str());
-        AlterEgo::UI::EntityContext("##forecast_actions",[&]{AchievementReferenceActions(tile.reference.empty()?tile.name:tile.reference);});
-        ImGui::PopID();
-    }
-    );
-    if(subgroupPad>0.f){
-        ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+height+2*subgroupPad));
-        ImGui::Dummy(ImVec2(available,0));
-    }
-    ImGui::EndGroup();ImGui::PopID();
-}
-static bool ForecastHeading(const std::string& label,bool* expanded,float rightPad){
-    namespace CT=AlterEgo::CompletionTheme;
-    const auto origin=ImGui::GetCursorScreenPos();
-    const float scale=ImGui::GetFontSize()/13.f,line=ImGui::GetTextLineHeight();
-    const float height=line+4.f*scale,width=std::max(1.f,ImGui::GetContentRegionAvail().x-rightPad);
-    ImGui::InvisibleButton("##forecast_heading",ImVec2(width,height));
-    auto* draw=ImGui::GetWindowDrawList();
-    const float gutter=expanded?15.f*scale:0.f;
-    if(expanded)AlterEgo::UI::DrawDisclosureChevron(draw,ImVec2(origin.x+6.f*scale,origin.y+height*.5f),*expanded,CT::kForecastHeading,scale);
-    AlterEgo::UI::DrawEllipsizedText(draw,ImVec2(origin.x+gutter,origin.y+(height-line)*.5f),
-        ImVec2(origin.x+width,origin.y+(height+line)*.5f),CT::kForecastHeading,label);
-    if(expanded&&ImGui::IsItemClicked(ImGuiMouseButton_Left)){*expanded=!*expanded;SaveClearUiSettings();}
-    if(ImGui::IsItemHovered())AlterEgo::UI::Hint((label+"\nUnverified rotation forecast; completion unknown.").c_str());
-    return !expanded||*expanded;
-}
-template<class Render>
-static void RenderForecastGroup(const char* id,const std::string& label,bool* expanded,Render render){
-    ImGui::PushID(id);
-    const float scale=ImGui::GetFontSize()/13.f;
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(ImGui::GetStyle().ItemSpacing.x,3.f*scale));
-    AlterEgo::CompletionTheme::RenderContentGroup([&](float pad){
-        if(ForecastHeading(label,expanded,pad))render(pad);
-    },{10.f,3.f,AlterEgo::CompletionTheme::kForecastGroup});
-    ImGui::PopStyleVar();ImGui::PopID();
-}
-static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
-    RenderForecastGroup("fractal_forecast",label,expanded,[&](float pad){
-    std::vector<ForecastTile> daily,rec;
-    for(const auto& name:set.dailies){
-        ForecastTile tile{name,"",FractalScales::DailyTooltip(name)+"\nUnverified forecast",{}};
-        for(int value:FractalScales::AllScales(name))tile.chips.push_back(std::to_string(value));
-        if(tile.chips.empty())tile.chips.push_back("?");
-        daily.push_back(std::move(tile));
-    }
-    for(size_t i=0;i<set.recScales.size();++i){
-        const std::string name=set.recNames[i],tier="T"+std::to_string(i+1),scale=std::to_string(set.recScales[i]);
-        rec.push_back({name,tier,"Recommended - "+name+"\n"+tier+" scale "+scale+"\nSpecific scale required; unverified forecast",{scale}});
-    }
-    const char* recLabel=mode==SL::Mode::Narrow?"Recommended":"Rec";
-    const float gutter=std::max(MeasureCompletionText("Daily").x,MeasureCompletionText(recLabel).x)+8.f*ImGui::GetFontSize()/13.f;
-    RenderForecastTiles("daily",daily,mode,3,pad,"Daily",gutter);
-    RenderForecastTiles("rec",rec,mode,3,pad,recLabel,gutter);
-    });
-}
-static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
-    RenderForecastGroup("bounty_forecast",label,expanded,[&](float pad){
-    if(set<0||!AlterEgo::WikiRotations::Current().raidForecastSafe){ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");return;}
-    std::vector<ForecastTile> tiles;
-    for(int col=0;col<4;++col){
-        const std::string name=ClearsRotation::BountyName(set,col);
-        auto wing=BountyBossToWing(name);auto strike=BountyToStrikeName(name);
-        const auto display=wing?AlterEgo::RaidEncounterCatalog::Display(name):AlterEgo::StrikeDisplayName(strike.empty()?name:strike);
-        const std::string category=wing?BountyWingFullName(wing):AlterEgo::StrikePickerCategory(strike.empty()?name:strike);
-        tiles.push_back({display,wing?BountyWingShortName(wing):"",name+"\n"+category+"\nUnverified forecast",{},name});
-    }
-    RenderForecastTiles("bounties",tiles,mode,4,pad);
-    });
-}
-
-static std::string ClearCompletionSummary(bool verified,size_t done,size_t total){
-    if(!verified || !total) return "Unverified";
-    return std::to_string(done)+" / "+std::to_string(total)+" completed";
-}
-static bool RenderClearSectionToggle(int index, const char* title,
-                                     const char* suffix,
-                                     const char* summary = nullptr,
-                                     bool summaryComplete = false) {
-    LoadClearUiSettings();
-    ImGui::PushID(index);
-    if (AlterEgo::CompletionTheme::CenteredSectionToggle(
-            g_ClearOpen[index], title)) {
-        g_ClearOpen[index] = !g_ClearOpen[index];
-        SaveClearUiSettings();
-    }
-    AlterEgo::CompletionTheme::SectionHeading(title, suffix, summary,
-        summary ? AlterEgo::CompletionTheme::Text(summaryComplete)
-                : AlterEgo::CompletionTheme::kMetaText);
-    const LayoutSection kinds[]={LayoutSection::Fractals,LayoutSection::Bounties,LayoutSection::Objectives,LayoutSection::Wings};
-    CompletionHeadingInteraction(g_ClearOpen[index],g_ClearLayouts[index],kinds[index]);
-    ImGui::PopID();
-    return g_ClearOpen[index];
-}
-static std::string UpcomingBountyLabel(const std::string& encounter,
-                                       const std::vector<ClearEntry>& daily,
-                                       int64_t utcNow, int64_t weeklyEndUtc,
-                                       bool dailyProgressVerified,
-                                       bool* dailyCompletedToday = nullptr) {
-    if (dailyCompletedToday) *dailyCompletedToday = false;
-    if(dailyProgressVerified){
-        std::vector<std::string> names;for(const auto& entry:daily)names.push_back(entry.name);
-        const int matched=ClearsRotation::FindDailyBountySet(names);
-        if(matched<0||matched!=ClearsRotation::BountySet(utcNow))return "";
-    }
-    const std::string date = ClearsRotation::NextBountyDate(
-        encounter, utcNow, weeklyEndUtc);
-    if (date.empty()) return "";
-
-    // Only check today's DAILY achievement, never the weekly encounter bit.
-    const int64_t todayUtc = ClearsRotation::FloorDay(utcNow) * ClearsRotation::kDay;
-    if (dailyProgressVerified && dailyCompletedToday && date == ClearsRotation::BountyDateLabel(todayUtc)) {
-        const std::string boss = ClearsRotation::Normalize(encounter);
-        for (const auto& entry : daily) {
-            if (ClearsRotation::Normalize(entry.name) == boss && entry.done) {
-                *dailyCompletedToday = true;
-                break;
-            }
-        }
-    }
-    return date;
-}
-
-static void RenderDailyFractalSection(const std::string& dailyResetStr, const std::vector<ClearEntry>& dailyFractals,
-    const std::vector<std::string>& priorT4Names, bool rolloverPending,
-    int64_t utcNow, int64_t dailyEpoch, bool fractalVerified) {
-    // ---- Daily Fractals ----
-    {
-        char suffix[64];
-        snprintf(suffix, sizeof(suffix), "(resets in %s)", dailyResetStr.c_str());
-        const auto count = std::count_if(dailyFractals.begin(),dailyFractals.end(),[](const auto& e){return e.done;});
-        const auto summary = ClearCompletionSummary(fractalVerified,count,dailyFractals.size());
-        if (!RenderClearSectionToggle(0, "Daily Fractals", suffix, summary.c_str(),
-            fractalVerified && !dailyFractals.empty() && count==dailyFractals.size())) return;
-    }
-
-    if (dailyFractals.empty()) {
-        if (rolloverPending) {
-            // The hard-coded date anchor can drift. Only derive a forecast
-            // from yesterday's verified three T4 objectives, if available.
-            const auto* forecast = ClearsRotation::NextFractalsFromLive(
-                priorT4Names);
-            if (forecast) {
-                RenderFractalForecast(*forecast,g_ClearLayouts[0],"Forecast from yesterday (unverified)");
-            } else {
-                ImGui::TextDisabled("  Today's daily API schedule is pending.");
-            }
-        } else {
-            ImGui::TextDisabled("  No data");
-        }
-    } else {
-        ImGui::Indent(4.0f);
-        // Build three daily map cards, then a fourth Recommended card.
-        // Status comes from the existing native achievement completion data.
-        std::vector<DailyFractalCard> cards;
-        for (const auto& e : dailyFractals) {
-            int tier = -1;
-            if      (e.tier == "T1") tier = 0;
-            else if (e.tier == "T2") tier = 1;
-            else if (e.tier == "T3") tier = 2;
-            else if (e.tier == "T4") tier = 3;
-            if (tier < 0) continue;
-            const std::string name = ShortenFractalName(e.name);
-            auto it = std::find_if(cards.begin(), cards.end(),
-                [&](const DailyFractalCard& c) { return c.title == name; });
-            if (it == cards.end()) {
-                cards.emplace_back();
-                cards.back().title = name;
-                it = cards.end() - 1;
-            }
-            it->entries[tier] = &e;
-        }
-        std::sort(cards.begin(), cards.end(),
-            [](const DailyFractalCard& a, const DailyFractalCard& b) {
-                return a.title < b.title;
-            });
-        DailyFractalCard recommended;
-        recommended.title = "Recommended";
-        recommended.recommended = true;
-        std::vector<const ClearEntry*> recs;
-        for (const auto& e : dailyFractals)
-            if (e.tier == "Rec") recs.push_back(&e);
-        std::sort(recs.begin(), recs.end(),
-            [](const ClearEntry* a, const ClearEntry* b) {
-                return RecommendedFractalScale(*a) < RecommendedFractalScale(*b);
-            });
-        for (const ClearEntry* e : recs) {
-            const int scale = RecommendedFractalScale(*e);
-            int slot = scale >= 1 && scale <= 75 ? (scale - 1) / 25 : -1;
-            if (slot < 0 || recommended.entries[slot]) {
-                // Unknown/duplicate scales: keep the entry visible rather
-                // than overwriting another scale or inventing a tier.
-                slot = -1;
-                for (int t = 0; t < 3; ++t)
-                    if (!recommended.entries[t]) { slot = t; break; }
-            }
-            if (slot < 0) continue;
-            recommended.entries[slot] = e;
-            recommended.labels[slot] = scale ? std::to_string(scale) : "?";
-        }
-        for (int t = 0; t < 4; ++t) {
-            const std::string tier = "T" + std::to_string(t + 1);
-            for (auto& card : cards) card.labels[t] = tier;
-            if (t < 3 && recommended.labels[t].empty())
-                recommended.labels[t] = "?";
-        }
-        cards.push_back(std::move(recommended));
-        RenderDailyFractalCards(cards, fractalVerified,
-                                g_ClearsHideComplete && fractalVerified,g_ClearLayouts[0]);
-
-        // Uncategorized fractals (no tier) — show as plain rows
-        for (const auto& e : dailyFractals) {
-            if (!e.tier.empty() || (g_ClearsHideComplete && fractalVerified && e.done)) continue;
-            ImGui::Text("  ");
-            ImGui::SameLine();
-            ImGui::PushID(static_cast<int>(e.id));
-            RenderClearStatus(fractalVerified, e.done, e.name.c_str());
-            AlterEgo::UI::EntityContext("##fractal_other_actions",[&]{AchievementReferenceActions(e.name,e.id);});
-            ImGui::PopID();
-        }
-        ImGui::Unindent(4.0f);
-    }
-    // The matched rotation needs current public schedule membership, not
-    // confirmed private completion. Never forecast from pre-grace prior-day rows.
-    if (!dailyFractals.empty() && utcNow >= dailyEpoch + ClearsReset::kResetBufferSeconds && g_ShowFractalNextResets) {
-        std::vector<std::string> todaysT4;
-        for (const auto& e : dailyFractals)
-            if (e.tier == "T4")
-                todaysT4.push_back(ShortenFractalName(e.name));
-        const auto* next = ClearsRotation::NextFractalsFromLive(todaysT4);
-        const std::string date = ClearsRotation::BountyDateLabel(
-            (ClearsRotation::FloorDay(utcNow) + 1) * ClearsRotation::kDay);
-        ImGui::Spacing();
-        if(next)RenderFractalForecast(*next,g_ClearLayouts[0],"Next Reset - "+date+" (unverified)",&g_FractalForecastOpen);
-        else RenderForecastGroup("fractal_forecast","Next Reset - "+date+" (unverified)",&g_FractalForecastOpen,[&](float){
-            ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");
-        });
-    }
-}
-
-static void RenderDailyBountySection(const std::string& dailyResetStr, const std::vector<ClearEntry>& dailyBounties,
-    bool rolloverPending, int64_t utcNow, int64_t dailyEpoch, bool bountyVerified) {
-    // ---- Daily Raid Bounties ----
-    {
-        char suffix[64];
-        snprintf(suffix, sizeof(suffix), "(resets in %s)", dailyResetStr.c_str());
-        const auto completed = std::count_if(dailyBounties.begin(),dailyBounties.end(),[](const auto& e){return e.done;});
-        const auto summary = ClearCompletionSummary(bountyVerified,completed,dailyBounties.size());
-        if (!RenderClearSectionToggle(1, "Daily Raid Bounties",
-            suffix,summary.c_str(),
-            bountyVerified && !dailyBounties.empty() && completed==dailyBounties.size())) return;
-    }
-
-    if (dailyBounties.empty()) {
-        if (rolloverPending) {
-            const int rotation = ClearsRotation::BountySet(utcNow);
-            RenderBountyForecast(rotation,g_ClearLayouts[1],"Rotation forecast (unverified)");
-        } else {
-            ImGui::TextDisabled("  No data");
-        }
-    } else {
-        ImGui::Indent(4.0f);
-        float availW = ImGui::GetContentRegionAvail().x - 4.0f;
-        float gapBnty = 6.0f;
-        float minBounty=125.0f*ImGui::GetFontSize()/13.0f;
-        for(const auto& entry:dailyBounties){
-            if(g_ClearsHideComplete&&bountyVerified&&entry.done)continue;
-            std::string name=entry.name;
-            if(name.rfind("Raid Bounty: ",0)==0)name=name.substr(13);
-            if(BountyBossToWing(name))name=AlterEgo::RaidEncounterCatalog::Display(name);
-            else if(auto strike=BountyToStrikeName(name);!strike.empty())name=AlterEgo::StrikeDisplayName(strike);
-            minBounty=std::max(minBounty,MeasureCompletionText(name.c_str()).x+55.0f*ImGui::GetFontSize()/13.0f);
-        }
-        const int bountyColumns=SL::Columns(g_ClearLayouts[1],availW,minBounty,gapBnty,4);
-        float halfWBnty = std::max(1.0f,(availW-gapBnty*(bountyColumns-1))/bountyColumns);
-        size_t visibleCount = 0;
-        for (const auto& e : dailyBounties)
-            if (!g_ClearsHideComplete || !bountyVerified || !e.done) ++visibleCount;
-        std::vector<SL::Card> measures;
-        for(size_t i=0;i<dailyBounties.size();++i)
-            if(!g_ClearsHideComplete||!bountyVerified||!dailyBounties[i].done)
-                measures.push_back({i,halfWBnty,true,true});
-        const auto packed=SL::Pack(measures,availW,gapBnty,bountyColumns);
-        AlterEgo::CompletionTheme::RenderPackedRows(packed,
-            std::vector<float>(packed.rows,std::max(24.f,ImGui::GetTextLineHeight()+6.f)),
-            ImGui::GetStyle().ItemSpacing.y,0.f,[&](const SL::Placement& cell,size_t,float){
-            const auto& e = dailyBounties[cell.index];
-            std::string display = e.name;
-            if (display.find("Raid Bounty: ") == 0)
-                display = display.substr(13);
-
-            uint32_t wingId = BountyBossToWing(display);
-            std::string strikeName = wingId ? std::string() : BountyToStrikeName(display);
-            std::string subtitle;
-            if (wingId) {
-                display=AlterEgo::RaidEncounterCatalog::Display(display);
-                const char* wingShort = BountyWingShortName(wingId);
-                const char* wingFull  = BountyWingFullName(wingId);
-                if (wingShort && *wingShort) { subtitle = wingShort; }
-                if (wingFull && *wingFull) {
-                    if (!subtitle.empty()) subtitle += " \xC2\xB7 ";
-                    subtitle += wingFull;
-                }
-                if (subtitle.empty()) subtitle = "Raid Bounty";
-            } else if (!strikeName.empty()) {
-                display = AlterEgo::StrikeDisplayName(strikeName);
-                subtitle = AlterEgo::StrikePickerCategory(strikeName);
-            } else {
-                subtitle = "Raid Bounty";
-            }
-
-            ImGui::PushID(static_cast<int>(e.id));
-            RenderClearBanner(display, subtitle,
-                bountyVerified, e.done,
-                /*tooltip*/ nullptr, /*widthOverride*/ cell.width,
-                "",e.name.c_str(),false,e.id,wingId?BountyWingShortName(wingId):"");
-            ImGui::PopID();
-
-        });
-        if (visibleCount == 0)
-            ImGui::TextDisabled("  All daily bounties completed.");
-        ImGui::Unindent(4.0f);
-    }
-    if(g_ShowBountyNextReset&&!dailyBounties.empty()&&utcNow>=dailyEpoch+ClearsReset::kResetBufferSeconds){
-        std::vector<std::string> names;for(const auto& entry:dailyBounties)names.push_back(entry.name);
-        const int current=ClearsRotation::FindDailyBountySet(names);
-        const auto date=ClearsRotation::BountyDateLabel((ClearsRotation::FloorDay(utcNow)+1)*ClearsRotation::kDay);
-        ImGui::Spacing();RenderBountyForecast(current<0?-1:(current+1)%12,g_ClearLayouts[1],"Next Reset - "+date+" (unverified)",&g_BountyForecastOpen);
-    }
-}
-
-static void RenderWeeklyStrikeSection(const std::string& weeklyResetStr, const ClearEntry& weeklyStrikes,
-    const std::vector<ClearEntry>& dailyBounties, int64_t utcNow,
-    int64_t weeklyEndUtc, bool bountyVerified, bool strikesVerified) {
-    // ---- Weekly Strikes ----
-    {
-        char suffix[64];
-        snprintf(suffix, sizeof(suffix), "(resets in %s)", weeklyResetStr.c_str());
-        size_t completed = 0;
-        const size_t total = weeklyStrikes.bitNames.size();
-        const bool known = strikesVerified && weeklyStrikes.id != 0 && weeklyStrikes.bitDone.size() == total;
-        if (known) completed = std::count(weeklyStrikes.bitDone.begin(),weeklyStrikes.bitDone.end(),true);
-        const auto summary = ClearCompletionSummary(known,completed,total);
-        if (!RenderClearSectionToggle(2, "Weekly Strikes",
-            suffix,summary.c_str(),known && total>0 && completed==total)) return;
-    }
-
-    if (weeklyStrikes.id == 0) {
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  No data");
-    } else {
-        ImGui::Indent(4.0f);
-        // Use the same native measured grid as the daily bounty cells.
-        // All 14 completion bits retain their original identities.
-        const float gridWidth = ImGui::GetContentRegionAvail().x;
-        const float strikeGap=ImGui::GetStyle().CellPadding.x*2;
-        float minStrike=155.0f*ImGui::GetFontSize()/13.0f;
-        for(size_t i=0;i<weeklyStrikes.bitNames.size();++i){
-            if(g_ClearsHideComplete&&strikesVerified&&i<weeklyStrikes.bitDone.size()&&weeklyStrikes.bitDone[i])continue;
-            const auto& name=weeklyStrikes.bitNames[i];
-            const auto date=UpcomingBountyLabel(ClearsRotation::Normalize(name)=="guardiansglade"?"Kela":name,dailyBounties,utcNow,weeklyEndUtc,bountyVerified);
-            minStrike=std::max(minStrike,MeasureCompletionText(AlterEgo::StrikeDisplayName(name).c_str()).x+
-                (date.empty()?0.0f:MeasureCompletionText((" - "+date).c_str()).x)+30.0f);
-        }
-        const int strikeColumns=SL::Columns(g_ClearLayouts[2],gridWidth,minStrike,strikeGap,3);
-        const float strikeWidth=std::max(1.f,(gridWidth-strikeGap*(strikeColumns-1))/strikeColumns);
-        size_t shown = 0;
-        std::vector<size_t> pickerOrder;
-        pickerOrder.reserve(weeklyStrikes.bitNames.size());
-        for (size_t i = 0; i < weeklyStrikes.bitNames.size(); ++i)
-            pickerOrder.push_back(i);
-        // Presentation order only: original achievement indices remain intact.
-        std::stable_sort(pickerOrder.begin(), pickerOrder.end(),
-            [&weeklyStrikes](size_t left, size_t right) {
-                return AlterEgo::StrikePickerOrder(weeklyStrikes.bitNames[left]) <
-                       AlterEgo::StrikePickerOrder(weeklyStrikes.bitNames[right]);
-            });
-
-        std::vector<SL::Card> measures;
-        const size_t nexusIndex=weeklyStrikes.bitNames.size();
-        for(const size_t i:pickerOrder){
-            if(g_ClearsHideComplete&&strikesVerified&&i<weeklyStrikes.bitDone.size()&&weeklyStrikes.bitDone[i])continue;
-            measures.push_back({i,strikeWidth,true,true});
-            ++shown;
-        }
-        measures.push_back({nexusIndex,strikeWidth,true,true});
-        const auto packed=SL::Pack(measures,gridWidth,strikeGap,strikeColumns);
-        AlterEgo::CompletionTheme::RenderPackedRows(packed,
-            std::vector<float>(packed.rows,std::max(24.f,ImGui::GetTextLineHeight()+6.f)),
-            ImGui::GetStyle().ItemSpacing.y,0.f,[&](const SL::Placement& cell,size_t,float){
-                const size_t i=cell.index;
-                if(i==nexusIndex){
-                    // Nexus is a visual cell, not a fifteenth verified achievement bit.
-                    ImGui::PushID("vloxx");
-                    RenderClearBanner(g_ClearLayouts[2]==SL::Mode::Narrow?"Nexus of Eternity":"Nexus", "Visions of Eternity",
-                        false,false,"Vloxx. Weekly clear not verified because the 14-bit Weekly Raid Encounters achievement excludes Nexus of Eternity.",
-                        cell.width,"","Nexus of Eternity");
-                    ImGui::PopID();
-                    return;
-                }
-                const bool bitDone = i < weeklyStrikes.bitDone.size() && weeklyStrikes.bitDone[i];
-
-                const std::string& name = weeklyStrikes.bitNames[i];
-                // Display aliases only: never change the source achievement
-                // name, bit index, theme, or bounty matching.
-                const std::string normalized = ClearsRotation::Normalize(name);
-                const bool isKela = normalized == "guardiansglade";
-                const std::string displayName = AlterEgo::StrikeDisplayName(name,g_ClearLayouts[2]!=SL::Mode::Narrow);
-
-                // One full encounter title, then its raid picker category;
-                // never include historical map/zone locations.
-                const char* fullTitle = isKela ? "Guardian's Glade" : name.c_str();
-                const char* description = isKela
-                    ? "Kela, Seneschal of Waves. Weekly completion is from Guardian's Glade."
-                    : nullptr;
-                const std::string subtitle = AlterEgo::StrikePickerCategory(name);
-                bool dailyCompletedToday = false;
-                const std::string date = UpcomingBountyLabel(
-                    isKela ? "Kela" : name, dailyBounties,
-                    utcNow, weeklyEndUtc, bountyVerified, &dailyCompletedToday);
-
-                ImGui::PushID((int)i);
-                RenderClearBanner(displayName, subtitle,
-                    strikesVerified && i < weeklyStrikes.bitDone.size(), bitDone,
-                    /*tooltip*/ description,
-                    /*widthOverride*/ cell.width,
-                    date,
-                    /*fullTooltipTitle*/ fullTitle, dailyCompletedToday,weeklyStrikes.id);
-                ImGui::PopID();
-        });
-        if (shown == 0)
-            ImGui::TextDisabled("  All weekly raid encounter objectives completed.");
-
-        ImGui::Unindent(4.0f);
-    }
-}
-
-static void RenderWeeklyRaidSection(const std::string& weeklyResetStr, const std::vector<ClearEntry>& weeklyWings,
-    const std::vector<ClearEntry>& dailyBounties, int64_t utcNow,
-    int64_t weeklyEndUtc, bool bountyVerified, bool raidsVerified) {
-    // ---- Weekly Raids ----
-    {
-        char suffix[64];
-        snprintf(suffix, sizeof(suffix), "(resets in %s)", weeklyResetStr.c_str());
-        size_t completed = 0, total = 0;
-        bool known = raidsVerified && !weeklyWings.empty();
-        for (const auto& wing : weeklyWings) {
-            known = known && wing.bitNames.size()==wing.bitDone.size();
-            for (size_t i = 0; i < wing.bitNames.size(); ++i)
-                if (!ShortenEncounterName(wing.bitNames[i]).empty()) {
-                    ++total;
-                    if (i < wing.bitDone.size() && wing.bitDone[i]) ++completed;
-                }
-        }
-        const auto summary = ClearCompletionSummary(known,completed,total);
-        if (!RenderClearSectionToggle(3, "Weekly Raids",
-            suffix,summary.c_str(),known && total>0 && completed==total)) return;
-    }
-
-    if (weeklyWings.empty()) {
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  No data");
-    } else {
-        ImGui::Indent(4.0f);
-        uint32_t embWingId = CurrentEmboldenedWingId();
-        uint32_t cotmWingId = CurrentCallOfTheMistsWingId();
-        size_t visibleWings = 0;
-        for (const auto& wing : weeklyWings) {
-            std::string cleanName = CleanWingName(wing.name);
-            const char* shortW = WingShortName(wing.id);
-
-            // Build chip list, skipping progress-only bits (empty short name)
-            std::vector<WingEncChip> chips;
-            int doneCount = 0, totalCount = 0;
-            for (size_t i = 0; i < wing.bitNames.size(); i++) {
-                std::string shortEnc = ShortenEncounterName(wing.bitNames[i]);
-                if (shortEnc.empty()) continue; // skip
-                bool bitDone = (i < wing.bitDone.size()) ? wing.bitDone[i] : false;
-                ++totalCount;
-                if (bitDone) ++doneCount;
-                if (g_ClearsHideComplete && raidsVerified && bitDone) continue;
-                WingEncChip c;
-                c.label = g_ClearLayouts[3]==SL::Mode::Narrow?AlterEgo::RaidEncounterCatalog::Display(wing.bitNames[i],false):shortEnc;
-                c.fullName = wing.bitNames[i];
-                if(const auto* encounter=AlterEgo::RaidEncounterCatalog::Find(c.fullName))c.canonicalName=encounter->canonical;
-                c.done = bitDone;
-                c.verified = raidsVerified && i < wing.bitDone.size();
-                c.bitIndex = i;
-                c.parentAchievement = wing.id;
-                c.secondary = IsSecondaryRaidEncounter(shortEnc);
-                const std::string& bountyKey=wing.bitNames[i];
-                c.bountyDate = UpcomingBountyLabel(bountyKey, dailyBounties,
-                    utcNow, weeklyEndUtc, bountyVerified, &c.dailyCompletedToday);
-                chips.push_back(c);
-            }
-
-            const bool wingVerified=raidsVerified && wing.bitDone.size()==wing.bitNames.size();
-            if (g_ClearsHideComplete && wingVerified && totalCount>0 && chips.empty()) continue;
-            ++visibleWings;
-            ImGui::PushID((int)wing.id);
-            RenderWingBanner(shortW ? shortW : "",cleanName,wing.id,doneCount,totalCount,wingVerified,chips,
-                wing.id==embWingId,wing.id==cotmWingId,g_ClearLayouts[3]);
-            ImGui::PopID();
-        }
-        if (visibleWings == 0)
-            ImGui::TextDisabled("  All weekly raids completed.");
-        ImGui::Unindent(4.0f);
-    }
-}
 
 static void RenderClearsTabContent(const std::string& dailyResetStr, const std::string& weeklyResetStr)
 {
@@ -2982,44 +1834,119 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         weeklyWings=g_WeeklyWings;weeklyStrikes=g_WeeklyStrikes;
         priorT4Names=g_ClearsPriorDailyT4Names;
         sectionSuccess=g_ClearsSectionSuccess;rolloverPending=g_ClearsDailyRolloverPending;
+        const auto now=std::time(nullptr);
+        int64_t stamp=0;
+        for(size_t i=0;i<3;++i){
+            auto& rows=i==0?dailyFractals:i==1?dailyBounties:weeklyWings;
+            stamp=sectionSuccess[i];ClearSectionProjectedLocked(i,rows,now,stamp);sectionSuccess[i]=stamp;
+        }
+        std::vector<ClearEntry> strikes;if(weeklyStrikes.id)strikes.push_back(weeklyStrikes);
+        stamp=sectionSuccess[3];ClearSectionProjectedLocked(3,strikes,now,stamp);sectionSuccess[3]=stamp;
+        weeklyStrikes=strikes.empty()?ClearEntry{}:std::move(strikes.front());
+
     }
     const auto wallNow = std::chrono::system_clock::now();
     const int64_t utcNow = ResetEpoch(wallNow);
     const int64_t dailyEpoch = ResetEpoch(CalcLastDailyReset(wallNow));
     const int64_t weeklyEpoch = ResetEpoch(CalcLastWeeklyReset(wallNow));
-    const int64_t weeklyEndUtc = weeklyEpoch + 7*86400;
-    const auto verified = [&](size_t i) {
-        return AlterEgo::SectionRefresh::VerifiedPeriod(sectionSuccess[i],utcNow,
-            (i<2 ? dailyEpoch : weeklyEpoch)+ClearsReset::kResetBufferSeconds);
-    };
-    const bool fractalVerified=verified(0), bountyVerified=verified(1),
-        raidsVerified=verified(2), strikesVerified=verified(3);
-
-    // Match Vault: independent section renderers share one native scroll child.
-    // Each section owns a distinct ID scope; saved section/layout indices remain unchanged.
-    ImGui::PushID(AlterEgo::CompletionUIIds::DailyFractals);
-    RenderDailyFractalSection(dailyResetStr,dailyFractals,priorT4Names,rolloverPending,utcNow,dailyEpoch,fractalVerified);
-    ImGui::PopID();
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::PushID(AlterEgo::CompletionUIIds::DailyBounties);
-    RenderDailyBountySection(dailyResetStr,dailyBounties,rolloverPending,utcNow,dailyEpoch,bountyVerified);
-    ImGui::PopID();
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::PushID(AlterEgo::CompletionUIIds::WeeklyStrikes);
-    RenderWeeklyStrikeSection(weeklyResetStr,weeklyStrikes,dailyBounties,utcNow,weeklyEndUtc,bountyVerified,strikesVerified);
-    ImGui::PopID();
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::PushID(AlterEgo::CompletionUIIds::WeeklyRaids);
-    RenderWeeklyRaidSection(weeklyResetStr,weeklyWings,dailyBounties,utcNow,weeklyEndUtc,bountyVerified,raidsVerified);
-    ImGui::PopID();
-
+    AlterEgo::CompletionViews::RenderClearsSections(dailyResetStr,weeklyResetStr,dailyFractals,dailyBounties,weeklyWings,weeklyStrikes,
+        priorT4Names,sectionSuccess,rolloverPending,utcNow,dailyEpoch,weeklyEpoch);
     ImGui::EndChild();
+}
+
+static void MaintainVaultReset(std::chrono::system_clock::time_point now,bool demand){
+    const auto dailyReset=CalcLastDailyReset(now),weeklyReset=CalcLastWeeklyReset(now);
+    const auto nowEpoch=ResetEpoch(now),dailyEpoch=ResetEpoch(dailyReset),weeklyEpoch=ResetEpoch(weeklyReset);
+    // ---- Vault reset detection ----
+    if (g_VaultLastDailyReset == std::chrono::system_clock::time_point{})
+        g_VaultLastDailyReset = std::chrono::system_clock::from_time_t(
+            (time_t)ClearsReset::InitialMarker(dailyEpoch, nowEpoch, 86400));
+    if (g_VaultLastWeeklyReset == std::chrono::system_clock::time_point{})
+        g_VaultLastWeeklyReset = std::chrono::system_clock::from_time_t(
+            (time_t)ClearsReset::InitialMarker(weeklyEpoch, nowEpoch, 7 * 86400));
+
+    bool vaultResetTriggered = false;
+    if (ClearsReset::Due(ResetEpoch(g_VaultLastDailyReset), dailyEpoch, nowEpoch)) {
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        if (!g_VaultDailyRolloverPending) {
+            g_VaultPriorDaily = g_VaultDaily;
+            g_VaultSectionRetry[0].ResetVaultPeriod(NowMs());
+        }
+        ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
+        g_VaultDailyRolloverPending = true;
+        g_VaultDaily = {};  // do not display previous-day daily objectives
+        g_VaultSectionSuccess[0]=0;UpdateVaultFreshness();
+        g_VaultInitialAttempted = true; // explicit FetchVaultData/retry owns this batch
+        g_VaultStatusMessage = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)
+            ? "New daily reset detected; fetching current Vault..."
+            : "Daily reset detected - click Refresh for current Vault";
+        g_VaultLastDailyReset = dailyReset;
+        vaultResetTriggered = true;
+    }
+    if (ClearsReset::Due(ResetEpoch(g_VaultLastWeeklyReset), weeklyEpoch, nowEpoch)) {
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        if (!g_VaultWeeklyRolloverPending) {
+            g_VaultPriorWeekly = g_VaultWeekly;
+            g_VaultSectionRetry[1].ResetVaultPeriod(NowMs());
+        }
+        ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
+        g_VaultWeeklyRolloverPending = true;
+        g_VaultWeekly = {};  // never display the previous week's claimed objectives
+        g_VaultSectionSuccess[1]=0;UpdateVaultFreshness();
+        g_VaultInitialAttempted = true; // explicit FetchVaultData/retry owns this batch
+        g_VaultStatusMessage = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)
+            ? "New weekly reset detected; fetching current Vault..."
+            : "Weekly reset detected - click Refresh for current Vault";
+        g_VaultLastWeeklyReset = weeklyReset;
+        vaultResetTriggered = true;
+    }
+    // Fetch only for visible Vault or explicitly enabled alarm demand.
+    if (demand && AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault) &&
+        vaultResetTriggered && !g_VaultFetching.load())
+        FetchVaultData(true);
+
+}
+
+void MaintainVaultAutoAlarms(){
+    namespace VR=AlterEgo::VaultReminderUI;
+    static std::string lastAccount;
+    static int64_t last=0;
+    static bool wasEnabled=false;
+    const auto now=VR::Utc();
+    const bool enabled=VR::AutoEnabled()&&VR::Persistence().qualified;
+    const auto account=enabled?GetEffectiveAccountName():std::string{};
+    if(now==last&&enabled==wasEnabled&&account==lastAccount)return;
+    if(wasEnabled&&!enabled)EndVaultViewDemand();
+    last=now;wasEnabled=enabled;lastAccount=account;
+    std::vector<AlterEgo::VaultAutoAlarm::Candidate> candidates;
+    bool complete=false;
+    if(enabled&&!account.empty()){
+        MaintainVaultReset(std::chrono::system_clock::from_time_t(static_cast<std::time_t>(now)),true);
+        MaintainVaultDemand();
+        VaultPeriod daily,weekly,special;
+        std::chrono::system_clock::time_point seasonEnd;
+        VaultDisplayCoverage coverage;
+        CaptureVaultDisplay(daily,weekly,special,seasonEnd,&coverage,true);
+        const VaultPeriod* periods[]={&daily,&weekly,&special};
+        // A verified empty Special period is also positive coverage. When
+        // a period is unavailable, retain but suspend old automatic records.
+        complete=coverage.account==account;
+        if(coverage.account==account)for(uint32_t i=0;i<3;++i){
+            const auto end=coverage.ends[i];
+            if(!coverage.complete[i])complete=false;
+            if(!LV::ReminderPeriodCurrent(coverage.admitted[i],end,now)){complete=false;continue;}
+            for(const auto& obj:periods[i]->objectives){
+                if((obj.claimKnown&&obj.claimed)||obj.isDone())continue;
+                if(!LV::ReminderObjective(obj)){complete=false;continue;}
+                auto occurrence=AlterEgo::VaultAssist::AutomaticOccurrence(obj.title,AlterEgo::VaultView::VaultOptions(obj,true),now,end);
+                if(!occurrence)continue;
+                candidates.push_back({{account,occurrence->label,obj.id,i,end},std::move(*occurrence)});
+            }
+        }
+    }
+    // Manual reminders survive disable/account changes; suppressed objective
+    // identities remain durable. Unverified auto rows are not delivered.
+    VR::AutoAlarm().Sync(VR::Reminders(),std::move(candidates),now,account,complete);
 }
 
 static void RenderClearsShared(bool showVault) {
@@ -3051,7 +1978,7 @@ static void RenderClearsShared(bool showVault) {
             const auto stamp=static_cast<int64_t>(g_ClearsSectionSuccess[i]);
             const auto observed=ResetEpoch(CalcLastDailyReset(std::chrono::system_clock::from_time_t(g_ClearsSectionSuccess[i])));
             if(observed==dailyEpoch-ClearsPublicEpoch::Day&&ClearsReset::GracePassed(observed,stamp))
-                g_ClearsPublicEpochs.RememberDailyFingerprint(i,observed,DailyIds(i==0?g_DailyFractals:g_DailyBounties));
+                AlterEgo::ClearsPublicRuntime::RememberDailyFingerprint(i,observed,DailyIds(i==0?g_DailyFractals:g_DailyBounties));
         }
         if (!g_ClearsDailyRolloverPending) {
             g_ClearsPriorDailyFractalIds = DailyIds(g_DailyFractals);
@@ -3064,14 +1991,13 @@ static void RenderClearsShared(bool showVault) {
         }
         g_ClearsSectionRetry[0].Reset();g_ClearsSectionRetry[1].Reset();
         g_ClearsProgressRetry[0].Reset();g_ClearsProgressRetry[1].Reset();
-        g_ClearsSectionSuccess[0]=0;g_ClearsSectionSuccess[1]=0;
+        g_ClearsSectionSuccess[0]=0;g_ClearsSectionSuccess[1]=0;g_ClearApiObservedUs[0]=g_ClearApiObservedUs[1]=0;g_ClearApiMembershipUs[0]=g_ClearApiMembershipUs[1]=0;
         g_DailyFractals.clear();
         g_DailyBounties.clear();UpdateClearsRetryLocked();
         // Preserve the existing weekly state and its completion colors.
         g_ClearsFetched = !g_WeeklyWings.empty() || g_WeeklyStrikes.id != 0;
         g_ClearsQueryPending = false;
         g_ClearsCompletionInFlight = false;
-        g_ClearsQueryStartedAtMs = 0;
         g_ClearsStatusMsg = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears)
             ? "New daily reset detected; fetching current objectives..."
             : "Daily reset detected - click Refresh for current objectives";
@@ -3087,85 +2013,24 @@ static void RenderClearsShared(bool showVault) {
         g_WeeklyStrikes = ClearEntry{};
         g_ClearsSectionRetry[2].Reset();g_ClearsSectionRetry[3].Reset();
         g_ClearsProgressRetry[2].Reset();g_ClearsProgressRetry[3].Reset();
-        g_ClearsSectionSuccess[2]=0;g_ClearsSectionSuccess[3]=0;UpdateClearsRetryLocked();
+        g_ClearsSectionSuccess[2]=0;g_ClearsSectionSuccess[3]=0;g_ClearApiObservedUs[2]=g_ClearApiObservedUs[3]=0;g_ClearApiMembershipUs[2]=g_ClearApiMembershipUs[3]=0;UpdateClearsRetryLocked();
         g_ClearsFetched = !g_DailyFractals.empty() || !g_DailyBounties.empty();
         g_ClearsQueryPending = false;
         g_ClearsCompletionInFlight = false;
-        g_ClearsQueryStartedAtMs = 0;
         g_LastWeeklyReset = weeklyReset;
         resetTriggered = true;
     }
+    if(!showVault)PollLiveClears();
     if (!showVault && AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears) &&
         resetTriggered && !g_ClearsFetching)
         FetchClears();
 
-    // ---- Vault reset detection ----
-    if (g_VaultLastDailyReset == std::chrono::system_clock::time_point{})
-        g_VaultLastDailyReset = std::chrono::system_clock::from_time_t(
-            (time_t)ClearsReset::InitialMarker(dailyEpoch, nowEpoch, 86400));
-    if (g_VaultLastWeeklyReset == std::chrono::system_clock::time_point{})
-        g_VaultLastWeeklyReset = std::chrono::system_clock::from_time_t(
-            (time_t)ClearsReset::InitialMarker(weeklyEpoch, nowEpoch, 7 * 86400));
-
-    bool vaultResetTriggered = false;
-    if (ClearsReset::Due(ResetEpoch(g_VaultLastDailyReset), dailyEpoch, nowEpoch)) {
-        std::lock_guard<std::mutex> lock(g_ClearsMutex);
-        if (!g_VaultDailyRolloverPending) {
-            g_VaultPriorDaily = g_VaultDaily;
-            g_VaultSectionRetry[0].Reset();
-        }
-        ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
-        g_VaultDailyRolloverPending = true;
-        g_VaultDaily = {};  // do not display previous-day daily objectives
-        g_VaultSectionSuccess[0]=0;UpdateVaultFreshness();
-        g_VaultInitialAttempted = true; // explicit FetchVaultData/retry owns this batch
-        g_VaultStatusMessage = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)
-            ? "New daily reset detected; fetching current Vault..."
-            : "Daily reset detected - click Refresh for current Vault";
-        g_VaultLastDailyReset = dailyReset;
-        vaultResetTriggered = true;
-    }
-    if (ClearsReset::Due(ResetEpoch(g_VaultLastWeeklyReset), weeklyEpoch, nowEpoch)) {
-        std::lock_guard<std::mutex> lock(g_ClearsMutex);
-        if (!g_VaultWeeklyRolloverPending) {
-            g_VaultPriorWeekly = g_VaultWeekly;
-            g_VaultSectionRetry[1].Reset();
-        }
-        ++g_VaultGeneration;g_VaultFetching=false;g_VaultRetryAtMs=0;
-        g_VaultWeeklyRolloverPending = true;
-        g_VaultWeekly = {};  // never display the previous week's claimed objectives
-        g_VaultSectionSuccess[1]=0;UpdateVaultFreshness();
-        g_VaultInitialAttempted = true; // explicit FetchVaultData/retry owns this batch
-        g_VaultStatusMessage = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)
-            ? "New weekly reset detected; fetching current Vault..."
-            : "Weekly reset detected - click Refresh for current Vault";
-        g_VaultLastWeeklyReset = weeklyReset;
-        vaultResetTriggered = true;
-    }
-    // Do not refresh Vault while showing Clears or on unrelated tab visits.
-    if (showVault && AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault) &&
-        vaultResetTriggered && !g_VaultFetching.load())
-        FetchVaultData(true);
+    MaintainVaultReset(now,showVault||AlterEgo::VaultReminderUI::AutoEnabled());
 
     // Delayed retries run on the render thread (the only thread allowed to
     // submit Nexus events), and never overlap with an in-flight fetch.
     // Vault retries are dispatched by its visible section scheduler.
 
-
-    // A missing API response must not permanently suppress manual or
-    // automatic refreshes. An expired query can be replaced after 45s.
-    if (g_ClearsCompletionInFlight.load()) {
-        const long long started = g_ClearsQueryStartedAtMs.load();
-        if (started != 0 && NowMs() - started >= CLEARS_QUERY_TIMEOUT_MS) {
-            std::lock_guard<std::mutex> lock(g_ClearsMutex);
-            if(g_ClearsCompletionInFlight&&g_ClearsQueryStartedAtMs==started){
-                ++g_ClearsGeneration;
-                g_ClearsCompletionInFlight = false;
-                g_ClearsQueryStartedAtMs = 0;
-                g_ClearsStatusMsg = "Completion query timed out; retry Refresh.";
-            }
-        }
-    }
 
     // ---- Clears deferred logic ----
     if (!showVault && g_ClearsNeedRequery && !g_ClearsFetching) {
@@ -3174,15 +2039,14 @@ static void RenderClearsShared(bool showVault) {
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             ++g_ClearsGeneration;g_ClearsQueryPending=false;g_ClearsPendingManual=false;
             g_ClearsCompletionInFlight = false;
-            g_ClearsQueryStartedAtMs = 0;
-            for (auto& e : g_DailyFractals) { e.done = false; e.current = 0; e.bitDone.assign(e.bitDone.size(), false); }
+                for (auto& e : g_DailyFractals) { e.done = false; e.current = 0; e.bitDone.assign(e.bitDone.size(), false); }
             for (auto& e : g_DailyBounties) { e.done = false; e.current = 0; e.bitDone.assign(e.bitDone.size(), false); }
             for (auto& e : g_WeeklyWings)   { e.done = false; e.current = 0; e.bitDone.assign(e.bitDone.size(), false); }
             g_WeeklyStrikes.done = false; g_WeeklyStrikes.current = 0;
             g_WeeklyStrikes.bitDone.assign(g_WeeklyStrikes.bitDone.size(), false);
             // Never display completion counts from the previous account,
             // even if the global automatic API refresh option is disabled.
-            g_ClearsLastSuccessTime = 0;g_ClearsSectionSuccess={};
+            g_ClearsLastSuccessTime = 0;g_ClearsSectionSuccess={};g_ClearApiObservedUs={};g_ClearApiMembershipUs={};
             g_ClearsStatusMsg = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears)
                 ? "Refreshing completion for new account..."
                 : "Account changed - click Refresh to update completions";
@@ -3205,6 +2069,7 @@ static void RenderClearsShared(bool showVault) {
         bool missing=false,progressDue=false;
         {std::lock_guard<std::mutex> lock(g_ClearsMutex);
             for(size_t i=0;i<4;++i){
+                if(ClearLiveCoveredLocked(i,std::time(nullptr))||ClearLivePendingLocked(i))continue;
                 if((ClearDefinitionsMissing(i)||g_ClearsSectionRetry[i].at!=0)&&g_ClearsSectionRetry[i].Ready(NowMs()))missing=true;
                 if(!ClearDefinitionsMissing(i)&&(g_ClearsSectionSuccess[i]==0||g_ClearsProgressRetry[i].at!=0)&&g_ClearsProgressRetry[i].Ready(NowMs()))progressDue=true;
             }}
@@ -3231,19 +2096,34 @@ static void RenderClearsShared(bool showVault) {
         RenderClearsTabContent(dailyResetStr, weeklyResetStr);
 }
 void EndVaultViewDemand() {
+    if(AlterEgo::VaultReminderUI::AutoEnabled()&&AlterEgo::VaultReminderUI::Persistence().qualified)return; // independent alarm demand
     std::lock_guard<std::mutex> lock(g_ClearsMutex);
     g_VaultRetryIntent.EndDemand();
+    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};
+    for(auto& group:g_IndependentVaultEvidence)group.EndDemand();
+    // The in-flight worker alone releases its pending claim.
+}
+
+void EndClearsViewDemand(){
+    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+    g_LiveClearDemand.End();g_LiveClearCadence={};
 }
 
 void RenderVault() { RenderClearsShared(true); }
 void RenderClears() { RenderClearsShared(false); }
 // Called only after workers have joined during addon shutdown.
-void ResetClearsPublicEpochCache(){g_ClearsPublicEpochs.Reset();}
+void ResetClearsPublicEpochCache(){
+    AlterEgo::ClearsPublicRuntime::Reset();
+    std::lock_guard<std::mutex> lock(g_ClearsMutex);
+    g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_IndependentVaultEvidence={};g_LiveVaultCadence={};g_LiveVaultPending=false;
+    g_LiveClearDemand.End();g_LiveClearCategories={};g_LiveClearCadence={};g_LiveClearPending=false;g_LiveClearAccount.clear();g_ClearApiObservedUs={};g_ClearApiMembershipUs={};
+}
 
 // Called globally on startup and whenever the selected account changes, not
 // only while Vault/Clears is visible. Each selected account restores its own
 // disk cache immediately; the old account's status must never be displayed.
-void SyncCompletionAccountCaches() {
+void SyncCompletionAccountCaches(bool render) {
+    namespace T=AlterEgo::Database::Timing;
     const std::string account = GetEffectiveAccountName();
     if (account == g_ClearsCacheAccount && account == g_VaultCacheAccount) {
         // At cold startup the active account name can become known before
@@ -3254,6 +2134,8 @@ void SyncCompletionAccountCaches() {
         if (!account.empty() && legacyCheckedAccount != account &&
             AlterEgo::GW2API::HasAccountsData() &&
             AlterEgo::GW2API::GetAccountCount() == 1) {
+            T::PersistenceTrace trace(render);
+            T::Span elapsed("completion legacy presence check",render?"Private":nullptr);
             legacyCheckedAccount = account;
             const auto root=AlterEgo::GW2API::GetDataDirectory();
             if (!AlterEgo::Cache::HasCompletion(root,AlterEgo::Cache::CompletionDataset::Clears,account))
@@ -3263,10 +2145,13 @@ void SyncCompletionAccountCaches() {
         }
         return;
     }
+    T::PersistenceTrace trace(render);
+    T::Span elapsed("completion render account switch",render?"Private":nullptr);
     {
-        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        T::TimedLock lock(g_ClearsMutex,"Private","completion scope fence wait","completion scope fence hold");
         ++g_ClearsGeneration;++g_VaultGeneration;
         g_ClearsCacheAccount = account;
+        g_LiveClearDemand.End();g_LiveClearCategories={};g_LiveClearCadence={};g_LiveClearAccount.clear();g_ClearApiObservedUs={};g_ClearApiMembershipUs={};
         g_VaultCacheAccount = account;
         g_ClearsNeedRequery = false;
         g_VaultNeedRequery = false;
@@ -3275,8 +2160,7 @@ void SyncCompletionAccountCaches() {
         g_ClearsQueryPending = false;
         g_ClearsAutoBootPending = false;
         g_ClearsCompletionInFlight = false;
-        g_ClearsQueryStartedAtMs = 0;
-        g_ClearsDailyRolloverRetryAtMs = 0;
+        g_ClearsRetryAtMs = 0;
         g_ClearsDailyRolloverPending = false;g_ClearsSectionRetry={};g_ClearsProgressRetry={};g_ClearsPriorWeekly={};g_ClearsSectionSuccess={};
         g_ClearsLastSuccessTime = 0;
         g_ClearsSuccessUntil = {};
@@ -3292,12 +2176,14 @@ void SyncCompletionAccountCaches() {
         g_LastWeeklyReset = {};
         g_ClearsStatusMsg.clear();
 
+        g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_IndependentVaultEvidence={};g_LiveVaultCadence={};
+        g_VaultApiAccess={};
         g_VaultFetching = false;
         g_VaultFetched = false;
         g_VaultInitialAttempted = false;
         g_VaultRequestAccount.clear();g_VaultRequestCredential={};g_VaultRetryIntent.EndDemand();
         g_VaultRetryAtMs = 0;
-        g_VaultRequestStartMs = 0;
+        g_VaultRequestEpochs={};
         g_VaultDailyRolloverPending = false;
         g_VaultWeeklyRolloverPending = false;
         g_VaultSectionRetry={};g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;
@@ -3326,52 +2212,17 @@ void SyncCompletionAccountCaches() {
 }
 
 
-bool ShowVaultAssistance() { LoadClearUiSettings(); return g_ShowVaultAssistance; }
-void ToggleVaultAssistance() {
-    LoadClearUiSettings();
-    g_ShowVaultAssistance = !g_ShowVaultAssistance;
-    SaveClearUiSettings();
-}
-bool VaultHideComplete() { LoadClearUiSettings(); return g_VaultHideComplete; }
-bool ClearsHideComplete() { LoadClearUiSettings(); return g_ClearsHideComplete; }
-bool ShowBountyNextReset(){LoadClearUiSettings();return g_ShowBountyNextReset;}
-void ToggleBountyNextReset(){LoadClearUiSettings();g_ShowBountyNextReset=!g_ShowBountyNextReset;SaveClearUiSettings();}
-bool ShowFractalNextResets() { LoadClearUiSettings(); return g_ShowFractalNextResets; }
-void ToggleFractalNextResets() {
-    LoadClearUiSettings();
-    g_ShowFractalNextResets = !g_ShowFractalNextResets;
-    SaveClearUiSettings();
-}
-void ToggleVaultHideComplete() {
-    LoadClearUiSettings();
-    g_VaultHideComplete = !g_VaultHideComplete;
-    SaveClearUiSettings();
-}
-void ToggleClearsHideComplete() {
-    LoadClearUiSettings();
-    g_ClearsHideComplete = !g_ClearsHideComplete;
-    SaveClearUiSettings();
-}
-
 // Snapshot section/retry observations while holding the owner lock.
 // Reuse the public epoch cache, not private completion or a guessed reset.
-static AlterEgo::WikiConsumers::Anchor RaidAnchor(){
-    const auto now=ClearPublicNow(),epoch=now-now%86400;
-    const auto category=g_ClearsPublicEpochs.GetCategory(1,epoch);
-    const auto section=g_ClearsPublicEpochs.GetSection(1,epoch);
-    if(!category||!section||!ClearsPublicEpoch::SectionUsable(*section,1,*category,category->ids,now)||
-       !ClearsPublicEpoch::CategoryUsable(*category,1,epoch,now,{},true))return {};
-    AlterEgo::WikiConsumers::Anchor anchor;anchor.observed=section->started;
-    for(const auto& def:section->definitions)anchor.names.push_back(def.name);
-    return anchor;
-}
 void RenderVaultStatusRow() {
     namespace R=AlterEgo::RefreshStatus;
     namespace U=AlterEgo::RefreshUI;
     R::Aggregate coverage;const auto now=std::time(nullptr);const auto tick=NowMs();
-    bool failed, pending, waitingForRollover;
+    bool failed, pending, waitingForRollover, independentRefresh=false;
+    const auto independentSample=LH::HasCapability(GWL_CAP_INDEPENDENT_VAULT)?LH::CurrentGameplay():std::nullopt;
     std::string status;
     std::array<R::Scope,3> scopes;
+    std::array<std::string,3> retryDetails;
     std::chrono::steady_clock::time_point successUntil;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
@@ -3379,8 +2230,13 @@ void RenderVaultStatusRow() {
         pending = g_VaultFetching.load();
         waitingForRollover = false;
         status = g_VaultStatusMessage;
+        const auto fence=LiveVaultFenceLocked(now);
+        independentRefresh=independentSample&&independentSample->address.account==fence.account;
         for(uint8_t i=0;i<3;++i){
             auto& scope=scopes[i];scope=InspectVaultSectionLocked(i,now,tick);
+            retryDetails[i]=g_VaultSectionRetry[i].Describe(tick);
+            if(g_VaultRetryNeeded[i]&&g_VaultRetryAtMs>0)
+                retryDetails[i]="Rate limited; retry in "+std::to_string(std::max<long long>(0,(g_VaultRetryAtMs-tick+999)/1000))+"s";
             coverage.Add(scope,now);
             waitingForRollover=waitingForRollover||(scope.automatic&&
                 (scope.eligibility.reason==AlterEgo::RefreshEngine::WaitReason::ResetGrace||
@@ -3395,6 +2251,8 @@ void RenderVaultStatusRow() {
     else if(failed)state=U::State::Error;
     else if(recentSuccess)state=U::State::Success;
     const auto detailProvider=[&]() -> std::string {
+        for(uint8_t i=0;i<3;++i)if(!retryDetails[i].empty())
+            return std::string(VaultSectionName(i))+": "+retryDetails[i];
         if(pending)return {};
         if(waitingForRollover)return "Waiting for updated Vault objectives.";
         return failed?status:std::string{};
@@ -3402,59 +2260,91 @@ void RenderVaultStatusRow() {
     const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
     if(!pending&&!failed&&!waitingForRollover&&state!=U::State::Success)
         state=U::StatusState(coverage.Status());
-    const auto freshnessProvider=[&]{R::DisplayRows rows;for(uint8_t i=0;i<3;++i)rows.push_back(R::ScopeRow(VaultSectionName(i),scopes[i],now));return rows;};
-    if(U::Row("vault",coverage,"Vault",state,{},pending,nullptr,
+    const auto freshnessProvider=[&]{R::DisplayRows rows;for(uint8_t i=0;i<3;++i){
+        auto row=R::ScopeRow(VaultSectionName(i),scopes[i],now);
+        if(!retryDetails[i].empty()){row.value+="; "+R::CompactIssue(retryDetails[i]);row.tone=R::Tone::Warning;}
+        rows.push_back(std::move(row));
+    }return rows;};
+    // Preserve the compact shared footer; API work must not disable independent manual Live demand.
+    if(U::Row("vault",coverage,"Vault",state,{},pending&&!independentRefresh,nullptr,
         !pending&&waitingForRollover?"Awaiting sync":!pending&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
+        // Manual refresh requests one selected Live observation; independent
+        // providers do not wait for the API batch.
+        const auto sample=LH::HasCapability(GWL_CAP_VAULT)?LH::CurrentGameplay():std::nullopt;
+        if(sample){
+            std::lock_guard<std::mutex> lock(g_ClearsMutex);
+            if(sample->address.account==g_VaultCacheAccount)
+                g_LiveVaultDemand.RequestManual(sample->wire);
+        }
         AlterEgo::WikiConsumers::RefreshVault(AlterEgo::GW2API::GetDataDirectory(),true);
         FetchVaultData();
     }
 }
 
 void RenderClearsStatusRow() {
-    const bool fetching = g_ClearsFetching || g_ClearsQueryPending.load() ||
+    bool fetching = g_ClearsFetching || g_ClearsQueryPending.load() ||
         g_ClearsCompletionInFlight.load();
     namespace R=AlterEgo::RefreshStatus;
     namespace U=AlterEgo::RefreshUI;
     R::Aggregate coverage;const auto now=std::time(nullptr);const auto tick=NowMs();
     std::string status;
-    long long rolloverAt=0;
-    bool failed;
+    long long retryAt=0;
+    const char* retrySection=nullptr;
+    std::string retryDetail;
+    std::array<std::string,4> retryDetails;
+    bool failed,independentRefresh=false;
+    const auto independentSample=LH::HasCapability(GWL_CAP_ACHIEVEMENTS)?LH::CurrentGameplay():std::nullopt;
     std::array<R::Scope,4> scopes;
     std::chrono::steady_clock::time_point successUntil;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         status = g_ClearsStatusMsg;failed=!status.empty();
-        rolloverAt=g_ClearsDailyRolloverRetryAtMs.load();
+        independentRefresh=independentSample&&independentSample->address.account==g_ClearsCacheAccount;
+        fetching=fetching||(g_LiveClearPending&&g_LiveClearDemand.Current(g_LiveClearPendingDemand));
+        retryAt=0;bool allLive=true;
         for(size_t i=0;i<4;++i){
+            const auto& defs=g_ClearsSectionRetry[i];const auto& progress=g_ClearsProgressRetry[i];
+            if(ClearLiveCoveredLocked(i,now)){scopes[i]=InspectClearSectionLocked(i,now,tick);coverage.Add(scopes[i],now);continue;}
+            allLive=false;
+            retryDetails[i]=defs.Describe(tick);
+            if(!progress.reason.empty()){
+                if(!retryDetails[i].empty())retryDetails[i]+="; ";
+                retryDetails[i]+=progress.Describe(tick);
+            }
+            for(const auto* retry:{&defs,&progress})if(retry->at>0&&(!retryAt||retry->at<retryAt)){
+                retryAt=retry->at;retrySection=ClearLabels[i];retryDetail=retry->Describe(tick);
+            }
             auto& scope=scopes[i];scope=InspectClearSectionLocked(i,now,tick);
             coverage.Add(scope,now);
         }
+        if(allLive)failed=false;
         successUntil = g_ClearsSuccessUntil;
     }
-    const bool waitingForDailyRollover=rolloverAt!=0;
+    const bool waitingForRetry=retryAt!=0&&retrySection!=nullptr;
     const bool recentSuccess=std::chrono::steady_clock::now()<successUntil;
     U::State state = U::State::Ready;
     if(fetching)state=U::State::Working;
-    else if(waitingForDailyRollover)state=U::State::Waiting;
+    else if(waitingForRetry)state=U::State::Waiting;
     else if(failed)state=U::State::Error;
     else if(recentSuccess)state=U::State::Success;
     const auto detailProvider=[&]() -> std::string {
+        if(waitingForRetry&&retrySection)return std::string(retrySection)+": "+retryDetail;
         if(fetching)return {};
-        if(waitingForDailyRollover){
-            const auto remaining=std::max<long long>(0,rolloverAt-tick);
-            return "Daily API delayed; retry in "+std::to_string((remaining+999)/1000)+"s";
-        }
         return failed?status:std::string{};
     };
     const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
-    if(!fetching&&!failed&&!waitingForDailyRollover&&state!=U::State::Success)
+    if(!fetching&&!failed&&!waitingForRetry&&state!=U::State::Success)
         state=U::StatusState(coverage.Status());
-    const auto freshnessProvider=[&]{R::DisplayRows rows;for(size_t i=0;i<4;++i)rows.push_back(R::ScopeRow(ClearLabels[i],scopes[i],now));return rows;};
-    if(U::Row("clears",coverage,"Clears",state,{},fetching,nullptr,
-        !fetching&&waitingForDailyRollover?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
+    const auto freshnessProvider=[&]{R::DisplayRows rows;for(size_t i=0;i<4;++i){
+        auto row=R::ScopeRow(ClearLabels[i],scopes[i],now);
+        if(!retryDetails[i].empty()){row.value+="; "+R::CompactIssue(retryDetails[i]);row.tone=R::Tone::Warning;}
+        rows.push_back(std::move(row));}return rows;};
+    if(U::Row("clears",coverage,"Clears",state,{},fetching&&!independentRefresh,nullptr,
+        !fetching&&waitingForRetry?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
         AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),true,RaidAnchor());
+        PollLiveClears(true);
         FetchClears(true);
     }
 }
@@ -3480,6 +2370,7 @@ void RefreshVaultOnEntry() {
 }
 
 void RefreshClearsOnEntry() {
+    PollLiveClears();
     AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),false,RaidAnchor());
     if (!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears)) return;
     if (g_ClearsNeedRequery || g_ClearsFetching ||

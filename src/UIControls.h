@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <vector>
 #include <functional>
@@ -20,6 +21,7 @@ namespace AlterEgo::UI {
 inline constexpr float TooltipWidth = 300.0f;
 inline constexpr float ActiveRadius = 3.0f;
 inline const ImVec4 DestructiveText(1.0f, 0.5f, 0.5f, 1.0f);
+inline const ImVec4 SuccessText(0.48f, 0.82f, 0.52f, 1.0f);
 inline const ImVec4 WarningText(1.0f, 0.80f, 0.34f, 1.0f);
 inline const ImVec4 DifferenceText(1.0f, 0.58f, 0.50f, 1.0f);
 inline const ImVec4 TooltipTitle(1.0f, 0.9f, 0.5f, 1.0f);
@@ -50,13 +52,17 @@ inline float ProtectedOverlayAlpha(float base,int percent){
     return ordinary<target?(target-ordinary)/(1.f-ordinary):0.f;
 }
 ImVec4 ReadableMetadataColor(ImVec4 color,int percent);
-inline ImGuiID EditorBackgroundKey(){return ImHashStr("AlterEgo.EditorBackgroundRole");}
+ImGuiID EditorBackgroundKey();
 bool PreserveChildBackground(const ImGuiWindow* parent);
 inline void ApplyWindowBackground(ImGuiCol color,BackgroundRole role=BackgroundRole::Ordinary){
     if(WindowTransparencyPercent&&role!=BackgroundRole::Editor)
         ImGui::SetNextWindowBgAlpha(BackgroundAlpha(ImGui::GetStyleColorVec4(color).w*ImGui::GetStyle().Alpha,WindowTransparencyPercent,role));
 }
 bool BeginWindow(const char* name,bool* open=nullptr,ImGuiWindowFlags flags=0,BackgroundRole role=BackgroundRole::Ordinary);
+// Decorative replacement for the native outer border only. The original
+// layout, hit targets, window background and z-order remain native.
+bool BeginAttentionWindow(const char* name,bool* open,ImGuiWindowFlags flags,BackgroundRole role);
+void DrawWindowAttentionFrame(float radians,const ImVec4& attentionColor=WarningText,bool highlightAtRest=false);
 // Persistent draft windows are modeless, protected and non-collapsible.
 // Only a real confirmation or transient choice uses the popup stack.
 inline bool BeginEditorWindow(const char* name,bool* open=nullptr,ImGuiWindowFlags flags=0){
@@ -65,11 +71,7 @@ inline bool BeginEditorWindow(const char* name,bool* open=nullptr,ImGuiWindowFla
 // Local decorative backing for compact status surfaces in ordinary windows.
 // No new item, cursor movement, hit target, style override or popup changes.
 void DrawProtectedBackground(ImVec2 min,ImVec2 max,float rounding=3.f);
-inline bool BeginChild(const char* id,ImVec2 size=ImVec2(0,0),bool border=false,ImGuiWindowFlags flags=0){
-    if(!PreserveChildBackground(ImGui::GetCurrentWindowRead()))
-        ApplyWindowBackground(ImGuiCol_ChildBg);
-    return ImGui::BeginChild(id,size,border,flags);
-}
+bool BeginChild(const char* id,ImVec2 size=ImVec2(0,0),bool border=false,ImGuiWindowFlags flags=0);
 
 // Anchored list: outer pane owns toolbar; only the inner results scroll.
 inline bool BeginAnchoredListPane(const char* id,ImVec2 size=ImVec2(0,0),bool border=true){
@@ -88,6 +90,10 @@ inline void TooltipText(const char* title,const char* body){
 }
 void DetailTooltip(const char* title,const char* body=nullptr,ImVec4 color=TooltipTitle);
 inline void Hint(const char* text){DetailTooltip(text,nullptr,TooltipBody);}
+// A structured text tooltip whose first line is a qualified primary title.
+void TitledTooltip(const std::string& lines);
+enum class CompletionEvidence { Remaining, InProgress, Unclaimed, Complete, Unverified, Failed };
+void CompletionEvidenceLine(CompletionEvidence evidence,const char* label=nullptr);
 inline void DisabledHint(const char* reason){
     if(reason&&*reason&&ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))Hint(reason);
 }
@@ -99,16 +105,46 @@ bool DrawEllipsizedText(ImDrawList* draw,ImVec2 min,ImVec2 max,ImU32 color,const
 bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
     ImU32 color,const std::string& label,const std::string& trailing={},
     std::optional<ImU32> trailingColor=std::nullopt);
+// Native disclosure with a bounded title and two independent semantic
+// statuses. The native header remains the last item for context actions.
+bool StatusDisclosureHeader(const char* id,const std::string& title,const std::string& primary,ImU32 primaryColor,
+    const std::string& secondary={},ImU32 secondaryColor=0,bool chevron=false);
+// Render a one-line, full-cell hover target. Draw native artwork/text
+// only when the entire measured row fits; otherwise show a bounded preview.
+bool BoundedPricePreview(float measuredWidth,const std::string& preview,
+    const std::function<void()>& drawFull);
 inline void ClippedTextHint(bool hovered,const std::string& label,float available){
     if(hovered&&!label.empty()&&ImGui::CalcTextSize(label.c_str()).x>available)Hint(label.c_str());
 }
 using TooltipCore::FriendlyAttribute;
 inline float ActionButtonHeight() { return std::max(ActionHeight, ImGui::GetFrameHeight()); }
-// Use the native same-line baseline for text next to a custom-height action.
-inline void AlignTextToActionHeight(float height){
-    auto& dc=ImGui::GetCurrentWindow()->DC;
-    dc.CurrLineTextBaseOffset=std::max(dc.CurrLineTextBaseOffset,(height-ImGui::GetTextLineHeight())*.5f);
+// Retain compact baseline dimensions; grow only when the effective text
+// needs the space. The same measured bounds drive drawing and hit geometry.
+inline ImVec2 TextBadgeSize(const char* label,ImVec2 padding,float minHeight=0.f){
+    const auto text=ImGui::CalcTextSize(label);
+    return {text.x+2.f*padding.x,std::max(minHeight,text.y+2.f*padding.y)};
 }
+inline float TextRowHeight(float minHeight,float tallestContent,float verticalPadding){
+    return std::ceil(std::max(minHeight,tallestContent+2.f*verticalPadding));
+}
+struct RowBadgeLayout {
+    float height=0.f,titleHeight=0.f,titleRight=0.f,firstBadgeY=0.f,secondBadgeY=0.f;
+    bool below=false,separate=false;
+};
+RowBadgeLayout MeasureRowBadges(float width,float minHeight,float left,float right,
+    float minTitleWidth,ImVec2 first,ImVec2 second,float tallestFixed,float verticalPadding,float gap);
+inline float MultilineHeight(float minimum,int lines){
+    return std::max(minimum,ImGui::GetTextLineHeight()*std::max(1,lines)+2.f*ImGui::GetStyle().FramePadding.y);
+}
+// Fixed artwork retains its dimensions. Fit only its annotation, never the
+// surrounding UI font, and preserve the native hit target for the exact value.
+enum class TileBadgeCorner { BottomLeft, BottomRight, TopRight, Center };
+struct TileBadgeLayout { ImVec2 min,max,textPos; float fontSize=0.f; };
+TileBadgeLayout MeasureTileBadge(ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner);
+void DrawTileBadge(ImDrawList* draw,ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner,
+    ImU32 textColor=IM_COL32_WHITE,ImU32 background=IM_COL32(0,0,0,190));
+// Use the native same-line baseline for text next to a custom-height action.
+void AlignTextToActionHeight(float height);
 
 enum class ButtonRole { Standard, Compact, Destructive, CompactDestructive };
 bool Button(const char* label, ImVec2 size = ImVec2(0,0),
@@ -130,11 +166,35 @@ inline float ActionPairWidth(const char* primary,const char* secondary){
 // Reserve the footer width before the auto-resize modal measures its content.
 bool BeginConfirmationModal(const char* popup,const char* primary,const char* secondary="Cancel",ImGuiWindowFlags flags=0);
 // Reserve only the actual footer content plus the gap after a scrolling child.
+// Identical stack allocation for the two modes of a compact identity header.
+inline ImVec2 HeaderActionStackSize(float available){
+    const float natural=std::max({ActionButtonWidth("Edit"),ActionButtonWidth("Share"),ActionButtonWidth("Save"),ActionButtonWidth("Cancel")});
+    return ImVec2(std::max(1.f,std::min(available,natural)),2.f*ActionButtonHeight()+ImGui::GetStyle().ItemSpacing.y);
+}
+float ActionFooterReserveForWidth(float width,const char* primary="Save",const char* secondary="Cancel",
+    bool pending=false,const char* error=nullptr);
 float ActionFooterReserve(const char* primary="Save",const char* secondary="Cancel",
     bool pending=false,const char* error=nullptr);
+// Initial content estimate only; subsequent user resizing and scrolling
+// remain native. Width and total height are already measured in pixels.
+void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin=24.f,ImGuiCond condition=ImGuiCond_Appearing);
+// Measure normal window chrome and footer separately from content. Existing
+// graphical icon geometry is supplied in pixels, not scaled with the font.
+ImVec2 MeasuredEditorSize(float contentWidth,float contentHeight,const char* primary="Save",
+    bool pending=false,const char* error=nullptr);
+void InitialCatalogSize(float contentWidth,int visibleRows,int formRows=2,float artworkHeight=0.f);
+// Positive content-driven popup results height; fixed-size editor panes
+// retain their existing fill-remaining geometry.
+float BoundedPickerHeight(float desired,float rowHeight,int formRows=3,int maxRows=10);
+inline constexpr int DefaultPickerRows=5;
+// Results use actual row pitch; trailingHeight reserves controls below them.
+float PickerResultsHeight(size_t count,float rowHeight,float trailingHeight=0.f,int maxRows=DefaultPickerRows);
+float PickerSearchWidth(const char* hint);
+void SetPickerContentWidth(float contentWidth,bool resultsScroll=false);
+void EndSelectionPopup(const char* cancelLabel="Cancel");
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary="Cancel",ButtonRole role=ButtonRole::Standard,
-    const char* reason=nullptr,bool pending=false,const char* error=nullptr);
+    const char* reason=nullptr,bool pending=false,const char* error=nullptr,bool showStatus=true,float stackWidth=0.f);
 inline EditAction SaveCancel(const char* scope,bool canSave=true,const char* saveLabel="Save",
     const char* reason=nullptr,bool pending=false,const char* error=nullptr){
     return ActionFooter(scope,canSave,saveLabel,"Cancel",ButtonRole::Standard,reason,pending,error);
@@ -174,9 +234,13 @@ public:
     MenuSection(const MenuSection&)=delete;
     MenuSection& operator=(const MenuSection&)=delete;
 };
-enum class MenuIcon { New, Paste, Edit, Rename, Duplicate, Copy, Share, Compare, Preview, Delete, Regenerate, Open, Detach, Link, Save, Search };
+enum class MenuIcon { New, Paste, Edit, Rename, Duplicate, Copy, Share, Compare, Preview, Delete, Regenerate, Open, Detach, Link, Save, Search, Filter, Clear, Settings };
 std::string MenuIconLabel(const char* label);
 void DrawMenuIcon(ImDrawList* draw,ImVec2 pos,MenuIcon icon,ImU32 color,float size);
+// Native compact funnel; count and button use the same effective metrics.
+bool IconButton(const char* id,MenuIcon icon,const char* hint,bool enabled=true,const char* disabledReason=nullptr);
+float FilterButtonWidth(int activeCount);
+bool FilterButton(int activeCount);
 bool MenuAction(const char* label,MenuIcon icon,bool enabled=true,const char* reason=nullptr,const char* description=nullptr);
 // Shared field configuration actions. Entity copying remains separately
 // scoped; owners supply typed clipboard evidence and draft mutation adapters.
@@ -192,13 +256,12 @@ inline void RenderFieldConfigurationMenu(bool entities,bool canCopy,bool canPast
 // Optional native preview: never submit an item or its group divider when unavailable.
 inline constexpr const char* NativePreviewLabel="Preview in Game";
 inline constexpr const char* NativePreviewHint="Open the native game preview using Pie UI.";
-inline bool NativePreviewMenuAction(bool available,bool separate=false){
-    if(!available)return false;
-    if(separate)ImGui::Separator();
-    return MenuAction(NativePreviewLabel,MenuIcon::Preview,true,nullptr,NativePreviewHint);
-}
+bool NativePreviewMenuAction(bool available,bool separate=false);
 bool BeginActionMenu(const char* label,MenuIcon icon,bool enabled=true,const char* reason=nullptr);
 bool AvailableActionButton(const char* label,ButtonRole role,bool enabled=true,const char* reason=nullptr,ImVec2 size=ImVec2(0,0));
+// Preserve the nonselecting tab-button identity and native tab geometry.
+void UnavailableTabButton(const char* label,const char* reason);
+void FindInInventoryMenuAction(uint32_t item,void (*navigate)(uint32_t));
 // Shared outline disclosure geometry for custom collapsible groups.
 void DrawDisclosureChevron(ImDrawList* draw,ImVec2 c,bool expanded,ImU32 color,float s=1.f);
 bool DisclosureToggle(const char* id,bool expanded,const char* title,float height);
@@ -206,6 +269,12 @@ bool DisclosureToggle(const char* id,bool expanded,const char* title,float heigh
 // clickable heading. Unlike group headings with drag/context actions, both
 // targets may toggle. No button fill, indentation or stored expansion policy.
 bool DisclosureHeading(const char* id,bool expanded,const char* title);
+bool StoredDisclosureHeading(const char* id,const char* title);
+// Native tree/header interaction, storage, IDs and nesting with the canonical
+// disclosure glyph. Opt in at the affected surface; menus and navigation are untouched.
+bool ChevronTreeNode(const char* label,ImGuiTreeNodeFlags flags=0);
+bool ChevronTreeNode(const char* id,const char* label,ImGuiTreeNodeFlags flags=0);
+inline bool ChevronHeader(const char* label){return ChevronTreeNode(label,ImGuiTreeNodeFlags_CollapsingHeader);}
 // Shared split dropdown row: primary label navigates, independent side
 // chevron opens a flyout. Caller owns popup contents and close policy.
 struct TabFlyoutResult {bool clicked=false;ImVec2 anchor;};
@@ -213,10 +282,8 @@ TabFlyoutResult TabFlyoutRow(const char* label,bool selected,const char* arrowId
 bool BeginCombo(const char* id, const char* preview,
                        ImGuiComboFlags flags = 0, float width = -1.0f,
                        ComboRole role = ComboRole::Native);
-inline bool Combo(const char* label, int* selected, const char* const items[], int count,
-                  int height = -1) {
-    return ImGui::Combo(label, selected, items, count, height);
-}
+bool Combo(const char* label, int* selected, const char* const items[], int count,
+           int height = -1);
 // Shared direction button; sorting remains a domain decision.
 bool SortDirectionButton(const char* id,bool& ascending,float width=24.f);
 inline bool SelectableOption(const char* label, bool selected = false) {
@@ -245,9 +312,10 @@ inline void ExpansionWindowContext(const char* id,bool enabled,const Apply& appl
         ExpansionActions(true,enabled,apply);ImGui::EndPopup();
     }
 }
+void PushLastItemScope();
 template<class Render>
 inline void EntityContext(const char* id, Render render) {
-    ImGui::PushID(static_cast<int>(ImGui::GetCurrentWindow()->DC.LastItemId));
+    PushLastItemScope();
     if (ImGui::BeginPopupContextItem(id)) { render(); ImGui::EndPopup(); }
     ImGui::PopID();
 }
@@ -290,6 +358,24 @@ inline bool InputTextMultiline(const char* label, std::string& str, const ImVec2
 // At small display heights the window scrolls, including its footer; no
 // unconditional child-height or hidden-message reserve is needed.
 void ContentSizedWindow(float preferredWidth,float margin=24.f);
+// Opt-in containment for selection and customization flyouts only. Ordinary
+// context menus and independent transactional windows keep native placement.
+// The originating root window bounds every level of the popup chain.
+ImRect ContainedFlyoutBounds();
+void OpenContainedPopup(const char* popup,const ImRect& anchor);
+inline void OpenContainedPopup(const char* popup){
+    OpenContainedPopup(popup,ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax()));
+}
+bool BeginContainedPopup(const char* popup,ImGuiWindowFlags flags=0);
+// Capture a row anchor before a deferred launch. Context action launchers
+// may use the original context item's rectangle without moving the menu.
+inline ImRect LastItemRect(){return ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());}
+ImRect ContextLaunchAnchor();
+void RequestDraftFlyout(DraftFlyoutState& state,const ImRect& anchor);
+ImRect DraftFlyoutAnchor(const DraftFlyoutState& state);
+bool BeginDraftFlyout(const char* popup,DraftFlyoutState& state,float contentWidth);
+void BeginDraftFlyoutBody(const char* id,DraftFlyoutState& state);
+void EndDraftFlyoutBody(DraftFlyoutState& state);
 // Name-only record operations. The caller owns the stable target, validation
 // and commit. Failed transactions leave the modeless draft intact.
 template<class Commit>
@@ -335,27 +421,41 @@ inline void RenderNameAction(const char* popup,NameActionDraft& draft,bool valid
 inline float CompactButtonWidth(const char* label) {
     return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
 }
-inline void SameLineIfActionFits(const char* label){
-    if(ImGui::GetWindowPos().x+ImGui::GetContentRegionMax().x-ImGui::GetItemRectMax().x>=CompactButtonWidth(label)+ImGui::GetStyle().ItemSpacing.x)ImGui::SameLine();
-}
+void SameLineIfActionFits(const char* label);
 bool NativePreviewButton(bool available,const char* id="##native_preview");
+void DrawSearchFrame(float available,float height);
 template<class Edit, class Clear, class HasText>
 inline bool SearchFieldCore(const char* id, float width, Edit edit, Clear clear, HasText hasText) {
     ImGui::PushID(id);
-    const float space = ImGui::GetStyle().ItemSpacing.x;
-    const float clearWidth = ImGui::GetFrameHeight();
+    ImGui::BeginGroup();
     const float available = std::max(1.0f, width > 0.0f ? width : ImGui::GetContentRegionAvail().x);
-    const bool fit = available >= clearWidth + space + ImGui::GetFontSize() * 3.0f;
-    ImGui::SetNextItemWidth(fit ? available - clearWidth - space : available);
+    const float height = ImGui::GetFrameHeight();
+    const float clearWidth = std::min(height, available * .4f);
+    // One visual frame, two non-overlapping native item rectangles. Keep the
+    // reserve even when empty: InputText owns its own clipping, scroll,
+    // selection, clipboard menu and keyboard focus, not an overlapping icon.
+    DrawSearchFrame(available,height);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0,0,0,0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.f);
+    ImGui::SetNextItemWidth(std::max(1.f, available - clearWidth));
     bool changed = edit();
-    if (fit) ImGui::SameLine();
-    const bool populated = hasText();
-    if (!populated) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.45f);
-    if (Button("x##clear_search", ImVec2(clearWidth, ImGui::GetFrameHeight()), ButtonRole::Compact) && populated) {
-        clear(); changed = true;
-    }
-    if (!populated) ImGui::PopStyleVar();
-    if (ImGui::IsItemHovered()) Hint("Clear search");
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0.f, 0.f);
+    if (hasText()) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0,0,0,0));
+        const bool clicked = Button("##clear_search", ImVec2(clearWidth,height), ButtonRole::Compact);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemVisible()) {
+            const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            const float size = std::min(ImGui::GetFontSize(), clearWidth);
+            DrawMenuIcon(ImGui::GetWindowDrawList(), ImVec2((a.x+b.x-size)*.5f,(a.y+b.y-size)*.5f),
+                MenuIcon::Clear, ImGui::GetColorU32(ImGuiCol_Text), size);
+        }
+        if (ImGui::IsItemHovered()) Hint("Clear search");
+        if (clicked) { clear(); changed = true; }
+    } else ImGui::Dummy(ImVec2(clearWidth,height));
+    ImGui::PopStyleVar();
+    ImGui::EndGroup();
     ImGui::PopID();
     return changed;
 }
@@ -378,6 +478,9 @@ inline bool SearchField(const char* id, const char* hint, std::string& query, fl
 // Label and value share one baseline when space permits; narrow host
 // panels wrap rather than clipping the label or forcing horizontal scroll.
 float SettingField(const char* label);
+// Returns true only on Reset or completion of a slider edit; the caller
+// uses its existing preference-save callback.
+bool WindowTransparencyControl();
 void FilterFieldLabel(const char* label);
 inline float FilterFieldWidth() {return ImGui::GetFontSize()*13.f;}
 bool FilterChoice(const char* label, int& selected, const char* const options[], int count);
@@ -427,40 +530,11 @@ struct TabGroupGaps {
     std::vector<ImGuiID> boundaries;
     float reserved=0.f;
     float originalMaxX=0.f;
-    TabGroupGaps(ImGuiTabBar* current,std::initializer_list<ImGuiID> before):bar(current){
-        if(!bar||!bar->WantLayout||!(bar->Flags&ImGuiTabBarFlags_FittingPolicyResizeDown))return;
-        int live=0;
-        for(const auto& tab:bar->Tabs){
-            if(tab.LastFrameVisible<bar->PrevFrameVisible||tab.WantClose)continue;
-            if(tab.Flags&(ImGuiTabItemFlags_Leading|ImGuiTabItemFlags_Trailing)){boundaries.clear();return;}
-            if(live++&&std::find(before.begin(),before.end(),tab.ID)!=before.end())boundaries.push_back(tab.ID);
-        }
-        reserved=TabGroupExtraGap*static_cast<float>(boundaries.size());
-        if(reserved<=0.f||bar->BarRect.GetWidth()<=reserved+1.f){reserved=0;return;}
-        originalMaxX=bar->BarRect.Max.x;
-        bar->BarRect.Max.x-=reserved;
-    }
+    TabGroupGaps(ImGuiTabBar* current,std::initializer_list<ImGuiID> before);
     TabGroupGaps(const TabGroupGaps&)=delete;
     TabGroupGaps& operator=(const TabGroupGaps&)=delete;
-    void AfterFirstTab(){
-        if(reserved<=0.f)return;
-        bar->BarRect.Max.x=originalMaxX;
-        if(!bar->WantLayout){
-            float offset=0.f;
-            for(auto& tab:bar->Tabs){
-                if(std::find(boundaries.begin(),boundaries.end(),tab.ID)!=boundaries.end())offset+=TabGroupExtraGap;
-                tab.Offset+=offset;
-            }
-            bar->ScrollingRectMaxX+=reserved;
-            bar->WidthAllTabs+=reserved;
-            bar->WidthAllTabsIdeal+=reserved;
-            auto* window=ImGui::GetCurrentWindow();
-            window->DC.CursorMaxPos.x=std::max(window->DC.CursorMaxPos.x,bar->BarRect.Min.x+bar->WidthAllTabs);
-            window->DC.IdealMaxPos.x=std::max(window->DC.IdealMaxPos.x,bar->BarRect.Min.x+bar->WidthAllTabsIdeal);
-        }
-        reserved=0.f;
-    }
-    ~TabGroupGaps(){if(reserved>0.f)bar->BarRect.Max.x=originalMaxX;}
+    void AfterFirstTab();
+    ~TabGroupGaps();
 };
 // Decorative group dividers in the actual enlarged central-tab gaps. Draw
 // after all tabs have submitted, with no hit target or navigation stop.
@@ -514,34 +588,31 @@ template<class Query, class CollectFilters, class DrawFilters, class ResetFilter
 inline bool SearchToolbar(const char* id, const char* hint, Query& query,
                           CollectFilters collectFilters,
                           DrawFilters drawFilters, ResetFilters resetFilters,
-                          const char* actionLabel = nullptr, bool* actionClicked = nullptr, int focusSearch = 0) {
+                          const char* actionLabel = nullptr, bool* actionClicked = nullptr, int focusSearch = 0,
+                          std::optional<MenuIcon> actionIcon={},bool actionEnabled=true,const char* disabledReason=nullptr) {
     ImGui::PushID(id);
     const int activeCount = ActiveFilterCount(collectFilters());
-    const std::string text = activeCount > 0 ? "Filters (" + std::to_string(activeCount) + ")" : "Filters";
-    const std::string filterLabel = text + "###filter_button";
     const float avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float fw = CompactButtonWidth(filterLabel.c_str());
-    const float aw = actionLabel ? CompactButtonWidth(actionLabel) : 0.0f;
-    const float reserve = fw + gap + (actionLabel ? aw + gap : 0.0f);
     // A toolbar containing a normal action (e.g. Refresh Prices) keeps
     // standard action height; align its search/filter controls to that height.
-    if (actionLabel) {
+    if (actionLabel && !actionIcon) {
         ImVec2 pad = ImGui::GetStyle().FramePadding;
         pad.y = std::max(pad.y, (ActionButtonHeight() - ImGui::GetFontSize()) * 0.5f);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, pad);
     }
+    const float fw = FilterButtonWidth(activeCount);
+    const float aw = actionLabel ? (actionIcon?ImGui::GetFrameHeight():CompactButtonWidth(actionLabel)) : 0.0f;
+    const float reserve = fw + gap + (actionLabel ? aw + gap : 0.0f);
     const bool sameRow = avail >= reserve + ImGui::GetFrameHeight() + gap + ImGui::GetFontSize() * 6.0f;
     bool changed = SearchField("search", hint, query, sameRow ? avail - reserve : avail, focusSearch);
     if (sameRow) ImGui::SameLine();
-    if (Button(filterLabel.c_str(), ImVec2(0, 0), ButtonRole::Compact))
-        ImGui::OpenPopup("##filters");
-    if (ImGui::IsItemHovered()) Hint("Search and filter options");
+    if (FilterButton(activeCount)) OpenContainedPopup("##filters");
     if (actionLabel) {
         if (sameRow || avail >= fw + gap + aw) ImGui::SameLine();
-        const bool clicked = Button(actionLabel);
+        const bool clicked = actionIcon?IconButton("##toolbar_action",*actionIcon,actionLabel,actionEnabled,disabledReason):Button(actionLabel);
         if (actionClicked) *actionClicked = clicked;
-        ImGui::PopStyleVar();
+        if(!actionIcon)ImGui::PopStyleVar();
     } else if (actionClicked) *actionClicked = false;
     if (ImGui::IsPopupOpen("##filters")) {
         const auto& style=ImGui::GetStyle();
@@ -550,7 +621,7 @@ inline bool SearchToolbar(const char* id, const char* hint, Query& query,
         const float displayWidth=std::max(1.f,ImGui::GetIO().DisplaySize.x-2.f*style.DisplaySafeAreaPadding.x);
         ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(minWidth,displayWidth),0.f),ImVec2(displayWidth,FLT_MAX));
     }
-    if (ImGui::BeginPopup("##filters")) {
+    if (BeginContainedPopup("##filters")) {
         drawFilters();
         if(FilterPopupFooter(ActiveFilterCount(collectFilters())>0))resetFilters();
         ImGui::EndPopup();
@@ -561,9 +632,6 @@ inline bool SearchToolbar(const char* id, const char* hint, Query& query,
 }
 // A catalog entry can be shown as a card in the full gear editor or a
 // dropdown option in a standalone component. Both use the same search rules.
-inline bool CatalogMatches(const char* name, const char* description, std::string filter) {
-    return AlterEgo::Search::MatchesFields(AlterEgo::Search::Words(filter),{name?name:"",description?description:""});
-}
 bool CatalogCard(const char* id, const char* name, const char* description, bool selected);
 inline bool CatalogOption(const char* name, const char* description, bool selected) {
     const bool clicked = SelectableOption(name, selected);
@@ -580,6 +648,10 @@ inline ReferenceRowLayout MeasureReferenceRow(float labelHeight,float valueHeigh
     const float height=std::max(lineHeight,std::max(labelHeight,valueHeight));
     return {height,(height-labelHeight)*.5f,(height-valueHeight)*.5f,height*.5f,wrap};
 }
+// Compact reference geometry shared by native selectors and read-only rows.
+inline constexpr ImGuiTableFlags CompactReferenceTableFlags=ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_RowBg|ImGuiTableFlags_NoSavedSettings;
+void CompactReferenceColumns(float desiredLabelWidth);
+void CompactReferenceLabel(const char* label);
 bool ReferencePreviewRow(const char* id,const char* label,const std::string& value,
                                 bool inherited,const char* hint,bool interactive=true,bool frameAligned=false,
                                 ImTextureID valueIcon=nullptr,ImU32 valueColor=0);

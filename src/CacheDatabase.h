@@ -22,15 +22,49 @@ struct AchievementProgress {
     int repeated = 0;
     bool unlocked = true;
     std::set<uint32_t> completed_bits;
-    // Optional raw-response presence only; projection defaults stay unchanged.
+    // Explicit field presence from the source or qualified local projection.
     enum SourceField : uint32_t { Current=1, Max=2, Repeated=4, Unlocked=8, Bits=16 };
     std::optional<uint32_t> sourceFields{};
 };
 struct AchievementSnapshot {
     int64_t fetchedAt = 0;
     std::map<uint32_t, AchievementProgress> entries;
+    // For projections, this is the verified snapshot on which they are based.
     int64_t observedUs=0;
 };
+// Matching microsecond baselines preserve saved local projections. Legacy
+// projections cannot prove precedence over an equal-second verified snapshot.
+inline bool PreferVerifiedAchievement(const AchievementSnapshot& verified,int64_t projectionAt,int64_t projectionUs,bool hasProjection){
+    if(!hasProjection)return true;
+    if(verified.observedUs>0&&projectionUs>0)return verified.observedUs>projectionUs;
+    return verified.fetchedAt>=projectionAt;
+}
+// Shared interpretation of verified account evidence for browser and acquisition.
+// A present row can omit optional fields; only absence from a successful full
+// snapshot establishes sparse zero/incomplete semantics.
+struct VerifiedAchievementFacts {
+    bool present=false;
+    std::optional<int> current,maximum,repeated;
+    std::optional<bool> done,unlocked;
+};
+inline VerifiedAchievementFacts AchievementFacts(const AchievementSnapshot* snapshot,uint32_t id){
+    VerifiedAchievementFacts facts;
+    if(!snapshot||snapshot->fetchedAt<=0)return facts;
+    const auto it=snapshot->entries.find(id);
+    if(it==snapshot->entries.end()){
+        facts.current=0;facts.repeated=0;facts.done=false;return facts;
+    }
+    const auto& p=it->second;
+    facts.present=true;facts.done=p.done;
+    if(p.sourceFields){
+        using P=AchievementProgress;
+        if(*p.sourceFields&P::Current)facts.current=p.current;
+        if(*p.sourceFields&P::Max)facts.maximum=p.max;
+        if(*p.sourceFields&P::Repeated)facts.repeated=p.repeated;
+        if(*p.sourceFields&P::Unlocked)facts.unlocked=p.unlocked;
+    }
+    return facts;
+}
 enum class AchievementSnapshotKind { Projection, Verified };
 struct AchievementTables { const char* snapshots; const char* progress; const char* bits; };
 inline AchievementTables Tables(AchievementSnapshotKind kind) {

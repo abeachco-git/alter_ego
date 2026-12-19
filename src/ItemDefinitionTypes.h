@@ -17,5 +17,6 @@ enum ItemDefinitionPart : unsigned {
     ItemType=1u, ItemCombat=2u, ItemAttributes=4u, ItemEffects=8u,
     ItemDescription=16u, ItemAcquisition=32u, ItemUtility=64u, ItemAll=127u
 };
+inline constexpr char InfusionSlotLabel[]="Infusion slots:";
 struct ItemDefinitionLine { unsigned part; std::string text; };
 }

@@ -1,7 +1,9 @@
 #pragma once
+#include "RepositoryTiming.h"
 // Rebuildable Clears and Wizard's Vault snapshots. Exact account identity is
 // authoritative; only typed native snapshots are read.
 #include "CacheDatabase.h"
+#include "NativeProgressCore.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <cctype>
@@ -95,10 +97,14 @@ inline void Store(Database::Connection& db,CompletionDataset d,const std::string
         for(const char* key:{"daily","weekly","special"}) {
             if(!data.contains(key))continue;
             const auto& row=data.at(key);
-            if(!row.is_object())throw std::runtime_error("Invalid Vault period");
             const std::string kind=key;
+            // Use the same required-field and numeric/identity validation
+            // as the authenticated response, before writing any defaults.
+            NativeProgress::ParseVault(row,kind=="special");
+            const auto sectionStamp=row.contains("fetched_at")?Number(row,"fetched_at"):stamp;
+            if(sectionStamp<0||sectionStamp>stamp)throw std::runtime_error("Invalid Vault section stamp");
             period.Bind(1,account);period.Bind(2,kind);period.Bind(3,Number(row,"meta_progress_current"));
-            period.Bind(4,Number(row,"meta_progress_complete"));period.Bind(5,Number(row,"meta_reward_astral"));period.Bind(6,Flag(row,"meta_reward_claimed"));period.Bind(7,row.contains("fetched_at")?Number(row,"fetched_at"):stamp);period.Execute();period.Reset();
+            period.Bind(4,Number(row,"meta_progress_complete"));period.Bind(5,Number(row,"meta_reward_astral"));period.Bind(6,Flag(row,"meta_reward_claimed"));period.Bind(7,sectionStamp);period.Execute();period.Reset();
             int64_t ordinal=0;
             for(const auto& o:Array(row,"objectives")) {
                 if(!o.is_object())throw std::runtime_error("Invalid Vault objective");
@@ -148,11 +154,23 @@ inline std::optional<Json> Read(Database::Connection& db,CompletionDataset d,con
             auto kind=periods.Text(0);
             Json row={{"meta_progress_current",periods.Integer(1)},{"meta_progress_complete",periods.Integer(2)},
                 {"meta_reward_astral",periods.Integer(3)},{"meta_reward_claimed",periods.Integer(4)!=0},{"fetched_at",periods.Integer(5)},{"objectives",Json::array()}};
+            // Older cache writers allowed defaults and arbitrary integer
+            // flags. Validate before narrowing or coercing stored evidence.
+            bool valid=periods.Integer(4)>=0&&periods.Integer(4)<=1&&
+                periods.Integer(5)>0&&periods.Integer(5)<=stamp;
             objectives.Bind(1,account);objectives.Bind(2,kind);
-            while(objectives.Step())row["objectives"].push_back({{"id",objectives.Integer(0)},{"title",objectives.Text(1)},
-                {"track",objectives.Text(2)},{"acclaim",objectives.Integer(3)},{"progress_current",objectives.Integer(4)},
-                {"progress_complete",objectives.Integer(5)},{"claimed",objectives.Integer(6)!=0}});
-            objectives.Reset();out[kind]=std::move(row);
+            while(objectives.Step()){
+                const auto claimed=objectives.Integer(6);
+                if(claimed<0||claimed>1)valid=false;
+                row["objectives"].push_back({{"id",objectives.Integer(0)},{"title",objectives.Text(1)},
+                    {"track",objectives.Text(2)},{"acclaim",objectives.Integer(3)},{"progress_current",objectives.Integer(4)},
+                    {"progress_complete",objectives.Integer(5)},{"claimed",claimed!=0}});
+            }
+            objectives.Reset();
+            if(!valid)continue;
+            try{NativeProgress::ParseVault(row,kind=="special");}
+            catch(const std::exception&){continue;} // other periods remain usable
+            out[kind]=std::move(row);
         }
     }
     return out;
@@ -161,7 +179,7 @@ inline std::optional<Json> Read(Database::Connection& db,CompletionDataset d,con
 inline bool HasCompletion(const std::string& root,CompletionDataset d,const std::string& account) {
     if(root.empty()||account.empty())return false;
     try {
-        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        Database::Timing::TimedLock lock(AccountCacheMutex(),"Private","completion cache gate wait","completion cache gate hold");
         const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return false;
         return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->bool{
@@ -254,7 +272,7 @@ inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& roo
     using namespace CompletionRows;
     if(root.empty()||account.empty())return std::nullopt;
     try {
-        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        Database::Timing::TimedLock lock(AccountCacheMutex(),"Private","completion cache gate wait","completion cache gate hold");
         const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return std::nullopt;
         return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){

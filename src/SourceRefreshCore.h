@@ -2,7 +2,15 @@
 // Pure provider-neutral guide patch. Missing values are never deletion signals.
 // Source HTML adapters currently supply positive values; explicit empty values
 // are reserved for positively identified removals, not zero/default templates.
-#include "SnowCrowsImport.h"
+#include "BuildSourcePage.h"
+#include "AscendedStatNames.h"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
 #include "ChatLink.h"
 #include "InfusionTotalsCore.h"
 #include "GearEditCore.h"
@@ -167,6 +175,14 @@ template<class Bar> uint8_t ApplyGuideBar(Bar& bar,const std::array<Field<uint32
         std::copy(utilities.begin(),utilities.end(),bar.utilities);
         for(size_t i=1;i<=3;++i)if(skills[i])supplied|=static_cast<uint8_t>(1u<<i);
     }
+    // Preserve unmentioned evidence. The guide adapters omit ordinary
+    // zero/default values; a supplied zero is reserved for a real removal.
+    if constexpr(std::is_same_v<std::decay_t<Bar>,SkillBar>)
+        for(unsigned i=0;i<5;++i)if((supplied&(1u<<i))&&skills[i]){
+            const auto bit=static_cast<uint8_t>(1u<<i);
+            if(*skills[i])bar.empty_slots&=static_cast<uint8_t>(~bit);
+            else bar.empty_slots|=bit;
+        }
     return supplied;
 }
 template<class Build> void MergeGuideSkillEvidence(Build& b,const Patch& p,Report& report,
@@ -223,6 +239,12 @@ template<class Build> void MergeGuideSkillEvidence(Build& b,const Patch& p,Repor
                     while(utilities.size()<=i)utilities.push_back(nullptr);
                     utilities[i]=bar.utilities[i];
                 }
+                auto mask=sparse.contains("empty_slots")?SkillEdit::JsonDisplaySlot(sparse.at("empty_slots"),31).id:0u;
+                for(unsigned i=0;i<5;++i)if((supplied&(1u<<i))&&skills[i]){
+                    if(*skills[i])mask&=~(1u<<i);
+                    else mask|=1u<<i;
+                }
+                if(mask||sparse.contains("empty_slots"))sparse["empty_slots"]=mask;
                 b.rev_stance_source[key]=std::move(sparse);
             }
         }
@@ -261,7 +283,14 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
             line={};line.spec_id=*spec.id;
             for(const auto& old:before.specializations)if(old.spec_id==*spec.id){line=old;break;}
         }
-        for(size_t t=0;t<3;++t)if(spec.traits[t])line.traits[t]=*spec.traits[t];
+        for(size_t t=0;t<3;++t)if(spec.traits[t]){
+            line.traits[t]=*spec.traits[t];
+            if constexpr(std::is_same_v<std::decay_t<decltype(line)>,SpecLine>){
+                const auto bit=static_cast<uint8_t>(1u<<t);
+                if(line.traits[t])line.empty_traits&=static_cast<uint8_t>(~bit);
+                else line.empty_traits|=bit;
+            }
+        }
         b.specializations[target]=line;
     }
     // Companion selection is positional. A partially supplied pair must not

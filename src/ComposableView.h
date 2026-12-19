@@ -16,12 +16,11 @@ int ComponentUIEffectiveLoadoutCount(const std::string& kind,const std::string& 
 int ComponentUIUsage(const ComponentJson& doc, const std::string& kind,
                              const std::string& id);
 void ComponentRowMenu(const ComponentJson& doc,const std::string& kind,const ComponentJson& item,bool reference=false,bool mutableActions=true);
-void ComponentUIOpenLibrary(const std::string& kind, const std::string& id);
+void ComponentUIOpenLibrary(const std::string& kind,const std::string& id,bool preserveFilters=false);
 void PastePortableLoadout();
 void CopyPortableLoadout(const std::string& loadoutId);
 void RenderLoadoutComponentSelectors(const std::string& loadoutId);
 void RenderComponentNameEditor();
-void RenderComponentUIEditor();
 void RenderReferenceEditor();
 void RenderLoadoutSaveReview();
 void RenderComponentLibrary();
@@ -30,6 +29,7 @@ void RenderSeparateEquipmentSetEditor();
 void RenderEquipmentSetLibrary();
 void ProcessComponentUICommand();
 bool ComposableEditorOpen();
+bool ComposableBeforeWindowVisualDemand();
 bool ComposableEditorSaving();
 bool ComposableEditorDirty();
 void DiscardComposableEditors();

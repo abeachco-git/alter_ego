@@ -1,3 +1,4 @@
+#include "RuntimeLifetime.h"
 #include "ArtworkIndex.h"
 #include "ArtworkRequest.h"
 #include "CachePathGuard.h"
@@ -79,7 +80,7 @@ Connection::Connection(const std::string& path,OpenMode mode)
     :Database::Connection(path,mode,ExpectedSchema{ApplicationId,SchemaVersion},JournalMode::Wal,SyncMode::Normal) {
     if(Scalar("PRAGMA application_id")==0)Database::Migrate(*this,ApplicationId,SchemaVersion,CreateSchema);
 }
-Database::ConnectionOwner<Connection>& Owner(){static Database::ConnectionOwner<Connection> owner;return owner;}
+Database::ConnectionOwner<Connection>& Owner(){return AlterEgo::Runtime::Get<&Owner>();}
 fs::path FindIcon(const fs::path& cache,const std::string& key) {
     if(!NumericKey(key))return {};
     try{

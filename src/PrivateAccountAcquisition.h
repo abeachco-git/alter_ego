@@ -3,9 +3,11 @@
 // HTTP, UI or public metadata ownership. Production callers use the fixed
 // live evidence gate; injected fixtures exercise this same worker path.
 #include "PrivateObservations.h"
+#include "ClearsReset.h"
 #include "RefreshEngine.h"
 #include "SectionRefresh.h"
 #include "AutoRefreshPolicy.h"
+#include <atomic>
 #include <tuple>
 #include <memory>
 #include <mutex>
@@ -24,27 +26,31 @@ struct Endpoint {
     int64_t interval;
     // A source-reviewed contract or fixture alone is NOT authenticated evidence.
     bool liveQualified=false;
+    // Owner-approved Statistics retrieval: a live response must still pass
+    // the exact codec and credential fence before it becomes evidence.
+    const char* collectionFact=nullptr;
 };
 inline constexpr int64_t Day=ClearsReset::DailySeconds, SixHours=21600;
 inline constexpr Endpoint Endpoints[]={
-    {"mount_types","mounts/types",Kind::Simple,true,false,Day},
-    {"mount_skins","mounts/skins",Kind::Simple,true,false,Day},
-    {"gliders","gliders",Kind::Simple,true,false,Day},
-    {"minis","minis",Kind::Simple,true,false,Day},
-    {"outfits","outfits",Kind::Simple,true,false,Day},
-    {"dyes","dyes",Kind::Simple,true,false,Day},
-    {"titles","titles",Kind::Simple,true,false,Day},
-    {"novelties","novelties",Kind::Simple,true,false,Day},
-    {"jadebots","jadebots",Kind::Simple,true,false,Day},
-    {"skiffs","skiffs",Kind::Simple,true,false,Day},
-    {"mailcarriers","mailcarriers",Kind::Simple,true,false,Day},
-    {"emotes","emotes",Kind::Simple,false,false,Day},
-    {"home_nodes","home/nodes",Kind::Simple,true,true,Day},
-    {"home_cats","home/cats?v=2019-03-22T00:00:00Z",Kind::Simple,true,true,Day},
-    {"account_recipes","recipes",Kind::Simple,true,false,Day},
-    {"homestead_glyphs","homestead/glyphs",Kind::Simple,true,false,Day},
-    {"finishers","finishers",Kind::Rich,true,false,Day},
-    {"homestead_decorations","homestead/decorations",Kind::Rich,true,false,Day},
+    {P::VerifiedSkinOwnership.field,"skins",Kind::Simple,true,false,Day,false,P::VerifiedSkinOwnership.field},
+    {"mount_types","mounts/types",Kind::Simple,true,false,Day,false,"mount_types"},
+    {"mount_skins","mounts/skins",Kind::Simple,true,false,Day,false,"mount_skins"},
+    {"gliders","gliders",Kind::Simple,true,false,Day,false,"gliders"},
+    {"minis","minis",Kind::Simple,true,false,Day,false,"minis"},
+    {"outfits","outfits",Kind::Simple,true,false,Day,false,"outfits"},
+    {"dyes","dyes",Kind::Simple,true,false,Day,false,"dyes"},
+    {"titles","titles",Kind::Simple,true,false,Day,false,"titles"},
+    {"novelties","novelties",Kind::Simple,true,false,Day,false,"novelties"},
+    {"jadebots","jadebots",Kind::Simple,true,false,Day,false,"jadebots"},
+    {"skiffs","skiffs",Kind::Simple,true,false,Day,false,"skiffs"},
+    {"mailcarriers","mailcarriers",Kind::Simple,true,false,Day,false,"mailcarriers"},
+    {"emotes","emotes",Kind::Simple,false,false,Day,false,"emotes"},
+    {"home_nodes","home/nodes",Kind::Simple,true,true,Day,false,"home_nodes"},
+    {"home_cats","home/cats?v=2019-03-22T00:00:00Z",Kind::Simple,true,true,Day,false,"home_cats"},
+    {"account_recipes","recipes",Kind::Simple,true,false,Day,false,"account_recipes"},
+    {"homestead_glyphs","homestead/glyphs",Kind::Simple,true,false,Day,false,"homestead_glyphs"},
+    {"finishers","finishers",Kind::Rich,true,false,Day,false,"permanent_finishers"},
+    {"homestead_decorations","homestead/decorations",Kind::Rich,true,false,Day,false,"placed_decoration_types"},
     {"masteries","masteries",Kind::Rich,false,true,SixHours},
     {"mastery_points","mastery/points",Kind::Rich,false,true,SixHours},
     {"account_progression","progression",Kind::Rich,true,true,Day},
@@ -80,21 +86,46 @@ inline bool Due(const Endpoint& e,const std::string& account,P::AccountObservati
     // before the new reset cannot consume its first eligible attempt.
     return RefreshEngine::TimedEligibility(success,failed>=epoch?failed:0,now,e.interval,manual,epoch,offset).due;
 }
-enum class Outcome { Skipped, Cancelled, Failed, Committed };
+enum class Outcome { Skipped, Cancelled, Failed, Committed, Deferred };
+enum class Start { Unavailable, Deferred, Started };
+struct CollectionRun {
+    bool fullSync=false; // immutable after submission
+    std::atomic<bool> visible{true},deferred{false};
+    std::atomic<unsigned> failures{0};
+};
+// A visible visit can retry one neutral transport deferral. Failed HTTP
+// attempts retain their normal endpoint cooldown and eligibility.
+struct CollectionVisit {
+    bool requested=false,manual=false,retried=false;
+    int64_t retryAt=0;
+    void Refresh(){manual=true;retried=false;retryAt=0;}
+    bool Due(int64_t now,bool automatic)const{
+        return now>=retryAt&&(manual||(!requested&&automatic));
+    }
+    void Record(Start result,int64_t now){
+        if(result==Start::Deferred){retryAt=RefreshEngine::AddSeconds(now,1);return;}
+        requested=true;manual=false;retryAt=0;
+    }
+    void Resume(int64_t now){
+        if(retried)return;
+        requested=false;retried=true;retryAt=RefreshEngine::AddSeconds(now,5);
+    }
+};
 // Exact account, credential generation and endpoint single flight. Reuse
 // ordinary retry timing rather than the public per-ID metadata registry.
 using Key=std::tuple<std::string,uint64_t,std::string>;
 class Admission {
-    struct State {bool pending=false;int64_t failure=0;};
+    struct State {bool pending=false;int64_t failure=0,deferredUntil=0;};
     std::mutex mutex_;
     std::map<Key,State> states_;
     void Release(const Key& key,Outcome result,int64_t now){
         std::lock_guard<std::mutex> lock(mutex_);
         auto it=states_.find(key);if(it==states_.end())return;
         it->second.pending=false;
-        if(result==Outcome::Failed)it->second.failure=now;
-        else if(result==Outcome::Committed)it->second.failure=0;
-        if(!it->second.failure)states_.erase(it);
+        if(result==Outcome::Failed){it->second.failure=now;it->second.deferredUntil=0;}
+        else if(result==Outcome::Committed){it->second.failure=0;it->second.deferredUntil=0;}
+        else if(result==Outcome::Deferred)it->second.deferredUntil=RefreshEngine::AddSeconds(now,5);
+        if(!it->second.failure&&!it->second.deferredUntil)states_.erase(it);
     }
 public:
     class Ticket {
@@ -110,13 +141,13 @@ public:
         }
         ~Ticket(){Finish(Outcome::Cancelled,0);}
     };
-    std::shared_ptr<Ticket> Claim(const Key& key,int64_t now){
+    std::shared_ptr<Ticket> Claim(const Key& key,int64_t now,bool manual=false){
         std::lock_guard<std::mutex> lock(mutex_);
         for(auto i=states_.begin();i!=states_.end();){
-            if(!i->second.pending&&!RefreshEngine::RetryUntil(0,i->second.failure,now))i=states_.erase(i);else ++i;
+            if(!i->second.pending&&i->second.deferredUntil<=now&&!RefreshEngine::RetryUntil(0,i->second.failure,now))i=states_.erase(i);else ++i;
         }
         if(states_.size()>=4096&&!states_.count(key))return {};
-        auto& state=states_[key];if(state.pending)return {};
+        auto& state=states_[key];if(state.pending||(!manual&&state.deferredUntil>now))return {};
         auto ticket=std::make_shared<Ticket>(*this,key,state.failure);
         state.pending=true;return ticket;
     }
@@ -147,6 +178,7 @@ Outcome Execute(const Endpoint& e,bool qualified,const std::string& account,
         const auto result=fetch(e);
         const auto received=clock();
         if(!alive())return Outcome::Cancelled;
+        if(result.Neutral())return Outcome::Deferred;
         if(result.status!=200||result.malformed||result.observedUs<start||result.observedUs>received)
             return Outcome::Failed;
         std::optional<P::DailyCraftingEvidence> daily;

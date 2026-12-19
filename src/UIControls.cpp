@@ -1,6 +1,106 @@
 #include "UIControls.h"
 
+// Local vendored extension; no new public ImGui ABI or context fields.
+namespace ImGui {
+bool BeginComboWithin(const char* label,const char* preview,ImGuiComboFlags flags,const ImRect& bounds);
+bool ComboWithin(const char* label,int* selected,const char* const items[],int count,int height,const ImRect& bounds);
+}
+
 namespace AlterEgo::UI {
+bool BeginChild(const char* id,ImVec2 size,bool border,ImGuiWindowFlags flags){
+    if(!PreserveChildBackground(ImGui::GetCurrentWindowRead()))
+        ApplyWindowBackground(ImGuiCol_ChildBg);
+    return ImGui::BeginChild(id,size,border,flags);
+}
+
+RowBadgeLayout MeasureRowBadges(float width,float minHeight,float left,float right,
+    float minTitleWidth,ImVec2 first,ImVec2 second,float tallestFixed,float verticalPadding,float gap){
+    const float line=ImGui::GetTextLineHeight();
+    const float badgeH=std::max(first.y,second.y);
+    const float badgeW=first.x+second.x+(first.x>0.f&&second.x>0.f?gap:0.f);
+    const float available=std::max(0.f,width-left-right);
+    RowBadgeLayout out;
+    out.below=badgeW>0.f&&badgeW+minTitleWidth+gap>available;
+    out.separate=out.below&&first.x>0.f&&second.x>0.f&&badgeW>std::max(0.f,width-right-8.f);
+    out.titleHeight=TextRowHeight(minHeight,std::max({line,tallestFixed,out.below?0.f:badgeH}),verticalPadding);
+    out.height=out.titleHeight;
+    out.titleRight=std::max(left,width-right-(out.below||badgeW<=0.f?0.f:badgeW+gap));
+    out.firstBadgeY=out.secondBadgeY=out.titleHeight*.5f;
+    if(out.below){
+        out.firstBadgeY=out.titleHeight+badgeH*.5f;
+        out.secondBadgeY=out.firstBadgeY+(out.separate?badgeH+gap:0.f);
+        out.height+=badgeH+(out.separate?badgeH+gap:0.f)+verticalPadding;
+    }
+    return out;
+}
+
+void AlignTextToActionHeight(float height){
+    auto& dc=ImGui::GetCurrentWindow()->DC;
+    dc.CurrLineTextBaseOffset=std::max(dc.CurrLineTextBaseOffset,(height-ImGui::GetTextLineHeight())*.5f);
+}
+
+bool NativePreviewMenuAction(bool available,bool separate){
+    if(!available)return false;
+    if(separate)ImGui::Separator();
+    return MenuAction(NativePreviewLabel,MenuIcon::Preview,true,nullptr,NativePreviewHint);
+}
+
+void FindInInventoryMenuAction(uint32_t item,void (*navigate)(uint32_t)){
+    const bool available=item!=0&&navigate!=nullptr;
+    if(MenuAction("Find in Inventory",MenuIcon::Search,available,
+        item==0?"Exact item identity is unavailable.":"Inventory navigation is unavailable.")&&available)navigate(item);
+}
+
+void SameLineIfActionFits(const char* label){
+    if(ImGui::GetWindowPos().x+ImGui::GetContentRegionMax().x-ImGui::GetItemRectMax().x>=CompactButtonWidth(label)+ImGui::GetStyle().ItemSpacing.x)ImGui::SameLine();
+}
+
+TabGroupGaps::TabGroupGaps(ImGuiTabBar* current,std::initializer_list<ImGuiID> before):bar(current){
+    if(!bar||!bar->WantLayout||!(bar->Flags&ImGuiTabBarFlags_FittingPolicyResizeDown))return;
+    int live=0;
+    for(const auto& tab:bar->Tabs){
+        if(tab.LastFrameVisible<bar->PrevFrameVisible||tab.WantClose)continue;
+        if(tab.Flags&(ImGuiTabItemFlags_Leading|ImGuiTabItemFlags_Trailing)){boundaries.clear();return;}
+        if(live++&&std::find(before.begin(),before.end(),tab.ID)!=before.end())boundaries.push_back(tab.ID);
+    }
+    reserved=TabGroupExtraGap*static_cast<float>(boundaries.size());
+    if(reserved<=0.f||bar->BarRect.GetWidth()<=reserved+1.f){reserved=0;return;}
+    originalMaxX=bar->BarRect.Max.x;
+    bar->BarRect.Max.x-=reserved;
+}
+
+void TabGroupGaps::AfterFirstTab(){
+    if(reserved<=0.f)return;
+    bar->BarRect.Max.x=originalMaxX;
+    if(!bar->WantLayout){
+        float offset=0.f;
+        for(auto& tab:bar->Tabs){
+            if(std::find(boundaries.begin(),boundaries.end(),tab.ID)!=boundaries.end())offset+=TabGroupExtraGap;
+            tab.Offset+=offset;
+        }
+        bar->ScrollingRectMaxX+=reserved;
+        bar->WidthAllTabs+=reserved;
+        bar->WidthAllTabsIdeal+=reserved;
+        auto* window=ImGui::GetCurrentWindow();
+        window->DC.CursorMaxPos.x=std::max(window->DC.CursorMaxPos.x,bar->BarRect.Min.x+bar->WidthAllTabs);
+        window->DC.IdealMaxPos.x=std::max(window->DC.IdealMaxPos.x,bar->BarRect.Min.x+bar->WidthAllTabsIdeal);
+    }
+    reserved=0.f;
+}
+
+TabGroupGaps::~TabGroupGaps(){if(reserved>0.f)bar->BarRect.Max.x=originalMaxX;}
+
+ImGuiID EditorBackgroundKey(){return ImHashStr("AlterEgo.EditorBackgroundRole");}
+
+void DrawSearchFrame(float available,float height){
+    const auto origin = ImGui::GetCursorScreenPos();
+    const auto& style = ImGui::GetStyle();
+    ImGui::RenderFrame(origin, ImVec2(origin.x + available, origin.y + height),
+        ImGui::GetColorU32(ImGuiCol_FrameBg), true, style.FrameRounding);
+}
+
+void PushLastItemScope(){ImGui::PushID(static_cast<int>(ImGui::GetCurrentWindow()->DC.LastItemId));}
+
 ImVec4 ReadableMetadataColor(ImVec4 color,int percent){
     const float blend=.45f*std::min(1.f,ClampWindowTransparency(percent)/50.f);
     const auto& text=ImGui::GetStyleColorVec4(ImGuiCol_Text);
@@ -24,6 +124,57 @@ bool BeginWindow(const char* name,bool* open,ImGuiWindowFlags flags,BackgroundRo
     return visible;
 }
 
+bool BeginAttentionWindow(const char* name,bool* open,ImGuiWindowFlags flags,BackgroundRole role){
+    // Suppress only native border drawing, not its layout thickness.
+    ImGui::PushStyleColor(ImGuiCol_Border,ImVec4(0,0,0,0));
+    const bool visible=BeginWindow(name,open,flags,role);
+    ImGui::PopStyleColor();
+    // The native title separator uses the same color as the outer border.
+    // Restore that stationary separator separately, with its original geometry.
+    auto* window=ImGui::GetCurrentWindow();
+    const float separator=ImGui::GetStyle().FrameBorderSize;
+    if(visible&&separator>0.f&&!(window->Flags&ImGuiWindowFlags_NoTitleBar)){
+        const float y=window->Pos.y+window->TitleBarHeight()-1.f;
+        auto* draw=window->DrawList;
+        draw->PushClipRectFullScreen();
+        draw->AddLine(ImVec2(window->Pos.x+window->WindowBorderSize,y),
+            ImVec2(window->Pos.x+window->Size.x-window->WindowBorderSize,y),
+            ImGui::GetColorU32(ImGuiCol_Border),separator);
+        draw->PopClipRect();
+    }
+    return visible;
+}
+
+void DrawWindowAttentionFrame(float radians,const ImVec4& attentionColor,bool highlightAtRest){
+    auto* window=ImGui::GetCurrentWindow();
+    const bool rotating=std::abs(radians)>1.e-6f;
+    const bool highlighted=rotating||highlightAtRest;
+    const float thickness=highlighted?std::max(2.f,window->WindowBorderSize):window->WindowBorderSize;
+    if(thickness<=0.f)return;
+    const auto color=highlighted?ImGui::GetColorU32(attentionColor):ImGui::GetColorU32(ImGuiCol_Border);
+    const auto pos=window->Pos,size=window->Size;
+    const ImVec2 center(pos.x+size.x*.5f,pos.y+size.y*.5f);
+    const float c=std::cos(radians),s=std::sin(radians);
+    // Fit the stationary window inside the tilted frame. The inverse-rotated
+    // rectangle's extent keeps the moving stroke outside the actual controls.
+    const float hx=size.x*.5f,hy=size.y*.5f;
+    const float x=rotating?std::abs(c)*hx+std::abs(s)*hy+thickness: hx;
+    const float y=rotating?std::abs(s)*hx+std::abs(c)*hy+thickness: hy;
+    auto* draw=window->DrawList;
+    // Use the window's own draw list (not foreground) to respect other
+    // windows and modals; relax only render clipping, never hit testing.
+    draw->PushClipRectFullScreen();
+    const int first=draw->VtxBuffer.Size;
+    draw->AddRect(ImVec2(center.x-x,center.y-y),ImVec2(center.x+x,center.y+y),
+                  color,rotating?0.f:window->WindowRounding,ImDrawCornerFlags_All,thickness);
+    if(rotating)for(int i=first;i<draw->VtxBuffer.Size;++i){
+        auto& p=draw->VtxBuffer[i].pos;
+        const float dx=p.x-center.x,dy=p.y-center.y;
+        p=ImVec2(center.x+c*dx-s*dy,center.y+s*dx+c*dy);
+    }
+    draw->PopClipRect();
+}
+
 void DrawProtectedBackground(ImVec2 min,ImVec2 max,float rounding){
     if(!WindowTransparencyPercent||PreserveChildBackground(ImGui::GetCurrentWindowRead())||max.x<=min.x||max.y<=min.y)return;
     ImVec4 color=ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
@@ -43,6 +194,25 @@ void DetailTooltip(const char* title,const char* body,ImVec4 color){
     ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
     TooltipLine(title,color);TooltipLine(body);
     ImGui::EndTooltip();
+}
+
+void TitledTooltip(const std::string& lines){
+    const auto split=lines.find('\n');
+    if(split==std::string::npos){DetailTooltip(lines.c_str());return;}
+    DetailTooltip(lines.substr(0,split).c_str(),lines.c_str()+split+1);
+}
+void CompletionEvidenceLine(CompletionEvidence evidence,const char* label){
+    ImVec4 color=TooltipBody;
+    const char* fallback="Remaining";
+    switch(evidence){
+    case CompletionEvidence::Remaining:break;
+    case CompletionEvidence::InProgress:color=ImGui::GetStyleColorVec4(ImGuiCol_Text);fallback="In progress";break;
+    case CompletionEvidence::Unclaimed:color=TooltipTitle;fallback="Completed - reward unclaimed";break;
+    case CompletionEvidence::Complete:color=SuccessText;fallback="Completed";break;
+    case CompletionEvidence::Unverified:color=WarningText;fallback="Unverified";break;
+    case CompletionEvidence::Failed:color=DestructiveText;fallback="Failed";break;
+    }
+    TooltipLine(label?label:fallback,color);
 }
 
 bool DrawEllipsizedText(ImDrawList* draw,ImVec2 min,ImVec2 max,ImU32 color,const std::string& text){
@@ -69,6 +239,98 @@ bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
     if(!trailing.empty())
         DrawEllipsizedText(draw,ImVec2(tailX,y),max,trailingColor.value_or(ImGui::GetColorU32(ImGuiCol_Text)),trailing);
     return clipped;
+}
+
+bool StatusDisclosureHeader(const char* id,const std::string& title,const std::string& primary,ImU32 primaryColor,
+    const std::string& secondary,ImU32 secondaryColor,bool chevron){
+    const auto& style=ImGui::GetStyle();
+    const float line=ImGui::GetTextLineHeight(),gap=style.ItemInnerSpacing.x;
+    const float leftReserve=ImGui::GetTreeNodeToLabelSpacing();
+    const float rightReserve=style.FramePadding.x;
+    const float avail=std::max(1.f,ImGui::GetContentRegionAvail().x-leftReserve-rightReserve);
+    const float pw=ImGui::CalcTextSize(primary.c_str()).x,sw=ImGui::CalcTextSize(secondary.c_str()).x;
+    const float tail=pw+(secondary.empty()?0.f:gap+sw);
+    const bool wrap=tail+gap+std::min(ImGui::CalcTextSize(title.c_str()).x,line*5.f)>avail;
+    // A narrow pane reserves a second line, not a second interactive item.
+    if(wrap)ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(style.FramePadding.x,style.FramePadding.y+(line+style.ItemSpacing.y)*.5f));
+    const bool open=chevron?ChevronTreeNode(id,"",ImGuiTreeNodeFlags_CollapsingHeader):ImGui::CollapsingHeader(id);
+    if(wrap)ImGui::PopStyleVar();
+    if(!ImGui::IsItemVisible())return open;
+    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+    const float x=a.x+leftReserve,right=std::max(x,b.x-rightReserve);
+    auto* draw=ImGui::GetWindowDrawList();
+    const ImU32 labelColor=ImGui::GetColorU32(ImGuiCol_Text);
+    const float firstY=wrap?a.y+style.FramePadding.y:a.y;
+    const float firstBottom=wrap?firstY+line:b.y;
+    const float statusY=wrap?std::max(firstBottom,b.y-style.FramePadding.y-line):a.y;
+    const float statusBottom=wrap?statusY+line:b.y;
+    if(wrap)DrawBoundedRowLabel(draw,ImVec2(x,firstY),ImVec2(right,firstBottom),labelColor,title);
+    // Keep both counts represented even at narrow widths. The tooltip
+    // retains their complete text when a count label must be ellipsized.
+    const float statusWidth=std::max(0.f,std::min(tail,right-x));
+    const float start=right-statusWidth;
+    if(!wrap)DrawBoundedRowLabel(draw,ImVec2(x,firstY),ImVec2(std::max(x,start-gap),firstBottom),labelColor,title);
+    if(secondary.empty())DrawBoundedRowLabel(draw,ImVec2(start,statusY),ImVec2(right,statusBottom),primaryColor,"",primary,primaryColor);
+    else {
+        const float usable=std::max(0.f,statusWidth-gap);
+        const float rightWidth=tail<=statusWidth?sw:std::min(sw,usable*.5f);
+        const float split=right-rightWidth;
+        DrawBoundedRowLabel(draw,ImVec2(start,statusY),ImVec2(std::max(start,split-gap),statusBottom),primaryColor,"",primary,primaryColor);
+        DrawBoundedRowLabel(draw,ImVec2(split,statusY),ImVec2(right,statusBottom),secondaryColor,"",secondary,secondaryColor);
+    }
+    return open;
+}
+
+bool BoundedPricePreview(float measuredWidth,const std::string& preview,
+    const std::function<void()>& drawFull){
+    const auto pos=ImGui::GetCursorScreenPos();
+    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x),height=ImGui::GetTextLineHeight();
+    const auto end=ImVec2(pos.x+width,pos.y+height);
+    ImGui::BeginGroup();
+    ImGui::Dummy(ImVec2(width,height));
+    if(ImGui::IsItemVisible()){
+        if(measuredWidth<=width&&drawFull){
+            ImGui::SetCursorScreenPos(ImVec2(end.x-measuredWidth,pos.y));
+            drawFull();
+        }else DrawBoundedRowLabel(ImGui::GetWindowDrawList(),pos,end,ImGui::GetColorU32(ImGuiCol_Text),"",preview);
+    }
+    ImGui::EndGroup();
+    // A spanning selectable shares this row. Hit-test the whole visible
+    // price cell, including its blank right/left space, rather than the
+    // last denomination's icon or the clipped text item.
+    return ImGui::IsWindowHovered()&&ImGui::IsMouseHoveringRect(pos,end,true);
+}
+
+TileBadgeLayout MeasureTileBadge(ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner){
+    TileBadgeLayout out{min,min,min,0.f};
+    const float width=max.x-min.x,height=max.y-min.y;
+    if(!label||!*label||width<=0.f||height<=0.f)return out;
+    const float px=std::min(2.f,width*.15f),py=std::min(1.f,height*.15f);
+    auto* font=ImGui::GetFont();
+    const float current=ImGui::GetFontSize();
+    const auto measure=[&](float size){return font->CalcTextSizeA(size,FLT_MAX,0.f,label);};
+    auto text=measure(current);
+    if(text.x<=0.f||text.y<=0.f)return out;
+    out.fontSize=current*std::min({1.f,(width-2.f*px)/text.x,(height-2.f*py)/text.y});
+    text=measure(out.fontSize);
+    const float w=std::min(width,text.x+2.f*px),h=std::min(height,text.y+2.f*py);
+    const bool center=corner==TileBadgeCorner::Center;
+    const bool right=corner==TileBadgeCorner::BottomRight||corner==TileBadgeCorner::TopRight;
+    const bool bottom=corner==TileBadgeCorner::BottomRight||corner==TileBadgeCorner::BottomLeft;
+    out.min=ImVec2(center?min.x+(width-w)*.5f:right?max.x-w:min.x,
+                   center?min.y+(height-h)*.5f:bottom?max.y-h:min.y);
+    out.max=ImVec2(out.min.x+w,out.min.y+h);
+    out.textPos=ImVec2(out.min.x+(w-text.x)*.5f,out.min.y+(h-text.y)*.5f);
+    return out;
+}
+void DrawTileBadge(ImDrawList* draw,ImVec2 min,ImVec2 max,const char* label,TileBadgeCorner corner,
+    ImU32 textColor,ImU32 background){
+    const auto badge=MeasureTileBadge(min,max,label,corner);
+    if(badge.fontSize<=0.f)return;
+    draw->PushClipRect(min,max,true);
+    if(background)draw->AddRectFilled(badge.min,badge.max,background,2.f);
+    draw->AddText(ImGui::GetFont(),badge.fontSize,badge.textPos,textColor,label);
+    draw->PopClipRect();
 }
 
 bool Button(const char* label, ImVec2 size,
@@ -98,10 +360,10 @@ bool BeginConfirmationModal(const char* popup,const char* primary,const char* se
     return ImGui::BeginPopupModal(popup,nullptr,flags|ImGuiWindowFlags_AlwaysAutoResize);
 }
 
-float ActionFooterReserve(const char* primary,const char* secondary,
+float ActionFooterReserveForWidth(float width,const char* primary,const char* secondary,
     bool pending,const char* error) {
     const float spacing=ImGui::GetStyle().ItemSpacing.y;
-    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    width=std::max(1.f,width);
     const int rows=width>=ActionPairWidth(primary,secondary)?1:2;
     float height=rows*(ActionButtonHeight()+spacing);
     if(pending)height+=ImGui::CalcTextSize("Working...",nullptr,false,width).y+spacing;
@@ -109,26 +371,82 @@ float ActionFooterReserve(const char* primary,const char* secondary,
     return height;
 }
 
+float ActionFooterReserve(const char* primary,const char* secondary,bool pending,const char* error){
+    return ActionFooterReserveForWidth(ImGui::GetContentRegionAvail().x,primary,secondary,pending,error);
+}
+
+void InitialEditorSize(ImVec2 preferred,ImVec2 minimum,float margin,ImGuiCond condition){
+    const auto display=ImGui::GetIO().DisplaySize;
+    const ImVec2 maximum(std::max(1.f,display.x-margin),std::max(1.f,display.y-margin));
+    minimum=ImVec2(std::max(1.f,std::min(minimum.x,maximum.x)),std::max(1.f,std::min(minimum.y,maximum.y)));
+    ImGui::SetNextWindowSize(ImVec2(std::clamp(preferred.x,minimum.x,maximum.x),
+        std::clamp(preferred.y,minimum.y,maximum.y)),condition);
+    ImGui::SetNextWindowSizeConstraints(minimum,maximum);
+}
+
+ImVec2 MeasuredEditorSize(float contentWidth,float contentHeight,const char* primary,bool pending,const char* error){
+    const auto& style=ImGui::GetStyle();
+    const float width=std::max(1.f,std::max(contentWidth,ActionPairWidth(primary,"Cancel")));
+    return {width+2.f*style.WindowPadding.x+style.ScrollbarSize,
+        ImGui::GetFrameHeight()+2.f*style.WindowPadding.y+contentHeight+ActionFooterReserveForWidth(width,primary,"Cancel",pending,error)};
+}
+float BoundedPickerHeight(float desired,float rowHeight,int formRows,int maxRows){
+    const float row=std::max(1.f,rowHeight);
+    const float chrome=2.f*ImGui::GetStyle().WindowPadding.y+24.f+
+        std::max(0,formRows)*ImGui::GetFrameHeightWithSpacing();
+    const float available=std::max(1.f,ImGui::GetIO().DisplaySize.y-chrome);
+    return std::min(available,std::max(std::min(row,available),std::min(desired,row*std::max(1,maxRows))));
+}
+float PickerResultsHeight(size_t count,float rowHeight,float trailingHeight,int maxRows){
+    const auto& style=ImGui::GetStyle();
+    const float row=std::max(1.f,rowHeight);
+    const auto visible=std::min(count,static_cast<size_t>(std::max(1,maxRows)));
+    const float padding=2.f*style.WindowPadding.y+2.f*style.ChildBorderSize;
+    const float desired=row*std::max<size_t>(1,visible)+padding;
+    const auto bounds=ContainedFlyoutBounds();
+    const float consumed=std::max(0.f,ImGui::GetCursorScreenPos().y-ImGui::GetWindowPos().y);
+    const float available=std::max(1.f,bounds.GetHeight()-consumed-style.WindowPadding.y-
+        style.ItemSpacing.y-std::max(0.f,trailingHeight));
+    return std::min(desired,available);
+}
+float PickerSearchWidth(const char* hint){
+    const auto& style=ImGui::GetStyle();
+    return ImGui::CalcTextSize(hint).x+2.f*style.FramePadding.x+ImGui::GetFrameHeight();
+}
+void SetPickerContentWidth(float contentWidth,bool resultsScroll){
+    const auto& style=ImGui::GetStyle();
+    const float width=std::max(contentWidth,ActionButtonWidth("Cancel"))+
+        2.f*style.WindowPadding.x+(resultsScroll?style.ScrollbarSize:0.f);
+    const float bounded=std::max(1.f,std::min(width,ContainedFlyoutBounds().GetWidth()));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(bounded,0),ImVec2(bounded,FLT_MAX));
+}
+void EndSelectionPopup(const char* cancelLabel){
+    if(Button(cancelLabel,ImVec2(0,0),ButtonRole::Compact))ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+void InitialCatalogSize(float contentWidth,int visibleRows,int formRows,float artworkHeight){
+    const auto& style=ImGui::GetStyle();
+    const float line=ImGui::GetTextLineHeightWithSpacing(),frame=ImGui::GetFrameHeightWithSpacing();
+    const float row=std::max(line,artworkHeight+style.ItemSpacing.y);
+    const float width=std::max(contentWidth,ImGui::GetFontSize()*13.f)+2.f*style.WindowPadding.x+style.ScrollbarSize;
+    const float height=std::max(1,visibleRows)*row+std::max(0,formRows)*frame+2.f*style.WindowPadding.y;
+    InitialEditorSize(ImVec2(width,height),ImVec2(ImGui::GetFontSize()*12.f,frame*3.f));
+}
+
 EditAction ActionFooter(const char* scope,bool enabled,const char* primary,
     const char* secondary,ButtonRole role,
-    const char* reason,bool pending,const char* error){
+    const char* reason,bool pending,const char* error,bool showStatus,float stackWidth){
     ImGui::PushID(scope);
-    const float primaryWidth=ActionButtonWidth(primary),secondaryWidth=ActionButtonWidth(secondary);
-    const bool fits=ImGui::GetContentRegionAvail().x>=ActionPairWidth(primary,secondary);
-    auto draw=[&](const char* label,float w,ButtonRole style,bool available,const char* why){
-        if(!available){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);}
-        const bool clicked=Button(label,ImVec2(w,0),style)&&available;
-        if(!available){
-            DisabledHint(why);
-            ImGui::PopStyleVar();ImGui::PopItemFlag();
-        }
-        return clicked;
-    };
-    const bool save=draw(primary,primaryWidth,role,enabled&&!pending,pending?"Operation in progress.":reason);
+    const float primaryWidth=stackWidth>0.f?stackWidth:ActionButtonWidth(primary);
+    const float secondaryWidth=stackWidth>0.f?stackWidth:ActionButtonWidth(secondary);
+    const bool fits=stackWidth<=0.f&&ImGui::GetContentRegionAvail().x>=ActionPairWidth(primary,secondary);
+    const bool save=AvailableActionButton(primary,role,enabled&&!pending,
+        pending?"Operation in progress.":reason,ImVec2(primaryWidth,0));
     if(fits)ImGui::SameLine();
-    const bool cancel=draw(secondary,secondaryWidth,ButtonRole::Standard,!pending,"Operation in progress.");
-    if(pending)ActionMessage("Working...");
-    if(error&&*error)ActionMessage(error,true);
+    const bool cancel=AvailableActionButton(secondary,ButtonRole::Standard,!pending,
+        "Operation in progress.",ImVec2(secondaryWidth,0));
+    if(showStatus&&pending)ActionMessage("Working...");
+    if(showStatus&&error&&*error)ActionMessage(error,true);
     ImGui::PopID();
     return save?EditAction::Save:cancel?EditAction::Cancel:EditAction::None;
 }
@@ -202,6 +520,15 @@ void DrawMenuIcon(ImDrawList* draw,ImVec2 pos,MenuIcon icon,ImU32 color,float si
     auto rect=[&](float a,float b,float c,float d){draw->AddRect(p(a,b),p(c,d),color,s*.08f,0,thick);};
     auto circle=[&](float x,float y,float r){draw->AddCircle(p(x,y),s*r,color,12,thick);};
     switch(icon){
+    case MenuIcon::Settings:{
+        circle(.5f,.5f,.22f);circle(.5f,.5f,.36f);
+        for(int i=0;i<8;++i){
+            const float a=float(i)*.78539816f;
+            line(.5f+.36f*std::cos(a),.5f+.36f*std::sin(a),.5f+.48f*std::cos(a),.5f+.48f*std::sin(a));
+        }break;
+    }
+    case MenuIcon::Filter:line(.08f,.13f,.92f,.13f);line(.92f,.13f,.62f,.49f);line(.62f,.49f,.62f,.85f);line(.62f,.85f,.38f,.94f);line(.38f,.94f,.38f,.49f);line(.38f,.49f,.08f,.13f);break;
+    case MenuIcon::Clear:line(.2f,.2f,.8f,.8f);line(.8f,.2f,.2f,.8f);break;
     case MenuIcon::Search:circle(.42f,.42f,.29f);line(.63f,.63f,.91f,.91f);break;
     case MenuIcon::Save:rect(.12f,.08f,.88f,.92f);rect(.27f,.08f,.72f,.36f);rect(.29f,.56f,.71f,.92f);line(.62f,.14f,.62f,.29f);break;
     case MenuIcon::New:line(.12f,.5f,.88f,.5f);line(.5f,.12f,.5f,.88f);break;
@@ -219,6 +546,46 @@ void DrawMenuIcon(ImDrawList* draw,ImVec2 pos,MenuIcon icon,ImU32 color,float si
     case MenuIcon::Detach:line(.08f,.76f,.38f,.46f);line(.62f,.54f,.92f,.24f);line(.18f,.18f,.82f,.82f);break;
         case MenuIcon::Link:line(.12f,.60f,.12f,.80f);line(.12f,.80f,.32f,.88f);line(.32f,.88f,.63f,.57f);line(.37f,.43f,.68f,.12f);line(.68f,.12f,.88f,.20f);line(.88f,.20f,.88f,.40f);line(.88f,.40f,.60f,.68f);line(.32f,.68f,.68f,.32f);break;
     }
+}
+
+bool IconButton(const char* id,MenuIcon icon,const char* hint,bool enabled,const char* disabledReason){
+    const float height=ImGui::GetFrameHeight();
+    if(!enabled){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);}
+    const bool clicked=Button(id,ImVec2(height,height),ButtonRole::Compact);
+    if(ImGui::IsItemVisible()){
+        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+        const float size=ImGui::GetFontSize();
+        DrawMenuIcon(ImGui::GetWindowDrawList(),ImVec2((a.x+b.x-size)*.5f,(a.y+b.y-size)*.5f),
+            icon,ImGui::GetColorU32(ImGuiCol_Text),size);
+    }
+    if(enabled){if(ImGui::IsItemHovered())Hint(hint);}
+    else{DisabledHint(disabledReason?disabledReason:hint);ImGui::PopStyleVar();ImGui::PopItemFlag();}
+    return enabled&&clicked;
+}
+
+float FilterButtonWidth(int activeCount){
+    const float height=ImGui::GetFrameHeight();
+    if(activeCount<=0)return height;
+    return height+ImGui::CalcTextSize(std::to_string(activeCount).c_str()).x+ImGui::GetStyle().FramePadding.x;
+}
+
+bool FilterButton(int activeCount){
+    const float height=ImGui::GetFrameHeight();
+    const bool clicked=Button("###filter_button",ImVec2(FilterButtonWidth(activeCount),height),ButtonRole::Compact);
+    if(ImGui::IsItemVisible()){
+        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+        const auto color=activeCount>0?ImGui::GetColorU32(TooltipTitle):ImGui::GetColorU32(ImGuiCol_Text);
+        const float iconSize=ImGui::GetFontSize();
+        auto* draw=ImGui::GetWindowDrawList();
+        DrawMenuIcon(draw,ImVec2(a.x+(height-iconSize)*.5f,(a.y+b.y-iconSize)*.5f),MenuIcon::Filter,color,iconSize);
+        if(activeCount>0){
+            const auto count=std::to_string(activeCount);
+            const auto size=ImGui::CalcTextSize(count.c_str());
+            draw->AddText(ImVec2(a.x+height,(a.y+b.y-size.y)*.5f),color,count.c_str());
+        }
+    }
+    if(ImGui::IsItemHovered())Hint("Filters");
+    return clicked;
 }
 
 bool MenuAction(const char* label,MenuIcon icon,bool enabled,const char* reason,const char* description){
@@ -242,6 +609,13 @@ bool BeginActionMenu(const char* label,MenuIcon icon,bool enabled,const char* re
     DrawMenuIcon(draw,pos,icon,color,size);
     if(!enabled)DisabledHint(reason);
     return open;
+}
+
+void UnavailableTabButton(const char* label,const char* reason){
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha,0.4f);
+    ImGui::TabItemButton(label,ImGuiTabItemFlags_NoReorder);
+    ImGui::PopStyleVar();
+    DisabledHint(reason);
 }
 
 bool AvailableActionButton(const char* label,ButtonRole role,bool enabled,const char* reason,ImVec2 size){
@@ -282,6 +656,46 @@ bool DisclosureHeading(const char* id,bool expanded,const char* title){
     return arrow||label;
 }
 
+bool StoredDisclosureHeading(const char* id,const char* title){
+    const auto key=ImGui::GetID(id);
+    auto* storage=ImGui::GetStateStorage();
+    bool open=storage->GetBool(key,false);
+    if(DisclosureHeading(id,open,title)){open=!open;storage->SetBool(key,open);}
+    return open;
+}
+namespace {
+bool ChevronTreeNodeImpl(const char* id,const char* label,ImGuiTreeNodeFlags flags,bool separate){
+    const auto native=[&]{return separate?ImGui::TreeNodeEx(id,flags,"%s",label):ImGui::TreeNodeEx(id,flags);};
+    if(flags&(ImGuiTreeNodeFlags_Leaf|ImGuiTreeNodeFlags_Bullet))return native();
+    const auto origin=ImGui::GetCursorScreenPos();
+    const auto& style=ImGui::GetStyle();
+    const bool framed=(flags&ImGuiTreeNodeFlags_Framed)!=0;
+    const float font=ImGui::GetFontSize();
+    const float baseline=ImGui::GetCurrentWindowRead()->DC.CurrLineTextBaseOffset;
+    const float offsetY=std::max(baseline,(framed||(flags&ImGuiTreeNodeFlags_FramePadding))?
+        style.FramePadding.y:std::min(baseline,style.FramePadding.y));
+    const auto color=ImGui::GetColorU32(ImGuiCol_Text);
+    ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(0,0,0,0));
+    const bool open=native();
+    ImGui::PopStyleColor();
+    if(ImGui::IsItemVisible()){
+        auto* draw=ImGui::GetWindowDrawList();
+        DrawDisclosureChevron(draw,ImVec2(origin.x+style.FramePadding.x+font*.5f,
+            origin.y+offsetY+font*.5f),open,color,font/13.f);
+        const char* end=ImGui::FindRenderedTextEnd(label);
+        if(end!=label){
+            const ImVec2 pos(origin.x+font+style.FramePadding.x*(framed?3.f:2.f),origin.y+offsetY);
+            if(framed)draw->PushClipRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),true);
+            draw->AddText(pos,color,label,end);
+            if(framed)draw->PopClipRect();
+        }
+    }
+    return open;
+}
+}
+bool ChevronTreeNode(const char* label,ImGuiTreeNodeFlags flags){return ChevronTreeNodeImpl(label,label,flags,false);}
+bool ChevronTreeNode(const char* id,const char* label,ImGuiTreeNodeFlags flags){return ChevronTreeNodeImpl(id,label,flags,true);}
+
 TabFlyoutResult TabFlyoutRow(const char* label,bool selected,const char* arrowId,const char* popup,float labelWidth){
     const float h=ImGui::GetTextLineHeightWithSpacing();
     const bool clicked=ImGui::Selectable(label,selected,ImGuiSelectableFlags_DontClosePopups,ImVec2(labelWidth,h));
@@ -316,12 +730,16 @@ bool BeginCombo(const char* id, const char* preview,
         ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.08f, 0.07f, 0.05f, 0.98f));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.5f);
     }
-    const bool open = ImGui::BeginCombo(id, preview, flags);
+    const bool open = ImGui::BeginComboWithin(id, preview, flags, ContainedFlyoutBounds());
     if (role == ComboRole::Gold) {
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(6);
     }
     return open;
+}
+
+bool Combo(const char* label,int* selected,const char* const items[],int count,int height){
+    return ImGui::ComboWithin(label,selected,items,count,height,ContainedFlyoutBounds());
 }
 
 bool SortDirectionButton(const char* id,bool& ascending,float width){
@@ -344,6 +762,138 @@ int ResizeString(ImGuiInputTextCallbackData* data) {
         data->Buf = str->data();
     }
     return 0;
+}
+
+namespace {
+const ImGuiWindow* FlyoutRoot(){
+    const auto* root=ImGui::GetCurrentWindowRead();
+    // Native popup roots are separate windows; follow their actual parent
+    // chain rather than using RootWindow (which stops at a popup).
+    while(root->ParentWindow&&(root->Flags&(ImGuiWindowFlags_ChildWindow|ImGuiWindowFlags_Popup)))
+        root=root->ParentWindow;
+    return root;
+}
+}
+ImRect ContainedFlyoutBounds(){
+    const auto* root=FlyoutRoot();
+    const auto display=ImGui::GetIO().DisplaySize;
+    const auto safe=ImGui::GetStyle().DisplaySafeAreaPadding;
+    const ImVec2 lo(std::ceil(std::max(root->Pos.x,safe.x)),
+                    std::ceil(std::max(root->Pos.y,safe.y)));
+    const ImVec2 hi(std::floor(std::min(root->Pos.x+root->Size.x,display.x-safe.x)),
+                    std::floor(std::min(root->Pos.y+root->Size.y,display.y-safe.y)));
+    return ImRect(lo,ImVec2(std::max(lo.x,hi.x),std::max(lo.y,hi.y)));
+}
+namespace {
+ImGuiID FlyoutAnchorKey(ImGuiID id,const char* field){return ImHashStr(field,0,id);}
+}
+void OpenContainedPopup(const char* popup,const ImRect& anchor){
+    auto* owner=ImGui::GetCurrentWindow();
+    const auto id=owner->GetID(popup);
+    auto& storage=owner->StateStorage;
+    // Window-relative coordinates move with the owner, including nested
+    // flyouts. No global popup registry or persistent settings are needed.
+    storage.SetFloat(FlyoutAnchorKey(id,"ae_anchor_left"),anchor.Min.x-owner->Pos.x);
+    storage.SetFloat(FlyoutAnchorKey(id,"ae_anchor_top"),anchor.Min.y-owner->Pos.y);
+    storage.SetFloat(FlyoutAnchorKey(id,"ae_anchor_right"),anchor.Max.x-owner->Pos.x);
+    storage.SetFloat(FlyoutAnchorKey(id,"ae_anchor_bottom"),anchor.Max.y-owner->Pos.y);
+    ImGui::OpenPopup(popup);
+}
+bool BeginContainedPopup(const char* popup,ImGuiWindowFlags flags){
+    if(!ImGui::IsPopupOpen(popup))return ImGui::BeginPopup(popup,flags);
+    auto& g=*GImGui;
+    const auto* owner=ImGui::GetCurrentWindowRead();
+    const auto id=ImGui::GetID(popup);
+    const auto& storage=owner->StateStorage;
+    const auto bounds=ContainedFlyoutBounds();
+    const ImVec2 limit(bounds.GetWidth(),bounds.GetHeight());
+    if(limit.x<1.f||limit.y<1.f){g.NextWindowData.ClearFlags();return false;}
+    const ImRect anchor(
+        ImVec2(owner->Pos.x+storage.GetFloat(FlyoutAnchorKey(id,"ae_anchor_left")),
+               owner->Pos.y+storage.GetFloat(FlyoutAnchorKey(id,"ae_anchor_top"))),
+        ImVec2(owner->Pos.x+storage.GetFloat(FlyoutAnchorKey(id,"ae_anchor_right")),
+               owner->Pos.y+storage.GetFloat(FlyoutAnchorKey(id,"ae_anchor_bottom"))));
+    ImVec2 minimum(0,0),maximum=limit;
+    if(g.NextWindowData.Flags&ImGuiNextWindowDataFlags_HasSizeConstraint){
+        const auto requested=g.NextWindowData.SizeConstraintRect;
+        maximum=ImVec2(std::clamp(requested.Max.x,1.f,limit.x),
+                       std::clamp(requested.Max.y,1.f,limit.y));
+        minimum=ImVec2(std::clamp(requested.Min.x,0.f,maximum.x),
+                       std::clamp(requested.Min.y,0.f,maximum.y));
+    }
+    ImGui::SetNextWindowSizeConstraints(minimum,maximum);
+    // Dear ImGui 1.80 measures newly opened auto-resize popups in a hidden
+    // frame. On visible frames use its exact next auto-fit calculation with
+    // the same size constraints that BeginPopup will consume.
+    auto* previous=g.OpenPopupStack[g.BeginPopupStack.Size].Window;
+    ImVec2 expected=previous?ImGui::CalcWindowNextAutoFitSize(previous):maximum;
+    expected=ImVec2(std::clamp(expected.x,1.f,maximum.x),
+                    std::clamp(expected.y,1.f,maximum.y));
+    ImGuiDir direction=previous?previous->AutoPosLastDirection:ImGuiDir_Down;
+    auto pos=ImGui::FindBestWindowPosForPopupEx(ImVec2(anchor.Min.x,anchor.Max.y),expected,&direction,bounds,anchor,
+        ImGuiPopupPositionPolicy_Default);
+    pos.x=std::clamp(pos.x,bounds.Min.x,bounds.Max.x-expected.x);
+    pos.y=std::clamp(pos.y,bounds.Min.y,bounds.Max.y-expected.y);
+    if(previous)previous->AutoPosLastDirection=direction;
+    ImGui::SetNextWindowPos(pos,ImGuiCond_Always);
+    return ImGui::BeginPopup(popup,flags|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize);
+}
+
+ImRect ContextLaunchAnchor(){
+    const auto* window=ImGui::GetCurrentWindowRead();
+    if((window->Flags&ImGuiWindowFlags_Popup)&&window->ParentWindow)
+        return window->ParentWindow->DC.LastItemRect;
+    return LastItemRect();
+}
+void RequestDraftFlyout(DraftFlyoutState& state,const ImRect& anchor){
+    const auto origin=FlyoutRoot()->Pos;
+    state={};
+    state.left=anchor.Min.x-origin.x;state.top=anchor.Min.y-origin.y;
+    state.right=anchor.Max.x-origin.x;state.bottom=anchor.Max.y-origin.y;
+}
+ImRect DraftFlyoutAnchor(const DraftFlyoutState& state){
+    const auto origin=FlyoutRoot()->Pos;
+    return ImRect(ImVec2(origin.x+state.left,origin.y+state.top),
+        ImVec2(origin.x+state.right,origin.y+state.bottom));
+}
+bool BeginDraftFlyout(const char* popup,DraftFlyoutState& state,float contentWidth){
+    const auto bounds=ContainedFlyoutBounds();
+    if(bounds.GetWidth()<1.f||bounds.GetHeight()<1.f)return false;
+    const auto frame=ImGui::GetFrameCount();
+    if(!ImGui::IsPopupOpen(popup)){
+        // Do not steal an unrelated modal's focus. A hidden/collapsed owner
+        // suspends rendering; resume its draft without treating that as Cancel.
+        if(ImGui::GetTopMostPopupModal()){state.lastFrame=-1;return false;}
+        if(state.lastFrame>=0&&frame==state.lastFrame+1)state.dismissRequested=true;
+        OpenContainedPopup(popup,DraftFlyoutAnchor(state));
+    }
+    state.lastFrame=frame;
+    const auto& style=ImGui::GetStyle();
+    const float padX=2.f*style.WindowPadding.x,padY=2.f*style.WindowPadding.y;
+    float width=std::clamp(std::max(contentWidth,ActionPairWidth("Apply","Cancel"))+padX,
+        1.f,bounds.GetWidth());
+    auto footer=[&]{return ActionFooterReserveForWidth(std::max(1.f,width-padX),"Apply","Cancel");};
+    float maximumBody=std::max(1.f,bounds.GetHeight()-padY-footer());
+    if(state.bodyHeight>maximumBody){
+        width=std::min(bounds.GetWidth(),width+style.ScrollbarSize);
+        maximumBody=std::max(1.f,bounds.GetHeight()-padY-footer());
+    }
+    // A newly opened ImGui popup has a hidden measurement frame. Use that
+    // frame to observe the actual form, then size to its natural content.
+    state.bodyLimit=std::min(maximumBody,state.bodyHeight>0.f?state.bodyHeight:maximumBody);
+    const float height=std::min(bounds.GetHeight(),state.bodyLimit+padY+footer());
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width,height),ImVec2(width,height));
+    return BeginContainedPopup(popup,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+}
+void BeginDraftFlyoutBody(const char* id,DraftFlyoutState& state){
+    BeginChild(id,ImVec2(0,std::max(1.f,state.bodyLimit)),false);
+}
+void EndDraftFlyoutBody(DraftFlyoutState& state){
+    const auto* body=ImGui::GetCurrentWindowRead();
+    if(!body->SkipItems)
+        state.bodyHeight=std::max(1.f,std::ceil(body->DC.CursorMaxPos.y-body->DC.CursorStartPos.y+
+            2.f*body->WindowPadding.y));
+    ImGui::EndChild();
 }
 
 void ContentSizedWindow(float preferredWidth,float margin){
@@ -372,6 +922,21 @@ void PrepareSearchFocus(int focus){
         return;
     }
     ImGui::SetKeyboardFocusHere();
+}
+
+bool WindowTransparencyControl(){
+    WindowTransparencyPercent=ClampWindowTransparency(WindowTransparencyPercent);
+    ImGui::SetNextItemWidth(SettingField("Window transparency"));
+    ImGui::SliderInt("##ae_window_transparency",&WindowTransparencyPercent,
+        0,MaxWindowTransparency,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+    const bool edited=ImGui::IsItemDeactivatedAfterEdit();
+    if(ImGui::IsItemHovered())Hint("Additional background transparency. Text, controls, tooltips and popups retain their theme opacity.");
+    SameLineIfActionFits("Reset");
+    if(Button("Reset##ae_window_transparency",ImVec2(0,0),ButtonRole::Compact)){
+        WindowTransparencyPercent=0;
+        return true;
+    }
+    return edited;
 }
 
 float SettingField(const char* label){
@@ -461,14 +1026,8 @@ bool FilterPopupFooter(bool canReset){
     const float start=ImGui::GetCursorPosX();
     const float available=ImGui::GetContentRegionAvail().x;
     const float resetWidth=CompactButtonWidth("Reset filters"),closeWidth=CompactButtonWidth("Close");
-    if(!canReset){
-        ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);
-        ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);
-    }
-    const bool reset=Button("Reset filters",ImVec2(0,0),ButtonRole::Compact);
-    if(!canReset){ImGui::PopStyleVar();ImGui::PopItemFlag();}
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        Hint(canReset?"Reset filters (keep search text)":"No active filters");
+    const bool reset=AvailableActionButton("Reset filters",ButtonRole::Compact,canReset,"No active filters");
+    if(canReset&&ImGui::IsItemHovered())Hint("Reset filters (keep search text)");
     if(available>=resetWidth+ImGui::GetStyle().ItemSpacing.x+closeWidth)
         ImGui::SameLine(start+available-closeWidth);
     if(Button("Close",ImVec2(0,0),ButtonRole::Compact))ImGui::CloseCurrentPopup();
@@ -680,6 +1239,28 @@ bool CatalogCard(const char* id, const char* name, const char* description, bool
     return clicked;
 }
 
+void CompactReferenceColumns(float desiredLabelWidth){
+    const auto& style=ImGui::GetStyle();
+    const float available=std::max(1.f,ImGui::GetContentRegionAvail().x-4.f*style.CellPadding.x);
+    const float width=std::max(1.f,std::min(desiredLabelWidth,available*.38f));
+    ImGui::TableSetupColumn("Category",ImGuiTableColumnFlags_WidthFixed,width);
+    ImGui::TableSetupColumn("Selection",ImGuiTableColumnFlags_WidthStretch);
+}
+static void CompactReferenceLabelBody(const char* label){
+    const auto start=ImGui::GetCursorScreenPos();
+    const float w=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float h=ImGui::GetFrameHeight();
+    ImGui::Dummy(ImVec2(w,h));
+    if(ImGui::IsItemVisible()){
+        const auto color=ImGui::GetColorU32(ImGuiCol_TextDisabled);
+        DrawBoundedRowLabel(ImGui::GetWindowDrawList(),start,ImVec2(start.x+w,start.y+h),color,label);
+    }
+    ClippedTextHint(ImGui::IsItemHovered(),label,w);
+}
+void CompactReferenceLabel(const char* label){
+    ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
+    CompactReferenceLabelBody(label);ImGui::TableSetColumnIndex(1);
+}
 bool ReferencePreviewRow(const char* id,const char* label,const std::string& value,
                                 bool inherited,const char* hint,bool interactive,bool frameAligned,
                                 ImTextureID valueIcon,ImU32 valueColor) {
@@ -689,7 +1270,7 @@ bool ReferencePreviewRow(const char* id,const char* label,const std::string& val
     const float line=ImGui::GetTextLineHeight();
     const float labelWidth=std::max(1.f,ImGui::GetContentRegionAvail().x);
     const float width=std::max(1.f,table->Columns[1].WorkMaxX-table->Columns[1].WorkMinX);
-    const float reserve=inherited?line*1.4f:0.f;
+    const float reserve=(frameAligned?ImGui::GetFrameHeight():0.f)+(inherited?line*1.4f:0.f);
     const float iconWidth=valueIcon&&width-reserve>=line*2.f?line+ImGui::GetStyle().ItemInnerSpacing.x:0.f;
     const float wrap=std::max(1.f,width-reserve-iconWidth);
     // A temporarily locked selector keeps the native combo's single-line
@@ -700,11 +1281,10 @@ bool ReferencePreviewRow(const char* id,const char* label,const std::string& val
             ImGui::CalcTextSize(value.c_str(),nullptr,false,wrap).y,line,wrap);
     const auto start=ImGui::GetCursorScreenPos();
     auto* draw=ImGui::GetWindowDrawList();
-    if(!ImGui::GetCurrentWindow()->SkipItems){
-        if(frameAligned)draw->PushClipRect(start,ImVec2(start.x+labelWidth,start.y+layout.height),true);
+    if(frameAligned)CompactReferenceLabelBody(label);
+    else if(!ImGui::GetCurrentWindow()->SkipItems){
         draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(start.x,start.y+layout.labelY),
-                      ImGui::GetColorU32(ImGuiCol_Text),label,nullptr,frameAligned?0.f:labelWidth);
-        if(frameAligned)draw->PopClipRect();
+                      ImGui::GetColorU32(ImGuiCol_TextDisabled),label,nullptr,labelWidth);
     }
     ImGui::TableSetColumnIndex(1);
     const auto pos=ImGui::GetCursorScreenPos();
@@ -720,14 +1300,14 @@ bool ReferencePreviewRow(const char* id,const char* label,const std::string& val
             draw->AddImage(valueIcon,ImVec2(pos.x+inset,y),ImVec2(pos.x+inset+line,y+line));
         }
         const float valueX=pos.x+inset+iconWidth;
-        if(frameAligned)draw->PushClipRect(ImVec2(valueX,pos.y),ImVec2(std::max(valueX+1.f,pos.x+width-reserve),pos.y+layout.height),true);
-        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(valueX,pos.y+layout.valueY),
-                      valueColor?valueColor:ImGui::GetColorU32(interactive?ImGuiCol_Text:ImGuiCol_TextDisabled),
-                      value.c_str(),nullptr,frameAligned?0.f:layout.wrap);
-        if(frameAligned)draw->PopClipRect();
+        const auto color=valueColor?valueColor:ImGui::GetColorU32(interactive?ImGuiCol_Text:ImGuiCol_TextDisabled);
+        if(frameAligned)DrawBoundedRowLabel(draw,ImVec2(valueX,pos.y),
+            ImVec2(std::max(valueX,pos.x+width-reserve-inset),pos.y+layout.height),color,value);
+        else draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(valueX,pos.y+layout.valueY),
+            color,value.c_str(),nullptr,layout.wrap);
         if(inherited&&width>=reserve){
             const float scale=line/13.f;
-            const float x=pos.x+width-reserve*.5f,y=pos.y+layout.linkY;
+            const float x=pos.x+width-(frameAligned?ImGui::GetFrameHeight():0.f)-line*.7f,y=pos.y+layout.linkY;
             const auto color=ImGui::GetColorU32(ImGuiCol_TextDisabled);
             draw->AddCircle(ImVec2(x-3.f*scale,y+2.f*scale),3.f*scale,color,12,1.2f*scale);
             draw->AddCircle(ImVec2(x+3.f*scale,y-2.f*scale),3.f*scale,color,12,1.2f*scale);
@@ -735,8 +1315,7 @@ bool ReferencePreviewRow(const char* id,const char* label,const std::string& val
         }
     }
     if((interactive||frameAligned)&&ImGui::IsItemHovered()){
-        if(hint)ImGui::SetTooltip("%s\n%s",value.c_str(),hint);
-        else if(frameAligned)ImGui::SetTooltip("%s",value.c_str());
+        if(hint||frameAligned)DetailTooltip(value.c_str(),hint);
     }
     return clicked;
 }

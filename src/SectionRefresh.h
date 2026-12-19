@@ -4,6 +4,9 @@
 // caches before these checks, and manual Refresh always requests everything.
 #include <algorithm>
 #include <ctime>
+#include <cstdint>
+#include <optional>
+#include <set>
 #include "RefreshEngine.h"
 #include "RefreshStatusCore.h"
 
@@ -29,12 +32,41 @@ inline RefreshStatus::Scope Inspect(int64_t success,int64_t now,int64_t interval
     out.eligibility=F::TimedEligibility(success,0,now,interval,false,minimumEpoch,offset);
     return out;
 }
+enum class VaultChestState { Unknown, Incomplete, Available, Claimed };
 template<class Period>
-bool VaultClaimed(const Period& period) {
+VaultChestState VaultChest(const Period& period){
+    if(period.objectives.empty())return VaultChestState::Unknown;
+    if(period.meta_reward_claimed)return VaultChestState::Claimed;
+    if(period.meta_progress_complete<=0||period.meta_progress_current<0)return VaultChestState::Unknown;
+    return period.meta_progress_current>=period.meta_progress_complete?
+        VaultChestState::Available:VaultChestState::Incomplete;
+}
+// The observed Daily counter advances on individual reward claims.
+// Count only distinct, coherent API-matched rows from the current display
+// projection. This is a lower bound, not independent group chest state.
+template<class Period>
+std::optional<int32_t> DailyClaimProgressLowerBound(const Period& period){
+    if(period.meta_reward_claimed||period.meta_progress_current<0||
+       period.meta_progress_complete<=0||period.objectives.empty())return {};
+    std::set<uint32_t> ids;
+    int32_t claimed=0;
+    for(const auto& o:period.objectives){
+        if(!o.id||!ids.insert(o.id).second)return {};
+        if(!o.liveOnly&&o.claimed&&o.isDone()){
+            if(claimed<period.meta_progress_complete)++claimed;
+        }
+    }
+    if(claimed<=period.meta_progress_current)return {};
+    return claimed;
+}
+template<class Period>
+bool VaultClaimed(const Period& period,bool requiresChest=false) {
     if (period.objectives.empty()) return false;
     for (const auto& objective : period.objectives)
         if (!objective.claimed) return false;
-    // An available meta reward must also have been claimed.
+    // Daily/weekly group chest claims are independent of reward amount.
+    if(requiresChest)return period.meta_reward_claimed;
+    // Preserve the existing no-chest convention for other periods.
     return period.meta_reward_astral <= 0 || period.meta_reward_claimed;
 }
 template<class EntryContainer>

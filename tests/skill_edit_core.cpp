@@ -17,6 +17,45 @@ struct TestLinkBuild {
 };
 int case_skill_edit_core(int,char**) {
     {
+        using namespace AlterEgo;
+        // API-shaped trait identities must resolve to exact tier positions,
+        // not be interpreted directly as the native two-bit wire choices.
+        const std::vector<uint32_t> ids={1101,1102,1103,1201,1202,1203,1301,1302,1303};
+        TestLinkBuild b;
+        for(auto& spec:b.specializations){
+            spec.spec_id=34;spec.traits[0]=1101;spec.traits[1]=1202;spec.traits[2]=1303;
+        }
+        b.terrestrial_skills={101,{102,103,104},105};
+        b.aquatic_skills=b.terrestrial_skills;
+        auto trait=[&](uint32_t spec,int tier,int id){
+            return SkillEdit::BuildTraitChoice(tier,id,spec==34?&ids:nullptr);
+        };
+        auto palette=[](uint32_t id,int,int,const DecodedBuildLink&)->std::optional<uint32_t>{
+            return id==999?std::nullopt:std::optional<uint32_t>(id);
+        };
+        auto legend=[](int i)->std::optional<uint32_t>{return static_cast<uint32_t>(i%2+1);};
+        std::string failure;
+        auto project=[&]{return ProjectDerivedBuildLink(b,trait,palette,legend,std::nullopt,std::nullopt,&failure);};
+        for(const auto* profession:{"Guardian","Warrior","Engineer","Ranger","Thief","Elementalist","Mesmer","Necromancer","Revenant"}){
+            b.profession=profession;
+            const auto link=project();assert(link&&failure.empty());
+            for(const auto& line:link->specs)assert(line.traits[0]==1&&line.traits[1]==2&&line.traits[2]==3);
+            assert(link->terrestrial_skills[0]==101&&link->aquatic_skills[4]==105);
+        }
+        b.profession="Necromancer";
+        b.specializations[0].traits[1]=1101;assert(!project()&&failure.find("1101")!=std::string::npos);
+        b.specializations[0].traits[1]=1202;
+        b.specializations[0].spec_id=35;assert(!project()&&failure.find("35")!=std::string::npos);
+        b.specializations[0].spec_id=34;
+        b.aquatic_skills.utilities[1]=999;assert(!project()&&failure.find("Aquatic skill slot 3")!=std::string::npos);
+        b.aquatic_skills.utilities[1]=103;assert(project()&&failure.empty());
+        assert(SkillEdit::BuildTraitChoice(0,0,nullptr)==0);
+        assert(!SkillEdit::BuildTraitChoice(0,-2,nullptr));
+        assert(SkillEdit::BuildTraitChoice(0,-2,nullptr,true)==2);
+        assert(!SkillEdit::BuildTraitChoice(0,-4,nullptr,true));
+        assert(!SkillEdit::BuildTraitChoice(0,1101,nullptr));
+    }
+    {
         namespace WS=AlterEgo::WeaponSkills;
         namespace WP=WS::Presentation;
         const std::array<std::string,6> types={"Sword","Dagger","Staff","","Trident","Spear"};
@@ -413,6 +452,47 @@ int case_skill_edit_core(int,char**) {
         auto invalid=ProjectRetrievedSkillBar(api,true,2,0,resolve);
         assert(invalid.slots[1].evidence==SlotEvidence::Unresolved&&invalid.slots[2].id==999);
         assert(ProjectRetrievedSkillBar(api,false,2,0,resolve).slots[0].id==77043);
+        // Retrieved native export may encode explicit emptiness, not
+        // unrecorded or unresolved fields. Land/water evidence is separate.
+        RetrievedBar sparse{1,{2,0,4},5,0};
+        const auto land=ProjectRetrievedSkillBar(sparse,false,0,0,resolve);
+        assert(RetrievedSkillLinkFailure(land,false).find("Terrestrial Utility 2")!=std::string::npos);
+        sparse.empty_slots=4;
+        assert(RetrievedSkillLinkFailure(ProjectRetrievedSkillBar(sparse,false,0,0,resolve),false).empty());
+        assert(RetrievedSkillLinkFailure(waterProjection,true).find("Aquatic Heal")!=std::string::npos);
+        assert(RetrievedSkillLinkFailure(assassin,false).empty());
+        assert(!RetrievedSkillLinkFailure(unavailable,false).empty());
+        struct RetrievedBuild {
+            struct Line{uint32_t spec_id=0;int traits[3]={};bool explicitly_empty=false;uint8_t empty_traits=0;};
+            Line specializations[3];
+            RetrievedBar terrestrial_skills{},aquatic_skills{};
+        } build;
+        assert(!RetrievedSpecializationLinkFailure(build).empty());
+        for(auto& line:build.specializations)line.explicitly_empty=true;
+        assert(RetrievedSpecializationLinkFailure(build).empty());
+        build.specializations[0]={34,{11,0,13},false,0};
+        assert(!RetrievedSpecializationLinkFailure(build).empty());
+        build.specializations[0].empty_traits=2;
+        assert(RetrievedSpecializationLinkFailure(build).empty());
+        build.terrestrial_skills={77043,{76805,77291,77243},76968,0};
+        // An omitted water bar blocks Skills/Stances capture but not a
+        // qualified independent base, pet or equipment capture.
+        assert(RetrievedBuildCaptureFailure(build,true,false).empty());
+        assert(RetrievedBuildCaptureFailure(build,false,false).empty());
+        assert(RetrievedBuildCaptureFailure(build,false,true).find("Aquatic Heal")!=std::string::npos);
+        build.aquatic_skills={0,{0,0,0},0,31};
+        assert(RetrievedBuildCaptureFailure(build,true,true).empty());
+        build.specializations[0].empty_traits=0;
+        assert(!RetrievedBuildCaptureFailure(build,true,false).empty());
+        assert(RetrievedBuildCaptureFailure(build,false,true).empty());
+        CompanionProjection companions{};
+        assert(!RetrievedCompanionsComplete(companions));
+        companions.recorded=3;
+        assert(!RetrievedCompanionsComplete(companions));
+        companions.recorded=15;
+        assert(RetrievedCompanionsComplete(companions));
+        companions.unresolved=4;
+        assert(!RetrievedCompanionsComplete(companions));
     }
     TestBar land{1,{2,3,4},5},water{6,{7,8,9},10};
     assert(SetSlot(land,2,4));
@@ -505,10 +585,14 @@ int case_skill_edit_core(int,char**) {
         assert(ProjectRevenantPalette(evidence,0,0,1,packet,reverse)==0);
         J native=payload;
         native["extension"]="retained";
-        const auto unchanged=native;
-        assert(!SetJsonSlotWithPaletteEvidence(native,false,3,0)&&native==unchanged);
+        auto explicitClear=native;
+        assert(SetJsonSlotWithPaletteEvidence(explicitClear,false,3,0));
+        assert(explicitClear.at("skills").at("utilities")==J::array({nullptr,nullptr,0}));
+        assert(JsonDisplayBar(explicitClear.at("skills"))[3].evidence==SlotEvidence::Empty);
+        assert(JsonDisplayBar(explicitClear.at("skills"))[1].evidence==SlotEvidence::Unrecorded);
+        assert(!SetJsonSlotWithPaletteEvidence(explicitClear,false,3,0));
         assert(SetJsonSlotWithPaletteEvidence(native,false,0,0));
-        assert(native["skills"]==J({{"heal",0}})&&native["extension"]=="retained");
+        assert(native["skills"]==J({{"heal",0},{"empty_slots",1}})&&native["extension"]=="retained");
         native["skills"]["utilities"]=J::array({0,88,0,999});
         native["skills"]["extra"]="retained";
         assert(SetJsonSlotWithPaletteEvidence(native,false,1,88));
@@ -518,7 +602,7 @@ int case_skill_edit_core(int,char**) {
         assert(updated&&(*updated)[0][0]==0&&(*updated)[1][0]==0&&(*updated)[2][0]==0&&(*updated)[9][0]==126);
         const auto stable=native;
         assert(!SetJsonSlotWithPaletteEvidence(native,false,1,88)&&native==stable);
-        assert(SetJsonSlotWithPaletteEvidence(native,true,4,0)&&native["aquatic_skills"]==J({{"elite",0}}));
+        assert(SetJsonSlotWithPaletteEvidence(native,true,4,0)&&native["aquatic_skills"]==J({{"elite",0},{"empty_slots",16}}));
         auto invalid=payload;invalid["rev_active_palettes"][1][0]=65536;
         assert(!ReadPaletteEvidence(invalid));
     }
@@ -564,7 +648,7 @@ int case_skill_edit_core(int,char**) {
         // Saved viewer/editor share a position-specific provenance projection.
         using State=SavedStanceBarState;
         auto saved=recorded;saved["legend_codes"]=J::array({1,2,3,4});
-        saved["skills"]=J{{"heal",100},{"utilities",J::array({nullptr,0,103})}};
+        saved["skills"]=J{{"heal",100},{"utilities",J::array({nullptr,0,103})},{"empty_slots",4}};
         auto projection=ProjectSavedStanceBar(saved,34,0,0);
         assert(projection.state==State::Current&&projection.nativeEvidence);
         assert(projection.slots[1].evidence==SlotEvidence::Unrecorded);
@@ -577,12 +661,14 @@ int case_skill_edit_core(int,char**) {
         assert(ProjectSavedStanceBar(saved,34,0,0).state==State::Current);
         assert(ProjectSavedStanceBar(saved,34,1,0).state==State::Retained);
         J sparse={{"legend_codes",J::array({2,3})},{"skills",J{{"heal",0}}}};
+        assert(ProjectSavedStanceBar(sparse,34,0,0).state==State::Missing);
+        sparse["skills"]["empty_slots"]=1;
         const auto terrestrial=JsonCompanionSlots(sparse.at("legend_codes"),255);
         assert(ProjectSavedStanceBar(sparse,34,0,0).state==State::Current);
         assert(!ProjectSavedStanceBar(sparse,34,0,0).nativeEvidence);
         assert(ProjectSavedStanceBar(sparse,34,1,0).state==State::Missing);
         assert(!SavedStanceEnvironmentVisible(sparse,terrestrial,1));
-        sparse["aquatic_skills"]=J{{"heal",0}};
+        sparse["aquatic_skills"]=J{{"heal",0},{"empty_slots",1}};
         assert(SavedStanceEnvironmentVisible(sparse,terrestrial,1));
         sparse.erase("aquatic_skills");sparse["rev_unresolved"]=2;
         assert(ProjectSavedStanceBar(sparse,34,1,0).state==State::Unresolved);
@@ -664,6 +750,8 @@ int case_skill_edit_core(int,char**) {
         assert(partial[0].evidence==SlotEvidence::Empty&&partial[1].id==17);
         assert(partial[2].evidence==SlotEvidence::Unrecorded&&partial[3].evidence==SlotEvidence::Unrecorded);
         assert(JsonDisplaySlot(J(256),255).evidence==SlotEvidence::Unrecorded);
+        assert(JsonDisplayBar(J{{"heal",0}},true)[0].evidence==SlotEvidence::Unrecorded);
+        assert(JsonDisplayBar(J{{"heal",0},{"empty_slots",1}},true)[0].evidence==SlotEvidence::Empty);
         assert(RecordedCompanionSlots(J::array({0,3,-1,256}),255)==3);
         assert(RecordedCompanionSlots(J::array({1,0}),255)==3);
         assert(RecordedCompanionSlots(J::object(),255)==0);

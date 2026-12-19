@@ -17,11 +17,11 @@ struct CharacterRosterLayout {
 };
 
 inline CharacterRosterLayout MeasureCharacterRoster(bool compact, float textHeight,
-        float lineHeight, int detailLines, bool crafting) {
+        float lineHeight, int detailLines, bool crafting, float wrappedExtra=0.f) {
     const float header = compact ? textHeight : std::max(textHeight, CharacterRosterLayout::ProfessionIconSize);
     const float craftingExtra = !compact && crafting
         ? std::max(0.f, CharacterRosterLayout::CraftingIconSize - textHeight) : 0.f;
-    const float detailHeight = detailLines * lineHeight;
+    const float detailHeight = detailLines * lineHeight + std::max(0.f,wrappedExtra);
     const float content = header + detailHeight + craftingExtra;
     const float minimum = (compact ? std::max(18.f, lineHeight) : 28.f) + detailHeight;
     return {textHeight, header, content, std::max(content, minimum)};

@@ -1,3 +1,4 @@
+#include "RuntimeLifetime.h"
 #include "SettingsStore.h"
 
 namespace AlterEgo::Settings {
@@ -9,12 +10,16 @@ const std::map<std::string,Fields>& Schema(){
         };
         const char* g="settings.json";
         add(g,'b',{"show_qa_icon","compact_char_list","show_crafting_icons","show_age","show_playtime","show_last_login","auto_refresh_enabled","seed_auto_bootstrap","inventory_grouped","inventory_wallet_alphabetical","inventory_combine_bags","inventory_combine_bank","auto_refresh_on_specialization","warn_stale_specialization","chat_build_detection"});
-        add(g,'i',{"birthday_mode","library_collection","objective_tracking_minutes","inventory_presentation","statistics_expanded"});
+        add(g,'i',{"birthday_mode","library_collection","objective_tracking_minutes","inventory_presentation","statistics_expanded","statistics_card_hidden","statistics_card_full"});
         add(g,'u',{"auto_refresh_datasets","auto_refresh_dataset_count"});
         add(g,'r',{"window_transparency","char_list_width","lib_list_width","skin_list_width","inventory_list_width","fashion_list_width","component_list_width","equipment_set_list_width","toast_pos_x","toast_pos_y"});
-        add(g,'s',{"fast_load_mode","seed_profile"});add(g,'U',{"wallet_pins","wallet_favorites"});
+        add(g,'s',{"fast_load_mode","seed_profile"});add(g,'U',{"wallet_pins","wallet_favorites","statistics_card_order"});
+        // Versioned consumer-owned extension: pre-mosaic readers retain it on ordinary saves.
+        add(g,'x',{"statistics_grid_layout_v1","statistics_table_columns_v1","event_reminders_v1","vault_auto_alarm_v1"});
         add(g,'S',{"inventory_expanded_groups","guild_expanded_groups"});
         add(g,'o',{"font"});add(g,'i',{"font.face"});add(g,'s',{"font.path"});add(g,'r',{"font.px"});
+        // Consumer-owned bounded preference; old readers retain it on normal saves.
+        add(g,'x',{"font.default_scale_percent"});
         g="session.json";
         add(g,'i',{"main_tab","detail_tab","equip_tab","build_tab","compare_build_tab","compare_equip_tab","skin_active_tab","skin_view_mode","lib_filter"});
         add(g,'u',{"skin_selected_id"});add(g,'b',{"compare_manual","skin_show_owned","skin_show_unowned"});
@@ -71,8 +76,13 @@ std::optional<Json> Read(Database::Connection& db,const std::string& group){
     while(q.Step()){
         const auto path=q.Text(0),kindText=q.Text(1);
         const auto i=fields.find(path);
-        if(i==fields.end()||kindText!=std::string(1,i->second)||i->second=='x')throw std::runtime_error("Unknown stored preference field");
-        const char kind=i->second,element=Element(kind);
+        // Only the experimental #1433 typed layout representation can be
+        // read as an extension and converted on the next qualified save.
+        const bool oldMosaic=group=="settings.json"&&path=="statistics_grid_layout_v1"&&
+            kindText=="U"&&i!=fields.end()&&i->second=='x';
+        if(!oldMosaic&&(i==fields.end()||kindText!=std::string(1,i->second)||i->second=='x'))
+            throw std::runtime_error("Unknown stored preference field");
+        const char kind=oldMosaic?'U':i->second,element=Element(kind);
         const auto dot=path.rfind('.');auto& obj=ObjectAt(doc,dot==std::string::npos?"":path.substr(0,dot));
         const auto key=dot==std::string::npos?path:path.substr(dot+1);
         Json out=kind=='o'?Json::object():Collection(kind)?Json::array():Json();
@@ -135,5 +145,5 @@ void Put(Database::Connection& db,const std::string& group,const std::optional<J
     };walk(walk,*doc,"");
 }
 
-Database::ConnectionOwner<Connection>& Owner(){static Database::ConnectionOwner<Connection> owner;return owner;}
+Database::ConnectionOwner<Connection>& Owner(){return AlterEgo::Runtime::Get<&Owner>();}
 }

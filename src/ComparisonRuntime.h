@@ -1,5 +1,5 @@
 #pragma once
-#include "GW2API.h"
+#include "CharacterBuildTypes.h"
 #include "BuildCompareCore.h"
 #include "GearEditCore.h"
 
@@ -15,5 +15,6 @@ struct Context {
     GearEdit::SocketCapacity (*resolveInfusionCapacity)(const std::string&,const std::string&,const std::string&,uint32_t,bool);
 };
 BuildComparison Calculate(const SavedBuild& saved,const Character& liveCharacter,
-    const BuildTemplate& live,int equipmentTab,bool compareExactItems,const Context& context);
+    const BuildTemplate& live,int equipmentTab,bool compareExactItems,const Context& context,
+    const Character* partialLiveEquipment=nullptr);
 }

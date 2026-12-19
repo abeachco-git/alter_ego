@@ -1,19 +1,36 @@
 #pragma once
+#include "CollectionCompletion.h"
 #include "ItemMetadataCache.h"
 #include "NativeInventoryCore.h"
 #include "PrivateObservations.h"
+#include "AccountCacheSchema.h"
+#include "CharacterIdentityRuntime.h"
 #include "PublicCurrencyStore.h"
 #include "AdditionalCatalogStore.h"
 #include "UntrustedInput.h"
 #include <map>
 #include <tuple>
 #include <optional>
+#include <functional>
 namespace AlterEgo::NativeInventory {
-struct ScopeState {std::string account,scope,character,status;int64_t attempted=0,success=0;};
+struct ScopeState {std::string account,scope,character,status;int64_t attempted=0,success=0;
+    // Read projection only: newer independently verified storage evidence
+    // contradicts retained API stock. Not an API attempt or failure.
+    bool liveConflict=false;
+    // Aggregate warning remains, but item-scoped contradictions are not
+    // a structural scope failure and cannot fence unrelated API stock.
+    bool liveConflictScoped=false;
+};
 struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;};
 struct BagRow {std::string account,character;BagContainer container;int64_t captured=0;};
 struct ItemPresentation {std::string icon,description;Json details=Json::object();bool complete=false;};
-struct WalletRow {std::string account,name,description;uint32_t id=0;int64_t value=0;int order=0;std::string icon;bool iconKnown=false;};
+enum class WalletEvidence {Unknown,Api,LegacyApi,Live};
+// Independently retrieved API evidence displaced by a newer Live winner.
+// A present observation with no value is an omitted currency, not numeric zero.
+struct WalletApiFallback {std::optional<int64_t> value;int64_t observedUs=0;WalletEvidence source=WalletEvidence::Unknown;};
+struct WalletRow {std::string account,name,description;uint32_t id=0;int64_t value=0;int order=0;std::string icon;bool iconKnown=false;
+    WalletEvidence source=WalletEvidence::Unknown;int64_t observedUs=0;
+    std::optional<WalletApiFallback> apiFallback{};};
 struct GuildRow {std::string id,name,tag,status;int64_t attempted=0,success=0,coins=0;std::vector<Row> rows,nonStock;std::vector<GuildSection> sections;};
 struct MaterialCategoryPresentation {std::string name;std::optional<int64_t> order;std::map<uint32_t,size_t> itemOrder;};
 struct AccountFact {int64_t observedUs=0;std::optional<int64_t> number;std::optional<std::string> text;};
@@ -24,6 +41,8 @@ struct Projection {
     std::map<std::string,std::set<std::string>> guildAccess;
     std::map<uint32_t,ItemFlags> flags;
     std::vector<Row> rows;
+    // Independently retained newer Live positions, never included in stock.
+    std::vector<LiveItemEvidence> liveItems;
     // Reported null slots (id == 0) and zero-count item observations. Never stock,
     // never indexed for ownership, and never a reason for public metadata demand.
     std::vector<Row> nonStock;
@@ -37,6 +56,27 @@ struct Projection {
     uint64_t publicGeneration=0; // exact in-process public invalidation token
     bool publicReadFailed=false,privateReadFailed=false;
     std::map<std::string,AccountFacts> accountFacts;
+    // Staged only between the private and public read transactions.
+    std::map<std::string,std::map<std::string,CollectionCompletion::Identities>> collectionMembers;
+    CollectionCompletion::AccountResults collectionCompletion;
+    // Exact private ownership for local Fashion selectors; no new acquisition.
+    std::map<std::string,std::map<std::string,CollectionCompletion::Identities>> appearanceUnlocks;
+    // Newer comparable material contradictions are item-scoped, not an API
+    // scope failure. Other material balances remain independently usable.
+    std::set<std::pair<std::string,uint32_t>> materialConflicts;
+    std::set<std::tuple<std::string,std::string,std::string,uint32_t>> positionConflicts;
+    // Exact affected coordinates; aggregate keys remain for coverage/status.
+    std::map<std::tuple<std::string,std::string,std::string,uint32_t>,std::set<std::string>> positionConflictRows;
+    // Persisted qualified bag extents and latest observations from this publication.
+    std::map<BagOwner,std::pair<int64_t,size_t>> liveBagExtents{};
+    std::map<std::pair<std::string,std::string>,std::pair<int64_t,size_t>> liveAccountExtents{};
+    std::map<BagOwner,std::pair<int64_t,int64_t>> liveBagLatest{};
+    // Derived browsing evidence only: distinct observed base groups and
+    // installed group/socket references, not additional owned quantities.
+    std::map<std::tuple<std::string,std::string,uint32_t>,std::pair<size_t,size_t>> equipmentInstanceCounts;
+    // A group belongs only to one admitted ALL read for this character.
+    struct SocketParent {uint32_t item,group,kind,index;};
+    std::map<std::tuple<std::string,std::string,std::string,uint32_t>,SocketParent> socketParents{};
     bool NeedsLocalProjection(uint64_t generation)const{
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }
@@ -44,6 +84,8 @@ struct Projection {
 // Guild leadership is account-qualified. A retained but failed membership
 // observation cannot authorize access. Permission/credential qualification is
 // supplied by the registry owner, never inferred from cached guild stock.
+// Finalize a derived projection once. Returns whether row indexes must be rebuilt.
+bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admission);
 std::set<std::string> VerifiedGuildIds(const Projection& p,const std::set<std::string>& permittedAccounts);
 // Unknown ownership differs from a verified empty roster.
 std::optional<std::set<std::string>> ReadRoster(Database::Connection& db,const std::string& account);
@@ -59,7 +101,12 @@ bool StoreRoster(const std::string& root,const std::string& account,const std::s
 // Native enrichment uses the same item-detail transaction and watermark as
 // direct item lookup and Commerce; caller holds ItemPublicationMutex through adoption.
 Json StoreNames(const std::string& root,const Json& rows,int64_t stamp=Cache::ReferenceSnapshotTime());
-void RecordWallet(const std::string& root,const ScopeState& state,const std::vector<CurrencyBalance>* rows=nullptr);
+void RecordWallet(const std::string& root,const ScopeState& state,const std::vector<CurrencyBalance>* rows=nullptr,int64_t observedUs=0);
+// Caller holds exact current account/credential and gameplay publication
+// fences. Only known, independently qualified public IDs and balances enter
+// this partial merge. False means no new rows; no API attempt/success writes.
+bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t observedUs,
+    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent={});
 // Known-empty names and icons are verified metadata, not missing definitions.
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids);
 void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=Cache::ReferenceSnapshotTime());
@@ -75,6 +122,7 @@ struct PublicProjection {
     std::map<uint32_t,ItemFlags> flags;
     bool invalidDetails=false;
     std::map<int64_t,MaterialCategoryPresentation> materialCategories;
+    CollectionCompletion::AccountResults collectionCompletion;
 };
 // Capture exact IDs from all locations including installed sockets and guild
 // rows. Prepared point lookups keep SQL length bounded and avoid a full catalog
@@ -86,7 +134,7 @@ void EnrichProjection(Projection& out,PublicProjection definitions);
 // The credential gate fences private identity; the public gate remains held
 // through the final in-memory join and publication. Never hold both database
 // locks, and the publisher must not call SQL, HTTP, or host callbacks.
-template<class Publish> inline void ReadForPublication(const std::string& root,Publish publish){
+inline Projection ReadPrivate(const std::string& root){
     Projection out;
     {
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
@@ -95,6 +143,11 @@ template<class Publish> inline void ReadForPublication(const std::string& root,P
             out=Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,
                 [&](Database::Connection& db){return ReadPrivateProjection(db);});
     }
+    return out;
+}
+// The staged projection is owned by the caller. This is also the ordinary
+// publication path, preserving the public lock through the final join.
+template<class Publish> inline void EnrichForPublication(const std::string& root,Projection out,Publish publish){
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     PublicProjection definitions;
     try{
@@ -107,6 +160,9 @@ template<class Publish> inline void ReadForPublication(const std::string& root,P
     EnrichProjection(out,std::move(definitions));
     out.publicGeneration=Cache::InventoryPublicGeneration();
     publish(std::move(out));
+}
+template<class Publish> inline void ReadForPublication(const std::string& root,Publish publish){
+    EnrichForPublication(root,ReadPrivate(root),std::move(publish));
 }
 Projection Read(const std::string& root);
 }

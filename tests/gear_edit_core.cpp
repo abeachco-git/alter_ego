@@ -38,7 +38,10 @@ int case_gear_edit_core(int, char**) {
         assert(!ExactItemMatchesSlot("Ring2","","","Trinket","Accessory",""));
         assert(ExactItemMatchesSlot("Backpack","","","Back","",""));
         assert(ExactItemMatchesSlot("WeaponA1","Longbow","","Weapon","LongBow",""));
-        assert(!ExactItemMatchesSlot("WeaponA1","Harpoon","","Weapon","Harpoon",""));
+        assert(ExactItemMatchesSlot("WeaponA1","Harpoon","","Weapon","Harpoon",""));
+        assert(ExactItemMatchesSlot("WeaponA1","Spear","","Weapon","Harpoon",""));
+        assert(!ExactItemMatchesSlot("WeaponA2","Harpoon","","Weapon","Harpoon",""));
+        assert(!ExactItemMatchesSlot("WeaponA1","Speargun","","Weapon","Speargun",""));
         assert(ExactItemMatchesSlot("WeaponAquaticA","Harpoon","","Weapon","Harpoon",""));
         assert(!ExactItemMatchesSlot("WeaponAquaticA","Harpoon","","Weapon","Trident",""));
         assert(!ExactItemMatchesSlot("WeaponA1","","","Weapon","Sword",""));
@@ -46,7 +49,10 @@ int case_gear_edit_core(int, char**) {
             const bool land=WeaponEnvironmentAllowed("WeaponA1",type.name);
             assert(WeaponTypeEligible("WeaponA1",type.name,type.mainhand,type.offhand,type.twoHanded)==(land&&(type.mainhand||type.twoHanded)));
             assert(WeaponTypeEligible("WeaponA2",type.name,type.mainhand,type.offhand,type.twoHanded)==(land&&type.offhand));
-            assert(WeaponTypeEligible("WeaponAquaticA",type.name,type.mainhand,type.offhand,type.twoHanded)==!land);
+            const std::string family=type.name;
+            const bool shared=family=="Harpoon"||family=="Spear";
+            assert(land==(shared||(family!="Speargun"&&family!="Trident")));
+            assert(WeaponTypeEligible("WeaponAquaticA",type.name,type.mainhand,type.offhand,type.twoHanded)==(shared||!land));
         }
     }
     Slot src, dst;
@@ -235,6 +241,20 @@ int case_gear_edit_core(int, char**) {
     auto changed=AlterEgo::EquipmentChoice::PlanWeaponChange("WeaponA1","Sword","Axe",false);
     ApplyWeaponChange(weapon,"Axe",changed);
     assert(weapon.item_id==0&&weapon.weapon_type=="Axe"&&weapon.sigil2_id==0&&weapon.infusion_ids.size()==1);
+    {
+        std::map<std::string,Slot> gear;
+        gear["Ring1"]={};
+        RemoveProvisionalGearSlot(gear,"Ring1",false);assert(gear.count("Ring1")==1);
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.empty());
+        gear["Ring1"].stat_id=7;
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.count("Ring1")==1);
+        gear["Ring1"].stat_id=0;
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.empty());
+        gear["Ring1"].infusion_snapshot=true;
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.count("Ring1")==1);
+        gear["Ring1"].infusion_snapshot=false;gear["Ring1"].infusion_ids={0};
+        RemoveProvisionalGearSlot(gear,"Ring1",true);assert(gear.count("Ring1")==1);
+    }
     ComponentSlotDraft childSlot;
     const GearJson blank={{"extension",42}};
     assert(childSlot.Begin(blank,"Accessory1")&&!childSlot.Changed()&&childSlot.Result()==blank);
@@ -261,10 +281,22 @@ int case_gear_edit_core(int, char**) {
                       {"WeaponAquaticA",{{"weapon_type","Harpoon"},{"item_id",77}}}};
     const auto original=weapons;
     assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","Sword",false)&&weapons==original);
-    assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","Harpoon",true)&&weapons==original);
+    // Spear/Harpoon now share a valid terrestrial family; keep the
+    // aquatic-only rejection check and test a real transition separately.
+    assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","Trident",true)&&weapons==original);
+    assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","Speargun",true)&&weapons==original);
+    assert(!ApplyComponentWeaponChange(weapons,"WeaponA1","UnknownWeapon",true)&&weapons==original);
+    assert(!ApplyComponentWeaponChange(weapons,"WeaponA2","Harpoon",true)&&weapons==original);
+    auto spearDraft=weapons;
+    assert(ApplyComponentWeaponChange(spearDraft,"WeaponA1","Harpoon",true));
+    assert(!spearDraft["WeaponA1"].contains("item_id")&&
+        spearDraft["WeaponA1"]["weapon_type"]=="Harpoon"&&!spearDraft.contains("WeaponA2"));
+    const auto beforeAlias=spearDraft;
+    assert(!ApplyComponentWeaponChange(spearDraft,"WeaponA1","Spear",true)&&spearDraft==beforeAlias);
     assert(ApplyComponentWeaponChange(weapons,"WeaponA1","Greatsword",true));
     assert(!weapons["WeaponA1"].contains("item_id")&&weapons["WeaponA1"]["future"]==99&&!weapons.contains("WeaponA2"));
     assert(!ApplyComponentWeaponChange(weapons,"WeaponAquaticA","Spear",true));
+    assert(weapons["WeaponAquaticA"]["item_id"]==77);
     assert(ApplyComponentWeaponChange(weapons,"WeaponAquaticA","Trident",true)&&weapons.contains("WeaponA1"));
     Build parent;
     assert(!HasRecordedAquaticGear(parent.gear));

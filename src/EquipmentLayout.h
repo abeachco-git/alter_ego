@@ -75,8 +75,8 @@ void EquipmentLayout(const char* id,bool aquatic,Slot slot,Header header,unsigne
     }
     if(afterWeapons)afterWeapons();
     }
-    constexpr const char* armor[]={"Helm","Shoulders","Coat","Gloves","Leggings","Boots"};
-    constexpr const char* trinkets[]={"Backpack","Accessory1","Accessory2","Amulet","Ring1","Ring2"};
+    const auto& armor=EquipmentChoice::ArmorDisplaySlots;
+    const auto& trinkets=EquipmentChoice::TrinketDisplaySlots;
     const bool showArmor=sections&ArmorSection,showTrinkets=sections&TrinketSection;
     if((showArmor||showTrinkets)&&ImGui::BeginTable("##armor_trinkets",showArmor&&showTrinkets?2:1,ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_RowBg)){
         ImGui::TableNextRow();

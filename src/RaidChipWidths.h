@@ -15,9 +15,6 @@ inline float CompactWidth(const std::string& label) {
     if (label == "Eyes") return 68.0f;
     return 0.0f;
 }
-inline bool IsWideBoss(const std::string& label) {
-    return label == "Soulless Horror" || label == "Dhuum";
-}
 inline std::vector<float> Calculate(unsigned wingId,
                                     const std::vector<std::string>& labels,
                                     float width, float gap) {

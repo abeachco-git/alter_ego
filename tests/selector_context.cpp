@@ -7,12 +7,188 @@
 #include "../src/VaultAssistanceUI.h"
 #include "../src/EntityMenuCore.h"
 #include "../src/FastLoadUIState.h"
+#include "../src/LiveLocationDemand.h"
+#include "../src/LiveInterface.h"
+#include "../src/RefreshPolicy.h"
+#include "../src/StatisticsDashboardImGui.h"
 #include <cassert>
 int case_selector_context(int, char**) {
     using namespace AlterEgo::UI;
     using namespace AlterEgo::FastLoadUI;
+    {
+        using namespace AlterEgo::Live;
+        Observation<GWL_EquipmentAppearanceRow> gear;
+        gear.disposition=ReadDisposition::ProviderStatus;gear.status=GWL_BUSY;
+        assert(ConfigurationReadDeferred(gear));
+        gear.disposition=ReadDisposition::Unavailable;gear.status=GWL_UNAVAILABLE;
+        assert(ConfigurationReadDeferred(gear));
+        gear.malformedReply=true;assert(!ConfigurationReadDeferred(gear));
+        gear.malformedReply=false;gear.disposition=ReadDisposition::InvalidPayload;
+        assert(!ConfigurationReadDeferred(gear));
+        gear.disposition=ReadDisposition::ContextChanged;gear.status=GWL_CONTEXT_CHANGED;
+        assert(!ConfigurationReadDeferred(gear));
+        gear.disposition=ReadDisposition::ProviderStatus;gear.status=GWL_INCOMPATIBLE_LAYOUT;
+        assert(!ConfigurationReadDeferred(gear));
+        gear.status=GWL_INCOMPATIBLE_SHARED_LAYOUT;assert(!ConfigurationReadDeferred(gear));
+        gear.disposition=ReadDisposition::Accepted;gear.status=GWL_PARTIAL;
+        assert(!ConfigurationReadDeferred(gear));
+        Observation<GWL_BuildRow> build;build.disposition=ReadDisposition::ProviderStatus;build.status=GWL_BUSY;
+        assert(ConfigurationReadDeferred(build));
+        using namespace AlterEgo::RefreshEngine;
+        const auto received=std::chrono::steady_clock::time_point{}+std::chrono::seconds(100);
+        for(auto scope:{LiveReadScope::ActiveBuild,LiveReadScope::ActiveEquipment,
+                       LiveReadScope::InactiveBuild,LiveReadScope::InactiveEquipment}){
+            assert(LiveObservationFresh(scope,received,received+std::chrono::seconds(9)));
+            assert(!LiveObservationFresh(scope,received,received+std::chrono::seconds(10)));
+        }
+    }
+    assert(SubmissionMessage(GWL_OK,"Other")=="Loading Other...");
+    assert(SubmissionMessage(GWL_NOT_CONFIRMED,"Other")=="Waiting for character load confirmation.");
+    assert(SubmissionMessage(GWL_BUSY,"Other").find("busy")!=std::string::npos);
+    assert(SubmissionMessage(GWL_CONTEXT_CHANGED,"Other").find("context changed")!=std::string::npos);
+    assert(SubmissionMessage(GWL_STALE_SESSION,"Other")==SubmissionMessage(GWL_CONTEXT_CHANGED,"Other"));
+    assert(SubmissionMessage(GWL_STOPPING,"Other").find("stopping")!=std::string::npos);
+    assert(SubmissionMessage(GWL_INELIGIBLE,"Other").find("selected character")!=std::string::npos);
+    assert(SubmissionMessage(GWL_INCOMPATIBLE_LAYOUT,"Other").find("incompatible")!=std::string::npos);
+    assert(SubmissionMessage(GWL_INCOMPATIBLE_SHARED_LAYOUT,"Other")==SubmissionMessage(GWL_INCOMPATIBLE_LAYOUT,"Other"));
+    assert(SubmissionMessage(GWL_INCOMPATIBLE_ABI,"Other").find("interface")!=std::string::npos);
+    for(auto status:{GWL_INVALID_ARGUMENT,GWL_CAPACITY,GWL_EXHAUSTED})
+        assert(SubmissionMessage(status,"Other").find("rejected")!=std::string::npos);
+    assert(SubmissionMessage(GWL_UNAVAILABLE,"Other")=="Character load unavailable.");
+    assert(SubmissionMessage(99,"Other")=="Character load unavailable.");
     assert(ParseMode("")==Mode::Enabled&&ParseMode("invalid")==Mode::Enabled);
     for(auto mode:{Mode::Disabled,Mode::Enabled,Mode::Confirm})assert(ParseMode(ModeName(mode))==mode);
+    assert(*ProviderUnavailableReason(false,true,true,false,GWL_CAP_FAST_LOAD,0,0));
+    assert(*ProviderUnavailableReason(true,false,true,false,GWL_CAP_FAST_LOAD,0,0));
+    assert(*ProviderUnavailableReason(true,true,false,false,GWL_CAP_FAST_LOAD,0,0));
+    assert(*ProviderUnavailableReason(true,true,true,true,GWL_CAP_FAST_LOAD,0,0));
+    assert(*ProviderUnavailableReason(true,true,true,false,0,0,0));
+    assert(*ProviderUnavailableReason(true,true,true,false,GWL_CAP_FAST_LOAD,GWL_CAP_FAST_LOAD,0));
+    assert(*ProviderUnavailableReason(true,true,true,false,GWL_CAP_FAST_LOAD,0,GWL_CAP_FAST_LOAD));
+    assert(!*ProviderUnavailableReason(true,true,true,false,GWL_CAP_FAST_LOAD,0,0));
+    {
+        using AlterEgo::CharacterIdentity::Address;
+        Address active{"account","Active",{1,{},1},7},target{"account","Other",{2,{},1},7};
+        GWL_Context approved{};approved.size=sizeof(approved);approved.map_id=1;
+        approved.session_generation=approved.account_generation=approved.character_generation=1;
+        approved.credential_generation=7;
+        std::memcpy(approved.character,"Active",6);
+        assert(ApprovalMatches(approved,active,target,approved,active,target));
+        auto changed=approved;++changed.session_generation;
+        assert(!ApprovalMatches(approved,active,target,changed,active,target));
+        changed=approved;++changed.map_id;
+        assert(!ApprovalMatches(approved,active,target,changed,active,target));
+        auto rebound=target;++rebound.binding.revision;
+        assert(!ApprovalMatches(approved,active,target,approved,active,rebound));
+        rebound=target;++rebound.credentialGeneration;
+        assert(!ApprovalMatches(approved,active,target,approved,active,rebound));
+        rebound=target;rebound.account="other";
+        assert(!ApprovalMatches(approved,active,target,approved,active,rebound));
+        assert(!ApprovalMatches(approved,active,active,approved,active,active));
+    }
+    {
+        using namespace AlterEgo::Live;
+        using namespace AlterEgo::CharacterIdentity;
+        using namespace std::chrono;
+        const auto now=GameplayContext::Clock::time_point{}+seconds(1);
+        Address active{"account","Active",{1,{},1},7},other{"account","Other",{2,{},1},7},
+            third{"account","Third",{3,{},1},7},unknown{"account","Unknown",{4,{},1},7},
+            absent{"account","Absent",{5,{},1},7},invalid{"account","Invalid",{6,{},1},7};
+        const Bindings bindings{{active.name,active.binding},{other.name,other.binding},{third.name,third.binding},
+            {unknown.name,unknown.binding},{absent.name,absent.binding},{invalid.name,invalid.binding}};
+        GameplayContext gameplay;
+        assert(gameplay.Observe(active,"Active",42,1,1,0,now));
+        const auto sample=*gameplay.Current(now);
+        auto row=[](const Address& a,uint32_t state,uint32_t map){
+            GWL_LocationRow out{};std::memcpy(out.character,a.name.data(),a.name.size());out.state=state;out.map_id=map;return out;
+        };
+        const std::vector<GWL_LocationRow> rows{row(active,GWL_LOCATION_KNOWN,42),row(other,GWL_LOCATION_KNOWN,5),
+            row(third,GWL_LOCATION_KNOWN,8),row(unknown,GWL_LOCATION_UNKNOWN,0),row(invalid,GWL_LOCATION_INVALID,0)};
+        LocationDemand demand;
+        demand.Renew(other,sample,1,now);
+        const auto issued=demand.Issue(sample,1,now);assert(issued);
+        // Cursor movement during acquisition doesn't supersede an account-wide reply.
+        demand.Renew(active,sample,1,now+milliseconds(50));
+        assert(demand.Admits(*issued,sample,1,now+milliseconds(50)));
+        assert(demand.Publish(*issued,sample,1,rows,bindings,bindings,now+milliseconds(50)));
+        assert(!demand.Admits(*issued,sample,1,now+milliseconds(50)));
+        for(const auto& [target,map]:std::vector<std::pair<Address,uint32_t>>{{other,5},{active,42},{third,8},{other,5},{active,42}}){
+            const auto t=now+milliseconds(100);
+            demand.Renew(target,sample,1,t);
+            assert(demand.Map(target,sample,1,t)==map);
+            assert(!demand.Issue(sample,1,t)); // no extra provider acquisition
+        }
+        assert(demand.KnownMaps(sample,1,now+milliseconds(100))==std::set<uint32_t>({5,8,42}));
+        const auto unknownRow=demand.Lookup(unknown,sample,1,now+milliseconds(100));
+        const auto invalidRow=demand.Lookup(invalid,sample,1,now+milliseconds(100));
+        assert(unknownRow&&unknownRow->state==GWL_LOCATION_UNKNOWN);
+        assert(invalidRow&&invalidRow->state==GWL_LOCATION_INVALID);
+        assert(!demand.Lookup(absent,sample,1,now+milliseconds(100)));
+        assert(!demand.Map(unknown,sample,1,now+milliseconds(100))&&!demand.Map(invalid,sample,1,now+milliseconds(100)));
+        auto cross=other;cross.account="another";
+        assert(!demand.Lookup(cross,sample,1,now+milliseconds(100)));
+        cross=other;++cross.credentialGeneration;assert(!demand.Lookup(cross,sample,1,now+milliseconds(100)));
+        auto rebound=other;++rebound.binding.revision;assert(!demand.Lookup(rebound,sample,1,now+milliseconds(100)));
+        auto renamed=other;renamed.name="Renamed";assert(!demand.Lookup(renamed,sample,1,now+milliseconds(100)));
+        auto changed=sample;++changed.wire.session_generation;assert(!demand.Lookup(other,changed,1,now+milliseconds(100)));
+        changed=sample;++changed.address.credentialGeneration;++changed.wire.credential_generation;
+        assert(!demand.Lookup(other,changed,1,now+milliseconds(100)));
+        changed=sample;changed.address.account="another";assert(!demand.Lookup(other,changed,1,now+milliseconds(100)));
+        assert(!demand.Lookup(other,sample,2,now+milliseconds(100)));
+        // Frame retirement stops acquisition but a quick re-entry reuses data.
+        demand.Retire();
+        assert(!demand.Issue(sample,1,now+seconds(1)));
+        assert(demand.KnownMaps(sample,1,now+seconds(1)).empty());
+        demand.Renew(other,sample,1,now+seconds(1));
+        assert(demand.Map(other,sample,1,now+seconds(1))==5);
+        assert(!demand.Issue(sample,1,now+seconds(1)));
+        assert(!demand.Lookup(other,sample,1,now+seconds(10)+milliseconds(50)));
+        // Expired hover lease and closed window reject delayed completions.
+        demand.Renew(other,sample,1,now+seconds(5));
+        auto next=demand.Issue(sample,1,now+seconds(5));assert(next);
+        assert(!demand.Admits(*next,sample,1,now+seconds(7)));
+        demand.Retire();demand.Renew(third,sample,1,now+seconds(6));
+        assert(!demand.Publish(*next,sample,1,rows,bindings,bindings,now+seconds(6)));
+        assert(demand.Map(third,sample,1,now+seconds(6))==8);
+        demand.Renew(third,sample,1,now+seconds(10));
+        auto latest=demand.Issue(sample,1,now+seconds(10));assert(latest);
+        Bindings current=bindings;current[other.name]=rebound.binding;current.erase(third.name);
+        assert(demand.Publish(*latest,sample,1,rows,bindings,current,now+seconds(10)));
+        assert(!demand.Lookup(other,sample,1,now+seconds(10)));
+        assert(!demand.Lookup(rebound,sample,1,now+seconds(10)));
+        assert(!demand.Lookup(third,sample,1,now+seconds(10)));
+        assert(demand.Map(active,sample,1,now+seconds(10))==42);
+        assert(!demand.Publish(*next,sample,1,rows,bindings,bindings,now+seconds(10)));
+        // Manual action, management/disable and unload use hard cancellation;
+        // no delayed response can restore data even on re-entering the view.
+        demand.Renew(active,sample,1,now+seconds(15));
+        auto pending=demand.Issue(sample,1,now+seconds(15));assert(pending);
+        demand.Cancel();demand.Renew(active,sample,1,now+seconds(15));
+        assert(!demand.Lookup(active,sample,1,now+seconds(15)));
+        assert(!demand.Publish(*pending,sample,1,rows,bindings,bindings,now+seconds(15)));
+        assert(!demand.Issue(sample,1,now+seconds(15)));
+        demand.Cancel();demand.Renew(active,sample,2,now+seconds(20));
+        auto newer=demand.Issue(sample,2,now+seconds(20));assert(newer);
+        assert(!demand.Publish(*pending,sample,2,rows,bindings,bindings,now+seconds(20)));
+        assert(demand.Publish(*newer,sample,2,rows,bindings,bindings,now+seconds(20)));
+        demand.Reconcile(changed,2,now+seconds(20));
+        assert(!demand.Lookup(active,sample,2,now+seconds(20)));
+        // Batched names can arrive independently of any further roster read.
+        LocationMapNames names;
+        assert(names.Label(5)=="Map 5"&&names.Label(42)=="Map 42");
+        const auto claimed=names.Claim({5,8,42,0},now);
+        assert(claimed==std::set<uint32_t>({5,8,42}));
+        assert(names.Claim({5,42},now+seconds(1)).empty());
+        names.Publish(claimed,{{5,"Other map"},{42,"Active map"},{99,"Unrequested"}});
+        assert(names.Label(5)=="Other map"&&names.Label(42)=="Active map"&&names.Label(99)=="Map 99");
+        assert(names.Label(8)=="Map 8");
+        assert(names.Claim({5,8,42},now+minutes(4)).empty());
+        const auto retry=names.Claim({5,8,42},now+minutes(5));assert(retry==std::set<uint32_t>({8}));
+        names.Publish(retry,{{8,"Third map"}});assert(names.Label(8)=="Third map");
+        assert(names.Claim({11},now)==std::set<uint32_t>({11}));
+        names.ReleaseUnstarted(11);
+        assert(names.Claim({11},now+seconds(1))==std::set<uint32_t>({11}));
+    }
     Confirmation request;assert(!request.Pending());
     request.Begin({"Other","account"},"Active","account","scope");
     assert(request.Pending()&&request.needsOpen);
@@ -27,6 +203,28 @@ int case_selector_context(int, char**) {
     assert(!IsActive("Other","account","Active","account"));
     assert(!IsActive("Active","other","Active","account"));
     assert(!IsActive("Active","","Active",""));
+    {
+        using Clock=std::chrono::steady_clock;
+        const auto now=Clock::time_point{};
+        const auto seconds=[](int n){return std::chrono::seconds(n);};
+        AlterEgo::CharacterIdentity::Address target{"account","Other",{4,{},1},7};
+        PendingLoad pending;
+        pending.Begin(target,now);
+        assert(pending.Observe(target,now+seconds(1)).empty());
+        auto replaced=target;
+        ++replaced.binding.revision;
+        assert(pending.Observe(replaced,now+seconds(2)).empty());
+        assert(pending.Observe(target,now+seconds(3)).empty());
+        assert(pending.Observe({},now+seconds(4)).empty());
+        assert(pending.Observe(target,now+seconds(5)).empty());
+        assert(pending.Observe(target,now+seconds(8)).empty());
+        assert(pending.Observe(target,now+seconds(9))=="Loaded Other.");
+        assert(!pending.Pending());
+        pending.Begin(target,now);
+        assert(pending.Observe(target,now+seconds(59)).empty());
+        assert(pending.Observe(target,now+seconds(60))=="Character load not confirmed; no automatic retry.");
+        assert(!pending.Pending());
+    }
     // Compact/expanded, active match and warning lines, and font scaling
     // all use the same centered block inside the selectable's real bounds.
     for (bool compact : {false, true}) {
@@ -63,6 +261,89 @@ int case_selector_context(int, char**) {
             [](const char*,int){},AllEquipmentSections,[&]{++callbacks;});
         assert(callbacks==2);
         ImGui::End();ImGui::Render();
+    }
+    // Use actual ImGui windows, not only numerical size helper assertions.
+    // The first native auto-fit frame is hidden; verify the visible frames
+    // and an independently anchored nested selector against the same root.
+    for(bool right:{false,true})for(bool bottom:{false,true}){
+        int visible=0,nestedVisible=0;
+        for(int frame=0;frame<5;++frame){
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(120,90),ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(300,250),ImGuiCond_Always);
+            ImGui::Begin("Contained flyout fixture",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            const auto bounds=ContainedFlyoutBounds();
+            ImGui::SetCursorScreenPos(ImVec2(right?bounds.Max.x-45.f:bounds.Min.x+12.f,
+                bottom?bounds.Max.y-34.f:bounds.Min.y+38.f));
+            ImGui::Dummy(ImVec2(30,18));
+            if(frame==0)OpenContainedPopup("##outer");
+            if(BeginContainedPopup("##outer")){
+                if(!ImGui::GetCurrentWindowRead()->Hidden){
+                    ++visible;
+                    const auto rect=ImGui::GetCurrentWindowRead()->Rect();
+                    assert(bounds.Contains(rect));
+                }
+                ImGui::TextUnformatted("A short option");
+                ImGui::Dummy(ImVec2(100,20));
+                if(frame==2)OpenContainedPopup("##nested");
+                if(BeginContainedPopup("##nested")){
+                    if(!ImGui::GetCurrentWindowRead()->Hidden){
+                        ++nestedVisible;
+                        assert(bounds.Contains(ImGui::GetCurrentWindowRead()->Rect()));
+                    }
+                    ImGui::TextUnformatted("Nested choice");
+                    if(frame==4)ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+                if(frame==4)ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+            ImGui::End();ImGui::Render();
+        }
+        assert(visible>0&&nestedVisible>0);
+    }
+    // Ordinary native combos use the same parent bounds without replacing
+    // their item IDs or native input path. Test both edges, oversize explicit
+    // constraints, and nesting under an application flyout.
+    for(bool nested:{false,true})for(bool right:{false,true})for(bool bottom:{false,true}){
+        int visible=0;
+        for(int frame=0;frame<7;++frame){
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(120,90),ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(300,250),ImGuiCond_Always);
+            ImGui::Begin("Contained combo fixture",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            const auto bounds=ContainedFlyoutBounds();
+            ImGui::SetCursorScreenPos(ImVec2(right?bounds.Max.x-110.f:bounds.Min.x+12.f,
+                bottom?bounds.Max.y-35.f:bounds.Min.y+38.f));
+            if(nested){
+                ImGui::Dummy(ImVec2(30,18));
+                if(frame==0)OpenContainedPopup("##combo_owner");
+            }
+            const bool owner=!nested||BeginContainedPopup("##combo_owner");
+            if(owner){
+                if((nested&&frame==2)||(!nested&&frame==0))ImGui::OpenPopup("##bounded_combo");
+                ImGui::SetNextWindowSizeConstraints(ImVec2(400,0),ImVec2(600,500));
+                if(BeginCombo("##bounded_combo","Choice",0,100.f)){
+                    if(!ImGui::GetCurrentWindowRead()->Hidden){
+                        ++visible;
+                        assert(bounds.Contains(ImGui::GetCurrentWindowRead()->Rect()));
+                    }
+                    for(int n=0;n<30;++n){
+                        ImGui::PushID(n);
+                        ImGui::Selectable("A long choice with native selection",n==0);
+                        ImGui::PopID();
+                    }
+                    if(frame==6)ImGui::CloseCurrentPopup();
+                    ImGui::EndCombo();
+                }
+                if(nested){
+                    if(frame==6)ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+            }
+            ImGui::End();ImGui::Render();
+        }
+        assert(visible>0);
     }
     int selected=0,context=-1;
     ImVec2 second,preview;
@@ -193,19 +474,17 @@ int case_selector_context(int, char**) {
     assert(equipmentClicks==2);
     // A locked summary and a native selector occupy the same table row
     // even for a long label that would wrap in ordinary browsing.
-    auto referenceHeight=[&](bool locked){
+    auto referenceHeight=[&](bool locked,float width,float scale){
         ImGui::NewFrame();
-        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(320,300));
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(width,300));
         ImGui::Begin(locked?"Locked reference geometry":"Editable reference geometry");
+        ImGui::SetWindowFontScale(scale);
         const auto start=ImGui::GetCursorScreenPos().y;
-        if(ImGui::BeginTable("refs",2,ImGuiTableFlags_SizingStretchProp)){
-            ImGui::TableSetupColumn("Category",ImGuiTableColumnFlags_WidthFixed,116.f);
-            ImGui::TableSetupColumn("Selection",ImGuiTableColumnFlags_WidthStretch);
+        if(ImGui::BeginTable("refs",2,CompactReferenceTableFlags)){
+            CompactReferenceColumns(ImGui::CalcTextSize("Equipment Set").x+8.f);
             if(locked)ReferencePreviewRow("##ref","Weapons",std::string(100,'W'),true,nullptr,true,true);
             else{
-                ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
-                ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("Weapons");
-                ImGui::TableSetColumnIndex(1);ImGui::SetNextItemWidth(-1);
+                CompactReferenceLabel("Weapons");ImGui::SetNextItemWidth(-1);
                 if(BeginCombo("##ref",std::string(100,'W').c_str()))ImGui::EndCombo();
             }
             ImGui::EndTable();
@@ -213,8 +492,120 @@ int case_selector_context(int, char**) {
         const auto height=ImGui::GetCursorScreenPos().y-start;
         ImGui::End();ImGui::Render();return height;
     };
-    referenceHeight(true);referenceHeight(false);
-    assert(std::abs(referenceHeight(true)-referenceHeight(false))<1.f);
+    for(float width:{220.f,320.f,700.f})for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        referenceHeight(true,width,scale);referenceHeight(false,width,scale);
+        assert(std::abs(referenceHeight(true,width,scale)-referenceHeight(false,width,scale))<1.f);
+    }
+    // Content measurement counts real native controls and artwork. It
+    // does not multiply fixed icon/body dimensions by the font ratio.
+    for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::Begin("Measured editor size");
+        ImGui::SetWindowFontScale(scale);
+        const auto small=MeasuredEditorSize(300.f,60.f);
+        const auto large=MeasuredEditorSize(300.f,120.f);
+        assert(small.x==large.x&&std::abs(large.y-small.y-60.f)<.01f);
+        const auto pending=MeasuredEditorSize(300.f,60.f,"Save",true,"Error");
+        assert(pending.y>small.y);
+        ImGui::End();ImGui::Render();
+    }
+    // Real action-stack geometry must not change between View and Edit.
+    for(float width:{60.f,160.f,400.f})for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::Begin("Header action stack");
+        ImGui::SetWindowFontScale(scale);
+        const auto stack=HeaderActionStackSize(width);
+        const auto origin=ImGui::GetCursorScreenPos();
+        ImGui::BeginGroup();
+        Button("Edit",ImVec2(stack.x,ActionButtonHeight()),ButtonRole::Compact);
+        const auto first=ImGui::GetItemRectMin();
+        Button("Share",ImVec2(stack.x,ActionButtonHeight()),ButtonRole::Compact);
+        const auto second=ImGui::GetItemRectMin();
+        ImGui::EndGroup();
+        const auto viewSize=ImGui::GetItemRectSize();
+        ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+stack.y+20.f));
+        ImGui::BeginGroup();
+        ActionFooter("stack_test",true,"Save","Cancel",ButtonRole::Standard,nullptr,false,nullptr,false,stack.x);
+        ImGui::EndGroup();
+        const auto editSize=ImGui::GetItemRectSize();
+        assert(std::abs(first.x-second.x)<1.f&&second.y>first.y);
+        assert(std::abs(viewSize.x-editSize.x)<1.f&&std::abs(viewSize.y-editSize.y)<1.f);
+        assert(std::abs(viewSize.y-stack.y)<1.f&&stack.x<=width);
+        ImGui::End();ImGui::Render();
+    }
+    // Native disclosure identity, hover/context target and expansion are
+    // independent of the separately rendered title/status text.
+    for(float width:{160.f,340.f,700.f})for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::SetNextWindowSize(ImVec2(width,400));
+        ImGui::Begin("Compare status disclosure");
+        ImGui::SetWindowFontScale(scale);
+        const auto id=ImGui::GetID("###component_compare_section");
+        ImGui::SetNextItemOpen(true,ImGuiCond_Always);
+        assert(StatusDisclosureHeader("###component_compare_section","Armor","8 differences",
+            ImGui::GetColorU32(DifferenceText),"12 unverified",ImGui::GetColorU32(WarningText),true));
+        assert(ImGui::GetCurrentWindow()->DC.LastItemId==id);
+        const auto size=ImGui::GetItemRectSize();
+        assert(size.x>0.f&&size.y>=ImGui::GetTextLineHeight());
+        ImGui::SetNextItemOpen(false,ImGuiCond_Always);
+        assert(!StatusDisclosureHeader("###component_compare_section","Armor","Matches",ImGui::GetColorU32(SuccessText),{},0,true));
+        assert(ImGui::GetCurrentWindow()->DC.LastItemId==id);
+        ImGui::End();ImGui::Render();
+    }
+    // Same nesting level means identical inline disclosure label positions,
+    // irrespective of whether state belongs to a route or a stored group.
+    for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::SetNextWindowSize(ImVec2(420,400));ImGui::Begin("Acquisition disclosure geometry");
+        ImGui::SetWindowFontScale(scale);
+        const auto key=ImGui::GetID("group");
+        ImGui::GetStateStorage()->SetBool(key,true);
+        assert(StoredDisclosureHeading("group","Vendor group (3 offers)"));
+        const auto groupX=ImGui::GetItemRectMin().x;
+        DisclosureHeading("route",false,"Single vendor offer");
+        assert(std::abs(groupX-ImGui::GetItemRectMin().x)<.01f);
+        const float pitch=ImGui::GetTextLineHeightWithSpacing();
+        assert(PickerResultsHeight(1,pitch)<PickerResultsHeight(5,pitch));
+        assert(PickerResultsHeight(500,pitch)==PickerResultsHeight(DefaultPickerRows,pitch));
+        assert(PickerResultsHeight(3,pitch)<PickerResultsHeight(DefaultPickerRows,pitch));
+        ImGui::End();ImGui::Render();
+    }
+    // Mixed-price overflow must keep a one-line native target across
+    // effective fonts and pane widths, and not invoke the unbounded draw.
+    for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+        ImGui::NewFrame();ImGui::SetNextWindowSize(ImVec2(250,300));
+        ImGui::Begin("Shopping bounded price");
+        ImGui::SetWindowFontScale(scale);
+        int fullDraws=0;
+        const auto width=ImGui::GetContentRegionAvail().x;
+        BoundedPricePreview(width*4.f,std::string(180,'W'),[&]{++fullDraws;});
+        const auto overflowSize=ImGui::GetItemRectSize();
+        const float natural=ImGui::CalcTextSize("10g").x;
+        BoundedPricePreview(natural,"10g",[&]{++fullDraws;ImGui::TextUnformatted("10g");});
+        const auto completeSize=ImGui::GetItemRectSize();
+        assert(fullDraws==1&&std::abs(completeSize.y-overflowSize.y)<1.f);
+        assert(std::abs(overflowSize.x-width)<1.f&&std::abs(completeSize.x-width)<1.f);
+        ImGui::End();ImGui::Render();
+    }
+    // The price target covers the entire visible cell, even over a
+    // spanning selectable and away from the displayed text.
+    ImVec2 priceHover;
+    bool priceHovered=false;
+    const auto priceFrame=[&](ImVec2 mouse){
+        io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;
+        ImGui::NewFrame();ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,260));
+        ImGui::Begin("Shopping price hover");
+        if(ImGui::BeginTable("prices",2)){
+            ImGui::TableNextRow();ImGui::TableNextColumn();
+            ImGui::Selectable("Skin",false,ImGuiSelectableFlags_SpanAllColumns);
+            ImGui::TableNextColumn();
+            const auto pos=ImGui::GetCursorScreenPos();
+            const float width=ImGui::GetContentRegionAvail().x;
+            priceHover=ImVec2(pos.x+width*.85f,pos.y+ImGui::GetTextLineHeight()*.5f);
+            priceHovered=BoundedPricePreview(width*4.f,std::string(180,'W'),[]{assert(false);});
+            ImGui::EndTable();
+        }
+        ImGui::End();ImGui::Render();
+    };
+    priceFrame(ImVec2(-100,-100));priceFrame(priceHover);priceFrame(priceHover);
+    assert(priceHovered);
+    priceFrame(ImVec2(-100,-100));assert(!priceHovered);
     // Compare the actual native tab rectangles, including the grouped
     // boundary, at the same style used by an ordinary detail strip.
     auto tabFrame=[&](float w,bool grouped){
@@ -379,6 +770,48 @@ int case_selector_context(int, char**) {
     anchoredFrame(true,toolbarAfter,outside);
     assert(anchoredFrame(false,toolbarAfter,outside)>0.f);
     assert(toolbarBefore.x==toolbarAfter.x&&toolbarBefore.y==toolbarAfter.y);
+    // Shared search field: native input and clear action have a stable
+    // combined width at narrow/wide sizes, including the owner's 22 px font.
+    {
+        for(float scale:{1.f,22.f/13.f,32.f/13.f}){
+            for(float searchWidth:{100.f,310.f}){
+                std::string query(180,'W');
+                ImVec2 clearPoint{}, populatedSize{}, emptySize{};
+                int changes=0;
+                auto searchFrame=[&](ImVec2 mouse,bool down){
+                    io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+                    io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+                    ImGui::SetNextWindowPos(ImVec2(20,20));
+                    ImGui::SetNextWindowSize(ImVec2(420,180));
+                    ImGui::Begin("Embedded search test");
+                    ImGui::SetWindowFontScale(scale);
+                    const float height=ImGui::GetFrameHeight();
+                    if(SearchField("query","Search...",query,searchWidth))++changes;
+                    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+                    const float reserved=std::min(height,searchWidth*.4f);
+                    clearPoint=ImVec2(b.x-reserved*.5f,(a.y+b.y)*.5f);
+                    if(query.empty())emptySize=ImGui::GetItemRectSize();
+                    else populatedSize=ImGui::GetItemRectSize();
+                    assert(std::abs((b.x-a.x)-searchWidth)<=2.f);
+                    assert(std::abs((b.y-a.y)-height)<=2.f);
+                    ImGui::SameLine();
+                    FilterButton(2);
+                    assert(std::abs(ImGui::GetItemRectSize().y-height)<=1.f);
+                    assert(std::abs(ImGui::GetItemRectSize().x-FilterButtonWidth(2))<=1.f);
+                    assert(FilterButtonWidth(0)==height);
+                    assert(FilterButtonWidth(2)>height);
+                    ImGui::SetWindowFontScale(1.f);
+                    ImGui::End();ImGui::Render();
+                };
+                searchFrame(outside,false);searchFrame(outside,false);
+                const auto target=clearPoint;
+                searchFrame(target,false);searchFrame(target,true);searchFrame(target,false);
+                assert(query.empty()&&changes==1);
+                searchFrame(outside,false);
+                assert(std::abs(populatedSize.x-emptySize.x)<=1.f&&std::abs(populatedSize.y-emptySize.y)<=1.f);
+            }
+        }
+    }
     // Entity grouping deduplicates exact links, not equal display names.
     std::vector<AlterEgo::EntityMenu::Entity> entities;
     using AlterEgo::EntityMenu::AppendUnique;
@@ -526,6 +959,50 @@ int case_selector_context(int, char**) {
     assert(std::abs(ImGui::GetItemRectMax().y-(y+available))<=3.f+ImGui::GetStyle().ItemSpacing.y);
     ImGui::End();ImGui::Render();
     }
+    // Inline component detail: keep identity and actions outside the scrolling payload.
+    for(float width:{150.f,420.f}){
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(500,340));
+        ImGui::Begin("Inline detail test");
+        BeginChild("detail",ImVec2(width,300),true);
+        ImGui::TextUnformatted("Component | Editing");
+        SaveCancel("inline-editor-header");
+        const float actionsBottom=ImGui::GetItemRectMax().y;
+        ImGui::Separator();
+        const float y=ImGui::GetCursorScreenPos().y;
+        const float available=ImGui::GetContentRegionAvail().y;
+        assert(y>=actionsBottom);
+        BeginChild("payload",ImVec2(0,0),false);
+        for(int i=0;i<35;++i)ImGui::Text("Field %d",i);
+        ImGui::EndChild();
+        assert(std::abs(ImGui::GetItemRectMax().y-(y+available))<=3.f+ImGui::GetStyle().ItemSpacing.y);
+        ImGui::EndChild();ImGui::End();ImGui::Render();
+    }
+    // Shared availability must reject mouse input, including pending footers.
+    {
+        ImVec2 hit{},saveHit{};
+        int actions=0,saves=0;
+        const auto frame=[&](ImVec2 mouse,bool down,bool available,bool pending){
+            io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,300));
+            ImGui::Begin("C3 availability test");
+            if(AvailableActionButton("Available action",ButtonRole::Standard,available,"Not available."))++actions;
+            const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+            hit=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+            const auto origin=ImGui::GetCursorScreenPos();
+            saveHit=ImVec2(origin.x+ActionButtonWidth("Save")*.5f,origin.y+ActionButtonHeight()*.5f);
+            const auto result=ActionFooter("c3_pending",true,"Save","Cancel",ButtonRole::Standard,nullptr,pending);
+            if(result!=EditAction::None)++saves;
+            ImGui::End();ImGui::Render();
+        };
+        frame(outside,false,false,true);frame(outside,false,false,true);
+        frame(hit,true,false,true);frame(hit,false,false,true);assert(actions==0);
+        frame(saveHit,true,false,true);frame(saveHit,false,false,true);assert(saves==0);
+        frame(hit,true,true,false);frame(hit,false,true,false);assert(actions==1);
+        frame(saveHit,true,true,false);frame(saveHit,false,true,false);assert(saves==1);
+        io.MousePos=outside;io.MouseDown[0]=false;
+    }
     // A save that begins after a dirty-close confirmation has opened
     // cancels that confirmation without approving discard.
     {
@@ -544,6 +1021,27 @@ int case_selector_context(int, char**) {
     // Exercise the shared background policy in the native ImGui context.
     assert(ClampWindowTransparency(-1)==0&&ClampWindowTransparency(100)==80);
     assert(ClampWindowTransparency(25)==25);
+    {
+        ImVec2 resetPoint{};
+        int saves=0;
+        WindowTransparencyPercent=65;
+        auto controlFrame=[&](ImVec2 mouse,bool down){
+            io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+            io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(500,160));
+            ImGui::Begin("Shared transparency control test");
+            if(WindowTransparencyControl())++saves;
+            const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+            resetPoint=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+            ImGui::End();ImGui::Render();
+        };
+        controlFrame(outside,false);controlFrame(outside,false);
+        assert(saves==0&&WindowTransparencyPercent==65);
+        const auto target=resetPoint;
+        controlFrame(target,false);controlFrame(target,true);controlFrame(target,false);
+        assert(saves==1&&WindowTransparencyPercent==0);
+        controlFrame(outside,false);assert(saves==1);
+    }
     assert(BackgroundAlpha(.96f,0)==.96f);
     assert(std::abs(BackgroundAlpha(.96f,80)-.192f)<.0001f);
     assert(std::abs(BackgroundAlpha(.80f,50)-.4f)<.0001f);
@@ -625,6 +1123,81 @@ int case_selector_context(int, char**) {
     assert(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg).w==base.w);
     assert(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg).w==child.w);
     WindowTransparencyPercent=0;
+    // Actual ImGui draw-list regression: rotation appends only decorative
+    // vertices; the native window, cursor, content and style stay fixed.
+    io.MousePos=outside;ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(380,120));
+    const auto borderColor=ImGui::GetStyleColorVec4(ImGuiCol_Border);
+    bool attentionOpen=true;
+    assert(BeginAttentionWindow("Attention frame test",&attentionOpen,0,BackgroundRole::Protected));
+    auto* attentionDraw=ImGui::GetWindowDrawList();
+    const auto attentionPos=ImGui::GetWindowPos(),attentionSize=ImGui::GetWindowSize();
+    const auto attentionCursor=ImGui::GetCursorScreenPos();
+    const auto prefix=attentionDraw->VtxBuffer.Size;
+    std::vector<ImDrawVert> original;
+    for(int i=0;i<prefix;++i)original.push_back(attentionDraw->VtxBuffer[i]);
+    const auto clipBefore=attentionDraw->GetClipRectMin();
+    DrawWindowAttentionFrame(.08726646f);
+    assert(attentionDraw->VtxBuffer.Size>prefix);
+    for(int i=0;i<prefix;++i){
+        const auto& v=attentionDraw->VtxBuffer[i];
+        assert(v.pos.x==original[i].pos.x&&v.pos.y==original[i].pos.y&&v.col==original[i].col);
+    }
+    const auto clipAfter=attentionDraw->GetClipRectMin();
+    assert(clipBefore.x==clipAfter.x&&clipBefore.y==clipAfter.y);
+    assert(ImGui::GetWindowPos().x==attentionPos.x&&ImGui::GetWindowPos().y==attentionPos.y);
+    assert(ImGui::GetWindowSize().x==attentionSize.x&&ImGui::GetWindowSize().y==attentionSize.y);
+    assert(ImGui::GetCursorScreenPos().x==attentionCursor.x&&ImGui::GetCursorScreenPos().y==attentionCursor.y);
+    assert(ImGui::GetStyleColorVec4(ImGuiCol_Border).w==borderColor.w);
+    const int urgentFrameStart=attentionDraw->VtxBuffer.Size;
+    DrawWindowAttentionFrame(0.f,DestructiveText,true);
+    assert(attentionDraw->VtxBuffer.Size>urgentFrameStart);
+    const auto red=ImGui::GetColorU32(DestructiveText);
+    bool foundUrgentColor=false;
+    for(int i=urgentFrameStart;i<attentionDraw->VtxBuffer.Size;++i)
+        foundUrgentColor|=attentionDraw->VtxBuffer[i].col==red;
+    assert(foundUrgentColor);
+    ImGui::Button("Stationary action");
+    ImGui::End();ImGui::Render();
+    // Exercise the reminder popup's actual link-action renderer and native
+    // click admission, including the absence of actions for unlinked events.
+    {
+        namespace ReminderUI=AlterEgo::VaultReminderUI;
+        const std::string location="[&BEcAAAA=]";
+        ImVec2 copyHit{},whisperHit{};
+        std::vector<std::string> reminderCopies,reminderWhispers;
+        auto frame=[&](ImVec2 mouse,bool down,bool linked=true){
+            io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(450,200));
+            ImGui::Begin("Reminder link action test");
+            const auto cursor=ImGui::GetCursorScreenPos();
+            const float h=ImGui::GetFrameHeight();
+            copyHit=ImVec2(cursor.x+h*.5f,cursor.y+h*.5f);
+            const bool hasActions=ReminderUI::LocationActions(linked?location:std::string{},
+                [&](const std::string& value){reminderCopies.push_back(value);},
+                [&](const std::string& value){reminderWhispers.push_back(value);});
+            assert(hasActions==linked);
+            if(linked){
+                const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+                whisperHit=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+                SameLineIfActionFits("Snooze 5m");
+                AlterEgo::UI::Button("Snooze 5m",ImVec2(0,h));
+                assert(std::abs(ImGui::GetItemRectMin().y-cursor.y)<1.f);
+                SameLineIfActionFits("Dismiss");
+                AlterEgo::UI::Button("Dismiss",ImVec2(0,h));
+                assert(std::abs(ImGui::GetItemRectMin().y-cursor.y)<1.f);
+            }else assert(ImGui::GetCursorScreenPos().y==cursor.y);
+            ImGui::End();ImGui::Render();
+        };
+        frame(outside,false);frame(outside,false);
+        const auto copyPoint=copyHit,whisperPoint=whisperHit;
+        frame(copyPoint,false);frame(copyPoint,true);frame(copyPoint,false);
+        assert(reminderCopies.size()==1&&reminderCopies.front()==location&&reminderWhispers.empty());
+        frame(whisperPoint,false);frame(whisperPoint,true);frame(whisperPoint,false);
+        assert(reminderCopies.size()==1&&reminderWhispers.size()==1&&reminderWhispers.front()==location);
+        frame(outside,false,false);
+    }
     // Exercise both real shared footer overloads. Ordinary drawing does
     // not build diagnostics. Hover either indicator to obtain the compact
     // summary, with current page-specific exceptions on the activity side only.
@@ -686,12 +1259,13 @@ int case_selector_context(int, char**) {
         };
         RS::Scope scope;scope.success=100;scope.fresh=true;scope.automatic=true;
         RS::Aggregate aggregate;aggregate.Add(scope,110);
-        if(multi)RU::Row("deferred",aggregate,"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
+        const bool refreshClicked=multi?RU::Row("deferred",aggregate,"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
             nullptr,nullptr,nullptr,false,nullptr,RU::LazyDetail::From(build),
-            RU::LazyRows::From(freshness),RU::LazyRows::From(activity));
-        else RU::Row("deferred",std::time_t(100),"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
+            RU::LazyRows::From(freshness),RU::LazyRows::From(activity)):
+            RU::Row("deferred",std::time_t(100),"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
             nullptr,nullptr,nullptr,false,nullptr,nullptr,RU::LazyDetail::From(build),
             RU::LazyRows::From(freshness),nullptr,RU::LazyRows::From(activity));
+        assert(!refreshClicked); // inspection and informational context never admit refresh
         const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
         timestampPoint=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
         ImGui::PushID("deferred");
@@ -889,10 +1463,23 @@ int case_selector_context(int, char**) {
     // window, including identical source IDs across different periods.
     namespace V=AlterEgo::VaultAssistUI;
     namespace A=AlterEgo::VaultAssist;
-    ImGuiID vaultIds[3][5]{};
-    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3];
+    namespace CT=AlterEgo::CompletionTheme;
+    assert(V::CountdownColor(1801)==CT::kBountyFuture);
+    assert(V::CountdownColor(1800)==CT::kBountyToday);
+    assert(V::CountdownColor(421)==CT::kBountyToday);
+    assert(V::CountdownColor(420)==ImGui::GetColorU32(DestructiveText));
+    assert(V::CountdownColor(0)==ImGui::GetColorU32(DestructiveText));
+    assert(V::CountdownColor(-1)==ImGui::GetColorU32(ImGuiCol_TextDisabled));
+    ImGuiID vaultIds[3][6]{};
+    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3],vaultTimer[3],vaultBell[3],vaultShare[3];
     bool vaultOpen[3]{};
-    std::vector<std::string> copied;
+    std::vector<std::string> copied,whispered;
+    ImVec2 vaultContextCopy{},vaultContextWhisper{};
+    namespace VR=AlterEgo::VaultReminderUI;
+    bool scheduleVault=false, guidanceOnly=false;
+    std::vector<std::string> directWhispered;
+    const int64_t testUtc=VR::Utc();
+    const int scheduleMinute=static_cast<int>((testUtc/60+20)%1440);
     auto vaultFrame=[&](ImVec2 mouse,bool left,bool reverse=false,bool dismiss=false,bool right=false){
         io.MousePos=mouse;io.MouseDown[0]=left;io.MouseDown[1]=right;io.MouseWheel=0;
         ImGui::NewFrame();
@@ -902,31 +1489,45 @@ int case_selector_context(int, char**) {
         for(int row=0;row<3;++row){
             const int period=reverse?2-row:row;
             V::ObjectiveScope scope(period,4294967295u);
-            const char* labels[]={"##vobj","##assist_hint","##assist_copy","##assist_more",V::PopupId};
-            for(int k=0;k<5;++k){
+            const char* labels[]={"##vobj","##assist_hint","##assist_copy","##assist_whisper","##assist_more",V::PopupId};
+            for(int k=0;k<6;++k){
                 auto id=ImGui::GetID(labels[k]);
                 if(vaultIds[period][k])assert(vaultIds[period][k]==id);
                 vaultIds[period][k]=id;
             }
             A::Options options={{"Destination "+std::to_string(period),"Map","link"+std::to_string(period),"Note"},
                 {"Alternative","Other map",period==0?"":"alternative"+std::to_string(period),"Alternative note"}};
-            A::Sort(options,0);
+            if(guidanceOnly)options={{"Weekly Rift Hunting","","","Use the current achievement."}};
+            const int64_t utc=scheduleVault?testUtc:0;
+            if(scheduleVault)for(auto& d:options){d.starts={scheduleMinute};d.scheduleVerified=testUtc-60;}
+            A::Sort(options,utc);
             const auto copy=[&](const std::string& link){copied.push_back(link);};
+            const auto whisper=[&](const std::string& link){
+                // Mirror the injected production menu action; preserve the
+                // real Copy target before the additional menu item is drawn.
+                vaultContextCopy=ImGui::GetCurrentWindow()->DC.LastItemRect.GetCenter();
+                if(MenuAction("Whisper Self",MenuIcon::Share))whispered.push_back(link);
+                vaultContextWhisper=ImGui::GetCurrentWindow()->DC.LastItemRect.GetCenter();
+            };
             ImGui::InvisibleButton("##vobj",ImVec2(280.f,ImGui::GetTextLineHeight()));
             vaultObjective[period]=ImGui::GetCurrentWindow()->DC.LastItemRect.GetCenter();
-            V::LocationContext("objective",options.front(),copy);
+            V::LocationContext("objective",options.front(),utc,copy,whisper);
             const auto p=ImGui::GetCursorScreenPos();
             const float w=280.f,action=V::ActionWidth(),y=p.y+ImGui::GetTextLineHeight()*.5f;
             vaultHint[period]=ImVec2(p.x+30,y);
-            vaultCopy[period]=ImVec2(p.x+w-action*1.5f,y);
+            vaultCopy[period]=ImVec2(p.x+w-action*2.5f,y);
+            vaultShare[period]=ImVec2(p.x+w-action*1.5f,y);
             vaultMore[period]=ImVec2(p.x+w-action*.5f,y);
-            V::Render(options,w,0,copy);
+            const float timerEnd=p.x+w-action*3;
+            vaultTimer[period]=ImVec2(timerEnd-ImGui::GetFontSize()*2.f,y);
+            vaultBell[period]=ImVec2(timerEnd-ImGui::GetFontSize()*.5f,y);
+            V::Render(options,w,utc,copy,whisper,[&](const std::string& link){directWhispered.push_back(link);});
             vaultOpen[period]=ImGui::IsPopupOpen(V::PopupId);
         }
         ImGui::End();ImGui::Render();
     };
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
-    for(int i=0;i<3;++i)for(int j=0;j<i;++j)for(int k=0;k<5;++k)assert(vaultIds[i][k]!=vaultIds[j][k]);
+    for(int i=0;i<3;++i)for(int j=0;j<i;++j)for(int k=0;k<6;++k)assert(vaultIds[i][k]!=vaultIds[j][k]);
     auto targetVault=vaultHint[1];
     vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
     assert(vaultOpen[1]&&!vaultOpen[0]&&!vaultOpen[2]&&copied.empty());
@@ -956,16 +1557,24 @@ int case_selector_context(int, char**) {
     auto leftClick=[&](ImVec2 hit){
         vaultFrame(hit,false);vaultFrame(hit,true);vaultFrame(hit,false);
     };
+    leftClick(vaultShare[1]);
+    assert(directWhispered.size()==1&&directWhispered.back()=="link1"&&!vaultOpen[1]&&copied.size()==1);
+    guidanceOnly=true;
+    vaultFrame(outside,false);
+    leftClick(vaultHint[1]);leftClick(vaultMore[1]);
+    assert(!vaultOpen[1]&&copied.size()==1&&directWhispered.size()==1);
+    guidanceOnly=false;
+    vaultFrame(outside,false);
     copied.clear();
     rightClick(vaultObjective[0]);
     assert(copied.empty()&&!vaultOpen[0]);
-    leftClick(popupClickTarget(1));
-    assert(copied.size()==1&&copied.back()=="link0");
+    leftClick(vaultContextCopy);
+    assert(copied.size()==1&&copied.back()=="link0"&&whispered.empty());
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
     rightClick(vaultHint[1]);
     assert(copied.size()==1&&!vaultOpen[1]);
-    leftClick(popupClickTarget(1));
-    assert(copied.size()==2&&copied.back()=="link1");
+    leftClick(vaultContextCopy);
+    assert(copied.size()==2&&copied.back()=="link1"&&whispered.empty());
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
     leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
     assert(vaultOpen[2]);
@@ -973,13 +1582,85 @@ int case_selector_context(int, char**) {
     // including its note. Its nested menu must copy that exact alternative.
     rightClick(popupClickTarget(1));
     assert(vaultOpen[2]&&copied.size()==2);
-    leftClick(popupClickTarget(2));
-    assert(copied.size()==3&&copied.back()=="alternative2");
+    leftClick(vaultContextCopy);
+    assert(copied.size()==3&&copied.back()=="alternative2"&&whispered.empty());
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
     leftClick(vaultMore[0]);vaultFrame(outside,false);vaultFrame(outside,false);
     assert(vaultOpen[0]);
     rightClick(popupClickTarget(1));
     assert(GImGui->OpenPopupStack.Size==1&&vaultOpen[0]&&copied.size()==3);
+    vaultFrame(outside,false,false,true);
+    // Whisper is separate from Copy and must retain the exact destination
+    // on all three menu surfaces, including nested suggested locations.
+    vaultFrame(outside,false);
+    rightClick(vaultObjective[0]);
+    assert(whispered.empty());
+    leftClick(vaultContextWhisper);
+    assert(whispered.size()==1&&whispered.back()=="link0"&&copied.size()==3);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    rightClick(vaultHint[1]);leftClick(vaultContextWhisper);
+    assert(whispered.size()==2&&whispered.back()=="link1"&&copied.size()==3);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[2]);
+    rightClick(popupClickTarget(1));
+    assert(GImGui->OpenPopupStack.Size==2&&whispered.size()==2);
+    leftClick(vaultContextWhisper);
+    assert(whispered.size()==3&&whispered.back()=="alternative2"&&copied.size()==3);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    // Exercise actual native reminder actions from the same production menu.
+    // The chosen UTC occurrence is twenty minutes ahead, with no real wait.
+    VR::StartSession();scheduleVault=true;
+    const size_t copiesBeforeReminders=copied.size();
+    const int64_t occurrence=(testUtc/60+20)*60;
+    vaultFrame(outside,false);
+    rightClick(vaultObjective[1]);leftClick(popupClickTarget(1));
+    assert(VR::Reminders().Has("Destination 1",occurrence));
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    rightClick(vaultHint[1]);leftClick(popupClickTarget(1));
+    assert(!VR::Reminders().Has("Destination 1",occurrence));
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    leftClick(vaultTimer[1]);
+    assert(VR::Reminders().Has("Destination 1",occurrence)&&!vaultOpen[1]&&copied.size()==copiesBeforeReminders);
+    leftClick(vaultBell[1]);
+    assert(!VR::Reminders().Has("Destination 1",occurrence)&&!vaultOpen[1]&&copied.size()==copiesBeforeReminders);
+    leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[2]);
+    rightClick(popupClickTarget(1));leftClick(popupClickTarget(2));
+    assert(VR::Reminders().Has("Alternative",occurrence));
+    assert(copied.size()==copiesBeforeReminders);
+    vaultFrame(outside,false);vaultFrame(outside,false);
+    auto* reminderPopup=GImGui->OpenPopupStack.back().Window;
+    assert(reminderPopup&&reminderPopup->Active);
+    const auto reminderRow=reminderPopup->DC.LastItemRect;
+    // Use the actual group right edge, which includes the measured timer.
+    const auto reminderHit=ImVec2(reminderRow.Max.x-ImGui::GetFontSize()*.5f,reminderRow.Min.y+ImGui::GetTextLineHeight()*.5f);
+    leftClick(reminderHit);
+    assert(!VR::Reminders().Has("Alternative",occurrence)&&vaultOpen[2]&&copied.size()==copiesBeforeReminders);
+    leftClick(reminderHit);
+    assert(VR::Reminders().Has("Alternative",occurrence)&&vaultOpen[2]&&copied.size()==copiesBeforeReminders);
+    VR::Shutdown();scheduleVault=false;
+    assert(VR::Reminders().Empty());
+    vaultFrame(outside,false,false,true);
+    // Direct copy on the compact header retains exact alternative identity.
+    vaultFrame(outside,false);
+    leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[2]);
+    auto* suggestions=GImGui->OpenPopupStack.back().Window;
+    assert(suggestions&&suggestions->Active);
+    const auto lastRow=suggestions->DC.LastItemRect;
+    const auto headerHit=ImVec2(lastRow.Min.x+25.f,lastRow.Min.y+ImGui::GetTextLineHeight()*.5f);
+    leftClick(headerHit);
+    assert(copied.size()==copiesBeforeReminders+1&&copied.back()=="alternative2");
+    assert(!vaultOpen[2]);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[2]);
+    auto* sharePopup=GImGui->OpenPopupStack.back().Window;
+    assert(sharePopup&&sharePopup->Active);
+    const auto shareRow=sharePopup->DC.LastItemRect;
+    leftClick(ImVec2(shareRow.Max.x-V::ActionWidth()*.5f,shareRow.Min.y+ImGui::GetTextLineHeight()*.5f));
+    assert(directWhispered.size()==2&&directWhispered.back()=="alternative2"&&copied.size()==copiesBeforeReminders+1);
     vaultFrame(outside,false,false,true);
     // Existing entity actions and new expansion actions coexist in the same
     // popup; blank-space actions must not intercept a right-clicked entity.
@@ -1030,5 +1711,70 @@ int case_selector_context(int, char**) {
     assert(blankMenu&&!entityMenu&&!groupMenu&&bulkActions==0);
     expansionFrame(outside,false,true);
     ImGui::DestroyContext();
+    {
+        namespace D=AlterEgo::StatisticsDashboard;
+        ImGui::CreateContext();
+        auto& cardIO=ImGui::GetIO();cardIO.IniFilename=nullptr;cardIO.DisplaySize=ImVec2(800,600);
+        unsigned char* atlas=nullptr;int aw=0,ah=0;cardIO.Fonts->GetTexDataAsRGBA32(&atlas,&aw,&ah);
+        D::Preferences prefs;for(auto id:prefs.order)prefs.SetVisible(id,id==0||id==4||id==1);
+        D::Widths minimums;minimums.fill(200.f);
+        std::array<AlterEgo::CompletionTheme::HeadingTarget,12> bounds{};
+        std::array<ImGuiID,12> stable{};
+        int changes=0;bool context=false;
+        const auto cardFrame=[&](ImVec2 mouse,bool down,float w,bool right=false,bool dismiss=false){
+            cardIO.DeltaTime=1.f/60.f;cardIO.MousePos=mouse;cardIO.MouseDown[0]=down;cardIO.MouseDown[1]=right;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(w,500));
+            ImGui::Begin("Statistics card regression",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            if(dismiss&&!GImGui->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
+            ImGui::BeginChild("##statistics_page",ImVec2(0,440),false);
+            auto next=prefs;std::optional<D::View::Drop> drop;
+            D::View::LayoutMenu(prefs,next);
+            D::View::RenderMasonry(prefs,minimums,drop,[&](uint32_t id){
+                bounds[id]=D::View::Header(id,prefs,next);
+                stable[id]=ImGui::GetID("same-table");
+                if(id==0)context=ImGui::IsPopupOpen("##stat_card_actions");
+                if(prefs.Expanded(id)){
+                    if(ImGui::BeginTable("same-table",2,ImGuiTableFlags_Sortable|ImGuiTableFlags_NoSavedSettings)){
+                        ImGui::TableSetupColumn("Metric");ImGui::TableSetupColumn("Value");
+                        ImGui::TableHeadersRow();
+                        ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::TextUnformatted("Fixture");
+                        ImGui::TableSetColumnIndex(1);ImGui::Dummy(ImVec2(20.f,id==4?150.f:36.f));
+                        ImGui::EndTable();
+                    }
+                }
+            });
+            if(drop)next.Move(drop->moved,drop->target,drop->after);
+            if(!(next==prefs)){prefs=next;++changes;}
+            ImGui::EndChild();ImGui::End();ImGui::Render();
+        };
+        const auto center=[](const AlterEgo::CompletionTheme::HeadingTarget& b){return ImVec2((b.min.x+b.max.x)*.5f,(b.min.y+b.max.y)*.5f);};
+        cardFrame(outside,false,500);cardFrame(outside,false,500);
+        const auto ids=stable;
+        assert(bounds[0].min.y==bounds[4].min.y&&bounds[1].min.x==bounds[0].min.x);
+        assert(bounds[1].min.y>bounds[0].max.y&&bounds[1].min.y<bounds[4].max.y+150.f);
+        cardFrame(outside,false,300);cardFrame(outside,false,300);
+        assert(stable==ids&&bounds[0].min.y>bounds[4].max.y&&changes==0);
+        cardFrame(outside,false,500);cardFrame(outside,false,500);
+        // Click the independent disclosure chevron, never the draggable title.
+        auto toggle=center(bounds[0]);toggle.x=bounds[0].min.x-10.f;
+        cardFrame(toggle,false,500);cardFrame(toggle,true,500);cardFrame(toggle,false,500);
+        assert(!prefs.Expanded(0)&&changes==1);
+        cardFrame(toggle,true,500);cardFrame(toggle,false,500);assert(prefs.Expanded(0)&&changes==2);
+        auto hit=center(bounds[0]);cardFrame(hit,false,500);cardFrame(hit,false,500,true);cardFrame(hit,false,500);
+        assert(context&&changes==2);cardFrame(outside,false,500,false,true);
+        // Abandon a native title drag outside any target, then deliver one
+        // to the right half of the adjacent card. No interim preference writes.
+        hit=center(bounds[0]);cardFrame(hit,false,500);cardFrame(hit,true,500);
+        cardFrame(ImVec2(hit.x+30,hit.y+30),true,500);cardFrame(outside,true,500);cardFrame(outside,false,500);
+        assert(changes==2&&prefs.order==D::DefaultOrder);
+        hit=center(bounds[0]);auto target=center(bounds[4]);target.x=bounds[4].min.x+4.f;
+        cardFrame(hit,false,500);cardFrame(hit,true,500);
+        cardFrame(target,true,500);cardFrame(target,true,500);
+        assert(ImGui::GetDragDropPayload()&&ImGui::GetDragDropPayload()->IsDataType("AE_STAT_CARD")&&changes==2);
+        cardFrame(target,false,500);cardFrame(outside,false,500);
+        assert(changes==3&&prefs.order[0]==0&&prefs.order[1]==4&&stable==ids);
+        ImGui::DestroyContext();
+    }
     return 0;
 }

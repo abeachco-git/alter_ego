@@ -1,4 +1,5 @@
 #include "SkillEditCore.h"
+#include "CharacterBuildTypes.h"
 #include <nlohmann/json.hpp>
 
 namespace AlterEgo::SkillEdit {
@@ -103,20 +104,103 @@ DisplaySlot JsonDisplaySlot(const nlohmann::json& value,uint32_t maximum) {
     return {};
 }
 
-std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar) {
+static uint8_t RecordedEmptyMask(const nlohmann::json& row,const char* key,uint32_t maximum) {
+    if(!row.is_object()||!row.contains(key))return 0;
+    return static_cast<uint8_t>(JsonDisplaySlot(row.at(key),maximum).id);
+}
+static DisplaySlot BuildJsonSlot(const nlohmann::json& value,uint32_t maximum,bool retrieved){
+    if(retrieved&&value.is_null())return SlotDisplay(0,true);
+    return JsonDisplaySlot(value,maximum);
+}
+static std::array<DisplaySlot,5> ReadJsonBar(const nlohmann::json& bar,bool requireEmptyEvidence,bool retrieved){
     std::array<DisplaySlot,5> slots{};
     if(!bar.is_object())return slots;
-    if(bar.contains("heal"))slots[0]=JsonDisplaySlot(bar.at("heal"));
-    if(bar.contains("elite"))slots[4]=JsonDisplaySlot(bar.at("elite"));
+    const auto read=[&](const auto& value){return BuildJsonSlot(value,UINT32_MAX,retrieved);};
+    if(bar.contains("heal"))slots[0]=read(bar.at("heal"));
+    if(bar.contains("elite"))slots[4]=read(bar.at("elite"));
     if(bar.contains("utilities")&&bar.at("utilities").is_array())
         for(std::size_t i=0;i<3&&i<bar.at("utilities").size();++i)
-            slots[i+1]=JsonDisplaySlot(bar.at("utilities")[i]);
+            slots[i+1]=read(bar.at("utilities")[i]);
+    if(!retrieved&&(requireEmptyEvidence||bar.contains("empty_slots"))){
+        const auto mask=RecordedEmptyMask(bar,"empty_slots",31);
+        for(size_t i=0;i<slots.size();++i)
+            if(slots[i].evidence==SlotEvidence::Empty&&!(mask&(1u<<i)))slots[i]={};
+    }
     return slots;
+}
+std::array<DisplaySlot,5> JsonDisplayBar(const nlohmann::json& bar,bool requireEmptyEvidence){
+    return ReadJsonBar(bar,requireEmptyEvidence,false);
+}
+
+nlohmann::json EncodeSavedSpecLine(const SpecLine& line){
+    uint8_t mask=0;
+    for(unsigned i=0;i<3;++i)
+        if(!line.traits[i]&&(line.empty_traits&(1u<<i)))mask|=static_cast<uint8_t>(1u<<i);
+    return {{"id",line.spec_id},{"traits",{line.traits[0],line.traits[1],line.traits[2]}},
+            {"explicitly_empty",!line.spec_id&&line.explicitly_empty},{"empty_traits",mask}};
+}
+static SpecLine ReadSpecLine(const nlohmann::json& row,bool retrieved){
+    SpecLine line;
+    if(retrieved&&row.is_null()){line.explicitly_empty=true;return line;}
+    if(!row.is_object())return line;
+    const auto id=row.find("id");
+    const auto parent=id==row.end()?DisplaySlot{}:BuildJsonSlot(*id,UINT32_MAX,retrieved);
+    line.spec_id=parent.id;
+    const auto traits=row.find("traits");
+    if(retrieved&&parent.evidence==SlotEvidence::Empty){
+        // Preserve the retrieved contract: a null/zero parent is only
+        // empty if its reported children do not contradict that claim.
+        line.explicitly_empty=traits==row.end()||(traits->is_array()&&
+            std::all_of(traits->begin(),traits->end(),ObservedEmptyBuildValue));
+        return line;
+    }
+    const auto empty=row.find("explicitly_empty");
+    line.explicitly_empty=!retrieved&&parent.evidence==SlotEvidence::Empty&&empty!=row.end()&&
+        empty->is_boolean()&&empty->get<bool>();
+    const auto mask=retrieved?7:RecordedEmptyMask(row,"empty_traits",7);
+    if(traits!=row.end()&&traits->is_array())for(unsigned i=0;i<3&&i<traits->size();++i){
+        const auto& value=traits->at(i);
+        const auto slot=BuildJsonSlot(value,static_cast<uint32_t>(std::numeric_limits<int>::max()),retrieved);
+        if(slot.id)line.traits[i]=static_cast<int>(slot.id);
+        else if(slot.evidence==SlotEvidence::Empty&&(mask&(1u<<i)))
+            line.empty_traits|=static_cast<uint8_t>(1u<<i);
+        else if(!retrieved&&value.is_number_integer()&&!value.is_number_unsigned()){
+            const auto raw=value.get<int64_t>();
+            if(raw>=-3&&raw<0)line.traits[i]=static_cast<int>(raw);
+        }
+    }
+    // A declared empty parent cannot coexist with selected children.
+    if(line.explicitly_empty){
+        if(std::any_of(std::begin(line.traits),std::end(line.traits),[](int id){return id!=0;}))
+            line.explicitly_empty=false;
+        else line.empty_traits=0;
+    }
+    return line;
+}
+SpecLine DecodeSavedSpecLine(const nlohmann::json& row){return ReadSpecLine(row,false);}
+SpecLine DecodeRetrievedSpecLine(const nlohmann::json& row){return ReadSpecLine(row,true);}
+nlohmann::json EncodeSavedSkillBar(const SkillBar& bar){
+    uint8_t mask=0;
+    const auto slots=DisplayBar(bar,bar.empty_slots);
+    for(unsigned i=0;i<slots.size();++i)
+        if(slots[i].evidence==SlotEvidence::Empty)mask|=static_cast<uint8_t>(1u<<i);
+    return {{"heal",bar.heal},{"utilities",{bar.utilities[0],bar.utilities[1],bar.utilities[2]}},
+            {"elite",bar.elite},{"empty_slots",mask}};
+}
+SkillBar DecodeSavedSkillBar(const nlohmann::json& row){
+    SkillBar bar;
+    ApplyDisplaySlots(bar,JsonDisplayBar(row,true));
+    return bar;
+}
+SkillBar DecodeRetrievedSkillBar(const nlohmann::json& row){
+    SkillBar bar;
+    ApplyDisplaySlots(bar,ReadJsonBar(row,false,true));
+    return bar;
 }
 
 std::array<DisplaySlot,5> JsonPaletteDisplayBar(const nlohmann::json& bar,
-    const std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic) {
-    return WithPaletteBar(JsonDisplayBar(bar),evidence,aquatic,false);
+    const std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic,bool requireEmptyEvidence) {
+    return WithPaletteBar(JsonDisplayBar(bar,requireEmptyEvidence),evidence,aquatic,false);
 }
 
 std::optional<RevenantActivePaletteEvidence> ReadPaletteEvidence(const nlohmann::json& data) {
@@ -816,8 +900,8 @@ SavedStanceBarProjection ProjectSavedStanceBar(const nlohmann::json& data,uint32
         out.state=SavedStanceBarState::Malformed;return out;
     }
     out.nativeEvidence=!position&&HasPaletteBarEvidence(active,env!=0);
-    out.slots=position?JsonDisplayBar(data.value(key,nlohmann::json::object())):
-        JsonPaletteDisplayBar(data.value(key,nlohmann::json::object()),active,env!=0);
+    out.slots=position?JsonDisplayBar(data.value(key,nlohmann::json::object()),true):
+        JsonPaletteDisplayBar(data.value(key,nlohmann::json::object()),active,env!=0,true);
     const bool observed=std::any_of(out.slots.begin(),out.slots.end(),[](const auto& slot){
         return slot.evidence!=SlotEvidence::Unrecorded;
     });
@@ -889,6 +973,16 @@ std::vector<std::string> RevenantContextWarnings(const nlohmann::json& raw,
     return out;
 }
 
+bool SetTrait(SpecLine& line,int tier,int value){
+    if(tier<0||tier>=3||!line.spec_id||value<0)return false;
+    const auto bit=static_cast<uint8_t>(1u<<tier);
+    const auto previous=line.empty_traits;
+    const bool changed=line.traits[tier]!=value;
+    line.traits[tier]=value;
+    if(value)line.empty_traits&=static_cast<uint8_t>(~bit);
+    else line.empty_traits|=bit;
+    return changed||previous!=line.empty_traits;
+}
 bool SetJsonTrait(nlohmann::json& data,int slot,int tier,int value) {
     if(slot<0||slot>=3||tier<0||tier>=3||!data.contains("specializations")||!data.at("specializations").is_array())return false;
     auto& lines=data["specializations"];
@@ -896,9 +990,11 @@ bool SetJsonTrait(nlohmann::json& data,int slot,int tier,int value) {
     auto& line=lines[slot];
     if(line.contains("traits")&&!line.at("traits").is_array())return false;
     auto traits=line.value("traits",nlohmann::json::array());
-    if(traits.size()>static_cast<size_t>(tier)&&traits[tier]==value)return false;
+    auto typed=DecodeSavedSpecLine(line);
+    if(!SetTrait(typed,tier,value))return false;
     while(traits.size()<=static_cast<size_t>(tier))traits.push_back(0);
-    traits[tier]=value;line["traits"]=std::move(traits);return true;
+    traits[tier]=value;line["traits"]=std::move(traits);
+    line["empty_traits"]=typed.empty_traits;return true;
 }
 
 bool SetJsonSlotWithPaletteEvidence(nlohmann::json& data,bool aquatic,int slot,uint32_t next) {
@@ -906,18 +1002,19 @@ bool SetJsonSlotWithPaletteEvidence(nlohmann::json& data,bool aquatic,int slot,u
     const char* key=aquatic?"aquatic_skills":"skills";
     if(data.contains(key)&&!data.at(key).is_object())return false;
     nlohmann::json bar=data.value(key,nlohmann::json::object());
-    const auto before=JsonDisplayBar(bar);
+    const auto before=JsonDisplayBar(bar,true);
     auto evidence=ReadPaletteEvidence(data);
-    const auto displayed=WithPaletteEvidence(before[slot],evidence,aquatic,slot,false);
-    if(displayed.id==next&&displayed.evidence!=SlotEvidence::Unresolved)return false;
-    if(slot==0||slot==4)bar[slot==0?"heal":"elite"]=next;
+    const auto edit=PlanSkillSlotEdit(before,WithPaletteBar(before,evidence,aquatic,false),slot,next);
+    if(!edit.touched)return false;
+    if(slot==0||slot==4)bar[slot==0?"heal":"elite"]=edit.slots[slot].id;
     else{
         nlohmann::json utilities=bar.contains("utilities")&&bar.at("utilities").is_array()?bar.at("utilities"):nlohmann::json::array();
-        while(utilities.size()<3)utilities.push_back(0);
-        SetUtility(utilities,slot-1,next);
+        while(utilities.size()<3)utilities.push_back(nullptr);
+        for(int i=1;i<=3;++i)if(edit.touched&(1u<<i))utilities[i-1]=edit.slots[i].id;
         bar["utilities"]=std::move(utilities);
     }
-    if(RetirePaletteEdits(evidence,aquatic,before,JsonDisplayBar(bar),static_cast<uint8_t>(1u<<slot)))
+    bar["empty_slots"]=EditedSkillEmptyMask(RecordedEmptyMask(bar,"empty_slots",31),edit);
+    if(RetirePaletteEdits(evidence,aquatic,before,edit.slots,edit.touched))
         data["rev_active_palettes"]=*evidence;
     data[key]=std::move(bar);
     return true;

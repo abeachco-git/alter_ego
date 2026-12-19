@@ -9,13 +9,48 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "PublicSourceRows.h"
+#include "HttpClient.h"
 #include <optional>
+#include <chrono>
+#include "RefreshPrimitives.h"
 
 namespace AlterEgo::AchievementNames {
 using Json = nlohmann::json;
 inline constexpr int64_t RefreshInterval = 86400;
 inline constexpr int64_t RetryInterval = 300;
 inline constexpr size_t BatchSize = 200;
+// A neutral admission or cancellation never replaces qualified retry evidence.
+// In a mixed retrieval, an independently established failure survives a neutral batch.
+struct RetrievalEvidence {
+    bool failed=false;
+    bool RetainCoverage(bool neutral,bool complete) const noexcept {return neutral&&!complete&&!failed;}
+    void Unqualified(const Skinventory::HttpResponse& reply) noexcept {
+        failed|=reply.HasFailureEvidence();
+    }
+};
+inline void ApplyNameIndexOutcome(std::string& priorError,int64_t& retryAt,const std::string& error,bool neutral,int64_t now){
+    if(neutral)return;
+    priorError=error;retryAt=error.empty()?0:now+RetryInterval;
+}
+// The browser's existing daily-reset check and strict five-minute local
+// admission pacing share one policy. Pacing is not a retrieval failure.
+inline RefreshEngine::Eligibility GroupEligibility(bool available,int64_t success,int64_t resetEpoch,
+        int64_t now,std::chrono::steady_clock::time_point lastAttempt,std::chrono::steady_clock::time_point steadyNow){
+    namespace F=RefreshEngine;
+    constexpr int64_t day=86400;
+    const bool stale=!available||success<resetEpoch;
+    // Existing admission compares the observation to the latest reset;
+    // even a future observation must wait until the reset strictly exceeds it.
+    const auto nextReset=stale?now:F::AddSeconds(success-(success-resetEpoch)%day,day);
+    F::Eligibility result=stale?F::Eligibility{F::WaitReason::Due,now,true}:
+        F::Eligibility{F::WaitReason::Current,nextReset,false};
+    if(lastAttempt!=std::chrono::steady_clock::time_point{}&&steadyNow-lastAttempt<=std::chrono::minutes(5)){
+        const auto remaining=std::chrono::minutes(5)-(steadyNow-lastAttempt);
+        const auto seconds=std::chrono::duration_cast<std::chrono::seconds>(remaining).count()+1;
+        result=F::PaceDeferred(result,F::AddSeconds(now,seconds),now);
+    }
+    return result;
+}
 inline constexpr int64_t DefinitionFreshness = 30LL*86400;
 inline bool DefinitionFresh(int64_t requestMicroseconds,int64_t nowSeconds){
     const auto seconds=requestMicroseconds/1000000;
@@ -142,23 +177,34 @@ std::optional<std::set<T>> GroupIndex(const Json& raw,Identify identify){
     if(!raw.is_array()||raw.empty()||raw.size()>250000)return std::nullopt;
     try{std::set<T> ids;for(const auto& v:raw)ids.insert(identify(v));return ids;}catch(const std::exception&){return std::nullopt;}
 }
-struct GroupObservation{Json projection,groupIds,categoryIds,observedGroups,observedCategories;bool complete=false;};
-inline GroupObservation NormalizeGroupCatalog(const Json& groupIndex,const Json& groups,const Json& categoryIndex,const Json& categories,bool stable=true){
-    const auto gi=GroupIndex<std::string>(groupIndex,GroupId);
-    const auto ci=GroupIndex<uint32_t>(categoryIndex,Id);
-    auto g=PublicSource::Normalize("achievement groups",gi?&*gi:nullptr,groups.is_array()?groups:Json::array(),GroupId,[](const Json& row){
+struct GroupObservation{Json projection,groupIds,categoryIds,observedGroups,observedCategories;bool complete=false,groupsQualified=false,categoriesQualified=false,sourceComplete=false,membershipInvalid=false;};
+inline PublicSource::Normalized NormalizeGroupRows(const std::optional<std::set<std::string>>& index,const Json& groups){
+    return PublicSource::Normalize("achievement groups",index?&*index:nullptr,groups.is_array()?groups:Json::array(),GroupId,[](const Json& row){
         (void)ProjectGroupCatalog(Json::array({row}),Json::array(),false);return row;});
-    auto c=PublicSource::Normalize("achievement categories",ci?&*ci:nullptr,categories.is_array()?categories:Json::array(),Id,[](const Json& row){
+}
+inline PublicSource::Normalized NormalizeCategoryRows(const std::optional<std::set<uint32_t>>& index,const Json& categories){
+    return PublicSource::Normalize("achievement categories",index?&*index:nullptr,categories.is_array()?categories:Json::array(),Id,[](const Json& row){
         (void)ProjectGroupCatalog(Json::array(),Json::array({row}),false);return row;});
+}
+inline GroupObservation QualifyGroupCatalog(const std::optional<std::set<std::string>>& gi,const std::optional<std::set<uint32_t>>& ci,
+    const PublicSource::Normalized& g,const PublicSource::Normalized& c,bool stable=true){
     GroupObservation out;
     out.groupIds=gi?Json(*gi):Json(nullptr);out.categoryIds=ci?Json(*ci):Json(nullptr);
     out.observedGroups=Json::array();out.observedCategories=Json::array();
     for(const auto& row:g.rows)out.observedGroups.push_back(row.at("id"));
     for(const auto& row:c.rows)out.observedCategories.push_back(row.at("id"));
-    out.complete=stable&&gi&&ci&&g.complete&&c.complete;
-    if(out.complete)try{ValidateGroupCatalog(g.rows,c.rows);}catch(const std::exception&){out.complete=false;}
+    out.groupsQualified=g.complete;out.categoriesQualified=c.complete;
+    const bool exact=gi&&ci&&g.complete&&c.complete;
+    if(exact)try{ValidateGroupCatalog(g.rows,c.rows);}catch(const std::exception&){out.membershipInvalid=true;}
+    out.sourceComplete=exact&&!out.membershipInvalid;
+    out.complete=stable&&out.sourceComplete;
     out.projection=ProjectGroupCatalog(g.rows,c.rows,out.complete);
     return out;
+}
+inline GroupObservation NormalizeGroupCatalog(const Json& groupIndex,const Json& groups,const Json& categoryIndex,const Json& categories,bool stable=true){
+    const auto gi=GroupIndex<std::string>(groupIndex,GroupId);
+    const auto ci=GroupIndex<uint32_t>(categoryIndex,Id);
+    return QualifyGroupCatalog(gi,ci,NormalizeGroupRows(gi,groups),NormalizeCategoryRows(ci,categories),stable);
 }
 // Canonical merge for incomplete observations. Seed admission keeps already
 // present local records; a runtime observation replaces only its valid rows.

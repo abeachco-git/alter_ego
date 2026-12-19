@@ -1,9 +1,13 @@
+#include "../src/InfusionMatchCore.h"
+#include "../src/EquipmentCaptureCore.h"
+#include <set>
 #include "BoundedWait.h"
 #include "ScratchDirectory.h"
 #include "../src/PublicCatalogCache.h"
 #include "../src/AdditionalCatalogStore.h"
 #include "../src/AdditionalCatalogAcquisition.h"
 #include "../src/WikiEventCache.h"
+#include "../src/WikiEventRuntime.h"
 #include "../src/VaultObjectiveFacts.h"
 #include "../src/WikiRotationCore.h"
 #include "../src/ClearsRotation.h"
@@ -13,9 +17,12 @@
 #include "../src/WikiAcquisition.h"
 #include "../src/Database.h"
 #include "../src/SettingsStore.h"
+#include "../src/StatisticsMosaic.h"
+#include "LegacyMosaicSettings.h"
 #include "../src/ExternalResourceSafety.h"
 #include "../src/CacheDatabase.h"
 #include "../src/AchievementCatalogCache.h"
+#include "../src/AchievementDefinitionOwner.h"
 #include "../src/ReferenceObservation.h"
 #include "../src/ProfessionMetadataCore.h"
 #include "../src/WeaponSkillResolution.h"
@@ -26,12 +33,21 @@
 #include "../src/SkinDataCache.h"
 #include "../src/CommerceCache.h"
 #include "../src/MarketStore.h"
+#include "../src/CommercePriceCore.h"
 #include "../src/ReferenceMetadataCache.h"
 #include "../src/ItemMetadataCache.h"
 #include "../src/CacheDiagnostics.h"
 #include "../src/CacheMaintenance.h"
 #include "../src/CharacterCache.h"
+#include "../src/InfusionTotalsCore.h"
 #include "../src/PrivateObservations.h"
+#include "../src/CharacterMeasurements.h"
+#include "../src/LiveConfigurationStore.h"
+#include "../src/LiveConfiguration.h"
+#include "../src/LiveConfigurationPersistence.h"
+#include "../src/PublicReferenceTypes.h"
+#include "../src/LiveStorageStore.h"
+#include "../src/LiveMaterialsStore.h"
 #include "../src/PrivateAccountAcquisition.h"
 #include "../src/CharacterToolsCore.h"
 #include "../src/CompletionCache.h"
@@ -40,6 +56,7 @@
 #include "../src/CharacterIdentityStore.h"
 #include <cassert>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 
@@ -60,6 +77,64 @@ void Upgrade(DB::Connection& db, int version) {
 }
 
 int case_database_core(int, char**) {
+    {
+        // Production dependency index versus the former ordered scan.
+        // Full bounded dye coordinates, sorted as the durable query returns.
+        namespace LC=AlterEgo::Cache::LiveConfigurationStore;
+        using Index=AlterEgo::Live::Configuration::Persistence::DyeHistoryDependencies;
+        std::vector<LC::Retained> history;
+        for(int k=static_cast<int>(LC::Kind::Item);k<=static_cast<int>(LC::Kind::Dye4);++k){
+            const auto kind=static_cast<LC::Kind>(k);
+            if(kind!=LC::Kind::Item&&kind!=LC::Kind::Skin&&!LC::DyeKind(kind))continue;
+            for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
+                for(int pos=static_cast<int>(GWL_EQUIP_HELM_AQUATIC);pos<=static_cast<int>(GWL_EQUIP_SHOULDERS);++pos){
+                    LC::Field f{kind,tab,pos,51,1,{9002}};
+                    if(kind==LC::Kind::Item){f.dependency=0;f.values[0]=51;}
+                    else if(LC::DyeKind(kind)){f.count=3;f.values={9002,2,42,0};}
+                    assert(LC::Valid(f));history.push_back({f,200,100});
+                }
+        }
+        size_t comparisons=0;
+        const auto reference=[&](LC::Kind kind,const LC::Retained& dye){
+            const auto it=std::find_if(history.begin(),history.end(),[&](const auto& v){
+                ++comparisons;
+                return v.field.kind==kind&&v.field.tab==dye.field.tab&&v.field.position==dye.field.position&&
+                    LC::Valid(v.field)&&v.observedUs>=dye.observedUs;
+            });
+            return it==history.end()?static_cast<const LC::Retained*>(nullptr):&*it;
+        };
+        const auto start=std::chrono::steady_clock::now();
+        std::vector<const LC::Retained*> expected;
+        for(const auto& dye:history)if(LC::DyeKind(dye.field.kind)){
+            expected.push_back(reference(LC::Kind::Item,dye));
+            expected.push_back(reference(LC::Kind::Skin,dye));
+        }
+        const auto middle=std::chrono::steady_clock::now();
+        const Index index(history);
+        size_t n=0;
+        for(const auto& dye:history)if(LC::DyeKind(dye.field.kind)){
+            assert(index.Find(LC::Kind::Item,dye)==expected[n++]);
+            assert(index.Find(LC::Kind::Skin,dye)==expected[n++]);
+        }
+        const auto end=std::chrono::steady_clock::now();
+        assert(history.size()==768&&n==1024&&comparisons==131584);
+        std::printf("D10.2 dye dependency fixture: rows=%zu lookups=%zu old_row_comparisons=%zu old_us=%lld indexed_us=%lld\n",
+            history.size(),n,comparisons,
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(middle-start).count()),
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(end-middle).count()));
+        // Missing, malformed, older and duplicate coordinates must preserve
+        // the original ordered search and watermark, not pick a newer key.
+        auto dye=history.back();dye.observedUs=201;
+        assert(!index.Find(LC::Kind::Item,dye)&&!index.Find(LC::Kind::Skin,dye));
+        dye.field.position=0;assert(!index.Find(LC::Kind::Item,dye));
+        const LC::Retained validDye=history.back();
+        auto prior=history[127];prior.observedUs=199;
+        auto later=history[127];later.observedUs=201;
+        std::vector<LC::Retained> duplicates{prior,later,history[127]};
+        const Index exceptional(duplicates);
+        assert(exceptional.Find(LC::Kind::Item,validDye)==&duplicates[1]);
+        assert(!exceptional.Find(LC::Kind::Skin,validDye));
+    }
     {
         namespace R=AlterEgo::WikiRotations;
         namespace Q=AlterEgo::WikiAcquisition;
@@ -117,6 +192,36 @@ int case_database_core(int, char**) {
         V::Publish(V::Embedded());
     }
 
+    {
+        namespace T=DB::Timing;
+        (void)T::Drain();
+        DB::RepositoryWorker<int> worker("Private");
+        worker.Call([](auto& state){state=std::make_unique<int>(7);});
+        (void)T::Drain(); // existing startup timing
+        worker.Call([](auto&){});assert(T::Drain().count==0);
+        std::recursive_mutex gate;
+        {
+            T::PersistenceTrace trace;
+            {T::PersistenceTrace disabled(false);assert(!T::persistenceTrace);}
+            assert(T::persistenceTrace);
+            T::TimedLock lock(gate,"Private","fixture gate wait","fixture gate hold");
+            assert(worker.Call([](auto& state){return *state;})==7);
+        }
+        assert(!T::persistenceTrace);
+        const auto sample=T::Drain();assert(sample.count==4&&!sample.dropped);
+        std::set<std::string> phases;
+        for(size_t i=0;i<sample.count;++i){
+            const auto& event=sample.events[i];assert(event.success&&event.microseconds>=0);
+            phases.insert(event.phase);
+        }
+        assert(phases.count("persistence repository execution")&&phases.count("persistence caller round trip")&&
+               phases.count("fixture gate wait")&&phases.count("fixture gate hold"));
+        bool failed=false;
+        try{T::PersistenceTrace trace;worker.Call([](auto&){throw 17;});}catch(int value){failed=value==17;}
+        assert(failed&&!T::persistenceTrace);
+        const auto errors=T::Drain();assert(errors.count==2&&!errors.events[0].success&&!errors.events[1].success);
+        worker.Call([](auto&){});assert(T::Drain().count==0);
+    }
     {
         // Exercise the common void completion path with owned noncopyable
         // results/callables, simultaneous callers and non-std exceptions.
@@ -209,12 +314,17 @@ int case_database_core(int, char**) {
         Scratch scratch;
         const auto path=AlterEgo::Storage::Paths(scratch.dir.u8string()).AccountCache();
         DB::ConnectionOwner<C::AccountCacheConnection> owner;
+        assert(owner.Reserve());
+        bool reserved=false;
+        try{owner.Call(path,DB::Connection::OpenMode::Create,[](DB::Connection&){});}catch(const DB::Error&){reserved=true;}
+        assert(reserved&&!std::filesystem::exists(path));
         assert(owner.Start(path));
+        assert(!owner.Reserve());
         assert(!std::filesystem::exists(path));
         std::filesystem::create_directories(path.parent_path());
         const auto id=owner.Call(path,DB::Connection::OpenMode::Create,[](DB::Connection& db){
             assert(db.Scalar("PRAGMA synchronous")==1);
-            db.Exec("INSERT INTO achievement_snapshots VALUES('account',10)");
+            db.Exec("INSERT INTO achievement_snapshots(account,fetched_at) VALUES('account',10)");
             return std::this_thread::get_id();
         });
         assert(id!=std::this_thread::get_id());
@@ -297,7 +407,9 @@ int case_database_core(int, char**) {
         I::Fetch(*catalog,send,save,adopt);
         assert(requests==1&&persisted==std::set<uint32_t>({1,2})&&aliases==std::set<uint32_t>({1}));
         auto result=I::Await(*catalog);assert(result.rows.size()==3&&result.stamps.size()==3&&result.rows[0]["restrictions"][0]=="Human");
+        assert(result.attempts==result.stamps);
         assert(I::Await(*details).stamps.at(1)==result.stamps.at(1));
+        assert(I::Await(*details).attempts.at(1)==result.attempts.at(1));
         assert(I::Await(*inventory).rows.size()==2);
         assert(!R::InspectId(I::Dataset,1).pending);
         catalog.reset();details.reset();inventory.reset();
@@ -317,6 +429,7 @@ int case_database_core(int, char**) {
         auto partial=I::Admit({6,7},I::Demand::Discovery,true);
         I::Fetch(*partial,[](const std::string&){return Skinventory::HttpResponse{200,R"([{"id":6,"name":"Material","type":"CraftingMaterial"}])",true};},save,adopt);
         const auto incomplete=I::Await(*partial);assert(incomplete.rows.size()==1&&incomplete.stamps.count(6));
+        assert(incomplete.attempts.size()==2&&incomplete.attempts.at(6)==incomplete.stamps.at(6)&&incomplete.attempts.at(7)==incomplete.attempts.at(6));
         bool rejected=false;try{AlterEgo::PublicCatalog::ValidateBatch(incomplete.rows,{6,7});}catch(...){rejected=true;}assert(rejected);
         partial.reset();
         auto unnamed=I::Admit({63366,63367},I::Demand::InitialDiscovery,true);
@@ -348,7 +461,19 @@ int case_database_core(int, char**) {
         assert(I::Await(*failed).rows.empty()&&R::InspectId(I::Dataset,11).retrySeconds>=AlterEgo::PublicCatalog::Retry-1);failed.reset();
         auto cooldown=I::Admit({11},I::Demand::Inventory,false);
         assert(cooldown->owned.empty());cooldown.reset();
-        auto manual=I::Admit({11},I::Demand::Inventory,true);assert(manual->owned.size()==1);manual.reset();
+        using HD=Skinventory::HttpDisposition;
+        const auto priorRetry=R::IdRetryDeadline(I::Dataset,11);
+        for(const auto& neutral:{Skinventory::HttpResponse{},Skinventory::HttpResponse{0,{},false,HD::Deferred},
+                Skinventory::HttpResponse{0,{},false,HD::Cancelled},Skinventory::HttpResponse{0,{},true,HD::Cancelled}}){
+            auto manual=I::Admit({11},I::Demand::Inventory,true);assert(manual->owned.size()==1);
+            I::Fetch(*manual,[&](const std::string&){return neutral;},save,adopt);
+            auto observed=I::Await(*manual);assert(observed.attempts.empty()&&observed.rows.empty());
+            manual.reset();assert(!R::InspectId(I::Dataset,11).pending&&R::IdRetryDeadline(I::Dataset,11)==priorRetry);
+        }
+        auto retry=I::Admit({11},I::Demand::Inventory,true);
+        I::Fetch(*retry,[](const std::string&){return Skinventory::HttpResponse{200,R"([{"id":11,"name":"Recovered","type":"CraftingMaterial"}])",true};},save,adopt);
+        assert(I::Await(*retry).rows.size()==1&&I::Await(*retry).attempts.size()==1);retry.reset();
+        assert(R::InspectId(I::Dataset,11).retrySeconds==0);
         R::ResetMetadata();B::Workers().RequestStop();B::Workers().JoinAll();
     }
 
@@ -653,6 +778,16 @@ int case_database_core(int, char**) {
         assert(recorded==0&&W::ReadFreshness(db).at(42).attempt==now+1);
         {
             auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);
+            const auto cancelled=entered.CancelledResult();
+            bool actual=false;cancelled.AccumulateAttempt(actual);
+            assert(actual&&!cancelled.CompletedTransportAttempt());
+            outcome.Observe(cancelled);
+            cancelled.AccumulateCompletedAttempt(outcome.Attempted());
+        }
+        assert(recorded==0&&W::ReadFreshness(db).at(42).attempt==now+1);
+        {
+            auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
             A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(entered.Incomplete());
             outcome.Observe(rejected);paused=true;
         }
@@ -662,7 +797,8 @@ int case_database_core(int, char**) {
             A::LegacyAttempt outcome(claim,stop,record);
             // Failed first attempt followed by local rejection must retain
             // the real attempt; partial replacement of accepted metadata fails.
-            entered.AccumulateAttempt(outcome.Attempted());rejected.AccumulateAttempt(outcome.Attempted());
+            entered.AccumulateCompletedAttempt(outcome.Attempted());rejected.AccumulateCompletedAttempt(outcome.Attempted());
+            entered.CancelledResult().AccumulateCompletedAttempt(outcome.Attempted());
             bool rejectedPartial=false;
             try{W::StoreVerified(db,42,{{"acquisition","Partial"}},due);}catch(...){rejectedPartial=true;}
             assert(rejectedPartial);
@@ -694,11 +830,36 @@ int case_database_core(int, char**) {
         R::ResetMetadata();
         assert(W::Project(db,W::Kind::Metadata).at("42").at("vendor")=="New");
         assert(W::ReadSpecialEvent(db,now).stamp.success==0);
-        W::MarkSpecialEventAttempt(db,now);
+        // Production attempt evidence gate: a local rejection or cancellation
+        // cannot stamp a new special-event retry, including after entry.
+        auto specialStamp=W::ReadSpecialEvent(db,now).stamp;
+        using Disposition=Skinventory::HttpDisposition;
+        const auto observeSpecial=[&](const Skinventory::HttpResponse& reply,int64_t started){
+            if(F::ObserveAttempt(specialStamp,reply,started))W::MarkSpecialEventAttempt(db,specialStamp.attempt);
+        };
+        observeSpecial(rejected,now);
+        observeSpecial({0,{},false,Disposition::Deferred},now);
+        observeSpecial({0,{},true,Disposition::Cancelled},now);
+        assert(W::ReadSpecialEvent(db,now).stamp.attempt==0);
+        {
+            auto pendingStamp=specialStamp;
+            bool stopSpecial=false;
+            const bool enteredSpecial=F::ObserveAttempt(pendingStamp,entered,now);
+            assert(enteredSpecial);
+            AlterEgo::Background::CompletedAttempt finalizer([&]{return stopSpecial;},[&]{
+                W::MarkSpecialEventAttempt(db,pendingStamp.attempt);
+            });
+            stopSpecial=true; // cancellation between response and qualification
+        }
+        assert(W::ReadSpecialEvent(db,now).stamp.attempt==0);
+        observeSpecial(entered,now);
         assert(W::ReadSpecialEvent(db,now).stamp.attempt==now);
         const std::string body="== Active events ==\nTest";
         W::StoreSpecialEventVerified(db,{{now+1,now},body});
-        W::MarkSpecialEventAttempt(db,now+F::SpecialInterval);
+        specialStamp=W::ReadSpecialEvent(db,now+1).stamp;
+        observeSpecial(entered,now+F::SpecialInterval);
+        observeSpecial(rejected,now+F::SpecialInterval+1);
+        observeSpecial({0,{},true,Disposition::Cancelled},now+F::SpecialInterval+2);
         auto special=W::ReadSpecialEvent(db,now+F::SpecialInterval);
         assert(special.body==body&&special.stamp.success==now+1&&special.stamp.attempt==now+F::SpecialInterval);
         failed=false;
@@ -706,6 +867,44 @@ int case_database_core(int, char**) {
         assert(failed&&W::ReadSpecialEvent(db,now+F::SpecialInterval).body==body);
         assert(W::ReadSpecialEvent(db,now+F::SpecialInterval).stamp.success==now+1);
         assert(W::ReadSpecialEvent(db,now-1).stamp.attempt==0);
+        // Recover an invalid future clock in both the attempt and success paths.
+        assert(F::Due(special.stamp,now-1,F::SpecialInterval,F::SpecialRetry));
+        assert(F::ObserveAttempt(special.stamp,entered,now-1));
+        W::MarkSpecialEventAttempt(db,special.stamp.attempt);
+        assert(W::ReadSpecialEvent(db,now-1).stamp.attempt==now-1);
+        W::StoreSpecialEventVerified(db,{{now,now-1},body});
+        const auto recovered=W::ReadSpecialEvent(db,now);
+        assert(recovered.stamp.success==now&&recovered.stamp.attempt==now-1&&recovered.body==body);
+        auto validNewer=recovered.stamp;
+        assert(!F::ObserveAttempt(validNewer,entered,now-2,now));
+        W::MarkSpecialEventAttempt(db,now-2,now);
+        W::StoreSpecialEventVerified(db,{{now-2,now-3},"== Active events ==\nOlder"},now);
+        assert(W::ReadSpecialEvent(db,now).stamp.attempt==now-1&&W::ReadSpecialEvent(db,now).body==body);
+        assert(F::SpecialCheckDue(now+60,now,now-1)&&!F::SpecialCheckDue(now+60,now,now));
+        assert(F::SpecialCheckDue(now+3600,now,now,true));
+        assert(F::SpecialFresh({now+1,now},now+1)&&F::SpecialNextCheck({now+1,now},now+1,true)==now+1+F::SpecialInterval);
+        assert(F::SpecialNextCheck({0,now+3600},now,true)==now+F::SpecialLocalRetry);
+        assert(!F::UnresolvedSpecialAttempt({0,now+3600},now)&&!F::UnresolvedSpecialAttempt({0,-1},now));
+        assert(F::UnresolvedSpecialAttempt({now-20,now-10},now));
+        assert(!F::UnresolvedSpecialAttempt({now,now-10},now)&&!F::UnresolvedSpecialAttempt({now,now},now));
+        {
+            namespace N=AlterEgo::AchievementNames;namespace E=AlterEgo::RefreshEngine;
+            using Clock=std::chrono::steady_clock;
+            const auto steady=Clock::time_point(std::chrono::seconds(1000));
+            const auto reset=now-60;
+            assert(N::GroupEligibility(false,0,reset,now,{},steady).due);
+            const auto current=N::GroupEligibility(true,now-10,reset,now,{},steady);
+            assert(!current.due&&current.reason==E::WaitReason::Current&&current.at==reset+86400);
+            const auto future=N::GroupEligibility(true,reset+86400,reset,now,{},steady);
+            assert(!future.due&&future.at==reset+2*86400);
+            assert(N::GroupEligibility(true,reset-1,reset,now,{},steady).due);
+            const auto deferred=N::GroupEligibility(true,reset-1,reset,now,steady-std::chrono::seconds(30),steady);
+            assert(!deferred.due&&deferred.reason==E::WaitReason::Stagger&&deferred.at==now+271);
+            assert(!N::GroupEligibility(false,0,reset,now,steady-std::chrono::minutes(5),steady).due);
+            assert(N::GroupEligibility(false,0,reset,now,steady-std::chrono::minutes(5)-std::chrono::milliseconds(1),steady).due);
+        }
+        assert(F::SpecialNextCheck({0,0},now,false)==now+F::SpecialRetry);
+        assert(F::SpecialNextCheck({0,now-1},now,true)==now-1+F::SpecialRetry);
     }
     {
         namespace W=AlterEgo::WikiEvents;
@@ -772,7 +971,8 @@ int case_database_core(int, char**) {
         {
             auto claim=R::ClaimScope(eventScope,false,AlterEgo::PublicCatalog::Retry);assert(claim);
             A::LegacyAttempt outcome(claim,stop,record);
-            entered.AccumulateAttempt(outcome.Attempted());localRejection.AccumulateAttempt(outcome.Attempted());
+            entered.AccumulateCompletedAttempt(outcome.Attempted());localRejection.AccumulateCompletedAttempt(outcome.Attempted());
+            entered.CancelledResult().AccumulateCompletedAttempt(outcome.Attempted());
         }
         assert(recorded==1&&!R::ClaimScope(eventScope));
         {
@@ -804,6 +1004,111 @@ int case_database_core(int, char**) {
             assert(durable.evidence.at("Kaineng Blackout").verified==newer.verified);
         }
         R::ResetMetadata();
+        // Drive production event fallback, finalization and actual launch
+        // rejection against the durable event attempt store.
+        {
+            using HD=Skinventory::HttpDisposition;
+            using HR=Skinventory::HttpResponse;
+            using Result=W::RefreshResult;
+            const auto previousStatus=W::Status();
+            assert(!W::busy);
+            W::SetStatus("Prior event status");
+            Scratch eventScratch("wiki-event-neutral");
+            AlterEgo::Cache::WikiCacheConnection eventDb(eventScratch.path("wiki.db"),DB::Connection::OpenMode::Create);
+            {DB::Transaction tx(eventDb);W::Store(eventDb,merged);AlterEgo::PublicCatalog::MarkAttempt(eventDb,W::AttemptDataset,merged.attempt);tx.Commit();}
+            const auto loadEvent=[&]{return W::SelectStored(eventDb).snapshot;};
+            const auto original=loadEvent().attempt;
+            const auto nextAttempt=original+1;
+            auto recoveryStamp=nextAttempt+1;
+            unsigned writes=0;
+            auto recordFailure=[&]{++writes;AlterEgo::PublicCatalog::MarkAttempt(eventDb,W::AttemptDataset,nextAttempt);};
+            const auto neverStop=[]{return false;};
+            const auto runInline=[](auto job,auto){job();return true;};
+            const auto run=[&](const std::vector<HR>& replies,int expectedCalls,Result expected){
+                auto claim=R::ClaimScope(eventScope,true,AlterEgo::PublicCatalog::Retry);assert(claim);
+                int calls=0;
+                Result result=Result::Neutral;
+                assert(W::LaunchRefresh(claim,runInline,[&]{
+                    result=W::RunRefreshAttempt(claim,neverStop,recordFailure,[&](bool& attempted){
+                        const auto projection=W::FetchWith(attempted,[&](const char* url){
+                            assert(calls<static_cast<int>(replies.size()));
+                            assert((std::string(url).find("action=raw")!=std::string::npos)==(calls==1));
+                            return replies.at(calls++);
+                        },neverStop);
+                        assert(!projection.discovered.empty());
+                        // The existing merge/store path must retain prior
+                        // unsupported phases on successful partial recovery.
+                        auto recovered=W::Merge(loadEvent(),projection,recoveryStamp);
+                        recovered.attempt=recoveryStamp++;
+                        {DB::Transaction tx(eventDb);W::Store(eventDb,recovered);W::StoreDiscovery(eventDb,projection,recovered.attempt);AlterEgo::PublicCatalog::MarkAttempt(eventDb,W::AttemptDataset,recovered.attempt);tx.Commit();}
+                        return recovered.complete;
+                    });
+                    return result;
+                }));
+                assert(calls==expectedCalls&&result==expected&&!W::busy&&!claim->Active());
+            };
+            const HR deferred{0,{},false,HD::Deferred};
+            const HR cancelled{0,{},true,HD::Cancelled};
+            const HR setup{0,{},false,HD::SetupFailure};
+            const HR deadline{0,{},false,HD::SetupFailure,true};
+            run({deferred},1,Result::Neutral);
+            run({cancelled},1,Result::Neutral);
+            assert(writes==0&&loadEvent().attempt==original&&W::Status()=="Prior event status"&&!R::InspectScope(eventScope).retrySeconds);
+            run({setup,deadline},2,Result::Failed);
+            assert(writes==0&&loadEvent().attempt==original&&!R::InspectScope(eventScope).retrySeconds);
+            const auto failedStatus=W::Status();
+            const auto rejectLaunch=[&]{
+                // The real worker registry rejects while stopped, even if
+                // a claim and busy admission were already acquired.
+                const auto priorAttempt=loadEvent().attempt;
+                const auto priorRetry=R::InspectScope(eventScope).outcome;
+                const auto priorWrites=writes;
+                AlterEgo::Background::WorkerGroup rejected;
+                auto claim=R::ClaimScope(eventScope,true);assert(claim);
+                bool enteredJob=false;
+                assert(!W::LaunchRefresh(claim,[&](auto job,auto failure){return rejected.Launch(job,failure);},[&]{
+                    enteredJob=true;return Result::Failed;
+                }));
+                assert(!enteredJob&&!W::busy&&!claim->Active()&&W::Status()==failedStatus);
+                assert(writes==priorWrites&&loadEvent().attempt==priorAttempt&&R::InspectScope(eventScope).outcome==priorRetry);
+            };
+            rejectLaunch();
+            run({HR{503,{},true,HD::Attempted},deferred},2,Result::Failed);
+            assert(writes==1&&loadEvent().attempt==nextAttempt&&R::InspectScope(eventScope).retrySeconds>0);
+            rejectLaunch();
+            assert(R::InspectScope(eventScope).retrySeconds>0);
+            run({deferred},1,Result::Neutral);
+            assert(writes==1&&loadEvent().attempt==nextAttempt&&W::Status()==failedStatus&&R::InspectScope(eventScope).retrySeconds>0);
+            const auto raw=R"AE({"events":{"fixture-group":{"segments":{"7":{"name":"Fixture discovery"}},"sequences":{"partial":[],"pattern":[{"r":7,"d":120}]}}}})AE";
+            run({HR{200,"invalid wrapped JSON",true,HD::Attempted},HR{200,raw,true,HD::Attempted}},2,Result::Partial);
+            assert(writes==1&&loadEvent().attempt==nextAttempt+1&&W::Status()=="Partial event coverage; prior phases retained");
+            const auto retained=loadEvent();
+            assert(retained.timers==merged.timers&&retained.verified==merged.verified);
+            assert(retained.evidence.at("Fire Elemental").verified==merged.evidence.at("Fire Elemental").verified);
+            // Build complete raw source evidence with each registered phase
+            // appearing exactly once in a valid 24-hour group sequence.
+            W::Json full;full["events"]=W::Json::object();
+            for(const auto& phase:W::PhaseIdentities){
+                auto& group=full["events"][phase.group];
+                if(group.is_null()){
+                    group["segments"]=W::Json::object();
+                    group["sequences"]["partial"]=W::Json::array();
+                    group["sequences"]["pattern"]=W::Json::array();
+                }
+                auto& sequence=group["sequences"]["partial"];
+                const auto id=std::to_string(sequence.size()+1);
+                group["segments"][id]={{"name",phase.name}};
+                sequence.push_back({{"r",id},{"d",1}});
+            }
+            for(auto& group:full["events"]){
+                auto& sequence=group["sequences"]["partial"];
+                sequence.back()["d"]=1441-static_cast<int>(sequence.size());
+            }
+            run({HR{503,{},true,HD::Attempted},HR{200,full.dump(),true,HD::Attempted}},2,Result::Complete);
+            assert(writes==1&&loadEvent().attempt==nextAttempt+2&&loadEvent().verified==nextAttempt+2&&loadEvent().complete);
+            assert(!R::InspectScope(eventScope).retrySeconds&&W::Status()=="Event timers up to date");
+            R::ResetMetadata();W::SetStatus(previousStatus);
+        }
         auto restored=load();
         assert(restored.timers.at("Fire Elemental")==fire.starts&&!restored.complete&&
                restored.evidence.at("Fire Elemental").chatlink==fire.chatlink);
@@ -957,6 +1262,88 @@ int case_database_core(int, char**) {
         assert(failedCatalog.itemFailures.size()==2&&failedCatalog.itemFailures.at("public_item_discovery").firstId==42);
         assert(P::DescribeItemCatalogFailure(failedCatalog.itemFailures.at("public_item_discovery")).find("ID 42")!=std::string::npos);
         assert(failedCatalog.upgrades==100&&failedCatalog.index.size()==6);
+        {
+            using H=Skinventory::HttpResponse;using D=Skinventory::HttpDisposition;
+            DB::Transaction tx(db);
+            P::MarkAttempt(db,"a1_discovery_attempt",110);
+            P::DatasetAttemptEvidence discovery,upgrades;
+            for(const auto& response:{H{},H{0,{},false,D::Deferred},H{0,{},true,D::Cancelled}})discovery.Observe(response,120);
+            assert(!discovery.Observed()&&discovery.NeutralExit()&&!discovery.Record(db,"a1_discovery_attempt"));
+            assert(P::Fresh(db,"a1_discovery_attempt")==110);
+            const auto membership=P::ItemScopes(1,{1,2},{1},true,true);
+            assert(!membership.discovery&&membership.upgrade);
+            const auto newItem=P::ItemScopes(3,{1,2},{1},true,true);
+            assert(newItem.discovery&&!newItem.upgrade);
+            P::ItemScopeCompletion d(true),u(true);
+            d.Observe(3,false,false);u.Observe(1,true,true);
+            assert(!d.complete&&!d.failed&&u.complete);
+            upgrades.Observe(H{503,{},true,D::Attempted},130);
+            upgrades.Observe(H{0,{},false,D::Deferred},140);
+            assert(upgrades.Record(db,"a1_upgrades_attempt")&&P::Fresh(db,"a1_upgrades_attempt")==130);
+            P::CatalogReadiness(db,"public_pets",140,false,discovery.RetainCoverage());
+            assert(P::Fresh(db,"public_pets")==100);
+            // Each mixed observation must be newer than the previous recovery.
+            // Roll back this fixture so the following row-store case starts at 100.
+            for(bool reverse:{false,true}){
+                const int64_t failureStamp=reverse?170:150;
+                const int64_t recoveryStamp=failureStamp+10;
+                P::DatasetAttemptEvidence mixed;
+                if(reverse)mixed.Deferred();
+                mixed.Observe(H{503,{},true,D::Attempted},failureStamp);
+                if(!reverse)mixed.Deferred();
+                assert(mixed.Failed()&&!mixed.RetainCoverage());
+                P::CatalogReadiness(db,"public_pets",failureStamp,false,mixed.RetainCoverage());
+                assert(P::Fresh(db,"public_pets")==0);
+                std::string status="earlier failure";
+                P::ApplyDatasetOutcome(status,mixed.Outcome(false));
+                assert(status=="Refresh failed; cached data retained");
+                P::ApplyDatasetOutcome(status,discovery.Outcome(false));
+                assert(status=="Refresh failed; cached data retained");
+                P::DatasetAttemptEvidence recovered;recovered.Observe(H{200,{},true},recoveryStamp);
+                P::CatalogReadiness(db,"public_pets",recoveryStamp,true);
+                P::ApplyDatasetOutcome(status,recovered.Outcome(true));
+                assert(P::Fresh(db,"public_pets")==recoveryStamp&&status=="Up to date");
+                // An older genuine failure cannot invalidate newer coverage.
+                P::CatalogReadiness(db,"public_pets",failureStamp,false,mixed.RetainCoverage());
+                assert(P::Fresh(db,"public_pets")==recoveryStamp);
+            }
+        }
+        // Production row store, attempt recorder and owner finalization in
+        // the same fixture. Roll back to preserve the original pet baseline.
+        {
+            using H=Skinventory::HttpResponse;
+            DB::Transaction tx(db);
+            std::set<std::string> busy{"public_pets"};std::map<std::string,std::string> status{{"public_pets","earlier failure"}};
+            auto prior=pets;
+            P::Pet other{5,"Second","url"};
+            prior.push_back(other);P::StorePets(db,prior,110);
+            const auto changed=P::ParsePets(P::Json::parse(R"([{"id":4,"name":"Changed","icon":"url"}])"));
+            P::DatasetAttemptEvidence closing;closing.Observe(H{200,{},true},120);closing.Deferred();
+            P::StorePets(db,changed,120,false,120000000,AlterEgo::Cache::ObservationWriteOrigin::Live,closing.RetainCoverage());
+            assert(closing.Record(db,"public_pets_attempt"));
+            P::ReleaseDatasetState(busy,status,"public_pets",closing.Outcome(false));
+            assert(busy.empty()&&status.at("public_pets")=="earlier failure"&&P::Fresh(db,"public_pets")==110);
+            assert(db.Scalar("SELECT request_at FROM reference_record_watermarks WHERE dataset='public_pets' AND id=4")==120000000);
+            assert(db.Scalar("SELECT request_at FROM reference_record_watermarks WHERE dataset='public_pets' AND id=5")==110000000);
+            P::DatasetAttemptEvidence mixed;const std::set<uint32_t> expected{4,5};
+            const auto incomplete=P::NormalizePets(P::Json::parse(R"([{"id":4,"name":"Newer","icon":"url"},{"id":5,"name":123}])"),&expected);
+            assert(!incomplete.complete&&incomplete.rows.size()==1);mixed.Observe(H{200,{},true},130);mixed.Unqualified();mixed.Deferred();
+            P::StorePets(db,P::ParsePets(incomplete.rows),130,false,130000000,AlterEgo::Cache::ObservationWriteOrigin::Live,mixed.RetainCoverage());
+            mixed.Record(db,"public_pets_attempt");busy.insert("public_pets");P::ReleaseDatasetState(busy,status,"public_pets",mixed.Outcome(false));
+            assert(P::Fresh(db,"public_pets")==0&&P::Fresh(db,"public_pets_attempt")==130&&P::Read(db).pets.size()==2);
+            assert(db.Scalar("SELECT request_at FROM reference_record_watermarks WHERE dataset='public_pets' AND id=5")==110000000);
+            AlterEgo::Background::WorkerGroup rejected;busy.insert("public_pets");
+            assert(!rejected.Launch([]{assert(false);},[&]{P::ReleaseDatasetState(busy,status,"public_pets",P::DatasetOutcome::Neutral);}));
+            assert(busy.empty()&&status.at("public_pets")=="Refresh failed; cached data retained"&&P::Fresh(db,"public_pets_attempt")==130);
+            P::DatasetAttemptEvidence local;local.Deferred();local.LocalFailure();busy.insert("public_pets");
+            assert(local.Outcome(false)==P::DatasetOutcome::LocalFailure);
+            P::ReleaseDatasetState(busy,status,"public_pets",local.Outcome(false));
+            assert(busy.empty()&&P::Fresh(db,"public_pets")==0);
+            P::DatasetAttemptEvidence complete;complete.Observe(H{200,{},true},140);
+            P::StorePets(db,prior,140);complete.Record(db,"public_pets_attempt");busy.insert("public_pets");
+            P::ReleaseDatasetState(busy,status,"public_pets",complete.Outcome(true));
+            assert(P::Fresh(db,"public_pets")==140&&P::Fresh(db,"public_pets_attempt")==140&&status.at("public_pets")=="Up to date"&&busy.empty());
+        }
         {DB::Transaction tx(db);P::ClearItemCatalogFailure(db,"public_item_discovery",200);tx.Commit();}
         assert(P::Read(db).itemFailures.count("public_item_discovery")==0&&P::Read(db).itemFailures.count("public_upgrades")==1);
         {
@@ -1020,6 +1407,20 @@ int case_database_core(int, char**) {
         assert(!P::LegendSkillUsable(0,0,false,true));
         auto partialLegends=P::NormalizeLegends(P::Json::parse(R"([{"id":"Legend8","code":8,"swap":500},{"id":"Legend9","code":9,"swap":501}])"),P::Json::parse(R"([{"id":500,"name":"Invocation"}])"));
         assert(!partialLegends.complete&&partialLegends.rows.size()==1&&partialLegends.rows[0]["id"]=="Legend8");
+        const auto legendSource=P::Json::parse(R"([{"id":"Legend8","code":8,"swap":500},{"id":"Legend9","code":9,"swap":501}])");
+        assert(P::NormalizeLegendSources(legendSource).complete);
+        auto invalidLegend=legendSource;invalidLegend[1]["utilities"]=P::Json::array({-1});
+        assert(!P::NormalizeLegendSources(invalidLegend).complete);
+        {
+            namespace R=AlterEgo::RefreshEngine;
+            R::ResetMetadata();auto claim=R::ClaimIds("skills",{501,502},true);
+            const auto before=R::IdFailureObservation("skills",501);
+            claim->MarkAttempted(claim->ids.begin(),claim->ids.begin()+1);
+            claim->MarkFailureEvidence(501);claim.reset();
+            assert(R::IdFailureObservation("skills",501)>before&&R::InspectId("skills",501).retrySeconds>0);
+            assert(R::IdFailureObservation("skills",502)==R::MetadataRegistry::Clock::time_point{}&&R::InspectId("skills",502).retrySeconds==0);
+            R::ResetMetadata();
+        }
         assert(P::LegendSkillCovered(skillStamp,skillStamp+1,true));
         bool missingSwap=false;
         try{(void)P::ParseLegends(P::Json::parse(R"([{"id":"Legend8","code":8,"swap":500}])"),P::Json::array());}
@@ -1167,12 +1568,13 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name='unrelated'") == 1);
     }
     {
-        // A clean private owner never opens a foreign/older/future schema for
-        // migration, even when a writer asks to create it.
+        // The private owner accepts only the exact known predecessor for
+        // migration, never foreign, malformed, or future schemas.
         namespace Cache=AlterEgo::Cache;
         namespace Storage=AlterEgo::Storage;
         for(const auto& v:std::vector<std::pair<int,int>>{{0x41454348,34},
-            {Storage::Rev1::PublicApplicationId,1},{Storage::Rev1::AccountCacheApplicationId,2},{0,0}}){
+            {Storage::Rev1::PublicApplicationId,1},{Storage::Rev1::AccountCacheApplicationId,1},
+            {Storage::Rev1::AccountCacheApplicationId,3},{Storage::Rev1::AccountCacheApplicationId,4},{0,0}}){
             const auto root=(temp.dir/("private-reject-"+std::to_string(v.first)+"-"+std::to_string(v.second))).u8string();
             const auto path=Storage::Paths(root).AccountCache();
             std::filesystem::create_directories(path.parent_path());
@@ -1198,6 +1600,75 @@ int case_database_core(int, char**) {
         assert(Storage::ReadMigrationBytes(orphan.u8string()+"-wal")=="retain");
     }
     {
+        namespace Cache=AlterEgo::Cache;
+        namespace Storage=AlterEgo::Storage;
+        const auto root=(temp.dir/"private-wallet-migration").u8string();
+        const auto path=Storage::Paths(root).AccountCache();
+        std::filesystem::create_directories(path.parent_path());
+        {
+            DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,Storage::Rev1::AccountCacheApplicationId,1,Cache::CreateAccountCacheSchema);
+            db.Exec("INSERT INTO native_inventory_scopes VALUES('A','Wallet','','Failed',101,100);"
+                    "INSERT INTO native_wallet VALUES('A',1,0),('A',2,7);"
+                    "INSERT INTO character_snapshot VALUES(1,99);");
+        }
+        {
+            Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("PRAGMA user_version")==Storage::Rev1::AccountCacheSchemaVersion);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet")==2);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet_provenance WHERE source='api-legacy' AND observed_us=100999999")==2);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet_api_fallback")==0);
+            assert(db.Scalar("SELECT observed_us FROM native_wallet_api_observations WHERE account='A'")==100999999);
+            assert(db.Scalar("SELECT success FROM native_inventory_scopes WHERE account='A'")==100);
+            assert(db.Scalar("SELECT last_updated FROM character_snapshot")==99);
+            db.Verify();
+        }
+        {
+            Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet_provenance")==2);
+            // A persistent unexpected schema object is not a supported layout.
+            db.Exec("CREATE TRIGGER unexpected_wallet_trigger BEFORE INSERT ON native_wallet BEGIN SELECT RAISE(ABORT,'unexpected'); END");
+            bool rejected=false;
+            try{Cache::AccountCacheConnection incompatible(path.u8string(),DB::Connection::OpenMode::Existing);}
+            catch(const DB::Error&){rejected=true;}
+            assert(rejected);
+            db.Exec("DROP TRIGGER unexpected_wallet_trigger");
+            assert(db.Scalar("SELECT count(*) FROM native_wallet")==2);
+            db.Verify();
+        }
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace S=AlterEgo::Storage;
+        namespace N=AlterEgo::NativeInventory;
+        const auto root=(temp.dir/"private-wallet-v15-migration").u8string();
+        const auto path=S::Paths(root).AccountCache();
+        std::filesystem::create_directories(path.parent_path());
+        {
+            DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,15,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO native_inventory_scopes VALUES('A','Wallet','','Ready',100,100);"
+                    "INSERT INTO native_wallet VALUES('A',1,0),('A',2,7);"
+                    "INSERT INTO native_wallet_api_observations(account,observed_us) VALUES('A',100000001);"
+                    "INSERT INTO native_wallet_provenance VALUES('A',1,'live',101000001),('A',2,'api',100000001);");
+        }
+        const auto read=[&]{
+            C::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
+            auto p=N::ReadPrivateProjection(db);db.Verify();return p.wallet;
+        };
+        auto balances=read();
+        assert(balances.size()==2&&balances[0].source==N::WalletEvidence::Live&&!balances[0].apiFallback);
+        assert(balances[1].source==N::WalletEvidence::Api&&balances[1].value==7);
+        assert(N::RecordLiveWallet(root,"A",101000002,{{1,5},{2,0}}));
+        balances=read();
+        assert(!balances[0].apiFallback&&balances[1].apiFallback&&balances[1].apiFallback->value==7);
+        const std::vector<N::CurrencyBalance> api{{1,12},{2,0}};
+        N::RecordWallet(root,{"A","Wallet","","Ready",101,101},&api,101000000);
+        balances=read();
+        assert(balances[0].value==5&&balances[0].apiFallback&&balances[0].apiFallback->value==12);
+        assert(balances[1].value==0&&balances[1].apiFallback&&balances[1].apiFallback->value==0);
+    }
+    {
         namespace Cache = AlterEgo::Cache;
         const auto root = temp.dir.u8string();
         assert(!Cache::ReadAchievements(root, "Account.1234"));
@@ -1214,7 +1685,7 @@ int case_database_core(int, char**) {
             const auto path=AlterEgo::Storage::Paths(root).AccountCache();
             Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
             assert(db.Scalar("PRAGMA application_id")==AlterEgo::Storage::Rev1::AccountCacheApplicationId);
-            assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
+            assert(db.Scalar("PRAGMA user_version")==AlterEgo::Storage::Rev1::AccountCacheSchemaVersion&&db.Scalar("PRAGMA synchronous")==1);
             assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('reference_items','commerce_latest_prices','accounts','public_vault_season')")==0);
             auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
         }
@@ -1233,6 +1704,28 @@ int case_database_core(int, char**) {
         assert(Cache::ReadAchievements(root,"Account.1234",verified)->entries.at(1).current==1);
         assert(Cache::ReadAchievements(root,"Account.1234")->entries.at(1).current==2);
         assert(!Cache::ReadAchievements(root,"Account_1234",verified));
+        {
+            Cache::AchievementSnapshot projection;projection.fetchedAt=200;projection.observedUs=199000001;
+            Cache::AchievementProgress row;row.id=1;row.current=0;row.repeated=3;row.sourceFields=Cache::AchievementProgress::Current|Cache::AchievementProgress::Repeated;
+            projection.entries.emplace(1,row);
+            assert(Cache::WriteAchievements(root,"Rollover",projection));
+            auto saved=Cache::ReadAchievements(root,"Rollover");
+            assert(saved&&saved->observedUs==projection.observedUs&&saved->entries.at(1).current==0&&saved->entries.at(1).sourceFields==row.sourceFields);
+            assert(!Cache::PreferVerifiedAchievement(projection,saved->fetchedAt,saved->observedUs,true));
+            auto newer=projection;newer.observedUs++;
+            assert(Cache::WriteAchievements(root,"Rollover",newer,verified));
+            auto verifiedRead=Cache::ReadAchievements(root,"Rollover",verified);
+            assert(verifiedRead&&Cache::PreferVerifiedAchievement(*verifiedRead,saved->fetchedAt,saved->observedUs,true));
+            const auto observed=Cache::AchievementFacts(&*verifiedRead,1);
+            assert(observed.present&&observed.current==0&&observed.repeated==3&&observed.done==false&&!observed.maximum);
+            const auto sparse=Cache::AchievementFacts(&*verifiedRead,2);
+            assert(!sparse.present&&sparse.current==0&&sparse.repeated==0&&sparse.done==false&&!sparse.maximum);
+            const auto unavailable=Cache::AchievementFacts(nullptr,1);
+            assert(!unavailable.done&&!unavailable.current&&!unavailable.repeated);
+            assert(Cache::PreferVerifiedAchievement(*verifiedRead,saved->fetchedAt,0,true));
+            assert(Cache::WriteAchievements(root,"Rollover",newer));
+            assert(!Cache::WriteAchievements(root,"Rollover",projection));
+        }
         assert(!Cache::WriteAchievements(root,"Account.1234",first,verified));
         raw.fetchedAt=103;raw.entries.at(1).id=2;
         bool badRaw=false;
@@ -1372,6 +1865,52 @@ int case_database_core(int, char**) {
             assert(AD::NormalizeApiBatch({2},J::array({malformed})).rows.empty());
         }
         assert(AD::NormalizeApiBatch({1,2},J::array({raw,unlimited})).complete);
+        {
+            namespace R=AlterEgo::RefreshEngine;namespace B=AlterEgo::Background;
+            namespace N=AlterEgo::AchievementNames;
+            using H=Skinventory::HttpResponse;using HD=Skinventory::HttpDisposition;
+            TestSupport::ScratchDirectory fixture("ae-achievement-outcomes");
+            const auto ownerRoot=fixture.dir.u8string();
+            B::Workers().Open();R::ResetMetadata();
+            unsigned published=0,sends=0;
+            AD::Configure(ownerRoot,{},[&](const AD::Ptr&){++published;});
+            const std::vector<uint32_t> ids{101};
+            const auto acquire=[&](const H& response,N::RetrievalEvidence& evidence){
+                return AD::AcquirePlanned(ids,AD::MakePlan(ids,true,false),true,[&](const std::string&){++sends;return response;},&evidence);
+            };
+            N::RetrievalEvidence failure;
+            assert(acquire(H{503,{},true,HD::Attempted},failure).empty()&&failure.failed);
+            const auto prior=R::IdRetryDeadline(Cache::AchievementDefinitionWatermark,101);
+            const auto observedNow=std::time(nullptr);
+            const auto failedScope=AD::Inspect({101,999,101},observedNow);
+            assert(failedScope.count==2&&failedScope.failed==1&&failedScope.confirmed==0&&failedScope.retryDeadline>observedNow);
+            assert(AD::Inspect({999},observedNow).failed==0);
+            std::string error="prior";int64_t retryAt=100;
+            for(const auto& neutral:{H{},H{0,{},false,HD::Deferred},H{0,{},false,HD::Cancelled},H{0,{},true,HD::Cancelled}}){
+                N::RetrievalEvidence evidence;assert(acquire(neutral,evidence).empty()&&!evidence.failed);
+                assert(R::IdRetryDeadline(Cache::AchievementDefinitionWatermark,101)==prior);
+                assert(AD::Inspect(ids,std::time(nullptr)).failed==1);
+                N::ApplyNameIndexOutcome(error,retryAt,"",true,200);assert(error=="prior"&&retryAt==100);
+            }
+            auto recovered=raw;recovered["id"]=101;
+            N::RetrievalEvidence recovery;
+            assert(acquire(H{200,J::array({recovered}).dump(),true,HD::Attempted},recovery).size()==1&&!recovery.failed&&published==1);
+            assert(R::InspectId(Cache::AchievementDefinitionWatermark,101).retrySeconds==0);
+            const auto recoveredScope=AD::Inspect(ids,std::time(nullptr));
+            assert(recoveredScope.failed==0&&recoveredScope.current==1&&recoveredScope.retryDeadline==0);
+            N::ApplyNameIndexOutcome(error,retryAt,"",false,200);assert(error.empty()&&retryAt==0);
+            const auto count=sends;
+            assert(AD::AcquirePlanned(ids,AD::MakePlan(ids,false,false),false,[&](const std::string&){++sends;return H{};}).size()==1&&sends==count);
+            auto other=raw;other["id"]=102;
+            std::vector<uint32_t> mixed{102,103};
+            N::RetrievalEvidence incomplete;
+            assert(AD::AcquirePlanned(mixed,AD::MakePlan(mixed,true,false),true,[&](const std::string&){return H{206,J::array({other}).dump(),true,HD::Attempted};},&incomplete).empty()&&incomplete.failed&&published==2);
+            assert(R::InspectId(Cache::AchievementDefinitionWatermark,102).retrySeconds==0&&R::InspectId(Cache::AchievementDefinitionWatermark,103).retrySeconds>0);
+            const auto mixedScope=AD::Inspect(mixed,std::time(nullptr));
+            assert(mixedScope.confirmed==1&&mixedScope.failed==1&&mixedScope.missing);
+            AD::Configure(ownerRoot,{},{});
+            R::ResetMetadata();B::Workers().RequestStop();B::Workers().JoinAll();
+        }
         assert(Cache::WriteCatalog(root,D::Definitions,observations));
         auto inconsistent=observations;inconsistent["1"]["total_ap"]=4;
         assert(!Cache::WriteCatalog(root,D::Definitions,inconsistent));
@@ -1382,6 +1921,25 @@ int case_database_core(int, char**) {
                 {"order",1},{"icon_url","url"},{"achievements",J::array({9,8,7})}}}}}};
         assert(Cache::WriteCatalog(root,D::Groups,groups));
         assert(Cache::ReadCatalog(root,D::Groups)==groups);
+        auto partialGroups=groups;partialGroups["fetch_time"]=101;partialGroups["groups"]=J::array();
+        J committed;
+        AlterEgo::AchievementNames::RetrievalEvidence neutralGroup;
+        assert(Cache::WriteCatalog(root,D::Groups,partialGroups,0,false,&committed,neutralGroup.RetainCoverage(true,false)));
+        assert(committed.at("fetch_time")==100&&Cache::ReadCatalog(root,D::Groups)==groups);
+        AlterEgo::AchievementNames::RetrievalEvidence failedGroup;failedGroup.failed=true;
+        assert(Cache::WriteCatalog(root,D::Groups,partialGroups,0,false,&committed,failedGroup.RetainCoverage(true,false)));
+        assert(committed.at("fetch_time")==0&&committed.at("groups")==groups.at("groups")&&committed.at("categories")==groups.at("categories"));
+        auto recovery=groups;recovery["fetch_time"]=102;
+        assert(Cache::WriteCatalog(root,D::Groups,recovery));
+        namespace N=AlterEgo::AchievementNames;
+        const auto invalidMembership=N::NormalizeGroupCatalog(J::array({"g"}),J::array({{{"id","g"},{"name","New Group"},{"categories",J::array({1,2})}}}),
+            J::array({1}),J::array({{{"id",1},{"name","New Category"},{"achievements",J::array({9})}}}),false);
+        assert(invalidMembership.groupsQualified&&invalidMembership.categoriesQualified&&invalidMembership.membershipInvalid&&!invalidMembership.complete);
+        N::RetrievalEvidence membership;membership.failed=invalidMembership.membershipInvalid;
+        auto mixedGroup=invalidMembership.projection;mixedGroup["fetch_time"]=103;
+        assert(Cache::WriteCatalog(root,D::Groups,mixedGroup,0,false,&committed,membership.RetainCoverage(true,false)));
+        assert(committed.at("fetch_time")==0&&committed.at("groups")[0].at("name")=="New Group"&&committed.at("categories").contains("1"));
+        recovery["fetch_time"]=104;assert(Cache::WriteCatalog(root,D::Groups,recovery)&&Cache::ReadCatalog(root,D::Groups)==recovery);
         groups["fetch_time"]=99;assert(!Cache::WriteCatalog(root,D::Groups,groups));
         J names={{"1","Name"},{"2","Other"}};
         AlterEgo::Storage::WriteMigrationBytes(AlterEgo::Storage::Paths(root).base/"ach_name_index.json",names.dump());
@@ -1455,6 +2013,33 @@ int case_database_core(int, char**) {
         auto partial=A::Read(db,"gliders");assert(partial.stamp==0&&partial.definitions.size()==2&&partial.recordStamps.at("1")==101&&partial.recordStamps.at("2")==100);
         {DB::Transaction tx(db);assert(A::Store(db,"gliders",index,rows,102));tx.Commit();}
         A::Verify(db,"gliders",index,102);
+        // A neutral closing index preserves the earlier complete observation
+        // while still committing individually qualified rows at their own age.
+        {
+            namespace P=AlterEgo::PublicCatalog;
+            P::DatasetAttemptEvidence evidence;
+            unsigned calls=0;
+            const auto neutral=A::Acquire("gliders",[&](const std::string&){
+                if(++calls==3){evidence.Observe({0,{},false,Skinventory::HttpDisposition::Deferred},103);throw std::runtime_error("deferred");}
+                evidence.Observe({200,{},true},103);return calls==1?index:rows;
+            },[]{return int64_t(103);},[]{});
+            assert(!neutral.complete&&neutral.rows==rows&&evidence.NeutralExit());
+            DB::Transaction tx(db);
+            assert(A::Store(db,"gliders",neutral.index,neutral.rows,neutral.stamp,neutral.complete,nullptr,false,evidence.RetainCoverage()));
+            assert(A::Stamp(db,"gliders")==102&&A::Read(db,"gliders").recordStamps.at("1")==103);
+            P::DatasetAttemptEvidence mixed;unsigned mixedCalls=0;
+            auto incomplete=A::Acquire("gliders",[&](const std::string&){
+                if(++mixedCalls==3){mixed.Deferred();throw std::runtime_error("deferred");}
+                mixed.Observe({200,{},true},104);
+                return mixedCalls==1?index:A::Json::array({rows[0]});
+            },[]{return int64_t(104);},[]{});
+            if(incomplete.sourceIncomplete)mixed.Unqualified();
+            assert(!incomplete.complete&&!mixed.RetainCoverage());
+            assert(A::Store(db,"gliders",incomplete.index,incomplete.rows,incomplete.stamp,incomplete.complete,nullptr,false,mixed.RetainCoverage()));
+            auto retained=A::Read(db,"gliders");
+            assert(retained.stamp==0&&retained.recordStamps.at("1")==104&&retained.recordStamps.at("2")==103);
+            // Roll back to keep the existing fixture's later expectations.
+        }
         bad=false;try{auto malformed=rows;malformed[0]["private_account"]="not allowed";(void)A::ProjectCatalog("gliders",index,malformed);}catch(...){bad=true;}assert(bad);
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='gliders' AND id='1' AND field='default_dyes' AND ordinal=1");bad=false;try{A::Verify(db,"gliders",index,102);}catch(...){bad=true;}assert(bad);}
         A::Verify(db,"gliders",index,102);
@@ -1685,6 +2270,12 @@ int case_database_core(int, char**) {
             auto extras=Cache::ReadSkinExtras(db,681);
             assert(extras.at("description")==""&&extras.at("default_dyes")==armor.at("default_dyes")&&extras.at("dye_overrides")==armor.at("dye_overrides"));
             assert(Cache::ReadSkinExtras(db,5353).at("damage_type")=="Physical");
+            const auto geometry=Cache::ReadSkinGeometries(db,681,[]{}).at(681);
+            assert(geometry.For("Human","Male")==AlterEgo::DyeChannels::Layout({1,1,0,0}));
+            assert(geometry.For("Asura","Male")==AlterEgo::DyeChannels::Layout({0,1,-1,-1}));
+            assert(geometry.For("Human","Female")==AlterEgo::DyeChannels::UnknownLayout);
+            assert(geometry.For("","")==AlterEgo::DyeChannels::UnknownLayout);
+            assert(AlterEgo::DyeChannels::ParseGeometry(AlterEgo::DyeChannels::GeometryJson(geometry))==geometry);
             auto narrow=armor;narrow.erase("default_dyes");narrow.erase("dye_overrides");narrow["description"]="new";
             Cache::SkinRequestStamps newerStamp{{681,300}},olderStamp{{681,200}};
             assert(Cache::WriteSkins(coldRoot,P::Fashion,J::array({narrow}),&newerStamp));
@@ -1743,6 +2334,41 @@ int case_database_core(int, char**) {
         Skinventory::PriceInfo nontrade;nontrade.item_id=13;nontrade.fetched_at_unix=103;
         auto noListing=p;noListing.item_id=14;noListing.fetched_at_unix=104;noListing.sell_quantity=0;noListing.buy_price=25;
         assert(store.Write({{13,nontrade},{14,noListing}}));
+        {
+            // The production price batch helper uses the real market owner
+            // and shared claim, including a deliberately rejected write.
+            namespace R=AlterEgo::RefreshEngine;namespace B=AlterEgo::Background;
+            using namespace Skinventory;using D=HttpDisposition;
+            R::ResetMetadata();const std::string dataset="commerce_item_prices";
+            PriceRefreshProgress progress;M::Prices projection{{11,p},{12,q}};
+            auto failed=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
+            auto invalid=p;invalid.buy_price=-1;M::Prices invalidRows{{11,invalid}};
+            const HttpResponse reply{200,{},true,D::Attempted};
+            auto failure=ApplyPriceBatch({11},{11},reply,invalidRows,store.Write(invalidRows),projection,progress);
+            assert(progress.failedIds.count(11)==1&&progress.failedIds.count(12)==0);
+            failure.Release(*failed,reply);failed.reset();progress.Finish(false,true);
+            const auto prior=R::IdRetryDeadline(dataset,11);
+            const auto exact=R::InspectIds(dataset,{12,11,999});
+            assert(!exact[0].pending&&!exact[0].retrySeconds&&exact[1].retrySeconds>0&&!exact[2].retrySeconds);
+            assert(progress.retainedFailure&&projection.at(11).buy_price==p.buy_price&&R::InspectId(dataset,11).retrySeconds>0);
+            auto deferred=R::ClaimIds(dataset,{11,12},true);progress.Begin(2,true);
+            const HttpResponse paused{0,{},true,D::Cancelled};
+            auto neutral=ApplyPriceBatch({11,12},{11},paused,{},true,projection,progress);
+            assert(progress.failedIds.count(11)==1);
+            neutral.Release(*deferred,paused);deferred.reset();progress.Finish(false,true);
+            assert(progress.retainedFailure&&neutral.cacheSatisfied==std::vector<uint32_t>{12}&&R::IdRetryDeadline(dataset,11)==prior);
+            auto skipped=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
+            B::WorkerGroup rejectedWorker;
+            assert(!rejectedWorker.Launch([skipped]{assert(false);},[&]{progress.Finish(false,true);}));
+            skipped.reset();assert(progress.retainedFailure&&!R::InspectId(dataset,11).pending);
+            auto recovered=R::ClaimIds(dataset,{11},true);progress.Begin(1,true);
+            M::Prices recoveredRows{{11,p}};
+            auto success=ApplyPriceBatch({11},{11},reply,recoveredRows,store.Write(recoveredRows),projection,progress);
+            assert(progress.failedIds.empty());
+            success.Release(*recovered,reply);recovered.reset();progress.Finish(false,true);
+            assert(!progress.retainedFailure&&R::InspectId(dataset,11).retrySeconds==0);
+            R::ResetMetadata();
+        }
         assert(store.Close()&&store.Open(root,latest));
         assert(latest.at(11).sell_price==75&&latest.at(12).sell_price==40);
         auto choice=Skinventory::SelectSkinPrice({11,12},latest);
@@ -2215,6 +2841,7 @@ int case_database_core(int, char**) {
             assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Account profile'")==1);
             assert(db.Scalar("SELECT count(*) FROM native_rosters")==1);
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_wallet_api_fallback")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_access")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_sections")==0);
             assert(db.Scalar("SELECT count(*) FROM activity_scopes")==1);
@@ -2271,6 +2898,582 @@ int case_database_core(int, char**) {
         assert(!Storage::RunStartupMaintenance(root).attempted);
     }
     {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace L=AlterEgo::NativeInventory::LiveStorage;
+        namespace LS=C::LiveStorageStore;
+        namespace S=AlterEgo::Storage;
+        const auto root=(temp.dir/"private-live-storage").u8string();
+        const S::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
+        // Exercise populated revision 3 -> 4, not only new databases.
+        {
+            DB::Connection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,3,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1);"
+                "INSERT INTO native_inventory_scopes VALUES('A','Bank','','Ready',100,100);"
+                "INSERT INTO native_inventory_slots VALUES('A','Bank','','0',11,2,1,'',-1,-1);"
+                "INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',100000001);");
+        }
+        C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==S::Rev1::AccountCacheSchemaVersion);
+        assert(db.Scalar("SELECT quantity FROM native_inventory_slots")==2);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        const auto known=[](uint32_t n){return GWL_U32{GWL_VALUE_KNOWN,n};};
+        const GWL_ItemRow occupied{GWL_ITEM_POSITION,0,0,GWL_SLOT_OCCUPIED,known(11),known(5),{}},
+            empty{GWL_ITEM_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
+        GWL_BoundItemRow bound{occupied,{}};
+        bound.binding.account_bound=known(0);bound.binding.character_bound=known(1);
+        bound.binding.owner_state=GWL_OWNER_KNOWN;std::memcpy(bound.binding.bound_character,"Other",5);
+        const auto bank=L::QualifyBoundReply(L::Domain::Bank,"A","",GWL_PARTIAL,{bound,{empty,{}}},true);assert(bank);
+        const auto bankFields=LS::Fields(L::Domain::Bank,address,*bank);assert(bankFields&&bankFields->size()==2);
+        assert(LS::Capture(root,L::Domain::Bank,address,100000001,*bank,[]{return true;}).Complete(2));
+        auto receipt=LS::Capture(root,L::Domain::Bank,address,100000002,*bank,[]{return true;});
+        assert(receipt.Complete(2));
+        auto rows=LS::Read(db,L::Domain::Bank,address);
+        assert(rows.size()==2&&rows[0].field.quantity==5&&rows[1].field.item==0&&rows[1].field.quantity==0);
+        assert(rows[0].Eligible(receipt.stamp)&&!rows[0].Eligible(0)&&!rows[0].Eligible(receipt.stamp+1));
+        assert(db.Scalar("SELECT quantity FROM native_inventory_slots")==2);
+        assert(db.Scalar("SELECT success FROM native_inventory_scopes")==100);
+        // The ordinary publication retains its API stock exactly once.
+        // Contradictions protect stock eligibility, not API activity status.
+        auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(projection.states.size()==1&&projection.states[0].liveConflict&&projection.states[0].status=="Ready");
+        assert(projection.states[0].liveConflictScoped&&projection.positionConflicts.count({"A","Bank","",11})==1);
+        assert(projection.rows.size()==1&&projection.rows[0].slot.count==2);
+        // A partial observation of another coordinate cannot invalidate
+        // an independently qualified API row outside that observation.
+        db.Exec("INSERT INTO native_inventory_slots VALUES('A','Bank','','2',44,3,1,'',-1,-1)");
+        db.Exec("INSERT INTO native_inventory_slots VALUES('A','Bank','','@installed/0-0/0',777,1,1,'',-1,-1)");
+        const auto scoped=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(scoped.states[0].liveConflictScoped&&scoped.positionConflicts.count({"A","Bank","",11})==1);
+        assert(scoped.positionConflicts.count({"A","Bank","",44})==0&&scoped.rows.size()==3);
+        assert(scoped.positionConflicts.count({"A","Bank","",777})==1);
+        db.Exec("DELETE FROM native_inventory_slots WHERE account='A' AND scope='Bank' AND position='@installed/0-0/0'");
+        db.Exec("DELETE FROM native_inventory_slots WHERE account='A' AND scope='Bank' AND position='2'");
+        assert(projection.liveItems.size()==2);
+        const auto& emptyEvidence=projection.liveItems[0];
+        assert(emptyEvidence.slot.scope=="Bank"&&emptyEvidence.slot.position=="1"&&
+            emptyEvidence.slot.id==0&&emptyEvidence.slot.count==0&&emptyEvidence.observedUs==100000002);
+        const auto& occupiedEvidence=projection.liveItems[1];
+        assert(occupiedEvidence.slot.id==11&&occupiedEvidence.slot.count==5&&occupiedEvidence.slot.position=="0");
+        assert(occupiedEvidence.slot.binding==AlterEgo::NativeInventory::Binding::Character&&occupiedEvidence.slot.boundTo=="Other"&&occupiedEvidence.observedUs==100000002);
+        assert(rows[0].field.binding&&rows[0].field.binding->accountBound==false&&rows[0].field.binding->owner=="Other");
+        auto matching=occupied;matching.quantity=known(2);
+        const auto agreement=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{matching});assert(agreement);
+        assert(LS::Capture(root,L::Domain::Bank,address,100000003,*agreement,[]{return true;}).Complete(1));
+        assert(!LS::Read(db,L::Domain::Bank,address).front().field.binding);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_binding")==0);
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(!projection.states[0].liveConflict); // omitted API position is not a contradiction
+        auto change=occupied;change.quantity=known(7);
+        const auto partial=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{change});assert(partial);
+        receipt=LS::Capture(root,L::Domain::Bank,address,100000004,*partial,[]{return true;});
+        assert(receipt.Complete(1));rows=LS::Read(db,L::Domain::Bank,address);
+        assert(rows[0].field.quantity==7&&rows[0].Eligible(receipt.stamp)&&!rows[1].Eligible(receipt.stamp));
+        receipt=LS::Capture(root,L::Domain::Bank,address,100000002,*bank,[]{return true;});
+        assert(receipt.fields.empty()&&LS::Read(db,L::Domain::Bank,address)[0].field.quantity==7);
+        int fences=0;
+        assert(LS::Capture(root,L::Domain::Bank,address,100000005,*bank,[&]{return ++fences<3;}).fields.empty());
+        assert(LS::Read(db,L::Domain::Bank,address)[0].observedUs==100000004);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        auto wrong=address;wrong.binding.revision++;
+        assert(LS::Read(db,L::Domain::Bank,wrong).empty());
+        assert(LS::Capture(root,L::Domain::Bank,wrong,100000004,*bank,[]{return true;}).fields.empty());
+        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000004");
+        rows=LS::Read(db,L::Domain::Bank,address);
+        assert(rows[0].Eligible(100000004)&&rows[0].apiUs==100000004);
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(projection.states[0].liveConflict&&projection.liveItems.size()==2); // equal request start preserves the conflict
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& row){
+            return row.slot.id==11&&row.slot.count==7&&row.observedUs==100000004&&row.apiUs==100000004;
+        }));
+        const auto setBankStart=[&](int64_t stamp){
+            auto q=db.Prepare("UPDATE native_inventory_slot_stamps SET observed_us=? WHERE scope='Bank'");
+            q.Bind(1,stamp);q.Execute();
+        };
+        constexpr auto buffer=AlterEgo::RefreshEngine::PrecedenceUs;
+        setBankStart(100000004+buffer-1);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(100000004+buffer);
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(100000004);
+        const auto equalReceipt=LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;});
+        assert(equalReceipt.fields.size()==1&&equalReceipt.fields.front().item==0); // independent empty coordinate
+        assert(LS::Capture(root,L::Domain::Bank,address,100000004,*bank,[]{return true;}).fields.empty()); // same-source replay
+        db.Exec("DELETE FROM native_inventory_slot_stamps");
+        assert(LS::ApiWatermark(db,L::Domain::Bank,address)==100999999);
+        // A complete extent removes obsolete coordinates without
+        // manufacturing empty slots. Its durable protection survives receipt
+        // expiration and a stale replay; newer comparable evidence resolves it.
+        db.Exec("INSERT INTO native_inventory_slots VALUES('A','Bank','','2',11,2,1,'',-1,-1)");
+        auto beyond=matching;beyond.position=2;
+        const auto extended=L::Qualify(L::Domain::Bank,"A","",L::Extent{3,{},true},GWL_PARTIAL,{beyond});assert(extended);
+        assert(LS::Capture(root,L::Domain::Bank,address,101000000,*extended,[]{return true;}).Complete(1));
+        const auto whole=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_OK,{matching,empty});assert(whole&&whole->completePositions);
+        receipt=LS::Capture(root,L::Domain::Bank,address,101000001,*whole,[]{return true;});
+        assert(receipt.Complete(2)&&receipt.completePositions);
+        assert(LS::Read(db,L::Domain::Bank,address).size()==2);
+        assert(db.Scalar("SELECT positions FROM private_live_storage_coverage WHERE scope='Bank'")==2);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_slots WHERE scope='Bank'")==2);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        assert(LS::Capture(root,L::Domain::Bank,address,101000000,*extended,[]{return true;}).fields.empty());
+        assert(LS::Read(db,L::Domain::Bank,address).size()==2);
+        assert(LS::Capture(root,L::Domain::Bank,address,101000002,*extended,[]{return true;}).Complete(1));
+        // A newer omitted coordinate must not be pruned by an older
+        // complete reply even when every submitted field wins its write.
+        auto newer=LS::Capture(root,L::Domain::Bank,address,101000004,*extended,[]{return true;});
+        assert(newer.Complete(1)&&!newer.completePositions);
+        auto olderWhole=LS::Capture(root,L::Domain::Bank,address,101000003,*whole,[]{return true;});
+        assert(olderWhole.Complete(2)&&!olderWhole.completePositions);
+        assert(LS::Read(db,L::Domain::Bank,address).size()==3);
+        assert(db.Scalar("SELECT observed_us FROM private_live_storage_coverage WHERE scope='Bank'")==101000001);
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        receipt=LS::Capture(root,L::Domain::Bank,address,101000005,*whole,[]{return true;});
+        assert(receipt.Complete(2)&&receipt.completePositions);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        // Restore the API start, then test the exact extent boundary.
+        db.Exec("INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',101000006) ON CONFLICT(account,scope,character) DO UPDATE SET observed_us=excluded.observed_us");
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(101000005+buffer);
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(101000006); // independent fixture for the next observation
+        // Occupied unknown quantities survive retention and do not erase a
+        // comparable API count. A different item still contradicts occupancy.
+        auto unknownQuantity=occupied;unknownQuantity.quantity={};
+        auto unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_OK,{unknownQuantity,empty});
+        assert(unknownBank&&unknownBank->completePositions);
+        receipt=LS::Capture(root,L::Domain::Bank,address,101000007,*unknownBank,[]{return true;});
+        assert(receipt.Complete(2)&&receipt.completePositions);
+        assert(db.Scalar("SELECT observed_us FROM private_live_storage_coverage WHERE scope='Bank'")==101000007);
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        // The newer complete extent contradicts the old out-of-extent API
+        // occupant even though the matching in-extent quantity is unknown.
+        assert(projection.states[0].liveConflict);
+        AlterEgo::NativeInventory::LiveItemAdmission current;
+        current.account="A";current.character="Hero";current.receipts={{"Bank",101000007}};
+        current.completeRows={{"Bank",2}};
+        assert(current.CompleteScope(projection.liveItems,"A","Bank",""));
+        assert(!current.CompleteQuantities(projection.liveItems,"A","Bank",""));
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& row){
+            return row.slot.id==11&&row.slot.position=="0"&&!AlterEgo::NativeInventory::LiveQuantityKnown(row.slot);
+        }));
+        assert(db.Scalar("SELECT quantity FROM native_inventory_slots WHERE scope='Bank' AND position='0'")==2);
+        unknownQuantity.item_id=known(12);
+        unknownBank=L::Qualify(L::Domain::Bank,"A","",L::Extent{2,{},true},GWL_PARTIAL,{unknownQuantity,empty});
+        assert(unknownBank&&LS::Capture(root,L::Domain::Bank,address,101000008,*unknownBank,[]{return true;}).Complete(2));
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(101000009);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        setBankStart(101000008+buffer);
+        assert(!AlterEgo::NativeInventory::ReadPrivateProjection(db).states[0].liveConflict);
+        // Character-scoped and shared account observations remain independent.
+        const GWL_ItemRow bagRow{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(1)};
+        const auto bag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},GWL_OK,{occupied,bagRow});assert(bag&&bag->completePositions);
+        const auto shared=L::Qualify(L::Domain::Shared,"A","",L::Extent{2,{},true},GWL_PARTIAL,{empty});assert(shared);
+        receipt=LS::Capture(root,L::Domain::Bags,address,101000000,*bag,[]{return true;});
+        assert(receipt.Complete(2)&&receipt.completePositions);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage")==2);
+        assert(LS::Capture(root,L::Domain::Shared,address,101000000,*shared,[]{return true;}).Complete(1));
+        assert(LS::Read(db,L::Domain::Bags,address).size()==2);
+        assert(LS::Read(db,L::Domain::Shared,address).size()==1);
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(projection.liveItems.size()==5);
+        const auto hasLive=[&](const auto& predicate){
+            return std::any_of(projection.liveItems.begin(),projection.liveItems.end(),predicate);
+        };
+        assert(hasLive([](const auto& row){return row.slot.scope=="Shared inventory"&&row.slot.id==0&&
+            row.slot.count==0&&row.slot.position=="1"&&row.slot.character.empty();}));
+        assert(hasLive([](const auto& row){return row.slot.character=="Hero"&&row.slot.id==11;}));
+        assert(hasLive([](const auto& row){return AlterEgo::NativeInventory::EquippedBagObservation(row.slot)&&
+            row.slot.character=="Hero"&&row.slot.id==99;}));
+        assert(hasLive([](const auto& row){return row.slot.scope=="Bank"&&row.slot.id==12&&row.apiUs>row.observedUs;}));
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==1);
+        // Parent replacement retires incomparable historical child
+        // evidence, not the API snapshot or an inferred empty slot.
+        auto replacement=bagRow;replacement.item_id=known(98);replacement.bag_capacity=known(2);
+        auto nextItem=occupied;nextItem.position=1;nextItem.item_id=known(12);nextItem.quantity={};
+        const auto newBag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{2u},true},
+            GWL_PARTIAL,{nextItem,replacement});assert(newBag);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000002,*newBag,[]{return true;}).Complete(2));
+        auto children=LS::Read(db,L::Domain::Bags,address);
+        assert(children.size()==2&&children[0].field.position==1&&children[0].field.item==12&&
+            children[0].field.quantity==0&&children[1].field.item==98);
+        const auto lateChild=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},
+            GWL_PARTIAL,{occupied});assert(lateChild);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000001,*lateChild,[]{return true;}).fields.empty());
+        assert(LS::Read(db,L::Domain::Bags,address).size()==2);
+        // A missing position is not an empty one: the same parent
+        // observed without children preserves older child evidence.
+        const auto sameBag=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{2u},true},
+            GWL_PARTIAL,{replacement});assert(sameBag);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000003,*sameBag,[]{return true;}).Complete(1));
+        children=LS::Read(db,L::Domain::Bags,address);
+        assert(children.size()==2&&children[0].observedUs==101000002);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000004,*lateChild,[]{return true;}).Complete(1));
+        // Independently smaller capacity removes only coordinates
+        // beyond the new extent; same-item in-range evidence survives.
+        replacement.bag_capacity=known(1);
+        const auto smaller=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{1u},true},
+            GWL_PARTIAL,{replacement});assert(smaller);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000005,*smaller,[]{return true;}).Complete(1));
+        children=LS::Read(db,L::Domain::Bags,address);
+        assert(children.size()==2&&children[0].field.position==0&&children[0].field.item==11);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000004,*newBag,[]{return true;}).fields.empty());
+        const GWL_ItemRow emptyBag{GWL_BAG_POSITION,0,0,GWL_SLOT_EMPTY,{},{},{}};
+        const auto removed=L::Qualify(L::Domain::Bags,"A","Hero",L::Extent{0,{0u},true},
+            GWL_PARTIAL,{emptyBag});assert(removed);
+        int bagFences=0;
+        assert(LS::Capture(root,L::Domain::Bags,address,101000006,*removed,[&]{return ++bagFences<3;}).fields.empty());
+        assert(LS::Read(db,L::Domain::Bags,address).size()==2);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000006,*removed,[]{return true;}).Complete(1));
+        children=LS::Read(db,L::Domain::Bags,address);
+        assert(children.size()==1&&children[0].field.kind==GWL_BAG_POSITION&&!children[0].field.item);
+        assert(LS::Capture(root,L::Domain::Bags,address,101000005,*lateChild,[]{return true;}).fields.empty());
+        S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Characters);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_values WHERE scope='Bags'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage WHERE scope='Bags'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_values")==3);
+        S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Inventory);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_values")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_live_storage_coverage")==0);
+        db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace L=AlterEgo::NativeInventory::LiveStorage;
+        namespace LS=C::LiveStorageStore;
+        namespace S=AlterEgo::Storage;
+        const auto root=(temp.dir/"private-live-quantity-conflicts").u8string();
+        const S::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
+        // Populate revision 9 before migrating; historical known counts
+        // remain exactly as originally observed.
+        {
+            DB::Connection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,9,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1);"
+                "INSERT INTO native_inventory_scopes VALUES('A','Bank','','Ready',100,100),('A','Shared inventory','','Ready',100,100),('A','Bags','Hero','Ready',100,100);"
+                "INSERT INTO native_inventory_slots VALUES('A','Bank','','0',11,10,1,'',-1,-1),('A','Shared inventory','','0',11,10,1,'',-1,-1),('A','Bags','Hero','0/0',11,10,1,'',-1,-1);"
+                "INSERT INTO native_inventory_slot_stamps VALUES('A','Bank','',100000001),('A','Shared inventory','',100000001),('A','Bags','Hero',100000001);"
+                "INSERT INTO private_live_storage_values VALUES('A','Bank','',0,0,1,0,0,100000002,11,4,0);");
+        }
+        C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        for(auto domain:{L::Domain::Bank,L::Domain::Shared,L::Domain::Bags}){
+            const auto scope=std::string(L::Scope(domain)),character=domain==L::Domain::Bags?std::string("Hero"):std::string{};
+            const auto position=character.empty()?"0":"0/0";
+            const auto field=[](uint32_t id,uint32_t n){return LS::Field{GWL_ITEM_POSITION,0,0,id,n,0};};
+            const auto save=[&](int64_t stamp,std::vector<LS::Field> fields,bool commit=true){
+                DB::Transaction tx(db);LS::Receipt receipt;
+                assert(LS::Store(db,domain,address,stamp,fields,&receipt));
+                if(commit)tx.Commit();
+                return receipt;
+            };
+            const auto conflict=[&](DB::Connection& conn){
+                return LS::ReadConflicts(conn).count({address.account,scope,character})!=0;
+            };
+            const auto api=[&](int64_t stamp,int64_t n){
+                auto q=db.Prepare("UPDATE native_inventory_slots SET quantity=? WHERE account='A' AND scope=? AND character=? AND position=?");
+                q.Bind(1,n);q.Bind(2,scope);q.Bind(3,character);q.Bind(4,std::string(position));q.Execute();
+                auto t=db.Prepare("UPDATE native_inventory_slot_stamps SET observed_us=? WHERE account='A' AND scope=? AND character=?");
+                t.Bind(1,stamp);t.Bind(2,scope);t.Bind(3,character);t.Execute();
+            };
+            save(100000003,{field(11,4)});assert(conflict(db));
+            save(100000004,{field(11,0)});assert(conflict(db));
+            assert(LS::Read(db,domain,address)[0].field.quantity==0);
+            {
+                C::AccountCacheConnection reopened(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+                assert(conflict(reopened));
+                auto p=AlterEgo::NativeInventory::ReadPrivateProjection(reopened);
+                assert(std::any_of(p.liveItems.begin(),p.liveItems.end(),[&](const auto& row){
+                    return row.slot.scope==scope&&row.slot.character==character&&row.slot.id==11&&row.slot.count==0;
+                }));
+            }
+            assert(save(100000003,{field(11,10)}).fields.empty());
+            assert(save(100000004,{field(11,10)}).fields.empty());assert(conflict(db));
+            save(100000005,{field(11,10)},false);assert(conflict(db));
+            save(100000005,{field(11,10)});assert(!conflict(db));
+            save(100000006,{field(11,4)});save(100000008,{field(11,0)});assert(conflict(db));
+            api(100000007,4);assert(!conflict(db)); // quantity watermark, not latest unknown
+            api(100000009,10);assert(conflict(db));
+            api(100000006+AlterEgo::RefreshEngine::PrecedenceUs,10);assert(!conflict(db));
+            api(100000009,10);
+            save(100000010,{field(11,4)});save(100000011,{field(11,0)});assert(conflict(db));
+            api(100000012,10);assert(conflict(db));
+            api(100000010+AlterEgo::RefreshEngine::PrecedenceUs,10);assert(!conflict(db));
+            api(100000012,10);
+            save(100000013,{field(0,0)});assert(conflict(db));
+            save(100000014,{field(11,0)});assert(conflict(db)); // replacement not quantity agreement
+            save(100000015,{field(11,10)});assert(!conflict(db));
+            save(100000016,{field(12,6)});assert(conflict(db));
+            save(100000017,{field(11,0)});assert(conflict(db)); // no cross-occupant donation
+            save(100000018,{field(11,10)});assert(!conflict(db));
+            save(100000019,{field(11,4)});
+            auto elsewhere=field(11,9);elsewhere.position=1;
+            save(100000020,{elsewhere});assert(conflict(db)); // omission, independent coordinate
+            save(100000021,{field(11,0)});assert(conflict(db));
+            auto wrong=address;++wrong.binding.revision;
+            LS::Receipt rejected;assert(!LS::Store(db,domain,wrong,100000022,{field(11,10)},&rejected));
+            assert(conflict(db));
+            save(100000022,{field(11,10)});assert(!conflict(db));
+            // A move carries occupancy on each coordinate independently.
+            save(100000023,{field(0,0),elsewhere});assert(conflict(db));
+            auto positions=LS::Read(db,domain,address);
+            assert(positions.size()==2&&positions[0].field.item==0&&positions[1].field.item==11&&positions[1].field.quantity==9);
+            elsewhere.item=0;elsewhere.quantity=0;
+            save(100000024,{field(11,10),elsewhere});assert(!conflict(db));
+        }
+        // A parent retirement must also retire the protective child row.
+        {
+            const auto domain=L::Domain::Bags;
+            const LS::Field parent{GWL_BAG_POSITION,0,0,99,0,2};
+            const LS::Field child{GWL_ITEM_POSITION,0,0,11,4,0};
+            const LS::Field unknown{GWL_ITEM_POSITION,0,0,11,0,0};
+            const LS::Field otherBag{GWL_BAG_POSITION,0,1,98,0,2};
+            const LS::Field otherChild{GWL_ITEM_POSITION,1,0,11,9,0};
+            const auto save=[&](int64_t stamp,const std::vector<LS::Field>& fields){
+                DB::Transaction tx(db);assert(LS::Store(db,domain,address,stamp,fields));tx.Commit();
+            };
+            save(100000025,{parent,child,otherBag,otherChild});
+            save(100000026,{parent,unknown});
+            assert(db.Scalar("SELECT count(*) FROM private_live_storage_quantity_evidence WHERE scope='Bags' AND container=0")==1);
+            assert(db.Scalar("SELECT quantity FROM private_live_storage_values WHERE scope='Bags' AND kind=1 AND container=1 AND position=0")==9);
+            auto replacement=parent;replacement.item=97;
+            save(100000027,{replacement});
+            assert(db.Scalar("SELECT count(*) FROM private_live_storage_quantity_evidence WHERE scope='Bags' AND container=0")==0);
+            assert(db.Scalar("SELECT quantity FROM private_live_storage_values WHERE scope='Bags' AND kind=1 AND container=1 AND position=0")==9);
+
+            // The API rows remain durable. Protective conflicts follow only
+            // excluded bag geometry, not every position in a resized bag.
+            db.Exec("INSERT INTO native_character_bags(account,character,position,item_id,capacity) VALUES('A','Hero',0,97,4),('A','Hero',1,98,4);"
+                "INSERT INTO native_inventory_slots VALUES('A','Bags','Hero','0/3',104044,10,1,'',-1,-1),('A','Bags','Hero','0/1',104044,2,1,'',-1,-1),('A','Bags','Hero','1/1',104044,4,1,'',-1,-1),('A','Bags','Hero','@installed/0-0/0/3',777,10,1,'',-1,-1)");
+            const auto check=[&](DB::Connection& connection,const std::set<std::string>& expected,bool socketConflict){
+                const auto p=AlterEgo::NativeInventory::ReadPrivateProjection(connection);
+                const auto it=p.positionConflictRows.find({"A","Bags","Hero",104044});
+                assert((it==p.positionConflictRows.end()?std::set<std::string>{}:it->second)==expected);
+                assert((p.positionConflicts.count({"A","Bags","Hero",777})!=0)==socketConflict);
+                assert(connection.Scalar("SELECT count(*) FROM native_inventory_slots WHERE scope='Bags' AND item_id=104044")==3);
+            };
+            save(100000028,{replacement});check(db,{"0/3"},true);
+            {
+                C::AccountCacheConnection reopened(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+                check(reopened,{"0/3"},true);
+            }
+            replacement.capacity=0;save(100000029,{replacement});check(db,{},false);
+            replacement.item=0;save(100000030,{replacement});check(db,{"0/1","0/3"},true);
+            replacement.item=97;replacement.capacity=4;save(100000031,{replacement});check(db,{},false);
+        }
+        db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace LC=C::LiveConfigurationStore;
+        namespace S=AlterEgo::Storage;
+        const auto path=(temp.dir/"private-build-revision16.db").u8string();
+        {
+            DB::Connection db(path,DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,16,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,3,2,0,0,100,4,0,0,0,0,90,0,100);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,3,2,1,0,101,4,8,12,0,0,101,0,0);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,3,2,2,0,102,0,0,0,0,0,0,0,0);");
+        }
+        C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==S::Rev1::AccountCacheSchemaVersion);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=16")==1);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        auto history=LC::Read(db,address);
+        assert(history.size()==3);
+        const auto anon=std::find_if(history.begin(),history.end(),[](const auto& row){return LC::AnonymousSpecialization(row.field);});
+        assert(anon!=history.end()&&anon->field.empty_traits==5&&anon->observedUs==100&&anon->traitUs[0]==90&&anon->traitUs[2]==100);
+        assert(std::any_of(history.begin(),history.end(),[](const auto& row){return row.field.position==1&&row.field.values[0]==8&&row.observedUs==101;}));
+        assert(std::any_of(history.begin(),history.end(),[](const auto& row){return row.field.position==2&&row.field.count==0&&row.observedUs==102;}));
+        DB::Transaction tx(db);
+        const LC::Field parent{LC::Kind::Specialization,2,0,0,4,{7,0,0,0}};
+        std::vector<LC::Field> winners;
+        assert(LC::Store(db,address,100,{parent},&winners)&&winners.empty());
+        assert(LC::Store(db,address,103,{parent},&winners)&&winners.size()==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=16")==0);
+        assert(LC::Read(db,address).size()==3);
+        tx.Commit();db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace LC=C::LiveConfigurationStore;
+        namespace S=AlterEgo::Storage;
+        namespace P=AlterEgo::Live::Configuration::Persistence;
+        const auto path=(temp.dir/"private-extended-configuration-v20.db").u8string();
+        {
+            DB::Connection db(path,DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,20,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Ranger','Human',1);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,7,2,20,0,100,1,42,0,0,0,0,0,0);"
+                "INSERT INTO private_live_equipment_binding VALUES('A','Hero',7,2,20,100,42,0,1,0,2,'Other');");
+        }
+        C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==23);
+        assert(db.Scalar("SELECT count(*) FROM private_live_equipment_binding WHERE observed_us=100 AND item_id=42 AND owner='Other' AND account_bound=0")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 17 AND 24")==0);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        DB::Transaction tx(db);
+        AlterEgo::BuildTemplate ranger;ranger.tab=2;ranger.profession="Ranger";ranger.is_active=true;
+        ranger.aquatic_skills.empty_slots=1;ranger.aquatic_skills.utilities[0]=77;
+        ranger.pets_known=true;ranger.pets.terrestrial[0]=7;ranger.pets_empty_slots=2;
+        const auto fields=P::BuildFields(2,&ranger);
+        std::vector<LC::Field> winners;
+        assert(LC::Store(db,address,110,fields,&winners)&&winners.size()==5);
+        auto admitted=P::AdmittedBuild(ranger,LC::Receipt{winners});
+        assert(admitted&&admitted->aquatic_skills.empty_slots==1&&admitted->aquatic_skills.utilities[0]==77);
+        assert(admitted->pets_empty_slots==2&&admitted->pets.terrestrial[0]==7);
+        assert(LC::Store(db,address,110,fields,&winners)&&winners.empty());
+        assert(LC::Store(db,address,109,fields,&winners)&&winners.empty());
+        AlterEgo::Character api;api.profession="Ranger";auto stale=ranger;
+        stale.aquatic_skills.heal=8;stale.aquatic_skills.empty_slots=0;
+        stale.pets.terrestrial[1]=9;stale.pets_empty_slots=0;api.build_tabs={stale};
+        AlterEgo::Live::Configuration::BuildConflicts conflict;
+        P::RetainBuildProtection(conflict,api,LC::Read(db,address));
+        assert(conflict.BodyMask(2)==((1u<<18)|(1u<<24)));
+        LC::Field base{LC::Kind::Item,2,14,0,1,{43}};
+        LC::Field unused{LC::Kind::Upgrade2,2,14,43,1,{2}};
+        assert(!LC::Store(db,address,111,{unused},&winners));
+        assert(LC::Store(db,address,111,{unused,base},&winners)&&winners.size()==2);
+        const auto history=LC::Read(db,address);
+        const auto socket=std::find_if(history.begin(),history.end(),[](const auto& row){return row.field.kind==LC::Kind::Upgrade2;});
+        assert(socket!=history.end()&&socket->Eligible(111,43)&&!socket->Eligible(110,43)&&!socket->Eligible(111,44));
+        base.values[0]=44;
+        assert(LC::Store(db,address,112,{base},&winners)&&winners.size()==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=21")==0);
+        tx.Commit();db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace S=AlterEgo::Storage;
+        namespace LC=C::LiveConfigurationStore;
+        namespace P=AlterEgo::Live::Configuration::Persistence;
+        const auto path=(temp.dir/"private-empty-stat-v21.db").u8string();
+        {
+            DB::Connection db(path,DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,21,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Ranger','Human',1);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,7,2,14,0,100,1,42,0,0,0,0,0,0);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,8,2,14,42,100,1,61,0,0,0,0,0,0);"
+                "INSERT INTO private_live_configuration_values VALUES('A','Hero',1,1,21,2,14,42,100,1,2,0,0,0,0,0,0);"
+                "INSERT INTO private_live_equipment_binding VALUES('A','Hero',7,2,14,100,42,0,1,0,2,'Other');");
+        }
+        C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==23);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values")==3);
+        assert(db.Scalar("SELECT count(*) FROM private_live_equipment_binding WHERE owner='Other' AND observed_us=100")==1);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        DB::Transaction tx(db);
+        LC::Field base{LC::Kind::Item,2,14,0,1,{42}},empty{LC::Kind::Stat,2,14,42,0,{}};
+        std::vector<LC::Field> winners;
+        assert(LC::Valid(empty));
+        assert(!LC::Store(db,address,110,{empty},&winners));
+        assert(LC::Store(db,address,110,{base,empty},&winners)&&winners.size()==2);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=8 AND value_count=0 AND value1=0")==1);
+        AlterEgo::Character gear;gear.profession="Ranger";gear.active_equipment_tab=2;
+        auto observed=P::AdmittedEquipment(gear,LC::Receipt{winners});
+        assert(observed&&observed->equipment.size()==1&&observed->equipment[0].stat_explicitly_empty);
+        auto positive=empty;positive.count=1;positive.values[0]=61;
+        assert(LC::Store(db,address,109,{base,positive},&winners)&&winners.empty());
+        assert(LC::Store(db,address,110,{base,positive},&winners)&&winners.empty());
+        assert(LC::Store(db,address,111,{base},&winners)&&winners.size()==1);
+        observed=P::AdmittedEquipment(gear,LC::Receipt{winners});
+        assert(observed&&!observed->equipment[0].stat_explicitly_empty&&!observed->equipment[0].stat_id);
+        assert(LC::Store(db,address,112,{base,positive},&winners)&&winners.size()==2);
+        observed=P::AdmittedEquipment(gear,LC::Receipt{winners});
+        assert(observed&&observed->equipment[0].stat_id==61&&!observed->equipment[0].stat_explicitly_empty);
+        assert(LC::Store(db,address,113,{base,empty},&winners)&&winners.size()==2);
+        base.values[0]=43;
+        assert(LC::Store(db,address,114,{base},&winners)&&winners.size()==1);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind=8")==0);
+        tx.Commit();db.Verify();
+    }
+    {
+        namespace C=AlterEgo::Cache;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace M=C::LiveMaterialsStore;
+        namespace S=AlterEgo::Storage;
+        const auto root=(temp.dir/"private-live-materials").u8string();
+        const S::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
+        {
+            DB::Connection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,4,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1);"
+                "INSERT INTO native_inventory_scopes VALUES('A','Materials','','Ready',100,100);"
+                "INSERT INTO native_inventory_slots VALUES('A','Materials','','9',11,2,0,'',-1,-1);"
+                "INSERT INTO native_inventory_slots VALUES('A','Materials','','1',12,0,0,'',-1,-1);"
+                "INSERT INTO native_inventory_slot_stamps VALUES('A','Materials','',100000001);"
+                "INSERT INTO private_live_storage_values VALUES('A','Bank','',0,0,1,0,0,100000002,11,2,0);");
+        }
+        C::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==S::Rev1::AccountCacheSchemaVersion&&db.Scalar("SELECT count(*) FROM private_live_storage_values")==1);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        const auto current=[] {return true;};
+        assert(M::Capture(root,address,100000001,{{11,0}},current));
+        assert(M::Capture(root,address,100000002,{{11,0},{12,0},{13,INT64_C(4294967296)}},current));
+        assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==INT64_C(4294967296));
+        auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(projection.states.size()==1&&!projection.states[0].liveConflict);
+        assert(projection.materialConflicts.size()==1&&projection.materialConflicts.count({"A",11}));
+        assert(projection.rows.size()==1&&projection.rows[0].slot.count==2);
+        assert(projection.liveItems.size()==4); // retained bank plus three material IDs
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& r){
+            return r.slot.scope=="Materials"&&r.slot.id==11&&r.slot.count==0&&r.observedUs==100000002;
+        }));
+        assert(!M::Capture(root,address,100000002,{{11,9}},current));
+        assert(M::Capture(root,address,100000003,{{11,2},{13,0}},current));
+        assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==0);
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).materialConflicts.empty());
+        // Repeated ArenaNet entries are valid distinct reported coordinates.
+        db.Exec("INSERT INTO native_inventory_slots VALUES('A','Materials','','10',11,3,0,'',-1,-1);");
+        assert(M::Capture(root,address,100000004,{{11,1},{12,1},{13,9}},current));
+        assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=13")==9);
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(!projection.states[0].liveConflict&&projection.materialConflicts.size()==1&&projection.materialConflicts.count({"A",12}));
+        assert(projection.rows.size()==2);
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& r){
+            return r.slot.scope=="Materials"&&r.slot.id==11&&!r.materialComparable;
+        }));
+        int fences=0;
+        assert(!M::Capture(root,address,100000005,{{12,0}},[&]{return ++fences<3;}));
+        assert(db.Scalar("SELECT quantity FROM private_live_material_values WHERE item_id=12")==1);
+        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000006");
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).materialConflicts.count({"A",12}));
+        auto reconcileMaterial=db.Prepare("UPDATE native_inventory_slot_stamps SET observed_us=?");
+        reconcileMaterial.Bind(1,100000004+AlterEgo::RefreshEngine::PrecedenceUs);reconcileMaterial.Execute();
+        assert(AlterEgo::NativeInventory::ReadPrivateProjection(db).materialConflicts.empty());
+        db.Exec("UPDATE native_inventory_slot_stamps SET observed_us=100000006");
+        assert(M::Capture(root,address,100000005,{{12,0}},current));
+        projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+        assert(std::any_of(projection.liveItems.begin(),projection.liveItems.end(),[](const auto& row){
+            return row.slot.scope=="Materials"&&row.slot.id==12&&row.slot.count==0&&row.observedUs==100000005&&row.apiUs==100000006;
+        }));
+        assert(!M::Capture(root,address,100000005,{{12,99}},current));
+        S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Characters);
+        assert(db.Scalar("SELECT count(*) FROM private_live_material_values")==3);
+        S::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),S::CacheOperation::Inventory);
+        assert(db.Scalar("SELECT count(*) FROM private_live_material_values")==0);
+        db.Verify();
+    }
+    {
         namespace P=AlterEgo::Cache::PrivateObservations;
         namespace I=AlterEgo::CharacterIdentity;
         using J=P::Json;
@@ -2281,6 +3484,485 @@ int case_database_core(int, char**) {
         db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1)");
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
         I::Address address{"A","Hero",{1,*evidence,1},1};
+        // D10.2: measure actual receipt preparation and durable capture
+        // in a separate synthetic cache, without timing-based acceptance.
+        {
+            namespace LC=AlterEgo::Cache::LiveConfigurationStore;
+            namespace C=AlterEgo::Live::Configuration;
+            const auto perfRoot=(temp.dir/"d10-2-configuration-performance").u8string();
+            const AlterEgo::Storage::Paths perfPaths(perfRoot);
+            std::filesystem::create_directories(perfPaths.CacheDirectory());
+            {
+                AlterEgo::Cache::AccountCacheConnection fixture(perfPaths.AccountCache().u8string(),DB::Connection::OpenMode::Create);
+                fixture.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1)");
+            }
+            using Clock=std::chrono::steady_clock;
+            const auto us=[](auto begin,auto end){
+                return std::chrono::duration<double,std::micro>(end-begin).count();
+            };
+            const auto median=[](std::vector<double> values){
+                std::sort(values.begin(),values.end());return values[values.size()/2];
+            };
+            AlterEgo::Character retrieved;retrieved.active_equipment_tab=1;
+            std::vector<LC::Field> fields{{LC::Kind::EquipmentSelection,0,0,0,1,{1}}};
+            for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab){
+                for(uint32_t slot=1;slot<=GWL_EQUIP_RELIC;++slot){
+                    const int pos=static_cast<int>(slot);
+                    AlterEgo::EquipmentItem row;row.tab=tab;row.slot=C::EquipmentSlot(slot);row.id=51;row.stat_id=61;
+                    if(LC::SkinPosition(pos))row.skin=9002;
+                    if(LC::DyePosition(pos))row.dyes={42,43,44,45};
+                    if(tab<=2){
+                        fields.push_back({LC::Kind::Item,tab,pos,0,1,{51}});
+                        fields.push_back({LC::Kind::Stat,tab,pos,51,1,{61}});
+                        if(row.skin)fields.push_back({LC::Kind::Skin,tab,pos,51,1,{9002}});
+                        for(size_t i=0;i<row.dyes.size();++i)
+                            fields.push_back({LC::DyeAt(i),tab,pos,51,3,{9002,2,static_cast<uint32_t>(row.dyes[i])}});
+                    }
+                    retrieved.equipment.push_back(std::move(row));
+                }
+            }
+            std::vector<double> capture,prepare,merge,combined;
+            for(int trial=1;trial<=32;++trial){
+                std::vector<LC::Retained> history;
+                auto began=Clock::now();
+                const auto receipt=LC::CaptureFields(perfRoot,address,trial,fields,[]{return true;},&history);
+                const auto captured=Clock::now();
+                assert(receipt.Complete(fields.size())&&history.size()==fields.size());
+                const auto body=C::Persistence::AdmittedEquipment(retrieved,receipt);assert(body);
+                C::EquipmentObservation raw;
+                C::EquipmentConflicts oldPlacement,newPlacement;
+                const auto one=Clock::now();
+                C::Persistence::ReconcileEquipmentReceipt(oldPlacement,retrieved,raw,receipt,1,true,&*body);
+                const auto two=Clock::now();
+                const auto delta=C::Persistence::PrepareEquipmentReceipt(retrieved,raw,receipt,1,true,&*body);
+                const auto three=Clock::now();
+                newPlacement.Reconcile(1,delta.body,delta.equipmentTab);
+                const auto four=Clock::now();
+                assert(oldPlacement.BodyMask(1)==newPlacement.BodyMask(1));
+                capture.push_back(us(began,captured));combined.push_back(us(one,two));
+                prepare.push_back(us(two,three));merge.push_back(us(three,four));
+            }
+            std::printf("d10_2_configuration: rows=%zu fields=%zu samples=%zu capture_history_median_us=%.3f old_locked_work_median_us=%.3f prepare_median_us=%.3f merge_median_us=%.3f\n",
+                retrieved.equipment.size(),fields.size(),capture.size(),median(capture),median(combined),median(prepare),median(merge));
+        }
+        // Retained Live observations use the existing owner, exact binding,
+        // independently timestamped typed fields and no API clock writes.
+        namespace LC=AlterEgo::Cache::LiveConfigurationStore;
+        const LC::Field selection{LC::Kind::BuildSelection,0,0,0,1,{2}},
+            spec{LC::Kind::Specialization,2,0,0,4,{7,11,22,33}},
+            heal{LC::Kind::Heal,2,0,0,1,{42}},
+            item{LC::Kind::Item,1,GWL_EQUIP_HELM,0,1,{51}},
+            stat{LC::Kind::Stat,1,GWL_EQUIP_HELM,51,1,{61}};
+        const auto writeLive=[&](const I::Address& who,int64_t stamp,const std::vector<LC::Field>& fields){
+            DB::Transaction tx(db);const bool ok=LC::Store(db,who,stamp,fields);
+            if(ok)tx.Commit();
+            return ok;
+        };
+        auto boundItem=item;
+        AlterEgo::ItemBinding::Facts boundFacts;boundFacts.accountBound=false;boundFacts.characterBound=true;boundFacts.owner="Other";
+        boundFacts.acquirePolicy=0;boundFacts.usePolicy=2;boundItem.binding=boundFacts;
+        assert(writeLive(address,100,{selection,spec,heal,boundItem,stat}));
+        assert(LC::Read(db,address).size()==5);
+        auto nextHeal=heal;nextHeal.values[0]=43;
+        assert(writeLive(address,110,{nextHeal}));
+        assert(writeLive(address,109,{heal}));
+        assert(writeLive(address,110,{heal}));
+        const auto readLive=LC::Read(db,address);
+        assert(readLive.size()==5&&readLive[2].field.kind==LC::Kind::Heal&&
+               readLive[2].field.values[0]==43&&readLive[2].observedUs==110&&readLive[2].apiUs==0);
+        assert(readLive[4].field.dependency==51&&readLive[4].observedUs==100);
+        assert(readLive[3].field.binding==boundItem.binding&&readLive[3].Eligible(100));
+        assert(readLive[2].Eligible(110)&&!readLive[2].Eligible(0)&&!readLive[2].Eligible(111));
+        assert(readLive[4].Eligible(100,51)&&!readLive[4].Eligible(100,52));
+        auto staleAddress=address;staleAddress.binding.revision=2;
+        assert(!writeLive(staleAddress,120,{heal})&&LC::Read(db,staleAddress).empty());
+        auto malformed=stat;malformed.dependency=0;
+        assert(!writeLive(address,120,{heal,malformed}));
+        assert(!writeLive(address,120,{stat})); // no same-receipt base
+        assert(!writeLive(address,120,{item,LC::Field{LC::Kind::Stat,1,GWL_EQUIP_HELM,52,1,{61}}}));
+        assert(!writeLive(address,120,{heal,heal}));
+        assert(!writeLive(address,0,{heal}));
+        assert(LC::Read(db,address)[2].observedUs==110);
+        assert(db.Scalar("SELECT count(*) FROM character_snapshot")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots")==0);
+        assert(P::CaptureBuildTabs(root,address,J::array(),125));
+        assert(writeLive(address,124,{heal}));
+        assert(LC::Read(db,address)[2].observedUs==124&&LC::Read(db,address)[2].apiUs==125);
+        assert(LC::Read(db,address)[2].Eligible(124)&&!LC::Read(db,address)[2].Eligible(110));
+        assert(writeLive(address,126,{heal}));
+        assert(LC::Read(db,address)[2].observedUs==126);
+        // An omitted dependency is historical, not associated with a
+        // replacement item by slot alone. A late prior-item receipt cannot
+        // move the newer base item backwards.
+        auto newItem=item;newItem.values[0]=52;
+        assert(writeLive(address,127,{newItem}));
+        assert(writeLive(address,126,{item}));
+        const auto changed=LC::Read(db,address);
+        assert(changed[3].field.values[0]==52&&changed[4].field.dependency==51);
+        assert(!changed[3].field.binding&&db.Scalar("SELECT count(*) FROM private_live_equipment_binding")==0);
+        // Exercise maximum admitted template ID and failed transactions.
+        auto last=selection;last.values[0]=GWL_MAX_TEMPLATES;
+        assert(writeLive(address,128,{last}));
+        {DB::Transaction tx(db);assert(LC::Store(db,address,129,{selection}));}
+        assert(LC::Read(db,address).front().field.values[0]==GWL_MAX_TEMPLATES);
+        // Owner adapter rechecks the context after staging and before commit.
+        int fences=0;
+        assert(!LC::Capture(root,address,130,{selection},[&]{return ++fences<3;}));
+        assert(LC::Read(db,address).front().observedUs==128);
+        assert(LC::Capture(root,address,131,{selection},[]{return true;}));
+        assert(LC::Read(db,address).front().observedUs==131);
+        assert(!LC::Capture(root,address,130,{selection},[]{return true;}));
+        // Mixed-source receipt accepts independently newer fields without
+        // reviving an older active marker or dependent prior-item fact.
+        const auto mixed=LC::CaptureFields(root,address,130,{selection,heal},[]{return true;});
+        assert(mixed.fields.size()==1&&!mixed.Selection(LC::Kind::BuildSelection)&&mixed.Find(LC::Kind::Heal,2));
+        assert(!mixed.Complete(2));
+        const auto rejectedBase=LC::CaptureFields(root,address,126,{stat,item},[]{return true;});
+        assert(rejectedBase.fields.empty());
+        assert(LC::Read(db,address)[4].observedUs==100);
+        const auto reordered=LC::CaptureFields(root,address,132,{stat,item},[]{return true;});
+        assert(reordered.Complete(2)&&reordered.Find(LC::Kind::Stat,1,GWL_EQUIP_HELM));
+        // Explicit empty observations retain the existing timestamp and base-item fences.
+        const LC::Field emptyItem{LC::Kind::Item,1,GWL_EQUIP_HELM,0,0,{}};
+        const LC::Field emptyInfusions{LC::Kind::Infusions,1,GWL_EQUIP_HELM,51,0,{}};
+        assert(LC::Valid(emptyItem)&&LC::Valid(emptyInfusions));
+        assert(LC::CaptureFields(root,address,133,{item,emptyInfusions},[]{return true;}).Complete(2));
+        assert(LC::CaptureFields(root,address,134,{emptyItem},[]{return true;}).Complete(1));
+        assert(LC::CaptureFields(root,address,133,{item,emptyInfusions},[]{return true;}).fields.empty());
+        for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Item)assert(v.field.count==0&&v.observedUs==134);
+        auto invalidEmpty=emptyInfusions;invalidEmpty.dependency=0;assert(!LC::Valid(invalidEmpty));
+        // D10.5.3: replay a persisted removal, stale positive and re-equip
+        // through the actual database owner. History supplies protection,
+        // never an occupied/empty display or current dependent values.
+        {
+            namespace C=AlterEgo::Live::Configuration;
+            DB::Transaction tx(db);
+            AlterEgo::Character api;api.profession="Necromancer";api.active_equipment_tab=1;
+            AlterEgo::EquipmentItem old;old.tab=1;old.slot="Helm";old.id=51;old.stat_id=61;
+            api.equipment.push_back(old);
+            C::EquipmentConflicts recovered;
+            C::Persistence::RetainEquipmentBaseProtection(recovered,api,LC::Read(db,address));
+            assert(recovered.BodyMask(1)[GWL_EQUIP_HELM]==3u);
+            std::vector<LC::Field> winners;
+            assert(LC::Store(db,address,133,{item,stat},&winners)&&winners.empty());
+            assert(LC::Store(db,address,135,{item},&winners)&&winners.size()==1);
+            const LC::Receipt current{winners};
+            auto body=C::Persistence::AdmittedEquipment(api,current);
+            assert(body&&body->equipment.size()==1&&body->equipment.front().id==51);
+            assert(!body->equipment.front().stat_id&&!body->equipment.front().infusions_observed);
+            C::Persistence::ReconcileEquipmentReceipt(recovered,api,{},current,1,true,&*body);
+            assert(!recovered.BodyProtected(1));
+            C::EquipmentConflicts reloaded;
+            C::Persistence::RetainEquipmentBaseProtection(reloaded,api,LC::Read(db,address));
+            assert(!reloaded.BodyProtected(1));
+            auto staleEmpty=api;staleEmpty.equipment.front().id=0;
+            staleEmpty.equipment.front().explicitly_empty=true;
+            C::Persistence::RetainEquipmentBaseProtection(reloaded,staleEmpty,LC::Read(db,address));
+            assert(reloaded.BodyMask(1)[GWL_EQUIP_HELM]==3u);
+            assert(P::StoreEquipment(db,address,true,136+AlterEgo::RefreshEngine::PrecedenceUs,P::ProjectEquipment(J::array(),true)));
+            C::EquipmentConflicts apiWon;
+            C::Persistence::RetainEquipmentBaseProtection(apiWon,staleEmpty,LC::Read(db,address));
+            assert(!apiWon.BodyProtected(1));
+            // Roll back so existing independent historical assertions retain
+            // their original fixture state.
+        }
+        // Partial positive receipt uses the same transaction and base/API
+        // arbitration, while the durable complete (empty) collection remains historical.
+        const LC::Field partialInfusions{LC::Kind::Infusions,1,GWL_EQUIP_HELM,51,1,{42},true};
+        assert(LC::Valid(partialInfusions));
+        auto invalidPartial=partialInfusions;invalidPartial.count=0;invalidPartial.values={};assert(!LC::Valid(invalidPartial));
+        int partialFences=0;
+        assert(LC::CaptureFields(root,address,135,{item,partialInfusions},[&]{return ++partialFences<3;}).fields.empty());
+        assert(LC::Read(db,address).size()==6);
+        {
+            DB::Transaction tx(db);std::vector<LC::Field> winners;
+            assert(LC::Store(db,address,135,{partialInfusions,item},&winners));
+            const LC::Receipt receipt{winners};
+            assert(receipt.Complete(2)&&receipt.Find(LC::Kind::Infusions,1,GWL_EQUIP_HELM)->partial);
+            for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Infusions)
+                assert(!v.field.partial&&v.field.count==0&&v.observedUs==133);
+            assert(LC::Store(db,address,135,{item,partialInfusions},&winners)&&winners.empty());
+            // Roll back this isolated test state to preserve subsequent
+            // historical-cache maintenance assertions.
+        }
+        // Skin uses the existing exact-base and API watermark transaction.
+        {
+            DB::Transaction tx(db);
+            const LC::Field skin{LC::Kind::Skin,1,GWL_EQUIP_HELM,51,1,{9001}};
+            std::vector<LC::Field> winners;
+            assert(LC::Valid(skin)&&!LC::Store(db,address,136,{skin},&winners));
+            auto invalid=skin;invalid.position=GWL_EQUIP_RING_1;
+            assert(!LC::Valid(invalid));
+            invalid=skin;invalid.count=0;invalid.values={};assert(!LC::Valid(invalid));
+            assert(LC::Store(db,address,136,{skin,item},&winners)&&winners.size()==2);
+            assert(LC::Receipt{winners}.Find(LC::Kind::Skin,1,GWL_EQUIP_HELM));
+            bool found=false;
+            for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Skin){
+                found=true;assert(v.field.values[0]==9001&&v.Eligible(136,51)&&!v.Eligible(136,52));
+            }
+            assert(found);
+            auto changed=skin;changed.values[0]=9002;
+            assert(LC::Store(db,address,136,{item,changed},&winners)&&winners.empty());
+            assert(P::StoreEquipment(db,address,true,137,P::ProjectEquipment(J::array(),true)));
+            assert(LC::Store(db,address,137,{item,changed},&winners)&&winners.size()==2);
+            assert(LC::Store(db,address,138,{item,changed},&winners)&&winners.size()==2);
+            const LC::Field dye{LC::Kind::Dye1,1,GWL_EQUIP_HELM,51,3,{9002,2,42}},
+                absent{LC::Kind::Dye2,1,GWL_EQUIP_HELM,51,2,{9002,1}},
+                remover{LC::Kind::Dye4,1,GWL_EQUIP_HELM,51,3,{9002,2,1}};
+            assert(!LC::Store(db,address,139,{dye,item},&winners));
+            assert(!LC::Store(db,address,139,{dye,item,skin},&winners));
+            assert(LC::Store(db,address,139,{dye,absent,remover,changed,item},&winners)&&winners.size()==5);
+            assert(LC::Store(db,address,138,{dye,item,changed},&winners)&&winners.empty());
+            bool dyeFound=false;
+            for(const auto& v:LC::Read(db,address))if(v.field.kind==LC::Kind::Dye1){
+                dyeFound=true;assert(v.Eligible(139,51,9002)&&!v.Eligible(139,51,9001)&&!v.Eligible(139,51));
+            }
+            assert(dyeFound);
+            // D9.1: reconstruct protective exclusions from the actual
+            // durable rows after an unknown read, without a fresh dye receipt.
+            namespace C=AlterEgo::Live::Configuration;
+            AlterEgo::Character retrieved;retrieved.active_equipment_tab=1;
+            AlterEgo::EquipmentItem gear;gear.id=51;gear.tab=1;gear.slot="Helm";gear.skin=0;gear.dyes={0,0,30,40};
+            retrieved.equipment.push_back(gear);
+            const auto effective=[](const AlterEgo::EquipmentItem& row){
+                return C::EffectiveRetrievedSkin(row,[](uint32_t id){
+                    AlterEgo::ItemInfo info;info.id=id;info.default_skin=9002;info.verified_at=1;
+                    return std::optional<AlterEgo::ItemInfo>(info);
+                });
+            };
+            assert(LC::Store(db,address,140,{item,changed},&winners)&&winners.size()==2);
+            const LC::Receipt unknownReceipt{winners};
+            const auto body=C::Persistence::AdmittedEquipment(retrieved,unknownReceipt);
+            assert(body&&body->equipment.front().dyes.empty());
+            // The worker prepares the receipt delta independently of its
+            // retained owner. Unknown dyes must not settle old protection,
+            // but an admitted replacement must retire old dependencies.
+            C::EquipmentObservation raw;
+            raw.body.slots[GWL_EQUIP_HELM].Compare(6,false);
+            C::EquipmentConflicts initial;
+            initial.bodies[1].slots[GWL_EQUIP_HELM].Compare(6,true);
+            auto prepared=C::Persistence::PrepareEquipmentReceipt(retrieved,raw,unknownReceipt,1,true,&*body,effective);
+            auto split=initial;split.Reconcile(1,prepared.body,prepared.equipmentTab);
+            auto combined=initial;
+            C::Persistence::ReconcileEquipmentReceipt(combined,retrieved,raw,unknownReceipt,1,true,&*body,effective);
+            assert(split.BodyMask(1)==combined.BodyMask(1));
+            assert(split.BodyMask(1)[GWL_EQUIP_HELM]&(1u<<6));
+            const LC::Receipt replacement{{emptyItem}};
+            prepared=C::Persistence::PrepareEquipmentReceipt(retrieved,raw,replacement,1,true,nullptr,effective);
+            split.Reconcile(1,prepared.body,prepared.equipmentTab);
+            assert(!(split.BodyMask(1)[GWL_EQUIP_HELM]&(1u<<6)));
+            assert(split.BodyMask(1)[GWL_EQUIP_HELM]&(1u<<1));
+            C::EquipmentConflicts restored;
+            C::Persistence::RetainDyeProtection(restored,retrieved,LC::Read(db,address),effective);
+            assert(restored.BodyMask(1)[GWL_EQUIP_HELM]==((1u<<6)|(1u<<9)));
+            assert(!C::ProjectRetrievedWardrobe(retrieved,1,&*body,restored.BodyMask(1),effective));
+            assert(!C::ProjectRetrievedWardrobe(retrieved,1,nullptr,restored.BodyMask(1),effective));
+            assert(LC::Store(db,address,139,{item,changed,dye},&winners)&&winners.empty());
+            assert(P::StoreEquipment(db,address,true,141+AlterEgo::RefreshEngine::PrecedenceUs,P::ProjectEquipment(J::array(),true)));
+            C::EquipmentConflicts authoritative;
+            C::Persistence::RetainDyeProtection(authoritative,retrieved,LC::Read(db,address),effective);
+            assert(!authoritative.BodyProtected(1));
+            assert(C::ProjectRetrievedWardrobe(retrieved,1,nullptr,authoritative.BodyMask(1),effective));
+            assert(LC::Store(db,address,142,{item,skin},&winners)&&winners.size()==2);
+            assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 12 AND 15")==0);
+            assert(LC::Store(db,address,143,{item,changed,dye},&winners)&&winners.size()==3);
+            assert(LC::Store(db,address,144,{emptyItem},&winners)&&winners.size()==1);
+            assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 12 AND 15")==0);
+            // Rolled back to preserve subsequent historical fixture counts.
+        }
+        // API body and selection watermarks do not veto current Live fields,
+        // including equality. Roll back the fixture afterward.
+        {
+            DB::Transaction tx(db);
+            assert(P::StoreEquipment(db,address,true,138,P::ProjectEquipment(J::array(),true)));
+            assert(P::Store(db,"A","Hero",1,1,"character-summary",140,
+                {{"active_equipment_tab",{P::Scalar(J(1),"number")}}}));
+            const LC::Field gearSelection{LC::Kind::EquipmentSelection,0,0,0,1,{1}},
+                inactiveItem{LC::Kind::Item,2,GWL_EQUIP_HELM,0,1,{51}},
+                inactivePartial{LC::Kind::Infusions,2,GWL_EQUIP_HELM,51,1,{42},true},
+                inactiveEmpty{LC::Kind::Upgrades,2,GWL_EQUIP_HELM,51,0,{}};
+            std::vector<LC::Field> winners;
+            assert(LC::Store(db,address,139,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners));
+            LC::Receipt receipt{winners};
+            assert(receipt.fields.size()==4&&receipt.Selection(LC::Kind::EquipmentSelection)==1&&
+                receipt.Find(LC::Kind::Item,2,GWL_EQUIP_HELM)&&receipt.Find(LC::Kind::Infusions,2,GWL_EQUIP_HELM)->partial);
+            assert(LC::Store(db,address,140,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners));
+            assert(winners.size()==4&&LC::Receipt{winners}.Selection(LC::Kind::EquipmentSelection)==1);
+            assert(P::StoreEquipment(db,address,true,141,P::ProjectEquipment(J::array(),true)));
+            assert(LC::Store(db,address,141,{gearSelection,inactiveItem,inactivePartial,inactiveEmpty},&winners)&&winners.size()==4);
+            assert(LC::Store(db,address,142,{gearSelection,item,partialInfusions},&winners));
+            assert(winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::EquipmentSelection)==1);
+        }
+        // Sparse specialization persistence retains each known trait's
+        // original age. A new identity cannot inherit old dependent traits.
+        {
+            namespace C=AlterEgo::Live::Configuration;
+            DB::Transaction tx(db);
+            std::vector<LC::Field> winners;
+            auto sparse=spec;sparse.values={7,0,24,0};
+            assert(LC::Store(db,address,150,{sparse},&winners)&&winners.size()==1);
+            assert(winners[0].values==sparse.values); // no historical value in current receipt
+            auto read=LC::Read(db,address);
+            auto saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.values[1]==11&&saved->field.values[2]==24&&saved->field.values[3]==33);
+            assert(saved->traitUs[0]==100&&saved->traitUs[1]==150&&saved->traitUs[2]==100&&!saved->Eligible(150));
+            AlterEgo::Character api;api.profession="Warrior";api.active_build_tab=2;
+            auto& build=api.build_tabs.emplace_back();build.tab=2;build.profession=api.profession;
+            build.specializations[0].spec_id=7;build.specializations[0].traits[0]=99;
+            build.specializations[0].traits[1]=22;build.specializations[0].traits[2]=99;
+            C::BuildConflicts history;
+            C::Persistence::RetainBuildProtection(history,api,read);
+            assert(history.BodyMask(2)==((1u<<2)|(1u<<3)|(1u<<4)));
+            auto separated=read;
+            for(auto& r:separated)r.apiUs=100+AlterEgo::RefreshEngine::PrecedenceUs;
+            C::BuildConflicts splitAges;
+            C::Persistence::RetainBuildProtection(splitAges,api,separated);
+            assert(splitAges.BodyMask(2)==(1u<<3)); // only the middle tier remains preferred
+            sparse.values={8,0,25,0};
+            assert(LC::Store(db,address,151,{sparse},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.values==sparse.values&&saved->traitUs[0]==0&&saved->traitUs[1]==151&&saved->traitUs[2]==0);
+            C::BuildConflicts changed;
+            C::Persistence::RetainBuildProtection(changed,api,read);
+            assert(changed.BodyMask(2)==(1u<<1));
+            assert(LC::Store(db,address,150,{spec},&winners)&&winners.empty());
+            // A qualified independent specialization identity fits the
+            // existing receipt even without positive traits. Omitted
+            // traits retain historical protection but never become fresh
+            // selected traits or explicit empty states in that receipt.
+            AlterEgo::BuildTemplate zero;
+            zero.tab=2;zero.profession=api.profession;zero.is_active=true;
+            zero.specializations[0].spec_id=8;
+            auto zeroFields=C::Persistence::BuildFields(2,&zero,false);
+            assert(zeroFields.size()==1&&LC::Valid(zeroFields.front()));
+            assert(LC::Store(db,address,152,zeroFields,&winners)&&winners.size()==1);
+            const auto zeroBody=C::Persistence::AdmittedBuild(zero,LC::Receipt{winners});
+            assert(zeroBody&&zeroBody->specializations[0].spec_id==8);
+            assert(!zeroBody->specializations[0].explicitly_empty&&!zeroBody->specializations[0].empty_traits);
+            for(auto trait:zeroBody->specializations[0].traits)assert(!trait);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.values[2]==25&&saved->traitUs[1]==151&&!saved->Eligible(152));
+            // A known zero replaces the positive tier rather than extending
+            // its lifetime. Same-coordinate omission still keeps the original
+            // timestamp for protection, never current display.
+            auto cleared=zeroFields.front();cleared.empty_traits=2;
+            assert(LC::Store(db,address,153,{cleared},&winners)&&winners.size()==1);
+            auto body=C::Persistence::AdmittedBuild(zero,LC::Receipt{winners});
+            assert(body&&body->specializations[0].empty_traits==2&&!body->specializations[0].traits[1]);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&!saved->field.values[2]&&saved->field.empty_traits==2&&saved->traitUs[1]==153);
+            build.specializations[0].spec_id=8;build.specializations[0].traits[1]=25;
+            C::BuildConflicts emptyProtection;
+            C::Persistence::RetainBuildProtection(emptyProtection,api,read);
+            assert(emptyProtection.BodyMask(2)==(1u<<3));
+            assert(LC::Store(db,address,154,zeroFields,&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.empty_traits==2&&saved->traitUs[1]==153);
+            assert(LC::Store(db,address,155,{sparse},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.values[2]==25&&!saved->field.empty_traits&&saved->traitUs[1]==155);
+            const LC::Field emptyLine{LC::Kind::Specialization,2,0,0,0,{}},emptyHeal{LC::Kind::Heal,2,0,0,0,{}};
+            assert(LC::Store(db,address,156,{emptyLine,emptyHeal},&winners)&&winners.size()==2);
+            body=C::Persistence::AdmittedBuild(zero,LC::Receipt{winners});
+            assert(body&&body->specializations[0].explicitly_empty&&body->terrestrial_skills.empty_slots==1);
+            read=LC::Read(db,address);
+            saved=std::find_if(read.begin(),read.end(),[](const auto& v){return v.field.kind==LC::Kind::Specialization;});
+            assert(saved!=read.end()&&saved->field.count==0&&!saved->field.values[0]&&!saved->traitUs[1]);
+            C::BuildConflicts lineProtection;
+            C::Persistence::RetainBuildProtection(lineProtection,api,read);
+            assert(lineProtection.BodyMask(2)&(1u<<1));
+            assert(LC::Store(db,address,157,{sparse,heal},&winners)&&winners.size()==2);
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",157+AlterEgo::RefreshEngine::PrecedenceUs,P::ProjectBuildTabs(J::array())));
+            C::BuildConflicts retired;
+            C::Persistence::RetainBuildProtection(retired,api,LC::Read(db,address));
+            assert(!retired.BodyMask(2));
+        }
+        // A later anonymous observation must not destroy the historical
+        // parent or refresh its timestamp. Both coordinate streams share
+        // the exact receipt/admission and API watermark fences.
+        {
+            namespace C=AlterEgo::Live::Configuration;
+            DB::Transaction tx(db);
+            std::vector<LC::Field> winners;
+            LC::Field parent{LC::Kind::Specialization,2,0,0,4,{8,12,23,34}};
+            LC::Field anonymous{LC::Kind::Specialization,2,0,0,4,{}};
+            anonymous.empty_traits=5;
+            anonymous.values[2]=23; // known anonymous positive master trait
+            assert(LC::Store(db,address,160,{parent},&winners)&&winners.size()==1);
+            assert(LC::Store(db,address,161,{anonymous},&winners)&&winners.size()==1);
+            AlterEgo::BuildTemplate observation;observation.tab=2;observation.profession="Warrior";
+            auto admitted=C::Persistence::AdmittedBuild(observation,LC::Receipt{winners});
+            assert(admitted&&!admitted->specializations[0].spec_id&&!admitted->specializations[0].explicitly_empty&&admitted->specializations[0].empty_traits==5&&admitted->specializations[0].traits[1]==23);
+            auto read=LC::Read(db,address);
+            auto retained=[&](bool anon){return std::find_if(read.begin(),read.end(),[&](const auto& row){
+                return row.field.kind==LC::Kind::Specialization&&row.field.tab==2&&row.field.position==0&&
+                    LC::AnonymousSpecialization(row.field)==anon;
+            });};
+            assert(retained(false)!=read.end()&&retained(false)->field.values[0]==8&&retained(false)->observedUs==160);
+            assert(retained(true)!=read.end()&&retained(true)->observedUs==161&&retained(true)->traitUs[0]==161);
+            AlterEgo::Character api;api.profession="Warrior";api.active_build_tab=2;
+            auto& old=api.build_tabs.emplace_back();old.tab=2;old.profession=api.profession;
+            old.specializations[0].spec_id=7;old.specializations[0].traits[0]=12;
+            C::BuildConflicts protection;C::Persistence::RetainBuildProtection(protection,api,read);
+            assert(protection.BodyMask(2)&(1u<<1));
+            assert(LC::Store(db,address,160,{parent},&winners)&&winners.empty());
+            assert(LC::Store(db,address,161,{parent},&winners)&&winners.empty());
+            parent.values={8,14,24,0};
+            assert(LC::Store(db,address,162,{parent},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            assert(retained(false)->field.values[1]==14&&retained(false)->observedUs==162);
+            assert(retained(true)!=read.end()&&retained(true)->field.empty_traits==4&&!retained(true)->field.values[2]&&retained(true)->traitUs[2]==161);
+            parent.values={7,0,0,0};
+            assert(LC::Store(db,address,163,{parent},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);assert(retained(true)==read.end()&&retained(false)->field.values[0]==7);
+            LC::Field removed{LC::Kind::Specialization,2,0,0,0,{}};
+            assert(LC::Store(db,address,164,{removed},&winners)&&winners.size()==1);
+            assert(LC::Store(db,address,165,{anonymous},&winners)&&winners.size()==1);
+            read=LC::Read(db,address);
+            assert(retained(false)->field.count==0&&retained(false)->observedUs==164&&retained(true)->observedUs==165);
+            C::BuildConflicts emptyProtection;C::Persistence::RetainBuildProtection(emptyProtection,api,read);
+            assert(emptyProtection.BodyMask(2)&(1u<<1));
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",166+AlterEgo::RefreshEngine::PrecedenceUs,P::ProjectBuildTabs(J::array())));
+            C::BuildConflicts replaced;C::Persistence::RetainBuildProtection(replaced,api,LC::Read(db,address));
+            assert(!replaced.BodyMask(2));
+        }
+        // Isolate inactive-build receipts from the earlier equipment fixture:
+        // selection and bodies arbitrate independently of API chronology,
+        // and an aborted transaction cannot expose any staged winners.
+        const LC::Field inactiveHeal{LC::Kind::Heal,1,0,0,1,{44}},
+            inactiveSpec{LC::Kind::Specialization,3,0,0,4,{8,12,23,34}};
+        const auto priorCount=LC::Read(db,address).size();
+        int buildFences=0;
+        assert(LC::CaptureFields(root,address,136,{selection,inactiveHeal,inactiveSpec},
+            [&]{return ++buildFences<3;}).fields.empty());
+        assert(LC::Read(db,address).size()==priorCount);
+        {
+            DB::Transaction tx(db);
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",138,P::ProjectBuildTabs(J::array())));
+            assert(P::Store(db,"A","Hero",1,1,"character-summary",140,
+                {{"active_build_tab",{P::Scalar(J(2),"number")}}}));
+            std::vector<LC::Field> winners;
+            assert(LC::Store(db,address,139,{selection,spec,heal,inactiveHeal,inactiveSpec},&winners));
+            LC::Receipt receipt{winners};
+            assert(receipt.fields.size()==5&&receipt.Selection(LC::Kind::BuildSelection)==2&&
+                receipt.Find(LC::Kind::Heal,1)&&receipt.Find(LC::Kind::Specialization,3,0));
+            assert(LC::Store(db,address,140,{selection,spec,heal,inactiveHeal,inactiveSpec},&winners));
+            assert(winners.size()==5&&LC::Receipt{winners}.Selection(LC::Kind::BuildSelection)==2);
+            assert(LC::Store(db,address,139,{inactiveHeal,inactiveSpec},&winners)&&winners.empty());
+            assert(P::StoreStructured(db,address,"build_tabs","character-buildtabs",141,P::ProjectBuildTabs(J::array())));
+            assert(LC::Store(db,address,141,{selection,inactiveHeal,inactiveSpec},&winners)&&winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::BuildSelection)==2);
+            assert(LC::Store(db,address,142,{selection,inactiveHeal,inactiveSpec},&winners));
+            assert(winners.size()==3&&LC::Receipt{winners}.Selection(LC::Kind::BuildSelection)==2);
+            for(const auto& retained:LC::Read(db,address))if(retained.field.tab==3)
+                assert(!retained.Eligible(0)&&!retained.Eligible(141)&&retained.Eligible(142));
+        }
+        assert(LC::Read(db,address).size()==priorCount);
+        db.Exec("DELETE FROM private_observation_snapshots WHERE field='build_tabs'");
         J raw={{"name","Hero"},{"created",evidence->created},{"profession","Warrior"},{"race","Human"},
             {"title",0},{"guild",nullptr},{"flags",J::array()},{"recipes",{11,22}},{"backstory",{"2-1"}},
             {"training",J::array({{{"id",2},{"spent",0},{"done",false}}})},{"wvw_abilities",J::array({{{"id",3},{"rank",0}}})},
@@ -2387,6 +4069,15 @@ int case_database_core(int, char**) {
         assert(mp[1].number==0&&mp[1].rank==0&&mp[2].type=="mastery_unlocked"&&mp[2].number==99&&mp[3].number==11);
         const auto pr=readProgress("A","account_progression")->members;
         assert(pr.size()==5&&pr[0].text=="luck"&&pr[0].number==INT64_MAX&&pr[2].number==0&&pr[4].text=="Future-ID");
+        // Exercise the actual Statistics account-fact projection, not only raw rows.
+        {
+            const auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+            const auto& facts=projection.accountFacts.at("A");
+            assert(facts.at("permanent_finishers").number==1&&facts.at("placed_decoration_types").number==1);
+            assert(!facts.count("mastery_levels")); // one unreported level makes the total unknown
+            assert(facts.at("mastery_earned").number==2&&facts.at("mastery_spent").number==5);
+            assert(facts.at("progression/luck").number==INT64_MAX&&facts.at("progression/fractal_empowerment").number==0);
+        }
         assert(progress("B","account_progression",J::parse(R"([{"id":"luck","value":17}])"),301));
         assert(progress("A","finishers",J::parse(R"([{"id":8,"permanent":false,"quantity":1}])"),302));
         assert(progress("A","homestead_decorations",J::parse(R"([{"id":22,"count":1}])"),302));
@@ -2434,19 +4125,28 @@ int case_database_core(int, char**) {
             const auto snapshot=readProgress("A",field);
             assert(snapshot&&snapshot->observedUs==304&&snapshot->members.empty());
         }
+        {
+            const auto projection=AlterEgo::NativeInventory::ReadPrivateProjection(db);
+            const auto& facts=projection.accountFacts.at("A");
+            assert(facts.at("permanent_finishers").number==0&&facts.at("placed_decoration_types").number==0);
+            assert(facts.at("mastery_levels").number==0&&facts.at("mastery_earned").number==0&&facts.at("mastery_spent").number==0);
+            assert(!facts.count("progression/luck")); // an omitted individual ID is not zero
+            assert(projection.accountFacts.at("B").at("progression/luck").number==17);
+        }
         // Inject the same acquisition worker used by NativeAccounts; no
         // real credentials, HTTP, or live endpoint qualification.
         namespace A=AlterEgo::PrivateAccountAcquisition;
         constexpr int64_t epoch=1795219200, us=1000000;
         const auto* daily=A::Find("dailycrafting");
         assert(daily&&A::Find("home_cats")&&std::string(A::Find("home_cats")->path).find("?v=")!=std::string::npos);
-        assert(!A::Find("luck")&&!A::Find("heropoints")&&!A::Find("skin_ownership"));
+        assert(!A::Find("luck")&&!A::Find("heropoints"));
+        assert(std::string(A::Find("skin_ownership")->path)=="skins");
         const std::set<std::string> scopes{"account","unlocks","progression"};
         assert(!A::Permitted(*A::Find("home_nodes"),{"account","unlocks"}));
         assert(A::Permitted(*A::Find("emotes"),{"account"}));
-        struct Reply{int status=200;J data;bool malformed=false;int64_t observedUs=0;};
+        struct Reply{int status=200;J data;bool malformed=false;int64_t observedUs=0;bool deferred=false;bool Neutral()const{return deferred;}};
         int64_t timeUs=(epoch+120)*us,latency=10;
-        bool alive=true,visible=true,changeAfterFetch=false,failCommit=false,staleReply=false;
+        bool alive=true,visible=true,changeAfterFetch=false,failCommit=false,staleReply=false,deferredReply=false;
         int calls=0,writes=0;
         auto invoke=[&](const std::string& account,const A::Endpoint& endpoint,const J& payload,
                 bool manual=false,bool qualified=true,int status=200,int64_t failed=0,
@@ -2457,7 +4157,7 @@ int case_database_core(int, char**) {
                     assert(std::string(e.field)==endpoint.field);++calls;
                     const auto stamp=timeUs+1;timeUs+=latency;
                     if(changeAfterFetch)alive=false;
-                    return Reply{status,payload,false,staleReply?stamp-us:stamp};
+                    return Reply{status,payload,false,staleReply?stamp-us:stamp,deferredReply};
                 },
                 [&](const P::Fields& fields,int64_t stamp,std::optional<P::DailyCraftingEvidence> evidence){
                     if(!alive||failCommit)return false;
@@ -2467,10 +4167,14 @@ int case_database_core(int, char**) {
                 },[&]{return alive;},[&]{return visible;},[&]{return timeUs;});
         };
         using O=A::Outcome;
+        size_t collectionDemandCount=0;
         for(const auto& endpoint:A::Endpoints){
             assert(!endpoint.liveQualified);
+            if(endpoint.collectionFact){++collectionDemandCount;assert(endpoint.interval==A::Day&&endpoint.kind!=A::Kind::Daily);}
+            else assert(endpoint.kind==A::Kind::Daily||std::string(endpoint.field)=="masteries"||std::string(endpoint.field)=="mastery_points"||std::string(endpoint.field)=="account_progression");
             assert(invoke("C",endpoint,J::array(),true,endpoint.liveQualified)==O::Skipped);
         }
+        assert(collectionDemandCount==19);
         assert(calls==0&&writes==0);
         const auto* recipes=A::Find("account_recipes");assert(recipes);
         assert(invoke("C",*recipes,J::array(),false,true,200,0,{"account"})==O::Skipped);
@@ -2493,6 +4197,14 @@ int case_database_core(int, char**) {
         changeAfterFetch=true;assert(invoke("D",*recipes,J::array({25}),true)==O::Cancelled);
         changeAfterFetch=false;alive=true;
         assert(P::ReadAccountCollection(db,"D","account_recipes")->observedUs==verified);
+        deferredReply=true;
+        const auto beforeDeferredWrites=writes;
+        assert(invoke("D",*recipes,J::array({25}),true,true,0)==O::Deferred);
+        assert(invoke("E",*recipes,J::array({25}),true,true,0)==O::Deferred);
+        assert(writes==beforeDeferredWrites);
+        assert(P::ReadAccountCollection(db,"D","account_recipes")->observedUs==verified);
+        assert(!P::ReadAccountCollection(db,"E","account_recipes"));
+        deferredReply=false;
         assert(invoke("C",*A::Find("finishers"),J::parse(R"([{"id":7,"permanent":false,"quantity":0}])"))==O::Committed);
         assert(P::ReadAccountProgress(db,"C","finishers")->members[0].rank==0);
         // Grace cannot be bypassed manually; an interval that crosses UTC
@@ -2527,8 +4239,29 @@ int case_database_core(int, char**) {
         auto otherEndpoint=admission.Claim({"C",1,"account_recipes"},epoch);assert(otherEndpoint);
         ticket->Finish(O::Failed,epoch);ticket=admission.Claim(key,epoch+1);assert(ticket&&ticket->failure==epoch);
         ticket.reset();ticket=admission.Claim(key,epoch+2);assert(ticket&&ticket->failure==epoch);
-        ticket->Finish(O::Committed,epoch+3);ticket=admission.Claim(key,epoch+4);assert(ticket&&ticket->failure==0);
+        ticket->Finish(O::Deferred,epoch+3);
+        assert(!admission.Claim(key,epoch+4)); // bounded local pacing
+        ticket=admission.Claim(key,epoch+4,true);assert(ticket&&ticket->failure==epoch);
+        ticket->Finish(O::Committed,epoch+5);ticket=admission.Claim(key,epoch+6);assert(ticket&&ticket->failure==0);
         ticket.reset();other.reset();relink.reset();otherEndpoint.reset();admission.Reset();
+        A::CollectionVisit visit;
+        assert(visit.Due(epoch,true)&&!visit.Due(epoch,false));
+        visit.Record(A::Start::Deferred,epoch);
+        assert(!visit.requested&&!visit.Due(epoch,true)&&visit.Due(epoch+1,true));
+        visit.Refresh();
+        visit.Record(A::Start::Deferred,epoch+1);
+        assert(visit.manual&&visit.Due(epoch+2,false));
+        visit.Record(A::Start::Started,epoch+2);
+        assert(visit.requested&&!visit.Due(epoch+2,true));
+        visit.Resume(epoch+2);
+        assert(!visit.Due(epoch+6,true)&&visit.Due(epoch+7,true));
+        visit.Record(A::Start::Started,epoch+7);
+        visit.Resume(epoch+8);
+        assert(!visit.Due(epoch+20,true));
+        visit={};
+        assert(visit.Due(epoch+20,true));
+        assert(invoke("E",*A::Find("skin_ownership"),J::array({41,99}))==O::Committed);
+        assert(P::ReadAccountCollection(db,"E","skin_ownership")->members.size()==2);
         J physical=J::array({{{"id",88},{"location","EquippedFromLegendaryArmory"},{"slot","Helm"},{"tabs",{1,2}},
                               {"upgrades",{31}},{"infusions",J::array()},{"dyes",J::array({0,nullptr})},
                               {"stats",{{"id",0},{"attributes",{{"Power",123}}}}}},
@@ -2615,6 +4348,16 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='pvp_summary'")==1);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs'")==1);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs'")>0);
+        // Inventory maintenance preserves all six configuration facts, including
+        // the new explicit empty position and its historical infusion receipt.
+        const auto retainedAfterMaintenance=LC::Read(db,address);
+        assert(retainedAfterMaintenance.size()==6);
+        assert(std::count_if(retainedAfterMaintenance.begin(),retainedAfterMaintenance.end(),[](const auto& v){
+            return v.field.kind==LC::Kind::Item&&v.field.count==0&&v.observedUs==134;
+        })==1);
+        assert(std::count_if(retainedAfterMaintenance.begin(),retainedAfterMaintenance.end(),[](const auto& v){
+            return v.field.kind==LC::Kind::Infusions&&v.field.count==0&&v.field.dependency==51&&v.observedUs==133;
+        })==1);
         assert(P::ReadAccountCollection(db,"A","account_recipes")->observedUs==204);
         assert(readProgress("A","finishers")->observedUs==304);
         assert(P::ReadDailyCrafting(db,"C")->resetEpoch==epoch+A::Day);
@@ -2644,6 +4387,7 @@ int case_database_core(int, char**) {
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::Characters);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character<>''")==0);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values")==0&&LC::Read(db,address).empty());
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character=''")>0);
         assert(P::ReadAccountCollection(db,"A","homestead_glyphs")->members.size()==1);
         assert(P::ReadAccountCollection(db,"B","account_recipes")->members[0].number==44);
@@ -2666,8 +4410,440 @@ int case_database_core(int, char**) {
     }
     {
         namespace Cache=AlterEgo::Cache;
+        namespace Codec=Cache::BuildCodec;
+        namespace SE=AlterEgo::SkillEdit;
+        using J=Codec::Json;
+        using AlterEgo::BuildTemplate;
+        const auto root=(temp.dir/"character-build-evidence").u8string();
+        const AlterEgo::Storage::Paths paths(root);
+        BuildTemplate full;full.tab=1;full.is_active=true;full.name="Full";full.profession="Necromancer";
+        for(auto& spec:full.specializations){spec.spec_id=7;spec.traits[0]=1;spec.traits[1]=4;spec.traits[2]=7;}
+        full.terrestrial_skills={11,{12,13,14},15,0};full.aquatic_skills={21,{22,23,24},25,0};
+        auto line=full;line.tab=2;line.is_active=false;line.specializations[1]={};line.specializations[1].explicitly_empty=true;
+        auto trait=full;trait.tab=3;trait.is_active=false;trait.specializations[1].traits[1]=0;trait.specializations[1].empty_traits=2;
+        auto skill=full;skill.tab=4;skill.is_active=false;skill.terrestrial_skills.utilities[1]=0;skill.terrestrial_skills.empty_slots=4;
+        auto water=full;water.tab=5;water.is_active=false;water.aquatic_skills={};water.aquatic_skills.empty_slots=31;
+        auto mixed=skill;mixed.tab=6;mixed.aquatic_skills.heal=0; // unknown water heal, known empty land utility
+        auto ranger=full;ranger.tab=7;ranger.is_active=false;ranger.profession="Ranger";ranger.pets_known=true;
+        ranger.pets.terrestrial[0]=7;ranger.weapons_known=true;ranger.weapons={1,2};
+        auto rev=full;rev.tab=8;rev.is_active=false;rev.profession="Revenant";rev.legends_known=true;
+        rev.legends.terrestrial[0]="Legend2";rev.legends_empty_slots=2;rev.legends.aquatic[1]="LegendFuture";
+        auto allEmpty=line;allEmpty.tab=9;for(auto& spec:allEmpty.specializations){spec={};spec.explicitly_empty=true;}
+        const std::vector<BuildTemplate> originals={full,line,trait,skill,water,mixed,ranger,rev,allEmpty};
+        J tabs=J::array();for(const auto& bt:originals)tabs.push_back(Codec::Encode(bt));
+        // Historical numerical zeros are not explicit empty flags.
+        auto legacy=Codec::Encode(water);legacy.erase("empty_evidence");legacy["tab"]=10;tabs.push_back(legacy);
+        J ch={{"name","Hero"},{"account_name","A"},{"data_refreshed",100},{"build_tabs",tabs},
+            {"equipment",J::array({{{"id",42},{"slot","Helm"},{"tab",1},{"infusions",{7,8}}}})}};
+        J snapshot={{"last_updated",100},{"characters",J::array({ch})}};
+        const auto resolve=[](uint16_t,uint32_t,int,int){return 0u;};
+        const auto linkReady=[&](const BuildTemplate& bt){
+            return SE::RetrievedSpecializationLinkFailure(bt).empty()&&
+                SE::RetrievedSkillLinkFailure(SE::ProjectRetrievedSkillBar(bt.terrestrial_skills,false,0,0,resolve),false).empty()&&
+                SE::RetrievedSkillLinkFailure(SE::ProjectRetrievedSkillBar(bt.aquatic_skills,false,0,1,resolve),true).empty();
+        };
+        // Production contradiction and native-link helpers use the restored
+        // fields, not a parallel fixture interpretation.
+        struct Catalog {
+            struct Spec {uint32_t id=7;int verified_at=1;std::string profession="Necromancer";bool elite=false;std::vector<uint32_t> major_traits={1,2,3,4,5,6,7,8,9};};
+            struct Skill {uint32_t id=13;int verified_at=1;std::string type="Utility";std::vector<std::string> professions={"Necromancer"};};
+            static std::vector<uint32_t> GetProfessionSpecIds(const std::string&){return {7};}
+            static std::optional<Spec> GetSpecInfo(uint32_t id){return id==7?std::optional<Spec>(Spec{}):std::nullopt;}
+            static std::optional<Skill> GetSkillInfo(uint32_t id){return id==13?std::optional<Skill>(Skill{}):std::nullopt;}
+        };
+        const auto differences=[](const BuildTemplate& bt){
+            AlterEgo::Character owner;owner.profession=bt.profession;owner.active_build_tab=1;owner.build_tabs={bt};
+            GWL_BuildRow row{};row.index=static_cast<uint32_t>(bt.tab-1);row.active={GWL_VALUE_KNOWN,bt.is_active?1u:0u};
+            for(unsigned tier=0;tier<3;++tier)row.traits[1][tier]={GWL_VALUE_KNOWN,1u+3u*tier};
+            row.skills[2]={GWL_VALUE_KNOWN,13};
+            return AlterEgo::Live::Configuration::BuildDifferences<Catalog>(owner,row,bt.is_active);
+        };
+        const auto link=[&](const BuildTemplate& bt){
+            if(!linkReady(bt))return std::string{};
+            const std::vector<uint32_t> traits={1,2,3,4,5,6,7,8,9};
+            const auto packet=AlterEgo::ProjectDerivedBuildLink(bt,
+                [&](uint32_t spec,int tier,int id){return SE::BuildTraitChoice(tier,id,spec==7?&traits:nullptr);},
+                [](uint32_t id,int,int,const AlterEgo::DecodedBuildLink&)->std::optional<uint32_t>{return id;},
+                [](int)->std::optional<uint32_t>{return 0u;});
+            return packet?AlterEgo::ChatLink::EncodeBuild(*packet):std::string{};
+        };
+        for(size_t i=0;i<5;++i){
+            assert(SE::RetrievedBuildCaptureFailure(originals[i],true,true).empty());
+            assert(linkReady(originals[i])&&!link(originals[i]).empty());
+        }
+        assert(!differences(full).Conflict());
+        assert(differences(line).contradictory==(1u<<5));
+        assert(differences(trait).contradictory==(1u<<7));
+        assert(differences(skill).contradictory==(1u<<15));
+        assert(!differences(water).Conflict());
+        assert(Cache::WriteCharacters(root,snapshot));
+        auto verify=[&](const J& stored){
+            const auto& restored=stored.at("characters").at(0).at("build_tabs");
+            assert(restored.size()==10);
+            for(size_t i=0;i<originals.size();++i){
+                const auto bt=Codec::Decode(restored[i]);
+                assert(Codec::Encode(bt)==Codec::Encode(originals[i]));
+                assert(SE::RetrievedBuildCaptureFailure(bt,true,true)==SE::RetrievedBuildCaptureFailure(originals[i],true,true));
+                assert(linkReady(bt)==linkReady(originals[i]));
+                if(i<6||i==8){
+                    const auto before=differences(originals[i]),after=differences(bt);
+                    assert(before.comparable==after.comparable&&before.contradictory==after.contradictory);
+                    assert(link(bt)==link(originals[i]));
+                }
+            }
+            const auto a=Codec::Decode(restored[3]),w=Codec::Decode(restored[4]),m=Codec::Decode(restored[5]);
+            assert(a.terrestrial_skills.empty_slots==4&&!a.aquatic_skills.empty_slots);
+            assert(!w.terrestrial_skills.empty_slots&&w.aquatic_skills.empty_slots==31);
+            assert(m.terrestrial_skills.empty_slots==4&&!m.aquatic_skills.empty_slots);
+            assert(!SE::RetrievedBuildCaptureFailure(m,true,true).empty());
+            const auto old=Codec::Decode(restored[9]);assert(!old.aquatic_skills.empty_slots&&!linkReady(old));
+            const auto pet=Codec::Decode(restored[6]);assert(pet.pets_known&&pet.pets.terrestrial[0]==7&&!pet.pets.aquatic[0]&&!pet.legends_known);
+            const auto legend=Codec::Decode(restored[7]);assert(legend.legends_known&&legend.legends_empty_slots==2&&!legend.pets_known);
+            assert(stored.at("characters")[0]["equipment"]==ch["equipment"]);
+        };
+        auto read=Cache::ReadCharacters(root);assert(read);verify(*read);
+        ch["data_refreshed"]=101;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",101},{"characters",J::array({ch})}},true));
+        read=Cache::ReadCharacters(root);assert(read);verify(*read);
+        // Invalid evidence must fail atomically, not overwrite good history.
+        for(const J& badMask:{J(-1),J(1u<<22),J(UINT64_MAX),J(true),J(nullptr),J(Codec::LineBit(0)),J(Codec::SkillBit(0,0))}){
+            auto bad=ch;bad["data_refreshed"]=102;bad["build_tabs"][0]["empty_evidence"]=badMask;
+            assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({bad})}},true));
+            assert(Cache::ReadCharacters(root)==read);
+        }
+        auto missing=ch;missing["data_refreshed"]=102;missing["build_tabs"][0]["skills"].erase("heal");
+        missing["build_tabs"][0]["empty_evidence"]=Codec::SkillBit(0,0);
+        assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({missing})}}));
+        assert(Cache::ReadCharacters(root)==read);
+        // Verified build tab identity must survive the cache boundary.
+        auto verified=ch;
+        verified["data_refreshed"]=102;verified["builds_verified"]=102;verified["active_build_tab"]=1;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({verified})}},true));
+        const auto good=Cache::ReadCharacters(root);assert(good);
+        auto duplicate=verified;duplicate["build_tabs"][1]["tab"]=1;
+        auto twoActive=verified;twoActive["build_tabs"][1]["is_active"]=true;
+        auto wrongActive=verified;wrongActive["active_build_tab"]=2;
+        auto invalidTab=verified;invalidTab["build_tabs"][1]["tab"]=INT64_C(4294967297);
+        for(auto invalid:{duplicate,twoActive,wrongActive,invalidTab}){
+            invalid["data_refreshed"]=103;invalid["builds_verified"]=103;
+            assert(!Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({invalid})}},true));
+            assert(Cache::ReadCharacters(root)==good);
+        }
+        {
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("UPDATE character_build_tabs SET tab=1 WHERE ordinal=1;");
+            const auto projected=Cache::CharacterRows::Read(db);
+            assert(projected&&projected->at("characters")[0]["build_tabs"].empty());
+            assert(!projected->at("characters")[0].contains("builds_verified"));
+            assert(projected->at("characters")[0]["active_build_tab"]==0);
+            assert(projected->at("characters")[0]["equipment"]==verified["equipment"]);
+            assert(db.Scalar("SELECT count(*) FROM character_build_tabs")==10);
+            db.Exec("UPDATE character_build_tabs SET tab=2,is_active=2 WHERE ordinal=1;");
+            const auto badFlag=Cache::CharacterRows::Read(db);
+            assert(badFlag&&badFlag->at("characters")[0]["build_tabs"].empty());
+        }
+        {
+            auto overflow=verified;
+            overflow["data_refreshed"]=103;overflow["builds_verified"]=103;
+            overflow["build_tabs"][0]["skills"]["heal"]=INT64_C(4294967307);
+            assert(!Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({overflow})}},true));
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("UPDATE character_build_tabs SET is_active=0 WHERE ordinal=1;");
+            db.Exec("UPDATE character_build_tabs SET bar0_heal=4294967307 WHERE ordinal=0;");
+            const auto projected=Cache::CharacterRows::Read(db);
+            assert(projected&&projected->at("characters")[0]["build_tabs"].empty());
+            assert(!projected->at("characters")[0].contains("builds_verified"));
+            assert(projected->at("characters")[0]["equipment"]==verified["equipment"]);
+        }
+        verified["data_refreshed"]=104;verified["builds_verified"]=104;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",104},{"characters",J::array({verified})}},true));
+        assert(Cache::ReadCharacters(root)->at("characters")[0]["build_tabs"].size()==10);
+        // Recover old zero defaults only when exact retained source fields
+        // corroborate the same binding, observation second and build body.
+        {
+            const auto recoveredRoot=(temp.dir/"character-build-source-recovery").u8string();
+            BuildTemplate old=full;old.tab=1;old.is_active=true;
+            old.specializations[0]={};
+            old.specializations[1].traits[1]=0;
+            old.terrestrial_skills.utilities[1]=0;
+            old.aquatic_skills={};
+            const auto encoded=Codec::Encode(old);
+            assert(!encoded.contains("empty_evidence"));
+            J owner={{"name","Hero"},{"account_name","A"},{"data_refreshed",100},{"builds_verified",100},
+                {"active_build_tab",1},{"build_tabs",J::array({encoded})}};
+            const auto write=[&](const J& row){
+                auto copy=owner;copy["build_tabs"][0]=row;
+                return Cache::WriteCharacters(recoveredRoot,J{{"last_updated",100},{"characters",J::array({copy})}});
+            };
+            assert(write(encoded));
+            Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(recoveredRoot).AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Necromancer','Human',1)");
+            const auto identity=AlterEgo::CharacterIdentity::Normalize({"2021-02-03T04:05:06Z","Necromancer","Human"});assert(identity);
+            const AlterEgo::CharacterIdentity::Address address{"A","Hero",{1,*identity,1},1};
+            const auto raw=J::array({J{{"tab",1},{"is_active",true},{"build",{
+                {"name",old.name},{"profession",old.profession},
+                {"specializations",J::array({nullptr,J{{"id",7},{"traits",J::array({1,nullptr,7})}},
+                    J{{"id",7},{"traits",J::array({1,4,7})}}})},
+                {"skills",J{{"heal",11},{"utilities",J::array({12,0,14})},{"elite",15}}}
+            }}}});
+            const auto capture=[&](int64_t stamp,const J& payload){
+                DB::Transaction tx(db);
+                assert(Cache::PrivateObservations::StoreStructured(db,address,"build_tabs","character-buildtabs",stamp,
+                    Cache::PrivateObservations::ProjectBuildTabs(payload)));
+                tx.Commit();
+            };
+            const auto readRow=[&](){
+                auto projected=Cache::CharacterRows::Read(db);assert(projected);
+                return projected->at("characters")[0].at("build_tabs")[0];
+            };
+            assert(!readRow().contains("empty_evidence"));
+            capture(100000001,raw);
+            const auto recovered=Codec::Decode(readRow());
+            assert(recovered.specializations[0].explicitly_empty);
+            assert(recovered.specializations[1].empty_traits==2);
+            assert(recovered.terrestrial_skills.empty_slots==4);
+            assert(!recovered.aquatic_skills.empty_slots); // omitted bar stays unrecorded
+            assert(SE::RetrievedBuildCaptureFailure(recovered,true,false).empty());
+            assert(!SE::RetrievedBuildCaptureFailure(recovered,false,true).empty());
+            assert(db.Scalar("SELECT count(*) FROM character_build_tabs WHERE empty_evidence IS NOT NULL")==0);
+            auto mismatch=raw;mismatch[0]["build"]["skills"]["heal"]=99;
+            capture(100000002,mismatch);assert(!readRow().contains("empty_evidence"));
+            auto numeric=raw;numeric[0]["build"]["specializations"][0]=J{{"id",0},{"traits",J::array({0,nullptr,0})}};
+            capture(100000003,numeric);assert(Codec::Decode(readRow()).specializations[0].explicitly_empty);
+            db.Exec("UPDATE character_build_tabs SET empty_evidence=0");
+            assert(readRow().at("empty_evidence")==0);
+            db.Exec("UPDATE character_build_tabs SET empty_evidence=NULL");
+            capture(101000001,raw);assert(!readRow().contains("empty_evidence"));
+            db.Exec("UPDATE private_observation_snapshots SET observed_us=100000004,binding_revision=2 WHERE field='build_tabs'");
+            assert(!readRow().contains("empty_evidence"));
+        }
+        // Actual predecessor migration retains legacy zero as unknown.
+        const auto legacyRoot=(temp.dir/"character-build-evidence-v10").u8string();
+        const auto legacyPath=AlterEgo::Storage::Paths(legacyRoot).AccountCache();
+        std::filesystem::create_directories(legacyPath.parent_path());
+        {
+            DB::Connection db(legacyPath.u8string(),DB::Connection::OpenMode::Create);
+            DB::Migrate(db,AlterEgo::Storage::Rev1::AccountCacheApplicationId,10,Cache::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO character_snapshot VALUES(1,10);INSERT INTO character_rows(character_id,account_name,name) VALUES(1,'A','Old');"
+                "INSERT INTO character_build_tabs(character_id,ordinal,tab,spec0_id,bar0_heal) VALUES(1,0,1,0,0)");
+        }
+        auto historical=Cache::ReadCharacters(legacyRoot);assert(historical);
+        const auto old=Codec::Decode(historical->at("characters")[0]["build_tabs"][0]);
+        assert(!old.specializations[0].explicitly_empty&&!old.terrestrial_skills.empty_slots);
+        assert(!linkReady(old));
+    }
+    {
+        namespace Cache=AlterEgo::Cache;
+        namespace Codec=Cache::EquipmentSocketCodec;
+        namespace LC=AlterEgo::Live::Configuration;
+        using J=Cache::CharacterRows::Json;
+        using AlterEgo::EquipmentItem;
+        const auto root=(temp.dir/"character-socket-evidence").u8string();
+        EquipmentItem empty;empty.id=42;empty.slot="Helm";empty.tab=1;
+        empty.upgrades_observed=true;empty.infusions_observed=true;
+        auto positive=empty;positive.upgrades={7,8};positive.infusions={9};
+        auto unknown=empty;unknown.upgrades_observed=false;unknown.infusions_observed=false;
+        auto partial=positive;partial.upgrades_observed=false;partial.infusions_observed=false;
+        const std::vector<EquipmentItem> originals={empty,positive,unknown,partial};
+        J rows=J::array();
+        for(const auto& item:originals){
+            J row={{"id",item.id},{"slot",item.slot},{"tab",item.tab}};
+            Codec::Encode(row,item);rows.push_back(row);
+        }
+        J ch={{"name","Hero"},{"account_name","A"},{"data_refreshed",100},{"equipment",rows}};
+        J snapshot={{"last_updated",100},{"characters",J::array({ch})}};
+        const auto differences=[](const EquipmentItem& item){
+            AlterEgo::Character owner;owner.active_equipment_tab=1;owner.equipment={item};
+            GWL_EquipmentRow row{};row.slot=GWL_EQUIP_HELM;row.state=GWL_SLOT_OCCUPIED;
+            row.item_id={GWL_VALUE_KNOWN,42};row.upgrades[0]={GWL_VALUE_KNOWN,7};
+            row.infusions[0]={GWL_VALUE_KNOWN,9};
+            LC::EquipmentObservation diff;LC::EquipmentDifferences(owner,row,diff);
+            return diff.body.slots[GWL_EQUIP_HELM];
+        };
+        assert((differences(empty).contradictory&24u)==24u);
+        assert((differences(unknown).comparable&24u)==0);
+        const auto verify=[&](const J& stored){
+            const auto& restored=stored.at("characters").at(0).at("equipment");
+            assert(restored==rows);
+            for(size_t i=0;i<originals.size();++i){
+                auto item=originals[i];
+                item.upgrades.clear();item.infusions.clear();
+                item.upgrades_observed=false;item.infusions_observed=false;
+                Codec::Decode(restored[i],item);
+                assert(item.upgrades==originals[i].upgrades&&item.infusions==originals[i].infusions);
+                assert(item.upgrades_observed==originals[i].upgrades_observed);
+                assert(item.infusions_observed==originals[i].infusions_observed);
+                const auto a=differences(originals[i]),b=differences(item);
+                assert(a.comparable==b.comparable&&a.contradictory==b.contradictory);
+                // The comparison and recognition paths must not promote a
+                // legacy or partial positive array after a real cache round-trip.
+                std::vector<AlterEgo::ObservedInfusion> installed;
+                std::vector<AlterEgo::InfusionRequirement> same;
+                for(auto id:item.infusions){installed.push_back({id,{},false});same.push_back({id,{}});}
+                auto larger=same;larger.push_back({10,{}});
+                using V=AlterEgo::InfusionMatchVerdict;
+                const auto expected=item.infusions_observed?V::Matches:V::NotVerified;
+                const auto actual=AlterEgo::CompareEquipmentInfusions(same,installed,item,false);
+                assert(actual==expected);
+                assert(AlterEgo::CompareEquipmentInfusions(larger,installed,item,false)==
+                    (item.infusions_observed?V::Different:V::NotVerified));
+                assert(AlterEgo::SocketEvidence::UpgradesComplete(item)==item.upgrades_observed);
+                AlterEgo::BuildComparison comparison;comparison.SetCoverage(true,true);
+                comparison.Add("Build","Known","a","a","a","a");
+                comparison.AddVerdict("Infusions","Slot",actual==V::Matches?
+                    AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Unverified,"expected","observed");
+                assert(AlterEgo::Recognize(comparison).Full()==item.infusions_observed);
+                AlterEgo::Character source;source.active_equipment_tab=1;source.equipment={item};
+                const auto noSockets=[](const auto&){return false;};
+                using namespace AlterEgo::CaptureSource;
+                assert(SocketCaptureFailure(source,1,{"infusions"},noSockets).empty()==item.infusions_observed);
+                assert(SocketCaptureFailure(source,1,{"runes"},noSockets).empty()==item.upgrades_observed);
+                assert(SocketCaptureFailure(source,1,{"armor"},noSockets).empty());
+                AlterEgo::BuildGearSlot captured;
+                AlterEgo::CaptureObservedInfusions(captured,item);
+                assert(captured.infusion_ids==item.infusions);
+                assert(captured.infusion_snapshot==item.infusions_observed);
+                assert(AlterEgo::HasSlotInfusionData(captured)==
+                    (item.infusions_observed||!item.infusions.empty()));
+            }
+        };
+        assert(Cache::WriteCharacters(root,snapshot));
+        auto read=Cache::ReadCharacters(root);assert(read);verify(*read);
+        ch["data_refreshed"]=101;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",101},{"characters",J::array({ch})}},true));
+        read=Cache::ReadCharacters(root);assert(read);verify(*read);
+        auto invalid=ch;invalid["data_refreshed"]=102;invalid["equipment"][0]["upgrades_observed"]=2;
+        assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({invalid})}},true));
+        assert(Cache::ReadCharacters(root)==read);
+        // Overflow, negative and fractional socket IDs cannot become
+        // different valid IDs through narrowing. Reject at write; isolate
+        // malformed persisted collection while retaining other evidence.
+        for(const J& bad:{J(INT64_C(4294967303)),J(-1),J(7.5)}){
+            auto malformed=ch;malformed["data_refreshed"]=102;
+            malformed["equipment"][1]["upgrades"]=J::array({bad});
+            assert(!Cache::WriteCharacters(root,J{{"last_updated",102},{"characters",J::array({malformed})}},true));
+            assert(Cache::ReadCharacters(root)==read);
+        }
+        {
+            Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(root).AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("UPDATE character_equipment_values SET value=4294967303 WHERE equipment_ordinal=1 AND kind='upgrades' AND ordinal=0;");
+            const auto projected=Cache::CharacterRows::Read(db);
+            assert(projected);
+            const auto& row=projected->at("characters")[0]["equipment"][1];
+            assert(row.at("id")==42&&!row.contains("upgrades")&&!row.contains("upgrades_observed"));
+            assert(row.at("infusions")==J::array({9})&&row.at("infusions_observed")==true);
+            assert(db.Scalar("SELECT value FROM character_equipment_values WHERE equipment_ordinal=1 AND kind='upgrades' AND ordinal=0")==INT64_C(4294967303));
+        }
+        ch["data_refreshed"]=103;
+        assert(Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({ch})}},true));
+        verify(*Cache::ReadCharacters(root));
+        // An independently retained, binding-qualified source observation
+        // can recover lost flags, unlike an arbitrary legacy positive list.
+        {
+            const auto recoveredRoot=(temp.dir/"character-socket-source-recovery").u8string();
+            J old={{"name","Hero"},{"account_name","A"},{"data_refreshed",100},{"tabs_verified",100},
+                {"equipment",J::array({
+                    J{{"id",42},{"slot","Helm"},{"tab",1},{"upgrades",J::array({7,8})},{"infusions",J::array({9})}},
+                    J{{"id",43},{"slot","Coat"},{"tab",1},{"upgrades",J::array({7})}},
+                    J{{"id",44},{"slot","Gloves"},{"tab",1},{"upgrades",J::array({8})},{"upgrades_observed",false}},
+                    J{{"id",45},{"slot","Boots"},{"tab",1}},
+                    J{{"id",46},{"slot","Ring1"},{"tab",1},{"infusions",J::array({9})}},
+                    J{{"id",47},{"slot","Ring2"},{"tab",1}}})}};
+            assert(Cache::WriteCharacters(recoveredRoot,J{{"last_updated",100},{"characters",J::array({old})}}));
+            Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(recoveredRoot).AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1)");
+            const auto evidence=AlterEgo::CharacterIdentity::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+            const AlterEgo::CharacterIdentity::Address address{"A","Hero",{1,*evidence,1},1};
+            const J raw=J::array({J{{"tab",1},{"is_active",true},{"equipment",J::array({
+                J{{"id",42},{"slot","Helm"},{"upgrades",J::array({7,8})},{"infusions",J::array({9})}},
+                J{{"id",43},{"slot","Coat"},{"upgrades",J::array({6})}},
+                J{{"id",44},{"slot","Gloves"},{"upgrades",J::array({8})}},
+                J{{"id",45},{"slot","Boots"},{"upgrades",J::array()}},
+                J{{"id",46},{"slot","Ring1"},{"infusions",J::array()}},
+                J{{"id",47},{"slot","Ring2"},{"infusions",nullptr}}})}}});
+            const auto capture=[&](int64_t stamp,const J& payload){
+                DB::Transaction tx(db);
+                assert(Cache::PrivateObservations::StoreEquipment(db,address,true,stamp,
+                    Cache::PrivateObservations::ProjectEquipment(payload,true)));
+                tx.Commit();
+            };
+            capture(100000001,raw);
+            const auto readRows=[&](){
+                auto restored=Cache::CharacterRows::Read(db);assert(restored);
+                assert(restored->at("characters")[0].at("tabs_verified")==100);
+                return restored->at("characters")[0].at("equipment");
+            };
+            auto recovered=readRows();
+            assert(recovered[0].value("upgrades_observed",false)&&recovered[0].value("infusions_observed",false));
+            assert(!recovered[1].contains("upgrades_observed")); // different list
+            assert(recovered[2].contains("upgrades_observed")&&!recovered[2].at("upgrades_observed").get<bool>());
+            assert(recovered[3].value("upgrades_observed",false)&&!recovered[3].contains("upgrades")); // explicit source empty
+            assert(!recovered[3].contains("infusions_observed")); // omitted source field is not evidence
+            assert(!recovered[4].contains("infusions_observed")); // mismatched positive list
+            assert(!recovered[5].contains("infusions_observed")); // explicit null is not an array
+            EquipmentItem emptyRecovered;Codec::Decode(recovered[3],emptyRecovered);
+            assert(AlterEgo::SocketEvidence::UpgradesComplete(emptyRecovered)&&emptyRecovered.upgrades.empty());
+            // A malformed cached vector must not be erased before empty-source
+            // corroboration; the invalid projection retains no marker.
+            db.Exec("UPDATE character_equipment_values SET value=4294967303 WHERE equipment_ordinal=4 AND kind='infusions'");
+            auto corrupt=readRows();
+            assert(!corrupt[4].contains("infusions")&&!corrupt[4].contains("infusions_observed"));
+            db.Exec("UPDATE character_equipment_values SET value=9 WHERE equipment_ordinal=4 AND kind='infusions'");
+            EquipmentItem item;Codec::Decode(recovered[0],item);
+            assert(AlterEgo::SocketEvidence::UpgradesComplete(item)&&AlterEgo::SocketEvidence::InfusionsComplete(item));
+            assert(db.Scalar("SELECT count(*) FROM character_equipment WHERE upgrades_observed=1 OR infusions_observed=1")==0);
+            auto duplicate=raw;
+            duplicate[0]["equipment"].push_back(raw[0]["equipment"][0]);
+            capture(100000002,duplicate);
+            assert(!readRows()[0].contains("upgrades_observed"));
+            capture(101000001,raw);
+            assert(!readRows()[0].contains("upgrades_observed")); // different observation second
+            db.Exec("UPDATE private_observation_snapshots SET observed_us=100000003,binding_revision=2 WHERE field='equipment_tabs'");
+            assert(!readRows()[0].contains("upgrades_observed")); // different binding
+        }
+        // Historical positive IDs and absent arrays retain their evidence
+        // without upgrading either to an observed complete collection.
+        for(const int version:{9,10,11,12}){
+            const auto legacyRoot=(temp.dir/("character-socket-evidence-v"+std::to_string(version))).u8string();
+            const auto path=AlterEgo::Storage::Paths(legacyRoot).AccountCache();
+            std::filesystem::create_directories(path.parent_path());
+            {
+                DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+                DB::Migrate(db,AlterEgo::Storage::Rev1::AccountCacheApplicationId,version,Cache::UpgradeAccountCacheSchema);
+                db.Exec("INSERT INTO character_snapshot VALUES(1,10);INSERT INTO character_rows(character_id,account_name,name) VALUES(1,'A','Old');"
+                    "INSERT INTO character_equipment(character_id,ordinal,item_id,slot,tab) VALUES(1,0,42,'Helm',1);"
+                    "INSERT INTO character_equipment_values VALUES(1,0,'upgrades',0,7)");
+            }
+            auto old=Cache::ReadCharacters(legacyRoot);assert(old);
+            EquipmentItem item;Codec::Decode(old->at("characters")[0]["equipment"][0],item);
+            assert(item.upgrades==std::vector<uint32_t>{7}&&item.infusions.empty());
+            assert(!item.upgrades_observed&&!item.infusions_observed);
+            assert(!AlterEgo::SocketEvidence::UpgradesComplete(item));
+            assert(!AlterEgo::SocketEvidence::InfusionsComplete(item));
+        }
+    }
+    {
+        namespace Cache=AlterEgo::Cache;
         using J=Cache::CharacterRows::Json;
         const auto root=(temp.dir/"characters").u8string();
+        {
+            namespace M=AlterEgo::CharacterMeasurements;
+            const auto measurementRoot=(temp.dir/"character-measurements").u8string();
+            auto rows=M::EncodeCrafting({"Chef","Artificer"},{0,-1},{false,true});
+            J character={{"name","Measurements"},{"account_name","A.B"},{"age",0},{"deaths",0},
+                {"crafting_cached",false},{"crafting",rows}};
+            assert(Cache::WriteCharacters(measurementRoot,J{{"last_updated",100},{"characters",J::array({character})}}));
+            auto restored=Cache::ReadCharacters(measurementRoot)->at("characters")[0];
+            assert(M::Read(restored,"age")==0&&M::Read(restored,"deaths")==0);
+            auto crafting=M::DecodeCrafting(restored.at("crafting"));
+            assert(!crafting.complete&&crafting.rows[0].discipline=="Artificer"&&!crafting.rows[0].rating&&crafting.rows[1].rating==0&&!crafting.rows[1].active);
+            character.erase("age");character["deaths"]=2;
+            assert(Cache::WriteCharacters(measurementRoot,J{{"last_updated",101},{"characters",J::array({character})}},true));
+            restored=Cache::ReadCharacters(measurementRoot)->at("characters")[0];
+            assert(!M::Read(restored,"age")&&M::Read(restored,"deaths")==2);
+        }
         const AlterEgo::Storage::Paths paths(root);
         J bt={{"tab",1},{"is_active",true},{"name","Build"},{"profession","Ranger"},
             {"pets",{1,2,3,4}},{"legends",{"a","b","c","d"}},{"weapons",{5,6}},
@@ -2724,6 +4900,18 @@ int case_database_core(int, char**) {
         assert(Cache::ReadCharacters(root)->at("characters")[0]["build_tabs"][0]["legends"]==updated["characters"][0]["build_tabs"][0]["legends"]);
         assert(Cache::ReadCharacters(root)->at("characters")[0]["equipment"][0]["infusions"]==J::array({99}));
         Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+        // Round-trip null/zero through the actual typed cache schema.
+        {
+            DB::Transaction tx(db);
+            auto skinEvidence=ch;skinEvidence["data_refreshed"]=102;
+            skinEvidence["equipment"][0]["skin"]=nullptr;skinEvidence["equipment"][1]["skin"]=0;
+            Cache::CharacterRows::Store(db,J{{"last_updated",102},{"characters",J::array({skinEvidence})}},true);
+            const auto restoredCache=Cache::CharacterRows::Read(db);
+            assert(restoredCache);
+            const auto restored=restoredCache->at("characters")[0].at("equipment");
+            assert(!AlterEgo::DyeChannels::RetrievedSkin(restored[0],false));
+            assert(AlterEgo::DyeChannels::RetrievedSkin(restored[1],false)==0u);
+        }
         assert(db.Scalar("SELECT count(*) FROM character_rows")==3);
         const auto beforeIncrement=Cache::ReadCharacters(root);
         auto one=ch;one["data_refreshed"]=102;one["equipment"][0]["infusions"]={77};
@@ -2748,21 +4936,37 @@ int case_database_core(int, char**) {
         assert(Cache::ReadCharacters(root)==afterIncrement);
         // Fault injection after the prior character snapshot exists:
         // failed storage must preserve both the old rows and scope clocks.
-        db.Exec("CREATE TRIGGER reject_character_write BEFORE INSERT ON character_equipment BEGIN SELECT RAISE(ABORT,'test rollback'); END");
+        // Inject on an already validated connection so strict schema
+        // preflight cannot turn this into a mere open-rejection test.
+        db.Exec("CREATE TEMP TRIGGER reject_character_write BEFORE INSERT ON main.character_equipment BEGIN SELECT RAISE(ABORT,'test rollback'); END");
         auto interrupted=one;interrupted["data_refreshed"]=103;interrupted["tabs_verified"]=103;
         interrupted["equipment"][0]["infusions"]={66};
-        assert(!Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({interrupted})}},true));
+        bool writeRolledBack=false;
+        try{
+            DB::Transaction tx(db);
+            Cache::CharacterRows::Store(db,J{{"last_updated",103},{"characters",J::array({interrupted})}},true);
+            tx.Commit();
+        }catch(const DB::Error& e){writeRolledBack=std::string(e.what()).find("test rollback")!=std::string::npos;}
+        assert(writeRolledBack);
+        assert(Cache::CharacterRows::Read(db)==afterIncrement);
         assert(Cache::ReadCharacters(root)==afterIncrement);
-        db.Exec("DROP TRIGGER reject_character_write");
+        db.Exec("DROP TRIGGER temp.reject_character_write");
         auto newChar=one;newChar["name"]="New Hero";
         assert(Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({newChar})}},true));
         const auto beforeDelete=Cache::ReadCharacters(root);
         assert(beforeDelete->at("characters").size()==4);
         // Abort mid-transaction: neither account may be partially removed.
-        db.Exec("CREATE TRIGGER reject_roster_delete BEFORE DELETE ON character_rows WHEN OLD.account_name='A_B' BEGIN SELECT RAISE(ABORT,'test rollback'); END");
-        assert(!Cache::DeleteAbsentCharacters(root,{{"A.B",{"New Hero"}},{"A_B",{}}}));
+        db.Exec("CREATE TEMP TRIGGER reject_roster_delete BEFORE DELETE ON main.character_rows WHEN OLD.account_name='A_B' BEGIN SELECT RAISE(ABORT,'test rollback'); END");
+        bool deleteRolledBack=false;
+        try{
+            DB::Transaction tx(db);
+            assert(Cache::CharacterRows::DeleteAbsent(db,{{"A.B",{"New Hero"}},{"A_B",{}}}));
+            tx.Commit();
+        }catch(const DB::Error& e){deleteRolledBack=std::string(e.what()).find("test rollback")!=std::string::npos;}
+        assert(deleteRolledBack);
+        assert(Cache::CharacterRows::Read(db)==beforeDelete);
         assert(Cache::ReadCharacters(root)==beforeDelete);
-        db.Exec("DROP TRIGGER reject_roster_delete");
+        db.Exec("DROP TRIGGER temp.reject_roster_delete");
         assert(Cache::DeleteAbsentCharacters(root,{{"A.B",{"New Hero"}},{"",{}}}));
         const auto afterDelete=Cache::ReadCharacters(root);
         assert(afterDelete->at("characters").size()==3);
@@ -3109,7 +5313,60 @@ int case_database_core(int, char**) {
         assert(S::Load(root,"settings.json")==prefs);
         assert(S::Load(root,"settings.json")->at("auto_refresh_datasets").is_number_unsigned());
         S::Save(root,"settings.json",{{"show_age",false},{"font",{{"px",19.5}}},{"inventory_presentation",2},{"inventory_wallet_alphabetical",true},{"inventory_combine_bags",true},{"inventory_combine_bank",false}});
+        // Round-trip the actual typed settings owner with normalized dashboard
+        // preferences while retaining unrelated and unknown fields.
+        namespace D=AlterEgo::StatisticsDashboard;
+        auto dashboard=D::Preferences::Restore({7,4,7,999},AlterEgo::Statistics::AllSections,1<<8,1<<7,false);
+        dashboard.SetExpanded(4,false);
+        auto updated=*S::Load(root,"settings.json");
+        updated["statistics_card_order"]=dashboard.order;
+        updated["statistics_expanded"]=dashboard.expanded;
+        updated["statistics_card_hidden"]=dashboard.hidden;
+        updated["statistics_card_full"]=dashboard.full;
+        AlterEgo::DashboardGrid::Core mosaic;
+        assert(D::InitialMosaic(mosaic,dashboard));
+        const auto raw=D::EncodeMosaic(mosaic.PreferredLayouts());
+        assert(D::DecodeMosaic(raw));
+        // Earlier reader opens the legacy preferences before migration.
+        namespace L=AlterEgo::LegacyMosaicSettings;
+        S::Owner().Call(path,DB::Connection::OpenMode::Existing,[&](DB::Connection& db){
+            assert(L::Read(db,"settings.json")==S::Read(db,"settings.json"));
+        });
+        // Reproduce #1433's typed sequence in the real database. The
+        // pre-mosaic reader must reject exactly this incompatible encoding.
+        S::Save(root,"settings.json",updated);
+        S::Owner().Call(path,DB::Connection::OpenMode::Existing,[&](DB::Connection& db){
+            DB::Transaction tx(db);
+            db.Exec("INSERT INTO preference_fields VALUES('settings.json','statistics_grid_layout_v1','U')");
+            auto insert=db.Prepare("INSERT INTO preference_values VALUES('settings.json','statistics_grid_layout_v1',?,?,NULL,NULL)");
+            for(size_t i=0;i<raw.size();++i){
+                insert.Bind(1,int64_t(i));insert.Bind(2,int64_t(raw[i]));insert.Execute();insert.Reset();
+            }
+            tx.Commit();
+            bool rejectedOld=false;
+            try{(void)L::Read(db,"settings.json");}catch(...){rejectedOld=true;}
+            assert(rejectedOld);
+        });
+        updated["statistics_grid_layout_v1"]=raw;
+        assert(S::Load(root,"settings.json")==updated);
+        S::Save(root,"settings.json",updated);
+        // The exact old reader and writer now reopen the same DB. An old
+        // ordinary save retains unknown extensions via its established merge.
+        S::Owner().Call(path,DB::Connection::OpenMode::Existing,[&](DB::Connection& db){
+            assert(db.Scalar("SELECT count(*) FROM preference_fields WHERE path='statistics_grid_layout_v1'")==0);
+            DB::Transaction tx(db);
+            auto before=L::Read(db,"settings.json");assert(before&&*before==updated);
+            auto legacy=*before;legacy.erase("statistics_grid_layout_v1");legacy["show_age"]=true;
+            S::MergeUnknown(L::Schema().at("settings.json"),legacy,*before);
+            L::Put(db,"settings.json",legacy);tx.Commit();
+        });
+        updated["show_age"]=true;
+        assert(S::Load(root,"settings.json")==updated);
         const auto saved=S::Load(root,"settings.json");
+        assert(saved->at("statistics_grid_layout_v1").get<std::vector<uint32_t>>()==raw);
+        assert(D::Preferences::Restore(saved->at("statistics_card_order").get<std::vector<uint32_t>>(),
+            saved->at("statistics_expanded").get<int>(),saved->at("statistics_card_hidden").get<int>(),
+            saved->at("statistics_card_full").get<int>(),false)==dashboard);
         assert(saved->at("future_field")==prefs.at("future_field")&&saved->at("font").at("future")=="opaque");
         assert(!saved->contains("wallet_pins")&&!saved->at("font").contains("path"));
         assert(saved->at("inventory_presentation")==2&&saved->at("inventory_wallet_alphabetical")==true&&saved->at("inventory_combine_bags")==true&&saved->at("inventory_combine_bank")==false);
@@ -3124,12 +5381,19 @@ int case_database_core(int, char**) {
         assert(rejected&&S::Load(root,"settings.json")==saved&&S::Load(root,"session.json")==session);
         const auto thread=S::Owner().Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
             assert(db.Scalar("PRAGMA synchronous")==2);
-            assert(db.Scalar("SELECT count(*) FROM preference_extensions")==2);
+            assert(db.Scalar("SELECT count(*) FROM preference_extensions")==3);
             return std::this_thread::get_id();
         });
         std::thread caller([&]{assert(S::Load(root,"session.json")==session);assert(S::Owner().Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection&){return std::this_thread::get_id();})==thread);});caller.join();
         assert(thread!=std::this_thread::get_id()&&S::Owner().Close());
         assert(S::Owner().Start(path)&&S::Load(root,"settings.json")==saved);
+        // Malformed opaque extensions survive unrelated saves unchanged.
+        auto malformed=*saved;malformed["statistics_grid_layout_v1"]={-1,"future",1.5};
+        S::Save(root,"settings.json",malformed);
+        auto ordinary=malformed;ordinary.erase("statistics_grid_layout_v1");ordinary["show_age"]=false;
+        S::Save(root,"settings.json",ordinary);
+        assert(S::Load(root,"settings.json")->at("statistics_grid_layout_v1")==malformed.at("statistics_grid_layout_v1"));
+        S::Save(root,"settings.json",*saved);
         // Inert original selection and invalid qualified evidence survive
         // ordinary UI saves without being restored as live intent.
         auto original=session;original["selected_char"]="Original Hero";original["selected_char_account"]="Old";

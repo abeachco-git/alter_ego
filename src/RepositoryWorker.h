@@ -1,4 +1,5 @@
 #pragma once
+#include "RepositoryTiming.h"
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -37,15 +38,18 @@ template<class Resource> class RepositoryWorker {
     struct Pending {
         Command invoke;
         std::promise<void> done;
-        explicit Pending(Command fn):invoke(std::move(fn)){}
+        bool trace=false;
+        explicit Pending(Command fn,bool traced):invoke(std::move(fn)),trace(traced){}
     };
     std::mutex mutex_;
     std::condition_variable ready_;
     std::deque<std::shared_ptr<Pending>> commands_;
     bool stopping_=false;
+    const char* timingOwner_;
     std::thread thread_;
     void Run(){
         State resource;
+        bool first=true,previousOpenAttemptFailed=false,hadResource=false;
         for(;;){
             std::shared_ptr<Pending> command;
             {
@@ -54,8 +58,25 @@ template<class Resource> class RepositoryWorker {
                 if(commands_.empty()&&stopping_)break;
                 command=std::move(commands_.front());commands_.pop_front();
             }
-            try{RepositoryCommandScope scope;command->invoke(resource);}
-            catch(...){command->done.set_exception(std::current_exception());continue;}
+            // First command may deliberately leave the database unopened (Market).
+            // A missing resource after a failed/retired connection is separately timed.
+            const bool missing=!resource;
+            const bool reopen=missing&&(hadResource||previousOpenAttemptFailed);
+            const char* phase=first?"first repository command":
+                missing?(reopen?"repository command after connection retirement":"repository command with deferred connection"):nullptr;
+            first=false;
+            try{
+                RepositoryCommandScope scope;
+                Timing::Context context(phase?timingOwner_:nullptr,reopen);
+                Timing::Span span(phase,phase?timingOwner_:nullptr);
+                Timing::Span persistence("persistence repository execution",command->trace?timingOwner_:nullptr);
+                command->invoke(resource);
+                hadResource=hadResource||bool(resource);
+                previousOpenAttemptFailed=false;
+            }catch(...){
+                if(missing&&!resource)previousOpenAttemptFailed=true;
+                command->done.set_exception(std::current_exception());continue;
+            }
             command->done.set_value();
         }
         // Resource and its SQLite connection are destroyed on their owner.
@@ -65,7 +86,9 @@ template<class Resource> class RepositoryWorker {
     // for void and every owned return type.
     void Submit(Command fn){
         RequireOutsideRepository();
-        auto command=std::make_shared<Pending>(std::move(fn));
+        const bool trace=Timing::persistenceTrace;
+        Timing::Span persistence("persistence caller round trip",trace?timingOwner_:nullptr);
+        auto command=std::make_shared<Pending>(std::move(fn),trace);
         auto future=command->done.get_future();
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -76,13 +99,20 @@ template<class Resource> class RepositoryWorker {
         future.get();
     }
 public:
-    RepositoryWorker():thread_([this]{Run();}){}
+    explicit RepositoryWorker(const char* timingOwner=nullptr):timingOwner_(timingOwner) {
+        Timing::Span span("repository worker establishment",timingOwner_);
+        thread_=std::thread([this]{Run();});
+    }
     RepositoryWorker(const RepositoryWorker&)=delete;
     RepositoryWorker& operator=(const RepositoryWorker&)=delete;
     ~RepositoryWorker(){
         {std::lock_guard<std::mutex> lock(mutex_);stopping_=true;}
         ready_.notify_one();thread_.join();
     }
+#ifdef AE_LIFECYCLE_TESTING
+    // Test-only observation of actual queued repository work.
+    std::size_t PendingCountForTest(){std::lock_guard<std::mutex> lock(mutex_);return commands_.size();}
+#endif
     template<class Fn> auto Call(Fn fn)->std::invoke_result_t<Fn,State&>{
         using R=std::invoke_result_t<Fn,State&>;
         static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R>,

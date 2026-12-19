@@ -18,6 +18,33 @@ struct Revision {
 struct Account {std::string id,name;};
 struct Registry {bool available=false;std::vector<Account> accounts;};
 
+// One compact result, owned under the registry publication mutex. No private
+// source snapshot is retained. Caller qualifies the credential epoch before
+// and after lookup, and invalidates on every new publication.
+class EffectiveSelection {
+    Revision revision_{};
+    std::string selected_,result_;
+    bool initialized_=false;
+public:
+    void Reset(){initialized_=false;selected_.clear();result_.clear();}
+    template<class Accounts,class Blocked>
+    const std::string& Resolve(Revision revision,const std::string& selected,const Accounts& accounts,Blocked blocked){
+        if(!revision.ready){Reset();return result_;}
+        if(initialized_&&revision_==revision&&selected_==selected)return result_;
+        std::string result;
+        if(!selected.empty()){
+            for(const auto& a:accounts)if(!blocked(a.id)&&(a.id==selected||a.name==selected)){result=a.id;break;}
+        }else{
+            bool found=false;
+            for(const auto& a:accounts)if(!blocked(a.id)){
+                if(found){result.clear();break;}
+                found=true;result=a.id;
+            }
+        }
+        selected_=selected;result_=std::move(result);revision_=revision;initialized_=true;
+        return result_;
+    }
+};
 // Render-owner only. Invalid/unpublished registry epochs never normalize or
 // destroy the saved selection. Revisit on publication, identity or UI change.
 class Normalizer {

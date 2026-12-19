@@ -6,6 +6,7 @@
 #include "GW2API.h"
 #include "FashionLibrary.h"
 #include "FashionBrowseCore.h"
+#include "FashionEditCore.h"
 #include "CharacterProvenance.h"
 
 namespace AlterEgo::FashionView {
@@ -31,6 +32,7 @@ struct Context {
     void (*markNavigation)();
     bool (*saveSettings)();
 };
+struct OutfitPickerData;
 class Controller {
 public:
     explicit Controller(Context context):context_(context){}
@@ -39,6 +41,8 @@ public:
     const std::vector<Fashion::Look>& Looks()const{return library_.looks;}
     int FindExact(const std::string& link)const{return library_.FindExact(link);}
     bool Dirty(){return FashionFormSnapshot()!=formBaseline_;}
+    bool InlineEditOpen()const{return view.dialog&&editing_;}
+    bool ModelessEditOpen()const{return view.dialog&&!editing_;}
     bool StartFashionImport(const std::string& input,const std::string& title);
     bool CaptureLiveFashion(const Character& ch,int tab,const std::string& name,Fashion::Look& look);
     bool SelectExistingFashion(int index,const Fashion::Look& captured);
@@ -77,8 +81,24 @@ private:
     int weightIndex_ = 0;
     std::string error_;
     nlohmann::json formBaseline_;
+    struct AppearanceChoice {uint32_t id;std::string name,icon,rarity;int ownership=-1;};
+    const Fashion::Edit::Slot* pickerSlot_=nullptr;
+    int pickerDye_=-1;
+    float pickerWidth_=0.f;
+    bool includeLocked_=true;
+    std::optional<uint16_t> copiedDye_;
+    std::string appearanceSearch_,appearanceError_,pickerKey_;
+    std::vector<AppearanceChoice> appearanceChoices_;
+    std::vector<std::shared_ptr<const DyeColor>> pickerDyes_;
+    std::shared_ptr<OutfitPickerData> outfitChoices_;
+    std::weak_ptr<const void> pickerOwnership_;
+    void RenderAppearanceEditor(DecodedWardrobeLink& w);
+    void RenderAppearancePicker(DecodedWardrobeLink& w);
+    bool ApplyAppearanceSkin(DecodedWardrobeLink& w,const Fashion::Edit::Slot& slot,uint32_t id);
+    void LoadOutfitChoices();
     nlohmann::json FashionFormSnapshot();
     bool StartFashionEdit(const Fashion::Look& look,int index=-1);
+    void RenderFashionForm(bool inlineEdit,bool windowOpen);
     void RenderFashionAssociations(Fashion::Look& draft);
     std::vector<std::string> CurrentFashionNames(const Fashion::Look& look);
     void CopyFashionWardrobeLink(const Fashion::Look& look);

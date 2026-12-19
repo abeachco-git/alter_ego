@@ -21,6 +21,14 @@ template<class Resource> class ConnectionOwner {
         else{auto result=fn(db);db.RequireIdle();return result;}
     }
 public:
+    // Reserve an owner before a startup-only exclusive seed operation. The
+    // offline fixture path must not create a runtime database during that gap.
+    bool Reserve(){
+        RequireOutsideRepository();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(state_==State::Active)return false;
+        state_=State::Closed;return true;
+    }
     bool Start(const std::filesystem::path& path){
         RequireOutsideRepository();
         std::lock_guard<std::mutex> lock(mutex_);
@@ -29,7 +37,7 @@ public:
         try{
             if(path.empty())return false;
             path_=path.lexically_normal();
-            worker_=std::make_unique<RepositoryWorker<Resource>>();
+            worker_=std::make_unique<RepositoryWorker<Resource>>(Timing::Owner(path_));
             state_=State::Active;return true;
         }catch(...){return false;}
     }
@@ -49,7 +57,7 @@ public:
             throw Error(SQLITE_MISUSE,"Repository session unavailable or wrong path");
         return worker_->Call([&](auto& db)->R{
             if(!db)db=std::make_unique<Resource>(path_.u8string(),mode);
-            try{return InvokeIdle(*db,fn);}
+            try{Timing::Span execution("repository command body (excludes connection construction)");return InvokeIdle(*db,fn);}
             catch(...){
                 // Statement/transaction locals have unwound before reset.
                 // Retain committed frames and revalidate on the next command.

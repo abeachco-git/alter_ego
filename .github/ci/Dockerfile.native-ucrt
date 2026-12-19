@@ -1,0 +1,11 @@
+# Experimental CI only. Retain the exact prepared Debian host toolchain used
+# for the qualified normal native-thread build; no addon code or credentials.
+FROM ghcr.io/abeachco-git/alter-ego-ucrt-toolchain@sha256:3145d178898611c31772be4c2be0a7a7d7d3ff7e8d970c44ff6a25cbf352fc52
+COPY install-native-windows-toolchain.sh /tmp/install-native-windows-toolchain.sh
+RUN GITHUB_ENV=/tmp/native-toolchain.env bash /tmp/install-native-windows-toolchain.sh \
+ && install -m 0644 /tmp/native-toolchain.env /etc/ae-native-toolchain.env \
+ && rm /tmp/install-native-windows-toolchain.sh /tmp/native-toolchain.env
+ENV AE_WINDOWS_NATIVE_THREADS=1 \
+    AE_WINDOWS_TOOLCHAIN_PREFIX=/usr/local/bin/x86_64-w64-mingw32 \
+    AE_WINDOWS_TOOLCHAIN_ID=mingw-lite-current-16-20261031-r0-2acd7b9f7ab2db7f9691463b0db6c5c7421c5faf2d5491293567e6239e8d5672
+RUN bash -ec 'source /etc/ae-native-toolchain.env; test "$AE_WINDOWS_NATIVE_THREADS" = 1; test -x "$AE_WINDOWS_TOOLCHAIN_PREFIX-g++"'
