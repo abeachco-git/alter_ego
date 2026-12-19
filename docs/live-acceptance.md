@@ -1,5 +1,10 @@
 # Live acceptance and regression scenarios
 
+## Retained Live arbitration and Inventory source selection — qualified DLL #1974; owner gameplay check pending
+
+- On Nul Sul, unequip a sword into a bag with Inventory visible; verify the next accepted Live observation removes the old equipped location from the normal Equipment grid and the bag position appears. Re-equip and switch templates; retain real inactive uses, standalone tools and outstanding API-only facts. Partial template evidence must not invent absence; old unresolved locations are historical, not current equipped tiles.
+- Switch characters and move items through Bags, Bank, Shared inventory and Materials; verify independently observed positions/quantities, explicit empties/zero, source summary, and no false freshness invalidation while Live reads are pending. Verify API remainder, manual sync, normal propagation and precedence, Live disable, and independent Statistics/Characters/Compare/Clears/Vault demand. Offline qualification is not an in-game capture.
+
 ## Inventory API batching — qualified DLL #1973; owner API Activity check pending
 
 - In visible Items with multiple exact same-account characters independently due for both Bags and Equipment, observe named `/v2/characters?ids=...` summaries of at most 20, active/original first. Check manual full Items with multiple selected characters includes only exact selections; narrow Bags or Equipment keeps its own endpoint. No extra timer or rounding.

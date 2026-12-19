@@ -9,11 +9,15 @@ Current qualified checkpoints, not a development log. Active development is `exp
 
 ## Latest qualified experimental build
 
+[Windows #1974](https://github.com/abeachco-git/alter_ego/actions/runs/50550637664), attempt 1, runtime `da55b1289f2d8ca5ca9d8859eae027a84367a29c`: corrected shared pending-Live deferral without invalidating qualified evidence, independently scheduled Statistics Live demand, fixed Clears shared eligibility ordering, separated selected Live storage freshness from outstanding API coverage, and reconciled obsolete equipment locations against qualified explicit empty/complete ALL evidence. Existing propagation, precedence, batching, manual and reset policy unchanged. Focused exact-header local tests, full offline tests, ASan/UBSan, SQLite benchmark, UCRT build/distribution, lifecycle #371, dependency #2078, ArenaNet #1241 and Wiki #862 passed.
+
+[Artifact 17335043854](https://github.com/abeachco-git/alter_ego/actions/runs/50550637664/artifacts/17335043854) independently verified and privately delivered. DLL 1.1.2.1974, 11,204,608 bytes, SHA-256 `20849f2a5769b31a0466f036004705f65ac44a7bf7967fbf88f56cb51b82ed13`; ZIP SHA-256 `fd4dcad22ffc6303e7c961ea07c288582780cf172410a461551931341c2aa93a`. Embedded identity, x64 UCRT, export, 104 icon hashes, notices and rotations verified. Owner gameplay checks pending; no main merge or public release.
+
+## Previous qualified experimental checkpoints
+
 [Windows #1973](https://github.com/abeachco-git/alter_ego/actions/runs/50541011832), attempt 1, runtime `e7995cf34f6a9435a328e98754247c4c85095430`: Inventory batches compatible already-eligible character Bags/Equipment Items demand by account and exact manual selections, through the existing summary owner. No timer, rounding, refresh/precedence change or scope expansion. Existing narrow repair and failure cooldown retained. Focused exact-header local regression, required offline tests, ASan/UBSan, SQLite benchmark, UCRT build/distribution, lifecycle #370, dependency #2076, ArenaNet #1239 and Wiki #860 passed.
 
 [Artifact 17330793530](https://github.com/abeachco-git/alter_ego/actions/runs/50541011832/artifacts/17330793530) independently verified and privately delivered. DLL 1.1.2.1973, 11,195,392 bytes, SHA-256 `5bf6d15d1b8acca1071d67f35cf33406852f1be8d1f47d2997eac2af4802c408`; ZIP SHA-256 `fa559d88f5f4a203bc5a1450fa691aa64a42e96d15b843eb8d919adb9b3f030f`. Embedded identity, x64 UCRT, export, 104 icon resource hashes, notices and rotations verified. Owner API Activity checks pending; no main merge or public release.
-
-## Previous qualified experimental checkpoints
 
 [Windows #1971](https://github.com/abeachco-git/alter_ego/actions/runs/50532430298), attempt 1, runtime `6e6c92ee9a698975be3505fd06364a8f79936996`: Inventory separates selected legendary rune/sigil/relic effects and same-ID Armory parent references from physical ownership; single-location groups and location counts corrected. Required offline tests, ASan/UBSan, SQLite benchmark, Windows build/distribution, lifecycle #368, dependency #2073, ArenaNet #1236 and Wiki #857 passed.
 
