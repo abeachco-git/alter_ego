@@ -2,6 +2,10 @@
 
 This is the current host contract. It supersedes independent publisher signing, policy bootstrap, revocation, epoch/revision/sequence and signed-manifest descriptions in the historical integration ledger. GitHub is the managed distribution trust boundary; explicitly chosen local code is a user trust decision. Neither a hash nor ABI negotiation authenticates a publisher. A DLL may execute code on mapping; never choose an untrusted DLL.
 
+## Current release status (2026-12-19)
+
+[GW2 Live v0.1.0](https://github.com/abeachco-git/live-releases/releases/tag/v0.1.0) is published as the latest ordinary GitHub release; all six downloaded assets matched foundation #178 (ABI 1.8). Main Alter Ego #1969 integrates the pinned native-thread toolchain and passed lifecycle qualification. The owner reported the companion working in Alter Ego; this does not assert the full managed installation, update, removal, reload and game acceptance matrix. See [development status](development-status.md) and [live acceptance](live-acceptance.md). The host DLL's own public release remains separate.
+
 ## Manual installation
 
 In Alter Ego settings, expand GW2 Live and choose Open companion folder. The sole manual inbox is `<Alter Ego storage root>/live/GW2Live.dll`. Copy the compatible Windows x64 provider to this location and choose Install local DLL. If Live is enabled, the verified DLL activates in the same game session; otherwise enable it when ready. Replace the inbox DLL and repeat the import to select a development replacement; no rebuild of the host is needed for a supported ABI. The inbox is retained and never directly mapped. No search of other folders or arbitrary URLs. Removal unloads and deselects the installed version, not the manual inbox. Managed checks never silently replace a manual selection.

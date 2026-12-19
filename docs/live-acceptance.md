@@ -1,13 +1,17 @@
 # Live acceptance and regression scenarios
 
 
-## Legendary upgrade effects and stat-selectable weapons — pending qualification and owner gameplay check
+<a id="legendary-upgrade-effects-and-stat-selectable-weapons--pending-qualification-and-owner-gameplay-check"></a>
+
+## Legendary upgrade effects and stat-selectable weapons — qualified DLL #1970; owner gameplay check pending
 
 - Nul Sul: replace one of six ordinary Dragonhunter runes with a legendary rune configured to Dragonhunter; Compare and Characters health should report a match. Change its effect and verify the difference returns. Repeat using a selected legendary sigil, both terrestrial sets and aquatic weapons/breather. Check an ordinary stat-selectable weapon against the same required selected stat and weapon type, then change either; exact-item mode should still distinguish different physical weapon IDs. Confirm Inventory ownership and saved item links remain unchanged.
 
-## Live Clears — pending gameplay verification on #1966 with ABI 1.8 foundation #178
+<a id="live-clears--pending-gameplay-verification-on-1966-with-abi-18-foundation-178"></a>
 
-- With public definitions available, compare daily fractal tier and recommendation clears, current raid bounties, weekly raid-wing progress and weekly encounters with the Hero panel. Complete one outstanding recommendation or encounter with automatic API acquisition disabled and check the next visible-demand native observation. Re-enable automatic retrieval and compare source/coverage, zero versus unknown, and an explicit manual refresh. Retain independent API fallback for unmatched weekly objective geometry; a label/geometry gap must not fabricate completion. Switch account or zone and check identity isolation. Owner already confirmed native reset transitions; no additional reset capture requested. General Achievements UI is deferred.
+## Live Clears — initial owner confirmation on the ABI 1.8 integration; remaining gameplay checks
+
+- With public definitions available, compare daily fractal tier and recommendation clears, current raid bounties, weekly raid-wing progress and weekly encounters with the Hero panel. Complete one outstanding recommendation or encounter with automatic API acquisition disabled and check the next visible-demand native observation. Re-enable automatic retrieval and compare source/coverage, zero versus unknown, and an explicit manual refresh. Retain independent API fallback for unmatched weekly objective geometry; a label/geometry gap must not fabricate completion. Switch account or zone and check identity isolation. Owner reported Clears working and already confirmed native reset transitions; no additional reset capture requested. General Achievements UI is deferred.
 
 ## Shared refresh footer — pending in-game verification on #1962
 
@@ -149,7 +153,7 @@ Owner closed the engineering program and historical acceptance assignments on 20
 
 ## Earlier owner closures
 
-- [x] P0 shutdown corrective package — owner closed 2026-12-10; the previously recorded actual-unmap toolchain failure is not asserted to have passed. [Evidence](p0-shutdown-qualification.md).
+- [x] P0 shutdown corrective package — owner closed 2026-12-10; the closure did not assert the earlier actual-unmap gate passed. Subsequent main #1969 qualified the native-thread UCRT fixture (32 complete cycles); full game acceptance remains separate. [Evidence](p0-shutdown-qualification.md).
 - [x] Production seed integration, D3 startup responsiveness and delivered Statistics dashboard — owner closed 2026-12-07.
 - [x] Startup efficiency A/A1, B/B1/B2 and C/C1 — owner closed 2026-12-08.
 
