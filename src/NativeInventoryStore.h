@@ -12,6 +12,7 @@
 #include <tuple>
 #include <optional>
 #include <functional>
+#include <string_view>
 namespace AlterEgo::NativeInventory {
 struct ScopeState {std::string account,scope,character,status;int64_t attempted=0,success=0;
     // Read projection only: newer independently verified storage evidence
@@ -22,6 +23,23 @@ struct ScopeState {std::string account,scope,character,status;int64_t attempted=
     bool liveConflictScoped=false;
 };
 struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;};
+// A legendary-selected effect is a configuration identity, not the actual
+// Armory unlock or an ordinary same-name upgrade. Only classify qualified
+// equipment definitions: unknown metadata must not manufacture a zero.
+template<class Evidence> inline bool SelectedLegendaryEffect(const Evidence& row){
+    if(row.slot.scope!="Equipment"||row.rarity!="Legendary")return false;
+    const auto named=[&](std::string_view prefix){
+        return row.name.size()>prefix.size()&&row.name.compare(0,prefix.size(),prefix)==0;
+    };
+    return (row.type=="UpgradeComponent"&&(named("Superior Rune of ")||named("Superior Sigil of ")))||
+        ((row.type=="Relic"||row.type=="UpgradeComponent")&&named("Relic of "));
+}
+template<class Evidence> inline bool DisplayOwnershipUnknown(const Evidence& row,int64_t known){
+    const auto& s=row.slot;
+    // An exact Armory reference remains usage-only when a character/storage
+    // filter excludes its account-wide quantity. Do not change unknown bags.
+    return !SelectedLegendaryEffect(row)&&!(LiveUsageOnly(s)&&s.armoryReference)&&LiveOwnershipUnknown(s,known);
+}
 struct BagRow {std::string account,character;BagContainer container;int64_t captured=0;};
 struct ItemPresentation {std::string icon,description;Json details=Json::object();bool complete=false;};
 enum class WalletEvidence {Unknown,Api,LegacyApi,Live};
@@ -40,6 +58,8 @@ struct Projection {
     std::map<std::string,GuildRow> guilds;
     std::map<std::string,std::set<std::string>> guildAccess;
     std::map<uint32_t,ItemFlags> flags;
+    // Derived ownership rows; qualified API equipment references may retain
+    // a zero contribution solely to preserve their observed location.
     std::vector<Row> rows;
     // Independently retained newer Live positions, never included in stock.
     std::vector<LiveItemEvidence> liveItems;

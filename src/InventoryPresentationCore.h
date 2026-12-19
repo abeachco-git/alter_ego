@@ -68,7 +68,7 @@ std::vector<PreparedCharacterLocations> PrepareLocationGroups(const std::vector<
         PreparedCharacterLocations next;
         next.rows.reserve(group.indices.size());
         for(auto i:group.indices)next.rows.push_back(ordered[i]);
-        if(next.rows.size()>1){
+        if(!next.rows.empty()){
             next.summary=summarize(next.rows);
             std::vector<std::pair<uint32_t,size_t>> bagKeys;
             bagKeys.reserve(next.rows.size());
@@ -111,12 +111,13 @@ struct SelectedItemProjection {
     // Configuration locations are usage evidence, not an additional stack.
     // Keep UnknownAt for true unknown ownership and quantity calculations.
     bool UsageOnlyAt(const Projection& source,size_t i)const{
-        return IsLive(source,i)&&LiveUsageOnly(RowAt(source,i).slot);
+        const auto& row=RowAt(source,i);
+        return SelectedLegendaryEffect(row)||row.slot.armoryReference||(IsLive(source,i)&&LiveUsageOnly(row.slot));
     }
     struct LocationAmount {
         bool hasQuantity=false,unknown=false;
         int64_t quantity=0;
-        size_t usageLocations=0;
+        size_t usageLocations=0,otherLocations=0;
     };
     LocationAmount LocationAmounts(const Projection& source,const std::vector<size_t>& rows)const{
         LocationAmount amount;
@@ -124,6 +125,7 @@ struct SelectedItemProjection {
             if(UsageOnlyAt(source,i)){++amount.usageLocations;continue;}
             const auto& s=RowAt(source,i).slot;
             if(s.equipmentTemplate&&corroborated.count(i))++amount.usageLocations;
+            else if(!CharacterStorageStack(s))++amount.otherLocations;
             amount.hasQuantity=true;
             if(UnknownAt(source,i))amount.unknown=true;
             else amount.quantity+=RowAt(source,i).slot.count;
@@ -164,7 +166,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         }
         out.personalTotal+=slot.count;
         if(InstalledObservation(slot))out.observedTotal+=slot.count;
-        if(!slot.character.empty())out.loadTargets[{slot.account,slot.character}]+=slot.count;
+        if(!slot.character.empty()&&!slot.armoryReference&&!SelectedLegendaryEffect(source.rows[idx]))out.loadTargets[{slot.account,slot.character}]+=slot.count;
     }
     for(const auto& row:source.liveItems){
         const auto& slot=row.slot;
@@ -182,7 +184,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         }
     }
     for(const auto& row:out.liveRows){
-        if(LiveOwnershipUnknown(row.slot,out.personalTotal))out.unknownQuantity=true;
+        if(DisplayOwnershipUnknown(row,out.personalTotal))out.unknownQuantity=true;
     }
     // Preserve the existing caller's configured account/character order.
     // The shared location grouper joins new Live coordinates into those

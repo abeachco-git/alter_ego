@@ -305,7 +305,7 @@ void Render(const InventorySource::ReadModel& view,const SelectedItemProjection&
         const auto amounts=detail.LocationAmounts(v->inventory,rows);
         if(amounts.usageLocations)title+=" · "+UI::GroupDigits(std::to_string(amounts.usageLocations))+
             (amounts.usageLocations==1?" equipment location":" equipment locations");
-        const auto other=summary.otherLocations-amounts.usageLocations;
+        const auto other=amounts.otherLocations;
         if(other)title+=" · "+UI::GroupDigits(std::to_string(other))+
             (other==1?" other location":" other locations");
         if(multi)for(const auto& a:v->accounts)if(a.id==slot.account){title=Display(a)+" / "+title;break;}

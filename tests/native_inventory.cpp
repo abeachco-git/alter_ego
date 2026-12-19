@@ -551,6 +551,119 @@ int case_native_inventory(int,char**){
         auto mixed=group->rows;mixed.push_back(0);
         const auto total=visionDetail.LocationAmounts(grid.inventory,mixed);
         assert(total.hasQuantity&&!total.unknown&&total.quantity==1&&total.usageLocations==2);
+        // Selected legendary rune, sigil and relic definitions are not stock.
+        // Exercise the actual enriched API projection and shared list/detail
+        // paths, including a single location, multiple tabs and distinct
+        // same-name ordinary definitions. No metadata means no inferred zero.
+        Projection effects;
+        PublicProjection definitions;
+        const auto definition=[&](uint32_t id,const char* name,const char* rarity,const char* type){
+            definitions.items[id]={name,rarity,type,{},{}};
+        };
+        definition(101,"Superior Rune of Infiltration","Legendary","UpgradeComponent");
+        definition(102,"Superior Sigil of Force","Legendary","UpgradeComponent");
+        definition(103,"Relic of Peitha","Legendary","Relic");
+        definition(104,"Superior Rune of Infiltration","Exotic","UpgradeComponent");
+        definition(105,"Superior Sigil of Force","Exotic","UpgradeComponent");
+        definition(106,"Relic of Peitha","Exotic","Relic");
+        definition(107,"Legendary Relic","Legendary","Relic");
+        definition(108,"Legendary armor","Legendary","Armor");
+        definition(109,"Legendary weapon","Legendary","Weapon");
+        definition(110,"Stat-selectable weapon","Ascended","Weapon");
+        definition(111,"Stat-selectable armor","Ascended","Armor");
+        const auto apiRow=[&](uint32_t id,const std::string& scope,const std::string& pos,int64_t count){
+            Row row;row.slot.id=id;row.slot.account="a";row.slot.scope=scope;
+            row.slot.character=scope=="Equipment"?"Hero":"";
+            row.slot.position=pos;row.slot.count=count;effects.rows.push_back(std::move(row));
+        };
+        apiRow(101,"Equipment","@installed/equipment/101",1);
+        apiRow(102,"Equipment","@installed/equipment/102",1);
+        apiRow(103,"Equipment","0/Relic",1);
+        apiRow(104,"Equipment","@installed/equipment/104",5);
+        apiRow(105,"Equipment","@installed/equipment/105",2);
+        apiRow(106,"Equipment","1/Relic",1);
+        apiRow(107,"Legendary Armory","0",1);
+        apiRow(108,"Legendary Armory","1",1);
+        apiRow(109,"Legendary Armory","2",2);
+        apiRow(108,"Equipment","4/Helm",1); // same exact Armory ID, not another copy
+        apiRow(109,"Equipment","5/WeaponB1",1);
+        apiRow(110,"Equipment","2/WeaponA1",1);
+        apiRow(111,"Equipment","3/Helm",1);
+        const auto liveRow=[&](uint32_t id,const std::string& pos,bool armory=false){
+            LiveItemEvidence row;row.slot.id=id;row.slot.account="a";row.slot.scope="Equipment";
+            row.slot.character="Hero";row.slot.position=pos;row.slot.equipmentReference=true;
+            row.slot.equipmentTemplate=1;row.slot.equipmentTemplateActive=true;
+            row.slot.armoryReference=armory;row.observedUs=104000000;
+            effects.liveItems.push_back(std::move(row));
+        };
+        liveRow(101,"@equipped/Helm/Installed upgrade 1");
+        liveRow(102,"@equipped/WeaponA1/Installed upgrade 1");
+        liveRow(102,"@equipped/Template 2/WeaponA1/Installed upgrade 1");
+        liveRow(103,"0/Relic"); // API count one is selected effect, not stock
+        liveRow(107,"@equipped/Template 2/Relic",true);
+        liveRow(108,"@equipped/Template 2/Helm",true);
+        liveRow(109,"@equipped/Template 2/WeaponA1",true);
+        liveRow(112,"@equipped/Template 3/WeaponA1"); // unknown definition
+        EnrichProjection(effects,std::move(definitions));
+        const auto search=[&](const std::string& scope,const LiveItemAdmission& admission){
+            return SearchInventory(effects,{},{},scope,{},{},{},{},0,0,false,true,false,
+                [](const auto&){return true;},[](const auto&){return true;},[](const auto&){return true;},
+                [](const auto&){return true;},{},{},admission);
+        };
+        const auto full=search("",gridAdmission);
+        const auto equippedOnly=search("Equipment",gridAdmission);
+        const auto locate=[](const auto& groups,uint32_t id)->const InventorySearchGroup&{
+            const auto it=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.id==id;});
+            assert(it!=groups.end());return *it;
+        };
+        for(uint32_t id:{101u,102u,103u}){
+            const auto& owned=locate(full,id);
+            assert(owned.count==0&&!HasUnknownItemQuantity(owned,any));
+            assert(!InventoryQuantityVisible(true,owned.count,0,HasUnknownItemQuantity(owned,any)));
+            std::vector<size_t> indices;
+            for(size_t i=0;i<effects.rows.size();++i)if(effects.rows[i].slot.id==id)indices.push_back(i);
+            const auto detail=PrepareSelectedItem(effects,indices,id,{},false,[](const auto&){return true;},gridAdmission);
+            assert(detail.personalTotal==0&&!detail.unknownQuantity&&detail.locations.size()==1);
+            const auto& locations=detail.locations.front();
+            const auto amount=detail.LocationAmounts(effects,locations.rows);
+            assert(amount.usageLocations==(id==102?2u:1u)&&amount.otherLocations==0);
+            assert(locations.summary.otherLocations==locations.rows.size()&&!locations.bags.empty());
+        }
+        assert(locate(search("Equipment",{}),103).count==0); // API only relic
+        for(uint32_t id:{107u,108u,109u}){
+            const auto& owned=locate(full,id);
+            assert(owned.count==(id==109?2:1));
+            const auto& filtered=locate(equippedOnly,id);
+            assert(filtered.count==0&&!HasUnknownItemQuantity(filtered,any));
+        }
+        assert(locate(full,104).count==5&&locate(full,105).count==2&&locate(full,106).count==1);
+        assert(locate(full,110).count==1&&locate(full,111).count==1);
+        assert(HasUnknownItemQuantity(locate(full,112),any));
+        const auto effectGrid=PhysicalSections(effects,GroupPath{"a","Hero","Equipment"},false,false,gridAdmission);
+        size_t selectedEffects=0;
+        for(const auto& section:effectGrid)for(size_t i=0;i<section.cells.size();++i){
+            const auto* cell=section.EquipmentAt(i);
+            if(cell&&cell->SelectedEffect()){
+                ++selectedEffects;assert(cell->RetrievedQuantity()==0);
+            }
+        }
+        assert(selectedEffects==3);
+        // Real active-equipment publication must pair the retained API
+        // zero-contribution location rather than display it twice.
+        S::ReadModel effectModel=model;
+        effectModel.inventory=effects;
+        effectModel.inventory.liveItems.clear();
+        effectModel.displayEquipmentReferences.clear();
+        S::ReindexView(effectModel);
+        S::ProjectEquipmentInstanceReferences(effectModel,address,{equip(0,GWL_EQUIP_RELIC,103,1)},105000000);
+        const auto selectedPosition=std::find_if(effectModel.inventory.liveItems.begin(),effectModel.inventory.liveItems.end(),
+            [](const auto& row){return row.slot.id==103;});
+        assert(selectedPosition!=effectModel.inventory.liveItems.end()&&selectedPosition->slot.position=="0/Relic");
+        LiveItemAdmission pairedAdmission;pairedAdmission.equipmentReferences=effectModel.displayEquipmentReferences;
+        const auto pairedEffect=PrepareSelectedItem(effectModel.inventory,effectModel.index.at(103),103,{},false,
+            [](const auto&){return true;},pairedAdmission);
+        assert(pairedEffect.personalTotal==0&&!pairedEffect.unknownQuantity&&pairedEffect.liveRows.empty());
+        assert(pairedEffect.locations.size()==1&&pairedEffect.locations.front().rows.size()==1);
         auto wrong=address;++wrong.binding.revision;
         const auto before=model.inventory.liveItems.size();
         S::ProjectEquipmentInstanceReferences(model,wrong,rows,101000000);

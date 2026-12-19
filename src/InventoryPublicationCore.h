@@ -392,7 +392,7 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
             if(slash==std::string::npos||!PositionIndex(std::string_view(slot.position).substr(0,slash))||
                std::string_view(slot.position).substr(slash+1)!=item.slot)continue;
             if(slot.id!=item.id){slot.priorEquipmentLocation=true;continue;}
-            if(slot.count!=1)continue;
+            if(slot.count!=1&&!(slot.count==0&&(slot.armoryReference||SelectedLegendaryEffect(row))))continue;
             if(match)ambiguous=true;
             else match=&slot;
         }

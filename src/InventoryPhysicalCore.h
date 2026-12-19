@@ -10,8 +10,12 @@ struct EquipmentGridEvidence {
     std::vector<const Row*> retrieved{};
     std::vector<const LiveItemEvidence*> observed{};
     std::optional<int64_t> armoryOwned{};
+    bool SelectedEffect()const{
+        return std::any_of(retrieved.begin(),retrieved.end(),[](const auto* row){return SelectedLegendaryEffect(*row);})||
+            std::any_of(observed.begin(),observed.end(),[](const auto* row){return SelectedLegendaryEffect(*row);});
+    }
     bool HasApiQuantity()const{
-        return std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return !r->slot.physicalLiveSocket;});
+        return std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return !r->slot.physicalLiveSocket&&!r->slot.armoryReference&&!SelectedLegendaryEffect(*r);});
     }
     const char* QuantitySource(bool location=false)const{
         const bool api=HasApiQuantity();
@@ -20,13 +24,16 @@ struct EquipmentGridEvidence {
         return live?(api?"Live + API":"Live"):"API";
     }
     std::optional<int64_t> RetrievedQuantity()const{
+        if(SelectedEffect())return int64_t{0};
         if(retrieved.empty())return {};
-        int64_t count=0;
+        int64_t count=0;bool physical=false;
         for(const auto* row:retrieved){
+            if(row->slot.armoryReference)continue;
+            physical=true;
             if(row->slot.count<0||row->slot.count>std::numeric_limits<int64_t>::max()-count)return {};
             count+=row->slot.count;
         }
-        return count;
+        return physical?std::optional<int64_t>(count):std::nullopt;
     }
 };
 inline bool EquipmentSocketReference(const Slot& s){
@@ -59,6 +66,7 @@ struct PhysicalSection {
 // One display quantity feeds both the cell overlay and hover. Material
 // zero is a real balance; a positional Live item can lack a quantity.
 inline std::optional<int64_t> PhysicalItemQuantity(const Row* api,const LiveItemEvidence* live){
+    if((live&&SelectedLegendaryEffect(*live))||(!live&&api&&SelectedLegendaryEffect(*api)))return int64_t{0};
     if(!live)return api?std::optional<int64_t>(api->slot.count):std::nullopt;
     const auto& slot=live->slot;
     if(LiveQuantityKnown(slot))return slot.count;

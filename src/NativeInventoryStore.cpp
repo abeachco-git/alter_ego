@@ -842,11 +842,19 @@ void EnrichProjection(Projection& out,PublicProjection definitions) {
         const bool ak=definitions.currencies.count(a.id)!=0,bk=definitions.currencies.count(b.id)!=0;
         return std::tie(ak,a.order,a.id,a.account)<std::tie(bk,b.order,b.id,b.account);
     });
+    // API may present a selected legendary relic as an ordinary equipped
+    // parent with count one. Retain the location in the derived browser,
+    // but never credit the selected effect as a physical copy. The private
+    // observation and actual Armory ownership remain unchanged.
     // Account-wide legendary unlock quantities are authoritative. A socket
     // reference to a known legendary ID must not increase ownership totals.
     std::set<std::pair<std::string,uint32_t>> unlocks;
     for(const auto& row:out.rows)if(row.slot.scope=="Legendary Armory")
         unlocks.emplace(row.slot.account,row.slot.id);
+    for(auto& row:out.rows)if(row.slot.scope=="Equipment"){
+        if(unlocks.count({row.slot.account,row.slot.id}))row.slot.armoryReference=true;
+        if(row.slot.armoryReference||SelectedLegendaryEffect(row))row.slot.count=0;
+    }
     out.rows.erase(std::remove_if(out.rows.begin(),out.rows.end(),[&](const Row& row){
         return InstalledObservation(row.slot)&&
             (row.rarity=="Legendary"||unlocks.count({row.slot.account,row.slot.id})!=0);

@@ -87,7 +87,9 @@ bool HasLiveItemLocation(const InventorySearchGroup& group,Match match){
 }
 template<class Match>
 bool HasUnknownItemQuantity(const InventorySearchGroup& group,Match match){
-    return HasLiveItemLocation(group,[&](const Slot& s){return match(s)&&LiveOwnershipUnknown(s,group.count);});
+    return std::any_of(group.liveLocations.begin(),group.liveLocations.end(),[&](const auto* row){
+        return match(row->slot)&&DisplayOwnershipUnknown(*row,group.count);
+    });
 }
 inline bool InventoryQuantityVisible(bool hideZero,int64_t count,int64_t shared,bool unknown){
     return !hideZero||count!=0||shared!=0||unknown;
