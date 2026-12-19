@@ -9,6 +9,12 @@ Current qualified checkpoints, not a development log. Active development is `exp
 
 ## Latest qualified experimental build
 
+[Windows #1973](https://github.com/abeachco-git/alter_ego/actions/runs/50541011832), attempt 1, runtime `e7995cf34f6a9435a328e98754247c4c85095430`: Inventory batches compatible already-eligible character Bags/Equipment Items demand by account and exact manual selections, through the existing summary owner. No timer, rounding, refresh/precedence change or scope expansion. Existing narrow repair and failure cooldown retained. Focused exact-header local regression, required offline tests, ASan/UBSan, SQLite benchmark, UCRT build/distribution, lifecycle #370, dependency #2076, ArenaNet #1239 and Wiki #860 passed.
+
+[Artifact 17330793530](https://github.com/abeachco-git/alter_ego/actions/runs/50541011832/artifacts/17330793530) independently verified and privately delivered. DLL 1.1.2.1973, 11,195,392 bytes, SHA-256 `5bf6d15d1b8acca1071d67f35cf33406852f1be8d1f47d2997eac2af4802c408`; ZIP SHA-256 `fa559d88f5f4a203bc5a1450fa691aa64a42e96d15b843eb8d919adb9b3f030f`. Embedded identity, x64 UCRT, export, 104 icon resource hashes, notices and rotations verified. Owner API Activity checks pending; no main merge or public release.
+
+## Previous qualified experimental checkpoints
+
 [Windows #1971](https://github.com/abeachco-git/alter_ego/actions/runs/50532430298), attempt 1, runtime `6e6c92ee9a698975be3505fd06364a8f79936996`: Inventory separates selected legendary rune/sigil/relic effects and same-ID Armory parent references from physical ownership; single-location groups and location counts corrected. Required offline tests, ASan/UBSan, SQLite benchmark, Windows build/distribution, lifecycle #368, dependency #2073, ArenaNet #1236 and Wiki #857 passed.
 
 [Artifact 17327761733](https://github.com/abeachco-git/alter_ego/actions/runs/50532430298/artifacts/17327761733) independently verified and privately delivered. DLL 1.1.2.1971, 11,185,664 bytes, SHA-256 `29b19d3efcc5c239121a165dc5af4b77beeaf33aec71a8080975ec32374e5d5c`; ZIP SHA-256 `e597130d04c8a068bebbede49838afbb524b1b8ff1a0691eaa87d954da2cf90a`. Embedded identities, x64 UCRT, export, 104 icons, notices and rotations verified. Owner gameplay checks remain; not merged or publicly released.

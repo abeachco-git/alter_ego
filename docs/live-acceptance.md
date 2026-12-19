@@ -1,5 +1,10 @@
 # Live acceptance and regression scenarios
 
+## Inventory API batching — qualified DLL #1973; owner API Activity check pending
+
+- In visible Items with multiple exact same-account characters independently due for both Bags and Equipment, observe named `/v2/characters?ids=...` summaries of at most 20, active/original first. Check manual full Items with multiple selected characters includes only exact selections; narrow Bags or Equipment keeps its own endpoint. No extra timer or rounding.
+- With Live enabled, qualified Bags coverage leaves independent Equipment retrieval narrow; verify recent Live evidence is not overwritten by API, disabling either automatic dataset stops automatic combined retrieval, other linked accounts remain independent, and no API fan-out follows a timeout or rate limit. Observe separate API-only storage endpoints and normal stagger/propagation/retry behavior. Test in-game counts; offline gates are not a capture of live traffic.
+
 
 ## Inventory legendary ownership — qualified DLL #1971; owner gameplay check pending
 
