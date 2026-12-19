@@ -1,5 +1,9 @@
 # Live acceptance and regression scenarios
 
+## Shared refresh footer — pending in-game verification on #1962
+
+- During a Clears rollover, compare quick and sustained refreshes against the [footer behavior](ui-components.md#refresh-footer-diagnostics). Check the hover reason and retry countdown while the activity label is held. Switch pages and accounts and verify immediate initial display.
+
 ## D16 — pending in-game verification on #1961
 
 - Check a stale cache on login with Quick Access visible and the main window closed. Compare the first provider read, API Activity and the footer. Repeat with a different character, while zoning and after credentials change. Pending work should defer only overlapping requests.
