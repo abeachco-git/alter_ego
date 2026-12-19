@@ -1,6 +1,10 @@
 # Live acceptance and regression scenarios
 
 
+## Legendary upgrade effects and stat-selectable weapons — pending qualification and owner gameplay check
+
+- Nul Sul: replace one of six ordinary Dragonhunter runes with a legendary rune configured to Dragonhunter; Compare and Characters health should report a match. Change its effect and verify the difference returns. Repeat using a selected legendary sigil, both terrestrial sets and aquatic weapons/breather. Check an ordinary stat-selectable weapon against the same required selected stat and weapon type, then change either; exact-item mode should still distinguish different physical weapon IDs. Confirm Inventory ownership and saved item links remain unchanged.
+
 ## Live Clears — pending gameplay verification on #1966 with ABI 1.8 foundation #178
 
 - With public definitions available, compare daily fractal tier and recommendation clears, current raid bounties, weekly raid-wing progress and weekly encounters with the Hero panel. Complete one outstanding recommendation or encounter with automatic API acquisition disabled and check the next visible-demand native observation. Re-enable automatic retrieval and compare source/coverage, zero versus unknown, and an explicit manual refresh. Retain independent API fallback for unmatched weekly objective geometry; a label/geometry gap must not fabricate completion. Switch account or zone and check identity isolation. Owner already confirmed native reset transitions; no additional reset capture requested. General Achievements UI is deferred.
