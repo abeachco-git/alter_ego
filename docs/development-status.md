@@ -4,6 +4,12 @@ Current qualified checkpoints, not a development log. Active development: `exper
 
 [Full historical evidence through 2026-12-17](https://github.com/abeachco-git/alter_ego/blob/7f16677eea9b99d31f48ada9b5319fd8b11459c0/docs/development-status.md) preserves every previous checkpoint, exact artifact identity, hash, qualification limitation and historical evidence link. Consult only relevant sections.
 
+## Main integration and GW2 Live v0.1.0 (2026-12-19)
+
+Alter Ego main `cf59864a949abf3a57626855b0a8cbab20cb6288` integrates the experimental branch and uses the same pinned native-thread UCRT build. Exact [Windows #1969](https://github.com/abeachco-git/alter_ego/actions/runs/50498839773), [lifecycle #366](https://github.com/abeachco-git/alter_ego/actions/runs/50498839818), [ArenaNet seed #1231](https://github.com/abeachco-git/alter_ego/actions/runs/50498839776), [Wiki seed #852](https://github.com/abeachco-git/alter_ego/actions/runs/50498839767), and [dependency inventory #2068](https://github.com/abeachco-git/alter_ego/actions/runs/50498839878) passed. The supervised production UCRT fixture retained 48 process handles across 32 complete cooperative unload cycles. The exact [#1969 DLL archive](https://github.com/abeachco-git/alter_ego/actions/runs/50498839773/artifacts/17314073924) was independently retrieved and verified against the GitHub digest, embedded build identities, DLL export/import checks and committed license, notices and rotations. DLL SHA-256 `13dd90f90fb9147001bf6e20138d50f5acb450ef0af33d83be42960816705aa1`.
+
+[GW2 Live v0.1.0](https://github.com/abeachco-git/live-releases/releases/tag/v0.1.0) is published as the latest ordinary GitHub release. Independent downloads matched all six foundation #178 candidate assets. The owner reported that the published companion is working in Alter Ego. The exact runtime shown in that session and the full Nexus and in-game acceptance matrix remain to be recorded. Alter Ego #1969 is delivered for owner testing.
+
 ## D16 observation policy
 
 See the [acquisition matrix](d16-acquisition.md) and [current decision contract](freshness.md). The historical checkpoints below retain their tested scope. D16 replaces their indefinite precedence and polling interpretations. Host acceptance remains separate.
