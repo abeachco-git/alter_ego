@@ -3,7 +3,6 @@
 // Both producer and consumer must independently check identity and semantics.
 #include "gw2live.h"
 #include <cstddef>
-#include <bit>
 #include <cstring>
 #include <type_traits>
 
@@ -156,7 +155,7 @@ inline bool row(const GWL_AchievementRow& r) noexcept {
     uint32_t set=0;
     for(uint32_t i=0;i<GWL_MAX_ACHIEVEMENT_WORDS;++i){
         if(i>=r.objective_word_count.value){if(r.objective_bits[i])return false;}
-        else set+=std::popcount(r.objective_bits[i]);
+        else for(uint32_t bits=r.objective_bits[i];bits;bits&=bits-1)++set;
     }
     if(r.objective_word_count.state&&r.progress.state&&set!=r.progress.value)return false;
     return true;
