@@ -9,9 +9,12 @@ Current qualified checkpoints, not a development log. Active development is `exp
 
 ## Latest qualified experimental build
 
-[Windows #1970](https://github.com/abeachco-git/alter_ego/actions/runs/50505239804), attempt 2, runtime `49908d153138f0f6928702ce34e9ab270e0c60b2`: selected legendary rune/sigil effects compare against ordinary equivalents, and stat-selectable weapon types resolve correctly. Physical identities, exact-item matching and ownership remain independent. The initial classifier timeout did not recur on retry; 52 offline tests, ASan/UBSan, SQLite benchmark, Windows build/distribution, lifecycle #367, dependency #2070, ArenaNet #1233 and Wiki #854 passed.
+[Windows #1971](https://github.com/abeachco-git/alter_ego/actions/runs/50532430298), attempt 1, runtime `6e6c92ee9a698975be3505fd06364a8f79936996`: Inventory separates selected legendary rune/sigil/relic effects and same-ID Armory parent references from physical ownership; single-location groups and location counts corrected. Required offline tests, ASan/UBSan, SQLite benchmark, Windows build/distribution, lifecycle #368, dependency #2073, ArenaNet #1236 and Wiki #857 passed.
 
-[Artifact 17317168242](https://github.com/abeachco-git/alter_ego/actions/runs/50505239804/artifacts/17317168242) independently verified and privately delivered. DLL 1.1.2.1970, 11,182,592 bytes, SHA-256 `7d2c82262673e2ba183c40013271c1e07babbff4beee9947109c953ba4ceff4d`; ZIP SHA-256 `aab60b20e2adad3e5ed3b49ff0e74e24edc9067cc5de1e6fb43949cbd871b6d2`. Embedded identities, x64 UCRT, export, 104 icons, notices and rotations verified. Owner gameplay checks remain; not merged or publicly released.
+[Artifact 17327761733](https://github.com/abeachco-git/alter_ego/actions/runs/50532430298/artifacts/17327761733) independently verified and privately delivered. DLL 1.1.2.1971, 11,185,664 bytes, SHA-256 `29b19d3efcc5c239121a165dc5af4b77beeaf33aec71a8080975ec32374e5d5c`; ZIP SHA-256 `e597130d04c8a068bebbede49838afbb524b1b8ff1a0691eaa87d954da2cf90a`. Embedded identities, x64 UCRT, export, 104 icons, notices and rotations verified. Owner gameplay checks remain; not merged or publicly released.
+
+Previous [#1970](https://github.com/abeachco-git/alter_ego/actions/runs/50505239804) qualified selected legendary rune/sigil effect comparison and stat-selectable weapon resolution, preserving exact identities and ownership. See Git history for its artifact and qualification evidence.
+
 
 ## Latest main integration and GW2 Live release
 

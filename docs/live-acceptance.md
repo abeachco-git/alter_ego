@@ -1,6 +1,11 @@
 # Live acceptance and regression scenarios
 
 
+## Inventory legendary ownership — qualified DLL #1971; owner gameplay check pending
+
+- On Muls, selected legendary Superior Rune of Infiltration and legendary-selected sigils must show zero with Hide Zero disabled and disappear with Hide Zero enabled. Ordinary same-name runes/sigils retain installed ownership; actual legendary unlock counts remain in the Armory.
+- Select each legendary relic effect across characters, including Peitha, Fireworks and Fractal: each effect has zero physical quantity, with the one Legendary Relic owned in the Armory. Verify both API-only and Live browsing, character/storage filters, List/Groups/Physical, refresh and retained templates. Single-location disclosures expand to the actual location without an enormous other-location count. Verify ordinary relics, stat-selectable gear, legendary armor/weapons/trinkets, infusions and genuine unknown positional quantities remain distinct and unchanged.
+
 <a id="legendary-upgrade-effects-and-stat-selectable-weapons--pending-qualification-and-owner-gameplay-check"></a>
 
 ## Legendary upgrade effects and stat-selectable weapons — qualified DLL #1970; owner gameplay check pending
