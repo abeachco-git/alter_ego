@@ -601,9 +601,9 @@ static void PollLiveClears(bool manual=false){
                     LH::ReportAdmission(GWL_CAP_ACHIEVEMENTS,*request,admitted?Admission::Admitted:noFacts?Admission::NoFacts:Admission::Withheld);
                     if(!admitted)continue;
                     // Public metadata is not a precondition of native evidence.
-                    // Resolve on this worker after the shared capture lease has ended.
-                    const A::Dispatch dispatch(authorization,manual,A::Dataset::PublicCatalog);
-                    auto definitions=ResolveLiveDefinitions(ids,manual||authorization.Allows(A::Dataset::PublicCatalog));
+                    // Read cached definitions and queue missing metadata without
+                    // joining HTTP; the other native categories remain independent.
+                    auto definitions=ResolveLiveDefinitions(ids,manual||authorization.Allows(A::Dataset::PublicCatalog),manual);
                     if(!current())return;
                     std::lock_guard<std::mutex> lock(g_ClearsMutex);
                     if(!g_LiveClearDemand.Current(ticket)||ClearEpoch(i,std::time(nullptr))!=epoch||
@@ -646,7 +646,7 @@ static bool ClearSectionProjectedLocked(size_t section,std::vector<ClearEntry>& 
         }
         if(section==2)SortClearWings(entries);
     }
-    bool complete=useMembership?LC::MetadataComplete(cat,section):apiQualified,any=useMembership;
+    bool complete=useMembership?(section<2||LC::MetadataComplete(cat,section)):apiQualified,any=useMembership;
     for(auto& e:entries){
         const bool apiKnown=apiQualified&&std::any_of(prior.begin(),prior.end(),[&](const auto& old){
             return old.id==e.id&&(section<2||old.bitNames==e.bitNames);

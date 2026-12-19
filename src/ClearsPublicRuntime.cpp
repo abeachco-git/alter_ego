@@ -170,12 +170,11 @@ std::vector<ClearEntry> FetchAchievementDetails(size_t section,const ClearsPubli
 }
 
 
-std::vector<ClearEntry> ResolveLiveDefinitions(const std::vector<uint32_t>& ids,bool allowFetch){
+std::vector<ClearEntry> ResolveLiveDefinitions(const std::vector<uint32_t>& ids,bool allowFetch,bool manual){
     namespace D=AlterEgo::AchievementDefinitions;
-    if(allowFetch){
-        auto missing=D::MakePlan(ids,false,true);
-        if(!missing.empty())(void)D::AcquirePlanned(ids,missing,false);
-    }
+    // The ordinary per-ID definition owner retrieves missing/stale metadata
+    // asynchronously. Native capture must never join a public HTTP request.
+    if(allowFetch)D::Request(ids,manual,true,manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
     auto& owner=D::Owner();
     std::lock_guard<std::mutex> lock(owner.mutex);
     std::vector<ClearEntry> entries;

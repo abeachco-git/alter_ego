@@ -1863,6 +1863,7 @@ int case_section_refresh(int, char**) {
         rec.required={1,1};rec.progress={1,0};rec.completed={1,0};
         assert(gwl_contract::achievement_reply(query,page,GWL_OK));
         assert(cat.Accept(page,GWL_OK,now-100,start));
+        assert(L::Covered(cat,0,now)); // labels are not account-completion demand
         for(auto id:{6953u,2329u}){L::Entry e;e.id=id;e.name="Known";cat.definitions[id]=e;}
         assert(L::Covered(cat,0,now));
         assert(!L::Covered(cat,0,now+600));

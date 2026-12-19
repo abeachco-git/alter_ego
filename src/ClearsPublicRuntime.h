@@ -29,7 +29,7 @@ ClearCategoryResult AcquireClearCategory(size_t category,int64_t epoch,const std
 std::vector<ClearEntry> FetchAchievementDetails(size_t section,const ClearsPublicEpoch::Category& category,
     const std::vector<uint32_t>& ids,bool force);
 // Account snapshots contribute only previously qualified public fingerprints.
-std::vector<ClearEntry> ResolveLiveDefinitions(const std::vector<uint32_t>& ids,bool allowFetch);
+std::vector<ClearEntry> ResolveLiveDefinitions(const std::vector<uint32_t>& ids,bool allowFetch,bool manual);
 void RememberDailyFingerprint(size_t category,int64_t epoch,const std::vector<uint32_t>& ids);
 void Reset();
 WikiConsumers::Anchor RaidAnchor();

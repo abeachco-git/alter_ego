@@ -81,11 +81,12 @@ inline bool MetadataComplete(const Category& cat,size_t section){
     return true;
 }
 inline std::optional<int64_t> CoverageStamp(const Category& cat,size_t section,int64_t now){
-    if(!cat.membership.Fresh(now)||!MetadataComplete(cat,section))return {};
+    if(!cat.membership.Fresh(now)||(section>=2&&!MetadataComplete(cat,section)))return {};
     auto oldest=cat.membership.stamp;
     for(auto id:cat.membership.value){
+        if(!InSection(section,id))continue;
         const auto def=cat.definitions.find(id);
-        if(def==cat.definitions.end()||!Rendered(section,def->second))continue;
+        if(section>=2&&(def==cat.definitions.end()||!Rendered(section,def->second)))continue;
         const auto found=cat.rows.find(id);
         if(found==cat.rows.end())return {};
         const auto& r=found->second;
