@@ -1,6 +1,5 @@
 # Roadmap — outstanding work
 
-- [ ] **Live Clears (owner approved):** ABI 1.8 current daily fractal, raid bounty and weekly raid category evidence; independent Live/API source selection, existing reset and API remainder policy. Exact-commit CI and verified host DLL delivery pending; general Achievements page deferred.
 
 - [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, direct Whisper Self icon, suppress location disclosure for guidance-only rows, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
 - [ ] **Vault refresh footer presentation (owner approved 2026-12-15):** restore the original shared activity label and daily/weekly/special freshness rows; preserve independent manual Live demand during API activity, existing API refresh status and retry details, and all acquisition/15-second cadence contracts. Exact-commit CI and verified DLL delivery pending.
