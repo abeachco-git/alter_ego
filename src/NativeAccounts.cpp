@@ -2333,20 +2333,33 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     }
     if(Background::Workers().Stopping())return out;
     bool changed=false;
+    const auto failStorage=[&]{
+        for(const auto& name:names){
+            auto& row=*admitted.at(name);
+            PhysicalEquipmentResult bags;
+            if(row.bags.serial)bags=PublishCharacterStorage(a,row.address,"Bags",response,row.bags,out.stamp,false);
+            auto physical=PublishCharacterStorage(a,row.address,"Equipment",response,row.physical,out.stamp,false);
+            row.keepBags=bags.started>0;row.keepPhysical=physical.started>0;changed=true;
+        }
+    };
     if(!response){
         // Do not turn a failed summary into a burst of narrow requests. A
         // rejected size/unsupported permission path may still be repaired.
         if(!CharacterBatch::SplitRequired(out.status)&&!CharacterBatch::NarrowFallback(out.status))
-            for(const auto& name:names){
-                auto& row=*admitted.at(name);
-                PhysicalEquipmentResult bags;
-                if(row.bags.serial)bags=PublishCharacterStorage(a,row.address,"Bags",response,row.bags,out.stamp,false);
-                auto physical=PublishCharacterStorage(a,row.address,"Equipment",response,row.physical,out.stamp,false);
-                row.keepBags=bags.started>0;row.keepPhysical=physical.started>0;changed=true;
-            }
+            failStorage();
     }else{
         auto indexed=CharacterBatch::Index(names,std::move(response.data));
-        if(!indexed){out.status=0;out.error="Invalid combined character identity";return out;}
+        if(!indexed){
+            out.status=0;out.error="Invalid combined character identity";
+            if(!storage)return out; // preserve existing character/manual owner behavior
+            // An actually attempted automatic storage summary with an
+            // untrustworthy envelope is a failed retrieval, not an unsent
+            // reservation. Keep previous facts and use ordinary cooldown.
+            response.status=0;response.error=out.error;response.malformed=true;
+            failStorage();
+            if(changed)CommitIfCurrent(a,[&]{Publish("",false);return true;});
+            return out;
+        }
         for(auto& [name,data]:*indexed){
             auto& row=*admitted.at(name);
             const auto evidence=CharacterBatch::Evidence(data);
