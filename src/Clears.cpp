@@ -595,7 +595,10 @@ static void PollLiveClears(bool manual=false){
                         g_LiveClearCadence.Accepted(request->context,stamp,received);
                         return true;
                     });
-                    LH::ReportAdmission(GWL_CAP_ACHIEVEMENTS,*request,admitted?Admission::Admitted:Admission::Withheld);
+                    const auto& page=reply.rows.front();
+                    const bool noFacts=reply.status==GWL_PARTIAL&&std::none_of(page.rows,page.rows+page.count,
+                        [](const auto& row){return row.position_state==GWL_SLOT_OCCUPIED;});
+                    LH::ReportAdmission(GWL_CAP_ACHIEVEMENTS,*request,admitted?Admission::Admitted:noFacts?Admission::NoFacts:Admission::Withheld);
                     if(!admitted)continue;
                     // Public metadata is not a precondition of native evidence.
                     // Resolve on this worker after the shared capture lease has ended.
@@ -740,7 +743,12 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual,
             if(i==2)for(const auto& e:g_WeeklyWings)allIds.push_back(e.id);
             if(i==3)allIds.push_back(g_WeeklyStrikes.id);
         }
-        if (allIds.empty()) return; // every known section is done
+        if(allIds.empty()){
+            // A definition follow-through retired by independent coverage is
+            // neutral, not a lingering retrieval/failure message.
+            if(g_ClearsStatusMsg=="Querying completion...")g_ClearsStatusMsg.clear();
+            return;
+        }
         g_ClearsCompletionInFlight = true;
         generation=++g_ClearsGeneration;
         g_ClearsStatusMsg = skipCompletedSections
@@ -1165,13 +1173,17 @@ static void FetchClears(bool manual) {
         };
         for(size_t i=0;i<2;++i)if(request[i]&&needed(i)){
             AlterEgo::Background::Checkpoint();
+            const AlterEgo::AutoRefreshPolicy::BeforeSend categoryRemainder([&]{return needed(i);});
             const auto result=AcquireClearCategory(i,epochs[i],prior[i],forcePublic[i]);
+            if(categoryRemainder.Retired())continue;
             if(!result.category){
                 if(!publish(i,{},result.error))return;
                 continue;
             }
             const auto& ids=result.category->ids;
+            const AlterEgo::AutoRefreshPolicy::BeforeSend detailRemainder([&]{return needed(i);});
             auto entries=FetchAchievementDetails(i,*result.category,ids,forcePublic[i]);
+            if(detailRemainder.Retired())continue;
             if(!AlterEgo::Identity::ExactIds(ids,DailyIds(entries))){
                 if(!publish(i,{},"Incomplete achievement definitions"))return;continue;
             }
@@ -1182,13 +1194,16 @@ static void FetchClears(bool manual) {
             AlterEgo::Background::Checkpoint();
             // Weekly raids and strikes share category 477, but neither
             // depends on the other's detail request succeeding.
+            const AlterEgo::AutoRefreshPolicy::BeforeSend categoryRemainder([&]{return (request[2]&&needed(2))||(request[3]&&needed(3));});
             const auto result=AcquireClearCategory(2,epochs[2],{},(request[2]&&forcePublic[2])||(request[3]&&forcePublic[3]));
-            for(size_t i=2;i<4;++i)if(request[i]&&needed(i)){
+            for(size_t i=2;i<4&&!categoryRemainder.Retired();++i)if(request[i]&&needed(i)){
                 if(!result.category){if(!publish(i,{},"Missing weekly category IDs: "+result.error))return;continue;}
                 std::vector<uint32_t> wanted;
                 for(auto id:result.category->ids)if((id==ACH_WEEKLY_STRIKES)==(i==3))wanted.push_back(id);
                 if(wanted.empty()){if(!publish(i,{},"Missing weekly category IDs"))return;continue;}
+                const AlterEgo::AutoRefreshPolicy::BeforeSend detailRemainder([&]{return needed(i);});
                 auto entries=FetchAchievementDetails(i,*result.category,wanted,forcePublic[i]);
+                if(detailRemainder.Retired())continue;
                 if(!AlterEgo::Identity::ExactIds(wanted,DailyIds(entries))){
                     if(!publish(i,{},"Incomplete achievement definitions"))return;continue;
                 }
@@ -1206,7 +1221,7 @@ static void FetchClears(bool manual) {
         if(any||(manual&&(!g_DailyFractals.empty()||!g_DailyBounties.empty()||!g_WeeklyWings.empty()||g_WeeklyStrikes.id))){
             g_ClearsPendingManual=manual;g_ClearsQueryPending=true;
             g_ClearsStatusMsg="Querying completion...";
-        }
+        }else if(g_ClearsStatusMsg=="Fetching achievement data...")g_ClearsStatusMsg.clear();
     },[account,generation,request]{
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if(generation!=g_ClearsGeneration||account!=g_ClearsCacheAccount)return;
@@ -2278,12 +2293,14 @@ void RenderClearsStatusRow() {
     const char* retrySection=nullptr;
     std::string retryDetail;
     std::array<std::string,4> retryDetails;
-    bool failed;
+    bool failed,independentRefresh=false;
+    const auto independentSample=LH::HasCapability(GWL_CAP_ACHIEVEMENTS)?LH::CurrentGameplay():std::nullopt;
     std::array<R::Scope,4> scopes;
     std::chrono::steady_clock::time_point successUntil;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         status = g_ClearsStatusMsg;failed=!status.empty();
+        independentRefresh=independentSample&&independentSample->address.account==g_ClearsCacheAccount;
         fetching=fetching||(g_LiveClearPending&&g_LiveClearDemand.Current(g_LiveClearPendingDemand));
         retryAt=0;bool allLive=true;
         for(size_t i=0;i<4;++i){
@@ -2323,7 +2340,7 @@ void RenderClearsStatusRow() {
         auto row=R::ScopeRow(ClearLabels[i],scopes[i],now);
         if(!retryDetails[i].empty()){row.value+="; "+R::CompactIssue(retryDetails[i]);row.tone=R::Tone::Warning;}
         rows.push_back(std::move(row));}return rows;};
-    if(U::Row("clears",coverage,"Clears",state,{},fetching,nullptr,
+    if(U::Row("clears",coverage,"Clears",state,{},fetching&&!independentRefresh,nullptr,
         !fetching&&waitingForRetry?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
         AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),true,RaidAnchor());

@@ -71,7 +71,7 @@ static std::vector<uint32_t> ReadCategoryIds(const std::string& url,uint32_t cat
 static std::vector<uint32_t> FetchCategoryIds(uint32_t catId,int64_t requestToken,
                                             const ClearsPublicEpoch::Baselines& prior) {
     auto ids=ReadCategoryIds(ClearsReset::FreshCategoryUrl(catId,requestToken),catId);
-    if(!ClearsPublicEpoch::Held(prior,ids))return ids;
+    if(AlterEgo::AutoRefreshPolicy::BeforeSend::RetiredCurrent()||!ClearsPublicEpoch::Held(prior,ids))return ids;
     // Both original routes retain no-cache headers, exact category identity
     // and rollover fingerprint validation. Never accept unchanged prior IDs.
     AlterEgo::Background::Checkpoint();
