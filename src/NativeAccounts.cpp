@@ -822,16 +822,13 @@ RefreshStatus::Scope InspectStorageScope(const std::string& account,const std::s
     result.phase=phase;
     if(liveCoverage&&RefreshEngine::InGameFresh(*liveCoverage,now))
         return R::Observed(*liveCoverage,!character.empty(),result.automatic);
-    if(InGamePending(account,scope,character)){
-        result.phase=R::Phase::Working;
-        return result;
-    }
+    const bool pending=InGamePending(account,scope,character);
     const auto unresolved=state&&status!="Ready"?state->attempted:0;
     if(ActivityScope(scope)){
         namespace A=CharacterActivity;
         std::lock_guard<std::mutex> lock(A::Mutex());
-        return InventorySource::InspectActivityStorage(A::State(),{account,character},scope,state,
-            result.automatic,permitted,A::SpecSignal().load(),now,phase,liveCoverage);
+        return R::DeferAutomaticForLive(InventorySource::InspectActivityStorage(A::State(),{account,character},scope,state,
+            result.automatic,permitted,A::SpecSignal().load(),now,phase,liveCoverage),pending);
     }else{
         result.fresh=RefreshEngine::TimedFresh(result.success,now,FreshSeconds(scope));
         if(RefreshEngine::SharedAccountStorage(scope)){
@@ -852,7 +849,7 @@ RefreshStatus::Scope InspectStorageScope(const std::string& account,const std::s
     // A known storage contradiction invalidates API stock freshness without
     // claiming a failed API attempt or changing the ordinary retry/cadence.
     if(state&&state->liveConflict)result.fresh=false;
-    return result;
+    return R::DeferAutomaticForLive(std::move(result),pending);
 }
 bool ScopeDue(const View& v,const std::string& account,const std::string& scope,const std::string& character={},StorageUse use=StorageUse::Inventory,const BalanceDemand& balances={}){
     auto it=v.scopes.find({account,scope,character});
@@ -2673,8 +2670,8 @@ static bool PollLiveStorage(const View& v,const std::vector<Account>& accounts,u
     }catch(...){return false;}
 }
 static void PollDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet=false,bool includeGuild=false,
-    const std::string& liveScope={},const CharacterFilter& liveCharacters={},bool observeOnly=false,StorageUse use=StorageUse::Inventory,const BalanceDemand& balances={}){
-    if(!observeOnly)PollPublicProjection();
+    const std::string& liveScope={},const CharacterFilter& liveCharacters={},bool liveOnly=false,StorageUse use=StorageUse::Inventory,const BalanceDemand& balances={}){
+    if(!liveOnly)PollPublicProjection();
     if(!Ready())return;
     const bool apiEnabled=AutoRefreshPolicy::Enabled();
     static auto last=std::chrono::steady_clock::time_point{};
@@ -2683,7 +2680,7 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
     const bool localWallet=RefreshEngine::WalletDemand(requested,includeWallet)&&
         AutoRefreshPolicy::LiveIncluded(AutoRefreshPolicy::Dataset::Wallet)&&LiveHost::HasCapability(GWL_CAP_WALLET);
     const auto localStorage=LiveStorageDemandMask(liveScope.empty()?requested:liveScope,liveCharacters);
-    if(!localWallet&&!localStorage&&(!apiEnabled||observeOnly||!apiDue||busy.load()))return; // preserve dormant/API-only render pacing
+    if(!localWallet&&!localStorage&&(!apiEnabled||liveOnly||!apiDue||busy.load()))return; // preserve dormant/API-only render pacing
     auto v=Snapshot();auto active=CharacterActivity::ActiveKey();
     auto selected=selectedAccount;
     const bool stats=requested==RefreshEngine::StatisticsDemand;
@@ -2692,9 +2689,9 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
     const auto accounts=SelectedAccounts(*v,selected);
     // Claim InGame work before planning. Only the claimed context and
     // capabilities defer automatic requests until publication or release.
-    if(localStorage)PollLiveStorage(*v,accounts,localStorage,liveCharacters,!observeOnly);
-    if(localWallet)PollLiveWallet(*v,accounts,!observeOnly);
-    if(!apiEnabled||observeOnly||busy.load()||!apiDue)return;
+    if(localStorage)PollLiveStorage(*v,accounts,localStorage,liveCharacters,true);
+    if(localWallet)PollLiveWallet(*v,accounts,true);
+    if(!apiEnabled||liveOnly||busy.load()||!apiDue)return;
     for(const auto& a:accounts){
         if(v->blockedCredentials.count(a.id))continue;
         auto run=[&](const std::string& scope,const std::string& ch={}){
@@ -2883,7 +2880,7 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
         std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> instances;
         std::shared_ptr<const Live::Configuration::Persistence::BrowsingBodies> bodies;
         std::shared_ptr<const Live::Configuration::Persistence::BrowsingHistory> history;
-        int64_t instanceStamp;};
+        int64_t instanceStamp;bool instancePositionsComplete;};
     static std::weak_ptr<const ReadModel> prior;
     static std::shared_ptr<const ReadModel> display;
     static std::vector<Key> previous;
@@ -2914,7 +2911,7 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
             const auto stamp=retained->InventoryDisplayStamp();
             if(stamp<=0)continue;
             keys.emplace_back(account.id,name,stamp,retained->serial,true,ch->api_observed_us[CharacterScopes::Index(CharacterScopes::Tabs)]);
-            entries.push_back({address,stamp,retained->body,retained->instances,retained->bodies,retained->history,retained->instanceObservedUs});
+            entries.push_back({address,stamp,retained->body,retained->instances,retained->bodies,retained->history,retained->instanceObservedUs,retained->instancePositionsComplete});
         }
     }
     const bool priorFields=std::any_of(base->inventory.liveItems.begin(),base->inventory.liveItems.end(),
@@ -2952,6 +2949,10 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
         }
     }
     ReconcileInstalledEquipment(*next);
+    bool retiredLocations=false;
+    for(const auto& entry:entries)if(entry.instances)
+        retiredLocations=RetireAbsentEquipmentLocations(*next,entry.address,*entry.instances,entry.instanceStamp,entry.instancePositionsComplete)||retiredLocations;
+    if(retiredLocations){next->operational=base;ReindexView(*next);}
     std::sort(next->inventory.liveItems.begin(),next->inventory.liveItems.end(),[](const auto& a,const auto& b){
         return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
     });
@@ -3080,7 +3081,7 @@ void PollVisibleDemand(const std::string& selectedAccount,const std::string& req
     const std::string& liveScope,const CharacterFilter& liveCharacters,const RefreshEngine::BalanceDemand& balances){
     PollDemand(selectedAccount,requested,includeWallet,includeGuild,liveScope,liveCharacters,false,StorageUse::Inventory,balances);
 }
-void ObserveVisibleLiveDemand(const std::string& selectedAccount,const std::string& requested){
+void PollVisibleLiveDemand(const std::string& selectedAccount,const std::string& requested){
     PollDemand(selectedAccount,requested,false,false,{},{},true);
 }
 void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild,RefreshStatus::Receipt receipt){Refresh(accounts,epoch,scope,false,{},characters,includeWallet,false,includeGuild,receipt);}

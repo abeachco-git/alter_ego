@@ -391,7 +391,10 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
             const auto slash=slot.position.find('/');
             if(slash==std::string::npos||!PositionIndex(std::string_view(slot.position).substr(0,slash))||
                std::string_view(slot.position).substr(slash+1)!=item.slot)continue;
-            if(slot.id!=item.id){slot.priorEquipmentLocation=true;continue;}
+            if(slot.id!=item.id){
+                if(RefreshEngine::PreferInGame(observed,row.apiObservedUs))slot.priorEquipmentLocation=true;
+                continue;
+            }
             if(slot.count!=1&&!(slot.count==0&&(slot.armoryReference||SelectedLegendaryEffect(row))))continue;
             if(match)ambiguous=true;
             else match=&slot;
@@ -425,6 +428,24 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
         components(true,item.infusions,item.infusion_positions);
     }
 }
+// Current raw instance identity and retained typed fields are independent
+// admissions from the same owner. A newer explicit raw contradiction must
+// not be masked by an older typed body. Missing raw rows/fields prove nothing.
+inline bool InstanceReplacesBodyItem(const GWL_EquipmentRow& raw,const EquipmentItem& item,
+    const Live::Configuration::Persistence::BrowsingHistory* history,int64_t stamp){
+    using namespace Cache::LiveConfigurationStore;
+    if(!history||raw.template_index+1!=static_cast<uint32_t>(item.tab))return false;
+    const auto* slot=Live::Configuration::EquipmentSlot(raw.slot);
+    if(!slot||item.slot!=slot)return false;
+    if(raw.state!=GWL_SLOT_EMPTY&&
+       (raw.state!=GWL_SLOT_OCCUPIED||!Live::Configuration::Positive(raw.item_id)))return false;
+    const auto id=raw.state==GWL_SLOT_EMPTY?uint32_t{0}:raw.item_id.value;
+    if(id==item.id)return false;
+    for(const auto& field:history->rows)
+        if(field.field.kind==Kind::Item&&field.field.tab==item.tab&&
+           field.field.position==static_cast<int>(raw.slot))return stamp>field.observedUs;
+    return false;
+}
 // One response owns every equivalence group. Do not merge group numbers
 // across receipts, characters or templates sampled at different times.
 // Retain all independently qualified references; repeated groups contribute
@@ -444,7 +465,8 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
         if(!bodies||!bodies->equipment[tab])return false;
         const auto* slot=C::EquipmentSlot(row.slot);
         return slot&&std::any_of(bodies->equipment[tab]->equipment.begin(),bodies->equipment[tab]->equipment.end(),
-            [&](const auto& item){return item.slot==slot&&(item.id||item.explicitly_empty);});
+            [&](const auto& item){return item.slot==slot&&(item.id||item.explicitly_empty)&&
+                !InstanceReplacesBodyItem(row,item,history,stamp);});
     };
     using namespace Cache::LiveConfigurationStore;
     const auto newerField=[&](const GWL_EquipmentRow& row,Kind kind)->const Field*{
@@ -567,11 +589,67 @@ inline void ProjectBrowsingEquipmentReferences(ReadModel& v,const CharacterIdent
     const Live::Configuration::Persistence::BrowsingHistory& history,
     const std::vector<GWL_EquipmentInstanceRow>* instances,int64_t instanceStamp,int64_t publicationUs){
     if(instances)ProjectEquipmentInstanceReferences(v,address,*instances,instanceStamp,&bodies,publicationUs,&history);
-    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
-        if(bodies.equipment[tab])
-            ProjectEquipmentReferences(v,address,*bodies.equipment[tab],bodies.equipmentStamp,
-                tab==bodies.equipmentSelection,&history,publicationUs);
+    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)if(bodies.equipment[tab]){
+        const auto& body=*bodies.equipment[tab];
+        if(!instances){ProjectEquipmentReferences(v,address,body,bodies.equipmentStamp,
+            tab==bodies.equipmentSelection,&history,publicationUs);continue;}
+        auto selected=body;
+        selected.equipment.erase(std::remove_if(selected.equipment.begin(),selected.equipment.end(),[&](const auto& item){
+            return std::any_of(instances->begin(),instances->end(),[&](const auto& row){
+                return InstanceReplacesBodyItem(row.equipment.appearance.equipment,item,&history,instanceStamp);
+            });
+        }),selected.equipment.end());
+        ProjectEquipmentReferences(v,address,selected,bodies.equipmentStamp,
+            tab==bodies.equipmentSelection,&history,publicationUs);
+    }
 }
+// Report selected independently observed positions and material quantities.
+// Use the same immutable display admission and per-coordinate/key selection
+// as Inventory. A partial Live group is evidence, not full API coverage.
+inline std::map<ScopeKey,RefreshStatus::Aggregate> StorageDisplayObservations(
+    const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,int64_t now){
+    namespace R=RefreshStatus;
+    std::map<ScopeKey,R::Aggregate> out;
+    if(v.inventory.privateReadFailed||!admission.HasReceipts())return out;
+    const auto selected=NativeInventory::LiveStockSelection::From(v.inventory.liveItems,admission,v.inventory.rows);
+    const auto add=[&](const NativeInventory::LiveItemEvidence* row){
+        if(!row||row->observedUs<=0||v.blockedCredentials.count(row->slot.account))return;
+        const auto& slot=row->slot;
+        if(slot.scope!="Bags"&&slot.scope!="Bank"&&slot.scope!="Shared inventory"&&slot.scope!="Materials")return;
+        auto stamp=row->observedUs;
+        if(row->priorCountUs>0&&slot.count>0)stamp=std::min(stamp,row->priorCountUs);
+        auto evidence=R::Observed(stamp/RefreshEngine::MicrosPerSecond,true);
+        evidence.fresh=RefreshEngine::InGameFresh(evidence.success,now);
+        out[{slot.account,slot.scope,slot.character}].Add(evidence,now);
+    };
+    for(const auto& entry:selected.positions)add(entry.second);
+    for(const auto& entry:selected.materials)add(entry.second);
+    return out;
+}
+// Keep one footer row per dataset, so partial Live observations do not push
+// the remaining storage groups out of the bounded tooltip. The API's actual
+// eligibility/failure is reported on the independent activity side.
+struct StorageFreshnessSummary {
+    RefreshStatus::Aggregate live,api;
+    RefreshStatus::DisplayRow Row(const std::string& label,int64_t now)const{
+        namespace R=RefreshStatus;
+        const auto group=[&](const R::Aggregate& a){
+            auto row=R::GroupRow(label,a,now);
+            if(row.value=="Refresh due"&&a.oldest)
+                row.value=(a.oldest==a.newest?std::string{}:"Oldest ")+R::Age(a.oldest,now);
+            return row;
+        };
+        if(!live.count)return group(api);
+        auto result=group(live);
+        result.value=result.value=="Up to date"?"Live":"Live: "+result.value;
+        if(api.count){
+            const auto supplement=group(api);
+            result.value+=" / API: "+supplement.value;
+            if(supplement.tone==R::Tone::Warning)result.tone=supplement.tone;
+        }
+        return result;
+    }
+};
 // Freshness of displayed equipment facts is independent of the API's
 // physical ownership, optional field fallback and propagation clock.
 // This is not a claim of complete positional or physical stock coverage.
@@ -814,6 +892,39 @@ std::shared_ptr<View> PrepareIdentityInvalidation(const View& before,
     next->inventory.rosters.erase(account);next->inventory.rosterStamps.erase(account);
     if(bindingsChanged)FilterIdentityView(*next,true);
     return next;
+}
+// Complete ALL positional evidence can retire a contradicted normal equipment
+// location, not unrelated tools, Armory stock, or a partially known template.
+// Work only on the derived browsing copy, leaving the API observation intact.
+inline bool RetireAbsentEquipmentLocations(ReadModel& v,const CharacterIdentity::Address& address,
+    const std::vector<GWL_EquipmentInstanceRow>& instances,int64_t stamp,bool completePositions){
+    using namespace NativeInventory;
+    if(!completePositions||stamp<=0||!CurrentPublishedIdentity(v,address)||
+       !Live::Configuration::CompleteEquipmentPositions(GWL_OK,instances))return false;
+    std::set<uint32_t> equipped;
+    for(const auto& instance:instances){
+        const auto& row=instance.equipment.appearance.equipment;
+        if(row.state==GWL_SLOT_OCCUPIED)equipped.insert(row.item_id.value);
+    }
+    // Retained newer independent coordinates may augment this receipt.
+    for(const auto& row:v.inventory.liveItems)if(row.slot.account==address.account&&row.slot.character==address.name&&
+        row.slot.scope=="Equipment"&&row.slot.equipmentReference&&row.slot.id&&
+        row.observedUs>stamp&&row.slot.position.find("/Installed ")==std::string::npos)
+        equipped.insert(row.slot.id);
+    auto& rows=v.inventory.rows;
+    const auto before=rows.size();
+    rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const Row& row){
+        const auto& s=row.slot;
+        if(s.account!=address.account||s.character!=address.name||s.scope!="Equipment"||
+           InstalledObservation(s)||!s.id||equipped.count(s.id))return false;
+        const auto slash=s.position.find('/');
+        if(slash==std::string::npos||!PositionIndex(std::string_view(s.position).substr(0,slash)))return false;
+        bool templateSlot=false;
+        for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos)
+            if(s.position.substr(slash+1)==Live::Configuration::EquipmentSlot(pos)){templateSlot=true;break;}
+        return templateSlot&&RefreshEngine::PreferInGame(stamp,row.apiObservedUs);
+    }),rows.end());
+    return rows.size()!=before;
 }
 // Pure, immutable preparation: do not hold the reader mutex for this copy.
 template<class View>

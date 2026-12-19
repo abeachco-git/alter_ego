@@ -128,7 +128,13 @@ inline std::vector<PhysicalSection> ReconciledEquipmentGrid(const Projection& p,
             if(found!=armory.end())evidence.armoryOwned=found->second;
         }
         const auto type=live&&!live->type.empty()?live->type:api&&!api->type.empty()?api->type:"Unknown type";
-        auto& part=installed?section("installed","Installed observations"):section(type,type);
+        // An independently contradicted API location is history, not an
+        // ordinary equipped tile. Keep an unresolved physical observation
+        // visible separately when the remaining template extent is partial.
+        const bool priorOnly=!live&&!evidence.retrieved.empty()&&std::all_of(
+            evidence.retrieved.begin(),evidence.retrieved.end(),[](const Row* row){return row->slot.priorEquipmentLocation;});
+        auto& part=priorOnly?section("prior-equipment","Prior API equipment locations"):
+            installed?section("installed","Installed observations"):section(type,type);
         const auto index=part.cells.size();part.cells.push_back(api);
         if(live)part.liveCells.emplace(index,live);
         part.equipmentCells.emplace(index,std::move(evidence));

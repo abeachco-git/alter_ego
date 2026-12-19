@@ -371,7 +371,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
     std::shared_ptr<const BuildTemplate> projected,projectedInactiveBuild;
     std::shared_ptr<const Character> projectedEquipment,projectedInactive;
     std::shared_ptr<const std::vector<GWL_EquipmentInstanceRow>> projectedInstances;
-    bool instancesAdmitted=false;
+    bool instancesAdmitted=false,instancePositionsComplete=false;
     int activeTab=0,inactiveTab=0,activeBuildTab=0,inactiveBuildTab=0;
     bool observed=false,buildAttempted=false,equipmentAttempted=false;
     bool buildDeferred=false,equipmentDeferred=false;
@@ -490,6 +490,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         if(instanceGear.disposition==ReadDisposition::Accepted&&scope==GWL_CONFIGURATION_ALL&&
            (instanceGear.extensionCapabilities&GWL_CAP_EQUIPMENT_INSTANCES)){
             projectedInstances=std::make_shared<const std::vector<GWL_EquipmentInstanceRow>>(instanceGear.rows);
+            instancePositionsComplete=Configuration::CompleteEquipmentPositions(instanceGear.status,*projectedInstances);
             std::set<uint32_t> ids;
             for(const auto& instance:*projectedInstances){
                 const auto& row=instance.equipment.appearance.equipment;
@@ -759,6 +760,7 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
             retained.serial=state.equipmentSerial;
             if(instancesAdmitted){
                 retained.instances=projectedInstances;retained.instanceObservedUs=equipmentStamp;
+                retained.instancePositionsComplete=instancePositionsComplete;
                 retained.instanceContext=expected;retained.instanceReceived=equipmentReceived;
             }
             if(state.equipmentSelection>0){
@@ -1019,7 +1021,7 @@ std::optional<RetainedConfigurationObservation> RetainedConfigurationForDisplay(
     // All independent configuration facts use the same session admission.
     // Inventory reconciles physical ownership separately.
     if(!eligible(result.instanceObservedUs)){
-        result.instances.reset();result.instanceObservedUs=0;
+        result.instances.reset();result.instanceObservedUs=0;result.instancePositionsComplete=false;
     }
     return result;
 }

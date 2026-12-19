@@ -22,7 +22,7 @@ struct ScopeState {std::string account,scope,character,status;int64_t attempted=
     // a structural scope failure and cannot fence unrelated API stock.
     bool liveConflictScoped=false;
 };
-struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;};
+struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;int64_t apiObservedUs=0;};
 // A legendary-selected effect is a configuration identity, not the actual
 // Armory unlock or an ordinary same-name upgrade. Only classify qualified
 // equipment definitions: unknown metadata must not manufacture a zero.

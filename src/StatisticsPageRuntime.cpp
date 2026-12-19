@@ -423,8 +423,9 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
          },ProfessionCharacterEntryReserve(compact,true)});
     else g_StatisticsPage.mosaic.Leave();
     ImGui::EndChild();
-    // Footer status is sampled, but the Live demand lease follows actual frames.
-    if(statisticsVisible)I::ObserveVisibleLiveDemand(selectedAccount,RefreshEngine::StatisticsDemand);
+    // Live demand and dispatch follow actual visible frames, independently of
+    // the character, account and collection API workers below.
+    if(statisticsVisible)I::PollVisibleLiveDemand(selectedAccount,RefreshEngine::StatisticsDemand);
     const bool collectionVisible=statisticsVisible&&g_StatisticsLayout.Visible(11)&&g_StatisticsLayout.Expanded(11);
     auto& collectionVisit=g_StatisticsPage.collectionVisit;
     auto& collectionRun=g_StatisticsPage.collectionRun;

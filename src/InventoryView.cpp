@@ -1144,7 +1144,9 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     // projection. No diagnostic text or group aggregation on ordinary frames.
     const auto inspect=[&](R::DisplayRows* summaries=nullptr,R::DisplayRows* failures=nullptr,R::DisplayRows* waits=nullptr){
         R::Aggregate aggregate;
-        std::map<std::string,R::Aggregate> summary;
+        std::map<std::string,InventorySource::StorageFreshnessSummary> summary;
+        const auto liveObservations=summaries?InventorySource::StorageDisplayObservations(*v,displayAdmission,now):
+            std::map<ScopeKey,R::Aggregate>{};
         const auto mark=[&](const Account& a,const std::string& dataset,const std::string& ch={}){
             const ScopeKey key{a.id,dataset,ch};
             // Coverage and rows must describe the same immutable publication.
@@ -1159,13 +1161,26 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             aggregate.Add(inspected,now);
             const auto label=dataset=="Equipment"?std::string("Equipment (API)"):dataset;
             if(summaries){
-                summary[coverage?dataset+" (Live)":label].Add(inspected,now);
-                if(dataset=="Equipment"){
-                    if(const auto equipment=InventorySource::EquipmentDisplayScope(displayAdmission,a.id,ch))
-                        summary["Equipment (Live)"].Add(*equipment,now);
-                }else if(dataset=="Bags"&&!coverage&&demand.ObservedSeconds()>0&&
-                    !(demand.remainder&(InventorySource::StoragePositions|InventorySource::StorageQuantities))){
-                    summary["Bags (Live quantities)"].Add(R::Observed(demand.ObservedSeconds(),true),now);
+                auto& group=summary[dataset];
+                if(coverage)group.live.Add(inspected,now);
+                else {
+                    group.api.Add(inspected,now);
+                    if(dataset=="Equipment"){
+                        if(const auto equipment=InventorySource::EquipmentDisplayScope(displayAdmission,a.id,ch))
+                            group.live.Add(*equipment,now);
+                    }else if(const auto observed=liveObservations.find(key);observed!=liveObservations.end())
+                        group.live.Merge(observed->second);
+                    else if(dataset=="Wallet"&&Live::RuntimeHost::Status().enabled&&!v->blockedCredentials.count(a.id)){
+                        const auto stamp=InventorySource::CurrentLiveWalletStamp(*v,a.id);
+                        for(const auto& row:v->inventory.wallet)if(row.account==a.id){
+                            const auto chosen=LiveWallet::DisplayRow(row,stamp&&*stamp==row.observedUs,true);
+                            if(chosen&&chosen->source==WalletEvidence::Live){
+                                auto evidence=R::Observed(chosen->observedUs/RefreshEngine::MicrosPerSecond,true);
+                                evidence.fresh=RefreshEngine::InGameFresh(evidence.success,now);
+                                group.live.Add(evidence,now);
+                            }
+                        }
+                    }
                 }
             }
             if(waits&&waits->size()<12&&R::Project(inspected,now)==R::Kind::Sync){
@@ -1226,14 +1241,14 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
                 if(inspected.eligibility.reason==R::WaitReason::Current)inspected.eligibility.reason=R::WaitReason::ActiveInterval;
             }
             aggregate.Add(inspected,now);
-            if(summaries)summary["Guild bank"].Add(inspected,now);
+            if(summaries)summary["Guild bank"].api.Add(inspected,now);
             if(failures&&inspected.failed&&failures->size()<12){
                 auto row=R::ScopeActivityRow("Guild bank",inspected,now);
                 if(inspected.success>0&&inspected.success<=now)row.value+="; prior data retained";
                 failures->push_back(std::move(row));
             }
         }
-        if(summaries)for(const auto& [name,group]:summary)summaries->push_back(R::GroupRow(name,group,now));
+        if(summaries)for(const auto& [name,group]:summary)summaries->push_back(group.Row(name,now));
         return aggregate;
     };
     const auto acquisition=Acquisition::Inspect(Acquisition::Surface::Inventory);
@@ -1272,11 +1287,12 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     const char* disabledReason=accounts.empty()?"Link or select an account.":incompatible?"The current storage and character filters are incompatible.":
         operationBusy?"A storage or account operation is already in progress.":nullptr;
     const bool storageAction=!operationBusy&&!accounts.empty()&&!incompatible;
+    const auto freshnessLabel=R::RetainedFreshnessLabel(aggregate);
     if(RefreshUI::Row("native_inventory_refresh",aggregate,"inventory scope",
         RefreshUI::StatusState(kind),{},!storageAction&&!acquisition.canRefresh,nullptr,label.c_str(),true,now,
         acquisition.canRefresh?nullptr:disabledReason,
         nullptr,nullptr,false,nullptr,RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider),
-        RefreshUI::LazyRows::From(activityProvider))){
+        RefreshUI::LazyRows::From(activityProvider),freshnessLabel.c_str())){
         if(storageAction)InventorySource::RequestManualRefresh(accounts,v->credentialEpoch,scope,characters,includeWallet,includeGuild);
         Acquisition::ManualRefresh(Acquisition::Surface::Inventory);
     }

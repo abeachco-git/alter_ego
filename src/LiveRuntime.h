@@ -263,6 +263,8 @@ struct RetainedConfigurationObservation {
     std::shared_ptr<const Configuration::Persistence::BrowsingBodies> bodies{};
     int64_t sessionLogin=0;
     Configuration::Persistence::ScopeReceipt buildScope{},equipmentScope{};
+    // Complete ALL position evidence, never inferred from optional fields or groups.
+    bool instancePositionsComplete=false;
     CharacterScopes::LiveCoverage Coverage(const CharacterIdentity::Address& current,int64_t login,
         const Character& retrieved)const{
         CharacterScopes::LiveCoverage result;

@@ -261,10 +261,10 @@ inline bool Row(const char* id,const RefreshStatus::Aggregate& coverage,const ch
                 bool* moreClicked=nullptr,const char* statusOverride=nullptr,bool timestampDetails=false,
                 int64_t sampledNow=0,const char* disabledReason=nullptr,ImVec2* moreAnchor=nullptr,
                 void (*contextMenu)()=nullptr,bool moreEnabledWhenRefreshDisabled=false,
-                const char* refreshHint=nullptr,LazyDetail lazy={},LazyRows freshness={},LazyRows activity={}){
+                const char* refreshHint=nullptr,LazyDetail lazy={},LazyRows freshness={},LazyRows activity={},const char* freshnessOverride=nullptr){
     return Row(id,static_cast<std::time_t>(coverage.Timestamp()),source,state,detail,disabled,moreClicked,
         statusOverride,timestampDetails,sampledNow,disabledReason,moreAnchor,contextMenu,
-        moreEnabledWhenRefreshDisabled,refreshHint,&coverage,lazy,freshness,nullptr,activity);
+        moreEnabledWhenRefreshDisabled,refreshHint,&coverage,lazy,freshness,freshnessOverride,activity);
 }
 
 } // namespace AlterEgo::RefreshUI

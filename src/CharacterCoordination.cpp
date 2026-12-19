@@ -165,9 +165,6 @@ CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,co
         scope.sessionBound=!row.active;
         if(live.Covers(s)){
             scope=R::Observed(live.observed[S::Index(s)],true,enabled);
-        }else if(live.pending&s){
-            scope.eligibility={};
-            scope.phase=R::Phase::Working;
         }else if((work.failed&s)&&work.finished>=scope.success){
             scope.failed=true;if(scope.error.empty())scope.error=work.detail.empty()?"Scope did not complete":work.detail;
         }
@@ -175,6 +172,7 @@ CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,co
             if(work.phase==R::Phase::Working)scope.phase=(work.active&s)?R::Phase::Working:R::Phase::Queued;
             else scope.phase=work.phase;
         }
+        if(!live.Covers(s))scope=R::DeferAutomaticForLive(std::move(scope),(live.pending&s)!=0);
         out.aggregate.Add(scope,now);
         if(includeFreshness)out.freshness.push_back(R::ScopeRow(std::string(scopeLabel(s))+(live.Covers(s)?" (Live)":""),scope,now));
     }

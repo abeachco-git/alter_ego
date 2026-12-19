@@ -198,6 +198,15 @@ inline Scope WithActivityOutcome(Scope retained,const Scope& activity){
 }
 // Ordinary timed observations use the owner's existing success and attempt
 // clocks; coverage does not depend on whether work is pending.
+// A pending overlapping Live read defers only an otherwise eligible automatic
+// request. It must not erase current evidence, a prior error, or a grace/retry.
+inline Scope DeferAutomaticForLive(Scope s,bool pending){
+    if(pending&&s.automatic&&s.access==Access::Allowed&&s.eligibility.due){
+        s.eligibility.due=false;
+        if(s.phase==Phase::Idle)s.phase=Phase::Working;
+    }
+    return s;
+}
 inline Scope TimedScope(int64_t success,int64_t attempt,int64_t now,int64_t interval,bool automatic){
     Scope s;s.success=success;s.attempt=attempt;s.automatic=automatic;
     s.fresh=RefreshEngine::TimedFresh(success,now,interval);
@@ -303,6 +312,9 @@ inline RosterProjection ProjectRosterNotice(Kind primary,const RosterNotice& not
 std::string CoverageLabel(const Aggregate& a,int64_t now);
 // Presentation only: pending work and failed attempts do not erase retained data.
 std::string FreshnessLabel(const Aggregate& a);
+// Ordinary evidence presentation: stale retained data is not a dispatch decision.
+std::string RetainedFreshnessLabel(const Aggregate& a);
+
 enum class Tone { Normal, Warning };
 struct DisplayRow { std::string label,value; Tone tone=Tone::Normal; };
 using DisplayRows=std::vector<DisplayRow>;

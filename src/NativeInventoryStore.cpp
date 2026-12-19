@@ -587,12 +587,13 @@ Projection ReadPrivateProjection(Database::Connection& db) {
             conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0,
             conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0&&structuralConflicts.count({q.Text(0),q.Text(1),q.Text(2)})==0});
     }
-    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success,(SELECT v.number_value FROM native_inventory_source_values v WHERE v.account=s.account AND v.scope=s.scope AND v.character=s.character AND v.position=s.position AND v.key='category' AND v.kind='number' AND s.scope='Materials') FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
+    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success,(SELECT v.number_value FROM native_inventory_source_values v WHERE v.account=s.account AND v.scope=s.scope AND v.character=s.character AND v.position=s.position AND v.key='category' AND v.kind='number' AND s.scope='Materials'),t.observed_us FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
     while(r.Step()){
         Row row;auto& s=row.slot;s.account=r.Text(0);s.scope=r.Text(1);s.character=r.Text(2);s.position=r.Text(3);
         s.id=static_cast<uint32_t>(r.Integer(4));s.count=r.Integer(5);s.binding=static_cast<Binding>(r.Integer(6));
         s.boundTo=r.Text(7);s.stat=r.Integer(8);s.charges=r.Integer(9);
         row.captured=r.Integer(10);
+        row.apiObservedUs=Cache::LiveStorageStore::ApiWatermark(row.captured,r.IsNull(12)?std::nullopt:std::optional<int64_t>(r.Integer(12)));
         if(!r.IsNull(11))row.materialCategory=r.Integer(11);
         (s.count>0?out.rows:out.nonStock).push_back(std::move(row));
     }

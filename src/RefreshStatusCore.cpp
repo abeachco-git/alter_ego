@@ -61,6 +61,11 @@ std::string FreshnessLabel(const Aggregate& a){
     return a.current==a.count?"Up to date":"Refresh due";
 }
 
+std::string RetainedFreshnessLabel(const Aggregate& a){
+    const auto label=FreshnessLabel(a);
+    return label=="Refresh due"?"Cached data":label;
+}
+
 std::string CompactIssue(const std::string& raw){
     std::string result;
     bool space=false;

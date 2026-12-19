@@ -9,6 +9,7 @@
 #include "DyeChannelCore.h"
 #include "LiveInterface.h"
 #include <limits>
+#include <map>
 #include <set>
 #include <tuple>
 
@@ -668,6 +669,21 @@ std::optional<Character> ProjectExtendedEquipmentTab(const std::vector<GWL_Exten
             ApplyEquipmentBinding(item,ItemBinding::FromDecoded(*binding));
     }
     return result;
+}
+// The ALL reply must attest membership and every template coordinate before
+// an absent item can retire a comparable physical equipment location.
+inline bool CompleteEquipmentPositions(GWL_Status status,const std::vector<GWL_EquipmentInstanceRow>& rows){
+    if(status!=GWL_OK||rows.empty()||!gwl_contract::scoped_equipment_instances(
+        GWL_CONFIGURATION_ALL,rows.data(),static_cast<uint32_t>(rows.size()),
+        GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS))return false;
+    std::map<uint32_t,uint32_t> positions;
+    for(const auto& instance:rows){
+        const auto& row=instance.equipment.appearance.equipment;
+        if(row.state!=GWL_SLOT_EMPTY&&(row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id)))return false;
+        positions[row.template_index]|=uint32_t{1}<<(row.slot-1);
+    }
+    const uint32_t all=(uint32_t{1}<<GWL_EQUIP_RELIC)-1;
+    return std::all_of(positions.begin(),positions.end(),[&](const auto& entry){return entry.second==all;});
 }
 // Exact semantic rows are independent of collection ordering. A duplicate
 // is different from an absent slot; callers that encode data must fail closed.
