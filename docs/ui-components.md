@@ -87,6 +87,8 @@ The protected event-reminder window uses `UI::BeginAttentionWindow` and `UI::Dra
 
 ## Refresh footer diagnostics
 
+The shared footer paints its initial activity immediately. A changed activity must persist for two seconds before its text, color and spinner switch together. Retry countdown ticks update within the same activity. Switching tabs or accounts and reopening the view start fresh. Button availability, hover details and right-hand freshness always use current evidence.
+
 Use RefreshUI::Row with independent activity and retained freshness. RefreshStatus::ActivityLabel, FreshnessLabel, DisplayRow, ScopeRow, GroupRow and synchronous RefreshUI::LazyRows::From supply page-specific rows. Retained ages/coverage independent of pending/retry/failure; preserve [reset-sensitive exceptions](freshness.md#reset-sensitive-exceptions-owner-directive-2026-12-07). Storage warnings use retained evidence, stock eligibility separate. Relative ages, aligned values, exceptional warning colors; group large collections. Measure widest visible label/value in current font, consistent gap and screen-aware wrap, no fixed tooltip width.
 
 Left hover: activity, automatic policy, active/queued counts, exceptions, at most earliest ordinary eligibility (not guaranteed refresh), one bounded LazyDetail. Right hover: freshness only, no per-dataset countdown. Evaluate providers only on respective hover; no API/SQL, shared diagnostic transcript, exact timestamps or repeated eligibility. Right-click reserved for actions; retain Refresh/ellipsis menus. Preserve admission, reset, demand, disabled reasons, Live state and Statistics sample cache. Never infer timestamp/completeness.

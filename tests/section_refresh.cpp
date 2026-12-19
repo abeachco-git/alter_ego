@@ -1081,6 +1081,32 @@ int case_section_refresh(int, char**) {
             {K::Queued,"Queued"},{K::Working,"Refreshing"},{K::Complete,"Complete"}};
         for(const auto& [kind,label]:activityLabels)assert(R::ActivityLabel(kind)==label);
         assert(R::ActivityLabel(K::Retry,now,now+31)=="Retry in 0m 31s");
+        {
+            using S=R::ActivityState;
+            R::FooterActivity footer;
+            footer.SetAccount("one",1);
+            assert(footer.Observe(1,1,0,S::Waiting,"Awaiting sync").label=="Awaiting sync");
+            assert(footer.Observe(1,2,1,S::Working,"Refreshing").state==S::Waiting);
+            assert(footer.Observe(1,3,2.99,S::Working,"Refreshing").label=="Awaiting sync");
+            assert(footer.Observe(1,4,3,S::Waiting,"Awaiting sync").state==S::Waiting);
+            assert(footer.Observe(1,5,4,S::Working,"Refreshing").state==S::Waiting);
+            assert(footer.Observe(1,6,5,S::Working,"Queued").state==S::Waiting);
+            assert(footer.Observe(1,7,6,S::Working,"Queued").state==S::Waiting);
+            assert(footer.Observe(1,8,7,S::Working,"Queued").label=="Queued");
+            for(int i=0;i<4;++i){
+                const auto retry=R::ActivityLabel(K::Retry,now+i,now+31);
+                const auto& visible=footer.Observe(1,9+i,8+i,S::Waiting,retry.c_str());
+                assert(visible.label==(i<2?"Queued":retry));
+            }
+            // Changing footer, returning after a hidden frame or changing
+            // account scope must immediately paint the new initial sample.
+            assert(footer.Observe(2,13,12,S::Ready,"Ready").state==S::Ready);
+            assert(footer.Observe(2,15,13,S::Error,"Refresh failed").state==S::Error);
+            footer.SetAccount("two",1);
+            assert(footer.Observe(2,16,14,S::Ready,"Scheduled").label=="Scheduled");
+            footer.SetAccount("two",2);
+            assert(footer.Observe(2,17,15,S::Ready,"Ready").label=="Ready");
+        }
         assert(R::Label(K::Retry,now,now+31)=="Retry in 1m"&&R::Label(K::Retry)=="Retry cooldown");
         assert(R::Label(K::Disabled)=="Auto disabled"&&R::Label(K::Failed)=="Failed"&&R::Label(K::NoAPI)=="No API");
         auto never=R::Scope{};never.automatic=true;

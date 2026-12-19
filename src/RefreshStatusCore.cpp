@@ -125,7 +125,7 @@ std::string StatusLabel(Kind kind,int64_t now,int64_t retryAt,LabelStyle style){
     case Kind::Working:return "Refreshing";
     case Kind::Queued:return "Queued";
     case Kind::Complete:return "Complete";
-    case Kind::Retry:return retryAt>now?"Retry in "+(compact?std::to_string((retryAt-now-1)/60+1)+"m":Duration(retryAt-now)):(compact?"Retry cooldown":"Retry pending");
+    case Kind::Retry:return retryAt>now?RetryPrefix+(compact?std::to_string((retryAt-now-1)/60+1)+"m":Duration(retryAt-now)):(compact?"Retry cooldown":"Retry pending");
     case Kind::Sync:return "Awaiting sync";
     case Kind::Disabled:return compact?"Auto disabled":"Auto-refresh off";
     case Kind::NoAPI:return compact?"No API":"API unavailable";

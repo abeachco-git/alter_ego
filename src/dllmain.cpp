@@ -2760,6 +2760,8 @@ void AddonRender() {
 
     // Top-level tab bar: Characters | Build Library
     PollBuildSource();
+    AlterEgo::RefreshUI::footerActivity.SetAccount(g_SelectedAccountFilter,
+        AlterEgo::NativeAccounts::SelectionRevision().credentials);
     if (ImGui::BeginTabBar("##main_tabs")) {
         AlterEgo::UI::TabGroupGaps groupGaps(GImGui->CurrentTabBar,{
             ImGui::GetID("Inventory    ##ae_inventory_dropdown"),

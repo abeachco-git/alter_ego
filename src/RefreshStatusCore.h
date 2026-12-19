@@ -7,6 +7,7 @@
 #include <vector>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <cstdint>
 namespace AlterEgo {
@@ -101,6 +102,44 @@ public:
     template<class Build> Data& Get(const Key& key,Build&& build){
         if(!Matches(key)){Reset();data_.emplace(std::forward<Build>(build)());key_=key;}
         return *data_;
+    }
+};
+// One visible main-tab footer. Only the painted activity is retained.
+// The clock is ImGui's elapsed seconds, independent of API and reset time.
+enum class ActivityState { Ready, Working, Success, Error, Waiting };
+inline constexpr char RetryPrefix[]="Retry in ";
+struct ActivityDisplay {
+    ActivityState state=ActivityState::Ready;
+    std::string label;
+    bool Matches(ActivityState next,std::string_view text)const{
+        return state==next&&(label==text||
+            (label.compare(0,sizeof(RetryPrefix)-1,RetryPrefix)==0&&text.find(RetryPrefix)==0));
+    }
+};
+class FooterActivity {
+    ActivityDisplay shown_,pending_;
+    std::string account_;
+    uint64_t credentials_=0;
+    uint32_t id_=0;
+    int64_t lastFrame_=-1;
+    double since_=0;
+public:
+    void SetAccount(const std::string& account,uint64_t credentials){
+        if(account_==account&&credentials_==credentials)return;
+        account_=account;credentials_=credentials;lastFrame_=-1;
+    }
+    const ActivityDisplay& Observe(uint32_t id,int frame,double now,ActivityState state,const char* label){
+        const bool first=lastFrame_<0||lastFrame_+1!=frame||id_!=id;
+        id_=id;lastFrame_=frame;
+        if(first||shown_.Matches(state,label)){
+            shown_.state=state;shown_.label=label;
+            pending_.label.clear();
+        }else if(!pending_.Matches(state,label)){
+            pending_={state,label};since_=now;
+        }else if(now-since_>=2.0){
+            shown_={state,label};pending_.label.clear();
+        }
+        return shown_;
     }
 };
 enum class Access { Allowed, NoAPI, Unverified, Denied };
