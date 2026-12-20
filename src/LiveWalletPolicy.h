@@ -40,6 +40,16 @@ inline std::optional<WalletRow> DisplayRow(const WalletRow& row,bool /*liveCurre
     auto result=row;result.value=*f.value;result.source=f.source;result.observedUs=f.observedUs;result.apiFallback.reset();
     return result;
 }
+// One effective balance per recorded currency. Keep zero and independent
+// provenance even when a presentation subsequently hides zero balances.
+inline std::vector<WalletRow> DisplayRows(const std::vector<WalletRow>& rows,bool enabled,
+    const std::set<std::string>& blocked={}){
+    std::vector<WalletRow> selected;selected.reserve(rows.size());
+    for(const auto& row:rows)
+        if(auto value=DisplayRow(row,false,enabled&&!blocked.count(row.account)))
+            selected.push_back(std::move(*value));
+    return selected;
+}
 // Missing Live observations never become zero. Verified API omission retains
 // the established affordability policy; lost or unqualified evidence does not.
 inline std::optional<int64_t> SelectBalance(const WalletRow* row,bool apiUsable,bool liveCurrent){

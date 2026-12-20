@@ -418,13 +418,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const bool walletChanged=!prepared.walletRowsInitialized||prepared.walletLiveEnabled!=walletEnabled||prepared.walletReceipts!=walletReceipts;
     if(walletChanged){
         prepared.walletLiveEnabled=walletEnabled;prepared.walletReceipts=std::move(walletReceipts);
-        prepared.walletRows.clear();
-        prepared.walletRows.reserve(v->inventory.wallet.size());
-        for(const auto& w:v->inventory.wallet){
-            const auto stamp=prepared.walletReceipts.find(w.account);
-            const bool current=w.source==WalletEvidence::Live&&stamp!=prepared.walletReceipts.end()&&stamp->second==w.observedUs;
-            if(auto row=LiveWallet::DisplayRow(w,current,walletEnabled&&!v->blockedCredentials.count(w.account)))prepared.walletRows.push_back(std::move(*row));
-        }
+        prepared.walletRows=LiveWallet::DisplayRows(v->inventory.wallet,walletEnabled,v->blockedCredentials);
+        prepared.freshnessObservations.Reset();
         prepared.walletRowsInitialized=true;
         prepared.selectedCurrency=0;
         prepared.currencyRows.clear();
@@ -439,15 +434,20 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     auto& prevKey=prepared.prevKey;auto& groups=prepared.groups;
     auto& projectionRevision=prepared.projectionRevision;auto& lastVisit=prepared.lastVisit;
     const int64_t freshnessBucket=transfer?Now()/10:0;
-    if(walletChanged||lastVisit!=visit||prepared.liveAdmission!=liveAdmission||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
+    const bool admissionChanged=!prepared.displaySelection||prepared.liveAdmission!=liveAdmission;
+    if(admissionChanged){
+        prepared.displaySelection.emplace(v->inventory,liveAdmission);
+        prepared.freshnessObservations.Reset();
+    }
+    const auto& display=*prepared.displaySelection;
+    const auto& liveStock=display.Stock();
+    if(walletChanged||lastVisit!=visit||admissionChanged||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
         binding,rarity,type,selectedCharacters,0,0,transfer,freshnessBucket,catalogLink,equipment,!physical&&hideZero)){
         // Source is held by the page owner for every borrowed row.
-        if(prepared.liveAdmission!=liveAdmission)
-            prepared.liveStock=LiveStockSelection::From(v->inventory.liveItems,liveAdmission,v->inventory.rows);
         auto next=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
             tokens,0,0,transfer!=0,showResults,physical,allowed,
-            [&](const Row& row){return !prepared.liveStock.Supersedes(row.slot)&&InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink,equipment,liveAdmission,&prepared.walletRows);
-        if(prepared.liveAdmission!=liveAdmission){prepared.layoutKey.clear();prepared.selectedItem.Reset();}
+            [&](const Row& row){return !liveStock.Supersedes(row.slot)&&InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink,equipment,liveAdmission,&prepared.walletRows,&display);
+        if(admissionChanged){prepared.layoutKey.clear();prepared.selectedItem.Reset();}
         prepared.liveAdmission=liveAdmission;
         prevKey={showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectedCharacters,
             0,0,transfer,freshnessBucket,catalogLink,equipment,!physical&&hideZero};
@@ -699,19 +699,26 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         }
         RenderSectionHeader(guild?GuildLabel(*guildRow).c_str():StorageGroupLabel(path.storage).c_str(),UI::SectionGold);
         const auto state=v->scopes.find({path.account,path.storage,path.character});
-        const bool observed=guild?guildRow->success>0:state!=v->scopes.end()&&state->second.success>0;
         const auto walletReceipt=prepared.walletReceipts.find(path.account);
         const auto walletStamp=path.storage=="Wallet"&&walletReceipt!=prepared.walletReceipts.end()?std::optional<int64_t>(walletReceipt->second):std::nullopt;
-        const bool liveObserved=!guild&&((path.storage=="Wallet"&&walletEnabled&&walletAccounts.count(path.account))||
-            liveAdmission.HasScope(path.account,path.storage,path.character));
-        if(!observed&&!liveObserved){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
+        const auto sampledNow=Now();
+        const auto& evidence=prepared.freshnessObservations.Get(sampledNow,[&]{
+            return InventorySource::StorageDisplayObservations(*v,display,prepared.walletRows,sampledNow);
+        });
+        const auto account=std::find_if(accounts.begin(),accounts.end(),[&](const auto& a){return a.id==path.account;});
+        ScopeState guildState;
+        if(guild)guildState={guildRow->id,"Guild bank",{},guildRow->status,guildRow->attempted,guildRow->success};
+        const auto* stored=guild?&guildState:state!=v->scopes.end()?&state->second:nullptr;
+        const ScopeKey key{guild?guildState.account:path.account,path.storage,path.character};
+        const auto apiFreshness=InventorySource::InspectPublishedScope(std::get<0>(key),path.storage,path.character,
+            stored,nullptr,guild||(account!=accounts.end()&&ScopePermitted(*account,path.storage)),sampledNow,RefreshStatus::Phase::Idle,{});
+        const auto selectedEvidence=InventorySource::ResolveStorageFreshness(evidence,key,stored,apiFreshness,sampledNow);
+        const bool liveObserved=selectedEvidence.live.count;
+        if(!selectedEvidence.HasEvidence()){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
         const auto warning=guild?InventorySource::RetainedWarning(*guildRow):InventorySource::RetainedWarning(*v,path.account,path.storage,path.character);
-        const auto demand=InventorySource::InspectStorageDemand(*v,liveAdmission,path.account,path.storage,path.character);
-        if(*warning&&!demand.Covered()&&(!liveObserved||std::string_view(warning)!="Storage changed since API retrieval")){
-            const auto prefix=liveObserved&&(path.storage=="Equipment"||demand.ObservedSeconds())?
-                "API "+InventorySource::StorageApiFields(demand.remainder)+": ":std::string{};
-            ImGui::TextDisabled("%s%s",prefix.c_str(),warning);
-        }
+        const bool selectedApi=selectedEvidence.api.count;
+        if(*warning&&selectedApi&&(!liveObserved||std::string_view(warning)!="Storage changed since API retrieval"))
+            ImGui::TextDisabled("%s%s",liveObserved?"API: ":"",warning);
         if(guild){ImGui::TextUnformatted("Shared coins:");ImGui::SameLine();RenderCoins(guildRow->coins);}
         // Filter matches reuse the same aggregate as List/Groups. All reported
         // physical slots remain present, including nonmatching items.
@@ -751,7 +758,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(layoutKey!=key){
                 layoutKey=key;
                 prepared.layoutLiveComplete=liveAdmission.CompleteScope(v->inventory.liveItems,path.account,path.storage,path.character);
-                layout=PhysicalSections(v->inventory,path,inventoryView.inventoryPreferences.combineBags,inventoryView.inventoryPreferences.combineBank,liveAdmission);
+                layout=PhysicalSections(v->inventory,path,inventoryView.inventoryPreferences.combineBags,inventoryView.inventoryPreferences.combineBank,liveAdmission,&liveStock);
             }
             // Source provenance is available on individual cell tooltips.
             const float size=36.f,gap=3.f,pitch=UI::CatalogGridPitch(size,gap);
@@ -941,8 +948,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(balance.source==WalletEvidence::Live)
                 Live::SourceUI::Text({walletFresh(balance)?"Live":"Live (retained)",false},"| ");
             else{
-                Live::SourceUI::Text(Live::SourceUI::Label(Live::RuntimeHost::Status(),GWL_CAP_WALLET,
-                    Live::SourceUI::CurrentAccount(balance.account),false,true),"| ");
+                Live::SourceUI::Text({LiveWallet::ApiEvidence(balance)?"API":"Source unknown",!LiveWallet::ApiEvidence(balance)},"| ");
                 const auto warning=InventorySource::RetainedWarning(*v,balance.account,"Wallet");
                 if(*warning)ImGui::TextDisabled("%s",warning);
             }
@@ -966,7 +972,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto locations=v->index.find(group.id);
     const auto& detail=prepared.selectedItem.Get({group.id,selectedAccount,orderRevision,guildEligible},[&]{
         return PrepareSelectedItem(v->inventory,CachedOrderedLocationRows(v,group.id,orderRevision),
-            group.id,accessibleGuilds,guildEligible,allowed,liveAdmission);
+            group.id,accessibleGuilds,guildEligible,allowed,liveAdmission,&display);
     });
     const auto total=detail.personalTotal,observed=detail.observedTotal;
     std::string subtitle;
@@ -1071,10 +1077,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             const auto f=v->inventory.flags.find(group.id);
             if(f!=v->inventory.flags.end()){
                 const auto add=[&](SellableQuantity& quantity,const Row& row){
-                    if(!prepared.liveStock.Supersedes(row.slot)){
-                        const auto binding=prepared.liveStock.BindingFor(row.slot);
-                        const auto* current=prepared.liveStock.Position(row.slot);
-                        const bool currentBinding=current&&!liveAdmission.Retained(*current)&&prepared.liveStock.Agrees(row.slot)&&current->slot.liveBinding.has_value();
+                    if(!liveStock.Supersedes(row.slot)){
+                        const auto binding=liveStock.BindingFor(row.slot);
+                        const auto* current=liveStock.Position(row.slot);
+                        const bool currentBinding=current&&!liveAdmission.Retained(*current)&&liveStock.Agrees(row.slot)&&current->slot.liveBinding.has_value();
                         quantity.Add(binding&&(!current||!liveAdmission.Retained(*current))?*binding:row.slot,f->second,currentBinding||InventorySource::IsFresh(*v,row),allowed(row.slot.account));
                     }
                 };
@@ -1084,7 +1090,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 // projection; do not reimplement its predicates or use its
                 // unqualified total (which can include unsellable stock).
                 for(const auto* row:group.locations)add(matching,*row);
-                const InventoryDisplaySelection display(v->inventory,prepared.liveStock.admission);
                 for(const auto& row:v->inventory.liveItems){
                     if(row.slot.id!=group.id||!display.DisplayLive(row)||!LiveQuantityKnown(row.slot)||liveAdmission.Retained(row))continue;
                     all.Add(row.slot,f->second,true,allowed(row.slot.account));
@@ -1123,7 +1128,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     ImGui::EndChild();
 }
 void RenderInventoryStatusRow(const std::string& selectedAccount){
-    auto v=InventorySource::ReadDisplay(selectedAccount);const auto accounts=SelectedAccounts(*v,selectedAccount);
+    // Called after RenderInventory in the same frame. Do not re-read the
+    // background publication or resample Live admission behind the page.
+    auto* presented=inventoryPresentation.Current(selectedAccount);
+    auto v=presented?presented->source:InventorySource::ReadDisplay(selectedAccount);
+    const auto accounts=SelectedAccounts(*v,selectedAccount);
     const auto& nav=inventoryView.navigation;
     const auto scope=nav.scope.empty()?std::string("Items"):nav.scope;
     const bool characterFiltered=!nav.characters.empty();
@@ -1143,19 +1152,30 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     const auto& active=work.active;const auto& pending=work.pending;
     const auto& sharedWork=work.sharedWork;
     const bool operationBusy=work.busy;
-    const auto displayAdmission=InventorySource::DisplayLiveItemAdmission(*v,selectedAccount);
+    const auto displayAdmission=presented?presented->liveAdmission:InventorySource::DisplayLiveItemAdmission(*v,selectedAccount);
+    using Observations=InventoryPresentationState::ScopeObservations;
+    Observations fallback;
+    const Observations* observations=nullptr;
+    if(presented){
+        observations=&presented->freshnessObservations.Get(now,[&]{
+            return InventorySource::StorageDisplayObservations(*v,*presented->displaySelection,presented->walletRows,now);
+        });
+    }else{
+        const InventoryDisplaySelection display(v->inventory,displayAdmission);
+        const auto walletRows=LiveWallet::DisplayRows(v->inventory.wallet,Live::RuntimeHost::Status().enabled,v->blockedCredentials);
+        fallback=InventorySource::StorageDisplayObservations(*v,display,walletRows,now);
+        observations=&fallback;
+    }
     const auto phaseFor=[&](const ScopeKey& key){
         const auto shared=sharedWork.Get({v->credentialEpoch,key});
         if(shared!=R::Phase::Idle)return shared;
         return active&&*active==key?R::Phase::Working:pending&&*pending==key?R::Phase::Queued:R::Phase::Idle;
     };
-    // Live coverage and hover-only group rows use the same immutable scope
-    // projection. No diagnostic text or group aggregation on ordinary frames.
+    // Selected source/age and refresh activity are independent projections
+    // of the same publication. Provenance is cached with the page selection.
     const auto inspect=[&](R::DisplayRows* summaries=nullptr,R::DisplayRows* failures=nullptr,R::DisplayRows* waits=nullptr,R::Aggregate* displayed=nullptr){
         R::Aggregate aggregate;
         std::map<std::string,InventorySource::StorageFreshnessSummary> summary;
-        const auto observations=summaries?InventorySource::StorageDisplayObservations(*v,displayAdmission,now,Live::RuntimeHost::Status().enabled):
-            std::map<ScopeKey,InventorySource::StorageFreshnessSummary>{};
         const auto mark=[&](const Account& a,const std::string& dataset,const std::string& ch={}){
             const ScopeKey key{a.id,dataset,ch};
             // Coverage and rows must describe the same immutable publication.
@@ -1168,23 +1188,14 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
                 live!=work.scopes.end()?&live->second:nullptr,ScopePermitted(a,dataset),now,phaseFor(key),coverage);
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
             aggregate.Add(inspected,now);
-            // Optional API retrieval can remain due while all displayed
-            // positional ownership is independently qualified by Live.
-            const auto ownership=InventorySource::StorageOwnershipDisplayScope(demand,dataset,ch,now,inspected.automatic);
-            const auto& displayScope=ownership?*ownership:inspected;
-            if(displayed)displayed->Add(displayScope,now);
             const auto label=dataset=="Equipment"?std::string("Equipment (API)"):dataset;
-            if(summaries){
-                auto& group=summary[dataset];
-                const auto observed=observations.find(key);
-                if(observed!=observations.end())group.Merge(observed->second);
-                else if(it!=v->scopes.end()&&it->second.success>0){
-                    // A successfully observed empty API scope (or API-only
-                    // dataset) can have no item rows. Use the published
-                    // receipt, never the scheduler's current activity.
-                    group.api.Add(R::Observed(it->second.apiObservedUs>0?
-                        it->second.apiObservedUs/RefreshEngine::MicrosPerSecond:it->second.success,false),now);
-                }else group.unobserved=true;
+            if(summaries||displayed){
+                const auto* stored=it!=v->scopes.end()?&it->second:nullptr;
+                const auto apiFreshness=InventorySource::InspectPublishedScope(a.id,dataset,ch,
+                    stored,nullptr,ScopePermitted(a,dataset),now,R::Phase::Idle,{});
+                const auto selected=InventorySource::ResolveStorageFreshness(*observations,key,stored,apiFreshness,now);
+                if(displayed)selected.AppendTo(*displayed,now);
+                if(summaries)summary[dataset].Merge(selected);
             }
             if(waits&&waits->size()<12&&R::Project(inspected,now)==R::Kind::Sync){
                 const auto owner=Display(a)+(ch.empty()?std::string{}:" / "+ch);
@@ -1244,11 +1255,11 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
                 if(inspected.eligibility.reason==R::WaitReason::Current)inspected.eligibility.reason=R::WaitReason::ActiveInterval;
             }
             aggregate.Add(inspected,now);
-            if(displayed)displayed->Add(inspected,now);
-            if(summaries){
-                auto& group=summary["Guild bank"];
-                if(state.success>0)group.api.Add(R::Observed(state.success,false),now);
-                else group.unobserved=true;
+            if(displayed||summaries){
+                const auto selected=InventorySource::ResolveStorageFreshness(*observations,{id,"Guild bank",{}},&state,
+                    InventorySource::InspectScope(id,"Guild bank",{},&state,access.access==R::Access::Allowed,now,R::Phase::Idle),now);
+                if(displayed)selected.AppendTo(*displayed,now);
+                if(summaries)summary["Guild bank"].Merge(selected);
             }
             if(failures&&inspected.failed&&failures->size()<12){
                 auto row=R::ScopeActivityRow("Guild bank",inspected,now);

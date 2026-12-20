@@ -640,6 +640,15 @@ struct StorageFreshnessSummary {
         live.Merge(other.live);api.Merge(other.api);unobserved|=other.unobserved;
     }
     bool HasEvidence()const{return live.count||api.count;}
+    // Reuse the published API scope inspection for API-backed freshness.
+    // It cannot add API provenance where no selected API facts exist.
+    void ApplyApiFreshness(const RefreshStatus::Scope& scope){
+        api.current=scope.fresh&&scope.access==RefreshStatus::Access::Allowed?api.confirmed:0;
+    }
+    void AppendTo(RefreshStatus::Aggregate& aggregate,int64_t now)const{
+        aggregate.Merge(live);aggregate.Merge(api);
+        if(unobserved||!HasEvidence())aggregate.Add(RefreshStatus::Scope{},now);
+    }
     RefreshStatus::DisplayRow Row(const std::string& label,int64_t now)const{
         namespace R=RefreshStatus;
         const auto group=[&](R::Aggregate a){
@@ -666,11 +675,11 @@ struct StorageFreshnessSummary {
 // dependency; an unknown Live quantity still retains the API contribution.
 // Include zero/empty observations (physical browsing can show them).
 inline std::map<ScopeKey,StorageFreshnessSummary> StorageDisplayObservations(
-    const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,int64_t now,bool walletLiveEnabled=true){
+    const ReadModel& v,const NativeInventory::InventoryDisplaySelection& selected,
+    const std::vector<NativeInventory::WalletRow>& walletRows,int64_t now){
     using namespace NativeInventory;
     namespace R=RefreshStatus;
     std::map<ScopeKey,StorageFreshnessSummary> out;
-    const InventoryDisplaySelection selected(v.inventory,admission);
     const auto add=[&](const ScopeKey& key,bool live,int64_t stamp){
         auto& summary=out[key];
         auto evidence=R::Observed(stamp,false);
@@ -695,12 +704,10 @@ inline std::map<ScopeKey,StorageFreshnessSummary> StorageDisplayObservations(
         }
     };
     items(v.inventory.rows);items(v.inventory.nonStock);
-    for(const auto& row:v.inventory.wallet){
-        const auto chosen=LiveWallet::DisplayRow(row,false,walletLiveEnabled&&!v.blockedCredentials.count(row.account));
-        if(!chosen)continue;
-        const ScopeKey key{row.account,"Wallet",{}};
-        if(chosen->source==WalletEvidence::Live||LiveWallet::ApiEvidence(*chosen))
-            add(key,chosen->source==WalletEvidence::Live,chosen->observedUs/RefreshEngine::MicrosPerSecond);
+    for(const auto& chosen:walletRows){
+        const ScopeKey key{chosen.account,"Wallet",{}};
+        if(chosen.source==WalletEvidence::Live||LiveWallet::ApiEvidence(chosen))
+            add(key,chosen.source==WalletEvidence::Live,chosen.observedUs/RefreshEngine::MicrosPerSecond);
         else out[key].unobserved=true;
     }
     // A selected complete empty armory is evidence even without item rows.
@@ -708,6 +715,21 @@ inline std::map<ScopeKey,StorageFreshnessSummary> StorageDisplayObservations(
         if(const auto stamp=ArmoryCoverageStamp(v,account))
             add({account,"Legendary Armory",{}},true,*stamp);
     return out;
+}
+// All storage scopes, including empty API observations and API-only scopes,
+// resolve through the same rule. Eligibility never supplies provenance.
+inline StorageFreshnessSummary ResolveStorageFreshness(
+    const std::map<ScopeKey,StorageFreshnessSummary>& observations,const ScopeKey& key,
+    const NativeInventory::ScopeState* stored,const RefreshStatus::Scope& apiFreshness,int64_t now){
+    StorageFreshnessSummary selected;
+    const auto observed=observations.find(key);
+    if(observed!=observations.end())selected=observed->second;
+    else if(stored&&stored->success>0){
+        const auto stamp=stored->apiObservedUs>0?stored->apiObservedUs/RefreshEngine::MicrosPerSecond:stored->success;
+        selected.api.Add(RefreshStatus::Observed(stamp,false),now);
+    }else selected.unobserved=true;
+    selected.ApplyApiFreshness(apiFreshness);
+    return selected;
 }
 // Freshness of displayed equipment facts is independent of the API's
 // physical ownership, optional field fallback and propagation clock.

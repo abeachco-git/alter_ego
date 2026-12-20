@@ -71,6 +71,7 @@ public:
             }
         }
     }
+    const LiveStockSelection& Stock()const{return selection;}
     bool Replaced(const Row& row)const{return selection.Supersedes(row.slot);}
     bool QualifiedLive(const LiveItemEvidence& row)const{return selection.Selected(row);}
     // Equal independently observed quantities do not require API stock.
@@ -117,7 +118,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
     const std::set<std::string>& accessibleGuilds,const CharacterFilter& selectedCharacters,
     const std::string& scope,const std::set<std::string>& binding,const std::set<std::string>& rarity,
     const std::set<std::string>& type,const std::vector<std::string>& tokens,int freshness,int minQuantity,
-    bool transfer,bool showResults,bool physical,Allowed allowed,ItemFresh itemFresh,GuildFreshFn guildFresh,WalletFresh walletFresh,const Search::CatalogLink& link={},const CatalogEquipment::Filters& equipment={},const LiveItemAdmission& live={},const std::vector<WalletRow>* walletRows=nullptr){
+    bool transfer,bool showResults,bool physical,Allowed allowed,ItemFresh itemFresh,GuildFreshFn guildFresh,WalletFresh walletFresh,const Search::CatalogLink& link={},const CatalogEquipment::Filters& equipment={},const LiveItemAdmission& live={},const std::vector<WalletRow>* walletRows=nullptr,const InventoryDisplaySelection* selected=nullptr){
     std::vector<InventorySearchGroup> groups;
     const auto facet=[](const auto& values,const std::string& value){return values.empty()||values.count(value)!=0;};
     const auto currencyName=InventoryCurrencyName;
@@ -145,7 +146,9 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
             (shared?group.shared:group.count)+=row.slot.count;
             (shared?group.guildLocations:group.locations).push_back(&row);
         };
-        const InventoryDisplaySelection display(projection,live);
+        std::optional<InventoryDisplaySelection> local;
+        if(!selected){local.emplace(projection,live);selected=&*local;}
+        const auto& display=*selected;
         if(showResults)for(const auto& row:projection.rows){
             if(display.Replaced(row))continue;
             const auto* agreement=display.Corroboration(row);

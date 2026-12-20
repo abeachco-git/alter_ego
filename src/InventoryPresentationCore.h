@@ -4,6 +4,7 @@
 #include "AcquisitionGraph.h"
 #include "RefreshStatusCore.h"
 #include "InventorySource.h"
+#include "InventoryPublicationCore.h"
 #include "LiveWalletPolicy.h"
 #include "CharacterOrderCore.h"
 #include <string_view>
@@ -139,9 +140,11 @@ struct SelectedItemProjection {
 template<class Allowed>
 SelectedItemProjection PrepareSelectedItem(const Projection& source,
     const std::vector<size_t>& ordered,uint32_t item,const std::set<std::string>& guilds,
-    bool guildEligible,Allowed allowed,const LiveItemAdmission& admission={}){
+    bool guildEligible,Allowed allowed,const LiveItemAdmission& admission={},const InventoryDisplaySelection* selected=nullptr){
     SelectedItemProjection out;
-    const InventoryDisplaySelection display(source,admission);
+    std::optional<InventoryDisplaySelection> local;
+    if(!selected){local.emplace(source,admission);selected=&*local;}
+    const auto& display=*selected;
     std::vector<size_t> rows;
     rows.reserve(ordered.size());
     for(auto idx:ordered){
@@ -254,7 +257,11 @@ struct InventoryPresentationState {
     std::shared_ptr<const NativeAccounts::InventorySource::ReadModel> source;
     InventorySearchKey prevKey;
     LiveItemAdmission liveAdmission;
-    NativeAccounts::InventorySource::LiveStockSelection liveStock;
+    // One selected item publication for search, physical cells, detail and
+    // freshness; its pointers borrow the immutable source above.
+    std::optional<InventoryDisplaySelection> displaySelection;
+    using ScopeObservations=std::map<NativeAccounts::InventorySource::ScopeKey,NativeAccounts::InventorySource::StorageFreshnessSummary>;
+    RefreshStatus::SampleCache<int64_t,ScopeObservations> freshnessObservations;
     // One effective row per currency, borrowed by all dependent views.
     // Rebuilt on source or receipt changes, never by copying item storage.
     std::map<std::string,int64_t> walletReceipts;
@@ -305,6 +312,9 @@ class InventoryPagePresentation {
     std::optional<InventoryPresentationState> state_;
 public:
     void Reset(){state_.reset();}
+    InventoryPresentationState* Current(const std::string& account){
+        return state_&&state_->accountScope==account&&state_->displaySelection&&state_->walletRowsInitialized?&*state_:nullptr;
+    }
     InventoryPresentationState& Get(const std::shared_ptr<const NativeAccounts::InventorySource::ReadModel>& source,
                                     int mode,const std::string& account){
         if(!state_||state_->source!=source||state_->mode!=mode||state_->accountScope!=account){

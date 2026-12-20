@@ -152,11 +152,13 @@ inline std::vector<PhysicalSection> ReconciledEquipmentGrid(const Projection& p,
 }
 inline constexpr uint32_t MaxPhysicalSpan=100000;
 inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const GroupPath& path,
-    bool combineBags=false,bool combineBank=false,const LiveItemAdmission& admission={}){
+    bool combineBags=false,bool combineBank=false,const LiveItemAdmission& admission={},const LiveStockSelection* selected=nullptr){
     std::vector<PhysicalSection> sections;
     std::vector<const Row*> unplaced,rows,installed,containers;
     std::vector<const LiveItemEvidence*> liveRows,liveContainers;
-    const auto selection=LiveStockSelection::From(p.liveItems,admission,p.rows);
+    std::optional<LiveStockSelection> local;
+    if(!selected){local.emplace(LiveStockSelection::From(p.liveItems,admission,p.rows));selected=&*local;}
+    const auto& selection=*selected;
     if(path.storage=="Equipment"&&admission.equipmentReferences.count({path.account,path.character}))
         return ReconciledEquipmentGrid(p,path,selection);
     std::map<uint32_t,size_t> materialPlacements;

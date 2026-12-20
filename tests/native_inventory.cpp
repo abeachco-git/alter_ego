@@ -4521,7 +4521,12 @@ INSERT INTO character_identity_pending VALUES('A',1);
         };
         add("Bank","",20,1,"0");add("Shared inventory","",21,2,"0");
         add("Bags","Hero",22,1,"0/0");add("Materials","",23,0,"23");
-        const auto fresh=I::StorageDisplayObservations(model,admission,101);
+        const auto observe=[&](const LiveItemAdmission& input,int64_t now,bool walletEnabled=true){
+            const InventoryDisplaySelection display(model.inventory,input);
+            const auto wallet=LiveWallet::DisplayRows(model.inventory.wallet,walletEnabled,model.blockedCredentials);
+            return I::StorageDisplayObservations(model,display,wallet,now);
+        };
+        const auto fresh=observe(admission,101);
         assert(fresh.size()==4);
         for(const auto& [key,group]:fresh)assert(group.live.current==1&&group.live.oldest==100&&!group.api.count);
         assert(!I::PollingDemand(model,admission,"a","Bank",{}).Covered());
@@ -4536,7 +4541,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(!I::BalanceCoverage(model,"a","Materials",{},101));
         RefreshEngine::BalanceDemand wanted;wanted.materials.insert(23);
         assert(I::BalanceCoverage(model,"a","Materials",wanted,101)==100);
-        auto old=I::StorageDisplayObservations(model,admission,700);
+        auto old=observe(admission,700);
         for(const auto& [key,group]:old)assert(!group.live.current&&group.live.oldest==100);
         I::StorageFreshnessSummary summary;summary.live=fresh.at({"a","Materials",{}}).live;
         auto api=R::TimedScope(90,0,101,600,true);
@@ -4583,38 +4588,106 @@ INSERT INTO character_identity_pending VALUES('A',1);
         };
         addApi(model.inventory.liveItems[0].slot,1,90);
         addApi(model.inventory.liveItems[3].slot,5,90);
-        auto selected=I::StorageDisplayObservations(model,admission,101);
+        auto selected=observe(admission,101);
         assert(!selected.at({"a","Bank",{}}).api.count);
         assert(!selected.at({"a","Materials",{}}).api.count);
         auto alt=model.inventory.liveItems[2].slot;alt.character="Alt";
         addApi(alt,3,80);
-        selected=I::StorageDisplayObservations(model,admission,101);
+        selected=observe(admission,101);
         assert(selected.at({"a","Bags","Alt"}).api.oldest==80);
         // Unknown quantity really does retain an API quantity.
         model.inventory.liveItems[0].slot.count=0;
-        selected=I::StorageDisplayObservations(model,admission,101);
+        selected=observe(admission,101);
         assert(selected.at({"a","Bank",{}}).api.oldest==90);
         model.inventory.liveItems[0].slot.count=1;
         WalletRow wallet;wallet.account="a";wallet.id=1;wallet.value=0;
         wallet.source=WalletEvidence::Live;wallet.observedUs=100000000;
         wallet.apiFallback=WalletApiFallback{4,90000000,WalletEvidence::Api};
         model.inventory.wallet.push_back(wallet);
-        selected=I::StorageDisplayObservations(model,admission,101);
+        selected=observe(admission,101);
         assert(selected.at({"a","Wallet",{}}).live.oldest==100&&!selected.at({"a","Wallet",{}}).api.count);
-        selected=I::StorageDisplayObservations(model,admission,101,false);
+        selected=observe(admission,101,false);
         assert(selected.at({"a","Wallet",{}}).api.oldest==90&&!selected.at({"a","Wallet",{}}).live.count);
         Row equipment;equipment.slot.account="a";equipment.slot.scope="Equipment";equipment.slot.character="Hero";
         equipment.slot.id=42;equipment.slot.count=1;equipment.slot.physicalLiveEquipment=true;equipment.captured=100;
         model.inventory.rows.push_back(equipment);
-        selected=I::StorageDisplayObservations(model,admission,101);
+        selected=observe(admission,101);
         assert(selected.at({"a","Equipment","Hero"}).live.oldest==100&&!selected.at({"a","Equipment","Hero"}).api.count);
+        Row armory;armory.slot.account="a";armory.slot.scope="Legendary Armory";
+        armory.slot.id=44;armory.slot.count=1;armory.slot.physicalLiveArmory=true;armory.captured=100;
+        model.inventory.rows.push_back(armory);
+        Slot delivery;delivery.account="a";delivery.scope="Delivery box";delivery.id=45;
+        addApi(delivery,1,90);
+        selected=observe(admission,101);
+        assert(selected.at({"a","Legendary Armory",{}}).live.oldest==100&&!selected.at({"a","Legendary Armory",{}}).api.count);
+        assert(selected.at({"a","Delivery box",{}}).api.oldest==90&&!selected.at({"a","Delivery box",{}}).live.count);
+        // Reuse the exact selection for List, Groups, Physical and freshness.
+        // Empty flat slots and semantic zero retire stale positive stock.
+        model.inventory.liveItems[1].slot.id=0;model.inventory.liveItems[1].slot.count=0;
+        auto oldShared=model.inventory.liveItems[1].slot;oldShared.id=21;
+        addApi(oldShared,7,90);
+        const InventoryDisplaySelection display(model.inventory,admission);
+        const auto walletRows=LiveWallet::DisplayRows(model.inventory.wallet,true);
+        const auto evidence=I::StorageDisplayObservations(model,display,walletRows,101);
+        assert(evidence.at({"a","Shared inventory",{}}).live.count==1&&!evidence.at({"a","Shared inventory",{}}).api.count);
+        assert(evidence.at({"a","Materials",{}}).live.count==1&&!evidence.at({"a","Materials",{}}).api.count);
+        assert(evidence.at({"a","Wallet",{}}).live.count==1&&!evidence.at({"a","Wallet",{}}).api.count);
+        const auto search=[&](const std::string& scope,bool physical){
+            return SearchInventory(model.inventory,{},{},scope,{},{},{},{},0,0,false,true,physical,
+                [](const std::string&){return true;},[](const Row&){return true;},
+                [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},admission,&walletRows,&display);
+        };
+        assert(search("Shared inventory",false).empty());
+        assert(search("Materials",false).empty());
+        assert(search("Wallet",false).empty());
+        const auto material=search("Materials",true),walletGroups=search("Wallet",true);
+        assert(material.size()==1&&material.front().id==23&&material.front().count==0&&material.front().liveLocations.size()==1);
+        assert(walletGroups.size()==1&&walletGroups.front().id==1&&walletGroups.front().count==0&&walletGroups.front().balances.front()->source==WalletEvidence::Live);
+        const auto sharedGrid=PhysicalSections(model.inventory,{"a",{},"Shared inventory"},false,false,admission,&display.Stock());
+        assert(sharedGrid.size()==1&&sharedGrid.front().LiveAt(0)&&sharedGrid.front().LiveAt(0)->slot.id==0);
+        const auto materialGrid=PhysicalSections(model.inventory,{"a",{},"Materials"},false,false,admission,&display.Stock());
+        assert(materialGrid.size()==1&&materialGrid.front().LiveAt(0)&&PhysicalItemQuantity(materialGrid.front().cells[0],materialGrid.front().LiveAt(0))==0);
+        const auto physicalWallet=PreparePhysicalMatches(model.inventory,walletGroups,{"a",{},"Wallet"},false,&walletRows);
+        assert(physicalWallet.wallet.size()==1&&physicalWallet.wallet.front()->value==0);
+        // No read is not an empty slot or a zero balance. Actual API stock
+        // remains the selected fallback if there is no admitted Live evidence.
+        const InventoryDisplaySelection unavailable(model.inventory,{});
+        const auto fallbackWallet=LiveWallet::DisplayRows(model.inventory.wallet,false);
+        const auto fallback=I::StorageDisplayObservations(model,unavailable,fallbackWallet,101);
+        assert(fallback.at({"a","Shared inventory",{}}).api.oldest==90&&!fallback.at({"a","Shared inventory",{}}).live.count);
+        assert(fallback.at({"a","Materials",{}}).api.oldest==90&&!fallback.at({"a","Materials",{}}).live.count);
+        assert(fallback.at({"a","Wallet",{}}).api.oldest==90&&!fallback.at({"a","Wallet",{}}).live.count);
+        // Footer freshness is selected data, while the shared refresh
+        // engine supplies API-backed freshness only for actual API facts.
+        auto liveOnly=evidence.at({"a","Materials",{}});
+        liveOnly.ApplyApiFreshness(R::Scope{});
+        R::Aggregate footer;liveOnly.AppendTo(footer,101);
+        assert(R::RetainedFreshnessLabel(footer)=="Up to date");
+        auto actualApi=fallback.at({"a","Materials",{}});
+        actualApi.ApplyApiFreshness(R::Scope{});
+        R::Aggregate cachedFooter;actualApi.AppendTo(cachedFooter,101);
+        assert(R::RetainedFreshnessLabel(cachedFooter)=="Cached data");
+        assert(actualApi.Row("Materials",101).tone==R::Tone::Normal);
+        // API-only scopes and published empty scopes share the same resolver.
+        for(const auto* scope:{"Delivery box","Guild access","Guild bank","Roster"}){
+            const ScopeState state{"a",scope,{},"Ready",90,90};
+            auto api=I::ResolveStorageFreshness(evidence,{"a",scope,{}},&state,R::Observed(90,false),101);
+            assert(api.api.oldest==90&&!api.live.count&&api.Row(scope,101).value=="API: just now");
+            auto missing=I::ResolveStorageFreshness({},{"a",scope,{}},nullptr,R::Scope{},101);
+            assert(!missing.HasEvidence()&&missing.unobserved);
+        }
+        // Live provenance cannot be replaced by an API receipt merely
+        // because a newer polling timestamp exists.
+        const ScopeState materialState{"a","Materials",{},"Ready",101,101};
+        const auto resolved=I::ResolveStorageFreshness(evidence,{"a","Materials",{}},&materialState,R::Observed(101,false),101);
+        assert(resolved.live.oldest==100&&!resolved.api.count);
         // Restore the original no-API fixture for the admission assertions.
         model.inventory.rows.clear();model.inventory.wallet.clear();
         model.inventory.liveItems[3].apiUs=1300000000;
-        assert(!I::StorageDisplayObservations(model,admission,1300).count({"a","Materials",{}}));
-        assert(I::StorageDisplayObservations(model,{},101).empty());
+        assert(!observe(admission,1300).count({"a","Materials",{}}));
+        assert(observe({},101).empty());
         model.blockedCredentials.insert("a");
-        assert(I::StorageDisplayObservations(model,admission,101).empty());
+        assert(observe(admission,101).empty());
     }
     {
         // Exact reported move from equipment to bags. Current normal
