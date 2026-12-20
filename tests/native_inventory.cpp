@@ -795,6 +795,11 @@ int case_native_inventory(int,char**){
                 auto display=S::PublishedItemAdmission(v,address,c,L::Capability(domain),when);
                 assert(total(display)==5);
                 S::AdmitStorageHistory(v,display,activity,"a");
+                if(domain==L::Domain::Armory){
+                    // Armory quantities use account-keyed semantic ownership, never positional stock admission.
+                    assert(total(display)==5&&!display.Retained(measured)&&!display.Matches(measured));
+                    continue;
+                }
                 assert(total(display)==2&&display.Retained(measured)&&display.Matches(measured));
                 const auto results=SearchInventory(projection,{},{},scope,{},{},{},{},0,0,false,true,false,
                     [](const auto&){return true;},[](const Row&){return true;},
@@ -813,6 +818,7 @@ int case_native_inventory(int,char**){
                 assert(total(display)==0);
                 slot=measured.slot;
             }
+            if(domain==L::Domain::Armory)continue; // no positional conflict coordinates
             projection.positionConflicts.emplace("a",scope,name,42);
             projection.positionConflictRows[{"a",scope,name,42}].insert(api.slot.position);
             projection.materialConflicts.emplace("a",42);

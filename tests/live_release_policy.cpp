@@ -702,7 +702,7 @@ int case_live_release_policy(int,char**){
         std::vector<uint64_t> order;
         std::vector<std::thread> workers;
         std::atomic<unsigned> inside{0};
-        const std::vector<uint64_t> domains{GWL_CAP_INVENTORY,GWL_CAP_WALLET,GWL_CAP_BUILD,GWL_CAP_EQUIPMENT,GWL_CAP_VAULT,GWL_CAP_RANGER_PETS,GWL_CAP_SHARED_INVENTORY,GWL_CAP_MATERIALS,GWL_CAP_CHARACTER_LOCATION};
+        const std::vector<uint64_t> domains{GWL_CAP_INVENTORY,GWL_CAP_WALLET,GWL_CAP_BUILD,GWL_CAP_EQUIPMENT,GWL_CAP_VAULT,GWL_CAP_RANGER_PETS,GWL_CAP_SHARED_INVENTORY,GWL_CAP_MATERIALS,GWL_CAP_CHARACTER_LOCATION,GWL_CAP_LEGENDARY_ARMORY};
         {
             CaptureQueue::Lease held(queue,GWL_CAP_BANK);
             uint64_t waiting=0;
