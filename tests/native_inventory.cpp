@@ -4523,7 +4523,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
         add("Bags","Hero",22,1,"0/0");add("Materials","",23,0,"23");
         const auto fresh=I::StorageDisplayObservations(model,admission,101);
         assert(fresh.size()==4);
-        for(const auto& [key,group]:fresh)assert(group.current==1&&group.oldest==100);
+        for(const auto& [key,group]:fresh)assert(group.live.current==1&&group.live.oldest==100&&!group.api.count);
         assert(!I::PollingDemand(model,admission,"a","Bank",{}).Covered());
         auto complete=admission;
         for(const auto* scope:{"Bank","Shared inventory","Bags"}){
@@ -4537,11 +4537,11 @@ INSERT INTO character_identity_pending VALUES('A',1);
         RefreshEngine::BalanceDemand wanted;wanted.materials.insert(23);
         assert(I::BalanceCoverage(model,"a","Materials",wanted,101)==100);
         auto old=I::StorageDisplayObservations(model,admission,700);
-        for(const auto& [key,group]:old)assert(!group.current&&group.oldest==100);
-        I::StorageFreshnessSummary summary;summary.live=fresh.at({"a","Materials",{}});
+        for(const auto& [key,group]:old)assert(!group.live.current&&group.live.oldest==100);
+        I::StorageFreshnessSummary summary;summary.live=fresh.at({"a","Materials",{}}).live;
         auto api=R::TimedScope(90,0,101,600,true);
         summary.api.Add(api,101);
-        assert(summary.Row("Materials",101).value=="Live / API remainder: just now");
+        assert(summary.Row("Materials",101).value=="Live: just now / API: just now");
         // A failed or contradicted old API stock observation cannot color
         // independently qualified ownership. Real activity failures stay
         // in the retrieval projection; ordinary expiry is not a warning.
@@ -4552,7 +4552,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(R::FreshnessTone(cached,R::FreshnessStyle::Strict)==R::Tone::Warning);
         R::Aggregate missing;missing.Add(R::Scope{},800);
         assert(R::FreshnessTone(missing,R::FreshnessStyle::Retained)==R::Tone::Warning);
-        I::StorageFreshnessSummary mixed;mixed.live=fresh.at({"a","Materials",{}});
+        I::StorageFreshnessSummary mixed;mixed.live=fresh.at({"a","Materials",{}}).live;
         mixed.api=cached;
         assert(mixed.Row("Materials",800).tone==R::Tone::Normal);
         for(const auto* scope:{"Bank","Shared inventory","Bags"}){
@@ -4563,7 +4563,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(selected&&selected->fresh&&selected->success==100);
             I::StorageFreshnessSummary ownership;ownership.live.Add(*selected,101);
             assert(ownership.Row(scope,101).tone==R::Tone::Normal);
-            assert(ownership.Row(scope,101).value==(name.empty()?"Live: just now":"Live"));
+            assert(ownership.Row(scope,101).value=="Live: just now");
             auto retained=I::StorageOwnershipDisplayScope(detailOnly,scope,name,800,true);
             assert(retained&&!retained->fresh&&retained->success==100);
             auto capacityOnly=detailOnly;capacityOnly.qualifiedFields=I::StoragePositions;
@@ -4575,6 +4575,41 @@ INSERT INTO character_identity_pending VALUES('A',1);
         }
         assert(!I::StorageOwnershipDisplayScope({0,100000000},"Materials","",101,true));
         assert(!I::StorageOwnershipDisplayScope({0,100000000},"Wallet","",101,true));
+        // Actual winning records, not polling eligibility: agreeing Live
+        // counts, explicit zeros and superseded API rows need no API label.
+        auto addApi=[&](const Slot& slot,int64_t count,int64_t stamp){
+            Row row;row.slot=slot;row.slot.count=count;row.captured=stamp;
+            row.apiObservedUs=stamp*1000000;model.inventory.rows.push_back(row);
+        };
+        addApi(model.inventory.liveItems[0].slot,1,90);
+        addApi(model.inventory.liveItems[3].slot,5,90);
+        auto selected=I::StorageDisplayObservations(model,admission,101);
+        assert(!selected.at({"a","Bank",{}}).api.count);
+        assert(!selected.at({"a","Materials",{}}).api.count);
+        auto alt=model.inventory.liveItems[2].slot;alt.character="Alt";
+        addApi(alt,3,80);
+        selected=I::StorageDisplayObservations(model,admission,101);
+        assert(selected.at({"a","Bags","Alt"}).api.oldest==80);
+        // Unknown quantity really does retain an API quantity.
+        model.inventory.liveItems[0].slot.count=0;
+        selected=I::StorageDisplayObservations(model,admission,101);
+        assert(selected.at({"a","Bank",{}}).api.oldest==90);
+        model.inventory.liveItems[0].slot.count=1;
+        WalletRow wallet;wallet.account="a";wallet.id=1;wallet.value=0;
+        wallet.source=WalletEvidence::Live;wallet.observedUs=100000000;
+        wallet.apiFallback=WalletApiFallback{4,90000000,WalletEvidence::Api};
+        model.inventory.wallet.push_back(wallet);
+        selected=I::StorageDisplayObservations(model,admission,101);
+        assert(selected.at({"a","Wallet",{}}).live.oldest==100&&!selected.at({"a","Wallet",{}}).api.count);
+        selected=I::StorageDisplayObservations(model,admission,101,false);
+        assert(selected.at({"a","Wallet",{}}).api.oldest==90&&!selected.at({"a","Wallet",{}}).live.count);
+        Row equipment;equipment.slot.account="a";equipment.slot.scope="Equipment";equipment.slot.character="Hero";
+        equipment.slot.id=42;equipment.slot.count=1;equipment.slot.physicalLiveEquipment=true;equipment.captured=100;
+        model.inventory.rows.push_back(equipment);
+        selected=I::StorageDisplayObservations(model,admission,101);
+        assert(selected.at({"a","Equipment","Hero"}).live.oldest==100&&!selected.at({"a","Equipment","Hero"}).api.count);
+        // Restore the original no-API fixture for the admission assertions.
+        model.inventory.rows.clear();model.inventory.wallet.clear();
         model.inventory.liveItems[3].apiUs=1300000000;
         assert(!I::StorageDisplayObservations(model,admission,1300).count({"a","Materials",{}}));
         assert(I::StorageDisplayObservations(model,{},101).empty());

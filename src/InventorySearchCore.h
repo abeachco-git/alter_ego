@@ -72,12 +72,15 @@ public:
         }
     }
     bool Replaced(const Row& row)const{return selection.Supersedes(row.slot);}
+    bool QualifiedLive(const LiveItemEvidence& row)const{return selection.Selected(row);}
+    // Equal independently observed quantities do not require API stock.
+    bool LiveQuantityCorroborated(const Row& row)const{return selection.Agrees(row.slot);}
     const LiveItemEvidence* Corroboration(const Row& row)const{
         const auto it=corroborated.find(&row);
         return it==corroborated.end()?nullptr:it->second;
     }
     bool DisplayLive(const LiveItemEvidence& row)const{
-        return !paired.count(&row)&&selection.Selected(row);
+        return !paired.count(&row)&&QualifiedLive(row);
     }
 };
 template<class Match>

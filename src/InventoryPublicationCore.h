@@ -1,6 +1,8 @@
 #pragma once
 #include "InventorySource.h"
 #include "LiveArmoryPublication.h"
+#include "InventorySearchCore.h"
+#include "LiveWalletPolicy.h"
 #include "CharacterActivity.h"
 #include "LiveConfiguration.h"
 #include "LiveConfigurationPersistence.h"
@@ -619,29 +621,6 @@ inline void ProjectBrowsingEquipmentReferences(ReadModel& v,const CharacterIdent
             tab==bodies.equipmentSelection,&history,publicationUs);
     }
 }
-// Report selected independently observed positions and material quantities.
-// Use the same immutable display admission and per-coordinate/key selection
-// as Inventory. A partial Live group is evidence, not full API coverage.
-inline std::map<ScopeKey,RefreshStatus::Aggregate> StorageDisplayObservations(
-    const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,int64_t now){
-    namespace R=RefreshStatus;
-    std::map<ScopeKey,R::Aggregate> out;
-    if(v.inventory.privateReadFailed||!admission.HasReceipts())return out;
-    const auto selected=NativeInventory::LiveStockSelection::From(v.inventory.liveItems,admission,v.inventory.rows);
-    const auto add=[&](const NativeInventory::LiveItemEvidence* row){
-        if(!row||row->observedUs<=0||v.blockedCredentials.count(row->slot.account))return;
-        const auto& slot=row->slot;
-        if(slot.scope!="Bags"&&slot.scope!="Bank"&&slot.scope!="Shared inventory"&&slot.scope!="Materials")return;
-        auto stamp=row->observedUs;
-        if(row->priorCountUs>0&&slot.count>0)stamp=std::min(stamp,row->priorCountUs);
-        auto evidence=R::Observed(stamp/RefreshEngine::MicrosPerSecond,true);
-        evidence.fresh=RefreshEngine::InGameFresh(evidence.success,now);
-        out[{slot.account,slot.scope,slot.character}].Add(evidence,now);
-    };
-    for(const auto& entry:selected.positions)add(entry.second);
-    for(const auto& entry:selected.materials)add(entry.second);
-    return out;
-}
 // Whole positional ownership is independent of optional API detail work.
 inline std::optional<RefreshStatus::Scope> StorageOwnershipDisplayScope(
     const StorageDemand& demand,const std::string& scope,const std::string& character,int64_t now,bool automatic){
@@ -652,30 +631,84 @@ inline std::optional<RefreshStatus::Scope> StorageOwnershipDisplayScope(
     evidence.fresh=RefreshEngine::InGameFresh(*stamp,now);
     return evidence;
 }
-// Keep one footer row per dataset, so partial Live observations do not push
-// the remaining storage groups out of the bounded tooltip. The API's actual
-// eligibility/failure is reported on the independent activity side.
+// Data provenance, not retrieval demand. Only selected facts contribute to
+// each source's age. A scope with no selected evidence is reported separately.
 struct StorageFreshnessSummary {
     RefreshStatus::Aggregate live,api;
+    bool unobserved=false;
+    void Merge(const StorageFreshnessSummary& other){
+        live.Merge(other.live);api.Merge(other.api);unobserved|=other.unobserved;
+    }
+    bool HasEvidence()const{return live.count||api.count;}
     RefreshStatus::DisplayRow Row(const std::string& label,int64_t now)const{
         namespace R=RefreshStatus;
-        const auto group=[&](const R::Aggregate& a){
+        const auto group=[&](R::Aggregate a){
+            a.sessionBound=false; // show actual observation age for characters too
             auto row=R::GroupRow(label,a,now,R::FreshnessStyle::Retained);
             if(row.value=="Refresh due"&&a.oldest)
                 row.value=(a.oldest==a.newest?std::string{}:"Oldest ")+R::Age(a.oldest,now);
             return row;
         };
-        if(!live.count)return group(api);
-        auto result=group(live);
-        result.value=result.value=="Up to date"?"Live":"Live: "+result.value;
-        if(api.count){
+        if(!HasEvidence())return {label,"Not retrieved",R::Tone::Warning};
+        auto result=group(live.count?live:api);
+        result.value=(live.count?"Live: ":"API: ")+result.value;
+        if(live.count&&api.count){
             const auto supplement=group(api);
-            result.value+=" / API remainder: "+supplement.value;
+            result.value+=" / API: "+supplement.value;
             if(supplement.tone==R::Tone::Warning)result.tone=supplement.tone;
         }
+        if(unobserved){result.value+=" / Incomplete data";result.tone=R::Tone::Warning;}
         return result;
     }
 };
+// Use the actual shared display selector, not PollingDemand. Equal Live
+// quantity corroboration supports the displayed quantity without an API
+// dependency; an unknown Live quantity still retains the API contribution.
+// Include zero/empty observations (physical browsing can show them).
+inline std::map<ScopeKey,StorageFreshnessSummary> StorageDisplayObservations(
+    const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,int64_t now,bool walletLiveEnabled=true){
+    using namespace NativeInventory;
+    namespace R=RefreshStatus;
+    std::map<ScopeKey,StorageFreshnessSummary> out;
+    const InventoryDisplaySelection selected(v.inventory,admission);
+    const auto add=[&](const ScopeKey& key,bool live,int64_t stamp){
+        auto& summary=out[key];
+        auto evidence=R::Observed(stamp,false);
+        evidence.fresh=live?RefreshEngine::InGameFresh(stamp,now):stamp>0&&stamp<=now;
+        (live?summary.live:summary.api).Add(evidence,now);
+    };
+    for(const auto& row:v.inventory.liveItems){
+        if(v.inventory.privateReadFailed||v.blockedCredentials.count(row.slot.account)||!selected.QualifiedLive(row)||row.observedUs<=0)continue;
+        const auto& slot=row.slot;
+        auto stamp=row.observedUs;
+        if(row.priorCountUs>0&&slot.count>0)stamp=std::min(stamp,row.priorCountUs);
+        add({slot.account,slot.scope,slot.character},true,stamp/RefreshEngine::MicrosPerSecond);
+    }
+    const auto items=[&](const auto& rows){
+        for(const auto& row:rows){
+            const auto& s=row.slot;
+            if(selected.Replaced(row)||selected.LiveQuantityCorroborated(row))continue;
+            const bool live=PhysicalLiveQuantity(s)||s.armoryQuantityUnknown;
+            const auto stamp=live||row.apiObservedUs<=0?row.captured:
+                row.apiObservedUs/RefreshEngine::MicrosPerSecond;
+            add({s.account,s.scope,s.character},live,stamp);
+        }
+    };
+    items(v.inventory.rows);items(v.inventory.nonStock);
+    for(const auto& row:v.inventory.wallet){
+        const auto chosen=LiveWallet::DisplayRow(row,false,walletLiveEnabled&&!v.blockedCredentials.count(row.account));
+        if(!chosen)continue;
+        const ScopeKey key{row.account,"Wallet",{}};
+        if(chosen->source==WalletEvidence::Live||LiveWallet::ApiEvidence(*chosen))
+            add(key,chosen->source==WalletEvidence::Live,chosen->observedUs/RefreshEngine::MicrosPerSecond);
+        else out[key].unobserved=true;
+    }
+    // A selected complete empty armory is evidence even without item rows.
+    for(const auto& account:v.inventory.selectedArmory)
+        if(const auto stamp=ArmoryCoverageStamp(v,account))
+            add({account,"Legendary Armory",{}},true,*stamp);
+    return out;
+}
 // Freshness of displayed equipment facts is independent of the API's
 // physical ownership, optional field fallback and propagation clock.
 // This is not a claim of complete positional or physical stock coverage.

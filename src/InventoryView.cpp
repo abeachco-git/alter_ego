@@ -1154,8 +1154,8 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     const auto inspect=[&](R::DisplayRows* summaries=nullptr,R::DisplayRows* failures=nullptr,R::DisplayRows* waits=nullptr,R::Aggregate* displayed=nullptr){
         R::Aggregate aggregate;
         std::map<std::string,InventorySource::StorageFreshnessSummary> summary;
-        const auto liveObservations=summaries?InventorySource::StorageDisplayObservations(*v,displayAdmission,now):
-            std::map<ScopeKey,R::Aggregate>{};
+        const auto observations=summaries?InventorySource::StorageDisplayObservations(*v,displayAdmission,now,Live::RuntimeHost::Status().enabled):
+            std::map<ScopeKey,InventorySource::StorageFreshnessSummary>{};
         const auto mark=[&](const Account& a,const std::string& dataset,const std::string& ch={}){
             const ScopeKey key{a.id,dataset,ch};
             // Coverage and rows must describe the same immutable publication.
@@ -1176,26 +1176,15 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             const auto label=dataset=="Equipment"?std::string("Equipment (API)"):dataset;
             if(summaries){
                 auto& group=summary[dataset];
-                if(coverage||ownership)group.live.Add(displayScope,now);
-                else {
-                    group.api.Add(inspected,now);
-                    if(dataset=="Equipment"){
-                        if(const auto equipment=InventorySource::EquipmentDisplayScope(displayAdmission,a.id,ch))
-                            group.live.Add(*equipment,now);
-                    }else if(const auto observed=liveObservations.find(key);observed!=liveObservations.end())
-                        group.live.Merge(observed->second);
-                    else if(dataset=="Wallet"&&Live::RuntimeHost::Status().enabled&&!v->blockedCredentials.count(a.id)){
-                        const auto stamp=InventorySource::CurrentLiveWalletStamp(*v,a.id);
-                        for(const auto& row:v->inventory.wallet)if(row.account==a.id){
-                            const auto chosen=LiveWallet::DisplayRow(row,stamp&&*stamp==row.observedUs,true);
-                            if(chosen&&chosen->source==WalletEvidence::Live){
-                                auto evidence=R::Observed(chosen->observedUs/RefreshEngine::MicrosPerSecond,true);
-                                evidence.fresh=RefreshEngine::InGameFresh(evidence.success,now);
-                                group.live.Add(evidence,now);
-                            }
-                        }
-                    }
-                }
+                const auto observed=observations.find(key);
+                if(observed!=observations.end())group.Merge(observed->second);
+                else if(it!=v->scopes.end()&&it->second.success>0){
+                    // A successfully observed empty API scope (or API-only
+                    // dataset) can have no item rows. Use the published
+                    // receipt, never the scheduler's current activity.
+                    group.api.Add(R::Observed(it->second.apiObservedUs>0?
+                        it->second.apiObservedUs/RefreshEngine::MicrosPerSecond:it->second.success,false),now);
+                }else group.unobserved=true;
             }
             if(waits&&waits->size()<12&&R::Project(inspected,now)==R::Kind::Sync){
                 const auto owner=Display(a)+(ch.empty()?std::string{}:" / "+ch);
@@ -1256,7 +1245,11 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             }
             aggregate.Add(inspected,now);
             if(displayed)displayed->Add(inspected,now);
-            if(summaries)summary["Guild bank"].api.Add(inspected,now);
+            if(summaries){
+                auto& group=summary["Guild bank"];
+                if(state.success>0)group.api.Add(R::Observed(state.success,false),now);
+                else group.unobserved=true;
+            }
             if(failures&&inspected.failed&&failures->size()<12){
                 auto row=R::ScopeActivityRow("Guild bank",inspected,now);
                 if(inspected.success>0&&inspected.success<=now)row.value+="; prior data retained";
