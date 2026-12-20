@@ -99,11 +99,11 @@ DisplayRow ScopeRow(const std::string& label,const Scope& s,int64_t now){
     return {label,s.periodComplete?"Complete":Age(s.success,now)};
 }
 
-DisplayRow GroupRow(const std::string& label,const Aggregate& a,int64_t now){
+DisplayRow GroupRow(const std::string& label,const Aggregate& a,int64_t now,FreshnessStyle style){
     const bool current=a.count&&a.current==a.count&&!a.missing;
     std::string value=FreshnessLabel(a);
     if(current&&!a.sessionBound&&now&&a.oldest)value=a.oldest==a.newest?Age(a.oldest,now):"Oldest "+Age(a.oldest,now);
-    return {label,value,current?Tone::Normal:Tone::Warning};
+    return {label,value,style==FreshnessStyle::Retained?FreshnessTone(a,style):(current?Tone::Normal:Tone::Warning)};
 }
 
 DisplayRows ActivityRows(const Aggregate& a,int64_t now,bool idle){

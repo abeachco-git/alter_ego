@@ -4525,6 +4525,14 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(fresh.size()==4);
         for(const auto& [key,group]:fresh)assert(group.current==1&&group.oldest==100);
         assert(!I::PollingDemand(model,admission,"a","Bank",{}).Covered());
+        auto complete=admission;
+        for(const auto* scope:{"Bank","Shared inventory","Bags"}){
+            const std::string name=std::string(scope)=="Bags"?"Hero":"";
+            complete.completeRows[scope]=1;
+            const auto demand=I::PollingDemand(model,complete,"a",scope,name);
+            assert(!demand.Covered()&&demand.OwnershipCovered()==100);
+            assert(I::StorageOwnershipDisplayScope(demand,scope,name,101,true));
+        }
         assert(!I::BalanceCoverage(model,"a","Materials",{},101));
         RefreshEngine::BalanceDemand wanted;wanted.materials.insert(23);
         assert(I::BalanceCoverage(model,"a","Materials",wanted,101)==100);
@@ -4533,7 +4541,40 @@ INSERT INTO character_identity_pending VALUES('A',1);
         I::StorageFreshnessSummary summary;summary.live=fresh.at({"a","Materials",{}});
         auto api=R::TimedScope(90,0,101,600,true);
         summary.api.Add(api,101);
-        assert(summary.Row("Materials",101).value=="Live / API: just now");
+        assert(summary.Row("Materials",101).value=="Live / API remainder: just now");
+        // A failed or contradicted old API stock observation cannot color
+        // independently qualified ownership. Real activity failures stay
+        // in the retrieval projection; ordinary expiry is not a warning.
+        auto due=R::TimedScope(100,0,800,600,true);
+        R::Aggregate cached;cached.Add(due,800);
+        assert(R::RetainedFreshnessLabel(cached)=="Cached data");
+        assert(R::FreshnessTone(cached,R::FreshnessStyle::Retained)==R::Tone::Normal);
+        assert(R::FreshnessTone(cached,R::FreshnessStyle::Strict)==R::Tone::Warning);
+        R::Aggregate missing;missing.Add(R::Scope{},800);
+        assert(R::FreshnessTone(missing,R::FreshnessStyle::Retained)==R::Tone::Warning);
+        I::StorageFreshnessSummary mixed;mixed.live=fresh.at({"a","Materials",{}});
+        mixed.api=cached;
+        assert(mixed.Row("Materials",800).tone==R::Tone::Normal);
+        for(const auto* scope:{"Bank","Shared inventory","Bags"}){
+            const std::string name=std::string(scope)=="Bags"?"Hero":"";
+            I::StorageDemand detailOnly{I::StorageBinding|I::StorageInstanceDetails,100000000,I::StoragePositions|I::StorageQuantities};
+            assert(!detailOnly.Covered());
+            const auto selected=I::StorageOwnershipDisplayScope(detailOnly,scope,name,101,true);
+            assert(selected&&selected->fresh&&selected->success==100);
+            I::StorageFreshnessSummary ownership;ownership.live.Add(*selected,101);
+            assert(ownership.Row(scope,101).tone==R::Tone::Normal);
+            assert(ownership.Row(scope,101).value==(name.empty()?"Live: just now":"Live"));
+            auto retained=I::StorageOwnershipDisplayScope(detailOnly,scope,name,800,true);
+            assert(retained&&!retained->fresh&&retained->success==100);
+            auto capacityOnly=detailOnly;capacityOnly.qualifiedFields=I::StoragePositions;
+            assert(!I::StorageOwnershipDisplayScope(capacityOnly,scope,name,101,true));
+            for(auto field:{I::StoragePositions,I::StorageQuantities,I::StoragePhysical}){
+                auto incomplete=detailOnly;incomplete.remainder|=field;
+                assert(!I::StorageOwnershipDisplayScope(incomplete,scope,name,101,true));
+            }
+        }
+        assert(!I::StorageOwnershipDisplayScope({0,100000000},"Materials","",101,true));
+        assert(!I::StorageOwnershipDisplayScope({0,100000000},"Wallet","",101,true));
         model.inventory.liveItems[3].apiUs=1300000000;
         assert(!I::StorageDisplayObservations(model,admission,1300).count({"a","Materials",{}}));
         assert(I::StorageDisplayObservations(model,{},101).empty());

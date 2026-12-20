@@ -316,13 +316,22 @@ std::string FreshnessLabel(const Aggregate& a);
 std::string RetainedFreshnessLabel(const Aggregate& a);
 
 enum class Tone { Normal, Warning };
+enum class FreshnessStyle { Strict, Retained };
+// Ordinary retained evidence is not an error merely because its refresh
+// interval elapsed. Report failed retrieval independently in activity.
+inline Tone FreshnessTone(const Aggregate& a,FreshnessStyle style){
+    if(!a.count)return Tone::Normal;
+    if(a.missing||a.restricted||a.confirmed<a.count)return Tone::Warning;
+    if(style==FreshnessStyle::Strict&&a.current<a.count)return Tone::Warning;
+    return Tone::Normal;
+}
 struct DisplayRow { std::string label,value; Tone tone=Tone::Normal; };
 using DisplayRows=std::vector<DisplayRow>;
 // A single bounded exception, never a diagnostic transcript.
 std::string CompactIssue(const std::string& raw);
 void AppendRosterActivity(DisplayRows& rows,const RosterNotice& notice,const std::string& visible,int64_t now);
 DisplayRow ScopeRow(const std::string& label,const Scope& s,int64_t now);
-DisplayRow GroupRow(const std::string& label,const Aggregate& a,int64_t now=0);
+DisplayRow GroupRow(const std::string& label,const Aggregate& a,int64_t now=0,FreshnessStyle style=FreshnessStyle::Strict);
 DisplayRows ActivityRows(const Aggregate& a,int64_t now,bool idle);
 // One exhaustive label mapping; compact character diagnostics retain their
 // established wording and minute-rounded retry countdown.

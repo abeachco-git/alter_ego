@@ -199,9 +199,17 @@ struct StorageDemand {
     // Qualify in the receipt's native units. Whole seconds are presentation
     // and activity provenance only, never a second admission condition.
     int64_t observedUs=0;
+    uint64_t qualifiedFields=0; // independently measured, not merely unrequested
     int64_t ObservedSeconds()const{return observedUs/1000000;}
     std::optional<int64_t> Covered()const{
         if(remainder||observedUs<=0)return {};
+        return ObservedSeconds();
+    }
+    // Quantity/position ownership can stand alone. Binding, socket and
+    // instance detail remainders must not make that evidence API-owned.
+    std::optional<int64_t> OwnershipCovered()const{
+        constexpr auto ownership=StoragePositions|StorageQuantities;
+        if((qualifiedFields&ownership)!=ownership||(remainder&(ownership|StoragePhysical))||observedUs<=0)return {};
         return ObservedSeconds();
     }
 };
@@ -241,7 +249,7 @@ inline StorageDemand InspectStorageDemand(const ReadModel& v,const NativeInvento
         if(row.type!="CraftingMaterial"&&row.type!="Trophy"&&row.type!="UpgradeComponent")
             covered&=~StorageInstanceDetails;
     }
-    return {RefreshEngine::ArenaNetApiRemainder(required,covered,0,true),stamp};
+    return {RefreshEngine::ArenaNetApiRemainder(required,covered,0,true),stamp,covered};
 }
 inline StorageDemand PollingDemand(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
     const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
@@ -634,6 +642,16 @@ inline std::map<ScopeKey,RefreshStatus::Aggregate> StorageDisplayObservations(
     for(const auto& entry:selected.materials)add(entry.second);
     return out;
 }
+// Whole positional ownership is independent of optional API detail work.
+inline std::optional<RefreshStatus::Scope> StorageOwnershipDisplayScope(
+    const StorageDemand& demand,const std::string& scope,const std::string& character,int64_t now,bool automatic){
+    if(scope!="Bags"&&scope!="Bank"&&scope!="Shared inventory")return {};
+    const auto stamp=demand.OwnershipCovered();
+    if(!stamp)return {};
+    auto evidence=RefreshStatus::Observed(*stamp,!character.empty(),automatic);
+    evidence.fresh=RefreshEngine::InGameFresh(*stamp,now);
+    return evidence;
+}
 // Keep one footer row per dataset, so partial Live observations do not push
 // the remaining storage groups out of the bounded tooltip. The API's actual
 // eligibility/failure is reported on the independent activity side.
@@ -642,7 +660,7 @@ struct StorageFreshnessSummary {
     RefreshStatus::DisplayRow Row(const std::string& label,int64_t now)const{
         namespace R=RefreshStatus;
         const auto group=[&](const R::Aggregate& a){
-            auto row=R::GroupRow(label,a,now);
+            auto row=R::GroupRow(label,a,now,R::FreshnessStyle::Retained);
             if(row.value=="Refresh due"&&a.oldest)
                 row.value=(a.oldest==a.newest?std::string{}:"Oldest ")+R::Age(a.oldest,now);
             return row;
@@ -652,7 +670,7 @@ struct StorageFreshnessSummary {
         result.value=result.value=="Up to date"?"Live":"Live: "+result.value;
         if(api.count){
             const auto supplement=group(api);
-            result.value+=" / API: "+supplement.value;
+            result.value+=" / API remainder: "+supplement.value;
             if(supplement.tone==R::Tone::Warning)result.tone=supplement.tone;
         }
         return result;

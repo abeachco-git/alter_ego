@@ -1151,7 +1151,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     };
     // Live coverage and hover-only group rows use the same immutable scope
     // projection. No diagnostic text or group aggregation on ordinary frames.
-    const auto inspect=[&](R::DisplayRows* summaries=nullptr,R::DisplayRows* failures=nullptr,R::DisplayRows* waits=nullptr){
+    const auto inspect=[&](R::DisplayRows* summaries=nullptr,R::DisplayRows* failures=nullptr,R::DisplayRows* waits=nullptr,R::Aggregate* displayed=nullptr){
         R::Aggregate aggregate;
         std::map<std::string,InventorySource::StorageFreshnessSummary> summary;
         const auto liveObservations=summaries?InventorySource::StorageDisplayObservations(*v,displayAdmission,now):
@@ -1168,10 +1168,15 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
                 live!=work.scopes.end()?&live->second:nullptr,ScopePermitted(a,dataset),now,phaseFor(key),coverage);
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
             aggregate.Add(inspected,now);
+            // Optional API retrieval can remain due while all displayed
+            // positional ownership is independently qualified by Live.
+            const auto ownership=InventorySource::StorageOwnershipDisplayScope(demand,dataset,ch,now,inspected.automatic);
+            const auto& displayScope=ownership?*ownership:inspected;
+            if(displayed)displayed->Add(displayScope,now);
             const auto label=dataset=="Equipment"?std::string("Equipment (API)"):dataset;
             if(summaries){
                 auto& group=summary[dataset];
-                if(coverage)group.live.Add(inspected,now);
+                if(coverage||ownership)group.live.Add(displayScope,now);
                 else {
                     group.api.Add(inspected,now);
                     if(dataset=="Equipment"){
@@ -1226,7 +1231,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             if(scope=="Items"||scope=="Bags"||scope=="Equipment"){
                 auto roster=v->inventory.rosters.find(a.id);
                 if(roster==v->inventory.rosters.end()){
-                    mark(a,"Roster");aggregate.missing=true;continue;
+                    mark(a,"Roster");aggregate.missing=true;if(displayed)displayed->missing=true;continue;
                 }
                 for(const auto* dataset:{"Bags","Equipment"}){
                     if(scope!="Items"&&scope!=dataset)continue;
@@ -1250,6 +1255,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
                 if(inspected.eligibility.reason==R::WaitReason::Current)inspected.eligibility.reason=R::WaitReason::ActiveInterval;
             }
             aggregate.Add(inspected,now);
+            if(displayed)displayed->Add(inspected,now);
             if(summaries)summary["Guild bank"].api.Add(inspected,now);
             if(failures&&inspected.failed&&failures->size()<12){
                 auto row=R::ScopeActivityRow("Guild bank",inspected,now);
@@ -1261,7 +1267,8 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         return aggregate;
     };
     const auto acquisition=Acquisition::Inspect(Acquisition::Surface::Inventory);
-    const auto aggregate=inspect();
+    R::Aggregate displayed;
+    const auto aggregate=inspect(nullptr,nullptr,nullptr,&displayed);
     const auto primary=accounts.empty()?R::Kind::NoAPI:aggregate.Status();
     const auto kind=R::IndependentActivity(primary,acquisition.busy,acquisition.queued);
     const auto detailProvider=[&]() -> std::string {
@@ -1296,12 +1303,12 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     const char* disabledReason=accounts.empty()?"Link or select an account.":incompatible?"The current storage and character filters are incompatible.":
         operationBusy?"A storage or account operation is already in progress.":nullptr;
     const bool storageAction=!operationBusy&&!accounts.empty()&&!incompatible;
-    const auto freshnessLabel=R::RetainedFreshnessLabel(aggregate);
-    if(RefreshUI::Row("native_inventory_refresh",aggregate,"inventory scope",
+    const auto freshnessLabel=R::RetainedFreshnessLabel(displayed);
+    if(RefreshUI::Row("native_inventory_refresh",displayed,"inventory scope",
         RefreshUI::StatusState(kind),{},!storageAction&&!acquisition.canRefresh,nullptr,label.c_str(),true,now,
         acquisition.canRefresh?nullptr:disabledReason,
         nullptr,nullptr,false,nullptr,RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider),
-        RefreshUI::LazyRows::From(activityProvider),freshnessLabel.c_str())){
+        RefreshUI::LazyRows::From(activityProvider),freshnessLabel.c_str(),R::FreshnessStyle::Retained)){
         if(storageAction)InventorySource::RequestManualRefresh(accounts,v->credentialEpoch,scope,characters,includeWallet,includeGuild);
         Acquisition::ManualRefresh(Acquisition::Surface::Inventory);
     }
