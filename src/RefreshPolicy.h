@@ -104,7 +104,13 @@ inline bool SharedActivityStorage(const std::string& scope){
 struct BalanceDemand {
     std::set<uint32_t> currencies,materials;
 };
-enum class StorageUse { Inventory, Capacity, UsableStock };
+enum class StorageUse { Inventory, Capacity, UsableStock, BrowseOwnership, BrowseBinding };
+inline constexpr bool BrowsingStorage(StorageUse use){
+    return use==StorageUse::BrowseOwnership||use==StorageUse::BrowseBinding;
+}
+inline constexpr StorageUse InventoryBrowseUse(bool bindingRequired){
+    return bindingRequired?StorageUse::BrowseBinding:StorageUse::BrowseOwnership;
+}
 inline bool ActivityInventoryScope(const std::string& scope){
     using namespace ScopeName;
     return scope==Bags||scope==Equipment||SharedActivityStorage(scope);

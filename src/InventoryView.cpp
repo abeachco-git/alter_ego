@@ -319,7 +319,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto liveCharacters=ProjectCharacters(characterFilter,v->bindings,v->credentialEpoch);
     InventorySource::PollVisibleDemand(selectedAccount,scope.empty()?"Items":scope,
         WalletMatchesSelection(scope,!characterFilter.empty(),binding,rarity,type,transfer!=0)&&equipment.Matches(type,"Currency"),
-        GuildMatchesSelection(scope,!characterFilter.empty(),transfer!=0),scope,liveCharacters);
+        GuildMatchesSelection(scope,!characterFilter.empty(),transfer!=0),scope,liveCharacters,{},
+        RefreshEngine::InventoryBrowseUse(!binding.empty()||transfer!=0));
     const UI::SplitPanel split(listWidth,420.f,200.f,240.f);
     AlterEgo::UI::BeginChild("InventoryList",ImVec2(split.left,0),true);
     const auto previousQuery=query;
@@ -1153,6 +1154,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     const auto& sharedWork=work.sharedWork;
     const bool operationBusy=work.busy;
     const auto displayAdmission=presented?presented->liveAdmission:InventorySource::DisplayLiveItemAdmission(*v,selectedAccount);
+    const auto storageUse=RefreshEngine::InventoryBrowseUse(!nav.binding.empty()||nav.transfer!=0);
     using Observations=InventoryPresentationState::ScopeObservations;
     Observations fallback;
     const Observations* observations=nullptr;
@@ -1181,9 +1183,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             // Coverage and rows must describe the same immutable publication.
             // Live activity is supplied independently by phaseFor.
             const auto it=v->scopes.find(key),live=work.scopes.find(key);
-            const auto demand=InventorySource::PollingDemand(*v,displayAdmission,a.id,dataset,ch);
-            auto coverage=demand.Covered();
-            if(coverage&&!RefreshEngine::InGameFresh(*coverage,now))coverage.reset();
+            const auto coverage=InventorySource::AutomaticCoverage(*v,a.id,dataset,ch,storageUse);
             auto inspected=InventorySource::InspectPublishedScope(a.id,dataset,ch,it!=v->scopes.end()?&it->second:nullptr,
                 live!=work.scopes.end()?&live->second:nullptr,ScopePermitted(a,dataset),now,phaseFor(key),coverage);
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
@@ -1199,6 +1199,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             }
             if(waits&&waits->size()<12&&R::Project(inspected,now)==R::Kind::Sync){
                 const auto owner=Display(a)+(ch.empty()?std::string{}:" / "+ch);
+                const auto demand=InventorySource::PollingDemand(*v,displayAdmission,a.id,dataset,ch,InventorySource::StorageRequiredFields(storageUse));
                 const auto fields=dataset=="Bags"||dataset=="Equipment"||dataset=="Bank"||dataset=="Shared inventory"?
                     " / "+InventorySource::StorageApiFields(demand.remainder):std::string{};
                 waits->push_back({owner+" / "+dataset+fields,"API eligible in "+R::Duration(inspected.eligibility.at-now)});

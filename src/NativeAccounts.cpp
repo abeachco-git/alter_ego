@@ -784,7 +784,7 @@ std::optional<int64_t> CurrentStorageApiCoverage(const InventorySource::ReadMode
         const auto stamp=I::ArmoryCoverageStamp(view,account);
         return stamp&&RefreshEngine::InGameFresh(*stamp,Now())?stamp:std::nullopt;
     }
-    if(scope=="Wallet"||scope=="Materials")return I::BalanceCoverage(view,account,scope,balances,Now());
+    if(scope=="Wallet"||scope=="Materials")return I::BalanceCoverage(view,account,scope,balances,Now(),use);
     if(scope!="Bags"&&scope!="Bank"&&scope!="Shared inventory")return {};
     LiveItemAdmission admission;
     if(scope=="Bags"){
@@ -804,7 +804,7 @@ std::optional<int64_t> CurrentStorageApiCoverage(const InventorySource::ReadMode
         admission.history[{account,scope,character}]=extent->second;
     }
     const auto stamp=I::PollingDemand(view,admission,account,scope,character,
-        use==StorageUse::Capacity?uint64_t(I::StoragePositions):I::InventoryFields).Covered();
+        I::StorageRequiredFields(use)).Covered();
     return stamp&&RefreshEngine::InGameFresh(*stamp,Now())?stamp:std::nullopt;
 }
 bool RetireAutomatic(const std::string& account,const std::string& scope,const std::string& character,
@@ -1180,7 +1180,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         name!=RefreshEngine::AccountProfile&&MatchesStorageView(onlyScope,{},name,character);
                     if(!matches||!characterFilter.Matches(a.id,character))return;
                     if(!onlyCharacter.empty()&&character!=onlyCharacter)return;
-                    if(automatic&&!ScopeDue(*(storageSeed.empty()?previous:Snapshot()),a.id,name,character,use))return;
+                    if(automatic&&!ScopeDue(*(storageSeed.empty()?previous:Snapshot()),a.id,name,character,use,balances))return;
                     if(!storageSeed.empty()&&!authorization.Allows(ScopeDataset(name)))return;
                 }
                 checkCurrent();
@@ -3114,8 +3114,12 @@ RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std:
     return retained;
 }
 void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild,
-    const std::string& liveScope,const CharacterFilter& liveCharacters,const RefreshEngine::BalanceDemand& balances){
-    PollDemand(selectedAccount,requested,includeWallet,includeGuild,liveScope,liveCharacters,false,StorageUse::Inventory,balances);
+    const std::string& liveScope,const CharacterFilter& liveCharacters,const RefreshEngine::BalanceDemand& balances,StorageUse use){
+    PollDemand(selectedAccount,requested,includeWallet,includeGuild,liveScope,liveCharacters,false,use,balances);
+}
+std::optional<int64_t> AutomaticCoverage(const ReadModel& view,const std::string& account,const std::string& scope,
+    const std::string& character,StorageUse use,const BalanceDemand& balances){
+    return CurrentStorageApiCoverage(view,account,scope,character,use,balances);
 }
 void PollVisibleLiveDemand(const std::string& selectedAccount,const std::string& requested){
     PollDemand(selectedAccount,requested,false,false,{},{},true);

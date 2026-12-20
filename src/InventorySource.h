@@ -110,7 +110,11 @@ RefreshStatus::Scope InspectPublishedScope(const std::string& account,const std:
     bool permitted,int64_t now,RefreshStatus::Phase phase,std::optional<int64_t> coverage={});
 void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild,
     const std::string& liveScope={},const NativeInventory::CharacterFilter& liveCharacters={},
-    const RefreshEngine::BalanceDemand& balances={});
+    const RefreshEngine::BalanceDemand& balances={},RefreshEngine::StorageUse use=RefreshEngine::StorageUse::Inventory);
+// The same automatic coverage gate used at planning, worker admission and
+// dispatch. It describes retrieval activity, not displayed provenance.
+std::optional<int64_t> AutomaticCoverage(const ReadModel& view,const std::string& account,const std::string& scope,
+    const std::string& character,RefreshEngine::StorageUse use,const RefreshEngine::BalanceDemand& balances={});
 // Actual visible frame: independently schedule Live work, without API dispatch.
 void PollVisibleLiveDemand(const std::string& selectedAccount,const std::string& requested);
 void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,

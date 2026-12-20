@@ -1610,6 +1610,31 @@ int case_native_inventory(int,char**){
             view.inventory.liveItems.push_back(material);wanted.materials.insert(42);
             assert(I::BalanceCoverage(view,"A","Materials",wanted,101)==100);
             assert(!I::BalanceCoverage(view,"B","Materials",wanted,101));
+            const auto browse=RefreshEngine::StorageUse::BrowseOwnership;
+            // Full endpoint coverage is deliberately different from the
+            // ordinary browsing demand for the actual recorded keys.
+            assert(!I::BalanceCoverage(view,"A","Wallet",{},101));
+            assert(I::BalanceCoverage(view,"A","Wallet",{},101,browse)==100);
+            assert(I::BalanceCoverage(view,"A","Materials",{},101,browse)==100);
+            assert(!I::BalanceCoverage(view,"A","Wallet",{},700,browse));
+            assert(!I::BalanceCoverage(view,"B","Wallet",{},101,browse));
+            assert(!I::BalanceCoverage(view,"A","Wallet",wanted,101,browse));
+            WalletRow unobserved;unobserved.account="A";unobserved.id=2;unobserved.value=0;
+            unobserved.source=WalletEvidence::Api;unobserved.observedUs=90000000;
+            view.inventory.wallet.push_back(unobserved);
+            assert(!I::BalanceCoverage(view,"A","Wallet",{},101,browse));
+            view.inventory.wallet.back().source=WalletEvidence::Live;
+            view.inventory.wallet.back().observedUs=101000000;
+            assert(I::BalanceCoverage(view,"A","Wallet",{},101,browse)==100);
+            Row apiMaterial;apiMaterial.slot.account="A";apiMaterial.slot.scope="Materials";
+            apiMaterial.slot.id=43;apiMaterial.slot.count=0;apiMaterial.captured=90;
+            view.inventory.nonStock.push_back(apiMaterial);
+            assert(!I::BalanceCoverage(view,"A","Materials",{},101,browse));
+            material.slot.id=43;material.observedUs=101000000;
+            view.inventory.liveItems.push_back(material);
+            assert(I::BalanceCoverage(view,"A","Materials",{},101,browse)==100);
+            view.blockedCredentials.insert("A");
+            assert(!I::BalanceCoverage(view,"A","Wallet",{},101,browse));
         }
         balance.apiFallback->value=0;
         assert(LiveWallet::DisplayRow(balance,true,false)->value==0);
@@ -4537,6 +4562,20 @@ INSERT INTO character_identity_pending VALUES('A',1);
             const auto demand=I::PollingDemand(model,complete,"a",scope,name);
             assert(!demand.Covered()&&demand.OwnershipCovered()==100);
             assert(I::StorageOwnershipDisplayScope(demand,scope,name,101,true));
+            using U=RefreshEngine::StorageUse;
+            const auto browse=I::StorageRequiredFields(RefreshEngine::InventoryBrowseUse(false));
+            const auto binding=I::StorageRequiredFields(RefreshEngine::InventoryBrowseUse(true));
+            assert(I::PollingDemand(model,complete,"a",scope,name,browse).Covered()==100);
+            assert(!I::PollingDemand(model,complete,"a",scope,name,binding).Covered());
+            assert(!I::PollingDemand(model,complete,"a",scope,name,I::StorageRequiredFields(U::UsableStock)).Covered());
+            assert(I::PollingDemand(model,complete,"a",scope,name,I::StorageRequiredFields(U::Capacity)).Covered()==100);
+            auto unknown=model;
+            for(auto& row:unknown.inventory.liveItems)if(row.slot.scope==scope)row.slot.count=0;
+            assert(!I::PollingDemand(unknown,complete,"a",scope,name,browse).Covered());
+            for(auto& row:unknown.inventory.liveItems)if(row.slot.scope==scope)row.slot.id=0;
+            assert(I::PollingDemand(unknown,complete,"a",scope,name,browse).Covered()==100);
+            auto partial=complete;partial.completeRows[scope]=2;
+            assert(!I::PollingDemand(model,partial,"a",scope,name,browse).Covered());
         }
         assert(!I::BalanceCoverage(model,"a","Materials",{},101));
         RefreshEngine::BalanceDemand wanted;wanted.materials.insert(23);

@@ -165,13 +165,32 @@ inline void RemoveLiveConflicts(ReadModel& v){
     for(auto& state:v.inventory.states)state.liveConflict=state.liveConflictScoped=false;
 }
 
-// A provider subset covers only explicitly requested semantic keys. Empty
-// requirements here mean the caller needs the whole endpoint.
+// A provider subset covers requested semantic keys. Empty non-browsing
+// requirements retain the existing whole-endpoint contract.
 inline std::optional<int64_t> BalanceCoverage(const ReadModel& view,const std::string& account,
-    const std::string& scope,const RefreshEngine::BalanceDemand& demand,int64_t now){
-    if(view.inventory.privateReadFailed||view.blockedCredentials.count(account))return {};
+    const std::string& scope,const RefreshEngine::BalanceDemand& demand,int64_t now,
+    RefreshEngine::StorageUse use=RefreshEngine::StorageUse::Inventory){
+    // An ordinary browse asks for the known balance keys, not an attestation
+    // of all possible endpoint membership. Keep every recorded key (even
+    // zero), and retain genuinely unobserved API-only keys as demand.
+    if(view.operational)return BalanceCoverage(*view.operational,account,scope,demand,now,use);
+    if(view.inventory.privateReadFailed||view.blockedCredentials.count(account)||
+       (scope!="Wallet"&&scope!="Materials"))return {};
     const bool wallet=scope=="Wallet";
     auto remaining=wallet?demand.currencies:demand.materials;
+    if(remaining.empty()&&RefreshEngine::BrowsingStorage(use)){
+        if(wallet){
+            for(const auto& row:view.inventory.wallet)
+                if(row.account==account&&row.id)remaining.insert(row.id);
+        }else{
+            const auto add=[&](const auto& rows){
+                for(const auto& row:rows)
+                    if(row.slot.account==account&&row.slot.scope==scope&&row.slot.id)
+                        remaining.insert(row.slot.id);
+            };
+            add(view.inventory.liveItems);add(view.inventory.rows);add(view.inventory.nonStock);
+        }
+    }
     if(remaining.empty())return {};
     int64_t oldest=now;
     const auto observe=[&](uint32_t id,int64_t stamp){
@@ -181,10 +200,14 @@ inline std::optional<int64_t> BalanceCoverage(const ReadModel& view,const std::s
     };
     if(wallet){
         for(const auto& row:view.inventory.wallet)
-            if(row.account==account&&row.source==NativeInventory::WalletEvidence::Live)observe(row.id,row.observedUs);
+            if(row.account==account&&row.source==NativeInventory::WalletEvidence::Live){
+                const auto selected=NativeInventory::LiveWallet::DisplayRow(row,false);
+                if(selected&&selected->source==NativeInventory::WalletEvidence::Live)observe(row.id,row.observedUs);
+            }
     }else if(scope=="Materials"){
         for(const auto& row:view.inventory.liveItems)
-            if(row.slot.account==account&&row.slot.scope==scope)observe(row.slot.id,row.observedUs);
+            if(row.slot.account==account&&row.slot.scope==scope&&
+               RefreshEngine::PreferInGame(row.observedUs,row.apiUs))observe(row.slot.id,row.observedUs);
     }
     return remaining.empty()?std::optional<int64_t>(oldest):std::nullopt;
 }
@@ -196,6 +219,15 @@ enum StorageApiField : uint64_t {
     StoragePhysical=16
 };
 inline constexpr uint64_t InventoryFields=StoragePositions|StorageQuantities|StorageBinding|StorageInstanceDetails;
+inline constexpr uint64_t StorageRequiredFields(RefreshEngine::StorageUse use){
+    using U=RefreshEngine::StorageUse;
+    switch(use){
+        case U::Capacity:return StoragePositions;
+        case U::BrowseOwnership:return StoragePositions|StorageQuantities;
+        case U::BrowseBinding:return StoragePositions|StorageQuantities|StorageBinding;
+        default:return InventoryFields;
+    }
+}
 struct StorageDemand {
     uint64_t remainder=0;
     // Qualify in the receipt's native units. Whole seconds are presentation
