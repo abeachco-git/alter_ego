@@ -73,7 +73,6 @@ inline std::optional<int64_t> PhysicalItemQuantity(const Row* api,const LiveItem
     if(!live)return api&&!api->slot.armoryQuantityUnknown?std::optional<int64_t>(api->slot.count):std::nullopt;
     const auto& slot=live->slot;
     if(LiveQuantityKnown(slot))return slot.count;
-    if(api&&api->slot.id==slot.id&&!api->slot.armoryQuantityUnknown)return api->slot.count;
     return std::nullopt;
 }
 inline std::string PhysicalQuantityBadge(const std::string& scope,std::optional<int64_t> count){
@@ -178,21 +177,6 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         else liveRows.push_back(&row);
     }
     const bool complete=selection.Replaces(path.account,path.storage,path.character);
-    // Preserve independently retrieved quantity for a matching unknown-count
-    // occupant without allowing API rows to extend complete Live geometry.
-    std::map<std::string,const Row*> quantityFallback;
-    if(complete){
-        const auto collect=[&](const std::vector<Row>& source){
-            for(const auto& row:source){
-                const auto& s=row.slot;
-                if(s.account!=path.account||s.character!=path.character||s.scope!=path.storage||
-                   !s.id||s.count<=0||InstalledObservation(s)||EquippedBagObservation(s))continue;
-                auto [it,inserted]=quantityFallback.emplace(s.position,&row);
-                if(!inserted)it->second=nullptr;
-            }
-        };
-        collect(p.rows);collect(p.nonStock);
-    }
     std::map<std::string,size_t> byKey;
     const auto section=[&](const std::string& key,const std::string& label,
                            std::optional<uint32_t> capacity=std::nullopt)->PhysicalSection&{
@@ -305,11 +289,6 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         if(part.capacity&&ordinal>=*part.capacity)part.capacity.reset(); // retained geometry is no longer reliable
         if(part.cells.size()<=ordinal)part.cells.resize(static_cast<size_t>(ordinal)+1,nullptr);
         part.liveCells.emplace(ordinal,row);
-        if(complete&&!LiveQuantityKnown(row->slot)){
-            const auto it=quantityFallback.find(row->slot.position);
-            if(it!=quantityFallback.end()&&it->second&&it->second->slot.id==row->slot.id)
-                part.cells[ordinal]=it->second;
-        }
     };
     for(const auto* row:liveRows){
         const auto& s=row->slot;

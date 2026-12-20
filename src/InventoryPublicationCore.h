@@ -223,8 +223,8 @@ inline constexpr uint64_t StorageRequiredFields(RefreshEngine::StorageUse use){
     using U=RefreshEngine::StorageUse;
     switch(use){
         case U::Capacity:return StoragePositions;
-        case U::BrowseOwnership:return StoragePositions|StorageQuantities;
-        case U::BrowseBinding:return StoragePositions|StorageQuantities|StorageBinding;
+        case U::BrowseOwnership:return StoragePositions;
+        case U::BrowseBinding:return StoragePositions|StorageBinding;
         default:return InventoryFields;
     }
 }
@@ -704,7 +704,7 @@ struct StorageFreshnessSummary {
 };
 // Use the actual shared display selector, not PollingDemand. Equal Live
 // quantity corroboration supports the displayed quantity without an API
-// dependency; an unknown Live quantity still retains the API contribution.
+// dependency; an ambiguous Live quantity owns its position without an API count.
 // Include zero/empty observations (physical browsing can show them).
 inline std::map<ScopeKey,StorageFreshnessSummary> StorageDisplayObservations(
     const ReadModel& v,const NativeInventory::InventoryDisplaySelection& selected,
@@ -869,9 +869,9 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
             }
             if(s.scope=="Materials"&&s.character.empty())continue; // semantic selection above
             if(!live.Selected(*it)||!LiveDisplayItem(s)||EquippedBagObservation(s)||InstalledObservation(s))continue;
-            // A matching retained row supplies independent quantity/binding
-            // fallback. Changed or new occupants contribute their own known
-            // quantity if the operation's eligibility evidence allows it.
+            // A matching measured quantity may share retained binding.
+            // Ambiguous quantities never acquire API stock. Changed or new
+            // occupants contribute only independently usable known quantity.
             bool paired=false;
             if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){
                 const auto& old=v.inventory.rows[index].slot;

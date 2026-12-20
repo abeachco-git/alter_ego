@@ -973,8 +973,8 @@ int case_native_inventory(int,char**){
         admission.completeRows={{"Bank",1}};
         const auto unknownStock=S::SelectLiveStock(model,admission);
         assert(unknownStock.Replaces("Bank","")&&!unknownStock.CompleteQuantities("Bank",""));
-        assert(!unknownStock.Supersedes(bank.slot)); // matching API fallback, not complete usable stock
-        assert(assess(admission).count==5&&!assess(admission).complete);
+        assert(unknownStock.Supersedes(bank.slot)); // Live owns identity, not usable quantity
+        assert(assess(admission).count==2&&!assess(admission).complete);
         auto otherOccupant=bank.slot;otherOccupant.id=43;
         assert(unknownStock.Supersedes(otherOccupant));
         model.inventory.liveItems[0].slot.id=0;
@@ -1151,23 +1151,23 @@ int case_native_inventory(int,char**){
         publish({observed(changed,100)});checkSockets(1,bankReceipt);
         changed.id=newItem;changed.count=1;
         publish({observed(changed,100)});checkSockets(1,bankReceipt);
-        // Full extent includes the unaffected matching parent. Its socket
-        // remains independently supported despite missing Live socket fields.
+        // Both parents are selected by Live. Unobserved sockets do not
+        // inherit old API ownership, even for an identical parent ID.
         publish({observed(changed,100),observed(neighbor.slot,100)});
-        bankReceipt.completeRows={{"Bank",2}};checkSockets(1,bankReceipt);
-        changed.id=oldItem;changed.count=2; // same identity, quantity is independent
-        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(2,bankReceipt);
-        changed.count=0; // occupied with unknown quantity
-        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(2,bankReceipt);
+        bankReceipt.completeRows={{"Bank",2}};checkSockets(0,bankReceipt);
+        changed.id=oldItem;changed.count=2;
+        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(0,bankReceipt);
+        changed.count=0; // occupied with ambiguous quantity
+        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(0,bankReceipt);
         // Complete absent coordinate contradicts the old parent's socket.
-        publish({observed(neighbor.slot,100)});bankReceipt.completeRows={{"Bank",1}};checkSockets(1,bankReceipt);
+        publish({observed(neighbor.slot,100)});bankReceipt.completeRows={{"Bank",1}};checkSockets(0,bankReceipt);
         // Partial omitted parent cannot establish absence.
-        bankReceipt.completeRows.clear();checkSockets(2,bankReceipt);
+        bankReceipt.completeRows.clear();checkSockets(1,bankReceipt);
         // Expired receipt and restoration retain the original API evidence.
         changed.id=newItem;changed.count=1;publish({observed(changed,100)});
         checkSockets(2,{});checkSockets(1,bankReceipt);
         auto later=bankReceipt;later.receipts["Bank"]=101;checkSockets(2,later);
-        changed.id=oldItem;publish({observed(changed,101)});checkSockets(2,later);
+        changed.id=oldItem;publish({observed(changed,101)});checkSockets(1,later);
 
         // Confirmed bag geometry applies only to dependent coordinates.
         // Three same-ID stacks: one excluded, one valid in that bag and
@@ -1207,7 +1207,7 @@ int case_native_inventory(int,char**){
         // where a container geometry observation is inconsistent.
         container.bagCapacity=2;
         publish({observed(container,200),observed(excluded.slot,200)});
-        checkBags(16,10,bagsReceipt);
+        checkBags(16,0,bagsReceipt);
         // The omitted bag in a partial observation does not imply empty.
         container.position="@bag/1";container.id=9002;container.bagCapacity=4;
         publish({observed(container,200)});checkBags(16,10,bagsReceipt);
@@ -1309,7 +1309,7 @@ int case_native_inventory(int,char**){
         p.liveItems[0].slot.liveBinding.reset();p.liveItems[0].slot.binding=Binding::Unknown;
         p.liveItems[0].slot.count=0;
         auto unknown=run(admission);
-        assert(unknown[0].count==3&&unknown[0].locations.size()==1);
+        assert(unknown[0].id==42&&unknown[0].count==0&&unknown[0].locations.empty()&&unknown[0].liveLocations.size()==1);
         p.liveItems[0].slot.count=6;
         auto detail=PrepareSelectedItem(p,{0},42,{},false,[](const auto&){return true;},admission);
         assert(detail.personalTotal==6&&detail.locations.size()==1&&detail.liveRows.size()==1);
@@ -1389,7 +1389,7 @@ int case_native_inventory(int,char**){
         assert(PhysicalQuantityBadge("Materials",PhysicalItemQuantity(&materialTile,&liveTile))=="1500");
         liveTile.slot.scope="Bank";liveTile.slot.count=0;
         materialTile.slot.scope="Bank";
-        assert(PhysicalItemQuantity(&materialTile,&liveTile)==1);
+        assert(!PhysicalItemQuantity(&materialTile,&liveTile));
         liveTile.slot.id=43;
         assert(!PhysicalItemQuantity(&materialTile,&liveTile));
         assert(PhysicalQuantityBadge("Bank",std::nullopt)=="?");
@@ -1498,7 +1498,7 @@ int case_native_inventory(int,char**){
         complete.rows.push_back(api);
         wholeGrid=PhysicalSections(complete,{"a","","Bank"},false,false,whole);
         assert(wholeGrid[0].cells.size()==2&&wholeGrid[0].ItemAt(0)==42);
-        assert(PhysicalItemQuantity(wholeGrid[0].cells[0],wholeGrid[0].LiveAt(0))==api.slot.count);
+        assert(!PhysicalItemQuantity(wholeGrid[0].cells[0],wholeGrid[0].LiveAt(0)));
         complete.rows.pop_back();
         complete.liveItems.pop_back();
         assert(!whole.CompleteScope(complete.liveItems,"a","Bank",""));
@@ -4571,7 +4571,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(I::PollingDemand(model,complete,"a",scope,name,I::StorageRequiredFields(U::Capacity)).Covered()==100);
             auto unknown=model;
             for(auto& row:unknown.inventory.liveItems)if(row.slot.scope==scope)row.slot.count=0;
-            assert(!I::PollingDemand(unknown,complete,"a",scope,name,browse).Covered());
+            assert(I::PollingDemand(unknown,complete,"a",scope,name,browse).Covered()==100);
+            assert(!I::PollingDemand(unknown,complete,"a",scope,name,I::StorageRequiredFields(U::UsableStock)).Covered());
             for(auto& row:unknown.inventory.liveItems)if(row.slot.scope==scope)row.slot.id=0;
             assert(I::PollingDemand(unknown,complete,"a",scope,name,browse).Covered()==100);
             auto partial=complete;partial.completeRows[scope]=2;
@@ -4634,10 +4635,44 @@ INSERT INTO character_identity_pending VALUES('A',1);
         addApi(alt,3,80);
         selected=observe(admission,101);
         assert(selected.at({"a","Bags","Alt"}).api.oldest==80);
-        // Unknown quantity really does retain an API quantity.
+        // Ambiguous quantity stays Live-owned in the same selector used
+        // by search, detail, physical Inventory and freshness.
         model.inventory.liveItems[0].slot.count=0;
         selected=observe(admission,101);
-        assert(selected.at({"a","Bank",{}}).api.oldest==90);
+        assert(selected.at({"a","Bank",{}}).live.count&&!selected.at({"a","Bank",{}}).api.count);
+        // Exercise the identical ownership policy across every positional
+        // scope, with positive API data, ambiguous Live count and explicit empty.
+        for(const auto* scope:{"Bank","Shared inventory","Bags"}){
+            const std::string name=std::string(scope)=="Bags"?"Hero":"";
+            Projection fixture;
+            Row api;api.slot.account="a";api.slot.scope=scope;api.slot.character=name;
+            api.slot.position=name.empty()?"0":"0/0";api.slot.id=42;api.slot.count=17;
+            api.apiObservedUs=90000000;api.captured=90;fixture.rows.push_back(api);
+            LiveItemEvidence live;live.slot=api.slot;live.slot.count=0;live.observedUs=100000000;
+            fixture.liveItems.push_back(live);
+            LiveItemAdmission receipt{"a","Hero",{{scope,100000000}}};
+            for(bool complete:{false,true}){
+                if(complete)receipt.completeRows[scope]=1;
+                const InventoryDisplaySelection selection(fixture,receipt);
+                assert(selection.Replaced(fixture.rows.front())&&selection.DisplayLive(fixture.liveItems.front()));
+                auto groups=SearchInventory(fixture,{},{},scope,{},{},{},{},0,0,false,true,false,
+                    [](const std::string&){return true;},[](const Row&){return true;},
+                    [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},receipt,nullptr,&selection);
+                assert(groups.size()==1&&groups.front().count==0&&groups.front().locations.empty());
+                assert(HasUnknownItemQuantity(groups.front(),[](const Slot&){return true;}));
+                const auto detail=PrepareSelectedItem(fixture,{0},42,{},false,[](const auto&){return true;},receipt);
+                assert(detail.personalTotal==0&&detail.unknownQuantity);
+                const auto grid=PhysicalSections(fixture,{"a",name,scope},false,false,receipt,&selection.Stock());
+                bool found=false;
+                for(const auto& section:grid)for(size_t i=0;i<section.cells.size();++i)
+                    if(section.LiveAt(i)){found=true;assert(!PhysicalItemQuantity(section.cells[i],section.LiveAt(i)));}
+                assert(found);
+                I::ReadModel publication;publication.inventory=fixture;
+                const InventoryDisplaySelection display(publication.inventory,receipt);
+                auto sources=I::StorageDisplayObservations(publication,display,{},101);
+                assert(sources.at({"a",scope,name}).live.count&&!sources.at({"a",scope,name}).api.count);
+            }
+        }
         model.inventory.liveItems[0].slot.count=1;
         WalletRow wallet;wallet.account="a";wallet.id=1;wallet.value=0;
         wallet.source=WalletEvidence::Live;wallet.observedUs=100000000;

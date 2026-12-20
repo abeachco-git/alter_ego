@@ -306,7 +306,6 @@ struct LiveStockSelection {
     std::map<std::pair<std::string,uint32_t>,const LiveItemEvidence*> materials;
     using PositionKey=std::tuple<std::string,std::string,std::string,std::string>;
     std::map<PositionKey,const LiveItemEvidence*> positions;
-    std::set<PositionKey> replacedParents; // identity, never quantity, contradicts a socket parent
     const LiveItemEvidence* At(const std::string& owner,const std::string& scope,const std::string& character,std::string_view position)const{
         const auto it=positions.find({owner,scope,character,std::string(position)});
         return it==positions.end()?nullptr:it->second;
@@ -329,8 +328,10 @@ struct LiveStockSelection {
         if(!parent)return false;
         const auto* observed=At(slot.account,slot.scope,slot.character,*parent);
         if(InstalledObservation(slot)){
-            if(observed)return !observed->slot.id||
-                replacedParents.count({slot.account,slot.scope,slot.character,std::string(*parent)})!=0;
+            // A selected parent owns this storage position. An older API
+            // socket is not current ownership, even for the same item ID.
+            // This retires a contribution, not an assertion of an empty socket.
+            if(observed)return true;
             if(Replaces(slot.account,slot.scope,slot.character))return true;
         }else if(observed&&observed->slot.id)return false;
         if(slot.scope!="Bags")return false;
@@ -347,7 +348,7 @@ struct LiveStockSelection {
     }
     template<class RetainedRows>
     static LiveStockSelection From(const std::vector<LiveItemEvidence>& rows,LiveItemAdmission admission,
-        const RetainedRows& retained){
+        const RetainedRows&){
         LiveStockSelection out;
         out.admission=std::move(admission);
         if(!out.admission.HasReceipts())return out;
@@ -372,13 +373,6 @@ struct LiveStockSelection {
                 auto [it,inserted]=out.materials.emplace(std::make_pair(slot.account,slot.id),&row);
                 if(!inserted)it->second=nullptr;
             }
-        }
-        if(!out.positions.empty())for(const auto& row:retained){
-            const auto& slot=row.slot;
-            if(!slot.id||EquippedBagObservation(slot)||InstalledObservation(slot))continue;
-            const auto* observed=out.Position(slot);
-            if(observed&&observed->slot.id!=slot.id)
-                out.replacedParents.emplace(slot.account,slot.scope,slot.character,slot.position);
         }
         return out;
     }
@@ -410,11 +404,11 @@ struct LiveStockSelection {
         if(const auto* evidence=Position(slot)){
             const auto& current=evidence->slot;
             if(!current.id)return true; // explicit empty, even in a partial reply
-            // An unknown quantity is not an observed zero. Retain the
-            // independently retrieved quantity of a matching occupant.
+            // Identity owns the position even when quantity is ambiguous.
+            // Equal measured quantities may share retained instance metadata;
+            // an unmeasured quantity must not inherit stale API stock.
             if(current.id!=slot.id)return true;
-            if(!LiveQuantityKnown(current))return false;
-            return current.count!=slot.count;
+            return !Agrees(slot);
         }
         return Replaces(slot.account,slot.scope,slot.character);
     }
