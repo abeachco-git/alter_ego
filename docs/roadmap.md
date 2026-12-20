@@ -4,8 +4,6 @@ Outstanding engineering, investigations and proposals only. Record delivered che
 
 ## Approved engineering work
 
-- [ ] **Inventory selected data and freshness (owner approved 2026-12-20):** footer, tooltip, List, Groups, physical Inventory and detail consume one page selection; source/age derives from selected ownership/location and wallet observations, not endpoint polling demand. Physical Inventory retains visible material and wallet zeros; existing other-view filters remain unchanged. Preserve independent refresh activity and acquisition behavior. Exact-commit CI and private DLL delivery pending.
-
 - [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, direct Whisper Self icon, suppress location disclosure for guidance-only rows, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
 
 - [ ] **Vault refresh footer presentation (owner approved 2026-12-15):** restore the original shared activity label and daily/weekly/special freshness rows; preserve independent manual Live demand during API activity, existing API refresh status and retry details, and all acquisition/15-second cadence contracts. Exact-commit CI and verified DLL delivery pending.

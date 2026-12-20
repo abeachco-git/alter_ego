@@ -9,11 +9,15 @@ Current qualified checkpoints, not a development log. Active development is `exp
 
 ## Latest qualified experimental build
 
+[Windows #1986](https://github.com/abeachco-git/alter_ego/actions/runs/50684795893), attempt 1, runtime `80ef40f630b07fdae93c4d6b6b95327a3a42c5e5`: Inventory footer/tooltip, List, Groups, physical Inventory and item detail share the selected item and wallet publication. Qualified zero and empty observations survive independently of API state; physical Inventory shows material/wallet zeros, and existing other-view filters are unchanged. Actual API contributions and empty API receipts use the same freshness resolver. Independent acquisition, propagation, precedence and manual refresh are unchanged. Focused local regressions and native test syntax, required offline tests, ASan/UBSan, SQLite benchmark, UCRT build/distribution, lifecycle #381, dependency #2091, ArenaNet #1255 and Wiki #876 passed.
+
+[Artifact 17389218693](https://github.com/abeachco-git/alter_ego/actions/runs/50684795893/artifacts/17389218693) independently verified and privately delivered. DLL 1.1.2.1986, 11,249,664 bytes, SHA-256 `608aa58d33555ed64c4a1c5bcafa2462487d649409b98747b189fe43e577d800`; ZIP SHA-256 `ce6383db7637334ce35549da91604f98ad93cec7458f94275ebdbdef4a3c589c`. Embedded build/run/commit, PE32+ x64 UCRT, GetAddonDef export, archive integrity and notices verified. Owner gameplay checks pending; no main merge or release.
+
+## Previous qualified experimental checkpoints
+
 [Windows #1974](https://github.com/abeachco-git/alter_ego/actions/runs/50550637664), attempt 1, runtime `da55b1289f2d8ca5ca9d8859eae027a84367a29c`: corrected shared pending-Live deferral without invalidating qualified evidence, independently scheduled Statistics Live demand, fixed Clears shared eligibility ordering, separated selected Live storage freshness from outstanding API coverage, and reconciled obsolete equipment locations against qualified explicit empty/complete ALL evidence. Existing propagation, precedence, batching, manual and reset policy unchanged. Focused exact-header local tests, full offline tests, ASan/UBSan, SQLite benchmark, UCRT build/distribution, lifecycle #371, dependency #2078, ArenaNet #1241 and Wiki #862 passed.
 
 [Artifact 17335043854](https://github.com/abeachco-git/alter_ego/actions/runs/50550637664/artifacts/17335043854) independently verified and privately delivered. DLL 1.1.2.1974, 11,204,608 bytes, SHA-256 `20849f2a5769b31a0466f036004705f65ac44a7bf7967fbf88f56cb51b82ed13`; ZIP SHA-256 `fd4dcad22ffc6303e7c961ea07c288582780cf172410a461551931341c2aa93a`. Embedded identity, x64 UCRT, export, 104 icon hashes, notices and rotations verified. Owner gameplay checks pending; no main merge or public release.
-
-## Previous qualified experimental checkpoints
 
 [Windows #1973](https://github.com/abeachco-git/alter_ego/actions/runs/50541011832), attempt 1, runtime `e7995cf34f6a9435a328e98754247c4c85095430`: Inventory batches compatible already-eligible character Bags/Equipment Items demand by account and exact manual selections, through the existing summary owner. No timer, rounding, refresh/precedence change or scope expansion. Existing narrow repair and failure cooldown retained. Focused exact-header local regression, required offline tests, ASan/UBSan, SQLite benchmark, UCRT build/distribution, lifecycle #370, dependency #2076, ArenaNet #1239 and Wiki #860 passed.
 

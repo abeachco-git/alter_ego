@@ -1,5 +1,10 @@
 # Live acceptance and regression scenarios
 
+## Inventory selected data and freshness — qualified DLL #1986; owner gameplay check pending
+
+- Spend a wallet balance to zero, withdraw the last stored material, empty a shared inventory cell, and move a bag/bank/equipment item while older positive API records are still retained. Verify View as Inventory shows material and wallet zeros; other views retain their existing Hide Zero and quantity filters. Compare actual values/positions and source ages in each view and details with the footer/tooltip. An independently selected Live fact must not show an API contribution merely because API metadata or acquisition remains outstanding.
+- Exercise Bags, Equipment, Bank, Shared inventory, Materials, Wallet and Legendary Armory, including no API receipt and genuinely partial/unknown Live data. Verify real API-only Delivery box and guild data, retained history, manual refresh and Live disablement using the existing freshness policy. Missing/uninitialized native data must remain unknown, not manufactured zero. Offline regressions are not confirmation of current in-game capture.
+
 ## Retained Live arbitration and Inventory source selection — qualified DLL #1974; owner gameplay check pending
 
 - On Nul Sul, unequip a sword into a bag with Inventory visible; verify the next accepted Live observation removes the old equipped location from the normal Equipment grid and the bag position appears. Re-equip and switch templates; retain real inactive uses, standalone tools and outstanding API-only facts. Partial template evidence must not invent absence; old unresolved locations are historical, not current equipped tiles.
