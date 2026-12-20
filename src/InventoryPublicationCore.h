@@ -1069,8 +1069,11 @@ inline bool ReconcileEquipmentOwnership(ReadModel& v,const CharacterIdentity::Ad
         for(const auto* ref:proof){
             Row row;row.slot=ref->slot;row.slot.count=1;row.slot.equipmentReference=false;
             row.slot.physicalLiveEquipment=true;
-            row.slot.equipmentQuantityIncomplete=!complete||extent.unknown!=0||
-                extent.observedGroups.size()!=extent.groups.size();
+            // A single unidentified group in an otherwise complete extent
+            // can still establish an exact singleton. Only differing lower
+            // and upper bounds (or incomplete coverage) leave ambiguity.
+            row.slot.equipmentQuantityIncomplete=!complete||
+                proof.size()!=extent.groups.size()+extent.unknown;
             // The instance group is observed at this receipt's original stamp,
             // not the newest optional field, current render or an API request.
             row.captured=stamp/RefreshEngine::MicrosPerSecond;

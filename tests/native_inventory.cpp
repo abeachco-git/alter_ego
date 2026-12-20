@@ -4712,6 +4712,16 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(count(separate)==2&&liveCount(separate)==2);
         const auto lowerBound=livePublish(noApi,unknown);
         assert(count(lowerBound)==1&&liveCount(lowerBound)==1&&lowerBound.inventory.rows.front().slot.equipmentQuantityIncomplete);
+        // One ordinary occupied position and no other possible positions
+        // establishes exactly one item even without an equivalence group.
+        auto singleton=unknown;
+        for(auto& instance:singleton){
+            auto& row=instance.equipment.appearance.equipment;
+            if(row.template_index==1){row.state=GWL_SLOT_EMPTY;row.item_id={};}
+        }
+        const auto singletonProjection=livePublish(noApi,singleton);
+        assert(count(singletonProjection)==1&&liveCount(singletonProjection)==1&&
+            !singletonProjection.inventory.rows.front().slot.equipmentQuantityIncomplete);
         // Missing relic observations cannot conceal another ordinary weapon.
         // A category-complete skeleton can therefore retire the excess.
         const auto partialPositive=livePublish(noApi,missing);
