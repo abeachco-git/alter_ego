@@ -332,6 +332,13 @@ void QualifyArmoryObservation(GWL_Request q){
         assert(r.disposition==ReadDisposition::InvalidPayload&&r.rows.empty());
     }
     assert(Detail::InvokeArmoryRead(nullptr,1,q,3,current).disposition==ReadDisposition::Unavailable);
+    FailurePolicy failure;
+    const auto now=FailurePolicy::Clock::time_point{}+std::chrono::seconds(1);
+    assert(failure.Claim(GWL_CAP_LEGENDARY_ARMORY,now)==GWL_OK);
+    failure.Finish(GWL_CAP_LEGENDARY_ARMORY,GWL_INCOMPATIBLE_LAYOUT,now);
+    const uint64_t advertised=GWL_CAP_LEGENDARY_ARMORY|GWL_CAP_BANK;
+    assert(failure.EvidenceMask(advertised)==GWL_CAP_BANK);
+    assert(failure.Available(advertised,now)==GWL_CAP_BANK);
 }
 // Manifest-independent negotiation must retain the same capability policy.
 unsigned localProbeCalls=0;
