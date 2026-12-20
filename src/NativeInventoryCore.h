@@ -44,9 +44,11 @@ struct Slot {
     bool physicalLiveSocket=false; // derived installed contribution, never loose
     bool equipmentTemplateActive=false; // active at the observation, not a gameplay lease
     bool physicalLiveEquipment=false; // derived ordinary instance, never loose
+    bool physicalLiveArmory=false; // derived account unlock quantity, never loose stock
+    bool armoryQuantityUnknown=false; // identified member, no qualified quantity
     bool equipmentQuantityIncomplete=false; // known contribution, unresolved additional instances
 };
-inline bool PhysicalLiveQuantity(const Slot& s){return s.physicalLiveSocket||s.physicalLiveEquipment;}
+inline bool PhysicalLiveQuantity(const Slot& s){return s.physicalLiveSocket||s.physicalLiveEquipment||s.physicalLiveArmory;}
 inline void ApplyBinding(Slot& s,const ItemBinding::Facts& f){
     s.liveBinding=f;s.binding=ItemBinding::Current(f);s.boundTo=ItemBinding::Owner(f);
 }
@@ -62,7 +64,8 @@ inline std::optional<Slot> BindingOverride(const Slot& api,const Slot& live){
 // with a nonzero item in this display-only projection means unavailable,
 // never zero stock. Material observations retain genuine zero balances.
 inline bool LivePositionScope(const Slot& s){return s.scope=="Bags"||s.scope=="Bank"||s.scope=="Shared inventory";}
-inline bool LiveQuantityKnown(const Slot& s){return !(s.id&&s.count==0&&(LivePositionScope(s)||s.equipmentReference));}
+inline bool QuantityIncomplete(const Slot& s){return s.equipmentQuantityIncomplete||s.armoryQuantityUnknown;}
+inline bool LiveQuantityKnown(const Slot& s){return !s.armoryQuantityUnknown&&!(s.id&&s.count==0&&(LivePositionScope(s)||s.equipmentReference));}
 inline bool LiveUsageOnly(const Slot& s){return s.equipmentReference;}
 // Usage alone leaves ownership unestablished, but does not add unknown stock.
 inline bool LiveOwnershipUnknown(const Slot& s,int64_t known){

@@ -159,6 +159,8 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         std::string status;
         const auto warning=InventorySource::RetainedWarning(*v,s.account,s.scope,s.character,r.captured,s.id);
         if(SelectedLegendaryEffect(r)||s.armoryReference)status="Equipment usage; not an additional owned copy";
+        else if(s.armoryQuantityUnknown)status="Armory membership (Live); quantity unknown";
+        else if(s.physicalLiveArmory)status="Armory ownership (Live)";
         else if(PhysicalLiveQuantity(s))status=s.physicalLiveSocket?"Installed (Live)":
             s.equipmentQuantityIncomplete?"Equipped (Live; quantity incomplete)":"Equipped (Live)";
         else if(liveStock.Agrees(s)){
@@ -178,7 +180,8 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         else if(s.scope=="Equipment")status="Equipped elsewhere / verify reuse";
         else if(s.binding==Binding::Account||s.binding==Binding::Character)status="Restricted or stat mismatch";
         else status="Accessibility unverified";
-        ImGui::TextWrapped("%s x%lld - %s",label.c_str(),static_cast<long long>(s.count),status.c_str());
+        if(s.armoryQuantityUnknown)ImGui::TextWrapped("%s - %s",label.c_str(),status.c_str());
+        else ImGui::TextWrapped("%s x%lld - %s",label.c_str(),static_cast<long long>(s.count),status.c_str());
         if(!s.character.empty()){
             ImGui::PushID(static_cast<int>(i));
             UI::EntityContext("##item_location_character",[&]{
@@ -775,7 +778,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 const auto bg=ImGui::ColorConvertFloat4ToU32(ImVec4(color.x*.18f,color.y*.18f,color.z*.18f,1.f));
                 const auto border=ImGui::ColorConvertFloat4ToU32(dim?ImVec4(color.x*.55f,color.y*.55f,color.z*.55f,.85f):color);
                 const auto url=current?current->icon_url:meta?meta->icon:std::string{};
-                const auto hit=UI::CatalogTile("##slot",size,slot.count>0||(live&&LiveDisplayItem(slot))||!url.empty()?slot.id:0,url,active,bg,border,
+                const auto hit=UI::CatalogTile("##slot",size,slot.count>0||slot.armoryQuantityUnknown||(live&&LiveDisplayItem(slot))||!url.empty()?slot.id:0,url,active,bg,border,
                     dim?IM_COL32(160,160,160,110):IM_COL32_WHITE);
                 const auto count=equipmentCell?equipmentCell->RetrievedQuantity():PhysicalItemQuantity(row,live);
                 // Armory ownership is account-wide, not a character stack.
@@ -807,7 +810,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     if(!material&&(!equipmentCell||equipmentCell->observed.empty()))ImGui::TextDisabled("%s",LocationLabel(slot,true,showLocationCapacity).c_str());
                     if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
                     else{
-                        const uint64_t capability=slot.scope=="Materials"?GWL_CAP_MATERIALS:
+                        const uint64_t capability=slot.scope=="Legendary Armory"?GWL_CAP_LEGENDARY_ARMORY:slot.scope=="Materials"?GWL_CAP_MATERIALS:
                             slot.scope=="Bank"?GWL_CAP_BANK:slot.scope=="Shared inventory"?GWL_CAP_SHARED_INVENTORY:
                             slot.scope=="Equipment"?GWL_CAP_EQUIPMENT:slot.scope=="Bags"?GWL_CAP_INVENTORY:0;
                         const bool accountScope=slot.character.empty();
@@ -815,8 +818,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                             Live::SourceUI::CurrentCharacter(slot.account,slot.character);
                         const bool selectedEffect=equipmentCell?equipmentCell->SelectedEffect():
                             live?SelectedLegendaryEffect(*live):SelectedLegendaryEffect(*row);
+                        const bool armoryLive=slot.physicalLiveArmory||slot.armoryQuantityUnknown;
                         auto source=Live::SourceUI::Label(Live::RuntimeHost::Status(),capability,
-                            applicable,live!=nullptr,!live||(!selectedEffect&&!LiveQuantityKnown(slot)&&count.has_value()&&
+                            applicable,live!=nullptr||armoryLive,(!live&&!armoryLive)||(!selectedEffect&&!LiveQuantityKnown(slot)&&count.has_value()&&
                                 (!equipmentCell||equipmentCell->HasApiQuantity())));
                         if(live&&!selectedEffect&&!LiveQuantityKnown(slot)&&count)
                             source.text=equipmentCell?equipmentCell->QuantitySource(true):"Live location; API quantity";

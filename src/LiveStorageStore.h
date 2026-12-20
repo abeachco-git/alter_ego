@@ -15,7 +15,7 @@ struct Field {
 };
 inline auto Key(const Field& f){return std::make_tuple(f.kind,f.container,f.position);}
 inline bool Valid(L::Domain domain,const Field& f){
-    if(domain==L::Domain::Materials||!*L::Scope(domain)||f.container>=GWL_MAX_ITEMS||f.position>=GWL_MAX_ITEMS||f.capacity>GWL_MAX_ITEMS||
+    if((domain==L::Domain::Materials||domain==L::Domain::Armory)||!*L::Scope(domain)||f.container>=GWL_MAX_ITEMS||f.position>=GWL_MAX_ITEMS||f.capacity>GWL_MAX_ITEMS||
        (f.binding&&(!f.item||!ItemBinding::Valid(*f.binding))))return false;
     if(f.kind==GWL_ITEM_POSITION)
         return (domain==L::Domain::Bags||!f.container)&&!f.capacity&&(f.item||!f.quantity);
@@ -26,7 +26,7 @@ inline const std::string& Character(L::Domain domain,const CharacterIdentity::Ad
     return domain==L::Domain::Bags?a.name:none;
 }
 inline bool Bound(Database::Connection& db,L::Domain domain,const CharacterIdentity::Address& a){
-    return domain!=L::Domain::Materials&&*L::Scope(domain)&&MatchesCharacterBinding(db,a);
+    return domain!=L::Domain::Materials&&domain!=L::Domain::Armory&&*L::Scope(domain)&&MatchesCharacterBinding(db,a);
 }
 inline std::optional<std::vector<Field>> Fields(L::Domain domain,const CharacterIdentity::Address& a,const L::Admission& admission){
     if(!*L::Scope(domain)||a.account.empty()||a.name.empty()||

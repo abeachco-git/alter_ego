@@ -49,6 +49,22 @@ template<class Evidence> inline bool DisplayOwnershipUnknown(const Evidence& row
     // filter excludes its account-wide quantity. Do not change unknown bags.
     return !SelectedLegendaryEffect(row)&&!(LiveUsageOnly(s)&&s.armoryReference)&&LiveOwnershipUnknown(s,known);
 }
+// Account-keyed semantic ownership, independent of the API source rows.
+struct ArmoryMember {
+    Row row;
+    int64_t memberUs=0,quantityUs=0;
+};
+struct ArmorySnapshot {
+    int64_t latestUs=0,completeUs=0;
+    std::map<uint32_t,ArmoryMember> members;
+    // A complete current membership AND current quantities cover the endpoint.
+    bool CompleteQuantities()const{
+        return completeUs>0&&completeUs==latestUs&&!members.empty()&&
+            std::all_of(members.begin(),members.end(),[&](const auto& r){
+                return r.second.memberUs==latestUs&&r.second.quantityUs==latestUs;
+            });
+    }
+};
 struct BagRow {std::string account,character;BagContainer container;int64_t captured=0;};
 struct ItemPresentation {std::string icon,description;Json details=Json::object();bool complete=false;};
 enum class WalletEvidence {Unknown,Api,LegacyApi,Live};
@@ -72,6 +88,8 @@ struct Projection {
     std::vector<Row> rows;
     // Independently retained newer Live positions, never included in stock.
     std::vector<LiveItemEvidence> liveItems;
+    std::map<std::string,ArmorySnapshot> liveArmory;
+    std::set<std::string> selectedArmory; // derived view only; never an API receipt
     // Reported null slots (id == 0) and zero-count item observations. Never stock,
     // never indexed for ownership, and never a reason for public metadata demand.
     std::vector<Row> nonStock;

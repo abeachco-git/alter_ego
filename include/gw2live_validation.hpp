@@ -3,6 +3,7 @@
 // Both producer and consumer must independently check identity and semantics.
 #include "gw2live.h"
 #include <cstddef>
+#include <bit>
 #include <cstring>
 #include <type_traits>
 
@@ -93,6 +94,13 @@ inline bool capabilities(const GWL_ApiV1_8& a,uint64_t expected) noexcept {
     common.vault.extended.location.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_ACHIEVEMENTS;
     return capabilities(common,expected&~GWL_CAP_ACHIEVEMENTS);
 }
+inline bool capabilities(const GWL_ApiV1_9& a,uint64_t expected) noexcept {
+    const auto bits=a.achievements.instances.vault.extended.location.appearance.scoped.observation.base.info.capabilities;
+    if(bits!=expected||bool(bits&GWL_CAP_LEGENDARY_ARMORY)!=(a.read_armory!=nullptr))return false;
+    auto common=a.achievements;
+    common.instances.vault.extended.location.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_LEGENDARY_ARMORY;
+    return capabilities(common,expected&~GWL_CAP_LEGENDARY_ARMORY);
+}
 inline bool configuration_scope(GWL_ConfigurationScope scope) noexcept {
     return scope==GWL_CONFIGURATION_ACTIVE||scope==GWL_CONFIGURATION_ALL;
 }
@@ -131,6 +139,18 @@ inline bool value(const GWL_U32& v) noexcept {
 inline bool value(const GWL_U64& v) noexcept {
     return v.reserved==0&&(v.state==GWL_VALUE_KNOWN||(v.state==GWL_VALUE_UNKNOWN&&v.value==0));
 }
+inline bool row(const GWL_ArmoryRow& r) noexcept {
+    return r.item_id&&!r.reserved&&value(r.unlocked);
+}
+inline bool armory_rows(GWL_Status status,const GWL_ArmoryRow* rows,uint32_t count) noexcept {
+    if((status!=GWL_OK&&status!=GWL_PARTIAL)||!rows||!count||count>GWL_MAX_ARMORY_ROWS)return false;
+    uint32_t previous=0;
+    for(uint32_t i=0;i<count;++i){
+        if(!row(rows[i])||rows[i].item_id<=previous)return false;
+        previous=rows[i].item_id;
+    }
+    return true;
+}
 inline bool flag(const GWL_U32& v) noexcept {return value(v)&&v.value<=1;}
 inline bool slot(uint32_t v) noexcept {return v<=GWL_SLOT_OCCUPIED;}
 inline bool no_value(const GWL_U32& v) noexcept {return v.state==GWL_VALUE_UNKNOWN&&v.value==0;}
@@ -155,7 +175,7 @@ inline bool row(const GWL_AchievementRow& r) noexcept {
     uint32_t set=0;
     for(uint32_t i=0;i<GWL_MAX_ACHIEVEMENT_WORDS;++i){
         if(i>=r.objective_word_count.value){if(r.objective_bits[i])return false;}
-        else for(uint32_t bits=r.objective_bits[i];bits;bits&=bits-1)++set;
+        else set+=std::popcount(r.objective_bits[i]);
     }
     if(r.objective_word_count.state&&r.progress.state&&set!=r.progress.value)return false;
     return true;

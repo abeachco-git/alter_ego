@@ -172,6 +172,7 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
                 const auto stamp=capacityStamp(account.id,scope,{});
                 if(stamp<=0||stamp>now)continue;
                 if(std::string(scope)=="Legendary Armory"){
+                    if(inventory->inventory.selectedArmory.count(account.id)&&!I::ArmoryCoverageStamp(*inventory,account.id))continue;
                     const auto entries=armory.find(account.id);
                     int64_t types=0,copies=0;bool valid=true;
                     if(entries!=armory.end())for(const auto& [id,count]:entries->second){

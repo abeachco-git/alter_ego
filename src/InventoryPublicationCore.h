@@ -1,5 +1,6 @@
 #pragma once
 #include "InventorySource.h"
+#include "LiveArmoryPublication.h"
 #include "CharacterActivity.h"
 #include "LiveConfiguration.h"
 #include "LiveConfigurationPersistence.h"
@@ -25,6 +26,7 @@ inline NativeInventory::LiveItemAdmission PublishedItemAdmission(const ReadModel
        !CurrentPublishedIdentity(v,address))return {};
     LiveItemAdmission admission;
     for(const auto domain:LiveStorage::Domains){
+        if(domain==LiveStorage::Domain::Armory)continue; // semantic ownership is selected independently
         if(!(permitted&LiveStorage::Capability(domain)))continue;
         const auto& receipt=v.liveStorageReceipts[static_cast<size_t>(domain)];
         if(const auto stamp=receipt.CurrentStamp(context,now)){
@@ -206,6 +208,11 @@ struct StorageDemand {
 inline StorageDemand InspectStorageDemand(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
     const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
     using namespace NativeInventory;
+    if(scope=="Legendary Armory"){
+        if(character.empty()&&v.inventory.selectedArmory.count(account)&&ArmoryCoverageStamp(v,account))
+            return {0,v.inventory.liveArmory.at(account).completeUs};
+        return {required,0};
+    }
     if(scope=="Equipment")return {StoragePhysical,0};
     if(!admission.history.empty()){
         auto operational=admission;
@@ -286,6 +293,7 @@ inline uint64_t StorageApiRemainder(const ReadModel& v,const NativeInventory::Li
 }
 inline std::optional<int64_t> StorageApiCoverageStamp(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
     const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
+    if(scope=="Legendary Armory"&&character.empty()&&v.inventory.selectedArmory.count(account))return ArmoryCoverageStamp(v,account);
     return InspectStorageDemand(v,admission,account,scope,character,required).Covered();
 }
 // The current configuration receipt is already admitted by the existing

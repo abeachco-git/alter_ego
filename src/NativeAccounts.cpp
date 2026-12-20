@@ -23,6 +23,8 @@
 #include "LiveWalletPolicy.h"
 #include "LiveStorageStore.h"
 #include "LiveMaterialsStore.h"
+#include "LiveArmoryStore.h"
+#include "LiveArmoryPublication.h"
 #include "InventoryGroupCore.h"
 #include "InventoryPhysicalCore.h"
 #include "InventorySearchCore.h"
@@ -778,6 +780,10 @@ std::optional<int64_t> CurrentStorageApiCoverage(const InventorySource::ReadMode
     const BalanceDemand& balances={}){
     namespace I=InventorySource;
     if(!LiveHost::Status().enabled)return {};
+    if(scope=="Legendary Armory"){
+        const auto stamp=I::ArmoryCoverageStamp(view,account);
+        return stamp&&RefreshEngine::InGameFresh(*stamp,Now())?stamp:std::nullopt;
+    }
     if(scope=="Wallet"||scope=="Materials")return I::BalanceCoverage(view,account,scope,balances,Now());
     if(scope!="Bags"&&scope!="Bank"&&scope!="Shared inventory")return {};
     LiveItemAdmission admission;
@@ -995,6 +1001,31 @@ bool TryLiveStorage(const LinkedAccount& account,LiveStorage::Domain domain,bool
         };
         using H=Live::FailurePolicy::HostAdmission;
         const auto capability=LiveStorage::Capability(domain);
+        if(domain==LiveStorage::Domain::Armory){
+            const auto result=LiveHost::ReadArmory(*request,GWL_MAX_ARMORY_ROWS,current);
+            const auto received=std::chrono::steady_clock::now();
+            if(Live::CaptureDeferred(result)){
+                std::lock_guard<std::mutex> lock(liveStorageMutex);liveStorageCadences.Deferred(domain,request->context,received);
+            }
+            if(result.disposition!=Live::ReadDisposition::Accepted)return false;
+            const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
+            const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
+                if(!Cache::LiveArmoryStore::Capture(root,sample->address,observedUs,result.status,result.rows,stillCurrent))return false;
+                if(stillCurrent()){
+                    std::lock_guard<std::mutex> lock(liveStorageMutex);
+                    if(manual||liveStorageCadences.DemandCurrent(domain,request->context,ticket))
+                        liveStorageCadences.Accepted(domain,request->context,observedUs,received);
+                }
+                return true;
+            });
+            LiveHost::ReportAdmission(capability,*request,committed?H::Admitted:H::Withheld);
+            if(committed){
+                std::vector<uint32_t> ids;
+                for(const auto& row:result.rows)ids.push_back(row.item_id);
+                GW2API::FetchMissingItemDetailsAsync(ids);
+            }
+            return committed;
+        }
         if(domain==LiveStorage::Domain::Materials){
             const auto result=LiveHost::ReadMaterials(*request,GWL_MAX_ITEMS,current);
             const auto received=std::chrono::steady_clock::now();
@@ -2643,7 +2674,7 @@ static bool PollLiveStorage(const View& v,const std::vector<Account>& accounts,u
         const auto a=std::find_if(accounts.begin(),accounts.end(),[&](const auto& row){return row.id==sample->address.account;});
         if(a==accounts.end())return false;
         uint64_t due=0;
-        std::array<uint64_t,4> tickets{};
+        std::array<uint64_t,std::size(LiveStorage::Domains)> tickets{};
         {
             std::lock_guard<std::mutex> lock(liveStorageMutex);
             const auto now=std::chrono::steady_clock::now();
@@ -2767,7 +2798,9 @@ Live::Continuity LiveObservationStatus(const GWL_Context& context,const Characte
             const auto bit=LiveStorage::Capability(domain);
             result.Add(bit,liveStorageCadences.Demanded(domain,context)&&AutoScope(LiveStorage::Scope(domain),true),
                 liveStorageCadences.CurrentStamp(domain,context,now).has_value(),
-                identity&&admission.receipts.count(LiveStorage::Scope(domain))!=0,
+                identity&&(domain==LiveStorage::Domain::Armory?
+                    ((permitted&bit)&&view->liveStorageReceipts[static_cast<size_t>(domain)].CurrentStamp(context,now).has_value()):
+                    admission.receipts.count(LiveStorage::Scope(domain))!=0),
                 liveStorageCadences.DemandOverdue(domain,context,now));
         }
     }
@@ -2860,15 +2893,18 @@ void PollPetDemand(const CharacterIdentity::Address& address){
 namespace InventorySource {
 std::shared_ptr<const ReadModel> Read(){
     const auto base=Snapshot();
-    if(LiveHost::Status().enabled)return base;
+    const bool enabled=LiveHost::Status().enabled;
+    if(enabled&&base->inventory.liveArmory.empty())return base;
     static std::mutex mutex;
     static std::weak_ptr<const ReadModel> previous;
     static std::shared_ptr<const ReadModel> api;
+    static bool lastEnabled=false;
     std::lock_guard<std::mutex> lock(mutex);
-    if(previous.lock()!=base||!api){
+    if(previous.lock()!=base||!api||lastEnabled!=enabled){
         auto next=std::make_shared<ReadModel>(*base);
-        RemoveLiveConflicts(*next);
-        previous=base;api=std::move(next);
+        if(enabled){if(SelectArmoryOwnership(*next))ReindexView(*next);}
+        else RemoveLiveConflicts(*next);
+        previous=base;lastEnabled=enabled;api=std::move(next);
     }
     return api;
 }

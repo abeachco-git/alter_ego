@@ -2,6 +2,7 @@
 #include "PublicCatalogCache.h"
 #include "LiveStorageStore.h"
 #include "LiveMaterialsStore.h"
+#include "LiveArmoryStore.h"
 
 namespace AlterEgo::NativeInventory {
 bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admission){
@@ -606,6 +607,7 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         if(row.observedUs>latest.first)latest={row.observedUs,row.apiUs};
     }
     Cache::LiveMaterialsStore::AppendItemEvidence(db,out.liveItems);
+    Cache::LiveArmoryStore::Read(db,out.liveArmory);
     std::sort(out.liveItems.begin(),out.liveItems.end(),[](const auto& a,const auto& b){
         return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
     });
@@ -780,6 +782,7 @@ PublicProjection ReadPublicProjection(Database::Connection& db,const Projection&
     // Live-only item definitions use the same public catalogue. Metadata
     // demand is owned by the acquisition path, never by a retained row.
     for(const auto& r:privateRows.liveItems)if(r.slot.id)ids.insert(r.slot.id);
+    for(const auto& [account,snapshot]:privateRows.liveArmory)for(const auto& [id,member]:snapshot.members)ids.insert(id);
     // Local-only metadata lookup for reported zero-count items. They never
     // participate in the separate network item-ID demand or ownership index.
     for(const auto& r:privateRows.nonStock)if(r.slot.id)ids.insert(r.slot.id);
@@ -863,6 +866,7 @@ void EnrichProjection(Projection& out,PublicProjection definitions) {
     };
     for(auto& r:out.rows)apply(r);
     for(auto& r:out.liveItems)apply(r);
+    for(auto& [account,snapshot]:out.liveArmory)for(auto& [id,member]:snapshot.members)apply(member.row);
     for(auto& r:out.nonStock)apply(r);
     for(auto& [id,g]:out.guilds){for(auto& r:g.rows)apply(r);for(auto& r:g.nonStock)apply(r);}
     out.materialCategories=std::move(definitions.materialCategories);

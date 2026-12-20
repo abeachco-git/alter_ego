@@ -70,10 +70,10 @@ struct PhysicalSection {
 // zero is a real balance; a positional Live item can lack a quantity.
 inline std::optional<int64_t> PhysicalItemQuantity(const Row* api,const LiveItemEvidence* live){
     if((live&&SelectedLegendaryEffect(*live))||(!live&&api&&SelectedLegendaryEffect(*api)))return int64_t{0};
-    if(!live)return api?std::optional<int64_t>(api->slot.count):std::nullopt;
+    if(!live)return api&&!api->slot.armoryQuantityUnknown?std::optional<int64_t>(api->slot.count):std::nullopt;
     const auto& slot=live->slot;
     if(LiveQuantityKnown(slot))return slot.count;
-    if(api&&api->slot.id==slot.id)return api->slot.count;
+    if(api&&api->slot.id==slot.id&&!api->slot.armoryQuantityUnknown)return api->slot.count;
     return std::nullopt;
 }
 inline std::string PhysicalQuantityBadge(const std::string& scope,std::optional<int64_t> count){

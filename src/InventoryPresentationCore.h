@@ -106,7 +106,7 @@ struct SelectedItemProjection {
     }
     bool IsLive(const Projection& source,size_t i)const{return i>=source.rows.size();}
     bool UnknownAt(const Projection& source,size_t i)const{
-        return IsLive(source,i)&&!LiveQuantityKnown(RowAt(source,i).slot);
+        return RowAt(source,i).slot.armoryQuantityUnknown||(IsLive(source,i)&&!LiveQuantityKnown(RowAt(source,i).slot));
     }
     // Configuration locations are usage evidence, not an additional stack.
     // Keep UnknownAt for true unknown ownership and quantity calculations.
@@ -149,7 +149,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         if(!allowed(slot.account)||display.Replaced(source.rows[idx]))continue;
         rows.push_back(idx);
         if(PhysicalLiveQuantity(slot))out.currentQuantity.insert(idx);
-        if(slot.equipmentQuantityIncomplete)out.unknownQuantity=true;
+        if(QuantityIncomplete(slot))out.unknownQuantity=true;
         const auto* match=display.Corroboration(source.rows[idx]);
         if(match){
             out.corroborated.insert(idx);

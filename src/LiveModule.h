@@ -12,8 +12,8 @@ class ModuleOwner {
     HMODULE module_=nullptr;
     std::unique_ptr<WindowsFiles::VersionLease> version_;
     std::optional<Identity> identity_;
-    GWL_ApiV1_8 interface_{};
-    const GWL_ApiV1_2& Scoped()const{return interface_.instances.vault.extended.location.appearance.scoped;}
+    GWL_ApiV1_9 interface_{};
+    const GWL_ApiV1_2& Scoped()const{return interface_.achievements.instances.vault.extended.location.appearance.scoped;}
     const GWL_ApiV1_1& Legacy()const{return Scoped().observation;}
     std::uint32_t token_=0;
     Callbacks::Gate control_; // lifecycle owner only
@@ -62,7 +62,7 @@ class ModuleOwner {
 public:
     enum class StopResult { Stopped, Busy, Retained };
 #ifdef AE_LIVE_MODULE_QUALIFICATION
-    explicit ModuleOwner(uint32_t maxMinor=GWL_ABI_ACHIEVEMENTS_MINOR):maxMinor_(maxMinor){}
+    explicit ModuleOwner(uint32_t maxMinor=GWL_ABI_ARMORY_MINOR):maxMinor_(maxMinor){}
 #else
     ModuleOwner()=default;
 #endif
@@ -99,12 +99,12 @@ public:
             {
                 Callbacks::Gate::Lease control(control_);
                 Require(bool(control),"interface_admission");
-                interface_=NegotiateAchievementInterface(discover
+                interface_=NegotiateArmoryInterface(discover
 #ifdef AE_LIVE_MODULE_QUALIFICATION
                     ,maxMinor_
 #endif
                 );
-                const auto& ext=interface_.instances.vault.extended;
+                const auto& ext=interface_.achievements.instances.vault.extended;
                 Require(OwnsAddress(module_,Legacy().base.initialize)&&OwnsAddress(module_,Legacy().base.echo)&&
                     OwnsAddress(module_,Legacy().base.shutdown),"interface_functions");
                 const auto owned=[&](auto pointer){return !pointer||OwnsAddress(module_,pointer);};
@@ -116,7 +116,7 @@ public:
                     owned(ext.location.appearance.read_scoped_appearance)&&owned(ext.location.read_locations)&&
                     owned(ext.read_extended_build)&&owned(ext.read_extended_pets)&&owned(ext.read_extended_equipment)&&
                     owned(ext.read_bound_inventory)&&owned(ext.read_bound_shared_inventory)&&owned(ext.read_bound_bank)&&
-                    owned(interface_.instances.vault.read_independent_vault)&&owned(interface_.instances.read_equipment_instances)&&owned(interface_.read_achievements),"interface_functions");
+                    owned(interface_.achievements.instances.vault.read_independent_vault)&&owned(interface_.achievements.instances.read_equipment_instances)&&owned(interface_.achievements.read_achievements)&&owned(interface_.read_armory),"interface_functions");
                 initializationAttempted=true;
                 std::uint32_t token=0;
                 const auto status=Legacy().base.initialize(&token);
@@ -190,7 +190,7 @@ public:
     template<class Current> Observation<GWL_ExtendedBuildRow> ReadExtendedBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}}; 
-        return Detail::ReadBuildSelected(interface_.instances.vault,token_,issued,scope,capacity,std::forward<Current>(current));
+        return Detail::ReadBuildSelected(interface_.achievements.instances.vault,token_,issued,scope,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_BuildRow> ReadBuild(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         return ProjectObservation<GWL_BuildRow>(ReadExtendedBuild(issued,scope,capacity,std::forward<Current>(current)),
@@ -199,12 +199,12 @@ public:
     template<class Current> Observation<GWL_EquipmentInstanceRow> ReadEquipmentInstances(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::ReadEquipmentInstancesSelected(interface_.instances,token_,issued,scope,capacity,std::forward<Current>(current));
+        return Detail::ReadEquipmentInstancesSelected(interface_.achievements.instances,token_,issued,scope,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_ExtendedEquipmentRow> ReadExtendedEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::ReadEquipmentSelected(interface_.instances.vault,token_,issued,scope,capacity,std::forward<Current>(current));
+        return Detail::ReadEquipmentSelected(interface_.achievements.instances.vault,token_,issued,scope,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_EquipmentRow> ReadEquipment(const GWL_Request& issued,GWL_ConfigurationScope scope,uint32_t capacity,Current&& current){
         return ProjectObservation<GWL_EquipmentRow>(ReadExtendedEquipment(issued,scope,capacity,std::forward<Current>(current)),
@@ -217,7 +217,7 @@ public:
     template<class Current> Observation<GWL_BoundItemRow> ReadBoundInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::ReadItemsSelected(interface_.instances.vault,token_,GWL_CAP_INVENTORY_BINDING,interface_.instances.vault.extended.read_bound_inventory,Legacy().read_inventory,
+        return Detail::ReadItemsSelected(interface_.achievements.instances.vault,token_,GWL_CAP_INVENTORY_BINDING,interface_.achievements.instances.vault.extended.read_bound_inventory,Legacy().read_inventory,
             issued,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
@@ -227,7 +227,7 @@ public:
     template<class Current> Observation<GWL_BoundItemRow> ReadBoundSharedInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::ReadItemsSelected(interface_.instances.vault,token_,GWL_CAP_SHARED_BINDING,interface_.instances.vault.extended.read_bound_shared_inventory,Legacy().read_shared_inventory,
+        return Detail::ReadItemsSelected(interface_.achievements.instances.vault,token_,GWL_CAP_SHARED_BINDING,interface_.achievements.instances.vault.extended.read_bound_shared_inventory,Legacy().read_shared_inventory,
             issued,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_ItemRow> ReadSharedInventory(const GWL_Request& issued,uint32_t capacity,Current&& current){
@@ -237,12 +237,17 @@ public:
     template<class Current> Observation<GWL_BoundItemRow> ReadBoundBank(const GWL_Request& issued,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::ReadItemsSelected(interface_.instances.vault,token_,GWL_CAP_BANK_BINDING,interface_.instances.vault.extended.read_bound_bank,Legacy().read_bank,
+        return Detail::ReadItemsSelected(interface_.achievements.instances.vault,token_,GWL_CAP_BANK_BINDING,interface_.achievements.instances.vault.extended.read_bound_bank,Legacy().read_bank,
             issued,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_ItemRow> ReadBank(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return ProjectObservation<GWL_ItemRow>(ReadBoundBank(issued,capacity,std::forward<Current>(current)),
             [](const auto& row){return row.item;});
+    }
+    template<class Current> Observation<GWL_ArmoryRow> ReadArmory(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        Callbacks::Gate::Lease call(calls_);
+        if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
+        return Detail::InvokeArmoryRead(interface_.read_armory,token_,issued,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_MaterialRow> ReadMaterials(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return Read<GWL_MaterialRow,GWL_MAX_ITEMS>(&GWL_ApiV1_1::read_materials,issued,capacity,std::forward<Current>(current));
@@ -256,28 +261,28 @@ public:
     template<class Current> Observation<GWL_AchievementPage> ReadAchievements(const GWL_Request& issued,const GWL_AchievementQuery& query,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::InvokeAchievementRead(interface_.read_achievements,token_,issued,query,std::forward<Current>(current));
+        return Detail::InvokeAchievementRead(interface_.achievements.read_achievements,token_,issued,query,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_VaultRow> ReadVault(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::ReadVaultCompatible(interface_.instances.vault,token_,issued,expected,capacity,std::forward<Current>(current));
+        return Detail::ReadVaultCompatible(interface_.achievements.instances.vault,token_,issued,expected,capacity,std::forward<Current>(current));
     }
     // D13.4.4 migrates the legacy consumer to this selected read.
     template<class Current> Observation<VaultReadRow> ReadVaultSelected(const GWL_Request& issued,const std::vector<GWL_VaultExpected>& expected,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::ReadVaultSelected(interface_.instances.vault,token_,issued,expected,std::forward<Current>(current));
+        return Detail::ReadVaultSelected(interface_.achievements.instances.vault,token_,issued,expected,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_LocationRow> ReadLocations(const GWL_Request& issued,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::InvokeLocationRead(interface_.instances.vault.extended.location.read_locations,token_,issued,capacity,std::forward<Current>(current));
+        return Detail::InvokeLocationRead(interface_.achievements.instances.vault.extended.location.read_locations,token_,issued,capacity,std::forward<Current>(current));
     }
     template<class Current> Observation<GWL_PetRow> ReadPets(const GWL_Request& issued,uint32_t capacity,Current&& current){
         Callbacks::Gate::Lease call(calls_);
         if(!call)return {ReadDisposition::Unavailable,GWL_STOPPING,{},{}};
-        return Detail::ReadPetsSelected(interface_.instances.vault,token_,issued,capacity,std::forward<Current>(current));
+        return Detail::ReadPetsSelected(interface_.achievements.instances.vault,token_,issued,capacity,std::forward<Current>(current));
     }
 #ifdef AE_LIVE_MODULE_QUALIFICATION
     GWL_Api InterfaceForQualification(){

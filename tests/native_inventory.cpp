@@ -217,6 +217,49 @@ static void RetainedDemandRegression(){
 }
 
 int case_native_inventory(int,char**){
+    {
+        namespace I=AlterEgo::NativeAccounts::InventorySource;
+        namespace N=AlterEgo::NativeInventory;
+        I::ReadModel view;
+        view.accounts.push_back({"A","Account",{},{}});
+        const int64_t stamp=1000000000;
+        view.scopes[{"A","Legendary Armory",{}}].apiObservedUs=stamp+1000000;
+        auto make=[&](uint32_t id,int64_t qty){
+            N::Row r;r.slot.account="A";r.slot.scope="Legendary Armory";
+            r.slot.id=id;r.slot.count=qty;return r;
+        };
+        view.inventory.rows={make(5,9),make(8,2),make(99,1)};
+        auto& live=view.inventory.liveArmory["A"];live.latestUs=live.completeUs=stamp;
+        live.members[5]={make(5,1),stamp,stamp};
+        live.members[6]={make(6,0),stamp,stamp};
+        live.members[7]={make(7,0),stamp,0}; // actual unknown, not zero
+        live.members[8]={make(8,0),stamp,0}; // independent API quantity fallback
+        assert(!I::ArmoryCoverageStamp(view,"A"));
+        assert(I::SelectArmoryOwnership(view));
+        const auto row=[&](uint32_t id)->const N::Row*{
+            for(const auto& r:view.inventory.rows)if(r.slot.id==id)return &r;return nullptr;
+        };
+        assert(row(5)&&row(5)->slot.count==1&&row(5)->slot.physicalLiveArmory);
+        assert(!row(99)&&!row(6)&&view.inventory.nonStock.size()==1&&view.inventory.nonStock.front().slot.id==6);
+        assert(row(7)&&row(7)->slot.armoryQuantityUnknown&&!N::LiveQuantityKnown(row(7)->slot));
+        assert(!N::PhysicalItemQuantity(row(7),nullptr));
+        assert(AlterEgo::RefreshEngine::LiveStorageDemand("Items","Legendary Armory",false));
+        assert(!AlterEgo::RefreshEngine::LiveStorageDemand("Items","Legendary Armory",true));
+        assert(AlterEgo::RefreshEngine::LiveReadSeconds(AlterEgo::RefreshEngine::LiveReadScope::Armory)==AlterEgo::RefreshEngine::LiveStorageSeconds);
+        assert(row(8)&&row(8)->slot.count==2&&!row(8)->slot.physicalLiveArmory);
+        I::ReadModel partial;partial.accounts=view.accounts;partial.inventory.rows={make(99,1)};
+        partial.inventory.liveArmory["A"]=live;partial.inventory.liveArmory["A"].completeUs=0;
+        assert(I::SelectArmoryOwnership(partial));
+        assert(std::any_of(partial.inventory.rows.begin(),partial.inventory.rows.end(),[](const auto& r){return r.slot.id==99;}));
+        I::ReadModel apiWins;apiWins.accounts=view.accounts;apiWins.inventory.rows={make(5,9)};
+        apiWins.inventory.liveArmory["A"]=live;apiWins.scopes[{"A","Legendary Armory",{}}].apiObservedUs=stamp+AlterEgo::RefreshEngine::PrecedenceUs;
+        assert(!I::SelectArmoryOwnership(apiWins)&&apiWins.inventory.rows.front().slot.count==9);
+        I::ReadModel full;full.accounts=view.accounts;full.inventory.liveArmory["A"].latestUs=full.inventory.liveArmory["A"].completeUs=stamp;
+        full.inventory.liveArmory["A"].members[5]={make(5,3),stamp,stamp};
+        assert(I::ArmoryCoverageStamp(full,"A")==stamp/1000000&&I::SelectArmoryOwnership(full));
+        assert(I::PollingDemand(full,{},"A","Legendary Armory",{}).Covered()==stamp/1000000);
+    }
+
     EquipmentOwnershipRegression();
     {
         namespace R=AlterEgo::RefreshStatus;
