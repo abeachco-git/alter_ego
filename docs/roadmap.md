@@ -4,8 +4,6 @@ Outstanding engineering, investigations and proposals only. Record delivered che
 
 ## Approved engineering work
 
-- [ ] **Inventory acquisition coverage (owner approved 2026-12-20):** ordinary browsing requests only ownership or filtered binding fields, and recorded wallet/material keys rather than blanket endpoint coverage. Keep actual missing keys, independent detail/operational requirements and manual refresh eligible. Exact-commit qualification and private delivery pending.
-
 - [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, direct Whisper Self icon, suppress location disclosure for guidance-only rows, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
 
 - [ ] **Vault refresh footer presentation (owner approved 2026-12-15):** restore the original shared activity label and daily/weekly/special freshness rows; preserve independent manual Live demand during API activity, existing API refresh status and retry details, and all acquisition/15-second cadence contracts. Exact-commit CI and verified DLL delivery pending.

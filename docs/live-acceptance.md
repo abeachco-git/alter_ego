@@ -1,5 +1,9 @@
 # Live acceptance and regression scenarios
 
+## Inventory acquisition coverage — qualified DLL #1987; owner gameplay/API Activity check pending
+
+- With ordinary Inventory browsing and qualified current Live Bank, Bags, Shared inventory, Wallet and Materials, inspect actual automatic HTTP activity over an eligible interval; complete positions and quantities and covered recorded balance keys must suppress redundant requests. Repeat with explicit zero/empty, unknown quantities, a genuine API-only currency/material key, binding/transfer filters, Live disabled and explicit Refresh. Selected API-only facts must keep their original source and age; the tooltip is not an HTTP activity log. No whole membership inference from a provider subset. Other consumers retain their independent operational requirements.
+
 ## Inventory selected data and freshness — qualified DLL #1986; owner gameplay check pending
 
 - Spend a wallet balance to zero, withdraw the last stored material, empty a shared inventory cell, and move a bag/bank/equipment item while older positive API records are still retained. Verify View as Inventory shows material and wallet zeros; other views retain their existing Hide Zero and quantity filters. Compare actual values/positions and source ages in each view and details with the footer/tooltip. An independently selected Live fact must not show an API contribution merely because API metadata or acquisition remains outstanding.
