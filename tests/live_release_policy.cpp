@@ -298,6 +298,41 @@ void QualifyObservation(GWL_Request q){
     r=Detail::InvokeRead<GWL_WalletRow,GWL_MAX_CURRENCIES>(nullptr,1,q,2,current);
     assert(r.disposition==ReadDisposition::Unavailable&&r.rows.empty());
 }
+GWL_Status GWL_CALL ObservationArmory(uint32_t token,const GWL_Request* q,GWL_Result* out,GWL_ArmoryRow* rows,uint32_t capacity){
+    assert(token==1&&q&&out&&rows&&capacity==3);
+    out->size=sizeof(*out);out->request_id=q->request_id;out->context=q->context;
+    out->count=3;
+    rows[0]={10,0,{GWL_VALUE_KNOWN,0}};
+    rows[1]={20,0,{GWL_VALUE_UNKNOWN,0}};
+    rows[2]={30,0,{GWL_VALUE_KNOWN,7}};
+    switch(q->request_id){
+    case 2:out->count=2;return GWL_PARTIAL;
+    case 3:rows[1].item_id=10;break;
+    case 4:rows[1].unlocked.value=42;break;
+    case 5:out->count=0;break;
+    case 6:++out->context.account_generation;break;
+    }
+    return GWL_OK;
+}
+void QualifyArmoryObservation(GWL_Request q){
+    auto current=[&]()->std::optional<GWL_Context>{return q.context;};
+    auto read=[&]{return Detail::InvokeArmoryRead(ObservationArmory,1,q,3,current);};
+    const auto legacy=NegotiateArmoryInterface(FixtureDiscover);
+    assert(legacy.achievements.instances.vault.extended.location.appearance.scoped.observation.base.abi_minor==GWL_ABI_MINOR);
+    assert(!legacy.read_armory);
+    auto r=read();
+    assert(r.disposition==ReadDisposition::Accepted&&r.status==GWL_OK&&r.rows.size()==3);
+    assert(r.rows[0].unlocked.state==GWL_VALUE_KNOWN&&r.rows[0].unlocked.value==0);
+    assert(r.rows[1].unlocked.state==GWL_VALUE_UNKNOWN);
+    assert(r.rows[2].unlocked.state==GWL_VALUE_KNOWN&&r.rows[2].unlocked.value==7);
+    q.request_id=2;r=read();
+    assert(r.disposition==ReadDisposition::Accepted&&r.status==GWL_PARTIAL&&r.rows.size()==2);
+    for(auto id:{3u,4u,5u,6u}){
+        q.request_id=id;r=read();
+        assert(r.disposition==ReadDisposition::InvalidPayload&&r.rows.empty());
+    }
+    assert(Detail::InvokeArmoryRead(nullptr,1,q,3,current).disposition==ReadDisposition::Unavailable);
+}
 // Manifest-independent negotiation must retain the same capability policy.
 unsigned localProbeCalls=0;
 GWL_Status GWL_CALL LocalMalformedDiscover(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* out){
@@ -652,6 +687,7 @@ void QualifyInterface(){
     assert(gwl_contract::row(wallet)&&wallet.balance.state==GWL_VALUE_UNKNOWN);
     wallet.balance={GWL_VALUE_KNOWN,0,0};assert(gwl_contract::row(wallet));
     QualifyObservation(q);
+    QualifyArmoryObservation(q);
     QualifyScopedObservation(q);
     ExtendedHostFixture::Check(v4,q);
     ManualFixture::Check(q);
