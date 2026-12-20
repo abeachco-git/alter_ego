@@ -237,7 +237,8 @@ int case_native_inventory(int,char**){
         assert(!I::ArmoryCoverageStamp(view,"A"));
         assert(I::SelectArmoryOwnership(view));
         const auto row=[&](uint32_t id)->const N::Row*{
-            for(const auto& r:view.inventory.rows)if(r.slot.id==id)return &r;return nullptr;
+            for(const auto& r:view.inventory.rows)if(r.slot.id==id)return &r;
+            return nullptr;
         };
         assert(row(5)&&row(5)->slot.count==1&&row(5)->slot.physicalLiveArmory);
         assert(!row(99)&&!row(6)&&view.inventory.nonStock.size()==1&&view.inventory.nonStock.front().slot.id==6);
