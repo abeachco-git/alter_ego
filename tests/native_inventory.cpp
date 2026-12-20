@@ -4550,5 +4550,96 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(model.inventory.rows.size()==1&&model.inventory.rows[0].slot.id==43);
         assert(model.inventory.liveItems.back().slot.scope=="Bags"&&model.inventory.liveItems.back().slot.id==42);
     }
+    {
+        // Two API copies, one remaining Live instance shared by two
+        // templates, and one moved into a bag. All Inventory presentations
+        // consume the same corrected derived publication.
+        namespace I=NativeAccounts::InventorySource;
+        namespace C=Live::Configuration;
+        I::ReadModel base;
+        CharacterIdentity::Address address{"a","Hero",{17,{},3},base.credentialEpoch};
+        address.binding.evidence.profession="Warrior";
+        base.bindings["a"]["Hero"]=address.binding;
+        base.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+        const auto gear=[](uint32_t id,std::string position,std::string type){
+            Row r;r.slot.account="a";r.slot.character="Hero";r.slot.scope="Equipment";
+            r.slot.id=id;r.slot.count=1;r.slot.position=std::move(position);r.type=std::move(type);
+            r.name="Test item";r.apiObservedUs=90000000;r.captured=90;return r;
+        };
+        auto active=gear(42,"0/WeaponA1","Weapon");
+        auto inactive=gear(42,"1/Armory","Weapon");
+        auto other=active;other.slot.character="Other";
+        auto tool=gear(43,"2/Pick","Gathering");
+        auto loose=gear(55,"3/Armory","UpgradeComponent");loose.slot.count=6;
+        auto unrelated=gear(99,"4/Armory","Weapon");unrelated.slot.account="other";
+        base.inventory.rows={inactive,active,other,tool,loose,unrelated};
+        I::ReindexView(base);
+        std::vector<GWL_EquipmentInstanceRow> all;
+        for(uint32_t tab=0;tab<2;++tab)for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos){
+            GWL_EquipmentInstanceRow instance{};auto& row=instance.equipment.appearance.equipment;
+            row.template_index=tab;row.active={GWL_VALUE_KNOWN,tab==0?1u:0u};row.slot=pos;
+            row.state=pos==GWL_EQUIP_WEAPON_A_MAIN?GWL_SLOT_OCCUPIED:GWL_SLOT_EMPTY;
+            if(row.state==GWL_SLOT_OCCUPIED){row.item_id={GWL_VALUE_KNOWN,42};instance.instance_group={GWL_VALUE_KNOWN,1};}
+            all.push_back(instance);
+        }
+        assert(C::CompleteEquipmentPositions(GWL_OK,all));
+        const auto count=[&](const I::ReadModel& v){
+            int64_t n=0;for(const auto& row:v.inventory.rows)
+                if(row.slot.id==42&&row.slot.account=="a"&&row.slot.character=="Hero"&&row.slot.scope=="Equipment")n+=row.slot.count;
+            return n;
+        };
+        auto model=base;
+        I::ProjectEquipmentInstanceReferences(model,address,all,100000000);
+        LiveItemEvidence bag;bag.slot=active.slot;bag.slot.scope="Bags";bag.slot.position="0/0";bag.observedUs=100000000;
+        model.inventory.liveItems.push_back(bag);
+        assert(!I::RetireAbsentEquipmentLocations(model,address,all,100000000,false)&&count(model)==2);
+        assert(I::RetireAbsentEquipmentLocations(model,address,all,100000000,true)&&count(model)==1);
+        I::ReindexView(model);
+        assert(count(base)==2);
+        assert(model.inventory.rows.size()==5&&model.inventory.rows.front().slot.position=="0/WeaponA1");
+        assert(std::any_of(model.inventory.rows.begin(),model.inventory.rows.end(),[](const auto& r){return r.slot.id==55&&r.slot.count==6;}));
+        LiveItemAdmission admission;admission.account="a";admission.character="Hero";
+        admission.receipts["Bags"]=100000000;admission.equipmentReferences=model.displayEquipmentReferences;
+        const auto allowed=[](const auto& account){return account=="a";};
+        const auto groups=SearchInventory(model.inventory,{},{}, "",{},{},{},{"42"},0,0,false,true,false,
+            allowed,[](const Row&){return true;},[](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},admission);
+        assert(groups.size()==1);
+        const auto grouped=InventoryGroupCounts(groups.front(),[](const Slot& s){return GroupPath{s.account,s.character,s.scope};});
+        assert(grouped.at({"a","Hero","Equipment"})==1&&grouped.at({"a","Hero","Bags"})==1);
+        const auto detail=PrepareSelectedItem(model.inventory,model.index.at(42),42,{},false,allowed,admission);
+        assert(detail.personalTotal==3); // two on Hero, independent copy on Other
+        assert(groups.front().count==detail.personalTotal);
+        const auto grid=PhysicalSections(model.inventory,{"a","Hero","Equipment"},false,false,admission);
+        bool found=false;
+        for(const auto& section:grid)for(size_t i=0;i<section.cells.size();++i)
+            if(section.ItemAt(i)==42){assert(section.EquipmentAt(i)->RetrievedQuantity()==1);found=true;}
+        assert(found);
+        // The same rule handles a former active weapon slot, and a
+        // slotless ordinary gear stack, without an item-specific exception.
+        auto oldSlot=base;oldSlot.inventory.rows.front().slot.position="1/WeaponA2";
+        I::ProjectEquipmentInstanceReferences(oldSlot,address,all,100000000);
+        assert(I::RetireAbsentEquipmentLocations(oldSlot,address,all,100000000,true)&&count(oldSlot)==1);
+        assert(oldSlot.inventory.rows.front().slot.position=="0/WeaponA1");
+        auto stack=base;stack.inventory.rows.erase(stack.inventory.rows.begin()+1);
+        stack.inventory.rows.front().slot.count=2;
+        assert(I::RetireAbsentEquipmentLocations(stack,address,all,100000000,true)&&count(stack)==1);
+        // An Armory unlock is independent of template-instance grouping.
+        auto legendary=base;auto unlock=active;unlock.slot.scope="Legendary Armory";unlock.slot.character.clear();
+        legendary.inventory.rows.push_back(unlock);
+        assert(!I::RetireAbsentEquipmentLocations(legendary,address,all,100000000,true)&&count(legendary)==2);
+        auto distinct=all;
+        for(auto& instance:distinct)if(instance.equipment.appearance.equipment.template_index==1&&instance.instance_group.value)
+            instance.instance_group.value=2;
+        auto two=base;assert(!I::RetireAbsentEquipmentLocations(two,address,distinct,100000000,true)&&count(two)==2);
+        auto unknown=distinct;
+        for(auto& instance:unknown)instance.instance_group={};
+        auto uncertain=base;assert(!I::RetireAbsentEquipmentLocations(uncertain,address,unknown,100000000,true)&&count(uncertain)==2);
+        auto newer=base;newer.inventory.rows.front().apiObservedUs=1300000000;
+        assert(!I::RetireAbsentEquipmentLocations(newer,address,all,100000000,true)&&count(newer)==2);
+        auto changed=base;LiveItemEvidence recent;recent.slot=active.slot;recent.slot.equipmentReference=true;
+        recent.slot.equipmentTemplate=1;recent.slot.position="@equipped/WeaponA2";recent.observedUs=110000000;
+        changed.inventory.liveItems.push_back(recent);
+        assert(!I::RetireAbsentEquipmentLocations(changed,address,all,100000000,true)&&count(changed)==2);
+    }
     return 0;
 }

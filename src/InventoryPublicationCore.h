@@ -893,38 +893,110 @@ std::shared_ptr<View> PrepareIdentityInvalidation(const View& before,
     if(bindingsChanged)FilterIdentityView(*next,true);
     return next;
 }
-// Complete ALL positional evidence can retire a contradicted normal equipment
-// location, not unrelated tools, Armory stock, or a partially known template.
-// Work only on the derived browsing copy, leaving the API observation intact.
+// Complete ALL positional evidence bounds the number of normal equipped
+// instances, not just item-ID membership. Work only on the derived browsing
+// copy; the API observation and unrelated physical supplements remain intact.
 inline bool RetireAbsentEquipmentLocations(ReadModel& v,const CharacterIdentity::Address& address,
     const std::vector<GWL_EquipmentInstanceRow>& instances,int64_t stamp,bool completePositions){
     using namespace NativeInventory;
     if(!completePositions||stamp<=0||!CurrentPublishedIdentity(v,address)||
        !Live::Configuration::CompleteEquipmentPositions(GWL_OK,instances))return false;
-    std::set<uint32_t> equipped;
+    struct Extent {std::set<uint32_t> groups;size_t unknown=0;};
+    std::map<uint32_t,Extent> equipped;
+    std::map<std::pair<uint32_t,std::string>,uint32_t> coordinates;
     for(const auto& instance:instances){
         const auto& row=instance.equipment.appearance.equipment;
-        if(row.state==GWL_SLOT_OCCUPIED)equipped.insert(row.item_id.value);
+        const auto id=row.state==GWL_SLOT_OCCUPIED?row.item_id.value:0;
+        coordinates[{row.template_index+1,Live::Configuration::EquipmentSlot(row.slot)}]=id;
+        if(!id)continue;
+        auto& extent=equipped[id];
+        if(instance.instance_group.state==GWL_VALUE_KNOWN)extent.groups.insert(instance.instance_group.value);
+        else ++extent.unknown; // each unknown coordinate could be a distinct instance
     }
-    // Retained newer independent coordinates may augment this receipt.
-    for(const auto& row:v.inventory.liveItems)if(row.slot.account==address.account&&row.slot.character==address.name&&
-        row.slot.scope=="Equipment"&&row.slot.equipmentReference&&row.slot.id&&
-        row.observedUs>stamp&&row.slot.position.find("/Installed ")==std::string::npos)
-        equipped.insert(row.slot.id);
-    auto& rows=v.inventory.rows;
-    const auto before=rows.size();
-    rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const Row& row){
+    // A newer contradictory coordinate cannot be joined to older equivalence
+    // groups. Keep both affected IDs independent until another ALL observation.
+    std::set<uint32_t> changed;
+    LiveItemAdmission admission;admission.equipmentReferences=v.displayEquipmentReferences;
+    const auto selection=LiveStockSelection::From(v.inventory.liveItems,admission,v.inventory.rows);
+    for(const auto& row:v.inventory.liveItems){
         const auto& s=row.slot;
         if(s.account!=address.account||s.character!=address.name||s.scope!="Equipment"||
-           InstalledObservation(s)||!s.id||equipped.count(s.id))return false;
+           !s.equipmentReference||row.observedUs<=stamp||s.position.find("/Installed ")!=std::string::npos)continue;
+        const auto slash=s.position.rfind('/');
+        if(slash==std::string::npos)continue;
+        const auto prior=coordinates.find({s.equipmentTemplate,s.position.substr(slash+1)});
+        if(prior!=coordinates.end()&&prior->second==s.id)continue;
+        if(prior!=coordinates.end()&&prior->second)changed.insert(prior->second);
+        if(s.id)changed.insert(s.id);
+    }
+    const auto normalSlot=[](const Slot& s){
         const auto slash=s.position.find('/');
         if(slash==std::string::npos||!PositionIndex(std::string_view(s.position).substr(0,slash)))return false;
-        bool templateSlot=false;
         for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos)
-            if(s.position.substr(slash+1)==Live::Configuration::EquipmentSlot(pos)){templateSlot=true;break;}
-        return templateSlot&&RefreshEngine::PreferInGame(stamp,row.apiObservedUs);
-    }),rows.end());
-    return rows.size()!=before;
+            if(s.position.substr(slash+1)==Live::Configuration::EquipmentSlot(pos))return true;
+        return false;
+    };
+    std::set<uint32_t> armory;
+    for(const auto& row:v.inventory.rows)
+        if(row.slot.account==address.account&&row.slot.scope=="Legendary Armory"&&row.slot.count>0)
+            armory.insert(row.slot.id);
+    auto& rows=v.inventory.rows;
+    std::map<uint32_t,std::vector<size_t>> comparable;
+    std::set<uint32_t> apiPreferred;
+    std::set<size_t> retire;
+    for(size_t i=0;i<rows.size();++i){
+        const auto& row=rows[i];const auto& s=row.slot;
+        if(s.account!=address.account||s.character!=address.name||s.scope!="Equipment"||
+           InstalledObservation(s)||!s.id||changed.count(s.id))continue;
+        // Preserve the existing complete-membership retirement even for
+        // usage-only rows. Positive ordinary quantities have a separate bound.
+        const bool positional=normalSlot(s);
+        if(positional&&!equipped.count(s.id)&&RefreshEngine::PreferInGame(stamp,row.apiObservedUs)){
+            retire.insert(i);continue;
+        }
+        if(s.count<=0||s.armoryReference||armory.count(s.id)||
+           row.rarity=="Legendary"||SelectedLegendaryEffect(row))continue;
+        // Slotless ordinary gear can be stored in another equipment template.
+        // Do not classify slotless component stacks or tools as template gear.
+        const auto slash=s.position.find('/');
+        const bool inactiveGear=slash!=std::string::npos&&
+            PositionIndex(std::string_view(s.position).substr(0,slash))&&s.position.substr(slash+1)=="Armory"&&
+            (row.type=="Weapon"||row.type=="Armor"||row.type=="Back"||row.type=="Trinket"||row.type=="Relic");
+        if(!positional&&!inactiveGear)continue;
+        if(!RefreshEngine::PreferInGame(stamp,row.apiObservedUs))apiPreferred.insert(s.id);
+        comparable[s.id].push_back(i);
+    }
+    bool modified=!retire.empty();
+    for(auto& [id,indices]:comparable){
+        // Do not combine independently preferred API rows with an older
+        // whole-item bound. The existing precedence policy owns selection.
+        if(apiPreferred.count(id))continue;
+        const auto extent=equipped.find(id);
+        size_t remaining=extent==equipped.end()?0:extent->second.groups.size()+extent->second.unknown;
+        // Retain a currently corroborated location before unpaired or
+        // explicitly contradicted API coordinates of the same item.
+        const auto rank=[&](size_t i){
+            const auto& s=rows[i].slot;
+            const auto* live=selection.Position(s);
+            return live&&live->slot.id==id?0:s.priorEquipmentLocation?2:1;
+        };
+        std::stable_sort(indices.begin(),indices.end(),[&](size_t a,size_t b){return rank(a)<rank(b);});
+        for(auto index:indices){
+            auto& count=rows[index].slot.count;
+            if(!remaining){retire.insert(index);modified=true;continue;}
+            if(static_cast<uint64_t>(count)>remaining){count=static_cast<int64_t>(remaining);modified=true;}
+            remaining-=static_cast<size_t>(count);
+        }
+    }
+    if(!retire.empty()){
+        size_t write=0;
+        for(size_t read=0;read<rows.size();++read)if(!retire.count(read)){
+            if(write!=read)rows[write]=std::move(rows[read]);
+            ++write;
+        }
+        rows.resize(write);
+    }
+    return modified;
 }
 // Pure, immutable preparation: do not hold the reader mutex for this copy.
 template<class View>
