@@ -167,6 +167,22 @@ void EquipmentOwnershipRegression(){
     sigils.back().instance_group={};
     auto ambiguous=apply(empty,snapshot(sigils),sigils);
     check(ambiguous,77,3,3,4,3,4);
+    // The same qualified physical socket can be referenced at two active
+    // coordinates as well as several templates. A group is counted once.
+    std::vector<GWL_EquipmentInstanceRow> repeatedActive{
+        accuracy(1,GWL_EQUIP_WEAPON_A_MAIN,401,1,0),
+        accuracy(1,GWL_EQUIP_WEAPON_B_MAIN,401,1,0)};
+    auto repeated=apply(empty,snapshot(repeatedActive),repeatedActive);
+    check(repeated,77,1,1,2,1,2);
+    // A genuinely newer empty physical API scope is still independent
+    // evidence. It must not be replaced by an older Live instance receipt.
+    auto newerEmpty=empty;
+    newerEmpty.inventory.states.push_back({"a","Equipment","Nuly","Ready",1300,1300,false,false,1300000000});
+    auto preferredEmpty=apply(newerEmpty,six,weapons);
+    check(preferredEmpty,80,0,0,6,0,6);
+    newerEmpty.inventory.states.front().apiObservedUs=1299999999;
+    auto stillLive=apply(newerEmpty,six,weapons);
+    check(stillLive,80,6,6,6,6,6);
     // The same ownership transitions apply to every physical socket family.
     // Two templates can share one ordinary parent or contain two distinct
     // copies of the very same item definition. API retrieval may omit either.
@@ -279,6 +295,13 @@ void EquipmentOwnershipRegression(){
     auto newer=empty;add(newer,"Nuly",api);
     for(auto& row:newer.inventory.rows)row.captured=200;
     auto refreshed=apply(newer,history,{unknown});check(refreshed,77,0,0,0);
+    auto preferredApi=newer;
+    for(auto& row:preferredApi.inventory.rows)row.apiObservedUs=1300000000;
+    auto retainedApi=apply(preferredApi,history,{unknown});
+    check(retainedApi,77,1,1,1,1); // exact shared precedence boundary
+    for(auto& row:preferredApi.inventory.rows)row.apiObservedUs=1299999999;
+    auto preferredLive=apply(preferredApi,history,{unknown});
+    check(preferredLive,77,0,0,0);
     assert(history.Project("Warrior",[](uint32_t){return std::string{};}).equipmentStamp==100000000);
     auto other=newer;++other.bindings["a"]["Nuly"].revision;
     auto unrelated=apply(other,history,{unknown});assert(unrelated.displayEquipmentReferences.empty());

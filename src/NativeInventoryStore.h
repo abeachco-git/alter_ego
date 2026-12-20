@@ -21,8 +21,17 @@ struct ScopeState {std::string account,scope,character,status;int64_t attempted=
     // Aggregate warning remains, but item-scoped contradictions are not
     // a structural scope failure and cannot fence unrelated API stock.
     bool liveConflictScoped=false;
+    // Original API request watermark, even for an empty successful scope.
+    int64_t apiObservedUs=0;
 };
 struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;int64_t apiObservedUs=0;};
+// Only confirmed ordinary definitions establish fixed physical ownership.
+// Missing metadata preserves the independently observed location, but cannot
+// distinguish a normal item from a reusable Armory selection.
+template<class Evidence> inline bool FixedEquipmentDefinition(const Evidence& e){
+    return !e.slot.armoryReference&&(e.rarity=="Ascended"||e.rarity=="Exotic"||
+        e.rarity=="Rare"||e.rarity=="Masterwork"||e.rarity=="Fine"||e.rarity=="Basic"||e.rarity=="Junk");
+}
 // A legendary-selected effect is a configuration identity, not the actual
 // Armory unlock or an ordinary same-name upgrade. Only classify qualified
 // equipment definitions: unknown metadata must not manufacture a zero.

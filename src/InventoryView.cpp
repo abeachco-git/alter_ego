@@ -159,12 +159,14 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         std::string status;
         const auto warning=InventorySource::RetainedWarning(*v,s.account,s.scope,s.character,r.captured,s.id);
         if(SelectedLegendaryEffect(r)||s.armoryReference)status="Equipment usage; not an additional owned copy";
+        else if(PhysicalLiveQuantity(s))status=s.physicalLiveSocket?"Installed (Live)":
+            s.equipmentQuantityIncomplete?"Equipped (Live; quantity incomplete)":"Equipped (Live)";
         else if(liveStock.Agrees(s)){
             const auto* observed=liveStock.Position(s);
             status=observed&&!admission.Retained(*observed)&&(UsableLoose(observed->slot,account,character,f,true,stat)||
                 UsableLoose(s,account,character,f,InventorySource::IsFresh(*v,r),stat))?"In loose stock (Live)":"Live observation";
         }else if(const auto* observed=display.Corroboration(r);observed&&observed->slot.equipmentReference)
-            status=s.physicalLiveSocket?"Installed (Live)":"Equipped observation (Live); API quantity";
+            status="Equipped observation (Live); API quantity";
         else if(*warning)status=warning;
         else if(InventorySource::HasStorageConflict(*v,s))status="Storage changed since API retrieval";
         else if(!InventorySource::IsFresh(*v,r))status="Stock eligibility unverified";
@@ -777,7 +779,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     dim?IM_COL32(160,160,160,110):IM_COL32_WHITE);
                 const auto count=equipmentCell?equipmentCell->RetrievedQuantity():PhysicalItemQuantity(row,live);
                 // Armory ownership is account-wide, not a character stack.
-                const auto badge=equipmentCell&&!count?std::string{}:PhysicalQuantityBadge(slot.scope,count);
+                const auto badge=equipmentCell&&!count?std::string{}:
+                    equipmentCell&&equipmentCell->IncompleteQuantity()?std::to_string(*count)+"+":PhysicalQuantityBadge(slot.scope,count);
                 if(!badge.empty())UI::CatalogTileCount(badge);
                 if(hit.hovered){
                     ImGui::BeginTooltip();
@@ -787,7 +790,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                         if(equipmentCell->armoryOwned)
                             ImGui::Text("Legendary Armory: %lld owned",static_cast<long long>(*equipmentCell->armoryOwned));
                         if(equipmentCell->SelectedEffect())ImGui::TextUnformatted("Legendary selection; no additional owned copy");
-                        else if(count)ImGui::Text("%s quantity: %lld",equipmentCell->QuantitySource(),static_cast<long long>(*count));
+                        else if(count)ImGui::Text("%s quantity: %s%lld",equipmentCell->QuantitySource(),
+                            equipmentCell->IncompleteQuantity()?"at least ":"",static_cast<long long>(*count));
                         else if(!equipmentCell->armoryOwned)ImGui::TextUnformatted("Observed equipment; quantity not established");
                         for(size_t i=0;i<equipmentCell->observed.size()&&i<8;++i)
                             ImGui::TextDisabled("%s",LocationLabel(equipmentCell->observed[i]->slot).c_str());
@@ -816,7 +820,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                                 (!equipmentCell||equipmentCell->HasApiQuantity())));
                         if(live&&!selectedEffect&&!LiveQuantityKnown(slot)&&count)
                             source.text=equipmentCell?equipmentCell->QuantitySource(true):"Live location; API quantity";
-                        if(live&&liveAdmission.Retained(*live))source.text=!selectedEffect&&count&&!LiveQuantityKnown(slot)?"Live (retained) location; API quantity":"Live (retained)";
+                        if(live&&liveAdmission.Retained(*live))source.text=!selectedEffect&&count&&!LiveQuantityKnown(slot)?
+                            (equipmentCell?equipmentCell->QuantitySource(true):"Live (retained) location; API quantity"):"Live (retained)";
                         Live::SourceUI::Text(source);
                     }
                     const auto equipmentBinding=live?std::nullopt:liveAdmission.EquipmentBindingFor(slot);

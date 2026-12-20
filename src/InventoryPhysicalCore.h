@@ -15,11 +15,14 @@ struct EquipmentGridEvidence {
             std::any_of(observed.begin(),observed.end(),[](const auto* row){return SelectedLegendaryEffect(*row);});
     }
     bool HasApiQuantity()const{
-        return std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return !r->slot.physicalLiveSocket&&!r->slot.armoryReference&&!SelectedLegendaryEffect(*r);});
+        return std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return !PhysicalLiveQuantity(r->slot)&&!r->slot.armoryReference&&!SelectedLegendaryEffect(*r);});
+    }
+    bool IncompleteQuantity()const{
+        return std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return r->slot.equipmentQuantityIncomplete;});
     }
     const char* QuantitySource(bool location=false)const{
         const bool api=HasApiQuantity();
-        const bool live=std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return r->slot.physicalLiveSocket;});
+        const bool live=std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return PhysicalLiveQuantity(r->slot);});
         if(location)return live?(api?"Live location; Live + API quantity":"Live"):"Live location; API quantity";
         return live?(api?"Live + API":"Live"):"API";
     }

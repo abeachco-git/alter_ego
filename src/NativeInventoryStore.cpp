@@ -11,9 +11,22 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
     using Socket=std::tuple<std::string,std::string,std::string,bool,uint32_t>;
     auto& rows=inventory.rows;
     std::map<Pool,size_t> pools;
-    std::map<Parent,Slot*> parents;
-    std::map<Socket,std::vector<const Slot*>> uses;
+    std::map<Parent,Row*> parents;
+    std::map<Socket,std::vector<const LiveItemEvidence*>> uses;
     std::map<Pool,std::map<uint32_t,int64_t>> perTab;
+    // Compare installed counts against their own physical API observation,
+    // not the Tabs API stamp or current render time. An empty API scope also
+    // carries a request watermark; omitted socket fields never restamp it.
+    std::map<Pool,int64_t> componentApi;
+    std::map<BagOwner,int64_t> scopeApi;
+    for(const auto& state:inventory.states)
+        if(state.scope=="Equipment")scopeApi[{state.account,state.character}]=state.apiObservedUs;
+    const auto preferred=[&](const LiveItemEvidence& e,uint32_t component){
+        const auto& s=e.slot;
+        const auto it=componentApi.find({s.account,s.character,component});
+        const auto stamp=it!=componentApi.end()?it->second:scopeApi[{s.account,s.character}];
+        return RefreshEngine::PreferInGame(e.observedUs,stamp);
+    };
     for(const auto& e:inventory.liveItems){
         const auto& s=e.slot;
         if(!s.equipmentReference||!s.id||!selection.Selected(e))continue;
@@ -21,7 +34,7 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
         if(sep==std::string::npos)continue;
         ++perTab[{s.account,s.character,s.id}][s.equipmentTemplate];
         if(s.equipmentTemplateActive)uses[{s.account,s.character,s.position.substr(0,sep),
-            s.position.find("/Installed infusion ")!=std::string::npos,s.id}].push_back(&s);
+            s.position.find("/Installed infusion ")!=std::string::npos,s.id}].push_back(&e);
     }
     const auto relevant=[&](const Slot& s){
         return s.scope=="Equipment"&&admission.equipmentReferences.count({s.account,s.character});
@@ -30,12 +43,14 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
         auto& s=rows[i].slot;
         if(!relevant(s))continue;
         if(InstalledObservation(s)){
+            auto& stamp=componentApi[{s.account,s.character,s.id}];
+            stamp=std::max(stamp,rows[i].apiObservedUs);
             if(s.position=="@installed/equipment/"+std::to_string(s.id))pools[{s.account,s.character,s.id}]=i;
             continue;
         }
         const auto slash=s.position.find('/');
         if(slash==std::string::npos||!PositionIndex(std::string_view(s.position).substr(0,slash)))continue;
-        auto [it,unique]=parents.emplace(Parent{s.account,s.character,s.position.substr(slash+1)},&s);
+        auto [it,unique]=parents.emplace(Parent{s.account,s.character,s.position.substr(slash+1)},&rows[i]);
         if(!unique)it->second=nullptr;
     }
     std::vector<Row> paired;
@@ -49,14 +64,16 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
         const auto physical=parents.find({s.account,s.character,slot});
         if(physical!=parents.end()){
             if(!physical->second)return;
-            if(!current)current=selection.Position(*physical->second);
+            if(!current)current=selection.Position(physical->second->slot);
         }
-        if(!current||!current->slot.equipmentTemplateActive)return;
+        if(!current||!current->slot.equipmentTemplateActive||!preferred(*current,s.id))return;
         const auto& live=current->slot;
         if(live.id==parent){
             auto& available=uses[{s.account,s.character,"@equipped/"+slot,infusion,s.id}];
             if(!available.empty()){
-                const auto& use=*available.back();available.pop_back();
+                const auto& evidence=*available.back();available.pop_back();
+                if(!preferred(evidence,s.id))return;
+                const auto& use=evidence.slot;
                 auto part=source;
                 part.slot.count=1;
                 part.slot.position=std::string(InstalledPrefix)+use.position.substr(use.position.find('/')+1);
@@ -74,8 +91,9 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
         const auto& s=row.slot;
         if(relevant(s)&&InstalledObservation(s))original[{s.account,s.character,s.id}]+=s.count;
     }
-    for(const auto& [key,parent]:parents){
-        if(!parent||parent->count!=1)continue;
+    for(const auto& [key,parentRow]:parents){
+        if(!parentRow||parentRow->slot.count!=1)continue;
+        auto* parent=&parentRow->slot;
         for(int kind=0;kind<2;++kind){
             auto& ids=kind?parent->infusions:parent->upgrades;
             for(auto id:ids){
@@ -87,7 +105,8 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
             // parent's sockets into a displaced API item.
             if(parent->priorEquipmentLocation){ids.clear();continue;}
             const auto* observed=selection.Position(*parent);
-            if(!observed||observed->slot.id!=parent->id)continue;
+            if(!observed||observed->slot.id!=parent->id||
+               !RefreshEngine::PreferInGame(observed->observedUs,parentRow->apiObservedUs))continue;
             const auto& live=kind?observed->slot.infusions:observed->slot.upgrades;
             if(kind?observed->infusionsComplete:observed->upgradesComplete)ids=live;
             else{
@@ -132,18 +151,14 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
     };
     std::map<std::pair<Pool,uint32_t>,Evidence> ordinary;
     std::set<Pool> fixedParents;
-    const auto fixed=[](const LiveItemEvidence& e){
-        return !e.slot.armoryReference&&(e.rarity=="Ascended"||e.rarity=="Exotic"||
-            e.rarity=="Rare"||e.rarity=="Masterwork"||e.rarity=="Fine"||e.rarity=="Basic"||e.rarity=="Junk");
-    };
     for(const auto& e:inventory.liveItems){
         const auto& s=e.slot;
-        if(s.equipmentReference&&s.id&&selection.Selected(e)&&fixed(e)&&s.position.find("/Installed ")==std::string::npos)
+        if(s.equipmentReference&&s.id&&selection.Selected(e)&&FixedEquipmentDefinition(e)&&s.position.find("/Installed ")==std::string::npos)
             fixedParents.emplace(s.account,s.character,s.id);
     }
     for(const auto& e:inventory.liveItems){
         const auto& s=e.slot;
-        if(!s.equipmentReference||!selection.Selected(e)||!fixed(e))continue;
+        if(!s.equipmentReference||!selection.Selected(e)||!FixedEquipmentDefinition(e)||!preferred(e,s.id))continue;
         const auto it=inventory.socketParents.find({s.account,s.character,s.position,s.id});
         if(it==inventory.socketParents.end())continue;
         const auto& parent=it->second;
@@ -178,25 +193,46 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
     };
     for(const auto& entry:ordinary){
         const auto& proof=entry.second;
+        const auto physicalKey=[&](const LiveItemEvidence& e){
+            const auto& s=e.slot;
+            const auto& parent=inventory.socketParents.at({s.account,s.character,s.position,s.id});
+            return Physical{parent.group,parent.kind,parent.index};
+        };
+        const auto tabMinimum=[&](const auto& tab){
+            std::set<Physical> known;size_t unknown=0;
+            for(const auto* e:tab){
+                const auto key=physicalKey(*e);
+                if(std::get<0>(key))known.insert(key);
+                else ++unknown;
+            }
+            return known.size()+unknown;
+        };
         const std::vector<const LiveItemEvidence*>* strongest=nullptr;
-        for(const auto& tab:proof.tabs)
-            if(!strongest||tab.second.size()>strongest->size()||
-               (tab.second.size()==strongest->size()&&tab.second.front()->slot.equipmentTemplateActive))
-                strongest=&tab.second;
-        // When group evidence is partial, prefer active occurrences already
-        // paired to physical rows. Never stack the two lower bounds.
-        const auto target=std::max(proof.grouped.size(),strongest->size());
-        size_t credited=0;
-        for(const auto& tab:proof.tabs)for(const auto* e:tab.second)
-            if(e->slot.equipmentTemplateActive){contribute(*e);++credited;}
-        for(const auto& group:proof.grouped)if(credited<target&&!group.second->slot.equipmentTemplateActive){
-            contribute(*group.second);++credited;
+        size_t greatest=0;
+        for(const auto& tab:proof.tabs){
+            const auto minimum=tabMinimum(tab.second);
+            if(!strongest||minimum>greatest||
+               (minimum==greatest&&tab.second.front()->slot.equipmentTemplateActive)){
+                strongest=&tab.second;greatest=minimum;
+            }
         }
-        for(const auto* e:*strongest)if(credited<target&&!e->slot.equipmentTemplateActive){
-            const auto& s=e->slot;
-            if(!inventory.socketParents.at({s.account,s.character,s.position,s.id}).group){
+        // Known groups are unique within a receipt, even when a template
+        // references one physical socket twice. Unknown group positions
+        // supply only the existing simultaneous-template lower bound.
+        const auto target=std::max(proof.grouped.size(),greatest);
+        size_t credited=0;
+        std::set<Physical> creditedGroups;
+        for(const auto& tab:proof.tabs)for(const auto* e:tab.second)
+            if(e->slot.equipmentTemplateActive){
+                const auto key=physicalKey(*e);
+                if(std::get<0>(key)&&!creditedGroups.insert(key).second)continue;
                 contribute(*e);++credited;
             }
+        for(const auto& group:proof.grouped)if(credited<target&&creditedGroups.insert(group.first).second){
+            contribute(*group.second);++credited;
+        }
+        for(const auto* e:*strongest)if(credited<target&&!e->slot.equipmentTemplateActive&&!std::get<0>(physicalKey(*e))){
+            contribute(*e);++credited;
         }
     }
     if(paired.empty()&&displaced.empty())return false;
@@ -573,7 +609,7 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     std::sort(out.liveItems.begin(),out.liveItems.end(),[](const auto& a,const auto& b){
         return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
     });
-    auto q=db.Prepare("SELECT account,scope,character,status,attempted,success FROM native_inventory_scopes ORDER BY account,scope,character");
+    auto q=db.Prepare("SELECT account,scope,character,status,attempted,success,t.observed_us FROM native_inventory_scopes LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) ORDER BY account,scope,character");
     while(q.Step()){
         auto status=q.Text(3);
         // The superseded material validator rejected valid API shapes before
@@ -585,7 +621,8 @@ Projection ReadPrivateProjection(Database::Connection& db) {
             status="Ready";
         out.states.push_back({q.Text(0),q.Text(1),q.Text(2),status,q.Integer(4),q.Integer(5),
             conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0,
-            conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0&&structuralConflicts.count({q.Text(0),q.Text(1),q.Text(2)})==0});
+            conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0&&structuralConflicts.count({q.Text(0),q.Text(1),q.Text(2)})==0,
+            Cache::LiveStorageStore::ApiWatermark(q.Integer(5),q.IsNull(6)?std::nullopt:std::optional<int64_t>(q.Integer(6)))});
     }
     auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success,(SELECT v.number_value FROM native_inventory_source_values v WHERE v.account=s.account AND v.scope=s.scope AND v.character=s.character AND v.position=s.position AND v.key='category' AND v.kind='number' AND s.scope='Materials'),t.observed_us FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
     while(r.Step()){

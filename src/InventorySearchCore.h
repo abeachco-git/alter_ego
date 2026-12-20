@@ -87,7 +87,9 @@ bool HasLiveItemLocation(const InventorySearchGroup& group,Match match){
 }
 template<class Match>
 bool HasUnknownItemQuantity(const InventorySearchGroup& group,Match match){
-    return std::any_of(group.liveLocations.begin(),group.liveLocations.end(),[&](const auto* row){
+    return std::any_of(group.locations.begin(),group.locations.end(),[&](const auto* row){
+        return match(row->slot)&&row->slot.equipmentQuantityIncomplete;
+    })||std::any_of(group.liveLocations.begin(),group.liveLocations.end(),[&](const auto* row){
         return match(row->slot)&&DisplayOwnershipUnknown(*row,group.count);
     });
 }
@@ -148,7 +150,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
             const auto& s=override?*override:row.slot;
             if(!allowed(s.account)||!itemMatches(row,s))continue;
             if(!selectedCharacters.Matches(s.account,s.character))continue;
-            const bool fresh=(freshness!=0||transfer)&&((agreement&&!live.Retained(*agreement)&&(s.physicalLiveSocket||LiveQuantityKnown(agreement->slot))&&
+            const bool fresh=(freshness!=0||transfer)&&((agreement&&!live.Retained(*agreement)&&LiveQuantityKnown(agreement->slot)&&
                 (!transfer||agreement->slot.liveBinding.has_value()))||itemFresh(row));
             if(!freshnessMatches(fresh))continue;
             if(transfer){auto f=projection.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}

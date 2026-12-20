@@ -670,20 +670,46 @@ std::optional<Character> ProjectExtendedEquipmentTab(const std::vector<GWL_Exten
     }
     return result;
 }
-// The ALL reply must attest membership and every template coordinate before
-// an absent item can retire a comparable physical equipment location.
-inline bool CompleteEquipmentPositions(GWL_Status status,const std::vector<GWL_EquipmentInstanceRow>& rows){
-    if(status!=GWL_OK||rows.empty()||!gwl_contract::scoped_equipment_instances(
+// The provider's ALL instance read emits a full position skeleton even
+// with GWL_PARTIAL (optional stat/socket/binding fields can be unknown).
+// Shape and independently established occupancy are separate. The mask
+// contains positions identified/explicitly empty in *every* template.
+inline constexpr uint32_t AllEquipmentPositions=(uint32_t{1}<<GWL_EQUIP_RELIC)-1;
+inline std::optional<uint32_t> EquipmentPositionCoverage(GWL_Status status,const std::vector<GWL_EquipmentInstanceRow>& rows){
+    if((status!=GWL_OK&&status!=GWL_PARTIAL)||rows.empty()||!gwl_contract::scoped_equipment_instances(
         GWL_CONFIGURATION_ALL,rows.data(),static_cast<uint32_t>(rows.size()),
-        GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS))return false;
-    std::map<uint32_t,uint32_t> positions;
+        GWL_CAP_EQUIPMENT_INSTANCES|GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS))return {};
+    struct Extent{uint32_t shape=0,known=0;};
+    std::map<uint32_t,Extent> positions;
     for(const auto& instance:rows){
         const auto& row=instance.equipment.appearance.equipment;
-        if(row.state!=GWL_SLOT_EMPTY&&(row.state!=GWL_SLOT_OCCUPIED||!Positive(row.item_id)))return false;
-        positions[row.template_index]|=uint32_t{1}<<(row.slot-1);
+        const auto bit=uint32_t{1}<<(row.slot-1);
+        auto& extent=positions[row.template_index];extent.shape|=bit;
+        if(row.state==GWL_SLOT_EMPTY||(row.state==GWL_SLOT_OCCUPIED&&Positive(row.item_id)))extent.known|=bit;
     }
-    const uint32_t all=(uint32_t{1}<<GWL_EQUIP_RELIC)-1;
-    return std::all_of(positions.begin(),positions.end(),[&](const auto& entry){return entry.second==all;});
+    uint32_t expected=0,known=AllEquipmentPositions;
+    for(const auto& [tab,extent]:positions){
+        if(tab!=expected++||extent.shape!=AllEquipmentPositions)return {};
+        known&=extent.known;
+    }
+    return known;
+}
+inline bool CompleteEquipmentPositions(GWL_Status status,const std::vector<GWL_EquipmentInstanceRow>& rows){
+    return EquipmentPositionCoverage(status,rows)==AllEquipmentPositions;
+}
+// Broad public item categories identify the possible semantic coordinates.
+// Unknown or non-template types cannot narrow an ALL-extent requirement.
+// No profession, specialization, item-ID or subtype assumptions.
+inline uint32_t EquipmentTypePositions(std::string_view type){
+    const auto range=[](uint32_t first,uint32_t last){
+        return ((uint32_t{1}<<last)-1)&~((uint32_t{1}<<(first-1))-1);
+    };
+    if(type=="Armor")return range(GWL_EQUIP_HELM_AQUATIC,GWL_EQUIP_HELM_AQUATIC)|range(GWL_EQUIP_COAT,GWL_EQUIP_SHOULDERS);
+    if(type=="Back")return range(GWL_EQUIP_BACK,GWL_EQUIP_BACK);
+    if(type=="Trinket")return range(GWL_EQUIP_ACCESSORY_1,GWL_EQUIP_AMULET);
+    if(type=="Weapon")return range(GWL_EQUIP_WEAPON_A_MAIN,GWL_EQUIP_WEAPON_AQUATIC_B);
+    if(type=="Relic")return range(GWL_EQUIP_RELIC,GWL_EQUIP_RELIC);
+    return AllEquipmentPositions;
 }
 // Exact semantic rows are independent of collection ordering. A duplicate
 // is different from an absent slot; callers that encode data must fail closed.

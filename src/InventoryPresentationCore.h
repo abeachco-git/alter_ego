@@ -148,11 +148,13 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         const auto& slot=source.rows[idx].slot;
         if(!allowed(slot.account)||display.Replaced(source.rows[idx]))continue;
         rows.push_back(idx);
+        if(PhysicalLiveQuantity(slot))out.currentQuantity.insert(idx);
+        if(slot.equipmentQuantityIncomplete)out.unknownQuantity=true;
         const auto* match=display.Corroboration(source.rows[idx]);
         if(match){
             out.corroborated.insert(idx);
             if(admission.Retained(*match))out.retainedLive.insert(idx);
-            else if(slot.physicalLiveSocket||LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);
+            else if(PhysicalLiveQuantity(slot)||LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);
         }
         auto effective=match?BindingOverride(slot,match->slot):admission.EquipmentBindingFor(slot);
         if(effective||(match&&match->slot.equipmentReference)){

@@ -43,7 +43,10 @@ struct Slot {
     uint32_t equipmentTemplate=0; // one-based, display only
     bool physicalLiveSocket=false; // derived installed contribution, never loose
     bool equipmentTemplateActive=false; // active at the observation, not a gameplay lease
+    bool physicalLiveEquipment=false; // derived ordinary instance, never loose
+    bool equipmentQuantityIncomplete=false; // known contribution, unresolved additional instances
 };
+inline bool PhysicalLiveQuantity(const Slot& s){return s.physicalLiveSocket||s.physicalLiveEquipment;}
 inline void ApplyBinding(Slot& s,const ItemBinding::Facts& f){
     s.liveBinding=f;s.binding=ItemBinding::Current(f);s.boundTo=ItemBinding::Owner(f);
 }

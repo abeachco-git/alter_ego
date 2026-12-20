@@ -815,14 +815,14 @@ inline void ReindexView(ReadModel& next){
     });
     for(const auto& s:next.inventory.states)next.scopes[{s.account,s.scope,s.character}]=s;
 }
-// Finalize the derived browsing copy, never the stored API snapshot. The API
-// supplies a pool per component. Split out only contributions attributable to
-// a physical parent. A Live reference cannot create another owned copy.
-inline void ReconcileInstalledEquipment(ReadModel& v){
+// Finalize the derived browsing copy, never the stored API snapshot. A
+// fixed physical socket can establish ownership; a template use alone cannot.
+inline bool ReconcileInstalledEquipment(ReadModel& v){
     using namespace NativeInventory;
-    if(v.displayEquipmentReferences.empty())return;
+    if(v.displayEquipmentReferences.empty())return false;
     LiveItemAdmission admission;admission.equipmentReferences=v.displayEquipmentReferences;
-    if(ReconcileInstalledPools(v.inventory,admission))ReindexView(v);
+    if(!ReconcileInstalledPools(v.inventory,admission))return false;
+    ReindexView(v);return true;
 }
 inline void FilterIdentityView(ReadModel& next,bool existingIndex=false){
     const auto safe=[&](const std::string& account,const std::string& name){
@@ -893,47 +893,92 @@ std::shared_ptr<View> PrepareIdentityInvalidation(const View& before,
     if(bindingsChanged)FilterIdentityView(*next,true);
     return next;
 }
-// Complete ALL positional evidence bounds the number of normal equipped
-// instances, not just item-ID membership. Work only on the derived browsing
-// copy; the API observation and unrelated physical supplements remain intact.
-inline bool RetireAbsentEquipmentLocations(ReadModel& v,const CharacterIdentity::Address& address,
+// Reconcile ordinary physical equipment on the derived display copy. A
+// qualified instance group is positive ownership evidence in its own right;
+// only a complete ALL position set bounds the unobserved API remainder.
+// Never copy an API count into Live, match group IDs across receipts, or
+// turn configuration ownership into transferable/operational stock.
+inline bool ReconcileEquipmentOwnership(ReadModel& v,const CharacterIdentity::Address& address,
     const std::vector<GWL_EquipmentInstanceRow>& instances,int64_t stamp,bool completePositions){
     using namespace NativeInventory;
-    if(!completePositions||stamp<=0||!CurrentPublishedIdentity(v,address)||
-       !Live::Configuration::CompleteEquipmentPositions(GWL_OK,instances))return false;
-    struct Extent {std::set<uint32_t> groups;size_t unknown=0;};
+    namespace C=Live::Configuration;
+    if(stamp<=0||v.inventory.privateReadFailed||!CurrentPublishedIdentity(v,address)||
+       !gwl_contract::scoped_equipment_instances(GWL_CONFIGURATION_ALL,instances.data(),
+           static_cast<uint32_t>(instances.size()),GWL_CAP_EQUIPMENT_INSTANCES|
+           GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS))return false;
+    const auto positionCoverage=C::EquipmentPositionCoverage(GWL_PARTIAL,instances);
+    completePositions=completePositions&&positionCoverage==C::AllEquipmentPositions;
+    const auto completeFor=[&](std::string_view type){
+        if(completePositions)return true;
+        // A structurally complete ALL skeleton may contain unknown positions
+        // outside this broad gear category. They cannot hold this type.
+        if(!positionCoverage||*positionCoverage==C::AllEquipmentPositions)return false;
+        const auto required=C::EquipmentTypePositions(type);
+        return (*positionCoverage&required)==required;
+    };
+    using Coordinate=std::pair<uint32_t,std::string>;
+    struct Extent {
+        std::set<uint32_t> groups;
+        size_t unknown=0;
+        std::map<uint32_t,const LiveItemEvidence*> observedGroups;
+        const LiveItemEvidence* ungrouped=nullptr;
+    };
     std::map<uint32_t,Extent> equipped;
-    std::map<std::pair<uint32_t,std::string>,uint32_t> coordinates;
-    for(const auto& instance:instances){
-        const auto& row=instance.equipment.appearance.equipment;
-        const auto id=row.state==GWL_SLOT_OCCUPIED?row.item_id.value:0;
-        coordinates[{row.template_index+1,Live::Configuration::EquipmentSlot(row.slot)}]=id;
-        if(!id)continue;
-        auto& extent=equipped[id];
-        if(instance.instance_group.state==GWL_VALUE_KNOWN)extent.groups.insert(instance.instance_group.value);
-        else ++extent.unknown; // each unknown coordinate could be a distinct instance
-    }
-    // A newer contradictory coordinate cannot be joined to older equivalence
-    // groups. Keep both affected IDs independent until another ALL observation.
-    std::set<uint32_t> changed;
+    std::map<Coordinate,uint32_t> coordinates;
     LiveItemAdmission admission;admission.equipmentReferences=v.displayEquipmentReferences;
     const auto selection=LiveStockSelection::From(v.inventory.liveItems,admission,v.inventory.rows);
-    for(const auto& row:v.inventory.liveItems){
-        const auto& s=row.slot;
+    // Resolve actual selected template locations, not API positions or item
+    // IDs alone. The position suffix is semantic even for a paired API row.
+    std::map<Coordinate,const LiveItemEvidence*> references;
+    for(const auto& e:v.inventory.liveItems){
+        const auto& s=e.slot;
         if(s.account!=address.account||s.character!=address.name||s.scope!="Equipment"||
-           !s.equipmentReference||row.observedUs<=stamp||s.position.find("/Installed ")!=std::string::npos)continue;
+           !s.equipmentReference||!selection.Selected(e)||s.position.find("/Installed ")!=std::string::npos)continue;
         const auto slash=s.position.rfind('/');
         if(slash==std::string::npos)continue;
-        const auto prior=coordinates.find({s.equipmentTemplate,s.position.substr(slash+1)});
-        if(prior!=coordinates.end()&&prior->second==s.id)continue;
+        const auto key=Coordinate{s.equipmentTemplate,s.position.substr(slash+1)};
+        auto [it,unique]=references.emplace(key,&e);
+        if(!unique)it->second=nullptr;
+    }
+    for(const auto& instance:instances){
+        const auto& row=instance.equipment.appearance.equipment;
+        if(row.state!=GWL_SLOT_EMPTY&&(row.state!=GWL_SLOT_OCCUPIED||!C::Positive(row.item_id)))continue;
+        const auto id=row.state==GWL_SLOT_OCCUPIED?row.item_id.value:0;
+        const Coordinate key{row.template_index+1,C::EquipmentSlot(row.slot)};
+        coordinates[key]=id;
+        if(!id)continue;
+        auto& extent=equipped[id];
+        const auto found=references.find(key);
+        const auto* ref=found==references.end()?nullptr:found->second;
+        if(ref&&(ref->slot.id!=id||!FixedEquipmentDefinition(*ref)||SelectedLegendaryEffect(*ref)))ref=nullptr;
+        if(instance.instance_group.state==GWL_VALUE_KNOWN){
+            const auto group=instance.instance_group.value;
+            extent.groups.insert(group);
+            if(ref){
+                auto& chosen=extent.observedGroups[group];
+                if(!chosen||ref->slot.equipmentTemplateActive)chosen=ref;
+            }
+        }else{
+            ++extent.unknown; // could be another group or a distinct instance
+            if(ref&&(!extent.ungrouped||ref->slot.equipmentTemplateActive))extent.ungrouped=ref;
+        }
+    }
+    // A newer contradictory coordinate cannot be combined with older
+    // equivalence groups. Preserve independent evidence until another ALL
+    // observation establishes its instance relationships.
+    std::set<uint32_t> changed;
+    for(const auto& [coordinate,ref]:references){
+        if(!ref||ref->observedUs<=stamp)continue;
+        const auto prior=coordinates.find(coordinate);
+        if(prior!=coordinates.end()&&prior->second==ref->slot.id)continue;
         if(prior!=coordinates.end()&&prior->second)changed.insert(prior->second);
-        if(s.id)changed.insert(s.id);
+        if(ref->slot.id)changed.insert(ref->slot.id);
     }
     const auto normalSlot=[](const Slot& s){
         const auto slash=s.position.find('/');
         if(slash==std::string::npos||!PositionIndex(std::string_view(s.position).substr(0,slash)))return false;
         for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos)
-            if(s.position.substr(slash+1)==Live::Configuration::EquipmentSlot(pos))return true;
+            if(s.position.substr(slash+1)==C::EquipmentSlot(pos))return true;
         return false;
     };
     std::set<uint32_t> armory;
@@ -948,44 +993,90 @@ inline bool RetireAbsentEquipmentLocations(ReadModel& v,const CharacterIdentity:
         const auto& row=rows[i];const auto& s=row.slot;
         if(s.account!=address.account||s.character!=address.name||s.scope!="Equipment"||
            InstalledObservation(s)||!s.id||changed.count(s.id))continue;
-        // Preserve the existing complete-membership retirement even for
-        // usage-only rows. Positive ordinary quantities have a separate bound.
         const bool positional=normalSlot(s);
-        if(positional&&!equipped.count(s.id)&&RefreshEngine::PreferInGame(stamp,row.apiObservedUs)){
+        if(completeFor(row.type)&&positional&&!equipped.count(s.id)&&RefreshEngine::PreferInGame(stamp,row.apiObservedUs)){
             retire.insert(i);continue;
         }
-        if(s.count<=0||s.armoryReference||armory.count(s.id)||
-           row.rarity=="Legendary"||SelectedLegendaryEffect(row))continue;
-        // Slotless ordinary gear can be stored in another equipment template.
-        // Do not classify slotless component stacks or tools as template gear.
+        if(s.count<=0||s.armoryReference||armory.count(s.id)||row.rarity=="Legendary"||SelectedLegendaryEffect(row))continue;
+        // Slotless ordinary gear may be stored in another template. A
+        // slotless upgrade stack or character-wide tool is not template gear.
         const auto slash=s.position.find('/');
         const bool inactiveGear=slash!=std::string::npos&&
             PositionIndex(std::string_view(s.position).substr(0,slash))&&s.position.substr(slash+1)=="Armory"&&
             (row.type=="Weapon"||row.type=="Armor"||row.type=="Back"||row.type=="Trinket"||row.type=="Relic");
-        if(!positional&&!inactiveGear)continue;
+        // A known current template identity also classifies the same
+        // slotless ID as comparable gear when API metadata is missing.
+        const auto extent=equipped.find(s.id);
+        const bool knownGear=extent!=equipped.end()&&
+            (!extent->second.observedGroups.empty()||extent->second.ungrouped);
+        const bool slotless=slash!=std::string::npos&&
+            PositionIndex(std::string_view(s.position).substr(0,slash))&&s.position.substr(slash+1)=="Armory";
+        if(!positional&&!inactiveGear&&!(slotless&&knownGear))continue;
         if(!RefreshEngine::PreferInGame(stamp,row.apiObservedUs))apiPreferred.insert(s.id);
         comparable[s.id].push_back(i);
     }
+    // Even an independently retrieved empty equipment scope is evidence.
+    // Use the original scope request watermark rather than its completion
+    // time. The reader supplies the established legacy watermark when needed.
+    const auto scope=v.scopes.find({address.account,"Equipment",address.name});
+    const auto apiScopeUs=scope==v.scopes.end()?int64_t{0}:scope->second.apiObservedUs;
+    for(const auto& [id,extent]:equipped)
+        if(!comparable.count(id)&&!RefreshEngine::PreferInGame(stamp,apiScopeUs))apiPreferred.insert(id);
+    std::set<uint32_t> ids;
+    for(const auto& entry:comparable)ids.insert(entry.first);
+    for(const auto& entry:equipped)ids.insert(entry.first);
+    std::vector<Row> observedRows;
     bool modified=!retire.empty();
-    for(auto& [id,indices]:comparable){
-        // Do not combine independently preferred API rows with an older
-        // whole-item bound. The existing precedence policy owns selection.
-        if(apiPreferred.count(id))continue;
-        const auto extent=equipped.find(id);
-        size_t remaining=extent==equipped.end()?0:extent->second.groups.size()+extent->second.unknown;
-        // Retain a currently corroborated location before unpaired or
-        // explicitly contradicted API coordinates of the same item.
+    for(auto id:ids){
+        if(changed.count(id)||armory.count(id)||apiPreferred.count(id))continue;
+        const auto found=equipped.find(id);
+        const Extent empty;
+        const auto& extent=found==equipped.end()?empty:found->second;
+        std::vector<const LiveItemEvidence*> proof;
+        for(const auto& [group,ref]:extent.observedGroups){(void)group;proof.push_back(ref);}
+        // At least one ordinary physical item exists for an occupied
+        // position even when its equivalence group is not reported. Never
+        // infer another distinct copy from an unknown group.
+        if(proof.empty()&&extent.groups.empty()&&extent.ungrouped)proof.push_back(extent.ungrouped);
+        auto& indices=comparable[id];
+        // Use the public type of the independent Live proof, then the same
+        // cached definition on any comparable retrieved row. Unknown type
+        // requires full positional extent.
+        const auto type=!proof.empty()?std::string_view(proof.front()->type):
+            !indices.empty()?std::string_view(rows[indices.front()].type):std::string_view{};
+        const bool complete=completeFor(type);
+        // Prefer matching current locations before unresolved or contradicted
+        // API locations when consuming overlap. In complete coverage only the
+        // possible ungrouped remainder may retain independently retrieved stock.
         const auto rank=[&](size_t i){
             const auto& s=rows[i].slot;
             const auto* live=selection.Position(s);
             return live&&live->slot.id==id?0:s.priorEquipmentLocation?2:1;
         };
         std::stable_sort(indices.begin(),indices.end(),[&](size_t a,size_t b){return rank(a)<rank(b);});
+        size_t overlap=proof.size();
+        size_t remaining=complete?extent.groups.size()+extent.unknown-proof.size():std::numeric_limits<size_t>::max();
         for(auto index:indices){
             auto& count=rows[index].slot.count;
-            if(!remaining){retire.insert(index);modified=true;continue;}
-            if(static_cast<uint64_t>(count)>remaining){count=static_cast<int64_t>(remaining);modified=true;}
-            remaining-=static_cast<size_t>(count);
+            const auto consumed=std::min<uint64_t>(overlap,static_cast<uint64_t>(count));
+            if(consumed){count-=static_cast<int64_t>(consumed);overlap-=static_cast<size_t>(consumed);modified=true;}
+            if(!count||!remaining){retire.insert(index);modified=true;continue;}
+            if(complete){
+                if(static_cast<uint64_t>(count)>remaining){count=static_cast<int64_t>(remaining);modified=true;}
+                remaining-=static_cast<size_t>(count);
+            }
+        }
+        for(const auto* ref:proof){
+            Row row;row.slot=ref->slot;row.slot.count=1;row.slot.equipmentReference=false;
+            row.slot.physicalLiveEquipment=true;
+            row.slot.equipmentQuantityIncomplete=!complete||extent.unknown!=0||
+                extent.observedGroups.size()!=extent.groups.size();
+            // The instance group is observed at this receipt's original stamp,
+            // not the newest optional field, current render or an API request.
+            row.captured=stamp/RefreshEngine::MicrosPerSecond;
+            row.name=ref->name;row.rarity=ref->rarity;row.type=ref->type;row.chat=ref->chat;
+            row.subtype=ref->subtype;row.armorWeight=ref->armorWeight;
+            observedRows.push_back(std::move(row));modified=true;
         }
     }
     if(!retire.empty()){
@@ -996,6 +1087,7 @@ inline bool RetireAbsentEquipmentLocations(ReadModel& v,const CharacterIdentity:
         }
         rows.resize(write);
     }
+    for(auto& row:observedRows)rows.push_back(std::move(row));
     return modified;
 }
 // Pure, immutable preparation: do not hold the reader mutex for this copy.

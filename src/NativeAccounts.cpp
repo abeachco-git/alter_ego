@@ -885,6 +885,7 @@ std::set<std::string> AccountStoragePlan(const View& v,const Account& a,const st
 bool GuildFresh(const GuildRow& g){return g.status=="Ready"&&ScopeFresh(g.id,"Guild bank",{},g.success);}
 bool Fresh(const ReadModel& v,const Row& row){
     const auto& s=row.slot;
+    if(PhysicalLiveQuantity(s))return RefreshEngine::InGameFresh(row.captured,Now());
     return !InventorySource::HasStorageConflict(v,s)&&
         InventorySource::IsStoredScopeUsable(v,s.account,s.scope,s.character,row.captured);
 }
@@ -2948,11 +2949,10 @@ std::shared_ptr<const ReadModel> ReadDisplay(const std::string& selectedAccount)
             }
         }
     }
-    ReconcileInstalledEquipment(*next);
-    bool retiredLocations=false;
+    bool reconciledOwnership=ReconcileInstalledEquipment(*next);
     for(const auto& entry:entries)if(entry.instances)
-        retiredLocations=RetireAbsentEquipmentLocations(*next,entry.address,*entry.instances,entry.instanceStamp,entry.instancePositionsComplete)||retiredLocations;
-    if(retiredLocations){next->operational=base;ReindexView(*next);}
+        reconciledOwnership=ReconcileEquipmentOwnership(*next,entry.address,*entry.instances,entry.instanceStamp,entry.instancePositionsComplete)||reconciledOwnership;
+    if(reconciledOwnership){next->operational=base;ReindexView(*next);}
     std::sort(next->inventory.liveItems.begin(),next->inventory.liveItems.end(),[](const auto& a,const auto& b){
         return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
     });
