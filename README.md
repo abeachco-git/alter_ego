@@ -141,8 +141,6 @@ Explore your wardrobe in Groups, List or Grid view, find unlocked or missing ski
 
 Shopping compares the items you already own, Trading Post listings and known direct vendor offers. Verified personal stock takes priority; a current, comparable gold-only vendor offer replaces a Trading Post listing only when it is cheaper. Inspect alternative costs, required currencies or materials, resource shortages and purchase requirements; filter by source, currency or material, available resources and requirements. Mixed or unknown costs are not converted into invented gold values. Shopping uses cached reference data rather than querying the Wiki; deeper acquisition exploration is available in the selected skin details.
 
-Native in-game appearance preview is available when the optional compatible [Pie UI](https://github.com/PieOrCake/pie_ui) integration is present.
-
 | Skin Browser and acquisition paths | Shopping List and purchase filters |
 | --- | --- |
 | [![Skin Browser](screenshots/skins-browser.png)](screenshots/skins-browser.png) | [![Shopping List](screenshots/skins-shopping.png)](screenshots/skins-shopping.png) |
