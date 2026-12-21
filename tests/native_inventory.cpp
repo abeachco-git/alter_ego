@@ -1575,6 +1575,10 @@ int case_native_inventory(int,char**){
         assert(qualified.size()==2&&qualified.front().id==1&&qualified.front().value==0&&qualified.back().id==3&&qualified.back().value==17);
         auto duplicate=wire;duplicate.push_back(wire.front());
         assert(LiveWallet::Qualified(duplicate).empty());
+        assert(!LiveWallet::Complete(wire,qualified,GWL_OK));
+        const std::vector<GWL_WalletRow> completeWire{{1,0,{GWL_VALUE_KNOWN,0,0}},{900,0,{GWL_VALUE_KNOWN,0,22}}};
+        assert(LiveWallet::Complete(completeWire,LiveWallet::Qualified(completeWire),GWL_OK));
+        assert(!LiveWallet::Complete(completeWire,LiveWallet::Qualified(completeWire),GWL_PARTIAL));
         WalletRow balance;balance.value=0;balance.source=WalletEvidence::Live;balance.observedUs=100;
         assert(LiveWallet::SelectBalance(&balance,false,true)==0);
         assert(!LiveWallet::DisplayRow(balance,true,false));
@@ -4241,6 +4245,37 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(db.Scalar("SELECT count(*) FROM native_wallet_api_observations WHERE account='C'")==0);
         }
         std::filesystem::remove_all(r);
+    }
+    {
+        const auto r=root+"-complete-live-wallet";
+        const std::vector<CurrencyBalance> initial{{1,9},{900,88}};
+        RecordWallet(r,{"A","Wallet","","Ready",100,100},&initial,100000000);
+        assert(RecordLiveWallet(r,"A",101000000,{{1,0}}, {},true));
+        auto snapshot=Read(r);
+        auto find=[&](uint32_t id)->const WalletRow&{
+            auto it=std::find_if(snapshot.wallet.begin(),snapshot.wallet.end(),[&](const auto& row){return row.account=="A"&&row.id==id;});
+            assert(it!=snapshot.wallet.end());return *it;
+        };
+        assert(LiveWallet::CompleteStamp(snapshot,"A")==101000000&&find(900).value==0);
+        const std::vector<CurrencyBalance> late{{1,50},{900,70},{901,60},{4,23}};
+        RecordWallet(r,{"A","Wallet","","Ready",102,102},&late,102000000);
+        snapshot=Read(r);
+        assert(find(1).value==0&&find(900).value==0&&find(901).value==0);
+        assert(LiveWallet::DisplayRow(find(901),false)->source==WalletEvidence::Live);
+        assert(LiveWallet::DisplayRow(find(901),false,false)->value==60);
+        assert(find(4).source==WalletEvidence::Api&&find(4).value==23);
+        namespace I=NativeAccounts::InventorySource;
+        I::ReadModel model;model.inventory=snapshot;
+        RefreshEngine::BalanceDemand needed;needed.currencies={901,902};
+        assert(I::BalanceCoverage(model,"A","Wallet",needed,102)==101);
+        needed.currencies.insert(4);
+        assert(!I::BalanceCoverage(model,"A","Wallet",needed,102));
+        assert(RecordLiveWallet(r,"A",103000000,{{1,2}}));
+        snapshot=Read(r);
+        assert(LiveWallet::CompleteStamp(snapshot,"A")==0&&find(901).value==0&&find(901).observedUs==101000000);
+        assert(RecordLiveWallet(r,"A",104000000,{{1,2},{901,11}}, {},true));
+        snapshot=Read(r);
+        assert(find(901).value==11&&find(900).value==0);
     }
     auto wallet=ParseWallet(Json::parse(R"([{"id":1,"value":123456},{"id":2,"value":0}])"));
     RecordWallet(root,{"account-a","Wallet","","Ready",200,200},&wallet);

@@ -18,6 +18,14 @@ inline std::vector<CurrencyBalance> Qualified(const std::vector<GWL_WalletRow>& 
     }
     return out;
 }
+inline bool Complete(const std::vector<GWL_WalletRow>& rows,const std::vector<CurrencyBalance>& qualified,GWL_Status status){
+    return status==GWL_OK&&rows.size()==qualified.size()&&
+        std::all_of(rows.begin(),rows.end(),[](const auto& row){return gwl_contract::regular_wallet_currency(row.currency_id);});
+}
+inline int64_t CompleteStamp(const Projection& projection,const std::string& account){
+    const auto it=projection.completeWalletUs.find(account);
+    return it==projection.completeWalletUs.end()?0:it->second;
+}
 inline bool ApiEvidence(const WalletRow& row){
     return row.observedUs>0&&(row.source==WalletEvidence::Api||row.source==WalletEvidence::LegacyApi);
 }

@@ -3,6 +3,7 @@
 #include "LiveStorageStore.h"
 #include "LiveMaterialsStore.h"
 #include "LiveArmoryStore.h"
+#include "LiveWalletPolicy.h"
 
 namespace AlterEgo::NativeInventory {
 bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admission){
@@ -461,10 +462,25 @@ void RecordWallet(const std::string& root,const ScopeState& state,const std::vec
             auto fallback=db.Prepare("UPDATE native_wallet_api_fallback SET value=? WHERE account=? AND currency_id=?");
             auto put=db.Prepare("INSERT INTO native_wallet VALUES(?,?,?) ON CONFLICT(account,currency_id) DO NOTHING");
             auto provenance=db.Prepare("INSERT INTO native_wallet_provenance VALUES(?,?,?,?) ON CONFLICT(account,currency_id) DO NOTHING");
+            auto coverage=db.Prepare("SELECT observed_us FROM native_wallet_live_coverage WHERE account=? AND complete=1");
+            coverage.Bind(1,state.account);
+            const auto completeUs=coverage.Step()?coverage.Integer(0):0;
+            auto absentProvenance=db.Prepare("UPDATE native_wallet_provenance SET source='live',observed_us=? WHERE account=? AND currency_id=? AND source<>'live'");
+            auto retainAbsent=db.Prepare("INSERT INTO native_wallet_api_fallback VALUES(?,?,?,?,?) ON CONFLICT(account,currency_id) DO UPDATE SET value=excluded.value,source=excluded.source,observed_us=excluded.observed_us");
+            auto zeroAbsent=db.Prepare("UPDATE native_wallet SET value=0 WHERE account=? AND currency_id=? AND EXISTS(SELECT 1 FROM native_wallet_provenance p WHERE p.account=native_wallet.account AND p.currency_id=native_wallet.currency_id AND p.source='live' AND p.observed_us=?)");
             for(const auto& r:*rows){
                 put.Bind(1,state.account);put.Bind(2,r.id);put.Bind(3,r.value);put.Execute();put.Reset();
                 provenance.Bind(1,state.account);provenance.Bind(2,r.id);provenance.Bind(3,std::string(exact?"api":"api-legacy"));provenance.Bind(4,observedUs);provenance.Execute();provenance.Reset();
                 fallback.Bind(1,r.value);fallback.Bind(2,state.account);fallback.Bind(3,r.id);fallback.Execute();fallback.Reset();
+                // A new API-only key was absent from the complete native map.
+                // Retain the API observation independently, including its time.
+                if(completeUs>0&&gwl_contract::regular_wallet_currency(r.id)){
+                    absentProvenance.Bind(1,completeUs);absentProvenance.Bind(2,state.account);absentProvenance.Bind(3,r.id);absentProvenance.Execute();absentProvenance.Reset();
+                    if(db.Scalar("SELECT changes()")>0){
+                        retainAbsent.Bind(1,state.account);retainAbsent.Bind(2,r.id);retainAbsent.Bind(3,r.value);retainAbsent.Bind(4,std::string(exact?"api":"api-legacy"));retainAbsent.Bind(5,observedUs);retainAbsent.Execute();retainAbsent.Reset();
+                        zeroAbsent.Bind(1,state.account);zeroAbsent.Bind(2,r.id);zeroAbsent.Bind(3,completeUs);zeroAbsent.Execute();zeroAbsent.Reset();
+                    }
+                }
             }
             auto stamp=db.Prepare("INSERT INTO native_wallet_api_observations(account,observed_us) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET observed_us=excluded.observed_us");
             stamp.Bind(1,state.account);stamp.Bind(2,observedUs);stamp.Execute();
@@ -472,14 +488,28 @@ void RecordWallet(const std::string& root,const ScopeState& state,const std::vec
     });
 }
 bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t observedUs,
-    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent){
+    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent,bool complete){
     if(account.empty()||observedUs<=0)throw std::runtime_error("Invalid Live wallet observation");
     ValidateWalletRows(qualified);
-    if(qualified.empty())return false;
+    if(qualified.empty()&&!complete)return false;
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
         Database::Transaction tx(db);
         const auto apiStamp=WalletApiStamp(db,account);
+        auto coverage=db.Prepare("SELECT observed_us FROM native_wallet_live_coverage WHERE account=?");
+        coverage.Bind(1,account);
+        if(coverage.Step()&&coverage.Integer(0)>=observedUs)return false;
+        auto values=qualified;
+        if(complete){
+            std::set<uint32_t> ids;
+            for(const auto& row:qualified)ids.insert(row.id);
+            auto known=db.Prepare("SELECT currency_id FROM native_wallet WHERE account=?");
+            known.Bind(1,account);
+            while(known.Step()){
+                const auto id=static_cast<uint32_t>(known.Integer(0));
+                if(gwl_contract::regular_wallet_currency(id)&&ids.insert(id).second)values.push_back({id,0});
+            }
+        }
         auto prior=db.Prepare("SELECT CASE WHEN p.source='live' THEN p.observed_us ELSE 0 END FROM native_wallet w LEFT JOIN native_wallet_provenance p USING(account,currency_id) WHERE w.account=? AND w.currency_id=?");
         auto retain=db.Prepare("INSERT INTO native_wallet_api_fallback SELECT w.account,w.currency_id,w.value,p.source,p.observed_us "
             "FROM native_wallet w JOIN native_wallet_provenance p USING(account,currency_id) "
@@ -489,7 +519,7 @@ bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t
         auto put=db.Prepare("INSERT INTO native_wallet VALUES(?,?,?) ON CONFLICT(account,currency_id) DO UPDATE SET value=excluded.value");
         auto provenance=db.Prepare("INSERT INTO native_wallet_provenance VALUES(?,?,'live',?) ON CONFLICT(account,currency_id) DO UPDATE SET source='live',observed_us=excluded.observed_us");
         bool changed=false;
-        for(const auto& r:qualified){
+        for(const auto& r:values){
             prior.Bind(1,account);prior.Bind(2,r.id);const bool existed=prior.Step();
             const bool stale=existed&&prior.Integer(0)>=observedUs;prior.Reset();
             if(stale)continue;
@@ -504,7 +534,9 @@ bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t
             changed=true;
         }
         if(stillCurrent&&!stillCurrent())return false;
-        tx.Commit();return changed;
+        auto mark=db.Prepare("INSERT INTO native_wallet_live_coverage VALUES(?,?,?) ON CONFLICT(account) DO UPDATE SET observed_us=excluded.observed_us,complete=excluded.complete");
+        mark.Bind(1,account);mark.Bind(2,observedUs);mark.Bind(3,complete?1:0);mark.Execute();
+        tx.Commit();return changed||complete;
     });
 }
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids) {
@@ -727,6 +759,8 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         }else for(const auto& member:data->members)if(member.text&&member.number)
             put("progression/"+*member.text,*member.number);
     }
+    auto walletCoverage=db.Prepare("SELECT account,observed_us FROM native_wallet_live_coverage WHERE complete=1");
+    while(walletCoverage.Step())out.completeWalletUs[walletCoverage.Text(0)]=walletCoverage.Integer(1);
     auto wallet=db.Prepare("SELECT w.account,w.currency_id,w.value,coalesce(p.source,''),coalesce(p.observed_us,0),f.value,f.source,f.observed_us "
         "FROM native_wallet w LEFT JOIN native_wallet_provenance p USING(account,currency_id) "
         "LEFT JOIN native_wallet_api_observations a USING(account) "

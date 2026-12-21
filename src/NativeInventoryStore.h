@@ -80,6 +80,7 @@ struct AccountFact {int64_t observedUs=0;std::optional<int64_t> number;std::opti
 using AccountFacts=std::map<std::string,AccountFact>;
 struct Projection {
     std::vector<WalletRow> wallet;
+    std::map<std::string,int64_t> completeWalletUs; // independently complete ordinary native map
     std::map<std::string,GuildRow> guilds;
     std::map<std::string,std::set<std::string>> guildAccess;
     std::map<uint32_t,ItemFlags> flags;
@@ -153,7 +154,7 @@ void RecordWallet(const std::string& root,const ScopeState& state,const std::vec
 // fences. Only known, independently qualified public IDs and balances enter
 // this partial merge. False means no new rows; no API attempt/success writes.
 bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t observedUs,
-    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent={});
+    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent={},bool complete=false);
 // Known-empty names and icons are verified metadata, not missing definitions.
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids);
 void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=Cache::ReferenceSnapshotTime());

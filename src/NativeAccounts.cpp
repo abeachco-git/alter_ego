@@ -937,10 +937,11 @@ bool TryLiveWallet(const LinkedAccount& account,bool manual,
         if(result.disposition!=Live::ReadDisposition::Accepted)return false;
         using H=Live::FailurePolicy::HostAdmission;
         const auto rows=LiveWallet::Qualified(result.rows);
-        if(rows.empty()){LiveHost::ReportAdmission(GWL_CAP_WALLET,*request,H::NoFacts);return false;}
+        const bool complete=LiveWallet::Complete(result.rows,rows,result.status);
+        if(rows.empty()&&!complete){LiveHost::ReportAdmission(GWL_CAP_WALLET,*request,H::NoFacts);return false;}
         const auto stillCurrent=[&]{return CurrentLiveContext(request->context)&&demanded();};
         const bool committed=CommitIfCharacterCurrent(account,sample->address,[&]{
-            if(!stillCurrent()||!RecordLiveWallet(root,account.id,observedUs,rows,stillCurrent))return false;
+            if(!stillCurrent()||!RecordLiveWallet(root,account.id,observedUs,rows,stillCurrent,complete))return false;
             // A successful historical write is not necessarily a current
             // receipt if gameplay changed during the SQLite commit.
             if(stillCurrent()){
@@ -3072,6 +3073,11 @@ std::optional<int64_t> WalletBalance(const ReadModel& v,const std::string& accou
     if(a==v.accounts.end())return {};
     const auto row=std::find_if(v.inventory.wallet.begin(),v.inventory.wallet.end(),[&](const auto& r){return r.account==account&&r.id==currency;});
     const bool api=ScopePermitted(*a,"Wallet")&&IsStoredScopeUsable(v,account,"Wallet");
+    if(row==v.inventory.wallet.end()&&gwl_contract::regular_wallet_currency(currency)){
+        const auto complete=LiveWallet::CompleteStamp(v.inventory,account);
+        const auto current=CurrentLiveWalletStamp(v,account);
+        if(complete>0&&current&&*current==complete)return 0;
+    }
     return LiveWallet::SelectBalance(row==v.inventory.wallet.end()?nullptr:&*row,api,
         row!=v.inventory.wallet.end()&&row->source==WalletEvidence::Live&&IsWalletFresh(v,*row));
 }

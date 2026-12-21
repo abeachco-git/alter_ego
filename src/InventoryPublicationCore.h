@@ -180,7 +180,8 @@ inline std::optional<int64_t> BalanceCoverage(const ReadModel& view,const std::s
        (scope!="Wallet"&&scope!="Materials"))return {};
     const bool wallet=scope=="Wallet";
     auto remaining=wallet?demand.currencies:demand.materials;
-    if(remaining.empty()&&RefreshEngine::BrowsingStorage(use)){
+    const auto complete=wallet?NativeInventory::LiveWallet::CompleteStamp(view.inventory,account):0;
+    if(remaining.empty()&&(RefreshEngine::BrowsingStorage(use)||complete>0)){
         if(wallet){
             for(const auto& row:view.inventory.wallet)
                 if(row.account==account&&row.id)remaining.insert(row.id);
@@ -193,7 +194,11 @@ inline std::optional<int64_t> BalanceCoverage(const ReadModel& view,const std::s
             add(view.inventory.liveItems);add(view.inventory.rows);add(view.inventory.nonStock);
         }
     }
-    if(remaining.empty())return {};
+    const auto completeSeconds=complete/RefreshEngine::MicrosPerSecond;
+    const auto walletScope=view.scopes.find({account,"Wallet",{}});
+    const auto apiUs=walletScope==view.scopes.end()?0:walletScope->second.apiObservedUs;
+    const bool completeFresh=RefreshEngine::InGameFresh(completeSeconds,now)&&RefreshEngine::PreferInGame(complete,apiUs);
+    if(remaining.empty())return completeFresh?std::optional<int64_t>(completeSeconds):std::nullopt;
     int64_t oldest=now;
     const auto observe=[&](uint32_t id,int64_t stamp){
         const auto seconds=stamp/RefreshEngine::MicrosPerSecond;
@@ -210,6 +215,12 @@ inline std::optional<int64_t> BalanceCoverage(const ReadModel& view,const std::s
         for(const auto& row:view.inventory.liveItems)
             if(row.slot.account==account&&row.slot.scope==scope&&
                RefreshEngine::PreferInGame(row.observedUs,row.apiUs))observe(row.slot.id,row.observedUs);
+    }
+    if(completeFresh){
+        for(auto it=remaining.begin();it!=remaining.end();){
+            if(gwl_contract::regular_wallet_currency(*it)){it=remaining.erase(it);oldest=std::min(oldest,completeSeconds);}
+            else ++it;
+        }
     }
     return remaining.empty()?std::optional<int64_t>(oldest):std::nullopt;
 }

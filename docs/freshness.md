@@ -14,7 +14,7 @@ Canonical policy for Live/API source selection, receipt validity, ArenaNet retri
 
 ## D15.3 — Historical display and current eligibility
 
-Keep the historical projection established in #1959. A receipt expiring ends current gameplay authority. It leaves identity-qualified browsing intact under D16 selection. History cannot authorize spending, selling, transferring, active recognition or physical stock. Omitted quantities, binding and ownership keep their original ages and dependencies. A fresh complete extent can cover capacity even with incomplete usable inventory. Individual Wallet currencies and Materials keys can cover selected costs. A subset never proves whole membership.
+Keep the historical projection established in #1959. A receipt expiring ends current gameplay authority. It leaves identity-qualified browsing intact under D16 selection. History cannot authorize spending, selling, transferring, active recognition or physical stock. Omitted quantities, binding and ownership keep their original ages and dependencies. A fresh complete extent can cover capacity even with incomplete usable inventory. Individual Wallet currencies and Materials keys can cover selected costs. A subset never proves whole membership. A GWL_OK ordinary wallet map owns sparse absence independently of API; the cache records complete coverage with its original timestamp and materializes zeros for previously known or subsequently reported ordinary keys. PARTIAL does not extend absence coverage. The separate unqualified Gem path retains independent API evidence.
 
 ## D15.2 — Live validity, demand and observation age
 
